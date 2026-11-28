@@ -4,6 +4,10 @@ import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
 import { isShown } from '../lib/discover/check.ts'
 import { runDiscovery } from '../lib/discover/run.ts'
 
+// Owner decision 2026-11-28 (#1910): an unread posting whose search result carries the quoted title is shown, on the search index's
+// day (test/listed-posting-1910.test.ts). The cases below still pin what they always did: an employer page that does not date THIS
+// opening, an unrelated board, or an ambiguous posting is never used. The lead stays on its own unread posting and its index day.
+
 const quote = 'Fern Dental is hiring a dental receptionist in Toronto'
 const posted = new Date(Date.now() - 5 * 86_400_000).toISOString().slice(0, 10)
 const indexDay = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10)
@@ -69,16 +73,16 @@ test('a Talent sign-in page can use a dated, matching employer posting', async (
   assert.deepEqual([lead.evidence_url, lead.date, lead.date_on_page], [careers, posted, true])
 })
 
-test('an unreadable search result stays undated when the employer page has no posting date', async () => {
+test('an unreadable search result keeps only its index day when the employer page has no posting date', async () => {
   const { lead } = await scan({ source: indeed, status: 401, page: `<p>${quote}.</p><p>Updated ${posted}.</p>` })
-  assert.deepEqual([lead.evidence_url, lead.date, lead.date_source], [indeed, null, null])
+  assert.deepEqual([lead.evidence_url, lead.date, lead.date_source, lead.date_on_page], [indeed, indexDay, 'index', false])
 })
 
 test('an unrelated ATS owner or a URL absent from the search trace is never used', async () => {
   const page = `<p>${quote}.</p><p>Posted ${posted}.</p>`
   for (const options of [{ alternate: 'https://job-boards.greenhouse.io/unrelated/jobs/123' }, { seen: false }]) {
     const result = await scan({ source: zip, status: 403, page, ...options })
-    assert.deepEqual([result.lead.evidence_url, result.lead.date, result.reads], [zip, null, [zip]])
+    assert.deepEqual([result.lead.evidence_url, result.lead.date, result.lead.date_source, result.reads], [zip, indexDay, 'index', [zip]])
   }
 })
 
@@ -94,14 +98,14 @@ test('multiple employer postings use a unique posting whose read text matches th
   assert.deepEqual([result.lead.evidence_url, result.lead.date, isShown(result.lead)], [opening, posted, true])
 })
 
-test('multiple employer postings without a matching read stay held', async () => {
+test('multiple employer postings without a matching read are not used', async () => {
   const { lead } = await scan({ source: indeed, status: 403, returnedAlternate: false, page: 'Unrelated opening',
     extraPages: [{ url: 'https://ferndental.example/jobs/bookkeeper', title: quote, page_age: null,
       text: `Fern Dental is hiring a bookkeeper in Toronto. Posted on ${posted}.` }] })
-  assert.deepEqual([lead.evidence_url, lead.date, isShown(lead)], [indeed, null, false])
+  assert.deepEqual([lead.evidence_url, lead.date, lead.date_source, lead.proof_basis], [indeed, indexDay, 'index', 'search_result'])
 })
 
-test('two eligible employer postings with the cited opening stay held even with valid dates', async () => {
+test('two eligible employer postings with the cited opening are not used even with valid dates', async () => {
   const first = 'https://ferndental.example/jobs/front-desk'
   const second = 'https://ferndental.example/jobs/receptionist'
   const text = `${quote}. Posted on ${posted}.`
@@ -115,18 +119,18 @@ test('two eligible employer postings with the cited opening stay held even with 
 
   const { lead, reads } = await scan({ source: indeed, status: 403, page: `<p>${text}</p>`,
     seen: false, returnedAlternate: false, extraPages })
-  assert.deepEqual([lead.evidence_url, lead.date, isShown(lead), reads], [indeed, null, false, [indeed]])
+  assert.deepEqual([lead.evidence_url, lead.date, lead.date_source, reads], [indeed, indexDay, 'index', [indeed]])
 })
 
 test('a date in unrelated JobPosting markup does not date an employer careers listing', async () => {
   const alternate = 'https://ferndental.example/careers'
   const page = `<p>${quote}.</p><script type="application/ld+json">{"@type":"JobPosting","title":"Bookkeeper","datePosted":"${posted}"}</script>`
   const { lead } = await scan({ source: indeed, status: 401, alternate, page })
-  assert.deepEqual([lead.evidence_url, lead.date, lead.date_source], [indeed, null, null])
+  assert.deepEqual([lead.evidence_url, lead.date, lead.date_source], [indeed, indexDay, 'index'])
 })
 
 test('an ATS page cannot promote unrelated markup when its posting record has no publication date', async () => {
   const page = `<p>${quote}.</p><script type="application/ld+json">{"@type":"JobPosting","title":"Bookkeeper","datePosted":"${posted}"}</script>`
   const { lead } = await scan({ source: zip, status: 403, alternate: ats, page })
-  assert.deepEqual([lead.evidence_url, lead.date, lead.date_source], [zip, null, null])
+  assert.deepEqual([lead.evidence_url, lead.date, lead.date_source], [zip, indexDay, 'index'])
 })
