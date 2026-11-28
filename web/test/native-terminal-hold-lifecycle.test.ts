@@ -48,20 +48,23 @@ function fixture(booked = NOW, initialBudget = nativeBudget) {
   const fail = (id = initial, finished = booked + 2) => db.prepare(
     "UPDATE scan_jobs SET status='failed', error='accounting_uncertain', claimed_at=NULL, finished_at=? WHERE id=?"
   ).run(finished, id)
+  // A marker the build before #2124 left behind: an unknown-cost search marked it failed (updated_at 0). The uncertain
+  // path no longer does that (test/native-uncertain-no-lockout-2124.test.ts); these cases keep covering such stored markers.
+  const strand = () => { db.prepare("UPDATE tenant_spend_pools SET updated_at = 0 WHERE period LIKE 'p:%'").run() }
   const holdRows = () => poolRows(db, owner)
   const pending = async () => (await scanPoolRows(db, owner, now)).filter(r => r.period.startsWith('p:'))
   const call = () => db.prepare("SELECT id, status, reserve_usd, actual_usd FROM scan_spend_calls WHERE scan_job_id=? AND kind='llm.anthropic.web_search' AND status='reserved'").get(initial) as { id: string; status: string; reserve_usd: number; actual_usd: number | null }
-  return { db, pool, reserve, fail, pending, call, holdRows, estimate, inJob, expireAt, time: (n: number) => { now = n } }
+  return { db, pool, reserve, fail, strand, pending, call, holdRows, estimate, inJob, expireAt, time: (n: number) => { now = n } }
 }
 
 for (const [lane, budget] of [['pinned QA', nativeBudget], ['ordinary Company First', companyFirstBudget]] as const) {
 test(`identified expired terminal native hold permits a distinct scan, not replay or releasing any dollars (${lane})`, async () => {
   const x = fixture(NOW, budget)
   try {
-    const h = await x.reserve(initial, FLOOR)
+    await x.reserve(initial, FLOOR)
     assert.match(x.call().id, /^n[0-9a-z]{9}$/)
     assert.equal((await x.pending())[0]?.period, 'p:' + x.call().id)
-    await h.uncertain()
+    x.strand()
     x.time(x.expireAt)
     assert.equal((await x.pending()).length, 1, 'still active even if its marker was failed and its call is old')
     await assert.rejects(x.reserve(ready, 0.05), { reason: 'accounting_unsettled' })
@@ -98,7 +101,7 @@ test(`identified expired terminal native hold permits a distinct scan, not repla
 test(`unknown, cross-tenant, underfunded, fresh and legacy markers are never inferred from matching amounts (${lane})`, async () => {
   const x = fixture(NOW, budget)
   try {
-    await (await x.reserve(initial, FLOOR)).uncertain()
+    await x.reserve(initial, FLOOR); x.strand()
     x.fail(); x.time(x.expireAt)
     const period = 'p:' + x.call().id
     const lose = x.db.prepare('UPDATE tenant_spend_pools SET period=? WHERE tenant_id=? AND period=?')
@@ -166,9 +169,9 @@ test('hold proof uses the original UTC owner booking across both a day and month
   const midnight = Date.parse('2025-02-01T00:00:00Z') / 1000
   const x = fixture(midnight - 1)
   try {
-    const hold = await x.reserve(initial, FLOOR, owner, midnight)
+    await x.reserve(initial, FLOOR, owner, midnight)
     assert.equal((x.db.prepare("SELECT created_at FROM scan_spend_calls WHERE scan_job_id=?").get(initial) as { created_at: number }).created_at, midnight - 1)
-    await hold.uncertain(); x.fail(); x.time(x.expireAt)
+    x.strand(); x.fail(); x.time(x.expireAt)
     assert.deepEqual(await x.pending(), [])
     await (await x.reserve(ready, 0.2)).settle(0.1)
     const balances = Object.fromEntries((await x.holdRows()).filter(r => !r.period.startsWith('p:')).map(r => [r.period, r.reserved_usd]))
@@ -179,8 +182,8 @@ test('hold proof uses the original UTC owner booking across both a day and month
 test('two retained obligations cannot cite the same insufficient shared window balance', async () => {
   const x = fixture()
   try {
-    await (await x.reserve(initial, FLOOR)).uncertain(); x.fail(); x.time(x.expireAt)
-    await (await x.reserve(ready, 0.05)).uncertain(); x.fail(ready, x.expireAt + 1)
+    await x.reserve(initial, FLOOR); x.strand(); x.fail(); x.time(x.expireAt)
+    await x.reserve(ready, 0.05); x.strand(); x.fail(ready, x.expireAt + 1)
     x.time(x.expireAt + PENDING_STALE_S + 1)
     assert.deepEqual(await x.pending(), [])
     // The amount would cover either hold in isolation but not both combined.
