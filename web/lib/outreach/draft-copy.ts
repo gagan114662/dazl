@@ -14,7 +14,7 @@
 //   all-caps source line is sentence-cased (short abbreviations keep their caps), so no paste
 //   dangles unfinished or shouts.
 //
-import { eventDayVerified } from '../scan/scoreboard.ts'
+import { eventDayVerified, isHiringTrigger } from '../scan/scoreboard.ts'
 import { evidenceStateOf } from './evidence-state.ts'
 
 export interface DraftCopyLead {
@@ -145,8 +145,14 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const signalDay = seen && lead.event_date && eventDayVerified(lead)
     ? new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(lead.event_date))
     : null
+  // A job posting's saved line is usually its title ("Staff Accountant/ Senior Staff Accountant"), which states nothing and cannot be
+  // run on as a sentence. Unless the line opens with the company's name (a statement about it), it is named as the posting, in its own words.
+  const firstWord = (t: string) => (t.match(/[\p{L}\p{N}]+/u)?.[0] ?? '').toLowerCase()
+  const postingLine = !!seen && !!company && firstWord(seen) !== firstWord(company) && isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null)
   const opener = !seen
     ? `I came across ${company || 'your company'} and thought it was worth writing directly.`
+    : postingLine
+      ? `I saw the ${company} job posting${signalDay ? ` from ${signalDay}` : ''} ("${seen}").`
     : signalDay
       ? `I saw that on ${signalDay}, ${company && seen.startsWith(company) ? seen : lowerFirstSafe(seen, company)}.`
       : company && seen.startsWith(company)
