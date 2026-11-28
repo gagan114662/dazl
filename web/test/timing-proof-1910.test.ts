@@ -108,8 +108,9 @@ test('#1910 hourly posting ages use the UTC day of the posting', async () => {
   }
 })
 
-test('#1910 a failed source read cannot retain an index date', async () => {
-  const title = `${company} — ${opening}`
+// A result whose title carries the quoted posting line is the one exception since 2026-11-28 (test/listed-posting-1910.test.ts).
+test('#1910 a failed source read cannot retain an index date when the result title does not carry the quoted line', async () => {
+  const title = `${company} — Careers`
   const checked = await checkLead(lead, [{ url, title, text: null, page_age: '5 days ago' }],
     async () => { throw new TypeError('fetch failed') }, undefined, now)
   assert.equal(checked.proof, 'listed')

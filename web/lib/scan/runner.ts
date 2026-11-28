@@ -111,6 +111,7 @@ import { planRetry } from './retry-plan.ts'
 import { loadPlayDemandRubric } from './demand-rubric-play.ts'
 import { recordNeedEvidence, type NeedSummary, complaintDemandArtifact } from './need-evidence.ts'
 import { recordTimingProof } from './timing-proof.ts'
+import { LISTED_POSTING_NOTE } from '../discover/timing.ts'
 import { resolveBounded } from './resolution.ts'
 import { fallbackTargets, mergeFallback, rescuedNotes, recordFallbacks, recordRecovery, type FallbackNote, type FallbackTarget } from './blocked-fallback.ts'
 import { companyFirstJobWindow, parseWindowDays, splitByWindow, windowStatus } from './window.ts'
@@ -1465,7 +1466,7 @@ export function discoveredLead(l: CheckedLead, now: number): VerifiedLead {
     event_date_proof: record ? 'ats_structured' : l.date_on_page && l.proof === 'confirmed' ? (printed ? 'page_bound' : 'page_structured') : null,
     event_date_proof_note: record ? `the day comes from the posting's own board record ${l.date_record_url}`.slice(0, 200)
       : !l.date_on_page ? null : printed ? 'the date is printed on the proof page' : `the proof page's own typed ${l.date_on_page_field} states the day`,
-    timing_note: record ? `event date ${l.date}: read from the posting's own board record ${l.date_record_url}`.slice(0, 200) : l.date_source === 'index' ? 'The page prints no date. This is the day the search index dates the page.' : null,
+    timing_note: record ? `event date ${l.date}: read from the posting's own board record ${l.date_record_url}`.slice(0, 200) : l.date_source === 'index' ? (l.proof_basis === 'search_result' ? LISTED_POSTING_NOTE : 'The page prints no date. This is the day the search index dates the page.') : null,
     date_status: dated ? (record || l.date_on_page ? 'verified' : 'unverified') : 'undated', retrieved_at: now,
     fit: l.confidence === 'low' ? 3 : 4, intent: dated ? 4 : 3, why: l.why.slice(0, 600) || undefined,
   }

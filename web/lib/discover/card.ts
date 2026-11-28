@@ -3,7 +3,7 @@ import { isPersonName } from '../people/job-title-name.ts'
 import { deliverabilityBlocked } from '../outreach/contact-route.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
-import { hasDiscoveryEventDate } from './timing.ts'
+import { hasDiscoveryEventDate, LISTED_POSTING_NOTE } from './timing.ts'
 // What a lead from the Claude discovery lane says about itself on its card: how sure dazl is, and plainly what is missing
 // (launch brief, Step 3: a missing date, person or website lowers confidence and is said; it never hides the lead).
 export interface DiscoverCardLead {
@@ -32,7 +32,9 @@ function namesPerson(l: { name?: string | null; enrichments?: { kind: string; co
 }
 export function discoverLine(l: DiscoverCardLead): string {
   const missing = discoverMissing(l)
-  return `Confidence: ${discoverConfidence(l)}. ${missing.length ? `Missing: ${missing.join('; ')}.` : 'Dated signal, proof page, person and website all found.'}`
+  // #1910: a posting shown from its search result says so on the card, whatever else is or is not missing.
+  const unread = l.timing_note === LISTED_POSTING_NOTE ? ' Seen in search results; the posting itself was not read.' : ''
+  return `Confidence: ${discoverConfidence(l)}. ${missing.length ? `Missing: ${missing.join('; ')}.` : 'Dated signal, proof page, person and website all found.'}${unread}`
 }
 
 // Where each fact on a discovery lead came from (#1401): the page that proves the signal, the page that names the person, the page

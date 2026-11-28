@@ -8,6 +8,7 @@ import { fetchPageDetailed, htmlToText } from '../scan/fetch-page.ts'
 import { dateMentions } from '../scan/date-in-text.ts'
 import { eventDateBound } from '../scan/event-date-binding.ts'
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../scan/timing-proof.ts'
+import { LISTED_POSTING_MAX_AGE_DAYS } from './timing.ts'
 import { atsDate, careersAtsDate } from './ats-dates.ts'
 
 // confirmed: the page text (as Claude's reader returned it, or as dazl fetched it) names the company.
@@ -18,7 +19,7 @@ import { atsDate, careersAtsDate } from './ats-dates.ts'
 export type ProofState = 'confirmed' | 'listed' | 'company_not_on_page' | 'unseen' | 'gone'
 // date_source distinguishes a date taken from an opened source from the search index's day for the page itself.
 // date_on_page records whether the exact calendar day was found in the proof page's text.
-export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable' }
+export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; proof_basis?: 'search_result'; date_record_url?: string | null; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable' }
 // A lead is shown when its proof is confirmed or listed (launch brief, Step 3). Everything else about it only changes its label.
 // ...and something the run actually saw speaks of the SIGNAL, not just of the company (signal_seen, set by the checks below):
 //   - a page whose text was read: the words the run quoted as evidence are in that text, and in one place where they stand the page's
@@ -505,6 +506,9 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
 export async function checkLead(lead: DiscoveredLead, seen: SeenPage[] = [], fetchImpl: typeof fetch = fetch, timeoutMs = 12_000, now: Date = new Date(), ask?: AskSignal): Promise<CheckedLead> {
   const checked = await readLead(lead, seen, fetchImpl, timeoutMs, now, ask)
   if (discoveryHiringDateProven(checked, INDEX_DATE_MAX_AGE_DAYS, now)) return checked
+  // A posting nobody could read keeps the search index's day, as an index day, while that day is recent (#1910, lib/discover/timing.ts).
+  if (checked.proof_basis === 'search_result' && checked.date && checked.date_source === 'index'
+    && now.getTime() - Date.parse(`${checked.date}T00:00:00Z`) <= LISTED_POSTING_MAX_AGE_DAYS * 86_400_000) return checked
   return { ...checked, date: null, date_source: null, date_on_page: false }
 }
 
@@ -547,7 +551,11 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
   const base = { ...lead, ...indexDate(hit?.page_age ?? null, now), proof_read_by: null, quote_on_page: false, date_on_page: false, page_age: hit?.page_age ?? null }
   // An unread search result supports the signal when its own title states the signal line.
   const listed = !!hit && companyOnPage(lead.company, hit.title ?? ''), title = listed ? hit!.title ?? '' : ''
-  return { ...base, proof: listed ? 'listed' : 'unseen', signal_seen: false, claim_lacks: signalWordsIn(lead.signal, lead.company, title).missing }
+  // #1910, owner decision 2026-11-28: for a job posting, the result's own title is what the run saw of it. When that title carries
+  // the line the run quoted as the posting's title, and the line says more than the company's name, the posting is shown, marked as
+  // seen in search results and not read (proof_basis). Any other unread page stays unsupported, as before.
+  const titled = listed && isDiscoveryHiringLead(lead) && quoteOnPage(lead.evidence_quote, title) && signalWordsIn(lead.evidence_quote ?? '', lead.company, '').want > 0
+  return { ...base, proof: listed ? 'listed' : 'unseen', signal_seen: titled, ...(titled ? { proof_basis: 'search_result' as const } : {}), claim_lacks: signalWordsIn(lead.signal, lead.company, title).missing }
 }
 
 export async function checkLeads(leads: DiscoveredLead[], seen: SeenPage[] = [], fetchImpl: typeof fetch = fetch, concurrency = 4, ask?: AskSignal): Promise<CheckedLead[]> {
