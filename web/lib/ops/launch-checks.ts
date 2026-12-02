@@ -18,7 +18,10 @@ import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 type Env = Record<string, string | undefined>
-export type MailCheck = { ok: true; port: number; verified_s_ago: number } | { ok: false; reason: 'not_configured' | 'malformed' | 'port_25' | 'verify_pending' | 'verify_failed' | 'verify_timeout'; port?: number }
+export type MailCheck = { ok: true; port: number; verified_s_ago: number } | { ok: true; skipped: 'smtp_probe_disabled'; port: number } | { ok: false; reason: 'not_configured' | 'malformed' | 'port_25' | 'verify_pending' | 'verify_failed' | 'verify_timeout'; port?: number }
+// Checking configuration must never silently open an SMTP connection. Explicit
+// operator opt-in only; this does not disable intentional system-mail delivery.
+export const smtpProbeEnabled = (env: Env = process.env): boolean => env.DAZL_SMTP_PROBE_ENABLED === '1'
 export type DeletionCheck = { ok: true } | { ok: true; skipped: 'staging' } | { ok: false; reason: 'not_configured' | 'not_writable' }
 
 // What can be said about the mail settings without touching the network.
@@ -34,10 +37,12 @@ export function mailSettings(env: Env): { ok: true; url: string; port: number } 
   return { ok: true, url, port }
 }
 
-export type Verify = (url: string, timeoutMs: number) => Promise<void>
+export type Verify = (url: string, timeoutMs: number, env?: Env) => Promise<void>
 // Connects and authenticates; sends nothing.
-export const smtpVerify: Verify = async (url, timeoutMs) => {
+export const smtpVerify: Verify = async (url, timeoutMs, env = process.env) => {
+  if (!smtpProbeEnabled(env)) throw new Error('smtp_probe_disabled')
   const nodemailer = await import('nodemailer')
+  if (!smtpProbeEnabled(env)) throw new Error('smtp_probe_disabled')
   // The same URL the sender uses (lib/system-mail.ts), with short timeouts added the way nodemailer reads options from a
   // connection URL (its query string): the defaults wait 30 s for a greeting and 2 minutes to connect.
   const u = new URL(url)
@@ -59,6 +64,7 @@ export const resetMailCheck = () => { last = null; pending = null }
 export function mailCheck(env: Env, o: { verify?: Verify; now?: () => number; timeoutMs?: number } = {}): MailCheck {
   const s = mailSettings(env)
   if (!s.ok) return s
+  if (!smtpProbeEnabled(env)) return { ok: true, skipped: 'smtp_probe_disabled', port: s.port }
   const clock = o.now ?? (() => Date.now()), now = clock(), timeoutMs = o.timeoutMs ?? MAIL_VERIFY_TIMEOUT_MS
   const known = last && last.url === s.url ? last : null
   const fresh = known && now - known.at < (known.result.ok ? MAIL_VERIFY_TTL_S : MAIL_VERIFY_FAIL_TTL_S) * 1000
@@ -68,7 +74,7 @@ export function mailCheck(env: Env, o: { verify?: Verify; now?: () => number; ti
       let timer: ReturnType<typeof setTimeout> | undefined
       try {
         await Promise.race([
-          (o.verify ?? smtpVerify)(s.url, timeoutMs),
+          (o.verify ?? smtpVerify)(s.url, timeoutMs, env),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('mail verify timeout')), timeoutMs + 500) }),
         ])
         result = { ok: true, port: s.port, verified_s_ago: 0 }
