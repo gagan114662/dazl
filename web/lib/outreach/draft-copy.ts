@@ -145,14 +145,25 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const signalDay = seen && lead.event_date && eventDayVerified(lead)
     ? new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(lead.event_date))
     : null
-  // A job posting's saved line is usually its title ("Staff Accountant/ Senior Staff Accountant"), which states nothing and cannot be
-  // run on as a sentence. Unless the line opens with the company's name (a statement about it), it is named as the posting, in its own words.
+  // A company name's first word is not proof of a sentence: "Staff Partners"
+  // and a "Staff Accountant" title share it. Require a real predicate after the
+  // full company name (or its abbreviated first-word subject) before clause copy.
   const firstWord = (t: string) => (t.match(/[\p{L}\p{N}]+/u)?.[0] ?? '').toLowerCase()
-  const postingLine = !!seen && !!company && firstWord(seen) !== firstWord(company) && isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null)
+  const statementVerb = /^(?:is|are|was|were|has|have|announced|posted|opened|seeks|seek|hired|hires|recruits|plans|will|added|expanded)\b/i
+  const afterSubject = company && seen.toLowerCase().startsWith(company.toLowerCase())
+    ? seen.slice(company.length).trim()
+    : seen.replace(/^[\p{L}\p{N}]+[\s,]*/u, '')
+  const companyStatement = !!company && firstWord(seen) === firstWord(company) && statementVerb.test(afterSubject)
+  const postingLine = !!seen && !companyStatement && isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null)
+  // Role fragments can be named after "posting for". Recruitment prose cannot:
+  // "for Join our team..." is another broken sentence. Fall back to the verified
+  // posting itself rather than inventing a title or claiming it is still open.
+  const roleFragment = seen.split(/\s+/).length <= 20 && !/[.!?]/.test(seen)
+    && !/\b(?:is|are|was|were|has|have|we|you|our|your|join|looking|seeking)\b/i.test(seen)
   const opener = !seen
     ? `I came across ${company || 'your company'} and thought it was worth writing directly.`
     : postingLine
-      ? `I saw the ${company} job posting${signalDay ? ` from ${signalDay}` : ''} ("${seen}").`
+      ? `I saw your job posting${roleFragment ? ` for ${seen}` : ''}${signalDay ? `, dated ${signalDay}` : ''}.`
     : signalDay
       ? `I saw that on ${signalDay}, ${company && seen.startsWith(company) ? seen : lowerFirstSafe(seen, company)}.`
       : company && seen.startsWith(company)

@@ -172,13 +172,13 @@ test('(Qodo) a title abbreviation is never treated as the sentence end of a fact
 test('#1710 a job posting whose saved line is its title is named as a posting, never run on as a sentence', () => {
   const d = composeDraftCopy({ name: 'Jessica Gray', company: 'Buchanan Barry LLP', confidence: 85, event_date: '2026-11-23', event_date_proof: 'page_bound',
     signal: 'Hiring a Staff Accountant / Senior Staff Accountant in Calgary (posted Nov 23, 2026)', evidence_excerpt: 'Staff Accountant/ Senior Staff Accountant' }, 'dazl', OFFER)
-  assert.match(d.body, /I saw the Buchanan Barry LLP job posting from November 23, 2026 \("Staff Accountant\/ Senior Staff Accountant"\)\./)
+  assert.match(d.body, /I saw your job posting for Staff Accountant\/ Senior Staff Accountant, dated November 23, 2026\./)
   assert.doesNotMatch(d.body, /I saw that on/)
   assert.doesNotMatch(d.subject + '\n' + d.body, BANNED)
 })
 test('#1710 the same posting with no verified day names the posting without a date', () => {
   const d = composeDraftCopy({ name: 'Jessica Gray', company: 'Buchanan Barry LLP', confidence: 85, signal: 'Hiring a Staff Accountant in Calgary', evidence_excerpt: 'Staff Accountant - Buchanan Barry LLP' }, 'dazl', OFFER)
-  assert.match(d.body, /I saw the Buchanan Barry LLP job posting \("Staff Accountant - Buchanan Barry LLP"\)\./)
+  assert.match(d.body, /I saw your job posting for Staff Accountant - Buchanan Barry LLP\./)
 })
 test('#1710 control: a hiring line that is a statement about the company stays a sentence, and a non-hiring signal is untouched', () => {
   assert.match(composeDraftCopy(lead(), 'dazl', OFFER).body, /I saw MadeThis is hiring two SDRs/)
