@@ -118,8 +118,24 @@ export function sourceFindings(rows: SourceRunRow[], jobStatus: string, searchEm
   return { evidence_sources, unknown_sources }
 }
 
+// How a discovery run that was cut short is described to the person. The run's own end states (lib/discover/agent.ts) that mean it
+// did not finish its answer; 'end_turn' and a search limit reached with enough leads are ordinary ends and say nothing.
+const DISCOVER_STOP_WORDS: Record<string, string> = Object.assign(Object.create(null), {
+  max_tokens: 'its answer was cut off before it finished',
+  pause_turn: 'it was still working when its turn limit was reached',
+  refusal: 'the model declined part of the request',
+  unknown: 'it ended without saying why',
+})
+// The ways lib/discover/run.ts records a run stopping short of what it set out to do.
+const DISCOVER_CUT_SHORT_WORDS: Record<string, string> = Object.assign(Object.create(null), {
+  second_pass_no_room: 'the spending limit left no room for a second search',
+  second_pass_refused: 'a second search was refused by the spending limit',
+  search_cap_short: 'it reached its search limit with fewer leads than asked for',
+  people_pass_no_room: 'the spending limit left no room to look up people and contacts',
+  people_pass_refused: 'looking up people and contacts was refused by the spending limit',
+})
 export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: string): { failed_sources: string[]; reject_reasons: Record<string, number> | null; search_hits: number | null; partial_sources: string[]; stop_refusal_reason: string | null; empty_reason?: string; stop_room?: { left_usd: number; needed_usd: number } } & SourceFindings {
-  const rep = (report && typeof report === 'object' ? report : {}) as { discover?: { stop?: string; searches?: number; returned?: number; shown?: number } | null; funnel?: { review_reasons?: Record<string, number>; drop_reasons?: Record<string, number> }; search?: { hits_unique_urls?: number | null; hits_raw?: number | null; ok?: number | null; attempted?: number | null } | null; stop?: { spend_refusal_reason?: string | null; room?: { left_usd?: unknown; needed_usd?: unknown } | null } | null }
+  const rep = (report && typeof report === 'object' ? report : {}) as { discover?: { stop?: string; searches?: number; returned?: number; shown?: number; cut_short?: unknown } | null; funnel?: { review_reasons?: Record<string, number>; drop_reasons?: Record<string, number> }; search?: { hits_unique_urls?: number | null; hits_raw?: number | null; ok?: number | null; attempted?: number | null } | null; stop?: { spend_refusal_reason?: string | null; room?: { left_usd?: unknown; needed_usd?: unknown } | null } | null }
   const partial = new Map(rows.map(r => [String(r.collector ?? ''), /^error_partial:(\d+)_of_(\d+)/.exec(String(r.status ?? ''))] as const))
   const failed = progressOf(rows, jobStatus).filter(p => p.status === 'failed').map(p => { const m = partial.get(p.source); return m ? `${p.source} (${m[1]} of ${m[2]} requests failed)` : p.note ? `${p.source} (${p.note})` : p.source })
   const search = rep.search ?? null
@@ -133,6 +149,13 @@ export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: 
   const hits = typeof search?.hits_unique_urls === 'number' ? search.hits_unique_urls : typeof search?.hits_raw === 'number' ? search.hits_raw : null
   const searchEmptyOk = attempted > 0 && ok === attempted && hits === 0   // a clean zero from TinyFish: clears TinyFish's own 'unavailable' row, no other source's
   const partial_sources = progressOf(rows, jobStatus).filter(p => p.status === 'partial').map(p => `${p.source} (${p.note})`)
+  // A finished discovery run that ended before it had done what it set out to do is partial, and says why in ordinary words. Only
+  // causes this code knows are shown: an unrecognised value in a saved report adds nothing and breaks nothing.
+  const cutShort = jobStatus === 'done' && rep.discover ? [
+    ...(typeof rep.discover.stop === 'string' && DISCOVER_STOP_WORDS[rep.discover.stop] ? [DISCOVER_STOP_WORDS[rep.discover.stop]] : []),
+    ...[...new Set(Array.isArray(rep.discover.cut_short) ? rep.discover.cut_short : [])].flatMap(c => typeof c === 'string' && DISCOVER_CUT_SHORT_WORDS[c] ? [DISCOVER_CUT_SHORT_WORDS[c]] : []),
+  ] : []
+  if (cutShort.length) partial_sources.push(`search:claude_discover (${cutShort.join('; ')})`)
   // The stop block's exact refusal reason (null when not recorded): a legacy budget_stopped row must render neutrally.
   const stop_refusal_reason = rep.stop?.spend_refusal_reason ?? null
   // #1435: a search that did not start because too little budget was left records what was left and the least a search needs.

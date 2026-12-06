@@ -16,7 +16,14 @@ import { SpendRefused } from '../llm/spend-guard.ts'
 
 export interface DiscoveryBudget { maxUsd: number; maxSearches?: number; maxFetches?: number; enrichLeads?: number; wantShown?: number }
 // pages: every URL the run's searches and page reads returned (the scan lane looks for LinkedIn posts among them).
-export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: number; searches: number; requests: number; passes: number; enriched: number; emailDropped: number; stop: string; model: string; note: string | null; accountingUncertain?: boolean; discoveryUncertain?: boolean; parse_counts?: ParseDropCounts }
+export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: number; searches: number; requests: number; passes: number; enriched: number; emailDropped: number; stop: string; model: string; note: string | null; accountingUncertain?: boolean; discoveryUncertain?: boolean; parse_counts?: ParseDropCounts; cut_short?: CutShort[] }
+// Each way a run ended before it had done what it set out to do, so a finished scan can say its result is partial and why
+// (lib/scan/progress.ts puts the words to these). A run that found what was asked for and ended on its own records none.
+//   second_pass_no_room / second_pass_refused: fewer leads shown than asked for, and the money left did not allow another search.
+//   search_cap_short: the search limit was reached with fewer leads shown than asked for.
+//   people_pass_no_room / people_pass_refused: leads lack a person or contact, and the money left did not allow looking them up.
+export const CUT_SHORT = ['second_pass_no_room', 'second_pass_refused', 'search_cap_short', 'people_pass_no_room', 'people_pass_refused'] as const
+export type CutShort = typeof CUT_SHORT[number]
 export interface DiscoveryDeps {
   apiKey: string
   fetch?: typeof fetch
@@ -144,8 +151,11 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   let passes = 1, note = first.note, accountingUncertain = judge?.usage.accountingUncertain === true
   // #2124: the paid discovery/enrich step (not the proof judge) may have been billed without a settleable cost - a distinct, terminal signal.
   let discoveryUncertain = false
+  const cutShort = new Set<CutShort>()
   // A second pass for different companies, when the first came up short and a pass of the same size still fits the budget.
-  if (!accountingUncertain && leads.filter(isShown).length < want && first.stop !== 'refusal' && first.stop !== 'search_cap' && first.usage.usd + PEOPLE_PASS_USD <= remaining()) {
+  const wantsSecond = !accountingUncertain && leads.filter(isShown).length < want && first.stop !== 'refusal' && first.stop !== 'search_cap'
+  if (wantsSecond && !(first.usage.usd + PEOPLE_PASS_USD <= remaining())) cutShort.add('second_pass_no_room')
+  if (wantsSecond && first.usage.usd + PEOPLE_PASS_USD <= remaining()) {
     try {
       const second = await discover({ ...sized, exclude: [...(input.exclude ?? []), ...first.leads.map(l => l.company)] }, api)
       add(second.usage)
@@ -163,6 +173,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       // #2124: a SpendRefused is thrown BEFORE the request is sent - nothing was dispatched or billed, so it is a clean refusal, not
       // accounting_uncertain. Only a genuine failure (a request that may have been billed) marks the attempt uncertain.
       if (!(e instanceof SpendRefused)) { accountingUncertain = true; discoveryUncertain = true }
+      else cutShort.add('second_pass_refused')
     }
   }
   // People, websites and published emails for the leads that lack them: the shown ones first, then the ones that wait for the person's
@@ -176,6 +187,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   // all of it could still start a full pass and settle past its reservation (now more likely, with leads in review included). The
   // number of leads the pass may take is what the money left can pay for at a lead's worst case.
   const maxLeads = Math.min(budget.enrichLeads ?? 12, Math.floor((remaining() + 1e-9) / PEOPLE_LEAD_USD))
+  if (!accountingUncertain && enrich && todo.length && maxLeads <= 0) cutShort.add('people_pass_no_room')
   if (!accountingUncertain && enrich && todo.length && maxLeads > 0) {
     try {
       const e = await enrich(todo, { offer: input.offer ?? null, maxLeads }, api)
@@ -200,12 +212,14 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       // #2124: a SpendRefused is thrown BEFORE the request is sent - nothing was dispatched or billed, so it is a clean refusal, not
       // accounting_uncertain. Only a genuine failure (a request that may have been billed) marks the attempt uncertain.
       if (!(e instanceof SpendRefused)) { accountingUncertain = true; discoveryUncertain = true }
+      else cutShort.add('people_pass_refused')
     }
   }
   if (judge) {
     add({ usd: judge.usage.usd, searches: 0, requests: judge.usage.requests })
     accountingUncertain ||= judge.usage.accountingUncertain === true
   }
-  return { pages, leads, ...(parseCounts ? { parse_counts: parseCounts } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes, enriched, emailDropped, stop: accountingUncertain ? 'accounting_uncertain' : stop, model, ...(discoveryUncertain ? { discoveryUncertain: true } : {}),
+  if (stop === 'search_cap' && leads.filter(isShown).length < want) cutShort.add('search_cap_short')
+  return { pages, leads, ...(cutShort.size ? { cut_short: CUT_SHORT.filter(c => cutShort.has(c)) } : {}), ...(parseCounts ? { parse_counts: parseCounts } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes, enriched, emailDropped, stop: accountingUncertain ? 'accounting_uncertain' : stop, model, ...(discoveryUncertain ? { discoveryUncertain: true } : {}),
     note: accountingUncertain ? 'Some research could not be accounted for. Earlier evidence is kept; the full spending reservation remains held.' : note, accountingUncertain }
 }
