@@ -104,6 +104,8 @@ test('a request with its own lower limit gets the smaller search budget and neve
   const told = (JSON.parse(saved.report) as { discover?: Record<string, unknown> }).discover
   assert.ok(told, 'the report has the discovery lane\'s account')
   assert.equal(told.budget, 'small')
+  // GetFoolish/dazl-qa#16: the report states the reason-age limit in force and how many leads each date rule touched
+  assert.deepEqual(told.reason_dates, { max_age_days: 365, stale: 0, date_uncertain: 0 })
   assert.equal(told.stop, 'end_turn')
   assert.equal(told.returned, 0)
   assert.equal(told.shown, 0)

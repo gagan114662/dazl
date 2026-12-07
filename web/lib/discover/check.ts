@@ -9,6 +9,7 @@ import { dateMentions } from '../scan/date-in-text.ts'
 import { eventDateBound } from '../scan/event-date-binding.ts'
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../scan/timing-proof.ts'
 import { atsDate, careersAtsDate } from './ats-dates.ts'
+import { dateRivals, reasonAgeDays, reasonMaxAgeDays, reasonStale } from './reason-dates.ts'
 
 // confirmed: the page text (as Claude's reader returned it, or as dazl fetched it) names the company.
 // listed: the page came back in the run's search results with the company in its title, but nobody could read its text.
@@ -18,7 +19,7 @@ import { atsDate, careersAtsDate } from './ats-dates.ts'
 export type ProofState = 'confirmed' | 'listed' | 'company_not_on_page' | 'unseen' | 'gone'
 // date_source distinguishes a date taken from an opened source from the search index's day for the page itself.
 // date_on_page records whether the exact calendar day was found in the proof page's text.
-export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable' }
+export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable' }
 // A lead is shown when its proof is confirmed or listed (launch brief, Step 3). Everything else about it only changes its label.
 // ...and something the run actually saw speaks of the SIGNAL, not just of the company (signal_seen, set by the checks below):
 //   - a page whose text was read: the words the run quoted as evidence are in that text, and in one place where they stand the page's
@@ -29,6 +30,9 @@ export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_r
 // A date is never support. The day the search index gives a page, and a day-of-month number found somewhere on a page, only label
 // the lead (date, date_source, date_on_page): a recently indexed directory profile, or a company page that happens to print the
 // year and a number, says nothing about the signal (#1571, review of #1575). Such a lead goes to the user's review.
+// GetFoolish/dazl-qa#16 (lib/discover/reason-dates.ts). reason_age_days: how many days old the lead's date is. reason_stale: that date was
+// older than the limit in force, or in the future, and was taken off the lead (date is null; reason_date keeps the day for the record).
+// date_certain false: the day is printed by the quote among two or more other dates, so it may be another item's; date_on_page is false.
 export const isShown = (l: CheckedLead): boolean => (l.proof === 'confirmed' || l.proof === 'listed') && l.signal_seen
 
 // A page stores punctuation and accented letters as entities ("it&#x27;s", "caf&eacute;"); a person reads the character, and so does a quote
@@ -275,6 +279,9 @@ function judge(lead: DiscoveredLead, body: string, by: 'reader' | 'dazl', page_a
   ).map(mention => mention.day))] : []
   const statedDay = hiring ? (posted.length === 1 ? posted[0] : null)
     : dayOnPage(lead.signal_date, body) && eventDateBound(lead.signal_date, body, lead.evidence_quote ?? '', lead.company).bound ? lead.signal_date : null
+  // A day printed by the quote on a listing (two or more other dates close by) may belong to a neighbouring item: it stays on the lead
+  // as an unconfirmed date. A posting's day is tied to its own "Posted" label above, so this is for the other signals.
+  const uncertain = !hiring && statedDay !== null && dateRivals(body, lead.evidence_quote, statedDay).conflict
   let day = statedDay
   if (!day && hiring && posted.length <= 1) day = relativeDay(body, now, true)
   if (!day && !hiring) {
@@ -292,7 +299,7 @@ function judge(lead: DiscoveredLead, body: string, by: 'reader' | 'dazl', page_a
     if (boundDays.size === 1) day = [...boundDays][0]
   }
   return { ...lead, ...(day ? { date: day, date_source: 'page' as const } : indexDate(page_age, now)), proof: named ? 'confirmed' : 'company_not_on_page', proof_read_by: by, page_age,
-    quote_on_page: said.length > 0, signal_seen: named && citedStatements.some(s => statesSignal(lead.signal, lead.company, s)), claim_lacks: nearest.missing, date_on_page: statedDay !== null }
+    quote_on_page: said.length > 0, signal_seen: named && citedStatements.some(s => statesSignal(lead.signal, lead.company, s)), claim_lacks: nearest.missing, date_on_page: statedDay !== null && !uncertain, ...(uncertain ? { date_certain: false as const } : {}) }
 }
 
 // For metered Discovery, the judge decides whether the cited text supports the claim. A refusal or unavailable judge leaves it held.
@@ -456,7 +463,9 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   const needDate = c.date_source !== 'page', needProfile = !!c.person && !c.linkedin_url
   // a day read from the text (relative, or stated) still leaves the typed markup to read: it is the page's own statement, and only it
   // can be proof (#2004)
-  if (!needDate && !needProfile && c.date_on_page) return c
+  // An uncertain date is decided on the text already read: it never starts a new read of the page for its markup.
+  const noMarkupRead = c.date_certain === false && html === null
+  if (!needDate && !needProfile && (c.date_on_page || noMarkupRead)) return c
   let out = c, fromBoard = false
   // A posting on Greenhouse, Lever, Workable, Ashby or BambooHR carries its day in the board's own API record, with the record's URL as
   // the source. That covers first_published, createdAt, published_on and the board listings; the page/JSON-LD path stays for
@@ -473,10 +482,10 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   }
   // The page's own typed markup names the day before any visible-date guess does (#2004): a date read from the text after this would
   // have to call itself printed, and a typed day is never printed.
-  if (!out.date_on_page && !fromBoard) {
+  if (!out.date_on_page && !fromBoard && !noMarkupRead) {
     const markup = await page(), hiring = isDiscoveryHiringLead(c), typed = markup ? structuredDay(markup, now, hiring, u) : null
     const own = typed !== null && (!hiring || datesThisPosting(typed, text(markup!), u)) ? typed : null
-    if (own) out = { ...out, date: own.day, date_source: 'page', date_on_page: true, date_on_page_field: own.field }
+    if (own) out = { ...out, date: own.day, date_source: 'page', date_on_page: true, date_on_page_field: own.field, ...(out.date_certain === false ? { date_certain: undefined } : {}) }
   }
   if (!needDate && !needProfile) return out
   if (needDate && out.date_source !== 'page' && u) {
@@ -504,8 +513,13 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
 }
 export async function checkLead(lead: DiscoveredLead, seen: SeenPage[] = [], fetchImpl: typeof fetch = fetch, timeoutMs = 12_000, now: Date = new Date(), ask?: AskSignal): Promise<CheckedLead> {
   const checked = await readLead(lead, seen, fetchImpl, timeoutMs, now, ask)
-  if (discoveryHiringDateProven(checked, INDEX_DATE_MAX_AGE_DAYS, now)) return checked
-  return { ...checked, date: null, date_source: null, date_on_page: false }
+  const dated = discoveryHiringDateProven(checked, INDEX_DATE_MAX_AGE_DAYS, now) ? checked : { ...checked, date: null, date_source: null, date_on_page: false }
+  // GetFoolish/dazl-qa#16: whatever dated the lead, a date older than the limit in force (or in the future) is not a reason to act now.
+  // It leaves the lead the way a date that failed its check does, and the lead says so (reason_stale) instead of keeping it silently.
+  const day = dated.date, age = reasonAgeDays(day, now)
+  if (day === null || age === null) return dated
+  if (!reasonStale(age, reasonMaxAgeDays(process.env))) return { ...dated, reason_age_days: age }
+  return { ...dated, date: null, date_source: null, date_on_page: false, date_on_page_field: null, date_proof: null, date_record_url: null, reason_age_days: age, reason_stale: true, reason_date: day }
 }
 
 async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeof fetch, timeoutMs: number, now: Date, ask?: AskSignal): Promise<CheckedLead> {
