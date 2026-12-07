@@ -111,7 +111,9 @@ test('network/status/usage uncertainty retains reservation, no retry or candidat
   }
 })
 
-test('an Anthropic request-limit rejection releases via the typed 429 callback; ambiguous 429s retain the hold, no retries', async () => {
+// GetFoolish/dazl-qa#36: the provider's own rate-limit answer (not processed, not billed) is now sent again up to 3 times before it ends
+// the call as before; a 429 that is not provably the provider's is still sent once only. `retry-after: 0` keeps the fixture from waiting.
+test('an Anthropic request-limit rejection is sent again 3 times, then releases via the typed 429 callback; ambiguous 429s retain the hold and are never sent again', async () => {
   for (const [body, requestId, expected] of [
     [{ type: 'error', error: { type: 'rate_limit_error', message: 'Rate limit exceeded' }, request_id: 'req_fixture' }, 'req_fixture', 'rejected:429'],
     [{ type: 'error', error: { type: 'rate_limit_error', message: 'Rate limit exceeded' }, request_id: 'req_fixture' }, '', 'uncertain'],
@@ -122,9 +124,9 @@ test('an Anthropic request-limit rejection releases via the typed 429 callback; 
     let n = 0
     await assert.rejects(runStreaming(key, prompt, () => hold(log), async () => {
       if (++n === 1) return Response.json({ input_tokens: counted })
-      return Response.json(body, { status: 429, headers: { 'request-id': requestId } })
+      return Response.json(body, { status: 429, headers: { 'request-id': requestId, 'retry-after': '0' } })
     }), code(expected === 'uncertain' ? 'request_uncertain' : 'rate_limited'))
-    assert.equal(n, 2)
+    assert.equal(n, expected === 'uncertain' ? 2 : 5)
     assert.deepEqual(log, [expected])
   }
 })

@@ -122,8 +122,9 @@ async function simulate({ mode = v3, trial = false, first5 = true, cap = '5', ov
       const sent=sequence.filter(s=>s==='native-send').length
       const held = db.prepare("SELECT reserve_usd FROM scan_spend_calls WHERE scan_job_id='job' AND status='reserved'").all()
       assert.deepEqual(held, [{ reserve_usd: claudeSearchEstimate(count,ordinary&&companyFirstTenant==='workspace'?'company_first':undefined).estimatedUsd }], 'durable search reserve exists at time of send')
-      if (rateLimited && sequence.filter(x => x === 'native-send').length === 1)
-        return Response.json({ type: 'error', error: { type: 'rate_limit_error', message: 'Rate limit exceeded' }, request_id: 'req_fixture' }, { status: 429, headers: { 'request-id': 'req_fixture' } })
+      // GetFoolish/dazl-qa#36: the first send and its 3 repeats are all refused (`retry-after: 0` keeps the fixture from waiting)
+      if (rateLimited && sequence.filter(x => x === 'native-send').length <= 4)
+        return Response.json({ type: 'error', error: { type: 'rate_limit_error', message: 'Rate limit exceeded' }, request_id: 'req_fixture' }, { status: 429, headers: { 'request-id': 'req_fixture', 'retry-after': '0' } })
       if(sent===2&&secondWave==='unknown')throw Error('fixture second call uncertain, no retry')
       if(sent===2&&secondWave)assert.equal(db.prepare("SELECT count(*) FROM scan_spend_calls WHERE kind='llm.anthropic.web_search' AND status='settled'").pluck().get(),1)
       if (leaseExpiresDuringSearch) {
@@ -467,17 +468,18 @@ test('post-send failure diagnostics distinguish response paths without releasing
   }
 })
 
-test('authenticated 429 stops this play, reverses all reservations and lets a separate play send once', async () => {
+test('authenticated 429, still refused after 3 more sends, stops this play, reverses all reservations and lets a separate play send once', async () => {
   const x = await simulate({ rateLimited: true })
   assert.deepEqual(x.end, { status: 'failed', error: 'provider_rate_limited' })
-  assert.deepEqual(x.sequence.slice(0, 4), ['native-count', 'native-send', 'native-count', 'native-send'])
+  assert.deepEqual(x.sequence.slice(0, 7), ['native-count', 'native-send', 'native-send', 'native-send', 'native-send', 'native-count', 'native-send'])
+  // one reservation for all four sends (the fixture also checks, at every send, that exactly one is held), given back in full
   assert.deepEqual(x.ledger, [{ status: 'settled', reason: null, reserve_usd: claudeSearchEstimate(count).estimatedUsd, actual_usd: 0 }])
   assert.deepEqual(x.jobSpend, { spend_reserved_usd: 0, spend_cap_reserved_usd: 0 })
   for (const row of x.pool as { reserved_usd: number; reported_usd: number }[]) {
     assert.equal(row.reserved_usd, 0)
     assert.equal(row.reported_usd, 0)
   }
-  assert.equal(x.sequence.filter(x => x === 'native-send').length, 2)
+  assert.equal(x.sequence.filter(x => x === 'native-send').length, 5)
 })
 
 

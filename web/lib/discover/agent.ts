@@ -11,6 +11,7 @@ import { intentSearchPlan } from './intent-search-plan.ts'
 import { DISCOVERY_SONNET_MODEL, DISCOVERY_SONNET_PRICE as PRICE } from './pricing.ts'
 import { configuredSearchAllowance, createSearchBudget, searchAllowance, type SearchBudget } from './search-budget.ts'
 import { parseDropCounts, missingParserField, type ParseDropCounts } from './parse-drop-counts.ts'
+import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
 
 export const DISCOVER_MODEL = process.env.DAZL_DISCOVER_MODEL?.trim() || DISCOVERY_SONNET_MODEL
 const MAX_SEARCHES = process.env.DAZL_DISCOVER_SEARCHES
@@ -156,12 +157,15 @@ export function userMessage(input: DiscoverInput, today: string, max: number): s
     `Return up to ${max} leads.`].filter(Boolean).join('\n')
 }
 
-export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget }): Promise<DiscoverResult> {
+export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget; retry?: ProviderRetryOptions }): Promise<DiscoverResult> {
   const max = Math.min(Math.max(input.maxLeads ?? 10, 1), 20)
   if (DISCOVER_MODEL !== 'claude-sonnet-5-5') throw new Error('Discovery requires the supported Sonnet cost policy')
   const allowance = Math.min(searchAllowance(input.maxSearches), configuredSearchAllowance(MAX_SEARCHES))
   const searches = deps.searchBudget ?? createSearchBudget(allowance)
-  const client = new Anthropic({ apiKey: deps.apiKey, fetch: deps.fetch, maxRetries: 0 })
+  // GetFoolish/dazl-qa#36: a rate-limit (429) or overloaded (529) answer the provider did not process is waited out and sent again,
+  // inside the one request below: the turn's search allowance and the run's spending reservation are made once, before it, and
+  // cover whichever send is answered. The SDK's own retries stay off: they would also resend a 500 or a timeout, which may have been billed.
+  const client = new Anthropic({ apiKey: deps.apiKey, fetch: retryingProviderFetch(deps.fetch, deps.retry), maxRetries: 0 })
   const today = (input.today ?? new Date()).toISOString().slice(0, 10)
   const user = userMessage(input, today, max)
   const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: user }]

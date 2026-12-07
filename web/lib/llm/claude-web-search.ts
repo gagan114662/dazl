@@ -14,6 +14,7 @@ const MAX_STREAM_BYTES = 4 * 1024 * 1024
 const MESSAGE = 'https://api.anthropic.com/v1/messages'
 const MAX_PROMPT_BYTES = 24_000
 import { count, obj, arr, projectedObject, projectedCount, projectedEnum } from './claude-response-shape.ts'
+import { sendWithProviderRetry, type ProviderRetryOptions } from './provider-retry.ts'
 export interface ClaudeSearchUsage {
   inputTokens: number; outputTokens: number; cacheReadTokens: number
   cacheWrite5mTokens: number; cacheWrite1hTokens: number; searches: number; usd: number
@@ -238,11 +239,13 @@ export interface ClaudeSearchResult {
 }
 
 // A caller supplies one reservation spanning every applicable scan/account cap. A reservation failure means zero paid sends.
-// Once sent, any unknown billing keeps the hold and returns no candidate URLs. Neither transport nor response starts a second request.
+// Once sent, any unknown billing keeps the hold and returns no candidate URLs. A transport failure or an unknown answer never starts a
+// second request. GetFoolish/dazl-qa#36: only the provider's own 429 / 529 refusal (not processed, not billed) is waited out and the
+// same request sent again, up to 3 times, under the same single reservation and inside the same overall time limit.
 export async function runClaudeWebSearch(
   apiKey: string, prompt: string,
   reserve: (estimate: ClaudeSearchEstimate) => Promise<ClaudeSearchHold | null> | ClaudeSearchHold | null,
-  fetchImpl: typeof fetch = fetch, policy?: 'company_first',
+  fetchImpl: typeof fetch = fetch, policy?: 'company_first', retry: ProviderRetryOptions = {},
 ): Promise<ClaudeSearchResult> {
   if (!apiKey.trim() || !prompt.trim() || Buffer.byteLength(prompt) > MAX_PROMPT_BYTES) throw new ClaudeSearchError('invalid_input')
   const headers = { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
@@ -275,11 +278,12 @@ export async function runClaudeWebSearch(
   const signal = AbortSignal.any([stall.signal, AbortSignal.timeout(CLAUDE_SEARCH_TIMEOUT_MS)])
   alive()
   try {
-    r = await fetchImpl(MESSAGE, {
-      // The estimate/parser only support standard rates; the API default can select legacy Priority.
-      method: 'POST', headers, body: JSON.stringify({ ...countPayload, tools, max_tokens: CLAUDE_SEARCH_MAX_OUTPUT, service_tier: 'standard_only', stream: true }),
-      signal, redirect: 'error',
-    })
+    // The estimate/parser only support standard rates; the API default can select legacy Priority.
+    const body = JSON.stringify({ ...countPayload, tools, max_tokens: CLAUDE_SEARCH_MAX_OUTPUT, service_tier: 'standard_only', stream: true })
+    // The stall window counts silence from the provider, not the wait before sending again: it is paused for that wait and restarted
+    // for the next send. The overall limit (`signal`) keeps running through every wait.
+    r = await sendWithProviderRetry(() => fetchImpl(MESSAGE, { method: 'POST', headers, body, signal, redirect: 'error' }), signal,
+      { ...retry, onWait: phase => { if (phase === 'start') clearTimeout(stallTimer); else alive(); retry.onWait?.(phase) } })
   } catch {
     clearTimeout(stallTimer)
     await hold.uncertain()
