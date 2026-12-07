@@ -103,13 +103,16 @@ export function engineLead(raw: unknown): CheckedLead | null {
   if (checks && !('unconfirmed_requirements' in o)) lacks.push('the conditions in the request (not assessed)')
   const evidence_url = cited?.url ?? web(fit?.url) ?? personUrl
   if (!evidence_url) return null
-  const confirmed = hasReason && lacks.length === 0
+  // 'hot' is the engine's own word for a lead whose reason its reviewer judged recent, real and bearing on the need. A reason that
+  // is on its page but was not graded that way is evidence, not a reason to make contact now: such a lead waits for review.
+  const hot = o.grade === 'hot'
+  const confirmed = hasReason && hot && lacks.length === 0
   const date = hasReason ? day(checked?.date_iso) ?? day(reason?.date) ?? day(reason?.date_text) : null
   const printed = !!date && checked?.date_printed === true && checked?.date_certain !== false
   const ok = (k: string) => obj(checks?.[k])?.ok === true
   const complete = checks ? ok('email') && ok('phone') && ok('profile') : strings(o.missing).length === 0
   const whyFit = text(o.why_fit)
-  const why = [whyFit, lacks.length ? `Not confirmed: ${lacks.join('; ')}.` : null, hasReason ? null : 'No dated reason was confirmed for this organisation.'].filter(Boolean).join(' ')
+  const why = [whyFit, lacks.length ? `Not confirmed: ${lacks.join('; ')}.` : null, !hasReason ? 'No dated reason was confirmed for this organisation.' : hot ? null : 'The reason was not graded as a recent reason to make contact.'].filter(Boolean).join(' ')
   const person = text(p ? p.name : o.person)
   return {
     company: company.slice(0, 150), domain: text(o.organisation_domain)?.toLowerCase() ?? null,
@@ -119,7 +122,7 @@ export function engineLead(raw: unknown): CheckedLead | null {
     // Not carried yet: the engine's profile, email and phone. It gives no page that prints them, and this product only shows a
     // contact detail with the page it came from. An address the engine only guessed is never one.
     linkedin_url: null, email: null, email_source_url: null,
-    confidence: !confirmed ? 'low' : o.grade === 'hot' && complete ? 'high' : 'medium',
+    confidence: !confirmed ? 'low' : complete ? 'high' : 'medium',
     why: why.slice(0, 600),
     proof: hasReason ? 'confirmed' : 'unseen', proof_read_by: hasReason ? 'dazl' : null, quote_on_page: hasReason, signal_seen: confirmed, claim_lacks: lacks,
     date_on_page: printed, page_age: null, date, date_source: date ? 'page' : null,
@@ -133,10 +136,15 @@ export async function runLeadEngine(client: LeadEngineClient, opts: EngineRunOpt
   let id = opts.searchId ?? null
   const tryStop = async (): Promise<boolean> => { if (!id) return false; try { requests++; await client.stop(id); return true } catch { return false } }
   if (!id) {
-    try { requests++; id = await client.start({ customer: opts.customer, request: opts.request, want: opts.want, idempotencyKey: opts.idempotencyKey }) }
-    catch (e) {
-      const status = statusOf(e)
-      throw new LeadEngineFailure('start', status, !(status !== undefined && status >= 400 && status < 500))
+    // A start whose answer never arrived may have started a search nobody knows the id of. It is asked once more: the idempotency
+    // key makes the engine return that search rather than start another.
+    for (let attempt = 1; !id; attempt++) {
+      try { requests++; id = await client.start({ customer: opts.customer, request: opts.request, want: opts.want, idempotencyKey: opts.idempotencyKey }) }
+      catch (e) {
+        const status = statusOf(e)
+        if (status === undefined && attempt === 1) continue
+        throw new LeadEngineFailure('start', status, !(status !== undefined && status >= 400 && status < 500))
+      }
     }
     // A search nobody recorded could be started a second time by a retry: it is stopped rather than left running unrecorded.
     try { await opts.onStarted(id) } catch (e) { await tryStop(); throw e }
@@ -153,7 +161,8 @@ export async function runLeadEngine(client: LeadEngineClient, opts: EngineRunOpt
     catch (e) {
       const status = statusOf(e)
       const refused = status === 401 || status === 403 || status === 404
-      if (refused || ++misses >= MAX_MISSES) {
+      // Past the deadline there is no time left to wait a failing engine out.
+      if (refused || ++misses >= MAX_MISSES || now() >= opts.deadlineAt) {
         if (!refused) await tryStop()
         throw new LeadEngineFailure('view', status, true)
       }
