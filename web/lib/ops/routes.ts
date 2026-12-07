@@ -28,6 +28,7 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/gmail/disconnect',
   '/api/growth/funnel',
   '/api/health',
+  '/api/health/deep',
   '/api/health/live',
   '/api/health/ready',
   '/api/health/scheduler',
