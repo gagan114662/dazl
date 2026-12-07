@@ -485,7 +485,9 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   // have to call itself printed, and a typed day is never printed.
   if (!out.date_on_page && !fromBoard && !noMarkupRead) {
     const markup = await page(), hiring = isDiscoveryHiringLead(c), typed = markup ? structuredDay(markup, now, hiring, u) : null
-    const own = typed !== null && (!hiring || datesThisPosting(typed, text(markup!), u)) ? typed : null
+    // An uncertain date came off a listing, where the page's markup carries every item's node and the first is not this lead's: there
+    // only a node that names this very page confirms the day (GetFoolish/dazl-qa#16 review).
+    const own = typed !== null && (!hiring || datesThisPosting(typed, text(markup!), u)) && (out.date_certain !== false || typed.names_page === true) ? typed : null
     if (own) out = { ...out, date: own.day, date_source: 'page', date_on_page: true, date_on_page_field: own.field, ...(out.date_certain === false ? { date_certain: undefined } : {}) }
   }
   if (!needDate && !needProfile) return out

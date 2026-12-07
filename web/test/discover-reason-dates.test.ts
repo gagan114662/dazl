@@ -268,3 +268,27 @@ test('one limit: in the browser the lead carries it, and the default wording is 
     for (const bad of [0, -3, 1.5, Number.NaN]) assert.equal(reasonLimitDays(bad), 365)
   })
 })
+
+// ---- review of the branch (GetFoolish/dazl-qa#16): the page's typed markup on a listing, and what the card says of a dropped date ----
+const htmlFetch = (html: string): typeof fetch => async () => new Response(html, { status: 200, headers: { 'content-type': 'text/html' } })
+const ld = (nodes: unknown) => `<script type="application/ld+json">${JSON.stringify(nodes)}</script>`
+
+test('proof check: on a listing dazl read itself, another item\'s typed datePublished never confirms or replaces the uncertain date', async () => {
+  const l = lead({ evidence_url: 'https://news.example/news' })
+  const html = `<html><head>${ld([
+    { '@type': 'BlogPosting', headline: 'Brindle Works wins an award', datePublished: '2026-11-03', url: 'https://news.example/news/brindle-works' },
+    { '@type': 'BlogPosting', headline: 'Larkmoor Dental', datePublished: '2026-10-14', url: 'https://news.example/news/larkmoor-dental' },
+    { '@type': 'BlogPosting', headline: 'Osprey Freight', datePublished: '2026-09-28', url: 'https://news.example/news/osprey-freight' },
+  ])}</head><body><h1>Latest news</h1><p>Posted 3 November 2026</p><p>Brindle Works wins an award.</p><p>On 14 October 2026 ${QUOTE}</p><p>Posted 28 September 2026</p><p>Osprey Freight names a finance chief.</p></body></html>`
+  const c = await checkLead(l, [], htmlFetch(html), 12_000, NOW)
+  assert.equal(isShown(c), true)
+  assert.deepEqual([c.date, c.date_source, c.date_on_page, c.date_certain], [OWN, 'page', false, false], 'the first item\'s day (3 November) is not this lead\'s')
+  assert.deepEqual([discoveredLead(c, 0).date_status, discoveredLead(c, 0).event_date_proof], ['unverified', null])
+})
+
+test('proof check: an uncertain date is confirmed by typed markup that names this very page', async () => {
+  const l = lead()
+  const html = `<html><head>${ld({ '@type': 'NewsArticle', headline: 'Larkmoor Dental', datePublished: '2026-10-14', url: l.evidence_url })}</head><body><p>Published 15 October 2026. Updated 16 October 2026.</p><p>On 14 October 2026 ${QUOTE}</p></body></html>`
+  const c = await checkLead(l, [], htmlFetch(html), 12_000, NOW)
+  assert.deepEqual([c.date, c.date_on_page, c.date_on_page_field, c.date_certain], [OWN, true, 'NewsArticle.datePublished', undefined])
+})
