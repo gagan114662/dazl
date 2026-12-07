@@ -9,7 +9,7 @@ import { dateMentions } from '../scan/date-in-text.ts'
 import { eventDateBound } from '../scan/event-date-binding.ts'
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../scan/timing-proof.ts'
 import { atsDate, careersAtsDate } from './ats-dates.ts'
-import { dateRivals, reasonAgeDays, reasonMaxAgeDays, reasonStale } from './reason-dates.ts'
+import { dateRivals, reasonAgeDays, reasonLimitDays, reasonStale } from './reason-dates.ts'
 
 // confirmed: the page text (as Claude's reader returned it, or as dazl fetched it) names the company.
 // listed: the page came back in the run's search results with the company in its title, but nobody could read its text.
@@ -170,12 +170,11 @@ export function pageAgeDay(age: string | null | undefined, now: Date = new Date(
   const t = Date.parse(a)
   return Number.isNaN(t) || t > now.getTime() + 86_400_000 ? null : new Date(t).toISOString().slice(0, 10)
 }
-export const INDEX_DATE_MAX_AGE_DAYS = 365
 const indexDate = (page_age: string | null, now: Date): Pick<CheckedLead, 'date' | 'date_source'> => {
   const d = pageAgeDay(page_age, now)
   // #1571: a search index dates a page by when it first saw it. For a long-lived page (a company's own site) that day can be years before
   // what the page says now, so an index day older than a year is not shown as the signal's date; the lead reads as missing a date instead.
-  const stale = !!d && now.getTime() - Date.parse(`${d}T00:00:00Z`) > INDEX_DATE_MAX_AGE_DAYS * 86_400_000
+  const stale = !!d && now.getTime() - Date.parse(`${d}T00:00:00Z`) > reasonLimitDays() * 86_400_000
   return d && !stale ? { date: d, date_source: 'index' } : { date: null, date_source: null }
 }
 
@@ -264,7 +263,7 @@ export function relativeDay(body: string, now: Date, hiringOnly = false): string
   }
   if (days.size !== 1) return null
   const [d] = [...days]
-  return d > 365 ? null : new Date(now.getTime() - d * 86_400_000).toISOString().slice(0, 10)
+  return d > reasonLimitDays() ? null : new Date(now.getTime() - d * 86_400_000).toISOString().slice(0, 10)
 }
 function judge(lead: DiscoveredLead, body: string, by: 'reader' | 'dazl', page_age: string | null, now: Date): CheckedLead {
   if (pageIsGone(body)) return { ...lead, ...indexDate(page_age, now), proof: 'gone', proof_read_by: by, page_age, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false }
@@ -280,7 +279,9 @@ function judge(lead: DiscoveredLead, body: string, by: 'reader' | 'dazl', page_a
   const statedDay = hiring ? (posted.length === 1 ? posted[0] : null)
     : dayOnPage(lead.signal_date, body) && eventDateBound(lead.signal_date, body, lead.evidence_quote ?? '', lead.company).bound ? lead.signal_date : null
   // A day printed by the quote on a listing (two or more other dates close by) may belong to a neighbouring item: it stays on the lead
-  // as an unconfirmed date. A posting's day is tied to its own "Posted" label above, so this is for the other signals.
+  // as an unconfirmed date. Not for a hiring lead (decided with the coordinator, GetFoolish/dazl-qa#16): a posting's day is tied to its
+  // own "Posted" label above or to the board's record, and a posting normally prints a closing date and a start date beside it, so
+  // the rule would unconfirm genuine posting days.
   const uncertain = !hiring && statedDay !== null && dateRivals(body, lead.evidence_quote, statedDay).conflict
   let day = statedDay
   if (!day && hiring && posted.length <= 1) day = relativeDay(body, now, true)
@@ -408,7 +409,7 @@ export function embeddedDay(html: string, now: Date, hiringOnly = false): string
   const day = typed ?? bare ?? meta
   if (!day) return null
   const t = Date.parse(`${day}T00:00:00Z`)
-  return Number.isFinite(t) && t <= now.getTime() + 86_400_000 && now.getTime() - t <= INDEX_DATE_MAX_AGE_DAYS * 86_400_000 ? day : null
+  return Number.isFinite(t) && t <= now.getTime() + 86_400_000 && now.getTime() - t <= reasonLimitDays() * 86_400_000 ? day : null
 }
 // A posting on Greenhouse, Lever or Ashby prints no date in its page. The board publishes the same posting as a record that carries
 // the day it was first published; that record is the proof page's own data, read from the board itself (no third party). Staging
@@ -416,7 +417,7 @@ export function embeddedDay(html: string, now: Date, hiringOnly = false): string
 function validDay(t: number, now: Date): string | null {
   if (!Number.isFinite(t)) return null
   const age = Math.floor(now.getTime() / 86_400_000) - Math.floor(t / 86_400_000)
-  return age < 0 || age > INDEX_DATE_MAX_AGE_DAYS ? null : new Date(t).toISOString().slice(0, 10)
+  return age < 0 || age > reasonLimitDays() ? null : new Date(t).toISOString().slice(0, 10)
 }
 export function postingRecord(u: URL): { url: string; day: (j: unknown) => unknown } | null {
   const h = u.hostname.toLowerCase(), seg = u.pathname.split('/').filter(Boolean)
@@ -501,7 +502,7 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
     // Only a hiring signal is dated this way, and only when the page prints that posting's title (careersAtsDate): a funding or expansion
     // page that happens to embed a vacancy never borrows the vacancy's day.
     const claim = [c.signal, c.evidence_quote ?? ''].join(' ')
-    const embedded = isDiscoveryHiringLead(c) ? await careersAtsDate(raw, u, fetchImpl, now, INDEX_DATE_MAX_AGE_DAYS, timeoutMs, claim) : null
+    const embedded = isDiscoveryHiringLead(c) ? await careersAtsDate(raw, u, fetchImpl, now, reasonLimitDays(), timeoutMs, claim) : null
     if (embedded) out = { ...out, date: embedded.date, date_source: 'page', date_proof: 'ats_structured', date_record_url: embedded.sourceUrl }
     else {
       const day = embeddedDay(raw, now, isDiscoveryHiringLead(c))
@@ -513,12 +514,12 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
 }
 export async function checkLead(lead: DiscoveredLead, seen: SeenPage[] = [], fetchImpl: typeof fetch = fetch, timeoutMs = 12_000, now: Date = new Date(), ask?: AskSignal): Promise<CheckedLead> {
   const checked = await readLead(lead, seen, fetchImpl, timeoutMs, now, ask)
-  const dated = discoveryHiringDateProven(checked, INDEX_DATE_MAX_AGE_DAYS, now) ? checked : { ...checked, date: null, date_source: null, date_on_page: false }
+  const dated = discoveryHiringDateProven(checked, reasonLimitDays(), now) ? checked : { ...checked, date: null, date_source: null, date_on_page: false }
   // GetFoolish/dazl-qa#16: whatever dated the lead, a date older than the limit in force (or in the future) is not a reason to act now.
   // It leaves the lead the way a date that failed its check does, and the lead says so (reason_stale) instead of keeping it silently.
   const day = dated.date, age = reasonAgeDays(day, now)
   if (day === null || age === null) return dated
-  if (!reasonStale(age, reasonMaxAgeDays(process.env))) return { ...dated, reason_age_days: age }
+  if (!reasonStale(age, reasonLimitDays())) return { ...dated, reason_age_days: age }
   return { ...dated, date: null, date_source: null, date_on_page: false, date_on_page_field: null, date_proof: null, date_record_url: null, reason_age_days: age, reason_stale: true, reason_date: day }
 }
 

@@ -4,6 +4,7 @@ import { deliverabilityBlocked } from '../outreach/contact-route.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
 import { hasDiscoveryEventDate } from './timing.ts'
+import { REASON_MAX_AGE_DAYS_DEFAULT, reasonLimitDays } from './reason-dates.ts'
 // What a lead from the Claude discovery lane says about itself on its card: how sure dazl is, and plainly what is missing
 // (launch brief, Step 3: a missing date, person or website lowers confidence and is said; it never hides the lead).
 export interface DiscoverCardLead {
@@ -122,16 +123,17 @@ export function emailOnCompanySite(email: string, sourceUrl: string | null | und
   try { const u = new URL(sourceUrl ?? ''); return (u.protocol === 'https:' || u.protocol === 'http:') && under(bare(u.hostname)) } catch { return false }
 }
 // A signal older than this is history, not a reason to write now: the lead keeps its card and its proof, and it is not ready (#1578).
-export const SIGNAL_MAX_AGE_DAYS = 365
-export const signalStale = (eventDate: string | null | undefined, now: Date = new Date()): boolean => {
+// The age is the one reason-age limit (lib/discover/reason-dates.ts reasonLimitDays): the server's setting, or in the browser the value
+// the lead carries.
+export const signalStale = (eventDate: string | null | undefined, now: Date = new Date(), maxAgeDays: number = reasonLimitDays()): boolean => {
   const t = Date.parse(`${(eventDate ?? '').slice(0, 10)}T00:00:00Z`)
-  // whole calendar days (UTC), so a signal dated exactly 365 days ago is still usable all through that day
-  return Number.isFinite(t) && Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - t > SIGNAL_MAX_AGE_DAYS * 86_400_000
+  // whole calendar days (UTC), so a signal dated exactly the limit ago is still usable all through that day
+  return Number.isFinite(t) && Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - t > maxAgeDays * 86_400_000
 }
 // What holds a discovery lead whatever its contact: rejected, a required check, an unconfirmed proof page, no date, a signal more than
 // a year old, not graded a fit.
 // One list, read by Approve (email) and by the LinkedIn route below.
-type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null }
+type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null }
 export function discoverProofHold(l: ProofLead, now: Date = new Date()): string | null {
   if (l.quarantined_at) return 'Rejected. Undo to use it again.'
   if (l.gate_held) return 'A required check has not passed. Research only.'
@@ -144,7 +146,8 @@ export function discoverProofHold(l: ProofLead, now: Date = new Date()): string 
   if (l.review_reason) return 'dazl could not confirm this lead\'s proof page. Check the source under Needs your review first.'
   if (!l.event_date) return 'The signal has no date, so its timing is unknown. Open the proof to check it.'
   if (!hasDiscoveryEventDate(l)) return 'The event date is unconfirmed. Research only.'
-  if (signalStale(l.event_date, now)) return 'The signal is more than a year old. It stays here as background; it is not a reason to write now.'
+  const limit = reasonLimitDays(l.reason_max_age_days)
+  if (signalStale(l.event_date, now, limit)) return `The signal is more than ${limit === REASON_MAX_AGE_DAYS_DEFAULT ? 'a year' : `${limit} days`} old. It stays here as background; it is not a reason to write now.`
   if (l.fit === 0 && l.intent === null) return 'Graded as not a fit for your profile.'
   return null
 }

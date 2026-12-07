@@ -6,8 +6,10 @@
 // Stubbed pages only; companies are INVENTED. No network, no model, no key, no credits.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { DATE_RIVAL_WINDOW, REASON_MAX_AGE_DAYS_DEFAULT, dateRivals, reasonAgeDays, reasonDateCounts, reasonMaxAgeDays, reasonStale, reasonStaleNote } from '../lib/discover/reason-dates.ts'
-import { checkLead, isShown, type CheckedLead } from '../lib/discover/check.ts'
+import { DATE_RIVAL_WINDOW, REASON_MAX_AGE_DAYS_DEFAULT, dateRivals, reasonAgeDays, reasonDateCounts, reasonLimitDays, reasonMaxAgeDays, reasonStale, reasonStaleNote } from '../lib/discover/reason-dates.ts'
+import { checkLead, embeddedDay, isShown, relativeDay, type CheckedLead } from '../lib/discover/check.ts'
+import { discoverProofHold, signalStale } from '../lib/discover/card.ts'
+import { dayOf } from '../lib/discover/ats-dates.ts'
 import { runDiscovery } from '../lib/discover/run.ts'
 import { discoveredLead } from '../lib/scan/runner.ts'
 import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
@@ -202,4 +204,67 @@ test('a whole run: the stale reason comes back undated and named, the fresh one 
   assert.deepEqual([by('Brindle Works').date, by('Brindle Works').reason_age_days, by('Brindle Works').reason_stale], [fresh.signal_date, 30, undefined])
   assert.deepEqual([by('Larkmoor Dental').date, by('Larkmoor Dental').reason_age_days, by('Larkmoor Dental').reason_stale], [null, 400, true])
   assert.deepEqual(reasonDateCounts(run.leads, reasonMaxAgeDays(process.env)), { max_age_days: 365, stale: 1, date_uncertain: 0 })
+})
+
+// ---- one limit, everywhere a reason's age is judged or displayed ----
+async function withLimit<T>(value: string | undefined, run: () => T | Promise<T>): Promise<T> {
+  const before = process.env.DAZL_REASON_MAX_AGE_DAYS
+  if (value === undefined) delete process.env.DAZL_REASON_MAX_AGE_DAYS
+  else process.env.DAZL_REASON_MAX_AGE_DAYS = value
+  try { return await run() } finally {
+    if (before === undefined) delete process.env.DAZL_REASON_MAX_AGE_DAYS
+    else process.env.DAZL_REASON_MAX_AGE_DAYS = before
+  }
+}
+// Every place that judges the age of a date `days` old: is it refused (too old) there?
+async function refusedEverywhere(days: number): Promise<Record<string, boolean>> {
+  const day = dayBefore(days)
+  const printed = await check(lead({ signal_date: day }), `On ${day} ${QUOTE}`)
+  const l = lead({ signal_date: null })
+  const indexed = await checkLead(l, [{ url: l.evidence_url, title: l.company, page_age: day, text: QUOTE }], noNetwork, 12_000, NOW)
+  const stored = { event_date: day, event_date_proof: 'page_bound', signal: 'opening a second clinic' }
+  return {
+    'the proof check, a printed day': printed.date === null && printed.reason_stale === true,
+    'the proof check, the search index day': indexed.date === null,
+    'a typed datePublished': embeddedDay(`<script type="application/ld+json">{"@type":"Article","datePublished":"${day}"}</script>`, NOW) === null,
+    'a "posted N days ago" label': relativeDay(`Posted ${days} days ago`, NOW) === null,
+    'a job board record': dayOf(day, NOW) === null,
+    'the card rule': signalStale(day, NOW),
+    'the card hold': /It stays here as background/.test(discoverProofHold(stored as never, NOW) ?? ''),
+    'the stored note': /^reason_stale: /.test(discoveredLead(printed, 0).timing_note ?? ''),
+  }
+}
+const all = (o: Record<string, boolean>, want: boolean) => assert.deepEqual(o, Object.fromEntries(Object.keys(o).map(k => [k, want])))
+
+test('one limit: set to 30, a 40-day-old reason is stale everywhere it is judged or displayed', async () => {
+  all(await withLimit(undefined, () => refusedEverywhere(40)), false)
+  all(await withLimit('30', () => refusedEverywhere(40)), true)
+  await withLimit('30', () => {
+    assert.equal(reasonLimitDays(), 30)
+    assert.match(discoverProofHold({ event_date: dayBefore(40), event_date_proof: 'page_bound', signal: 'opening a second clinic' } as never, NOW) ?? '', /^The signal is more than 30 days old\./)
+  })
+})
+
+test('one limit: set to 730, a 400-day-old reason is accepted everywhere', async () => {
+  all(await withLimit(undefined, () => refusedEverywhere(400)), true)
+  all(await withLimit('730', () => refusedEverywhere(400)), false)
+  await withLimit('730', async () => {
+    const day = dayBefore(400)
+    const c = await check(lead({ signal_date: day }), `On ${day} ${QUOTE}`)
+    assert.deepEqual([c.date, c.date_on_page, c.reason_age_days, c.reason_stale], [day, true, 400, undefined])
+    assert.deepEqual([discoveredLead(c, 0).date_status, discoveredLead(c, 0).event_date_proof], ['verified', 'page_bound'])
+    assert.deepEqual(reasonDateCounts([c], reasonLimitDays()), { max_age_days: 730, stale: 0, date_uncertain: 0 })
+  })
+})
+
+test('one limit: in the browser the lead carries it, and the default wording is unchanged', async () => {
+  const stored = (days: number, carried?: number) => ({ event_date: dayBefore(days), event_date_proof: 'page_bound', signal: 'opening a second clinic', ...(carried ? { reason_max_age_days: carried } : {}) }) as never
+  await withLimit(undefined, () => {   // no server setting to read, as in the browser
+    assert.equal(reasonLimitDays(30), 30)
+    assert.match(discoverProofHold(stored(40, 30), NOW) ?? '', /^The signal is more than 30 days old\./)
+    assert.equal(discoverProofHold(stored(400, 730), NOW), null)
+    assert.equal(discoverProofHold(stored(40), NOW), null)
+    assert.match(discoverProofHold(stored(400), NOW) ?? '', /^The signal is more than a year old\./)
+    for (const bad of [0, -3, 1.5, Number.NaN]) assert.equal(reasonLimitDays(bad), 365)
+  })
 })

@@ -47,6 +47,15 @@ export function reasonAgeDays(dateText: string | null | undefined, today: Date):
   return times.length ? Math.round((now - Math.min(...times)) / DAY_MS) : null
 }
 
+// THE limit, for every place that judges or shows the age of a reason (the proof check, the dated sources it reads, the card's hold,
+// outreach's currentness check, the run report). On the server it is the setting. Code that runs in the browser cannot read the
+// server's settings: there the lead itself carries the limit (reason_max_age_days, put on each lead by GET /api/leads) and passes it
+// here. Nothing else keeps a number of its own.
+export function reasonLimitDays(carried?: number | null): number {
+  if (typeof carried === 'number' && Number.isInteger(carried) && carried > 0) return carried
+  return reasonMaxAgeDays(typeof process === 'undefined' ? {} : process.env)
+}
+
 // Stale: older than the limit, or dated more than a day ahead (a wrong date). No date is not a stale date.
 export const reasonStale = (ageDays: number | null, maxAgeDays: number): boolean =>
   ageDays !== null && (ageDays > maxAgeDays || ageDays < -REASON_FUTURE_SLACK_DAYS)
