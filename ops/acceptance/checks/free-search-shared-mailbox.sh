@@ -7,7 +7,7 @@
 set -euo pipefail
 live=$(curl -fsS --max-time 30 "$BASE_URL/api/health" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.commit||j.sha||j.build?.commit||"")})')
 [ "$live" = "$SHA" ] || { echo "live commit is ${live:-unknown}, expected $SHA"; exit 1; }
-has() { git show "$SHA:$1" 2>/dev/null | grep -q -- "$2" || { echo "$1 in $SHA lacks: $2"; exit 1; }; }
+has() { git grep -q -F -e "$2" "$SHA" -- "$1" 2>/dev/null || { echo "$1 in $SHA lacks: $2"; exit 1; }; }
 has web/lib/billing/trial-budget.ts "companyDomainUsed"
 has web/lib/billing/trial-budget.ts "DAZL_TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY"
 has web/test/trial-shared-mailbox-domain.test.ts "sapo.pt"
