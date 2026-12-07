@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
 const dir = fileURLToPath(new URL('../workflows/', import.meta.url))
-const workflows = readdirSync(dir).filter(f => f.endsWith('.yml')).map(f => ({ file: f, text: readFileSync(path.join(dir, f), 'utf8') }))
+const workflows = readdirSync(dir).filter(f => /\.ya?ml$/.test(f)).map(f => ({ file: f, text: readFileSync(path.join(dir, f), 'utf8') }))
 // Every job of every workflow, as { file, name, body, steps }.
 const jobs = workflows.flatMap(({ file, text }) => {
   const at = text.search(/^jobs:\n/m)
@@ -65,7 +65,7 @@ test('the open step first removes what an older run left behind', () => {
     const open = job.steps[indexOf(job, /authorize-security-group-ingress/, 'open step')]
     const sweep = open.indexOf('revoke-security-group-ingress')
     assert.ok(sweep >= 0 && sweep < open.indexOf('authorize-security-group-ingress'), 'leftovers go before the new rule')
-    assert.ok(open.includes("starts_with(Description || '', '$MARK')"), 'only rules carrying this workflow\'s prefix')
+    assert.ok(open.includes("starts_with(Description || '', '$MARK') && CidrIpv4 != null"), 'only rules carrying this workflow\'s prefix')
     assert.ok(open.includes('[ "$old" -le "$RUN_ID" ]'), 'only rules from this run id or older')
   }
 })
@@ -76,7 +76,7 @@ test('closing always runs, after the last SSH command, and removes only this run
     const lastSsh = job.steps.length - 1 - [...job.steps].reverse().findIndex(s => /^ {8}run: .*\bssh -i |^ {10}ssh -i /m.test(s))
     assert.ok(close > lastSsh, 'close comes after the last ssh command')
     assert.equal(stepIf(job.steps[close]), `always() && ${GATE}`)
-    assert.ok(job.steps[close].includes("Description == '$MARK$RUN_ID'"), 'matches this run\'s description exactly')
+    assert.ok(job.steps[close].includes("Description == '$MARK$RUN_ID' && CidrIpv4 != null"), 'matches this run\'s description exactly')
     assert.match(job.steps[close], /NotFound/, 'a rule that is already gone is not an error')
     assert.ok(!job.steps[close].includes('authorize-security-group-ingress'))
   }
@@ -86,6 +86,11 @@ test('id-token: write is granted to the SSH jobs and to nothing else', () => {
   for (const { file, text } of workflows) {
     const top = text.slice(0, Math.max(0, text.search(/^jobs:\n/m)))
     assert.ok(!/id-token/.test(top), `${file}: no workflow-wide id-token permission`)
+  }
+  for (const { file, text } of workflows) {
+    assert.ok(!/write-all/.test(text), `${file}: no write-all, which would include id-token`)
+    const inSsh = sshJobs.filter(j => j.file === file).reduce((n, j) => n + (j.body.match(/id-token/g) || []).length, 0)
+    assert.equal((text.match(/id-token/g) || []).length, inSsh, `${file}: id-token is named only inside an SSH job`)
   }
   for (const job of jobs) {
     const has = /^ {6}id-token: write$/m.test(job.body)

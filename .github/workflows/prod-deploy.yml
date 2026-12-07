@@ -71,7 +71,7 @@ jobs:
           # Leftovers: a cancelled run never reaches its close step. Run ids only go up, so any rule with our prefix
           # and this id or a lower one belongs to a run (or an earlier attempt of this run) that is over.
           stale=$(aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$GROUP" --output text \
-            --query "SecurityGroupRules[?IsEgress == \`false\` && starts_with(Description || '', '$MARK')].[CidrIpv4,Description]")
+            --query "SecurityGroupRules[?IsEgress == \`false\` && starts_with(Description || '', '$MARK') && CidrIpv4 != null].[CidrIpv4,Description]")
           while read -r cidr desc; do
             old=${desc#"$MARK"}
             [[ $old =~ ^[0-9]+$ ]] && [ "$old" -le "$RUN_ID" ] || continue
@@ -106,8 +106,9 @@ jobs:
           MARK: dazl-prod-deploy-run-
         run: |
           set -euo pipefail
+          [ -n "$GROUP" ] || { echo "PROD_SSH_GROUP_ID is not set: nothing was opened"; exit 0; }
           mine=$(aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$GROUP" --output text \
-            --query "SecurityGroupRules[?IsEgress == \`false\` && Description == '$MARK$RUN_ID'].CidrIpv4")
+            --query "SecurityGroupRules[?IsEgress == \`false\` && Description == '$MARK$RUN_ID' && CidrIpv4 != null].CidrIpv4")
           [ -n "$mine" ] || { echo "no rule for this run: nothing to close"; exit 0; }
           for cidr in $mine; do
             out=$(aws ec2 revoke-security-group-ingress --group-id "$GROUP" --protocol tcp --port 22 --cidr "$cidr" 2>&1) && { echo "closed $cidr"; continue; }

@@ -56,6 +56,13 @@ aws iam list-open-id-connect-providers --query "OpenIDConnectProviderList[?ends_
 
 If it prints nothing, stop: the provider has to be created first, and that is not part of this page.
 
+Check the repository still uses GitHub's standard `sub` format. This should print `"use_default": true`; if it does
+not, stop, because the `sub` value in step 2 would not match:
+
+```bash
+gh api repos/gagan114662/dazl/actions/oidc/customization/sub
+```
+
 ### 2. Create the role with its trust policy
 
 ```bash
@@ -159,7 +166,7 @@ laptop will stop working unless that laptop's address has its own rule. Add one 
 
 ```bash
 aws ec2 authorize-security-group-ingress --group-id "$GROUP" \
-  --ip-permissions 'IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=<your address>/32,Description=owner laptop}]'
+  --ip-permissions 'IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=<your address>/32,Description=owner-laptop}]'
 ```
 
 Also check that nothing else reaches the server by SSH from changing addresses (another server on the same group,
