@@ -1,13 +1,14 @@
 // GetFoolish/dazl-qa#36: one rate-limit or overloaded answer from the model provider ended the customer's whole scan.
 //
 // This wraps ONE provider request. It sends the same request again only after an answer that proves the provider did not
-// process it, and so did not bill it:
-//   - HTTP 429 with the provider's own `rate_limit_error` body, or
-//   - HTTP 529 with the provider's own `overloaded_error` body
-// (https://docs.anthropic.com/en/api/errors), each carrying the provider's request id in the header and the body. A bare 429 or
-// 529 from something in between, a body that cannot be read, or one that reports usage or content proves nothing and is handed
-// back as it came. Nothing else is ever sent again: not a 500, not a timeout, not a dropped connection. Those may have been
-// processed and billed, and the callers keep treating them as "accounting uncertain".
+// process it, and so did not bill it: HTTP 429 with the provider's own `rate_limit_error` body
+// (https://docs.anthropic.com/en/api/errors), carrying the provider's request id in the header and the body. A bare 429 from
+// something in between, a body that cannot be read, or one that reports usage or content proves nothing and is handed back as
+// it came. Nothing else is ever sent again: not a 529 "overloaded" (this codebase has never treated it as unbilled, and that
+// is unproven), not a 500, not a timeout, not a dropped connection. Those may have been processed and billed, and the callers
+// keep treating them as "accounting uncertain".
+//
+// An abort during a wait hands back the 429 already received, so the caller reports what it reported for that 429 before.
 //
 // Money: this makes no reservation and settles nothing. The caller reserves once before the first send and settles once after
 // the last answer, exactly as before; a refused attempt costs nothing, so the one reservation covers whichever attempt is
@@ -54,19 +55,18 @@ const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'obje
 
 /** True only for the provider's own "not processed" answer; see the note at the top of this file. */
 export function provesNotProcessed(status: number, bodyText: string, requestIdHeader: string | null): boolean {
-  const wanted = status === 429 ? 'rate_limit_error' : status === 529 ? 'overloaded_error' : null
-  if (!wanted || !requestIdHeader || !/^req_[a-zA-Z0-9]+$/.test(requestIdHeader) || bodyText.length > MAX_ERROR_BODY_CHARS) return false
+  if (status !== 429 || !requestIdHeader || !/^req_[a-zA-Z0-9]+$/.test(requestIdHeader) || bodyText.length > MAX_ERROR_BODY_CHARS) return false
   let body: Record<string, unknown>
   try { body = record(JSON.parse(bodyText)) } catch { return false }
   const err = record(body.error)
-  return body.type === 'error' && err.type === wanted && typeof err.message === 'string' && !!err.message &&
+  return body.type === 'error' && err.type === 'rate_limit_error' && typeof err.message === 'string' && !!err.message &&
     !('usage' in body) && !('content' in body) && body.request_id === requestIdHeader
 }
 
 // Reads a copy of the error body, so the answer handed back to the caller is still unread. A body that does not finish before
 // the signal aborts is unproven.
 async function refusalProven(res: Response, signal: AbortSignal | null | undefined): Promise<boolean> {
-  if (res.status !== 429 && res.status !== 529) return false
+  if (res.status !== 429) return false
   if (typeof res.clone !== 'function' || res.bodyUsed) return false
   let text: string
   try {
@@ -87,7 +87,7 @@ async function refusalProven(res: Response, signal: AbortSignal | null | undefin
 }
 
 /**
- * Sends one provider request through `send`, and sends it again (at most `maxRetries` times) after a proven 429 / 529.
+ * Sends one provider request through `send`, and sends it again (at most `maxRetries` times) after a proven 429.
  * It waits what `Retry-After` says, else a random part of a doubling ceiling (2 s, 4 s, 8 s). When the retries or the total
  * wait are used up, when the signal aborts, or when `mayRetry` says stop, the last answer is returned as it came, so the
  * caller handles it exactly as it handled a single 429 before. An error thrown by `send` is never caught here.

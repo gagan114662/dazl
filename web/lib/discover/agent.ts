@@ -162,7 +162,7 @@ export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string
   if (DISCOVER_MODEL !== 'claude-sonnet-5-5') throw new Error('Discovery requires the supported Sonnet cost policy')
   const allowance = Math.min(searchAllowance(input.maxSearches), configuredSearchAllowance(MAX_SEARCHES))
   const searches = deps.searchBudget ?? createSearchBudget(allowance)
-  // GetFoolish/dazl-qa#36: a rate-limit (429) or overloaded (529) answer the provider did not process is waited out and sent again,
+  // GetFoolish/dazl-qa#36: a rate-limit (429) answer the provider did not process is waited out and sent again,
   // inside the one request below: the turn's search allowance and the run's spending reservation are made once, before it, and
   // cover whichever send is answered. The SDK's own retries stay off: they would also resend a 500 or a timeout, which may have been billed.
   const client = new Anthropic({ apiKey: deps.apiKey, fetch: retryingProviderFetch(deps.fetch, deps.retry), maxRetries: 0 })

@@ -14,7 +14,7 @@ export const saysYes = (text: string): boolean => /^\s*yes\b/i.test(text)
 export interface SignalJudge { ask: AskSignal; usage: { requests: number; usd: number; accountingUncertain?: boolean } }
 export function signalJudge(deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; retry?: ProviderRetryOptions }): SignalJudge {
   const usage: SignalJudge['usage'] = { requests: 0, usd: 0 }
-  // GetFoolish/dazl-qa#36: a 429 / 529 the provider did not process is waited out and sent again (lib/llm/provider-retry.ts), within this
+  // GetFoolish/dazl-qa#36: a rate-limit 429 the provider did not process is waited out and sent again (lib/llm/provider-retry.ts), within this
   // call's own 15 s limit, and never once the judge's accounting is uncertain.
   const client = new Anthropic({ apiKey: deps.apiKey, fetch: retryingProviderFetch(deps.fetch, { ...deps.retry, mayRetry: () => !usage.accountingUncertain && (deps.retry?.mayRetry?.() ?? true) }), maxRetries: 0, timeout: 15_000 })
   const ask: AskSignal = async (signal, company, statements) => {

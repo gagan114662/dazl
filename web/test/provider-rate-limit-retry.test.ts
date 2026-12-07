@@ -1,5 +1,6 @@
-// GetFoolish/dazl-qa#36: one rate-limit (429) or overloaded (529) answer from the model provider ended the whole scan.
-// The provider documents both as requests it did not process; such an answer is now waited out and sent again, a few times.
+// GetFoolish/dazl-qa#36: one rate-limit (429) answer from the model provider ended the whole scan. The provider documents it as a
+// request it did not process; such an answer is now waited out and sent again, a few times. A 529 "overloaded" answer is NOT sent
+// again: nothing here has ever treated it as unbilled, so it keeps the handling it had (may have been billed).
 // Everything here runs on a stubbed fetch: no network, no model call, no sleeping (the wait and the random source are passed in).
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -73,20 +74,23 @@ test('four 429s hand back the 429 itself, unread, after three more sends and no 
   assert.equal((await r.json()).error.type, 'rate_limit_error', 'the caller can still read the answer as before')
 })
 
-test('a 529 overloaded answer is sent again', async () => {
-  const h = harness([() => refusal(529), ok])
-  assert.equal((await post(h.fetch)).status, 200)
-  assert.equal(h.calls(), 2)
+test('a 529 overloaded answer is NOT sent again, whatever it says', async () => {
+  const h = harness([() => refusal(529, { 'retry-after': '1' }), ok])
+  const r = await post(h.fetch)
+  assert.equal(r.status, 529)
+  assert.equal(h.calls(), 1)
+  assert.deepEqual(h.waits, [])
+  assert.equal((await r.json()).error.type, 'overloaded_error', 'handed back unread')
 })
 
-test('a 500, a 529 or 429 that is not the provider\'s own refusal, and a network error are sent once only', async () => {
+test('a 500, a 429 that is not the provider\'s own refusal, and a network error are sent once only', async () => {
   const apiError = () => Response.json({ type: 'error', error: { type: 'api_error', message: 'Internal server error' }, request_id: 'req_011CSHoEeqs5C35K2UUqR7Fy' }, { status: 500, headers: { 'request-id': 'req_011CSHoEeqs5C35K2UUqR7Fy', 'retry-after': '1' } })
   const cases: [string, () => Response][] = [
     ['500', apiError],
     ['a bare 429 from something in between', () => new Response('gateway rate limiting', { status: 429, headers: { 'retry-after': '1' } })],
     ['a 429 with no request id', () => Response.json({ type: 'error', error: { type: 'rate_limit_error', message: 'x' } }, { status: 429 })],
     ['a 429 that carries usage', () => Response.json({ type: 'error', error: { type: 'rate_limit_error', message: 'x' }, usage: { input_tokens: 1 }, request_id: 'req_a1' }, { status: 429, headers: { 'request-id': 'req_a1' } })],
-    ['a 529 with another error type', () => Response.json({ type: 'error', error: { type: 'api_error', message: 'x' }, request_id: 'req_a1' }, { status: 529, headers: { 'request-id': 'req_a1' } })],
+    ['a 429 with another error type', () => Response.json({ type: 'error', error: { type: 'overloaded_error', message: 'x' }, request_id: 'req_a1' }, { status: 429, headers: { 'request-id': 'req_a1' } })],
     ['a 503', () => new Response('unavailable', { status: 503, headers: { 'retry-after': '1' } })],
   ]
   for (const [name, answer] of cases) {
@@ -168,10 +172,12 @@ test('search call: a 429 then an answer is one reservation, settled once at the 
   assert.deepEqual(x.result?.citedUrls, ['https://news.example/proof'])
 })
 
-test('search call: a 529 then an answer also succeeds', async () => {
-  const x = await search([() => refusal(529), () => Response.json(searchMessage)])
-  assert.equal(x.sends(), 2)
-  assert.deepEqual(x.log, ['settle:0.0145'])
+test('search call: a 529 is sent once and stays "may have been billed", as before', async () => {
+  const x = await search([() => refusal(529, { 'retry-after': '1' }), () => Response.json(searchMessage)])
+  assert.equal(x.code, 'request_uncertain')
+  assert.equal(x.sends(), 1)
+  assert.deepEqual(x.log, ['uncertain'])
+  assert.deepEqual(x.waits, [])
 })
 
 test('search call: four 429s end as rate limited exactly as one did before, the reservation given back once', async () => {
@@ -219,8 +225,9 @@ test('discovery: four 429s throw the same status-429 error one did, which the sc
   assert.equal(waits.length, 3)
 })
 
-test('discovery: a 500 and a network error are sent once and thrown as before', async () => {
+test('discovery: a 529, a 500 and a network error are sent once and thrown as before', async () => {
   for (const [answer, check] of [
+    [() => refusal(529, { 'retry-after': '1' }), (e: unknown) => (e as { status?: number }).status === 529],
     [() => Response.json({ type: 'error', error: { type: 'api_error', message: 'Internal server error' } }, { status: 500 }), (e: unknown) => (e as { status?: number }).status === 500],
     [() => { throw new TypeError('fetch failed') }, (e: unknown) => (e as { status?: number }).status === undefined],
   ] as const) {
@@ -248,13 +255,15 @@ test('people pass: a 429 then an answer counts one request and is not "accountin
   assert.equal(out.usage.input_tokens, 10)
 })
 
-test('people pass: a 500 is sent once and still ends the pass as "accounting uncertain"', async () => {
-  const waits: number[] = []
-  let sends = 0
-  const fetchImpl = (async () => { sends++; return Response.json({ type: 'error', error: { type: 'api_error', message: 'Internal server error' } }, { status: 500 }) }) as typeof fetch
-  const out = await enrichLeads([lead], {}, { apiKey: 'synthetic-fixture', fetch: fetchImpl, retry: retry(waits) })
-  assert.equal(sends, 1)
-  assert.deepEqual(waits, [])
-  assert.equal(out.accountingUncertain, true)
-  assert.equal(out.usage.requests, 0)
+test('people pass: a 500 or a 529 is sent once and still ends the pass as "accounting uncertain"', async () => {
+  for (const answer of [() => Response.json({ type: 'error', error: { type: 'api_error', message: 'Internal server error' } }, { status: 500 }), () => refusal(529, { 'retry-after': '1' })]) {
+    const waits: number[] = []
+    let sends = 0
+    const fetchImpl = (async () => { sends++; return answer() }) as typeof fetch
+    const out = await enrichLeads([lead], {}, { apiKey: 'synthetic-fixture', fetch: fetchImpl, retry: retry(waits) })
+    assert.equal(sends, 1)
+    assert.deepEqual(waits, [])
+    assert.equal(out.accountingUncertain, true)
+    assert.equal(out.usage.requests, 0)
+  }
 })

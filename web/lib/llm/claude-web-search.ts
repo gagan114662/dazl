@@ -240,7 +240,7 @@ export interface ClaudeSearchResult {
 
 // A caller supplies one reservation spanning every applicable scan/account cap. A reservation failure means zero paid sends.
 // Once sent, any unknown billing keeps the hold and returns no candidate URLs. A transport failure or an unknown answer never starts a
-// second request. GetFoolish/dazl-qa#36: only the provider's own 429 / 529 refusal (not processed, not billed) is waited out and the
+// second request. GetFoolish/dazl-qa#36: only the provider's own 429 rate-limit refusal (not processed, not billed) is waited out and the
 // same request sent again, up to 3 times, under the same single reservation and inside the same overall time limit.
 export async function runClaudeWebSearch(
   apiKey: string, prompt: string,

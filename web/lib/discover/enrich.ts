@@ -270,7 +270,7 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
 export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string | null; maxLeads?: number }, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget; retry?: ProviderRetryOptions }, concurrency = 4): Promise<{ leads: DiscoveredLead[]; usage: DiscoverUsage; seen: SeenPage[]; enriched: number; accountingUncertain?: boolean }> {
   if (ENRICH_MODEL !== 'claude-haiku-5-5') throw new Error('Enrichment requires the supported small-model cost policy')
   let next = 0, enriched = 0, accountingUncertain = false
-  // GetFoolish/dazl-qa#36: a 429 / 529 the provider did not process is waited out and sent again (lib/llm/provider-retry.ts). Nothing is
+  // GetFoolish/dazl-qa#36: a rate-limit 429 the provider did not process is waited out and sent again (lib/llm/provider-retry.ts). Nothing is
   // sent again once another lookup's accounting became uncertain: unknown spending stops further paid work.
   const client = new Anthropic({ apiKey: deps.apiKey, fetch: retryingProviderFetch(deps.fetch, { ...deps.retry, mayRetry: () => !accountingUncertain && (deps.retry?.mayRetry?.() ?? true) }), maxRetries: 0 })
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 0, requests: 0 }
