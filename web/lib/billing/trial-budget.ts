@@ -28,8 +28,9 @@
 // admission under the same lock: a failed or cancelled scan keeps its place once any paid step was reserved; only a
 // scan that failed before any cost releases it (releasedBeforeCost).
 // Admission (admitTrialScan) also requires a verified Google account (#1095: except a confirmed password account's first
-// scan, see PASSWORD_TRIAL_SCANS), and one trial per company email domain (consumer
-// mailboxes count per account). Owner-funded calls outside a scan are off: the search-profile preview of a trial
+// scan, see PASSWORD_TRIAL_SCANS), and one trial per company email domain: a domain with evidence that it is one
+// company's own (companyDomainUsed). Every other domain counts per account, with a few new accounts a day per domain
+// that is not a listed mailbox provider (DAZL_TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY, domainStartsBooked). Owner-funded calls outside a scan are off: the search-profile preview of a trial
 // account returns the plain profile with no model call (lib/scan/runner.ts previewIcp). "Fill the profile from my
 // website" may run on the trial key for a keyless account (#409, lib/scan/trial-site-read.ts): it is paid work in this
 // same wallet, a 'site_read' reservation of TRIAL_SITE_READ_RESERVE_USD admitted under the same lock and ceilings
@@ -48,6 +49,7 @@ import { asDb, type Db, type DbLike, type Tx, type TxBody } from '../db/client.t
 import { operatorKey, TRIAL_SCANS_PER_ACCOUNT } from '../scan/trial.ts'
 import { FALLBACK_ZONE, dateInZone, dayNumber, dayStartUnix } from '../account-zone.ts'
 import { trialIdentity } from '../auth/email-identity.ts'
+import { registrable } from '../verifier/text.ts'
 
 export function migrateTrialBudget(db: Database.Database): void {
   db.exec(`
@@ -119,7 +121,9 @@ export function trialWalletCaps(env: Record<string, string | undefined> = proces
 export const trialFundable = (env: NodeJS.ProcessEnv = process.env): boolean => !!operatorKey(env) && trialCaps(env) !== null
 
 // Mailbox providers anyone can sign up to: the one-trial-per-domain rule would lock out everyone else on them, so these
-// count per account only (a verified Google account each).
+// count per account only (a verified Google account each). This list is only the fast path: it can never name every
+// regional provider, webmail service and university, so a domain that is not on it is NOT taken for a company by that
+// alone (companyDomainUsed below asks for evidence).
 export const CONSUMER_DOMAINS = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'yahoo.com', 'ymail.com',
   'icloud.com', 'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.de', 'web.de', 'mail.com', 'zoho.com', 'yandex.com',
   'yandex.ru', 'mail.ru', 'qq.com', '163.com', '126.com', 'naver.com', 'rediffmail.com', 'hotmail.co.uk', 'yahoo.co.uk', 'yahoo.co.in', 'outlook.in'])
@@ -197,7 +201,8 @@ export type Admission = { ok: true; reservation: string } | { ok: false; reason:
 //     (refused google_required, which the screens answer with Link Google). The first search counts toward the usual three.
 //   - the address must be confirmed (users.email_verified_at): a sign-up made where dazl can send mail cannot sign in before that.
 //   - one per mailbox: a +tag alias, or a Gmail address that differs only by dots or googlemail.com, of a mailbox that already drew
-//     on the trial is refused; one trial per company domain (below) covers every other domain, throwaway ones included.
+//     on the trial is refused, on every domain that is not a company domain with a used trial (dazl-qa#1: before, only on the listed
+//     consumer domains); one trial per company domain (companyDomainUsed) covers those.
 //   - every money ceiling (per scan, per account, per day) and the per-network daily throttle (lib/scan/trial.ts) are unchanged,
 //     so the most this can cost dazl in a day is the same DAZL_TRIAL_GLOBAL_DAILY_USD as before.
 // DAZL_TRIAL_PASSWORD_FIRST_SCAN=0 switches it off (every free scan needs Google again).
@@ -211,7 +216,7 @@ export const canonicalMailbox = trialIdentity
 // with a * or without an @ is ignored; unset or empty = nobody, and nothing here changes for anyone). A listed account is not stopped by
 // the limits that count one account or one network, for a free scan or a free website read:
 //   - here (refusal, trialScanAllowance): the Google sign-in (a confirmed address is still required, as for every password account),
-//     one trial per company domain, the scan attempts, the account's dollar total, the one-scan allowance of a password account;
+//     one trial per company domain, the new accounts per domain per day (DAZL_TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY), the scan attempts, the account's dollar total, the one-scan allowance of a password account;
 //   - lib/scan/trial.ts: the account's scan count and the per-network scans per day;
 //   - lib/scan/trial-site-read.ts: the account's three website reads per 30 days, the per-network reads per day, and the allowlist
 //     (a listed account counts as on it);
@@ -234,16 +239,92 @@ export async function trialQaExemptAccount(db: Db, userId: string, env: Record<s
   return !!u && trialQaExempt(String(u.email), env)
 }
 const VERIFIED_SQL = 'SELECT 1 AS x FROM users WHERE id = ? AND email_verified_at IS NOT NULL'
+// One trial per COMPANY domain (owner, 2026-12-07; GetFoolish/dazl-qa#1). Whether this account's email domain is one company's own
+// domain whose trial another account already drew on (a scan, or a website read). An address at a domain that is not in
+// CONSUMER_DOMAINS used to be taken for a company address by that alone, so unrelated people on the same regional mailbox provider,
+// webmail service or university were refused once one of them had used a free search. Now the domain is held to one trial only on
+// evidence, from BOTH accounts, that it is one company's:
+//   - the account asking AND an account at the domain that already drew on the trial each saved a business website (users.website,
+//     Settings and onboarding) on the email domain, compared by registrable domain (www, sub-domains and paths do not matter). One
+//     account's website alone proves nothing: a page hosted under a mailbox provider's name, or a university's site saved by a
+//     student address, is ordinary, and must not close the provider to everyone else or to that account; or
+//   - the account asking shares a workspace (memberships) with an account at the domain that drew on the trial.
+// An account that already holds a reservation of its own is never refused here: the website is saved after the trial starts, so
+// evidence can appear later, and it must not take a started trial away (so only accounts that drew BEFORE the asker's first
+// reservation count, and a new starter has none).
+// With no evidence the domain counts per account, like a listed consumer domain: passwordPathOpen holds it to one free search per
+// mailbox on the password path, and domainStartsBooked to a few new accounts a day. A listed consumer domain is never a company
+// domain, whatever website is saved.
+// The registrable domain of a saved website or an email domain; null when there is none. Both go through the same URL parsing, so
+// an international name compares equal in either spelling.
+const siteDomain = (v: string | null | undefined) => {
+  const raw = String(v ?? '').trim().toLowerCase()
+  return raw ? registrable(/^https?:\/\//.test(raw) ? raw : `https://${raw}`) : null
+}
+const onDomain = (website: string | null | undefined, domain: string) => {
+  const site = siteDomain(website)
+  return site !== null && site === (siteDomain(domain) ?? domain)
+}
+// Every address at exactly this domain, as a LIKE pattern for lower(u.email): a % or _ in the domain is matched literally.
+const DOMAIN_LIKE = "lower(u.email) LIKE ? ESCAPE '\\'"
+const domainLike = (domain: string) => `%@${domain.replace(/[\\%_]/g, c => `\\${c}`)}`
+const HOLDS_SQL = 'SELECT 1 AS x FROM trial_reservations WHERE tenant_id = ? LIMIT 1'
+// At most this many saved websites of the domain's earlier accounts are read for the evidence check. Past it (a very large
+// provider) evidence can be missed, which admits the account: the money ceilings and the daily starters rule still bind it.
+const EVIDENCE_SITES_MAX = 500
+function* companyDomainUsed(t: Tx, user: { id: string; email: string }): TxBody<boolean> {
+  const domain = emailDomain(user.email)
+  if (!domain || CONSUMER_DOMAINS.has(domain)) return false
+  if (yield* t.get(HOLDS_SQL, [user.id])) return false
+  const like = domainLike(domain)
+  // Another account on this domain already drew on the trial: a scan, or a website read (#409). A read is paid
+  // trial work on dazl's key for that company, so it claims the company's one trial like a scan does; the trial then
+  // belongs to the account that started it (its reads and scans), not to a colleague. Flagged for the owner in #444.
+  // Pinned by test/trial-site-read.test.ts ("a founder's read claims the company domain").
+  if (!(yield* t.get(`SELECT 1 AS x FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
+    WHERE u.id <> ? AND ${DOMAIN_LIKE} LIMIT 1`, [user.id, like]))) return false
+  if (yield* t.get(`SELECT 1 AS x FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
+    JOIN memberships theirs ON theirs.member_id = u.id JOIN memberships mine ON mine.tenant_id = theirs.tenant_id AND mine.member_id = ?
+    WHERE u.id <> ? AND ${DOMAIN_LIKE} LIMIT 1`, [user.id, user.id, like])) return true
+  const me = yield* t.get<{ website: string | null }>('SELECT website FROM users WHERE id = ?', [user.id])
+  if (!onDomain(me?.website, domain)) return false
+  const sites = yield* t.all<{ website: string | null }>(`SELECT DISTINCT u.website AS website FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
+    WHERE u.id <> ? AND ${DOMAIN_LIKE} AND u.website IS NOT NULL AND u.website <> '' LIMIT ${EVIDENCE_SITES_MAX}`, [user.id, like])
+  return sites.some(s => onDomain(s.website, domain))
+}
+// OPERATOR SWITCH (dazl-qa#1): DAZL_TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY, how many accounts at one email domain may START on the trial
+// (their first reservation: a scan or a website read) in one platform day. A whole number above 0; unset, 0 or anything else means 3.
+// It applies to a domain that is neither a listed consumer provider nor a company domain with a used trial (companyDomainUsed, which
+// refuses first). Such a domain used to have one trial in total, which also bounded a domain whose owner can make any number of
+// confirmed addresses (catch-all mail, a disposable-mail service); per account, nothing did. This puts a bound back: past the number,
+// a NEW account at the domain is refused global_daily_cap ("today's free searches are fully booked", true for its domain) until the
+// next platform day - the same UTC day as the global ceiling. An account that already holds a reservation is never refused by it, and
+// neither is the acceptance account (DAZL_TRIAL_QA_EXEMPT).
+export const TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY = 3
+export function trialNewAccountsPerDomainDay(env: Record<string, string | undefined> = process.env): number {
+  const v = (env.DAZL_TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY ?? '').trim()
+  return /^[1-9]\d{0,8}$/.test(v) ? Number(v) : TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY
+}
+function* domainStartsBooked(t: Tx, user: { id: string; email: string }, day: number, env: Record<string, string | undefined>): TxBody<boolean> {
+  const domain = emailDomain(user.email)
+  if (!domain || CONSUMER_DOMAINS.has(domain)) return false
+  if (yield* t.get(HOLDS_SQL, [user.id])) return false
+  // the other accounts at the domain whose first reservation is today's (trial_reservations.day is the platform day it was admitted)
+  const started = yield* t.get<{ n: number | string }>(`SELECT COUNT(*) AS n FROM (SELECT r.tenant_id FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
+    WHERE u.id <> ? AND ${DOMAIN_LIKE} GROUP BY r.tenant_id HAVING MIN(r.day) = ?) s`, [user.id, domainLike(domain), day])
+  return Number(started?.n ?? 0) >= trialNewAccountsPerDomainDay(env)
+}
 // Whether this account, which has no Google sign-in, may run a free scan on the password path: confirmed address, and no other
-// account of the same mailbox has drawn on the trial. (Company domains are held to one trial by the domain rule in refusal.)
+// account of the same mailbox has drawn on the trial. A company domain whose trial is used is left to the domain rule in refusal
+// (domain_used); every other domain, listed as a consumer provider or not, is held to one free search per mailbox here.
 function* passwordPathOpen(t: Tx, user: { id: string; email: string }): TxBody<boolean> {
   if (!(yield* t.get(VERIFIED_SQL, [user.id]))) return false
   const domain = emailDomain(user.email)
-  if (!CONSUMER_DOMAINS.has(domain)) return true
+  if (!CONSUMER_DOMAINS.has(domain) && (yield* companyDomainUsed(t, user))) return true
   const me = canonicalMailbox(user.email)
   for (const d of GMAIL.includes(domain) ? GMAIL : [domain]) {
     const others = yield* t.all<{ email: string }>(`SELECT DISTINCT u.email AS email FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
-      WHERE u.id <> ? AND lower(u.email) LIKE ?`, [user.id, `%@${d}`])
+      WHERE u.id <> ? AND ${DOMAIN_LIKE}`, [user.id, domainLike(d)])
     if (others.some(o => canonicalMailbox(String(o.email)) === me)) return false
   }
   return true
@@ -338,16 +419,10 @@ function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet,
     if (!(req === 'google_account' && passwordTrialOn(env) && (yield* passwordPathOpen(t, user)))) return check.refusal
     attemptsCap = PASSWORD_TRIAL_SCANS
   }
-  const domain = emailDomain(user.email)
-  if (!exempt && domain && !CONSUMER_DOMAINS.has(domain)) {
-    // Another account on this company domain already drew on the trial: a scan, or a website read (#409). A read is paid
-    // trial work on dazl's key for that company, so it claims the company's one trial like a scan does; the trial then
-    // belongs to the account that started it (its reads and scans), not to a colleague. Flagged for the owner in #444.
-    // Pinned by test/trial-site-read.test.ts ("a founder's read claims the company domain").
-    const other = yield* t.get(`SELECT 1 AS x FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
-      WHERE u.id <> ? AND lower(u.email) LIKE ? LIMIT 1`, [user.id, `%@${domain}`])
-    if (other) return 'domain_used'
-  }
+  // one trial per company domain: only a domain with evidence that it is one company's (companyDomainUsed, dazl-qa#1)
+  if (!exempt && (yield* companyDomainUsed(t, user))) return 'domain_used'
+  // a few new accounts a day per domain that is neither a listed mailbox provider nor such a company (domainStartsBooked)
+  if (!exempt && (yield* domainStartsBooked(t, user, day, env))) return 'global_daily_cap'
   const l = ledger(yield* t.all<LedgerRow>(LEDGER_SQL, [user.id, day, day, platformDayStart(day), platformDayStart(day)]), user.id, day)
   // a small tolerance for float sums (0.1 + 0.2), far below a cent
   // three admitted attempts that can cost dazl money per account, paid failures and cancellations included

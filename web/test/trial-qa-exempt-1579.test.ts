@@ -107,8 +107,11 @@ bothEngines('#1579 account total reached: the listed account is admitted; an unl
 
 bothEngines('#1579 a used company domain and a password sign-up: the listed account is admitted; unlisted ones are refused as before', async ({ db }) => {
   const first = await user(db, 'ann@acme.example', { google: true })
+  // dazl-qa#1: a domain is held to one trial on evidence that it is one company's: here both accounts saved the company's website
+  await db.run('UPDATE users SET website = ? WHERE id = ?', ['https://acme.example', first.id])
   await run(db, first, await scan(db, first, QA))
   const quest = await user(db, 'quest@acme.example'), colleague = await user(db, 'bob@acme.example', { google: true })
+  for (const u of [quest, colleague]) await db.run('UPDATE users SET website = ? WHERE id = ?', ['https://acme.example', u.id])
   assert.deepEqual(await scan(db, colleague, QA), { ok: false, reason: 'domain_used' })
   assert.deepEqual(await read(db, colleague, QA), { ok: false, reason: 'domain_used' })
   assert.deepEqual(await scan(db, quest, ENV), { ok: false, reason: 'domain_used' }, 'unset: unchanged')
