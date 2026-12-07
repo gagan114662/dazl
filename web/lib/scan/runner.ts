@@ -68,6 +68,7 @@ import { buyerSourceCitation, companyHostsFromSearch, crawlJob, defaultGet, host
 import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-site-finder.ts'
 import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
+import { reportScanFailure } from './failure-report.ts'
 import { anthropicCountTokens, callCostUsd, guardProvider, PooledGuard, reserveAllUsd, SpendAccountingFailed, SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
 import { accountLimits, OWNER_POOL_LIMIT_REASON, ownerLimits, ownerSetting, PENDING_STALE_S, sharedPool } from '../llm/spend-pool.ts'
 import { settlePinnedTrialReservation, settleTrialReservation, trialCaps, trialTinyfishPrices, TRIAL_BUDGET_REASON } from '../billing/trial-budget.ts'
@@ -759,6 +760,8 @@ function excludeSupplied(job: Job, out: VerifyOutcome): void {
 // with less, so the error alone could be swallowed: the job remembers it, and finish() then ends the job as accounting_failed whatever
 // the stage said (never done/empty, never re-pended: a retry would pay again). The result of that run is not saved.
 const accountingFailed = new WeakSet<Job>()
+// The error that ended this attempt, when one did (failOrRetry, the Claude lane's catch): only its class is read, for the failure report.
+const failureCause = new WeakMap<Job, unknown>()
 const uncertainSpend = new WeakSet<Job>()
 // A model request the vendor answered with a documented rejection (429, 400, ...): not retried, no further model request in this attempt,
 // and the scan ends with its own status. dazl does not claim the rejected request was uncharged.
@@ -836,6 +839,9 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
     return true
   }).immediate()
   if (owned && status === 'done') void searchFinished(sqliteDb(db), job.user_id, job.id, leads.length, review.length) // #1616: counts only
+  // A fault ending reports one event to the error reporter; an expected one (nothing found, a spending stop, no key) reports nothing
+  // (lib/scan/failure-report.ts lists every ending). After the write, only for the attempt that wrote it, and it can never change the result.
+  if (owned && status === 'failed' && error) reportScanFailure(job, error, failureCause.get(job) ?? null)
   return owned
 }
 
@@ -920,6 +926,7 @@ function hasUnsettledCall(db: Database.Database, job: Job): boolean {
   try { return !!db.prepare("SELECT 1 FROM scan_spend_calls WHERE scan_job_id = ? AND attempt = ? AND status = 'reserved' LIMIT 1").get(job.id, job.attempts) } catch { return false }
 }
 function failOrRetry(db: Database.Database, job: Job, e: unknown, ledger?: SourceRunLedger): 'done' | 'failed' | 'retry' {
+  failureCause.set(job, e)
   if (e instanceof ScanTimedOut) { finish(db, job, 'failed', 'scan_timeout', null, null, ledger); return 'failed' }
   if (e instanceof ScanStopped) return 'done' // nothing to retry or fail: the stop/re-claim owns the row; queue completion or a stale token is a no-op
   // A paid call answered but its cost could not be saved: the scan ends with its own status, never retried (a retry would pay again) and never reported as an empty search.
@@ -1543,6 +1550,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   } catch (e) {
     // An SDK preflight can throw before it invokes fetch. Give back the hold only with that evidence.
     await hold?.settle(providerDispatchStarted ? null : 0)
+    failureCause.set(job, e)
     // #2124: a SpendRefused is a pre-send refusal (a budget/limit/accounting stop) - report the honest refusal code, never source_error.
     if (e instanceof SpendRefused) { const code = refusalCode(e, ledger); ledger.report({ stop: { code, spend_refusal_reason: e.reason } }); finish(db, job, 'failed', code, null, null, ledger); return 'failed' }
     ledger.record(source, 'error')

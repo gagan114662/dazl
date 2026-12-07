@@ -60,6 +60,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'growth/funnel', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'billing' },
 
   { path: 'health', method: 'GET', auth: 'public', note: 'no tenant data' },
+  { path: 'health/deep', method: 'GET', auth: 'public', note: 'deep health: check names, fixed reason words, a count of stuck scans and timings only; no tenant or job id, key or error text' },
   { path: 'health/live', method: 'GET', auth: 'public', note: 'liveness: no tenant data, touches no store' },
   { path: 'health/ready', method: 'GET', auth: 'public', note: 'readiness: check names and timings only, no tenant data' },
   { path: 'health/scheduler', method: 'GET', auth: 'public', note: 'scheduler freshness: run state and tenant counts only, no tenant id, name or error text; TinyFish budget platform totals only (#1082)' },

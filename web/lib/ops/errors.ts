@@ -7,6 +7,7 @@
 //   request_id       - the random UUIDv4 proxy.ts gave the request
 //   ref              - a Stripe event id from a signature-verified webhook (evt_ + 24-64 base62, with a digit), or a
 //                      scan_jobs.id (24 lowercase hex, randomBytes(12) in lib/scan/store.ts)
+//   scan             - a failed scan's code, attempt and provider error class, each in its fixed shape (scanFields below)
 //   error.name, cause.name - a class name ending in Error/Exception, or one of this app's own error classes, that the
 //                            scrub leaves unchanged and that has no run of 4+ digits
 // Never read: request bodies, headers, cookies, query strings. The scrub (emails, keys, tokens, IPs, phone numbers,
@@ -21,6 +22,9 @@ export interface ErrorContext {
   where: string
   method?: string
   tenantId?: string | null
+  // a failed scan (lib/scan/failure-report.ts): its failure code, attempt number and provider error class; each is dropped
+  // unless it has its fixed shape (a lowercase code, a small whole number, a lowercase class word)
+  scan?: { code: string; attempt: number; provider_error: string }
   // a Stripe event id (signature-verified webhook) or a scan job id; dropped unless it has one of those shapes
   ref?: string
   // the request id proxy.ts gave the request (lib/ops/request-log.ts): a random UUIDv4, dropped unless it has that shape
@@ -37,6 +41,7 @@ export interface ErrorRecord {
   tenant: string | null
   ref?: string
   request_id?: string
+  scan?: { code: string; attempt: number; provider_error: string }
   error: { name: string; message: string; stack: string[]; cause?: { name: string; message: string } }
   fingerprint: string
 }
@@ -92,6 +97,13 @@ function describe(e: unknown): { name: string; message: string; stack: string[] 
   return { name: typeof e, message: typeof e === 'string' ? scrub(e) : '[non-error thrown]', stack: [] }
 }
 
+// The scan fields of a failed-scan record: kept only when all three have their fixed shape, so no free text gets in.
+function scanFields(s: ErrorContext['scan']): { code: string; attempt: number; provider_error: string } | null {
+  if (!s || typeof s.code !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(s.code) || !Number.isSafeInteger(s.attempt) || s.attempt < 0 || s.attempt > 9999
+    || typeof s.provider_error !== 'string' || !/^[a-z][a-z_]{0,31}$/.test(s.provider_error)) return null
+  return { code: s.code, attempt: s.attempt, provider_error: s.provider_error }
+}
+
 export function toRecord(e: unknown, ctx: ErrorContext, now = new Date()): ErrorRecord {
   const d = describe(e)
   const cause = e instanceof Error && e.cause !== undefined ? describe(e.cause) : undefined
@@ -103,6 +115,7 @@ export function toRecord(e: unknown, ctx: ErrorContext, now = new Date()): Error
     tenant: isTenantId(ctx.tenantId) ? ctx.tenantId : null,
     ...(isStripeEventId(ctx.ref) || isScanJobId(ctx.ref) ? { ref: ctx.ref } : {}),
     ...(typeof ctx.requestId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ctx.requestId) ? { request_id: ctx.requestId } : {}),
+    ...(scanFields(ctx.scan) ? { scan: scanFields(ctx.scan)! } : {}),
     error: { ...d, ...(cause ? { cause: { name: cause.name, message: cause.message } } : {}) },
     fingerprint,
   }
@@ -149,7 +162,7 @@ export function captureError(e: unknown, ctx: ErrorContext): ErrorRecord | null 
 const BUILTIN_ERRORS = new Set(['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError', 'AggregateError', 'AbortError', 'TimeoutError', 'DOMException', 'ChunkLoadError'])
 // This app's error classes (test/ops-sentry.test.ts fails when a class extending an Error in lib/ or app/ is missing).
 export const APP_ERROR_CLASSES: ReadonlySet<string> = new Set(['AdmissionRefused', 'SessionCheckTimeout', 'OptionalAngleNoRoom', 'CopyRefused', 'CopyVerifyError', 'CreditRefused', 'DraftCopyError', 'EnrichError', 'FixtureError', 'GmailError', 'GmailSendError', 'GmailUnconfirmedSend', 'InboxFixtureError', 'InboxQueryError', 'JobFeedError', 'LeadRelockNeeded', 'RealCheckNotRead',
-  'LeaseLost', 'LinkLost', 'MemberError', 'MemoryError', 'OutreachError', 'PlayResearchError', 'ProviderError', 'RaceLost', 'ScanStopped', 'ScanTimedOut', 'SequenceError', 'SourceReviewError', 'SpendAccountingFailed', 'SpendRefused', 'VerifierError', 'VerifySlotRefused',
+  'LeaseLost', 'LinkLost', 'MemberError', 'MemoryError', 'OutreachError', 'PlayResearchError', 'ProviderError', 'RaceLost', 'ScanFailedError', 'ScanStopped', 'ScanTimedOut', 'SequenceError', 'SourceReviewError', 'SpendAccountingFailed', 'SpendRefused', 'VerifierError', 'VerifySlotRefused',
 
   'StaleLeaseWrite', 'StatementFailedInTx', 'Timeout',
   // lib/workers (runtime workers): a refused catalog or lifecycle change; a reviewed handler past its timeout.
