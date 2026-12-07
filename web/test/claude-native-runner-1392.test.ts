@@ -122,7 +122,7 @@ async function simulate({ mode = v3, trial = false, first5 = true, cap = '5', ov
       const sent=sequence.filter(s=>s==='native-send').length
       const held = db.prepare("SELECT reserve_usd FROM scan_spend_calls WHERE scan_job_id='job' AND status='reserved'").all()
       assert.deepEqual(held, [{ reserve_usd: claudeSearchEstimate(count,ordinary&&companyFirstTenant==='workspace'?'company_first':undefined).estimatedUsd }], 'durable search reserve exists at time of send')
-      // GetFoolish/dazl-qa#36: the first send and its 3 repeats are all refused (`retry-after: 0` keeps the fixture from waiting)
+      // GetFoolish/dazl-qa#36: the first send and its 3 repeats are all refused (`retry-after: 0` keeps each of the fixture's waits to about half a second)
       if (rateLimited && sequence.filter(x => x === 'native-send').length <= 4)
         return Response.json({ type: 'error', error: { type: 'rate_limit_error', message: 'Rate limit exceeded' }, request_id: 'req_fixture' }, { status: 429, headers: { 'request-id': 'req_fixture', 'retry-after': '0' } })
       if(sent===2&&secondWave==='unknown')throw Error('fixture second call uncertain, no retry')

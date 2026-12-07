@@ -14,7 +14,7 @@ const MAX_STREAM_BYTES = 4 * 1024 * 1024
 const MESSAGE = 'https://api.anthropic.com/v1/messages'
 const MAX_PROMPT_BYTES = 24_000
 import { count, obj, arr, projectedObject, projectedCount, projectedEnum } from './claude-response-shape.ts'
-import { sendWithProviderRetry, type ProviderRetryOptions } from './provider-retry.ts'
+import { isProvenRateLimitRefusal, sendWithProviderRetry, type ProviderRetryOptions } from './provider-retry.ts'
 export interface ClaudeSearchUsage {
   inputTokens: number; outputTokens: number; cacheReadTokens: number
   cacheWrite5mTokens: number; cacheWrite1hTokens: number; searches: number; usd: number
@@ -300,16 +300,10 @@ export async function runClaudeWebSearch(
   }
   if (r.status === 429) {
     // Anthropic documents this HTTP status (returned before any event is streamed) as a request rejection.
-    // Match its error envelope + request ID, not a proxy's bare status or an in-band tool error.
+    // Match its error envelope + request ID, not a proxy's bare status or an in-band tool error. The same rule decides whether the
+    // request was sent again (lib/llm/provider-retry.ts): an answer that is not sent again is never one that gives the hold back, or the reverse.
     let limited = false
-    try {
-      const body = obj(await r.json()), err = obj(body.error), requestId = r.headers.get('request-id')
-      const reason = obj(err.details).error_code
-      limited = body.type === 'error' && err.type === 'rate_limit_error' &&
-        typeof err.message === 'string' && !!err.message && !('usage' in body) && !('content' in body) &&
-        (reason === undefined || reason === 'ramp_limit_exceeded') &&
-        !!requestId && /^req_[a-zA-Z0-9]+$/.test(requestId) && body.request_id === requestId
-    } catch { /* unreadable error still may have been billed */ }
+    try { limited = isProvenRateLimitRefusal(await r.json(), r.headers.get('request-id')) } catch { /* unreadable error still may have been billed */ }
     clearTimeout(stallTimer)
     if (limited) {
       await searches?.settle(0)

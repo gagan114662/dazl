@@ -112,7 +112,7 @@ test('network/status/usage uncertainty retains reservation, no retry or candidat
 })
 
 // GetFoolish/dazl-qa#36: the provider's own rate-limit answer (not processed, not billed) is now sent again up to 3 times before it ends
-// the call as before; a 429 that is not provably the provider's is still sent once only. `retry-after: 0` keeps the fixture from waiting.
+// the call as before; a 429 that is not provably the provider's is still sent once only. `retry-after: 0` keeps each of the fixture's waits to about half a second.
 test('an Anthropic request-limit rejection is sent again 3 times, then releases via the typed 429 callback; ambiguous 429s retain the hold and are never sent again', async () => {
   for (const [body, requestId, expected] of [
     [{ type: 'error', error: { type: 'rate_limit_error', message: 'Rate limit exceeded' }, request_id: 'req_fixture' }, 'req_fixture', 'rejected:429'],

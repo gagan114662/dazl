@@ -11,8 +11,8 @@ import { ENRICH_MODEL, enrichLeads } from '../lib/discover/enrich.ts'
 import { asStreaming, sseEvents, sseResponse } from './helpers/claude-sse.ts'
 
 // The provider's documented error body (https://docs.anthropic.com/en/api/errors), with the request id it also sends as a header.
-const refusal = (status: 429 | 529, headers: Record<string, string> = {}) => Response.json(
-  { type: 'error', error: status === 429 ? { type: 'rate_limit_error', message: 'This request would exceed your organization\'s rate limit' } : { type: 'overloaded_error', message: 'Overloaded' }, request_id: 'req_011CSHoEeqs5C35K2UUqR7Fy' },
+const refusal = (status: 429 | 529, headers: Record<string, string> = {}, details?: Record<string, unknown>) => Response.json(
+  { type: 'error', error: status === 429 ? { type: 'rate_limit_error', message: 'This request would exceed your organization\'s rate limit', ...(details ? { details } : {}) } : { type: 'overloaded_error', message: 'Overloaded' }, request_id: 'req_011CSHoEeqs5C35K2UUqR7Fy' },
   { status, headers: { 'request-id': 'req_011CSHoEeqs5C35K2UUqR7Fy', ...headers } })
 const ok = () => Response.json({ ok: true })
 
@@ -20,7 +20,7 @@ function harness(answers: (() => Response | Promise<Response>)[], extra: Partial
   const waits: number[] = []
   let calls = 0
   const inner: typeof fetch = async () => { const next = answers[Math.min(calls, answers.length - 1)]; calls++; return next() }
-  const retry: ProviderRetryOptions = { wait: async ms => { waits.push(ms) }, random: () => 0.5, now: () => Date.parse('2026-12-07T12:00:00Z'), ...extra }
+  const retry: ProviderRetryOptions = { wait: async ms => { waits.push(ms) }, random: () => 0, now: () => Date.parse('2026-12-07T12:00:00Z'), ...extra }
   return { waits, calls: () => calls, retry, fetch: retryingProviderFetch(inner, retry) }
 }
 const post = (f: typeof fetch, signal?: AbortSignal) => f('https://api.anthropic.com/v1/messages', { method: 'POST', body: '{}', ...(signal ? { signal } : {}) })
@@ -49,11 +49,12 @@ test('a 429 with an HTTP-date Retry-After waits until that time', async () => {
 })
 
 test('a 429 without Retry-After backs off, each wait a random part of a doubling ceiling', async () => {
-  for (const [random, expected] of [[0, [0, 0, 0]], [0.5, [1000, 2000, 4000]], [0.999999, [1999, 3999, 7999]]] as const) {
+  // never less than half a second: a draw near zero must not send again at once
+  for (const [random, expected] of [[0, [500, 500, 500]], [0.1, [500, 500, 800]], [0.5, [1000, 2000, 4000]], [0.999999, [1999, 3999, 7999]]] as const) {
     const h = harness([() => refusal(429), () => refusal(429), () => refusal(429), ok], { random: () => random })
     assert.equal((await post(h.fetch)).status, 200)
     assert.deepEqual(h.waits, expected)
-    h.waits.forEach((ms, i) => assert.ok(ms >= 0 && ms <= 2000 * 2 ** i, `wait ${i} within its ceiling`))
+    h.waits.forEach((ms, i) => assert.ok(ms >= 500 && ms <= 2000 * 2 ** i, `wait ${i} within its floor and ceiling`))
   }
 })
 
@@ -125,16 +126,65 @@ test('an aborted signal ends the wait at once and nothing more is sent', async (
   assert.deepEqual(h.waits, [])
 })
 
-test('all waits together stay within 60 seconds', async () => {
-  const long = harness([() => refusal(429, { 'retry-after': '61' }), ok])
+test('all waits together stay within 30 seconds', async () => {
+  const long = harness([() => refusal(429, { 'retry-after': '31' }), ok])
   assert.equal((await post(long.fetch)).status, 429, 'a wait longer than the limit is not started')
   assert.equal(long.calls(), 1)
   assert.deepEqual(long.waits, [])
-  const sum = harness([() => refusal(429, { 'retry-after': '25' })])
+  const sum = harness([() => refusal(429, { 'retry-after': '12' })])
   assert.equal((await post(sum.fetch)).status, 429)
-  assert.deepEqual(sum.waits, [25_000, 25_000], 'a third 25 s wait would pass 60 s')
+  assert.deepEqual(sum.waits, [12_000, 12_000], 'a third 12 s wait would pass 30 s')
   assert.equal(sum.calls(), 3)
-  assert.ok(sum.waits.reduce((a, b) => a + b, 0) <= 60_000)
+  // the random addition never pushes a wait that fits past the limit
+  const edge = harness([() => refusal(429, { 'retry-after': '29' }), ok], { random: () => 0.999999 })
+  assert.equal((await post(edge.fetch)).status, 200)
+  assert.deepEqual(edge.waits, [30_000])
+})
+
+test('a Retry-After of 0 or a date already past still waits half a second', async () => {
+  for (const value of ['0', 'Mon, 07 Dec 2026 11:59:00 GMT']) {
+    const h = harness([() => refusal(429, { 'retry-after': value }), () => refusal(429, { 'retry-after': value }), ok])
+    assert.equal((await post(h.fetch)).status, 200)
+    assert.deepEqual(h.waits, [500, 500], value)
+  }
+})
+
+test('a Retry-After wait gets a random addition of up to a quarter, never less than the provider said', async () => {
+  for (const [random, expected] of [[0, 8000], [0.5, 9000], [0.999999, 9999]] as const) {
+    const h = harness([() => refusal(429, { 'retry-after': '8' }), ok], { random: () => random })
+    assert.equal((await post(h.fetch)).status, 200)
+    assert.deepEqual(h.waits, [expected])
+    assert.ok(h.waits[0] >= 8000 && h.waits[0] <= 10_000)
+  }
+  // four lookups told the same wait do not all send again at the same moment
+  const draws = [0.1, 0.4, 0.7, 0.95], waits: number[] = []
+  await Promise.all(draws.map(async d => { const h = harness([() => refusal(429, { 'retry-after': '8' }), ok], { random: () => d }); await post(h.fetch); waits.push(...h.waits) }))
+  assert.equal(new Set(waits).size, 4)
+})
+
+test('one waiting allowance shared by several requests is spent once, not once each', async () => {
+  const waitBudget = { leftMs: 5000 }
+  const a = harness([() => refusal(429, { 'retry-after': '3' }), ok], { waitBudget })
+  assert.equal((await post(a.fetch)).status, 200)
+  assert.deepEqual(a.waits, [3000])
+  const b = harness([() => refusal(429, { 'retry-after': '3' }), ok], { waitBudget })
+  assert.equal((await post(b.fetch)).status, 429, 'only 2 s of the shared allowance is left')
+  assert.equal(b.calls(), 1)
+  assert.deepEqual(b.waits, [])
+})
+
+// The provider's rate-limit answer may name a reason (error.details.error_code). The search call has only ever treated the answer as
+// "not billed" when no reason is given or the reason is `ramp_limit_exceeded`; any other reason keeps the hold as "may have been billed".
+test('a 429 rate_limit_error naming another reason is sent once; with no reason or ramp_limit_exceeded it is sent again', async () => {
+  const other = harness([() => refusal(429, { 'retry-after': '1' }, { error_code: 'some_other_reason' }), ok])
+  assert.equal((await post(other.fetch)).status, 429)
+  assert.equal(other.calls(), 1)
+  assert.deepEqual(other.waits, [])
+  for (const details of [undefined, { error_code: 'ramp_limit_exceeded' }]) {
+    const h = harness([() => refusal(429, { 'retry-after': '1' }, details), ok])
+    assert.equal((await post(h.fetch)).status, 200)
+    assert.equal(h.calls(), 2)
+  }
 })
 
 test('nothing is sent again once the caller says paid work must stop', async () => {
@@ -157,7 +207,7 @@ async function search(answers: (() => Response)[]) {
   }) as typeof fetch)
   const reserve = () => { reserves++; return { settle: (usd: number) => { log.push('settle:' + usd.toFixed(4)) }, uncertain: () => { log.push('uncertain') }, rejected: (status: number) => { log.push('rejected:' + status) } } }
   let result: Awaited<ReturnType<typeof runClaudeWebSearch>> | null = null, code: string | undefined
-  try { result = await runClaudeWebSearch('not-an-api-key', 'Fixture request', reserve, fetchImpl, undefined, { wait: async ms => { waits.push(ms) }, random: () => 0.5 }) }
+  try { result = await runClaudeWebSearch('not-an-api-key', 'Fixture request', reserve, fetchImpl, undefined, { wait: async ms => { waits.push(ms) }, random: () => 0 }) }
   catch (e) { code = (e as { code?: string }).code }
   return { log, waits, sends: () => sends, reserves, result, code }
 }
@@ -198,8 +248,21 @@ test('search call: a 500, an unreadable 529 and a network error are sent once an
   }
 })
 
+test('search call: a 429 naming another reason is sent once and keeps its hold, as before; ramp_limit_exceeded is sent again', async () => {
+  const other = await search([() => refusal(429, { 'retry-after': '1' }, { error_code: 'some_other_reason' }), () => Response.json(searchMessage)])
+  assert.equal(other.code, 'request_uncertain')
+  assert.equal(other.sends(), 1)
+  assert.deepEqual(other.log, ['uncertain'])
+  const ramp = await search([() => refusal(429, { 'retry-after': '1' }, { error_code: 'ramp_limit_exceeded' }), () => Response.json(searchMessage)])
+  assert.equal(ramp.sends(), 2)
+  assert.deepEqual(ramp.log, ['settle:0.0145'])
+  const still = await search([() => refusal(429, { 'retry-after': '1' }, { error_code: 'ramp_limit_exceeded' })])
+  assert.equal(still.code, 'rate_limited')
+  assert.deepEqual(still.log, ['rejected:429'])
+})
+
 // ---- the discovery loop and its people pass (lib/discover): the real SDK transport over a stubbed fetch ----
-const retry = (waits: number[]): ProviderRetryOptions => ({ wait: async ms => { waits.push(ms) }, random: () => 0.5 })
+const retry = (waits: number[]): ProviderRetryOptions => ({ wait: async ms => { waits.push(ms) }, random: () => 0 })
 const discoveryAnswer = (model: string, text: string) => sseResponse(sseEvents({ id: 'msg_fixture36', type: 'message', role: 'assistant', model,
   content: [{ type: 'text', text }], stop_reason: 'end_turn',
   usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 1 } } }))
