@@ -55,7 +55,7 @@ test('a different lead, or the same lead with different content, carries a diffe
 })
 
 test('fields that are sent the same way give the same key: a missing score and a null score are both sent as null', () => {
-  const { fit: _f, intent: _i, why: _w, ...bare } = LEAD
+  const bare = { company: LEAD.company, name: LEAD.name, contact: LEAD.contact, signal: LEAD.signal, source_url: LEAD.source_url }
   assert.equal(webhookIdempotencyKey(bare), webhookIdempotencyKey({ ...bare, fit: null, intent: null, why: null }))
   // field boundaries count: moving text between two fields is a different lead
   assert.notEqual(webhookIdempotencyKey({ ...LEAD, company: 'Acme', name: 'Co Ada' }), webhookIdempotencyKey({ ...LEAD, company: 'Acme Co', name: 'Ada' }))
