@@ -30,14 +30,14 @@ function namesPerson(l: { name?: string | null; enrichments?: { kind: string; co
   // a person row sent without its value (a list that carries only the kinds) cannot be judged here and counts, as before
   return p ? p.value === undefined || isPersonName(rowName(p.value)) : isPersonName(l.name)
 }
-// GetFoolish/dazl-qa#15: the conditions of the request that the lead's proof page did not show (or, for a held lead, contradicts), in
+// GetFoolish/dazl-qa#15: the conditions of the request that the lead's proof page did not show (or, for a lead in review, appears to contradict), in
 // the request's own words, as the run stored them. null when the run stored none.
 export const CONDITION_UNCONFIRMED = 'condition_unconfirmed', CONDITION_CONTRADICTED = 'condition_contradicted'
 export function discoverUnconfirmed(l: { source_kind?: string | null; enrichments?: { kind: string; connector?: string; value?: string }[] | null }): string | null {
   if (!isDiscoverLead(l)) return null
   const of = (kind: string) => (l.enrichments ?? []).flatMap(e => e.connector === 'discover' && e.kind === kind && e.value ? [e.value] : [])
   const contradicted = of(CONDITION_CONTRADICTED), unconfirmed = of(CONDITION_UNCONFIRMED)
-  if (contradicted.length) return `The proof page says otherwise: ${contradicted.join('; ')}`
+  if (contradicted.length) return `The evidence appears to contradict: ${contradicted.join('; ')}`
   return unconfirmed.length ? `Not confirmed: ${unconfirmed.join('; ')}` : null
 }
 export function discoverLine(l: DiscoverCardLead): string {
@@ -151,7 +151,7 @@ export function discoverProofHold(l: ProofLead, now: Date = new Date()): string 
   if (l.review_reason === 'source_review_required' && eventDayVerified(l, { now })) {
     return 'The signal date is verified, but the rest of the proof still needs checking. Open the cited source under Needs your review.'
   }
-  if (l.review_reason === CONDITION_CONTRADICTED) return 'The proof page contradicts a condition in your request. Research only.'
+  if (l.review_reason === CONDITION_CONTRADICTED) return 'The evidence appears to contradict a condition in your request. Check the source under Needs your review first.'
   if (l.review_reason) return 'dazl could not confirm this lead\'s proof page. Check the source under Needs your review first.'
   if (!l.event_date) return 'The signal has no date, so its timing is unknown. Open the proof to check it.'
   if (!hasDiscoveryEventDate(l)) return 'The event date is unconfirmed. Research only.'

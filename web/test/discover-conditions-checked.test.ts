@@ -11,7 +11,7 @@ import { requestConditions } from '../lib/discover/conditions.ts'
 import { conditionStates, meterSignalJudge, signalJudge, ENTAIL_MODEL } from '../lib/discover/entail.ts'
 import { runDiscovery } from '../lib/discover/run.ts'
 import { isShown } from '../lib/discover/check.ts'
-import { discoverUnconfirmed } from '../lib/discover/card.ts'
+import { discoverProofHold, discoverUnconfirmed } from '../lib/discover/card.ts'
 import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { saveKey } from '../lib/llm/key-store.ts'
@@ -19,7 +19,7 @@ import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import { createQueryJob } from '../lib/scan/store.ts'
 import { enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { outcomeInputs } from '../lib/scan/progress.ts'
-import { REVIEWABLE, RESEARCH_REASONS } from '../lib/lead-state.ts'
+import { REVIEWABLE, RESEARCH_REASONS, reviewIsActionable, uncheckableCause } from '../lib/lead-state.ts'
 import { peopleSearchable } from '../lib/people/searchable-holds.ts'
 
 const REQUEST = 'IT support for accountants in Ontario with 5 to 50 staff'
@@ -248,7 +248,7 @@ test('a scan saves the contradicted lead under its own reason, counts it, and re
     assert.equal(discoverUnconfirmed(card('Maple Ledger Accounting')), null)
     assert.equal(discoverUnconfirmed(card('Birchfield Bookkeeping')), 'Not confirmed: 5 to 50 staff')
     assert.equal(discoverUnconfirmed(card('Quillstone Accountants')), 'Not confirmed: in Ontario; 5 to 50 staff')
-    assert.equal(discoverUnconfirmed(card('Lone Star Ledger Group')), 'The proof page says otherwise: in Ontario; 5 to 50 staff')
+    assert.equal(discoverUnconfirmed(card('Lone Star Ledger Group')), 'The evidence appears to contradict: in Ontario; 5 to 50 staff')
     const unconfirmed = card('Birchfield Bookkeeping').enrichments.filter(e => e.kind === 'condition_unconfirmed')
     assert.deepEqual(unconfirmed.map(e => [e.connector, e.value, e.source_url]), [['discover', '5 to 50 staff', 'https://news.example/birchfield-bookkeeping']])
     // counted: the job's own numbers, and the run report's funnel that the status API reads
@@ -261,9 +261,12 @@ test('a scan saves the contradicted lead under its own reason, counts it, and re
   } finally { db.close() }
 })
 
-test('the new reason is classified: a fact about the evidence that a person cannot check away, and no people search for it', () => {
-  assert.equal(RESEARCH_REASONS.has('condition_contradicted'), true)
-  assert.equal(REVIEWABLE.has('condition_contradicted'), false)
+test('the new reason is reviewable: the judge can be wrong, so the person sees the lead in review and can accept it; no people search before that', () => {
+  assert.equal(REVIEWABLE.has('condition_contradicted'), true)
+  assert.equal(RESEARCH_REASONS.has('condition_contradicted'), false)
+  assert.equal(uncheckableCause('condition_contradicted'), null)
+  assert.equal(reviewIsActionable({ review_reason: 'condition_contradicted' }), true)
+  assert.match(discoverProofHold({ review_reason: 'condition_contradicted' } as never) ?? '', /appears to contradict a condition in your request/)
   assert.equal(peopleSearchable('condition_contradicted'), false)
 })
 

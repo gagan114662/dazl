@@ -1610,7 +1610,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     }
     tag.run(DISCOVER_SOURCE_KIND, l.domain, row.id)
     // GetFoolish/dazl-qa#15: the request's conditions this lead's proof did not show, or contradicts, each in the request's own words.
-    for (const [kind, label, list] of [[CONDITION_UNCONFIRMED, 'Not confirmed on the proof page', l.unconfirmed_conditions], [CONDITION_CONTRADICTED, 'The proof page says otherwise', l.contradicted_conditions]] as const)
+    for (const [kind, label, list] of [[CONDITION_UNCONFIRMED, 'Not confirmed on the proof page', l.unconfirmed_conditions], [CONDITION_CONTRADICTED, 'The evidence appears to contradict this', l.contradicted_conditions]] as const)
       for (const value of list ?? []) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind, value: value.slice(0, 254), label, confidence: null,
         source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     if (!isShown(l) && l.quote_on_page && l.claim_lacks.length > 0) {
