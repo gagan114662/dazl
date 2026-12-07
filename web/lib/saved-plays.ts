@@ -24,7 +24,8 @@ export interface SavedPlay {
 const PAUSED: Record<string, string> = {
   no_key: 'Paused: no AI key to run it', no_api_key: 'Paused: no AI key to run it',
   quota: "Paused: this month's scans are used up", quota_exceeded: "Paused: this month's scans are used up",
-  trial_used: 'Paused: your free searches are used up. Add your AI key in Settings to keep it running',
+  // GetFoolish/dazl-qa#2: no AI key can be saved any more (#1703), so the label no longer asks for one
+  trial_used: 'Paused: your free searches are used up, and there is no other way to run it yet',
 }
 function pauseLabel(reason: string | null, trialExempt: boolean): string {
   return reason && !(trialExempt && reason === 'trial_used') ? PAUSED[reason] ?? 'Paused' : 'Paused'

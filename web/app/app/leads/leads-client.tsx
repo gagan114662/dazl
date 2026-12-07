@@ -9,7 +9,7 @@ import { CrmPush } from './crm-push'
 import { FieldSource, PublishedEmailProvenance, ResearchPublishedEmail, WebsiteProvenance } from './field-provenance'
 import { windowNotice } from '@/lib/scan/window-notice'
 import { KEY_UNREADABLE_COPY, knownErrorCopy, lossyProfileCopy, profilePreviewNote, type PreviewNote } from '@/lib/error-copy'
-import { trialRefusedCopy } from '@/lib/trial-copy'
+import { FREE_SEARCHES_USED_UP, NO_OTHER_WAY_YET, PRO_NOT_ON_SALE, QUOTA_USED_UP, trialRefusedCopy } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
 import TrialRefusalNotice, { savePendingSearch, takeGoogleLinkResult, takePendingSearch } from '../trial-refusal-notice'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -413,7 +413,7 @@ export default function LeadsClient() {
     const j = await r.json().catch(() => ({}))
     setCsvBusy(false)
     if (!r.ok) {
-      setCsvNote(j.error === 'pro_only' ? 'Bulk import is a Pro feature. Upgrade in Settings.' : j.error === 'no_api_key' ? 'Bulk import is not available right now. Try again later.' : j.error === 'No valid domains found' ? 'No valid domains found - one domain per line, like acme.com.' : j.error || 'Could not import the file')
+      setCsvNote(j.error === 'pro_only' ? `Bulk import is a Pro feature. ${PRO_NOT_ON_SALE}` : j.error === 'no_api_key' ? 'Bulk import is not available right now. Try again later.' : j.error === 'No valid domains found' ? 'No valid domains found - one domain per line, like acme.com.' : j.error || 'Could not import the file')
       if (Array.isArray(j.invalid)) setCsvInvalid(j.invalid)
       return
     }
@@ -437,7 +437,7 @@ export default function LeadsClient() {
     const j = await r.json().catch(() => ({}))
     setCmtBusy(false)
     if (!r.ok) {
-      setCmtNote(j.error === 'pro_only' ? 'Commenter import is a Pro feature. Upgrade in Settings.' : j.error || 'Could not import')
+      setCmtNote(j.error === 'pro_only' ? `Commenter import is a Pro feature. ${PRO_NOT_ON_SALE}` : j.error || 'Could not import')
       if (Array.isArray(j.invalid)) setCmtInvalid(j.invalid)
       return
     }
@@ -743,7 +743,7 @@ export default function LeadsClient() {
       // A refusal that clicking Confirm again cannot change (free scans or the month used up, no key, the hourly start limit): take the cost panel and its Confirm button down, so the page never keeps offering a button that does nothing.
       if (!r.ok && (r.status === 429 || ['trial_exhausted', 'quota_exceeded', 'no_api_key', 'trial_unavailable'].includes(String(j.error)))) setPendingEst(null)
       if (!r.ok && j.error === 'trial_unavailable') { setTrialRefused({ reason: j.reason ?? null, query }); return }
-      if (!r.ok) { setError(knownErrorCopy(j.error) ?? (j.error === 'no_api_key' ? 'Could not start the scan right now. Try again later.' : j.error === 'trial_unavailable' ? trialRefusedCopy(j.reason) : j.error === 'trial_exhausted' ? 'Your 3 free scans are used up. Choose a plan in Settings to keep scanning.' : j.error === 'quota_exceeded' ? 'You have used this month\'s scans. Upgrade in Settings.' : j.error || 'Could not start the scan')); if (j.error === 'invalid_budget' && j.detail) setError(`The spend limit was not accepted: ${String(j.detail).slice(0, 200)}`); return }
+      if (!r.ok) { setError(knownErrorCopy(j.error) ?? (j.error === 'no_api_key' ? 'Could not start the scan right now. Try again later.' : j.error === 'trial_unavailable' ? trialRefusedCopy(j.reason) : j.error === 'trial_exhausted' ? `${FREE_SEARCHES_USED_UP} ${NO_OTHER_WAY_YET}` : j.error === 'quota_exceeded' ? QUOTA_USED_UP : j.error || 'Could not start the scan')); if (j.error === 'invalid_budget' && j.detail) setError(`The spend limit was not accepted: ${String(j.detail).slice(0, 200)}`); return }
       websiteDraft.current = null
       setOfferConflict(null); setPendingEst(null)
       setRunExtras(extraLabels(srcBody)); passiveJob.current = false; setJobId(j.job_id); setStatus('pending'); setEnrichInterrupted(false); setLeads([]); setQuality(null); setIcp(null); setDraft(null); setLeadsSoFar(0); setStatusError(null); statusFails.current = 0
@@ -1168,7 +1168,7 @@ export default function LeadsClient() {
               <SourceReview />
               <HiringFeed />
               {plan === 'free'
-                ? <p className="text-xs text-[#555]" data-testid="pro-sources-note">Bulk domain import and post-commenter import are on the Pro plan. <a className="underline" href="/app/settings#plan">See plans</a></p>
+                ? <p className="text-xs text-[#555]" data-testid="pro-sources-note">Bulk domain import and post-commenter import are on the Pro plan. {PRO_NOT_ON_SALE}</p>
                 : <>
               <details className="mb-4 text-sm">
                 <summary className="cursor-pointer text-gray-400">Bulk import company domains (Pro)</summary>

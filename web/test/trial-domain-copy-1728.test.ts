@@ -1,12 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { trialCopy, trialRefusalNotice, TRIAL_REFUSAL_COPY, type TrialBlock } from '../lib/trial-copy.ts'
+import { NO_OTHER_WAY_YET, trialCopy, trialRefusalNotice, TRIAL_REFUSAL_COPY, type TrialBlock } from '../lib/trial-copy.ts'
 
 // #1728 (copy remainder): the domain_used refusal must not call the domain a company - the domain can be a
 // throwaway or a shared mail domain, not the user's company. Every surface that words this refusal says the
 // same neutral sentence, and the step it offers is the plan link, with no key or BYOK wording anywhere (#1703).
 const t = (o: Partial<TrialBlock>): TrialBlock => ({ funded: false, remaining: 0, cap: 3, blocked: null, ...o })
-const NEUTRAL = 'Another account with your email domain already used the free searches.'
+// GetFoolish/dazl-qa#2: the sentence is followed by what can be done about it (nothing yet), never left as a dead end.
+const NEUTRAL = `Another account with your email domain already used the free searches. ${NO_OTHER_WAY_YET}`
 
 test('#1728: the domain_used refusal never says company, on any surface', () => {
   const c = trialCopy(t({ blocked: 'domain_used', remaining: 3 }))

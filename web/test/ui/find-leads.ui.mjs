@@ -80,8 +80,9 @@ try {
   assert.equal(await more.getByText(/linkedin|reddit/i).count(), 0, 'unusable social sources are not offered')
   assert.equal(await more.getByText('Bulk import company domains (Pro)').count(), 0)
   assert.equal(await more.getByText('Import post commenters (Pro)').count(), 0)
-  assert.match(await more.getByTestId('pro-sources-note').textContent(), /on the Pro plan/)
-  assert.equal(await more.getByTestId('pro-sources-note').getByRole('link').getAttribute('href'), '/app/settings#plan')
+  // GetFoolish/dazl-qa#2: Pro cannot be bought during the beta, so the note says so and links to no plan
+  assert.match(await more.getByTestId('pro-sources-note').textContent(), /on the Pro plan\. Pro is not on sale during the beta\./)
+  assert.equal(await more.getByTestId('pro-sources-note').getByRole('link').count(), 0)
   await shot(page, 'more-sources-free')
   // A ticked source still reaches the scan.
   await page.locator('main textarea').first().fill('Dental practice owners in Ohio opening a new location')

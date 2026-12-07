@@ -13,7 +13,7 @@ import BrainGraph from './onboarding/brain-graph'
 import FirstReview from './onboarding/first-review'
 import { brainFacts, type BrainFact } from '@/lib/brain'
 import { siteReadReason } from '@/lib/scan/site-read-copy'
-import { FREE_SEARCHES_USED_UP, trialCountText, trialSummary, type TrialBlock } from '@/lib/trial-copy'
+import { FREE_SEARCHES_USED_UP, NO_OTHER_WAY_YET, trialCountText, trialSummary, type TrialBlock } from '@/lib/trial-copy'
 import { previewSplit, type PreviewLead } from '@/lib/journey'
 import ResearchReview, { asResearchBlock } from './research-review'
 import { approveState, leadCardSummary } from '@/lib/scan/lead-card'
@@ -379,7 +379,7 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
       if (useClaudeSearch && (j.error === 'qa_isolation_unavailable' || j.error === 'qa_local_busy')) return setError(j.message || 'The Claude Web Search worker could not start. Nothing started.')
       // #1095: never the raw code; the reason in words and the way forward (Link Google for a password account)
       if (j.error === 'trial_unavailable') { setTrialRefused({ reason: j.reason ?? null, query: sentence.trim() }); return }
-      if (j.error === 'no_api_key' || j.error === 'trial_exhausted') { setNeedKey(true); return setError(j.error === 'trial_exhausted' ? FREE_SEARCHES_USED_UP : '') }
+      if (j.error === 'no_api_key' || j.error === 'trial_exhausted') { setNeedKey(true); return setError(j.error === 'trial_exhausted' ? `${FREE_SEARCHES_USED_UP} ${NO_OTHER_WAY_YET}` : '') }
       setError(knownErrorCopy(j.error) ?? (j.error === 'quota_exceeded' ? `You have used ${j.used} of ${j.limit} scans on your plan.` : j.error || 'Could not start the search.'))
     } catch { setError('Could not reach the server. Check your connection and try again.') } finally { setBusy(false) }
   }

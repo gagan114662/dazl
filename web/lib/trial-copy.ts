@@ -18,6 +18,15 @@ export interface TrialCopy { state: TrialCopyState; text: string; next: { label:
 export const freeSearches = (n: number) => `${n} free search${n === 1 ? '' : 'es'}`
 export const trialLeftText = (n: number) => `${freeSearches(n)} left`
 export const FREE_SEARCHES_USED_UP = 'Your free searches are used up.'
+// GetFoolish/dazl-qa#2: what a refused person can really do. During the beta no plan can be bought (lib/beta.ts:
+// BILLING_AVAILABLE is off, so Settings offers no upgrade and POST /api/billing/checkout answers 403) and no AI key can be
+// saved (#1703), so a refusal that waiting or linking Google cannot change says exactly that, with the support address the
+// product publishes on /contact (lib/site.ts SUPPORT_EMAIL; written out here because this module is imported by the
+// browser, and pinned to it by test/refused-way-forward-qa2.test.ts). It never says "choose a plan" or "upgrade".
+// When the operator turns BILLING_AVAILABLE on, these three sentences are no longer true: change them in the same change.
+export const NO_OTHER_WAY_YET = 'There is no other way to run a search yet: dazl is free during the beta and no paid plan is on sale. Questions: support@dazl.ai.'
+export const QUOTA_USED_UP = "You have used this month's scans. The count starts again when next month begins."
+export const PRO_NOT_ON_SALE = 'Pro is not on sale during the beta.'
 // The count every page shows while a free search can run, with what the account really used (GET /api/usage's used) when
 // known. The QA acceptance account (#1579) has no count to run out of: it says so, with what it used, instead of a full
 // allowance that never moves.
@@ -28,7 +37,8 @@ export function trialCountText(t: Pick<TrialBlock, 'remaining'> & Partial<Pick<T
 }
 
 // The way forward in each state, never the account's own key (BYOK is being removed, #1703). While there is no paid plan to
-// move to, the plan is where the allowance is explained.
+// move to, the plan is where the allowance is explained: the link opens Settings > Plan, which shows this same text, and a
+// state nothing can change says so itself (NO_OTHER_WAY_YET) instead of leaving the person to look for a plan to buy.
 const RUN = { label: 'Run a search', href: '/app/leads' }, PLAN = { label: 'See your plan', href: '/app/settings#plan' }
 const LATER = { label: 'Try again later', href: '/app/leads' }, TOMORROW = { label: 'Try again tomorrow', href: '/app/leads' }
 
@@ -47,11 +57,11 @@ export function trialCopy(t: TrialBlock): TrialCopy {
       return { state: 'unavailable', text: "Free searches aren't available here right now.", next: LATER }
     case 'account_cap':
     case 'attempts_cap':
-      return { state: 'exhausted', text: `You have used all ${t.cap} free search attempts (a failed attempt that cost something counts; one that stopped after an interruption, or at its spending limit before finding any company, does not).`, next: PLAN }
+      return { state: 'exhausted', text: `You have used all ${t.cap} free search attempts (a failed attempt that cost something counts; one that stopped after an interruption, or at its spending limit before finding any company, does not). ${NO_OTHER_WAY_YET}`, next: PLAN }
     case 'account_total_cap':
       // The money ceiling, not the attempt count: website reads on the trial (#409) draw on the same allowance, so this
       // can be reached with attempts left. The attempt count is stated as it is, never as "used up".
-      return { state: 'exhausted', text: `Your free searches' spending allowance is used up (website reads on the free trial count toward it). ${usedText}`, next: PLAN }
+      return { state: 'exhausted', text: `Your free searches' spending allowance is used up (website reads on the free trial count toward it). ${usedText} ${NO_OTHER_WAY_YET}`, next: PLAN }
     case 'ip_throttle':
       return { state: 'throttled', text: `Too many free searches from your network today. Try again tomorrow. ${usedText}`, next: TOMORROW }
     case 'global_daily_cap': {
@@ -63,7 +73,7 @@ export function trialCopy(t: TrialBlock): TrialCopy {
       if (t.used) return { state: 'ineligible', text: `You have used ${freeSearches(t.used)} on this account. More need Google sign-in: link Google to this account (no card).`, next: { label: 'Link Google', href: linkGoogleHref('/app/settings') } }
       return { state: 'ineligible', text: 'Free searches need Google sign-in on this account. Link Google to this account to use them (no card).', next: { label: 'Link Google', href: linkGoogleHref('/app/settings') } }
     case 'domain_used':
-      return { state: 'ineligible', text: "Another account with your email domain already used the free searches.", next: PLAN }
+      return { state: 'ineligible', text: `Another account with your email domain already used the free searches. ${NO_OTHER_WAY_YET}`, next: PLAN }
     default:
       // A reason this screen does not know yet: say it cannot run now, never that searches were used.
       return { state: 'unavailable', text: "Free searches can't run right now.", next: LATER }
@@ -97,9 +107,9 @@ export function trialRuleLine(r: TrialRule): string {
 type Next = 'link_google' | 'tomorrow' | 'none'
 export const TRIAL_REFUSAL_COPY: Record<TrialRefusal, { text: string; next: Next }> = {
   google_required: { text: 'Free searches need a Google account. Link Google to run this search free (no card).', next: 'link_google' },
-  domain_used: { text: "Another account with your email domain already used the free searches.", next: 'none' },
-  attempts_cap: { text: FREE_SEARCHES_USED_UP, next: 'none' },
-  account_total_cap: { text: "Your free searches' spending allowance is used up.", next: 'none' },
+  domain_used: { text: `Another account with your email domain already used the free searches. ${NO_OTHER_WAY_YET}`, next: 'none' },
+  attempts_cap: { text: `${FREE_SEARCHES_USED_UP} ${NO_OTHER_WAY_YET}`, next: 'none' },
+  account_total_cap: { text: `Your free searches' spending allowance is used up. ${NO_OTHER_WAY_YET}`, next: 'none' },
   global_daily_cap: { text: "Today's free searches are fully booked. Try again tomorrow (it resets at midnight UTC).", next: 'tomorrow' },
   not_configured: { text: "Free searches aren't available right now.", next: 'none' },
 }
@@ -148,7 +158,7 @@ export function signUpPlanLine(trialFunded: boolean, emailPath = true): string {
     ? emailPath
       ? `${BETA_LINE} Your first search is free, whether you sign up with Google or with email. No card needed.`
       : `${BETA_LINE} Your first search is free when you sign up with Google. No card needed.`
-    : `${BETA_LINE} On this site a search runs on your own Anthropic key, which you add in Settings.`
+    : `${BETA_LINE} Free searches aren't available on this site right now.`
 }
 
 // What POST /api/scan's 402 trial_unavailable (with its admission reason) says on the Leads page, in plain words: never the
