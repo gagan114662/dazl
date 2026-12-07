@@ -1,0 +1,265 @@
+// GetFoolish/dazl-qa#24: the lead engine as a second source of leads, off unless LEAD_ENGINE_URL and LEAD_ENGINE_TOKEN are both set.
+// The client and the adapter that turns one engine search into a DiscoveryRun (lib/lead-engine). Every organisation, person and
+// address here is invented; the engine is a scripted fetch and nothing leaves the process.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { isShown } from '../lib/discover/check.ts'
+import { outcomeInputs } from '../lib/scan/progress.ts'
+import { MIN_STALE_RUNNING_S } from '../lib/scan/store.ts'
+import { ENGINE_REQUEST_TIMEOUT_MS, leadEngineConfig } from '../lib/lead-engine/client.ts'
+import { ENGINE_POLL_MS, ENGINE_STOP_GRACE_MS, engineCustomer, engineRequest, LeadEngineFailure, runLeadEngine, type EngineRunOptions } from '../lib/lead-engine/run.ts'
+
+import { cfg, engine, record, SID, TOKEN, view } from './helpers/lead-engine-fixture.ts'
+
+// A clock the adapter's own waits move forward, so a test of a ten-minute deadline takes no time.
+function clock(start = 1_000_000) {
+  let at = start
+  return { now: () => at, sleep: async (ms: number) => { at += ms } }
+}
+const options = (over: Partial<EngineRunOptions> = {}): EngineRunOptions => {
+  const c = clock()
+  return { customer: 'acct-fixture', request: 'I sell: clinic fit-outs. I want: dental groups opening a clinic.', want: 5, maxUsd: 2.4, deadlineAt: c.now() + 600_000,
+    idempotencyKey: 'job-fixture-1', onStarted: () => {}, now: c.now, sleep: c.sleep, ...over }
+}
+
+test('the engine is used only when both settings are present', () => {
+  assert.equal(leadEngineConfig({}), null)
+  assert.equal(leadEngineConfig({ LEAD_ENGINE_URL: 'https://engine.example.test/dazl' }), null)
+  assert.equal(leadEngineConfig({ LEAD_ENGINE_TOKEN: TOKEN }), null)
+  assert.equal(leadEngineConfig({ LEAD_ENGINE_URL: '  ', LEAD_ENGINE_TOKEN: TOKEN }), null)
+  assert.deepEqual(leadEngineConfig({ LEAD_ENGINE_URL: ' https://engine.example.test/dazl/ ', LEAD_ENGINE_TOKEN: ` ${TOKEN} ` }), cfg)
+})
+test('an address that is not https is not used: the token is never sent in the clear', () => {
+  assert.equal(leadEngineConfig({ LEAD_ENGINE_URL: 'http://engine.example.test/dazl', LEAD_ENGINE_TOKEN: TOKEN }), null)
+  assert.equal(leadEngineConfig({ LEAD_ENGINE_URL: 'not an address', LEAD_ENGINE_TOKEN: TOKEN }), null)
+})
+
+test('the customer sent to the engine is stable for an account and is neither its id, an address nor a name', () => {
+  const a = engineCustomer('person@example.com')
+  assert.equal(a, engineCustomer('person@example.com'))
+  assert.notEqual(a, engineCustomer('other@example.com'))
+  assert.match(a, /^acct-[a-f0-9]{32}$/)
+  assert.ok(!a.includes('person') && !a.includes('@'))
+})
+test('the request is what the seller offers, then who they want', () => {
+  assert.equal(engineRequest('dental groups opening a clinic.', 'Clinic fit-outs. '), 'I sell: Clinic fit-outs. I want: dental groups opening a clinic.')
+  assert.equal(engineRequest('dental groups opening a clinic', null), 'I want: dental groups opening a clinic.')
+})
+
+test('a search is started once, with the token, the job as the idempotency key and a bounded size; the id is handed over before polling', async () => {
+  const e = engine({})
+  const started: string[] = []
+  const run = await runLeadEngine(e.client, options({ onStarted: id => { assert.equal(e.calls.length, 1, 'recorded before the first poll'); started.push(id) } }))
+  assert.deepEqual(started, [SID])
+  const post = e.calls[0]
+  assert.equal(post.headers.authorization, `Bearer ${TOKEN}`)
+  assert.equal(post.headers['idempotency-key'], 'job-fixture-1')
+  assert.deepEqual(post.body, { customer: 'acct-fixture', request: 'I sell: clinic fit-outs. I want: dental groups opening a clinic.', mode: 'leads', want: 5 })
+  assert.equal(e.posts(), 1)
+  assert.equal(run.stop, 'end_turn')
+  assert.deepEqual(run.cut_short ?? [], [])
+})
+
+test('a lead the engine checked in full is shown, with its dated reason, its person and nothing invented', async () => {
+  const run = await runLeadEngine(engine({}).client, options())
+  assert.equal(run.leads.length, 1)
+  const l = run.leads[0]
+  assert.ok(isShown(l))
+  assert.equal(l.company, 'Northfield Dental Group')
+  assert.equal(l.domain, 'northfield-dental.example.com')
+  assert.equal(l.evidence_url, 'https://northfield-dental.example.com/news/second-clinic')
+  assert.equal(l.evidence_quote, 'Northfield Dental Group opens its second clinic this spring.')
+  assert.equal(l.proof, 'confirmed')
+  assert.equal(l.date, '2026-03-03')
+  assert.equal(l.date_on_page, true)
+  assert.equal(l.date_source, 'page')
+  assert.equal(l.person, 'Avery Sample')
+  assert.equal(l.title, 'Practice Manager')
+  assert.equal(l.person_source_url, 'https://northfield-dental.example.com/team')
+  assert.equal(l.email, null)
+  assert.deepEqual(l.claim_lacks, [])
+})
+
+test('a lead with a condition the engine could not confirm goes to review and says which', async () => {
+  const run = await runLeadEngine(engine({ views: [view({ leads: [record({ unconfirmed_requirements: ['has more than 50 staff'] })] })] }).client, options())
+  const l = run.leads[0]
+  assert.equal(isShown(l), false)
+  assert.deepEqual(l.claim_lacks, ['has more than 50 staff'])
+  assert.equal(l.confidence, 'low')
+  assert.match(l.why, /Not confirmed: has more than 50 staff/)
+})
+test('a lead whose conditions the engine never assessed is not passed off as meeting them', async () => {
+  const { unconfirmed_requirements: _dropped, ...unassessed } = record()
+  const run = await runLeadEngine(engine({ views: [view({ leads: [unassessed] })] }).client, options())
+  assert.equal(isShown(run.leads[0]), false)
+  assert.equal(run.leads[0].claim_lacks.length, 1)
+})
+test('a lead with no dated reason goes to review: its proof is not called confirmed and it carries no date', async () => {
+  const noReason = record({ grade: 'fit', reason: { url: '', quote: '', date_text: '' }, fit: { url: 'https://northfield-dental.example.com/about', quote: 'A family dental group with two clinics.' },
+    checks: { reason: { ok: false, date_printed: false, stale: null }, person: { ok: true, role_printed: true }, profile: { ok: false }, email: { ok: false, basis: 'none' }, phone: { ok: false } } })
+  const run = await runLeadEngine(engine({ views: [view({ leads: [noReason] })] }).client, options())
+  const l = run.leads[0]
+  assert.equal(isShown(l), false)
+  assert.notEqual(l.proof, 'confirmed')
+  assert.equal(l.date, null)
+  assert.equal(l.signal_date, null)
+  assert.equal(l.evidence_url, 'https://northfield-dental.example.com/about')
+  assert.equal(l.confidence, 'low')
+})
+test('a reason the engine marks stale never dates a lead or shows it', async () => {
+  const stale = record({ checks: { ...record().checks, reason: { ok: true, date_printed: true, date_certain: true, age_days: 400, date_iso: '2025-02-01', stale: true } } })
+  const l = (await runLeadEngine(engine({ views: [view({ leads: [stale] })] }).client, options())).leads[0]
+  assert.equal(isShown(l), false)
+  assert.equal(l.date, null)
+})
+test('an address the engine only guessed is never the lead\'s email, and a confirmed one is not carried without its page', async () => {
+  const guessed = record({ checks: { ...record().checks, email: { ok: true, basis: 'derived', address: 'avery@northfield-dental.example.com' } } })
+  const published = record({ organisation: 'Southgate Dental', checks: { ...record().checks, email: { ok: true, basis: 'published', address: 'hello@southgate-dental.example.com' } } })
+  const run = await runLeadEngine(engine({ views: [view({ leads: [guessed, published] })] }).client, options())
+  assert.deepEqual(run.leads.map(l => l.email), [null, null])
+  assert.ok(!JSON.stringify(run).includes('avery@northfield-dental.example.com'))
+})
+test('the narrower view a customer token gets maps the same way: not_confirmed and a missing dated reason go to review', async () => {
+  const row = (over: Record<string, unknown> = {}) => ({ grade: 'hot', organisation: 'Eastbank Dental', person: 'Robin Placeholder', role: 'Owner', person_page: 'https://eastbank-dental.example.com/team',
+    reason: { date: 'March 3, 2026', quote: 'Eastbank Dental is opening a new clinic.', url: 'https://eastbank-dental.example.com/news' }, missing: ['confirmed email', 'phone', 'profile'], ...over })
+  const { reason: _none, ...bare } = row({ organisation: 'Westbank Dental', grade: 'fit', missing: ['dated reason', 'confirmed email', 'phone', 'profile'] })
+  const run = await runLeadEngine(engine({ views: [view({ leads: [row(), row({ organisation: 'Midbank Dental', not_confirmed: ['is in Ohio'] }), bare] })] }).client, options())
+  assert.deepEqual(run.leads.map(l => [l.company, isShown(l)]), [['Eastbank Dental', true], ['Midbank Dental', false], ['Westbank Dental', false]])
+  assert.equal(run.leads[0].person, 'Robin Placeholder')
+  assert.equal(run.leads[0].confidence, 'medium', 'a lead that lacks contact details is shown with lower confidence')
+  assert.equal(run.leads[0].date, null, 'a date only given as printed text is not turned into a calendar day')
+  assert.equal(run.leads[0].date_on_page, false)
+})
+test('a lead with no page to cite is left out and counted, not stored without proof', async () => {
+  const run = await runLeadEngine(engine({ views: [view({ leads: [record(), { organisation: 'No Page Dental', person: { name: 'Sam Example', role: 'Owner', url: 'not a link' }, reason: { url: '', quote: '', date_text: '' }, checks: {} }] })] }).client, options())
+  assert.equal(run.leads.length, 1)
+  assert.match(run.note ?? '', /1 lead .*left out/)
+})
+
+for (const status of ['incomplete', 'stopped'] as const) {
+  test(`a search that ended ${status} is a cut-short run that keeps its leads and says the engine's own problems`, async () => {
+    const problems = ['researcher 2 ran out of time while still working']
+    const run = await runLeadEngine(engine({ views: [view({ status, problems })] }).client, options())
+    assert.deepEqual(run.cut_short, [`engine_${status}`])
+    assert.equal(run.leads.length, 1)
+    assert.match(run.note ?? '', /researcher 2 ran out of time/)
+    const oi = outcomeInputs({ discover: { stop: run.stop, cut_short: run.cut_short } }, [{ collector: 'search:claude_discover', status: 'ok' }], 'done')
+    assert.equal(oi.partial_sources.length, 1, 'the existing partial-result notice shows')
+    assert.match(oi.partial_sources[0], /^search:claude_discover \(/)
+  })
+}
+test('a finished search is not a partial result', async () => {
+  const run = await runLeadEngine(engine({}).client, options())
+  assert.deepEqual(outcomeInputs({ discover: { stop: run.stop, cut_short: run.cut_short } }, [{ collector: 'search:claude_discover', status: 'ok' }], 'done').partial_sources, [])
+})
+
+test('what the run cost is the engine\'s measured figure plus its estimate of the researchers\' work', async () => {
+  const run = await runLeadEngine(engine({}).client, options())
+  assert.equal(run.usd, 0.65)
+  assert.notEqual(run.accountingUncertain, true)
+})
+test('part of the cost not measured and no estimate given: accounting is uncertain, never a low figure passed off as the cost', async () => {
+  const run = await runLeadEngine(engine({ views: [view({ researcher_estimate: { note: 'no prices configured' } })] }).client, options())
+  assert.equal(run.accountingUncertain, true)
+  assert.equal(run.stop, 'accounting_uncertain')
+  assert.equal(run.leads.length, 1, 'the leads are kept')
+})
+test('a view with no spending figure at all is uncertain too', async () => {
+  const { spent_usd: _a, researcher_estimate: _b, ...bare } = view()
+  assert.equal((await runLeadEngine(engine({ views: [bare] }).client, options())).accountingUncertain, true)
+})
+test('everything measured and nothing left out is exact', async () => {
+  const run = await runLeadEngine(engine({ views: [view({ spent_usd: { measured_total: 0.4, not_measured: [] }, researcher_estimate: {} })] }).client, options())
+  assert.equal(run.usd, 0.4)
+  assert.notEqual(run.accountingUncertain, true)
+})
+
+test('a job that already started a search polls that search and never starts another', async () => {
+  const e = engine({ views: [view({ status: 'running', leads: [] }), view()] })
+  let recorded = 0
+  const run = await runLeadEngine(e.client, options({ searchId: SID, onStarted: () => { recorded++ } }))
+  assert.equal(e.posts(), 0)
+  assert.equal(recorded, 0)
+  assert.ok(e.calls.every(c => c.path === `/dazl/searches/${SID}`))
+  assert.equal(run.leads.length, 1)
+})
+
+test('at the deadline the search is stopped and what exists comes back as a cut-short run', async () => {
+  const running = view({ status: 'running' })
+  const e = engine({ views: [running] })
+  const c = clock()
+  const run = await runLeadEngine(e.client, options({ now: c.now, sleep: c.sleep, deadlineAt: c.now() + 60_000 }))
+  assert.equal(e.stops(), 1, 'stop is asked once')
+  assert.deepEqual(run.cut_short, ['engine_deadline'])
+  assert.equal(run.leads.length, 1)
+  assert.ok(c.now() - 1_000_000 <= 60_000 + ENGINE_STOP_GRACE_MS + ENGINE_POLL_MS, 'it returns within the deadline plus the wait for the stop to land')
+  assert.equal(run.accountingUncertain, true, 'a search that had not ended when read has no final cost')
+})
+test('a search stopped at the deadline that then reports its end is settled on its final figure', async () => {
+  const c = clock()
+  const e = engine({ views: [view({ status: 'running' }), view({ status: 'running' }), view({ status: 'stopped' })] })
+  const run = await runLeadEngine(e.client, options({ now: c.now, sleep: c.sleep, deadlineAt: c.now() + ENGINE_POLL_MS }))
+  assert.deepEqual(run.cut_short, ['engine_deadline'])
+  assert.equal(run.usd, 0.65)
+  assert.notEqual(run.accountingUncertain, true)
+})
+test('a search whose reported cost reaches what the run may spend is stopped', async () => {
+  const dear = view({ status: 'running', spent_usd: { measured_total: 2.5, not_measured: ['x'] }, researcher_estimate: { at_least_usd: 0.1 } })
+  const e = engine({ views: [dear, { ...dear, status: 'stopped' }] })
+  const run = await runLeadEngine(e.client, options({ maxUsd: 2.4 }))
+  assert.equal(e.stops(), 1)
+  assert.deepEqual(run.cut_short, ['engine_spend_limit'], 'a stop this run asked for is named as its own, once')
+  assert.equal(run.usd, 2.6)
+})
+test('a stop the engine does not take leaves the cost open: uncertain, and said', async () => {
+  const c = clock()
+  const run = await runLeadEngine(engine({ views: [view({ status: 'running' })], stop: 500 }).client, options({ now: c.now, sleep: c.sleep, deadlineAt: c.now() }))
+  assert.equal(run.accountingUncertain, true)
+  assert.match(run.note ?? '', /could not be stopped/)
+})
+
+for (const [status, spent] of [[401, false], [403, false], [429, false], [500, true], [503, true]] as const) {
+  test(`the engine answering ${status} to the start fails the run with that status; ${spent ? 'a search may exist' : 'nothing was started'}`, async () => {
+    const e = engine({ start: status })
+    await assert.rejects(runLeadEngine(e.client, options()), (err: unknown) => {
+      assert.ok(err instanceof LeadEngineFailure)
+      assert.equal(err.status, status)
+      assert.equal(err.mayHaveSpent, spent)
+      assert.ok(!String(err.message).includes(TOKEN) && !String(err.stack).includes(TOKEN))
+      return true
+    })
+  })
+}
+test('a start that answers without an id is a failure that may have started a search', async () => {
+  await assert.rejects(runLeadEngine(engine({ start: { id: 'not hex!' } }).client, options()), (err: unknown) => err instanceof LeadEngineFailure && err.mayHaveSpent === true)
+})
+test('the token turned away while polling fails at once and keeps the charge open', async () => {
+  const e = engine({ views: [view({ status: 'running' }), 401] })
+  await assert.rejects(runLeadEngine(e.client, options()), (err: unknown) => err instanceof LeadEngineFailure && err.status === 401 && err.mayHaveSpent === true)
+})
+test('the engine failing a few polls in a row is waited out; failing every poll stops the search and fails the run', async () => {
+  const ok = await runLeadEngine(engine({ views: [503, 503, view()] }).client, options())
+  assert.equal(ok.leads.length, 1)
+  const e = engine({ views: [503] })
+  await assert.rejects(runLeadEngine(e.client, options()), (err: unknown) => err instanceof LeadEngineFailure && err.status === 503 && err.mayHaveSpent === true)
+  assert.equal(e.stops(), 1, 'the search is asked to stop before the run gives up on it')
+})
+test('an ended search with no list of leads is an unreadable answer, not an empty result', async () => {
+  const { leads: _gone, ...noList } = view()
+  await assert.rejects(runLeadEngine(engine({ views: [noList] }).client, options()), (err: unknown) => err instanceof LeadEngineFailure && err.mayHaveSpent === true)
+})
+
+test('a scan the person stopped stops its search; a scan another attempt took over leaves the search running for it', async () => {
+  const stopped = engine({ views: [view({ status: 'running' })] })
+  let n = 0
+  await assert.rejects(runLeadEngine(stopped.client, options({ owned: () => (++n > 2 ? 'stopped' : 'yes') })), (err: unknown) => err instanceof LeadEngineFailure && err.abandoned === true)
+  assert.equal(stopped.stops(), 1)
+  const taken = engine({ views: [view({ status: 'running' })] })
+  n = 0
+  await assert.rejects(runLeadEngine(taken.client, options({ owned: () => (++n > 2 ? 'taken_over' : 'yes') })), (err: unknown) => err instanceof LeadEngineFailure && err.abandoned === true)
+  assert.equal(taken.stops(), 0)
+})
+
+test('one wait between polls plus one request fits well inside the window after which a quiet scan is reaped', () => {
+  assert.ok(ENGINE_POLL_MS + ENGINE_REQUEST_TIMEOUT_MS <= (MIN_STALE_RUNNING_S * 1000) / 3)
+})

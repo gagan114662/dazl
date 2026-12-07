@@ -1,0 +1,173 @@
+// GetFoolish/dazl-qa#24 at the real runner path (runJob): with the lead engine switched on, a scan's leads come from one engine
+// search, its cost is settled against the scan's own reservation, its search id is saved on the scan so a retry never starts a second
+// search, and a failure ends with the codes a scan already uses. Switched off (the default), nothing here is reached.
+// Every organisation and person is invented; the engine is a scripted fetch.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import Database from 'better-sqlite3'
+import { randomBytes } from 'node:crypto'
+import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
+import { saveKey } from '../lib/llm/key-store.ts'
+import { createQueryJob } from '../lib/scan/store.ts'
+import { claimKeyedJob, runJob, type RunDeps } from '../lib/scan/runner.ts'
+import type { DiscoverResult } from '../lib/discover/agent.ts'
+import { engineCustomer } from '../lib/lead-engine/run.ts'
+import { cfg, engine, record, SID, TOKEN, view } from './helpers/lead-engine-fixture.ts'
+
+const setup = (runBudget?: { max_usd: number }) => {
+  const master = randomBytes(32)
+  process.env.DAZL_MASTER_KEY = master.toString('base64')
+  const db = new Database(':memory:')
+  migrateAllSqlite(db)
+  saveKey(db, 'T', 'anthropic', 'sk-ant-test', master)
+  const id = createQueryJob(db, 'T', { query: 'Dental groups in a city opening a new clinic', seller: 'Clinic fit-out contractor', ...(runBudget ? { runBudget: JSON.stringify(runBudget) } : {}) }) as string
+  const job = claimKeyedJob(db, id)!
+  return { db, job, id, master }
+}
+const spendOf = (db: Database.Database, id: string) => (db.prepare("SELECT actual_usd FROM scan_spend_calls WHERE scan_job_id = ? AND status <> 'refused'").all(id) as { actual_usd: number | null }[]).map(s => s.actual_usd)
+const heldOf = (db: Database.Database, id: string) => db.prepare("SELECT status, reserve_usd, actual_usd FROM scan_spend_calls WHERE scan_job_id = ? AND status <> 'refused'").all(id) as { status: string; reserve_usd: number; actual_usd: number | null }[]
+const jobOf = (db: Database.Database, id: string) => db.prepare('SELECT status, error, attempts, engine_search_id FROM scan_jobs WHERE id = ?').get(id) as { status: string; error: string | null; attempts: number; engine_search_id: string | null }
+const leadsOf = (db: Database.Database, id: string) => db.prepare('SELECT company, review_reason FROM leads WHERE scan_job_id = ? ORDER BY company').all(id) as { company: string; review_reason: string | null }[]
+const reportOf = (db: Database.Database, id: string) => JSON.parse((db.prepare('SELECT report FROM scan_run_report WHERE job_id = ? ORDER BY attempt DESC LIMIT 1').get(id) as { report: string }).report) as { discover?: { stop: string; cut_short?: string[]; note: string | null; usd: number | null; via?: string } }
+const builtIn = (): DiscoverResult => ({ leads: [], seen: [], usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.05 }, stop: 'end_turn', model: 'm', note: null })
+// The engine's waits take no time here; the scan's own clock is moved by them when a test passes one.
+const on = (e: ReturnType<typeof engine>, over: Partial<RunDeps> = {}): Partial<RunDeps> => ({ discover: true, enrichImpl: null, fetchImpl: e.fetchImpl, leadEngine: cfg, leadEngineSleep: async () => {},
+  discoverImpl: async () => { throw new Error('the built-in finder must not run when the engine answers') }, ...over })
+const unconfirmed = record({ organisation: 'Southgate Dental', organisation_domain: 'southgate-dental.example.com', unconfirmed_requirements: ['has more than 50 staff'],
+  reason: { url: 'https://southgate-dental.example.com/news/new-clinic', quote: 'Southgate Dental will open a new clinic.', date_text: 'March 5, 2026' } })
+
+test('switched off (no engine settings): the built-in finder runs and the engine is never called', async () => {
+  const { db, job, id, master } = setup()
+  const e = engine({})
+  let ran = 0
+  const r = await runJob(db, job, { master, discover: true, enrichImpl: null, fetchImpl: e.fetchImpl, leadEngine: null, discoverImpl: async () => { ran++; return builtIn() } })
+  assert.equal(r, 'done')
+  assert.ok(ran >= 1, 'the built-in finder ran')
+  assert.equal(e.calls.length, 0)
+  assert.equal(jobOf(db, id).engine_search_id, null)
+})
+
+test('switched on: the scan\'s leads come from one engine search, its cost is settled on the reservation, and unconfirmed leads wait for review', async () => {
+  const { db, job, id, master } = setup()
+  const e = engine({ views: [view({ status: 'running', leads: [] }), view({ leads: [record(), unconfirmed] })] })
+  const r = await runJob(db, job, { master, ...on(e) })
+  assert.equal(r, 'done')
+  const j = jobOf(db, id)
+  assert.deepEqual([j.status, j.error, j.engine_search_id], ['done', null, SID])
+  assert.deepEqual(leadsOf(db, id), [{ company: 'Northfield Dental Group', review_reason: null }, { company: 'Southgate Dental', review_reason: 'source_review_required' }])
+  assert.deepEqual(spendOf(db, id), [0.65], 'the engine\'s measured figure plus its estimate is what the reservation settles at')
+  const start = e.calls[0]
+  assert.equal(start.headers['idempotency-key'], id, 'the scan itself is the idempotency key')
+  const body = start.body as { customer: string; request: string; want: number }
+  assert.equal(body.customer, engineCustomer('T'))
+  assert.equal(body.request, 'I sell: Clinic fit-out contractor. I want: Dental groups in a city opening a new clinic.')
+  assert.equal(body.want, 5)
+  const rep = reportOf(db, id).discover
+  assert.equal(rep?.via, 'lead_engine')
+  assert.equal(rep?.usd, 0.65)
+  assert.equal(rep?.stop, 'end_turn')
+})
+
+// Uncertain accounting is handled as the built-in finder's is (hold.settle(null)): the reservation is never settled at the low measured
+// figure. On a scan with no limit of its own the leads are kept and the whole reservation stands as its cost; on a scan that set its own
+// spending limit the attempt is closed as accounting_uncertain, exactly as lib/scan/native-search-reserve.ts closes the built-in finder's.
+test('the engine saying part of the cost is not measured, with no estimate: the cost is uncertain and the whole reservation stands, never the low figure', async () => {
+  const { db, job, id, master } = setup()
+  const e = engine({ views: [view({ researcher_estimate: {} })] })
+  await runJob(db, job, { master, ...on(e) })
+  assert.deepEqual(heldOf(db, id), [{ status: 'kept', reserve_usd: 3, actual_usd: null }], 'kept at the US$3 reserved, not settled at the US$0.40 measured')
+  const rep = reportOf(db, id).discover
+  assert.equal(rep?.usd, null, 'no figure is reported as the cost')
+  assert.equal(rep?.stop, 'accounting_uncertain')
+  assert.equal(jobOf(db, id).status, 'done')
+  assert.equal(leadsOf(db, id).length, 1)
+})
+test('the same on a scan with its own spending limit: the attempt ends accounting_uncertain with the reservation still held', async () => {
+  const { db, job, id, master } = setup({ max_usd: 3 })
+  const e = engine({ views: [view({ researcher_estimate: {} })] })
+  await runJob(db, job, { master, ...on(e) })
+  const j = jobOf(db, id)
+  assert.deepEqual([j.status, j.error, j.attempts], ['failed', 'accounting_uncertain', 1])
+  assert.deepEqual(spendOf(db, id), [null])
+})
+test('a scan with too little left to spend for an engine search is answered by the built-in finder, and the engine is not asked', async () => {
+  const { db, job, id, master } = setup({ max_usd: 1 })
+  const e = engine({})
+  let ran = 0
+  await runJob(db, job, { master, ...on(e, { discoverImpl: async () => { ran++; return builtIn() } }) })
+  assert.ok(ran >= 1)
+  assert.equal(e.calls.length, 0)
+  assert.equal(jobOf(db, id).engine_search_id, null)
+})
+
+for (const status of ['incomplete', 'stopped'] as const) {
+  test(`an engine search that ended ${status} finishes the scan as a partial result, with the engine's problems in its report`, async () => {
+    const { db, job, id, master } = setup()
+    const e = engine({ views: [view({ status, problems: ['web search was blocked 2 times by a rate limit, so less was searched than asked'] })] })
+    assert.equal(await runJob(db, job, { master, ...on(e) }), 'done')
+    const rep = reportOf(db, id).discover
+    assert.deepEqual(rep?.cut_short, [`engine_${status}`])
+    assert.match(rep?.note ?? '', /web search was blocked 2 times/)
+    assert.equal(leadsOf(db, id).length, 1, 'its leads are kept')
+  })
+}
+
+test('a retried scan that already started a search polls that search: no second start', async () => {
+  const { db, job, id, master } = setup()
+  // What an earlier attempt of this scan left behind: the search it started.
+  db.prepare('UPDATE scan_jobs SET engine_search_id = ? WHERE id = ?').run(SID, id)
+  const e = engine({})
+  assert.equal(await runJob(db, job, { master, ...on(e) }), 'done')
+  assert.equal(e.posts(), 0)
+  assert.ok(e.calls.length >= 1 && e.calls.every(c => c.path === `/dazl/searches/${SID}`))
+  assert.equal(leadsOf(db, id).length, 1)
+  assert.deepEqual(spendOf(db, id), [0.65])
+})
+
+for (const [status, error, spend] of [[401, 'key_rejected', 0], [403, 'key_rejected', 0], [429, 'provider_rate_limited', 0], [500, 'accounting_uncertain', null]] as const) {
+  test(`the engine answering ${status} to the start ends the scan ${error}; the reservation is ${spend === 0 ? 'given back' : 'kept'}`, async () => {
+    const { db, job, id, master } = setup()
+    const e = engine({ start: status })
+    assert.equal(await runJob(db, job, { master, ...on(e) }), 'failed')
+    const j = jobOf(db, id)
+    assert.deepEqual([j.status, j.error, j.engine_search_id], ['failed', error, null])
+    assert.deepEqual(spendOf(db, id), [spend])
+    assert.equal(leadsOf(db, id).length, 0)
+  })
+}
+
+test('the scan\'s own time limit bounds the search: it is stopped before the limit and what exists is kept as a partial result', async () => {
+  const { db, job, id, master } = setup()
+  let at = 5_000_000
+  const e = engine({ views: [view({ status: 'running' })], afterStop: view({ status: 'stopped' }) })
+  const r = await runJob(db, job, { master, ...on(e, { jobBudgetMs: 300_000, clock: () => at, leadEngineSleep: async ms => { at += ms } }) })
+  assert.equal(r, 'done')
+  assert.equal(e.stops(), 1)
+  assert.ok(at < 5_000_000 + 300_000, 'the search was stopped and read inside the scan\'s limit')
+  assert.deepEqual(reportOf(db, id).discover?.cut_short, ['engine_deadline'])
+  assert.equal(jobOf(db, id).status, 'done')
+  assert.equal(leadsOf(db, id).length, 1)
+})
+
+test('a scan ended while its search runs stops the search', async () => {
+  const { db, job, id, master } = setup()
+  const e = engine({ views: [view({ status: 'running' })], onView: n => { if (n === 1) db.prepare("UPDATE scan_jobs SET status = 'failed', error = 'stopped' WHERE id = ?").run(id) } })
+  await runJob(db, job, { master, ...on(e) })
+  assert.equal(e.stops(), 1)
+  assert.equal(leadsOf(db, id).length, 0)
+})
+
+test('nothing the engine is sent or answers with is logged, and the token least of all', async () => {
+  const { db, job, master } = setup()
+  const lines: string[] = []
+  const keep = { log: console.log, warn: console.warn, error: console.error, info: console.info }
+  const take = (...a: unknown[]) => { lines.push(a.map(String).join(' ')) }
+  Object.assign(console, { log: take, warn: take, error: take, info: take })
+  try {
+    await runJob(db, job, { master, ...on(engine({ views: [view({ leads: [record(), unconfirmed] })] })) })
+    const failing = setup()
+    await runJob(failing.db, failing.job, { master: failing.master, ...on(engine({ start: 401 })) })
+  } finally { Object.assign(console, keep) }
+  const said = lines.join('\n')
+  for (const secret of [TOKEN, 'Avery Sample', 'Northfield Dental Group', 'Clinic fit-out contractor']) assert.ok(!said.includes(secret), `logged: ${secret}`)
+})
