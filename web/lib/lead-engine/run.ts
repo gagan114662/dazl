@@ -53,7 +53,7 @@ export interface EngineRunOptions {
   sleep?: (ms: number) => Promise<void>
 }
 
-// mayHaveSpent: false only when the engine itself refused the start (a 4xx), so no search exists. Everything else may have cost money.
+// mayHaveSpent: false only when the engine itself refused the first start (a 4xx), so no search exists. Everything else may have cost money.
 export class LeadEngineFailure extends Error {
   status: number | undefined
   mayHaveSpent: boolean
@@ -148,14 +148,18 @@ export async function runLeadEngine(client: LeadEngineClient, opts: EngineRunOpt
   let id = opts.searchId ?? null
   const tryStop = async (): Promise<boolean> => { if (!id) return false; try { requests++; await client.stop(id); return true } catch { return false } }
   if (!id) {
-    // A start whose answer never arrived may have started a search nobody knows the id of. It is asked once more: the idempotency
-    // key makes the engine return that search rather than start another.
+    // A start that got no answer, an unreadable one or a 5xx may have started a search nobody knows the id of. It is asked once
+    // more: the idempotency key makes the engine return that search rather than start another, and with its id every later
+    // give-up path can stop it. Only a 4xx on the first attempt proves that no search exists; one that follows an unclear
+    // attempt does not. Two unclear attempts leave a search that may exist and cannot be stopped from here.
+    let unclear = false
     for (let attempt = 1; !id; attempt++) {
       try { requests++; id = await client.start({ customer: opts.customer, request: opts.request, want: opts.want, idempotencyKey: opts.idempotencyKey }) }
       catch (e) {
         const status = statusOf(e)
-        if (status === undefined && attempt === 1) continue
-        throw new LeadEngineFailure('start', status, !(status !== undefined && status >= 400 && status < 500))
+        const refused = status !== undefined && status >= 400 && status < 500
+        if (!refused && attempt === 1) { unclear = true; continue }
+        throw new LeadEngineFailure('start', status, unclear || !refused)
       }
     }
     // A search nobody recorded could be started a second time by a retry: it is stopped rather than left running unrecorded.
@@ -175,7 +179,8 @@ export async function runLeadEngine(client: LeadEngineClient, opts: EngineRunOpt
       const refused = status === 401 || status === 403 || status === 404
       // Past the deadline there is no time left to wait a failing engine out.
       if (refused || ++misses >= MAX_MISSES || now() >= opts.deadlineAt) {
-        if (!refused) await tryStop()
+        // Whatever the engine last answered, the search is asked to stop before the run gives up on it.
+        await tryStop()
         throw new LeadEngineFailure('view', status, true)
       }
       await sleep(ENGINE_POLL_MS)

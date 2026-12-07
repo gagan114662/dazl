@@ -305,6 +305,56 @@ test('the token turned away while polling fails at once and keeps the charge ope
   const e = engine({ views: [view({ status: 'running' }), 401] })
   await assert.rejects(runLeadEngine(e.client, options()), (err: unknown) => err instanceof LeadEngineFailure && err.status === 401 && err.mayHaveSpent === true)
 })
+// Review finding 4: every give-up path that knows the search's id asks the engine to stop it, whatever the engine last answered.
+for (const status of [401, 403, 404] as const) {
+  test(`giving up on a search after a ${status} on a poll still asks for it to be stopped`, async () => {
+    const e = engine({ views: [view({ status: 'running' }), status] })
+    await assert.rejects(runLeadEngine(e.client, options()), (err: unknown) => err instanceof LeadEngineFailure && err.status === status)
+    assert.equal(e.stops(), 1)
+  })
+}
+// A scripted engine whose start answers differently on each attempt: 'lost' is no answer at all, a number an HTTP status, 'ok' the id.
+const starts = (...script: ('lost' | 'ok' | number)[]) => {
+  const e = engine({})
+  let n = 0
+  const fetchImpl: typeof fetch = async (input, init) => {
+    if (init?.method !== 'POST' || !String(input).endsWith('/searches')) return e.fetchImpl(input, init)
+    const step = script[Math.min(n++, script.length - 1)]
+    if (step === 'ok') return e.fetchImpl(input, init)
+    e.calls.push({ method: 'POST', path: '/dazl/searches', headers: Object.fromEntries(new Headers(init?.headers).entries()), body: null })
+    if (step === 'lost') throw new Error('connection reset')
+    return new Response('{}', { status: step, headers: { 'content-type': 'application/json' } })
+  }
+  return { e, client: leadEngineClient(cfg, fetchImpl) }
+}
+test('a start the engine failed with a 5xx may have created the search: it is asked once more with the same key, and the search it returns is the one polled', async () => {
+  const { e, client } = starts(500, 'ok')
+  const started: string[] = []
+  const run = await runLeadEngine(client, options({ onStarted: id => { started.push(id) } }))
+  assert.equal(e.posts(), 2)
+  assert.deepEqual(e.calls.filter(c => c.path === '/dazl/searches').map(c => c.headers['idempotency-key']), ['job-fixture-1', 'job-fixture-1'])
+  assert.deepEqual(started, [SID], 'the recovered id is saved, so every later give-up path can stop it')
+  assert.equal(run.leads.length, 1)
+})
+test('a recovered search this run then gives up on is stopped', async () => {
+  const { e, client } = starts('lost', 'ok')
+  await assert.rejects(runLeadEngine(client, options({ owned: () => 'stopped' })), (err: unknown) => err instanceof LeadEngineFailure && err.abandoned === true)
+  assert.equal(e.stops(), 1)
+})
+for (const script of [['lost', 'lost'], [500, 500], ['lost', 503]] as const) {
+  test(`a start that fails twice (${script.join(', ')}) is not asked a third time: a search may exist and its id is unknown`, async () => {
+    const { e, client } = starts(...script)
+    await assert.rejects(runLeadEngine(client, options()), (err: unknown) => err instanceof LeadEngineFailure && err.mayHaveSpent === true)
+    assert.equal(e.posts(), 2)
+    assert.equal(e.stops(), 0, 'no id, so no stop can be sent')
+  })
+}
+for (const first of ['lost', 500] as const) {
+  test(`a start refused (429) only after an earlier attempt got ${first === 'lost' ? 'no answer' : 'a 500'} is not taken as proof that nothing was started`, async () => {
+    const { client } = starts(first, 429)
+    await assert.rejects(runLeadEngine(client, options()), (err: unknown) => err instanceof LeadEngineFailure && err.status === 429 && err.mayHaveSpent === true)
+  })
+}
 test('the engine failing a few polls in a row is waited out; failing every poll stops the search and fails the run', async () => {
   const ok = await runLeadEngine(engine({ views: [503, 503, view()] }).client, options())
   assert.equal(ok.leads.length, 1)
