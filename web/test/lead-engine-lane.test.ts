@@ -12,7 +12,7 @@ import { createQueryJob } from '../lib/scan/store.ts'
 import { claimKeyedJob, runJob, type RunDeps } from '../lib/scan/runner.ts'
 import type { DiscoverResult } from '../lib/discover/agent.ts'
 import { engineCustomer } from '../lib/lead-engine/run.ts'
-import { cfg, engine, record, SID, TOKEN, view, viewMeasured, viewNoEstimate } from './helpers/lead-engine-fixture.ts'
+import { cfg, emailCheck, engine, record, SID, TOKEN, view, viewMeasured, viewNoEstimate, withChecks } from './helpers/lead-engine-fixture.ts'
 
 const setup = (runBudget?: { max_usd: number }) => {
   const master = randomBytes(32)
@@ -76,6 +76,13 @@ test('a condition of the request the engine could not confirm is stored as that,
   await runJob(db, job, { master, ...on(engine({ views: [view({ leads: [record(), unconfirmed] })] })) })
   const rows = db.prepare("SELECT e.label, e.value FROM lead_enrichments e JOIN leads l ON l.id = e.lead_id WHERE l.scan_job_id = ? AND e.kind = 'claim_lacks'").all(id) as { label: string; value: string }[]
   assert.deepEqual(rows, [{ label: 'Conditions in the request that were not confirmed', value: 'has more than 50 staff' }])
+})
+
+test('an address the engine found published is stored on the lead with the page that prints it', async () => {
+  const { db, job, id, master } = setup()
+  await runJob(db, job, { master, ...on(engine({ views: [view({ leads: [withChecks({ email: emailCheck.published })] })] })) })
+  const rows = db.prepare("SELECT e.value, e.source_url FROM lead_enrichments e JOIN leads l ON l.id = e.lead_id WHERE l.scan_job_id = ? AND e.kind = 'email'").all(id) as { value: string; source_url: string }[]
+  assert.deepEqual(rows, [{ value: emailCheck.published.address, source_url: emailCheck.published.page }])
 })
 
 // Review finding 1: what the engine really sends. Its not_measured list is never empty, so with or without its estimate (a floor,

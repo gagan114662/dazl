@@ -16,6 +16,20 @@ export const record = (over: Record<string, unknown> = {}) => ({
     profile: { ok: false }, email: { ok: false, basis: 'none' }, phone: { ok: false } },
   ...over,
 })
+// checks.email as the engine writes it (server.py email_check and its published-on-a-page check): the address, how it is known
+// (`basis`), the mail server's verdict and, only for a published address, the `page` that prints it.
+const ADDRESS = 'avery.sample@northfield-dental.example.com'
+export const emailCheck = {
+  published: { ok: true, address: ADDRESS, basis: 'published', page: 'https://northfield-dental.example.com/contact', mailbox: 'exists', evidence: 'the address stands beside the name on the page' },
+  derived_confirmed: { ok: true, address: ADDRESS, basis: 'derived_confirmed', mailbox: 'exists', evidence: 'the mail server confirms this mailbox; shape first.last', page: null },
+  derived_pattern: { ok: true, address: ADDRESS, basis: 'derived_pattern', mailbox: 'unknown', evidence: 'shape first.last is used by 2 published staff addresses', page: null },
+} as const
+// checks.phone (server.py find_phone): the number and the page that prints it.
+export const phoneCheck = { ok: true, number: '+1 555 0100', page: 'https://northfield-dental.example.com/contact', kind: 'organisation main line' }
+export const profileCheck = { ok: true, how: 'linked from the team page', other_page_about_them: null, pending: false }
+// A record with some of its contact checks replaced.
+export const withChecks = (checks: Record<string, unknown>, over: Record<string, unknown> = {}) => record({ checks: { ...record().checks, ...checks }, ...over })
+
 export const view = (over: Record<string, unknown> = {}) => ({
   id: SID, status: 'finished', problems: [], leads: [record()],
   spent_usd: { web_search: 0.3, reason_hunt: 0.1, measured_total: 0.4, not_measured: ['the researchers\' own turns'] },

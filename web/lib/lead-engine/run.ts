@@ -11,6 +11,7 @@
 //   - a search that ended incomplete or stopped, or that this run stopped at its deadline or its spending limit, is a cut-short run;
 //   - nothing is logged, and no engine wording about a person leaves this file except the lead itself.
 import { createHash } from 'node:crypto'
+import { publishedEmail } from '../discover/agent.ts'
 import type { CheckedLead } from '../discover/check.ts'
 import { CUT_SHORT, type CutShort, type DiscoveryRun } from '../discover/run.ts'
 import { LeadEngineError, type LeadEngineClient } from './client.ts'
@@ -114,7 +115,14 @@ export function engineLead(raw: unknown): CheckedLead | null {
   const date = hasReason ? day(checked?.date_iso) ?? day(reason?.date) ?? day(reason?.date_text) : null
   const printed = !!date && checked?.date_printed === true && checked?.date_certain !== false
   const ok = (k: string) => obj(checks?.[k])?.ok === true
-  const complete = checks ? ok('email') && ok('phone') && ok('profile') : strings(o.missing).length === 0
+  // checks.email.ok is also true for an address the engine only guessed from a pattern (basis derived_pattern, which its own
+  // customer view calls an unconfirmed guess). Only one it found published, or confirmed with the mail server, counts as a contact.
+  const mail = obj(checks?.email)
+  const emailKnown = ok('email') && (mail?.basis === 'published' || mail?.basis === 'derived_confirmed')
+  // Carried only as the built-in finder carries one (lib/discover/agent.ts publishedEmail): an address together with the page that
+  // prints it. The engine gives that page for a published address alone, having read the address on it beside the person.
+  const email = mail && ok('email') && mail.basis === 'published' ? publishedEmail(mail.address, mail.page) : { email: null, email_source_url: null }
+  const complete = checks ? emailKnown && ok('phone') && ok('profile') : strings(o.missing).length === 0
   const whyFit = text(o.why_fit)
   const why = [whyFit, lacks.length ? `Not confirmed: ${lacks.join('; ')}.` : null, !hasReason ? 'No dated reason was confirmed for this organisation.' : hot ? null : 'The reason was not graded as a recent reason to make contact.'].filter(Boolean).join(' ')
   const person = text(p ? p.name : o.person)
@@ -123,9 +131,9 @@ export function engineLead(raw: unknown): CheckedLead | null {
     signal: (cited?.quote ?? text(fit?.quote) ?? whyFit ?? 'No dated reason was confirmed for this organisation.').slice(0, 500),
     signal_date: date, evidence_url, evidence_quote: cited?.quote ?? text(fit?.quote),
     person, title: person ? text(p ? p.role : o.role) : null, person_source_url: person ? personUrl : null,
-    // Not carried yet: the engine's profile, email and phone. It gives no page that prints them, and this product only shows a
-    // contact detail with the page it came from. An address the engine only guessed is never one.
-    linkedin_url: null, email: null, email_source_url: null,
+    // Not carried: the engine's profile, and its phone (checks.phone has the number and its page, but a discovered lead has no
+    // field for a phone; the contact crawl still looks for one). An address the engine derived has no page and is never carried.
+    linkedin_url: null, ...email,
     confidence: !confirmed ? 'low' : complete ? 'high' : 'medium',
     why: why.slice(0, 600),
     proof: hasReason ? 'confirmed' : 'unseen', proof_read_by: hasReason ? 'dazl' : null, quote_on_page: hasReason, signal_seen: confirmed, claim_lacks: lacks,

@@ -9,7 +9,7 @@ import { MIN_STALE_RUNNING_S } from '../lib/scan/store.ts'
 import { ENGINE_REQUEST_TIMEOUT_MS, leadEngineClient, leadEngineConfig } from '../lib/lead-engine/client.ts'
 import { ENGINE_POLL_MS, ENGINE_STOP_GRACE_MS, engineCustomer, engineRequest, LeadEngineFailure, runLeadEngine, type EngineRunOptions } from '../lib/lead-engine/run.ts'
 
-import { cfg, engine, record, SID, TOKEN, view, viewMeasured, viewNoEstimate } from './helpers/lead-engine-fixture.ts'
+import { cfg, emailCheck, engine, phoneCheck, profileCheck, record, SID, TOKEN, view, viewMeasured, viewNoEstimate, withChecks } from './helpers/lead-engine-fixture.ts'
 
 // A copy of an engine answer with some of its fields left out.
 const without = (o: Record<string, unknown>, ...keys: string[]) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)))
@@ -121,12 +121,37 @@ test('a reason the engine marks stale never dates a lead or shows it', async () 
   assert.equal(isShown(l), false)
   assert.equal(l.date, null)
 })
-test('an address the engine only guessed is never the lead\'s email, and a confirmed one is not carried without its page', async () => {
-  const guessed = record({ checks: { ...record().checks, email: { ok: true, basis: 'derived', address: 'avery@northfield-dental.example.com' } } })
-  const published = record({ organisation: 'Southgate Dental', checks: { ...record().checks, email: { ok: true, basis: 'published', address: 'hello@southgate-dental.example.com' } } })
-  const run = await runLeadEngine(engine({ views: [view({ leads: [guessed, published] })] }).client, options())
-  assert.deepEqual(run.leads.map(l => l.email), [null, null])
-  assert.ok(!JSON.stringify(run).includes('avery@northfield-dental.example.com'))
+// Review findings 7 and 8. The fixtures are the shapes server.py writes: `page` on a published address, basis published /
+// derived_confirmed / derived_pattern / none.
+const leadOf = async (rec: Record<string, unknown>) => (await runLeadEngine(engine({ views: [view({ leads: [rec] })] }).client, options())).leads[0]
+test('an address the engine found published is carried with the page that prints it', async () => {
+  const l = await leadOf(withChecks({ email: emailCheck.published }))
+  assert.equal(l.email, emailCheck.published.address)
+  assert.equal(l.email_source_url, emailCheck.published.page)
+})
+test('a published address is not carried when its check failed, or without a page that is a web address', async () => {
+  for (const email of [{ ...emailCheck.published, ok: false }, { ...emailCheck.published, page: null }, { ...emailCheck.published, page: 'not a link' }, { ...emailCheck.published, address: 'not an address' }]) {
+    const l = await leadOf(withChecks({ email }))
+    assert.deepEqual([l.email, l.email_source_url], [null, null])
+  }
+})
+test('an address the engine worked out is never the lead\'s email: it has no page, and a guessed one leaves this file nowhere', async () => {
+  for (const basis of ['derived_confirmed', 'derived_pattern'] as const) {
+    const run = await runLeadEngine(engine({ views: [view({ leads: [withChecks({ email: emailCheck[basis] })] })] }).client, options())
+    assert.deepEqual([run.leads[0].email, run.leads[0].email_source_url], [null, null])
+    assert.ok(!JSON.stringify(run).includes(emailCheck[basis].address))
+  }
+})
+test('a guessed address (derived_pattern) never raises confidence; a published or a confirmed one does', async () => {
+  const rest = { phone: phoneCheck, profile: profileCheck }
+  assert.equal((await leadOf(withChecks({ ...rest, email: emailCheck.derived_pattern }))).confidence, 'medium')
+  assert.equal((await leadOf(withChecks({ ...rest, email: emailCheck.derived_confirmed }))).confidence, 'high')
+  assert.equal((await leadOf(withChecks({ ...rest, email: emailCheck.published }))).confidence, 'high')
+  assert.equal((await leadOf(withChecks({ ...rest }))).confidence, 'medium', 'no address at all')
+})
+test('the engine\'s phone is not carried: a discovered lead has no field for a number with its page', async () => {
+  const run = await runLeadEngine(engine({ views: [view({ leads: [withChecks({ phone: phoneCheck })] })] }).client, options())
+  assert.ok(!JSON.stringify(run).includes(phoneCheck.number))
 })
 test('the narrower view a customer token gets maps the same way: not_confirmed and a missing dated reason go to review', async () => {
   const row = (over: Record<string, unknown> = {}) => ({ grade: 'hot', organisation: 'Eastbank Dental', person: 'Robin Placeholder', role: 'Owner', person_page: 'https://eastbank-dental.example.com/team',
