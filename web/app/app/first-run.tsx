@@ -27,6 +27,7 @@ import { icpLoss, normalizeIcp } from '@/lib/scan/icp'
 import ManualNativeTargetReview from './manual-native-target-review'
 import { trackClient } from '@/lib/analytics/track-client'
 import { acceptedTarget, buildManualNativeTarget, targetFields, type AcceptedTarget, type TargetFields } from './manual-native-target'
+import { clearKeptOffer, fitSells, keptOfferStorage, readKeptOffer } from '@/lib/kept-offer'
 
 const CLAUDE_SEARCH_POLICY = 'anthropic_estimated_v1'
 
@@ -42,6 +43,9 @@ const REVEAL_MS = 180
 // is polled more often so the live view and the first lead cards keep up with it.
 const POLL_MS = 1500
 const FIRST = 5
+// The "What you sell" field's limit; what the person wrote on the home page is shortened to it.
+const SELLS_MAX = 150
+const KEPT_NOTE = 'We kept what you wrote on the home page. Change it if you like.'
 const SITE_ERR: Record<string, string> = {
   invalid: 'That address is not a public website.', not_public: 'That address is not a public website.',
   js_only: 'We could not read enough text from that page (it may need JavaScript). Try your about page, or fill in the profile yourself.',
@@ -73,6 +77,9 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
   // #1571: the person chose "No website" and nothing was read, so the fields start empty. Only then: an account that comes back
   // with a saved profile gets its saved answers in the fields, and the screen must not call them empty.
   const [manual, setManual] = useState(false)
+  // What was put in the website and "What you sell" fields from the home page (lib/kept-offer.ts). The line beside a
+  // field shows while the field still holds exactly that.
+  const [keptFill, setKeptFill] = useState({ website: '', sells: '' })
   const [ask, setAsk] = useState('')
   // True while the sentence is a suggestion (picked or prefilled), false once the user types their own. A suggestion is
   // replaced when the profile changes, so the box never keeps a sentence built from an older profile.
@@ -138,6 +145,16 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
       if (profile) {
         setWebsite(String(profile.website ?? '')); setSells(String(profile.sells ?? '')); setBizName(String(profile.business_name ?? ''))
         if (profile.buyer) fillBuyer(profile.buyer)
+      }
+      // A new account that wrote its offer on the home page before signing up does not type it again. Only when the
+      // saved profile has neither field, and never over something already in a field. It stays in the browser until
+      // a profile save succeeds (readSite, saveBrain).
+      const kept = profile && !profile.website && !profile.sells ? readKeptOffer(keptOfferStorage(), Date.now()) : null
+      if (kept) {
+        const fill = { website: kept.website, sells: fitSells(kept.offer, SELLS_MAX) }
+        setWebsite(prev => prev.trim() ? prev : fill.website)
+        setSells(prev => prev.trim() ? prev : fill.sells)
+        setKeptFill(fill)
       }
       // ?setup=brain (the Home checklist's "Build" link) reopens these steps at the buyer profile for any account;
       // ?setup=site starts them at the website.
@@ -264,6 +281,7 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
       const buyer = { ...rest, summary: String(b.summary ?? j.sells ?? '').trim(), who: arr(b.who), industries: arr(b.industries), sizes: arr(b.sizes), where: arr(b.where), signals: arr(b.signals), exclude: arr(b.exclude), ...((b as { research?: unknown }).research ? { research: (b as { research?: unknown }).research } : {}) }
       const sr = await fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sells: String(j.sells ?? ''), website: url, business_name: bizName, buyer }) }).catch(() => null)
       if (!sr?.ok) { const sj = await sr?.json().catch(() => ({})); setError(sj?.error || 'Could not save what dazl inferred. Check it and save it yourself.'); setStep('brain'); return }
+      clearKeptOffer(keptOfferStorage())
       window.dispatchEvent(new Event('profile-updated'))
       setStep('ready')
     } catch { setStep('site'); setError('Could not reach the server. Check your connection and try again.') } finally { setBusy(false) }
@@ -275,6 +293,7 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
       const r = await fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sells, website: normalizeWebsite(website), business_name: bizName, buyer: profile }) })
       const j = await r.json().catch(() => ({}))
       if (!r.ok) return setError(j.error || 'Could not save')
+      clearKeptOffer(keptOfferStorage())
       window.dispatchEvent(new Event('profile-updated')) // the Home checklist re-reads the saved profile
       // The box starts empty under its three suggestions; a sentence the user typed is kept, a picked suggestion is not.
       if (askIsSuggestion || !ask.trim()) { setAsk(''); setAskIsSuggestion(true) }
@@ -437,6 +456,7 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
                 <input className="flex-1 min-w-0 bg-transparent px-3 text-lg outline-none" aria-label="Your website" placeholder="yourcompany.com" maxLength={200} value={website} onChange={e => setWebsite(e.target.value)} />
                 <button className="btn-primary btn-lg" disabled={busy || website.trim().length < 4}>{busy ? 'Reading your site...' : 'Read my site'}</button>
               </form>
+              {keptFill.website && website === keptFill.website && <p className="text-sm mt-3 text-[var(--ink-2)]" data-testid="kept-website-note">{KEPT_NOTE}</p>}
               <div className="mt-5 flex flex-col items-center gap-2 text-sm text-[var(--ink-2)]">
                 <button type="button" className="min-h-11 px-2 hover:text-[var(--ink)]" disabled={busy} onClick={() => { setError(''); setManual(![sells, summary, who, industries, where, signals, sizes, exclude].some(v => v.trim())); setStep('brain') }}>No website? Describe your business yourself</button>
                 <button type="button" className="min-h-11 px-2 text-xs text-[var(--ink-3)] hover:text-[var(--ink)]" onClick={() => setReady('home')}>Skip setup and show all options</button>
@@ -618,7 +638,7 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
         {freeRead && !hasKey && <p data-testid="site-read-reason">{siteReadReason(freeRead.trial ?? null)}</p>}
         {asResearchBlock(research) && <ResearchReview research={asResearchBlock(research)!} onChange={r => setResearch(r)} onAdd={(f, t) => { const set = { who: setWho, industries: setIndustries, sizes: setSizes, where: setWhere, exclude: setExclude }[f]; set(prev => prev ? `${prev}; ${t}` : t) }} onRemove={(f, t) => { const set = { who: setWho, industries: setIndustries, sizes: setSizes, where: setWhere, exclude: setExclude }[f]; const target = t.replace(/\s+/g, ' ').trim().toLowerCase(); set(prev => prev.split(';').map(x => x.trim()).filter(x => x && x.replace(/\s+/g, ' ').toLowerCase() !== target).join('; ')) }} onOfferPick={n => setSells(n)} />}
         <label className="flex flex-col gap-1">Business name <span className="text-xs text-[#666]">used in your email drafts</span><input className="field" maxLength={150} value={bizName} onChange={e => setBizName(e.target.value)} /></label>
-        <label className="flex flex-col gap-1">What you sell<input className="field" required minLength={3} maxLength={150} value={sells} onChange={e => setSells(e.target.value)} placeholder="e.g. Scheduling software for dental practices" /></label>
+        <label className="flex flex-col gap-1">What you sell<input className="field" required minLength={3} maxLength={SELLS_MAX} value={sells} onChange={e => setSells(e.target.value)} placeholder="e.g. Scheduling software for dental practices" />{keptFill.sells && sells === keptFill.sells && <span className="text-xs text-[#666]" data-testid="kept-sells-note">{KEPT_NOTE}</span>}</label>
         <label className="flex flex-col gap-1">Who buys it<textarea className="field" rows={2} maxLength={400} value={summary} onChange={e => setSummary(e.target.value)} placeholder="e.g. Independent dental practices with 2-10 chairs" /></label>
         <label className="flex flex-col gap-1">Buyer roles <span className="text-xs text-[#666]">separate with ;</span><input className="field" value={who} onChange={e => setWho(e.target.value)} placeholder="Practice owner, Office manager" /></label>
         <div className="grid sm:grid-cols-2 gap-3">
