@@ -3108,7 +3108,7 @@ export function requeueInFlightForShutdown(db: Database.Database): number {
   const queueHere = !process.env.DATABASE_URL
   for (const [job, token] of inFlightSet()) {
     try {
-      let endedAs: string | null = null
+      let endedAs = null as string | null // set inside the transaction; read only after it committed
       n += db.transaction((): number => {
         const now = Math.floor(Date.now() / 1000)
         // #1157 (lib/scan/free-orphans.ts): this attempt's free (US$0) call is settled at $0, and the MODEL call this process is abandoning
