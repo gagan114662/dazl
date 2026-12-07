@@ -130,8 +130,13 @@ const DISCOVER_STOP_WORDS: Record<string, string> = Object.assign(Object.create(
 const DISCOVER_CUT_SHORT_WORDS: Record<string, string> = Object.assign(Object.create(null), {
   second_pass_no_room: 'the spending limit left no room for a second search',
   second_pass_refused: 'a second search was refused by the spending limit',
+  second_pass_max_tokens: "a second search's answer was cut off before it finished",
+  second_pass_pause_turn: 'a second search was still working when its turn limit was reached',
+  second_pass_refusal: 'the model declined part of a second search',
+  second_pass_unknown: 'a second search ended without saying why',
   search_cap_short: 'it reached its search limit with fewer leads than asked for',
   people_pass_no_room: 'the spending limit left no room to look up people and contacts',
+  people_pass_partial_room: 'the spending limit left room to look up people and contacts for only some of the leads',
   people_pass_refused: 'looking up people and contacts was refused by the spending limit',
 })
 export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: string): { failed_sources: string[]; reject_reasons: Record<string, number> | null; search_hits: number | null; partial_sources: string[]; stop_refusal_reason: string | null; empty_reason?: string; stop_room?: { left_usd: number; needed_usd: number } } & SourceFindings {

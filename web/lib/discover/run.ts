@@ -21,8 +21,11 @@ export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: numb
 // (lib/scan/progress.ts puts the words to these). A run that found what was asked for and ended on its own records none.
 //   second_pass_no_room / second_pass_refused: fewer leads shown than asked for, and the money left did not allow another search.
 //   search_cap_short: the search limit was reached with fewer leads shown than asked for.
+//   second_pass_<end>: the second search itself did not finish its answer (cut off, paused, declined, or ended without saying why).
+//     The first search's own end is the run's `stop`; a later ordinary end never replaces an earlier interruption.
 //   people_pass_no_room / people_pass_refused: leads lack a person or contact, and the money left did not allow looking them up.
-export const CUT_SHORT = ['second_pass_no_room', 'second_pass_refused', 'search_cap_short', 'people_pass_no_room', 'people_pass_refused'] as const
+//   people_pass_partial_room: the money left paid for looking up only some of the leads the pass was going to take.
+export const CUT_SHORT = ['second_pass_no_room', 'second_pass_refused', 'second_pass_max_tokens', 'second_pass_pause_turn', 'second_pass_refusal', 'second_pass_unknown', 'search_cap_short', 'people_pass_no_room', 'people_pass_partial_room', 'people_pass_refused'] as const
 export type CutShort = typeof CUT_SHORT[number]
 export interface DiscoveryDeps {
   apiKey: string
@@ -37,6 +40,8 @@ export interface DiscoveryDeps {
 }
 
 const r4 = (n: number) => Math.round(n * 10000) / 10000
+// The ends of a search that mean it did not finish its answer (lib/discover/agent.ts); anything else that is not an ordinary end counts as unknown.
+const INTERRUPTED = new Set(['max_tokens', 'pause_turn', 'refusal', 'unknown'])
 // What the people pass has cost at most on the benchmark; a second search pass must leave room for it under the run's ceiling.
 const PEOPLE_PASS_USD = 0.15
 // What one lead costs in the people pass at most in the ordinary case (lib/discover/enrich.ts): 4 web searches at US$0.01 each, plus the
@@ -152,6 +157,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   // #2124: the paid discovery/enrich step (not the proof judge) may have been billed without a settleable cost - a distinct, terminal signal.
   let discoveryUncertain = false
   const cutShort = new Set<CutShort>()
+  let capped = first.stop === 'search_cap'
   // A second pass for different companies, when the first came up short and a pass of the same size still fits the budget.
   const wantsSecond = !accountingUncertain && leads.filter(isShown).length < want && first.stop !== 'refusal' && first.stop !== 'search_cap'
   if (wantsSecond && !(first.usage.usd + PEOPLE_PASS_USD <= remaining())) cutShort.add('second_pass_no_room')
@@ -167,7 +173,11 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       leads = [...leads, ...more]
       passes = 2
       accountingUncertain ||= judge?.usage.accountingUncertain === true
-      if (second.stop === 'search_cap') stop = 'search_cap'
+      // Review of PR #2168 (F2168-2): only a search limit was carried over from the second search, so one that was cut off, paused
+      // or declined left the run reading as an ordinary end. Each pass's interruption is kept: the first search's end stays the
+      // run's `stop` unless it was ordinary, and the second's is recorded beside it.
+      if (second.stop === 'search_cap') { capped = true; if (stop === 'end_turn') stop = 'search_cap' }
+      else if (second.stop !== 'end_turn') cutShort.add(INTERRUPTED.has(second.stop) ? `second_pass_${second.stop}` as CutShort : 'second_pass_unknown')
       note = second.note ?? note
     } catch (e) {
       // #2124: a SpendRefused is thrown BEFORE the request is sent - nothing was dispatched or billed, so it is a clean refusal, not
@@ -186,8 +196,12 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   // Review of PR #1690: the pass was only checked once against the run's ceiling, before it started, so a run that had spent nearly
   // all of it could still start a full pass and settle past its reservation (now more likely, with leads in review included). The
   // number of leads the pass may take is what the money left can pay for at a lead's worst case.
-  const maxLeads = Math.min(budget.enrichLeads ?? 12, Math.floor((remaining() + 1e-9) / PEOPLE_LEAD_USD))
+  // Review of PR #2168 (F2168-3): `planned` is what the pass would take with money to spare (the profile's own limit is a setting,
+  // not a refusal); when the money left pays for fewer than that, the rest are left unlooked-up and the run says so.
+  const planned = Math.min(todo.length, budget.enrichLeads ?? 12), affordable = Math.floor((remaining() + 1e-9) / PEOPLE_LEAD_USD)
+  const maxLeads = Math.min(budget.enrichLeads ?? 12, affordable)
   if (!accountingUncertain && enrich && todo.length && maxLeads <= 0) cutShort.add('people_pass_no_room')
+  if (!accountingUncertain && enrich && maxLeads > 0 && affordable < planned) cutShort.add('people_pass_partial_room')
   if (!accountingUncertain && enrich && todo.length && maxLeads > 0) {
     try {
       const e = await enrich(todo, { offer: input.offer ?? null, maxLeads }, api)
@@ -219,7 +233,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
     add({ usd: judge.usage.usd, searches: 0, requests: judge.usage.requests })
     accountingUncertain ||= judge.usage.accountingUncertain === true
   }
-  if (stop === 'search_cap' && leads.filter(isShown).length < want) cutShort.add('search_cap_short')
+  if (capped && leads.filter(isShown).length < want) cutShort.add('search_cap_short')
   return { pages, leads, ...(cutShort.size ? { cut_short: CUT_SHORT.filter(c => cutShort.has(c)) } : {}), ...(parseCounts ? { parse_counts: parseCounts } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes, enriched, emailDropped, stop: accountingUncertain ? 'accounting_uncertain' : stop, model, ...(discoveryUncertain ? { discoveryUncertain: true } : {}),
     note: accountingUncertain ? 'Some research could not be accounted for. Earlier evidence is kept; the full spending reservation remains held.' : note, accountingUncertain }
 }
