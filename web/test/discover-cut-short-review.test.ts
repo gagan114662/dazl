@@ -77,7 +77,7 @@ test('room for some of the leads only: those are looked up, and the rest are rec
 test('room for every lead: nothing is recorded', async () => {
   const seen = { asked: 0 } as { asked: number; max?: number }
   const run = await runDiscovery({ query: 'q' }, { maxUsd: 2 }, deps(async () => result(five, 0.3), lookup(seen)))
-  assert.equal(seen.max, 5 <= 12 ? 12 : 5)
+  assert.equal(seen.max, 12, "the pass's own default limit, not a number set by the money left")
   assert.deepEqual(run.cut_short ?? [], [])
 })
 
