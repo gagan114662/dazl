@@ -73,7 +73,7 @@ export default function PlanPanel({ billingAvailable = false }: { billingAvailab
           them, so "0 of 50 used" never sits next to the free-search count. Pro keeps its unlimited line, without the trial aside. */}
       {(!u.trial || u.plan === 'pro') && <p className="text-[#555] text-sm mb-4" data-testid="plan-usage">{usageLine({ ...u, trial: null })}</p>}
       {/* The trial line follows the server's reason (lib/trial-copy.ts), the same words as Home and Plays: unavailable or throttled is never "used up". */}
-      {u.trial && (() => { const t = trialSummary(u.trial); return (
+      {u.trial && (() => { const t = trialSummary(u.trial, billingAvailable); return (
         <p className="text-[#555] text-sm mb-4" data-testid="trial-status" data-state={t.state}>{t.text}</p>
       ) })()}
       {trialDailyCap && <p className="text-[#555] text-sm mb-4" data-testid="trial-daily-cap">{trialDailyCap}</p>}

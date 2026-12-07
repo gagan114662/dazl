@@ -196,9 +196,10 @@ export async function POST(req: NextRequest) {
     if (!principal) return NextResponse.json({ error: 'no_api_key' }, { status: 400 })
     const t = trialStatus(db, user.tenantId, ip)
     if (!t.funded) {
-      if (t.reason === 'account_cap' || t.reason === 'ip_throttle') {
-        return NextResponse.json({ error: 'trial_exhausted', used: t.used }, { status: 402 })
-      }
+      // GetFoolish/dazl-qa#2: the two are told apart. The account's own count is final; the network's count resets tomorrow,
+      // so it is a refusal with its reason (as admission's are), never "exhausted".
+      if (t.reason === 'account_cap') return NextResponse.json({ error: 'trial_exhausted', reason: 'account_cap', used: t.used }, { status: 402 })
+      if (t.reason === 'ip_throttle') return NextResponse.json({ error: 'trial_unavailable', reason: 'ip_throttle' }, { status: 402 })
       return NextResponse.json({ error: 'no_api_key' }, { status: 400 })
     }
     funded = 'trial'

@@ -18,6 +18,7 @@ import { FIRST_PLAY_MAX, firstPlayLeadCaps } from '../people/first-play-cap.ts'
 import type { RunBudget } from './runner.ts'
 import { createHash } from 'node:crypto'
 import { trialCopy } from '../trial-copy.ts'
+import { billingAvailable } from '../beta.ts'
 import { paidVendorOn } from '../paid-vendors.ts'
 import { CLAUDE_COMPANY_FIRST_ASSUMED_INPUT_PER_SEARCH, CLAUDE_COMPANY_FIRST_MAX_CALLS, claudeSearchEstimate } from '../llm/claude-web-search-estimate.ts'
 
@@ -232,7 +233,7 @@ export function estimateRun(i: EstimateInput): RunEstimate {
   if (trialWhy) {
     // attempts_cap means all of them are used; any other reason states the account's real count (0 when unknown/fresh), never "3 of 3".
     const used = trialWhy === 'attempts_cap' ? FREE_TRIAL_SCANS : Math.min(FREE_TRIAL_SCANS, Math.max(0, Math.trunc(Number(i.trialUsed) || 0)))
-    const c = trialCopy({ funded: false, remaining: FREE_TRIAL_SCANS - used, cap: FREE_TRIAL_SCANS, blocked: trialWhy, exempt: trialExempt })
+    const c = trialCopy({ funded: false, remaining: FREE_TRIAL_SCANS - used, cap: FREE_TRIAL_SCANS, blocked: trialWhy, exempt: trialExempt }, billingAvailable())
     ok = false; reason = 'trial_unavailable'; trialRefusalWhy = trialWhy
     message = `Blocked: ${c.text} Nothing was started or reserved.`
     change.push(c.next.label + '.')

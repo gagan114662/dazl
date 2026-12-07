@@ -6,6 +6,7 @@ import { historyTotals } from '@/lib/scan/history-jobs'
 import { getDb } from '@/lib/db/client'
 import { readBillingStatus, readScanQuota } from '@/lib/plans'
 import { TRIAL_SCANS_PER_ACCOUNT, readTrialStatus } from '@/lib/scan/trial'
+import { billingAvailable } from '@/lib/beta'
 import { trialPrincipal, trialQaExemptAccount, trialRefusal } from '@/lib/billing/trial-budget'
 
 export async function GET(req: NextRequest) {
@@ -28,6 +29,8 @@ export async function GET(req: NextRequest) {
   const { finished } = await historyTotals(db, user.tenantId)
   return NextResponse.json({
     finished_searches: finished,
+    // GetFoolish/dazl-qa#2: whether a plan can be bought (lib/beta.ts), so no page words a refusal around one that cannot
+    billing_available: billingAvailable(),
     plan: q.plan, scans_used: q.used, scan_limit: q.limit, has_key: keyed,
     billing_status: await readBillingStatus(db, user.tenantId), // e.g. past_due after a failed payment while Stripe retries (still Pro)
     trial: t ? { funded: t.funded && blocked === null, remaining: t.remaining, used: t.used, exempt, cap: TRIAL_SCANS_PER_ACCOUNT, blocked } : null,

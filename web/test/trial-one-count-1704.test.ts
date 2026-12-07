@@ -33,7 +33,7 @@ test('#1704 one count: the shared summary says the number and the one noun', () 
 
 test('#1704 Settings > Plan renders the shared summary, and hides the plan quota while the account is on the trial', () => {
   const panel = shown('app/app/settings/plan-panel.tsx')
-  assert.match(panel, /trialSummary\(u\.trial\)/)
+  assert.match(panel, /trialSummary\(u\.trial, billingAvailable\)/)
   assert.match(panel, /\(!u\.trial \|\| u\.plan === 'pro'\) && <p[^>]*>\{usageLine\(\{ \.\.\.u, trial: null \}\)\}/, 'the Free plan\'s "0 of 50 scans used" line is not shown next to the trial count; Pro keeps its unlimited line')
   assert.doesNotMatch(panel, /t\.next|#model-key/, 'no key step under the trial line')
 })
@@ -55,7 +55,7 @@ test('#1704 Home: the setup card says the same count as Settings', () => {
 
 test('#1704 Plays: the page shows the shared count, and a play paused on used-up free searches asks for no key', () => {
   const plays = shown('app/app/plays/plays-client.tsx')
-  assert.match(plays, /trialSummary\(trial\)\.text/, 'Plays reads /api/usage and shows the same count')
+  assert.match(plays, /trialSummary\(trial, billing\)\.text/, 'Plays reads /api/usage and shows the same count')
   assert.match(plays, /playStatusLabel\(p, listed\)/)
   const w: WatchRow = { id: 'w1', query: 'dental practices hiring', icp: null, active: false, next_run_at: null, last_run_at: null, paused_reason: 'trial_used', last_job_id: null, last_status: null, new_leads: 0 }
   const [p] = savedPlays([w], null, 'UTC', 1)

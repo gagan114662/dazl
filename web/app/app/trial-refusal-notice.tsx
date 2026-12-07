@@ -45,7 +45,8 @@ async function loadAccount(): Promise<Account | typeof ACCOUNT_LOAD_FAILED> {
   return noticeAccount(email, reauth)
 }
 
-export default function TrialRefusalNotice({ reason, query, step, text }: { reason: unknown; query: string; step?: string; text?: string }) {
+// billing: GET /api/usage's billing_available, from the page (false until it loads: nothing is offered for sale unseen).
+export default function TrialRefusalNotice({ reason, query, step, text, billing = false }: { reason: unknown; query: string; step?: string; text?: string; billing?: boolean }) {
   const [account, setAccount] = useState<Account | typeof ACCOUNT_LOAD_FAILED | null>(null)
   const [here, setHere] = useState('/app')
   const [note, setNote] = useState('')
@@ -58,7 +59,7 @@ export default function TrialRefusalNotice({ reason, query, step, text }: { reas
     document.addEventListener('visibilitychange', back)
     return () => document.removeEventListener('visibilitychange', back)
   }, [])
-  const n = trialRefusalNotice(reason, here, account)
+  const n = trialRefusalNotice(reason, here, account, billing)
   async function reauth(e: React.FormEvent) {
     e.preventDefault()
     const r = await fetch('/api/auth/reauth', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }) }).catch(() => null)
