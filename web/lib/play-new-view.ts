@@ -6,7 +6,7 @@
 // shows the play's new leads once more. Anything unreadable in storage reads as "never checked" (0), never as a time
 // in the future that would hide new leads.
 import { whenOf, type PlaysAnswer, type SavedPlay } from './saved-plays.ts'
-import { FREE_SEARCHES_USED_UP } from './trial-copy.ts'
+import { FREE_SEARCHES_USED_UP, noOtherWay, TRIAL_REFUSAL_COPY } from './trial-copy.ts'
 
 export const seenKey = (kind: string, id: string) => `dazl:play-seen:${kind}:${id}`
 
@@ -55,12 +55,16 @@ export function playStatusLabel(p: SavedPlay, a: Pick<PlaysAnswer, 'watches' | '
 
 export type RunNowAnswer = { job_id: string; next_run_at: number; funded_by?: 'user' | 'trial' } | { error: string; retry_at?: number } | null
 // What the person sees after pressing Find leads now: one sentence, never a raw code.
-export function runNowMessage(status: number, body: RunNowAnswer, timeZone?: string): { ok: boolean; text: string } {
+// billing: GET /api/usage's billing_available (lib/trial-copy.ts noOtherWay).
+export function runNowMessage(status: number, body: RunNowAnswer, timeZone?: string, billing = false): { ok: boolean; text: string } {
   if (body && 'job_id' in body && status === 202) return { ok: true, text: `Started${body.funded_by === 'trial' ? ' on your free searches' : ''}. The new leads show here when this run finishes. Its next scheduled run moved to ${whenOf(body.next_run_at, timeZone)}.` }
   const e = body && 'error' in body ? body.error : ''
   switch (e) {
     case 'paused': return { ok: false, text: 'This play is paused. Resume it to run it.' }
-    case 'no_api_key': return { ok: false, text: 'Running a play on demand uses your own AI key. Add one in Settings, or run a one-off search in Leads.' }
+    // GetFoolish/dazl-qa#2: no AI key can be saved (#1703), so none is asked for; each free-search refusal says its own way forward
+    case 'no_api_key': return { ok: false, text: "This play can't be run on demand for this workspace right now." }
+    case 'trial_google_required': return { ok: false, text: 'Free searches need a Google account. Start a search in Leads and press Link Google there, then run this play (no card).' }
+    case 'trial_domain_used': return { ok: false, text: `${TRIAL_REFUSAL_COPY.domain_used.text} ${noOtherWay(billing)}` }
     case 'trial_used': return { ok: false, text: `${FREE_SEARCHES_USED_UP} This play cannot run on them again.` }
     case 'trial_busy': return { ok: false, text: "Today's free searches are all taken. Try again tomorrow." }
     case 'daily_cap': return { ok: false, text: `The free plan runs this play once a day and a search already ran today. It can run again after ${body && 'retry_at' in body && typeof body.retry_at === 'number' ? whenOf(body.retry_at, timeZone) : 'midnight UTC'}.` }
