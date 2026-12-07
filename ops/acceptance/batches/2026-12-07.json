@@ -1,0 +1,3 @@
+[
+  { "issue": 2168, "check": "ops/acceptance/checks/partial-result-notice.sh" }
+]
