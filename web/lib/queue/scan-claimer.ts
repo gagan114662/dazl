@@ -100,6 +100,7 @@ export interface SharedScanDeps<J extends ClaimedScan> {
 }
 
 import { settleReapedTrial } from '../billing/trial-reap.ts'
+import { reportReapedScans } from '../scan/failure-report.ts'
 import { SETTLE_FREE_ORPHANS_STALE_SQL, STALE_SCANS_SQL } from '../scan/free-orphans.ts'
 const nowS = () => Math.floor(Date.now() / 1000)
 
@@ -109,13 +110,16 @@ const nowS = () => Math.floor(Date.now() / 1000)
 export async function reapStaleScans(domain: Db, leaseSeconds: number, now: number): Promise<number> {
   // #1157: a free (US$0) call left reserved is not 'maybe billed'. Stale scans via scan_jobs' status index, then each scan's rows by (user_id, scan_job_id).
   for (const j of await domain.all<{ id: string; user_id: string }>(STALE_SCANS_SQL, [now - leaseSeconds])) await domain.run(SETTLE_FREE_ORPHANS_STALE_SQL, [now, j.user_id, j.id, j.id, j.user_id, now - leaseSeconds])
-  const changes = (await domain.run(
+  const reaped = await domain.all<{ id: string; attempts: number | string; status: string; error: string | null }>(
     `UPDATE scan_jobs SET status = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') OR attempts >= ? THEN 'failed' ELSE 'pending' END,
        error = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') THEN 'accounting_uncertain' WHEN attempts >= ? THEN 'timeout' ELSE error END,
        finished_at = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') OR attempts >= ? THEN ? ELSE finished_at END,
        claimed_at = NULL
-     WHERE status = 'running' AND claimed_at < ?`,
-    [MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, now, now - leaseSeconds])).changes
+     WHERE status = 'running' AND claimed_at < ?
+     RETURNING id, attempts, status, error`,
+    [MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, now, now - leaseSeconds])
+  const changes = reaped.length
+  reportReapedScans(reaped) // GetFoolish/dazl-qa#32: a scan the reaper ended is reported as the runner reports its own endings
   if (changes > 0) await settleReapedTrial(domain, now)
   return changes
 }

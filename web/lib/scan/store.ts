@@ -397,6 +397,7 @@ export function parkPendingReservedJobs(db: Database.Database): void {
   ).run()
 }
 import { RELEASE_CREATION_RESERVE_SQL, RELEASE_REFUSAL_RESERVE_SQL, SETTLE_REAPED_TRIAL_SQL } from '../billing/trial-reap.ts'
+import { reportReapedScans } from './failure-report.ts'
 // #1036: a staging real-company check (lib/scan/real-company-check.ts) is inserted 'running' with no claim and finishes within its
 // 60 s crawl deadline. One still 'running' after STAGING_CHECK_DEAD_S lost its process (a restart mid-crawl): it is failed here, so
 // it stops counting as an active scan and can be removed. Never re-queued (it is not a scan a worker may run).
@@ -406,13 +407,15 @@ export function reapStaleRunningJobs(db: Database.Database): void {
   // #1157: a free (US$0) call left reserved is not 'maybe billed'. Stale scans via scan_jobs' status index, then each scan's rows by (user_id, scan_job_id).
   { const n = Math.floor(Date.now() / 1000), cut = n - STALE_RUNNING_S; for (const j of db.prepare(STALE_SCANS_SQL).all(cut) as { id: string; user_id: string }[]) db.prepare(SETTLE_FREE_ORPHANS_STALE_SQL).run(n, j.user_id, j.id, j.id, j.user_id, cut) }
   const cutoff = Math.floor(Date.now() / 1000) - STALE_RUNNING_S
-  db.prepare(
+  const reaped = db.prepare(
     `UPDATE scan_jobs SET status = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') OR attempts >= ? THEN 'failed' ELSE 'pending' END,
        error = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') THEN 'accounting_uncertain' WHEN attempts >= ? THEN 'timeout' ELSE error END,
        finished_at = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') OR attempts >= ? THEN CAST(strftime('%s','now') AS INTEGER) ELSE finished_at END,
        claimed_at = NULL
-     WHERE status = 'running' AND claimed_at < ?`,
-  ).run(MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, cutoff)
+     WHERE status = 'running' AND claimed_at < ?
+     RETURNING id, attempts, status, error`,
+  ).all(MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, cutoff) as { id: string; attempts: number; status: string; error: string | null }[]
+  reportReapedScans(reaped) // GetFoolish/dazl-qa#32: a scan the reaper ended is reported as the runner reports its own endings
   db.prepare(REAP_STAGING_CHECKS_SQL).run(Math.floor(Date.now() / 1000), Math.floor(Date.now() / 1000) - STAGING_CHECK_DEAD_S)
   try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(Math.floor(Date.now() / 1000)); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() } catch { /* no trial table in this store */ } // a trial scan the reaper just failed is settled (its free scan is given back if interrupted)
 }
