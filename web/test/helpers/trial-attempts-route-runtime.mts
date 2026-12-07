@@ -108,6 +108,8 @@ test('scan trial principal: founder only, its stored address decides; members an
   const PRIOR = acct('p'.repeat(32), 'b@corp.example'), OWNER = acct('o'.repeat(32), 'a@corp.example'), FREE = acct('f'.repeat(32), 'solo@gmail.com')
   const INVITED = acct('i'.repeat(32), 'invited@gmail.com'), TEAM = 't'.repeat(32), NOROW = acct('n'.repeat(32), 'norow@gmail.com', false)
   db.prepare("INSERT INTO organizations (id, name, kind, created_by, created_at) VALUES (?, 'Team', 'team', ?, 1)").run(TEAM, FREE)
+  // dazl-qa#1: a domain is held to one trial on evidence that it is one company's; here the prior account's saved website is on it
+  db.prepare('UPDATE users SET website = ? WHERE id = ?').run('https://corp.example', PRIOR)
   assert.equal((await admitTrialScan(sqliteDb(db), { id: PRIOR, email: 'b@corp.example' })).ok, true, 'fixture: corp.example already used a trial')
   const jobs = () => (db.prepare('SELECT count(*) AS n FROM scan_jobs').get() as { n: number }).n
   const cases: [string, Parameters<typeof setUser>[0], number, string, string | undefined][] = [

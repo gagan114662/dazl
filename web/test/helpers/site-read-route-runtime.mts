@@ -45,6 +45,8 @@ test('the site read trial is the workspace founder\'s own account, acting itself
   const PRIOR = uid(1), OWNER = uid(2), INVITED = uid(3), FREE = uid(4), CORP_ACTOR = uid(5), TEAM = uid(6), NOGOOGLE = uid(7), SAME = uid(8)
   await account(PRIOR, 'b@corp.example'); await account(OWNER, 'a@corp.example'); await account(INVITED, 'invited@gmail.com')
   await account(FREE, 'solo@gmail.com'); await account(CORP_ACTOR, 'c@corp.example')
+  // dazl-qa#1: a domain is held to one trial on evidence that it is one company's; here the prior account's saved website is on it
+  await db.run('UPDATE users SET website = ? WHERE id = ?', ['https://corp.example', PRIOR])
   assert.equal((await admitTrialScan(db, { id: PRIOR, email: 'b@corp.example' }, { env: process.env })).ok, true, 'fixture: corp.example already used a trial')
 
   // 1. Same-domain control: the founder of a workspace whose company domain already had its trial is refused.

@@ -54,6 +54,8 @@ bothEngines('trial ceilings: off without every ceiling, whatever TinyFish is set
   assert.deepEqual(trialCaps({ ...caps, TINYFISH_ENABLED: '0' }), { reserveUsd: 0.3, accountTotalUsd: 1, globalDailyUsd: 10 }, 'TinyFish switched off does not switch free scans off')
   assert.equal(trialCaps({ ...caps, DAZL_TRIAL_USER_DAILY_USD: '1', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '' }), null, 'the old daily per-user cap is not an account ceiling')
   const a = await user(db, 'a'.repeat(32), 'ann@acme.example')
+  // dazl-qa#1: a domain is held to one trial on evidence that it is one company's; here the first account's saved website is on it
+  await db.run('UPDATE users SET website = ? WHERE id = ?', ['https://acme.example', a.id])
   assert.deepEqual(await admitTrialScan(db, a, { env: {}, now: NOW }), { ok: false, reason: 'not_configured' })
   const pw = await user(db, 'p'.repeat(32), 'pat@other.example', false)
   assert.deepEqual(await admit(db, pw), { ok: false, reason: 'google_required' })
