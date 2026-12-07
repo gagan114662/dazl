@@ -1527,6 +1527,12 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     db.prepare("UPDATE scan_jobs SET icp = ?, icp_inferred = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?")
       .run(JSON.stringify(profile), source, job.id, job.user_id, job.attempts)
   }
+  // The lead engine answers this scan when it is switched on, the scan has no spend guard, and it has the money and the time for one
+  // engine search. Such a scan that already started a search (an earlier attempt saved its id) always goes back to that search.
+  const engineCfg = leadEngine === undefined ? leadEngineConfig() : leadEngine
+  const engineSearchId = engineCfg ? (db.prepare('SELECT engine_search_id FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { engine_search_id: string | null } | undefined)?.engine_search_id ?? null : null
+  // A search an earlier attempt started that this attempt will not poll is asked to stop (once, best effort) rather than left running.
+  const stopSavedSearch = async () => { if (engineCfg && engineSearchId) await leadEngineClient(engineCfg, fetchImpl ?? fetch).stop(engineSearchId).catch(() => {}) }
   // What this run may still spend: the tightest of the job's own budget, the account's limits and the scan's cap. With room for a full
   // run it gets the full search budget; with less (a free-trial run, or a request that set its own lower limit) it gets the smaller
   // budget and reserves what there is; with too little for even that, the scan stops and says so.
@@ -1541,15 +1547,10 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     const tightest = limits.reduce((a, b) => (b.usd < a.usd ? b : a))
     ledger.record('search:claude_discover', 'skipped_hold')
     ledger.report({ stop: { code: 'budget_stopped', spend_refusal_reason: tightest.reason, room: { left_usd: Math.max(0, Math.floor((Number.isFinite(room) ? room : 0) * 100) / 100), needed_usd: DISCOVER_TRIAL_MIN_USD } } })
+    await stopSavedSearch()
     finish(db, job, 'failed', 'budget_stopped', null, null, ledger)
     return 'failed'
   }
-  // The lead engine answers this scan when it is switched on, the scan has no spend guard, and it has the money and the time for one
-  // engine search. Such a scan that already started a search (an earlier attempt saved its id) always goes back to that search.
-  const engineCfg = leadEngine === undefined ? leadEngineConfig() : leadEngine
-  const engineSearchId = engineCfg ? (db.prepare('SELECT engine_search_id FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { engine_search_id: string | null } | undefined)?.engine_search_id ?? null : null
-  // A search an earlier attempt started that this attempt will not poll is asked to stop (once, best effort) rather than left running.
-  const stopSavedSearch = async () => { if (engineCfg && engineSearchId) await leadEngineClient(engineCfg, fetchImpl ?? fetch).stop(engineSearchId).catch(() => {}) }
   // The engine cannot measure what its researchers cost, so every engine search ends with an uncertain cost. On a scan with a spend
   // guard (a free trial, its own max_usd, an account the operator named, a company-first request) an uncertain cost closes the
   // attempt and discards its leads, and the engine never returns those leads to that account again. Such a scan is not sent to the
@@ -1578,7 +1579,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     return (fetchImpl ?? fetch)(input, init)
   }
   const market = resolveSearchMarket(job.query!, profile, await readAccountMarket(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id))
-  const hold = spendGuards.length ? await reserveNativeSearch(spendGuards, reserveUsd, () => assertOwned(db, job)) : await reserveScanSpend('llm.anthropic.web_search', () => reserveUsd)
+  // A reservation that is refused ends this attempt before the engine branch: a search an earlier attempt saved is stopped first.
+  const reserve = async () => (spendGuards.length ? await reserveNativeSearch(spendGuards, reserveUsd, () => assertOwned(db, job)) : await reserveScanSpend('llm.anthropic.web_search', () => reserveUsd))
+  const hold = await reserve().catch(async (e: unknown) => { if (viaEngine) await stopSavedSearch(); throw e })
   let run: DiscoveryRun
   // Why this attempt no longer holds the scan, when the engine's polling found that out (see `owned` below).
   let lost: unknown = null

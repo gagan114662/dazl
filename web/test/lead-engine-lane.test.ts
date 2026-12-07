@@ -151,6 +151,16 @@ for (const status of ['incomplete', 'stopped'] as const) {
   })
 }
 
+// Review finding 11: a resumed attempt that returns before the engine branch must not leave the search it saved running.
+test('a resumed scan with too little left to spend stops its saved search before it ends budget_stopped', async () => {
+  const { db, job, id, master } = setup()
+  db.prepare('UPDATE scan_jobs SET engine_search_id = ?, spend_cap_reserved_usd = COALESCE(spend_cap_usd, 3.3334) - 0.1 WHERE id = ?').run(SID, id)
+  const e = engine({})
+  assert.equal(await runJob(db, job, { master, ...on(e) }), 'failed')
+  assert.equal(jobOf(db, id).error, 'budget_stopped')
+  assert.deepEqual(e.calls.map(c => c.path), [`/dazl/searches/${SID}/stop`], 'the stop is the only request: nothing is polled or started')
+})
+
 test('a retried scan that already started a search polls that search: no second start', async () => {
   const { db, job, id, master } = setup()
   // What an earlier attempt of this scan left behind: the search it started.
