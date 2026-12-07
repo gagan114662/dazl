@@ -284,7 +284,10 @@ jobs:
 
   # Gate 3: after the full suite passes on main, mark the commit green. Only main-green commits may deploy (prod-deploy.yml).
   main-green:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # A push to main skips fast-pr (it is for pull requests), and a job with a skipped ancestor is itself skipped unless
+    # its condition says otherwise. Without always() this job never ran on main, so no commit was ever marked green and
+    # prod-deploy refused every commit. It still marks a commit only when BOTH full suites succeeded.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && always() && needs.test-sqlite.result == 'success' && needs.test-postgres.result == 'success'
     needs: [test-sqlite, test-postgres]
     runs-on: ubuntu-latest
     timeout-minutes: 5
