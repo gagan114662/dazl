@@ -7,6 +7,7 @@ import { isGenericInbox, nameBound } from '../outreach/generic-inbox.ts'
 import { isPersonName } from '../people/job-title-name.ts'
 import { configuredSearchAllowance, createSearchBudget, type SearchBudget } from './search-budget.ts'
 import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
+import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
 
 export const ENRICH_MODEL = process.env.DAZL_DISCOVER_ENRICH_MODEL?.trim() || 'claude-haiku-5-5'
 // US$ per million tokens for the default small model, and per web search.
@@ -266,15 +267,17 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
 }
 
 // Fills the empty person and website fields of the leads that need it. A lead whose call fails is returned unchanged.
-export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string | null; maxLeads?: number }, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget }, concurrency = 4): Promise<{ leads: DiscoveredLead[]; usage: DiscoverUsage; seen: SeenPage[]; enriched: number; accountingUncertain?: boolean }> {
+export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string | null; maxLeads?: number }, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget; retry?: ProviderRetryOptions }, concurrency = 4): Promise<{ leads: DiscoveredLead[]; usage: DiscoverUsage; seen: SeenPage[]; enriched: number; accountingUncertain?: boolean }> {
   if (ENRICH_MODEL !== 'claude-haiku-5-5') throw new Error('Enrichment requires the supported small-model cost policy')
-  const client = new Anthropic({ apiKey: deps.apiKey, fetch: deps.fetch, maxRetries: 0 })
+  let next = 0, enriched = 0, accountingUncertain = false
+  // GetFoolish/dazl-qa#36: a rate-limit 429 the provider did not process is waited out and sent again (lib/llm/provider-retry.ts). Nothing is
+  // sent again once another lookup's accounting became uncertain: unknown spending stops further paid work.
+  const client = new Anthropic({ apiKey: deps.apiKey, fetch: retryingProviderFetch(deps.fetch, { ...deps.retry, mayRetry: () => !accountingUncertain && (deps.retry?.mayRetry?.() ?? true) }), maxRetries: 0 })
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 0, requests: 0 }
   const seen = new Map<string, SeenPage>()
   const searchBudget = deps.searchBudget ?? createSearchBudget()
   const out = [...leads]
   const todo = leads.map((l, i) => ({ l, i })).filter(x => needsEnrichment(x.l)).slice(0, o.maxLeads ?? 12)
-  let next = 0, enriched = 0, accountingUncertain = false
   await Promise.all(Array.from({ length: Math.min(concurrency, todo.length) }, async () => {
     for (let k = next++; k < todo.length; k = next++) {
       if (accountingUncertain) break

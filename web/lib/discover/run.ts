@@ -13,6 +13,7 @@ import { meterSignalJudge, signalJudge, type SignalJudge } from './entail.ts'
 import { checkEmailSource, checkLeads, isShown, postingRecord, type CheckedLead } from './check.ts'
 import { dropUnseenProfile, enrichLeads, mergeEnriched, needsEnrichment } from './enrich.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
+import { PROVIDER_RETRY_TOTAL_WAIT_MS } from '../llm/provider-retry.ts'
 
 export interface DiscoveryBudget { maxUsd: number; maxSearches?: number; maxFetches?: number; enrichLeads?: number; wantShown?: number }
 // pages: every URL the run's searches and page reads returned (the scan lane looks for LinkedIn posts among them).
@@ -130,7 +131,9 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   // The profile limits each pass, while one durable ceiling applies across all passes and enrichment.
   const perPass = searchAllowance(budget.maxSearches ?? input.maxSearches)
   const ceiling = perPass === 0 ? 0 : configuredSearchAllowance(process.env.DAZL_DISCOVER_SEARCHES)
-  const api = { apiKey: deps.apiKey, fetch: deps.providerFetch ?? deps.fetch, signal: deps.signal, searchBudget: createSearchBudget(ceiling) }
+  // GetFoolish/dazl-qa#36: one waiting allowance for the whole run. The scan's claim is not renewed while this run is open, so however many
+  // requests the provider refuses for its rate limit, all the waits before sending again add at most this much to the run.
+  const api = { apiKey: deps.apiKey, fetch: deps.providerFetch ?? deps.fetch, signal: deps.signal, searchBudget: createSearchBudget(ceiling), retry: { waitBudget: { leftMs: PROVIDER_RETRY_TOTAL_WAIT_MS } } }
   const sized = { ...input, ...(budget.maxSearches !== undefined ? { maxSearches: budget.maxSearches } : {}), ...(budget.maxFetches ? { maxFetches: budget.maxFetches } : {}) }
   const want = budget.wantShown ?? 5
   const usage: Pick<DiscoverUsage, 'usd' | 'searches' | 'requests'> = { usd: 0, searches: 0, requests: 0 }

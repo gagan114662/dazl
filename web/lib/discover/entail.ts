@@ -1,6 +1,7 @@
 // One yes/no question to Claude's small model about a claim's cited on-page proof.
 import Anthropic from '@anthropic-ai/sdk'
 import type { AskSignal } from './check.ts'
+import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
 
 export const ENTAIL_MODEL = process.env.DAZL_DISCOVER_ENRICH_MODEL?.trim() || 'claude-haiku-5-5'
 const PRICE = { input: 0.1, output: 0.5 }   // US$ per million tokens, as the people pass prices the same model
@@ -11,9 +12,11 @@ Answer NO when the TEXT is only routine information (contact details, an address
 Reply with one word: YES or NO.`
 export const saysYes = (text: string): boolean => /^\s*yes\b/i.test(text)
 export interface SignalJudge { ask: AskSignal; usage: { requests: number; usd: number; accountingUncertain?: boolean } }
-export function signalJudge(deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal }): SignalJudge {
-  const client = new Anthropic({ apiKey: deps.apiKey, fetch: deps.fetch, maxRetries: 0, timeout: 15_000 })
+export function signalJudge(deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; retry?: ProviderRetryOptions }): SignalJudge {
   const usage: SignalJudge['usage'] = { requests: 0, usd: 0 }
+  // GetFoolish/dazl-qa#36: a rate-limit 429 the provider did not process is waited out and sent again (lib/llm/provider-retry.ts), within this
+  // call's own 15 s limit, and never once the judge's accounting is uncertain.
+  const client = new Anthropic({ apiKey: deps.apiKey, fetch: retryingProviderFetch(deps.fetch, { ...deps.retry, mayRetry: () => !usage.accountingUncertain && (deps.retry?.mayRetry?.() ?? true) }), maxRetries: 0, timeout: 15_000 })
   const ask: AskSignal = async (signal, company, statements) => {
     if (statements.length === 0) return false
     if (usage.accountingUncertain) throw new Error('Evidence accounting is uncertain; no further request was sent')

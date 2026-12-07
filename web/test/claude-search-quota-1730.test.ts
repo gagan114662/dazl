@@ -23,7 +23,7 @@ async function scenario(kind: string) {
     if(String(url).endsWith('/count_tokens')) {calls.push('count');if(kind==='count-fail')throw Error('offline count failure');return Response.json({input_tokens:100})}
     calls.push('messages');maxUses=JSON.parse(String(init?.body)).tools[0].max_uses
     if(kind==='uncertain')throw Error('offline transport uncertainty')
-    if(kind==='429')return Response.json({type:'error',error:{type:'rate_limit_error',message:'Fixture rate limit'},request_id:'req_fixture'},{status:429,headers:{'request-id':'req_fixture'}})
+    if(kind==='429')return Response.json({type:'error',error:{type:'rate_limit_error',message:'Fixture rate limit'},request_id:'req_fixture'},{status:429,headers:{'request-id':'req_fixture','retry-after':'0'}})
     if(kind==='ambiguous-429')return new Response(null,{status:429})
     if(kind==='401')return new Response(null,{status:401})
     return Response.json({model:CLAUDE_SEARCH_MODEL,type:'message',role:'assistant',stop_reason:'end_turn',content:[],usage:{input_tokens:100,output_tokens:10,server_tool_use:{web_search_requests:kind==='over-full'?3:kind==='over-partial'?2:1}}})
@@ -45,7 +45,7 @@ for(const kind of ['over-full','over-partial'])test('A known actual must settle 
  assert.equal(r.remaining,kind==='over-partial'?0:13)
 })
 for(const kind of ['count-fail','reserve-throw','reserve-null','429'])test('B proven unsent/refused releases persisted searches '+kind,async()=>{
- const r=await scenario(kind);assert.deepEqual(r.calls,kind==='429'||kind==='401'?['count','messages']:['count']);assert.equal(r.remaining,15,'no searches billed: persisted quota must be fully reusable');assert.deepEqual(r.rows,[{allowance:2,used:0}])
+ const r=await scenario(kind);assert.deepEqual(r.calls,kind==='429'?['count','messages','messages','messages','messages']:['count'],'GetFoolish/dazl-qa#36: a proven rate-limit answer is sent again 3 times under the one allowance');assert.equal(r.remaining,15,'no searches billed: persisted quota must be fully reusable');assert.deepEqual(r.rows,[{allowance:2,used:0}])
 })
 test('control valid actual settles both ledgers',async()=>{const r=await scenario('valid');assert.equal(r.error,null);assert.deepEqual(r.rows,[{allowance:2,used:1}]);assert.equal(r.remaining,14);assert.deepEqual(r.marks,['reserve',['settle',0.01045,1]])})
 // Authentication refusal is not documented proof of zero billing in this transport.
