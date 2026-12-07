@@ -1,0 +1,49 @@
+// GetFoolish/dazl-qa#15: the conditions a request states about the companies it wants (where they are, how big they are, what kind of
+// organisation they are), read once per run and by rule: no model call, nothing to reserve. Each condition is the request's OWN words
+// ("in Ontario", "5 to 50 staff", "family-owned"); nothing here knows a place, an industry or a company, and nothing is judged here.
+// The evidence judge (lib/discover/entail.ts) is given the list and says, per condition, whether a lead's proof shows it.
+// What is read is deliberately narrow. A condition this misses is simply not checked (the run behaves as it did before); a phrase
+// read by mistake is one more line the proof "does not show", never a reason to hide a lead.
+//   place: "in / near / around / across / throughout / within <Capitalised words>" ("in Austin, TX", "across the UK");
+//   size:  a number or range of staff, employees, people, workers or team members ("fewer than 20 employees", "200+ employees");
+//   kind:  how the organisation is owned or run ("independent", "family-owned", "privately held", "VC-backed", "nonprofit").
+// A phrase inside an exclusion ("excluding firms in Columbus", "not family-owned") is not a condition the lead must meet.
+import type { DiscoverProfile } from './agent.ts'
+
+export const MAX_CONDITIONS = 4
+const MAX_CHARS = 80
+const NAME = "\\p{Lu}\\p{Ll}+(?:[-'’]\\p{L}+)*"
+const PLACE = new RegExp(`\\b(?:in|near|around|across|throughout|within)\\s+(the\\s+)?((?:${NAME}|\\p{Lu}{2,4}\\b)(?:(?:,\\s*|\\s+)(?:${NAME}|\\p{Lu}{2,4}\\b)){0,3})`, 'gu')
+// Capitalised words after "in" that are a time, not a place.
+const WHEN = /^(?:January|February|March|April|May|June|July|August|September|October|November|December|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Spring|Summer|Autumn|Fall|Winter|Series)\b/
+const SIZE = /(?:\b(?:(?:fewer|less|more)\s+than|under|over|at\s+least|at\s+most|up\s+to|between)\s+)?\b\d[\d,]*k?\+?(?:\s*(?:-|–|to|and)\s*\d[\d,]*k?\+?)?[\s-]*(?:full[- ]time\s+)?(?:staff|employees?|people|person|workers|team\s+members)\b/giu
+// A count of people being hired, added or let go is the signal, not the company's size.
+const HEADCOUNT_EVENT = /\b(?:hir\w*|recruit\w*|add\w*|onboard\w*|seek\w*|need\w*|laid\s+off|lay\w*\s+off|cut\w*)\s+(?:\w+\s+)?$/i
+const KIND = /\b(?:independent(?:ly[- ]owned)?|non-?profit|not-for-profit|bootstrapped|(?:family|privately|publicly|locally|employee|founder|owner)[- ](?:owned|held|traded|listed|run|operated|led)|\p{L}+-(?:owned|run|operated|backed|funded|held|led))\b/giu
+const EXCLUDED = /\b(?:exclud\w*|except|other\s+than|skip\w*|avoid\w*|without|not|no|never)\b[^.;]*$/i
+
+const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
+export function requestConditions(query: string, profile?: Pick<DiscoverProfile, 'where' | 'sizes'> | null, profileCarried = false): string[] {
+  const found: { at: number; text: string; kind: 'place' | 'size' | 'kind' }[] = []
+  const stated = (at: number) => !EXCLUDED.test(query.slice(0, at))
+  for (const m of query.matchAll(PLACE)) {
+    const place = m[2].replace(/[,\s]+$/, '')
+    // An all-capitals word alone ("in IT", "in HR") is read as a place only when the request writes "the" before it and ends the phrase there.
+    const acronym = /^\p{Lu}{2,4}$/u.test(place)
+    if (WHEN.test(place) || (acronym && !(m[1] && /^\s*(?:$|[,.;:)]|(?:with|that|who|which|and|or|having|hiring)\b)/.test(query.slice(m.index + m[0].length))))) continue
+    if (stated(m.index)) found.push({ at: m.index, text: m[0].slice(0, m[0].length - (m[2].length - place.length)), kind: 'place' })
+  }
+  for (const m of query.matchAll(SIZE)) if (stated(m.index) && !HEADCOUNT_EVENT.test(query.slice(0, m.index))) found.push({ at: m.index, text: m[0], kind: 'size' })
+  for (const m of query.matchAll(KIND)) if (stated(m.index)) found.push({ at: m.index, text: /^\p{Lu}\p{Ll}/u.test(m[0]) ? m[0].toLowerCase() : m[0], kind: 'kind' })
+  // A buyer profile the person reviewed for THIS search narrows the request (lib/discover/agent.ts); the request's own words win where
+  // it states them. One carried over unreviewed from an earlier search is background only and is never a condition.
+  const reviewed = profile && !profileCarried ? profile : null
+  const fromProfile = (kind: 'place' | 'size', list: string[] | undefined) => found.some(f => f.kind === kind) || !Array.isArray(list) ? [] : list.filter(x => typeof x === 'string')
+  const all = [...found.sort((a, b) => a.at - b.at).map(f => f.text), ...fromProfile('place', reviewed?.where), ...fromProfile('size', reviewed?.sizes)]
+  const out: string[] = []
+  for (const raw of all) {
+    const text = squash(raw).slice(0, MAX_CHARS).trim()
+    if (text && !out.some(o => o.toLowerCase() === text.toLowerCase()) && out.length < MAX_CONDITIONS) out.push(text)
+  }
+  return out
+}

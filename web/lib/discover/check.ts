@@ -18,7 +18,7 @@ import { atsDate, careersAtsDate } from './ats-dates.ts'
 export type ProofState = 'confirmed' | 'listed' | 'company_not_on_page' | 'unseen' | 'gone'
 // date_source distinguishes a date taken from an opened source from the search index's day for the page itself.
 // date_on_page records whether the exact calendar day was found in the proof page's text.
-export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable' }
+export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[] }
 // A lead is shown when its proof is confirmed or listed (launch brief, Step 3). Everything else about it only changes its label.
 // ...and something the run actually saw speaks of the SIGNAL, not just of the company (signal_seen, set by the checks below):
 //   - a page whose text was read: the words the run quoted as evidence are in that text, and in one place where they stand the page's
@@ -29,7 +29,9 @@ export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_r
 // A date is never support. The day the search index gives a page, and a day-of-month number found somewhere on a page, only label
 // the lead (date, date_source, date_on_page): a recently indexed directory profile, or a company page that happens to print the
 // year and a number, says nothing about the signal (#1571, review of #1575). Such a lead goes to the user's review.
-export const isShown = (l: CheckedLead): boolean => (l.proof === 'confirmed' || l.proof === 'listed') && l.signal_seen
+// GetFoolish/dazl-qa#15: ...and its proof does not contradict a condition the request states (contradicted_conditions). A condition the
+// proof merely does not show (unconfirmed_conditions) is a label on the card and never hides the lead.
+export const isShown = (l: CheckedLead): boolean => (l.proof === 'confirmed' || l.proof === 'listed') && l.signal_seen && !l.contradicted_conditions?.length
 
 // A page stores punctuation and accented letters as entities ("it&#x27;s", "caf&eacute;"); a person reads the character, and so does a quote
 // taken from the page. Decoded after the tags are gone and in one pass, so escaped markup stays text. An accented letter becomes its plain
@@ -95,7 +97,11 @@ export function statesSignal(signal: string, company: string, textToSearch: stri
 // words cannot tell those from a sentence of address and opening hours quoted for an "opening" claim (both share 4 or more). So that
 // one question is put to Claude (lib/discover/entail.ts): does this quoted text state the claim's event? Without an asker (tests,
 // the replay script) the every-word rule decides alone, as before.
-export type AskSignal = (signal: string, company: string, statements: string[], page?: string) => Promise<boolean | 'spend_cap' | 'unavailable'>
+// GetFoolish/dazl-qa#15: the same question may also carry the conditions the request states (lib/discover/conditions.ts). An asker that
+// was given some answers with the ones the text contradicts and the ones it does not show; one that answers only yes or no said nothing
+// about them.
+export interface SignalAnswer { yes: boolean; contradicted: string[]; unconfirmed: string[] }
+export type AskSignal = (signal: string, company: string, statements: string[], page?: string, conditions?: readonly string[]) => Promise<boolean | 'spend_cap' | 'unavailable' | SignalAnswer>
 // The page's own statements: a line or block, cut again where a full stop, question mark, exclamation mark or semicolon ends one.
 const statements = (page: string): string[] => page.split(/\n+|(?<=[.!?…;])\s+/).map(s => s.trim()).filter(Boolean)
 // The quoted evidence must be contiguous after formatting normalization, even if its edges clip a word. An explicit ellipsis can omit
@@ -301,6 +307,7 @@ async function settle(c: CheckedLead, body: string, ask?: AskSignal): Promise<Ch
   const said = quoteStatements(c.evidence_quote, body).slice(0, 4).map(s => s.slice(0, 600))
   try {
     const decision = await ask(c.signal, c.company, said, pageKey(c.evidence_url))
+    if (typeof decision === 'object') return { ...c, signal_seen: decision.yes, signal_by: 'claude', unconfirmed_conditions: decision.unconfirmed, ...(decision.contradicted.length ? { contradicted_conditions: decision.contradicted } : {}) }
     if (typeof decision !== 'boolean') return { ...c, signal_seen: false, proof_check: decision }
     return { ...c, signal_seen: decision, signal_by: 'claude' }
   } catch { return { ...c, signal_seen: false, proof_check: 'unavailable' } }
