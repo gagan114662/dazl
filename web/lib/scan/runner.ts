@@ -1544,13 +1544,25 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     finish(db, job, 'failed', 'budget_stopped', null, null, ledger)
     return 'failed'
   }
-  // The lead engine answers this scan when it is switched on and the scan has the money and the time for one engine search. A scan
-  // that already started a search (an earlier attempt saved its id) always goes back to that search.
+  // The lead engine answers this scan when it is switched on, the scan has no spend guard, and it has the money and the time for one
+  // engine search. Such a scan that already started a search (an earlier attempt saved its id) always goes back to that search.
   const engineCfg = leadEngine === undefined ? leadEngineConfig() : leadEngine
   const engineSearchId = engineCfg ? (db.prepare('SELECT engine_search_id FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { engine_search_id: string | null } | undefined)?.engine_search_id ?? null : null
+  // A search an earlier attempt started that this attempt will not poll is asked to stop (once, best effort) rather than left running.
+  const stopSavedSearch = async () => { if (engineCfg && engineSearchId) await leadEngineClient(engineCfg, fetchImpl ?? fetch).stop(engineSearchId).catch(() => {}) }
+  // The engine cannot measure what its researchers cost, so every engine search ends with an uncertain cost. On a scan with a spend
+  // guard (a free trial, its own max_usd, an account the operator named, a company-first request) an uncertain cost closes the
+  // attempt and discards its leads, and the engine never returns those leads to that account again. Such a scan is not sent to the
+  // engine at all: the built-in finder answers it exactly as it does with the engine switched off.
+  const engineAllowed = !!engineCfg && spendGuards.length === 0 && trialReserveUsd === null
   const timeLimit = jobDeadlines.get(job), clockNow = timeLimit?.now ?? Date.now
-  const engineDeadlineAt = Math.min(clockNow() + ENGINE_MAX_MS, timeLimit ? timeLimit.at - ENGINE_DEADLINE_MARGIN_MS : Infinity)
-  const viaEngine = !!engineCfg && (engineSearchId !== null || (room >= ENGINE_MIN_ROOM_USD && engineDeadlineAt - clockNow() >= ENGINE_POLL_MS))
+  let engineDeadlineAt = 0, viaEngine = false
+  // The clock is read only here, so a scan the engine does not answer reads it exactly as often as before.
+  if (engineAllowed) {
+    const at = clockNow()
+    engineDeadlineAt = Math.min(at + ENGINE_MAX_MS, timeLimit ? timeLimit.at - ENGINE_DEADLINE_MARGIN_MS : Infinity)
+    viaEngine = engineSearchId !== null || (room >= ENGINE_MIN_ROOM_USD && engineDeadlineAt - at >= ENGINE_POLL_MS)
+  } else await stopSavedSearch()
   const small = !viaEngine && room < DISCOVER_RESERVE_USD
   const reserveUsd = Math.min(viaEngine ? ENGINE_RESERVE_USD : DISCOVER_RESERVE_USD, Math.floor(room * 100) / 100)
   const source = 'search:claude_discover'

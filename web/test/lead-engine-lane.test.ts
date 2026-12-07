@@ -87,13 +87,33 @@ for (const [name, answer] of [['with its estimate', view()], ['with no estimate'
     assert.equal(leadsOf(db, id).length, 1)
   })
 }
-test('the same on a scan with its own spending limit: the attempt ends accounting_uncertain with the reservation still held', async () => {
+// Review finding 2: on a scan with a spend guard an uncertain cost ends the attempt accounting_uncertain and discards its leads, and
+// the engine never returns those leads to that account again. While the engine cannot measure its cost, such a scan is not sent to it.
+test('a scan with its own spending limit never goes to the engine: the built-in finder answers it exactly as with the engine switched off', async () => {
+  const outcome = async (leadEngine: 'on' | 'off') => {
+    const { db, job, id, master } = setup({ max_usd: 3 })
+    const e = engine({})
+    let ran = 0
+    const r = await runJob(db, job, { master, ...on(e, { discoverImpl: async () => { ran++; return builtIn() }, ...(leadEngine === 'off' ? { leadEngine: null } : {}) }) })
+    const j = jobOf(db, id)
+    return { r, ran, engineCalls: e.calls.length, job: [j.status, j.error, j.attempts, j.engine_search_id], held: heldOf(db, id), leads: leadsOf(db, id), discover: reportOf(db, id).discover }
+  }
+  const guarded = await outcome('on'), off = await outcome('off')
+  assert.equal(guarded.engineCalls, 0, 'the engine is not called at all')
+  assert.ok(guarded.ran >= 1, 'the built-in finder ran')
+  assert.deepEqual(guarded.job, ['done', null, 1, null])
+  assert.equal(guarded.discover?.via, undefined)
+  assert.deepEqual(guarded.held.map(h => h.reserve_usd), [1.5], 'the built-in finder\'s own reservation, not the engine\'s')
+  assert.deepEqual(guarded, off, 'nothing differs from the engine being switched off')
+})
+test('a guarded scan that an earlier attempt sent to the engine stops that search and is answered by the built-in finder', async () => {
   const { db, job, id, master } = setup({ max_usd: 3 })
-  const e = engine({ views: [view({ researcher_estimate: {} })] })
-  await runJob(db, job, { master, ...on(e) })
-  const j = jobOf(db, id)
-  assert.deepEqual([j.status, j.error, j.attempts], ['failed', 'accounting_uncertain', 1])
-  assert.deepEqual(spendOf(db, id), [null])
+  db.prepare('UPDATE scan_jobs SET engine_search_id = ? WHERE id = ?').run(SID, id)
+  const e = engine({})
+  let ran = 0
+  assert.equal(await runJob(db, job, { master, ...on(e, { discoverImpl: async () => { ran++; return builtIn() } }) }), 'done')
+  assert.ok(ran >= 1)
+  assert.deepEqual(e.calls.map(c => c.path), [`/dazl/searches/${SID}/stop`], 'the only request the engine gets is the stop')
 })
 test('a scan with too little left to spend for an engine search is answered by the built-in finder, and the engine is not asked', async () => {
   const { db, job, id, master } = setup({ max_usd: 1 })
