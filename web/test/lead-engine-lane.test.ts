@@ -149,15 +149,45 @@ test('a retried scan that already started a search polls that search: no second 
   assert.deepEqual(spendOf(db, id), [0.4])
 })
 
-for (const [status, error, spend] of [[401, 'key_rejected', 0], [403, 'key_rejected', 0], [429, 'provider_rate_limited', 0], [500, 'accounting_uncertain', null]] as const) {
-  test(`the engine answering ${status} to the start ends the scan ${error}; the reservation is ${spend === 0 ? 'given back' : 'kept'}`, async () => {
+// Review finding 5: the engine refusing to start a search (it is full: 429; or any other 4xx) has started nothing and spent nothing.
+// The scan is not failed for it: the built-in finder answers on the reservation already made.
+for (const status of [429, 400, 401, 403] as const) {
+  test(`the engine answering ${status} to the start: the built-in finder answers the scan on the same reservation`, async () => {
     const { db, job, id, master } = setup()
     const e = engine({ start: status })
+    let ran = 0
+    assert.equal(await runJob(db, job, { master, ...on(e, { discoverImpl: async () => { ran++; return builtIn() } }) }), 'done')
+    assert.ok(ran >= 1, 'the built-in finder ran')
+    assert.equal(e.posts(), 1, 'a refused start is not repeated')
+    const j = jobOf(db, id)
+    assert.deepEqual([j.status, j.error, j.engine_search_id], ['done', null, null])
+    const held = heldOf(db, id)
+    assert.equal(held.length, 1, 'one reservation: the one made before the engine was asked')
+    assert.equal(held[0].reserve_usd, 3)
+    assert.ok(typeof held[0].actual_usd === 'number' && held[0].actual_usd < 1, 'settled at what the built-in finder used')
+    const rep = reportOf(db, id).discover as { via?: string; engine_refused?: number; usd: number | null }
+    assert.equal(rep.via, undefined, 'the leads are not said to come from the engine')
+    assert.equal(rep.engine_refused, status, 'the report says the engine was asked and refused')
+  })
+}
+test('the engine failing the start with a 500 may have started a search: the scan ends accounting_uncertain with the reservation kept, and the built-in finder does not run', async () => {
+  const { db, job, id, master } = setup()
+  const e = engine({ start: 500 })
+  assert.equal(await runJob(db, job, { master, ...on(e) }), 'failed')
+  const j = jobOf(db, id)
+  assert.deepEqual([j.status, j.error, j.engine_search_id], ['failed', 'accounting_uncertain', null])
+  assert.deepEqual(spendOf(db, id), [null])
+  assert.equal(leadsOf(db, id).length, 0)
+})
+// The engine's token is the operator's, not the person's Claude key: a scan is never ended with words that blame their key for it.
+for (const status of [401, 403] as const) {
+  test(`the engine turning its token away (${status}) while a search runs ends the scan accounting_uncertain, never key_rejected`, async () => {
+    const { db, job, id, master } = setup()
+    const e = engine({ views: [view({ status: 'running' }), status] })
     assert.equal(await runJob(db, job, { master, ...on(e) }), 'failed')
     const j = jobOf(db, id)
-    assert.deepEqual([j.status, j.error, j.engine_search_id], ['failed', error, null])
-    assert.deepEqual(spendOf(db, id), [spend])
-    assert.equal(leadsOf(db, id).length, 0)
+    assert.deepEqual([j.status, j.error], ['failed', 'accounting_uncertain'])
+    assert.deepEqual(heldOf(db, id).map(h => [h.reserve_usd, h.actual_usd]), [[3, null]], 'the reservation is kept')
   })
 }
 

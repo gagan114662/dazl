@@ -1582,6 +1582,12 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   let run: DiscoveryRun
   // Why this attempt no longer holds the scan, when the engine's polling found that out (see `owned` below).
   let lost: unknown = null
+  // usedEngine: the engine answered (or may have started a search). engineRefused: the status with which it refused to start one.
+  let usedEngine = viaEngine, engineRefused: number | null = null
+  // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
+  const builtInRun = () => runDiscovery({ query: job.query!, ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
+    { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
+    { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
   try {
     if (viaEngine && engineCfg) {
       // The claim is renewed before every poll. A scan that was ended (or ran out of its own time) has its search stopped; one that
@@ -1593,24 +1599,27 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
           return row && (row.status === 'pending' || (row.status === 'running' && row.attempts !== job.attempts)) ? 'taken_over' as const : 'stopped' as const
         }
       }
-      run = await runLeadEngine(leadEngineClient(engineCfg, fetchImpl ?? fetch), {
+      try { run = await runLeadEngine(leadEngineClient(engineCfg, fetchImpl ?? fetch), {
         customer: engineCustomer(job.user_id), request: engineRequest(job.query!, sells?.offer ?? sells?.seller ?? null), want: ENGINE_WANT,
         maxUsd: reserveUsd * 0.8, deadlineAt: engineDeadlineAt, searchId: engineSearchId, idempotencyKey: job.id, owned, now: clockNow, ...(leadEngineSleep ? { sleep: leadEngineSleep } : {}),
         // Saved on the scan before the first poll, under the same fence as every other write of this attempt.
         onStarted: id => { if (db.prepare("UPDATE scan_jobs SET engine_search_id = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?").run(id, job.id, job.user_id, job.attempts).changes !== 1) throw new ScanStopped() },
-      })
-    } else
-    // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
-    run = await runDiscovery({ query: job.query!, ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
-      { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
-      { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
+      }) } catch (e) {
+        // The engine refused to start a search (it is full: 429; or another 4xx): no search exists and nothing was spent. The
+        // built-in finder answers the scan on the reservation already made, as if the engine had not been asked.
+        if (!(e instanceof LeadEngineFailure) || e.mayHaveSpent || e.abandoned) throw e
+        usedEngine = false
+        engineRefused = e.status ?? null
+        run = await builtInRun()
+      }
+    } else run = await builtInRun()
   } catch (e) {
     // The engine: only its own refusal of the start (a 4xx) means no search exists and nothing was spent. Anything else keeps the hold.
-    if (viaEngine) providerDispatchStarted = !(e instanceof LeadEngineFailure) || e.mayHaveSpent
+    if (usedEngine) providerDispatchStarted = !(e instanceof LeadEngineFailure) || e.mayHaveSpent
     // This attempt no longer holds the scan: the hold is kept (the search may have cost money) and the scan ends the way every
     // other phase ends it - a stopped or re-claimed scan is left to whoever holds it, one past its time limit fails as scan_timeout.
     const gone = e instanceof LeadEngineFailure && e.abandoned ? lost : e
-    if (viaEngine && (gone instanceof ScanStopped || gone instanceof ScanTimedOut)) { try { await hold?.uncertain() } catch { /* the hold stays reserved either way */ } throw gone }
+    if (usedEngine && (gone instanceof ScanStopped || gone instanceof ScanTimedOut)) { try { await hold?.uncertain() } catch { /* the hold stays reserved either way */ } throw gone }
     // An SDK preflight can throw before it invokes fetch. Give back the hold only with that evidence.
     await hold?.settle(providerDispatchStarted ? null : 0)
     failureCause.set(job, e)
@@ -1620,7 +1629,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     const status = (e as { status?: number })?.status
     // #2124: a request that reached the provider and then failed with no usable answer may have been billed: the hold above is
     // kept, and the scan says so (accounting_uncertain) rather than blaming a source. Nothing sent: source_error, settled at $0.
-    finish(db, job, 'failed', status === 401 || status === 403 ? 'key_rejected' : status === 429 ? 'provider_rate_limited' : providerDispatchStarted ? 'accounting_uncertain' : 'source_error', null, null, ledger)
+    // The engine's own answers are not the person's Claude key or Claude's rate limit, and are never reported in those words: a
+    // failed engine search may have cost money (accounting_uncertain, the hold kept above).
+    finish(db, job, 'failed', usedEngine ? (providerDispatchStarted ? 'accounting_uncertain' : 'source_error') : status === 401 || status === 403 ? 'key_rejected' : status === 429 ? 'provider_rate_limited' : providerDispatchStarted ? 'accounting_uncertain' : 'source_error', null, null, ledger)
     return 'failed'
   }
   await hold?.settle(run.accountingUncertain ? null : run.usd)
@@ -1641,7 +1652,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   }
   // #1579: the lane's own account goes into the saved run report, so a search that returns nothing says why (which budget it ran
   // with, how it stopped, and the engine's one-sentence note) instead of only "0 candidates".
-  ledger.report({ discover: { stop: run.stop, note: run.note, budget: small ? (room < DISCOVER_SMALL_MIN_USD ? 'smallest' : 'small') : 'full', ...(viaEngine ? { via: 'lead_engine' as const } : {}), searches: run.searches, source_urls: new Set(run.pages.map(url => canonicalUrl(url) ?? url)).size, requests: run.requests, passes: run.passes, returned: run.leads.length, shown: shown.length, ...(run.cut_short?.length ? { cut_short: run.cut_short } : {}), ...(run.parse_counts ? { parse_counts: run.parse_counts } : {}), usd: run.accountingUncertain ? null : run.usd, ...(run.emailDropped ? { email_dropped: 'not_on_source', emails_dropped: run.emailDropped } : {}) } })
+  ledger.report({ discover: { stop: run.stop, note: run.note, budget: small ? (room < DISCOVER_SMALL_MIN_USD ? 'smallest' : 'small') : 'full', ...(usedEngine ? { via: 'lead_engine' as const } : {}), ...(engineRefused !== null ? { engine_refused: engineRefused } : {}), searches: run.searches, source_urls: new Set(run.pages.map(url => canonicalUrl(url) ?? url)).size, requests: run.requests, passes: run.passes, returned: run.leads.length, shown: shown.length, ...(run.cut_short?.length ? { cut_short: run.cut_short } : {}), ...(run.parse_counts ? { parse_counts: run.parse_counts } : {}), usd: run.accountingUncertain ? null : run.usd, ...(run.emailDropped ? { email_dropped: 'not_on_source', emails_dropped: run.emailDropped } : {}) } })
   ledger.record(source, 'ok')
   // #1579 (production, 2026-11-23): a request accepted as company-first and answered here is the lane's scan. Left marked, every page, the
   // leads API and the spreadsheet hold its leads for the older rollout's final checks, which this lane never runs: 7 and 5 paid leads, none shown.
