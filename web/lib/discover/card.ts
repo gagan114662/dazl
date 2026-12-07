@@ -4,7 +4,7 @@ import { deliverabilityBlocked } from '../outreach/contact-route.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
 import { hasDiscoveryEventDate } from './timing.ts'
-import { REASON_MAX_AGE_DAYS_DEFAULT, reasonLimitDays } from './reason-dates.ts'
+import { REASON_MAX_AGE_DAYS_DEFAULT, reasonLimitDays, reasonStaleHold } from './reason-dates.ts'
 // What a lead from the Claude discovery lane says about itself on its card: how sure dazl is, and plainly what is missing
 // (launch brief, Step 3: a missing date, person or website lowers confidence and is said; it never hides the lead).
 export interface DiscoverCardLead {
@@ -144,7 +144,8 @@ export function discoverProofHold(l: ProofLead, now: Date = new Date()): string 
     return 'The signal date is verified, but the rest of the proof still needs checking. Open the cited source under Needs your review.'
   }
   if (l.review_reason) return 'dazl could not confirm this lead\'s proof page. Check the source under Needs your review first.'
-  if (!l.event_date) return 'The signal has no date, so its timing is unknown. Open the proof to check it.'
+  // a date the proof check found and dropped as too old or as a future date is said as that, never as a page with no date
+  if (!l.event_date) return reasonStaleHold(l.timing_note) ?? 'The signal has no date, so its timing is unknown. Open the proof to check it.'
   if (!hasDiscoveryEventDate(l)) return 'The event date is unconfirmed. Research only.'
   const limit = reasonLimitDays(l.reason_max_age_days)
   if (signalStale(l.event_date, now, limit)) return `The signal is more than ${limit === REASON_MAX_AGE_DAYS_DEFAULT ? 'a year' : `${limit} days`} old. It stays here as background; it is not a reason to write now.`

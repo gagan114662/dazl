@@ -292,3 +292,11 @@ test('proof check: an uncertain date is confirmed by typed markup that names thi
   const c = await checkLead(l, [], htmlFetch(html), 12_000, NOW)
   assert.deepEqual([c.date, c.date_on_page, c.date_on_page_field, c.date_certain], [OWN, true, 'NewsArticle.datePublished', undefined])
 })
+
+test('card: a date dropped as too old or as a future date is said on the card, not called a missing date', async () => {
+  const old = dayBefore(400), ahead = dayBefore(-2)
+  const row = async (day: string) => { const s = discoveredLead(await check(lead({ signal_date: day }), `On ${day} ${QUOTE}`), 0); return { event_date: s.event_date, event_date_proof: s.event_date_proof, timing_note: s.timing_note, signal: s.signal } as never }
+  assert.equal(discoverProofHold(await row(old), NOW), `The signal is dated ${old}, which is older than the limit. It stays here as background; it is not a reason to write now.`)
+  assert.equal(discoverProofHold(await row(ahead), NOW), `The signal is dated ${ahead}, which is in the future, so the date is not trusted. Open the proof to check it.`)
+  assert.match(discoverProofHold({ event_date: null, timing_note: null, signal: 'opening a second clinic' } as never, NOW) ?? '', /^The signal has no date/)
+})
