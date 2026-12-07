@@ -18,6 +18,7 @@ const SYSTEM_WITH_CONDITIONS = `${RULES}You are also given numbered CONDITIONS t
 S when the TEXT shows the condition holds for the COMPANY.
 C only when the TEXT plainly states a fact about the COMPANY that cannot be true together with the condition: it is in a different place, its size is outside the range, it is a different kind of organisation.
 N when the TEXT does not say. When unsure, N.
+A condition that lists alternatives ("or", "and" between places, sizes or kinds) holds when any one of them holds, and is contradicted only when the TEXT rules out every one.
 Reply with two lines. Line 1: YES or NO. Line 2: one letter per condition, in order, separated by spaces, for example: S N C`
 export type ConditionState = 'shown' | 'contradicted' | 'not_shown'
 const STATE: Record<string, ConditionState> = { S: 'shown', C: 'contradicted', N: 'not_shown' }

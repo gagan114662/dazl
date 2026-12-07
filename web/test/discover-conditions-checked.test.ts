@@ -61,6 +61,35 @@ test('a reviewed buyer profile supplies the place and size the request leaves un
   assert.deepEqual(requestConditions(REQUEST, { where: ['Quebec'], sizes: ['200+ employees'] }, false), CONDITIONS)
 })
 
+// Review of this branch: places or kinds the request joins with "or" / "and" are ONE condition in the request's own words. Read as
+// separate conditions, a lead in the second place contradicts the first and is held, though it is exactly what was asked for.
+test('alternatives the request joins with "or" or "and" are one condition, never several that must all hold', () => {
+  assert.deepEqual(requestConditions('Manufacturing companies announcing a new plant or country office in Mexico or Brazil'), ['in Mexico or Brazil'])
+  assert.deepEqual(requestConditions('Agencies hiring in Europe and Asia with a 3-person team'), ['in Europe and Asia', '3-person'])
+  assert.deepEqual(requestConditions('Clinics in Ohio or in Texas'), ['in Ohio or in Texas'])
+  assert.deepEqual(requestConditions('independent or family-owned bakeries near Leeds'), ['independent or family-owned', 'near Leeds'])
+  // a time after "and" is still not a place
+  assert.deepEqual(requestConditions('Startups in Berlin and Series A funded'), ['in Berlin'])
+})
+
+test('a reviewed profile that lists several places or sizes gives one condition for each list, and one too long to keep whole is not checked', () => {
+  assert.deepEqual(requestConditions('accountants hiring IT support', { where: ['Ontario', 'Quebec'], sizes: ['11-50 employees', '51-200 employees'] }, false),
+    ['Ontario or Quebec', '11-50 employees or 51-200 employees'])
+  // cut short, the list would lose places the person chose, and a lead there would read as contradicting it
+  assert.deepEqual(requestConditions('accountants hiring IT support', { where: Array.from({ length: 12 }, (_, i) => `Province Number ${i}`), sizes: [] }, false), [])
+})
+
+test('a capitalised word is read as a place only whole: part of a longer word is never a condition', () => {
+  assert.deepEqual(requestConditions('B2B companies in SaaS hiring SDRs'), [])
+  assert.deepEqual(requestConditions('Car dealers in McAllen hiring'), ['in McAllen'])
+})
+
+test('the judge is told that a condition listing alternatives holds when any one of them does', async () => {
+  const { bodies, judge } = judgeStub('YES\nS')
+  await judge.ask('Announced a new plant', 'Maple Ledger Accounting', SAID, undefined, ['in Mexico or Brazil'])
+  assert.match(bodies[0].system, /alternatives[^.]*any one of them/)
+})
+
 // ---- 2. the judge: one request answers the reason and the conditions ----
 // The system prompt as it was before this change, byte for byte.
 const SYSTEM_BEFORE = `You check evidence for a sales lead. You are given TEXT copied from one web page, a COMPANY and a CLAIM about that company.
