@@ -12,7 +12,7 @@ import { createQueryJob } from '../lib/scan/store.ts'
 import { claimKeyedJob, runJob, type RunDeps } from '../lib/scan/runner.ts'
 import type { DiscoverResult } from '../lib/discover/agent.ts'
 import { engineCustomer } from '../lib/lead-engine/run.ts'
-import { cfg, engine, record, SID, TOKEN, view } from './helpers/lead-engine-fixture.ts'
+import { cfg, engine, record, SID, TOKEN, view, viewMeasured, viewNoEstimate } from './helpers/lead-engine-fixture.ts'
 
 const setup = (runBudget?: { max_usd: number }) => {
   const master = randomBytes(32)
@@ -47,15 +47,15 @@ test('switched off (no engine settings): the built-in finder runs and the engine
   assert.equal(jobOf(db, id).engine_search_id, null)
 })
 
-test('switched on: the scan\'s leads come from one engine search, its cost is settled on the reservation, and unconfirmed leads wait for review', async () => {
+test('switched on: the scan\'s leads come from one engine search, a fully measured cost is settled on the reservation, and unconfirmed leads wait for review', async () => {
   const { db, job, id, master } = setup()
-  const e = engine({ views: [view({ status: 'running', leads: [] }), view({ leads: [record(), unconfirmed] })] })
+  const e = engine({ views: [viewMeasured({ status: 'running', leads: [] }), viewMeasured({ leads: [record(), unconfirmed] })] })
   const r = await runJob(db, job, { master, ...on(e) })
   assert.equal(r, 'done')
   const j = jobOf(db, id)
   assert.deepEqual([j.status, j.error, j.engine_search_id], ['done', null, SID])
   assert.deepEqual(leadsOf(db, id), [{ company: 'Northfield Dental Group', review_reason: null }, { company: 'Southgate Dental', review_reason: 'source_review_required' }])
-  assert.deepEqual(spendOf(db, id), [0.65], 'the engine\'s measured figure plus its estimate is what the reservation settles at')
+  assert.deepEqual(spendOf(db, id), [0.4], 'the engine\'s measured total is what the reservation settles at')
   const start = e.calls[0]
   assert.equal(start.headers['idempotency-key'], id, 'the scan itself is the idempotency key')
   const body = start.body as { customer: string; request: string; want: number }
@@ -64,24 +64,29 @@ test('switched on: the scan\'s leads come from one engine search, its cost is se
   assert.equal(body.want, 5)
   const rep = reportOf(db, id).discover
   assert.equal(rep?.via, 'lead_engine')
-  assert.equal(rep?.usd, 0.65)
+  assert.equal(rep?.usd, 0.4)
   assert.equal(rep?.stop, 'end_turn')
 })
 
 // Uncertain accounting is handled as the built-in finder's is (hold.settle(null)): the reservation is never settled at the low measured
 // figure. On a scan with no limit of its own the leads are kept and the whole reservation stands as its cost; on a scan that set its own
 // spending limit the attempt is closed as accounting_uncertain, exactly as lib/scan/native-search-reserve.ts closes the built-in finder's.
-test('the engine saying part of the cost is not measured, with no estimate: the cost is uncertain and the whole reservation stands, never the low figure', async () => {
-  const { db, job, id, master } = setup()
-  const e = engine({ views: [view({ researcher_estimate: {} })] })
-  await runJob(db, job, { master, ...on(e) })
-  assert.deepEqual(heldOf(db, id), [{ status: 'kept', reserve_usd: 3, actual_usd: null }], 'kept at the US$3 reserved, not settled at the US$0.40 measured')
-  const rep = reportOf(db, id).discover
-  assert.equal(rep?.usd, null, 'no figure is reported as the cost')
-  assert.equal(rep?.stop, 'accounting_uncertain')
-  assert.equal(jobOf(db, id).status, 'done')
-  assert.equal(leadsOf(db, id).length, 1)
-})
+// Review finding 1: what the engine really sends. Its not_measured list is never empty, so with or without its estimate (a floor,
+// in its own words) the reservation is kept whole and no figure is booked as the cost.
+for (const [name, answer] of [['with its estimate', view()], ['with no estimate', viewNoEstimate()]] as const) {
+  test(`the engine saying part of the cost is not measured, ${name}: the cost is uncertain and the whole reservation stands, never a floor`, async () => {
+    const { db, job, id, master } = setup()
+    const e = engine({ views: [answer] })
+    await runJob(db, job, { master, ...on(e) })
+    assert.deepEqual(heldOf(db, id), [{ status: 'kept', reserve_usd: 3, actual_usd: null }], 'kept at the US$3 reserved, not settled at a floor')
+    const rep = reportOf(db, id).discover
+    assert.equal(rep?.usd, null, 'no figure is reported as the cost')
+    assert.equal(rep?.stop, 'accounting_uncertain')
+    assert.match(rep?.note ?? '', /at least US\$0\.(65|40)/)
+    assert.equal(jobOf(db, id).status, 'done')
+    assert.equal(leadsOf(db, id).length, 1)
+  })
+}
 test('the same on a scan with its own spending limit: the attempt ends accounting_uncertain with the reservation still held', async () => {
   const { db, job, id, master } = setup({ max_usd: 3 })
   const e = engine({ views: [view({ researcher_estimate: {} })] })
@@ -116,12 +121,12 @@ test('a retried scan that already started a search polls that search: no second 
   const { db, job, id, master } = setup()
   // What an earlier attempt of this scan left behind: the search it started.
   db.prepare('UPDATE scan_jobs SET engine_search_id = ? WHERE id = ?').run(SID, id)
-  const e = engine({})
+  const e = engine({ views: [viewMeasured()] })
   assert.equal(await runJob(db, job, { master, ...on(e) }), 'done')
   assert.equal(e.posts(), 0)
   assert.ok(e.calls.length >= 1 && e.calls.every(c => c.path === `/dazl/searches/${SID}`))
   assert.equal(leadsOf(db, id).length, 1)
-  assert.deepEqual(spendOf(db, id), [0.65])
+  assert.deepEqual(spendOf(db, id), [0.4])
 })
 
 for (const [status, error, spend] of [[401, 'key_rejected', 0], [403, 'key_rejected', 0], [429, 'provider_rate_limited', 0], [500, 'accounting_uncertain', null]] as const) {

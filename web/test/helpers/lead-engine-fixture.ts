@@ -23,6 +23,11 @@ export const view = (over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
+// The same search from an engine with no model prices set: it gives no at_least_usd at all (server.py researcher_estimate).
+export const viewNoEstimate = (over: Record<string, unknown> = {}) => view({ researcher_estimate: { note: 'an estimate' }, ...over })
+// What the engine does NOT send today (its not_measured list is never empty): a search whose whole cost was measured.
+export const viewMeasured = (over: Record<string, unknown> = {}) => view({ spent_usd: { web_search: 0.3, reason_hunt: 0.1, measured_total: 0.4, not_measured: [] }, researcher_estimate: { note: 'an estimate' }, ...over })
+
 export type Call = { method: string; path: string; headers: Record<string, string>; body: unknown }
 // A scripted engine: each GET of the search answers with the next view (the last one repeats); a number is an HTTP status with no view.
 export function engine(script: { start?: number | { id?: unknown }; views?: (Record<string, unknown> | number)[]; stop?: number; afterStop?: Record<string, unknown>; onView?: (n: number) => void }) {

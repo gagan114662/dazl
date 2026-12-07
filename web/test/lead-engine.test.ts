@@ -9,7 +9,7 @@ import { MIN_STALE_RUNNING_S } from '../lib/scan/store.ts'
 import { ENGINE_REQUEST_TIMEOUT_MS, leadEngineClient, leadEngineConfig } from '../lib/lead-engine/client.ts'
 import { ENGINE_POLL_MS, ENGINE_STOP_GRACE_MS, engineCustomer, engineRequest, LeadEngineFailure, runLeadEngine, type EngineRunOptions } from '../lib/lead-engine/run.ts'
 
-import { cfg, engine, record, SID, TOKEN, view } from './helpers/lead-engine-fixture.ts'
+import { cfg, engine, record, SID, TOKEN, view, viewMeasured, viewNoEstimate } from './helpers/lead-engine-fixture.ts'
 
 // A copy of an engine answer with some of its fields left out.
 const without = (o: Record<string, unknown>, ...keys: string[]) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)))
@@ -50,7 +50,7 @@ test('the request is what the seller offers, then who they want', () => {
 })
 
 test('a search is started once, with the token, the job as the idempotency key and a bounded size; the id is handed over before polling', async () => {
-  const e = engine({})
+  const e = engine({ views: [viewMeasured()] })
   const started: string[] = []
   const run = await runLeadEngine(e.client, options({ onStarted: id => { assert.equal(e.calls.length, 1, 'recorded before the first poll'); started.push(id) } }))
   assert.deepEqual(started, [SID])
@@ -162,10 +162,18 @@ test('a finished search is not a partial result', async () => {
   assert.deepEqual(outcomeInputs({ discover: { stop: run.stop, cut_short: run.cut_short } }, [{ collector: 'search:claude_discover', status: 'ok' }], 'done').partial_sources, [])
 })
 
-test('what the run cost is the engine\'s measured figure plus its estimate of the researchers\' work', async () => {
+// Review finding 1: the engine's not_measured list is never empty and its at_least_usd is, in its own words, "a floor, not the cost".
+test('a floor is never settled as the cost: with part not measured the run is uncertain even when the engine gives an estimate, and the note says "at least"', async () => {
   const run = await runLeadEngine(engine({}).client, options())
-  assert.equal(run.usd, 0.65)
-  assert.notEqual(run.accountingUncertain, true)
+  assert.equal(run.accountingUncertain, true)
+  assert.equal(run.stop, 'accounting_uncertain')
+  assert.match(run.note ?? '', /at least US\$0\.65/)
+  assert.equal(run.leads.length, 1, 'the leads are kept')
+})
+test('the same with no estimate at all: uncertain, and only the measured part is named as a floor', async () => {
+  const run = await runLeadEngine(engine({ views: [viewNoEstimate()] }).client, options())
+  assert.equal(run.accountingUncertain, true)
+  assert.match(run.note ?? '', /at least US\$0\.40/)
 })
 test('part of the cost not measured and no estimate given: accounting is uncertain, never a low figure passed off as the cost', async () => {
   const run = await runLeadEngine(engine({ views: [view({ researcher_estimate: { note: 'no prices configured' } })] }).client, options())
@@ -178,9 +186,12 @@ test('a view with no spending figure at all is uncertain too', async () => {
   assert.equal((await runLeadEngine(engine({ views: [bare] }).client, options())).accountingUncertain, true)
 })
 test('everything measured and nothing left out is exact', async () => {
-  const run = await runLeadEngine(engine({ views: [view({ spent_usd: { measured_total: 0.4, not_measured: [] }, researcher_estimate: {} })] }).client, options())
+  const run = await runLeadEngine(engine({ views: [viewMeasured()] }).client, options())
   assert.equal(run.usd, 0.4)
   assert.notEqual(run.accountingUncertain, true)
+  assert.ok(!/at least/.test(run.note ?? ''))
+  // An estimate beside a fully measured total is still not part of the cost.
+  assert.equal((await runLeadEngine(engine({ views: [viewMeasured({ researcher_estimate: { at_least_usd: 0.25 } })] }).client, options())).usd, 0.4)
 })
 
 test('a job that already started a search polls that search and never starts another', async () => {
@@ -206,10 +217,10 @@ test('at the deadline the search is stopped and what exists comes back as a cut-
 })
 test('a search stopped at the deadline that then reports its end is settled on its final figure', async () => {
   const c = clock()
-  const e = engine({ views: [view({ status: 'running' }), view({ status: 'running' }), view({ status: 'stopped' })] })
+  const e = engine({ views: [viewMeasured({ status: 'running' }), viewMeasured({ status: 'running' }), viewMeasured({ status: 'stopped' })] })
   const run = await runLeadEngine(e.client, options({ now: c.now, sleep: c.sleep, deadlineAt: c.now() + ENGINE_POLL_MS }))
   assert.deepEqual(run.cut_short, ['engine_deadline'])
-  assert.equal(run.usd, 0.65)
+  assert.equal(run.usd, 0.4)
   assert.notEqual(run.accountingUncertain, true)
 })
 test('a search whose reported cost reaches what the run may spend is stopped', async () => {
@@ -218,7 +229,14 @@ test('a search whose reported cost reaches what the run may spend is stopped', a
   const run = await runLeadEngine(e.client, options({ maxUsd: 2.4 }))
   assert.equal(e.stops(), 1)
   assert.deepEqual(run.cut_short, ['engine_spend_limit'], 'a stop this run asked for is named as its own, once')
-  assert.equal(run.usd, 2.6)
+  assert.equal(run.accountingUncertain, true, 'the figure that tripped the stop is a floor, not the cost')
+  assert.match(run.note ?? '', /at least US\$2\.60/)
+})
+test('the floor (measured plus estimate) is what trips the stop, so a search is stopped no later than its measured total alone would', async () => {
+  const near = view({ status: 'running', spent_usd: { measured_total: 2.3, not_measured: ['x'] }, researcher_estimate: { at_least_usd: 0.2 } })
+  const e = engine({ views: [near, { ...near, status: 'stopped' }] })
+  await runLeadEngine(e.client, options({ maxUsd: 2.4 }))
+  assert.equal(e.stops(), 1)
 })
 test('a stop the engine does not take leaves the cost open: uncertain, and said', async () => {
   const c = clock()

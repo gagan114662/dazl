@@ -5,8 +5,9 @@
 //     before the first poll, and the start carries the scan's id as an idempotency key;
 //   - a lead is shown only when the engine checked its dated reason and found nothing the request asked for unconfirmed. Anything
 //     else goes to the person's review saying what was not confirmed. A missing contact detail lowers confidence and hides nothing;
-//   - the cost is what the engine reports: its measured total plus its estimate of the researchers' work. When it says part is not
-//     measured and gives no estimate, or the search had not ended when last read, the cost is uncertain, never a low number;
+//   - the cost is the engine's measured total, and only when it says nothing was left unmeasured. When it says part is not measured
+//     (today: always), or the search had not ended when last read, the cost is uncertain, never a low number. Its estimate of the
+//     researchers' work is a floor: it is said as "at least" and never settled;
 //   - a search that ended incomplete or stopped, or that this run stopped at its deadline or its spending limit, is a cut-short run;
 //   - nothing is logged, and no engine wording about a person leaves this file except the lead itself.
 import { createHash } from 'node:crypto'
@@ -76,14 +77,17 @@ const web = (v: unknown): string | null => {
 // A calendar day only when the engine gives one as a day. A date as a page prints it ("March 3, 2026") is not turned into one here.
 const day = (v: unknown): string | null => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null)
 
-// What the engine says a search has cost. usd is a floor when `uncertain`.
-export function engineSpend(view: Record<string, unknown>): { usd: number; uncertain: boolean } {
+// What the engine says a search has cost. Exact only when the engine says nothing was left unmeasured (an explicit empty
+// not_measured list; a missing one says nothing): then usd is its measured total. Otherwise the cost is uncertain whatever else it
+// sends. Its researcher estimate (at_least_usd) is, in its own words, "a floor, not the cost" and "never part of measured_total":
+// it is never settled. It only raises atLeastUsd, the least the search can have cost, which decides when a running search is
+// stopped and is what the note may say as "at least".
+export function engineSpend(view: Record<string, unknown>): { usd: number; atLeastUsd: number; uncertain: boolean } {
   const spent = obj(view.spent_usd), estimate = obj(view.researcher_estimate)
   const measured = spent && amount(spent.measured_total) ? spent.measured_total : null
   const rest = estimate && amount(estimate.at_least_usd) ? estimate.at_least_usd : null
-  // Only an explicit empty list says everything was measured; a missing one says nothing.
   const allMeasured = !!spent && Array.isArray(spent.not_measured) && spent.not_measured.length === 0
-  return { usd: r4((measured ?? 0) + (rest ?? 0)), uncertain: measured === null || (!allMeasured && rest === null) }
+  return { usd: r4(measured ?? 0), atLeastUsd: r4((measured ?? 0) + (rest ?? 0)), uncertain: measured === null || !allMeasured }
 }
 
 // One engine lead as the lane's CheckedLead, from either view: the operator's stored record (person an object, `checks`,
@@ -172,7 +176,7 @@ export async function runLeadEngine(client: LeadEngineClient, opts: EngineRunOpt
     if (isEnded(view.status)) break
     if (why && (stopFailed || now() >= askedAt + ENGINE_STOP_GRACE_MS)) break
     if (!why) {
-      why = engineSpend(view).usd >= opts.maxUsd ? 'engine_spend_limit' : now() >= opts.deadlineAt ? 'engine_deadline' : null
+      why = engineSpend(view).atLeastUsd >= opts.maxUsd ? 'engine_spend_limit' : now() >= opts.deadlineAt ? 'engine_deadline' : null
       if (why) { stopFailed = !(await tryStop()); askedAt = now(); if (stopFailed) break }
     }
     await sleep(why ? STOP_POLL_MS : ENGINE_POLL_MS)
@@ -192,6 +196,7 @@ export async function runLeadEngine(client: LeadEngineClient, opts: EngineRunOpt
   const leftOut = listed.length - leads.length
   const notes = [
     ...(accountingUncertain ? [UNCERTAIN_NOTE] : []),
+    ...(spend.uncertain && spend.atLeastUsd > 0 ? [`The search cost at least US$${spend.atLeastUsd.toFixed(2)}; part of its work is not measured, so that is not its cost.`] : []),
     ...(stopFailed ? ['The search could not be stopped and may still be running.'] : []),
     ...strings(view.problems).map(p => `Engine: ${p}`),
     ...(leftOut > 0 ? [`${leftOut} lead${leftOut === 1 ? '' : 's'} with no page to cite ${leftOut === 1 ? 'was' : 'were'} left out.`] : []),
