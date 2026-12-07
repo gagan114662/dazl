@@ -22,6 +22,12 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # A job-level block replaces the workflow-level one, so the two read permissions are repeated. id-token is what
+    # lets this job, and only this job, ask AWS for the short-lived role below.
+    permissions:
+      contents: read
+      statuses: read
+      id-token: write
     steps:
       - name: Secrets present
         env:
@@ -43,6 +49,40 @@ jobs:
           [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::not a full commit: $SHA"; exit 1; }
           st=$(gh api "repos/$REPO/commits/$SHA/statuses" --jq '[.[] | select(.context=="main-green")][0].state // "none"')
           [ "$st" = success ] || { echo "::error::$SHA is not main-green (status: $st). Only green commits deploy."; exit 1; }
+      # Port 22 per run (ops/aws/prod-deploy-ssh-role.md). With the repository variable PROD_DEPLOY_ROLE_ARN unset, these
+      # two steps and "Close SSH" are skipped and the job is what it was before. With it set, a failure here stops the
+      # job before any ssh.
+      - name: AWS role for the firewall rule (GitHub OIDC, no stored key)
+        if: vars.PROD_DEPLOY_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.PROD_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.PROD_AWS_REGION || 'us-east-2' }}
+          role-session-name: prod-deploy-${{ github.run_id }}
+      - name: Open SSH to this runner only (and remove what an older run left behind)
+        if: vars.PROD_DEPLOY_ROLE_ARN != ''
+        env:
+          GROUP: ${{ vars.PROD_SSH_GROUP_ID }}
+          RUN_ID: ${{ github.run_id }}
+          MARK: dazl-prod-deploy-run-
+        run: |
+          set -euo pipefail
+          [ -n "$GROUP" ] || { echo "::error::PROD_DEPLOY_ROLE_ARN is set but PROD_SSH_GROUP_ID is not. Nothing deployed."; exit 1; }
+          # Leftovers: a cancelled run never reaches its close step. Run ids only go up, so any rule with our prefix
+          # and this id or a lower one belongs to a run (or an earlier attempt of this run) that is over.
+          stale=$(aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$GROUP" --output text \
+            --query "SecurityGroupRules[?IsEgress == \`false\` && starts_with(Description || '', '$MARK')].[CidrIpv4,Description]")
+          while read -r cidr desc; do
+            old=${desc#"$MARK"}
+            [[ $old =~ ^[0-9]+$ ]] && [ "$old" -le "$RUN_ID" ] || continue
+            echo "removing leftover rule $cidr ($desc)"
+            aws ec2 revoke-security-group-ingress --group-id "$GROUP" --protocol tcp --port 22 --cidr "$cidr" >/dev/null
+          done <<< "$stale"
+          ip=$(curl -fsS --max-time 10 https://checkip.amazonaws.com | tr -d '[:space:]')
+          [[ $ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "::error::could not read this runner's public IPv4 address. Nothing deployed."; exit 1; }
+          aws ec2 authorize-security-group-ingress --group-id "$GROUP" --output text --query 'SecurityGroupRules[0].SecurityGroupRuleId' \
+            --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$ip/32,Description=$MARK$RUN_ID}]"
+          sleep 10 # AWS: a new rule reaches the server "as quickly as possible", with a possible small delay
       - name: SSH setup
         env:
           K: ${{ secrets.PROD_SSH_KEY }}
@@ -58,6 +98,21 @@ jobs:
           CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}
           SHA: ${{ inputs.sha }}
         run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA"
+      - name: Close SSH to this runner (runs whether the deploy passed, failed or was cancelled)
+        if: always() && vars.PROD_DEPLOY_ROLE_ARN != ''
+        env:
+          GROUP: ${{ vars.PROD_SSH_GROUP_ID }}
+          RUN_ID: ${{ github.run_id }}
+          MARK: dazl-prod-deploy-run-
+        run: |
+          set -euo pipefail
+          mine=$(aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$GROUP" --output text \
+            --query "SecurityGroupRules[?IsEgress == \`false\` && Description == '$MARK$RUN_ID'].CidrIpv4")
+          [ -n "$mine" ] || { echo "no rule for this run: nothing to close"; exit 0; }
+          for cidr in $mine; do
+            out=$(aws ec2 revoke-security-group-ingress --group-id "$GROUP" --protocol tcp --port 22 --cidr "$cidr" 2>&1) && { echo "closed $cidr"; continue; }
+            case "$out" in *NotFound*) echo "$cidr is already gone" ;; *) echo "::error::could not close $cidr: $out"; exit 1 ;; esac
+          done
       - name: Deployment smoke (health sha + public pages; NOT a feature check)
         env:
           SHA: ${{ inputs.sha }}
