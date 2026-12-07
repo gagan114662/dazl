@@ -128,6 +128,41 @@ export const CONSUMER_DOMAINS = new Set(['gmail.com', 'googlemail.com', 'outlook
   'icloud.com', 'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.de', 'web.de', 'mail.com', 'zoho.com', 'yandex.com',
   'yandex.ru', 'mail.ru', 'qq.com', '163.com', '126.com', 'naver.com', 'rediffmail.com', 'hotmail.co.uk', 'yahoo.co.uk', 'yahoo.co.in', 'outlook.in'])
 export const emailDomain = (email: string) => email.trim().toLowerCase().split('@')[1] ?? ''
+// GetFoolish/dazl-qa#1: national and regional mailbox and internet providers, and the regional spellings of the big ones. They are
+// public mailboxes exactly like the list above, so for the free search they count per account in the same way. Without this, such a
+// provider falls under the rules for an unknown domain (domainStartsBooked: three new accounts a day; companyDomainUsed: one trial once
+// two accounts saved a page under the provider's name), which is right for a domain nobody knows and wrong for a provider with millions
+// of unrelated users. Kept apart from CONSUMER_DOMAINS because that list is also read by lead finding (lib/signals/first-party.ts),
+// which this must not change. Only a provider whose addresses anyone can get belongs here: never a disposable-mail service, and never
+// a domain a company's own staff use.
+export const REGIONAL_MAILBOX_DOMAINS = new Set<string>([
+  // Google, Microsoft, Yahoo, Apple, Proton, GMX, Zoho and other worldwide services, regional spellings
+  'yahoo.fr', 'yahoo.de', 'yahoo.it', 'yahoo.es', 'yahoo.ca', 'yahoo.com.br', 'yahoo.com.ar', 'yahoo.com.mx', 'yahoo.com.au', 'yahoo.co.jp', 'yahoo.co.id', 'yahoo.in', 'yahoo.ro', 'rocketmail.com', 'hotmail.fr', 'hotmail.de', 'hotmail.it', 'hotmail.es', 'hotmail.com.br', 'hotmail.ca', 'outlook.fr', 'outlook.de', 'outlook.es', 'outlook.it', 'outlook.com.br', 'live.co.uk', 'live.fr', 'live.de', 'live.it', 'live.nl', 'live.ca', 'live.com.mx', 'windowslive.com', 'pm.me', 'protonmail.ch', 'gmx.net', 'gmx.at', 'gmx.ch', 'gmx.fr', 'gmx.co.uk', 'gmx.us', 'zohomail.com', 'fastmail.com', 'fastmail.fm', 'tutanota.com', 'tutamail.com', 'tuta.io', 'hey.com', 'duck.com', 'email.com', 'usa.com',
+  // Russia, Ukraine and neighbours
+  'ya.ru', 'yandex.ua', 'yandex.by', 'yandex.kz', 'bk.ru', 'list.ru', 'inbox.ru', 'internet.ru', 'rambler.ru', 'ukr.net', 'i.ua', 'meta.ua',
+  // China, Korea, Japan
+  'vip.qq.com', 'foxmail.com', 'yeah.net', 'vip.163.com', 'sina.com', 'sina.cn', 'vip.sina.com', 'sohu.com', '139.com', '189.cn', 'aliyun.com', 'daum.net', 'hanmail.net', 'nate.com', 'kakao.com', 'docomo.ne.jp', 'ezweb.ne.jp', 'softbank.ne.jp', 'nifty.com',
+  // Italy
+  'libero.it', 'virgilio.it', 'tiscali.it', 'alice.it', 'tin.it', 'fastwebnet.it', 'inwind.it', 'iol.it', 'email.it',
+  // France
+  'orange.fr', 'wanadoo.fr', 'free.fr', 'sfr.fr', 'laposte.net', 'neuf.fr', 'bbox.fr', 'numericable.fr',
+  // Germany, Austria, Switzerland
+  't-online.de', 'freenet.de', 'arcor.de', 'posteo.de', 'mailbox.org', 'kabelmail.de', 'aon.at', 'chello.at', 'bluewin.ch',
+  // Poland, Czechia, Slovakia, Hungary, Bulgaria, the Baltics
+  'wp.pl', 'o2.pl', 'onet.pl', 'onet.eu', 'op.pl', 'interia.pl', 'interia.eu', 'poczta.onet.pl', 'poczta.fm', 'tlen.pl', 'gazeta.pl', 'seznam.cz', 'email.cz', 'post.cz', 'centrum.cz', 'volny.cz', 'atlas.cz', 'azet.sk', 'centrum.sk', 'zoznam.sk', 'freemail.hu', 'citromail.hu', 'abv.bg', 'mail.bg', 'inbox.lv',
+  // Brazil, Portugal, Spain
+  'uol.com.br', 'bol.com.br', 'terra.com.br', 'ig.com.br', 'sapo.pt', 'iol.pt', 'clix.pt', 'telefonica.net',
+  // Netherlands, Belgium
+  'ziggo.nl', 'kpnmail.nl', 'planet.nl', 'home.nl', 'hetnet.nl', 'xs4all.nl', 'telenet.be', 'skynet.be',
+  // United Kingdom and Ireland
+  'btinternet.com', 'btopenworld.com', 'virginmedia.com', 'ntlworld.com', 'blueyonder.co.uk', 'talktalk.net', 'tiscali.co.uk', 'sky.com', 'eircom.net',
+  // United States and Canada
+  'comcast.net', 'verizon.net', 'att.net', 'sbcglobal.net', 'bellsouth.net', 'cox.net', 'charter.net', 'earthlink.net', 'optonline.net', 'juno.com', 'shaw.ca', 'rogers.com', 'sympatico.ca', 'telus.net', 'videotron.ca',
+  // Australia, New Zealand, Israel, Turkey
+  'bigpond.com', 'bigpond.net.au', 'optusnet.com.au', 'xtra.co.nz', 'walla.co.il', 'walla.com', 'mynet.com',
+])
+// Whether anyone can get an address at this exact domain (a sub-domain or a look-alike is another domain).
+export const isMailboxProvider = (domain: string) => CONSUMER_DOMAINS.has(domain) || REGIONAL_MAILBOX_DOMAINS.has(domain)
 
 // #2054, corrected on review (Ziggy): the shared daily allowance is platform money, so its day is ONE platform
 // day - the UTC day - for every account. The day bucket written on a reservation, the ledger's 'today' sums and
@@ -274,7 +309,7 @@ const HOLDS_SQL = 'SELECT 1 AS x FROM trial_reservations WHERE tenant_id = ? LIM
 const EVIDENCE_SITES_MAX = 500
 function* companyDomainUsed(t: Tx, user: { id: string; email: string }): TxBody<boolean> {
   const domain = emailDomain(user.email)
-  if (!domain || CONSUMER_DOMAINS.has(domain)) return false
+  if (!domain || isMailboxProvider(domain)) return false
   if (yield* t.get(HOLDS_SQL, [user.id])) return false
   const like = domainLike(domain)
   // Another account on this domain already drew on the trial: a scan, or a website read (#409). A read is paid
@@ -307,7 +342,7 @@ export function trialNewAccountsPerDomainDay(env: Record<string, string | undefi
 }
 function* domainStartsBooked(t: Tx, user: { id: string; email: string }, day: number, env: Record<string, string | undefined>): TxBody<boolean> {
   const domain = emailDomain(user.email)
-  if (!domain || CONSUMER_DOMAINS.has(domain)) return false
+  if (!domain || isMailboxProvider(domain)) return false
   if (yield* t.get(HOLDS_SQL, [user.id])) return false
   // the other accounts at the domain whose first reservation is today's (trial_reservations.day is the platform day it was admitted)
   const started = yield* t.get<{ n: number | string }>(`SELECT COUNT(*) AS n FROM (SELECT r.tenant_id FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
@@ -320,7 +355,7 @@ function* domainStartsBooked(t: Tx, user: { id: string; email: string }, day: nu
 function* passwordPathOpen(t: Tx, user: { id: string; email: string }): TxBody<boolean> {
   if (!(yield* t.get(VERIFIED_SQL, [user.id]))) return false
   const domain = emailDomain(user.email)
-  if (!CONSUMER_DOMAINS.has(domain) && (yield* companyDomainUsed(t, user))) return true
+  if (!isMailboxProvider(domain) && (yield* companyDomainUsed(t, user))) return true
   const me = canonicalMailbox(user.email)
   for (const d of GMAIL.includes(domain) ? GMAIL : [domain]) {
     const others = yield* t.all<{ email: string }>(`SELECT DISTINCT u.email AS email FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
