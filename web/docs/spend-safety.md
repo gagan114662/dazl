@@ -20,6 +20,7 @@ says what that code does. It is not a pricing page and makes no billing claim.
 | Per-run (per play) `max_usd` | the scan's `run_budget` | that scan job's LLM calls | hard dollars, saved on the job row per call |
 | Trial scan reserve | `DAZL_TRIAL_SCAN_RESERVE_USD` | a trial scan's LLM and TinyFish steps | hard dollars (lib/billing/trial-budget.ts) |
 | Trial account total, global daily | `DAZL_TRIAL_ACCOUNT_TOTAL_USD`, `DAZL_TRIAL_GLOBAL_DAILY_USD` | trial admission | hard dollars, checked at admission |
+| New trial accounts per email domain per day (dazl-qa#1) | `DAZL_TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY`: a whole number above 0; unset, 0 or anything else = 3 | accounts starting on the trial (first free scan or website read) at one email domain that is neither a listed consumer mailbox provider nor a company domain with a used trial | **count cap, not dollars**: past it a new account at that domain is refused `global_daily_cap` until the next UTC day; an account that already started is not (lib/billing/trial-budget.ts `domainStartsBooked`) |
 | Acceptance account (#1579) | `DAZL_TRIAL_QA_EXEMPT`: exact account addresses, comma-separated, no wildcards; unset = nobody | a listed account's free scans and website reads | lifts the limits that count one account or one network; the global daily ceiling still bounds the day's trial spend exactly as before. See "The acceptance account" below (lib/billing/trial-budget.ts `trialQaExempt`) |
 | TinyFish counts | `searchesPerScan`, per tenant per day, global per day, per minute (lib/search/tinyfish.ts) | every TinyFish search/fetch | **count caps, not dollars** (priced only for trial scans) |
 | Apollo / PDL counts | `MAX_LEADS = 5`, `MAX_CONTACTS = 5` per scan (lib/enrich/index.ts); 50 companies per commenter batch | BYOK enrichment, one pass | **count caps, not dollars** |
@@ -29,7 +30,7 @@ says what that code does. It is not a pricing page and makes no billing claim.
 entry with a `*` or without an `@` is ignored; a `+tag` or dotted variant of a listed address is another account and is not exempt).
 Unset or empty, nothing changes for anyone. For a listed account:
 
-- Lifted: the Google sign-in requirement (`google_required`), one trial per company domain (`domain_used`), the three scan
+- Lifted: the Google sign-in requirement (`google_required`), one trial per company domain (`domain_used`), the new accounts per domain per day, the three scan
   attempts (`attempts_cap`, `account_cap`), the account's dollar total (`account_total_cap`), a password account's one-scan
   allowance, the per-network scans per day (`ip_throttle`, answered `trial_exhausted`), the plan's monthly scan quota on
   `POST /api/scan` (`quota_exceeded`), the account's three website reads per 30 days (`site_reads_used`), the per-network website

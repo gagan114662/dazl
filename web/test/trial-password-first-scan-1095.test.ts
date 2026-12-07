@@ -51,10 +51,12 @@ bothEngines('#1095 what the password path still refuses: unconfirmed address, we
     assert.deepEqual(await admit(db, await user(db, alias)), { ok: false, reason: 'google_required' }, `${alias} is the same mailbox`)
   assert.equal((await admit(db, await user(db, 'someone.else@gmail.com'))).ok, true, 'a different mailbox is its own account')
   const first = await user(db, 'ann@acme.example')
-  // dazl-qa#1: a domain is held to one trial on evidence that it is one company's; here the first account's saved website is on it
+  // dazl-qa#1: a domain is held to one trial on evidence that it is one company's: here both accounts saved the company's website
   await db.run('UPDATE users SET website = ? WHERE id = ?', ['https://acme.example', first.id])
   await run(db, first, await admit(db, first))
-  assert.deepEqual(await admit(db, await user(db, 'bob@acme.example')), { ok: false, reason: 'domain_used' }, 'one trial per company domain')
+  const bob = await user(db, 'bob@acme.example')
+  await db.run('UPDATE users SET website = ? WHERE id = ?', ['https://acme.example', bob.id])
+  assert.deepEqual(await admit(db, bob), { ok: false, reason: 'domain_used' }, 'one trial per company domain')
   assert.equal(canonicalMailbox('P.a.t+x@GoogleMail.com'), 'pat@gmail.com')
   assert.equal(canonicalMailbox('a.b+c@outlook.com'), 'a.b@outlook.com', 'dots only fold on Gmail')
 })
