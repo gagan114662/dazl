@@ -1,0 +1,4 @@
+[
+  { "issue": 2168, "check": "ops/acceptance/checks/partial-result-notice.sh" },
+  { "issue": 2169, "check": "ops/acceptance/checks/free-search-shared-mailbox.sh" }
+]
