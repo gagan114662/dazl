@@ -1685,7 +1685,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       const boundary = preview.lastIndexOf(', ')
       const value = missingWords.length <= 254 ? missingWords : `${boundary > 0 ? preview.slice(0, boundary) : preview}…`
       addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'claim_lacks',
-        value, label: 'Words missing from the cited evidence', confidence: null,
+        // An engine lead's claim_lacks are the request's conditions its reviewer could not confirm, not words absent from a quote.
+        value, label: usedEngine ? 'Conditions in the request that were not confirmed' : 'Words missing from the cited evidence', confidence: null,
         source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     }
     if (l.person) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: 'named on a public page', confidence: null,

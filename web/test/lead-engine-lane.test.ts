@@ -71,6 +71,13 @@ test('switched on: the scan\'s leads come from one engine search, a fully measur
 // Uncertain accounting is handled as the built-in finder's is (hold.settle(null)): the reservation is never settled at the low measured
 // figure. On a scan with no limit of its own the leads are kept and the whole reservation stands as its cost; on a scan that set its own
 // spending limit the attempt is closed as accounting_uncertain, exactly as lib/scan/native-search-reserve.ts closes the built-in finder's.
+test('a condition of the request the engine could not confirm is stored as that, not as words missing from the evidence', async () => {
+  const { db, job, id, master } = setup()
+  await runJob(db, job, { master, ...on(engine({ views: [view({ leads: [record(), unconfirmed] })] })) })
+  const rows = db.prepare("SELECT e.label, e.value FROM lead_enrichments e JOIN leads l ON l.id = e.lead_id WHERE l.scan_job_id = ? AND e.kind = 'claim_lacks'").all(id) as { label: string; value: string }[]
+  assert.deepEqual(rows, [{ label: 'Conditions in the request that were not confirmed', value: 'has more than 50 staff' }])
+})
+
 // Review finding 1: what the engine really sends. Its not_measured list is never empty, so with or without its estimate (a floor,
 // in its own words) the reservation is kept whole and no figure is booked as the cost.
 for (const [name, answer] of [['with its estimate', view()], ['with no estimate', viewNoEstimate()]] as const) {
