@@ -16,5 +16,5 @@ test('POST /api/scan with an operation key: repeat, race, conflict, workspace sc
   assert.equal(result.error, undefined)
   assert.equal(result.status, 0, result.stdout + result.stderr)
   // '#' is the TAP reporter's summary (CI's Node); 'ℹ' is the spec reporter's, the default on newer Node
-  assert.match(result.stdout, /^(#|ℹ) pass 12$/m); assert.match(result.stdout, /^(#|ℹ) fail 0$/m)
+  assert.match(result.stdout, /^(#|ℹ) pass 16$/m); assert.match(result.stdout, /^(#|ℹ) fail 0$/m)
 })

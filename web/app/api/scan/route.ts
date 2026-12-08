@@ -47,35 +47,69 @@ export async function POST(req: NextRequest) {
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   const no = denied(user, 'operate'); if (no) return no
 
+  // GetFoolish/dazl-qa#43: a request that names itself (Idempotency-Key, or operation_key in the body) is answered with the job
+  // it already started, if it did: before any check that the first start itself changed (the active slot, the month's count,
+  // the trial attempts) and before anything is reserved. A key in the header is looked up before the hourly start limit
+  // too, so re-sending a start neither uses that limit up nor is refused by it. No key: start() runs exactly as it always did.
+  const headerKey = req.headers.get(OPERATION_KEY_HEADER)
+  let early: { body: Body; operation: Operation } | null = null
+  if (headerKey !== null) {
+    if (!sameOriginJson(req)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
+    const body = await req.json().catch(() => null)
+    const operation = operationOf(user.tenantId, headerKey, body)
+    if (!operation || !('key' in operation)) return operation ?? invalidOperationKey()
+    const first = await operation.repeated()
+    if (first) return first
+    early = { body, operation }
+  }
+
   const rl = (await rateLimit(`scan:${user.tenantId}`, 10, 60 * 60 * 1000))
   // the shared limit could not be checked: no scan and no trial admission (lib/rate-limit.ts fails closed)
   if (rl.unavailable) return NextResponse.json({ error: 'Scans are briefly unavailable. Try again in a moment.', code: 'limits_unavailable' }, { status: 503, headers: { 'Retry-After': String(rl.retryAfterS) } })
   if (!rl.ok) return NextResponse.json({ error: 'Too many scans. Try again later.' }, { status: 429, headers: { 'Retry-After': String(rl.retryAfterS) } })
 
   if (!sameOriginJson(req)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
-  const body = await req.json().catch(() => null)
-  // GetFoolish/dazl-qa#43: a request that names itself (Idempotency-Key, or operation_key in the body) is answered with the job
-  // it already started, if it did: before any check that the first start itself changed (the active slot, the month's count,
-  // the trial attempts) and before anything is reserved. No key: start() runs exactly as it always did.
-  const key = requestOperationKey(req.headers.get(OPERATION_KEY_HEADER), body)
-  if (key === false) return NextResponse.json({ error: 'invalid_operation_key', message: 'The Idempotency-Key must be 8 to 128 letters, digits or . _ : - and match operation_key when both are sent. Nothing started.' }, { status: 400 })
-  if (key === null) return start(req, user, body, null)
-  const hash = briefHash(body)
+  const body = early ? early.body : await req.json().catch(() => null)
+  const operation = early ? early.operation : operationOf(user.tenantId, null, body)
+  if (!operation) return start(req, user, body, null)
+  if (!('key' in operation)) return operation
+  // Starts with one key from one workspace run one after another in this process: a duplicate that arrives while the first
+  // is still being admitted (its trial budget reserved, its job not yet written) waits for it, then finds its job. Without
+  // this the duplicate could be refused by the first one's own reservation before there is a job to answer it with.
+  const slot = `${user.tenantId}\n${operation.key}`
+  const before = inFlight.get(slot)
+  const run = (async () => {
+    if (before) await before.catch(() => { /* the earlier request's failure is its own */ })
+    const answered = await operation.repeated() ?? await start(req, user, body, operation)
+    // A refusal can still be the doing of the same request admitted elsewhere (another process took the slot, the last
+    // monthly scan or the last trial attempt after the lookup here): the key is read once more before a refusal is returned.
+    return answered.status >= 400 ? await operation.repeated() ?? answered : answered
+  })()
+  inFlight.set(slot, run)
+  try { return await run } finally { if (inFlight.get(slot) === run) inFlight.delete(slot) }
+}
+
+const inFlight = new Map<string, Promise<NextResponse>>()
+const invalidOperationKey = () => NextResponse.json({ error: 'invalid_operation_key', message: 'The Idempotency-Key must be 8 to 128 letters, digits or . _ : - and match operation_key when both are sent. Nothing started.' }, { status: 400 })
+
+type Operation = { key: string; hash: string; answer: (first: StartedOperation | null) => NextResponse | null; repeated: () => Promise<NextResponse | null> }
+
+// The operation a request names: null when it carries no key, a 400 when the key (or a body too deep to compare) is unusable.
+function operationOf(tenantId: string, header: string | null, body: Body): Operation | NextResponse | null {
+  const key = requestOperationKey(header, body)
+  if (key === null) return null
+  if (key === false) return invalidOperationKey()
+  let hash: string
+  try { hash = briefHash(body) } catch { return NextResponse.json({ error: 'invalid_operation_key', message: 'This request is nested too deeply to be compared with an earlier one. Nothing started.' }, { status: 400 }) }
   const answer = (first: StartedOperation | null) => {
     if (!first) return null
     // the same key under a different request: refused, and it names no job
     if (!first.same) return NextResponse.json({ error: 'operation_key_conflict', message: 'This Idempotency-Key was already used for a different search. Send a new key for a new search. Nothing started.' }, { status: 409 })
     return NextResponse.json({ job_id: first.job_id, status: first.status, repeat: true }, { status: 200 })
   }
-  // read from the store the admission transaction below writes the job and its key to
-  const repeated = async () => answer(await startedOperation(sqliteDb(getScanDb()), user.tenantId, key, hash))
-  // A refusal can be the first request's own doing (it took the slot, the last monthly scan or the last trial attempt after
-  // the lookup here): the key is read once more before any refusal is returned, so a repeat is never told "already running".
-  const answered = await repeated() ?? await start(req, user, body, { key, hash, answer })
-  return answered.status >= 400 ? await repeated() ?? answered : answered
+  // read from the store the admission transaction writes the job and its key to
+  return { key, hash, answer, repeated: async () => answer(await startedOperation(sqliteDb(getScanDb()), tenantId, key, hash)) }
 }
-
-type Operation = { key: string; hash: string; answer: (first: StartedOperation | null) => NextResponse | null }
 
 type Body = Awaited<ReturnType<NextRequest['json']>> // the parsed JSON body, read field by field below as it always was
 
@@ -315,8 +349,9 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
     }, function* (t) {
       // Inside the write lock, before any write: a start with this key that committed since the lookup above (and may have
       // ended already, so nothing is active) is answered with its job. This is what makes two racing starts one search.
+      const nowS = Math.floor(Date.now() / 1000) // one clock reading for the lookup and the expiry clear
       if (operation) {
-        const again = operation.answer(yield* startedOperationTx(t, user.tenantId, operation.key, operation.hash))
+        const again = operation.answer(yield* startedOperationTx(t, user.tenantId, operation.key, operation.hash, nowS))
         if (again) { refused = again; throw new AdmissionRefused() }
       }
       if (query.length >= 3) {
@@ -326,7 +361,7 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
         createQueryJob(db, user.tenantId, { id: jid, query, icp: sized ? sized.json : carry.stub, sources: sel ? JSON.stringify(sel) : null, seller: sellerSnapshot, offer: offer || null, inheritedOffer: snapshot, runBudget, icpReviewed: body?.reviewed === true, icpFromQuery: fromQuery, icpRetained: retained })
       }
       else createJob(db, user.tenantId, { id: jid, business_name, industry, location }, runBudget)
-      if (operation) yield* bindOperationKey(t, user.tenantId, jid, operation.key, operation.hash)
+      if (operation) yield* bindOperationKey(t, user.tenantId, jid, operation.key, operation.hash, nowS)
       if (websiteApproval && !recordQueuedWebsiteApproval(db, websiteApproval, jid)) {
         refused = NextResponse.json({ error: 'website_review_stale' }, { status: 409 })
         throw new AdmissionRefused()

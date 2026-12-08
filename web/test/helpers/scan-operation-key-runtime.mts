@@ -203,3 +203,59 @@ test('no key: exactly the old behaviour - 202 with the job id alone, a second st
   const keyedStart = await send(brief(), KEY)
   assert.equal(keyedStart.status, 409); assert.equal(keyedStart.body.error, 'scan_active'); assert.equal(keyedStart.body.job_id, undefined)
 })
+
+// Review findings on the first version of this change.
+test('a trial wallet that fits one reservation: racing starts with one key still all get the job, none is told the trial is used up', async () => {
+  const before = process.env.DAZL_TRIAL_ACCOUNT_TOTAL_USD
+  process.env.DAZL_TRIAL_ACCOUNT_TOTAL_USD = '0.30'
+  try {
+    const raw = store(); const t = trial(raw); as(t.id, t.email)
+    const out = await Promise.all([send({ query: Q }, KEY), send({ query: Q }, KEY), send({ query: Q }, KEY)])
+    assert.deepEqual(out.map(o => o.status).sort(), [200, 200, 202], JSON.stringify(out))
+    const won = out.find(o => o.status === 202)!.body.job_id as string
+    for (const o of out) assert.equal(o.body.job_id, won)
+    assert.deepEqual(spend(raw, t.id), { trialScans: 1, reservations: [won] })
+  } finally { process.env.DAZL_TRIAL_ACCOUNT_TOTAL_USD = before }
+})
+
+// Another process admits the same request (still pending) after this one's lookup: the active-scan check refuses this one
+// first, and the key is read again before that refusal is returned.
+test('a start with the same key admitted by another process after the lookup: answered with that job, not scan_active', async () => {
+  const raw = store(); const id = keyed(raw); as(id)
+  let landed = false
+  atFence(raw, () => {
+    if (landed) return
+    landed = true
+    raw.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query) VALUES ('otherproc', ?, 'x', '(from request)', '-', ?)").run(id, Q)
+    raw.prepare("UPDATE scan_jobs SET operation_key = ?, operation_hash = ? WHERE id = 'otherproc'").run(KEY, briefHash(brief()))
+  })
+  const out = await send(brief(), KEY)
+  assert.equal(landed, true)
+  assert.equal(out.status, 200, JSON.stringify(out))
+  assert.deepEqual(out.body, { job_id: 'otherproc', status: 'pending', repeat: true })
+  assert.deepEqual(jobs(raw, id).map(j => j.id), ['otherproc'])
+})
+
+test('repeats sent with the header are answered before the hourly start limit and do not use it up', async () => {
+  const raw = store(); const id = keyed(raw); as(id)
+  const first = await send(brief(), KEY)
+  assert.equal(first.status, 202, JSON.stringify(first))
+  for (let i = 0; i < 12; i++) {
+    const r = await send(brief(), KEY)
+    assert.equal(r.status, 200, `repeat ${i + 1}: ${JSON.stringify(r)}`); assert.equal(r.body.job_id, first.body.job_id)
+  }
+  finish(raw, first.body.job_id as string)
+  // the allowance is intact for real starts: nine more new searches this hour, then the limit
+  const next = await send(brief(), KEY + '-2')
+  assert.equal(next.status, 202, JSON.stringify(next))
+  // a cross-site request with a key is still refused, and before any lookup
+  const cross = await POST(new NextRequest('http://localhost/api/scan', { method: 'POST', headers: { 'content-type': 'application/json', host: 'localhost', origin: 'https://elsewhere.example', 'idempotency-key': KEY }, body: JSON.stringify(brief()) }))
+  assert.equal(cross.status, 400); assert.deepEqual(await cross.json(), { error: 'Bad request' })
+})
+
+test('a body nested too deeply to hash is refused with a 400 when it carries a key, never a 500', async () => {
+  const raw = store(); const id = keyed(raw); as(id)
+  const r = await POST(new NextRequest('http://localhost/api/scan', { method: 'POST', headers: { 'content-type': 'application/json', host: 'localhost', 'idempotency-key': KEY }, body: `{"query":${JSON.stringify(Q)},"offer":${JSON.stringify(OFFER)},"ignored":${'['.repeat(20000)}1${']'.repeat(20000)}}` }))
+  assert.equal(r.status, 400); assert.equal((await r.json() as { error: string }).error, 'invalid_operation_key')
+  assert.equal(jobs(raw, id).length, 0)
+})
