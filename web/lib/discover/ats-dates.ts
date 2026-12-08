@@ -3,6 +3,9 @@
 // carries one. That record is the proof page's own data (no third party), so the day it names counts.
 //
 // Never invent a date: a field that is missing, unparseable, in the future or older than the window gives nothing.
+// A posting older than the one reason-age limit (lib/discover/reason-dates.ts) is background, not a reason to write now.
+import { reasonLimitDays } from './reason-dates.ts'
+
 export type AtsPlatform = 'greenhouse' | 'lever' | 'workable' | 'ashby' | 'smartrecruiters'
 
 export interface AtsPosting {
@@ -21,8 +24,6 @@ export interface AtsDate {
   title?: string | null   // the posting's own title, when the reader had to bind the record to the page that embeds it
 }
 
-// A posting older than this is background, not a reason to write now (same horizon as the rest of discovery).
-export const ATS_DATE_MAX_AGE_DAYS = 730
 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? v as Record<string, unknown> : {})
 
@@ -133,7 +134,7 @@ export async function careersAtsDate(
   pageUrl: string | URL | null,
   fetchImpl: typeof fetch,
   now: Date = new Date(),
-  maxAgeDays = ATS_DATE_MAX_AGE_DAYS,
+  maxAgeDays = reasonLimitDays(),
   timeoutMs = 8_000,
   claim = '',
 ): Promise<AtsDate | null> {
@@ -239,7 +240,7 @@ export async function atsListDate(
   postingUrl: string | URL,
   fetchImpl: typeof fetch,
   now: Date = new Date(),
-  maxAgeDays = ATS_DATE_MAX_AGE_DAYS,
+  maxAgeDays = reasonLimitDays(),
   timeoutMs = 8_000,
 ): Promise<AtsDate | null> {
   const list = atsList(indexUrl), post = atsPosting(postingUrl)
@@ -261,7 +262,7 @@ export async function atsListDate(
 }
 
 // A day counts only when the value really is one, is not after today, and is inside the window. Everything else is null.
-export function dayOf(v: unknown, now: Date, maxAgeDays = ATS_DATE_MAX_AGE_DAYS): string | null {
+export function dayOf(v: unknown, now: Date, maxAgeDays = reasonLimitDays()): string | null {
   let t: number
   if (typeof v === 'number') t = v
   else if (typeof v === 'string') {
@@ -283,7 +284,7 @@ export async function atsDate(
   url: string | URL,
   fetchImpl: typeof fetch,
   now: Date = new Date(),
-  maxAgeDays = ATS_DATE_MAX_AGE_DAYS,
+  maxAgeDays = reasonLimitDays(),
   timeoutMs = 8_000,
 ): Promise<AtsDate | null> {
   const rec = atsPosting(url)

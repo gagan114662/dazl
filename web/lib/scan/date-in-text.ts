@@ -9,9 +9,9 @@
 // the same separator whose first part is over 12 (25/10/2026: day first) or whose second part is over 12 (10/25/2026: month first). When the text
 // evidences both orders, or neither, the mention stays ambiguous. Unambiguous forms (ISO, month names, a part over 12, the same number twice) and
 // real-calendar validation are unchanged.
-const MON = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?'
+export const MON = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?'
 const MONTH_NO: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 }
-const monthNo = (m: string) => MONTH_NO[m.toLowerCase().replace(/\./g, '').slice(0, 3)] ?? 0
+export const monthNo = (m: string) => MONTH_NO[m.toLowerCase().replace(/\./g, '').slice(0, 3)] ?? 0
 const DATE = new RegExp([
   '\\b(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})\\b',                                         // 2026-10-08, 2026/10/8
   `\\b(${MON})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})\\b`,                      // October 8, 2026
