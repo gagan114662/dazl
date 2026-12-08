@@ -57,7 +57,9 @@ export default function CampaignView({ id }: { id: string }) {
           Scan: {run.label}{job.created_at ? ` - started ${new Date(job.created_at * 1000).toLocaleDateString()}` : ''}
           {run.next && <>. <Link className="underline" href={run.next.href} data-testid="next-step">{run.next.text}</Link></>}
           {run.detail && <span className="block text-xs mt-1" data-testid="outcome-detail">{run.detail}</span>}
-        </p></>
+        </p>
+        {/* the restated run replaces the detail when every lead is rejected or research only: the cause is then shown on its own line */}
+        {!run.detail?.includes('Partial: ') && <PartialMark cause={run.partial} className="mb-1" />}</>
       })()}
       <p className="text-[#555] text-sm mb-6">Review, approve, draft and send on <Link className="underline" href={`/app/leads?job_id=${id}`}>Leads</Link> and <Link className="underline" href={`/app/outreach?job_id=${id}`}>Outreach</Link>; this page only shows where each lead stands. Sent is not delivered.</p>
 

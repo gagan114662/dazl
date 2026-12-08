@@ -133,11 +133,11 @@ export const emailDomain = (email: string) => email.trim().toLowerCase().split('
 // provider falls under the rules for an unknown domain (domainStartsBooked: three new accounts a day; companyDomainUsed: one trial once
 // two accounts saved a page under the provider's name), which is right for a domain nobody knows and wrong for a provider with millions
 // of unrelated users. Kept apart from CONSUMER_DOMAINS because that list is also read by lead finding (lib/signals/first-party.ts),
-// which this must not change. Only a provider whose addresses anyone can get belongs here: never a disposable-mail service, and never
-// a domain a company's own staff use.
+// which this must not change. Only a provider whose addresses anyone can get belongs here: never a disposable-mail service, never a
+// forwarding service that hands one person any number of addresses, and never a domain a company's own staff use.
 export const REGIONAL_MAILBOX_DOMAINS = new Set<string>([
   // Google, Microsoft, Yahoo, Apple, Proton, GMX, Zoho and other worldwide services, regional spellings
-  'yahoo.fr', 'yahoo.de', 'yahoo.it', 'yahoo.es', 'yahoo.ca', 'yahoo.com.br', 'yahoo.com.ar', 'yahoo.com.mx', 'yahoo.com.au', 'yahoo.co.jp', 'yahoo.co.id', 'yahoo.in', 'yahoo.ro', 'rocketmail.com', 'hotmail.fr', 'hotmail.de', 'hotmail.it', 'hotmail.es', 'hotmail.com.br', 'hotmail.ca', 'outlook.fr', 'outlook.de', 'outlook.es', 'outlook.it', 'outlook.com.br', 'live.co.uk', 'live.fr', 'live.de', 'live.it', 'live.nl', 'live.ca', 'live.com.mx', 'windowslive.com', 'pm.me', 'protonmail.ch', 'gmx.net', 'gmx.at', 'gmx.ch', 'gmx.fr', 'gmx.co.uk', 'gmx.us', 'zohomail.com', 'fastmail.com', 'fastmail.fm', 'tutanota.com', 'tutamail.com', 'tuta.io', 'hey.com', 'duck.com', 'email.com', 'usa.com',
+  'yahoo.fr', 'yahoo.de', 'yahoo.it', 'yahoo.es', 'yahoo.ca', 'yahoo.com.br', 'yahoo.com.ar', 'yahoo.com.mx', 'yahoo.com.au', 'yahoo.co.jp', 'yahoo.co.id', 'yahoo.in', 'yahoo.ro', 'rocketmail.com', 'hotmail.fr', 'hotmail.de', 'hotmail.it', 'hotmail.es', 'hotmail.com.br', 'hotmail.ca', 'outlook.fr', 'outlook.de', 'outlook.es', 'outlook.it', 'outlook.com.br', 'live.co.uk', 'live.fr', 'live.de', 'live.it', 'live.nl', 'live.ca', 'live.com.mx', 'windowslive.com', 'pm.me', 'protonmail.ch', 'gmx.net', 'gmx.at', 'gmx.ch', 'gmx.fr', 'gmx.co.uk', 'gmx.us', 'zohomail.com', 'fastmail.com', 'fastmail.fm', 'tutanota.com', 'tutamail.com', 'tuta.io', 'hey.com', 'email.com', 'usa.com',
   // Russia, Ukraine and neighbours
   'ya.ru', 'yandex.ua', 'yandex.by', 'yandex.kz', 'bk.ru', 'list.ru', 'inbox.ru', 'internet.ru', 'rambler.ru', 'ukr.net', 'i.ua', 'meta.ua',
   // China, Korea, Japan
