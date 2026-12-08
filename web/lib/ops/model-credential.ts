@@ -31,11 +31,14 @@
 // writes the tally at most once every FLUSH_MS, one write-only transaction per store. On the app's SQLite handle that
 // write does not wait for a lock: the busy timeout is zero for it, and on contention (or any failure) the tally is kept
 // and tried again with the next one, up to MAX_TRIES. On the Db layer (Postgres) it is given STORE_WAIT_MS. A success
-// with nothing else to say is written at most once every OK_EVERY_MS per store and owner. So: a process that exits
+// with nothing else to say is written at most once every OK_EVERY_MS per store and owner, EXCEPT when the store says
+// the key is refused (several app processes share the store: the refusal may be another's): the stored state is read
+// first and the success written, so a success anywhere ends a red check within FLUSH_MS. A success never ends a run
+// of refusals that is later than it. So: a process that exits
 // within FLUSH_MS of a call loses that call's record, and a refusal reaches the health check up to FLUSH_MS late.
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type Database from 'better-sqlite3'
-import { getDb, sqliteTransaction, type Db, type DbLike, type Tx, type TxBody } from '../db/client.ts'
+import { getDb, sqliteDb, sqliteTransaction, type Db, type DbLike, type Tx, type TxBody } from '../db/client.ts'
 import type { ProviderOutcome } from '../llm/provider-outcome.ts'
 import { captureError } from './errors.ts'
 
@@ -69,6 +72,11 @@ const FIELDS = ['streak', 'class', 'refused_at', 'refused_total', 'ok_at'] as co
 const key = (owner: KeyOwner, field: (typeof FIELDS)[number]) => `model:${owner}:${field}`
 const ADD = 'INSERT INTO work_queue_meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = work_queue_meta.v + excluded.v'
 const SET = 'INSERT INTO work_queue_meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v'
+// a time only moves forward: another process may already have written a later one
+const SET_LATER = 'INSERT INTO work_queue_meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = CASE WHEN excluded.v > work_queue_meta.v THEN excluded.v ELSE work_queue_meta.v END'
+// A success ends the stored run of refusals unless a refusal LATER than it is already stored (written by another
+// process while this success waited in memory). Times are whole seconds: on a tie the success wins.
+const END_RUN = 'UPDATE work_queue_meta SET v = 0 WHERE k = ? AND NOT EXISTS (SELECT 1 FROM work_queue_meta later WHERE later.k = ? AND later.v > ?)'
 
 // What happened with one owner's key since the last write: `cleared` = a success was seen (the run of refusals before
 // it is over), `streak` = refusals since that success (or since the last write), `total` = all refusals.
@@ -99,11 +107,15 @@ function* statements(t: Tx, tallies: Tallies): TxBody<void> {
   for (const o of KEY_OWNERS) {
     const x = tallies[o]
     if (!x) continue
-    if (x.cleared) yield* t.run(SET, [key(o, 'streak'), x.streak])
-    else if (x.streak > 0) yield* t.run(ADD, [key(o, 'streak'), x.streak])
+    // the row exists from the first outcome on (ADD of 0), then the success ends the run, then the refusals after it count
+    if (x.cleared || x.streak > 0) yield* t.run(ADD, [key(o, 'streak'), x.cleared ? 0 : x.streak])
+    if (x.cleared) {
+      yield* t.run(END_RUN, [key(o, 'streak'), key(o, 'refused_at'), x.okAt ?? 0])
+      if (x.streak > 0) yield* t.run(ADD, [key(o, 'streak'), x.streak])
+    }
     if (x.total > 0) yield* t.run(ADD, [key(o, 'refused_total'), x.total])
     if (x.cls && x.at !== null) { yield* t.run(SET, [key(o, 'class'), CLASS_CODE[x.cls]]); yield* t.run(SET, [key(o, 'refused_at'), x.at]) }
-    if (x.okAt !== null) yield* t.run(SET, [key(o, 'ok_at'), x.okAt])
+    if (x.okAt !== null) yield* t.run(SET_LATER, [key(o, 'ok_at'), x.okAt])
   }
 }
 
@@ -185,6 +197,27 @@ async function write(store: OutcomeStore, tallies: Tallies): Promise<void> {
   try { await Promise.race([work, new Promise<never>((_, rej) => { late = setTimeout(() => rej(new StoreLate()), STORE_WAIT_MS) })]) } finally { clearTimeout(late) }
 }
 
+// The owners whose STORED run of refusals is not over, whoever wrote it. A read; on SQLite it does not wait for a lock.
+// A store that cannot be read is treated as "all of them": the success is written rather than skipped.
+async function refusedInStore(store: OutcomeStore, owners: KeyOwner[]): Promise<Set<KeyOwner>> {
+  try {
+    const keys = owners.map(o => key(o, 'streak'))
+    const sql = `SELECT k FROM work_queue_meta WHERE v > 0 AND k IN (${keys.map(() => '?').join(',')})`
+    let rows: { k: string }[]
+    if (isSqliteHandle(store)) {
+      const before = store.pragma('busy_timeout', { simple: true })
+      store.pragma('busy_timeout = 0')
+      try { rows = await sqliteDb(store).all<{ k: string }>(sql, keys) } finally { store.pragma(`busy_timeout = ${Number.isSafeInteger(before) ? before : 5000}`) }
+    } else {
+      let late: ReturnType<typeof setTimeout> | undefined
+      const work = (async () => (typeof store === 'function' ? await store() : store).all<{ k: string }>(sql, keys))()
+      work.catch(() => {})
+      try { rows = await Promise.race([work, new Promise<never>((_, rej) => { late = setTimeout(() => rej(new StoreLate()), STORE_WAIT_MS) })]) } finally { clearTimeout(late) }
+    }
+    return new Set(owners.filter(o => rows.some(r => r.k === key(o, 'streak'))))
+  } catch { return new Set(owners) }
+}
+
 // Writes what is pending, once per store. Called by the timer; tests and a shutdown may call it. Never throws.
 export async function flushModelOutcomes(): Promise<void> {
   if (timer) { clearTimeout(timer); timer = null }
@@ -193,9 +226,12 @@ export async function flushModelOutcomes(): Promise<void> {
   const t = Date.now()
   for (const [store, p] of batch) {
     const oks = lastOkWrite.get(store) ?? {}
-    // a success with nothing else to say, written by this process a moment ago: nothing new
+    // A success with nothing else to say, written by this process a moment ago, is nothing new: unless the store says
+    // the key is refused (another process wrote that since). Then it is written now, so a success anywhere ends the red.
+    const quiet = KEY_OWNERS.filter(o => { const x = p.tallies[o]; return !!x && x.cleared && x.total === 0 && !!oks[o] && t - oks[o] < OK_EVERY_MS })
+    const refused = quiet.length ? await refusedInStore(store, quiet) : new Set<KeyOwner>()
     const tallies: Tallies = {}
-    for (const o of KEY_OWNERS) { const x = p.tallies[o]; if (x && !(x.cleared && x.total === 0 && oks[o] && t - oks[o] < OK_EVERY_MS)) tallies[o] = x }
+    for (const o of KEY_OWNERS) { const x = p.tallies[o]; if (x && !(quiet.includes(o) && !refused.has(o))) tallies[o] = x }
     if (!Object.keys(tallies).length) continue
     try {
       await write(store, tallies)

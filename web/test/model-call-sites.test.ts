@@ -1,6 +1,6 @@
 // GetFoolish/dazl-qa#31, #32 (review of PR #2193): deep health can only see a refused model key where the app's model
 // calls are recorded (lib/ops/model-credential.ts). The free website read was missed once, so this reads the source:
-//   1. every place the app SENDS a request to a model provider (a vendor client, or a request to a provider address)
+//   1. every file that touches a model vendor (any import of a vendor's package, a vendor client, a provider host)
 //      hands the answer to the recorder, or is listed here as exempt with the reason;
 //   2. every place the OPERATOR'S key is taken to make a call says whose key it is (the recorder ignores a call that
 //      does not), or is listed here as exempt with the reason.
@@ -25,16 +25,26 @@ const SOURCES = [...sources(join(ROOT, 'lib')), ...sources(join(ROOT, 'app')), .
 const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n')
 
 // ---- 1. where a request to a model provider is sent ----
-// a vendor client being made, or a provider's API address in a string (the address a request is sent to)
-const CLIENT = /new\s+(Anthropic|OpenAI|AnthropicBedrock|AnthropicVertex|GoogleGenerativeAI|Mistral|Groq)\s*\(/g
-const ADDRESS = /['"`]https:\/\/(api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis\.com|api\.mistral\.ai|api\.groq\.com|openrouter\.ai|bedrock-runtime\.)/
-function sendSite(text: string): 'client' | 'address' | null {
+// Any of three things makes a file one that touches a model vendor (second review of PR #2193: the first version looked
+// only for `new Anthropic(` and a quoted https address, and an aliased or dynamic import, a factory such as
+// createAnthropic, or an address built from a variable slipped past):
+//   import   any import of a model vendor's package: static, dynamic, require, type-only, under any local name
+//   client   `new <VendorClient>(` by its usual name
+//   host     a provider's API host anywhere in the code, quoted or not, with or without the scheme
+const VENDOR_PACKAGE = String.raw`(?:@anthropic-ai\/[\w.\/-]+|@ai-sdk\/[\w.\/-]+|ai(?:\/[\w.\/-]+)?|openai(?:\/[\w.\/-]+)?|@google\/(?:generative-ai|genai)(?:\/[\w.\/-]+)?|@google-cloud\/vertexai|@mistralai\/[\w.\/-]+|groq-sdk(?:\/[\w.\/-]+)?|cohere-ai(?:\/[\w.\/-]+)?|@aws-sdk\/client-bedrock[\w-]*|@openrouter\/[\w.\/-]+|ollama(?:\/[\w.\/-]+)?|replicate|together-ai|@huggingface\/inference|langchain(?:\/[\w.\/-]+)?|@langchain\/[\w.\/-]+|llamaindex|@azure\/openai)`
+const Q = '[\'"`]'
+const IMPORT = new RegExp(String.raw`(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*|\brequire\.resolve\s*\(\s*)${Q}${VENDOR_PACKAGE}${Q}`)
+const CLIENT = /new\s+(Anthropic|OpenAI|AzureOpenAI|AnthropicBedrock|AnthropicVertex|GoogleGenerativeAI|GoogleGenAI|Mistral|Groq|Cohere\w*|BedrockRuntimeClient)\s*\(/
+const HOST = /api\.anthropic\.com|api\.openai\.com|openai\.azure\.com|generativelanguage\.googleapis\.com|aiplatform\.googleapis\.com|api\.mistral\.ai|api\.groq\.com|openrouter\.ai|bedrock-runtime|api\.cohere\.(ai|com)|api\.together\.(ai|xyz)|api\.x\.ai|api\.deepseek\.com|api\.perplexity\.ai|api\.fireworks\.ai|ai-gateway\.vercel\.sh/
+// what a file does with a vendor, in a fixed order; [] = nothing
+type Touch = 'import' | 'client' | 'host'
+function touches(text: string): Touch[] {
   const c = code(text)
-  return CLIENT.test(c) ? (CLIENT.lastIndex = 0, 'client') : ADDRESS.test(c) ? 'address' : null
+  return [IMPORT.test(c) ? 'import' : null, CLIENT.test(c) ? 'client' : null, HOST.test(c) ? 'host' : null].filter((x): x is Touch => x !== null)
 }
 // Recorded: how each one hands its answers over.
-//   client   every client is built with `fetch: retryingProviderFetch(`, whose transport records each answer
-//   address  the module calls noteModelOutcome with what readProviderOutcome read
+//   client   the vendor's client, built with `fetch: retryingProviderFetch(`, whose transport records each answer
+//   address  the module sends the request itself and calls noteModelOutcome with what readProviderOutcome read
 const RECORDED: Record<string, 'client' | 'address'> = {
   'lib/discover/agent.ts': 'client',
   'lib/discover/enrich.ts': 'client',
@@ -47,36 +57,84 @@ const EXEMPT_SEND: Record<string, string> = {
   'lib/llm/vendors.ts': 'checks a key while a customer is typing it into Settings (list models): not a call with a saved key or the operator\'s, and its result is shown to that customer at once',
   'lib/ops/model-probe.ts': 'the deep health check\'s own no-cost request: its answer goes straight into the health answer',
   'lib/evals/judge-validation-run.ts': 'offline tooling: the judge validation run an operator starts by hand from a script, on a key named for that run; it is not part of the deployed app and serves no customer',
+  'lib/legal/policy.ts': 'sends nothing: the table of outside hosts the app may contact and who runs each, which the legal pages are checked against',
+}
+// the one way a recorded client file may use the vendor: `import Anthropic from '@anthropic-ai/sdk'` (plus type imports)
+const SDK_IMPORT_OK = /^import\s+(type\s+)?(Anthropic|\{[^}]*\}|Anthropic\s*,\s*\{[^}]*\})\s+from\s+'@anthropic-ai\/sdk'$/
+const WIRED = /new\s+Anthropic\s*\(\s*\{[^}]*\bfetch:\s*retryingProviderFetch\(/g
+function clientProblems(text: string): string[] {
+  const c = code(text), out: string[] = []
+  const imports = c.match(new RegExp(String.raw`[^\n;]*(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)${Q}${VENDOR_PACKAGE}${Q}`, 'g')) ?? []
+  for (const line of imports) {
+    const l = line.trim()
+    if (!SDK_IMPORT_OK.test(l)) out.push(`vendor import not of the one allowed form: ${l}`)
+    else if (!/^import\s+type\b/.test(l) && /\{[^}]*\b(?!type\b)\w+/.test(l.replace(/\btype\s+\w+\s*,?/g, ''))) out.push(`a value other than the default client is imported: ${l}`)
+  }
+  const made = c.match(/new\s+Anthropic\s*\(/g) ?? [], wired = c.match(WIRED) ?? []
+  if (made.length === 0) out.push('no client is built here')
+  if (wired.length !== made.length) out.push('every vendor client must be built with fetch: retryingProviderFetch(...)')
+  if (/\bcreate(Anthropic|OpenAI|Google\w*|Mistral|Groq|Cohere|AmazonBedrock|OpenRouter|Gateway)\s*\(/.test(c)) out.push('a provider factory is called')
+  return out
 }
 
-test('every place that sends a request to a model provider records the answer, or is exempt with a reason', () => {
-  const found = Object.fromEntries(SOURCES.flatMap(s => { const k = sendSite(s.text); return k ? [[s.rel, k]] : [] }))
-  const listed = { ...RECORDED, ...Object.fromEntries(Object.keys(EXEMPT_SEND).map(f => [f, found[f] ?? 'gone'])) }
-  assert.deepEqual(found, listed, 'a model provider request is sent from a file that is neither recorded nor exempt (or a listed file no longer sends one): wire it to lib/ops/model-credential.ts noteModelOutcome, or list it with the reason')
+test('every file that touches a model vendor (an import, a client, a provider host) records the answer, or is exempt with a reason', () => {
+  const found = SOURCES.filter(s => touches(s.text).length).map(s => s.rel).sort()
+  assert.deepEqual(found, [...Object.keys(RECORDED), ...Object.keys(EXEMPT_SEND)].sort(), 'a file imports a model vendor\'s package or names a provider host and is neither recorded nor exempt (or a listed file no longer does): wire it to lib/ops/model-credential.ts noteModelOutcome, or list it with the reason')
   for (const [rel, kind] of Object.entries(RECORDED)) {
-    const c = code(SOURCES.find(s => s.rel === rel)!.text)
-    if (kind === 'client') {
-      const made = c.match(CLIENT) ?? []
-      const wired = c.match(/new\s+\w+\s*\(\s*\{[^}]*\bfetch:\s*retryingProviderFetch\(/g) ?? []
-      assert.equal(wired.length, made.length, `${rel}: every vendor client must be built with fetch: retryingProviderFetch(...)`)
-    } else {
+    const text = SOURCES.find(s => s.rel === rel)!.text, c = code(text)
+    if (kind === 'client') assert.deepEqual(clientProblems(text), [], rel)
+    else {
+      assert.deepEqual(touches(text), ['host'], `${rel}: sends the request itself, so it must not also bring in a vendor client`)
       assert.match(c, /\bnoteModelOutcome\(/, `${rel}: must hand the answer to noteModelOutcome`)
       assert.match(c, /\breadProviderOutcome\(/, `${rel}: must read the answer with readProviderOutcome (the one classifier)`)
     }
   }
-  for (const reason of Object.values(EXEMPT_SEND)) assert.ok(reason.length > 40, 'an exemption states its reason')
+  // an exempt file states why, and brings in no vendor package (an exemption is for an address, not for a client)
+  for (const [rel, reason] of Object.entries(EXEMPT_SEND)) {
+    assert.ok(reason.length > 40, 'an exemption states its reason')
+    assert.deepEqual(touches(SOURCES.find(s => s.rel === rel)!.text), ['host'], `${rel}: exempt for the address it names only`)
+  }
   // the transport the clients use does record
   const transport = code(SOURCES.find(s => s.rel === 'lib/llm/provider-retry.ts')!.text)
   assert.match(transport, /export function retryingProviderFetch[\s\S]*\bnoteModelOutcome\(await readProviderOutcome\(/)
 })
 
-test('the check is not vacuous: a new client, a new address and an unwired client are each caught', () => {
-  assert.equal(sendSite("const c = new Anthropic({ apiKey })"), 'client')
-  assert.equal(sendSite("await fetch('https://api.openai.com/v1/responses', { method: 'POST' })"), 'address')
-  assert.equal(sendSite("const u = `https://api.anthropic.com/v1/messages`"), 'address')
-  assert.equal(sendSite("// see https://api.anthropic.com/v1/messages\nconst hosts = { 'api.anthropic.com': 1 }"), null)
-  const unwired = "const client = new Anthropic({ apiKey: k, maxRetries: 0 })"
-  assert.equal((unwired.match(/new\s+\w+\s*\(\s*\{[^}]*\bfetch:\s*retryingProviderFetch\(/g) ?? []).length, 0)
+test('the check is not vacuous: every way of reaching a vendor found in review is caught', () => {
+  const caught: Record<string, string> = {
+    'a client': "const c = new Anthropic({ apiKey })",
+    'an aliased default import': "import Claude from '@anthropic-ai/sdk'\nconst c = new Claude({ apiKey })",
+    'a renamed named import': "import { Anthropic as A } from '@anthropic-ai/sdk'\nconst c = new A({ apiKey })",
+    'a namespace import': "import * as sdk from 'openai'\nconst c = new sdk.default({ apiKey })",
+    'a dynamic import': "const { default: SDK } = await import('@anthropic-ai/sdk')\nconst c = new SDK({ apiKey })",
+    'a dynamic import, template quotes': "const m = await import(`@anthropic-ai/sdk`)",
+    'require': "const SDK = require('@anthropic-ai/sdk')",
+    'a subpath': "import { Messages } from '@anthropic-ai/sdk/resources/messages'",
+    'a side-effect import': "import 'openai/shims/node'",
+    'a provider factory': "import { createAnthropic } from '@ai-sdk/anthropic'\nconst model = createAnthropic({ apiKey })('claude-sonnet-4-5')",
+    'the ai package': "import { generateText } from 'ai'",
+    'a type-only import': "import type Anthropic from '@anthropic-ai/sdk'",
+    'another vendor': "import { GoogleGenAI } from '@google/genai'",
+    'an address': "await fetch('https://api.openai.com/v1/responses', { method: 'POST' })",
+    'an address in a template': "const u = `https://api.anthropic.com/v1/messages`",
+    'an address built from a variable': "const HOST = 'api.anthropic.com'\nawait fetch('https://' + HOST + '/v1/messages')",
+    'an address built from parts': "const u = new URL('/v1/messages', `https://${['api', 'anthropic', 'com'].join('.')}`)\nconst h = { host: 'api.anthropic.com' }",
+    'a host in a table': "const hosts = { 'api.anthropic.com': 1 }",
+  }
+  for (const [name, src] of Object.entries(caught)) assert.notDeepEqual(touches(src), [], name)
+  // not a vendor: a comment, a look-alike package, the word in prose
+  for (const src of ["// see https://api.anthropic.com/v1/messages\nconst x = 1", "import { x } from 'ai-utils'", "import y from './openai'", "const said = 'we use ai'", "import z from '../lib/llm/anthropic.ts'"]) assert.deepEqual(touches(src), [], src)
+  // in a file listed as a recorded client, each of these is a failure
+  const good = "import Anthropic from '@anthropic-ai/sdk'\nconst client = new Anthropic({ apiKey: k, maxRetries: 0, fetch: retryingProviderFetch(f) })"
+  assert.deepEqual(clientProblems(good), [])
+  assert.deepEqual(clientProblems("import type Anthropic from '@anthropic-ai/sdk'\n" + good), [])
+  for (const bad of [
+    "import Anthropic from '@anthropic-ai/sdk'\nconst client = new Anthropic({ apiKey: k, maxRetries: 0 })",
+    "import Claude from '@anthropic-ai/sdk'\nconst client = new Claude({ apiKey: k })",
+    good + "\nconst { default: SDK } = await import('@anthropic-ai/sdk')\nconst other = new SDK({ apiKey: k })",
+    good + "\nimport { createAnthropic } from '@ai-sdk/anthropic'\nconst m = createAnthropic({ apiKey: k })",
+    good + "\nimport OpenAI from 'openai'\nconst o = new OpenAI({ apiKey: k })",
+    "import Anthropic, { AnthropicBedrock } from '@anthropic-ai/sdk'\nconst client = new Anthropic({ fetch: retryingProviderFetch(f) })",
+  ]) assert.notDeepEqual(clientProblems(bad), [], bad)
 })
 
 // ---- 2. where the operator's key is taken ----
