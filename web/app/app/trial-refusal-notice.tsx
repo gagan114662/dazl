@@ -60,11 +60,11 @@ export default function TrialRefusalNotice({ reason, text, billing = false, plan
     setNote(typeof j.error === 'string' ? j.error : 'That password did not work. Try again.')
   }
   return (
-    <div className="rounded-lg border border-black/40 bg-[#f4f4f4] px-4 py-3 text-sm text-[#111]" data-testid="trial-refusal-notice">
+    <div className="rounded-dazl-notice border border-dazl-notice-line bg-dazl-notice px-4 py-3 text-sm text-dazl-ink" data-testid="trial-refusal-notice">
       {/* text replaces only the lead sentence: the confirm-email / password steps after it still show */}
       <p role="alert">{text ? n.text.replace(TRIAL_REFUSAL_COPY.google_required.text, text) : n.text}</p>
       {/* #1319: which Google account to pick, before the round trip (the link needs this account's mailbox) */}
-      {n.actions.some(a => a.kind === 'link_google') && account && account !== ACCOUNT_LOAD_FAILED && googleAccountHint(account.email) && <p className="mt-1 text-[#555]" data-testid="google-account-hint">{googleAccountHint(account.email)}</p>}
+      {n.actions.some(a => a.kind === 'link_google') && account && account !== ACCOUNT_LOAD_FAILED && googleAccountHint(account.email) && <p className="mt-1 text-dazl-muted" data-testid="google-account-hint">{googleAccountHint(account.email)}</p>}
       {n.actions.length > 0 && <div className="mt-3 flex flex-wrap items-center gap-2">
         {n.actions.map(a => a.kind === 'reauth'
             ? <form key={a.kind} method="post" onSubmit={e => void reauth(e)} className="flex flex-wrap items-center gap-2">
@@ -74,7 +74,7 @@ export default function TrialRefusalNotice({ reason, text, billing = false, plan
             </form>
             : <a key={a.kind} href={a.href} className={a.kind === 'link_google' ? 'btn-primary btn-sm' : 'btn-ghost btn-sm'}>{a.label}</a>)}
       </div>}
-      {note && <p className="mt-2 text-[#555]" role="status">{note}</p>}
+      {note && <p className="mt-2 text-dazl-muted" role="status">{note}</p>}
       <PlanInterestBox show={offersPlanInterest(n.text, billing)} state={planInterest} reason={reason} onChange={onPlanInterest} />
     </div>
   )

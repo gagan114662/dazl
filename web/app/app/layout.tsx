@@ -37,11 +37,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       {/* #534: md:hidden keeps the invisible checkbox out of the desktop Tab order; its focus ring shows on the Menu label (globals.css) */}
       <input id={NAV_TOGGLE_ID} type="checkbox" className="peer sr-only md:hidden" aria-label="Menu" />
       <header className="md:hidden flex items-center justify-between border-b border-[var(--line)] bg-[var(--canvas)] px-4 py-2 shrink-0">
-        <Link href="/app" className="inline-flex items-center justify-center min-h-11 min-w-11 text-lg font-bold tracking-tight">dazl<span className="text-[var(--pink)]">.</span></Link>
+        <Link href="/app" className="inline-flex items-center justify-center min-h-11 min-w-11 text-lg font-extrabold tracking-[-0.085em]">dazl<span className="text-[var(--pink)]">.</span></Link>
         <label htmlFor={NAV_TOGGLE_ID} className="cursor-pointer inline-flex items-center min-h-11 text-sm font-semibold border border-[var(--line-2)] rounded-full px-4">Menu</label>
       </header>
       <aside className="hidden peer-checked:flex md:flex md:w-60 shrink-0 max-md:flex-1 max-md:min-h-0 max-md:overflow-y-auto border-b md:border-b-0 md:border-r border-[var(--line)] bg-[var(--canvas)] flex-col py-4 md:py-6 px-3 md:overflow-auto">
-        <Link href="/app" className="hidden md:block text-xl font-bold tracking-tight mb-6 px-3">dazl<span className="text-[var(--pink)]">.</span></Link>
+        <Link href="/app" className="hidden md:block text-xl font-extrabold tracking-[-0.085em] mb-6 px-3">dazl<span className="text-[var(--pink)]">.</span></Link>
         <Suspense fallback={null}><Nav /></Suspense>
         <div className="hidden md:block flex-1" />
         <form action="/api/auth/signout" method="POST" className="mt-4"><button className="flex items-center gap-2.5 text-sm text-[var(--ink-3)] hover:text-[var(--ink)] px-3 py-2 max-md:min-h-11 transition"><Icon name="signout" className="w-[18px] h-[18px]" />Sign out</button></form>
