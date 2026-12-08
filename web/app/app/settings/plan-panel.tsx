@@ -4,8 +4,10 @@ import { panelError } from './panel-error'
 import { trialSummary, unlimitedTrialDailyCap, type TrialBlock } from '@/lib/trial-copy'
 import { usageLine } from '@/lib/plan-usage-copy'
 import { BILLING_BETA_TEXT } from '@/lib/beta'
+import { offersPlanInterest, planInterestState } from '@/lib/plan-interest-copy'
+import PlanInterestBox from '../plan-interest-box'
 
-type Usage = { finished_searches?: number; plan: string; scans_used: number; scan_limit: number | null; billing_status: string | null; trial: TrialBlock | null }
+type Usage = { finished_searches?: number; plan: string; scans_used: number; scan_limit: number | null; billing_status: string | null; trial: TrialBlock | null; plan_interest?: boolean; plan_interest_email?: string }
 
 // What the subscription's Stripe status means for the user (lib/billing/stripe.ts statusEffect decides the plan; this
 // only explains it). Statuses not listed need no note.
@@ -74,7 +76,11 @@ export default function PlanPanel({ billingAvailable = false }: { billingAvailab
       {(!u.trial || u.plan === 'pro') && <p className="text-[#555] text-sm mb-4" data-testid="plan-usage">{usageLine({ ...u, trial: null })}</p>}
       {/* The trial line follows the server's reason (lib/trial-copy.ts), the same words as Home and Plays: unavailable or throttled is never "used up". */}
       {u.trial && (() => { const t = trialSummary(u.trial, billingAvailable); return (
-        <p className="text-[#555] text-sm mb-4" data-testid="trial-status" data-state={t.state}>{t.text}</p>
+        <>
+          <p className="text-[#555] text-sm mb-4" data-testid="trial-status" data-state={t.state}>{t.text}</p>
+          {/* GetFoolish/dazl-qa#2 (owner decision 2026-12-08): no plan to buy yet, so the person can ask to be told when there is */}
+          <div className="mb-4 empty:hidden"><PlanInterestBox show={offersPlanInterest(t.text, billingAvailable)} state={planInterestState(u)} reason={u.trial.blocked} onChange={next => setU(x => x ? { ...x, plan_interest: next.registered, plan_interest_email: next.email } : x)} /></div>
+        </>
       ) })()}
       {trialDailyCap && <p className="text-[#555] text-sm mb-4" data-testid="trial-daily-cap">{trialDailyCap}</p>}
       {u.plan === 'pro'

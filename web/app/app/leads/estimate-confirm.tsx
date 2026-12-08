@@ -1,13 +1,14 @@
 'use client'
 import { capLine, customerView, estimatePayerLine, searchAllowanceLine, type RunEstimate } from '@/lib/scan/price-estimate-view'
 import TrialRefusalNotice from '../trial-refusal-notice'
+import type { PlanInterestState } from '@/lib/plan-interest-copy'
 
 const usd = (n: number) => `$${n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`
 const range = (r: { min: number; max: number }) => r.min === r.max ? usd(r.min) : `${usd(r.min)} - ${usd(r.max)}`
 
 // The menu shown BEFORE a scan that can spend money: each provider/source with its unit price, the projected total as a range
 // with its assumptions, and the user's confirmation. A blocked estimate has no Run button, only what to change.
-export default function EstimateConfirm({ est, busy, onConfirm, onCancel, query = '', billing = false }: { est: RunEstimate; busy: boolean; onConfirm: () => void; onCancel: () => void; query?: string; billing?: boolean }) {
+export default function EstimateConfirm({ est, busy, onConfirm, onCancel, query = '', billing = false, planInterest = null, onPlanInterest }: { est: RunEstimate; busy: boolean; onConfirm: () => void; onCancel: () => void; query?: string; billing?: boolean; planInterest?: PlanInterestState | null; onPlanInterest?: (next: PlanInterestState) => void }) {
   const v = est.verdict
   // #1728: beside a trial refusal, money lines contradict the block ("$0.75 left" next to "your
   // trial is refused"). On a refusal the panel shows only the refusal and what to do next.
@@ -42,7 +43,7 @@ export default function EstimateConfirm({ est, busy, onConfirm, onCancel, query 
       {!trialRefused && capLine(est.cap, view.capped_total) && <p className="mt-2 text-xs" data-testid="estimate-cap">{capLine(est.cap, view.capped_total)}</p>}
       {/* #1095: a free-trial block says why in words and offers the way forward (Link Google for a password account) */}
       {!v.ok && v.reason === 'trial_unavailable' && v.trial_refusal
-        ? <div className="mt-2" data-testid="estimate-verdict" data-trial-refusal={v.trial_refusal}><TrialRefusalNotice reason={v.trial_refusal} query={query} billing={billing} /></div>
+        ? <div className="mt-2" data-testid="estimate-verdict" data-trial-refusal={v.trial_refusal}><TrialRefusalNotice reason={v.trial_refusal} query={query} billing={billing} planInterest={planInterest} onPlanInterest={onPlanInterest} /></div>
         : <p className={`mt-2 ${v.ok ? '' : 'text-red-700 font-medium'}`} role={v.ok ? 'status' : 'alert'} data-testid="estimate-verdict">{v.message}</p>}
       {v.warning && <p className="mt-1 text-xs" data-testid="estimate-warning">{v.warning}</p>}
       {!v.ok && !(v.reason === 'trial_unavailable' && v.trial_refusal) && <ul className="list-disc ml-5 mt-1 text-xs" data-testid="estimate-change">{v.change.map(c => <li key={c}>{c}</li>)}</ul>}

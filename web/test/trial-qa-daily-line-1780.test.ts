@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import * as trialCopy from '../lib/trial-copy.ts'
 import { usageLine } from '../lib/plan-usage-copy.ts'
+import * as planInterestCopy from '../lib/plan-interest-copy.ts'
 
 const require = createRequire(import.meta.url)
 const source = readFileSync(new URL('../app/app/settings/plan-panel.tsx', import.meta.url), 'utf8')
@@ -27,6 +28,9 @@ function renderPlan(trial: trialCopy.TrialBlock | null) {
       if (id === '@/lib/plan-usage-copy') return { usageLine }
       if (id === '@/lib/beta') return { BILLING_BETA_TEXT: '' }
       if (id === './panel-error') return {}
+      // the "Tell me when plans open" box (GetFoolish/dazl-qa#2) is rendered by test/plan-interest-render.test.ts; here it is left out
+      if (id === '@/lib/plan-interest-copy') return planInterestCopy
+      if (id === '../plan-interest-box') return { __esModule: true, default: () => null }
       return require(id)
     },
   })

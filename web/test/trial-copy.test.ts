@@ -59,7 +59,7 @@ test('the Leads page refusal for a trial scan is plain words, the same as the re
     assert.doesNotMatch(c, /trial_unavailable|_cap|domain_used|google_required|undefined/)
     // #1704: no key step (BYOK is being removed, #1703), and the same sentence Home's refusal notice shows
     assert.doesNotMatch(c, /AI key/)
-    // GetFoolish/dazl-qa#2: a refusal nothing can change is followed by the "no other way yet" sentence
+    // GetFoolish/dazl-qa#2: a refusal nothing can change is followed by the final sentence (noOtherWay: with billing off, "no paid plan can be bought yet: leave your email")
     const base = typeof r === 'string' && r in TRIAL_REFUSAL_COPY ? TRIAL_REFUSAL_COPY[r as keyof typeof TRIAL_REFUSAL_COPY].text : "Free searches can't run right now."
     assert.equal(c, ['attempts_cap', 'domain_used'].includes(String(r)) ? `${base} ${noOtherWay()}` : base)
   }
