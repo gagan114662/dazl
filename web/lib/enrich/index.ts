@@ -628,7 +628,7 @@ export async function retryHeldEnrichment(db: Database.Database, tenantId: strin
     // Revalidate attribution next to the release under one snapshot, not a stale UI/earlier selection.
     const current = heldEnrichments(db, tenantId).find(row => row.leadId === leadId && row.provider === h.provider && row.step === h.step && row.lookup === h.lookup)
     return !!current && releaseHeldClaim(db, { tenantId, connector: h.provider === 'apollo' ? ENRICH_APOLLO : ENRICH_PDL, jobId: h.jobId, lookup: h.lookup }, disclosure)
-  })()
+  }).immediate()
   if (!released) return { status: 'nothing_held' }
   // The re-run draws on the scan's own hard spend cap (lib/scan/spend-cap.ts), as the scan's first pass did.
   // A refusal by that cap sends nothing: the lookup stays held (keepUnsentHeld) and the owner is told it was refused, never "retried".
