@@ -72,6 +72,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'internal/tick', method: 'POST', auth: 'public', note: 'shared secret, timing-safe compare' },
   { path: 'internal/tinyfish-today', method: 'GET', auth: 'public', note: 'shared secret (as internal/tick), timing-safe compare; per-tenant unit counts, never a tenant id' },
   { path: 'internal/spend-caps', method: 'GET', auth: 'public', note: 'shared secret (as internal/tick), timing-safe compare; #846/#847 spend caps from the environment, simulated in a throwaway in-memory store: no tenant data read, no write, no model call' },
+  { path: 'internal/plan-interest', method: 'GET', auth: 'public', note: 'shared secret (as internal/tick), timing-safe compare; GetFoolish/dazl-qa#2 operator read of who asked to hear when plans open: address, reason and time, never an account or workspace id' },
   { path: 'internal/usable-check', method: 'GET', auth: 'public', note: 'shared secret (as internal/tick), timing-safe compare; #1176 one run\'s usable-lead count (funnel) and proof-preview status: counts and a status only, never a company, contact or URL; no write, no model call' },
   { path: 'leads/[lead]/confirm', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/confirm', method: 'DELETE', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-runtime.mts' }, role: 'operate' },
@@ -111,6 +112,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'monitors/[id]', method: 'PATCH', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-runtime.mts' }, role: 'operate' },
   { path: 'monitors/[id]', method: 'DELETE', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-runtime.mts' }, role: 'operate' },
   { path: 'monitors', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-reads-runtime.mts' }, role: 'read' },
+  { path: 'plan-interest', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'read' }, // GetFoolish/dazl-qa#2: the caller's own account and address from the session; nothing in the body names an account (also helpers/plan-interest-route-runtime.mts)
   { path: 'plays', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/plays-one-source-1471-runtime.mts' }, role: 'read' },
   { path: 'plays/[kind]/[id]/runs', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-runtime.mts' }, role: 'read' },
   { path: 'plays/[kind]/[id]/new', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-runtime.mts' }, role: 'read' },

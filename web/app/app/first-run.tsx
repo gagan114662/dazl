@@ -2,6 +2,8 @@
 import { OptionalRegistryNote } from './optional-registry-note'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import TrialRefusalNotice, { savePendingSearch, takeGoogleLinkResult, takePendingSearch } from './trial-refusal-notice'
+import PlanInterestBox from './plan-interest-box'
+import { offersPlanInterest, planInterestState } from '@/lib/plan-interest-copy'
 import { useRouter } from 'next/navigation'
 import { doneNotice, type DoneNotice } from '@/lib/scan/done-notice'
 import { ScanDoneNotice } from './leads/scan-done-notice'
@@ -35,7 +37,7 @@ const CLAUDE_SEARCH_POLICY = 'anthropic_estimated_v1'
 
 
 type Step = 'site' | 'building' | 'ready' | 'review' | 'brain' | 'ask'
-interface Usage { has_key: boolean; trial: TrialBlock | null; billing_available?: boolean }
+interface Usage { has_key: boolean; trial: TrialBlock | null; billing_available?: boolean; plan_interest?: boolean; plan_interest_email?: string }
 
 // Lists are separated by semicolons, as in Home's profile editor (lib/journey.ts), so an item that contains a comma
 // ("London, UK", "Head of Sales, EMEA") stays one item from the read to the scan.
@@ -227,6 +229,10 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
   const hasKey = !!usage?.has_key
   // GetFoolish/dazl-qa#2: whether a plan can be bought (GET /api/usage); false until known
   const billing = usage?.billing_available === true
+  // GetFoolish/dazl-qa#2 (owner decision 2026-12-08): whether this account already asked to be told when plans open, and the
+  // address the box names, from the same usage read; a press marks it here so every box on the page confirms
+  const planInterest = planInterestState(usage)
+  const savedPlanInterest = (email: string) => setUsage(u => u ? { ...u, plan_interest: true, plan_interest_email: email } : u)
   const trialLeft = !hasKey && usage?.trial?.funded ? usage.trial.remaining : 0
   // Keyless with no trial searches: no path on the ready step may promise or start a search this account cannot run.
   const noPool = !hasKey && usage !== null && trialLeft === 0
@@ -455,8 +461,9 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
               <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-[var(--ink)]">What&apos;s your website?</h1>
               <p className="text-[var(--ink-2)] mt-3">dazl learns your business from it and finds your first leads.</p>
               {error && <p className="text-sm mt-4 text-[var(--pink)]" role="alert">{error}</p>}
+              <PlanInterestBox show={offersPlanInterest(error, billing)} state={planInterest} reason="account_cap" onSaved={savedPlanInterest} />
               {linkNote && <p className={`text-sm mt-4 ${linkNote.ok ? 'text-[var(--ink)]' : 'text-[var(--pink)]'}`} role="status" data-testid="google-link-note">{linkNote.text} <button type="button" className="underline ml-1" data-testid="google-link-note-dismiss" onClick={() => setLinkNote(null)}>Dismiss</button></p>}
-              {linkNote && trialRefused && <div className="mt-4 text-left" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} step="site" billing={billing} text="Link Google to this account to read your site free (no card)." /></div>}
+              {linkNote && trialRefused && <div className="mt-4 text-left" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} step="site" billing={billing} planInterest={planInterest} onPlanInterest={savedPlanInterest} text="Link Google to this account to read your site free (no card)." /></div>}
               <form onSubmit={readSite} className="mt-7 flex gap-2 rounded-2xl bg-white border border-[var(--line-2)] p-2 shadow-[0_12px_30px_-18px_rgba(42,10,36,.35)]">
                 <input className="flex-1 min-w-0 bg-transparent px-3 text-lg outline-none" aria-label="Your website" placeholder="yourcompany.com" maxLength={200} value={website} onChange={e => setWebsite(e.target.value)} />
                 <button className="btn-primary btn-lg" disabled={busy || website.trim().length < 4}>{busy ? 'Reading your site...' : 'Read my site'}</button>
@@ -485,11 +492,13 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
                 {first?.status === 'done' && first.note && <div className="mt-4 max-w-xl mx-auto"><ScanDoneNotice notice={first.note} /></div>}
               </div>
               {error && <p className="text-sm mt-4 text-center text-[var(--pink)]" role="alert">{error}</p>}
+              <div className="max-w-xl mx-auto"><PlanInterestBox show={offersPlanInterest(error, billing)} state={planInterest} reason="account_cap" onSaved={savedPlanInterest} /></div>
               {linkNote && <p className={`text-sm mt-4 text-center ${linkNote.ok ? 'text-[var(--ink)]' : 'text-[var(--pink)]'}`} role="status" data-testid="google-link-note">{linkNote.text}{linkNote.ok && ask.trim() ? ' Your search is ready: run it.' : ''} <button type="button" className="underline ml-1" data-testid="google-link-note-dismiss" onClick={() => setLinkNote(null)}>Dismiss</button></p>}
-              {trialRefused && <div className="mt-4 max-w-xl mx-auto" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} step="ready" billing={billing} /></div>}
+              {trialRefused && <div className="mt-4 max-w-xl mx-auto" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} step="ready" billing={billing} planInterest={planInterest} onPlanInterest={savedPlanInterest} /></div>}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mt-9">
                 <section className="onb-card p-5 sm:p-8 flex flex-col min-w-0" data-testid="ready-plan">
                   <h2 className="text-xl font-bold tracking-tight">{trialLeft > 0 && usage?.trial ? trialCountText(usage.trial) : hasKey ? 'Search allowance' : usage?.trial ? trialSummary(usage.trial, billing).text : 'Search availability'}</h2>
+                  <PlanInterestBox show={!!usage?.trial && trialLeft === 0 && !hasKey && offersPlanInterest(trialSummary(usage.trial, billing).text, billing)} state={planInterest} reason={usage?.trial?.blocked} onSaved={savedPlanInterest} />
                   <ul className="mt-5 space-y-3 text-[15px]">
                     {['Finds companies with a dated, public reason to buy', 'Every lead links to the page it came from', 'Leads that fail a check are held for your review', 'Emails go from your own Gmail; autopilot is off unless you turn it on'].map(t => <li key={t} className="flex gap-3"><span className="mt-0.5 inline-flex w-5 h-5 shrink-0 rounded-full bg-[var(--mint-bg)] items-center justify-center"><Icon name="check" className="w-3 h-3 text-[var(--live)]" /></span>{t}</li>)}
                   </ul>
@@ -629,8 +638,9 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
     <div className="max-w-2xl">
       <ol className="flex flex-wrap gap-x-6 gap-y-2 text-sm mb-6" aria-label="Setup steps">{dot('site', 1, 'Your website')}{dot('brain', 2, 'What you sell')}{dot('ask', 3, 'Who to find')}</ol>
       {error && <p className="text-sm text-[#111] border-l-2 border-[#111] pl-3 mb-4" role="alert">{error}</p>}
+      <div className="mb-4 empty:hidden"><PlanInterestBox show={offersPlanInterest(error, billing)} state={planInterest} reason="account_cap" onSaved={savedPlanInterest} /></div>
       {linkNote && <p className="text-sm text-[#111] border-l-2 border-[#111] pl-3 mb-4" role="status" data-testid="google-link-note">{linkNote.text}{linkNote.ok && ask.trim() ? ' Your search is ready: run it.' : ''} <button type="button" className="underline ml-1" data-testid="google-link-note-dismiss" onClick={() => setLinkNote(null)}>Dismiss</button></p>}
-      {trialRefused && <div className="mb-4" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} step="ask" billing={billing} /></div>}
+      {trialRefused && <div className="mb-4" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} step="ask" billing={billing} planInterest={planInterest} onPlanInterest={savedPlanInterest} /></div>}
 
       {step === 'brain' && <form onSubmit={saveBrain} className="card p-6 flex flex-col gap-3 text-sm">
         <h2 className="text-xl font-semibold">{freeRead ? `We read ${freeRead.site} - here is what the page itself says` : manual ? 'Tell us what you sell and who buys it' : 'Here\'s what we think you sell and who buys it'}</h2>
@@ -641,7 +651,7 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
             : <ul className="flex flex-col gap-2">{freeRead.facts.map((fact, i) => <li key={i}><span className="text-xs uppercase tracking-wide text-[#666]">{fact.kind === 'title' ? 'Page title' : 'Page description'}</span><br />{fact.text} <a className="underline text-xs" href={fact.source} target="_blank" rel="noreferrer">source</a></li>)}</ul>}
         </div>}
         {/* #1095: a password account is told how to link Google (the free read's guard), never "sign in with Google" */}
-        {freeRead && !hasKey && freeRead.trial === 'google_required' && <div className="mb-1" data-testid="site-read-trial-refusal"><TrialRefusalNotice reason="google_required" query="" step="site" billing={billing} text="Link Google to this account to read your site free (no card)." /></div>}
+        {freeRead && !hasKey && freeRead.trial === 'google_required' && <div className="mb-1" data-testid="site-read-trial-refusal"><TrialRefusalNotice reason="google_required" query="" step="site" billing={billing} planInterest={planInterest} onPlanInterest={savedPlanInterest} text="Link Google to this account to read your site free (no card)." /></div>}
         {freeRead && !hasKey && <p data-testid="site-read-reason">{siteReadReason(freeRead.trial ?? null)}</p>}
         {asResearchBlock(research) && <ResearchReview research={asResearchBlock(research)!} onChange={r => setResearch(r)} onAdd={(f, t) => { const set = { who: setWho, industries: setIndustries, sizes: setSizes, where: setWhere, exclude: setExclude }[f]; set(prev => prev ? `${prev}; ${t}` : t) }} onRemove={(f, t) => { const set = { who: setWho, industries: setIndustries, sizes: setSizes, where: setWhere, exclude: setExclude }[f]; const target = t.replace(/\s+/g, ' ').trim().toLowerCase(); set(prev => prev.split(';').map(x => x.trim()).filter(x => x && x.replace(/\s+/g, ' ').toLowerCase() !== target).join('; ')) }} onOfferPick={n => setSells(n)} />}
         <label className="flex flex-col gap-1">Business name <span className="text-xs text-[#666]">used in your email drafts</span><input className="field" maxLength={150} value={bizName} onChange={e => setBizName(e.target.value)} /></label>

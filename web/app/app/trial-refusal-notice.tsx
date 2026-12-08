@@ -2,6 +2,9 @@
 import { useEffect, useState } from 'react'
 import { trialRefusalNotice, noticeAccount, TRIAL_REFUSAL_COPY, ACCOUNT_LOAD_FAILED, type NoticeAccount } from '@/lib/trial-copy'
 import { googleAccountHint, GOOGLE_LINK_RESULT_COOKIE, readGoogleLinkResult } from '@/lib/google-link'
+import { offersPlanInterest, type PlanInterestState } from '@/lib/plan-interest-copy'
+// the @/ path (not ./): the render tests' loader resolves only @/ imports to .tsx files (test/helpers/app-tsx-loader.mjs)
+import PlanInterestBox from '@/app/app/plan-interest-box'
 
 // #1095: a refused free-trial scan, in words, with the way forward (never the raw code). Google-required on a password
 // account links Google to THIS account and comes back to this page with the same search ready to run.
@@ -46,7 +49,10 @@ async function loadAccount(): Promise<Account | typeof ACCOUNT_LOAD_FAILED> {
 }
 
 // billing: GET /api/usage's billing_available, from the page (false until it loads: nothing is offered for sale unseen).
-export default function TrialRefusalNotice({ reason, query, step, text, billing = false }: { reason: unknown; query: string; step?: string; text?: string; billing?: boolean }) {
+// planInterest / onPlanInterest (GetFoolish/dazl-qa#2, owner decision 2026-12-08): the page's plan-interest state from the
+// same usage read, and its setter; a refusal nothing can change, while no plan can be bought, carries the "Tell me when
+// plans open" box under its words.
+export default function TrialRefusalNotice({ reason, query, step, text, billing = false, planInterest = null, onPlanInterest }: { reason: unknown; query: string; step?: string; text?: string; billing?: boolean; planInterest?: PlanInterestState | null; onPlanInterest?: (email: string) => void }) {
   const [account, setAccount] = useState<Account | typeof ACCOUNT_LOAD_FAILED | null>(null)
   const [here, setHere] = useState('/app')
   const [note, setNote] = useState('')
@@ -84,6 +90,7 @@ export default function TrialRefusalNotice({ reason, query, step, text, billing 
             : <a key={a.kind} href={a.href} onClick={() => { if (a.kind === 'link_google') savePendingSearch(query, step) }} className={a.kind === 'link_google' ? 'btn-primary btn-sm' : 'btn-ghost btn-sm'}>{a.label}</a>)}
       </div>}
       {note && <p className="mt-2 text-[#555]" role="status">{note}</p>}
+      <PlanInterestBox show={offersPlanInterest(n.text, billing)} state={planInterest} reason={reason} onSaved={onPlanInterest} />
     </div>
   )
 }
