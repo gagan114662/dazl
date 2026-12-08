@@ -35,6 +35,8 @@ export default function PlaysClient() {
   const [ran, setRan] = useState<Record<string, { ok: boolean; text: string }>>({})
   // #1704: the account's free searches (GET /api/usage, null for an account on its own key), said as Settings and Home say them
   const [trial, setTrial] = useState<TrialBlock | null>(null)
+  // GetFoolish/dazl-qa#2: whether a plan can be bought (GET /api/usage billing_available); false until known
+  const [billing, setBilling] = useState(false)
   async function toggleRuns(p: SavedPlay) {
     const k = keyOf(p)
     if (k in runs) { setRuns(r => { const rest = { ...r }; delete rest[k]; return rest }); return }
@@ -68,6 +70,7 @@ export default function PlaysClient() {
     const usage = await fetch('/api/usage').then(r => r.ok ? r.json() : null).catch(() => null)
     if (alive.current && request === usageRequest.current && usage) {
       setTrial(usage.has_key ? null : (usage.trial ?? null) as TrialBlock | null)
+      setBilling(usage.billing_available === true)
     }
   }, [])
   const loadOnMount = useRef(load)
@@ -117,7 +120,7 @@ export default function PlaysClient() {
     setBusy(p.id); setRan(r => { const rest = { ...r }; delete rest[k]; return rest })
     const r = await fetch(`/api/plays/${p.kind}/${p.id}/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => null)
     const j = r ? await r.json().catch(() => null) as RunNowAnswer : null
-    setRan(x => ({ ...x, [k]: runNowMessage(r?.status ?? 0, j) }))
+    setRan(x => ({ ...x, [k]: runNowMessage(r?.status ?? 0, j, undefined, billing) }))
     setBusy(null)
     if (r?.status === 202 && j && 'job_id' in j && /^[0-9a-f]{24}$/.test(j.job_id)) {
       // the route already dispatched the scan; follow it so the page shows its new leads when it ends
@@ -147,7 +150,7 @@ export default function PlaysClient() {
         </div>
         <Link href="/app/leads" className="btn-primary btn-sm shrink-0" data-testid="new-play"><Icon name="plays" className="w-4 h-4" />New play</Link>
       </div>
-      {trial && <p className="text-sm mb-4 text-[var(--ink-2)]" data-testid="plays-trial">{trialSummary(trial).text}</p>}
+      {trial && <p className="text-sm mb-4 text-[var(--ink-2)]" data-testid="plays-trial">{trialSummary(trial, billing).text}</p>}
       {err && <p className="text-sm mb-4 text-[#a3173f]" role="alert" data-testid="plays-error">{err}</p>}
       {/* A list that did not load is never shown as "no plays". */}
       {answer === 'failed' ? <p className="text-sm mb-4" role="alert" data-testid="plays-unavailable">Could not load your plays. Refresh to retry.</p>

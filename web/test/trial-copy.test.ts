@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { trialCopy, trialRefusedCopy, TRIAL_REFUSAL_COPY, type TrialBlock } from '../lib/trial-copy.ts'
+import { noOtherWay, trialCopy, trialRefusedCopy, TRIAL_REFUSAL_COPY, type TrialBlock } from '../lib/trial-copy.ts'
 
 // The trial blocks GET /api/usage returns (#410), synthetic. cap 3 is TRIAL_SCANS_PER_ACCOUNT.
 const t = (o: Partial<TrialBlock>): TrialBlock => ({ funded: false, remaining: 0, cap: 3, blocked: null, ...o })
@@ -27,13 +27,13 @@ test('each reason has its own state and wording; only real account usage reads a
   // #1704: one noun, "free searches", on every page
   assert.deepEqual(row({ funded: true, remaining: 2 }), ['available', '2 free searches left.'])
   assert.deepEqual(row({ funded: true, remaining: 1 }), ['available', '1 free search left.'])
-  assert.deepEqual(row({ blocked: 'account_cap' }), ['exhausted', 'You have used all 3 free search attempts (a failed attempt that cost something counts; one that stopped after an interruption, or at its spending limit before finding any company, does not).'])
-  assert.deepEqual(row({ blocked: 'attempts_cap' }), ['exhausted', 'You have used all 3 free search attempts (a failed attempt that cost something counts; one that stopped after an interruption, or at its spending limit before finding any company, does not).'], 'attempts, not finished searches')
-  assert.deepEqual(row({ blocked: 'account_total_cap', remaining: 1 }), ['exhausted', "Your free searches' spending allowance is used up (website reads on the free trial count toward it). You have used 2 of 3 free search attempts."])
+  assert.deepEqual(row({ blocked: 'account_cap' }), ['exhausted', `You have used all 3 free search attempts (a failed attempt that cost something counts; one that stopped after an interruption, or at its spending limit before finding any company, does not). ${noOtherWay()}`])
+  assert.deepEqual(row({ blocked: 'attempts_cap' }), ['exhausted', `You have used all 3 free search attempts (a failed attempt that cost something counts; one that stopped after an interruption, or at its spending limit before finding any company, does not). ${noOtherWay()}`], 'attempts, not finished searches')
+  assert.deepEqual(row({ blocked: 'account_total_cap', remaining: 1 }), ['exhausted', `Your free searches' spending allowance is used up (website reads on the free trial count toward it). You have used 2 of 3 free search attempts. ${noOtherWay()}`])
   assert.deepEqual(row({ blocked: 'ip_throttle', remaining: 3 }), ['throttled', 'Too many free searches from your network today. Try again tomorrow. You have used 0 of 3 free search attempts.'])
   assert.deepEqual(row({ blocked: 'global_daily_cap', remaining: 2 }), ['throttled', "Today's free searches are fully booked. Try again tomorrow (it resets at midnight UTC). You have used 1 of 3 free search attempts."])
   assert.deepEqual(row({ blocked: 'google_required', remaining: 3 }), ['ineligible', 'Free searches need Google sign-in on this account. Link Google to this account to use them (no card).'])
-  assert.deepEqual(row({ blocked: 'domain_used', remaining: 3 }), ['ineligible', "Another account with your email domain already used the free searches."])
+  assert.deepEqual(row({ blocked: 'domain_used', remaining: 3 }), ['ineligible', `Another account with your email domain already used the free searches. ${noOtherWay()}`])
   assert.deepEqual(row({ blocked: 'something_new' }), ['unavailable', "Free searches can't run right now."])
   for (const b of ['not_configured', 'ip_throttle', 'global_daily_cap', 'google_required', 'domain_used', 'something_new']) {
     assert.doesNotMatch(trialCopy(t({ blocked: b, remaining: 3 })).text, /used up|used all/, `${b} is not usage`)
@@ -53,14 +53,16 @@ test('each reason has its own state and wording; only real account usage reads a
 })
 
 test('the Leads page refusal for a trial scan is plain words, the same as the refusal notice, never the raw id', () => {
-  assert.equal(trialRefusedCopy('account_total_cap'), "Your free searches' spending allowance is used up.")
+  assert.equal(trialRefusedCopy('account_total_cap'), `Your free searches' spending allowance is used up. ${noOtherWay()}`)
   for (const r of ['attempts_cap', 'global_daily_cap', 'domain_used', 'google_required', 'not_configured', undefined, 42]) {
     const c = trialRefusedCopy(r)
     assert.doesNotMatch(c, /trial_unavailable|_cap|domain_used|google_required|undefined/)
     // #1704: no key step (BYOK is being removed, #1703), and the same sentence Home's refusal notice shows
     assert.doesNotMatch(c, /AI key/)
-    assert.equal(c, typeof r === 'string' && r in TRIAL_REFUSAL_COPY ? TRIAL_REFUSAL_COPY[r as keyof typeof TRIAL_REFUSAL_COPY].text : "Free searches can't run right now.")
+    // GetFoolish/dazl-qa#2: a refusal nothing can change is followed by the "no other way yet" sentence
+    const base = typeof r === 'string' && r in TRIAL_REFUSAL_COPY ? TRIAL_REFUSAL_COPY[r as keyof typeof TRIAL_REFUSAL_COPY].text : "Free searches can't run right now."
+    assert.equal(c, ['attempts_cap', 'domain_used'].includes(String(r)) ? `${base} ${noOtherWay()}` : base)
   }
   // the count is never a hand-written number (it was `${3}`)
-  assert.equal(trialRefusedCopy('attempts_cap'), 'Your free searches are used up.')
+  assert.equal(trialRefusedCopy('attempts_cap'), `Your free searches are used up. ${noOtherWay()}`)
 })
