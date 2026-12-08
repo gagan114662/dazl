@@ -143,7 +143,7 @@ const DISCOVER_CUT_SHORT_WORDS: Record<string, string> = Object.assign(Object.cr
   engine_deadline: 'the search ran out of time and was stopped',
   engine_spend_limit: 'the search reached its spending limit and was stopped',
 })
-export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: string): { failed_sources: string[]; reject_reasons: Record<string, number> | null; search_hits: number | null; partial_sources: string[]; stop_refusal_reason: string | null; empty_reason?: string; stop_room?: { left_usd: number; needed_usd: number } } & SourceFindings {
+export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: string): { failed_sources: string[]; reject_reasons: Record<string, number> | null; search_hits: number | null; partial_sources: string[]; stop_refusal_reason: string | null; provider_refusal?: 'service' | 'own_key' | 'own_key_credit' | 'request'; empty_reason?: string; stop_room?: { left_usd: number; needed_usd: number } } & SourceFindings {
   const rep = (report && typeof report === 'object' ? report : {}) as { discover?: { stop?: string; searches?: number; returned?: number; shown?: number; cut_short?: unknown } | null; funnel?: { review_reasons?: Record<string, number>; drop_reasons?: Record<string, number> }; search?: { hits_unique_urls?: number | null; hits_raw?: number | null; ok?: number | null; attempted?: number | null } | null; stop?: { spend_refusal_reason?: string | null; room?: { left_usd?: unknown; needed_usd?: unknown } | null } | null }
   const partial = new Map(rows.map(r => [String(r.collector ?? ''), /^error_partial:(\d+)_of_(\d+)/.exec(String(r.status ?? ''))] as const))
   const failed = progressOf(rows, jobStatus).filter(p => p.status === 'failed').map(p => { const m = partial.get(p.source); return m ? `${p.source} (${m[1]} of ${m[2]} requests failed)` : p.note ? `${p.source} (${p.note})` : p.source })
@@ -167,6 +167,10 @@ export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: 
   if (cutShort.length) partial_sources.push(`search:claude_discover (${cutShort.join('; ')})`)
   // The stop block's exact refusal reason (null when not recorded): a legacy budget_stopped row must render neutrally.
   const stop_refusal_reason = rep.stop?.spend_refusal_reason ?? null
+  // GetFoolish/dazl-qa#48: what the person can do about a refusal the provider proved (runner.ts; the words are RefusalKind in
+  // lib/llm/provider-refusal.ts, repeated here because this file imports nothing). An unknown word in a saved report is ignored.
+  const pr = (rep.stop as { provider_refusal?: unknown } | null | undefined)?.provider_refusal
+  const provider_refusal = pr === 'service' || pr === 'own_key' || pr === 'own_key_credit' || pr === 'request' ? pr : null
   // #1435: a search that did not start because too little budget was left records what was left and the least a search needs.
   // Present only when recorded, so every other outcome's inputs are exactly what they were.
   const r = rep.stop?.room, amount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
@@ -183,6 +187,7 @@ export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: 
   if (searchedWithoutCandidates) findings.unknown_sources = findings.unknown_sources.filter(source => source !== discoverySource)
   return { failed_sources: failed, partial_sources, reject_reasons: Object.keys(reasons).length ? reasons : null, search_hits: hits, stop_refusal_reason,
     ...(stop_room ? { stop_room } : {}),
+    ...(provider_refusal ? { provider_refusal } : {}),
     ...(searchedWithoutCandidates ? { empty_reason: `Discovery ran ${searches} web ${searches === 1 ? 'search' : 'searches'} but returned no candidates. Try rewording the request with a clear buyer and one sign they need your service.` } : {}),
     ...findings }
 }

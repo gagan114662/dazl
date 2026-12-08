@@ -21,6 +21,13 @@ export async function recordedStopRefusalReason(db: Db, tenantId: string, job: {
   return (await readRunReport(db, tenantId, job.id) as { stop?: { spend_refusal_reason?: string | null } | null }[] | null)?.at(-1)?.stop?.spend_refusal_reason ?? null
 }
 
+// GetFoolish/dazl-qa#48: what the person can do about a refusal the provider proved, as the run recorded it in the stop block
+// (their key, our service, or the request itself). null when not recorded. Read-only and owner-scoped.
+export async function recordedProviderRefusal(db: Db, tenantId: string, job: { id: string; error: string | null }): Promise<string | null> {
+  if (job.error !== 'provider_rejected' && job.error !== 'key_rejected') return null
+  return outcomeInputs((await readRunReport(db, tenantId, job.id) as unknown[] | null)?.at(-1), [], 'failed').provider_refusal ?? null
+}
+
 // GetFoolish/dazl-qa#14: what made a FINISHED scan's result partial, as recorded (a source that answered in part, or a discovery run
 // that was cut short), in the same words the scan's own status read gives (lib/scan/status-read-service.ts: the current attempt's
 // report and source rows through outcomeInputs). The lists of past scans (Leads history, Campaigns, Home) are built from records that

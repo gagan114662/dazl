@@ -10,6 +10,7 @@ import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import { admitTrialScan, linkTrialReservation, trialAllowanceLeft, trialRefusal } from '../lib/billing/trial-budget.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
+import { readScanStatus } from '../lib/scan/status-read-service.ts'
 import { historyJobs } from '../lib/scan/history-jobs.ts'
 import { createQueryJob } from '../lib/scan/store.ts'
 import { recordTrialScan, trialStatus } from '../lib/scan/trial.ts'
@@ -25,7 +26,8 @@ const env = {
 const REQ = 'req_011CSHoEeqs5C35K2UUqR7Fy'
 // The provider's own words for an account out of credit.
 const CREDIT = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'
-const refusal = (status: number, type: string, message = CREDIT) => () => new Response(JSON.stringify({ type: 'error', error: { type, message }, request_id: REQ }),
+// The credit sentence belongs to the 400 (and a billing 402); the other refusals carry their own plain message.
+const refusal = (status: number, type: string, message = status === 400 || status === 402 ? CREDIT : 'The request was refused.') => () => new Response(JSON.stringify({ type: 'error', error: { type, message }, request_id: REQ }),
   { status, headers: { 'content-type': 'application/json', 'request-id': REQ } })
 
 type Answer = () => Response | Promise<Response>
@@ -90,8 +92,12 @@ for (const [status, type] of [[400, 'invalid_request_error'], [402, 'billing_err
     assert.ok(s.pools.every(v => v === 0), `nothing stays on the day or month windows: ${JSON.stringify(s.pools)}`)
     assert.equal(s.history_cost, 0)
     // what the customer reads
-    assert.equal(s.outcome.detail, 'The search service is temporarily unavailable. Nothing was used from your allowance. Try again in a few minutes.')
-    assert.equal(s.outcome.next?.text, 'Try again')
+    // review item 4: our account out of credit reads as service trouble (try again later); a request the provider will never
+    // accept (not found, too large, malformed) says to change the description, never "try again in a few minutes"
+    const credit = status === 400 || status === 402
+    assert.equal(s.outcome.detail, credit ? 'The search service is temporarily unavailable. Nothing was used from your allowance. Try again in a few minutes.'
+      : 'We could not run this search as written. Nothing was used from your allowance. Shorten or change the description and try again.')
+    assert.equal(s.outcome.next?.text, credit ? 'Try again' : 'Change the search')
     assert.ok(!INTERNAL.test(`${s.outcome.label} ${s.outcome.detail}`), `${s.outcome.label} | ${s.outcome.detail}`)
     // what the log carries: the status and the error type, with the scan's id; never the provider's message
     assert.deepEqual(r.events, [{ code: 'provider_rejected', job: r.events[0].job, attempt: 1, provider_error: 'rejected', provider_status: status, provider_error_type: type }])
@@ -157,6 +163,13 @@ test('#48 a search on the workspace\'s own key that the provider refused settles
       assert.equal(await runJob(raw, job, { master, discover: true, enrichImpl: null, fetchImpl: (async () => answer()) as typeof fetch }), 'failed')
       assert.equal((raw.prepare('SELECT error FROM scan_jobs WHERE id = ?').get(id) as { error: string }).error, error)
       assert.deepEqual((raw.prepare('SELECT actual_usd FROM scan_spend_calls WHERE scan_job_id = ?').all(id) as { actual_usd: number | null }[]).map(s => s.actual_usd), spend)
+      // review item 4: on the workspace's own key the words name the key and where to change it, in the search page's status and in the list
+      const db = sqliteDb(raw), shown = (await readScanStatus(db, 'T', id))?.outcome as { detail?: string; next: { href: string } | null; refusal?: string }
+      const listed = scanOutcome((await historyJobs(db, 'T')).find(row => row.id === id) as never)
+      if (error === 'provider_rejected') {
+        assert.equal(shown.detail, 'The account behind your saved Claude key is out of credit, so this search did not run. Add credit to that account or change the key in Settings, then search again.')
+        assert.deepEqual([shown.next?.href, shown.refusal, listed.detail], ['/app/settings', 'own_key', shown.detail])
+      } else assert.equal(shown.refusal, undefined)
     } finally { raw.close(); delete process.env.DAZL_MASTER_KEY }
   }
 })

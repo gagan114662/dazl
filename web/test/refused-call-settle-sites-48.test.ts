@@ -16,7 +16,7 @@ import { asStreaming } from './helpers/claude-sse.ts'
 const REQ = 'req_011CSHoEeqs5C35K2UUqR7Fy'
 const CREDIT = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'
 const envelope = (type: string, message = CREDIT) => ({ type: 'error', error: { type, message }, request_id: REQ })
-const refusal = (status: number, type: string) => Response.json(envelope(type), { status, headers: { 'request-id': REQ } })
+const refusal = (status: number, type: string) => Response.json(envelope(type, status === 400 || status === 402 ? CREDIT : 'The request was refused.'), { status, headers: { 'request-id': REQ } })
 
 // ---- the direct web search call (lib/llm/claude-web-search.ts) ----
 async function search(answer: () => Response) {

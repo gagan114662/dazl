@@ -39,8 +39,9 @@ test('#48 the status payload carries the same sentence for the app page and for 
 
 test('#48 the app page offers the retry and hides the cost line for a refused search; Home shows the list', () => {
   const leads = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
-  assert.match(leads, /status === 'failed' && failedOwnCopy === SERVICE_UNAVAILABLE_COPY && <p[^>]*><button type="button"[^>]*data-testid="scan-retry"[^>]*onClick=\{\(\) => playBox\.current\?\.form\?\.requestSubmit\(\)\}>Try again</)
-  assert.match(leads, /\(status === 'done' \|\| status === 'failed'\) && failedOwnCopy !== SERVICE_UNAVAILABLE_COPY && \(\s*<p[^>]*data-testid="scan-cost"/)
+  // the retry itself (what it sends) is pinned in refusal-copy-48.test.ts
+  assert.match(leads, /status === 'failed' && failedRefusal === 'service' && <p[^>]*><button type="button"[^>]*data-testid="scan-retry"/)
+  assert.match(leads, /\(status === 'done' \|\| status === 'failed'\) && !failedRefusal && \(\s*<p[^>]*data-testid="scan-cost"/)
   const home = readFileSync(new URL('../app/app/home-results.tsx', import.meta.url), 'utf8')
   assert.match(home, /data-testid="unfinished-runs"/)
   assert.match(home, /unfinishedRuns\(/)

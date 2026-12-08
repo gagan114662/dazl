@@ -19,8 +19,9 @@ const CREDIT = 'Your credit balance is too low to access the Anthropic API. Plea
 const sdk = (status: number, type: string, message = 'x') => Anthropic.APIError.generate(status, envelope(type, message), message, headers())
 
 test('#48 the classes that prove nothing ran, and the ones that do not', () => {
-  const is = (c: OutcomeClass) => ranNothing({ status: 400, errorType: null, class: c })
-  assert.deepEqual((['key_rejected', 'out_of_credit', 'request_rejected'] as const).map(is), [true, true, true])
+  const is = (c: OutcomeClass) => ranNothing({ status: 400, errorType: 'invalid_request_error', class: c })
+  assert.equal(ranNothing({ status: 401, errorType: 'authentication_error', class: 'key_rejected' }), true)
+  assert.deepEqual((['out_of_credit', 'request_rejected'] as const).map(is), [true, true])
   assert.deepEqual((['ok', 'rate_limited', 'overloaded', 'uncertain'] as const).map(is), [false, false, false, false])
   assert.equal(ranNothing(null), false); assert.equal(ranNothing(undefined), false); assert.equal(ranNothing(UNCERTAIN_OUTCOME), false)
 })
@@ -62,7 +63,7 @@ test('#48 a 429 is released only under the existing rate-limit proof', () => {
 })
 
 test('#48 an error type that is not a plain word is never echoed', () => {
-  assert.deepEqual(classifyProviderFailure(sdk(400, 'Customer Text Here')), { ran: 'no', status: 400, errorType: null })
+  assert.deepEqual(classifyProviderFailure(sdk(400, 'Customer Text Here')), { ran: 'unknown', status: 400, errorType: null })
 })
 
 test('#48 dazl\'s own errors carry the outcome their transport read; one without it proves nothing', () => {
@@ -76,4 +77,34 @@ test('#48 the scan code for a proven refusal', () => {
   assert.equal(refusalScanCode(401), 'key_rejected'); assert.equal(refusalScanCode(403), 'key_rejected')
   assert.equal(refusalScanCode(429), 'provider_rate_limited')
   for (const s of [400, 402, 404, 413, 422]) assert.equal(refusalScanCode(s), 'provider_rejected')
+})
+
+// Review of PR #2194: the release is an allow-list of exact status and error type pairs. The shared class alone is not enough: it
+// follows the status, so a 4xx carrying a server-fault type, a word that is not the provider's, or a quota sentence on a 429 had released.
+test('#48 review: only the exact status and error type pairs release; everything else is held', () => {
+  const sdkLike = (status: number | undefined, type: unknown, message = 'm') => ({ status, error: { type: 'error', error: { type, message } }, headers: { get: () => null } })
+  for (const [why, e] of [
+    ['400 api_error (a server-fault type on a 4xx)', sdkLike(400, 'api_error')],
+    ['404 overloaded_error', sdkLike(404, 'overloaded_error')],
+    ['400 with a type that is not a provider word', sdkLike(400, 'Bad Request')],
+    ['429 with the quota sentence and no request-id proof', sdkLike(429, 'rate_limit_error', 'You exceeded your current quota, check plan')],
+    ['429 plain, no request-id proof', sdkLike(429, 'rate_limit_error', 'slow down')],
+    ['409', sdkLike(409, 'invalid_request_error')],
+    ['500 with the credit sentence', sdkLike(500, 'api_error', 'Your credit balance is too low')],
+    ['mid-stream (no status)', sdkLike(undefined, 'invalid_request_error')],
+    ['400 with a foreign envelope', { status: 400, error: { error: { type: 'x' } } }],
+    ['404 invalid_request_error (wrong pair)', sdkLike(404, 'invalid_request_error')],
+    ['413 invalid_request_error (wrong pair)', sdkLike(413, 'invalid_request_error')],
+    ['401 permission_error (wrong pair)', sdkLike(401, 'permission_error')],
+    ['403 authentication_error (wrong pair)', sdkLike(403, 'authentication_error')],
+    ['402 with a type that is not billing', sdkLike(402, 'api_error')],
+    ['400 insufficient_quota (another vendor\'s word)', sdkLike(400, 'insufficient_quota')],
+  ] as const) assert.equal(classifyProviderFailure(e).ran, 'unknown', why)
+  // and an outcome object built by hand follows the same list
+  assert.equal(ranNothing({ status: 400, errorType: 'api_error', class: 'request_rejected' }), false)
+  assert.equal(ranNothing({ status: 429, errorType: 'rate_limit_error', class: 'out_of_credit' }), false)
+  assert.equal(ranNothing({ status: 400, errorType: null, class: 'request_rejected' }), false)
+  assert.equal(ranNothing({ status: 400, errorType: 'invalid_request_error', class: 'out_of_credit' }), true, 'the credit sentence arrives as 400 invalid_request_error')
+  assert.equal(ranNothing({ status: 402, errorType: 'billing_error', class: 'out_of_credit' }), true)
+  assert.equal(ranNothing({ status: 400, errorType: 'billing_error', class: 'out_of_credit' }), true)
 })

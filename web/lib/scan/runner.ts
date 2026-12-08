@@ -21,7 +21,7 @@ import type Database from 'better-sqlite3'
 import { defaultVendor, readKey } from '../llm/key-store.ts'
 import { operatorKey, trialStatus } from './trial.ts'
 import { ProviderError, providers, anthropicModel, type Provider } from '../llm/provider.ts'
-import { classifyProviderFailure, refusalScanCode } from '../llm/provider-refusal.ts'
+import { classifyProviderFailure, outcomeOfFailure, refusalKind, refusalScanCode } from '../llm/provider-refusal.ts'
 import { buyerFitWorstCaseUsd } from './price-estimate.ts'
 import { readRequestPlan, cachedRequestPlan, planPrompt, PLAN_MAX_TOKENS } from './request-plan.ts'
 import type { Vendor } from '../llm/vendors.ts'
@@ -1656,6 +1656,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     // kept, and the scan says so (accounting_uncertain) rather than blaming a source. Nothing sent: source_error, settled at $0.
     // The engine's own answers are not the person's Claude key or Claude's rate limit, and are never reported in those words: a
     // failed engine search may have cost money (accounting_uncertain, the hold kept above).
+    // What the person can do about it (their key, our service, or the request itself) goes into the report's stop block: it decides the words.
+    const kind = refused ? refusalKind(outcomeOfFailure(e).class, job.funded_by === 'trial') : null
+    if (kind) ledger.report({ stop: { code: refusalScanCode(answer.status!), spend_refusal_reason: null, provider_refusal: kind } })
     finish(db, job, 'failed', usedEngine ? (providerDispatchStarted ? 'accounting_uncertain' : 'source_error') : refused ? refusalScanCode(answer.status!) : status === 401 || status === 403 ? 'key_rejected' : status === 429 ? 'provider_rate_limited' : providerDispatchStarted ? 'accounting_uncertain' : 'source_error', null, null, ledger)
     return 'failed'
   }
