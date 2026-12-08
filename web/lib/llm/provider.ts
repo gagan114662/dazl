@@ -23,11 +23,14 @@ export class ProviderError extends Error {
   //                the ordinary retry applies.
   charge: 'uncertain' | 'rejected' | 'none'
   status?: number
-  constructor(kind: 'auth' | 'retry', message: string, charge: 'uncertain' | 'rejected' | 'none' = 'uncertain', status?: number) {
+  // What the provider's answer was, read once (lib/llm/provider-outcome.ts): present on a failure of the request itself.
+  outcome?: ProviderOutcome
+  constructor(kind: 'auth' | 'retry', message: string, charge: 'uncertain' | 'rejected' | 'none' = 'uncertain', status?: number, outcome?: ProviderOutcome) {
     super(message)
     this.kind = kind
     this.charge = charge
     if (status !== undefined) this.status = status
+    if (outcome) this.outcome = outcome
   }
 }
 
@@ -76,12 +79,14 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
   try {
     res = await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(LLM_TIMEOUT_MS) })
   } catch {
-    throw new ProviderError('retry', 'network_or_timeout')
+    throw new ProviderError('retry', 'network_or_timeout', 'uncertain', undefined, UNCERTAIN_OUTCOME)
   }
-  // what the provider said about the key, for the deep health check (lib/ops/model-credential.ts): a class only, never throws
-  await noteModelAnswer(res)
-  if (res.status === 401 || res.status === 403) throw new ProviderError('auth', 'key_rejected', 'rejected', res.status)
-  if (!res.ok) throw new ProviderError('retry', `provider_${res.status}`, DECLINED_STATUS.has(res.status) ? 'rejected' : 'uncertain', res.status)
+  // The answer is read ONCE (lib/llm/provider-outcome.ts: a refused body is consumed there, a 2xx body is left for below). The outcome
+  // goes to the deep health record (lib/ops/model-credential.ts: in memory, never waits on the store) and rides on the thrown error.
+  const outcome = await readProviderOutcome(res)
+  noteModelOutcome(outcome)
+  if (res.status === 401 || res.status === 403) throw new ProviderError('auth', 'key_rejected', 'rejected', res.status, outcome)
+  if (!res.ok) throw new ProviderError('retry', `provider_${res.status}`, DECLINED_STATUS.has(res.status) ? 'rejected' : 'uncertain', res.status, outcome)
   try {
     return (await res.json()) as Record<string, unknown>
   } catch {
@@ -90,7 +95,8 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
 }
 
 import { SpendRefused } from './spend-guard.ts'
-import { noteModelAnswer } from '../ops/model-credential.ts'
+import { noteModelOutcome } from '../ops/model-credential.ts'
+import { readProviderOutcome, UNCERTAIN_OUTCOME, type ProviderOutcome } from './provider-outcome.ts'
 import { configuredTimeoutMs } from './timeout-env.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd, type SpendHold } from '../scan/spend-cap.ts'
 

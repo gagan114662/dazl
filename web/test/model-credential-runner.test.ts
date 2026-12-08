@@ -12,7 +12,7 @@ import { createQueryJob } from '../lib/scan/store.ts'
 import { resetTinyfishState } from '../lib/search/tinyfish.ts'
 import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import { resetScanFailureReports, setScanFailureReporter } from '../lib/scan/failure-report.ts'
-import { readModelCredential, resetModelOutcomeMemory } from '../lib/ops/model-credential.ts'
+import { flushModelOutcomes, readModelCredential, resetModelOutcomeMemory } from '../lib/ops/model-credential.ts'
 
 // what this process remembers about earlier calls (the success throttle) is per test
 beforeEach(() => resetModelOutcomeMemory())
@@ -54,6 +54,7 @@ async function run(o: { trial: boolean; modelAnswer: (viaClient: boolean) => Res
   try {
     await runJob(db, job, { master, fetchPage: async () => ({ text: '', title: '', retrievedAt: 1_700_000_000 }), fetchImpl, score: false, judge: null, ...(o.discover ? { discover: true } : {}) })
     const row = db.prepare('SELECT status, error FROM scan_jobs WHERE id = ?').get(job.id) as { status: string; error: string | null }
+    await flushModelOutcomes()   // the record is tallied in memory and written by a timer
     return { row, calls, record: await readModelCredential(sqliteDb(db)), stored: JSON.stringify(db.prepare("SELECT k, v FROM work_queue_meta WHERE k LIKE 'model:%'").all()) }
   } finally {
     restore()
@@ -63,7 +64,7 @@ async function run(o: { trial: boolean; modelAnswer: (viaClient: boolean) => Res
 }
 
 test("a scan on the customer's own key: a rejected key ends the scan key_rejected and is counted under 'customer' only", async () => {
-  const x = await run({ trial: false, modelAnswer: () => new Response('{}', { status: 401 }) })
+  const x = await run({ trial: false, modelAnswer: () => new Response(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }), { status: 401 }) })
   assert.deepEqual([x.row.status, x.row.error], ['failed', 'key_rejected'])
   assert.deepEqual([x.record.customer?.refused_in_a_row, x.record.customer?.class], [1, 'key_rejected'])
   assert.deepEqual([x.record.trial, x.record.platform], [null, null])

@@ -50,10 +50,13 @@ export type ClaudeUsageSnapshot = {
 type ClaudeSearchDiagnostic = 'transport' | 'timeout' | 'http_error' | 'response_unreadable' | ClaudeSearchUsageDiagnostic
 const claudeSearchFailure = Symbol('Claude search failure')
 // Keep our handling specific without adding a new externally reported error class.
+import type { ProviderOutcome } from './provider-outcome.ts'
 export class ClaudeSearchError {
   readonly code: ClaudeSearchFailure
   readonly diagnostic?: ClaudeSearchDiagnostic
   readonly usageSnapshot?: ClaudeUsageSnapshot
+  // What the provider's answer was, read once (lib/llm/provider-outcome.ts): set by the search call on a failed request.
+  outcome?: ProviderOutcome
   constructor(code: ClaudeSearchFailure, diagnostic?: ClaudeSearchDiagnostic, usageSnapshot?: ClaudeUsageSnapshot) {
     this.code = code
     return Object.assign(new Error(code), { code, diagnostic, ...(usageSnapshot ? { usageSnapshot } : {}), [claudeSearchFailure]: true })

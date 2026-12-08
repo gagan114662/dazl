@@ -18,21 +18,29 @@
 //                        (GetFoolish/dazl-qa#31, #32: on 2026-12-08 the account ran out of credit and this stayed green).
 //                        Present: the operator's key for free searches (DAZL_TRIAL_ANTHROPIC_KEY) or, without it, at
 //                        least one saved workspace key that may be used; none = reason 'missing'.
-//                        Refused, from the app's real calls (lib/ops/model-credential.ts): the most recent call with
-//                        the operator's key (a free scan: 'trial'; outside a scan: 'platform') was refused as a
-//                        rejected key (reason 'refused') or an account that cannot pay (reason 'out_of_credit'). Red
-//                        from the first such answer until a call with that key succeeds; `detail` is one plain
-//                        sentence ("the model provider refused the last 3 calls with the trial key: credit balance
-//                        too low"). A workspace's own saved key being refused is that customer's matter: counted in
-//                        `calls.customer`, never red. Refusals of an operator key that is no longer set are ignored.
+//                        Refused, from the app's real calls (lib/ops/model-credential.ts): the most recent call(s) with
+//                        the operator's key (a free scan: 'trial'; outside a scan: 'platform') were refused. Red when:
+//                          - the provider said the key is invalid (its own 401; reason 'refused') or the account
+//                            cannot pay (reason 'out_of_credit'): at the first such answer;
+//                          - the provider refused a permission (its own 403; reason 'refused'): at the second in a row;
+//                        and only while that refusal is less than REFUSAL_FRESH_S (24 h) old, no call with that key has
+//                        succeeded since, and (for a rejected key or permission) the active check has not been answered
+//                        ok since. `detail` is one plain sentence ("the model provider refused the last 3 calls with
+//                        the trial key: credit balance too low"). A refusal older than 24 h with nothing newer is not
+//                        red: `note` says "last refused at <time>, not re-checked". A workspace's own saved key being
+//                        refused is that customer's matter: counted in `calls.customer`, never red. Refusals of an
+//                        operator key that is no longer set are ignored.
 //                        Refused, from the optional active check (lib/ops/model-probe.ts, off unless
 //                        DAZL_HEALTH_MODEL_PROBE names a provider): one no-cost request at most once every
-//                        DAZL_HEALTH_MODEL_PROBE_EVERY_S (300), kept in between, cut off after 1.5 s. A refusal is
-//                        red; no answer, a rate limit or a server fault is 'inconclusive', never red.
+//                        DAZL_HEALTH_MODEL_PROBE_EVERY_S (300), kept in between, cut off after 1.5 s. A rejected key or
+//                        an account that cannot pay is red; no answer, a rate limit, a server fault or a refused
+//                        permission is 'inconclusive', never red. An ok answer ends a rejected-key red from real calls
+//                        (the key is accepted now); it does not end an out-of-credit one (a provider may list its
+//                        models for an account that cannot pay).
 //                        Does NOT show: that the key is not rate limited; a refusal nobody has met yet (no scan ran
 //                        and the active check is off); with the active check on, an empty account on a provider that
-//                        still answers no-cost requests. After the cause is fixed it stays red until a real call with
-//                        that key succeeds (run one scan).
+//                        still answers no-cost requests. After credit is added it stays red until a real call with
+//                        that key succeeds (run one scan) or 24 h pass.
 // Cheap: the checks run one after another, at most once per DEEP_CACHE_MS; probes inside that window, and probes that
 // arrive while a run is in flight, get the same answer. Each check has a 2 s budget (the credential check: 2 s plus the
 // active check's 1.5 s cut-off, on the one run per interval that asks the provider).
@@ -53,11 +61,18 @@ const NOTE_PRESENCE = 'presence only: not checked with the provider'
 const NOTE_CALLS = "from the app's most recent model calls"
 const NOTE_CALLS_AND_PROBE = "from the app's most recent model calls and a no-cost check with the provider"
 // the reason word for each refusal class (ops/uptime/probe.mjs has the alert's words for each)
-const REFUSAL_REASON: Record<RefusalClass, 'refused' | 'out_of_credit'> = { key_rejected: 'refused', out_of_credit: 'out_of_credit' }
-type OwnerCalls = { refused_in_a_row: number; refused_total: number; class: RefusalClass | null }
+const REFUSAL_REASON: Record<RefusalClass, 'refused' | 'out_of_credit'> = { key_rejected: 'refused', out_of_credit: 'out_of_credit', permission_denied: 'refused' }
+// A refusal older than this, with no newer call or check, no longer says what the provider would answer now.
+export const REFUSAL_FRESH_S = 24 * 3600
+// How many refusals in a row turn the check red: an invalid key or an empty account says so itself, once; a refused
+// permission can be one request's (a model this key may not use), so it takes two.
+const RED_AFTER: Record<RefusalClass, number> = { key_rejected: 1, out_of_credit: 1, permission_denied: 2 }
+const at = (s: number) => new Date(s * 1000).toISOString().slice(0, 16) + 'Z'
+type OwnerCalls = { refused_in_a_row: number; refused_total: number; class: RefusalClass | null; refused_at: number | null }
 // what the active check last said: 'off' = not switched on, 'no_key' = switched on with no key set for that provider
 type ProbeState = 'off' | 'no_key' | ModelProbeResult
-interface ProbeMemory { at: number; result: ModelProbeResult }
+// at: on the cache clock (ms); atS: the store's time (s), to compare with a recorded refusal
+interface ProbeMemory { at: number; atS: number; result: ModelProbeResult }
 
 type Reason = 'error' | 'timeout'
 type Failed<R extends string> = { ok: false; ms: number; reason: R }
@@ -116,16 +131,17 @@ async function run<T>(name: string, f: () => Promise<T>, timeoutMs: number): Pro
 
 // The active check's answer, asked at most once per its interval (the caller's `memory` outlives the 15 s health cache).
 // An answer that says nothing keeps an earlier refusal standing and is tried again after the interval.
-async function activeCheck(d: DeepHealthDeps, env: Record<string, string | undefined>, memory: { probe: ProbeMemory | null }, clock: () => number): Promise<ProbeState> {
+async function activeCheck(d: DeepHealthDeps, env: Record<string, string | undefined>, memory: { probe: ProbeMemory | null }, clock: () => number, nowS: number): Promise<ProbeState> {
   const s = modelProbeSettings(env, d.adapters ?? MODEL_PROBE_ADAPTERS)
   if (!s) { memory.probe = null; return 'off' }
   if (!s.key) { memory.probe = null; return 'no_key' }
   const last = memory.probe
   if (last && clock() - last.at < s.everyMs) return last.result
   const got = await probeModelKey(s.adapter, s.key, d.fetchImpl ?? fetch, d.probeTimeoutMs ?? MODEL_PROBE_TIMEOUT_MS)
-  const result = got === 'inconclusive' && last && last.result !== 'ok' ? last.result : got
-  memory.probe = { at: clock(), result }
-  return result
+  // an answer that says nothing leaves an earlier refusal as it was (with its own time)
+  if (got === 'inconclusive' && last && last.result !== 'ok') { memory.probe = { ...last, at: clock() }; return last.result }
+  memory.probe = { at: clock(), atS: nowS, result: got }
+  return got
 }
 
 async function compute(d: DeepHealthDeps, memory: { probe: ProbeMemory | null }, clock: () => number): Promise<DeepHealth> {
@@ -163,15 +179,20 @@ async function compute(d: DeepHealthDeps, memory: { probe: ProbeMemory | null },
     // the same rule as lib/llm/key-store.ts HAS_USABLE_KEY_SQL, across workspaces: one row is enough, none is read
     const present = operator || !!(await db.get("SELECT 1 AS x FROM tenant_llm_keys WHERE vendor <> 'openai' LIMIT 1"))
     const rec = await readModelCredential(db)
-    const calls = Object.fromEntries(KEY_OWNERS.map(o => [o, rec[o] ? { refused_in_a_row: rec[o].refused_in_a_row, refused_total: rec[o].refused_total, class: rec[o].class } : null])) as Record<KeyOwner, OwnerCalls | null>
+    const calls = Object.fromEntries(KEY_OWNERS.map(o => [o, rec[o] ? { refused_in_a_row: rec[o].refused_in_a_row, refused_total: rec[o].refused_total, class: rec[o].class, refused_at: rec[o].refused_at } : null])) as Record<KeyOwner, OwnerCalls | null>
     // the app's own key refused on its most recent real call: the owner refused last speaks
-    const refused = !operator ? [] : APP_KEY_OWNERS.flatMap(o => { const r = rec[o]; return r && r.refused_in_a_row > 0 && r.class ? [{ owner: o, n: r.refused_in_a_row, cls: r.class, at: r.refused_at ?? 0 }] : [] }).sort((a, b) => b.at - a.at)
-    const probe = await activeCheck(d, env, memory, clock)
+    const first = !operator ? undefined : APP_KEY_OWNERS.flatMap(o => { const r = rec[o]; return r && r.refused_in_a_row > 0 && r.class ? [{ owner: o, n: r.refused_in_a_row, cls: r.class, at: r.refused_at ?? 0 }] : [] }).sort((a, b) => b.at - a.at)[0]
+    const probe = await activeCheck(d, env, memory, clock, now)
+    const probed = probe !== 'off' && probe !== 'no_key'
     const seen = APP_KEY_OWNERS.some(o => rec[o] !== null)
-    const note = probe !== 'off' && probe !== 'no_key' ? NOTE_CALLS_AND_PROBE : seen ? NOTE_CALLS : NOTE_PRESENCE
-    const first = refused[0]
+    let note = probed ? NOTE_CALLS_AND_PROBE : seen ? NOTE_CALLS : NOTE_PRESENCE
+    // does that refusal still say what the provider would answer now?
+    let standing = first
+    if (first && now - first.at >= REFUSAL_FRESH_S) { standing = undefined; note = `last refused at ${at(first.at)}, not re-checked` }
+    else if (first && first.cls !== 'out_of_credit' && probe === 'ok' && (memory.probe?.atS ?? 0) >= first.at) { standing = undefined; note = `last refused at ${at(first.at)}; a no-cost check with the provider has been accepted since` }
+    else if (first && first.n < RED_AFTER[first.cls]) standing = undefined
     const red: { reason: 'missing' | 'refused' | 'out_of_credit'; detail?: string } | null = !present ? { reason: 'missing' }
-      : first ? { reason: REFUSAL_REASON[first.cls], detail: refusalSentence(first.owner, first.n, first.cls) }
+      : standing ? { reason: REFUSAL_REASON[standing.cls], detail: refusalSentence(standing.owner, standing.n, standing.cls) }
       : probe === 'key_rejected' || probe === 'out_of_credit' ? { reason: REFUSAL_REASON[probe], detail: `the model provider refused a no-cost check of the app's key: ${REFUSAL_WORDS[probe]}` }
       : null
     return { red, note, calls, probe }

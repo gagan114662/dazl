@@ -2,57 +2,58 @@
 // (GetFoolish/dazl-qa#31, #32). On 2026-12-08 the model account ran out of credit, no search could run, and deep
 // health stayed green because it only checked that a key was PRESENT.
 //
-// Provider-neutral: nothing here imports a vendor's SDK or names a vendor's address. A call site hands over the HTTP
-// answer it got (noteModelAnswer); the status, and for a 4xx the provider's error type and message, are reduced to one
-// of two classes or to nothing:
-//   key_rejected    the provider refused the key (401, 403)
-//   out_of_credit   the provider refused because the account cannot pay (402, a billing error type, or a 4xx whose
-//                   message says the credit balance or quota is used up)
-//   (nothing)       anything else: a rate limit, a server fault, a timeout, a malformed request. Neither a refusal of
-//                   the credential nor proof that it works, so nothing is recorded and the run of refusals stands.
-// A 2xx answer is a success and ends that owner's run of refusals.
+// Provider-neutral: nothing here imports a vendor's SDK or names a vendor's address. A call site reads the provider's
+// answer once (lib/llm/provider-outcome.ts) and hands the plain outcome over (noteModelOutcome). Of its classes only
+// three are kept:
+//   ok                a 2xx: ends the run of refusals
+//   key_rejected      the provider's own 401 (an invalid key) -> 'key_rejected'; its own 403 (a permission it does not
+//                     give this key) -> 'permission_denied'
+//   out_of_credit     the account cannot pay
+// Everything else (a rejected request, a rate limit, an overloaded or failing provider, a timeout, a 4xx that did not
+// come from the provider) is neither a refusal of the credential nor proof that it works: nothing is recorded and the
+// run of refusals stands. A token count costs nothing and may be answered for an account that cannot pay: its refusal
+// is recorded, its success is not (refusalsOnly).
 //
 // Whose key it was comes from the caller's scope (withModelKeyOwner), never from the key:
 //   trial      the operator's key funding a free scan (DAZL_TRIAL_ANTHROPIC_KEY, lib/scan/trial.ts)
-//   platform   the same operator key used outside a scan (lib/outreach/draft-llm.ts 'polish_platform')
+//   platform   the same operator key used outside a scan (a platform draft, the free website read)
 //   customer   a workspace's own saved key. Its refusal is the customer's matter: counted, never a red check.
-// A call made outside any scope records nothing.
+// A call made outside any scope records nothing; test/model-call-sites.test.ts lists every place the app sends a model
+// request and every user of the operator's key, and fails when one is neither recorded nor exempt with a reason.
+// trial and platform are the same operator key, so a success with either ends the run of refusals of both.
 //
 // Where: the existing global key/value table work_queue_meta (k TEXT PRIMARY KEY, v integer; SQLite and Postgres, no
-// tenant data, lib/tenant/scope.ts), four whole numbers per owner under 'model:<owner>:...'. No new table. What is
-// stored is counts, a class number and a time. Never the key or any part of it, the provider's message, a request id,
-// a tenant or a job.
-// Writing: a refusal is one transaction of four upserts (writes only, so it begins as a write transaction on SQLite).
-// A success is one statement per app key owner that changes a row only when a run of refusals is standing, and a
-// process sends it at most once every OK_EVERY_MS per owner unless it has itself recorded a refusal since: a healthy
-// scan's calls do not each touch the store. (So a refusal recorded by ANOTHER process is cleared by this one's next
-// success up to OK_EVERY_MS late.) trial and platform are the same operator key, so a success with either clears both.
-// A store that cannot be written, or does not answer within STORE_WAIT_MS, never changes or holds the model call.
-// A token count (a path ending /count_tokens) costs nothing and may be answered for an account that cannot pay: its
-// refusal is recorded, its success is not.
+// tenant data, lib/tenant/scope.ts), five whole numbers per owner under 'model:<owner>:...'. No new table. What is
+// stored is counts, a class number and two times. Never the key or any part of it, the provider's message, a request
+// id, a tenant or a job.
+//
+// Never on the model call's path: noteModelOutcome only adds to a small in-memory tally per store and owner. A timer
+// writes the tally at most once every FLUSH_MS, one write-only transaction per store. On the app's SQLite handle that
+// write does not wait for a lock: the busy timeout is zero for it, and on contention (or any failure) the tally is kept
+// and tried again with the next one, up to MAX_TRIES. On the Db layer (Postgres) it is given STORE_WAIT_MS. A success
+// with nothing else to say is written at most once every OK_EVERY_MS per store and owner. So: a process that exits
+// within FLUSH_MS of a call loses that call's record, and a refusal reaches the health check up to FLUSH_MS late.
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { asDb, getDb, type Db, type DbLike } from '../db/client.ts'
+import type Database from 'better-sqlite3'
+import { getDb, sqliteTransaction, type Db, type DbLike, type Tx, type TxBody } from '../db/client.ts'
+import type { ProviderOutcome } from '../llm/provider-outcome.ts'
 import { captureError } from './errors.ts'
 
 export type KeyOwner = 'trial' | 'platform' | 'customer'
-export type RefusalClass = 'key_rejected' | 'out_of_credit'
+export type RefusalClass = 'key_rejected' | 'out_of_credit' | 'permission_denied'
 export const KEY_OWNERS: readonly KeyOwner[] = ['trial', 'platform', 'customer']
 // the owners whose refusal is the app's own problem (a red check)
 export const APP_KEY_OWNERS: readonly KeyOwner[] = ['trial', 'platform']
-const CLASS_CODE: Record<RefusalClass, number> = { key_rejected: 1, out_of_credit: 2 }
-const CLASS_OF: Record<number, RefusalClass> = { 1: 'key_rejected', 2: 'out_of_credit' }
+const CLASS_CODE: Record<RefusalClass, number> = { key_rejected: 1, out_of_credit: 2, permission_denied: 3 }
+const CLASS_OF: Record<number, RefusalClass> = { 1: 'key_rejected', 2: 'out_of_credit', 3: 'permission_denied' }
 // The only words about a refusal that ever leave the server. Fixed here; nothing from the provider is quoted.
-export const REFUSAL_WORDS: Record<RefusalClass, string> = { key_rejected: 'key rejected', out_of_credit: 'credit balance too low' }
+export const REFUSAL_WORDS: Record<RefusalClass, string> = { key_rejected: 'key rejected', out_of_credit: 'credit balance too low', permission_denied: 'permission refused' }
 
-const OUT_OF_CREDIT_TYPE = /^(billing_error|insufficient_quota|payment_required|billing_not_active|insufficient_funds)$/
-const OUT_OF_CREDIT_WORDS = /credit balance|insufficient (credits?|quota|funds|balance)|exceeded your current quota|billing (details|hard limit)|payment required/i
-
-// status: the HTTP status. type, message: the provider's own error type (or code) and message, when its body had them.
-export function classifyRefusal(status: number, type?: string | null, message?: string | null): RefusalClass | null {
-  if (status < 400 || status >= 500) return null
-  if (status === 402) return 'out_of_credit'
-  if ((type && OUT_OF_CREDIT_TYPE.test(type)) || (message && OUT_OF_CREDIT_WORDS.test(message))) return 'out_of_credit'
-  if (status === 401 || status === 403) return 'key_rejected'
+// What a provider outcome means for the credential: 'ok', a refusal class, or null (says nothing).
+export function credentialOutcome(o: ProviderOutcome): 'ok' | RefusalClass | null {
+  if (o.class === 'ok') return 'ok'
+  if (o.class === 'out_of_credit') return 'out_of_credit'
+  if (o.class === 'key_rejected') return o.status === 401 ? 'key_rejected' : 'permission_denied'
   return null
 }
 
@@ -60,29 +61,57 @@ export function refusalSentence(owner: KeyOwner, inARow: number, cls: RefusalCla
   return `the model provider refused the last ${inARow === 1 ? 'call' : `${inARow} calls`} with the ${owner} key: ${REFUSAL_WORDS[cls]}`
 }
 
-export interface OwnerRecord { refused_in_a_row: number; refused_total: number; class: RefusalClass | null; refused_at: number | null }
+// ok_at: when a call with this owner's key last succeeded (as far as this record knows), in epoch seconds.
+export interface OwnerRecord { refused_in_a_row: number; refused_total: number; class: RefusalClass | null; refused_at: number | null; ok_at: number | null }
 export type ModelCredentialRecord = Record<KeyOwner, OwnerRecord | null>
 
-const FIELDS = ['streak', 'class', 'refused_at', 'refused_total'] as const
+const FIELDS = ['streak', 'class', 'refused_at', 'refused_total', 'ok_at'] as const
 const key = (owner: KeyOwner, field: (typeof FIELDS)[number]) => `model:${owner}:${field}`
-const BUMP = 'INSERT INTO work_queue_meta (k, v) VALUES (?, 1) ON CONFLICT (k) DO UPDATE SET v = work_queue_meta.v + 1'
+const ADD = 'INSERT INTO work_queue_meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = work_queue_meta.v + excluded.v'
 const SET = 'INSERT INTO work_queue_meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v'
-// changes a row only while a run of refusals is standing (or when no call was ever recorded for this owner)
-const CLEAR = 'INSERT INTO work_queue_meta (k, v) VALUES (?, 0) ON CONFLICT (k) DO UPDATE SET v = 0 WHERE work_queue_meta.v <> 0'
 
-export async function recordModelOutcome(db: Db, owner: KeyOwner, outcome: 'ok' | RefusalClass, nowS: number = Math.floor(Date.now() / 1000)): Promise<void> {
+// What happened with one owner's key since the last write: `cleared` = a success was seen (the run of refusals before
+// it is over), `streak` = refusals since that success (or since the last write), `total` = all refusals.
+interface Tally { cleared: boolean; streak: number; total: number; cls: RefusalClass | null; at: number | null; okAt: number | null }
+type Tallies = Partial<Record<KeyOwner, Tally>>
+const empty = (): Tally => ({ cleared: false, streak: 0, total: 0, cls: null, at: null, okAt: null })
+function add(t: Tallies, owner: KeyOwner, outcome: 'ok' | RefusalClass, nowS: number): void {
   if (outcome === 'ok') {
-    // the operator's key under either name: one success proves it for both (the second row is made only if it exists)
-    await db.run(CLEAR, [key(owner, 'streak')])
-    for (const other of APP_KEY_OWNERS) if (APP_KEY_OWNERS.includes(owner) && other !== owner) await db.run('UPDATE work_queue_meta SET v = 0 WHERE k = ? AND v <> 0', [key(other, 'streak')])
+    // the operator's key under either name: one success proves it for both
+    for (const o of APP_KEY_OWNERS.includes(owner) ? APP_KEY_OWNERS : [owner]) { const x = (t[o] ??= empty()); x.cleared = true; x.streak = 0; x.okAt = nowS }
     return
   }
-  await db.tx(function* (t) {
-    yield* t.run(BUMP, [key(owner, 'streak')])
-    yield* t.run(BUMP, [key(owner, 'refused_total')])
-    yield* t.run(SET, [key(owner, 'class'), CLASS_CODE[outcome]])
-    yield* t.run(SET, [key(owner, 'refused_at'), nowS])
-  })
+  const x = (t[owner] ??= empty())
+  x.streak++; x.total++; x.cls = outcome; x.at = nowS
+}
+// `later` on top of `earlier` (a tally that could not be written, and what has happened since)
+function merge(earlier: Tallies, later: Tallies): Tallies {
+  const out: Tallies = {}
+  for (const o of KEY_OWNERS) {
+    const a = earlier[o], b = later[o]
+    if (!a || !b) { if (a ?? b) out[o] = { ...(a ?? b)! }; continue }
+    out[o] = { cleared: a.cleared || b.cleared, streak: b.cleared ? b.streak : a.streak + b.streak, total: a.total + b.total, cls: b.cls ?? a.cls, at: b.at ?? a.at, okAt: b.okAt ?? a.okAt }
+  }
+  return out
+}
+// One write-only transaction (so it begins as a write transaction on SQLite): no statement reads before it writes.
+function* statements(t: Tx, tallies: Tallies): TxBody<void> {
+  for (const o of KEY_OWNERS) {
+    const x = tallies[o]
+    if (!x) continue
+    if (x.cleared) yield* t.run(SET, [key(o, 'streak'), x.streak])
+    else if (x.streak > 0) yield* t.run(ADD, [key(o, 'streak'), x.streak])
+    if (x.total > 0) yield* t.run(ADD, [key(o, 'refused_total'), x.total])
+    if (x.cls && x.at !== null) { yield* t.run(SET, [key(o, 'class'), CLASS_CODE[x.cls]]); yield* t.run(SET, [key(o, 'refused_at'), x.at]) }
+    if (x.okAt !== null) yield* t.run(SET, [key(o, 'ok_at'), x.okAt])
+  }
+}
+
+// Writes one outcome now. For the health check's own tests and tools; the app's call sites use noteModelOutcome.
+export async function recordModelOutcome(db: Db, owner: KeyOwner, outcome: 'ok' | RefusalClass, nowS: number = Math.floor(Date.now() / 1000)): Promise<void> {
+  const t: Tallies = {}
+  add(t, owner, outcome, nowS)
+  await db.tx(tx => statements(tx, t))
 }
 
 // null for an owner = no call with that owner's key has been recorded (neither a refusal nor a success).
@@ -95,90 +124,96 @@ export async function readModelCredential(db: Db): Promise<ModelCredentialRecord
   for (const o of KEY_OWNERS) {
     const streak = whole(v.get(key(o, 'streak')))
     if (streak === null) { out[o] = null; continue }
-    out[o] = { refused_in_a_row: streak, refused_total: whole(v.get(key(o, 'refused_total'))) ?? 0, class: streak > 0 ? CLASS_OF[v.get(key(o, 'class')) ?? 0] ?? null : null, refused_at: whole(v.get(key(o, 'refused_at'))) }
+    out[o] = { refused_in_a_row: streak, refused_total: whole(v.get(key(o, 'refused_total'))) ?? 0, class: streak > 0 ? CLASS_OF[v.get(key(o, 'class')) ?? 0] ?? null : null, refused_at: whole(v.get(key(o, 'refused_at'))), ok_at: whole(v.get(key(o, 'ok_at'))) }
   }
   return out
 }
 
-// db: the store the outcome is written to (the same one the health check reads). bodyWaitMs: how long a refused
-// answer's error body may take to arrive before the status alone is used.
-// storeWaitMs: how long the store may take to accept the record before it is given up.
-export interface ModelKeyScope { owner: KeyOwner; db: Db | (() => Promise<Db>); bodyWaitMs?: number; storeWaitMs?: number; now?: () => number }
+// The store the outcomes go to: the app's SQLite handle (written without waiting for a lock), a Db, or a function that
+// gives one. now: the clock for the stored times, in epoch seconds.
+export type OutcomeStore = DbLike | (() => Promise<Db>)
+export interface ModelKeyScope { owner: KeyOwner; db: OutcomeStore; now?: () => number }
 // The store a call site's outcomes go to: the one the health check reads (getDb(): Postgres when DATABASE_URL is set), else the
 // caller's own SQLite handle, which in the app is the same file.
-export const credentialStore = (handle: DbLike): Db | (() => Promise<Db>) => (process.env.DATABASE_URL ? getDb : asDb(handle))
+export const credentialStore = (handle: DbLike): OutcomeStore => (process.env.DATABASE_URL ? getDb : handle)
 const scope = new AsyncLocalStorage<ModelKeyScope>()
 export function withModelKeyOwner<T>(s: ModelKeyScope, f: () => T): T { return scope.run(s, f) }
 export const modelKeyOwner = (): KeyOwner | null => scope.getStore()?.owner ?? null
-// For a call path that learns whose key it uses only after it has started (lib/outreach/draft-llm.ts). No scope: nothing.
+// For a call path that learns whose key it uses only after it has started (lib/outreach/draft-llm.ts, lib/scan/icp-from-site.ts).
+// No scope: nothing.
 export function setModelKeyOwner(owner: KeyOwner): void { const s = scope.getStore(); if (s) s.owner = owner }
 
-const MAX_ERROR_BODY_BYTES = 16_384
-const BODY_WAIT_MS = 1500
-// The provider's error type and message from a refused answer's body: at most MAX_ERROR_BODY_BYTES, within waitMs.
-// Anything else (too long, too slow, not JSON) is no detail at all. The text is used to pick a class and then dropped.
-async function errorDetail(res: Response, waitMs: number): Promise<{ type?: string; message?: string }> {
-  const reader = res.body?.getReader()
-  if (!reader) return {}
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    const chunks: Uint8Array[] = []
-    let size = 0
-    const late = new Promise<'late'>(r => { timer = setTimeout(() => r('late'), waitMs) })
-    for (;;) {
-      const step = await Promise.race([reader.read(), late])
-      if (step === 'late') return {}
-      if (step.done) break
-      size += step.value.byteLength
-      if (size > MAX_ERROR_BODY_BYTES) return {}
-      chunks.push(step.value)
-    }
-    const j = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { error?: unknown; type?: unknown; code?: unknown; message?: unknown } | null
-    const e = j && typeof j === 'object' ? (j.error && typeof j.error === 'object' ? j.error as { type?: unknown; code?: unknown; message?: unknown } : j) : {}
-    const str = (x: unknown) => (typeof x === 'string' ? x : undefined)
-    const code = str(e.code), type = str(e.type)
-    return { type: code && OUT_OF_CREDIT_TYPE.test(code) ? code : type, message: str(e.message) ?? (j && typeof j === 'object' ? str(j.error) : undefined) }
-  } catch { return {} } finally { clearTimeout(timer); reader.cancel().catch(() => {}) }
-}
-
-// What one HTTP answer from a model provider says about the key: 'ok' (2xx), a refusal class, or null (says nothing).
-// A 2xx body is not read; a 4xx body is consumed (bounded, within waitMs) and then dropped.
-export async function answerClass(res: Response, waitMs: number = BODY_WAIT_MS): Promise<'ok' | RefusalClass | null> {
-  if (res.ok) return 'ok'
-  if (res.status < 400 || res.status >= 500 || res.status === 408) return null
-  if (res.status === 401 || res.status === 402) return classifyRefusal(res.status)
-  const d = await errorDetail(res, waitMs)
-  return classifyRefusal(res.status, d.type, d.message)
-}
-
-const STORE_WAIT_MS = 1000
+export const FLUSH_MS = 2000
 export const OK_EVERY_MS = 30_000
-// when this process last recorded a success per owner (0 = not since its last recorded refusal). Per process on purpose: see the top.
-const lastOk: Record<KeyOwner, number> = { trial: 0, platform: 0, customer: 0 }
-class StoreLate extends Error { constructor() { super('the model outcome store did not answer in time'); this.name = 'TimeoutError' } }
+const STORE_WAIT_MS = 1000
+const MAX_TRIES = 5
+// What has not been written yet, per store (lib/db/pg-inventory.ts STATE_NOTES). Emptied by every flush.
+const pending = new Map<OutcomeStore, { tallies: Tallies; tries: number }>()
+// When this process last wrote a bare success per store and owner (0 after it wrote a refusal).
+const lastOkWrite = new WeakMap<OutcomeStore, Partial<Record<KeyOwner, number>>>()
+let timer: ReturnType<typeof setTimeout> | null = null
 let writeFailureReported = false
-// Called by a model call site with the HTTP answer it received. A 2xx is left untouched (the body is not read here);
-// the body of a 4xx is consumed, so hand over a clone where the caller reads a refused answer's body afterwards.
-// refusalsOnly: for a request that costs nothing (a token count): its success is not proof the key can pay.
-// Never throws, and never waits longer than the scope's bodyWaitMs plus storeWaitMs.
-export async function noteModelAnswer(res: Response, o: { refusalsOnly?: boolean } = {}): Promise<void> {
-  const s = scope.getStore()
-  if (!s) return
-  let timer: ReturnType<typeof setTimeout> | undefined
+
+// Called by a model call site with the outcome it read. Synchronous and in memory: it never reads a body, never touches
+// the store and never throws. refusalsOnly: for a request that costs nothing (a token count).
+export function noteModelOutcome(o: ProviderOutcome, opts: { refusalsOnly?: boolean } = {}): void {
   try {
-    const outcome = await answerClass(res, s.bodyWaitMs)
-    if (!outcome || (outcome === 'ok' && o.refusalsOnly)) return
-    const owner = s.owner, t = Date.now()
-    if (outcome === 'ok' && lastOk[owner] && t - lastOk[owner] < OK_EVERY_MS) return
-    const write = (async () => { const db = typeof s.db === 'function' ? await s.db() : s.db; await recordModelOutcome(db, owner, outcome, s.now ? s.now() : undefined) })()
-    write.catch(() => {})
-    await Promise.race([write, new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new StoreLate()), s.storeWaitMs ?? STORE_WAIT_MS) })])
-    if (outcome === 'ok') lastOk[owner] = t
-    else for (const k of KEY_OWNERS) lastOk[k] = 0
-  } catch (e) {
-    // once per process: a store that cannot take the record means the health check cannot see refusals
-    if (!writeFailureReported) { writeFailureReported = true; captureError(e, { source: 'health', where: 'model-credential:record' }) }
-  } finally { clearTimeout(timer) }
+    const s = scope.getStore()
+    if (!s) return
+    const outcome = credentialOutcome(o)
+    if (!outcome || (outcome === 'ok' && opts.refusalsOnly)) return
+    let p = pending.get(s.db)
+    if (!p) pending.set(s.db, p = { tallies: {}, tries: 0 })
+    add(p.tallies, s.owner, outcome, s.now ? s.now() : Math.floor(Date.now() / 1000))
+    if (!timer) { timer = setTimeout(() => { void flushModelOutcomes() }, FLUSH_MS); timer.unref?.() }
+  } catch { /* the record is best effort: a model call is never failed by it */ }
 }
-// for tests: forget what this process has recorded
-export function resetModelOutcomeMemory(): void { for (const k of KEY_OWNERS) lastOk[k] = 0; writeFailureReported = false }
+
+const isSqliteHandle = (s: OutcomeStore): s is Database.Database => typeof s !== 'function' && !('tx' in s && 'kind' in s)
+class StoreLate extends Error { constructor() { super('the model outcome store did not answer in time'); this.name = 'TimeoutError' } }
+async function write(store: OutcomeStore, tallies: Tallies): Promise<void> {
+  if (isSqliteHandle(store)) {
+    // Never wait for another writer here: this runs on the event loop, and a wait would stop every request for its length.
+    const before = store.pragma('busy_timeout', { simple: true })
+    store.pragma('busy_timeout = 0')
+    try { sqliteTransaction(store, t => statements(t, tallies)) } finally { store.pragma(`busy_timeout = ${Number.isSafeInteger(before) ? before : 5000}`) }
+    return
+  }
+  let late: ReturnType<typeof setTimeout> | undefined
+  const work = (async () => { const db = typeof store === 'function' ? await store() : store; await db.tx(t => statements(t, tallies)) })()
+  work.catch(() => {})
+  try { await Promise.race([work, new Promise<never>((_, rej) => { late = setTimeout(() => rej(new StoreLate()), STORE_WAIT_MS) })]) } finally { clearTimeout(late) }
+}
+
+// Writes what is pending, once per store. Called by the timer; tests and a shutdown may call it. Never throws.
+export async function flushModelOutcomes(): Promise<void> {
+  if (timer) { clearTimeout(timer); timer = null }
+  const batch = [...pending.entries()]
+  pending.clear()
+  const t = Date.now()
+  for (const [store, p] of batch) {
+    const oks = lastOkWrite.get(store) ?? {}
+    // a success with nothing else to say, written by this process a moment ago: nothing new
+    const tallies: Tallies = {}
+    for (const o of KEY_OWNERS) { const x = p.tallies[o]; if (x && !(x.cleared && x.total === 0 && oks[o] && t - oks[o] < OK_EVERY_MS)) tallies[o] = x }
+    if (!Object.keys(tallies).length) continue
+    try {
+      await write(store, tallies)
+      for (const o of KEY_OWNERS) { const x = tallies[o]; if (x) oks[o] = x.total === 0 ? t : 0 }
+      lastOkWrite.set(store, oks)
+    } catch (e) {
+      // kept and written with the next tally; given up after MAX_TRIES so a store that is gone does not grow a backlog
+      if (p.tries + 1 < MAX_TRIES) {
+        const again = pending.get(store)
+        pending.set(store, { tallies: merge(tallies, again?.tallies ?? {}), tries: p.tries + 1 })
+      } else if (!writeFailureReported) {
+        // once per process: a store that cannot take the record means the health check cannot see refusals
+        writeFailureReported = true
+        captureError(e, { source: 'health', where: 'model-credential:record' })
+      }
+    }
+  }
+  if (pending.size && !timer) { timer = setTimeout(() => { void flushModelOutcomes() }, FLUSH_MS); timer.unref?.() }
+}
+// for tests: forget what this process has not written and what it remembers writing
+export function resetModelOutcomeMemory(): void { if (timer) { clearTimeout(timer); timer = null } pending.clear(); writeFailureReported = false }

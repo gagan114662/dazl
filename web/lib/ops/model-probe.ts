@@ -7,9 +7,10 @@
 //
 // Provider-neutral: no vendor SDK. A provider is one ModelProbeAdapter: which environment variable holds the app's key
 // for it, and the address and headers of a request that costs nothing. What the answer means is decided by the shared
-// classes in lib/ops/model-credential.ts (status, error type and message), so a new provider needs an adapter only.
+// reading in lib/llm/provider-outcome.ts (status and the provider's own error envelope), so a new provider needs an
+// adapter only.
 //
-// What it can and cannot show. A refused key (401/403) shows on any provider. Whether an account that is OUT OF
+// What it can and cannot show. An invalid key (the provider's own 401) shows on any provider. Whether an account that is OUT OF
 // CREDIT is refused on a no-cost request is the provider's choice and is not verified here: a provider that still
 // lists models for an empty account answers 'ok', and only the record of real calls (model-credential.ts) shows the
 // empty account. An answer that is neither (a rate limit, a server fault, no answer in time) is 'inconclusive':
@@ -17,7 +18,8 @@
 //
 // Never hangs: the request is aborted at timeoutMs and the wait itself ends then, whatever the transport does.
 // Nothing of the key or of the provider's answer is returned: one of four fixed words.
-import { answerClass, type RefusalClass } from './model-credential.ts'
+import { readProviderOutcome } from '../llm/provider-outcome.ts'
+import { credentialOutcome, type RefusalClass } from './model-credential.ts'
 
 export interface ModelProbeAdapter {
   // the environment variable that holds the app's own key for this provider
@@ -30,7 +32,8 @@ export const MODEL_PROBE_ADAPTERS: Record<string, ModelProbeAdapter> = {
 }
 export const MODEL_PROBE_EVERY_S = 300
 export const MODEL_PROBE_TIMEOUT_MS = 1500
-export type ModelProbeResult = 'ok' | RefusalClass | 'inconclusive'
+// a refused permission on a no-cost request says nothing about the paid one: inconclusive
+export type ModelProbeResult = 'ok' | Exclude<RefusalClass, 'permission_denied'> | 'inconclusive'
 
 export interface ModelProbeSettings { adapter: ModelProbeAdapter; key: string | null; everyMs: number }
 // null = switched off
@@ -51,7 +54,8 @@ export async function probeModelKey(adapter: ModelProbeAdapter, key: string, fet
     try {
       const req = adapter.request(key)
       const res = await fetchImpl(req.url, { method: 'GET', headers: req.headers, redirect: 'error', cache: 'no-store', signal: abort.signal })
-      return (await answerClass(res, timeoutMs)) ?? 'inconclusive'
+      const c = credentialOutcome(await readProviderOutcome(res, { waitMs: timeoutMs }))
+      return c === null || c === 'permission_denied' ? 'inconclusive' : c
     } catch { return 'inconclusive' }   // the error may quote the request: it is not kept or reported
   })()
   try { return await Promise.race([ask, late]) } finally { clearTimeout(timer) }
