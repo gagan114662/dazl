@@ -16,6 +16,7 @@ import { runWithoutAccountSpend } from '../lib/scan/spend-cap.ts'
 import { runClaudeWebSearch } from '../lib/llm/claude-web-search.ts'
 import { retryingProviderFetch } from '../lib/llm/provider-retry.ts'
 import { anthropicCountTokens } from '../lib/llm/spend-guard.ts'
+import { listenForProviderOutcomes } from '../lib/llm/provider-outcome.ts'
 import { makeDeepHealth } from '../lib/ops/health-deep.ts'
 import { setErrorSinks } from '../lib/ops/errors.ts'
 import { credentialOutcome, flushModelOutcomes, noteModelOutcome, readModelCredential, recordModelOutcome, refusalSentence, resetModelOutcomeMemory, withModelKeyOwner, type ModelKeyScope } from '../lib/ops/model-credential.ts'
@@ -289,7 +290,12 @@ test('the token count before a completion: a rejected key is recorded, a count t
 
 // Second review of PR #2193: two app processes share one store. Each keeps its own memory of what it last wrote.
 // A second copy of the module (its own tally, its own "last success written") stands for the second process.
-const otherProcess = async (tag: string) => (await import(`../lib/ops/model-credential.ts?process=${tag}`)) as typeof import('../lib/ops/model-credential.ts')
+const otherProcess = async (tag: string) => {
+  const m = (await import(`../lib/ops/model-credential.ts?process=${tag}`)) as typeof import('../lib/ops/model-credential.ts')
+  // loading the copy made it the listener for browser-safe reports (lib/llm/provider-outcome.ts): give that back to this process
+  listenForProviderOutcomes(noteModelOutcome)
+  return m
+}
 const fileStore = () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'model-cred-2p-'))
   const open = () => { const h = new Database(path.join(dir, 'app.db')); h.pragma('journal_mode = WAL'); return h }

@@ -85,7 +85,8 @@ test('every file that touches a model vendor (an import, a client, a provider ho
     if (kind === 'client') assert.deepEqual(clientProblems(text), [], rel)
     else {
       assert.deepEqual(touches(text), ['host'], `${rel}: sends the request itself, so it must not also bring in a vendor client`)
-      assert.match(c, /\bnoteModelOutcome\(/, `${rel}: must hand the answer to noteModelOutcome`)
+      // spend-guard.ts is bundled for the browser: it reports through provider-outcome.ts, where the record listens
+      assert.match(c, rel === 'lib/llm/spend-guard.ts' ? /\breportProviderOutcome\(/ : /\bnoteModelOutcome\(/, `${rel}: must hand the answer to noteModelOutcome`)
       assert.match(c, /\breadProviderOutcome\(/, `${rel}: must read the answer with readProviderOutcome (the one classifier)`)
     }
   }
@@ -94,6 +95,7 @@ test('every file that touches a model vendor (an import, a client, a provider ho
     assert.ok(reason.length > 40, 'an exemption states its reason')
     assert.deepEqual(touches(SOURCES.find(s => s.rel === rel)!.text), ['host'], `${rel}: exempt for the address it names only`)
   }
+  assert.match(code(SOURCES.find(s => s.rel === 'lib/ops/model-credential.ts')!.text), /^listenForProviderOutcomes\(noteModelOutcome\)$/m, 'the record listens for what browser-safe modules report')
   // the transport the clients use does record
   const transport = code(SOURCES.find(s => s.rel === 'lib/llm/provider-retry.ts')!.text)
   assert.match(transport, /export function retryingProviderFetch[\s\S]*\bnoteModelOutcome\(await readProviderOutcome\(/)

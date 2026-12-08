@@ -39,7 +39,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type Database from 'better-sqlite3'
 import { getDb, sqliteDb, sqliteTransaction, type Db, type DbLike, type Tx, type TxBody } from '../db/client.ts'
-import type { ProviderOutcome } from '../llm/provider-outcome.ts'
+import { listenForProviderOutcomes, type ProviderOutcome } from '../llm/provider-outcome.ts'
 import { captureError } from './errors.ts'
 
 export type KeyOwner = 'trial' | 'platform' | 'customer'
@@ -180,9 +180,11 @@ export function noteModelOutcome(o: ProviderOutcome, opts: { refusalsOnly?: bool
     if (!timer) { timer = setTimeout(() => { void flushModelOutcomes() }, FLUSH_MS); timer.unref?.() }
   } catch { /* the record is best effort: a model call is never failed by it */ }
 }
+// lib/llm/spend-guard.ts is bundled for the browser and cannot import this module: it reports through provider-outcome.ts
+listenForProviderOutcomes(noteModelOutcome)
 
 const isSqliteHandle = (s: OutcomeStore): s is Database.Database => typeof s !== 'function' && !('tx' in s && 'kind' in s)
-class StoreLate extends Error { constructor() { super('the model outcome store did not answer in time'); this.name = 'TimeoutError' } }
+const storeLate = () => Object.assign(new Error('the model outcome store did not answer in time'), { name: 'TimeoutError' })
 async function write(store: OutcomeStore, tallies: Tallies): Promise<void> {
   if (isSqliteHandle(store)) {
     // Never wait for another writer here: this runs on the event loop, and a wait would stop every request for its length.
@@ -194,7 +196,7 @@ async function write(store: OutcomeStore, tallies: Tallies): Promise<void> {
   let late: ReturnType<typeof setTimeout> | undefined
   const work = (async () => { const db = typeof store === 'function' ? await store() : store; await db.tx(t => statements(t, tallies)) })()
   work.catch(() => {})
-  try { await Promise.race([work, new Promise<never>((_, rej) => { late = setTimeout(() => rej(new StoreLate()), STORE_WAIT_MS) })]) } finally { clearTimeout(late) }
+  try { await Promise.race([work, new Promise<never>((_, rej) => { late = setTimeout(() => rej(storeLate()), STORE_WAIT_MS) })]) } finally { clearTimeout(late) }
 }
 
 // The owners whose STORED run of refusals is not over, whoever wrote it. A read; on SQLite it does not wait for a lock.
@@ -212,7 +214,7 @@ async function refusedInStore(store: OutcomeStore, owners: KeyOwner[]): Promise<
       let late: ReturnType<typeof setTimeout> | undefined
       const work = (async () => (typeof store === 'function' ? await store() : store).all<{ k: string }>(sql, keys))()
       work.catch(() => {})
-      try { rows = await Promise.race([work, new Promise<never>((_, rej) => { late = setTimeout(() => rej(new StoreLate()), STORE_WAIT_MS) })]) } finally { clearTimeout(late) }
+      try { rows = await Promise.race([work, new Promise<never>((_, rej) => { late = setTimeout(() => rej(storeLate()), STORE_WAIT_MS) })]) } finally { clearTimeout(late) }
     }
     return new Set(owners.filter(o => rows.some(r => r.k === key(o, 'streak'))))
   } catch { return new Set(owners) }
