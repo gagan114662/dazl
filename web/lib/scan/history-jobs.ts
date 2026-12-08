@@ -3,7 +3,7 @@ import { settleReapedTrialForJob } from '../billing/trial-reap.ts'
 import type { Db } from '../db/client.ts'
 import { listJobs } from './store-db.ts'
 import { effectiveStatus } from './enrichment.ts'
-import { recordedEmptyReason, recordedStopRefusalReason } from './outcome-detail.ts'
+import { recordedEmptyReason, recordedPartialSources, recordedStopRefusalReason } from './outcome-detail.ts'
 import { recordedJobCostUsd } from './job-cost.ts'
 
 // The Leads history list (GET /api/scan/jobs): the tenant's own past scans with what their outcome needs.
@@ -45,6 +45,8 @@ export async function historyJobs(db: Db, userId: string) {
     empty_reason: await recordedEmptyReason(db, userId, j),
     // The recorded stop provenance (typed report only); null = no reason kept, so a legacy budget_stopped reads neutrally.
     stop_refusal_reason: await recordedStopRefusalReason(db, userId, j),
+    // dazl-qa#14: what made a finished scan's result partial (a run that was cut short), so every list says so; [] when nothing was.
+    partial_sources: await recordedPartialSources(db, userId, { id: j.id, status: effectiveStatus(j) }),
     // Fixture jobs carry the inserters' own job-level marker (industry/location
     // 'test only') - the same provenance the export filter uses - so a genuine
     // business whose name contains '(test only)' is never mislabeled or hidden.
