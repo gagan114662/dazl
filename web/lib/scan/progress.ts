@@ -138,6 +138,10 @@ const DISCOVER_CUT_SHORT_WORDS: Record<string, string> = Object.assign(Object.cr
   people_pass_no_room: 'the spending limit left no room to look up people and contacts',
   people_pass_partial_room: 'the spending limit left room to look up people and contacts for only some of the leads',
   people_pass_refused: 'looking up people and contacts was refused by the spending limit',
+  engine_incomplete: 'the research was cut short before it finished',
+  engine_stopped: 'the search was stopped before it finished',
+  engine_deadline: 'the search ran out of time and was stopped',
+  engine_spend_limit: 'the search reached its spending limit and was stopped',
 })
 export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: string): { failed_sources: string[]; reject_reasons: Record<string, number> | null; search_hits: number | null; partial_sources: string[]; stop_refusal_reason: string | null; empty_reason?: string; stop_room?: { left_usd: number; needed_usd: number } } & SourceFindings {
   const rep = (report && typeof report === 'object' ? report : {}) as { discover?: { stop?: string; searches?: number; returned?: number; shown?: number; cut_short?: unknown } | null; funnel?: { review_reasons?: Record<string, number>; drop_reasons?: Record<string, number> }; search?: { hits_unique_urls?: number | null; hits_raw?: number | null; ok?: number | null; attempted?: number | null } | null; stop?: { spend_refusal_reason?: string | null; room?: { left_usd?: unknown; needed_usd?: unknown } | null } | null }

@@ -48,12 +48,17 @@
 //     staging_check_interrupted        a staging test row, not a customer scan
 //   A retry (the job goes back to 'pending') is not an ending and reports nothing; the attempt that finally fails does.
 //
-// Reported today: every ending the runner itself writes (runner.ts finish(), the one fenced writer). NOT yet routed
-// here: endings written by bulk SQL outside the runner - the stale-scan reapers ('timeout', 'accounting_uncertain' in
-// lib/scan/store.ts, store-db.ts, queue-runner.ts, lib/db/leads-read-pg.ts) and the shutdown hand-back in runner.ts.
+// Reported: every ending the runner itself writes (runner.ts finish(), the one fenced writer), and the endings written
+// by SQL outside the runner (GetFoolish/dazl-qa#32): the stale-scan reapers ('timeout', 'accounting_uncertain' in
+// lib/scan/store.ts, store-db.ts, queue-runner.ts, lib/queue/scan-claimer.ts, lib/db/leads-read-pg.ts) and the shutdown
+// hand-back in runner.ts. Those statements return the rows they changed (RETURNING) and hand them to
+// reportReapedScans below, so only the process whose statement ended the scan reports it. A scan they put back to
+// 'pending' is not an ending. The shutdown hand-back runs while the process exits: its record reaches the server log,
+// but an alert request started at that moment may not leave the box before the process is gone.
 //
-// Once per job and attempt: finish() writes an ending only for the attempt that still owns the row, which can happen
-// once; the set below also refuses a second report for the same job and attempt in this process.
+// Once per job and attempt: an ending is written only by the statement that still finds the row 'running' under that
+// attempt, which can happen once; the set below also refuses a second report for the same job and attempt in this
+// process.
 import { captureError } from '../ops/errors.ts'
 import { ProviderError } from '../llm/provider.ts'
 
@@ -126,4 +131,10 @@ export function reportScanFailure(job: { id: string; attempts: number }, error: 
     reporter({ code, job: job.id, attempt: job.attempts, provider_error: providerErrorClass(code, cause) })
     return true
   } catch { return true }
+}
+
+// The rows a reaper's UPDATE ... RETURNING id, attempts, status, error changed: each one it ended 'failed' is reported
+// as the runner reports its own endings; a row it put back to 'pending' is not. No cause: the attempt died without one.
+export function reportReapedScans(rows: readonly { id: string; attempts: number | string; status: string; error: string | null }[]): void {
+  for (const r of rows) if (r.status === 'failed' && r.error) reportScanFailure({ id: r.id, attempts: Number(r.attempts) }, r.error, null)
 }

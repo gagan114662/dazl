@@ -6,7 +6,9 @@
 import type { LeadsReadDb } from './leads-read.ts'
 import { STALE_RUNNING_S, MAX_ATTEMPTS } from '../scan/store.ts'
 import { RELEASE_CREATION_RESERVE_SQL, RELEASE_REFUSAL_RESERVE_SQL, SETTLE_REAPED_TRIAL_SQL } from '../billing/trial-reap.ts'
+import { reportReapedScans } from '../scan/failure-report.ts'
 import { SETTLE_FREE_ORPHANS_STALE_SQL, STALE_SCANS_SQL, numbered } from '../scan/free-orphans.ts'
+type ReapedRow = { id: string; attempts: number | string; status: string; error: string | null }
 import { INTERNAL_ENRICHMENT_KIND } from '../connectors/store.ts'
 import { GAPS_S, TEST_GAPS_S, MAX_STEPS } from '../outreach/sequences.ts'
 import { eventTimingFresh } from '../events/store.ts'
@@ -61,21 +63,24 @@ export function pgLeadsRead(pg: PgQueryable): LeadsReadDb {
       )
       // #1157: a free (US$0) call left reserved is not 'maybe billed'. After the park, so a parked pending row is covered too.
       { const nowS = Math.floor(Date.now() / 1000); for (const j of (await pg.query(numbered(STALE_SCANS_SQL), [cutoff])).rows as { id: string; user_id: string }[]) await pg.query(numbered(SETTLE_FREE_ORPHANS_STALE_SQL), [nowS, j.user_id, j.id, j.id, j.user_id, cutoff]) }
-      await pg.query(
+      // GetFoolish/dazl-qa#32: the scans these two statements end are reported as the runner reports its own endings
+      reportReapedScans((await pg.query(
         `UPDATE scan_jobs SET status = 'failed', error = 'accounting_uncertain', finished_at = CAST(floor(extract(epoch from now())) AS BIGINT), claimed_at = NULL
          WHERE status = 'running' AND claimed_at < $1
-           AND id IN (SELECT scan_job_id FROM scan_spend_calls WHERE status = 'reserved')`,
+           AND id IN (SELECT scan_job_id FROM scan_spend_calls WHERE status = 'reserved')
+         RETURNING id, attempts, status, error`,
         [cutoff],
-      )
-      await pg.query(
+      )).rows as ReapedRow[])
+      reportReapedScans((await pg.query(
         `UPDATE scan_jobs SET status = CASE WHEN attempts >= $1 THEN 'failed' ELSE 'pending' END,
            error = CASE WHEN attempts >= $1 THEN 'timeout' ELSE error END,
            finished_at = CASE WHEN attempts >= $1 THEN CAST(floor(extract(epoch from now())) AS BIGINT) ELSE finished_at END,
            claimed_at = NULL
          WHERE status = 'running' AND claimed_at < $2
-           AND id NOT IN (SELECT scan_job_id FROM scan_spend_calls WHERE status = 'reserved')`, // never re-queue a job holding a reserved (possibly billed) call, even one reserved after statement 1
+           AND id NOT IN (SELECT scan_job_id FROM scan_spend_calls WHERE status = 'reserved')
+         RETURNING id, attempts, status, error`, // never re-queue a job holding a reserved (possibly billed) call, even one reserved after statement 1
         [MAX_ATTEMPTS, cutoff],
-      )
+      )).rows as ReapedRow[])
       await pg.query(SETTLE_REAPED_TRIAL_SQL.replace('settled_at = ?', 'settled_at = $1'), [Math.floor(Date.now() / 1000)]).catch(() => {}); await pg.query(RELEASE_CREATION_RESERVE_SQL).catch(() => {}); await pg.query(RELEASE_REFUSAL_RESERVE_SQL).catch(() => {}) // trial scans the reaper just failed are settled (an interrupted one gives its free scan back)
       const { rows } = await pg.query(
         'SELECT id, status, error, query, icp, icp_inferred, created_at, claimed_at, attempts, finished_at, candidates, verified, needs_review, dropped, drop_reasons, industry, location, enrich_started_at, enrich_finished_at FROM scan_jobs WHERE id = $1 AND user_id = $2',

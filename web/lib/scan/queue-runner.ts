@@ -113,6 +113,7 @@ export function queueTenants(env: Record<string, string | undefined> = process.e
 // re-claimed while the legacy reaper still considers it fresh (or vice versa)
 // and can double-run provider calls. Do not configure them apart.
 import { RELEASE_CREATION_RESERVE_SQL, RELEASE_REFUSAL_RESERVE_SQL, SETTLE_REAPED_TRIAL_SQL } from '../billing/trial-reap.ts'
+import { reportReapedScans } from './failure-report.ts'
 import { SETTLE_FREE_ORPHANS_BIND_SQL } from './free-orphans.ts'
 const QUEUE_LEASE_S = staleRunningSeconds()
 // One queue-mode kick: claim via SqliteQueue, bind the domain row in the same
@@ -163,14 +164,17 @@ export async function kickQueueRunner(
          WHERE id = ? AND status = 'pending'
            AND EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')`,
       ).run(claim.item.id)
-      const uncertain = db.prepare(
+      const ended = db.prepare(
         // Epoch seconds are bound as parameters (not SQLite strftime) so this statement stays portable SQL. A stale
         // running row with a reserved call ends closed: the unsettled call may have been billed, so the scan is
         // never re-run.
         `UPDATE scan_jobs SET status = 'failed', error = 'accounting_uncertain', claimed_at = NULL, finished_at = ?
          WHERE id = ? AND status = 'running' AND claimed_at <= ?
-           AND EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')`,
-      ).run(nowS, claim.item.id, nowS - lease).changes === 1
+           AND EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')
+         RETURNING id, attempts, status, error`,
+      ).all(nowS, claim.item.id, nowS - lease) as { id: string; attempts: number; status: string; error: string | null }[]
+      const uncertain = ended.length === 1
+      reportReapedScans(ended) // GetFoolish/dazl-qa#32: reported as the runner reports its own endings
       if (uncertain) { try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(nowS); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() } catch { /* no trial table */ } q.complete(claim.token); continue }
       q.fail(claim.token, { retryable: true, error: 'domain_row_not_bindable' })
       continue
