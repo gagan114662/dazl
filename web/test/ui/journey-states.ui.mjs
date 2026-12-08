@@ -144,7 +144,7 @@ try {
         if (name.startsWith('research-only')) {
           // Zero actionable review: nothing to review, the leads are research only, and recovery can change the outcome.
           assert.equal(stage, 'research_only'); assert.equal(await preview.count(), 0)
-          assert.deepEqual([actionText, href], ['Change the search', '/app/leads'])
+          assert.deepEqual([actionText, href], ['Change the search', '/app/leads#new-search'])
           assert.equal(await page.getByTestId('journey-held').count(), 0, 'no review link when nothing is reviewable')
           assert.match(await page.getByTestId('journey-research').textContent(), /^2 research only/)
           assert.match(await page.getByTestId('journey-line').textContent(), /^0 opportunities\. 2 research-only leads: checking them cannot make them ready\.$/)
