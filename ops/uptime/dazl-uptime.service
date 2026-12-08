@@ -9,7 +9,7 @@
 # Without systemd, the same thing from cron (every minute):
 #   * * * * * . ~/.config/dazl-uptime/env; export OPS_ALERT_WEBHOOK_URL; node ~/.local/lib/dazl-uptime/probe.mjs --state ~/.local/state/dazl-uptime.json >/dev/null 2>&1
 [Unit]
-Description=dazl external uptime probe (prod health, prod scheduler, staging health)
+Description=dazl external uptime probe (prod health, prod scheduler, staging health, deep health of the app and the lead engine)
 
 [Service]
 Type=oneshot
