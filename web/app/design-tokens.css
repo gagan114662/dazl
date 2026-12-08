@@ -1,25 +1,51 @@
-/* dazl's shared theme. Marketing sizes scale between 320px and 1240px. */
+/* dazl's shared theme: ONE source for the look of every page this app serves.
+ *
+ * KEEP IN STEP WITH THE HOME PAGE. https://dazl.ai/ is served by another codebase (GetFoolish/dazl-next); the values in
+ * the "home page" block below are copies of its originals:
+ *   - colours, radii, focus ring, font stacks: dazl-next/workspace_style.py (the STYLE string served as /workspace.css;
+ *     the two :root rules, .button, .card, .field input, .status-card, :focus-visible)
+ *   - the two font files: dazl-next/workspace_fonts.py (SERIF_FONT, SANS_FONT), copied byte for byte to
+ *     public/fonts/dazl-serif.woff2 and public/fonts/dazl-sans.woff2 (licence: public/fonts/LICENSE.txt)
+ * Copied at dazl-next 4699049 (2026-12-08). test/one-look-tokens-qa46.test.ts fails when a value here differs from the
+ * pinned home-page values, and, when the dazl-next checkout is beside this one, when the home page itself has moved.
+ * Change the home page first, then this file and the pinned copy in that test, in one pull request.
+ * Marketing sizes scale between 320px and 1240px. */
 @theme static {
-  --color-dazl-canvas: #FFFFF9;
-  --color-dazl-surface: #FFFFFF;
-  --color-dazl-subtle: #F5F5EF;
-  --color-dazl-ink: #241E20;
-  --color-dazl-secondary: #5A5355;
-  --color-dazl-muted: #6D6668;
-  --color-dazl-line: #E4E4DE;
-  --color-dazl-line-strong: #DCDCDC;
-  --color-dazl-neutral: #A3A3A3;
-  --color-dazl-neutral-light: #EDEDED;
+  /* --- home page values (name on the home page in the comment) --- */
+  --color-dazl-canvas: #fdfcf4;        /* --paper: page background, field background */
+  --color-dazl-ink: #221d1a;           /* --ink: text, primary button fill */
+  --color-dazl-muted: #615954;         /* --muted: secondary text */
+  --color-dazl-line: #ddd7cc;          /* --line: hairlines, card borders */
+  --color-dazl-accent: #ad380c;        /* --accent: brand dot, links in cards, focus ring */
+  --color-dazl-wash: #fbefe1;          /* --amber-wash: outlined button hover, selected rows */
+  --color-dazl-dark: #201710;          /* --dark: announcement bar */
+  --color-dazl-surface: #ffffff;       /* .card background */
+  --color-dazl-ink-hover: #41332b;     /* .primary-button:hover */
+  --color-dazl-line-strong: #c2b6a8;   /* .field input border */
+  --color-dazl-notice: #fcf7ee;        /* .status-card background */
+  --color-dazl-notice-line: #e6d4bd;   /* .status-card border */
+  --color-dazl-alert: #9b2c1d;         /* .field-note[data-over] */
+  --radius-dazl-control: 6px;          /* .button, .field input */
+  --radius-dazl-notice: 8px;           /* .status-card */
+  --radius-dazl-card: 10px;            /* .card */
+  --radius-dazl-prompt: 14px;          /* .hero-prompt */
+  --outline-dazl-focus: 3px;           /* :focus-visible outline width, in --accent */
+  --font-dazl-display: "Dazl Serif", Georgia, "Times New Roman", serif;  /* --serif */
+  --font-dazl-body: "Dazl Sans", Arial, Helvetica, sans-serif;           /* --body */
+  --tracking-dazl-body: -0.01em;       /* body letter-spacing */
+  /* --- end of home page values --- */
 
-  /* Bright accent for focus rings and dots. Use accent-text or ready for text. */
-  --color-dazl-accent: #FE3C01;
-  --color-dazl-accent-hover: #E03500;
-  --color-dazl-accent-tint: #FFEDE5;
-  --color-dazl-accent-text: #C93000;
-  /* White text needs the darker action fill to meet 4.5:1. */
-  --color-dazl-action: #C93000;
-  --color-dazl-ready: #C93000;
-  --color-dazl-ready-tint: #FFEDE5;
+  /* App-only tokens (no home page original). Each text/background pair is held to WCAG AA by test/design-tokens-1601.test.ts. */
+  --color-dazl-subtle: #f6f2e8;
+  --color-dazl-secondary: #615954;
+  --color-dazl-neutral: #a39b92;
+  --color-dazl-neutral-light: #ece7dc;
+  --color-dazl-accent-hover: #8f2e0a;
+  --color-dazl-accent-tint: #fbefe1;
+  --color-dazl-accent-text: #ad380c;
+  --color-dazl-action: #ad380c;
+  --color-dazl-ready: #ad380c;
+  --color-dazl-ready-tint: #fbefe1;
   --color-dazl-held: #8A6215;
   --color-dazl-held-tint: #F6EEDF;
   --color-dazl-blocked: #A2402F;
@@ -60,12 +86,6 @@
   --spacing-dazl-16: 4rem;
   --spacing-dazl-24: 6rem;
   --container-dazl-page: 77.5rem;
-  --radius-dazl-control: 5px;
-  --radius-dazl-card: 8px;
   --radius-dazl-pill: 999px;
 }
 
-@theme inline {
-  --font-dazl-body: var(--dazl-geist);
-  --font-dazl-display: var(--dazl-geist);
-}

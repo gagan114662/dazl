@@ -1,71 +1,83 @@
 @import "tailwindcss";
 @import "./design-tokens.css";
 
-/* Light-theme readability: Tailwind's stock gray-300 (#d1d5db, ~1.6:1) and
-   gray-400 (#9ca3af, ~2.9:1) fail WCAG AA on white at 12px. Remap the scale
-   steps this app actually uses so secondary text stays >= 4.5:1. */
+/* The home page's two typefaces, self-hosted (public/fonts; origin and licence in public/fonts/LICENSE.txt). Same
+   family names, weight ranges and font-display as the home page's @font-face rules (dazl-next workspace_style.py). */
+@font-face { font-family: "Dazl Serif"; src: url("/fonts/dazl-serif.woff2") format("woff2"); font-weight: 200 800; font-style: normal; font-display: swap; }
+@font-face { font-family: "Dazl Sans"; src: url("/fonts/dazl-sans.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+
+/* Readability on the cream canvas: Tailwind's stock gray-300 (#d1d5db) and gray-400 (#9ca3af) fail WCAG AA at 12px.
+   Remap the scale steps this app actually uses to the home page's muted text colour (6.7:1 on the canvas, 6.8:1 on
+   white), and one darker step so 500 stays darker than 400. */
 :root {
-  --color-gray-300: #737373; /* ~4.8:1 on white */
-  --color-gray-400: #595959; /* ~7.0:1 on white */
-  --color-gray-500: #525252; /* ~7.9:1 on white, keeps 500 darker than 400 */
+  --color-gray-300: var(--color-dazl-muted);
+  --color-gray-400: var(--color-dazl-muted);
+  --color-gray-500: #4f4843; /* 8.7:1 on the canvas */
 }
 
+/* Every colour, radius and font below comes from design-tokens.css (the home page's values). */
 :root {
-  --bg: #ffffff;
-  --panel: #ffffff;
-  --line: rgba(17, 17, 17, 0.12);
-  --ink: #111111;
-  --ink2: #555555;
-  --accent: #111111;
+  color-scheme: light;
+  --bg: var(--color-dazl-canvas);
+  --panel: var(--color-dazl-surface);
+  --line: var(--color-dazl-line);
+  --ink: var(--color-dazl-ink);
+  --ink2: var(--color-dazl-muted);
+  --accent: var(--color-dazl-ink);
 }
 
-html, body { background-color: #fff !important; color: var(--ink); min-height: 100vh; }
+html, body { background-color: var(--color-dazl-canvas) !important; color: var(--ink); min-height: 100vh; }
 /* #1700: keyed on .app-shell (only the signed-in shell has it; .app-ui is also on the public landing page). The signed-in app shell is exactly the visible height and scrolls inside <main>; a 100vh floor taller than a phone's visible area made the page scroll as well */
 html:has(.app-shell), body:has(.app-shell) { min-height: 0; }
 /* #1771: the staging banner is a body sibling above the shell, so a 100dvh shell plus the banner scrolled the page (24px, a second scrollbar). Body owns the visible height as a column; the shell takes what the banner leaves. Without a banner the shell is the full 100dvh as before. */
 body:has(> .app-shell) { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
 body:has(> .app-shell) > [data-testid="staging-banner"] { flex: none; }
 body:has(> .app-shell) > .app-shell { height: auto; flex: 1 1 0; min-height: 0; }
-body { font-size: 16px; line-height: 1.5; }
+body { font-family: var(--font-dazl-body); font-size: 16px; line-height: 1.5; letter-spacing: var(--tracking-dazl-body); text-rendering: optimizeLegibility; }
+/* Page headings in the home page's serif. Size and weight stay with each page's own classes. */
+h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
+/* The home page's focus ring, for anything that does not set its own. */
+:focus-visible { outline: var(--outline-dazl-focus) solid var(--color-dazl-accent); outline-offset: 2px; }
 
-.glow { background-color: #fff; }
+.glow { background-color: var(--color-dazl-canvas); }
 .grid-fade { display: none; }
-.card { background: #fff; border: 1px solid var(--line); border-radius: 6px; }
+.card { background: var(--color-dazl-surface); border: 1px solid var(--line); border-radius: var(--radius-dazl-card); }
 .card-hover { transition: border-color .15s, background .15s; }
-.card-hover:hover { border-color: rgba(17,17,17,.35); background: #fafafa; }
+.card-hover:hover { border-color: var(--color-dazl-line-strong); background: var(--color-dazl-notice); }
 .field {
   min-height: 2.75rem; /* #534: 44px touch target */
-  width: 100%; background: #fff; border: 1px solid rgba(17,17,17,.25); border-radius: 4px;
+  width: 100%; background: var(--color-dazl-canvas); border: 1px solid var(--color-dazl-line-strong); border-radius: var(--radius-dazl-control);
   padding: 0.65rem 0.9rem; font-size: 0.875rem; color: var(--ink); outline: none; transition: border-color .15s;
 }
-.field::placeholder { color: #767676; }
-.field:focus { border-color: #111; outline: 2px solid rgba(17,17,17,.15); outline-offset: 1px; }
+.field::placeholder { color: var(--color-dazl-muted); }
+.field:focus { border-color: var(--color-dazl-ink); outline: var(--outline-dazl-focus) solid var(--color-dazl-accent); outline-offset: 1px; }
 
 .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .04em; text-transform: uppercase; }
+/* The home page's .button: sentence case in the text face, 44px tall, 6px corners. */
 .btn-primary, .btn-ghost, .btn-accent {
   display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .04em; text-transform: uppercase;
-  font-weight: 500; font-size: .75rem; padding: .7rem 1.1rem; min-height: 2.75rem; /* #534: 44px touch target */ border-radius: 4px; border: 1px solid transparent; transition: background .15s, border-color .15s;
+  font-family: inherit; letter-spacing: inherit; text-transform: none;
+  font-weight: 700; font-size: .875rem; padding: .7rem 1.1rem; min-height: 2.75rem; /* #534: 44px touch target */ border-radius: var(--radius-dazl-control); border: 1px solid transparent; transition: background .15s, border-color .15s;
 }
 /* #1649: a form's submit button in sentence case, like the heading and links beside it. */
-.btn-plain { font-family: inherit; letter-spacing: 0; text-transform: none; font-size: .875rem; }
-.btn-primary { background: #111; color: #fff; }
-.btn-primary:hover { background: #333; }
-.btn-accent { background: #111; color: #fff; }
-.btn-accent:hover { background: #333; }
-.btn-ghost { background: transparent; color: #111; border-color: rgba(17,17,17,.35); }
-.btn-ghost:hover { background: rgba(17,17,17,.05); border-color: #111; }
-.btn-primary:focus-visible, .btn-ghost:focus-visible, .btn-accent:focus-visible { outline: 2px solid #111; outline-offset: 2px; }
+.btn-plain { font-family: inherit; letter-spacing: inherit; text-transform: none; font-size: .875rem; }
+.btn-primary { background: var(--color-dazl-ink); color: #fff; border-color: var(--color-dazl-ink); }
+.btn-primary:hover { background: var(--color-dazl-ink-hover); border-color: var(--color-dazl-ink-hover); }
+.btn-accent { background: var(--color-dazl-ink); color: #fff; border-color: var(--color-dazl-ink); }
+.btn-accent:hover { background: var(--color-dazl-ink-hover); border-color: var(--color-dazl-ink-hover); }
+.btn-ghost { background: transparent; color: var(--color-dazl-ink); border-color: var(--color-dazl-ink); }
+.btn-ghost:hover { background: var(--color-dazl-wash); }
+.btn-primary:focus-visible, .btn-ghost:focus-visible, .btn-accent:focus-visible { outline: var(--outline-dazl-focus) solid var(--color-dazl-accent); outline-offset: 2px; }
 .btn-primary:disabled, .btn-accent:disabled { opacity: .55; cursor: not-allowed; }
-.badge { display: inline-block; font-size: .7rem; letter-spacing: .02em; padding: .1rem .5rem; border-radius: 4px; background: #fff; color: #111; border: 1px solid #111; }
+.badge { display: inline-block; font-size: .7rem; letter-spacing: .02em; padding: .1rem .5rem; border-radius: var(--radius-dazl-control); background: var(--color-dazl-surface); color: var(--color-dazl-ink); border: 1px solid var(--color-dazl-ink); }
 .text-gradient { color: inherit; }
 .rails { border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
 
 /* illustration stage: blue gradient card */
-.stage { background: #f4f4f4; border: 1px solid var(--line); border-radius: 8px; }
-.tab { font-size: .72rem; padding: .35rem .8rem; border-radius: 4px; color: #555; }
-.tab[data-on="true"] { background: #111; color: #fff; }
-.badge-review { border-style: dashed; color: #555; border-color: #555; }
+.stage { background: var(--color-dazl-notice); border: 1px solid var(--line); border-radius: var(--radius-dazl-notice); }
+.tab { font-size: .72rem; padding: .35rem .8rem; border-radius: var(--radius-dazl-control); color: var(--color-dazl-muted); }
+.tab[data-on="true"] { background: var(--color-dazl-ink); color: #fff; }
+.badge-review { border-style: dashed; color: var(--color-dazl-muted); border-color: var(--color-dazl-muted); }
 
 /* ---------------------------------------------------------------------------------------------------------------
    dazl app visual language (scoped to the signed-in app shell, .app-ui; the marketing pages keep their own look).
@@ -225,7 +237,7 @@ body { font-size: 16px; line-height: 1.5; }
 .lp-quote { font-size: .92rem; line-height: 1.45; color: var(--ink); border-left: 2px solid var(--mint); padding-left: .65rem; }
 
 /* #534: skip link - visually hidden until keyboard focus. */
-.skip-link { position: absolute; left: -9999px; top: 0; z-index: 100; background: #111; color: #fff; padding: .75rem 1.25rem; border-radius: 0 0 6px 0; font-size: .875rem; }
+.skip-link { position: absolute; left: -9999px; top: 0; z-index: 100; background: var(--color-dazl-ink); color: #fff; padding: .75rem 1.25rem; border-radius: 0 0 6px 0; font-size: .875rem; }
 .skip-link:focus-visible { left: 0; outline: 2px solid #fff; outline-offset: 2px; }
 /* #673: the skip link's target shows where focus landed (inset, so the scrolling pane does not clip it). */
 #main:focus-visible { outline: 3px solid rgba(138,77,255,.4); outline-offset: -3px; }

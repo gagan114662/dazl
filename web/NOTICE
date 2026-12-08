@@ -1,2 +1,3 @@
 This product includes software developed by UncleCode (https://x.com/unclecode) as part of the Crawl4AI project (https://github.com/unclecode/crawl4ai).
 Contact extraction uses Crawlee utilities (Apache-2.0, Apify) and robots-parser (MIT).
+The typefaces in public/fonts are Newsreader (Production Type) and Inter (Rasmus Andersson), both under the SIL Open Font License 1.1; see public/fonts/LICENSE.txt.
