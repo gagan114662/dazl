@@ -24,7 +24,7 @@ const FIX = {
 // sign-in render their forms in the initial HTML: the real exposure, covered here.
 const CASES = [
   // #1116: sign-up WORKS without its script: the form posts to /api/auth/signup, which creates the account and redirects
-  // back with a code ("Check your email"), or to the home page's search form (/#app) when this deployment sends no confirmation mail.
+  // back with a code ("Check your email"), or to the app when this deployment sends no confirmation mail.
   { path: '/sign-up', works: true, fields: { name: FIX.name, email: FIX.email, business_name: FIX.business_name, password: FIX.password } },
   { path: '/sign-in', fields: { email: FIX.email, password: FIX.password } },
 ]
@@ -32,8 +32,9 @@ const CASES = [
 const srv = await startServer()
 const { base } = srv
 const failures = []
-// Signed in, the account lands on the home page's search form (/#app, GetFoolish/dazl-qa#6); it was /app before.
-const signedInLanding = u => u.pathname === '/' && u.hash === '#app'
+// Signed in, the account lands on the app: this server has no home page site in front of it (lib/search-entry.ts; with
+// HOME_SEARCH_FORM=on it is that site's search form, /#app, covered by test/signup-form-1116.test.ts).
+const signedInLanding = u => u.pathname === '/app'
 const expectedSignups = [FIX.email]
 let browser
 try {
@@ -125,7 +126,7 @@ try {
       if (await p3.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) failures.push('/sign-up overflows the mobile viewport')
       await submit.tap()
     } else await submit.click()
-    await p3.waitForFunction(() => /Check your email/.test(document.body.innerText) || (location.pathname === '/' && location.hash === '#app'), null, { timeout: 15000 }).catch(() => {})
+    await p3.waitForFunction(() => /Check your email/.test(document.body.innerText) || location.pathname === '/app', null, { timeout: 15000 }).catch(() => {})
     const ok = types.length === 1 && types[0].includes('application/json') && (/Check your email/.test(await p3.locator('body').innerText()) || signedInLanding(new URL(p3.url())))
     console.log(`${ok ? 'ok  ' : 'FAIL'} hydrated form at ${width}px posts JSON (${types.join(',')}) and finishes`)
     if (!ok) failures.push(`the hydrated sign-up form did not post JSON exactly once and finish at ${width}px`)

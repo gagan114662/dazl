@@ -199,7 +199,7 @@ function checkFlow(r: { out: Out[]; rows: Record<string, unknown> }, engine: str
   assert.equal(o('signin dee wrong password').status, 401)
   assert.deepEqual(rows.deeBeforeSignin, { status: 'draft' }, `${engine}: a refused sign-in drains nothing`)
   assert.deepEqual([o('signin dee').status, o('signin dee cookie').body], [200, true])
-  assert.equal((o('google gia').body as { location: string }).location, 'https://staging.dazl.ai/#app')
+  assert.equal((o('google gia').body as { location: string }).location, 'https://staging.dazl.ai/app')
   assert.deepEqual([o('verify tampered').status, o('reset tampered').status], [410, 410])
   const msg = Object.fromEntries(rows.messages.map(m => [m.id, `${m.status}:${m.error ?? ''}`]))
   // #664 (main, Nov 5): cancelPendingForTx writes the tenant-visible stop reason as policy_stop, never the

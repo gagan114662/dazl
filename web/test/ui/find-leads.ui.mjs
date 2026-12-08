@@ -1,9 +1,10 @@
-// Rendered check for the Leads page with no scan open: one primary action (the "New search" link to the home page's
-// form, GetFoolish/dazl-qa#6), no search box of its own, everything else under "More sources". NOT part of `npm test`.
+// Rendered check for the Leads page with no scan open: one primary action (the search box's "Start search" here, where no
+// home page site is in front of the server; the "New search" link to the home page's form where it is, GetFoolish/dazl-qa#6,
+// checked in research-not-review.ui.mjs), everything else under "More sources". NOT part of `npm test`.
 // Run:  cd web && npm run build && node test/ui/find-leads.ui.mjs   (SHOTS=<dir> also saves screenshots)
 // Real production build, throwaway database, server under test/helpers/net-fence.ts, EVERY /api/* call answered from a
 // stub in the browser: no scan runs, no key check, nothing is imported. Off-host requests are aborted. It proves:
-//   1. the page has one primary control, the "New search" link to /#app, and no field to type a search into; the
+//   1. the page has one primary control, the one-sentence search box, and none of the removed form's fields; the
 //      secondary sources are not on screen until "More sources" is opened;
 //   2. inside it: Review a source and Companies posting roles; no source checkboxes (sources are chosen with the search);
 //   3. a free account does not see the Pro-only imports, only one line saying where they are; a Pro account does;
@@ -60,10 +61,11 @@ try {
   await more.waitFor()
   await shot(page, 'leads')
   const main = page.locator('main')
-  assert.deepEqual((await main.locator('.btn-primary:visible').allTextContents()).map(t => t.trim()), ['New search'], 'one primary action')
-  const link = page.getByTestId('new-search-box').getByTestId('new-search')
-  assert.equal(await link.getAttribute('href'), '/#app', 'New search goes to the home page form')
-  assert.equal(await main.locator('#play').count(), 0, 'no search box on Leads')
+  assert.deepEqual((await main.locator('.btn-primary:visible').allTextContents()).map(t => t.trim()), ['Start search'], 'one primary action')
+  const box = page.getByTestId('new-search-box').getByTestId('app-search-start')
+  assert.equal(await box.locator('textarea, input, select').count(), 2, 'the search box asks for what you sell and one sentence, nothing else')
+  assert.equal(await page.getByTestId('new-search-box').getByTestId('new-search').count(), 0, 'no link to a home page form that is not in front of this server')
+  assert.equal(await main.locator('#play').count(), 0, 'the removed search form is not on Leads')
   assert.equal(await page.getByRole('button', { name: 'Find leads' }).count(), 0, 'no Find leads button on Leads')
   assert.equal(await page.getByText('Bulk import company domains (Pro)').count(), 0)
   assert.equal(await more.locator('details > summary').first().isVisible(), false, 'the secondary sources are not on screen until More sources is opened')
@@ -86,7 +88,7 @@ try {
   assert.equal(await more2.getByTestId('pro-sources-note').count(), 0)
   await shot(pro.page, 'more-sources-pro')
   await pro.ctx.close()
-  console.log('leads entry UI check passed: one primary action (New search to the home page form), no search box; More sources truthful for free and pro; nothing written')
+  console.log('leads entry UI check passed: one primary action (the search box), none of the removed form; More sources truthful for free and pro; nothing written')
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
 }

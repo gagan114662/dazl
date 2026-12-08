@@ -23,18 +23,27 @@ if (!existsSync(path.join(dir, '.next/BUILD_ID'))) notRun('no production build (
 const tmp = mkdtempSync(path.join(tmpdir(), 'dazl-research683-')); const DB = path.join(tmp, 'app.db')
 const token = randomBytes(32).toString('hex')
 execFileSync(process.execPath, ['--experimental-strip-types', '--no-warnings', path.join(dir, 'test/ui/research-not-review-seed.mts'), DB, token], { cwd: dir, stdio: 'inherit' })
-const port = pickUiPort(); const base = `http://127.0.0.1:${port}`
 const fence = pathToFileURL(path.join(dir, 'test/helpers/net-fence.ts')).href
-const srv = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '-p', String(port), '-H', '127.0.0.1'], { cwd: dir, env: { PATH: process.env.PATH, DB_PATH: DB, SITECRAWL_ENABLED: '0', NEWS_SEARCH_ENABLED: '0', NODE_OPTIONS: `--experimental-strip-types --import ${fence}` }, stdio: 'ignore' })
-for (let i = 0; i < 150; i++) { try { await fetch(base + '/sign-in'); break } catch { await new Promise(r => setTimeout(r, 200)) } }
+// The server, with or without the home page site in front of it (lib/search-entry.ts: HOME_SEARCH_FORM=on is production).
+async function serve(homeForm) {
+  const port = pickUiPort(); const base = `http://127.0.0.1:${port}`
+  const srv = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '-p', String(port), '-H', '127.0.0.1'], { cwd: dir, env: { PATH: process.env.PATH, DB_PATH: DB, SITECRAWL_ENABLED: '0', NEWS_SEARCH_ENABLED: '0', ...(homeForm ? { HOME_SEARCH_FORM: 'on' } : {}), NODE_OPTIONS: `--experimental-strip-types --import ${fence}` }, stdio: 'ignore' })
+  for (let i = 0; i < 150; i++) { try { await fetch(base + '/sign-in'); break } catch { await new Promise(r => setTimeout(r, 200)) } }
+  return { base, stop: async () => { const gone = new Promise(r => srv.once('exit', r)); srv.kill(); await Promise.race([gone, new Promise(r => setTimeout(r, 4000))]) } }
+}
 
-const NYC = 'a'.repeat(24), QUERY = 'Dental practices in New York hiring front desk staff'
-const CHANGE = '/app/leads' // Leads links to the home page's search form (GetFoolish/dazl-qa#6); no prefilled search
+const NYC = 'a'.repeat(24)
+// "Change the search" goes to the search form that exists (GetFoolish/dazl-qa#6): the home page's where that site is in
+// front of the app, the search box on Leads everywhere else. Both runs below use the same seeded database.
+const FORMS = [{ homeForm: false, CHANGE: '/app/leads#new-search', widths: [1280, 640, 390] }, { homeForm: true, CHANGE: '/#app', widths: [1280] }]
 const shot = async (target, name) => { if (process.env.SHOTS) await target.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`) }) }
 const b = await chromium.launch()
 let failed = false
 try {
-  for (const w of [1280, 640, 390]) {
+ for (const { homeForm, CHANGE, widths } of FORMS) {
+  const { base, stop } = await serve(homeForm)
+  try {
+  for (const w of widths) {
     const ctx = await b.newContext({ viewport: { width: w, height: w > 500 ? 900 : 844 } })
     await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
     const writes = []
@@ -45,7 +54,9 @@ try {
       return route.continue()
     })
     const page = await ctx.newPage()
-    const tag = w >= 1000 ? 'desktop' : w >= 600 ? 'tablet' : 'mobile'
+    const tag = (w >= 1000 ? 'desktop' : w >= 600 ? 'tablet' : 'mobile') + (homeForm ? '-home-form' : '')
+    // A link to the search form is a plain <a> the browser loads (the home page is not a route of this app).
+    const plainLink = loc => loc.evaluate(el => el.tagName === 'A' && el.getAttribute('href'))
 
     // 1. Campaigns: the NYC card asks for no review; its research leads are counted as research, its next step changes the search.
     await page.goto(`${base}/app/campaigns`, { waitUntil: 'networkidle' })
@@ -54,7 +65,7 @@ try {
     assert.equal(await card.getByTestId('stage-qualification').textContent(), 'Qualification0 source-checked, 0 confirmed by you, 0 to review0 timing not confirmed, 2 research only, 0 unverified, 0 rejected')
     assert.equal(await card.getByTestId('run-tag').textContent(), 'Research only')
     assert.equal(await card.getByTestId('next-action').textContent(), '2 research-only leads: checking them cannot make them ready. Change the search')
-    assert.equal(await card.getByTestId('next-action').getAttribute('href'), CHANGE)
+    assert.equal(await plainLink(card.getByTestId('next-action')), CHANGE)
     assert.doesNotMatch(await card.textContent(), /need(s)? your review|Needs your review|Check \d+ lead/)
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `no horizontal scroll at ${w}px`)
     await shot(card, `campaigns-card-${tag}`)
@@ -65,7 +76,7 @@ try {
     assert.equal(await page.getByTestId('run-tag').textContent(), 'Research only')
     assert.match(await page.getByTestId('campaign-status').textContent(), /^Scan: 2 leads found: 0 source-checked, 0 confirmed by you, 0 need your review, 2 research only, 0 rejected/)
     assert.equal(await page.getByTestId('next-step').textContent(), 'Change the search')
-    assert.equal(await page.getByTestId('next-step').getAttribute('href'), CHANGE)
+    assert.equal(await plainLink(page.getByTestId('next-step')), CHANGE)
     assert.match(await page.getByTestId('outcome-detail').textContent(), /cannot make them ready/)
     const rows = await page.getByTestId('campaign-lead').evaluateAll(els => els.map(e => [e.children[0].textContent, e.children[1].textContent]))
     assert.deepEqual(rows, [['Synthetic Smiles NYC', 'Research only - checking the source cannot make it ready'], ['Example Dental Group', 'Research only - checking the source cannot make it ready']])
@@ -86,15 +97,31 @@ try {
     const qt = await q.textContent()
     assert.match(qt, /2 leads in this search are research only - checking them cannot make them ready/)
     assert.doesNotMatch(qt, /need your review|Review leads/)
-    assert.equal(await q.getByRole('link', { name: 'Change the search' }).getAttribute('href'), CHANGE)
+    assert.equal(await plainLink(q.getByRole('link', { name: 'Change the search' })), CHANGE)
     await q.scrollIntoViewIfNeeded(); await shot(page.getByTestId('ready-card'), `home-ready-card-${tag}`)
+
+    // 4. Leads with no search open: where the home page site is in front, the New search link to its form and no box;
+    // everywhere else the app's own search box and no link to a form that is not there.
+    await page.goto(`${base}/app/leads`, { waitUntil: 'networkidle' })
+    const entry = page.getByTestId('new-search-box'); await entry.waitFor({ timeout: 20000 })
+    if (homeForm) {
+      assert.equal(await plainLink(entry.getByTestId('new-search')), '/#app')
+      assert.equal(await page.getByTestId('app-search-start').count(), 0, 'no second search form where the home page has one')
+    } else {
+      assert.equal(await entry.getByTestId('app-search-start').count(), 1)
+      assert.equal(await page.locator('form#new-search #app-search-query').count(), 1, 'the box is where /app/leads#new-search points')
+      assert.equal(await entry.getByTestId('new-search').count(), 0)
+    }
+    await shot(entry, `leads-search-entry-${tag}`)
 
     assert.deepEqual(writes, [], 'loading the pages writes nothing')
     await ctx.close()
-    console.log(`ok ${w}px: Campaigns, campaign page and Home show 0 review items, 2 research only, next step Change the search`)
+    console.log(`ok ${w}px${homeForm ? ' (HOME_SEARCH_FORM=on)' : ''}: Campaigns, campaign page and Home show 0 review items, 2 research only, next step Change the search -> ${CHANGE}`)
   }
+  } finally { await stop() }
+ }
 } catch (e) { failed = true; console.error(e) } finally {
-  await b.close(); srv.kill()
+  await b.close()
   await new Promise(r => setTimeout(r, 1500)); try { rmSync(tmp, { recursive: true, force: true }) } catch { /* Windows may hold the db file briefly */ }
 }
 process.exit(failed ? 1 : 0)

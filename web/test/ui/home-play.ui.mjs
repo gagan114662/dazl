@@ -132,13 +132,13 @@ try {
         } else {
           assert.equal(await page.getByTestId('journey-line').textContent(), 'This play found 0 companies.')
           assert.equal(await page.getByTestId('journey-empty').isVisible(), true)
-          // One next action, naming what to change; it opens Leads, which carries the link to the home page's search form.
+          // One next action, naming what to change; it opens Leads, which carries the search box (no home page site in front here).
           assert.deepEqual(await page.getByTestId('journey-empty').getByRole('link').allTextContents(), ['New search with a wider window'])
           assert.equal(await page.getByTestId('widen-window').getAttribute('href'), '/app/leads')
           await page.getByTestId('widen-window').click()
           await page.waitForURL(/\/app\/leads(\?|$)/)
           await page.getByTestId('new-search-box').waitFor()
-          assert.equal(await page.getByTestId('new-search-box').getByTestId('new-search').getAttribute('href'), '/#app', 'Leads links to the home page form; nothing started')
+          assert.equal(await page.getByTestId('new-search-box').getByTestId('app-search-start').count(), 1, 'Leads carries the search box; nothing started')
         }
         assert.deepEqual(writes, [], 'Home and the widen action write nothing')
         void main

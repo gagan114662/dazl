@@ -45,10 +45,10 @@ test('Campaigns next step: a search with leads that passed opens that search (jo
   // a source-checked lead that is itself held as research has not passed: nothing passed, so the step is still a new search
   const heldOnly = nextAction(campaign({ sourceChecked: 1, held: 1, heldResearch: 1, heldResearchSourceChecked: 1 }), 0)
   assert.match(heldOnly.label, /Change the search$/)
-  assert.equal(heldOnly.href, '/app/leads', 'Leads (the New search link is there, GetFoolish/dazl-qa#6), never this search\'s own job_id')
+  assert.equal(heldOnly.href, '/#app', 'the search form (lib/search-entry.ts SEARCH_FORM_HREF; GoLink renders the one that exists, GetFoolish/dazl-qa#6), never this search\'s own job_id')
   // nothing passed: "Change the search" still starts a new search on purpose (#352/#683), unchanged
   const none = nextAction(campaign({ research: 5 }), 0)
-  assert.deepEqual(none, { label: '5 research-only leads: checking them cannot make them ready. Change the search', href: '/app/leads' })
+  assert.deepEqual(none, { label: '5 research-only leads: checking them cannot make them ready. Change the search', href: '/#app' })
 })
 
 // 3. Home's play box showed a repeating play but linked to a later hand-run search of the same sentence, not the play's own last run.

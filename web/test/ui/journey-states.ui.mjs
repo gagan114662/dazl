@@ -114,7 +114,7 @@ try {
       const { ctx, page, writes } = await open(s, w, h)
       await page.locator('main h1').first().waitFor()
       // GetFoolish/dazl-qa#6: Home has no setup steps and no search form; every state has the one New search link to the home page's form.
-      assert.equal(await page.getByTestId('new-search').first().getAttribute('href'), '/#app', `${name}: New search goes to the home page form`)
+      assert.equal(await page.getByTestId('new-search').first().getAttribute('href'), '/app/leads#new-search', `${name}: New search goes to the search box on Leads`)
       assert.equal(await page.getByRole('heading', { name: "What's your website?" }).count(), 0, `${name}: no setup steps on Home`)
       {
         await page.getByTestId('journey').waitFor()

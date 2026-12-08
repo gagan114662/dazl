@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { readyComplete, readyItems, type ReadyItem } from '@/lib/ready-card'
 import { loadReadinessInput } from './readiness-input'
 import { subscribeFocusRefresh } from '@/lib/focus-refresh'
+import GoLink from './ui/go-link'
 
 // Home's setup checklist toward the first useful result (lib/ready-card.ts). Each step still to do has one button straight
 // to its fix (secondary: Home keeps one primary action; the next step is marked by its dark dot). Read-only; gone once
@@ -40,7 +41,7 @@ export default function ReadyCard() {
             {x.fix && (x.fix.href.startsWith('/api/')
               // #1319: Link Google is a full-page round trip to Google (never a client-side route), and the main way forward
               ? <a href={x.fix.href} className={`${x.fix.primary ? 'btn-primary' : 'btn-ghost'} btn-sm shrink-0`} data-testid={`rc-${x.id}-fix`}>{x.fix.label}</a>
-              : <Link href={x.fix.href} className="btn-ghost btn-sm shrink-0">{x.fix.label}</Link>)}
+              : <GoLink href={x.fix.href} className="btn-ghost btn-sm shrink-0">{x.fix.label}</GoLink>)}
           </li>
         ))}
       </ul>

@@ -128,7 +128,7 @@ try {
     await page.getByTestId('results-empty').waitFor({ timeout: 20000 })
     assert.match(await page.getByTestId('results-empty').textContent(), /Start a search with New search, above\./)
     assert.equal(await page.getByTestId('results-empty').getByRole('link').count(), 0, 'the empty state has no search link of its own')
-    assert.equal(await page.getByTestId('new-search').first().getAttribute('href'), '/#app', 'the one New search link goes to the home page form')
+    assert.equal(await page.getByTestId('new-search').first().getAttribute('href'), '/app/leads#new-search', 'the one New search link goes to the search box on Leads')
     out.push('nothing in 30 days (business saved, no plays): zeros + New search'); await ctx.close() }
   { const { ctx, page } = await open(390, OFF)
     await page.getByTestId('reading-off').waitFor({ timeout: 20000 })

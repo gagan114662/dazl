@@ -214,6 +214,41 @@ try {
     } catch (e) { failures.push(`${tag}: could not be measured (${String(e.message).split('\n')[0].slice(0, 200)})`) }
     await c.close()
   }
+  // Review (#1774, Qodo): entering the app by CLIENT navigation (a next/link, no document load) must keep the skip link working
+  // with the phone menu open. An inline <script> in the layout does not run on that path; MainFocus (a client component) does.
+  // The entry is the Privacy page's "Open the app" link (app/privacy/page.tsx), signed in with the harness's seeded session:
+  // sign-in itself now leaves by a document load (GetFoolish/dazl-qa#6), so it no longer exercises this path.
+  {
+    const tag = 'menu-skip@client-nav'
+    const c = await browser.newContext({ ...VIEWPORT, viewport: { width: 390, height: 844 } })
+    await c.addCookies([{ name: 'dazl_session', value: srv.token, url: srv.base }])
+    await c.route('**/*', r => new URL(r.request().url()).origin === srv.base ? r.continue() : r.abort())
+    const page = await c.newPage()
+    // A returning account (as for /app?known=1 above): the business is known, so Home shows its journey.
+    await stubApis(page, '/app?known=1')
+    try {
+      await page.goto(srv.base + '/privacy', { waitUntil: 'networkidle' })
+      await page.evaluate(() => { window.__noDocumentLoad = true })
+      await page.getByRole('link', { name: 'Open the app', exact: true }).click()
+      await page.waitForURL(u => new URL(u).pathname === '/app', { timeout: 20000 })
+      await page.locator('label[for="navtoggle"]').waitFor({ state: 'visible', timeout: 20000 })
+      const clientNav = await page.evaluate(() => window.__noDocumentLoad === true)
+      if (!clientNav) failures.push(`${tag}: "Open the app" reached /app with a full document load, so the client-navigation path was not exercised`)
+      await page.waitForTimeout(800)
+      await page.locator('label[for="navtoggle"]').click({ timeout: 15000 })
+      await page.locator('nav[aria-label="Main"] a').first().waitFor({ state: 'visible', timeout: 15000 })
+      await page.locator('a.skip-link').focus()
+      await page.keyboard.press('Enter')
+      await page.waitForTimeout(300)
+      const skip = await page.evaluate(() => ({ checked: document.getElementById('navtoggle').checked, shown: getComputedStyle(document.querySelector('#main')).display !== 'none', focused: document.activeElement?.id === 'main' }))
+      if (skip.checked || !skip.shown || !skip.focused) failures.push(`${tag}: after entering the app by client navigation, "Skip to content" with the menu open did not reach <main> (menu still open: ${skip.checked}, main shown: ${skip.shown}, main focused: ${skip.focused})`)
+      console.log(`${failures.some(f => f.startsWith(tag)) ? 'FAIL' : 'ok  '} ${tag}: client navigation=${clientNav}, menu closed=${!skip.checked}, main shown=${skip.shown}, main focused=${skip.focused}`)
+    } catch (e) {
+      failures.push(`${tag}: could not be measured (${String(e.message).split('\n')[0].slice(0, 200)})`)
+      try { await page.screenshot({ path: fileURLToPath(new URL('../../preview/menu-1771/client-nav-failure.png', import.meta.url)) }) } catch { /* diagnostics only */ }
+    }
+    await c.close()
+  }
 } finally {
   await browser?.close()
   srv.stop()

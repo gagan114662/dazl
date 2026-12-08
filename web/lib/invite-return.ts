@@ -1,4 +1,4 @@
-import { SEARCH_FORM_HREF } from './search-entry.ts'
+import { isLanding } from './search-entry.ts'
 // An invitation link (/app/join#t=...) opened while signed out is redirected to /sign-in, and the browser keeps the
 // #fragment across that redirect. The sign-in and sign-up pages keep the token here (this tab only, never sent to a
 // server) and return to /app/join with it once the account is signed in, instead of to the home page form, where it would be lost.
@@ -15,21 +15,33 @@ export function keepInvite(): void {
   history.replaceState(null, '', window.location.pathname + window.location.search)
 }
 
+// GetFoolish/dazl-qa#6: a visitor the home page sent to sign in (?from=home) is marked, this tab only, so signing in
+// lands back on the home page's form. Only the fixed word is kept or sent.
+const FROM_KEY = 'dazl_from'
+export function keepFromHome(): void {
+  if (new URLSearchParams(window.location.search).get('from') !== 'home') return
+  try { sessionStorage.setItem(FROM_KEY, 'home') } catch { /* storage blocked: sign-in lands by the server's rule */ }
+}
+export function fromHome(): boolean {
+  try { return sessionStorage.getItem(FROM_KEY) === 'home' } catch { return false }
+}
+
 // `resume` is the sign-in/sign-up API's answer: 'preview' when the browser still carries a Google-path claim intent
-// cookie (e.g. Google refused the address and the prospect fell back to a password). Only that one value is honoured;
-// the destination is always chosen here, never taken from a response or a URL.
-export function afterSignIn(resume?: unknown): string {
+// cookie (e.g. Google refused the address and the prospect fell back to a password). Only that one value is honoured.
+// `landing` is the same answer's redirect: honoured only when it is one of the two fixed landings (the app, or the home
+// page's search form: lib/search-entry.ts signInLanding); anything else is the app. Never a free address.
+export function afterSignIn(resume?: unknown, landing?: unknown): string {
   let t: string | null = null
-  try { t = sessionStorage.getItem(KEY); sessionStorage.removeItem(KEY) } catch { /* storage blocked */ }
+  try { t = sessionStorage.getItem(KEY); sessionStorage.removeItem(KEY); sessionStorage.removeItem(FROM_KEY) } catch { /* storage blocked */ }
   const invite = t && TOKEN.test(t) ? `/app/join#t=${t}` : null
-  return claimIntent() !== null || resume === 'preview' ? '/preview/claim' : invite ?? SEARCH_FORM_HREF
+  return claimIntent() !== null || resume === 'preview' ? '/preview/claim' : invite ?? (isLanding(landing) ? landing : '/app')
 }
 
 // Where "Continue with Google" on the sign-in/sign-up pages starts (#416): a tab carrying a preview claim goes through
 // the validating preview start route, so choosing Google there does not drop the claim and land on the generic /app.
 export function googleStartHref(): string {
   const c = claimIntent()
-  return c ? `/api/preview/${c.token}/google` : '/api/auth/google'
+  return c ? `/api/preview/${c.token}/google` : fromHome() ? '/api/auth/google?from=home' : '/api/auth/google'
 }
 
 // Keep a preview-claim token (and what it is for) for the auth round trip (#416). Called only from the preview page.

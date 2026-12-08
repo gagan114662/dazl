@@ -26,6 +26,11 @@ export const RETURN_COOKIE = 'dazl_return'
 export const setReturnCookie = (res: NextResponse, base: string, value: 'settings' | 'link' | 'preview' = 'settings') => res.cookies.set(RETURN_COOKIE, value, cookieOpts(base, 600, '/api/auth'))
 export const clearReturnCookie = (res: NextResponse, base: string) => res.cookies.set(RETURN_COOKIE, '', cookieOpts(base, 0, '/api/auth'))
 // #1095: the app page a Google link was started from (lib/google-link.ts safeNext validates it on write and on read).
+// GetFoolish/dazl-qa#6: a sign-in the home page sent over (?from=home on the start route) lands back on its form. Only
+// the fixed word is stored; ten minutes, readable only by the sign-in routes.
+export const FROM_COOKIE = 'dazl_from'
+export const setFromCookie = (res: NextResponse, base: string) => res.cookies.set(FROM_COOKIE, 'home', cookieOpts(base, 600, '/api/auth'))
+export const clearFromCookie = (res: NextResponse, base: string) => res.cookies.set(FROM_COOKIE, '', cookieOpts(base, 0, '/api/auth'))
 export const LINK_NEXT_COOKIE = 'dazl_link_next'
 export const setLinkNextCookie = (res: NextResponse, base: string, value: string) => res.cookies.set(LINK_NEXT_COOKIE, value, cookieOpts(base, 600, '/api/auth'))
 export const clearLinkNextCookie = (res: NextResponse, base: string) => res.cookies.set(LINK_NEXT_COOKIE, '', cookieOpts(base, 0, '/api/auth'))

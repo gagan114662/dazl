@@ -248,7 +248,7 @@ test('password sign-up and sign-in resume a Google-path claim intent, and the fi
   // sign-up carrying the intent cookie (e.g. Google refused the address, the prospect fell back to a password)
   const up = await authPost(signupRoute, 'signup', creds, `dazl_claim=${r0.token}`)
   assert.equal(up.status, 200)
-  assert.deepEqual(await up.json(), { ok: true, redirect: '/#app', resume: 'preview' }, 'sign-up says: resume the preview (an enum, never a URL)')
+  assert.deepEqual(await up.json(), { ok: true, redirect: '/app', resume: 'preview' }, 'sign-up says: resume the preview (an enum, never a URL)')
   // sign-in: with the intent cookie it resumes; with none or a malformed one it does not
   const inWith = await authPost(signinRoute, 'signin', creds, `dazl_claim=${r0.token}`)
   assert.equal(inWith.status, 200)

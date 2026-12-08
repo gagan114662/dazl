@@ -63,10 +63,10 @@ const shot = async (page, name) => { if (process.env.SHOTS) await page.screensho
 try {
   const n = await open(NEW)
   const row = id => n.page.getByTestId(`ready-${id}`)
-  // Home straight away: no setup steps; a search starts from the one link to the home page's form.
+  // Home straight away: no setup steps; a search starts from the one link to the search form that exists here.
   await n.page.getByTestId('setup-details').waitFor({ timeout: 15000 })
   assert.equal(await n.page.getByText("What's your website?").count(), 0, 'no setup steps on Home')
-  assert.equal(await n.page.getByTestId('new-search').first().getAttribute('href'), '/#app')
+  assert.equal(await n.page.getByTestId('new-search').first().getAttribute('href'), '/app/leads#new-search')
   await n.page.getByTestId('setup-details').evaluate(d => { d.open = true })
   await row('site').waitFor({ timeout: 15000 })
   const states = await n.page.locator('li[data-testid^="ready-"]').evaluateAll(e => e.map(x => [x.dataset.testid.slice(6), x.textContent.includes('✓') ? 'done' : 'open']))

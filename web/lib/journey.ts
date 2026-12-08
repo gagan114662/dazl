@@ -13,6 +13,7 @@ import type { CardLead } from './scan/opportunity.ts'
 import { heldState, type ResearchCause } from './lead-state.ts'
 import { leadPerson } from './people/lead-person.ts'
 import { identityOf } from './scan/opportunity.ts'
+import { SEARCH_FORM_HREF } from './search-entry.ts'
 
 // #1037: a ready lead names its buyer - a person the company's own website lists, with a title and the LinkedIn profile that page links
 // (lib/people/lead-person.ts). The row applies the same rule with the play's buyer roles; here no roles are passed, so a ready lead's row
@@ -159,7 +160,7 @@ function journeyOf(i: JourneyInput): Journey {
     const k = split.noContact.length
     if (k > 0 && split.research.length === 0) return { ...base, play, split, stage: 'no_contact', action: { label: `Open ${k} lead${plural(k)} with no contact yet`, href: leadsHref }, line: `0 opportunities. ${k} lead${k === 1 ? ' has' : 's have'} proof but no contact found yet.` }
     const n = split.research.length
-    return { ...base, play, split, stage: 'research_only', action: { label: 'Change the search', href: '/app/leads' }, line: `0 opportunities. ${n} research-only lead${plural(n)}: checking ${n === 1 ? 'it' : 'them'} cannot make ${n === 1 ? 'it' : 'them'} ready.` }
+    return { ...base, play, split, stage: 'research_only', action: { label: 'Change the search', href: SEARCH_FORM_HREF }, line: `0 opportunities. ${n} research-only lead${plural(n)}: checking ${n === 1 ? 'it' : 'them'} cannot make ${n === 1 ? 'it' : 'them'} ready.` }
   }
   const n = split.opportunities.length
   // Drafts are read from this play's own campaign only; unknown drafts never borrow another campaign's count.

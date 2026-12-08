@@ -2,6 +2,7 @@ import { scanOutcome, type ScanOutcome, type ScanOutcomeKind, type ScanRecord } 
 import { evidenceStateOf } from './outreach/evidence-state.ts'
 import { reviewIsActionable, uncheckableCause } from './lead-state.ts'
 import { discoverCounts, discoverCountsLine, discoverReady, type DiscoverCounts, type DiscoverState } from './discover/card.ts'
+import { SEARCH_FORM_HREF } from './search-entry.ts'
 
 // How a run ended, in one of a few states that each have their own next action, so the Campaigns list, a campaign's
 // page and the Leads history never disagree (one said "failed" while another said "no candidates extracted"). The
@@ -106,7 +107,7 @@ export function currentRun(run: RunStatus, q: CurrentQual): RunStatus {
   if (passed === 0 && q.needsReview === 0 && q.unverified === 0 && noContact === 0 && research > 0) return {
     ...run, tag, label,
     detail: `Checking ${research === 1 ? 'this lead' : 'these leads'} cannot make ${research === 1 ? 'it' : 'them'} ready (no usable date in your time window, someone else's customer, a different place, a closed opening, or a required check that could not run). Search again with a different signal or source.`,
-    next: { text: 'Change the search', href: '/app/leads' },
+    next: { text: 'Change the search', href: SEARCH_FORM_HREF },
   }
   return { ...run, tag, label }
 }

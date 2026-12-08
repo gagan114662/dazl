@@ -12,6 +12,7 @@ import type { PlayOffer } from '@/lib/scan/play-offer-text'
 import { PlayOfferCard } from '../../play-offer'
 import { CompanyFirstResultSummary } from '../../company-first-result-summary'
 import { PartialMark } from '../../leads/scan-done-notice'
+import GoLink from '../../ui/go-link'
 
 // One campaign (= one scan): its play, every lead with where it stands, and its drafts and sends. Read-only: reviewing,
 // approving, drafting and sending stay on Leads and Outreach with their checks; this page only reports and links.
@@ -55,7 +56,7 @@ export default function CampaignView({ id }: { id: string }) {
         return <><span className={`pill mb-2 ${run.group === 'technical' ? 'pill-pink' : run.group === 'results' ? 'pill-mint' : run.group === 'running' ? 'pill-peach' : ''}`} data-testid="run-tag" data-group={run.group}>{run.tag}</span>
         <p className="text-[#555] text-sm mb-1" data-testid="campaign-status" data-outcome={o.kind}>
           Scan: {run.label}{job.created_at ? ` - started ${new Date(job.created_at * 1000).toLocaleDateString()}` : ''}
-          {run.next && <>. <Link className="underline" href={run.next.href} data-testid="next-step">{run.next.text}</Link></>}
+          {run.next && <>. <GoLink className="underline" href={run.next.href} testid="next-step">{run.next.text}</GoLink></>}
           {run.detail && <span className="block text-xs mt-1" data-testid="outcome-detail">{run.detail}</span>}
         </p>
         {/* the restated run replaces the detail when every lead is rejected or research only: the cause is then shown on its own line */}

@@ -18,6 +18,7 @@ import { readAccountZone } from '../account-zone.ts'
 import { enrichmentsForLeads } from '../connectors/store.ts'
 import { legacyMailboxRefusals } from './lead-hold.ts'
 import { publishedEmail } from './published-email.ts'
+import { SEARCH_FORM_HREF } from '../search-entry.ts'
 
 // One row per search (a scan job is a campaign, as in the Outreach analytics): discovery -> qualification -> contact ->
 // outreach -> sequence -> reply, and the single next action. Read-only and tenant-scoped: every count is limited to the
@@ -281,7 +282,7 @@ export function nextAction(c: Omit<Campaign, 'next'>, undrafted: number): Campai
     // own leads does; only a search where nothing passed offers a new one (the same rule as the run's own status, lib/run-status.ts currentRun).
     const q = listQual(c.qualification), passed = q.sourceChecked + q.confirmedByYou
     if (passed > 0) return { label: `${why} Open the search to see the ${plural(passed, 'lead', 'leads')} that passed`, href: leadsHref }
-    return { label: `${why} Change the search`, href: '/app/leads' }
+    return { label: `${why} Change the search`, href: SEARCH_FORM_HREF }
   }
   if (byChecks > 0) return { label: `${plural(byChecks, 'lead is', 'leads are')} held by checks (read-only): open the run to see why`, href: leadsHref }
   if (c.discovery.leads === 0) return { label: 'No leads from this search. Try a broader one', href: '/app/leads' }

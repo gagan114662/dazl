@@ -118,9 +118,11 @@ try{
     const admissions=[]
     page.on('request',r=>{if(r.method()==='POST'&&new URL(r.url()).pathname==='/api/scan')admissions.push(r.url())})
     await page.goto(base+'/app/leads',{waitUntil:'networkidle'})
-    const link=page.getByTestId('new-search-box').getByTestId('new-search')
+    // This server has no home page site in front of it (HOME_SEARCH_FORM unset), so Leads carries the app's one search box
+    // and no link to a form that is not there (lib/search-entry.ts).
+    const link=page.getByTestId('new-search-box').getByTestId('app-search-start')
     await link.waitFor()
-    assert.equal(await link.getAttribute('href'),'/#app','a new search starts on the home page form')
+    assert.equal(await page.getByTestId('new-search-box').getByTestId('new-search').count(),0)
     assert.equal(await page.getByLabel('Who do you want to reach?').count(),0)
     assert.equal(await page.getByRole('button',{name:'Find leads'}).count(),0)
     assert.deepEqual(admissions,[])

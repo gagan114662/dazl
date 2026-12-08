@@ -6,7 +6,8 @@ import type { RunStatus } from '@/lib/run-status'
 import { qualificationLines } from '@/lib/outreach/campaign-view'
 import { runTone } from '@/lib/run-status'
 import { PartialMark } from '../leads/scan-done-notice'
-import { NEW_SEARCH_LABEL, SEARCH_FORM_HREF } from '@/lib/search-entry'
+import NewSearchLink from '../new-search-link'
+import GoLink from '../ui/go-link'
 
 // One view per search, from discovery to the next action. The steps themselves (review, draft, approve, send, reply)
 // stay on their pages with their checks; this page only counts and links.
@@ -22,7 +23,7 @@ export default function CampaignsClient() {
       <h1 className="text-2xl font-bold tracking-tight mb-1">Campaigns</h1>
       <p className="text-[#555] text-sm mb-6">Each search from finding leads to replies, with the one thing to do next. Counts are what dazl has stored; sent is not delivered.</p>
       {failed && <p className="text-sm" role="alert">Could not load your campaigns. Refresh to retry.</p>}
-      {list?.length === 0 && <p className="text-sm text-[#555]">No campaigns yet. <a className="underline" href={SEARCH_FORM_HREF}>{NEW_SEARCH_LABEL}</a> starts one.</p>}
+      {list?.length === 0 && <p className="text-sm text-[#555]">No campaigns yet. <NewSearchLink className="underline" testid="campaigns-new-search" /> starts one.</p>}
       <div className="flex flex-col gap-3">
         {list?.map(c => (
           <article key={c.id} className="card p-4" data-testid="campaign">
@@ -38,7 +39,7 @@ export default function CampaignsClient() {
                 <PartialMark cause={c.run?.partial} />
               </div>
               {c.next.href
-                ? <Link href={c.next.href} className="btn-primary text-xs px-3 py-1.5 shrink-0 self-start whitespace-normal text-left" data-testid="next-action">{c.next.label}</Link>
+                ? <GoLink href={c.next.href} className="btn-primary text-xs px-3 py-1.5 shrink-0 self-start whitespace-normal text-left" testid="next-action">{c.next.label}</GoLink>
                 : <span className="text-xs text-[#555] shrink-0" data-testid="next-action">{c.next.label}</span>}
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 border-t border-black/10 pt-3">

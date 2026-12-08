@@ -44,7 +44,7 @@ test('a run with results is restated from its leads as they stand now', () => {
   assert.deepEqual([reviewOnly.group, reviewOnly.tag], ['results', 'Needs your review'])
   // #683: an unknown reason fails closed to research, never a review item.
   const unknownOnly = currentRun(found, currentQual([row({ evidence_excerpt: null, confidence: null, review_reason: 'x' }), row({ quarantined_at: 1 })]))
-  assert.deepEqual([unknownOnly.group, unknownOnly.tag, unknownOnly.next], ['results', 'Research only', { text: 'Change the search', href: '/app/leads' }])
+  assert.deepEqual([unknownOnly.group, unknownOnly.tag, unknownOnly.next], ['results', 'Research only', { text: 'Change the search', href: '/#app' }])
   const none = currentRun(found, currentQual([row({ quarantined_at: 1 }), row({ quarantined_at: 2 })]))
   assert.deepEqual([none.group, none.tag, none.label, none.next], ['no_match', 'None passed', 'None passed: you rejected all 2 leads this search found', { text: 'Try a broader search', href: '/app/leads' }])
   // Not a run with results (failed, running, nothing extracted): left as recorded.
@@ -61,7 +61,7 @@ test('#683: a lead confirmed OUT of a hold a check cannot resolve stays research
   assert.deepEqual(q, { leads: 2, sourceChecked: 0, confirmedByYou: 0, needsReview: 0, research: 2, unverified: 0, rejected: 0 }, 'neither counts as confirmedByYou')
   const found = runStatusOf(job({ candidates: 2, verified: 0, needs_review: 2, lead_count: 2 }) as never)
   const run = currentRun(found, q)
-  assert.deepEqual([run.group, run.tag, run.next], ['results', 'Research only', { text: 'Change the search', href: '/app/leads' }])
+  assert.deepEqual([run.group, run.tag, run.next], ['results', 'Research only', { text: 'Change the search', href: '/#app' }])
   assert.doesNotMatch(run.next!.text, /review/i)
   // A confirm-from reason a check CAN resolve stays passed: confirming it was the fix, so it counts toward confirmedByYou.
   const fixed = row({ human_confirmed_at: 5, human_confirmed_from: 'quote_unconfirmed' })

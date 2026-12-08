@@ -1,7 +1,7 @@
 "use client"
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import Link from 'next/link'
-import { afterSignIn, keepInvite } from '@/lib/invite-return'
+import { afterSignIn, fromHome, keepFromHome, keepInvite } from '@/lib/invite-return'
 import { ClaimContextBanner, useClaimContext } from '../preview/claim/context-banner'
 import { ResendConfirmationButton } from '../resend-confirmation'
 
@@ -22,7 +22,7 @@ export default function SignUpForm({ trialRule = '', sentWithoutScript = false, 
   // main and this form continues into the app as before.
   const [sent, setSent] = useState('')
 
-  useEffect(() => { keepInvite() }, [])
+  useEffect(() => { keepFromHome(); keepInvite() }, [])
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -44,7 +44,7 @@ export default function SignUpForm({ trialRule = '', sentWithoutScript = false, 
     const data = await res.json()
     if (!res.ok) { setError(data.error || 'Signup failed'); setLoading(false); return }
     if (data.check_email === true) { setSent(String(fd.get('email') ?? '')); return }
-    leaveFor(afterSignIn(data.resume))
+    leaveFor(afterSignIn(data.resume, data.redirect))
   }
 
   // Non-assertive on purpose: the same answer covers a sent link, a taken address (which gets a notice instead), a
@@ -146,7 +146,7 @@ export function SignInForm({ trialRule = '' }: { trialRule?: ReactNode }) {
   const [submitError, setError] = useState<string | null>(null)
   const error = submitError ?? signInNotice(search)
   const claim = useClaimContext()
-  useEffect(() => { keepInvite() }, [])
+  useEffect(() => { keepFromHome(); keepInvite() }, [])
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -155,11 +155,11 @@ export function SignInForm({ trialRule = '' }: { trialRule?: ReactNode }) {
     const res = await fetch('/api/auth/signin', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: fd.get('email'), password: fd.get('password') })
+      body: JSON.stringify({ email: fd.get('email'), password: fd.get('password'), ...(fromHome() ? { from: 'home' } : {}) })
     })
     const data = await res.json()
     if (!res.ok) { setError(data.error || 'Sign in failed'); setLoading(false); return }
-    leaveFor(afterSignIn(data.resume))
+    leaveFor(afterSignIn(data.resume, data.redirect))
   }
 
   return (

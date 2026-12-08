@@ -40,6 +40,9 @@ import SourceReview from './source-review'
 import PlayResearch from './play-research'
 import HiringFeed from './hiring-feed'
 import NewSearchLink from '../new-search-link'
+import AppSearchStart from './app-search-start'
+import GoLink from '../ui/go-link'
+import { useHomeForm } from '../search-entry-context'
 import { hiringTimingLine } from '@/lib/signals/hiring-timing-line'
 import QualifyPreview from './qualify-preview'
 import EvidenceRecheck from './evidence-recheck'
@@ -230,6 +233,7 @@ function renderZeroResultReason(scan: ZeroResultScan | null) {
 }
 
 export default function LeadsClient() {
+  const homeForm = useHomeForm()
   const [query, setQuery] = useState('')
   // #1095: a free-trial refusal shown as words with the way forward, and the result of a Google link started here.
   const [trialRefused, setTrialRefused] = useState<{ reason: unknown } | null>(null)
@@ -757,7 +761,7 @@ export default function LeadsClient() {
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Leads</h1>
-          <p className="text-[var(--ink-2)] text-sm mt-1">{jobId ? 'Approve the leads worth an email.' : 'Describe who you want to reach.'}<InfoTip>Companies matching your search, with the signal and source for each. Match is a heuristic - review fit yourself.</InfoTip></p>
+          <p className="text-[var(--ink-2)] text-sm mt-1">{jobId ? 'Approve the leads worth an email.' : 'Your searches and their leads.'}<InfoTip>Companies matching your search, with the signal and source for each. Match is a heuristic - review fit yourself.</InfoTip></p>
         </div>
         {showResultActions && <div className="flex gap-2 items-center">
           {/* The scan being viewed as one campaign: its play, every lead's status, drafts and sends. */}
@@ -788,8 +792,9 @@ export default function LeadsClient() {
       {/* GetFoolish/dazl-qa#6 (owner decision 2026-12-08): a search is typed on the home page's form only. This page shows
           results; where it had its own search box it offers the one link to that form. */}
       <div className={jobId ? 'card p-5 mb-4 order-last mt-6 flex flex-wrap items-center justify-between gap-3' : 'card px-5 py-8 mb-5 flex flex-wrap items-center justify-between gap-3'} data-testid="new-search-box">
-        <p className="text-sm text-[var(--ink-2)]">Searches start on the dazl home page: say what you sell and who buys it there. The results come back to this page.</p>
-        <NewSearchLink />
+        {homeForm
+          ? <><p className="text-sm text-[var(--ink-2)]">Searches start on the dazl home page: say what you sell and who buys it there. The results come back to this page.</p><NewSearchLink /></>
+          : <AppSearchStart />}
       </div>
       {/* #1038: the results list owns the top of a finished scan (the dense table needs 15 rows on a
           1440x900 screen); saved research moves below the list with the play box and settings. */}
@@ -1083,7 +1088,7 @@ export default function LeadsClient() {
                 {!pending && <PartialMark cause={run.partial} className="mb-3 -mt-1" />}
                 <div className="mt-auto flex flex-wrap gap-2">
                   <a className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.id}`}>Open</a>
-                  {!pending && h.next && (h.next.href ? <a className="btn-ghost btn-sm" href={h.next.href} data-testid="next-step">{h.next.text}</a> : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
+                  {!pending && h.next && (h.next.href ? <GoLink className="btn-ghost btn-sm" href={h.next.href} testid="next-step">{h.next.text}</GoLink> : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
                 </div>
               </div>
             )

@@ -63,7 +63,7 @@ let liveSender = null
 let settingsSlowUntil = 0
 let profileSlowFirst = 0 // one-shot: delays the first /api/settings/profile response (the mount read)
 let profileGate = 0 // 2h: holds this many /api/settings/profile GETs until releaseHeldProfiles() (armed BEFORE open, like profileSlowFirst)
-let profileSeen = 0 // profile GETs served since the gate was armed; the readiness panel's mount read is the third
+let profileSeen = 0 // profile GETs served since the gate was armed; the readiness mount read (shared by the card and the panel) is the first
 const profileHeld = []
 const profileLog = [] // every profile GET arrival, in order, '#n' or '#n held' - failure forensics for reader order
 const releaseHeldProfiles = () => { while (profileHeld.length) profileHeld.shift()() }
@@ -87,12 +87,13 @@ async function open(sc, width, height, opts = {}) {
     }
     if (p === '/api/settings/profile') {
       // /app's profile readers land in mount order (each fires its fetch synchronously in its mount effect; Home has
-      // no first-run gate since GetFoolish/dazl-qa#6): #1 ReadyCard's mount load (ready-card.tsx), #2 Journey's
-      // loadProfile (journey.tsx), #3 the readiness panel's mount read (readiness.tsx - the only read that seeds the
-      // form). 2h holds exactly #3 via `> 2`.
+      // no first-run gate since GetFoolish/dazl-qa#6, so they all mount together): #1 the readiness read, ONE request
+      // shared by ReadyCard's mount load (ready-card.tsx) and the readiness panel's (readiness.tsx - the only read that
+      // seeds the form), which join the read in flight (readiness-input.ts); #2 Journey's loadProfile (journey.tsx).
+      // 2h holds exactly #1.
 
       const n = ++profileSeen
-      if (profileGate > 0 && n > 2) { profileLog.push(`#${n} held`); profileGate--; await new Promise(r => profileHeld.push(r)) } // 2h: the held readiness mount read
+      if (profileGate > 0 && n === 1) { profileLog.push(`#${n} held`); profileGate--; await new Promise(r => profileHeld.push(r)) } // 2h: the held readiness mount read
       else profileLog.push(`#${n}`)
 
       if (profileSlowFirst > 0) { const ms = profileSlowFirst; profileSlowFirst = 0; await new Promise(r => setTimeout(r, ms)) } // #1760 2e/2f: a slow mount read
@@ -248,11 +249,11 @@ try {
     // 2h. #1836: typing into one field before the saved profile loads must not keep
     // the untouched website blank - the seed fills every field the user did not touch, and Save then posts the
     // stored website, not an empty string that would erase it.
-    // Exact ordering, all observable (no sleeps standing in for state): /app fires THREE profile reads on load, in
-    // mount order - ReadyCard's mount load, Journey's loadProfile,
-    // then the readiness panel's mount read, the only read that seeds the form (the focus wake uses load(false),
-    // which never seeds). profileGate holds exactly the readiness mount read, so the page is up with the form
-    // UNSEEDED. The preconditions below pin that order: a shifted reader order fails loudly there, never green here.
+    // Exact ordering, all observable (no sleeps standing in for state): /app fires TWO profile reads on load, in
+    // mount order - the readiness mount read (the card's and the panel's, one shared request; the panel's is the only
+    // read that seeds the form, the focus wake uses load(false), which never seeds), then Journey's loadProfile.
+    // profileGate holds exactly the readiness mount read, so the page is up with the form UNSEEDED.
+    // The preconditions below pin that order: a shifted reader order fails loudly there, never green here.
     // A wake re-read (focus) then lands first - the card rendering is the barrier that it did - and it never seeds.
     // Typing happens before the gate opens; releasing it lands the stale mount read, which must still seed the
     // untouched fields. The Save POST is awaited with a request wait armed BEFORE the click, never a fixed sleep.
@@ -262,20 +263,23 @@ try {
     page.on('pageerror', e => pageErrors.push(String(e).split('\n')[0].slice(0, 200)))
     page.on('requestfailed', r => reqFailed.push(`${r.method()} ${new URL(r.url()).pathname} ${r.failure()?.errorText}`.slice(0, 200)))
     try {
-      // Reader-order preconditions, each observable: the card and the journey render only when their own reads (#1,
-      // #2) resolved, and exactly one held read among exactly three arrivals pins the hold to the readiness mount
-      // read (#3). If the reader order ever shifts, one of these fails loudly instead of passing green below.
-      await card(page).waitFor({ timeout: 15000 })
+      // Reader-order preconditions, each observable: the journey renders only when its own read (#2) resolved, the
+      // card and the readiness rows only when theirs (#1, held) did - so while it is held neither is on the page - and
+      // exactly one held read among exactly two arrivals pins the hold to the readiness mount read. If the reader
+      // order ever shifts, one of these fails loudly instead of passing green below.
       await page.getByTestId('journey').waitFor({ timeout: 15000 })
-      const held0 = Date.now() // the held mount read must ARRIVE before it can be counted
-      while (!profileHeld.length && Date.now() - held0 < 5000) await page.waitForTimeout(50)
-      assert.equal(profileSeen, 3, `${tag}: exactly the three mount readers arrived before the wake (arrivals: ${profileLog.join(', ')})`)
+      const held0 = Date.now() // both mount reads must ARRIVE before they can be counted
+      while ((!profileHeld.length || profileSeen < 2) && Date.now() - held0 < 5000) await page.waitForTimeout(50)
+      assert.equal(profileSeen, 2, `${tag}: exactly the two mount reads arrived before the wake (arrivals: ${profileLog.join(', ')})`)
       assert.equal(profileHeld.length, 1, `${tag}: exactly one profile read is held - the readiness mount read (arrivals: ${profileLog.join(', ')})`)
+      assert.deepEqual(profileLog, ['#1 held', '#2'], `${tag}: the held read is the first, the readiness mount read`)
+      assert.equal(await card(page).count() + await page.getByTestId('ready-site').count(), 0, `${tag}: neither the card nor the readiness rows are up while their mount read is held`)
       // readiness.tsx renders nothing until its first load applies (`if (!input) return null`), so a ready-site row
       // in the DOM is the observable barrier that a readiness read landed; the mount read is held, so that was the wake's.
       const wake0 = Date.now() // hydration timing varies: re-dispatch focus until the barrier holds
       while (!(await page.getByTestId('ready-site').count()) && Date.now() - wake0 < 15000) { await page.evaluate(() => window.dispatchEvent(new Event('focus'))); await page.waitForTimeout(250) }
       assert.ok((await page.getByTestId('ready-site').count()) > 0, `${tag}: the wake read never landed (no readiness rows while the mount read was held)`)
+      await card(page).waitFor({ timeout: 15000 }) // the card shares that wake read
       await page.getByTestId('setup-details').locator('summary').click()
       await page.getByTestId('ready-site').getByRole('button').click()
       assert.equal(await page.getByLabel('Your website').inputValue(), '', `${tag}: the form is unseeded while the mount read is held`)
