@@ -153,6 +153,8 @@ export function drainVerifiedPendingLifecycle(db: Database.Database, now = Math.
   migrateLifecycle(db)
   if (!tableExists(db, 'users')) return 0
   let stopped = 0
+  // Nothing pending is the usual case at the start of a send pass: a plain read, so the pass does not queue for the write lock.
+  if (!db.prepare('SELECT 1 FROM lifecycle_events WHERE activated_at IS NULL LIMIT 1').get()) return 0
   db.transaction(() => {
     const rows = db.prepare('SELECT le.event_key, le.kind, le.email FROM lifecycle_events le WHERE le.activated_at IS NULL AND EXISTS (SELECT 1 FROM users u WHERE lower(trim(u.email)) = le.email AND u.email_verified_at IS NOT NULL)').all() as { event_key: string; kind: LifecycleKind; email: string }[]
     for (const r of rows) {
