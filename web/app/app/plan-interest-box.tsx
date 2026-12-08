@@ -31,18 +31,18 @@ export default function PlanInterestBox({ show, state, reason, onChange }: { sho
     else setFailed(planInterestFailure(r?.status ?? 0))
   }
   return (
-    <div className="mt-3 rounded-lg border border-black/40 bg-white px-4 py-3 text-left text-sm font-normal text-[#111]" data-testid="plan-interest" data-state={confirmed ? 'confirmed' : 'open'}>
+    <div className="mt-3 rounded-dazl-notice border border-dazl-notice-line bg-dazl-surface px-4 py-3 text-left text-sm font-normal text-dazl-ink" data-testid="plan-interest" data-state={confirmed ? 'confirmed' : 'open'}>
       <h3 className="font-semibold">{PLAN_INTEREST_HEADING}</h3>
       {confirmed
         ? <>
           <p className="mt-1" role="status" data-testid="plan-interest-confirmed">{planInterestConfirmed(confirmed)}</p>
-          <button type="button" className="mt-1 text-xs text-[#555] underline" disabled={busy} data-testid="plan-interest-withdraw" onClick={() => void call('DELETE')}>{PLAN_INTEREST_WITHDRAW}</button>
+          <button type="button" className="mt-1 text-xs text-dazl-muted underline" disabled={busy} data-testid="plan-interest-withdraw" onClick={() => void call('DELETE')}>{PLAN_INTEREST_WITHDRAW}</button>
         </>
         : <>
-          <p className="mt-1 text-[#555]" data-testid="plan-interest-line">{planInterestLine(now?.email)}</p>
+          <p className="mt-1 text-dazl-muted" data-testid="plan-interest-line">{planInterestLine(now?.email)}</p>
           <button type="button" className="btn-primary btn-sm mt-2" disabled={busy} onClick={() => void call('POST')}>{PLAN_INTEREST_BUTTON}</button>
         </>}
-      {failed && <p className="mt-2 text-[#555]" role="alert" data-testid="plan-interest-failed">{failed}</p>}
+      {failed && <p className="mt-2 text-dazl-muted" role="alert" data-testid="plan-interest-failed">{failed}</p>}
     </div>
   )
 }
