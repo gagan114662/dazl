@@ -11,14 +11,18 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-type State = Record<string, { fails: number; since: number; alerted: number }> & { _ran?: number }
-type Result = { id: string; url: string; what: string | null }
-type Io = { get: () => Promise<string>; put: (v: string) => Promise<void>; say: (text: string) => Promise<void>; check: (url: string, rule: string, ms: number) => Promise<string | null>; now: () => number }
+type Kind = 'o' | 's' | 'd'   // one run of one check: ok, slow, down
+type Entry = { h: string; since: number; alerted: number; k: string }
+type State = Record<string, Entry> & { _ran?: number }
+type Bad = { k: 's' | 'd'; what: string } | null
+type Result = { id: string; url: string; k: Kind; what: string | null }
+type Cfg = { failures: number; window: number; good: number; remindMin: number }
+type Io = { get: () => Promise<string>; put: (v: string) => Promise<void>; say: (text: string) => Promise<void>; check: (url: string, rule: string, ms: number) => Promise<Bad>; now: () => number }
 type Probe = {
   scrub: (s: string) => string
-  judge: (rule: string, status: number, text: string) => string | null
-  check: (url: string, rule: string, ms: number) => Promise<string | null>
-  decide: (prev: State, results: Result[], now: number, cfg: { failures: number; remindMin: number }) => { next: State; out: string[] }
+  judge: (rule: string, status: number, text: string) => Bad
+  check: (url: string, rule: string, ms: number) => Promise<Bad>
+  decide: (prev: State, results: Result[], now: number, cfg: Cfg) => { next: State; out: string[] }
   run: (env: Record<string, string>, io: Io) => Promise<Record<string, unknown>>
 }
 type Req = { url: string; body: string } | null
@@ -48,117 +52,195 @@ const probe = load<Probe>('index.js'), alert = load<Alert>('alert.js')
 const BOT = '8123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw', TELEGRAM = `https://api.telegram.org/bot${BOT}/sendMessage?chat_id=-1001234567890`
 
 const MIN = 60_000, T0 = Date.UTC(2026, 11, 8, 10, 0)
-const cfg = { failures: 3, remindMin: 60 }
+const cfg: Cfg = { failures: 3, window: 5, good: 3, remindMin: 60 }
 const URLS = { app: 'https://dazl.ai/api/health', deep: 'https://dazl.ai/api/health/deep', engine: 'https://api.dazl.ai/dazl/health/deep' }
-const results = (what: string | null, id = 'app'): Result[] => [{ id, url: URLS[id as keyof typeof URLS], what }]
-// runs `whats` one minute apart from an empty state; answers every run's messages
-function minutes(whats: (string | null)[], from: State = {}) {
+const WHAT = { o: null, s: 'nothing within 10 s', d: 'HTTP 503: "{"ok":false}"' }
+const results = (k: Kind, id = 'app'): Result[] => [{ id, url: URLS[id as keyof typeof URLS], k, what: WHAT[k] }]
+// runs one check a minute apart, one letter a run (o = ok, s = slow, d = down); answers every run's messages
+function minutes(runs: string, from: State = {}) {
   let state = from
   const sent: string[][] = []
-  whats.forEach((what, i) => { const r = probe.decide(state, results(what), T0 + i * MIN, cfg); state = r.next; sent.push(r.out) })
-  return { state, sent }
+  ;[...runs].forEach((k, i) => { const r = probe.decide(state, results(k as Kind), T0 + i * MIN, cfg); state = r.next; sent.push(r.out) })
+  // "2:dazl DOWN: app health": which run said what
+  return { state, sent, at: sent.flatMap((s, i) => s.map(m => `${i}:${m.split(' (https')[0]}`)) }
 }
+const judgeWhat = (rule: string, status: number, text: string) => probe.judge(rule, status, text)?.what ?? null
 
-test('streak: nothing is sent before FailuresBeforeAlert runs in a row, and one healthy run starts the count again', () => {
-  const two = minutes(['HTTP 503: ""', 'HTTP 503: ""'])
-  assert.deepEqual(two.sent, [[], []])
-  assert.deepEqual(two.state, { app: { fails: 2, since: T0, alerted: 0 } })
-  const broken = minutes(['HTTP 503: ""', 'HTTP 503: ""', null, 'HTTP 503: ""', 'HTTP 503: ""'])
-  assert.deepEqual(broken.sent, [[], [], [], [], []])
-  assert.deepEqual(broken.state.app, { fails: 2, since: T0 + 3 * MIN, alerted: 0 })
+test('nothing is sent before FailuresBeforeAlert failed runs, and a check that stays healthy is forgotten', () => {
+  const two = minutes('dd')
+  assert.deepEqual(two.at, [])
+  assert.deepEqual(two.state, { app: { h: 'dd', since: T0, alerted: 0, k: '' } })
+  const blip = minutes('ddooooo')
+  assert.deepEqual(blip.at, [])
+  assert.deepEqual(blip.state, {})
 })
 
-test('alert once: the third failed run sends one message in plain words, the runs after it send nothing', () => {
-  const r = minutes(Array(10).fill('HTTP 503: "{\\"ok\\":false}"'))
-  assert.deepEqual(r.sent.map(s => s.length), [0, 0, 1, 0, 0, 0, 0, 0, 0, 0])
-  assert.equal(r.sent[2][0], 'dazl DOWN: app health (https://dazl.ai/api/health)\nNot healthy since 2026-12-08 10:00 UTC (3 checks in a row).\nWhat answered: HTTP 503: "{\\"ok\\":false}"\nLook at: https://dazl.ai/api/health')
+test('alert once: the third failed run in a row sends one DOWN in plain words, the runs after it send nothing', () => {
+  const r = minutes('dddddddddd')
+  assert.deepEqual(r.at, ['2:dazl DOWN: app health'])
+  assert.equal(r.sent[2][0], 'dazl DOWN: app health (https://dazl.ai/api/health)\nSince 2026-12-08 10:00 UTC (3 of the last 3 checks).\nWhat answered: HTTP 503: "{"ok":false}"\nLook at: https://dazl.ai/api/health')
 })
 
-test('reminder: one STILL DOWN message every ReminderMinutes while it stays down', () => {
-  const r = minutes(Array(125).fill('nothing within 10 s'))
-  const at = r.sent.flatMap((s, i) => s.map(m => `${i}:${m.split(' (')[0]}`))
-  assert.deepEqual(at, ['2:dazl DOWN: app health', '62:dazl STILL DOWN: app health', '122:dazl STILL DOWN: app health'])
-  assert.match(r.sent[62][0], /^dazl STILL DOWN: app health \(https:\/\/dazl\.ai\/api\/health\)\nNot healthy since 2026-12-08 10:00 UTC \(63 checks in a row\)\.\nWhat answered: nothing within 10 s\n/)
+test('flapping, not yet alerted: fail-fail-ok repeating alerts (3 of the last 5 runs failed), within five minutes', () => {
+  const r = minutes('ddo'.repeat(22))
+  // one DOWN at the fourth run, then nothing but the hourly reminder: no BACK UP / DOWN pairs
+  assert.deepEqual(r.at, ['3:dazl DOWN: app health', '63:dazl STILL DOWN: app health'])
+  assert.match(r.sent[3][0], /\nSince 2026-12-08 10:00 UTC \(3 of the last 4 checks\)\.\n/)
+  // other shapes of the same thing
+  assert.deepEqual(minutes('dodod').at, ['4:dazl DOWN: app health'])
+  assert.deepEqual(minutes('doodoodoodoo').at, [])
 })
 
-test('recovery once: one BACK UP message after an alerted outage, none after a short blip, none on later healthy runs', () => {
-  const r = minutes(['x', 'x', 'x', 'x', null, null, null])
-  assert.deepEqual(r.sent.map(s => s.length), [0, 0, 1, 0, 1, 0, 0])
-  assert.equal(r.sent[4][0], 'dazl BACK UP: app health (https://dazl.ai/api/health)\nHealthy again at 2026-12-08 10:04 UTC. It was not healthy since 2026-12-08 10:00 UTC.\nLook at: https://dazl.ai/api/health')
+test('flapping after an alert: BACK UP only after GoodRunsBeforeRecovery healthy runs in a row, once', () => {
+  const r = minutes('dddodoodoooooo')
+  assert.deepEqual(r.at, ['2:dazl DOWN: app health', '10:dazl BACK UP: app health'])
+  assert.equal(r.sent[10][0], 'dazl BACK UP: app health (https://dazl.ai/api/health)\nHealthy again at 2026-12-08 10:10 UTC, 3 checks in a row. It was not since 2026-12-08 10:00 UTC.\nLook at: https://dazl.ai/api/health')
   assert.deepEqual(r.state, {})
-  assert.deepEqual(minutes(['x', 'x', null, null]).sent, [[], [], [], []])
+  // an hour of one failed run in three after the alert: no pair, no reminder for a run that was healthy
+  const hour = minutes('ddd' + 'ood'.repeat(40))
+  assert.deepEqual(hour.at, ['2:dazl DOWN: app health'])
+})
+
+test('reminder: at most one STILL DOWN every ReminderMinutes while it stays down', () => {
+  const r = minutes('d'.repeat(125))
+  assert.deepEqual(r.at, ['2:dazl DOWN: app health', '62:dazl STILL DOWN: app health', '122:dazl STILL DOWN: app health'])
+  assert.match(r.sent[62][0], /^dazl STILL DOWN: app health \(https:\/\/dazl\.ai\/api\/health\)\nSince 2026-12-08 10:00 UTC \(5 of the last 5 checks\)\.\nWhat answered: HTTP 503/)
+  // a reminder is about a run that failed: when it falls due on a healthy run it waits for the next failed one
+  const due: State = { app: { h: 'ddddd', since: T0 - 90 * MIN, alerted: T0 - 60 * MIN, k: 'd' } }
+  const healthy = probe.decide(due, results('o'), T0, cfg)
+  assert.deepEqual(healthy.out, [])
+  assert.deepEqual(probe.decide(healthy.next, results('d'), T0 + MIN, cfg).out.map(m => m.split('\n')[2]), ['What answered: HTTP 503: "{"ok":false}"'])
+})
+
+test('slow is not down: sustained slowness sends one SLOW message, reminders say SLOW, and it never says DOWN', () => {
+  const r = minutes('s'.repeat(125) + 'ooo')
+  assert.deepEqual(r.at, ['2:dazl SLOW (not confirmed down): app health', '62:dazl STILL SLOW (not confirmed down): app health', '122:dazl STILL SLOW (not confirmed down): app health', '127:dazl NOT SLOW NOW: app health'])
+  assert.equal(r.sent[2][0], 'dazl SLOW (not confirmed down): app health (https://dazl.ai/api/health)\nSince 2026-12-08 10:00 UTC (3 of the last 3 checks).\nWhat answered: nothing within 10 s\nLook at: https://dazl.ai/api/health')
+  assert.ok(!r.sent.flat().some(m => /DOWN|BACK UP/.test(m)))
+  assert.deepEqual(r.state, {})
+  // slow and down mixed: DOWN needs FailuresBeforeAlert runs that were really down
+  assert.deepEqual(minutes('dsd').at, ['2:dazl SLOW (not confirmed down): app health'])
+  assert.deepEqual(minutes('ssdsd').at, ['2:dazl SLOW (not confirmed down): app health'])
+})
+
+test('slow that turns into down says DOWN once, without waiting for the reminder', () => {
+  const r = minutes('sssddddddd')
+  assert.deepEqual(r.at, ['2:dazl SLOW (not confirmed down): app health', '5:dazl DOWN: app health'])
+  assert.deepEqual(minutes('sssdddooo').at.at(-1), '8:dazl BACK UP: app health')
 })
 
 test('each check keeps its own count and its own name', () => {
-  const all: Result[] = [...results('x', 'app'), ...results(null, 'deep'), ...results('y', 'engine')]
-  let state: State = { app: { fails: 2, since: T0, alerted: 0 }, deep: { fails: 9, since: T0, alerted: T0 } }
-  const r = probe.decide(state, all, T0 + 9 * MIN, cfg); state = r.next
-  assert.deepEqual(r.out.map(m => m.split(' (')[0]), ['dazl DOWN: app health', 'dazl BACK UP: app deep health'])
-  assert.deepEqual(Object.keys(state), ['app', 'engine'])
-  assert.equal(state.engine.fails, 1)
+  const all: Result[] = [...results('d', 'app'), ...results('o', 'deep'), ...results('s', 'engine')]
+  const state: State = { app: { h: 'dd', since: T0, alerted: 0, k: '' }, deep: { h: 'dddoo', since: T0, alerted: T0, k: 'd' } }
+  const r = probe.decide(state, all, T0 + 9 * MIN, cfg)
+  assert.deepEqual(r.out.map(m => m.split(' (https')[0]), ['dazl DOWN: app health', 'dazl BACK UP: app deep health'])
+  assert.deepEqual(Object.keys(r.next), ['app', 'engine'])
+  assert.deepEqual(r.next.engine, { h: 's', since: T0 + 9 * MIN, alerted: 0, k: '' })
 })
 
-test('a state that is not what this code wrote starts clean instead of throwing', () => {
-  const r = probe.decide({ app: 'nonsense', deep: { fails: 'x' } } as unknown as State, results('x'), T0, cfg)
-  assert.deepEqual(r.next.app, { fails: 1, since: T0, alerted: 0 })
+test('the state the first version wrote ({ fails, since, alerted }) is read as what it meant', () => {
+  type Old = { fails: number; since: number; alerted: number }
+  const old = (o: Record<string, Old | string>) => o as unknown as State
+  // two failed runs counted, a third one alerts
+  const third = probe.decide(old({ app: { fails: 2, since: T0 - 2 * MIN, alerted: 0 } }), results('d'), T0, cfg)
+  assert.deepEqual(third.out.map(m => m.split('\n')[1]), ['Since 2026-12-08 09:58 UTC (3 of the last 3 checks).'])
+  assert.deepEqual(third.next.app, { h: 'ddd', since: T0 - 2 * MIN, alerted: T0, k: 'd' })
+  // an outage already told: not told again, a reminder when due, BACK UP after three healthy runs
+  let state = old({ app: { fails: 4000, since: T0 - 4000 * MIN, alerted: T0 - 30 * MIN } })
+  const said: string[] = []
+  for (const [i, k] of [...'ddooo'].entries()) { const r = probe.decide(state, results(k as Kind), T0 + i * MIN, cfg); state = r.next; said.push(...r.out.map(m => `${i}:${m.split(' (https')[0]}`)) }
+  assert.deepEqual(said, ['4:dazl BACK UP: app health'])
+  assert.ok(JSON.stringify(probe.decide(old({ app: { fails: 4000, since: 1, alerted: 1 } }), results('d'), T0, cfg).next).length < 100, 'the state must stay small')
+  // and something that is not a state at all starts clean
+  assert.deepEqual(probe.decide(old({ app: 'nonsense' }), results('d'), T0, cfg).next.app, { h: 'd', since: T0, alerted: 0, k: '' })
 })
 
 test('healthy: 200 with {"ok":true}; a 200 with unhealthy JSON, another status or a page that is not JSON is down', () => {
-  assert.equal(probe.judge('http', 200, '{"ok":true,"commit":"abc"}'), null)
-  assert.equal(probe.judge('http', 200, '{"ok":false}'), 'HTTP 200: "{"ok":false}"')
-  assert.equal(probe.judge('http', 200, '{"ok":"true"}'), 'HTTP 200: "{"ok":"true"}"')
-  assert.equal(probe.judge('http', 200, '<html>hello</html>'), 'HTTP 200: "<html>hello</html>"')
-  assert.equal(probe.judge('http', 200, '[]'), 'HTTP 200: "[]"')
-  assert.equal(probe.judge('http', 503, '{"ok":true}'), 'HTTP 503: "{"ok":true}"')
-  assert.equal(probe.judge('http', 502, ''), 'HTTP 502: ""')
+  assert.equal(judgeWhat('http', 200, '{"ok":true,"commit":"abc"}'), null)
+  assert.equal(judgeWhat('http', 200, '{"ok":false}'), 'HTTP 200: "{"ok":false}"')
+  assert.equal(judgeWhat('http', 200, '{"ok":"true"}'), 'HTTP 200: "{"ok":"true"}"')
+  assert.equal(judgeWhat('http', 200, '<html>hello</html>'), 'HTTP 200: "<html>hello</html>"')
+  assert.equal(judgeWhat('http', 200, '[]'), 'HTTP 200: "[]"')
+  assert.equal(judgeWhat('http', 503, '{"ok":true}'), 'HTTP 503: "{"ok":true}"')
+  assert.equal(judgeWhat('http', 502, ''), 'HTTP 502: ""')
 })
 
 test('deep healthy: the rules of ops/uptime/probe.mjs (200, ok, and every listed component ok)', () => {
   const ok = { ok: true, checks: { db_write: { ok: true }, scan_progress: { ok: true }, provider_credential: { ok: true } } }
-  assert.equal(probe.judge('deep', 200, JSON.stringify(ok)), null)
+  assert.equal(judgeWhat('deep', 200, JSON.stringify(ok)), null)
   // a component is not ok: named, whatever the top-level ok says
   const red = { ok: true, checks: { db_write: { ok: false, reason: 'timeout' }, workers: { ok: true }, credential: null } }
-  assert.match(probe.judge('deep', 200, JSON.stringify(red)) ?? '', /^HTTP 200, not ok: db_write, credential: "/)
-  assert.match(probe.judge('deep', 503, JSON.stringify({ ok: false, checks: { workers: { ok: false } } })) ?? '', /^HTTP 503, not ok: workers: "/)
+  assert.match(judgeWhat('deep', 200, JSON.stringify(red)) ?? '', /^HTTP 200, not ok: db_write, credential: "/)
+  assert.match(judgeWhat('deep', 503, JSON.stringify({ ok: false, checks: { workers: { ok: false } } })) ?? '', /^HTTP 503, not ok: workers: "/)
   // every component ok but the answer is not: down
-  assert.match(probe.judge('deep', 200, JSON.stringify({ ...ok, ok: false })) ?? '', /^HTTP 200: "/)
-  assert.match(probe.judge('deep', 503, JSON.stringify(ok)) ?? '', /^HTTP 503: "/)
+  assert.match(judgeWhat('deep', 200, JSON.stringify({ ...ok, ok: false })) ?? '', /^HTTP 200: "/)
+  assert.match(judgeWhat('deep', 503, JSON.stringify(ok)) ?? '', /^HTTP 503: "/)
   // no component states (the plain health answer, a proxy page): down
-  assert.equal(probe.judge('deep', 200, '{"ok":true}'), 'HTTP 200: "{"ok":true}"')
-  assert.equal(probe.judge('deep', 200, '{"ok":true,"checks":{}}'), 'HTTP 200: "{"ok":true,"checks":{}}"')
-  assert.equal(probe.judge('deep', 200, '{"ok":true,"checks":[{"ok":true}]}'), 'HTTP 200: "{"ok":true,"checks":[{"ok":true}]}"')
+  assert.equal(judgeWhat('deep', 200, '{"ok":true}'), 'HTTP 200: "{"ok":true}"')
+  assert.equal(judgeWhat('deep', 200, '{"ok":true,"checks":{}}'), 'HTTP 200: "{"ok":true,"checks":{}}"')
+  assert.equal(judgeWhat('deep', 200, '{"ok":true,"checks":[{"ok":true}]}'), 'HTTP 200: "{"ok":true,"checks":[{"ok":true}]}"')
   // a component name is never quoted unless it is a plain word
-  assert.match(probe.judge('deep', 200, JSON.stringify({ ok: true, checks: { 'Bearer abc\n': { ok: false } } })) ?? '', /^HTTP 200, not ok: unnamed: "/)
+  assert.match(judgeWhat('deep', 200, JSON.stringify({ ok: true, checks: { 'Bearer abc\n': { ok: false } } })) ?? '', /^HTTP 200, not ok: unnamed: "/)
 })
 
-test('the same answers are healthy or not for both probes (ops/uptime/probe.mjs reads them the same way)', async () => {
+test('ok, slow and down mean the same for both probes: ops/uptime/probe.mjs is given the same answers', async () => {
   const answers: [number, string][] = [
     [200, '{"ok":true,"checks":{"db_write":{"ok":true}}}'], [200, '{"ok":true,"checks":{"db_write":{"ok":false}}}'], [200, '{"ok":false,"checks":{"db_write":{"ok":true}}}'],
     [503, '{"ok":true,"checks":{"db_write":{"ok":true}}}'], [200, '{"ok":true}'], [200, '{"ok":true,"checks":{}}'], [200, '{"ok":true,"checks":{"new_thing":{"ok":false}}}'],
-    [200, '{"ok":true,"checks":{"database":{"ok":false,"why":"a check is still under way"}}}'], [200, 'not json'], [200, '{"ok":true,"checks":{"db_write":[]}}'], [200, '{"ok":true,"checks":{"db_write":{"ok":1}}}'],
+    [200, 'not json'], [200, '{"ok":true,"checks":{"db_write":[]}}'], [200, '{"ok":true,"checks":{"db_write":{"ok":1}}}'],
+    // slow, not down: the engine's "a check is still under way", and components that ran out of their own time
+    [503, '{"ok":false,"checks":{"database":{"ok":false,"why":"a check is still under way"},"workers":{"ok":true}}}'],
+    [200, '{"ok":true,"checks":{"database":{"ok":false,"why":"a check is still under way"}}}'],
+    [503, '{"ok":false,"checks":{"database":{"ok":false,"reason":"busy"}}}'],
+    [503, '{"ok":false,"checks":{"db_write":{"ok":false,"reason":"timeout"},"scan_progress":{"ok":false,"reason":"timeout"},"provider_credential":{"ok":false,"reason":"timeout"}}}'],
+    // down: one component really failed beside a slow one, a reason that only looks slow, a component with no slow reason, an unlisted one
+    [503, '{"ok":false,"checks":{"db_write":{"ok":false,"reason":"timeout"},"scan_progress":{"ok":false,"reason":"stuck","stuck":2}}}'],
+    [503, '{"ok":false,"checks":{"database":{"ok":false,"why":"something else"}}}'],
+    [503, '{"ok":false,"checks":{"database":{"ok":false,"reason":"timeout"}}}'],
+    [503, '{"ok":false,"checks":{"credential":{"ok":false,"reason":"timeout"}}}'],
+    [503, '{"ok":false,"checks":{"workers":{"ok":false,"reason":"busy"}}}'],
+    [503, '{"ok":false,"checks":{"new_thing":{"ok":false,"reason":"timeout"}}}'],
+    [503, '{"ok":false,"checks":{"db_write":{"ok":false,"reason":"timeout"},"new_thing":{"ok":false}}}'],
+    [503, '{"ok":false,"checks":{"db_write":"timeout"}}'],
   ]
   let n = 0
-  const server = createServer((_req, res) => { const [status, body] = answers[n]; res.writeHead(status); res.end(body) })
+  const server = createServer((req, res) => { if (req.url === '/hang') return; const [status, body] = answers[n]; res.writeHead(status); res.end(body) })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+  // what the on-server probe makes of one address: 'o', 's' or 'd' (spawn, not spawnSync: the stand-in server lives in this process)
+  const other = async (url: string, rule: string, tag: string): Promise<Kind> => {
+    const child = spawn(process.execPath, [fileURLToPath(new URL('../../ops/uptime/probe.mjs', import.meta.url)), '--state', path.join(tmp, `s-${tag}.json`), '--timeout-ms', '400', '--check', `x=${url}=${rule}`], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, OPS_ALERT_WEBHOOK_URL: '', UPTIME_ALERT_CMD: '', UPTIME_ENGINE_DEEP_URL: '' } })
+    let out = ''
+    child.stdout.on('data', d => { out += String(d) })
+    const exit = await new Promise<number | null>(r => child.on('close', r))
+    assert.ok(exit === 0 || exit === 1, `the other probe: exit ${exit}`)
+    const line = (JSON.parse(out) as { checks: { up: boolean; kind?: string }[] }).checks[0]
+    return line.up ? 'o' : line.kind === 'slow' ? 's' : 'd'
+  }
   try {
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+    const seen: string[] = []
     for (n = 0; n < answers.length; n++) {
-      // (spawn, not spawnSync: the stand-in server lives in this process and has to answer)
-      const exit = await new Promise<number | null>(r => spawn(process.execPath, [fileURLToPath(new URL('../../ops/uptime/probe.mjs', import.meta.url)), '--state', path.join(tmp, `s${n}.json`), '--check', `x=${url}=deep`], { stdio: 'ignore', env: { ...process.env, OPS_ALERT_WEBHOOK_URL: '', UPTIME_ALERT_CMD: '', UPTIME_ENGINE_DEEP_URL: '' } }).on('close', r))
-      assert.ok(exit === 0 || exit === 1, `the other probe: exit ${exit}`)
-      assert.equal(probe.judge('deep', answers[n][0], answers[n][1]) === null, exit === 0, `answer ${n}: ${answers[n][1]} (the other probe: exit ${exit})`)
+      const mine = probe.judge('deep', answers[n][0], answers[n][1])?.k ?? 'o'
+      assert.equal(mine, await other(`${url}/`, 'deep', String(n)), `answer ${n}: ${answers[n][1]}`)
+      seen.push(mine)
     }
-  } finally { server.close() }
+    assert.equal(seen.join(''), 'odddddddddssssdddddddd')
+    // no answer in time: slow for a deep check, down for the plain health check, in both probes
+    assert.equal((await probe.check(`${url}/hang`, 'deep', 400))?.k, 's')
+    assert.equal(await other(`${url}/hang`, 'deep', 'hang-deep'), 's')
+    assert.equal((await probe.check(`${url}/hang`, 'http', 400))?.k, 'd')
+    assert.equal(await other(`${url}/hang`, 'http', 'hang-http'), 'd')
+  } finally { server.closeAllConnections(); server.close() }
 })
 
 test('what answered: the first 200 characters, with anything that looks like a token or a key removed', () => {
   const secrets = ['sk-ant-api03-AbCdEf0123456789', 'ghp_abcdefghijklmnopqrstuvwxyz0123456789', 'AKIAIOSFODNN7EXAMPLE', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV', '8123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw', 'hunter2', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY']
   const body = JSON.stringify({ ok: false, error: `upstream said Bearer ${secrets[0]}`, github_token: secrets[1], aws: secrets[2], jwt: secrets[3], url: `https://api.telegram.org/bot${secrets[4]}/sendMessage`, password: secrets[5], note: `secret=${secrets[6]}` })
-  const out = probe.judge('http', 500, body) ?? ''
+  const out = judgeWhat('http', 500, body) ?? ''
   for (const s of secrets) assert.ok(!out.includes(s) && !out.includes(s.slice(0, 12)) && !out.includes(s.slice(-12)), `${s} is still in: ${out}`)
   assert.match(out, /^HTTP 500: "\{"ok":false,"error":"upstream said Bearer \[removed\]/)
   // a Telegram bot address (the alert destination itself, should an answer ever echo one): no part of the token stays
-  const tg = probe.judge('http', 500, `{"ok":false,"error":"POST ${TELEGRAM} failed"}`) ?? ''
+  const tg = judgeWhat('http', 500, `{"ok":false,"error":"POST ${TELEGRAM} failed"}`) ?? ''
   assert.ok(!tg.includes('AAHdq') && !tg.includes('8123456789') && !tg.includes('PALDsaw'), tg)
   assert.ok(!probe.scrub(`x bot${BOT} y`).includes('8123456789'))
   // plain answers are left readable, and the component names of a deep answer are not mistaken for keys
@@ -177,12 +259,13 @@ async function standIn(answer: (req: IncomingMessage, res: ServerResponse) => vo
   return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, close: () => { server.closeAllConnections(); server.close() } }
 }
 
-test('timeout: an address that does not answer in time, or stalls in the middle of its answer, is down', async () => {
+test('timeout: an address that does not answer in time, or stalls in the middle of its answer, is down (slow for a deep check)', async () => {
   const s = await standIn((req, res) => { if (req.url === '/stall') { res.writeHead(200); res.write('{"ok":') } })
   try {
     const t = Date.now()
-    assert.equal(await probe.check(`${s.url}/hang`, 'http', 300), 'nothing within 0.3 s')
-    assert.equal(await probe.check(`${s.url}/stall`, 'http', 300), 'nothing within 0.3 s')
+    assert.deepEqual(await probe.check(`${s.url}/hang`, 'http', 300), { k: 'd', what: 'nothing within 0.3 s' })
+    assert.deepEqual(await probe.check(`${s.url}/stall`, 'http', 300), { k: 'd', what: 'nothing within 0.3 s' })
+    assert.deepEqual(await probe.check(`${s.url}/stall`, 'deep', 300), { k: 's', what: 'nothing within 0.3 s' })
     assert.ok(Date.now() - t < 5000)
   } finally { s.close() }
 })
@@ -192,7 +275,7 @@ test('a redirect is not followed: the address is down, and the place it points t
   const other = await standIn((_req, res) => { asked++; res.writeHead(200); res.end('{"ok":true}') })
   const s = await standIn((_req, res) => { res.writeHead(302, { location: `${other.url}/api/health` }); res.end('moved') })
   try {
-    assert.equal(await probe.check(`${s.url}/api/health`, 'http', 2000), 'HTTP 302: "moved"')
+    assert.deepEqual(await probe.check(`${s.url}/api/health`, 'http', 2000), { k: 'd', what: 'HTTP 302: "moved"' })
     assert.equal(asked, 0)
     assert.equal(await probe.check(`${other.url}/api/health`, 'http', 2000), null)
   } finally { s.close(); other.close() }
@@ -200,12 +283,14 @@ test('a redirect is not followed: the address is down, and the place it points t
 
 test('nothing listening: the address is down, said without the error text', async () => {
   const s = await standIn(() => {}); s.close()
-  assert.match(await probe.check(s.url, 'http', 2000) ?? '', /^nothing: connection failed( \([A-Z_0-9]+\))?$/)
+  const r = await probe.check(s.url, 'deep', 2000)
+  assert.equal(r?.k, 'd')
+  assert.match(r?.what ?? '', /^nothing: connection failed( \([A-Z_0-9]+\))?$/)
 })
 
-// one run of the probe function with stand-ins for AWS: what it read, wrote and said
-function harness(state: string, what: Record<string, string | null>, opts: { sayFails?: boolean; now?: number } = {}) {
-  const log = { put: [] as string[], said: [] as string[], asked: [] as string[] }
+// one run of the probe function with stand-ins for AWS: what it read, wrote, said and logged
+function harness(state: string, what: Record<string, Bad>, opts: { sayFails?: boolean; now?: number } = {}) {
+  const log = { put: [] as string[], said: [] as string[], asked: [] as string[], lines: [] as string[] }
   const io: Io = {
     get: async () => state,
     put: async v => { log.put.push(v) },
@@ -213,15 +298,20 @@ function harness(state: string, what: Record<string, string | null>, opts: { say
     check: async (url, rule, ms) => { log.asked.push(`${url} ${rule} ${ms}`); return what[url] ?? null },
     now: () => opts.now ?? T0,
   }
-  const env = { URL_APP: URLS.app, URL_DEEP: URLS.deep, URL_ENGINE: URLS.engine, FAILURES: '3', REMIND: '60' }
-  return { log, run: () => probe.run(env, io) }
+  const env = { URL_app: URLS.app, URL_deep: URLS.deep, URL_engine: URLS.engine, FAILURES: '3', WINDOW: '5', GOOD: '3', REMIND: '60' }
+  const run = async (over: Record<string, string> = {}) => {
+    const real = console.log
+    console.log = (...a: unknown[]) => { log.lines.push(a.map(String).join(' ')) }
+    try { return await probe.run({ ...env, ...over }, io) } finally { console.log = real }
+  }
+  return { log, run }
 }
 
 test('a run asks the three addresses (10 s each); all healthy: says nothing, and records that it ran at most every 5 minutes', async () => {
   const first = harness('{}', {})
   await first.run()
   assert.deepEqual(first.log.asked, [`${URLS.app} http 10000`, `${URLS.deep} deep 10000`, `${URLS.engine} deep 10000`])
-  assert.deepEqual(first.log, { put: [JSON.stringify({ _ran: T0 })], said: [], asked: first.log.asked })
+  assert.deepEqual([first.log.put, first.log.said], [[JSON.stringify({ _ran: T0 })], []])
   const soon = harness(JSON.stringify({ _ran: T0 }), {}, { now: T0 + 4 * MIN })
   await soon.run()
   assert.deepEqual(soon.log.put, [])
@@ -231,28 +321,37 @@ test('a run asks the three addresses (10 s each); all healthy: says nothing, and
 })
 
 test('a run: the whole server off is ONE message for the three checks, and the state is written after it was sent', async () => {
-  const two = (id: string) => [id, { fails: 2, since: T0 - 2 * MIN, alerted: 0 }]
+  const two = (id: string) => [id, { h: 'dd', since: T0 - 2 * MIN, alerted: 0, k: '' }]
   const before = JSON.stringify(Object.fromEntries(['app', 'deep', 'engine'].map(two)))
-  const down = { [URLS.app]: 'nothing within 10 s', [URLS.deep]: 'nothing within 10 s', [URLS.engine]: 'HTTP 503, not ok: workers: "x"' }
+  const down: Record<string, Bad> = { [URLS.app]: { k: 'd', what: 'nothing within 10 s' }, [URLS.deep]: { k: 's', what: 'nothing within 10 s' }, [URLS.engine]: { k: 'd', what: 'HTTP 503, not ok: workers: "x"' } }
   const h = harness(before, down)
   await h.run()
   assert.equal(h.log.said.length, 1)
-  assert.match(h.log.said[0], /^dazl DOWN: app health [\s\S]*\n\ndazl DOWN: app deep health [\s\S]*\n\ndazl DOWN: lead engine deep health \(https:\/\/api\.dazl\.ai\/dazl\/health\/deep\)\nNot healthy since 2026-12-08 09:58 UTC \(3 checks in a row\)\.\nWhat answered: HTTP 503, not ok: workers: "x"\nLook at: https:\/\/api\.dazl\.ai\/dazl\/health\/deep\n\n/)
+  assert.match(h.log.said[0], /^dazl DOWN: app health [\s\S]*\n\ndazl SLOW \(not confirmed down\): app deep health [\s\S]*\n\ndazl DOWN: lead engine deep health \(https:\/\/api\.dazl\.ai\/dazl\/health\/deep\)\nSince 2026-12-08 09:58 UTC \(3 of the last 3 checks\)\.\nWhat answered: HTTP 503, not ok: workers: "x"\nLook at: https:\/\/api\.dazl\.ai\/dazl\/health\/deep\n\n/)
   assert.match(h.log.said[0], /Checked from AWS, outside the server/)
   const wrote = JSON.parse(h.log.put[0]) as State
-  assert.deepEqual(['app', 'deep', 'engine'].map(id => [wrote[id].fails, wrote[id].alerted]), [[3, T0], [3, T0], [3, T0]])
+  assert.deepEqual(['app', 'deep', 'engine'].map(id => [wrote[id].h, wrote[id].alerted, wrote[id].k]), [['ddd', T0, 'd'], ['dds', T0, 's'], ['ddd', T0, 'd']])
   assert.equal(wrote._ran, T0)
+  // one line a run says what each check answered
+  assert.deepEqual((JSON.parse(h.log.lines[0]) as { results: Result[] }).results.map(r => `${r.id} ${r.k} ${r.what}`), ['app d nothing within 10 s', 'deep s nothing within 10 s', 'engine d HTTP 503, not ok: workers: "x"'])
   // a message that could not be sent is an error, the state is not written (so the run does not count as complete:
-  // the self-check tells), and the same message is owed again next run
+  // the self-check tells), and the same message is owed again next run. What the checks answered is logged all the same.
   const failing = harness(before, down, { sayFails: true })
   await assert.rejects(failing.run(), /the alert was not sent/)
   assert.deepEqual(failing.log.put, [])
+  assert.equal(failing.log.lines.length, 1)
+  assert.deepEqual((JSON.parse(failing.log.lines[0]) as { results: Result[] }).results.map(r => `${r.id} ${r.k}`), ['app d', 'deep s', 'engine d'])
 })
 
-test('a run with an unreadable state starts clean', async () => {
-  const h = harness('not json', { [URLS.app]: 'HTTP 500: ""' })
+test('a run with an unreadable state starts clean; settings that cannot work together are widened, not obeyed', async () => {
+  const h = harness('not json', { [URLS.app]: { k: 'd', what: 'HTTP 500: ""' } })
   await h.run()
-  assert.deepEqual(JSON.parse(h.log.put[0]), { app: { fails: 1, since: T0, alerted: 0 }, _ran: T0 })
+  assert.deepEqual(JSON.parse(h.log.put[0]), { app: { h: 'd', since: T0, alerted: 0, k: '' }, _ran: T0 })
+  // a window shorter than the runs it must hold would never alert, or never recover: it is at least both
+  const alerted = JSON.stringify({ app: { h: 'ddddd', since: T0 - 9 * MIN, alerted: T0 - 5 * MIN, k: 'd' } })
+  const narrow = harness(alerted, { [URLS.app]: { k: 'd', what: 'x' } })
+  await narrow.run({ WINDOW: '2', FAILURES: '4', GOOD: '6' })
+  assert.equal((JSON.parse(narrow.log.put[0]) as State).app.h, 'dddddd')
 })
 
 // ---- the alert function: the only one that knows the alert address ----
@@ -266,7 +365,8 @@ test('the request for an alert address is the one ops/uptime/probe.mjs builds (t
     for (; end < src.length; end++) { if (src[end] === '{') depth++; else if (src[end] === '}' && --depth === 0) break }
     return src.slice(at, end + 1).split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('//')).join('\n')
   }
-  assert.equal(fn(inline('alert.js')), fn(readFileSync(new URL('../../ops/uptime/probe.mjs', import.meta.url), 'utf8')))
+  // (alert.js itself: the template's copy of it has its spaces squeezed out, and the test of the template below ties the two)
+  assert.equal(fn(readFileSync(new URL('alert.js', dir), 'utf8')), fn(readFileSync(new URL('../../ops/uptime/probe.mjs', import.meta.url), 'utf8')))
   // and what it builds: Telegram gets { chat_id, text } at the address without its query; any other https address gets JSON with `text`
   assert.deepEqual(alert.alertRequest(TELEGRAM, { type: 'uptime' }, 'hello'), { url: `https://api.telegram.org/bot${BOT}/sendMessage`, body: JSON.stringify({ chat_id: -1001234567890, text: 'hello', disable_web_page_preview: true }) })
   assert.deepEqual(alert.alertRequest('https://hooks.example.com/x', { type: 'uptime' }, 'hello'), { url: 'https://hooks.example.com/x', body: JSON.stringify({ text: 'hello', type: 'uptime' }) })
@@ -305,9 +405,12 @@ test('an alert is posted to the address the SecureString holds, read once for th
     ['POST', `https://api.telegram.org/bot${BOT}/sendMessage`, 'error', 'dazl DOWN: app health', -1001234567890],
     ['POST', `https://api.telegram.org/bot${BOT}/sendMessage`, 'error', 'dazl BACK UP: app health', -1001234567890]])
   assert.ok(!a.log.lines.some(leaks), a.log.lines.join('\n'))
+  // one line an invocation: which kind it was and whether it sent, never the text
+  assert.deepEqual(a.log.lines, ['{"kind":"alert","sent":true}', '{"kind":"alert","sent":true}'])
   // nothing to say is a mistake of the caller, not a message
   await assert.rejects(a.run({}), /no text/)
   assert.equal(a.log.posts.length, 2)
+  assert.equal(a.log.lines[2], '{"kind":"alert","sent":false,"error":"no text to send"}')
 })
 
 test('the test event sends one test message', async () => {
@@ -316,6 +419,7 @@ test('the test event sends one test message', async () => {
   assert.deepEqual(await a.run({ test: true }), { sent: true })
   assert.equal(a.log.posts.length, 1)
   assert.match(String(a.log.posts[0].body.text), /^dazl test alert from the off-server check \(AWS\) at 2026-12-08 10:00 UTC: alerts reach this destination\. Nothing is wrong\.$/)
+  assert.deepEqual(a.log.lines, ['{"kind":"test","sent":true}'])
 })
 
 test('an alert that is not delivered is an error that never carries the address, and the address is read again next time', async () => {
@@ -337,6 +441,7 @@ test('an alert that is not delivered is an error that never carries the address,
     assert.ok(!leaks(shown) && !shown.includes('abcdef0123456789'), shown)
     await assert.rejects(a.run({ text: 'x' }))
     assert.equal(a.log.secretReads, 2)
+    assert.deepEqual(a.log.lines.map(l => { const j = JSON.parse(l) as { kind: string; sent: boolean; error: string }; return [j.kind, j.sent, want.test(j.error)] }), [['alert', false, true], ['alert', false, true]])
   }
 })
 
@@ -344,13 +449,15 @@ test('self-check: says once when the probe has not completed a run for over 10 m
   alert.forget()
   const fresh = alerter({ params: { '/s/state': JSON.stringify({ _ran: T0 - 10 * MIN }) } })
   assert.deepEqual(await fresh.run({ selfcheck: true }), { selfcheck: 'ok' })
+  assert.deepEqual(fresh.log.lines, ['{"kind":"selfcheck","sent":false}'])
   assert.equal(fresh.log.posts.length, 0)
   assert.equal(fresh.log.secretReads, 0)
 
   const texts = (a: ReturnType<typeof alerter>) => a.log.posts.map(p => String(p.body.text))
   const params = { '/s/state': JSON.stringify({ _ran: T0 - 11 * MIN, app: { fails: 1, since: 1, alerted: 0 } }) } as Record<string, string>
-  const at = async (minutes: number) => { const a = alerter({ params, now: T0 + minutes * MIN }); const r = await a.run({ selfcheck: true }); Object.assign(params, a.params); return { r, said: texts(a) } }
+  const at = async (minutes: number) => { const a = alerter({ params, now: T0 + minutes * MIN }); const r = await a.run({ selfcheck: true }); Object.assign(params, a.params); return { r, said: texts(a), lines: a.log.lines } }
   const first = await at(0)
+  assert.deepEqual(first.lines, ['{"kind":"selfcheck","sent":true}'])
   assert.deepEqual(first.r, { selfcheck: 'stale' })
   assert.deepEqual(first.said, ['dazl uptime check (AWS) is NOT RUNNING: its last complete run was 2026-12-08 09:49 UTC. Nothing is watching production from outside the server. Look at the log group /aws/lambda/dazl-offhost-uptime-probe'])
   assert.equal(params['/s/selfcheck'], String(T0))
@@ -386,7 +493,7 @@ test('the template: carries exactly the code in index.js and alert.js, within th
   for (const f of ['index.js', 'alert.js']) {
     const code = inline(f)
     assert.ok(code.length <= 4096, `${f}: inline code is ${code.length} characters (CloudFormation takes 4096)`)
-    assert.match(code, /exports\.handler = /)
+    assert.match(code, /^exports\.handler=/m)
   }
 })
 
@@ -402,6 +509,10 @@ test('the template: no SNS, no email, no address; the alert address is only ever
   for (const d of ['https://dazl.ai/api/health', 'https://dazl.ai/api/health/deep', 'https://api.dazl.ai/dazl/health/deep']) assert.ok(template.includes(`Default: ${d}\n`), d)
   assert.match(template, /FailuresBeforeAlert:\n(?: {4}.*\n)*? {4}Default: 3\n/)
   assert.match(template, /ReminderMinutes:\n(?: {4}.*\n)*? {4}Default: 60\n/)
+  assert.match(template, /AlertWindow:\n(?: {4}.*\n)*? {4}Default: 5\n/)
+  assert.match(template, /GoodRunsBeforeRecovery:\n(?: {4}.*\n)*? {4}Default: 3\n/)
+  assert.match(template, /WINDOW: !Ref AlertWindow\n/)
+  assert.match(template, /GOOD: !Ref GoodRunsBeforeRecovery\n/)
   assert.equal(template.match(/RetentionInDays: 30\n/g)?.length, 2)
   assert.match(template, /ScheduleExpression: rate\(1 minute\)\n/)
   assert.match(template, /ScheduleExpression: rate\(10 minutes\)\n(?: {6,}.*\n)*? {10}Input: '\{"selfcheck":true\}'\n/)

@@ -43,7 +43,8 @@ async function send(io, text) {
 }
 
 // io = { secret: the address; get, put: a parameter by name; fetch; now }
-async function run(event, env, io) {
+// Returns what it did, and `sent`: whether a message went to the destination.
+async function handle(event, env, io) {
   const now = io.now()
   if (event && event.selfcheck) {
     // The probe records when it last completed a run (`_ran` in its state, at most 5 minutes old while it works).
@@ -52,20 +53,37 @@ async function run(event, env, io) {
     let ran = 0
     try { ran = JSON.parse(await io.get(env.STATE))._ran } catch { ran = 0 }
     if (!(ran > 0)) ran = 0
-    const told = +(await io.get(env.TOLD)) || 0, stale = now - ran > 600000
+    const told = +(await io.get(env.TOLD)) || 0, stale = now - ran > 600000, selfcheck = stale ? 'stale' : 'ok'
     if (stale && !(told && now - told < env.REMIND * 60000)) {
       await send(io, `dazl uptime check (AWS) is ${told ? 'STILL ' : ''}NOT RUNNING: its last complete run was ${ran ? utc(ran) : 'never'}. Nothing is watching production from outside the server. Look at the log group /aws/lambda/${env.PROBE}`)
       await io.put(env.TOLD, String(now))
     } else if (!stale && told) {
       await send(io, `dazl uptime check (AWS) is RUNNING again (${utc(now)}).`)
       await io.put(env.TOLD, '0')
-    }
-    return { selfcheck: stale ? 'stale' : 'ok' }
+    } else return { selfcheck }
+    return { selfcheck, sent: true }
   }
   const text = event && event.test ? `dazl test alert from the off-server check (AWS) at ${utc(now)}: alerts reach this destination. Nothing is wrong.` : event && event.text
   if (!text || typeof text !== 'string') throw new Error('no text to send')
   await send(io, text)
   return { sent: true }
+}
+
+// One invocation, and one log line for it: which kind it was (test, alert: the probe had something to say,
+// selfcheck) and whether a message was sent; an error by its own words when this file made it (they never carry the
+// address), else by its class. Never the message's text.
+async function run(event, env, io) {
+  const line = { kind: event && event.selfcheck ? 'selfcheck' : event && event.test ? 'test' : 'alert', sent: false }
+  try {
+    const { sent, ...result } = await handle(event, env, io)
+    line.sent = !!sent
+    return line.kind === 'selfcheck' ? result : { sent: true }
+  } catch (e) {
+    line.error = /^(alert not delivered|no usable alert destination|no text to send)/.test(e && e.message) ? e.message : e instanceof Error ? e.name : 'Error'
+    throw e
+  } finally {
+    console.log(JSON.stringify(line))
+  }
 }
 
 exports.handler = event => {

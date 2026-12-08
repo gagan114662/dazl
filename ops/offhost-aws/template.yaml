@@ -32,13 +32,27 @@ Parameters:
     Default: 3
     MinValue: 1
     MaxValue: 60
-    Description: Runs in a row (one a minute) a check must fail before the first alert
+    Description: Failed runs (one a minute) among the last AlertWindow before the first alert
   ReminderMinutes:
     Type: Number
     Default: 60
     MinValue: 5
     MaxValue: 1440
-    Description: Minutes between reminders while a check stays down
+    Description: Minutes between reminders while a check stays down or slow
+  AlertWindow:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    MaxValue: 60
+    Description: >-
+      How many of its last runs a check is judged on: the first alert goes out when FailuresBeforeAlert of the last
+      AlertWindow runs failed, so a check that fails two runs in three is still told
+  GoodRunsBeforeRecovery:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 60
+    Description: Healthy runs in a row before a check that was told as down or slow is told as back
 
 Resources:
   # What the probe remembers between runs (how many runs in a row each check has failed, when it last told, when it
@@ -180,10 +194,12 @@ Resources:
         Variables:
           ALERT: !Ref Alert
           STATE: !Ref ProbeState
-          URL_APP: !Ref HealthUrl
-          URL_DEEP: !Ref DeepHealthUrl
-          URL_ENGINE: !Ref EngineDeepHealthUrl
+          URL_app: !Ref HealthUrl
+          URL_deep: !Ref DeepHealthUrl
+          URL_engine: !Ref EngineDeepHealthUrl
           FAILURES: !Ref FailuresBeforeAlert
+          WINDOW: !Ref AlertWindow
+          GOOD: !Ref GoodRunsBeforeRecovery
           REMIND: !Ref ReminderMinutes
       Tags:
         - { Key: project, Value: dazl }
@@ -191,80 +207,52 @@ Resources:
       Code:
         # code: index.js
         ZipFile: |
-          const NAMES = { app: 'app health', deep: 'app deep health', engine: 'lead engine deep health' }
-          const obj = v => v && typeof v === 'object' && !Array.isArray(v)
-          const utc = t => new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
-          const scrub = s => String(s)
-          .replace(/\b(bearer|basic)\s+[^\s"']+/gi, '$1 [removed]')
-          .replace(/\d{5,}:[\w-]{20,}/g, '[removed]')
-          .replace(/((?:token|key|secret|passw(?:or)?d|authorization|cookie|credential|signature)\w*["']?\s*[:=]\s*["']?)[^"'\s,;&{}[\]]+/gi, '$1[removed]')
-          .replace(/[\w+/=-]{20,}/g, m => /\d/.test(m) || !m.includes('/') ? '[removed]' : m)
-          .replace(/\s+/g, ' ').trim().slice(0, 200)
-          function judge(rule, status, text) {
-          let b
-          try { b = JSON.parse(text) } catch { b = null }
-          const c = rule === 'deep' && obj(b) && obj(b.checks) ? Object.entries(b.checks) : []
-          const bad = c.filter(([, v]) => !(obj(v) && v.ok === true)).map(([k]) => /^[a-z_]{1,30}$/.test(k) ? k : 'unnamed').slice(0, 8)
-          if (status === 200 && obj(b) && b.ok === true && (rule !== 'deep' || (c.length && !bad.length))) return null
-          return `HTTP ${status}${bad.length ? `, not ok: ${bad.join(', ')}` : ''}: "${scrub(text)}"`
-          }
-          async function check(url, rule, ms) {
-          try {
-          const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(ms), headers: { 'user-agent': 'dazl-uptime-aws' } })
-          return judge(rule, r.status, await r.text())
-          } catch (e) {
-          const code = e && e.cause && /^[A-Z_0-9]{1,40}$/.test(e.cause.code) ? ` (${e.cause.code})` : ''
-          return e && /^(Timeout|Abort)Error$/.test(e.name) ? `nothing within ${ms / 1000} s` : `nothing: connection failed${code}`
-          }
-          }
-          function decide(prev, results, now, cfg) {
-          const next = {}, out = []
-          for (const { id, url, what } of results) {
-          const p = obj(prev[id]) ? prev[id] : {}, name = NAMES[id], look = `\nLook at: ${url}`
-          if (what === null) {
-          if (p.alerted > 0) out.push(`dazl BACK UP: ${name} (${url})\nHealthy again at ${utc(now)}. It was not healthy since ${utc(p.since)}.${look}`)
-          continue
-          }
-          const s = { fails: (p.fails > 0 ? p.fails : 0) + 1, since: p.since > 0 ? p.since : now, alerted: p.alerted > 0 ? p.alerted : 0 }
-          if (s.fails >= cfg.failures && (!s.alerted || now - s.alerted >= cfg.remindMin * 60000)) {
-          out.push(`dazl ${s.alerted ? 'STILL ' : ''}DOWN: ${name} (${url})\nNot healthy since ${utc(s.since)} (${s.fails} checks in a row).\nWhat answered: ${what}${look}`)
-          s.alerted = now
-          }
-          next[id] = s
-          }
-          return { next, out }
-          }
-          async function run(env, io) {
-          const raw = await io.get(), now = io.now()
-          let prev
-          try { prev = JSON.parse(raw) } catch { prev = null }
-          if (!obj(prev)) prev = {}
-          const results = await Promise.all(Object.keys(NAMES).map(async id => {
-          const url = env['URL_' + id.toUpperCase()]
-          return { id, url, what: await io.check(url, id === 'app' ? 'http' : 'deep', 10000) }
-          }))
-          const { next, out } = decide(prev, results, now, { failures: +env.FAILURES, remindMin: +env.REMIND })
-          if (out.length) await io.say(out.join('\n\n') + '\n\nChecked from AWS, outside the server.')
-          next._ran = now - prev._ran < 300000 ? prev._ran : now
-          const json = JSON.stringify(next)
-          if (json !== raw) await io.put(json)
-          const log = { sent: out.length, results }
-          console.log(JSON.stringify(log))
-          return log
-          }
-          exports.handler = () => {
-          const env = process.env, ssm = require('@aws-sdk/client-ssm'), lambda = require('@aws-sdk/client-lambda'), store = new ssm.SSMClient()
-          return run(env, {
-          get: async () => (await store.send(new ssm.GetParameterCommand({ Name: env.STATE }))).Parameter.Value,
-          put: Value => store.send(new ssm.PutParameterCommand({ Name: env.STATE, Value, Overwrite: true })),
-          say: async text => {
-          const r = await new lambda.LambdaClient().send(new lambda.InvokeCommand({ FunctionName: env.ALERT, Payload: JSON.stringify({ text }) }))
-          if (r.FunctionError) throw new Error('the alert was not sent')
-          },
-          check, now: Date.now,
-          })
-          }
-          Object.assign(exports, { scrub, judge, check, decide, run })
+          const NAMES={app:'app health',deep:'app deep health',engine:'lead engine deep health'}
+          const obj=v=>v&&typeof v==='object'&&!Array.isArray(v)&&v
+          const utc=t=>new Date(t).toISOString().slice(0,16).replace('T',' ')+' UTC'
+          const scrub=s=>String(s).replace(/\b(bearer|basic)\s+[^\s"']+/gi,'$1 [removed]').replace(/\d{5,}:[\w-]{20,}/g,'[removed]').replace(/((?:token|key|secret|passw(?:or)?d|authorization|cookie|credential|signature)\w*["']?\s*[:=]\s*["']?)[^"'\s,;&{}[\]]+/gi,'$1[removed]').replace(/[\w+/=-]{20,}/g,m=>/\d/.test(m)||!m.includes('/')?'[removed]':m).replace(/\s+/g,' ').trim().slice(0,200)
+          function judge(rule,status,text){let b=null
+          try{b=JSON.parse(text)}catch{}
+          const c=rule==='deep'&&obj(b)&&obj(b.checks)?Object.entries(b.checks):[]
+          const bad=c.filter(([,v])=>!(obj(v)&&v.ok===true))
+          if(status===200&&obj(b)&&b.ok===true&&(rule!=='deep'||(c.length&&!bad.length)))return null
+          const late=([k,v])=>obj(v)&&(k==='database'?v.why==='a check is still under way'||v.reason==='busy':v.reason==='timeout'&&/^(db_write|scan_progress|provider_credential)$/.test(k))
+          const names=bad.map(([k])=>/^[a-z_]{1,30}$/.test(k)?k:'unnamed')
+          return{k:bad.length&&bad.every(late)?'s':'d',what:`HTTP ${status}${names.length?`, not ok: ${names.join(', ')}`:''}: "${scrub(text)}"`}}
+          async function check(url,rule,ms){try{const r=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(ms)})
+          return judge(rule,r.status,await r.text())}catch(e){const code=e.cause&&/^[A-Z_0-9]{1,40}$/.test(e.cause.code)?` (${e.cause.code})`:''
+          const late=/^(Timeout|Abort)Error$/.test(e.name)
+          return{k:late&&rule==='deep'?'s':'d',what:late?`nothing within ${ms/1000} s`:`nothing: connection failed${code}`}}}
+          function decide(prev,results,now,cfg){const next={},out=[]
+          for(const{id,url,k,what}of results){const p=obj(prev[id])||{},name=`${NAMES[id]} (${url})`,look=`\nLook at: ${url}`
+          const h=((typeof p.h==='string'?p.h:'d'.repeat(p.fails>0?p.fails:0))+k).slice(-cfg.window)
+          const count=c=>h.split(c).length-1,bad=h.length-count('o'),kind=count('d')<cfg.failures?'s':'d'
+          const s={h,since:p.since||now,alerted:p.alerted||0,k:p.alerted?p.k||'d':''}
+          if(s.alerted?h.endsWith('o'.repeat(cfg.good)):!bad){if(s.alerted)out.push(`dazl ${s.k==='s'?'NOT SLOW NOW':'BACK UP'}: ${name}\nHealthy again at ${utc(now)}, ${cfg.good} checks in a row. It was not since ${utc(s.since)}.${look}`)
+          continue}
+          if(k!=='o'&&bad>=cfg.failures&&(!s.alerted||now-s.alerted>=cfg.remindMin*60000||kind<s.k)){out.push(`dazl ${s.k===kind?'STILL ':''}${kind==='s'?'SLOW (not confirmed down)':'DOWN'}: ${name}\nSince ${utc(s.since)} (${bad} of the last ${h.length} checks).\nWhat answered: ${what}${look}`)
+          s.alerted=now
+          s.k=kind}
+          next[id]=s}
+          return{next,out}}
+          async function run(env,io){const raw=await io.get(),now=io.now(),failures=+env.FAILURES,good=+env.GOOD
+          let prev={}
+          try{prev=JSON.parse(raw)||{}}catch{}
+          const results=await Promise.all(Object.keys(NAMES).map(async id=>{const url=env['URL_'+id]
+          return{id,url,...(await io.check(url,id==='app'?'http':'deep',10000)||{k:'o',what:null})}}))
+          const{next,out}=decide(prev,results,now,{failures,good,window:Math.max(env.WINDOW,failures,good),remindMin:+env.REMIND})
+          console.log(JSON.stringify({say:out.length,results}))
+          if(out.length)await io.say(out.join('\n\n')+'\n\nChecked from AWS, outside the server.')
+          next._ran=now-prev._ran<300000?prev._ran:now
+          const json=JSON.stringify(next)
+          if(json!==raw)await io.put(json)}
+          exports.handler=()=>{const env=process.env,ssm=require('@aws-sdk/client-ssm'),lambda=require('@aws-sdk/client-lambda'),store=new ssm.SSMClient()
+          return run(env,{get:async()=>(await store.send(new ssm.GetParameterCommand({Name:env.STATE}))).Parameter.Value,
+          put:Value=>store.send(new ssm.PutParameterCommand({Name:env.STATE,Value,Overwrite:true})),
+          say:async text=>{const r=await new lambda.LambdaClient().send(new lambda.InvokeCommand({FunctionName:env.ALERT,Payload:JSON.stringify({text})}))
+          if(r.FunctionError)throw new Error('the alert was not sent')},
+          check,now:Date.now,})}
+          Object.assign(exports,{scrub,judge,check,decide,run})
   Alert:
     Type: AWS::Lambda::Function
     DependsOn: AlertLogs
@@ -290,69 +278,50 @@ Resources:
       Code:
         # code: alert.js
         ZipFile: |
-          const utc = t => new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
-          function alertRequest(url, payload, text) {
-          if (!url || !/^https:\/\//.test(url)) return null
-          let u; try { u = new URL(url) } catch { return null }
-          const tg = u.hostname.replace(/\.$/, '').toLowerCase() === 'api.telegram.org'
-          if (tg && !/^\/bot[^/]+\/sendMessage$/.test(u.pathname)) return null
-          if (tg) {
-          const chat = u.searchParams.get('chat_id')?.trim()
-          if (!chat || !/^-?\d{1,20}$|^@[A-Za-z0-9_]{4,64}$/.test(chat)) return null
-          return { url: `${u.origin}${u.pathname}`, body: JSON.stringify({ chat_id: /^-?\d{1,15}$/.test(chat) ? Number(chat) : chat, text: text.slice(0, 4000) || 'dazl alert', disable_web_page_preview: true }) }
-          }
-          return { url, body: JSON.stringify({ text, ...payload }) }
-          }
-          let address = ''
-          async function send(io, text) {
-          address = address || (await io.secret()).trim()
-          const req = alertRequest(address, { type: 'uptime', source: 'aws' }, text)
-          let status = 'no usable alert destination: the SecureString must hold an https webhook or https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>'
-          if (req) {
-          try {
-          status = (await io.fetch(req.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: req.body, redirect: 'error', signal: AbortSignal.timeout(10000) })).status
-          } catch (e) {
-          status = e instanceof Error ? e.name : 'Error'
-          }
-          if (status >= 200 && status < 300) return
-          status = `alert not delivered (${status > 0 ? 'HTTP ' : ''}${status})`
-          }
-          address = ''
-          throw new Error(status)
-          }
-          async function run(event, env, io) {
-          const now = io.now()
-          if (event && event.selfcheck) {
-          let ran = 0
-          try { ran = JSON.parse(await io.get(env.STATE))._ran } catch { ran = 0 }
-          if (!(ran > 0)) ran = 0
-          const told = +(await io.get(env.TOLD)) || 0, stale = now - ran > 600000
-          if (stale && !(told && now - told < env.REMIND * 60000)) {
-          await send(io, `dazl uptime check (AWS) is ${told ? 'STILL ' : ''}NOT RUNNING: its last complete run was ${ran ? utc(ran) : 'never'}. Nothing is watching production from outside the server. Look at the log group /aws/lambda/${env.PROBE}`)
-          await io.put(env.TOLD, String(now))
-          } else if (!stale && told) {
-          await send(io, `dazl uptime check (AWS) is RUNNING again (${utc(now)}).`)
-          await io.put(env.TOLD, '0')
-          }
-          return { selfcheck: stale ? 'stale' : 'ok' }
-          }
-          const text = event && event.test ? `dazl test alert from the off-server check (AWS) at ${utc(now)}: alerts reach this destination. Nothing is wrong.` : event && event.text
-          if (!text || typeof text !== 'string') throw new Error('no text to send')
-          await send(io, text)
-          return { sent: true }
-          }
-          exports.handler = event => {
-          const env = process.env, ssm = require('@aws-sdk/client-ssm'), store = new ssm.SSMClient()
-          const get = async (Name, WithDecryption) => (await store.send(new ssm.GetParameterCommand({ Name, WithDecryption }))).Parameter.Value
-          return run(event, env, {
-          secret: () => get(env.SECRET, true),
+          const utc=t=>new Date(t).toISOString().slice(0,16).replace('T',' ')+' UTC'
+          function alertRequest(url,payload,text){if(!url||!/^https:\/\//.test(url))return null
+          let u;try{u=new URL(url)}catch{return null}
+          const tg=u.hostname.replace(/\.$/,'').toLowerCase()==='api.telegram.org'
+          if(tg&&!/^\/bot[^/]+\/sendMessage$/.test(u.pathname))return null
+          if(tg){const chat=u.searchParams.get('chat_id')?.trim()
+          if(!chat||!/^-?\d{1,20}$|^@[A-Za-z0-9_]{4,64}$/.test(chat))return null
+          return{url:`${u.origin}${u.pathname}`,body:JSON.stringify({chat_id:/^-?\d{1,15}$/.test(chat)?Number(chat):chat,text:text.slice(0,4000)||'dazl alert',disable_web_page_preview:true})}}
+          return{url,body:JSON.stringify({text,...payload})}}
+          let address=''
+          async function send(io,text){address=address||(await io.secret()).trim()
+          const req=alertRequest(address,{type:'uptime',source:'aws'},text)
+          let status='no usable alert destination: the SecureString must hold an https webhook or https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>'
+          if(req){try{status=(await io.fetch(req.url,{method:'POST',headers:{'content-type':'application/json'},body:req.body,redirect:'error',signal:AbortSignal.timeout(10000)})).status}catch(e){status=e instanceof Error?e.name:'Error'}
+          if(status>=200&&status<300)return
+          status=`alert not delivered (${status>0?'HTTP ':''}${status})`}
+          address=''
+          throw new Error(status)}
+          async function handle(event,env,io){const now=io.now()
+          if(event&&event.selfcheck){let ran=0
+          try{ran=JSON.parse(await io.get(env.STATE))._ran}catch{ran=0}
+          if(!(ran>0))ran=0
+          const told=+(await io.get(env.TOLD))||0,stale=now-ran>600000,selfcheck=stale?'stale':'ok'
+          if(stale&&!(told&&now-told<env.REMIND*60000)){await send(io,`dazl uptime check (AWS) is ${told?'STILL ':''}NOT RUNNING: its last complete run was ${ran?utc(ran):'never'}. Nothing is watching production from outside the server. Look at the log group /aws/lambda/${env.PROBE}`)
+          await io.put(env.TOLD,String(now))}else if(!stale&&told){await send(io,`dazl uptime check (AWS) is RUNNING again (${utc(now)}).`)
+          await io.put(env.TOLD,'0')}else return{selfcheck}
+          return{selfcheck,sent:true}}
+          const text=event&&event.test?`dazl test alert from the off-server check (AWS) at ${utc(now)}: alerts reach this destination. Nothing is wrong.`:event&&event.text
+          if(!text||typeof text!=='string')throw new Error('no text to send')
+          await send(io,text)
+          return{sent:true}}
+          async function run(event,env,io){const line={kind:event&&event.selfcheck?'selfcheck':event&&event.test?'test':'alert',sent:false}
+          try{const{sent,...result}=await handle(event,env,io)
+          line.sent=!!sent
+          return line.kind==='selfcheck'?result:{sent:true}}catch(e){line.error=/^(alert not delivered|no usable alert destination|no text to send)/.test(e&&e.message)?e.message:e instanceof Error?e.name:'Error'
+          throw e}finally{console.log(JSON.stringify(line))}}
+          exports.handler=event=>{const env=process.env,ssm=require('@aws-sdk/client-ssm'),store=new ssm.SSMClient()
+          const get=async(Name,WithDecryption)=>(await store.send(new ssm.GetParameterCommand({Name,WithDecryption}))).Parameter.Value
+          return run(event,env,{secret:()=>get(env.SECRET,true),
           get,
-          put: (Name, Value) => store.send(new ssm.PutParameterCommand({ Name, Value, Overwrite: true })),
+          put:(Name,Value)=>store.send(new ssm.PutParameterCommand({Name,Value,Overwrite:true})),
           fetch,
-          now: Date.now,
-          })
-          }
-          Object.assign(exports, { alertRequest, run, forget: () => { address = '' } })
+          now:Date.now,})}
+          Object.assign(exports,{alertRequest,run,forget:()=>{address=''}})
   # A run that failed is not run again by AWS: the next scheduled run is the retry, so a streak counts minutes.
   ProbeNoRetry:
     Type: AWS::Lambda::EventInvokeConfig

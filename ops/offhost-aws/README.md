@@ -20,12 +20,33 @@ Every minute the probe function asks three addresses (10 seconds each, TLS verif
 | app deep health | `https://dazl.ai/api/health/deep` | 200, `"ok": true`, and every component in `"checks"` ok |
 | lead engine deep health | `https://api.dazl.ai/dazl/health/deep` | the same |
 
-These are the rules of `ops/uptime/probe.mjs`, so both probes agree on what is healthy (a test asks both the same
-answers). Anything else is down: another status, a redirect, a page that is not JSON, no answer in 10 seconds.
+Every answer is one of three things, by the rules of `ops/uptime/probe.mjs` (a test gives both probes the same
+answers and requires the same verdict):
 
-- **One** message when a check has failed `FailuresBeforeAlert` runs in a row (default 3, so about 3 minutes).
-- **One** reminder every `ReminderMinutes` (default 60) while it stays down.
-- **One** message when it is healthy again.
+- **ok**: healthy, as in the table.
+- **slow** (deep checks only): no answer within 10 seconds, or the only components that are not ok are merely late:
+  the engine's database saying "a check is still under way", or an app component reporting `timeout`. Not confirmed
+  down.
+- **down**: anything else. Another status, a redirect, a page that is not JSON, a component that failed, a
+  connection that failed; for the plain health address also no answer within 10 seconds.
+
+When it speaks (one run a minute; the settings are stack parameters):
+
+| setting | default | meaning |
+| --- | --- | --- |
+| `FailuresBeforeAlert` | 3 | a first message goes out when this many |
+| `AlertWindow` | 5 | of this many last runs were not ok |
+| `GoodRunsBeforeRecovery` | 3 | healthy runs in a row before "back" is said |
+| `ReminderMinutes` | 60 | at most one reminder per this long while it stays bad |
+
+- Three bad runs in a row are told at the third, about 3 minutes. A check that flaps (fail, fail, ok, fail, ...) is
+  told at the fourth run: 3 of the last 5.
+- It says **DOWN** only when `FailuresBeforeAlert` of those runs were really down. Otherwise it says **SLOW (not
+  confirmed down)**: sustained slowness is one SLOW message, never DOWN. A SLOW that turns into DOWN is told once, at
+  once.
+- After a message: **one** reminder at most every `ReminderMinutes` (STILL DOWN / STILL SLOW), sent on a run that
+  failed, and **one** BACK UP (or NOT SLOW NOW) after `GoodRunsBeforeRecovery` healthy runs in a row. A check that
+  flaps after its alert sends no BACK UP / DOWN pairs.
 - Checks that change in the same minute share one message (the whole server off is one message, not three).
 
 A message says what is down, since when (UTC), what answered (the status and the first 200 characters, with anything
@@ -33,7 +54,7 @@ that looks like a token or a key removed) and the address to look at:
 
 ```
 dazl DOWN: app health (https://dazl.ai/api/health)
-Not healthy since 2026-12-08 10:00 UTC (3 checks in a row).
+Since 2026-12-08 10:00 UTC (3 of the last 3 checks).
 What answered: HTTP 502: "<html> <h1>502 Bad Gateway</h1> </html>"
 Look at: https://dazl.ai/api/health
 
@@ -76,9 +97,12 @@ internet cannot read the alert address:
   AWS-managed key `aws/ssm`), read the probe's state, read and write the self-check's state.
 
 State is SSM standard parameters rather than a DynamoDB table: they cost nothing and two small values are all there
-is to keep.
+is to keep (per check that is not healthy: its last `AlertWindow` runs as letters, when the trouble began, when and
+what was last said). The state the first version wrote is still read.
 
-The template carries a copy of `index.js` and `alert.js` without comments. After changing either:
+The template carries a copy of `index.js` and `alert.js` made smaller by `embed.mjs`: comments, indentation and the
+spaces and line breaks JavaScript does not need are removed; nothing is renamed. `index.js` is close to the limit
+(4050 of 4096 characters), so a change there usually has to take something out. After changing either:
 
 ```
 node ops/offhost-aws/embed.mjs
@@ -130,8 +154,9 @@ before the probe's first run.
 ## Update
 
 The same `aws cloudformation deploy` command. To change a setting add, for example,
-`--parameter-overrides FailuresBeforeAlert=5`; parameters that are not named keep their values. An update does not
-reset the state.
+`--parameter-overrides FailuresBeforeAlert=4 AlertWindow=6`; parameters that are not named keep their values. An
+update does not reset the state. `AlertWindow` is never taken as smaller than `FailuresBeforeAlert` or
+`GoodRunsBeforeRecovery`.
 
 A new alert address: repeat step 1. No deploy is needed. The alert function keeps the old address for the life of
 its container (minutes to hours), so send a test alert afterwards: if it fails once, the next try reads the new one.
@@ -150,7 +175,10 @@ address: `alert not delivered (HTTP 401)` (the destination refused: wrong token 
 destination` (the parameter does not hold a usable address), or an AWS error naming the parameter (missing, or not
 readable).
 
-To see what each run found: the log group `/aws/lambda/dazl-offhost-uptime-probe` has one line per run.
+To see what each run found: the log group `/aws/lambda/dazl-offhost-uptime-probe` has one line per run, written
+before anything is sent (`k` is `o` ok, `s` slow, `d` down). The log group `/aws/lambda/dazl-offhost-uptime-alert`
+has one line per invocation of the alert function: `{"kind":"test"|"alert"|"selfcheck","sent":true|false}` (`alert` =
+the probe had something to say), with `error` when it failed; never the message or the address.
 
 ## Remove
 
@@ -182,14 +210,16 @@ free allowances:
 - **AWS us-east-2 as a whole.** The lead engine runs in the same account and region as this check; a failure of the
   region takes both down and nothing is sent. The on-server probe (which also asks the engine) is the cover.
 - A dead probe is told 10 to 20 minutes after its last complete run, not at once.
-- It says a check is down, not why in the on-server probe's words: no RED / SLOW distinction and no "database write
-  failed" wording. It names the components that are not ok and quotes the start of the answer.
+- It says DOWN or SLOW as the on-server probe would say down/red or slow, but not why in that probe's words (no
+  "database write failed"): it names the components that are not ok and quotes the start of the answer. Its counting
+  differs on purpose: the on-server probe alerts after 2 failures in a row and says "back" at the first good run.
+- One failed run in three, for ever, is never told (2 of 5 is the most that pattern reaches).
 - It restarts nothing.
 - It sees production from one AWS region. A network problem between us-east-2 and the server reads as "down"; a
   problem only visitors elsewhere have is not seen.
 - The scheduler and staging checks of `ops/uptime/probe.mjs`, and its stalled-workspace notices, are not repeated here.
-- A streak counts runs, and a run that could not send its message does not count: the first alert comes after
-  `FailuresBeforeAlert` runs, about that many minutes, a little later if AWS starts a run late.
+- Runs are counted, not minutes, and a run that could not send its message does not count: the first alert comes
+  after `FailuresBeforeAlert` failed runs, about that many minutes, a little later if AWS starts a run late.
 - The removal of secret-looking text from what an address answered is by shape (a value after `Bearer`, a Telegram
   bot token, a value named token/key/secret/password, long key-like runs). A short secret in an unusual field would
   pass. The health addresses are public and are not meant to answer with secrets in the first place.
