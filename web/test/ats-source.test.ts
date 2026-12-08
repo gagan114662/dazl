@@ -58,7 +58,7 @@ test('PROGRESS: some requests of one ATS failing is partial:<failed>_of_<asked>;
   const p = progressOf(rows, 'done').find(x => x.source === 'ats:lever')!
   assert.deepEqual([p.status, p.state, p.note], ['partial', 'done', '2 of 3 requests failed'])
   const o = scanOutcome({ id: 'j', status: 'failed', error: 'no_candidates', candidates: 0, verified: 0, needs_review: 0, dropped: 0, ...outcomeInputs(null, rows, 'failed') } as never)
-  assert.notEqual(o.kind, 'zero_match'); assert.match((o.detail ?? '') + o.label, /ats:lever/)
+  assert.notEqual(o.kind, 'zero_match'); assert.match((o.detail ?? '') + o.label, /A job board/)   // the source in words; its id (ats:lever) stays in the recorded rows above (GetFoolish/dazl-qa#41)
 })
 test('PROGRESS: the three public APIs all answer through one adapter run; malformed Greenhouse JSON is a failed request', async () => {
   const r = await collectEvidenceReport(SEL(['https://boards.greenhouse.io/delta', 'https://jobs.ashbyhq.com/eps']), QUERY, http({

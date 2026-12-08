@@ -74,9 +74,9 @@ test('real page (Lucky Gyros): the byline is the day the SOURCE was published; t
     assert.equal(row.event_date, null); assert.equal(row.date_status, 'undated'); assert.equal(row.event_date_proof, null)
     assert.match(row.timing_note ?? '', /^source_published: the proof page prints 2026-08-20 as the day it was published\. It does not state the day of the event\.$/)
     assert.equal(discoverState(row as never), 'review')
-    assert.equal(discoverProofHold(row as never, NOW), 'The source was published on 2026-08-20. The page does not give the day of the event itself, so check the timing in the source under Needs your review.')
-    assert.ok(discoverMissing(row as never).includes('the day of the event itself (the source was published 2026-08-20)'))
-    assert.equal(reviewTimingCopy("dazl couldn't confirm the signal on the source page. Review the evidence before using this lead.", row.timing_note), 'The source was published on 2026-08-20. The page does not give the day of the event itself. Read the source and check the timing before you use this lead.')
+    assert.equal(discoverProofHold(row as never, NOW), 'The source page prints the date 2026-08-20. dazl has not confirmed that date, and the page does not give the day of the event itself. Open the source under Needs your review and check the timing yourself.')
+    assert.ok(discoverMissing(row as never).includes('the day of the event itself (the source page prints 2026-08-20, not confirmed)'))
+    assert.equal(reviewTimingCopy("dazl couldn't confirm the signal on the source page. Review the evidence before using this lead.", row.timing_note), 'The source page prints the date 2026-08-20. dazl has not confirmed that date, and the page does not give the day of the event itself. Read the source and check the timing before you use this lead.')
     // the draft gate: held until the person has checked the source
     assert.equal(currentnessHeldFromRow({ ...PAGE_ROW, ...row } as never, NOW, () => false, () => false), true)
   }
@@ -116,19 +116,20 @@ test('synthetic page (the second walk page), read by the reader as text with the
 // ---- what a publication line is, and is not ----
 const BODY = 'The article begins here and runs on for a whole sentence.'
 test('publishedLineDay: bylines in the forms pages print, in the header above the first paragraph', () => {
-  for (const [line, day, beside] of [
+  for (const [line, day] of [
     ['20 August 2026 by Rhiannon Ingle', '2026-08-20'], ['25 JUNE 2026 / BY NEIL SOWERBY', '2026-06-25'], ['By Dana Ruiz on August 20, 2026', '2026-08-20'],
-    ['*October 15 2026*', '2026-10-15', 'By Nell Hodgkin'], ['Aug. 20, 2026, 9:15 a.m. ET', '2026-08-20', 'By Dana Ruiz'],
     ['Published: Thursday, 20 August 2026, 10:30 am', '2026-08-20'], ['Posted on August 20, 2026 by Dana Ruiz-O’Neil | 4 min read', '2026-08-20'],
     ['By Dana Ruiz · 2026-08-20', '2026-08-20'], ['**Published:** 15 Oct 2026', '2026-10-15'], ['First published 20th August 2026 at 09.15 BST', '2026-08-20'],
-  ] as [string, string, string?][]) assert.equal(publishedLineDay(['Headline here', line, ...(beside ? [beside] : []), BODY, 'More text follows here.'].join('\n'), '2026-12-08'), day, line)
+  ] as [string, string][]) assert.equal(publishedLineDay(['Headline here', line, BODY, 'More text follows here.'].join('\n'), '2026-12-08'), day, line)
 })
 
-test('publishedLineDay: a date alone on its line needs an explicit "By" line beside it or the search index\'s agreement; capitalised words are not an author', () => {
+test('publishedLineDay: a date alone on its line counts only when the search index dates the page to the same day; no line beside it is proof', () => {
   const lone = (beside: string) => `Headline here\nOctober 15 2026\n${beside}\n${BODY}`
   assert.equal(publishedLineDay(lone('Nell Hodgkin'), '2026-12-08'), null, 'a capitalised line is not an author')
   assert.equal(publishedLineDay(lone('North West'), '2026-12-08'), null)
-  assert.equal(publishedLineDay(lone('By Nell Hodgkin'), '2026-12-08'), '2026-10-15')
+  for (const by of ['By Nell Hodgkin', 'By Popular Demand', 'By Appointment Only', 'By The Numbers', 'By Getty Images'])
+    assert.equal(publishedLineDay(lone(by), '2026-12-08'), null, `${by}: a "By" line beside a lone date is not proof of whose date it is`)
+  assert.equal(publishedLineDay(lone('By Nell Hodgkin'), '2026-12-08', '2026-10-15'), '2026-10-15')
   assert.equal(publishedLineDay(lone('Nell Hodgkin'), '2026-12-08', '2026-10-15'), '2026-10-15', 'the search index dates the page to the same day')
   assert.equal(publishedLineDay(lone('Nell Hodgkin'), '2026-12-08', '2026-10-14'), null)
   assert.equal(publishedLineDay(`Tuesday, December 8, 2026\nBy Staff Writer\n${BODY}`, '2026-12-08', '2026-12-08'), null, 'today alone on a line is a masthead')
@@ -158,6 +159,20 @@ test('publishedLineDay: a future day is rejected; more than one candidate day an
   assert.equal(publishedLineDay(`Headline\n1 December 2026 by Ann Lee\n${BODY}\nMore stories\nBob Roe\n30 November 2026`, '2026-12-08'), null, 'a lone date beside a name below disagrees')
   assert.equal(publishedLineDay(`Headline\nPosted 1 December 2026 by Ann Lee\nOriginally published 4 March 2023\n${BODY}`, '2026-12-08'), null, 'a repost')
   assert.equal(publishedLineDay(`Headline\n14 October 2026 by Ann Lee\n${BODY}\nPosted 14 October 2026 by Ann Lee`, '2026-12-08'), '2026-10-14')
+})
+
+test('publishedLineDay (second review): a line above the headline, a listing\'s first teaser, an organiser, a reprint, a label two lines away', () => {
+  const about = (t: string) => /larkmoor dental/i.test(t)
+  const P = 'Larkmoor Dental is opening a second clinic in Leeds, the company said.'
+  assert.equal(publishedLineDay(`Larkmoor news\nPosted 1 December 2026 by Ann Lee\n${P}`, '2026-12-08', null, about), '2026-12-01', 'baseline')
+  assert.equal(publishedLineDay(`Larkmoor news\nPosted 1 December 2026 by Ann Lee\nAnn Lee\nWrite a comment\n${P}`, '2026-12-08', null, about), '2026-12-01', 'an author line and a comment control may stand between')
+  assert.equal(publishedLineDay(`Latest\nBrindle Works wins award\nPosted 5 December 2026 by Admin Team\nLarkmoor news\n${P}`, '2026-12-08', null, about), null, 'a headline stands between the line and the article: the line is a ticker\'s')
+  assert.equal(publishedLineDay(`We value your privacy\nPosted 1 January 2026\nAccept All\nLarkmoor news\n${P}`, '2026-12-08', null, about), null, 'a cookie notice')
+  assert.equal(publishedLineDay(`News\nBrindle Works wins award\nPosted 5 December 2026 by Admin Team\nBrindle Works has won a regional award for its new training scheme this year.\nLarkmoor to open\n${P}`, '2026-12-08', null, about), null, 'neither the headline nor the first paragraph names the company')
+  assert.equal(publishedLineDay(`Clinic launch evening\n12 November 2026 by Larkmoor Dental\n${P}`, '2026-12-08', null, about), null, 'the "author" is the company: an organiser')
+  assert.equal(publishedLineDay(`Larkmoor news\nAs first reported elsewhere\nPosted 2 March 2026 by Old Reporter\n${P}`, '2026-12-08', null, about), null)
+  assert.equal(publishedLineDay(`Larkmoor news\nPosted 1 December 2026 by Ann Lee\nThis article first appeared in our 2019 archive.\n${P}`, '2026-12-08', null, about), null, 'a reprint')
+  assert.equal(publishedLineDay(`Larkmoor news\nPosted 3 December 2026\nAnn Lee\nUpdated\n${P}`, '2026-12-08', null, about), null, 'a label two lines below')
 })
 
 // ---- the guards in the proof check ----

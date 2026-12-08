@@ -19,7 +19,7 @@ export function discoverConfidence(l: Pick<DiscoverCardLead, 'confidence'>): 'hi
 export function discoverMissing(l: DiscoverCardLead): string[] {
   const missing: string[] = []
   const published = l.event_date ? null : sourcePublishedDay(l.timing_note)
-  if (published) missing.push(`the day of the event itself (the source was published ${published})`)
+  if (published) missing.push(`the day of the event itself (the source page prints ${published}, not confirmed)`)
   else if (!l.event_date) missing.push('a date for the signal')
   else if (l.date_status !== 'verified') missing.push(l.timing_note ? 'a date printed on the page (the date shown is when the page was published)' : 'the date confirmed on the page')
   if (!namesPerson(l)) missing.push('a named person')
@@ -163,7 +163,7 @@ export function discoverProofHold(l: ProofLead, now: Date = new Date()): string 
   }
   // GetFoolish/dazl-qa#41: the source prints the day it was published and nothing gives the day of the event. Said as exactly that.
   const published = l.event_date ? null : sourcePublishedDay(l.timing_note)
-  if (l.review_reason === 'source_review_required' && published) return `The source was published on ${published}. The page does not give the day of the event itself, so check the timing in the source under Needs your review.`
+  if (l.review_reason === 'source_review_required' && published) return `The source page prints the date ${published}. dazl has not confirmed that date, and the page does not give the day of the event itself. Open the source under Needs your review and check the timing yourself.`
   if (l.review_reason === CONDITION_CONTRADICTED) return 'The evidence appears to contradict a condition in your request. Check the source under Needs your review first.'
   if (l.review_reason) return 'dazl could not confirm this lead\'s proof page. Check the source under Needs your review first.'
   // a date the proof check found and dropped as too old or as a future date is said as that, never as a page with no date

@@ -475,7 +475,7 @@ export function profileOnPage(html: string, person: string): string | null {
 // to measure from, two or more other dates anywhere on it.
 export function withPublishedLine(c: CheckedLead, body: string, now: Date): CheckedLead {
   if (c.proof !== 'confirmed' || c.date_source === 'page' || c.date_on_page || c.date_certain === false || c.date_proof === 'ats_structured' || isDiscoveryHiringLead(c)) return c
-  const day = publishedLineDay(body, now.toISOString().slice(0, 10), indexDate(c.page_age ?? null, now).date)
+  const day = publishedLineDay(body, now.toISOString().slice(0, 10), indexDate(c.page_age ?? null, now).date, t => companyOnPage(c.company, t))
   if (!day) return c
   if (eventYears(c.evidence_quote ?? '').some(y => y <= Number(day.slice(0, 4)) - 2)) return c
   if (reasonStale(reasonAgeDays(day, now), reasonLimitDays())) return c

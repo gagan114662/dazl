@@ -5,7 +5,7 @@
 import type Database from 'better-sqlite3'
 import type { SourceProgress } from './progress.ts'
 import type { ScanOutcome } from './scan-outcome.ts'
-import { customerText } from '../customer-text.ts'
+import { customerSource, customerText } from '../customer-text.ts'
 
 export const FIRST5_TARGET = 5
 export type First5State = 'finding' | 'ready' | 'partial' | 'stopped_empty'
@@ -68,7 +68,7 @@ export function first5Of(input: { status: string; leads: First5Lead[]; progress:
   // A free-sources-only run stops (budget_stopped) when its sources gave nothing; if a source FAILED that is the reason to show, not the stop.
   // ...unless the outcome already accounts for the failed source (#1157: the search allowance stopped the main search, or the other
   // source searched clean and found nothing): then the outcome's own words are shown, with the failed source named in them.
-  if (outcome.kind === 'stopped' && failed_sources.length > 0 && !outcome.accounts_for_failed_source) return { ...base, state: 'stopped_empty', finding_more: false, reason: 'failed', can_continue: true, next: wider, message: customerText(`Failed - ${failed_sources.join(', ')} had an error. You can search wider.`) }
+  if (outcome.kind === 'stopped' && failed_sources.length > 0 && !outcome.accounts_for_failed_source) return { ...base, state: 'stopped_empty', finding_more: false, reason: 'failed', can_continue: true, next: wider, message: customerText(`Failed - ${failed_sources.map(customerSource).join(', ')} had an error. You can search wider.`) }
   const reason = REASON[outcome.kind] ?? 'unrecorded'
   return { ...base, state: 'stopped_empty', finding_more: false, reason, can_continue: true, next: wider, message: customerText(`${outcome.label}${outcome.detail ? `: ${outcome.detail}` : ''}. You can search wider.`) }
 }

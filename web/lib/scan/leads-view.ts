@@ -82,7 +82,7 @@ export function timingHeadline(t?: { timing: 'proof_backed' | 'unconfirmed'; rea
 export function reviewTimingCopy(reason: string, note?: string | null): string {
   // GetFoolish/dazl-qa#41: a lead held only because its source gives its publication day and not the event's says exactly that
   const published = sourcePublishedDay(note)
-  if (published) return `The source was published on ${published}. The page does not give the day of the event itself. Read the source and check the timing before you use this lead.`
+  if (published) return `The source page prints the date ${published}. dazl has not confirmed that date, and the page does not give the day of the event itself. Read the source and check the timing before you use this lead.`
   return [reason.trim(), note?.trim()].filter((part): part is string => Boolean(part))
     .map(part => /[.!?]$/.test(part) ? part : `${part}.`).join(' ')
 }

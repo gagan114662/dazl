@@ -117,3 +117,41 @@ test('review of PR #2190: an id of a kind this code has never seen is not shown,
   assert.match(src('app/app/first-run.tsx'), /\{sourceName\(x\.source\)\}/)
   assert.match(src('lib/source-progress-copy.ts'), /sourceName = \(source: string\): string => customerSource\(source\)/)
 })
+
+// ---- second review of PR #2190: its probes, kept as written ----
+const HOSTILE = /claude|tinyfish|anthropic|openai|edgar|serper|exa\b|firecrawl|[a-z]+:[a-z]|_|<|ECONN|TypeError|\.ts\b/i
+const HOSTILE_IDS = ['search:claude_discover_v2', 'zzz:qqq', 'ats:lever', 'review:claude_discover', 'dropped:tinyfish_timeout', 'review:tinyfish', 'SEARCH:TINYFISH', 'search:tinyfish.', 'search::tinyfish', 'search:tinyfish:v2', 'search:tinyfish/v2', 'a:b', 'engine:anthropic-claude-3', 'x-y:z', 'search:Claude_Discover', 'adapter:<img src=x onerror=alert(1)>', 'enrich:__proto__', '__proto__:x', 'constructor:x', 'search:constructor', 'kind:toString', 'claude_discover', 'tinyfish', 'claude-discover', 'claude discover', 'Claude', 'search claude', 'searchːtinyfish', 'search：tinyfish', 'search: tinyfish', 'search:\ttinyfish', '1search:tinyfish', 'search:1tinyfish', 'search:tinyfish_', 'search:tinyfish-', 'enrich:serper', 'anthropic', 'openai', 'exa', 'firecrawl', 'adapter:sec-edgar', 'sec edgar', 'SEC-EDGAR', 'secedgar', 'review:<b>x</b>', 'review:claude-discover', 'dropped:search:tinyfish', 'search:tinyfish@x', 'https://x.com/search:tinyfish', 'x=search:tinyfish', '(search:tinyfish)', '"search:tinyfish"', 'search:tinyfish,adapter:rss', 'scan:claudeDiscover', 'claudeDiscover', 'ClaudeDiscover', 'search.claude_discover', 'search/claude_discover', 'search:claude_discover.v2', 'search:tiny.fish', 'lead-engine', 'lead_engine', 'via: lead_engine']
+
+test('a FIELD that carries a step id comes out in this file\'s own words, whatever is in it: any prefix, any shape, no provider or vendor name', () => {
+  for (const id of HOSTILE_IDS) for (const [how, out] of [['customerSource', customerSource(id)], ['sourceName', sourceName(id)]] as const) {
+    assert.doesNotMatch(out, HOSTILE, `${how}(${JSON.stringify(id)}) -> ${out}`)
+    assert.doesNotMatch(out, INTERNAL_IDENTIFIER, `${how}(${JSON.stringify(id)}) -> ${out}`)
+  }
+  assert.equal(customerSource('review:claude_discover'), 'the lead search')
+  assert.equal(customerSource('review:tinyfish'), 'web search')
+  assert.equal(customerSource('dropped:tinyfish_timeout'), 'web search timeout')
+  assert.equal(customerSource('review:quote_unconfirmed'), 'quote unconfirmed', 'a reason key keeps its own words')
+  assert.equal(customerSource('search:tinyfish:v2'), 'Web search')
+  assert.equal(customerSource('search:claude_discover.v2'), 'Finding leads and checking their proof')
+  for (const status of ['error', 'auth', 'rate_limited']) assert.doesNotMatch(providerIssueText({ connector: 'enrich:claude_people', status, lookups_affected: 2 } as never), HOSTILE)
+  // a source list's entries are fields: an id of a kind never seen, with no underscore to give it away, is still named before the sentence is built
+  const o = scanOutcome({ id: 'j', status: 'failed', error: 'source_error', candidates: 0, verified: 0, needs_review: 0, dropped: 0, lead_count: 0, failed_sources: ['zzz:qqq', 'a:b (timeout)', 'search:tinyfish:v2', 'SEARCH:TINYFISH'] } as ScanRecord)
+  assert.equal(o.label, 'Failed - A step of the search, A step of the search (timeout), Web search, Web search had an error')
+})
+
+test('a SENTENCE keeps names and ordinary words: only what has the grammar of a step id is replaced', () => {
+  for (const s of ['Re:Vision Ltd had no results', 'note:this is fine', 'Acme e:commerce at 10:30', 'ask jane_doe@acme.com or see https://acme.com/a_b?c_d=e_f', 'Open https://x.com/search:tinyfish', 'Re:Vision Ltd (search: none)'])
+    assert.equal(customerText(s), s)
+  assert.equal(customerText('Partial: search:claude_discover (the spending limit left no room for a second search)'), 'Partial: Finding leads and checking their proof (the spending limit left no room for a second search)')
+  assert.equal(customerText('search:news (network) had an error'), 'News articles (network) had an error')
+  assert.equal(customerText('It stopped in search:tinyfish:v2.'), 'It stopped in Web search.', 'the whole id goes, further parts included')
+  assert.equal(customerText('held as review:claude_discover and review:tinyfish'), 'held as the lead search and web search')
+  assert.equal(customerText('Failed - search:tinyfish_v2 had an error'), 'Failed - Web search had an error')
+})
+
+test('long hostile input is answered at once', () => {
+  for (const s of ['a_'.repeat(100000), 'search:' + 'a-'.repeat(100000), 'a'.repeat(200000) + ':b', 'x:y '.repeat(50000), ('a'.repeat(50) + ':').repeat(20000), 'a-'.repeat(50000) + '_b']) {
+    const t = Date.now(); customerText(s); customerSource(s)
+    assert.ok(Date.now() - t < 2000, `${s.slice(0, 12)}... took ${Date.now() - t} ms`)
+  }
+})
