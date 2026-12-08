@@ -3181,10 +3181,12 @@ export function requeueInFlightForShutdown(db: Database.Database): number {
        error = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') THEN 'accounting_uncertain' ELSE 'timeout' END,
        finished_at = ?, claimed_at = NULL
      WHERE id = ? AND status = 'running' AND attempts = ?
-       AND (attempts >= ? OR ? = 1 OR EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved'))`)
+       AND (attempts >= ? OR ? = 1 OR EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved'))
+     RETURNING error`)
   const queueHere = !process.env.DATABASE_URL
   for (const [job, token] of inFlightSet()) {
     try {
+      let endedAs = null as string | null // set inside the transaction; read only after it committed
       n += db.transaction((): number => {
         const now = Math.floor(Date.now() / 1000)
         // #1157 (lib/scan/free-orphans.ts): this attempt's free (US$0) call is settled at $0, and the MODEL call this process is abandoning
@@ -3198,7 +3200,9 @@ export function requeueInFlightForShutdown(db: Database.Database): number {
           db.prepare("UPDATE work_queue SET status = 'pending', not_before = ?, claimed_at = NULL, lease_expires_at = NULL, claim_token = NULL WHERE id = ? AND kind = 'scan' AND status = 'claimed' AND claim_token = ?")
             .run(now, job.id, token)
         }
-        if (c === 0 && end.run(now, job.id, job.attempts, MAX_ATTEMPTS, pinned ? 1 : 0).changes === 1) {
+        const ended = c === 0 ? end.get(now, job.id, job.attempts, MAX_ATTEMPTS, pinned ? 1 : 0) as { error: string } | undefined : undefined
+        if (ended) {
+          endedAs = ended.error
           // a trial scan's reservation is settled as the reaper settles it; the queue claim is closed by its token, so
           // the account's next scan is claimable at once
           try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(now); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() } catch (e) { if (!/no such table/i.test((e as Error).message)) throw e } // a store with no trial tables has nothing to settle; anything else rolls this scan's ending back (the lease reaper then does both)
@@ -3222,6 +3226,9 @@ export function requeueInFlightForShutdown(db: Database.Database): number {
         }
         return c
       })()
+      // GetFoolish/dazl-qa#32: the ending is committed (a rolled-back one never gets here), so it is reported as the
+      // runner reports its own endings, once for this job and attempt. A scan handed back to pending is not an ending.
+      if (endedAs) reportScanFailure(job, endedAs, null)
     } catch (e) { console.error(`[scan] stop: scan ${job.id} could not be handed back or ended (${e instanceof Error ? e.message.slice(0, 120) : 'error'}); the lease reaper will end it`) } // shutting down: the lease reaper is the fallback
   }
   return n
