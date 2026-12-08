@@ -152,7 +152,7 @@ export async function createHiringFeedIntake(db: Database.Database, tenant: stri
       rows.push({ lead_id: leadId, company: it.company, role: it.role, quote_match: true, fetch_status: 'fetched', source_url: it.url, claim: claimOf.get(leadId)! })
     }
     if (rows.length) db.prepare("UPDATE scan_jobs SET status='done',finished_at=?,candidates=?,verified=0,needs_review=?,dropped=0 WHERE id=?").run(now, rows.length, rows.length, jobId)
-  })()
+  }).immediate()
   if (!rows.length) return none({ feed_items: items.length, matched: matched.length, skipped, note: 'Those companies were saved by another request a moment ago. Nothing new was saved.' })
   // The leads are saved, so the answer does not wait on the slow contact reads. They run on while the server stays up; their per-company state is recorded and readable.
   const crawl = runCrawls(db, tenant, rows.map(r => ({ id: r.lead_id, company: r.company, source_url: r.source_url, job_id: jobId, claim: r.claim })), deps)
@@ -190,7 +190,7 @@ function claimUnfinished(db: Database.Database, tenant: string, now: number, whe
       const u = db.prepare(`UPDATE hiring_feed_crawl AS c SET status = 'reading', started_at = ?, finished_at = NULL, claim = ? WHERE c.lead_id = ? AND c.tenant_id = ? AND ${RETRYABLE}`).run(now, claim, r.id, tenant, now, READING_STALE_S)
       if (u.changes === 1) claimed.push({ ...r, claim })
     }
-  })()
+  }).immediate()
   return claimed
 }
 export async function retryHiringFeedContacts(db: Database.Database, tenant: string, jobId: string, deps: FeedIntakeDeps = {}) {
