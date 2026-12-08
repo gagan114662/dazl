@@ -78,6 +78,8 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
   } catch {
     throw new ProviderError('retry', 'network_or_timeout')
   }
+  // what the provider said about the key, for the deep health check (lib/ops/model-credential.ts): a class only, never throws
+  await noteModelAnswer(res)
   if (res.status === 401 || res.status === 403) throw new ProviderError('auth', 'key_rejected', 'rejected', res.status)
   if (!res.ok) throw new ProviderError('retry', `provider_${res.status}`, DECLINED_STATUS.has(res.status) ? 'rejected' : 'uncertain', res.status)
   try {
@@ -88,6 +90,7 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
 }
 
 import { SpendRefused } from './spend-guard.ts'
+import { noteModelAnswer } from '../ops/model-credential.ts'
 import { configuredTimeoutMs } from './timeout-env.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd, type SpendHold } from '../scan/spend-cap.ts'
 

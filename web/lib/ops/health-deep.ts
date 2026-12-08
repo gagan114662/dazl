@@ -14,23 +14,50 @@
 //                        Does NOT show: that a worker is alive when nothing is running, or that queued scans are being
 //                        claimed (the queue alerts in /api/ready and /api/health/scheduler cover waiting work). After a
 //                        worker dies it reads stuck until the reaper next runs (a status read or the next tick).
-//   provider_credential  a model-provider credential is present: the operator's key for free searches
-//                        (DAZL_TRIAL_ANTHROPIC_KEY) or, without it, at least one saved workspace key that may be used.
-//                        Presence only. Does NOT show that the provider accepts the key, that it has credit, or that
-//                        it is not rate limited: the provider is never called from here.
+//   provider_credential  a model-provider credential is present AND the provider has not refused the app's own key
+//                        (GetFoolish/dazl-qa#31, #32: on 2026-12-08 the account ran out of credit and this stayed green).
+//                        Present: the operator's key for free searches (DAZL_TRIAL_ANTHROPIC_KEY) or, without it, at
+//                        least one saved workspace key that may be used; none = reason 'missing'.
+//                        Refused, from the app's real calls (lib/ops/model-credential.ts): the most recent call with
+//                        the operator's key (a free scan: 'trial'; outside a scan: 'platform') was refused as a
+//                        rejected key (reason 'refused') or an account that cannot pay (reason 'out_of_credit'). Red
+//                        from the first such answer until a call with that key succeeds; `detail` is one plain
+//                        sentence ("the model provider refused the last 3 calls with the trial key: credit balance
+//                        too low"). A workspace's own saved key being refused is that customer's matter: counted in
+//                        `calls.customer`, never red. Refusals of an operator key that is no longer set are ignored.
+//                        Refused, from the optional active check (lib/ops/model-probe.ts, off unless
+//                        DAZL_HEALTH_MODEL_PROBE names a provider): one no-cost request at most once every
+//                        DAZL_HEALTH_MODEL_PROBE_EVERY_S (300), kept in between, cut off after 1.5 s. A refusal is
+//                        red; no answer, a rate limit or a server fault is 'inconclusive', never red.
+//                        Does NOT show: that the key is not rate limited; a refusal nobody has met yet (no scan ran
+//                        and the active check is off); with the active check on, an empty account on a provider that
+//                        still answers no-cost requests. After the cause is fixed it stays red until a real call with
+//                        that key succeeds (run one scan).
 // Cheap: the checks run one after another, at most once per DEEP_CACHE_MS; probes inside that window, and probes that
-// arrive while a run is in flight, get the same answer. Each check has a 2 s budget.
-// Public: the body has check names, a fixed reason word, a count of stuck scans and timings. Never an error message, a
-// key or any part of one, a job or tenant id, or request text. The error itself goes to captureError.
+// arrive while a run is in flight, get the same answer. Each check has a 2 s budget (the credential check: 2 s plus the
+// active check's 1.5 s cut-off, on the one run per interval that asks the provider).
+// Public: the body has check names, a fixed reason word, a count of stuck scans, counts of refused calls per key owner,
+// one sentence built here from fixed words, and timings. Never an error message, a key or any part of one, a provider's
+// error body or request id, a job or tenant id, or request text. The error itself goes to captureError.
 import type { Db } from '../db/client.ts'
 import { captureError } from './errors.ts'
 import { STALE_RUNNING_S } from '../scan/store.ts'
 import { resolveServedCommit } from '../commit-marker.ts'
 import { dbBackend, instanceId } from './instance.ts'
+import { APP_KEY_OWNERS, KEY_OWNERS, REFUSAL_WORDS, readModelCredential, refusalSentence, type KeyOwner, type RefusalClass } from './model-credential.ts'
+import { MODEL_PROBE_ADAPTERS, MODEL_PROBE_TIMEOUT_MS, modelProbeSettings, probeModelKey, type ModelProbeAdapter, type ModelProbeResult } from './model-probe.ts'
 
 export const DEEP_CACHE_MS = 15_000
 const PROBE_KEY = 'health:deep'
-const CREDENTIAL_NOTE = 'presence only: not checked with the provider'
+const NOTE_PRESENCE = 'presence only: not checked with the provider'
+const NOTE_CALLS = "from the app's most recent model calls"
+const NOTE_CALLS_AND_PROBE = "from the app's most recent model calls and a no-cost check with the provider"
+// the reason word for each refusal class (ops/uptime/probe.mjs has the alert's words for each)
+const REFUSAL_REASON: Record<RefusalClass, 'refused' | 'out_of_credit'> = { key_rejected: 'refused', out_of_credit: 'out_of_credit' }
+type OwnerCalls = { refused_in_a_row: number; refused_total: number; class: RefusalClass | null }
+// what the active check last said: 'off' = not switched on, 'no_key' = switched on with no key set for that provider
+type ProbeState = 'off' | 'no_key' | ModelProbeResult
+interface ProbeMemory { at: number; result: ModelProbeResult }
 
 type Reason = 'error' | 'timeout'
 type Failed<R extends string> = { ok: false; ms: number; reason: R }
@@ -41,7 +68,14 @@ export interface DeepHealth {
   checks: {
     db_write: { ok: true; ms: number } | Failed<Reason | 'mismatch'>
     scan_progress: ({ ok: true; ms: number; stuck: 0 } | (Failed<Reason> & { stuck: null }) | (Failed<'stuck'> & { stuck: number })) & { limit_s: number }
-    provider_credential: ({ ok: true; ms: number } | Failed<Reason | 'missing'>) & { note: string }
+    provider_credential: ({ ok: true; ms: number } | Failed<Reason | 'missing' | 'refused' | 'out_of_credit'>) & {
+      note: string
+      // one plain sentence, only when the provider refused the app's key
+      detail?: string
+      // per key owner, from the app's real calls; null = none recorded for that owner, or (the whole field) not read
+      calls: Record<KeyOwner, OwnerCalls | null> | null
+      probe: ProbeState
+    }
   }
 }
 export interface DeepHealthDeps {
@@ -53,6 +87,10 @@ export interface DeepHealthDeps {
   cacheClock?: () => number
   timeoutMs?: number
   staleRunningS?: number
+  // the active check (lib/ops/model-probe.ts): its transport, its cut-off and the providers it knows
+  fetchImpl?: typeof fetch
+  probeTimeoutMs?: number
+  adapters?: Record<string, ModelProbeAdapter>
 }
 
 class Timeout extends Error { constructor() { super('deep health check timed out'); this.name = 'Timeout' } }
@@ -76,7 +114,21 @@ async function run<T>(name: string, f: () => Promise<T>, timeoutMs: number): Pro
   } finally { clearTimeout(timer); deadline.catch(() => {}) }
 }
 
-async function compute(d: DeepHealthDeps): Promise<DeepHealth> {
+// The active check's answer, asked at most once per its interval (the caller's `memory` outlives the 15 s health cache).
+// An answer that says nothing keeps an earlier refusal standing and is tried again after the interval.
+async function activeCheck(d: DeepHealthDeps, env: Record<string, string | undefined>, memory: { probe: ProbeMemory | null }, clock: () => number): Promise<ProbeState> {
+  const s = modelProbeSettings(env, d.adapters ?? MODEL_PROBE_ADAPTERS)
+  if (!s) { memory.probe = null; return 'off' }
+  if (!s.key) { memory.probe = null; return 'no_key' }
+  const last = memory.probe
+  if (last && clock() - last.at < s.everyMs) return last.result
+  const got = await probeModelKey(s.adapter, s.key, d.fetchImpl ?? fetch, d.probeTimeoutMs ?? MODEL_PROBE_TIMEOUT_MS)
+  const result = got === 'inconclusive' && last && last.result !== 'ok' ? last.result : got
+  memory.probe = { at: clock(), result }
+  return result
+}
+
+async function compute(d: DeepHealthDeps, memory: { probe: ProbeMemory | null }, clock: () => number): Promise<DeepHealth> {
   const timeoutMs = d.timeoutMs ?? 2000, limit = d.staleRunningS ?? STALE_RUNNING_S
   const now = (d.now ?? (() => Math.floor(Date.now() / 1000)))()
 
@@ -102,14 +154,31 @@ async function compute(d: DeepHealthDeps): Promise<DeepHealth> {
   const scan_progress: DeepHealth['checks']['scan_progress'] = !p.ok ? { ok: false, ms: p.ms, reason: p.reason === 'timeout' ? 'timeout' : 'error', stuck: null, limit_s: limit }
     : p.value > 0 ? { ok: false, ms: p.ms, reason: 'stuck', stuck: p.value, limit_s: limit } : { ok: true, ms: p.ms, stuck: 0, limit_s: limit }
 
-  // (c) presence only; the store is asked only when the operator's own key is absent
+  // (c) present, and not refused by the provider. The store is asked for a workspace key only when the operator's own
+  // key is absent; refusals of the operator's key count only while that key is set.
   const c = await run('provider_credential', async () => {
-    if (d.env().DAZL_TRIAL_ANTHROPIC_KEY?.trim()) return true
+    const env = d.env()
+    const operator = !!env.DAZL_TRIAL_ANTHROPIC_KEY?.trim()
+    const db = await d.db()
     // the same rule as lib/llm/key-store.ts HAS_USABLE_KEY_SQL, across workspaces: one row is enough, none is read
-    return !!(await (await d.db()).get("SELECT 1 AS x FROM tenant_llm_keys WHERE vendor <> 'openai' LIMIT 1"))
-  }, timeoutMs)
-  const provider_credential: DeepHealth['checks']['provider_credential'] = !c.ok ? { ok: false, ms: c.ms, reason: c.reason === 'timeout' ? 'timeout' : 'error', note: CREDENTIAL_NOTE }
-    : c.value ? { ok: true, ms: c.ms, note: CREDENTIAL_NOTE } : { ok: false, ms: c.ms, reason: 'missing', note: CREDENTIAL_NOTE }
+    const present = operator || !!(await db.get("SELECT 1 AS x FROM tenant_llm_keys WHERE vendor <> 'openai' LIMIT 1"))
+    const rec = await readModelCredential(db)
+    const calls = Object.fromEntries(KEY_OWNERS.map(o => [o, rec[o] ? { refused_in_a_row: rec[o].refused_in_a_row, refused_total: rec[o].refused_total, class: rec[o].class } : null])) as Record<KeyOwner, OwnerCalls | null>
+    // the app's own key refused on its most recent real call: the owner refused last speaks
+    const refused = !operator ? [] : APP_KEY_OWNERS.flatMap(o => { const r = rec[o]; return r && r.refused_in_a_row > 0 && r.class ? [{ owner: o, n: r.refused_in_a_row, cls: r.class, at: r.refused_at ?? 0 }] : [] }).sort((a, b) => b.at - a.at)
+    const probe = await activeCheck(d, env, memory, clock)
+    const seen = APP_KEY_OWNERS.some(o => rec[o] !== null)
+    const note = probe !== 'off' && probe !== 'no_key' ? NOTE_CALLS_AND_PROBE : seen ? NOTE_CALLS : NOTE_PRESENCE
+    const first = refused[0]
+    const red: { reason: 'missing' | 'refused' | 'out_of_credit'; detail?: string } | null = !present ? { reason: 'missing' }
+      : first ? { reason: REFUSAL_REASON[first.cls], detail: refusalSentence(first.owner, first.n, first.cls) }
+      : probe === 'key_rejected' || probe === 'out_of_credit' ? { reason: REFUSAL_REASON[probe], detail: `the model provider refused a no-cost check of the app's key: ${REFUSAL_WORDS[probe]}` }
+      : null
+    return { red, note, calls, probe }
+  }, timeoutMs + (d.probeTimeoutMs ?? MODEL_PROBE_TIMEOUT_MS))
+  const provider_credential: DeepHealth['checks']['provider_credential'] = !c.ok ? { ok: false, ms: c.ms, reason: c.reason === 'timeout' ? 'timeout' : 'error', note: NOTE_PRESENCE, calls: null, probe: 'off' }
+    : c.value.red ? { ok: false, ms: c.ms, reason: c.value.red.reason, ...(c.value.red.detail ? { detail: c.value.red.detail } : {}), note: c.value.note, calls: c.value.calls, probe: c.value.probe }
+    : { ok: true, ms: c.ms, note: c.value.note, calls: c.value.calls, probe: c.value.probe }
 
   const failing: DeepHealth['failing'] = []
   if (!db_write.ok) failing.push('db_write')
@@ -135,9 +204,10 @@ export function makeDeepHealth(d: DeepHealthDeps): DeepHealthCheck {
   const clock = d.cacheClock ?? Date.now
   let cached: { at: number; value: DeepHealth } | null = null
   let inFlight: Promise<DeepHealth> | null = null
+  const memory: { probe: ProbeMemory | null } = { probe: null }
   const check = (): Promise<DeepHealth> => {
     if (cached && clock() - cached.at < DEEP_CACHE_MS) return Promise.resolve(cached.value)
-    return inFlight ??= compute(d).then(value => { cached = { at: clock(), value }; return value }).finally(() => { inFlight = null })
+    return inFlight ??= compute(d, memory, clock).then(value => { cached = { at: clock(), value }; return value }).finally(() => { inFlight = null })
   }
   return Object.assign(check, { ageS: () => cached ? Math.max(0, Math.floor((clock() - cached.at) / 1000)) : 0 })
 }

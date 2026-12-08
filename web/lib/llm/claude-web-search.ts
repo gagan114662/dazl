@@ -1,4 +1,5 @@
 import { LLM_TIMEOUT_MS } from './provider.ts'
+import { noteModelAnswer } from '../ops/model-credential.ts'
 import { reserveNativeScanSearches } from '../discover/search-budget.ts'
 import { CLAUDE_SEARCH_MODEL, claudeSearchMaxUses, CLAUDE_SEARCH_MAX_OUTPUT, USD_PER_SEARCH, MICROS, ClaudeSearchError, claudeSearchEstimate, type ClaudeSearchEstimate, type ClaudeSearchUsageDiagnostic, type ClaudeUsageSnapshot } from './claude-web-search-estimate.ts'
 export { CLAUDE_SEARCH_MODEL, CLAUDE_SEARCH_MAX_USES, CLAUDE_SEARCH_MAX_OUTPUT, CLAUDE_SEARCH_ASSUMED_INPUT_PER_SEARCH, CLAUDE_COMPANY_FIRST_ASSUMED_INPUT_PER_SEARCH, CLAUDE_COMPANY_FIRST_MAX_CALLS, CLAUDE_COMPANY_FIRST_MAX_USES, COMPANY_FIRST_MAX_PUBLISHER_READS, claudeSearchMaxUses, ClaudeSearchError, claudeSearchEstimate, type ClaudeSearchEstimate, type ClaudeSearchFailure } from './claude-web-search-estimate.ts'
@@ -258,6 +259,7 @@ export async function runClaudeWebSearch(
     let input: unknown
     try {
       const r = await fetchImpl(MESSAGE + '/count_tokens', { method: 'POST', headers, body: JSON.stringify(countPayload), signal: AbortSignal.timeout(20_000), redirect: 'error' })
+      if (!r.ok) await noteModelAnswer(r, { refusalsOnly: true })   // a refused key is recorded; a count that works proves nothing about credit
       if (r.status === 401 || r.status === 403) throw new ClaudeSearchError('key_rejected')
       if (!r.ok) throw new ClaudeSearchError('count_failed')
       input = obj(await r.json()).input_tokens
@@ -290,6 +292,9 @@ export async function runClaudeWebSearch(
     throw new ClaudeSearchError('request_uncertain', signal.aborted ? 'timeout' : 'transport')
   }
   alive()
+  // What the provider said about the key, for the deep health check (lib/ops/model-credential.ts): a class only, never throws.
+  // A 429's body is read below, so it is left alone here (a rate limit says nothing about the key in any case).
+  if (r.status !== 429) await noteModelAnswer(r)
   // a non-OK answer's error body is read under the same 20 s stall window (Qodo on #1526): headers without a finished body
   // never wait for the 150 s cap
   if (r.status === 401 || r.status === 403) {
