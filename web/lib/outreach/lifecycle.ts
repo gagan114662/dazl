@@ -126,7 +126,7 @@ export function activateLifecycleFor(db: Database.Database, rawEmail: string, no
       const u = db.prepare('UPDATE lifecycle_events SET activated_at = ? WHERE event_key = ? AND activated_at IS NULL').run(now, r.event_key) as { changes: number }
       if (u.changes === 1) stopped += cancelPendingFor(db, email, r.kind, now)
     }
-  })()
+  }).immediate()
   return stopped
 }
 
@@ -159,7 +159,7 @@ export function drainVerifiedPendingLifecycle(db: Database.Database, now = Math.
       const u = db.prepare('UPDATE lifecycle_events SET activated_at = ? WHERE event_key = ? AND activated_at IS NULL').run(now, r.event_key) as { changes: number }
       if (u.changes === 1) stopped += cancelPendingFor(db, r.email, r.kind, now)
     }
-  })()
+  }).immediate()
   return stopped
 }
 
