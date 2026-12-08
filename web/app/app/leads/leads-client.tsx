@@ -12,6 +12,8 @@ import { KEY_UNREADABLE_COPY, knownErrorCopy, lossyProfileCopy, profilePreviewNo
 import { NO_KEY_SCAN_REFUSED, proNote, quotaUsedUp, trialExhaustedCopy, trialRefusedCopy } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
 import TrialRefusalNotice, { savePendingSearch, takeGoogleLinkResult, takePendingSearch } from '../trial-refusal-notice'
+import PlanInterestBox from '../plan-interest-box'
+import { offersPlanInterest, planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import { COST_PER_PASS_SCOPE, costPerShownLead, type CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
@@ -639,11 +641,16 @@ export default function LeadsClient() {
   const [plan, setPlan] = useState<'free' | 'pro' | null>(null)
   // GetFoolish/dazl-qa#2: whether a plan can be bought (GET /api/usage billing_available); false until known
   const [billing, setBilling] = useState(false)
+  // GetFoolish/dazl-qa#2 (owner decision 2026-12-08): whether this account already asked to be told when plans open, and the
+  // address the box names, from the same usage read; null until it answers
+  const [planInterest, setPlanInterest] = useState<PlanInterestState | null>(null)
+  // the reason the server gave with the refusal now shown in the error line, stored with a sign-up made under it
+  const [refusedReason, setRefusedReason] = useState<unknown>(null)
   // Source availability (what a scan here can search, and why the rest cannot): operator switches, key state, socials.
   const [serverSrc, setServerSrc] = useState<ServerSources | null>(null)
   const [keyState, setKeyState] = useState<KeyState | null>(null)
   const [advanced, setAdvanced] = useState<Advanced | null>(null)
-  useEffect(() => { void fetch('/api/usage').then(r => r.ok ? r.json() : null).then(j => { if (j?.plan === 'free' || j?.plan === 'pro') setPlan(j.plan); if (j) { setKeyState({ has_key: j.has_key, trial: j.trial }); setBilling(j.billing_available === true) } }).catch(() => {}) }, [])
+  useEffect(() => { void fetch('/api/usage').then(r => r.ok ? r.json() : null).then(j => { if (j?.plan === 'free' || j?.plan === 'pro') setPlan(j.plan); if (j) { setKeyState({ has_key: j.has_key, trial: j.trial }); setBilling(j.billing_available === true); setPlanInterest(planInterestState(j)) } }).catch(() => {}) }, [])
   useEffect(() => { void fetch('/api/scan/sources').then(r => r.ok ? r.json() : null).then(j => { if (j) setServerSrc(j) }).catch(() => {}) }, [])
   const [advPick, setAdvPick] = useState<string[]>([])
   useEffect(() => { void fetch('/api/settings/advanced').then(r => r.ok ? r.json() : null).then(j => { if (j && Array.isArray(j.platforms)) setAdvanced(j); if (j?.available) setAdvReady(j.platforms.filter((p: { allowed?: boolean; consent: boolean; connected: boolean; enabled: boolean; operator_index?: boolean }) => p.allowed !== false && p.consent && ((p.connected && p.enabled) || p.operator_index)).map((p: { platform: string }) => p.platform)) }).catch(() => {}) }, [])
@@ -746,6 +753,8 @@ export default function LeadsClient() {
       // A refusal that clicking Confirm again cannot change (free scans or the month used up, no key, the hourly start limit): take the cost panel and its Confirm button down, so the page never keeps offering a button that does nothing.
       if (!r.ok && (r.status === 429 || ['trial_exhausted', 'quota_exceeded', 'no_api_key', 'trial_unavailable'].includes(String(j.error)))) setPendingEst(null)
       if (!r.ok && j.error === 'trial_unavailable') { setTrialRefused({ reason: j.reason ?? null, query }); return }
+      // GetFoolish/dazl-qa#2: the server's reason for this refusal, stored with a "Tell me when plans open" sign-up made under it
+      if (!r.ok) setRefusedReason(j.reason ?? null)
       if (!r.ok) { setError(knownErrorCopy(j.error) ?? (j.error === 'no_api_key' ? NO_KEY_SCAN_REFUSED : j.error === 'trial_unavailable' ? trialRefusedCopy(j.reason, billing) : j.error === 'trial_exhausted' ? trialExhaustedCopy(j.reason, billing) : j.error === 'quota_exceeded' ? quotaUsedUp(billing) : j.error || 'Could not start the scan')); if (j.error === 'invalid_budget' && j.detail) setError(`The spend limit was not accepted: ${String(j.detail).slice(0, 200)}`); return }
       websiteDraft.current = null
       setOfferConflict(null); setPendingEst(null)
@@ -1101,10 +1110,10 @@ export default function LeadsClient() {
       {/* Back from Google (#1095): how the link went, and after a failure its way forward, above the search, on screen
           at any width (below the card it sat off screen at 390). */}
       {linkNote && <p role="status" data-testid="google-link-note" className="text-sm mb-4 rounded-md border border-black/20 px-3 py-2">{linkNote.text}{linkNote.ok && query.trim() ? ' Your search is ready: run it.' : ''} <button type="button" className="underline ml-1" data-testid="google-link-note-dismiss" onClick={() => setLinkNote(null)}>Dismiss</button></p>}
-      {linkNote && trialRefused && <div className="mb-4" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} billing={billing} /></div>}
+      {linkNote && trialRefused && <div className="mb-4" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} billing={billing} planInterest={planInterest} onPlanInterest={setPlanInterest} /></div>}
       {/* Submitting the sentence runs the scan (the server works out the profile, as the run-without-review path always did)
           and lands on live progress; reviewing the profile first is optional. */}
-      {pendingEst?.query === query && <EstimateConfirm est={pendingEst.est} query={query} billing={billing} busy={starting || scanActive} onConfirm={() => void confirmRun(pendingEst.est.ack, pendingEst.query, pendingEst.withIcp, pendingEst.offer, pendingEst.reviewed, pendingEst.websiteApproval, pendingEst.carryExclude)} onCancel={() => setPendingEst(null)} />}
+      {pendingEst?.query === query && <EstimateConfirm est={pendingEst.est} query={query} billing={billing} planInterest={planInterest} onPlanInterest={setPlanInterest} busy={starting || scanActive} onConfirm={() => void confirmRun(pendingEst.est.ack, pendingEst.query, pendingEst.withIcp, pendingEst.offer, pendingEst.reviewed, pendingEst.websiteApproval, pendingEst.carryExclude)} onCancel={() => setPendingEst(null)} />}
       <form onSubmit={e => { e.preventDefault(); if (openWebsiteDraft) reviewPanel.current?.focus(); else if (requestProfile) void run(null, undefined, undefined, requestProfile.carryExclude); else void run(startIcp, undefined, startReviewed) }} className={`${jobId ? 'card p-5 sm:p-6 mb-4 order-last mt-6' : 'card px-5 py-8 sm:px-12 sm:py-12 mb-5'}`}>
         <div className={jobId ? '' : 'max-w-2xl mx-auto'}>
         <label htmlFor="play" className={`block font-bold tracking-tight mb-4 ${jobId ? 'text-lg' : 'text-2xl sm:text-4xl text-center'}`}>Who do you want to reach?</label>
@@ -1333,7 +1342,9 @@ export default function LeadsClient() {
         </details>
       </>)}
       {error && <p role="alert" className="text-red-300 text-sm mb-4 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2">{error}</p>}
-      {trialRefused && !linkNote && <div className="mb-4" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} billing={billing} /></div>}
+      {/* a search refused because the free searches are used up (trialExhaustedCopy), while no plan can be bought */}
+      <div className="mb-4 empty:hidden"><PlanInterestBox show={offersPlanInterest(error, billing)} state={planInterest} reason={refusedReason} onChange={setPlanInterest} /></div>
+      {trialRefused && !linkNote && <div className="mb-4" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} billing={billing} planInterest={planInterest} onPlanInterest={setPlanInterest} /></div>}
       {jobId && status === 'loading' && !statusError && (
         <div className="card p-4 mb-4 flex items-center gap-3">
           <span className="inline-block h-4 w-4 rounded-full border-2 border-gray-500 border-t-white animate-spin" aria-hidden />

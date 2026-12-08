@@ -15,7 +15,12 @@ import { runNowMessage } from '../lib/play-new-view.ts'
 
 const src = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
 const CANNOT_BE_DONE = /choose a plan|upgrade|see plans|\bAI key\b|own (?:Anthropic |AI |API )?key|search provider key|add one in settings/i
-const OFF = 'There is no other way to run a search yet: the beta is free and no paid plan is on sale. Questions: support@dazl.ai.'
+// Owner decision 2026-12-08 (no dead end at launch): with billing off the sentence no longer says "no other way"; it says no
+// plan can be bought yet and asks for the person's email, and the "Tell me when plans open" box follows it
+// (test/plan-interest-copy-qa2.test.ts, test/plan-interest-render.test.ts).
+const OFF = 'No paid plan can be bought yet: leave your email and we will tell you when one can. Questions: support@dazl.ai.'
+// either form of the final sentence: a refusal that resets or has its own step gets neither
+const FINAL_SENTENCE = /no other way|No paid plan can be bought/
 const ON = 'There is no other way to run a search yet: the Pro plan lifts the monthly scan limit and does not add free searches. Questions: support@dazl.ai.'
 const block = (o: Partial<copy.TrialBlock>): copy.TrialBlock => ({ funded: false, remaining: 0, cap: 3, blocked: null, ...o })
 const FINAL = ['domain_used', 'attempts_cap', 'account_total_cap'], RESETS = ['google_required', 'global_daily_cap', 'not_configured', 'ip_throttle']
@@ -36,7 +41,8 @@ test('qa#2: the one sentence for "nothing more can be done yet", with billing of
   assert.equal(copy.noOtherWay(false), OFF)
   assert.equal(copy.noOtherWay(true), ON)
   for (const s of [OFF, ON]) { assert.doesNotMatch(s, CANNOT_BE_DONE); assert.ok(s.endsWith(`Questions: ${SUPPORT_EMAIL}.`)) }
-  assert.doesNotMatch(ON, /no paid plan|beta is free/, 'with billing on, nothing says no plan is on sale')
+  assert.doesNotMatch(ON, /no paid plan|beta is free|leave your email/i, 'with billing on, nothing says no plan is on sale')
+  assert.doesNotMatch(OFF, /no other way/i, 'with billing off, the message no longer ends at a dead end')
 })
 
 test('qa#2: a refusal nothing can change says there is no other way; one that resets or has a step never does', () => {
@@ -47,15 +53,15 @@ test('qa#2: a refusal nothing can change says there is no other way; one that re
       assert.equal(copy.trialRefusalNotice(r, '/app/leads', null, billing).text, copy.trialRefusedCopy(r, billing))
     }
     for (const r of [...RESETS, 'something_new', undefined]) {
-      assert.doesNotMatch(copy.trialRefusedCopy(r, billing), /no other way/, String(r))
-      assert.doesNotMatch(copy.trialRefusalNotice(r, '/app/leads', null, billing).text, /no other way/, String(r))
+      assert.doesNotMatch(copy.trialRefusedCopy(r, billing), FINAL_SENTENCE, String(r))
+      assert.doesNotMatch(copy.trialRefusalNotice(r, '/app/leads', null, billing).text, FINAL_SENTENCE, String(r))
     }
     for (const b of ['account_cap', 'attempts_cap', 'account_total_cap', 'domain_used']) {
       assert.ok(copy.trialCopy(block({ blocked: b }), billing).text.endsWith(` ${line}`), `Settings > Plan, Plays and the estimate: ${b}`)
       assert.equal(copy.trialSummary(block({ blocked: b }), billing).text, copy.trialCopy(block({ blocked: b }), billing).text)
     }
     for (const b of [null, 'not_configured', 'ip_throttle', 'global_daily_cap', 'google_required', 'something_new']) {
-      assert.doesNotMatch(copy.trialCopy(block({ blocked: b, funded: b === null, remaining: b === null ? 1 : 0 }), billing).text, /no other way/, String(b))
+      assert.doesNotMatch(copy.trialCopy(block({ blocked: b, funded: b === null, remaining: b === null ? 1 : 0 }), billing).text, FINAL_SENTENCE, String(b))
     }
   }
 })

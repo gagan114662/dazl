@@ -8,6 +8,7 @@
 // module is imported by the browser, so it cannot import the server-side trial module, and it never writes a number itself.
 import type { TrialRefusal } from './billing/trial-budget.ts'
 import { linkGoogleHref } from './google-link.ts'
+import { NO_PLAN_YET } from './plan-interest-copy.ts'
 
 // used / exempt: the account's real count and the operator's acceptance-account switch (#1579), when the caller has them.
 export interface TrialBlock { funded: boolean; remaining: number; cap: number; blocked?: string | null; used?: number; exempt?: boolean }
@@ -26,9 +27,13 @@ export const FREE_SEARCHES_USED_UP = 'Your free searches are used up.'
 // billing: the server's BILLING_AVAILABLE switch (lib/beta.ts), which the browser gets from GET /api/usage
 // (billing_available). Off (the beta), no plan is on sale and the sentence says so. On, it says what Pro does not do, and
 // the two lines Pro does change (the monthly limit, the Pro-only imports) point at the upgrade in Settings, which then works.
+// Owner decision 2026-12-08 (GetFoolish/dazl-qa#2): no dead end at launch. While no plan can be bought the sentence is
+// no longer "there is no other way": it says so and asks for the person's email (NO_PLAN_YET, lib/plan-interest-copy.ts),
+// and every screen that shows it mounts the "Tell me when plans open" box under it (app/app/plan-interest-box.tsx,
+// offersPlanInterest). With billing on nothing changes here: the plan link is the way forward and no box is shown.
 export const noOtherWay = (billing = false) => billing
   ? 'There is no other way to run a search yet: the Pro plan lifts the monthly scan limit and does not add free searches. Questions: support@dazl.ai.'
-  : 'There is no other way to run a search yet: the beta is free and no paid plan is on sale. Questions: support@dazl.ai.'
+  : `${NO_PLAN_YET} Questions: support@dazl.ai.`
 export const quotaUsedUp = (billing = false) => `You have used this month's scans. The count starts again when next month begins${billing ? ', or upgrade to Pro in Settings' : ''}.`
 export const proNote = (billing = false) => billing ? 'Upgrade in Settings.' : 'Pro is not on sale during the beta.'
 // POST /api/scan's 402 trial_exhausted. Only the account's own count (reason account_cap) is final; an answer without that

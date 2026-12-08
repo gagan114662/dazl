@@ -199,7 +199,8 @@ test('batch 1 routes on SQLite answer exactly as the raw store did, including sa
   assert.ok(!String(by('B export of A').body).includes('Dental'))
   assert.deepEqual(jobIds(by('B jobs')), [J.bDone])
   // billing_available (GetFoolish/dazl-qa#2) is not stored: it is false here because no plan can be bought in this test environment (lib/beta.ts)
-  assert.deepEqual(by('usage A').body, { plan: 'pro', scans_used: 2, finished_searches: 1, billing_available: false, scan_limit: null, has_key: true, billing_status: 'past_due', trial: null })
+  // plan_interest (GetFoolish/dazl-qa#2, owner decision 2026-12-08): this account has not asked to be told when plans open; the box would name its own address
+  assert.deepEqual(by('usage A').body, { plan: 'pro', scans_used: 2, finished_searches: 1, billing_available: false, plan_interest: false, plan_interest_email: `${A}@example.test`, scan_limit: null, has_key: true, billing_status: 'past_due', trial: null })
   // 2 of 3 trial scans left; no trial budget configured here (lib/billing/trial-budget.ts), so none would run now
   assert.deepEqual((by('B usage').body as { trial: unknown }).trial, { funded: false, remaining: 2, cap: 3, blocked: 'not_configured', used: 1, exempt: false })
   assert.deepEqual(by('profile save').body, { ok: true, sells: 'dental scheduling', website: 'https://acme.example', business_name: 'Acme Dental Co', buyer: null, timezone: null })
