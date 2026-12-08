@@ -11,6 +11,7 @@ import type { CampaignDetail } from '@/lib/outreach/campaign-detail'
 import type { PlayOffer } from '@/lib/scan/play-offer-text'
 import { PlayOfferCard } from '../../play-offer'
 import { CompanyFirstResultSummary } from '../../company-first-result-summary'
+import { PartialMark } from '../../leads/scan-done-notice'
 
 // One campaign (= one scan): its play, every lead with where it stands, and its drafts and sends. Read-only: reviewing,
 // approving, drafting and sending stay on Leads and Outreach with their checks; this page only reports and links.
@@ -42,9 +43,10 @@ export default function CampaignView({ id }: { id: string }) {
       {/* What this play sells (lib/scan/play-offer.ts): the same offer Home and its drafts use; a contested one is chosen here. */}
       {data && typeof data === 'object' && <div className="my-3" data-testid="campaign-offer"><PlayOfferCard jobId={id} offer={data.offer ?? null} onChange={o => setData(d => d && typeof d === 'object' ? { ...d, offer: o } : d)} /></div>}
       {job && typeof job === 'object' && (() => {
-        if (counts !== undefined && effectiveStatus(job) === 'done') return <p className="text-[#555] text-sm mb-1" data-testid="campaign-status" data-outcome="done">
+        // dazl-qa#14: a finished scan that was cut short says so here, with the cause (the other branch shows it in the outcome's detail)
+        if (counts !== undefined && effectiveStatus(job) === 'done') return <><p className="text-[#555] text-sm mb-1" data-testid="campaign-status" data-outcome="done">
           Scan finished{job.created_at ? ` - started ${new Date(job.created_at * 1000).toLocaleDateString()}` : ''}.
-        </p>
+        </p><PartialMark cause={scanOutcome({ ...job, lead_count: Array.isArray(leads) ? leads.length : null }).partial} className="mb-1" /></>
         // The same recorded outcome and next step as the Leads history (lib/scan/scan-outcome.ts), restated from the
         // leads as they stand now (the Campaigns card does the same), so a run whose leads were all rejected says none passed.
         const o = scanOutcome({ ...job, ...(counts !== undefined ? { needs_review: 0, verified: counts?.ready ?? 0 } : {}), empty_reason: (job as { empty_reason?: string | null }).empty_reason ?? null, lead_count: Array.isArray(leads) ? leads.length : null })
