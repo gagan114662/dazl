@@ -17,17 +17,17 @@ export default function Verify() {
     <main id="main" className="min-h-screen flex items-center justify-center glow px-4 py-10">
       <div className="card p-8 sm:p-10 w-full max-w-sm text-center">
         <h1 className="text-2xl font-medium mb-3">Confirm your email</h1>
-        {state === 'working' && <p className="text-[#555] text-sm">Confirming...</p>}
-        {state === 'done' && <p className="text-[#555] text-sm">Your email is confirmed. <a className="underline underline-offset-2" href="/sign-in">Sign in to dazl</a></p>}
+        {state === 'working' && <p className="text-dazl-muted text-sm">Confirming...</p>}
+        {state === 'done' && <p className="text-dazl-muted text-sm">Your email is confirmed. <a className="underline underline-offset-2" href="/sign-in">Sign in to dazl</a></p>}
         {(state === 'unusable' || state === 'uncertain' || state === 'limited') && (
           <>
-            <p className="text-[#555] text-sm" role="status">{verifyResultCopy[state]} <a className="underline underline-offset-2" href="/sign-in">Sign in</a> to check whether your email is already confirmed. If it’s still pending, follow the sign-in instructions.</p>
+            <p className="text-dazl-muted text-sm" role="status">{verifyResultCopy[state]} <a className="underline underline-offset-2" href="/sign-in">Sign in</a> to check whether your email is already confirmed. If it’s still pending, follow the sign-in instructions.</p>
             <ResendConfirmation />
           </>
         )}
         {state === 'none' && (
           <>
-            <p className="text-[#555] text-sm">Open the link from the email we sent you.</p>
+            <p className="text-dazl-muted text-sm">Open the link from the email we sent you.</p>
             <ResendConfirmation />
           </>
         )}

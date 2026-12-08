@@ -1,2 +1,3 @@
 This product includes software developed by UncleCode (https://x.com/unclecode) as part of the Crawl4AI project (https://github.com/unclecode/crawl4ai).
 Contact extraction uses Crawlee utilities (Apache-2.0, Apify) and robots-parser (MIT).
+The typefaces in public/fonts are Latin subsets of Newsreader (dazl-serif.*.woff2; Production Type; licence public/fonts/Newsreader-OFL.txt) and Inter (dazl-sans.*.woff2; Rasmus Andersson; licence public/fonts/Inter-LICENSE.txt), both under the SIL Open Font License 1.1 and served under the family names "Dazl Serif" and "Dazl Sans".
