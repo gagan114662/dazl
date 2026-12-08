@@ -19,12 +19,13 @@
 //                tokens are read from CAPACITY_PROBE_TOKENS (comma or newline separated). Tokens are sent only to the
 //                target, as the cookie, and are never printed, logged or written to the summary: accounts are numbered.
 // --concurrency  how many searches to start at once: 1 to 10. Above 10 is refused; raising the cap is a code change.
-// --max-usd      required. The most the whole run may spend, in US dollars. It is divided evenly and sent with every
+// --max-usd      required. The most the whole run may spend on model calls, in US dollars. It is divided evenly and sent with every
 //                search as that search's own limit (budget.max_usd, lib/scan/run-budget.ts); at most US$3 a search. That
 //                limit bounds the search's model calls; the product's own hard cap per search (lib/scan/spend-cap.ts)
 //                and any trial or account limit still apply on top. A search with a limit also skips the paid contact
 //                pass, so this measures finding leads, not enriching them.
-// --timeout      seconds before every search still open is cancelled (default 900, at most 3600).
+// --timeout      seconds before every search still open is cancelled (default 900, at most 3600). A start that got no
+//                answer is looked up in the account's own list of searches (GET /api/scan/jobs) so it can be cancelled too.
 // --poll         seconds between status reads of each search (default 5, at least 1).
 // --out          where the JSON summary goes (default ../../capacity-probe-results/<time>.json, outside the repository).
 // --dry          print the plan and stop: no request is made.
@@ -32,7 +33,7 @@
 // What it calls on the target, and nothing else: GET /api/health once (if that fails, nothing starts), POST /api/scan
 // once per account, GET /api/scan/status per search per poll (the same read the product's own page makes, which also
 // lets a queued search be picked up), POST /api/scan/cancel for each search still open at the
-// timeout or on Ctrl-C. A cancel stops new steps; a step already running may finish and be billed (the route says so).
+// timeout or on Ctrl-C (or kill, or a closed terminal), and GET /api/scan/jobs only for an account whose start got no answer. A cancel stops new steps; a step already running may finish and be billed (the route says so).
 // Each account's hourly allowance of 10 starts (app/api/scan/route.ts) is used by one per run, refused or not.
 // Exit 0: every started search ended by itself. Exit 1: the run was cut short, could not start, or left something
 // running (the summary says which). Exit 2: refused before any request (bad flags, caps, production without the flag).
@@ -51,8 +52,11 @@ const PRODUCTION_HOSTS = new Set(['dazl.ai', 'www.dazl.ai'])
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 const VALUE_FLAGS = ['target', 'accounts', 'concurrency', 'max-usd', 'timeout', 'poll', 'out']
 const BOOL_FLAGS = ['i-mean-production', 'dry']
+const JOB = /^[a-f0-9]{24}$/
 const TOKEN = /^[A-Za-z0-9._~+/=-]{8,512}$/   // a cookie value: no spaces, semicolons or control characters
-const ENDED = new Set(['done', 'failed', 'cancelled', 'stopped'])
+// What the status read says when a search is over: done, failed (a cancelled one reads failed), or enriching (the search
+// itself has finished and saved its leads; the product is still looking up contacts, which cannot be cancelled).
+const ENDED = new Set(['done', 'failed', 'enriching'])
 
 export interface Plan {
   target: string; production: boolean; concurrency: number; maxUsd: number; perSearchUsd: number
@@ -77,12 +81,13 @@ export function planProbe(argv: string[], env: Env): Plan | { refuse: string } {
   let url: URL
   try { url = new URL(rawTarget) } catch { return no('--target is not an address (expected something like https://staging.dazl.ai).') }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return no('--target must be an https address.')
-  const host = url.hostname.toLowerCase().replace(/\.$/, '')
+  const host = url.hostname.toLowerCase().replace(/\.+$/, '')   // dazl.ai. and dazl.ai.. are dazl.ai
   const production = PRODUCTION_HOSTS.has(host)
   if (production && !flags.has('i-mean-production')) return no('--target is production (dazl.ai). Real customers share that server; pass --i-mean-production as well if that is what the owner agreed to.')
   if (url.username || url.password) return no('--target must not carry a user name or password.')
   if (url.protocol === 'http:' && !LOCAL_HOSTS.has(host)) return no('--target must be https: plain http is accepted for this machine only (localhost, 127.0.0.1), because the account tokens travel with every request.')
-  const target = `${url.protocol}//${url.host.toLowerCase().replace(/\.(?=:|$)/, '')}`
+  if (!host) return no('--target is not an address (expected something like https://staging.dazl.ai).')
+  const target = `${url.protocol}//${host}${url.port ? `:${url.port}` : ''}`
 
   const rawN = opts.get('concurrency') ?? ''
   const concurrency = /^[0-9]{1,3}$/.test(rawN) ? Number(rawN) : NaN
@@ -129,11 +134,14 @@ export interface SearchResult {
   refused: string | null         // the product's refusal code, or http_<status>
   job: string | null             // first 8 characters of the search's id
   queued_ms: number | null       // from the start of the run until the search was seen out of the queue
-  first_result_ms: number | null // ... until its first lead was seen (as fine as --poll)
+  first_result_ms: number | null // ... until its first lead was seen (as fine as --poll). Today the product saves a search's leads when
+                                 //     the search finishes, so this is close to complete_ms; it is earlier only if the product reports leads sooner
   complete_ms: number | null     // ... until it ended by itself
   outcome: string | null         // done / failed / cancelled / left_running / null (never started)
-  lead_count: number | null
+  lead_count: number | null      // the product's own count for the search; it includes leads held for review
+  passed?: number                // of those, how many passed its checks, when it says
   model_usd: number | null       // what the product reported for it at the end, when it did
+  recovered?: true               // its start got no answer; the search was found in the account's list afterwards
   error: string | null
 }
 export interface Summary {
@@ -143,7 +151,7 @@ export interface Summary {
   health: { http_status: number | null; commit: string | null; db: string | null } | null
   starts: { attempted: number; started: number; refused: number; errors: number; unknown: number }
   refusals_by_code: Counts; errors_by_kind: Counts
-  http_status: { start: Counts; status: Counts; cancel: Counts }
+  http_status: { start: Counts; status: Counts; cancel: Counts; recover: Counts }
   outcomes: Counts; completed: number; cancelled: number; left_running: number
   leads_total: number; reported_model_usd: number | null
   unknown_start_accounts: number[]
@@ -166,7 +174,7 @@ export async function runProbe(plan: Plan, deps: { signal?: AbortSignal; fetchIm
   const fetchImpl = deps.fetchImpl ?? fetch
   const t0 = Date.now()
   const since = () => Date.now() - t0
-  const http = { start: {} as Counts, status: {} as Counts, cancel: {} as Counts }
+  const http = { start: {} as Counts, status: {} as Counts, cancel: {} as Counts, recover: {} as Counts }
   const errors: Counts = {}, refusals: Counts = {}
   const searches: SearchResult[] = plan.tokens.map((_, i) => ({ account: i + 1, http_status: null, start_ms: null, refused: null, job: null, queued_ms: null, first_result_ms: null, complete_ms: null, outcome: null, lead_count: null, model_usd: null, error: null }))
   const jobIds: (string | null)[] = plan.tokens.map(() => null)
@@ -175,16 +183,16 @@ export async function runProbe(plan: Plan, deps: { signal?: AbortSignal; fetchIm
 
   // One request to the target as one account. The token goes in the cookie and nowhere else; an error is reduced to its
   // kind, so nothing a server or a network library says (which could repeat a header) reaches the summary.
-  const call = async (kind: keyof typeof http | 'health', token: string | null, method: 'GET' | 'POST', route: string, body?: unknown) => {
+  const call = async (kind: keyof typeof http | 'health', token: string | null, method: 'GET' | 'POST', route: string, body?: unknown, stop?: AbortSignal) => {
     try {
-      const res = await fetchImpl(plan.target + route, { method, redirect: 'error', signal: AbortSignal.timeout(plan.requestTimeoutMs),
+      const res = await fetchImpl(plan.target + route, { method, redirect: 'error', signal: stop ? AbortSignal.any([stop, AbortSignal.timeout(plan.requestTimeoutMs)]) : AbortSignal.timeout(plan.requestTimeoutMs),
         headers: { accept: 'application/json', ...(token ? { cookie: `dazl_session=${token}` } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
       if (kind !== 'health') bump(http[kind], res.status)
       const json = await res.json().catch(() => null) as Record<string, unknown> | null
       return { status: res.status, json }
     } catch (e) {
-      return { status: null, json: null, failure: e instanceof Error && e.name === 'TimeoutError' ? 'timeout' : 'network' }
+      return { status: null, json: null, failure: stop?.aborted ? 'cut_short' : e instanceof Error && e.name === 'TimeoutError' ? 'timeout' : 'network' }
     }
   }
   const summary = (ended: Summary['ended'], health: Summary['health']): Summary => {
@@ -224,32 +232,51 @@ export async function runProbe(plan: Plan, deps: { signal?: AbortSignal; fetchIm
     if (r.status === null) { unknown.push(s.account); s.error = `start_${r.failure}`; bump(errors, s.error); return }
     s.start_ms = Date.now() - sent
     const id = r.json?.job_id
-    if (r.status === 202 && typeof id === 'string' && /^[a-f0-9]{24}$/.test(id)) { jobIds[i] = id; s.job = id.slice(0, 8); return }
+    if (r.status === 202 && typeof id === 'string' && JOB.test(id)) { jobIds[i] = id; s.job = id.slice(0, 8); return }
+    if (r.status === 202) { unknown.push(s.account); s.error = 'start_no_job_id'; bump(errors, s.error); return }   // accepted, but which search is not known
     if (r.status >= 400 && r.status < 500) { s.refused = code(r.json?.error, r.status); bump(refusals, s.refused); return }
     s.error = `start_http_${r.status}`; bump(errors, s.error)
   }))
-  if (unknown.length) notes.push(`No answer came back for the start of account ${unknown.join(', ')}: a search may or may not exist there. Open those accounts and stop it by hand.`)
+  // A start with no usable answer may still have created a search. The account's own list of searches says: one with this
+  // run's request, created since the run began and not over, is this run's, and is watched and cancelled like the rest.
+  await Promise.all([...unknown].map(async account => {
+    const i = account - 1
+    const r = await call('recover', plan.tokens[i], 'GET', '/api/scan/jobs')
+    const jobs = r.status === 200 && Array.isArray(r.json?.jobs) ? r.json.jobs as { id?: unknown; query?: unknown; status?: unknown; created_at?: unknown }[] : null
+    if (!jobs) { bump(errors, r.status === null ? `recover_${r.failure}` : `recover_http_${r.status}`); return }
+    const mine = jobs.find(j => typeof j.id === 'string' && JOB.test(j.id) && j.query === BRIEF.query && Number(j.created_at) >= Math.floor(t0 / 1000) - 5 && (j.status === 'pending' || j.status === 'running'))
+    if (!mine) return   // none listed yet: the request may still be on its way, so the account stays "unknown"
+    unknown.splice(unknown.indexOf(account), 1)
+    jobIds[i] = mine.id as string; searches[i].job = jobIds[i]!.slice(0, 8); searches[i].recovered = true
+  }))
+  if (unknown.length) notes.push(`No answer came back for the start of account ${unknown.join(', ')}, and no search of this run was found in its list: one may still appear there. Open those accounts and stop it by hand.`)
 
   // 3. Watch every started search until it ends, the timeout passes or the run is interrupted.
   const deadline = t0 + plan.timeoutMs
   const over = () => deps.signal?.aborted || Date.now() >= deadline
+  // a status read still in flight at the timeout or on an interrupt is dropped, so the cancels are not kept waiting
+  const cutShort = AbortSignal.any([AbortSignal.timeout(Math.max(1, deadline - Date.now())), ...(deps.signal ? [deps.signal] : [])])
   const wait = (ms: number) => new Promise<void>(resolve => {
     const done = () => { clearTimeout(timer); deps.signal?.removeEventListener('abort', done); resolve() }
     const timer = setTimeout(done, Math.max(0, Math.min(ms, deadline - Date.now())))
     deps.signal?.addEventListener('abort', done, { once: true })
   })
-  const read = async (i: number): Promise<boolean> => {   // true: the search has ended
+  const read = async (i: number, stop?: AbortSignal, after: 'watching' | 'cancelled' = 'watching'): Promise<boolean> => {   // true: the search has ended
     const s = searches[i]
-    const r = await call('status', plan.tokens[i], 'GET', `/api/scan/status?job_id=${jobIds[i]}`)
+    const r = await call('status', plan.tokens[i], 'GET', `/api/scan/status?job_id=${jobIds[i]}`, undefined, stop)
+    if (r.status === null && r.failure === 'cut_short') return false
     if (r.status !== 200 || !r.json) { bump(errors, r.status === null ? `status_${r.failure}` : `status_http_${r.status}`); return false }
     const status = typeof r.json.status === 'string' ? r.json.status : ''
-    const leads = Math.max(Number(r.json.lead_count) || 0, Number((r.json.quality as { passed?: unknown } | null)?.passed) || 0)
+    const quality = r.json.quality as { passed?: unknown; needs_review?: unknown } | null
+    const leads = Number(r.json.lead_count) || 0
     if (status && status !== 'pending' && s.queued_ms === null) s.queued_ms = since()
     if (leads > 0 && s.first_result_ms === null) s.first_result_ms = since()
     s.lead_count = leads
+    if (quality && Number.isFinite(Number(quality.passed))) s.passed = Number(quality.passed)
     if (!ENDED.has(status)) return false
     const usd = (r.json.cost as { actual?: { model_usd?: unknown } } | null)?.actual?.model_usd
     if (typeof usd === 'number' && Number.isFinite(usd)) s.model_usd = usd
+    if (after === 'cancelled') return true   // read only for what it cost: the outcome stays 'cancelled'
     if (typeof r.json.error === 'string') s.error = code(r.json.error, 200)
     s.outcome = status
     return true
@@ -257,7 +284,7 @@ export async function runProbe(plan: Plan, deps: { signal?: AbortSignal; fetchIm
   await Promise.all(jobIds.map(async (id, i) => {
     if (!id) return
     while (!over()) {
-      if (await read(i)) { searches[i].complete_ms = since(); return }
+      if (await read(i, cutShort)) { searches[i].complete_ms = since(); return }
       await wait(plan.pollMs)
     }
   }))
@@ -266,7 +293,7 @@ export async function runProbe(plan: Plan, deps: { signal?: AbortSignal; fetchIm
   const open = jobIds.map((id, i) => ({ id, i })).filter(x => x.id && searches[x.i].outcome === null)
   await Promise.all(open.map(async ({ id, i }) => {
     const r = await call('cancel', plan.tokens[i], 'POST', '/api/scan/cancel', { job_id: id })
-    if (r.status === 200) { searches[i].outcome = 'cancelled'; return }
+    if (r.status === 200) { searches[i].outcome = 'cancelled'; await read(i, undefined, 'cancelled'); return }
     bump(errors, r.status === null ? `cancel_${r.failure}` : `cancel_http_${r.status}`)
     // a refused cancel usually means the search had just ended: read it once more before calling it left running
     if (await read(i)) { searches[i].complete_ms = since(); return }
@@ -282,21 +309,25 @@ const isMain = (() => { try { return !!process.argv[1] && realpathSync(process.a
 if (isMain) {
   const plan = planProbe(process.argv.slice(2), process.env)
   if ('refuse' in plan) { console.error(plan.refuse); process.exit(2) }
-  const line = `capacity-probe: ${plan.concurrency} searches at once against ${plan.target}${plan.production ? ' (PRODUCTION)' : ''}, at most US$${plan.maxUsd.toFixed(2)} in total (US$${plan.perSearchUsd.toFixed(2)} a search), cancelled after ${plan.timeoutMs / 1000}s, ${plan.tokens.length} test accounts loaded`
+  const line = `capacity-probe: ${plan.concurrency} searches at once against ${plan.target}${plan.production ? ' (PRODUCTION)' : ''}, model calls limited to US$${plan.maxUsd.toFixed(2)} in total (US$${plan.perSearchUsd.toFixed(2)} a search; the product's own caps bound the rest), cancelled after ${plan.timeoutMs / 1000}s, ${plan.tokens.length} test accounts loaded`
   console.log(line)
   if (plan.dry) { console.log('--dry: nothing was sent.'); process.exit(0) }
   const stop = new AbortController()
   let asked = false
-  process.on('SIGINT', () => {
-    if (asked) process.exit(130)   // a second Ctrl-C: leave now
+  // Ctrl-C, a plain kill and a closed terminal all end the run the same way: everything it started is cancelled first.
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(sig, () => {
+    if (asked) process.exit(130)   // asked twice: leave now
     asked = true
-    console.error('Interrupted: cancelling every search this run started (Ctrl-C again to leave without waiting)...')
+    console.error('Interrupted: cancelling every search this run started (interrupt again to leave without waiting, which can leave searches running)...')
     stop.abort()
   })
-  const sum = await runProbe(plan, { signal: stop.signal })
+  // the summary's place is made and checked BEFORE anything is started: money is not spent on a run that cannot be written down
   const out = path.resolve(plan.out ?? path.join(import.meta.dirname, '..', '..', '..', 'capacity-probe-results', `${new Date().toISOString().replace(/[:.]/g, '-')}.json`))
-  mkdirSync(path.dirname(out), { recursive: true })
-  writeFileSync(out, JSON.stringify(sum, null, 2) + '\n', { mode: 0o600 })
+  try { mkdirSync(path.dirname(out), { recursive: true }); writeFileSync(out, '{"tool":"capacity-probe","ended":"running"}\n', { mode: 0o600 }) }
+  catch { console.error('--out cannot be written there. Not running.'); process.exit(2) }
+  const sum = await runProbe(plan, { signal: stop.signal })
+  try { writeFileSync(out, JSON.stringify(sum, null, 2) + '\n', { mode: 0o600 }) }
+  catch { console.log(JSON.stringify(sum)) }   // the file went away during the run: the summary is still not lost
   const ms = (s: Stat) => s.count ? `${s.min}/${s.median}/${s.max} ms (min/median/max of ${s.count})` : 'none'
   console.log(`ended: ${sum.ended}; started ${sum.starts.started} of ${sum.starts.attempted}, refused ${sum.starts.refused} ${JSON.stringify(sum.refusals_by_code)}, errors ${JSON.stringify(sum.errors_by_kind)}`)
   console.log(`left the queue: ${ms(sum.timing.queued_ms)}; first lead: ${ms(sum.timing.first_result_ms)}; ended: ${ms(sum.timing.complete_ms)}`)

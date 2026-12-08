@@ -36,14 +36,15 @@ const base = (target: string, n = 2) => ['--target', target, '--accounts', accou
 type Job = { id: string; token: string; polls: number; cancelled: boolean }
 interface StubOpts {
   // what POST /api/scan answers for this token; default: 202 with a job id
-  start?: (token: string) => { status: number; body?: unknown; raw?: string; destroy?: boolean } | undefined
+  start?: (token: string) => { status: number; body?: unknown; raw?: string; destroy?: boolean; createThenDestroy?: boolean } | undefined
+  cancelledCost?: number     // what a cancelled search reports it cost
   // what GET /api/scan/status answers on this job's nth poll (1-based); default: running, no leads
   status?: (job: Job) => { status?: number; body: unknown }
   holdStartsUntil?: number   // answer no start until this many have arrived: proves they were sent together
 }
 async function stub(o: StubOpts = {}) {
   const jobs = new Map<string, Job>()
-  const seen = { starts: [] as { token: string; body: Record<string, unknown>; contentType: string; origin: string | undefined }[], cancels: [] as { token: string; job_id: string }[], health: 0, maxStartsWaiting: 0 }
+  const seen = { starts: [] as { token: string; body: Record<string, unknown>; contentType: string; origin: string | undefined }[], cancels: [] as { token: string; job_id: string }[], health: 0, lists: 0, maxStartsWaiting: 0 }
   const waiting: (() => void)[] = []
   const tokenOf = (req: http.IncomingMessage) => /(?:^|;\s*)dazl_session=([^;]+)/.exec(req.headers.cookie ?? '')?.[1] ?? ''
   const read = (req: http.IncomingMessage) => new Promise<string>(resolve => { let s = ''; req.on('data', d => { s += d }); req.on('end', () => resolve(s)) })
@@ -65,6 +66,7 @@ async function stub(o: StubOpts = {}) {
       }
       const a = o.start?.(token)
       if (a?.destroy) { req.socket.destroy(); return }
+      if (a?.createThenDestroy) { const id = (jobs.size + 1).toString(16).padStart(24, '0'); jobs.set(id, { id, token, polls: 0, cancelled: false }); req.socket.destroy(); return }
       if (a?.raw !== undefined) { res.writeHead(a.status, { 'content-type': 'text/html' }); res.end(a.raw); return }
       if (a) return json(res, a.status, a.body ?? {})
       const id = (jobs.size + 1).toString(16).padStart(24, '0')
@@ -75,11 +77,16 @@ async function stub(o: StubOpts = {}) {
       const job = jobs.get(url.searchParams.get('job_id') ?? '')
       if (!job || job.token !== token) return json(res, 404, { error: 'Not found' })
       job.polls++
-      if (job.cancelled) return json(res, 200, { job_id: job.id, status: 'failed', error: 'cancelled', lead_count: 0 })
+      if (job.cancelled) return json(res, 200, { job_id: job.id, status: 'failed', error: 'cancelled', lead_count: 0, ...(o.cancelledCost ? { cost: { actual: { model_usd: o.cancelledCost } } } : {}) })
       const a = o.status?.(job) ?? { body: { status: 'running', lead_count: 0 } }
       return json(res, a.status ?? 200, a.body)
     }
+    if (req.method === 'GET' && url.pathname === '/api/scan/jobs') {
+      seen.lists++
+      return json(res, 200, { jobs: [...jobs.values()].filter(j => j.token === token).map(j => ({ id: j.id, query: BRIEF.query, status: j.cancelled ? 'failed' : 'running', created_at: Math.floor(Date.now() / 1000) })) })
+    }
     if (req.method === 'POST' && url.pathname === '/api/scan/cancel') {
+      if (!String(req.headers['content-type']).includes('application/json')) return json(res, 400, { error: 'Bad request' })   // as lib/same-origin.ts
       const body = JSON.parse(await read(req)) as { job_id: string }
       const job = jobs.get(body.job_id)
       if (!job || job.token !== token) return json(res, 404, { error: 'not_found' })
@@ -109,11 +116,13 @@ test('concurrency: a whole number from 1 to 10, nothing else', () => {
 })
 
 test('production is refused unless --i-mean-production is passed', () => {
-  for (const t of ['https://dazl.ai', 'https://dazl.ai/', 'https://DAZL.ai/app', 'https://www.dazl.ai', 'https://dazl.ai:443', 'https://dazl.ai./', 'https://user@dazl.ai']) {
+  for (const t of ['https://dazl.ai', 'https://dazl.ai/', 'https://DAZL.ai/app', 'https://www.dazl.ai', 'https://dazl.ai:443', 'https://dazl.ai./', 'https://dazl.ai..', 'https://dazl.ai...:443/x', 'https://www.dazl.ai..', 'https://user@dazl.ai']) {
     assert.match(refusal(base(t)), /--i-mean-production/, t)
   }
   const p = ok([...base('https://dazl.ai/app?x=1'), '--i-mean-production'])
   assert.equal(p.target, 'https://dazl.ai')
+  assert.equal(ok([...base('https://dazl.ai..'), '--i-mean-production']).target, 'https://dazl.ai')
+  assert.equal(ok(base('https://Staging.dazl.ai.:8443/x')).target, 'https://staging.dazl.ai:8443')
   assert.equal(p.production, true)
   assert.equal(ok(base('https://staging.dazl.ai')).production, false)
 })
@@ -173,6 +182,9 @@ test('the command line refuses with exit 2 and makes no request', () => {
   const prod = run(['--target', 'https://dazl.ai', '--accounts', accountsFile, '--concurrency', '2', '--max-usd', '2'])
   assert.equal(prod.status, 2)
   assert.match(prod.stderr, /--i-mean-production/)
+  const unwritable = run([...base('http://127.0.0.1:9', 2), '--out', join(accountsFile, 'x', 'summary.json')])   // under a file: cannot be created
+  assert.equal(unwritable.status, 2)
+  assert.match(unwritable.stderr, /--out/)
   const dry = run([...base('http://127.0.0.1:9', 3), '--dry'])   // port 9: anything sent would fail; --dry sends nothing
   assert.equal(dry.status, 0)
   assert.match(dry.stdout, /3 searches at once/)
@@ -243,7 +255,7 @@ test('summary: starts, refusals by code, status counts, first result and complet
 })
 
 test('on the timeout every search still open is cancelled', async () => {
-  const s = await stub()   // every job stays running for ever
+  const s = await stub({ cancelledCost: 0.25 })   // every job stays running for ever
   try {
     const p = fast(ok(['--target', s.target, '--accounts', accountsFile, '--concurrency', '3', '--max-usd', '3']), { timeoutMs: 250 })
     const t0 = Date.now()
@@ -258,6 +270,8 @@ test('on the timeout every search still open is cancelled', async () => {
     assert.deepEqual(s.seen.cancels.map(c => c.job_id).sort(), [...s.jobs.keys()].sort())
     for (const c of s.seen.cancels) assert.equal(s.jobs.get(c.job_id)!.token, c.token, 'each cancel is sent by the account that started the search')
     assert.equal(sum.left_running, 0)
+    assert.equal(sum.reported_model_usd, 0.75, 'what the cancelled searches cost is read after the cancel')
+    assert.ok(sum.searches.every(x => x.outcome === 'cancelled' && x.complete_ms === null && x.model_usd === 0.25))
   } finally { await s.close() }
 })
 
@@ -274,7 +288,7 @@ test('an interrupt (Ctrl-C) cancels every open search and still returns a summar
   } finally { await s.close() }
 })
 
-test('an interrupt while the starts are still in flight cancels the ones that then answer', async () => {
+test('an interrupt while the starts are still in flight: with no answer and nothing listed, the accounts are reported as unknown', async () => {
   const s = await stub({ holdStartsUntil: 99 })   // starts are held until the stub is closed: none answers in time
   try {
     const stop = new AbortController()
@@ -286,6 +300,37 @@ test('an interrupt while the starts are still in flight cancels the ones that th
     assert.equal(sum.starts.unknown, 2)
     assert.equal(sum.starts.started, 0)
     assert.deepEqual(sum.unknown_start_accounts, [1, 2])
+    assert.equal(s.seen.lists, 2, 'each account\'s own list of searches was read to look for one')
+    assert.match(sum.notes.join(' '), /account 1, 2/)
+  } finally { await s.close() }
+})
+
+test('a start whose answer was lost is found in the account\'s list, watched, and cancelled at the timeout', async () => {
+  const s = await stub({ start: token => token === TOKENS[0] ? { status: 0, createThenDestroy: true } : token === TOKENS[1] ? { status: 202, body: { queued: true } } : undefined })
+  try {
+    const p = fast(ok(['--target', s.target, '--accounts', accountsFile, '--concurrency', '3', '--max-usd', '3']), { timeoutMs: 250 })
+    const sum = await runProbe(p)
+    // account 1: the search exists though no answer came back. account 2: a 202 with no id, and nothing in its list.
+    assert.deepEqual(sum.starts, { attempted: 3, started: 2, refused: 0, errors: 0, unknown: 1 })
+    assert.deepEqual(sum.unknown_start_accounts, [2])
+    assert.equal(sum.searches[0].recovered, true)
+    assert.deepEqual(sum.errors_by_kind, { start_network: 1, start_no_job_id: 1 })
+    assert.equal(sum.cancelled, 2)
+    assert.equal(s.seen.cancels.length, 2)
+    assert.ok([...s.jobs.values()].every(j => j.cancelled), 'nothing this run started is left running')
+  } finally { await s.close() }
+})
+
+test('a search that has finished and is only looking up contacts counts as ended, and is not cancelled', async () => {
+  const s = await stub({ status: job => job.polls < 2 ? { body: { status: 'running', lead_count: 0 } } : { body: { status: 'enriching', lead_count: 5, quality: { passed: 3, needs_review: 2 } } } })
+  try {
+    const sum = await runProbe(fast(ok(['--target', s.target, '--accounts', accountsFile, '--concurrency', '2', '--max-usd', '2'])))
+    assert.equal(sum.ended, 'completed')
+    assert.deepEqual(sum.outcomes, { enriching: 2 })
+    assert.equal(sum.completed, 2)
+    assert.equal(sum.leads_total, 10)
+    assert.deepEqual(sum.searches.map(x => x.passed), [3, 3])
+    assert.equal(s.seen.cancels.length, 0)
   } finally { await s.close() }
 })
 
@@ -332,10 +377,10 @@ test('a cancel that is refused is read once more: ended is ended, anything else 
   } finally { await s.close() }
 })
 
-test('Ctrl-C on the command itself cancels what it started, writes the summary and exits 1', async () => {
+for (const signal of ['SIGINT', 'SIGTERM'] as const) test(`${signal} on the command itself cancels what it started, writes the summary and exits 1`, async () => {
   const s = await stub()
   try {
-    const out = join(dir, 'interrupted.json')
+    const out = join(dir, `interrupted-${signal}.json`)
     const script = fileURLToPath(new URL('../scripts/capacity-probe.mts', import.meta.url))
     const { spawn } = await import('node:child_process')
     const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', script, '--target', s.target, '--accounts', accountsFile, '--concurrency', '3', '--max-usd', '3', '--poll', '1', '--timeout', '60', '--out', out], { env: { PATH: process.env.PATH ?? '' } })
@@ -344,7 +389,7 @@ test('Ctrl-C on the command itself cancels what it started, writes the summary a
     const exited = new Promise<number | null>(resolve => child.on('exit', resolve))
     for (let i = 0; i < 100 && s.jobs.size < 3; i++) await new Promise(r => setTimeout(r, 50))
     assert.equal(s.jobs.size, 3, 'the three searches were started')
-    child.kill('SIGINT')
+    child.kill(signal)
     assert.equal(await exited, 1, printed)
     assert.equal(s.seen.cancels.length, 3)
     const sum = JSON.parse(readFileSync(out, 'utf8')) as { ended: string; cancelled: number }
