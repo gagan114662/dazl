@@ -140,6 +140,9 @@ gh workflow run offhost-uptime.yml -f test_alert=true        # send the test ale
 gh run list --workflow offhost-uptime.yml --limit 3          # the test run: completed, success
 ```
 
+A run of this workflow is also red while a deep health check is not green (jobs `deep-app` and `deep-engine`,
+`ops/uptime/README.md` 2c): `gh run view <id>` shows which job. Production being down is the job `ping`.
+
 One test message must arrive in Telegram and the run must be green. The destination is never printed. From then on
 GitHub asks `https://dazl.ai/api/health` about every 5 minutes (it starts scheduled runs late when busy, often 5 to
 15 minutes) and sends "dazl.ai is DOWN" once, "STILL DOWN" once per further hour and "BACK UP" once. The stop test
