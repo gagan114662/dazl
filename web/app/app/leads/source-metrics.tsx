@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
+import { customerSource } from '@/lib/customer-text'
 
 interface Row { collector: string; jobs: number; candidates: number | null; verified: number | null; inserted: number; leads: number; icp_graded: number; strong_fit: number; outreach_started: number; replied: number; recent_leads: number }
 interface Metrics { rows: Row[]; reply_window_days: number; strong_fit_threshold: number }
@@ -40,7 +41,7 @@ export default function SourceMetrics() {
               <tbody>
                 {m.rows.map(r => (
                   <tr key={r.collector} className="text-gray-300 border-t border-white/5">
-                    <td className="pr-4 py-0.5 text-[#111]">{r.collector}</td>
+                    <td className="pr-4 py-0.5 text-[#111]">{customerSource(r.collector)}</td>
                     <td className="pr-4 py-0.5">{r.jobs}</td>
                     <td className="pr-4 py-0.5">{num(r.candidates)}</td>
                     <td className="pr-4 py-0.5">{num(r.verified)}</td>

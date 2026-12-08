@@ -22,7 +22,7 @@ import { leadCardSummary } from '../lib/scan/lead-card.ts'
 
 const T = 'A', J = 'a'.repeat(24)
 // What every page must report for the search below.
-const WANT: DiscoverCounts = { found: 9, ready: 1, ready_email: 1, ready_linkedin: 0, no_contact: 3, review: 2, research: 2, rejected: 1 }
+const WANT: DiscoverCounts = { found: 9, ready: 1, ready_email: 1, ready_linkedin: 0, no_contact: 3, review: 1, research: 3, rejected: 1 }
 
 function build() {
   const db = new Database(':memory:')
@@ -42,7 +42,7 @@ function build() {
   lead('nobody')                                                                        // no contact: dated proof, nobody named
   lead('inbox'); person('inbox'); row('inbox', 'email', 'info@inbox.example'); row('inbox', 'linkedin', 'https://www.linkedin.com/company/inbox/')   // no contact: a shared inbox and a company page reach nobody
   lead('unsure', { review: 'source_review_required' }); person('unsure'); ownEmail('unsure')   // review: proof page not confirmed, although an address is stored
-  lead('unsure2', { review: 'source_review_required', date: null })                     // review: the user can still check the page
+  lead('unsure2', { review: 'source_review_required', date: null })                     // research (GetFoolish/dazl-qa#41): confirming the page would leave it with no date, which no check lifts
   lead('undated', { date: null }); person('undated'); profile('undated')                // research: no date. The staging lead Home called ready and Campaigns called "with a contact"
   lead('unfit', { fit: 0, intent: null }); person('unfit'); ownEmail('unfit')           // research: not graded a fit
   lead('gone', { rejected: true }); person('gone'); ownEmail('gone')                    // rejected by the user
@@ -91,7 +91,7 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
     [WANT.ready, WANT.review, WANT.research, WANT.no_contact, WANT.rejected, 0, 0], 'Campaigns list: the same leads in the funnel\'s own columns')
   assert.equal(card.contact.withContact, WANT.ready, '"with a contact" means ready by email')
   assert.equal(card.contact.readyWithContact, WANT.ready)
-  assert.deepEqual(qualificationLines(card.qualification, card.discovery.leads), ['1 ready (1 by email, 0 on LinkedIn)', '3 with no contact yet, 2 need your review, 2 research only, 1 rejected'])
+  assert.deepEqual(qualificationLines(card.qualification, card.discovery.leads), ['1 ready (1 by email, 0 on LinkedIn)', '3 with no contact yet, 1 needs your review, 3 research only, 1 rejected'])
 
   // Leads > Past scans (GET /api/campaigns/history).
   const past = campaignStatus((await historyCampaigns(db, sqliteDb(db), T, [J]))[0], recorded as never)
@@ -105,7 +105,7 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
   const page = currentRun(runStatusOf(recorded as never), q, 'q')
 
   // One sentence for the search, the same on all three.
-  const line = '9 leads found: 1 ready (1 by email, 0 on LinkedIn), 3 with no contact yet, 2 need your review, 2 research only, 1 rejected'
+  const line = '9 leads found: 1 ready (1 by email, 0 on LinkedIn), 3 with no contact yet, 1 needs your review, 3 research only, 1 rejected'
   assert.equal(discoverCountsLine(WANT), line)
   assert.deepEqual([card.run?.label, past.run?.label, page.label], [line, line, line])
   assert.deepEqual([card.run?.tag, past.run?.tag, page.tag], ['Leads found', 'Leads found', 'Leads found'])
@@ -114,7 +114,7 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
   const status = new Map(detail.leads.map(l => [l.id, leadStatus(l, []).text]))
   assert.deepEqual(Object.fromEntries(status), {
     email: 'Ready - approve it to draft an email', linkedin: 'No contact found yet', nobody: 'No contact found yet', inbox: 'No contact found yet',
-    unsure: 'Needs your review', unsure2: 'Needs your review', undated: 'Research only - checking the source cannot make it ready', unfit: 'Research only - checking the source cannot make it ready', gone: 'Rejected' })
+    unsure: 'Needs your review', unsure2: 'Research only - checking the source cannot make it ready', undated: 'Research only - checking the source cannot make it ready', unfit: 'Research only - checking the source cannot make it ready', gone: 'Rejected' })
   for (const l of leads) {
     const s = discoverState(l as never), c = leadCardSummary(l as never)
     assert.equal(s, detail.leads.find(x => x.id === l.id)!.discover_state, `${l.id}: the server's state is the browser's state`)

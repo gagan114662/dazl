@@ -5,6 +5,7 @@ import { discoverLeads, discoverProfileCarried } from '../discover/agent.ts'
 import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, PAGE_PROVEN_EMAIL_LABEL } from '../discover/card.ts'
 import { isShown, type CheckedLead } from '../discover/check.ts'
 import { enrichLeads, samePerson } from '../discover/enrich.ts'
+import { PUBLISHED_LINE_FIELD } from '../discover/published-line.ts'
 import { DATE_UNCERTAIN_NOTE, reasonDateCounts, reasonLimitDays, reasonStaleNote } from '../discover/reason-dates.ts'
 import { runDiscovery, type DiscoveryRun } from '../discover/run.ts'
 import { ENGINE_REQUEST_TIMEOUT_MS, leadEngineClient, leadEngineConfig, type LeadEngineConfig } from '../lead-engine/client.ts'
@@ -1491,7 +1492,7 @@ export function discoveredLead(l: CheckedLead, now: number): VerifiedLead {
     event_date: l.date,
     event_date_proof: record ? 'ats_structured' : l.date_on_page && l.proof === 'confirmed' ? (printed ? 'page_bound' : 'page_structured') : null,
     event_date_proof_note: record ? `the day comes from the posting's own board record ${l.date_record_url}`.slice(0, 200)
-      : !l.date_on_page ? (dated && l.date_certain === false ? DATE_UNCERTAIN_NOTE : null) : printed ? 'the date is printed on the proof page' : `the proof page's own typed ${l.date_on_page_field} states the day`,
+      : !l.date_on_page ? (dated && l.date_certain === false ? DATE_UNCERTAIN_NOTE : null) : printed ? 'the date is printed on the proof page' : l.date_on_page_field === PUBLISHED_LINE_FIELD ? 'the proof page prints this day as its publication date' : `the proof page's own typed ${l.date_on_page_field} states the day`,
     timing_note: record ? `event date ${l.date}: read from the posting's own board record ${l.date_record_url}`.slice(0, 200) : l.date_source === 'index' ? 'The page prints no date. This is the day the search index dates the page.'
       // GetFoolish/dazl-qa#16: a date dropped as too old (or as a future date) is named on the stored lead, never dropped silently.
       : l.reason_stale && l.reason_date ? reasonStaleNote(l.reason_date, l.reason_age_days ?? 0, reasonLimitDays()) : null,

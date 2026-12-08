@@ -16,7 +16,7 @@ const failed = (error: string | null, o: object = {}) => scanOutcome({ id: 'j1',
 
 test('pure: the four endings are distinct and each says what it knows', () => {
   // failed, naming the source
-  const f = failed('provider exploded', { failed_sources: ['search:tinyfish'] }); assert.equal(f.kind, 'failed'); assert.match(f.label, /^Failed - search:tinyfish had an error/)
+  const f = failed('provider exploded', { failed_sources: ['search:tinyfish'] }); assert.equal(f.kind, 'failed'); assert.match(f.label, /^Failed - Web search had an error/)
   // an empty result with a failed source is NOT zero-match
   assert.equal(failed('no_candidates', { failed_sources: ['search:tinyfish'], search_hits: 0 }).kind, 'failed')
   // zero-match: the search recorded zero results and nothing failed
@@ -108,7 +108,7 @@ ptest('runJob: FAILED — the search source answers 500: the outcome names the s
   assert.equal(e.outcome.kind, 'failed', JSON.stringify([e.outcome, e.job, e.rows]))
   // Provenance: ONLY the source whose own request errored is named. The model search was refused BEFORE it ran (the spend
   // hold), so its row reads skipped_hold and it is never reported as "had an error".
-  assert.equal(e.outcome.label, 'Failed - search:tinyfish had an error; the interrupted paid step counted as billed')
+  assert.equal(e.outcome.label, 'Failed - Web search had an error; the interrupted paid step counted as billed')
   const rep = (runReportFor(e.r.db, 'A', String((e.job as { id: string }).id)) ?? []).at(-1) ?? null
   assert.deepEqual(outcomeInputs(rep, e.rows, String(e.job.status)).failed_sources, ['search:tinyfish'])
   assert.equal((e.rows.find(r => r.collector === 'search:anthropic') as { status?: string } | undefined)?.status, 'skipped_hold')
@@ -122,7 +122,7 @@ ptest('runJob: FAILED — the search source answers 500: the outcome names the s
 test('runJob: FAILED — the model search itself answers 500 after send: anthropic is named, never "skipped", billing uncertainty stated', async () => {
   const e = await ending(base({ hits: [], tfPages: {}, own: {}, extraction: [], researchError: true, tinyfishOff: true }))
   assert.equal(e.outcome.kind, 'failed', JSON.stringify([e.outcome, e.job, e.rows]))
-  assert.equal(e.outcome.label, 'Failed - search:anthropic had an error; the interrupted paid step counted as billed')
+  assert.equal(e.outcome.label, 'Failed - Web research with your AI key had an error; the interrupted paid step counted as billed')
   assert.equal((e.rows.find(r => r.collector === 'search:anthropic') as { status?: string } | undefined)?.status, 'error')
   assert.equal(e.job.error, 'accounting_uncertain')
   const rep = (runReportFor(e.r.db, 'A', String((e.job as { id: string }).id)) ?? []).at(-1) ?? null
@@ -145,7 +145,7 @@ ptest('runJob: FAILED — a search fails after partial hits: the source reads er
   assert.equal(row?.status, 'error')
   assert.equal((e.rows.find(r => r.collector === 'search:anthropic') as { status?: string } | undefined)?.status, 'skipped_hold', 'the later model search was refused before it ran')
   assert.equal(e.outcome.kind, 'failed')
-  assert.match(e.outcome.label, /search:tinyfish had an error/)
+  assert.match(e.outcome.label, /Web search had an error/)
   // The partial work is RETAINED as evidence in the run report (verified by direct table probe): 2 searches attempted, 1 ok, the partial hit counted.
   assert.equal(e.r.report!.search.attempted, 2, JSON.stringify(e.r.report!.search))
   assert.equal(e.r.report!.search.ok, 1)
@@ -514,18 +514,18 @@ const outcomeOf = (rows: ReturnType<typeof R>[], report: unknown = SEARCH0) => s
 test('MIXED: search 0 hits but the job-board adapter returned 8 evidence items and 0 candidates is NOT a zero-results scan, and names the source', () => {
   const o = outcomeOf([R('search:tinyfish', 'unavailable', null, null), R('adapter:jobboards', 'ok', 8, 0)])
   assert.notEqual(o.kind, 'zero_match'); assert.doesNotMatch(o.label + (o.detail ?? ''), /sources returned nothing|no results for this request/)
-  assert.match(o.detail ?? '', /adapter:jobboards returned 8 items, none matched as candidates/)
+  assert.match(o.detail ?? '', /Job postings returned 8 items, none matched as candidates/)
 })
 test('MIXED: every recorded source returned nothing -> zero-match (the TinyFish unavailable row reads as empty because ITS report shows a clean 0; the news fallback must say empty itself)', () => {
   assert.equal(outcomeOf([R('search:tinyfish', 'unavailable', null, null), R('search:news', 'empty', 0, null), R('adapter:jobboards', 'ok', 0, 0)]).kind, 'zero_match')
 })
 test('MIXED: one unavailable (not run / not configured) source blocks the zero claim and is named', () => {
   const o = outcomeOf([R('search:tinyfish', 'unavailable', null, null), R('adapter:jobboards', 'unavailable', null, null)])
-  assert.notEqual(o.kind, 'zero_match'); assert.match(o.detail ?? '', /adapter:jobboards was unavailable, not run or has no recorded counts/)
+  assert.notEqual(o.kind, 'zero_match'); assert.match(o.detail ?? '', /Job postings was unavailable, not run or has no recorded counts/)
 })
 test('MIXED: an errored source is failed and named, not zero-match', () => {
   const o = outcomeOf([R('search:tinyfish', 'unavailable', null, null), R('adapter:jobboards', 'error', null, null)])
-  assert.equal(o.kind, 'failed'); assert.match(o.label, /adapter:jobboards/)
+  assert.equal(o.kind, 'failed'); assert.match(o.label, /Job postings/)
 })
 test('MIXED: with no search report at all, unavailable search collectors are unknown, never a zero', () => {
   assert.notEqual(outcomeOf([R('search:tinyfish', 'unavailable', null, null)], null).kind, 'zero_match')
@@ -534,7 +534,7 @@ test('MIXED: with no search report at all, unavailable search collectors are unk
 test('REGRESSION: a clean empty TinyFish report never clears the news fallback — news hits with no usable page evidence are unknown, not zero', () => {
   const o = outcomeOf([R('search:tinyfish', 'unavailable', null, null), R('search:news', 'unavailable', 5, null)])
   assert.notEqual(o.kind, 'zero_match'); assert.doesNotMatch(o.label + (o.detail ?? ''), /sources returned nothing|no results for this request/)
-  assert.match(o.detail ?? '', /search:news was unavailable, not run or has no recorded counts/)
+  assert.match(o.detail ?? '', /News articles was unavailable, not run or has no recorded counts/)
   assert.deepEqual(outcomeInputs(SEARCH0, [R('search:news', 'unavailable', 5, null)], 'failed').unknown_sources, ['search:news'])
 })
 test('REGRESSION: 3 search attempts with only 1 successful and 0 hits is not zero-match and not "none failed": the failed attempts are named', () => {
@@ -552,7 +552,7 @@ test('REGRESSION: a job-board source with unknown (null) evidence/candidate coun
   for (const [name, row] of [['ok, both counts null', R('adapter:jobboards', 'ok', null, null)], ['ok, candidates null', R('adapter:jobboards', 'ok', 0, null)], ['ok, evidence null', R('adapter:jobboards', 'ok', null, 0)], ['queued with zero counts', R('adapter:jobboards', 'queued', 0, 0)]] as const) {
     const o = outcomeOf([R('search:tinyfish', 'unavailable', null, null), row])
     assert.notEqual(o.kind, 'zero_match', name); assert.doesNotMatch(o.label + (o.detail ?? ''), /sources returned nothing|no results for this request/, name)
-    assert.match(o.detail ?? '', /adapter:jobboards was unavailable, not run or has no recorded counts/, name)
+    assert.match(o.detail ?? '', /Job postings was unavailable, not run or has no recorded counts/, name)
     assert.deepEqual(outcomeInputs(SEARCH0, [row], 'failed').unknown_sources, ['adapter:jobboards'], name)
   }
   assert.equal(outcomeOf([R('search:tinyfish', 'unavailable', null, null), R('adapter:jobboards', 'ok', 0, 0)]).kind, 'zero_match', 'an explicit 0 and 0 is a real zero')
@@ -567,12 +567,12 @@ test('REGRESSION (Instinct): every news request returns HTTP 503 -> NOT a succes
   const note = { searched: true, hits: r.hits.length, attempted: r.attempted, failed: r.failed }
   assert.equal(newsStatus(null, note), 'error')
   const o = outcomeOf([R('search:tinyfish', 'unavailable', null, null), R('search:news', newsStatus(null, note), 0, null)])
-  assert.equal(o.kind, 'failed'); assert.match(o.label, /search:news/); assert.doesNotMatch(o.label + (o.detail ?? ''), /sources returned nothing|none of them failed/)
+  assert.equal(o.kind, 'failed'); assert.match(o.label, /News articles/); assert.doesNotMatch(o.label + (o.detail ?? ''), /sources returned nothing|none of them failed/)
 })
 test('news partial failure with zero hits is failed and named (2 of 3 requests); a fully answered zero is empty; hits without pages stay unknown', () => {
   assert.equal(newsStatus(null, { searched: true, hits: 0, attempted: 3, failed: 2 }), 'error_partial:2_of_3')
   const o = outcomeOf([R('search:tinyfish', 'unavailable', null, null), R('search:news', 'error_partial:2_of_3', 0, null)])
-  assert.equal(o.kind, 'failed'); assert.match(o.label, /search:news \(2 of 3 requests failed\)/)
+  assert.equal(o.kind, 'failed'); assert.match(o.label, /News articles \(2 of 3 requests failed\)/)
   assert.equal(newsStatus(null, { searched: true, hits: 0, attempted: 3, failed: 0 }), 'empty')
   assert.equal(newsStatus(null, { searched: true, hits: 4, attempted: 3, failed: 0 }), 'unavailable')
   assert.equal(newsStatus(null, { searched: false, hits: 0, attempted: 0, failed: 0 }), 'unavailable')
@@ -612,7 +612,7 @@ test('job boards: HTTP 200 with an empty object / no jobs array / invalid JSON i
     const r = await collectEvidenceReport({ adapters: ['jobboards'], feeds: ['https://boards.greenhouse.io/acme'], pages: [] }, 'London UK startups hiring sales account executives', http, 5000)
     assert.equal(r.runs[0].status, 'partial', body); assert.ok(r.runs[0].notes?.unparseable, body)
     const o = outcomeOf([R('search:tinyfish', 'unavailable', null, null), R('adapter:jobboards', 'partial', 0, 0)])
-    assert.notEqual(o.kind, 'zero_match', body); assert.match(o.detail ?? '', /adapter:jobboards/)
+    assert.notEqual(o.kind, 'zero_match', body); assert.match(o.detail ?? '', /Job postings/)
   }
 })
 
@@ -647,20 +647,20 @@ test('END TO END: some news requests fail but another yields a lead -> progress 
   const e = await ending(newsFx(503))
   const n = e.progress.find(p => p.source === 'search:news')!
   assert.equal(n.status, 'partial', JSON.stringify(e.rows)); assert.match(n.note ?? '', /^1 of 2 requests failed$/); assert.equal(n.state, 'done')
-  assert.equal(e.outcome.kind, 'leads', JSON.stringify(e.outcome)); assert.match(e.outcome.detail ?? '', /Partial: search:news \(1 of 2 requests failed\)/)
+  assert.equal(e.outcome.kind, 'leads', JSON.stringify(e.outcome)); assert.match(e.outcome.detail ?? '', /Partial: News articles \(1 of 2 requests failed\)/)
 })
 test('END TO END: every news request fails -> search:news FAILED in progress and the outcome (never partial, never empty)', async () => {
   const f = newsFx(503); f.deps = { newsHttp: async () => ({ status: 503, body: '' }) }
   const e = await ending({ ...f, extraction: [] })
   assert.equal(e.progress.find(p => p.source === 'search:news')!.status, 'failed', JSON.stringify(e.rows))
-  assert.equal(e.outcome.kind, 'failed'); assert.match(e.outcome.label, /search:news/)
+  assert.equal(e.outcome.kind, 'failed'); assert.match(e.outcome.label, /News articles/)
 })
 test('partial vs ok vs empty: a partial source can never leave the outcome reading as zero-match, and progress carries the note', () => {
   const rows = [R('search:tinyfish', 'unavailable', null, null), R('search:news', 'partial:1_of_3', 0, null)]
   const p = progressOf(rows, 'failed').find(x => x.source === 'search:news')!
   assert.deepEqual([p.status, p.state, p.note], ['partial', 'done', '1 of 3 requests failed'])
   const o = outcomeOf(rows)
-  assert.notEqual(o.kind, 'zero_match'); assert.match(o.detail ?? '', /search:news \(1 of 3 requests failed\)/)
+  assert.notEqual(o.kind, 'zero_match'); assert.match(o.detail ?? '', /News articles \(1 of 3 requests failed\)/)
   assert.deepEqual(['partial:malformed', 'partial'].map(s => progressOf([R('x', s, null, null)], 'done')[0].note), ['some of its answer could not be read', 'some of its answer could not be read'])
   assert.equal(newsStatus([{} as never], { searched: true, hits: 1, attempted: 3, failed: 1 }), 'partial:1_of_3')
   assert.equal(newsStatus([], { searched: true, hits: 0, attempted: 3, failed: 1 }), 'partial:1_of_3', 'an empty result with a failed request is not a plain empty')
@@ -675,7 +675,7 @@ test('END TO END (public status/outcome mapping): news hits with valid page evid
   const n = e.progress.find(p => p.source === 'search:news')!
   assert.equal(n.status, 'no_candidates', JSON.stringify(e.rows)); assert.equal(n.state, 'done'); assert.match(n.note ?? '', /items read, none extracted as candidates/)
   assert.notEqual(n.status as string, 'empty')
-  assert.notEqual(e.outcome.kind, 'zero_match', JSON.stringify(e.outcome)); assert.match((e.outcome.detail ?? '') + e.outcome.label, /search:news returned \d+ items?, none matched as candidates/)
+  assert.notEqual(e.outcome.kind, 'zero_match', JSON.stringify(e.outcome)); assert.match((e.outcome.detail ?? '') + e.outcome.label, /News articles returned \d+ items?, none matched as candidates/)
   assert.equal(outcomeInputs(null, e.rows, 'failed').evidence_sources.some(x => x.source === 'search:news'), true)
 })
 test('newsStatus: evidence + no extraction is no_candidates; zero hits is empty; the two are never conflated', () => {

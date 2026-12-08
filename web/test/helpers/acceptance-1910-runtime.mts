@@ -30,7 +30,10 @@ test('#1910 acceptance: the Austin rows currently give 0 Ready, each lead held f
     // The pipeline's current reason for every row: each carries review_reason source_review_required in prod
     // (Indeed 401, ZipRecruiter 403, Resplendent's paraphrased quote), which the hold pipeline reports as
     // 'needs your review'. S1/S2/S3 change the rows' inputs; this pin is the before picture.
-    assert.equal(c.reason, 'needs your review', `${name}'s current hold reason`)
+    // GetFoolish/dazl-qa#41: a lead that also has no date is held by THAT, which no check of the source lifts, and says so; it used to
+    // read 'needs your review', and its review button then answered "Can't approve yet". Resplendent is dated, so it is still reviewable.
+    const NO_DATE = 'the signal has no date, so its timing is unknown'
+    assert.equal(c.reason, { 'Resplendent Agency': 'needs your review', 'Zilker Media': NO_DATE, 'DIGI Search': NO_DATE }[name], `${name}'s current hold reason`)
   }
 })
 

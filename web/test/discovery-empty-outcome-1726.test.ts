@@ -64,7 +64,7 @@ test('#1726 the completed roofing search explains what Discovery actually did', 
 
 test('an unrelated search without recorded web searches does not claim a source searched', async () => {
   const { status } = await completedSearch('Independent bookshops in Lyon planning a new location', 0)
-  assert.equal(status.outcome.detail, 'search:claude_discover was unavailable, not run or has no recorded counts (unknown, not zero), so the other sources returning nothing does not show that no company matches.')
+  assert.equal(status.outcome.detail, 'Finding leads and checking their proof was unavailable, not run or has no recorded counts (unknown, not zero), so the other sources returning nothing does not show that no company matches.')
 })
 
 

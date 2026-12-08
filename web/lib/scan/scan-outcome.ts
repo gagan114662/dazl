@@ -1,5 +1,6 @@
 import { enrichState } from './enrichment.ts'
 import { CLAUDE_KEY_REQUIRED_COPY } from '../error-copy.ts'
+import { customerText } from '../customer-text.ts'
 
 // What a past scan ended as, read only from what the scan job row records (status, error and the counts the runner
 // writes when it finishes), with one next step each. Used by the Leads history, the Home plays and the campaign page so
@@ -111,10 +112,16 @@ const PARTIAL_KINDS: ScanOutcomeKind[] = ['leads', 'review_only', 'all_dropped',
 export function outcomeOwnCopy(o: unknown): string | null {
   const x = o && typeof o === 'object' ? o as Partial<ScanOutcome> : null
   if (!x || (x.accounts_for_failed_source !== true && x.says_what_to_do !== true) || typeof x.label !== 'string' || !x.label) return null
-  return typeof x.detail === 'string' && x.detail ? `${x.label}. ${x.detail}` : x.label
+  return customerText(typeof x.detail === 'string' && x.detail ? `${x.label}. ${x.detail}` : x.label)   // a stored payload may predate the wording rule
 }
 
+// GetFoolish/dazl-qa#41: the sources a record names are internal step ids ("search:claude_discover"). Every sentence built from them
+// below leaves through customerText (lib/customer-text.ts), so no outcome, and none of the pages and emails that repeat one, shows an id.
 export function scanOutcome(j: ScanRecord): ScanOutcome {
+  const o = recordedOutcome(j)
+  return { ...o, label: customerText(o.label), ...(o.detail !== undefined ? { detail: customerText(o.detail) } : {}), ...(o.partial !== undefined ? { partial: customerText(o.partial) } : {}) }
+}
+function recordedOutcome(j: ScanRecord): ScanOutcome {
   const o = baseOutcome(j), partial = j.partial_sources ?? []
   if (partial.length === 0 || !PARTIAL_KINDS.includes(o.kind)) return o
   const cause = `${partial.join('; ')} - the result may be incomplete.`

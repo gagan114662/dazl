@@ -7,6 +7,8 @@ const NAMES: Record<string, string> = {
   'adapter:jobboards': 'Job postings', 'adapter:github': 'GitHub', 'adapter:youtube': 'YouTube', 'adapter:v2ex': 'V2EX', 'adapter:rss': 'Feeds', 'adapter:pages': 'Web pages', 'adapter:brreg': 'Norway business register', 'adapter:careers': 'Company careers pages', 'adapter:companies-house': 'UK Companies House',
   'adapter:reddit': 'Reddit', 'adapter:x': 'X posts', 'adapter:linkedin': 'LinkedIn', 'adapter:facebook': 'Facebook',
 }
+// The name of a source this file knows, or null. lib/customer-text.ts uses it so a sentence and a progress row name a source alike.
+export const knownSourceName = (source: string): string | null => NAMES[source] ?? null
 export function sourceName(source: string): string {
   if (NAMES[source]) return NAMES[source]
   const bare = source.replace(/^[a-z]+:/, '').replace(/[_-]+/g, ' ')
