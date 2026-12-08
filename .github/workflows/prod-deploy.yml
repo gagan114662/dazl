@@ -12,6 +12,14 @@ on:
       manifest:
         description: 'Batch manifest: JSON list of {issue, check} (repo path, e.g. ops/acceptance/batches/<date>.json)'
         required: true
+      # GetFoolish/dazl-qa#49. The deploy asks the home page's bridge, after the switch, whether its searches reach the new release, and
+      # rolls back when they do not. THE ESCAPE HATCH: when the bridge is down for a reason that has nothing to do with this deploy and the
+      # app must still go out, choose warn: the deploy goes through and its log says the bridge check failed. Leave it on enforce otherwise.
+      bridge_check:
+        description: "After the switch, must home-page searches reach the new release? enforce: yes, else roll back. warn: deploy anyway and log it (only when the bridge is down for an unrelated reason)"
+        type: choice
+        default: enforce
+        options: [enforce, warn]
 permissions:
   contents: read
   statuses: read
@@ -95,7 +103,8 @@ jobs:
         env:
           H: ${{ secrets.PROD_HOST }}
           U: ${{ secrets.PROD_USER }}
-          CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}
+          # the flag comes from a fixed expression on the input's value (the input's own text never reaches the shell); deploy-prod.sh takes it anywhere on its command line
+          CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}${{ inputs.bridge_check == 'warn' && ' --bridge-check=warn' || '' }}
           SHA: ${{ inputs.sha }}
         run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA"
       - name: Close SSH to this runner (runs whether the deploy passed, failed or was cancelled)

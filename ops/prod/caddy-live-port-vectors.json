@@ -1,0 +1,75 @@
+{
+ "about": "Which loopback port Caddy sends dazl.ai to: the reverse_proxy localhost:<port> line of the 'dazl.ai, www.dazl.ai' block. Read by the app's deploy (gagan114662/dazl ops/prod/deploy-prod.sh) and by the home page's bridge (GetFoolish/dazl-next live_port.py). This file is copied byte for byte into both repositories (ops/prod/caddy-live-port-vectors.json and tests/fixtures/caddy-live-port-vectors.json); each one's tests pin its sha256, so the two readers are held to the same answers. port null = no port may be read. GetFoolish/dazl-qa#49.",
+ "vectors": [
+  {
+   "name": "the production file as it stood on 2026-12-08",
+   "text": "dazl.ai, www.dazl.ai {\n    import /etc/caddy/dazl-next-private-preview.caddy\n\treverse_proxy localhost:3105 {\n\t\tflush_interval -1\n\t}\n\tencode zstd gzip\n}\n# Add to /etc/caddy/Caddyfile (after backing it up).\nstaging.dazl.ai {\n\treverse_proxy /__ops/* 127.0.0.1:8899\n\treverse_proxy 127.0.0.1:3200\n\theader X-Robots-Tag \"noindex, nofollow\"\n}\n",
+   "port": 3105
+  },
+  {
+   "name": "the smallest file the deploy tests use",
+   "text": "dazl.ai, www.dazl.ai {\n\treverse_proxy localhost:3104\n}\n",
+   "port": 3104
+  },
+  {
+   "name": "a commented-out old line placed first must not win",
+   "text": "dazl.ai, www.dazl.ai {\n\t# reverse_proxy localhost:3104\n\treverse_proxy localhost:3105\n}\n",
+   "port": 3105
+  },
+  {
+   "name": "a commented-out line without a space after the mark",
+   "text": "dazl.ai, www.dazl.ai {\n#reverse_proxy localhost:3104\n    reverse_proxy localhost:3105 {\n        flush_interval -1\n    }\n}\n",
+   "port": 3105
+  },
+  {
+   "name": "only a commented-out line: no port",
+   "text": "dazl.ai, www.dazl.ai {\n\t# reverse_proxy localhost:3104\n\tencode gzip\n}\n",
+   "port": null
+  },
+  {
+   "name": "a site whose name only ends the same must not match",
+   "text": "notdazl.ai, www.dazl.ai {\n\treverse_proxy localhost:3104\n}\n",
+   "port": null
+  },
+  {
+   "name": "that other site first, ours second",
+   "text": "notdazl.ai, www.dazl.ai {\n\treverse_proxy localhost:3104\n}\ndazl.ai, www.dazl.ai {\n\treverse_proxy localhost:3105\n}\n",
+   "port": 3105
+  },
+  {
+   "name": "the whole block commented out",
+   "text": "# dazl.ai, www.dazl.ai {\n#\treverse_proxy localhost:3104\n# }\nstaging.dazl.ai {\n\treverse_proxy 127.0.0.1:3200\n}\n",
+   "port": null
+  },
+  {
+   "name": "the site named inside a comment, a real block of another site after it",
+   "text": "# was: dazl.ai, www.dazl.ai {\nother.example {\n\treverse_proxy localhost:3104\n}\n",
+   "port": null
+  },
+  {
+   "name": "our block has no port; the next block's is not ours",
+   "text": "dazl.ai, www.dazl.ai {\n\tencode gzip\n}\nother.example {\n\treverse_proxy localhost:3104\n}\n",
+   "port": null
+  },
+  {
+   "name": "only a path-scoped proxy",
+   "text": "dazl.ai, www.dazl.ai {\n\treverse_proxy /api/* localhost:3104\n}\n",
+   "port": null
+  },
+  {
+   "name": "a port after a trailing comment on the line before",
+   "text": "dazl.ai, www.dazl.ai {\n\tencode gzip # reverse_proxy localhost:3104\n\treverse_proxy localhost:3105\n}\n",
+   "port": 3105
+  },
+  {
+   "name": "no digits",
+   "text": "dazl.ai, www.dazl.ai {\n\treverse_proxy localhost:\n}\n",
+   "port": null
+  },
+  {
+   "name": "an empty file",
+   "text": "",
+   "port": null
+  }
+ ]
+}
