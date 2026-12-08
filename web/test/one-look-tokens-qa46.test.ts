@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -132,8 +132,28 @@ test('qa#46: the app serves the home page\'s two font files itself, under the sa
   assert.equal(sha256(readFileSync(path.join(web, 'public/fonts', FONT_FILES.sans))), FONT_SHA256.sans)
   // the name carries the start of the hash, so the year-long cache in next.config.ts can never serve an old file
   assert.ok(FONT_FILES.serif.includes(`.${FONT_SHA256.serif.slice(0, 8)}.`) && FONT_FILES.sans.includes(`.${FONT_SHA256.sans.slice(0, 8)}.`))
-  assert.match(read('next.config.ts'), /\{ source: '\/fonts\/:file\*', headers: fonts \}\]/)
-  assert.match(read('next.config.ts'), /const fonts = \[\{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' \}\]/)
+  // every font file under public/fonts is named <family>.<first 8 of its sha256>.woff2, and only such names are immutable
+  const config = read('next.config.ts')
+  const pattern = /const FONT_FILE_PATTERN = '([^']+)'/.exec(config)?.[1].replace(/\\\\/g, '\\')
+  assert.ok(pattern, 'next.config.ts names the hashed font file pattern')
+  const immutable = new RegExp(`^(?:${pattern})$`)
+  assert.ok(config.includes("{ source: `/fonts/:file(${FONT_FILE_PATTERN})`, headers: fonts },"), 'the immutable rule is limited to that pattern')
+  assert.match(config, /const fonts = \[\{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' \}\]/)
+  assert.doesNotMatch(config, /source: '\/fonts\/:file\*'/, 'no rule covers every file under /fonts/')
+  const served = readdirSync(path.join(web, 'public/fonts')).sort()
+  const fontFiles = served.filter(name => /\.(woff2?|ttf|otf)$/.test(name))
+  assert.deepEqual(fontFiles, [FONT_FILES.sans, FONT_FILES.serif].sort())
+  for (const name of fontFiles) {
+    assert.match(name, immutable, `${name} matches the immutable rule`)
+    assert.equal(name.split('.')[1], sha256(readFileSync(path.join(web, 'public/fonts', name))).slice(0, 8), `${name} carries its own hash`)
+  }
+  assert.deepEqual(served.filter(name => !immutable.test(name)), Object.keys(LICENCE_SHA256).sort(), 'the only other files are the two licences')
+  for (const name of Object.keys(LICENCE_SHA256)) {
+    assert.doesNotMatch(name, immutable, `${name} has a fixed name, so it is never immutable`)
+    assert.match(name, /^[A-Za-z-]+\.txt$/, `${name} gets the short cache`)
+  }
+  assert.match(config, /source: '\/fonts\/:file\(\[A-Za-z-\]\+\\\\\.txt\)', headers: fontLicences/)
+  assert.match(config, /const fontLicences = \[\{ key: 'Cache-Control', value: 'public, max-age=3600' \}\]/)
   for (const [file, hash] of Object.entries(LICENCE_SHA256)) {
     assert.equal(sha256(readFileSync(path.join(web, 'public/fonts', file))), hash, `${file} is the upstream file, unedited`)
     assert.match(read(`public/fonts/${file}`), /SIL OPEN FONT LICENSE Version 1\.1 - 26 February 2007/)

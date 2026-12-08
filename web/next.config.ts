@@ -8,6 +8,8 @@ function buildCommit(): string | undefined {
   try { return readFileSync(path.join(process.cwd(), ".build-commit"), "utf8").trim().slice(0, 40) || undefined } catch { return undefined }
 }
 
+// A hashed font file name: <family>.<start of its sha256>.woff2 (path-to-regexp syntax, for headers() below).
+const FONT_FILE_PATTERN = '[a-z0-9-]+\\.[0-9a-f]+\\.woff2'
 const securityHeaders = [
   { key: 'Strict-Transport-Security', value: 'max-age=63072000; includeSubDomains; preload' },
   { key: 'X-Frame-Options', value: 'DENY' },
@@ -44,10 +46,17 @@ const nextConfig: NextConfig = {
   async headers() {
     // staging (DAZL_ENV=staging, lib/staging.ts) is never indexed
     const staging = process.env.DAZL_ENV === 'staging' ? [{ key: 'X-Robots-Tag', value: 'noindex, nofollow' }] : []
-    // The self-hosted fonts (public/fonts) carry the start of their sha256 in the file name, so a changed font is a new
-    // address and a year's immutable cache is safe. Listed after the catch-all so this Cache-Control is the one sent.
+    // The self-hosted font files (public/fonts) carry the start of their sha256 in the file name, so a changed font is a
+    // new address and a year's immutable cache is safe. Only those names get it (FONT_FILE_PATTERN); the licence files
+    // beside them have fixed names and are cached for an hour. Listed after the catch-all so these Cache-Control
+    // values are the ones sent. test/one-look-tokens-qa46.test.ts holds every font file to the pattern.
     const fonts = [{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }]
-    return [{ source: '/:path*', headers: [...securityHeaders, ...staging] }, { source: '/fonts/:file*', headers: fonts }]
+    const fontLicences = [{ key: 'Cache-Control', value: 'public, max-age=3600' }]
+    return [
+      { source: '/:path*', headers: [...securityHeaders, ...staging] },
+      { source: `/fonts/:file(${FONT_FILE_PATTERN})`, headers: fonts },
+      { source: '/fonts/:file([A-Za-z-]+\\.txt)', headers: fontLicences },
+    ]
   },
   turbopack: {
     rules: {
