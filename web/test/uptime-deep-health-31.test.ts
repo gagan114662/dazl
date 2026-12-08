@@ -73,6 +73,9 @@ const RED: [string, 'app' | 'engine', Json, string, RegExp][] = [
   ['scan_progress', 'app', appRed('scan_progress', { reason: 'stuck', stuck: 3 }), 'no scan has progressed (3 stuck past the limit)', /is RED: no scan has progressed \(3 stuck past the limit\)/],
   ['scan_progress', 'app', appRed('scan_progress', { reason: 'error', stuck: null }), 'scan progress check failed', /is RED: scan progress check failed/],
   ['provider_credential', 'app', appRed('provider_credential', { reason: 'missing' }), 'provider credential missing', /is RED: provider credential missing/],
+  // dazl-qa#31/#32: the provider refused the app's key. The answer's own sentence (`detail`) is never quoted.
+  ['provider_credential', 'app', appRed('provider_credential', { reason: 'refused', detail: `the model provider refused ${LEAK}` }), 'model provider refused the key', /is RED: model provider refused the key \(/],
+  ['provider_credential', 'app', appRed('provider_credential', { reason: 'out_of_credit', detail: `credit ${LEAK}` }), 'model provider account is out of credit', /is RED: model provider account is out of credit \(/],
   ['database', 'engine', engineRed('database', `OperationalError ${LEAK}`), 'engine database write failed', /dazl engine-deep is RED: engine database write failed \(/],
   ['credential', 'engine', engineRed('credential', `no API key ${LEAK}`), 'engine search credential missing', /is RED: engine search credential missing/],
   ['workers', 'engine', engineRed('workers', `not running: web search ${LEAK}`), 'engine workers not running', /is RED: engine workers not running/],

@@ -31,7 +31,8 @@
 // Deep health (rule deep, dazl-qa#31): the answer is 200 {"ok":true,"checks":{<component>:{"ok":true},...}} when the
 // service can really work. Anything else is told with the component in plain words, built here from the component
 // NAME and its fixed reason word only ("database write failed", "no scan has progressed (2 stuck past the limit)",
-// "provider credential missing", "engine workers not running"); a component this file does not list is counted, not
+// "provider credential missing", "model provider refused the key", "model provider account is out of credit",
+// "engine workers not running"); a component this file does not list is counted, not
 // quoted. The alert says which kind it is, never "DOWN" (the plain health checks above say that):
 //   RED          a component failed, or the answer is not ok
 //   SLOW         no answer within --timeout-ms, or the only failing components ran out of their own time: not
@@ -85,7 +86,7 @@ if (printChecks) { console.log(JSON.stringify(checks)); process.exit(0) }
 const DEEP = {
   db_write: { '': 'database write failed', timeout: 'database write timed out', mismatch: 'database write did not read back' },
   scan_progress: { '': 'scan progress check failed', timeout: 'scan progress check timed out', stuck: 'no scan has progressed' },
-  provider_credential: { '': 'provider credential check failed', timeout: 'provider credential check timed out', missing: 'provider credential missing' },
+  provider_credential: { '': 'provider credential check failed', timeout: 'provider credential check timed out', missing: 'provider credential missing', refused: 'model provider refused the key', out_of_credit: 'model provider account is out of credit' },
   database: { '': 'engine database write failed', busy: 'engine check still under way' },
   credential: { '': 'engine search credential missing' },
   workers: { '': 'engine workers not running' },

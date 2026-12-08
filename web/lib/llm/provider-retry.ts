@@ -19,6 +19,8 @@
 // Money: this makes no reservation and settles nothing. The caller reserves once before the first send and settles once after
 // the last answer, exactly as before; a refused attempt costs nothing, so the one reservation covers whichever attempt is
 // answered. A request the spending ceiling would refuse is refused before this is reached.
+import { noteModelOutcome } from '../ops/model-credential.ts'
+import { readProviderOutcome } from './provider-outcome.ts'
 export interface ProviderRetryOptions {
   /** Waits `ms`, ending early (without throwing) when the signal aborts. Tests pass their own so nothing sleeps. */
   wait?: (ms: number, signal?: AbortSignal | null) => Promise<void>
@@ -142,10 +144,20 @@ export async function sendWithProviderRetry(send: () => Promise<Response>, signa
  * or none, not a `Request` object or a stream) is retried. Without `inner`, the global `fetch` is used, looked up at call time.
  */
 export function retryingProviderFetch(inner: typeof fetch | undefined, options: ProviderRetryOptions = {}): typeof fetch {
-  return ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+  return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const f = inner ?? globalThis.fetch
     const repeatable = !(typeof Request !== 'undefined' && input instanceof Request) && (init?.body == null || typeof init.body === 'string')
-    if (!repeatable) return f(input, init)
-    return sendWithProviderRetry(() => f(input, init), init?.signal, options)
+    const res = await (repeatable ? sendWithProviderRetry(() => f(input, init), init?.signal, options) : f(input, init))
+    // What the provider said about the key, for the deep health check (lib/ops/model-credential.ts). The vendor client reads a refused
+    // answer's body itself, so the one classifier (lib/llm/provider-outcome.ts) is given a copy; a 2xx is not read. A 429 says nothing
+    // about the key and its copy was already read above. Never throws; the record is kept in memory, never waiting on the store.
+    if (res.status !== 429) {
+      let path = ''
+      try { path = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).pathname } catch { /* not an address: treated as a paid request */ }
+      let seen: Response | null = res
+      if (!res.ok) { try { seen = res.clone() } catch { seen = null } }
+      if (seen) noteModelOutcome(await readProviderOutcome(seen), { refusalsOnly: path.endsWith('/count_tokens') })
+    }
+    return res
   }) as typeof fetch
 }

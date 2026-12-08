@@ -1,82 +1,67 @@
-// GetFoolish/dazl-qa#48: the ONE rule for "the model provider refused this request before it ran anything".
+// GetFoolish/dazl-qa#48: the ONE rule for "the model provider refused this request before it ran anything", used by every
+// place that settles a model call's reservation and by the failure log.
 //
 // Why it exists: on 2026-12-08 the provider account was out of credit and answered every request with an immediate
 // HTTP 400. The discovery step treated every failed answer as "maybe billed", so a call that certainly did nothing was
 // held at its full reserve against the customer's free allowance, for good.
 //
-// What proves a request did not run. All of these, together:
-//   1. an HTTP status, i.e. the provider answered INSTEAD of opening a response. A failure with no status (a timeout
-//      after the request left, a dropped connection, an abort, an `error` event after the stream opened) proves nothing;
-//   2. the provider's own error envelope: { type: 'error', error: { type, message }, request_id }, with no `usage` and
-//      no `content`, and its request id present in the `request-id` header and equal to the one in the body. A bare
-//      status from a proxy or a load balancer is not the provider's answer;
-//   3. a status and error type that the provider documents as a refusal of the request, as a pair:
-//        400 invalid_request_error   the request was not accepted (this is also how "credit balance is too low" arrives)
-//        400 billing_error, 402 billing_error   a billing refusal
-//        401 authentication_error, 403 permission_error   the key was refused
-//        404 not_found_error         the model or path does not exist
-//        413 request_too_large       the body was over the size limit
-//        422 invalid_request_error   the request could not be processed as written
-//        429 rate_limit_error        only under the stricter rule that already decides whether a request is sent again
-//                                    (lib/llm/provider-retry.ts isProvenRateLimitRefusal)
-//      Sources: https://docs.anthropic.com/en/api/errors ("HTTP errors", "Error shapes") and the vendor SDK in
-//      node_modules (@anthropic-ai/sdk resources/shared.d.ts ErrorType; core/error.js; core/streaming.js throws an
-//      in-stream `error` event with status undefined).
-// Anything else is 'unknown' and keeps the cautious rule: 408, 409, every 5xx (500 api_error, 504 timeout_error,
-// 529 overloaded_error), a status whose type does not match, an unreadable body.
+// The reading of a provider's answer is NOT here: it is lib/llm/provider-outcome.ts (one body read, one table of
+// classes, shared with deep health). This file only says what those classes mean for a reservation:
+//   key_rejected, out_of_credit, request_rejected   the provider's own error envelope refused the request (401 / 403;
+//       402, a billing error type or its "credit balance is too low" sentence; 400 / 404 / 413 / 422): nothing ran, so
+//       the reservation settles at $0 and the free search is given back;
+//   rate_limited   as a 429 was already handled: released only when the stricter proof that decides whether a request
+//       is sent again holds (lib/llm/provider-retry.ts isProvenRateLimitRefusal), else uncertain;
+//   overloaded, uncertain   a 5xx, 408, a timeout or dropped connection, a status with no provider envelope (a proxy's
+//       page), an error after the stream opened: it may have run. The cautious rule stands.
 //
-// What it returns: whether the request ran ('no' or 'unknown'), the HTTP status, and the error type as one of a fixed
-// list of words. Never the provider's message, a header, a key or anything the customer wrote: the result is safe to log.
+// Where the outcome comes from:
+//   - dazl's own transports read the body once and attach it to the error they throw (`outcome` on ProviderError,
+//     lib/llm/provider.ts, and on ClaudeSearchError, lib/llm/claude-web-search.ts);
+//   - the vendor client (lib/discover: the discovery search, its people lookups and evidence judge) reads its own error
+//     body, so its errors carry no `outcome`. They carry the HTTP status, the parsed body (`error`) and the answer's
+//     headers (@anthropic-ai/sdk core/error.js); an `error` event after the stream opened has status undefined
+//     (core/streaming.js). The same table is applied to those fields here. No body is read in this file.
+// What it returns is safe to log: the status and the error type word. Never the provider's message.
+import { classifyProviderAnswer, UNCERTAIN_OUTCOME, type ProviderOutcome } from './provider-outcome.ts'
 import { isProvenRateLimitRefusal } from './provider-retry.ts'
 
 export interface ProviderAnswer { ran: 'no' | 'unknown'; status: number | null; errorType: string | null }
 
-const REFUSAL_TYPES: Readonly<Record<number, readonly string[]>> = {
-  400: ['invalid_request_error', 'billing_error'],
-  401: ['authentication_error'],
-  402: ['billing_error'],
-  403: ['permission_error'],
-  404: ['not_found_error'],
-  413: ['request_too_large'],
-  422: ['invalid_request_error'],
-}
-// Every type word the provider documents. One outside the list is reported as 'other', so no free text is ever echoed.
-const KNOWN_TYPES: ReadonlySet<string> = new Set(['invalid_request_error', 'authentication_error', 'billing_error', 'permission_error', 'not_found_error',
-  'request_too_large', 'rate_limit_error', 'timeout_error', 'api_error', 'overloaded_error', 'conflict_error'])
-const REQUEST_ID = /^req_[a-zA-Z0-9]+$/
+// The classes that prove nothing ran.
+export const ranNothing = (o: ProviderOutcome | null | undefined): boolean =>
+  !!o && (o.class === 'key_rejected' || o.class === 'out_of_credit' || o.class === 'request_rejected')
+
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {})
+const word = (v: unknown): string | null => (typeof v === 'string' && /^[a-z][a-z0-9_]{0,39}$/.test(v) ? v : null)
+const isOutcome = (v: unknown): v is ProviderOutcome => { const o = record(v); return typeof o.status === 'number' && typeof o.class === 'string' && (o.errorType === null || typeof o.errorType === 'string') }
 
-// `status`: the HTTP status of the answer (null when there was none). `body`: the parsed error body. `requestIdHeader`:
-// the answer's `request-id` header.
-export function classifyProviderAnswer(status: number | null | undefined, body: unknown, requestIdHeader: string | null | undefined): ProviderAnswer {
-  const code = typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? status : null
-  const root = record(body), err = record(root.error)
-  const rawType = typeof err.type === 'string' ? err.type : null
-  const errorType = rawType === null ? null : KNOWN_TYPES.has(rawType) ? rawType : 'other'
-  const unknown: ProviderAnswer = { ran: 'unknown', status: code, errorType }
-  if (code === null) return unknown
-  const header = typeof requestIdHeader === 'string' ? requestIdHeader : null
-  if (code === 429) return isProvenRateLimitRefusal(body, header) ? { ran: 'no', status: code, errorType } : unknown
-  const types = Object.prototype.hasOwnProperty.call(REFUSAL_TYPES, code) ? REFUSAL_TYPES[code] : null
-  if (!types || rawType === null || !types.includes(rawType)) return unknown
-  if (root.type !== 'error' || typeof err.message !== 'string' || !err.message || 'usage' in root || 'content' in root) return unknown
-  if (!header || !REQUEST_ID.test(header) || root.request_id !== header) return unknown
-  return { ran: 'no', status: code, errorType }
+// The outcome of a failed provider call, from the error it threw (see "Where the outcome comes from").
+export function outcomeOfFailure(e: unknown): ProviderOutcome {
+  const o = record(e)
+  if (isOutcome(o.outcome)) return o.outcome
+  const status = typeof o.status === 'number' && Number.isInteger(o.status) && o.status >= 100 && o.status <= 599 ? o.status : null
+  if (status === null) return UNCERTAIN_OUTCOME
+  // The vendor client's error: `error` is the parsed body. Only the provider's own envelope (an `error` object that names its type)
+  // counts; anything else is a bare status, which is uncertain for a 4xx exactly as in readProviderOutcome.
+  const env = record(record(o.error).error)
+  const type = word(env.type)
+  if (typeof env.type !== 'string') return { status, errorType: null, class: status === 529 || status === 503 ? 'overloaded' : 'uncertain' }
+  return { status, errorType: type, class: classifyProviderAnswer(status, type, typeof env.message === 'string' ? env.message : null) }
 }
 
-// The same rule for an error a provider call threw. The vendor SDK's error carries the HTTP status, the parsed body
-// (`error`) and the answer's headers; an error without them (dazl's own ProviderError, a network failure) is 'unknown'.
+// Did the failed call run? 'no' only on the proof above; the status and type word are returned either way, for the log.
 export function classifyProviderFailure(e: unknown): ProviderAnswer {
-  const o = record(e)
-  // dazl's own ProviderError (lib/llm/provider.ts post) already holds the answer it classified from the response
-  const own = record(o.providerAnswer)
-  if ((own.ran === 'no' || own.ran === 'unknown') && (own.status === null || typeof own.status === 'number') && (own.errorType === null || typeof own.errorType === 'string')) {
-    return { ran: own.ran, status: own.status as number | null, errorType: own.errorType === null ? null : KNOWN_TYPES.has(own.errorType as string) ? own.errorType as string : 'other' }
+  const outcome = outcomeOfFailure(e)
+  const answer = { status: outcome.status >= 100 ? outcome.status : null, errorType: outcome.errorType }
+  if (ranNothing(outcome)) return { ran: 'no', ...answer }
+  if (outcome.class === 'rate_limited') {
+    const o = record(e)
+    let header: string | null = null
+    try { const h = o.headers as { get?: (name: string) => string | null } | undefined; header = typeof h?.get === 'function' ? h.get('request-id') : null } catch { header = null }
+    if (isProvenRateLimitRefusal(o.error, header)) return { ran: 'no', ...answer }
   }
-  const status = typeof o.status === 'number' ? o.status : null
-  let header: string | null = null
-  try { const h = o.headers as { get?: (name: string) => string | null } | undefined; header = typeof h?.get === 'function' ? h.get('request-id') : null } catch { header = null }
-  return classifyProviderAnswer(status, o.error, header)
+  return { ran: 'unknown', ...answer }
 }
 
 // How a scan ended by a proven refusal is named (the codes the scan pages already know).

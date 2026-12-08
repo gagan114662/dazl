@@ -116,6 +116,8 @@ const RED: ['app' | 'engine', Json, string][] = [
   ['app', red(appGreen(), 'db_write', { reason: 'mismatch' }), 'RED: database write did not read back'],
   ['app', red(appGreen(), 'scan_progress', { reason: 'stuck', stuck: 2 }), 'RED: no scan has progressed (2 stuck past the limit)'],
   ['app', red(appGreen(), 'provider_credential', { reason: 'missing' }), 'RED: provider credential missing'],
+  ['app', red(appGreen(), 'provider_credential', { reason: 'refused', detail: `refused ${LEAK}` }), 'RED: model provider refused the key'],
+  ['app', red(appGreen(), 'provider_credential', { reason: 'out_of_credit', detail: `credit ${LEAK}` }), 'RED: model provider account is out of credit'],
   ['app', red(red(appGreen(), 'db_write', { reason: 'error' }), `x ${LEAK}`, { reason: LEAK }), 'RED: database write failed, 1 unlisted check failed'],
   ['engine', red(engineGreen(), 'database', { why: `OperationalError ${LEAK}` }), 'RED: engine database write failed'],
   ['engine', red(engineGreen(), 'credential', { why: LEAK }), 'RED: engine search credential missing'],

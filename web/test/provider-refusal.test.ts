@@ -1,79 +1,75 @@
 // GetFoolish/dazl-qa#48: a provider answer that proves nothing ran must not be held as billed.
-// The one rule (lib/llm/provider-refusal.ts): an HTTP answer the provider gave BEFORE any generation, in its own error
-// envelope with its request id, with the documented status + error type pair. Everything else stays uncertain.
-// Shapes: the vendor SDK in node_modules (@anthropic-ai/sdk core/error.js APIError: status, error (the body), headers; a
-// mid-stream `error` event is thrown with status undefined, core/streaming.js) and resources/shared.d.ts ErrorType.
+// The reading of an answer is lib/llm/provider-outcome.ts (shared with deep health, tested in provider-outcome.test.ts).
+// This tests what lib/llm/provider-refusal.ts adds: which classes release a reservation, and the same table applied to
+// the vendor client's errors, which read their own body and so carry no `outcome`.
+// Shapes: the vendor SDK in node_modules (@anthropic-ai/sdk core/error.js APIError: status, error (the parsed body),
+// headers; a mid-stream `error` event is thrown with status undefined, core/streaming.js).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import Anthropic from '@anthropic-ai/sdk'
-import { classifyProviderAnswer, classifyProviderFailure, refusalScanCode } from '../lib/llm/provider-refusal.ts'
+import { classifyProviderFailure, outcomeOfFailure, ranNothing, refusalScanCode } from '../lib/llm/provider-refusal.ts'
 import { ProviderError } from '../lib/llm/provider.ts'
+import { UNCERTAIN_OUTCOME, type OutcomeClass } from '../lib/llm/provider-outcome.ts'
 
 const REQ = 'req_011CSHoEeqs5C35K2UUqR7Fy'
+const headers = () => new Headers({ 'request-id': REQ })
 const envelope = (type: string, message = 'x') => ({ type: 'error', error: { type, message }, request_id: REQ })
 // The provider's wording for an account out of credit, as it answered production on 2026-12-08 (HTTP 400).
 const CREDIT = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'
+const sdk = (status: number, type: string, message = 'x') => Anthropic.APIError.generate(status, envelope(type, message), message, headers())
 
-test('#48 the documented pre-generation refusals prove the request did not run', () => {
-  for (const [status, type] of [
-    [400, 'invalid_request_error'], [400, 'billing_error'], [402, 'billing_error'], [404, 'not_found_error'], [413, 'request_too_large'],
-    [422, 'invalid_request_error'], [401, 'authentication_error'], [403, 'permission_error'],
+test('#48 the classes that prove nothing ran, and the ones that do not', () => {
+  const is = (c: OutcomeClass) => ranNothing({ status: 400, errorType: null, class: c })
+  assert.deepEqual((['key_rejected', 'out_of_credit', 'request_rejected'] as const).map(is), [true, true, true])
+  assert.deepEqual((['ok', 'rate_limited', 'overloaded', 'uncertain'] as const).map(is), [false, false, false, false])
+  assert.equal(ranNothing(null), false); assert.equal(ranNothing(undefined), false); assert.equal(ranNothing(UNCERTAIN_OUTCOME), false)
+})
+
+test('#48 the vendor client\'s error for a refusal classifies as not run; its message is never returned', () => {
+  const credit = classifyProviderFailure(sdk(400, 'invalid_request_error', CREDIT))
+  assert.deepEqual(credit, { ran: 'no', status: 400, errorType: 'invalid_request_error' })
+  assert.equal(outcomeOfFailure(sdk(400, 'invalid_request_error', CREDIT)).class, 'out_of_credit', 'the provider\'s own sentence, with a 400')
+  assert.ok(!JSON.stringify(credit).includes('credit'), 'only the status and the error type word')
+  for (const [status, type, cls] of [
+    [400, 'invalid_request_error', 'request_rejected'], [402, 'billing_error', 'out_of_credit'], [404, 'not_found_error', 'request_rejected'],
+    [413, 'request_too_large', 'request_rejected'], [422, 'invalid_request_error', 'request_rejected'],
+    [401, 'authentication_error', 'key_rejected'], [403, 'permission_error', 'key_rejected'],
   ] as const) {
-    assert.deepEqual(classifyProviderAnswer(status, envelope(type, CREDIT), REQ), { ran: 'no', status, errorType: type }, `${status} ${type}`)
+    assert.equal(outcomeOfFailure(sdk(status, type)).class, cls, `${status} ${type}`)
+    assert.deepEqual(classifyProviderFailure(sdk(status, type)), { ran: 'no', status, errorType: type }, `${status} ${type}`)
   }
 })
 
-test('#48 a 429 is proven only by the existing rate-limit rule', () => {
-  assert.equal(classifyProviderAnswer(429, envelope('rate_limit_error'), REQ).ran, 'no')
-  assert.equal(classifyProviderAnswer(429, { ...envelope('rate_limit_error'), usage: {} }, REQ).ran, 'unknown')
-})
-
-test('#48 everything else stays uncertain', () => {
-  const unknown = (status: number | null, body: unknown, header: string | null, why: string) => assert.equal(classifyProviderAnswer(status, body, header).ran, 'unknown', why)
-  unknown(500, envelope('api_error'), REQ, '5xx')
-  unknown(529, envelope('overloaded_error'), REQ, 'overloaded')
-  unknown(504, envelope('timeout_error'), REQ, 'gateway timeout')
-  unknown(408, envelope('invalid_request_error'), REQ, 'an undocumented status')
-  unknown(409, envelope('conflict_error'), REQ, 'conflict is not in the list')
-  unknown(400, envelope('api_error'), REQ, 'the type does not match the status')
-  unknown(402, envelope('invalid_request_error'), REQ, 'the type does not match the status')
-  unknown(400, '<html>Bad Request</html>', REQ, 'a proxy page, not the provider envelope')
-  unknown(400, { error: { type: 'invalid_request_error', message: 'x' } }, REQ, 'no envelope type')
-  unknown(400, envelope('invalid_request_error'), null, 'no request id header')
-  unknown(400, envelope('invalid_request_error'), 'req_other', 'request id mismatch')
-  unknown(400, { ...envelope('invalid_request_error'), content: [] }, REQ, 'an answer carrying content')
-  unknown(400, { ...envelope('invalid_request_error'), usage: { input_tokens: 1 } }, REQ, 'an answer carrying usage')
-  unknown(null, envelope('invalid_request_error'), REQ, 'no HTTP status: an in-stream error')
-  unknown(200, envelope('invalid_request_error'), REQ, 'a 2xx is never a refusal')
-})
-
-test('#48 the SDK error for a 400 credit refusal classifies as not run; its message is never returned', () => {
-  const headers = new Headers({ 'request-id': REQ })
-  const e = Anthropic.APIError.generate(400, envelope('invalid_request_error', CREDIT), CREDIT, headers)
-  const c = classifyProviderFailure(e)
-  assert.deepEqual(c, { ran: 'no', status: 400, errorType: 'invalid_request_error' })
-  assert.ok(!JSON.stringify(c).includes('credit'), 'only the status and the fixed error type')
-})
-
-test('#48 SDK errors that prove nothing: timeout, dropped connection, abort, 5xx, an error event mid-stream', () => {
-  const headers = new Headers({ 'request-id': REQ })
+test('#48 vendor client errors that prove nothing: timeout, dropped connection, abort, 5xx, an error event mid-stream, a bare status', () => {
   for (const e of [
     new Anthropic.APIConnectionTimeoutError(), new Anthropic.APIConnectionError({ message: 'socket hang up' }), new Anthropic.APIUserAbortError(),
-    Anthropic.APIError.generate(500, envelope('api_error'), 'x', headers), Anthropic.APIError.generate(529, envelope('overloaded_error'), 'x', headers),
+    sdk(500, 'api_error'), sdk(529, 'overloaded_error'), sdk(504, 'timeout_error'), sdk(408, 'invalid_request_error'), sdk(409, 'conflict_error'),
     // core/streaming.js: an `error` event after the stream opened carries no status
-    new Anthropic.APIError(undefined, envelope('invalid_request_error'), undefined, headers),
+    new Anthropic.APIError(undefined, envelope('invalid_request_error'), undefined, headers()),
+    // a 4xx that is not the provider's envelope: a proxy's page, an empty body, an error object that names no type
+    Anthropic.APIError.generate(400, '<html>Bad Request</html>' as never, 'x', headers()), Anthropic.APIError.generate(400, undefined, 'x', headers()),
+    Anthropic.APIError.generate(400, { error: { message: 'x' } }, 'x', headers()),
     new Error('boom'), null, 'text',
   ]) assert.equal(classifyProviderFailure(e).ran, 'unknown', String(e))
-  assert.deepEqual(classifyProviderFailure(Anthropic.APIError.generate(529, envelope('overloaded_error'), 'x', headers)), { ran: 'unknown', status: 529, errorType: 'overloaded_error' })
+  assert.deepEqual(classifyProviderFailure(sdk(529, 'overloaded_error')), { ran: 'unknown', status: 529, errorType: 'overloaded_error' })
+  assert.deepEqual(classifyProviderFailure(new Anthropic.APIConnectionTimeoutError()), { ran: 'unknown', status: null, errorType: null })
 })
 
-test('#48 an error type outside the documented list is never echoed', () => {
-  assert.deepEqual(classifyProviderAnswer(400, envelope('customer text here'), REQ), { ran: 'unknown', status: 400, errorType: 'other' })
-  assert.deepEqual(classifyProviderAnswer(700, null, null), { ran: 'unknown', status: null, errorType: null })
+test('#48 a 429 is released only under the existing rate-limit proof', () => {
+  assert.equal(classifyProviderFailure(sdk(429, 'rate_limit_error')).ran, 'no', 'the envelope with its request id in header and body')
+  assert.equal(classifyProviderFailure(Anthropic.APIError.generate(429, envelope('rate_limit_error'), 'x', new Headers())).ran, 'unknown', 'no request id header')
+  assert.equal(classifyProviderFailure(Anthropic.APIError.generate(429, { ...envelope('rate_limit_error'), usage: {} }, 'x', headers())).ran, 'unknown', 'an answer carrying usage')
 })
 
-test('#48 a bare ProviderError carries a status and no envelope: it proves nothing here', () => {
+test('#48 an error type that is not a plain word is never echoed', () => {
+  assert.deepEqual(classifyProviderFailure(sdk(400, 'Customer Text Here')), { ran: 'no', status: 400, errorType: null })
+})
+
+test('#48 dazl\'s own errors carry the outcome their transport read; one without it proves nothing', () => {
+  const read = new ProviderError('retry', 'provider_402', 'rejected', 402, { status: 402, errorType: 'billing_error', class: 'out_of_credit' })
+  assert.deepEqual(classifyProviderFailure(read), { ran: 'no', status: 402, errorType: 'billing_error' })
   assert.deepEqual(classifyProviderFailure(new ProviderError('retry', 'provider_400', 'rejected', 400)), { ran: 'unknown', status: 400, errorType: null })
+  assert.deepEqual(classifyProviderFailure(new ProviderError('retry', 'network_or_timeout', 'uncertain', undefined, UNCERTAIN_OUTCOME)), { ran: 'unknown', status: null, errorType: null })
 })
 
 test('#48 the scan code for a proven refusal', () => {

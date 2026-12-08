@@ -14,6 +14,7 @@ import { SpendRefused } from '../lib/llm/spend-guard.ts'
 import { polishDraft, polishDraftWithWords } from '../lib/outreach/draft-llm.ts'
 import { migrateMemory, saveMemory } from '../lib/memory.ts'
 import { anthropicProvider, openaiProvider, type Provider } from '../lib/llm/provider.ts'
+import { modelKeyOwner } from '../lib/ops/model-credential.ts'
 
 const master = randomBytes(32)
 const KEY = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
@@ -240,10 +241,12 @@ test('#1934 explicit rewrite uses the platform Anthropic key when the workspace 
   })
   const id = createDraft(db, 'A', 'l1', 'Dazl')
   const seen: string[] = []
+  const owners: (string | null)[] = []
   const provider: Provider = {
     research: async () => ({ text: '', citedUrls: [] }),
     completeDetailed: async key => {
       seen.push(key)
+      owners.push(modelKeyOwner())
       return { text: 'Subject: Helping new sales hires\n\nCould we talk about ramping your new sales hires?', model: 'claude-fixture', request_id: 'msg_1934', usage: { input_tokens: 10, output_tokens: 20 } }
     },
   }
@@ -255,6 +258,8 @@ test('#1934 explicit rewrite uses the platform Anthropic key when the workspace 
   saveKey(db, 'A', 'anthropic', KEY, master)
   assert.equal((await polishDraft(db, 'A', id, 'Dazl', { master, providers: { anthropic: provider } })).rewritten, true)
   assert.deepEqual(seen, [platformKey, KEY])
+  // dazl-qa#31/#32: whose key each call used, for the deep health check: the operator's is the app's own, the saved one the customer's
+  assert.deepEqual(owners, ['platform', 'customer'])
   assert.deepEqual(db.prepare('SELECT purpose FROM outreach_llm_usage ORDER BY id').all(),
     [{ purpose: 'polish_platform' }, { purpose: 'polish' }])
 })

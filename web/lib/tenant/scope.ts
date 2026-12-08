@@ -19,7 +19,7 @@ export const NOT_DIRECT: Record<string, { via: [string, string] } | { global: st
   watch_seen: { via: ['watch_id', 'watches'] },
   stripe_events: { global: 'Stripe event ids for dedupe; the tenant comes from the event payload' },
   lifecycle_events: { global: "conversion events keyed by verified account email (kind|email, #417): conversion is account-level and deliberately stops that address's queued acquisition work across tenants; account_tenant is attribution only" },
-  work_queue_meta: { global: "queue counters (claim-token sequence) and the deep health check's one probe row ('health:deep'), no tenant data" },
+  work_queue_meta: { global: "queue counters (claim-token sequence), the deep health check's one probe row ('health:deep') and what the model provider last answered per key owner ('model:<owner>:...', lib/ops/model-credential.ts: counts, a class number and a time), no tenant data" },
   tenant_tombstones: { global: 'deleted tenants: id, when, state and what was retained (lib/tenant/lifecycle.ts); kept so a restored backup re-applies the deletion' },
   tenant_tombstone_keys: { global: 'ids of deleted parent rows (scan jobs, leads, batches, monitors, watches) so a late child write is refused' },
   scheduler_runs: { global: 'one row per scheduler tick: times, status, lease generation and tenant counts; per-tenant progress is scheduler_progress (tenant_id)' },
