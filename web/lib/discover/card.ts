@@ -3,7 +3,7 @@ import { isPersonName } from '../people/job-title-name.ts'
 import { deliverabilityBlocked } from '../outreach/contact-route.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
-import { hasDiscoveryEventDate } from './timing.ts'
+import { discoverTimingDay, hasDiscoveryEventDate, sourcePublishedDay } from './timing.ts'
 import { REASON_MAX_AGE_DAYS_DEFAULT, reasonLimitDays, reasonStaleHold } from './reason-dates.ts'
 // What a lead from the Claude discovery lane says about itself on its card: how sure dazl is, and plainly what is missing
 // (launch brief, Step 3: a missing date, person or website lowers confidence and is said; it never hides the lead).
@@ -18,7 +18,9 @@ export function discoverConfidence(l: Pick<DiscoverCardLead, 'confidence'>): 'hi
 }
 export function discoverMissing(l: DiscoverCardLead): string[] {
   const missing: string[] = []
-  if (!l.event_date) missing.push('a date for the signal')
+  const published = l.event_date ? null : sourcePublishedDay(l.timing_note)
+  if (published) missing.push(`the day of the event itself (the source was published ${published})`)
+  else if (!l.event_date) missing.push('a date for the signal')
   else if (l.date_status !== 'verified') missing.push(l.timing_note ? 'a date printed on the page (the date shown is when the page was published)' : 'the date confirmed on the page')
   if (!namesPerson(l)) missing.push('a named person')
   if (!discoverSite(l.company_domain)) missing.push('the company website')
@@ -159,13 +161,18 @@ export function discoverProofHold(l: ProofLead, now: Date = new Date()): string 
   if (l.review_reason === 'source_review_required' && eventDayVerified(l, { now })) {
     return 'The signal date is verified, but the rest of the proof still needs checking. Open the cited source under Needs your review.'
   }
+  // GetFoolish/dazl-qa#41: the source prints the day it was published and nothing gives the day of the event. Said as exactly that.
+  const published = l.event_date ? null : sourcePublishedDay(l.timing_note)
+  if (l.review_reason === 'source_review_required' && published) return `The source was published on ${published}. The page does not give the day of the event itself, so check the timing in the source under Needs your review.`
   if (l.review_reason === CONDITION_CONTRADICTED) return 'The evidence appears to contradict a condition in your request. Check the source under Needs your review first.'
   if (l.review_reason) return 'dazl could not confirm this lead\'s proof page. Check the source under Needs your review first.'
   // a date the proof check found and dropped as too old or as a future date is said as that, never as a page with no date
-  if (!l.event_date) return reasonStaleHold(l.timing_note) ?? 'The signal has no date, so its timing is unknown. Open the proof to check it.'
-  if (!hasDiscoveryEventDate(l)) return 'The event date is unconfirmed. Research only.'
+  // With no event date, a lead the person confirmed after checking a source that prints its publication day is timed by that day.
+  const day = discoverTimingDay(l)
+  if (!l.event_date && !day) return reasonStaleHold(l.timing_note) ?? 'The signal has no date, so its timing is unknown. Open the proof to check it.'
+  if (l.event_date && !hasDiscoveryEventDate(l)) return 'The event date is unconfirmed. Research only.'
   const limit = reasonLimitDays(l.reason_max_age_days)
-  if (signalStale(l.event_date, now, limit)) return `The signal is more than ${limit === REASON_MAX_AGE_DAYS_DEFAULT ? 'a year' : `${limit} days`} old. It stays here as background; it is not a reason to write now.`
+  if (signalStale(day, now, limit)) return `The signal is more than ${limit === REASON_MAX_AGE_DAYS_DEFAULT ? 'a year' : `${limit} days`} old. It stays here as background; it is not a reason to write now.`
   if (l.fit === 0 && l.intent === null) return 'Graded as not a fit for your profile.'
   return null
 }

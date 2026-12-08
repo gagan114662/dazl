@@ -15,17 +15,21 @@ import { first5Of } from '../lib/scan/first5.ts'
 import { composePlayRunMail } from '../lib/play-mail.ts'
 import { providerIssueText } from '../lib/scan/provider-issue-text.ts'
 import { runStatusOf } from '../lib/run-status.ts'
+import { sourceName } from '../lib/source-progress-copy.ts'
 
 // The pattern from the issue, written independently of the code under test: a kind:name step id, a claude_ engine name, a provider's name.
-const LEAK = /\b[a-z_]+:[a-z_]+|claude_|tinyfish/i
+const LEAK = /\b[a-z][a-z0-9_]*:[a-z][a-z0-9_-]*|[a-z0-9]_[a-z0-9]|claude_|tinyfish|sec-edgar/i
 const clean = (text: string | null | undefined, where: string) => {
   if (text == null) return
-  assert.doesNotMatch(text, LEAK, `${where}: ${text}`)
+  assert.doesNotMatch(text.replace(/https?:\/\/\S+/g, ''), LEAK, `${where}: ${text}`)   // a link's own address is not a sentence
   assert.doesNotMatch(text, INTERNAL_IDENTIFIER, `${where}: ${text}`)
 }
 const src = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
 
-const RAW_SOURCES = ['search:claude_discover', 'search:tinyfish', 'search:tinyfish (2 of 3 search attempts failed)', 'search:news', 'adapter:jobboards (3 of 4 requests failed)', 'adapter:careers', 'search:brand_new_engine', 'adapter:some_new_board (rate-limited by the provider, asked to slow down)', 'enrich:apollo']
+// ids this code has never seen: kinds the review of PR #2190 found passing a fixed list, and one invented here on every run
+const INVENTED = `q${Math.random().toString(36).slice(2, 8).replace(/[0-9]/g, 'x')}:z${Math.random().toString(36).slice(2, 8).replace(/[0-9]/g, 'y')}_new`
+const UNSEEN = ['ats:lever (timeout)', 'signals:sec-edgar', 'ats:greenhouse', 'zzz:never_seen_kind', INVENTED]
+const RAW_SOURCES = [...UNSEEN, 'search:claude_discover', 'search:tinyfish', 'search:tinyfish (2 of 3 search attempts failed)', 'search:news', 'adapter:jobboards (3 of 4 requests failed)', 'adapter:careers', 'search:brand_new_engine', 'adapter:some_new_board (rate-limited by the provider, asked to slow down)', 'enrich:apollo']
 const WALK_PARTIAL = 'search:claude_discover (the spending limit left no room for a second search)'
 
 test('the walk\'s notice: the run\'s own report, through the outcome, to the words above the results', () => {
@@ -98,4 +102,18 @@ test('customerText: ids become words, a new id is said by its kind and never ech
     assert.equal(customerText(s), s)
   const once = customerText(`Failed - ${RAW_SOURCES.join(', ')} had an error`)
   clean(once, 'all raw sources'); assert.equal(customerText(once), once, 'idempotent')
+})
+
+test('review of PR #2190: an id of a kind this code has never seen is not shown, in a sentence or on a progress row', () => {
+  const o = scanOutcome({ id: 'j', status: 'failed', error: 'source_error', candidates: 0, verified: 0, needs_review: 0, dropped: 0, lead_count: 0, failed_sources: ['ats:lever (timeout)', 'signals:sec-edgar', INVENTED] } as ScanRecord)
+  assert.equal(o.label, 'Failed - A job board (timeout), A public record source, A step of the search had an error')
+  for (const id of UNSEEN) { clean(customerText(`Failed - ${id} had an error`), id); clean(customerSource(id.split(' ')[0]), id); clean(sourceName(id.split(' ')[0]), `progress row ${id}`) }
+  assert.equal(sourceName('search:claude_discover_v2'), 'Web search', 'it used to read "Claude discover v2"')
+  assert.equal(sourceName('adapter:jobboards'), 'Job postings')
+  assert.equal(customerText('stopped: accounting_uncertain after sec-edgar'), 'stopped: accounting uncertain after a public record source')
+  // the progress list prints its note through the same function, and the first-run rows name sources with sourceName
+  assert.match(src('app/app/leads/source-progress.tsx'), /customerText\(p\.note\)/)
+  assert.doesNotMatch(src('app/app/leads/source-progress.tsx'), /\[counts, p\.note\]/)
+  assert.match(src('app/app/first-run.tsx'), /\{sourceName\(x\.source\)\}/)
+  assert.match(src('lib/source-progress-copy.ts'), /sourceName = \(source: string\): string => customerSource\(source\)/)
 })

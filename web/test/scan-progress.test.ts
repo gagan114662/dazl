@@ -695,7 +695,8 @@ test('REGRESSION (#352 review): a rate-limited news source is FAILED at the cons
   assert.deepEqual(oi.partial_sources, [])
   const o = outcomeOf(rows)
   assert.equal(o.kind, 'failed', 'a throttled source with zero evidence is not a zero-match')
-  assert.match(o.label, /fallback:news/)
+  assert.match(o.label, /^Failed - News articles /)   // the source by its name; its id (fallback:news) stays in the recorded data above
+  assert.doesNotMatch(o.label, /fallback:news/)
   assert.doesNotMatch(o.label + (o.detail ?? ''), /sources returned nothing|none of them failed/)
 })
 

@@ -1,6 +1,7 @@
 // Display decisions for the leads list, kept in lib so the copy is unit-testable.
 import { listQual, type ListQual } from '../run-status.ts'
 import { heldState } from '../lead-state.ts'
+import { sourcePublishedDay } from '../discover/timing.ts'
 
 // The empty-list line. A finished scan can have zero visible leads while lower-fit
 // leads sit behind the "show lower-fit leads" toggle - say that instead of claiming
@@ -9,7 +10,7 @@ import { heldState } from '../lead-state.ts'
 // "No leads passed verification" would contradict the scan's own "N source-checked" count on the same screen.
 // pastScansWithLeads (#1579): with no scan open, the past scans in the page's own list that saved leads. "No leads yet" beside that list
 // contradicted it (production 145d2eba), so the line points at the list instead.
-export function emptyLeadsMessage(status: string, visibleCount: number, hiddenCount: number, needsReviewCount?: number | null, repeatCount = 0, pastScansWithLeads = 0): string | null {
+export function emptyLeadsMessage(status: string, visibleCount: number, hiddenCount: number, needsReviewCount?: number | null, repeatCount = 0, pastScansWithLeads = 0, researchCount = 0): string | null {
   if (visibleCount > 0) return null
   if (status === 'pending') return 'This scan is queued and has not started yet. Leads appear here after it runs.'
   if (status === 'running') return 'This scan is still running. Leads appear here when it finishes.'
@@ -21,6 +22,9 @@ export function emptyLeadsMessage(status: string, visibleCount: number, hiddenCo
   if (hiddenCount > 0) return `The scan found nothing above your fit bar - ${hiddenCount} lower-fit lead${hiddenCount === 1 ? ' is' : 's are'} hidden below.`
   // An all-review scan shows its cards below - 'no leads' would contradict them.
   if ((needsReviewCount ?? 0) > 0) return `No leads passed verification. ${needsReviewCount} need${needsReviewCount === 1 ? 's' : ''} your review below.`
+  // GetFoolish/dazl-qa#41: the count here is of the leads the page lists under "Needs your review" (the caller passes that list's
+  // length, not the count the scan stored: a lead stored for review that no check can free is listed under "Research only").
+  if (researchCount > 0) return `No leads are ready. ${researchCount} ${researchCount === 1 ? 'is' : 'are'} kept below as research only.`
   return 'The scan finished with no leads.'
 }
 
@@ -76,6 +80,9 @@ export function timingHeadline(t?: { timing: 'proof_backed' | 'unconfirmed'; rea
 }
 
 export function reviewTimingCopy(reason: string, note?: string | null): string {
+  // GetFoolish/dazl-qa#41: a lead held only because its source gives its publication day and not the event's says exactly that
+  const published = sourcePublishedDay(note)
+  if (published) return `The source was published on ${published}. The page does not give the day of the event itself. Read the source and check the timing before you use this lead.`
   return [reason.trim(), note?.trim()].filter((part): part is string => Boolean(part))
     .map(part => /[.!?]$/.test(part) ? part : `${part}.`).join(' ')
 }

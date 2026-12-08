@@ -10,13 +10,18 @@
 //     this reproduces what the walk described: the day alone in a side panel between the section and the author, the same day in an
 //     article:published_time meta tag, the event written with no year.
 // No network (stub fetch), no model, no key, no credits.
+//
+// THE RULE (review of PR #2190): a printed byline date only moves a lead from "no date found" to "source dated, to check" (held for the
+// person's review); it never verifies a date and never makes a lead ready on its own, and it is never stored as the day of the event.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { checkLead } from '../lib/discover/check.ts'
-import { PUBLISHED_LINE_FIELD, publishedLineDay } from '../lib/discover/published-line.ts'
-import { discoveredLead } from '../lib/scan/runner.ts'
-import { discoverProofHold } from '../lib/discover/card.ts'
+import { publishedLineDay } from '../lib/discover/published-line.ts'
+import { discoveredLead, publishedOnly } from '../lib/scan/runner.ts'
+import { discoverProofHold, discoverState, discoverMissing } from '../lib/discover/card.ts'
+import { currentnessHeldFromRow } from '../lib/outreach/currentness.ts'
+import { reviewTimingCopy } from '../lib/scan/leads-view.ts'
 import type { DiscoveredLead, SeenPage } from '../lib/discover/agent.ts'
 
 const NOW = new Date('2026-12-08T16:00:00Z')
@@ -50,122 +55,187 @@ const READER_TEXT = ['Harbourline Restaurant Group prepares to open city centre 
   'Tiller Room, the latest restaurant from Harbourline Restaurant Group, will become its first opening in the city centre when it opens its doors on Monday, November 9.',
   'Led by chef Andras Sheldon, Tiller Room will be located in the Quay Building on Dalton Row, with 60 covers.', 'More from the region', '© 2026 Example Business News. All rights reserved.'].join('\n')
 
-// ---- the two pages from the walk ----
-test('real page: a plain "20 August 2026 by <author>" byline dates the lead (the walk said the page shows no date)', async () => {
-  for (const signal_date of ['2026-08-20', '2026-08-24', null]) {   // whichever day the search claimed: the page's own printed day decides
+// ---- the two pages from the walk: source dated, lead held for review with honest wording, not ready ----
+const NOW_S = Math.floor(NOW.getTime() / 1000)
+// the stored row as the runner writes it for a lead that waits for the person's check
+const asReview = (c: Awaited<ReturnType<typeof checkLead>>) => ({ ...discoveredLead(c, NOW_S), source_kind: 'discover', review_reason: 'source_review_required', human_confirmed_from: null, company_domain: 'luckygyros.co.uk', fit: 4, intent: 4,
+  enrichments: [{ kind: 'person', connector: 'discover', value: 'Michael Jebelli, Founder', source_url: GYROS_URL }, { kind: 'email', connector: 'discover', value: 'michael.jebelli@luckygyros.co.uk', source_url: 'https://luckygyros.co.uk/contact', label: 'published on a public page' }] })
+const PAGE_ROW = { confidence: null, icp: null, query: null, run_budget: null, human_confirmed_at: null }
+
+test('real page (Lucky Gyros): the byline is the day the SOURCE was published; the event date stays unknown; the lead is held for review, not ready', async () => {
+  for (const signal_date of ['2026-08-20', '2026-08-24', null]) {
     const c = await checkLead(gyros({ signal_date }), [], serve({ [GYROS_URL]: GYROS_HTML }), 2_000, NOW)
-    assert.equal(c.proof, 'confirmed')
-    assert.equal(c.quote_on_page, true)
-    assert.equal(c.date, '2026-08-20', `signal_date ${signal_date}`)
-    assert.equal(c.date_source, 'page')
-    assert.equal(c.date_on_page, true)
-    assert.equal(c.date_on_page_field, PUBLISHED_LINE_FIELD)
-    assert.equal(c.reason_age_days, 110)
+    assert.equal(c.proof, 'confirmed'); assert.equal(c.quote_on_page, true)
+    assert.equal(c.source_published, '2026-08-20', `signal_date ${signal_date}`)
+    assert.equal(c.date, null, 'published 20 August for an opening on 24 August: the publication day is not the event date')
+    assert.equal(c.date_on_page, false)
+    assert.equal(publishedOnly(c), true, 'the runner sends it to review')
+    const row = asReview(c)
+    assert.equal(row.event_date, null); assert.equal(row.date_status, 'undated'); assert.equal(row.event_date_proof, null)
+    assert.match(row.timing_note ?? '', /^source_published: the proof page prints 2026-08-20 as the day it was published\. It does not state the day of the event\.$/)
+    assert.equal(discoverState(row as never), 'review')
+    assert.equal(discoverProofHold(row as never, NOW), 'The source was published on 2026-08-20. The page does not give the day of the event itself, so check the timing in the source under Needs your review.')
+    assert.ok(discoverMissing(row as never).includes('the day of the event itself (the source was published 2026-08-20)'))
+    assert.equal(reviewTimingCopy("dazl couldn't confirm the signal on the source page. Review the evidence before using this lead.", row.timing_note), 'The source was published on 2026-08-20. The page does not give the day of the event itself. Read the source and check the timing before you use this lead.')
+    // the draft gate: held until the person has checked the source
+    assert.equal(currentnessHeldFromRow({ ...PAGE_ROW, ...row } as never, NOW, () => false, () => false), true)
   }
 })
 
-test('synthetic page, read by the reader as text with the site refusing dazl: the day alone beside the author dates the lead, not the search index', async () => {
+test('the person\'s check is what frees it: confirmed, the same lead is usable; unconfirmed again, it is held again (no dead end)', async () => {
+  const row = asReview(await checkLead(gyros(), [], serve({ [GYROS_URL]: GYROS_HTML }), 2_000, NOW))
+  const confirmed = { ...row, review_reason: null, human_confirmed_from: 'source_review_required', human_confirmed_at: NOW_S }
+  assert.equal(discoverProofHold(confirmed as never, NOW), null)
+  assert.equal(discoverState(confirmed as never), 'ready_email')
+  assert.equal(currentnessHeldFromRow({ ...PAGE_ROW, ...confirmed } as never, NOW, () => false, () => false), false)
+  // the same row never checked by a person, and not in review either (cannot be written by the runner; fail closed all the same)
+  const bare = { ...row, review_reason: null }
+  assert.equal(discoverState(bare as never), 'research')
+  assert.equal(currentnessHeldFromRow({ ...PAGE_ROW, ...bare } as never, NOW, () => false, () => false), true)
+  // a confirmation of some other hold never lends the publication day
+  assert.equal(currentnessHeldFromRow({ ...PAGE_ROW, ...confirmed, human_confirmed_from: 'condition_contradicted' } as never, NOW, () => false, () => false), true)
+})
+
+test('synthetic page (the second walk page), read by the reader as text with the site refusing dazl: the lone date counts because the search index dates the page to the same day', async () => {
   const seen: SeenPage[] = [{ url: NEWS_URL, title: 'Harbourline Restaurant Group prepares to open city centre site next month', page_age: 'October 15, 2026', text: READER_TEXT }]
   const c = await checkLead(news(), seen, serve({ [NEWS_URL]: NEWS_HTML }, 403), 2_000, NOW)
   assert.equal(c.proof, 'confirmed')
-  assert.equal(c.date, '2026-10-15')
-  assert.equal(c.date_source, 'page', 'the page prints the day: it is not the search index\'s date')
-  assert.equal(c.date_on_page, true)
-  assert.equal(c.date_on_page_field, PUBLISHED_LINE_FIELD)
-})
-
-test('synthetic page, read by dazl as HTML: the same day, and it is the printed one', async () => {
-  const c = await checkLead(news({ signal_date: null }), [], serve({ [NEWS_URL]: NEWS_HTML }), 2_000, NOW)
-  assert.equal(c.date, '2026-10-15')
-  assert.equal(c.date_source, 'page')
-  assert.equal(c.date_on_page, true)
-})
-
-test('the stored lead: a verified date, never "The page prints no date", and the card holds nothing for its date', async () => {
-  const c = await checkLead(gyros(), [], serve({ [GYROS_URL]: GYROS_HTML }), 2_000, NOW)
-  const stored = discoveredLead(c, Math.floor(NOW.getTime() / 1000))
-  assert.equal(stored.event_date, '2026-08-20')
-  assert.equal(stored.date_status, 'verified')
-  assert.equal(stored.event_date_proof, 'page_structured', 'a publication day is the page\'s own day for the article; it is not claimed as bound to the event sentence')
-  assert.equal(stored.event_date_proof_note, 'the proof page prints this day as its publication date')
-  assert.equal(stored.timing_note, null)
-  const hold = discoverProofHold({ ...stored, source_kind: 'discover', review_reason: null, fit: 4, intent: 4 } as never, NOW)
-  assert.equal(hold, null)
+  assert.equal(c.source_published, '2026-10-15')
+  assert.equal(c.date, null, 'neither the index day nor the publication day is stored as the event date')
+  assert.equal(c.date_on_page, false)
+  const row = asReview(c)
+  assert.equal(discoverState(row as never), 'review')
+  assert.doesNotMatch(row.timing_note ?? '', /prints no date/)
+  // the same text when the index gives no day, or another day: a lone date beside a capitalised line is nobody's
+  for (const page_age of [null, 'October 12, 2026']) {
+    const other = await checkLead(news(), [{ ...seen[0], page_age }], serve({ [NEWS_URL]: NEWS_HTML }, 403), 2_000, NOW)
+    assert.equal(other.source_published, undefined, String(page_age))
+  }
 })
 
 // ---- what a publication line is, and is not ----
-test('publishedLineDay: bylines in the forms pages print', () => {
-  for (const [line, day, author] of [
-    ['20 August 2026 by Rhiannon Ingle', '2026-08-20'], ['25 JUNE 2026 / BY NEIL SOWERBY', '2026-06-25'], ['By Dana Ruiz on August 20, 2026', '2026-08-20'], ['Date: 20 August 2026', '2026-08-20'], ['Aug. 20, 2026, 9:15 a.m. ET', '2026-08-20', 'Dana Ruiz'],
-    ['October 15 2026', '2026-10-15', 'Nell Hodgkin'], ['*October 15 2026*', '2026-10-15', 'By Nell Hodgkin'],
+const BODY = 'The article begins here and runs on for a whole sentence.'
+test('publishedLineDay: bylines in the forms pages print, in the header above the first paragraph', () => {
+  for (const [line, day, beside] of [
+    ['20 August 2026 by Rhiannon Ingle', '2026-08-20'], ['25 JUNE 2026 / BY NEIL SOWERBY', '2026-06-25'], ['By Dana Ruiz on August 20, 2026', '2026-08-20'],
+    ['*October 15 2026*', '2026-10-15', 'By Nell Hodgkin'], ['Aug. 20, 2026, 9:15 a.m. ET', '2026-08-20', 'By Dana Ruiz'],
     ['Published: Thursday, 20 August 2026, 10:30 am', '2026-08-20'], ['Posted on August 20, 2026 by Dana Ruiz-O’Neil | 4 min read', '2026-08-20'],
     ['By Dana Ruiz · 2026-08-20', '2026-08-20'], ['**Published:** 15 Oct 2026', '2026-10-15'], ['First published 20th August 2026 at 09.15 BST', '2026-08-20'],
-  ] as [string, string, string?][]) assert.equal(publishedLineDay(`Headline here\n${line}\n${author ?? 'The article begins here and runs on.'}\nMore text follows here.`), day, line)
+  ] as [string, string, string?][]) assert.equal(publishedLineDay(['Headline here', line, ...(beside ? [beside] : []), BODY, 'More text follows here.'].join('\n'), '2026-12-08'), day, line)
 })
 
-test('publishedLineDay: a date alone on its line needs the author beside it, and is never a masthead or another date\'s value', () => {
-  assert.equal(publishedLineDay('Headline here\nOctober 15 2026\nThe article begins here and runs on.'), null, 'no author beside it')
-  assert.equal(publishedLineDay('Tuesday, December 8, 2026\nNorth West\nHeadline here\nUpdated 3 Jan 2019', '2026-12-08'), null, 'today\'s date on a masthead')
-  assert.equal(publishedLineDay('Nell Hodgkin\nTuesday, December 8, 2026\nText.', '2026-12-07'), '2026-12-08', 'the same line on another day is an ordinary byline')
-  for (const label of ['Last updated', 'Closing date', 'Deadline', 'Expires', 'Event date', 'Jane Doe says:', '3 comments'])
-    assert.equal(publishedLineDay(`Headline here\n${label}\n3 December 2026\nNell Hodgkin`), null, label)
+test('publishedLineDay: a date alone on its line needs an explicit "By" line beside it or the search index\'s agreement; capitalised words are not an author', () => {
+  const lone = (beside: string) => `Headline here\nOctober 15 2026\n${beside}\n${BODY}`
+  assert.equal(publishedLineDay(lone('Nell Hodgkin'), '2026-12-08'), null, 'a capitalised line is not an author')
+  assert.equal(publishedLineDay(lone('North West'), '2026-12-08'), null)
+  assert.equal(publishedLineDay(lone('By Nell Hodgkin'), '2026-12-08'), '2026-10-15')
+  assert.equal(publishedLineDay(lone('Nell Hodgkin'), '2026-12-08', '2026-10-15'), '2026-10-15', 'the search index dates the page to the same day')
+  assert.equal(publishedLineDay(lone('Nell Hodgkin'), '2026-12-08', '2026-10-14'), null)
+  assert.equal(publishedLineDay(`Tuesday, December 8, 2026\nBy Staff Writer\n${BODY}`, '2026-12-08', '2026-12-08'), null, 'today alone on a line is a masthead')
+  for (const label of ['Last updated', 'Closing date', 'Deadline', 'Expires', 'Event date', 'Jane Doe says:', '3 comments', 'Updated'])
+    for (const page of [`Headline here\n${label}\n3 December 2026\nBy Nell Hodgkin\n${BODY}`, `Headline here\n3 December 2026\n${label}\nBy Nell Hodgkin\n${BODY}`, `Headline\n${label}\nBy Nell Hodgkin\n3 December 2026\n${BODY}`])
+      assert.equal(publishedLineDay(page, '2026-12-08'), null, label)
+})
+
+test('publishedLineDay: only the header. Nothing at or below the first paragraph, and nothing far above it', () => {
+  assert.equal(publishedLineDay(`Headline here\n${BODY}\nPosted 3 December 2026 by Ann Lee`, '2026-12-08'), null, 'below the body')
+  assert.equal(publishedLineDay(`Posted 3 December 2026 by Ann Lee\n${'Menu entry\n'.repeat(9)}Headline here\n${BODY}`, '2026-12-08'), null, 'far above the headline')
+  assert.equal(publishedLineDay('Headline here\nPosted 3 December 2026 by Ann Lee\nShort lines only', '2026-12-08'), null, 'no article body at all')
 })
 
 test('publishedLineDay: a line that says anything else is not a byline', () => {
   for (const line of [
-    'Updated 20 August 2026', 'Last modified: 20 August 2026', '© 20 August 2026 Example Ltd', 'Opens 20 August 2026', 'Closing date: 20 August 2026',
+    'Updated 20 August 2026', 'Last modified: 20 August 2026', '© 20 August 2026 Example Ltd', 'Opens 20 August 2026', 'Closing date: 20 August 2026', 'Date: 20 August 2026',
     'Apply by 20 August 2026', 'Lucky Gyros opened on 20 August 2026', 'Valid until 20 August 2026', '20 August 2026 by the canal', 'From 20 August 2026', 'On 20 August 2026',
-    '08/10/2026', '20 August 2026 to 24 August 2026',
-  ]) assert.equal(publishedLineDay(`Headline here\n${line}\nText.`), null, line)
-  assert.equal(publishedLineDay(`A sentence that is far longer than any byline: ${'word '.repeat(30)}20 August 2026`), null)
+    '08/10/2026 by Ann Lee', '20 August 2026 to 24 August 2026', '20–24 August 2026 by Ann Lee', 'Updated by Jane Doe on 20 August 2026', '20 August by Ann Lee',
+  ]) assert.equal(publishedLineDay(`Headline here\n${line}\n${BODY}`, '2026-12-08'), null, line)
 })
 
-test('publishedLineDay: two different printed days are a listing, so neither is this article\'s; the same day twice is one day', () => {
-  assert.equal(publishedLineDay('Posted 3 November 2026\nFirst item\nPosted 14 October 2026\nSecond item'), null)
-  assert.equal(publishedLineDay('Title\n14 October 2026\nAnn Lee\nBody.\nPosted 14 October 2026 by Ann Lee'), '2026-10-14')
+test('publishedLineDay: a future day is rejected; more than one candidate day anywhere on the page is rejected; the same day twice is one day', () => {
+  assert.equal(publishedLineDay(`Headline\n9 December 2026 by Ann Lee\n${BODY}`, '2026-12-08'), null, 'tomorrow')
+  assert.equal(publishedLineDay(`Headline\n8 December 2026 by Ann Lee\n${BODY}`, '2026-12-08'), '2026-12-08', 'a byline that says today is a byline')
+  assert.equal(publishedLineDay(`Headline\n1 December 2026 by Ann Lee\n${BODY}\nRelated\nBy Bob Roe · 2 November 2026`, '2026-12-08'), null, 'a teaser disagrees')
+  assert.equal(publishedLineDay(`Headline\n1 December 2026 by Ann Lee\n${BODY}\nMore stories\nBob Roe\n30 November 2026`, '2026-12-08'), null, 'a lone date beside a name below disagrees')
+  assert.equal(publishedLineDay(`Headline\nPosted 1 December 2026 by Ann Lee\nOriginally published 4 March 2023\n${BODY}`, '2026-12-08'), null, 'a repost')
+  assert.equal(publishedLineDay(`Headline\n14 October 2026 by Ann Lee\n${BODY}\nPosted 14 October 2026 by Ann Lee`, '2026-12-08'), '2026-10-14')
 })
 
-// ---- the guards that still hold ----
-const stub = (text: string, o: Partial<DiscoveredLead> = {}) => {
+// ---- the guards in the proof check ----
+const Q = 'Larkmoor Dental is opening a second clinic in Leeds'
+const stub = (text: string, o: Partial<DiscoveredLead> = {}, page_age: string | null = null) => {
   const url = 'https://news.example.com/item'
-  const lead: DiscoveredLead = { company: 'Larkmoor Dental', domain: null, signal: 'opening a second clinic', signal_date: null, evidence_url: url, evidence_quote: 'Larkmoor Dental is opening a second clinic in Leeds',
+  const lead: DiscoveredLead = { company: 'Larkmoor Dental', domain: null, signal: 'opening a second clinic', signal_date: null, evidence_url: url, evidence_quote: Q,
     person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', ...o }
-  return checkLead(lead, [{ url, title: 'Larkmoor Dental', page_age: null, text }], serve({}), 2_000, NOW)
+  return checkLead(lead, [{ url, title: 'Larkmoor Dental', page_age, text }], serve({}), 2_000, NOW)
 }
+const SAID = `${Q}, the company said in a statement.`
+
+test('baseline: a header byline above the quoted sentence gives the source\'s day and no event date', async () => {
+  const c = await stub(`Larkmoor news\n14 October 2026 by Ann Lee\n${SAID}`)
+  assert.equal(c.proof, 'confirmed'); assert.equal(c.source_published, '2026-10-14'); assert.equal(c.date, null); assert.equal(c.date_on_page, false)
+  const s = discoveredLead(c, NOW_S)
+  assert.equal(s.event_date, null); assert.equal(s.date_status, 'undated'); assert.equal(s.event_date_proof, null)
+})
+
+test('rival dates (GetFoolish/dazl-qa#16, #2179): two or more other dates by the quote, and the byline may be another item\'s: nothing is taken from it', async () => {
+  const c = await stub(`Larkmoor news\n14 October 2026 by Ann Lee\n${Q}, the company said. The lease was signed on 3 March 2026 and the fit-out began on 9 June 2026.`)
+  assert.equal(c.proof, 'confirmed'); assert.equal(c.quote_on_page, true)
+  assert.equal(c.source_published, undefined)
+  assert.equal(publishedOnly(c), false)
+  // one other date by the quote is not a conflict
+  const one = await stub(`Larkmoor news\n14 October 2026 by Ann Lee\n${Q}, the company said. The lease was signed on 3 March 2026 after long talks.`)
+  assert.equal(one.source_published, '2026-10-14')
+})
+
+test('rival dates when the quote is NOT on the page: two or more other dates anywhere on it and the byline is not taken', async () => {
+  const { withPublishedLine } = await import('../lib/discover/check.ts')
+  const base = { ...(await stub(`Larkmoor news\n14 October 2026 by Ann Lee\n${SAID}`)), source_published: undefined, evidence_quote: 'Larkmoor Dental has confirmed plans for another clinic in Yorkshire' }
+  const far = '\n' + 'A filler sentence that runs on with nothing to say at all.\n'.repeat(40)
+  const listing = `Larkmoor news\n14 October 2026 by Ann Lee\n${SAID}${far}An item dated 1 May 2026 follows here in the list.${far}Another item dated 2 June 2026 follows here in the list.`
+  assert.equal(withPublishedLine(base as never, listing, NOW).source_published, undefined, 'quote absent, two other dates on the page')
+  assert.equal(withPublishedLine(base as never, `Larkmoor news\n14 October 2026 by Ann Lee\n${SAID}${far}An item dated 1 May 2026 follows here in the list.`, NOW).source_published, '2026-10-14', 'one other date is not a conflict')
+  // with the quote on the page, far-away dates are not rivals: the rule measures from the quote
+  assert.equal(withPublishedLine({ ...base, evidence_quote: Q } as never, listing, NOW).source_published, '2026-10-14')
+})
 
 test('guard: an "Updated" line, or a news index with several days, still dates nothing', async () => {
-  assert.equal((await stub('Larkmoor news\nUpdated 14 October 2026\nLarkmoor Dental is opening a second clinic in Leeds.')).date, null)
-  assert.equal((await stub('Latest\n3 November 2026\nBrindle Works wins an award.\n14 October 2026\nLarkmoor Dental is opening a second clinic in Leeds.\n28 September 2026\nOsprey Freight names a finance chief.')).date, null)
+  for (const text of [`Larkmoor news\nUpdated 14 October 2026\n${SAID}`, `Latest\n3 November 2026\nBrindle Works wins an award for its new plant.\n14 October 2026\n${SAID}\n28 September 2026\nOsprey Freight names a finance chief.`]) {
+    const c = await stub(text); assert.equal(c.date, null); assert.equal(c.source_published, undefined)
+  }
 })
 
-test('guard: a quote that itself names an earlier year is old news republished: the byline does not make it recent', async () => {
-  const c = await stub('Archive\n14 October 2026 by Ann Lee\nIn 2019 Larkmoor Dental is opening a second clinic in Leeds.', { evidence_quote: 'In 2019 Larkmoor Dental is opening a second clinic in Leeds' })
-  assert.equal(c.date, null)
+test('guard: a quote that itself names an earlier year is old news republished: the byline is not taken', async () => {
+  const c = await stub(`Archive\n14 October 2026 by Ann Lee\nIn 2019 ${SAID}`, { evidence_quote: `In 2019 ${Q}` })
+  assert.equal(c.date, null); assert.equal(c.source_published, undefined)
 })
 
-test('guard: a byline in the future is a wrong date, and one older than the limit is history', async () => {
-  const future = await stub('News\n20 December 2026 by Ann Lee\nLarkmoor Dental is opening a second clinic in Leeds.')
-  assert.equal(future.date, null); assert.equal(future.reason_stale, true)
-  const old = await stub('News\n14 October 2024 by Ann Lee\nLarkmoor Dental is opening a second clinic in Leeds.')
-  assert.equal(old.date, null); assert.equal(old.reason_stale, true)
+test('guard: a byline in the future, or older than the reason-age limit, is not taken', async () => {
+  for (const day of ['20 December 2026', '14 October 2024']) {
+    const c = await stub(`News\n${day} by Ann Lee\n${SAID}`)
+    assert.equal(c.date, null); assert.equal(c.source_published, undefined, day)
+  }
 })
 
 test('guard: a hiring lead is dated by its posting, never by an article byline', async () => {
   const url = 'https://larkmoor.example.com/careers/dental-nurse'
   const lead: DiscoveredLead = { company: 'Larkmoor Dental', domain: null, signal: 'Hiring a dental nurse', signal_date: null, evidence_url: url, evidence_quote: 'Larkmoor Dental is hiring a dental nurse in Leeds',
     person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '' }
-  const c = await checkLead(lead, [{ url, title: 'Dental nurse', page_age: null, text: 'Careers\n14 October 2026 by Ann Lee\nLarkmoor Dental is hiring a dental nurse in Leeds.' }], serve({}), 2_000, NOW)
-  assert.equal(c.date, null)
+  const c = await checkLead(lead, [{ url, title: 'Dental nurse', page_age: null, text: 'Careers\n14 October 2026 by Ann Lee\nLarkmoor Dental is hiring a dental nurse in Leeds, the practice said today.' }], serve({}), 2_000, NOW)
+  assert.equal(c.date, null); assert.equal(c.source_published, undefined)
 })
 
-test('guard: a different day the page already gave (an age bound to the event sentence) is not overwritten by the byline', async () => {
-  const c = await stub('News\n20 October 2026 by Ann Lee\nLarkmoor Dental is opening a second clinic in Leeds, announced 3 days ago.', { evidence_quote: 'Larkmoor Dental is opening a second clinic in Leeds, announced 3 days ago' })
-  assert.equal(c.date, '2026-12-05')
-  assert.equal(c.date_on_page_field ?? null, null)
+test('guard: a day the page itself gives for the event (an age, or a date in the event sentence) stands, and the byline adds nothing', async () => {
+  const aged = await stub(`News\n20 October 2026 by Ann Lee\n${Q}, announced 3 days ago.`, { evidence_quote: `${Q}, announced 3 days ago` })
+  assert.equal(aged.date, '2026-12-05'); assert.equal(aged.source_published, undefined)
+  const bound = await stub(`News\n20 October 2026 by Ann Lee\nOn 14 October 2026 ${SAID}`, { signal_date: '2026-10-14' })
+  assert.equal(bound.date, '2026-10-14'); assert.equal(bound.date_on_page, true); assert.equal(bound.source_published, undefined)
 })
 
-test('guard: a day the page ties to the event sentence still wins over the byline', async () => {
-  const c = await stub('News\n20 October 2026 by Ann Lee\nOn 14 October 2026 Larkmoor Dental is opening a second clinic in Leeds.', { signal_date: '2026-10-14' })
-  assert.equal(c.date, '2026-10-14')
-  assert.equal(c.date_on_page_field ?? null, null)
+test('typed markup is the trusted signal that verifies a day; a byline beside it changes nothing', async () => {
+  const url = 'https://news.example.com/item'
+  const html = `<html><head><script type="application/ld+json">{"@type":"NewsArticle","datePublished":"2026-10-14T08:00:00Z"}</script></head><body><h1>Larkmoor news</h1><p>14 October 2026 by Ann Lee</p><p>${SAID}</p></body></html>`
+  const lead: DiscoveredLead = { company: 'Larkmoor Dental', domain: null, signal: 'opening a second clinic', signal_date: null, evidence_url: url, evidence_quote: Q, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '' }
+  const c = await checkLead(lead, [], serve({ [url]: html }), 2_000, NOW)
+  assert.equal(c.date, '2026-10-14'); assert.equal(c.date_on_page, true); assert.equal(c.source_published, undefined)
+  assert.equal(discoveredLead(c, NOW_S).event_date_proof, 'page_structured')
 })

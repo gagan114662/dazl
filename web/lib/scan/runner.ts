@@ -5,7 +5,7 @@ import { discoverLeads, discoverProfileCarried } from '../discover/agent.ts'
 import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, PAGE_PROVEN_EMAIL_LABEL } from '../discover/card.ts'
 import { isShown, type CheckedLead } from '../discover/check.ts'
 import { enrichLeads, samePerson } from '../discover/enrich.ts'
-import { PUBLISHED_LINE_FIELD } from '../discover/published-line.ts'
+import { sourcePublishedNote } from '../discover/timing.ts'
 import { DATE_UNCERTAIN_NOTE, reasonDateCounts, reasonLimitDays, reasonStaleNote } from '../discover/reason-dates.ts'
 import { runDiscovery, type DiscoveryRun } from '../discover/run.ts'
 import { ENGINE_REQUEST_TIMEOUT_MS, leadEngineClient, leadEngineConfig, type LeadEngineConfig } from '../lead-engine/client.ts'
@@ -1478,6 +1478,7 @@ const ENGINE_MAX_MS = 10 * 60_000   // searches take about 1 to 9 minutes; one s
 // (lib/scan/store.ts, about 3 minutes) only has to outlive one wait plus one request.
 const ENGINE_DEADLINE_MARGIN_MS = ENGINE_STOP_GRACE_MS + 2 * ENGINE_REQUEST_TIMEOUT_MS + ENGINE_POLL_MS
 const DISCOVER_SCORE = { high: 85, medium: 65, low: 45 } as const
+export const publishedOnly = (l: CheckedLead): boolean => !l.date && l.proof === 'confirmed' && !!l.source_published
 export function discoveredLead(l: CheckedLead, now: number): VerifiedLead {
   // #2004: a day the proof page states in its own typed markup is on the page, but it is not PRINTED on it - the two are different
   // proofs, and only the printed one may be called page_bound.
@@ -1492,10 +1493,12 @@ export function discoveredLead(l: CheckedLead, now: number): VerifiedLead {
     event_date: l.date,
     event_date_proof: record ? 'ats_structured' : l.date_on_page && l.proof === 'confirmed' ? (printed ? 'page_bound' : 'page_structured') : null,
     event_date_proof_note: record ? `the day comes from the posting's own board record ${l.date_record_url}`.slice(0, 200)
-      : !l.date_on_page ? (dated && l.date_certain === false ? DATE_UNCERTAIN_NOTE : null) : printed ? 'the date is printed on the proof page' : l.date_on_page_field === PUBLISHED_LINE_FIELD ? 'the proof page prints this day as its publication date' : `the proof page's own typed ${l.date_on_page_field} states the day`,
+      : !l.date_on_page ? (dated && l.date_certain === false ? DATE_UNCERTAIN_NOTE : null) : printed ? 'the date is printed on the proof page' : `the proof page's own typed ${l.date_on_page_field} states the day`,
     timing_note: record ? `event date ${l.date}: read from the posting's own board record ${l.date_record_url}`.slice(0, 200) : l.date_source === 'index' ? 'The page prints no date. This is the day the search index dates the page.'
       // GetFoolish/dazl-qa#16: a date dropped as too old (or as a future date) is named on the stored lead, never dropped silently.
-      : l.reason_stale && l.reason_date ? reasonStaleNote(l.reason_date, l.reason_age_days ?? 0, reasonLimitDays()) : null,
+      : l.reason_stale && l.reason_date ? reasonStaleNote(l.reason_date, l.reason_age_days ?? 0, reasonLimitDays()) 
+      // GetFoolish/dazl-qa#41: the day the source was published is said as that; it is not the event's date and event_date stays empty
+      : !dated && l.proof === 'confirmed' && l.source_published ? sourcePublishedNote(l.source_published) : null,
     date_status: dated ? (record || l.date_on_page ? 'verified' : 'unverified') : 'undated', retrieved_at: now,
     fit: l.confidence === 'low' ? 3 : 4, intent: dated ? 4 : 3, why: l.why.slice(0, 600) || undefined,
   }
@@ -1649,7 +1652,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // "Job not found"). A proof page that is gone (lib/discover/check.ts 'gone') proves nothing and cannot be reviewed either: such a
   // lead is dropped and counted, never listed. Every other unconfirmed lead still goes to the person's review.
   const gone = checked.filter(l => l.proof === 'gone'), live = checked.filter(l => l.proof !== 'gone')
-  const shown = live.filter(isShown), unconfirmed = live.filter(l => !isShown(l))
+  // GetFoolish/dazl-qa#41: a lead whose only date is the day its source was published waits for the person's check of the timing.
+  const shown = live.filter(l => isShown(l) && !publishedOnly(l)), unconfirmed = live.filter(l => !isShown(l) || publishedOnly(l))
   const out: VerifyOutcome = {
     leads: shown.map(l => discoveredLead(l, now)),
     // GetFoolish/dazl-qa#15: a lead whose proof contradicts a condition the request states is held under its own reason.

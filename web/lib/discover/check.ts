@@ -10,7 +10,7 @@ import { eventDateBound } from '../scan/event-date-binding.ts'
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../scan/timing-proof.ts'
 import { atsDate, careersAtsDate } from './ats-dates.ts'
 import { dateRivals, reasonAgeDays, reasonLimitDays, reasonStale } from './reason-dates.ts'
-import { PUBLISHED_LINE_FIELD, publishedLineDay } from './published-line.ts'
+import { publishedLineDay } from './published-line.ts'
 
 // confirmed: the page text (as Claude's reader returned it, or as dazl fetched it) names the company.
 // listed: the page came back in the run's search results with the company in its title, but nobody could read its text.
@@ -20,7 +20,7 @@ import { PUBLISHED_LINE_FIELD, publishedLineDay } from './published-line.ts'
 export type ProofState = 'confirmed' | 'listed' | 'company_not_on_page' | 'unseen' | 'gone'
 // date_source distinguishes a date taken from an opened source from the search index's day for the page itself.
 // date_on_page records whether the exact calendar day was found in the proof page's text.
-export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[] }
+export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; source_published?: string; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[] }
 // A lead is shown when its proof is confirmed or listed (launch brief, Step 3). Everything else about it only changes its label.
 // ...and something the run actually saw speaks of the SIGNAL, not just of the company (signal_seen, set by the checks below):
 //   - a page whose text was read: the words the run quoted as evidence are in that text, and in one place where they stand the page's
@@ -464,21 +464,25 @@ export function profileOnPage(html: string, person: string): string | null {
   }
   return found.size === 1 ? [...found.values()][0] : null
 }
-// GetFoolish/dazl-qa#41: the day the page PRINTS as its publication line (lib/discover/published-line.ts), for a confirmed lead whose
-// text gave no day tied to the event sentence and whose markup typed none. An article's own printed day is the same fact as its typed
-// Article.datePublished, which already dates a lead (#2004); before this a page that printed the day and typed nothing read as "prints
-// no date". It is recorded as the publication line (date_on_page_field), never as a day bound to the event. Not for a hiring lead (a
-// posting is dated by its own record), not when the quote itself names an earlier year (old news on a new page, #460), and on a
-// listing (two or more other dates by the quote, GetFoolish/dazl-qa#16) it stays an unconfirmed date like any other.
-function withPublishedLine(c: CheckedLead, body: string, now: Date): CheckedLead {
-  if (c.proof !== 'confirmed' || c.date_on_page || c.date_certain === false || c.date_proof === 'ats_structured' || isDiscoveryHiringLead(c)) return c
-  const day = publishedLineDay(body, now.toISOString().slice(0, 10))
+// GetFoolish/dazl-qa#41: the day the page PRINTS as its publication line (lib/discover/published-line.ts), for a confirmed lead that
+// has no day from the page at all (none bound to the event sentence, none typed in the markup, none from a board record).
+// It is the day the SOURCE was published. It is not the day of the event (the walk's own page was published on 20 August for an
+// opening on 24 August), so it is never stored as the lead's date and it never verifies anything: it is kept apart, as
+// source_published, and the lead waits for a person to check the timing (lib/scan/runner.ts sends it to review).
+// Not for a hiring lead (a posting is dated by its own record), not when the quote itself names an earlier year (old news on a new
+// page, #460), not a day past the reason-age limit or in the future, and not on a page where the day may be another item's
+// (GetFoolish/dazl-qa#16, lib/discover/reason-dates.ts): two or more other dates by the quote, or, when the quote is not on the page
+// to measure from, two or more other dates anywhere on it.
+export function withPublishedLine(c: CheckedLead, body: string, now: Date): CheckedLead {
+  if (c.proof !== 'confirmed' || c.date_source === 'page' || c.date_on_page || c.date_certain === false || c.date_proof === 'ats_structured' || isDiscoveryHiringLead(c)) return c
+  const day = publishedLineDay(body, now.toISOString().slice(0, 10), indexDate(c.page_age ?? null, now).date)
   if (!day) return c
-  // a different day the page already gave (a relative age bound to the event, a board record) is not overwritten: only confirmed or filled
-  if (c.date_source === 'page' && c.date && c.date !== day) return c
   if (eventYears(c.evidence_quote ?? '').some(y => y <= Number(day.slice(0, 4)) - 2)) return c
-  if (dateRivals(body, c.evidence_quote, day).conflict) return { ...c, date: day, date_source: 'page', date_on_page: false, date_certain: false }
-  return { ...c, date: day, date_source: 'page', date_on_page: true, date_on_page_field: PUBLISHED_LINE_FIELD }
+  if (reasonStale(reasonAgeDays(day, now), reasonLimitDays())) return c
+  const near = dateRivals(body, c.evidence_quote, day)
+  if (near.conflict) return c
+  if (!near.found && new Set(dateMentions(body).map(m => m.day ?? body.slice(m.index, m.end)).filter(d => d !== day)).size >= 2) return c
+  return { ...c, date: null, date_source: null, date_on_page: false, source_published: day }
 }
 // What the proof page itself adds to a confirmed lead: a date (the job board's own record of the posting, else the page's structured
 // data) when the run and the page text gave none, and the named person's LinkedIn profile when the page links it. `html` is dazl's raw

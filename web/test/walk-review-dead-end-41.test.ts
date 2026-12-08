@@ -91,3 +91,23 @@ test('every lead called "review" is one the draft gate lets through once confirm
   }
   assert.ok(reviewable >= 4, `some leads are reviewable (${reviewable})`)
 })
+
+// Review of PR #2190: the scan's stored needs_review count still said "N need your review below" for leads the page now lists under
+// "Research only". The sentence counts the list the page shows.
+test('the empty-list sentence counts what the page lists: review leads as review, research leads as research', async () => {
+  const { emptyLeadsMessage, reviewListSplit } = await import('../lib/scan/leads-view.ts')
+  const { readFileSync } = await import('node:fs')
+  // two leads stored for review: one with no date at all (no check frees it), one whose source prints its publication day
+  const stored = [
+    { id: 'a', source_kind: 'discover', review_reason: 'source_review_required', event_date: null, timing_note: null, fit: 4, intent: 4, name: '', company_domain: null, confidence: 65 },
+    { id: 'b', source_kind: 'discover', review_reason: 'source_review_required', event_date: null, timing_note: 'source_published: the proof page prints 2026-11-20 as the day it was published. It does not state the day of the event.', fit: 4, intent: 4, name: '', company_domain: null, confidence: 65 },
+  ]
+  const split = reviewListSplit(stored)
+  assert.deepEqual([split.review.map((l: { id: string }) => l.id), split.research.map((l: { id: string }) => l.id)], [['b'], ['a']])
+  assert.equal(emptyLeadsMessage('done', 0, 0, split.review.length, 0, 0, split.research.length), 'No leads passed verification. 1 needs your review below.')
+  assert.equal(emptyLeadsMessage('done', 0, 0, 0, 0, 0, 2), 'No leads are ready. 2 are kept below as research only.', 'stored needs_review was 2: none is reviewable, so none is promised')
+  assert.equal(emptyLeadsMessage('done', 0, 0, 0, 0, 0, 0), 'The scan finished with no leads.')
+  const page = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
+  assert.match(page, /currentView\.discover \? reviewSplit\.review\.length : countLine\?\.needsReview/)
+  assert.doesNotMatch(page, /currentView\.discover \? quality\?\.needs_review/)
+})

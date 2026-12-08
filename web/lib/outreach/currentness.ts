@@ -1,7 +1,7 @@
 import type { Db } from '../db/client.ts'
 import type Database from 'better-sqlite3'
 import { signalStale } from '../discover/card.ts'
-import { hasDiscoveryEventDate } from '../discover/timing.ts'
+import { discoverTimingDay } from '../discover/timing.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { companyFirstJobWindow, parseWindowDays, windowStatus } from '../scan/window.ts'
 import { requiredGateHeld } from '../scan/held-state.ts'
@@ -38,7 +38,8 @@ export function currentnessHeldFromRow(
  // Someone else's customer, a different place, a closed opening: research only, and confirming it does not change that (#352).
  if (uncheckableCause(row.review_reason) || uncheckableCause(row.human_confirmed_from)) return true
  // Discovery dates from the search index cannot authorize email, even on an existing draft.
- if (row.source_kind === 'discover') return !hasDiscoveryEventDate(row) || signalStale(row.event_date, now)
+ // The source's printed publication day counts only once the person has checked the source and confirmed the lead (GetFoolish/dazl-qa#41).
+ if (row.source_kind === 'discover') { const day = discoverTimingDay(row); return !day || signalStale(day, now) }
  if (windowHeld(row, now)) return true
  if (gateHeld()) return true   // a failed REQUIRED gate survives lead / domain confirmation
  // Marked jobs can use only their durable machine proof. Even a review
