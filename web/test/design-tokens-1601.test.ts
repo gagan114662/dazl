@@ -21,22 +21,19 @@ function contrast(first: string, second: string) {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
 }
 
-test('#1601: the app loads a shared Tailwind theme and exposes its existing Geist font', () => {
+// GetFoolish/dazl-qa#46: the theme's colours, radii and fonts are now the home page's (test/one-look-tokens-qa46.test.ts
+// holds each one to its original); this file keeps the theme's shape and its contrast floor.
+test('#1601: the app loads a shared Tailwind theme and exposes its fonts through it', () => {
   assert.match(read('../app/globals.css'), /@import "\.\/design-tokens\.css";/)
   const css = tokens()
   assert.match(css, /@theme static\s*\{/)
-  assert.equal(value(css, 'color-dazl-canvas'), '#FFFFF9')
-  assert.equal(value(css, 'color-dazl-ink'), '#241E20')
-  assert.equal(value(css, 'color-dazl-accent'), '#FE3C01')
   assert.equal(value(css, 'text-dazl-feature--font-weight'), '400')
-  assert.equal(value(css, 'radius-dazl-control'), '5px')
-  assert.equal(value(css, 'radius-dazl-card'), '8px')
   assert.equal(value(css, 'container-dazl-page'), '77.5rem')
-  assert.equal(value(css, 'font-dazl-body'), 'var(--dazl-geist)')
-  assert.equal(value(css, 'font-dazl-display'), 'var(--dazl-geist)')
-  const layout = read('../app/layout.tsx')
-  assert.match(layout, /Geist\(\{[^}]*variable: '--dazl-geist'/)
-  assert.match(layout, /geist\.variable/)
+  assert.match(value(css, 'font-dazl-body') ?? '', /^"Dazl Sans",/)
+  assert.match(value(css, 'font-dazl-display') ?? '', /^"Dazl Serif",/)
+  const globals = read('../app/globals.css')
+  assert.match(globals, /\nbody \{ font-family: var\(--font-dazl-body\);/)
+  assert.doesNotMatch(read('../app/layout.tsx'), /next\/font/)
 })
 
 test('#1601: body, accent text, and status token pairs meet WCAG AA contrast', () => {
@@ -45,10 +42,25 @@ test('#1601: body, accent text, and status token pairs meet WCAG AA contrast', (
     ['ink', 'canvas'], ['secondary', 'canvas'], ['secondary', 'surface'],
     ['muted', 'canvas'], ['muted', 'surface'], ['ready', 'ready-tint'],
     ['accent-text', 'canvas'], ['surface', 'action'], ['held', 'held-tint'], ['blocked', 'blocked-tint'],
+    // qa#46: the home page's pairs as this app uses them: text and muted text on the canvas, on a card, on a field
+    // (canvas inside a card), on a notice and on the wash; white on the primary button and its hover; the accent
+    ['ink', 'surface'], ['ink', 'notice'], ['ink', 'wash'], ['muted', 'notice'], ['muted', 'wash'],
+    ['surface', 'ink'], ['surface', 'ink-hover'], ['accent', 'canvas'], ['accent', 'surface'], ['accent', 'wash'],
+    ['alert', 'canvas'], ['alert', 'surface'], ['canvas', 'dark'],
   ]) {
     const foreground = value(css, `color-dazl-${ink}`)
     const surface = value(css, `color-dazl-${background}`)
     assert.ok(foreground && surface, `${ink} and ${background} tokens exist`)
-    assert.ok(contrast(foreground, surface) >= 4.5, `${ink} on ${background} meets 4.5:1`)
+    assert.ok(contrast(foreground, surface) >= 4.5, `${ink} on ${background} meets 4.5:1 (is ${contrast(foreground, surface).toFixed(2)})`)
   }
+})
+
+test('qa#46: the focus ring and the borders that mark a control meet 3:1 against what is around them', () => {
+  const css = tokens()
+  const pair = (a: string, b: string) => contrast(value(css, `color-dazl-${a}`) ?? '', value(css, `color-dazl-${b}`) ?? '')
+  assert.ok(pair('accent', 'canvas') >= 3, 'focus ring on the canvas')
+  assert.ok(pair('accent', 'surface') >= 3, 'focus ring on a card')
+  assert.ok(pair('ink', 'canvas') >= 3, 'outlined button border')
+  assert.ok(pair('line-strong', 'canvas') >= 3, 'field border against the field (canvas) and the page')
+  assert.ok(pair('line-strong', 'surface') >= 3, 'field border against a card')
 })
