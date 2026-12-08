@@ -23,7 +23,10 @@ export type ScanOutcomeKind = 'running' | 'enriching' | 'leads' | 'review_only' 
 // "Failed - <source> had an error" (lib/scan/first5.ts) must show this one as it is.
 // says_what_to_do (#1435): a search that never started (no Anthropic key, too little budget left, free searches not available). Its
 // label and detail are the whole message, with the next step in them; the current-job view shows them as they are (outcomeOwnCopy).
-export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; next: { text: string; href: string } | null; accounts_for_failed_source?: true; says_what_to_do?: true }
+// partial: set when the scan did not do everything it set out to do (a source answered in part, or the discovery run was cut short):
+// the cause in ordinary words, the same text that follows "Partial: " in detail. Every screen that lists the scan shows it
+// (GetFoolish/dazl-qa#14), so it does not depend on which screen keeps or replaces the detail.
+export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; next: { text: string; href: string } | null; accounts_for_failed_source?: true; says_what_to_do?: true; partial?: string }
 export interface ScanRecord {
   id: string; status: string; error: string | null; funded_by?: string | null
   candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; lead_count?: number | null
@@ -114,10 +117,11 @@ export function outcomeOwnCopy(o: unknown): string | null {
 export function scanOutcome(j: ScanRecord): ScanOutcome {
   const o = baseOutcome(j), partial = j.partial_sources ?? []
   if (partial.length === 0 || !PARTIAL_KINDS.includes(o.kind)) return o
-  const note = `Partial: ${partial.join('; ')} - the result may be incomplete.`
+  const cause = `${partial.join('; ')} - the result may be incomplete.`
+  const note = `Partial: ${cause}`
   // A partial source can never leave an empty result reading as "the sources returned nothing".
-  if (o.kind === 'zero_match') return { kind: 'none_extracted', label: 'No candidates - a source answered only in part', detail: `${note} The other sources returned nothing, which does not show that no company matches.`, next: o.next }
-  return { ...o, detail: o.detail ? `${o.detail} ${note}` : note }
+  if (o.kind === 'zero_match') return { kind: 'none_extracted', label: 'No candidates - a source answered only in part', detail: `${note} The other sources returned nothing, which does not show that no company matches.`, next: o.next, partial: cause }
+  return { ...o, detail: o.detail ? `${o.detail} ${note}` : note, partial: cause }
 }
 function baseOutcome(j: ScanRecord): ScanOutcome {
   const open = `/app/leads?job_id=${j.id}`

@@ -1,5 +1,7 @@
 import type { Db } from '../db/client.ts'
-import { readRunReport } from './run-report.ts'
+import { readRunReport, readRunReportRows } from './run-report.ts'
+import { readSourceRuns } from './status-reads.ts'
+import { outcomeInputs } from './progress.ts'
 import { emptyExtractionReason } from './extraction-note.ts'
 
 // Server-only. The recorded extraction diagnostic for one of the tenant's own scans that extracted nothing - the same
@@ -17,4 +19,24 @@ export async function recordedEmptyReason(db: Db, tenantId: string, job: { id: s
 export async function recordedStopRefusalReason(db: Db, tenantId: string, job: { id: string; error: string | null }): Promise<string | null> {
   if (job.error !== 'budget_stopped') return null
   return (await readRunReport(db, tenantId, job.id) as { stop?: { spend_refusal_reason?: string | null } | null }[] | null)?.at(-1)?.stop?.spend_refusal_reason ?? null
+}
+
+// GetFoolish/dazl-qa#14: what made a FINISHED scan's result partial, as recorded (a source that answered in part, or a discovery run
+// that was cut short), in the same words the scan's own status read gives (lib/scan/status-read-service.ts: the current attempt's
+// report and source rows through outcomeInputs). The lists of past scans (Leads history, Campaigns, Home) are built from records that
+// never carried this, so a cut-short scan read there as an ordinary result. Empty when the scan is not finished, nothing was recorded
+// or the record cannot be read: never a guess. Read-only and owner-scoped (both reads join on the tenant).
+export async function recordedPartialSources(db: Db, tenantId: string, job: { id: string; status: string }): Promise<string[]> {
+  if (job.status !== 'done') return []
+  try {
+    const row = await db.get<{ attempts: number | string | null }>('SELECT attempts FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, tenantId])
+    if (!row) return []
+    const attempt = Number(row.attempts)
+    const report = (await readRunReportRows(db, tenantId, job.id))?.findLast(r => Number(r.attempt) === attempt)?.report ?? null
+    // the source rows are optional here: a store without them still reads the report's own account of the run
+    let runs: unknown[] = []
+    try { runs = await readSourceRuns(db, tenantId, job.id) } catch { /* no source rows recorded */ }
+    const current = runs.filter(r => Number((r as { attempt?: unknown }).attempt) === attempt)
+    return outcomeInputs(report, current as Parameters<typeof outcomeInputs>[1], 'done').partial_sources
+  } catch { return [] }
 }

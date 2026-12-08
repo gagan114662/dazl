@@ -13,6 +13,7 @@ import { CAUSE_TEXT, recoveryNote, researchHint, researchTip } from '@/lib/lead-
 import { Avatar, Pill, Stepper } from './ui/bits'
 import { Icon } from './ui/icons'
 import InfoTip from './ui/info-tip'
+import { PartialMark } from './leads/scan-done-notice'
 
 interface Buyer { summary: string; who: string[]; industries: string[]; sizes: string[]; where: string[]; signals: string[]; exclude: string[] }
 interface Profile { website?: string; sells?: string; business_name?: string; buyer?: Buyer | null }
@@ -158,13 +159,13 @@ export default function Journey() {
           </div>
         </div>}
         <div className="flex flex-wrap items-center justify-between gap-3 mt-4 pt-4 border-t border-[var(--line)]">
-          <p className="text-sm text-[var(--ink-2)]" data-testid="journey-line">{j.line}</p>
+          <div><p className="text-sm text-[var(--ink-2)]" data-testid="journey-line">{j.line}</p><PartialMark cause={j.partial} /></div>
           {j.action && <Link className="btn-primary" href={j.action.href} data-testid="journey-action">{j.action.label}<Icon name="arrow" className="w-4 h-4" /></Link>}
         </div>
       </section>
       : <section className="card p-5 sm:p-6" aria-labelledby="next-heading">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div><p className="text-xs text-[var(--ink-3)]">Next</p><p id="next-heading" className="text-xl font-bold tracking-tight mt-0.5" data-testid="journey-line">{j.line}</p></div>
+          <div><p className="text-xs text-[var(--ink-3)]">Next</p><p id="next-heading" className="text-xl font-bold tracking-tight mt-0.5" data-testid="journey-line">{j.line}</p><PartialMark cause={j.partial} /></div>
           {j.action && <Link className="btn-primary btn-lg" href={j.action.href} data-testid="journey-action">{j.action.label}<Icon name="arrow" className="w-4 h-4" /></Link>}
         </div>
       </section>}

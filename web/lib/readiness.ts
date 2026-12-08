@@ -162,7 +162,7 @@ export function capNotice(o: ReadinessInput['outreach']): string | null {
   return `Today's ${cap}-email limit is used up (${used} sent in the last 24 hours). Sending resumes as those sends pass 24 hours old.`
 }
 
-export interface JobRow { id: string; status: string; error: string | null; query: string | null; csv_domain: string | null; created_at: number; lead_count: number; funded_by?: string | null; candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; test_only?: boolean }
+export interface JobRow { id: string; status: string; error: string | null; partial_sources?: string[] | null; query: string | null; csv_domain: string | null; created_at: number; lead_count: number; funded_by?: string | null; candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; test_only?: boolean }
 export interface Play { id: string; query: string; outcome: string }
 
 type CampaignSummary = NonNullable<ReadinessInput['campaigns']>[number]
@@ -198,6 +198,11 @@ export function homePlays(plays: ListedPlay[], jobs: JobRow[] | null, campaigns?
 }
 
 function outcomeOf(j: JobRow, c?: CampaignSummary): string {
+  // dazl-qa#14: a finished scan that was cut short is never listed as an ordinary result
+  const words = outcomeWords(j, c)
+  return scanOutcome(j).partial ? `${words}; partial result` : words
+}
+function outcomeWords(j: JobRow, c?: CampaignSummary): string {
   // The same recorded outcome as the Leads history and the campaign page (lib/scan/scan-outcome.ts), in short words.
   const o = scanOutcome(j)
   if (o.kind === 'running') return 'running'
