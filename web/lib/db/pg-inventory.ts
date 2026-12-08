@@ -50,6 +50,7 @@ export const STATE_NOTES: Record<string, { share: 'must share' | 'safe to lose' 
   'lib/analytics/track-client.ts:seen': { share: 'safe to lose', note: 'browser-only (#1616): which funnel events this page load already sent, so each is sent once per page' },
   'lib/ops/emitted.ts:seen': { share: 'safe to lose', note: 'which bundles this build emitted' },
   'lib/account-zone.ts:formatters': { share: 'safe to lose', note: 'Intl.DateTimeFormat instances cached per zone name (#2054); a lost entry is rebuilt on the next read, never a different result' },
+  'app/api/scan/route.ts:inFlight': { share: 'safe to lose', note: 'scan starts in flight in this process, by workspace and Idempotency-Key (GetFoolish/dazl-qa#43), so a duplicate waits for the first and is answered with its job; the key written with the job in the admission transaction is what prevents a second search, so another instance not seeing this can only get a duplicate refused once, never start or bill a second search' },
   'lib/outreach/reopen.ts:inFlight': { share: 'must share', note: 're-open sends running in this process; another instance cannot see them (row claim fences the send, this guards resolve)' },
   'lib/rate-limit.ts:local': { share: 'safe to lose', note: "per-process shadow, only for the low-risk 'local' kinds while the shared store fails; closed kinds refuse (#356, #400)" },
   'lib/scan/countries.ts:BY_NAME': { share: 'constant', note: 'filled once from a literal table' },
