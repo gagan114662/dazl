@@ -39,14 +39,14 @@ export function ResendConfirmation({ email: preset = '' }: { email?: string }) {
   }
   return (
     <form onSubmit={resend} className="mt-3 flex flex-col gap-2 text-sm">
-      <label className="flex flex-col gap-1 text-sm text-[#333]" htmlFor="resend-email">Email
+      <label className="flex flex-col gap-1 text-sm text-dazl-ink" htmlFor="resend-email">Email
         <input id="resend-email" name="email" type="email" autoComplete="email" required className="field" value={address}
           onChange={e => setAddress(e.target.value)} placeholder="you@company.com" />
       </label>
       <button type="submit" disabled={state === 'sending'} className="btn-primary !py-2 text-sm">
         {state === 'sending' ? 'Sending…' : 'Resend confirmation email'}
       </button>
-      {(state !== 'idle' && state !== 'sending') && <p role="status" className="text-[#555] text-sm">{resendCopy[state]}</p>}
+      {(state !== 'idle' && state !== 'sending') && <p role="status" className="text-dazl-muted text-sm">{resendCopy[state]}</p>}
     </form>
   )
 }
@@ -70,7 +70,7 @@ export function ResendConfirmationButton({ email }: { email: string }) {
       <button type="button" onClick={resend} disabled={state === 'sending'} className="underline underline-offset-4 min-h-11 min-w-11 inline-flex items-center">
         {state === 'sending' ? 'Sending…' : 'Resend the email'}
       </button>
-      {(state !== 'idle' && state !== 'sending') && <p role="status" className="text-[#555] text-sm">{resendCopy[state]}</p>}
+      {(state !== 'idle' && state !== 'sending') && <p role="status" className="text-dazl-muted text-sm">{resendCopy[state]}</p>}
     </span>
   )
 }
