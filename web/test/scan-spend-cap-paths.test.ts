@@ -47,6 +47,12 @@ const NATIVE_SEARCH = {
   gate: 'lib/scan/native-search-reserve.ts', kind: 'llm.anthropic.web_search' as const,
 }
 const inventoriedNativeSearch = (endpoint: string, rel: string) => endpoint === NATIVE_SEARCH.endpoint && rel === NATIVE_SEARCH.file
+// The lead engine (GetFoolish/dazl-qa#24): a paid search service reached through one client module. That module makes
+// the requests but holds no money logic; the scan runner reserves on the scan cap before the engine is asked for
+// anything, under the web-search kind (the same hold the built-in finder would have used). Scoped to exactly this
+// (endpoint, file) pair: any other file naming the setting is still `unknown` below.
+const LEAD_ENGINE = { endpoint: 'env:LEAD_ENGINE_URL', file: 'lib/lead-engine/client.ts', gate: 'lib/scan/runner.ts', kind: 'llm.anthropic.web_search' as const }
+const inventoriedLeadEngine = (endpoint: string, rel: string) => endpoint === LEAD_ENGINE.endpoint && rel === LEAD_ENGINE.file
 // Files that may NAME a paid endpoint without calling it (labels, not requests).
 const NAMES_ONLY: Record<string, string> = {
   'lib/evals/trace.ts': 'maps recorded request URLs to labels for trace capture; makes no request',
@@ -128,7 +134,7 @@ function classify(sources: { rel: string; text: string }[]): { unknown: string[]
     for (const e of found) {
       if (rel === 'lib/scan/spend-cap.ts') continue // the gate's own documentation
       if (PAID[e]) { if (PAID[e].file !== rel && CLAIM_GATED[e]?.file !== rel && !inventoriedNativeSearch(e, rel) && !NAMES_ONLY[rel]) misplaced.push(`${e} in ${rel}`) }
-      else if (!FREE[e]) unknown.push(`${e} in ${rel}`)
+      else if (!FREE[e] && !inventoriedLeadEngine(e, rel)) unknown.push(`${e} in ${rel}`)
     }
   }
   return { unknown, misplaced }
@@ -138,6 +144,21 @@ test('inventory: every API endpoint and env-configured endpoint in lib/ and app/
   const { unknown, misplaced } = classify(SOURCES)
   assert.deepEqual(unknown, [], 'classify each new endpoint here: PAID needs a reserveScanSpend gate in its transport')
   assert.deepEqual(misplaced, [], 'a paid endpoint may only be called from an explicitly inventoried scan transport or claim-gated runner')
+})
+
+test('inventory: the lead engine is reached only through its client, and the runner holds scan spend before asking it', () => {
+  // a second file reading the setting is not covered by the inventory
+  assert.deepEqual(classify([{ rel: LEAD_ENGINE.file, text: 'env.LEAD_ENGINE_URL' }, { rel: 'lib/other/thing.ts', text: 'env.LEAD_ENGINE_URL' }]).unknown, [`${LEAD_ENGINE.endpoint} in lib/other/thing.ts`])
+  // only the runner builds a client: no other module names the client module or its constructor
+  const users = SOURCES.filter(s => s.rel !== LEAD_ENGINE.file && /leadEngineClient\(/.test(s.text))
+  assert.deepEqual(users.map(s => s.rel), [LEAD_ENGINE.gate])
+  // in the runner: the hold is taken (on the scan cap, or through the guarded reserve) before the engine is run
+  const runner = SOURCES.find(s => s.rel === LEAD_ENGINE.gate)!.text
+  const hold = runner.indexOf('const hold = await reserve()'), ask = runner.indexOf('runLeadEngine(leadEngineClient(')
+  assert.ok(runner.includes(`await reserveScanSpend('${LEAD_ENGINE.kind}', () => reserveUsd)`), 'the engine lane reserves on the scan cap')
+  assert.ok(hold > 0 && ask > hold, 'the hold is taken before the engine is asked')
+  assert.equal([...runner.matchAll(/runLeadEngine\(/g)].length, 1, 'one place runs the engine')
+  assert.equal([...runner.matchAll(/leadEngineClient\(/g)].length, 2, 'the runner builds a client twice: to run a search, and to stop a saved one')
 })
 
 test('inventory: a claim-gated endpoint stays narrowly scoped - a second, unexpected file naming it still fails', () => {
