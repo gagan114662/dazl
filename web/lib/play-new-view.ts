@@ -65,7 +65,7 @@ export function runNowMessage(status: number, body: RunNowAnswer, timeZone?: str
     case 'no_api_key': return { ok: false, text: "This play can't be run on demand for this workspace right now." }
     case 'trial_google_required': return { ok: false, text: 'Free searches need a Google account. Start a search in Leads and press Link Google there, then run this play (no card).' }
     case 'trial_domain_used': return { ok: false, text: `${TRIAL_REFUSAL_COPY.domain_used.text} ${noOtherWay(billing)}` }
-    case 'trial_used': return { ok: false, text: `${FREE_SEARCHES_USED_UP} This play cannot run on them again.` }
+    case 'trial_used': return { ok: false, text: `${FREE_SEARCHES_USED_UP} This play cannot run on them again. ${noOtherWay(billing)}` }
     case 'trial_busy': return { ok: false, text: "Today's free searches are all taken. Try again tomorrow." }
     case 'daily_cap': return { ok: false, text: `The free plan runs this play once a day and a search already ran today. It can run again after ${body && 'retry_at' in body && typeof body.retry_at === 'number' ? whenOf(body.retry_at, timeZone) : 'midnight UTC'}.` }
     case 'runner_unavailable': return { ok: false, text: "Plays can't be run on demand right now. Its scheduled run still happens." }

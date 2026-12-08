@@ -137,3 +137,23 @@ test('qa#2: a paused play is not told to add an AI key, and a missing key is not
   for (const why of ['no_key', 'no_api_key']) assert.equal(label(why), "Paused: it can't run for this workspace right now")
   for (const why of ['trial_used', 'no_key', 'no_api_key', 'quota', 'quota_exceeded']) assert.doesNotMatch(label(why), CANNOT_BE_DONE, why)
 })
+
+test('qa#2 review 4: a refusal never ends in silence, a dead end, or an inherited property name', () => {
+  // first run: no_api_key used to clear the message and show nothing at all (KeyInline renders nothing since #1703)
+  const first = src('app/app/first-run.tsx')
+  assert.doesNotMatch(first, /j\.error === 'no_api_key' \|\| j\.error === 'trial_exhausted'\) \{ setNeedKey\(true\); return setError\(j\.error === 'trial_exhausted' \? [^:]+: ''\)/)
+  assert.match(first, /j\.error === 'trial_exhausted' \? trialExhaustedCopy\(j\.reason, billing\) : NO_KEY_SCAN_REFUSED/)
+  assert.match(src('app/app/leads/leads-client.tsx'), /j\.error === 'no_api_key' \? NO_KEY_SCAN_REFUSED/)
+  assert.equal(copy.NO_KEY_SCAN_REFUSED, 'Could not start the scan right now. Try again later.')
+  // a used-up free allowance on a play is final: it says there is no other way, as every other surface does
+  for (const billing of [false, true]) {
+    const used = runNowMessage(402, { error: 'trial_used' }, 'UTC', billing)
+    assert.ok(used.text.endsWith(copy.noOtherWay(billing)), used.text)
+  }
+  // names every object inherits are not refusal reasons
+  for (const r of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+    assert.equal(copy.trialRefusedCopy(r), copy.trialRefusedCopy('never_heard_of_it'), r)
+    assert.equal(typeof copy.trialRefusalNotice(r, '/app', null).text, 'string', r)
+    assert.equal(copy.trialRefusalNotice(r, '/app', null).text, copy.trialRefusedCopy('never_heard_of_it'), r)
+  }
+})

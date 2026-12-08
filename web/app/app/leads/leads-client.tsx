@@ -9,7 +9,7 @@ import { CrmPush } from './crm-push'
 import { FieldSource, PublishedEmailProvenance, ResearchPublishedEmail, WebsiteProvenance } from './field-provenance'
 import { windowNotice } from '@/lib/scan/window-notice'
 import { KEY_UNREADABLE_COPY, knownErrorCopy, lossyProfileCopy, profilePreviewNote, type PreviewNote } from '@/lib/error-copy'
-import { proNote, quotaUsedUp, trialExhaustedCopy, trialRefusedCopy } from '@/lib/trial-copy'
+import { NO_KEY_SCAN_REFUSED, proNote, quotaUsedUp, trialExhaustedCopy, trialRefusedCopy } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
 import TrialRefusalNotice, { savePendingSearch, takeGoogleLinkResult, takePendingSearch } from '../trial-refusal-notice'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -745,7 +745,7 @@ export default function LeadsClient() {
       // A refusal that clicking Confirm again cannot change (free scans or the month used up, no key, the hourly start limit): take the cost panel and its Confirm button down, so the page never keeps offering a button that does nothing.
       if (!r.ok && (r.status === 429 || ['trial_exhausted', 'quota_exceeded', 'no_api_key', 'trial_unavailable'].includes(String(j.error)))) setPendingEst(null)
       if (!r.ok && j.error === 'trial_unavailable') { setTrialRefused({ reason: j.reason ?? null, query }); return }
-      if (!r.ok) { setError(knownErrorCopy(j.error) ?? (j.error === 'no_api_key' ? 'Could not start the scan right now. Try again later.' : j.error === 'trial_unavailable' ? trialRefusedCopy(j.reason, billing) : j.error === 'trial_exhausted' ? trialExhaustedCopy(j.reason, billing) : j.error === 'quota_exceeded' ? quotaUsedUp(billing) : j.error || 'Could not start the scan')); if (j.error === 'invalid_budget' && j.detail) setError(`The spend limit was not accepted: ${String(j.detail).slice(0, 200)}`); return }
+      if (!r.ok) { setError(knownErrorCopy(j.error) ?? (j.error === 'no_api_key' ? NO_KEY_SCAN_REFUSED : j.error === 'trial_unavailable' ? trialRefusedCopy(j.reason, billing) : j.error === 'trial_exhausted' ? trialExhaustedCopy(j.reason, billing) : j.error === 'quota_exceeded' ? quotaUsedUp(billing) : j.error || 'Could not start the scan')); if (j.error === 'invalid_budget' && j.detail) setError(`The spend limit was not accepted: ${String(j.detail).slice(0, 200)}`); return }
       websiteDraft.current = null
       setOfferConflict(null); setPendingEst(null)
       setRunExtras(extraLabels(srcBody)); passiveJob.current = false; setJobId(j.job_id); setStatus('pending'); setEnrichInterrupted(false); setLeads([]); setQuality(null); setIcp(null); setDraft(null); setLeadsSoFar(0); setStatusError(null); statusFails.current = 0

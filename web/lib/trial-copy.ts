@@ -146,7 +146,7 @@ export function noticeAccount(email: { verified?: unknown; google?: unknown; ema
   return email ? { verified: !!email.verified, google: !!email.google, fresh: reauth ? !!reauth.fresh : true, ...(typeof email.email === 'string' ? { email: email.email } : {}) } : ACCOUNT_LOAD_FAILED
 }
 export function trialRefusalNotice(reason: unknown, here: string, account: { verified: boolean; google: boolean; fresh?: boolean } | typeof ACCOUNT_LOAD_FAILED | null, billing = false): TrialNotice {
-  const c = typeof reason === 'string' && reason in TRIAL_REFUSAL_COPY ? TRIAL_REFUSAL_COPY[reason as TrialRefusal] : null
+  const c = typeof reason === 'string' && Object.hasOwn(TRIAL_REFUSAL_COPY, reason) ? TRIAL_REFUSAL_COPY[reason as TrialRefusal] : null
   // Only Google can open more free searches; every other refusal is said in words with nothing to press.
   if (!c || c.next !== 'link_google') return { text: trialRefusedCopy(reason, billing), actions: [] }
   if (!account) return { text: c.text, actions: [] }
@@ -175,9 +175,11 @@ export function signUpPlanLine(trialFunded: boolean, emailPath = true): string {
 
 // What POST /api/scan's 402 trial_unavailable (with its admission reason) says on the Leads page, in plain words: never the
 // raw error id. The same sentence as the refusal notice, so the Leads page and Home never word one refusal two ways.
+// POST /api/scan's no_api_key: no key can be saved (#1703), so none is asked for; the person is told plainly and nothing is hidden.
+export const NO_KEY_SCAN_REFUSED = 'Could not start the scan right now. Try again later.'
 export function trialRefusedCopy(reason: unknown, billing = false): string {
   if (reason === 'ip_throttle') return IP_THROTTLED
-  if (typeof reason !== 'string' || !(reason in TRIAL_REFUSAL_COPY)) return UNKNOWN_REFUSAL
+  if (typeof reason !== 'string' || !Object.hasOwn(TRIAL_REFUSAL_COPY, reason)) return UNKNOWN_REFUSAL
   const text = TRIAL_REFUSAL_COPY[reason as TrialRefusal].text
   return FINAL_REFUSALS.has(reason) ? `${text} ${noOtherWay(billing)}` : text
 }
