@@ -32,7 +32,7 @@ test('#1715 sender form: editing a field clears the old save message, so the dis
 })
 
 test('#1715 the Saved. confirmation is rendered by the parents, which unmount the form on save', () => {
-  for (const p of ['../app/app/outreach/send-readiness.tsx', '../app/app/readiness.tsx', '../app/app/onboarding/first-review.tsx']) {
+  for (const p of ['../app/app/outreach/send-readiness.tsx', '../app/app/readiness.tsx']) {
     const src = read(p)
     assert.ok(src.includes('SenderSavedNote'), `${p} renders the parent-side confirmation`)
     assert.ok(src.includes('setSenderSaved(true)'), `${p} sets its saved flag in onSaved`)

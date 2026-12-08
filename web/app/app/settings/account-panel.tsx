@@ -1,6 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { takeGoogleLinkResult } from '../trial-refusal-notice'
+import { linkGoogleHref } from '@/lib/google-link'
 
 type Status = { email: string; verified: boolean; google: boolean }
 const fetchStatus = (): Promise<Status | null> => fetch('/api/auth/email').then(r => r.ok ? r.json() : null).catch(() => null)
@@ -54,7 +55,7 @@ export default function AccountPanel() {
       <div className="flex flex-wrap gap-3 mt-3 text-sm">
         {!s.verified && <button className="btn-primary" onClick={() => void post('/api/auth/email/send-verification', {}, j => j.sent ? `We sent a link to ${s.email}. It works for 24 hours.` : 'Already confirmed.')}>Send confirmation link</button>}
         {/* #1095: an unconfirmed account can link too (the link confirms the address) */}
-        {!s.google && <a className="underline underline-offset-2 inline-flex items-center min-h-[44px]" href="/api/auth/google?link=1">Add Google sign-in</a>}
+        {!s.google && <a className="underline underline-offset-2 inline-flex items-center min-h-[44px]" href={linkGoogleHref('/app/settings')}>Add Google sign-in</a>}
       </div>
       <div className="flex flex-wrap gap-2 mt-3 text-sm">
         <input className="field max-sm:basis-full sm:flex-1 sm:min-w-[12rem]" type="email" placeholder="New email address" value={next} onChange={e => setNext(e.target.value)} />

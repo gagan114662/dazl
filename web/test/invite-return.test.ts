@@ -4,7 +4,7 @@ import {keepInvite,afterSignIn,keepClaim,claimIntent,googleStartHref,clearClaim}
 test('invitation continuation is tab-local, fragment-only, single use and rejects non-token destinations',()=>{
  const store=new Map<string,string>();let replaced='';const old={window:globalThis.window,history:globalThis.history,sessionStorage:globalThis.sessionStorage}
  Object.assign(globalThis,{window:{location:{hash:'#t='+'a'.repeat(64),pathname:'/sign-in',search:''}},history:{replaceState:(_a:unknown,_b:string,p:string)=>{replaced=p}},sessionStorage:{getItem:(k:string)=>store.get(k)??null,setItem:(k:string,v:string)=>store.set(k,v),removeItem:(k:string)=>store.delete(k)}})
- try{keepInvite();assert.equal(replaced,'/sign-in');assert.equal(afterSignIn(),'/app/join#t='+'a'.repeat(64));assert.equal(afterSignIn(),'/app');store.set('dazl_invite','https://external.test');assert.equal(afterSignIn(),'/app')}finally{Object.assign(globalThis,old)}
+ try{keepInvite();assert.equal(replaced,'/sign-in');assert.equal(afterSignIn(),'/app/join#t='+'a'.repeat(64));assert.equal(afterSignIn(),'/#app');store.set('dazl_invite','https://external.test');assert.equal(afterSignIn(),'/#app')}finally{Object.assign(globalThis,old)}
 })
 
 test('a failed sign-in preserves claim intent; routing never consumes it (#416)',()=>{
@@ -32,6 +32,6 @@ test('every auth path keeps the claim: Google from sign-in/sign-up goes through 
   assert.equal(afterSignIn(),'/preview/claim','password sign-up/sign-in lands on the claim')
   clearClaim()
   assert.equal(afterSignIn('preview'),'/preview/claim','the Google-path cookie intent (resume enum) is honoured after a password sign-in')
-  for(const v of ['https://evil.test','/app/settings','//evil.test',undefined,null,1]) assert.equal(afterSignIn(v),'/app','anything but the enum is a generic landing, never a redirect target')
+  for(const v of ['https://evil.test','/app/settings','//evil.test',undefined,null,1]) assert.equal(afterSignIn(v),'/#app','anything but the enum is the generic landing (the home page search form, GetFoolish/dazl-qa#6), never a redirect target')
  }finally{Object.assign(globalThis,old)}
 })

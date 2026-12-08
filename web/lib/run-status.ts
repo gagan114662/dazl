@@ -76,14 +76,14 @@ export function currentQual(rows: QualRow[]): CurrentQual & { research: number }
 // A run that found leads, restated from their current state: its label counts what is left now (never the scan-time
 // "source-checked" count), and once the user has rejected every lead it is a run where none passed, with its own next
 // step. A run without leads, or one still running or failed, is left as recorded.
-export function currentRun(run: RunStatus, q: CurrentQual, query?: string | null): RunStatus {
+export function currentRun(run: RunStatus, q: CurrentQual): RunStatus {
   if (run.group !== 'results' || q.leads === 0) return run
   const leads = `${q.leads} lead${q.leads === 1 ? '' : 's'}`
   if (q.rejected >= q.leads) return {
     ...run, group: 'no_match', tag: 'None passed',
     label: `None passed: you rejected ${q.leads === 1 ? 'the 1 lead' : `all ${leads}`} this search found`,
     detail: 'Rejected leads stay in Leads under Rejected. Nothing from this search will be drafted.',
-    next: { text: 'Try a broader search', href: query ? `/app/leads?q=${encodeURIComponent(query)}` : '/app/leads' },
+    next: { text: 'Try a broader search', href: '/app/leads' },
   }
   const passed = q.sourceChecked + q.confirmedByYou
   const parts = [`${q.sourceChecked} source-checked`, `${q.confirmedByYou} confirmed by you`, `${q.needsReview} need${q.needsReview === 1 ? 's' : ''} your review`]
@@ -106,7 +106,7 @@ export function currentRun(run: RunStatus, q: CurrentQual, query?: string | null
   if (passed === 0 && q.needsReview === 0 && q.unverified === 0 && noContact === 0 && research > 0) return {
     ...run, tag, label,
     detail: `Checking ${research === 1 ? 'this lead' : 'these leads'} cannot make ${research === 1 ? 'it' : 'them'} ready (no usable date in your time window, someone else's customer, a different place, a closed opening, or a required check that could not run). Search again with a different signal or source.`,
-    next: { text: 'Change the search', href: query ? `/app/leads?q=${encodeURIComponent(query)}` : '/app/leads' },
+    next: { text: 'Change the search', href: '/app/leads' },
   }
   return { ...run, tag, label }
 }
@@ -126,7 +126,7 @@ type CampaignLike = { next: { label: string; href: string | null }; query?: stri
 export function campaignStatus<C extends CampaignLike>(c: C, job: ScanRecord | null): C & { run: RunStatus | null } {
   if (!job) return { ...c, run: null }
   let run = runStatusOf(job)
-  if (c.discovery && c.qualification) run = currentRun(run, { ...listQual(c.qualification), leads: c.discovery.leads }, c.query)
+  if (c.discovery && c.qualification) run = currentRun(run, { ...listQual(c.qualification), leads: c.discovery.leads })
   if (run.group === 'results') return { ...c, run }
   return { ...c, run, next: run.next ? { label: run.next.text, href: run.next.href } : c.next }
 }

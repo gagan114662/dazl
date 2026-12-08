@@ -1,6 +1,7 @@
+import { SEARCH_FORM_HREF } from './search-entry.ts'
 // An invitation link (/app/join#t=...) opened while signed out is redirected to /sign-in, and the browser keeps the
 // #fragment across that redirect. The sign-in and sign-up pages keep the token here (this tab only, never sent to a
-// server) and return to /app/join with it once the account is signed in, instead of to /app, where it would be lost.
+// server) and return to /app/join with it once the account is signed in, instead of to the home page form, where it would be lost.
 const KEY = 'dazl_invite'
 const TOKEN = /^[a-f0-9]{64}$/
 // A preview claim being continued through password auth (#416): same tab-only rules as the invite above.
@@ -21,7 +22,7 @@ export function afterSignIn(resume?: unknown): string {
   let t: string | null = null
   try { t = sessionStorage.getItem(KEY); sessionStorage.removeItem(KEY) } catch { /* storage blocked */ }
   const invite = t && TOKEN.test(t) ? `/app/join#t=${t}` : null
-  return claimIntent() !== null || resume === 'preview' ? '/preview/claim' : invite ?? '/app'
+  return claimIntent() !== null || resume === 'preview' ? '/preview/claim' : invite ?? SEARCH_FORM_HREF
 }
 
 // Where "Continue with Google" on the sign-in/sign-up pages starts (#416): a tab carrying a preview claim goes through

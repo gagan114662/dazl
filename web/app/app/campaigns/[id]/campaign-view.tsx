@@ -51,7 +51,7 @@ export default function CampaignView({ id }: { id: string }) {
         // leads as they stand now (the Campaigns card does the same), so a run whose leads were all rejected says none passed.
         const o = scanOutcome({ ...job, ...(counts !== undefined ? { needs_review: 0, verified: counts?.ready ?? 0 } : {}), empty_reason: (job as { empty_reason?: string | null }).empty_reason ?? null, lead_count: Array.isArray(leads) ? leads.length : null })
         const recorded = runStatus(o, Array.isArray(leads) ? leads.length : null)
-        const run = Array.isArray(leads) ? currentRun(recorded, currentQual(leads), job.query) : recorded
+        const run = Array.isArray(leads) ? currentRun(recorded, currentQual(leads)) : recorded
         return <><span className={`pill mb-2 ${run.group === 'technical' ? 'pill-pink' : run.group === 'results' ? 'pill-mint' : run.group === 'running' ? 'pill-peach' : ''}`} data-testid="run-tag" data-group={run.group}>{run.tag}</span>
         <p className="text-[#555] text-sm mb-1" data-testid="campaign-status" data-outcome={o.kind}>
           Scan: {run.label}{job.created_at ? ` - started ${new Date(job.created_at * 1000).toLocaleDateString()}` : ''}

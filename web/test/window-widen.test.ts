@@ -39,10 +39,11 @@ test('quarantined leads are left out; the widened window never exceeds 365 days'
   assert.equal(windowNotice([{ event_date: '2024-01-01' }], 365, NOW)!.editTo, null)
 })
 
-test('the page uses this rule and the action only fills the editor', () => {
+test('the page uses this rule and says it; it offers no widening of its own (a new search is typed on the home page form)', () => {
   const src = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
-  assert.match(src, /windowNotice\(leads, icp\.icp\.window_days\)/)
-  assert.match(src, /setDraft\(\{ \.\.\.icp\.icp, window_days: wn\.editTo! \}\)/)
+  assert.match(src, /const wn = windowNotice\(leads, icp\.icp\.window_days\)\n\s*if \(!wn\) return null\n[\s\S]{0,120}\{wn\.text\}/)
+  // GetFoolish/dazl-qa#6: the button that filled the profile editor left with the editor; nothing here relaxes the window
+  assert.doesNotMatch(src, /wn\.editTo|wn\.editLabel/)
   assert.doesNotMatch(src, /Widen to \{/)
 })
 

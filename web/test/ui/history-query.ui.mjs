@@ -1,6 +1,7 @@
 // Rendered check, fully stubbed (no server, db, network or key). Run: cd web && NODE_PATH=<dir with esbuild and playwright> node test/ui/history-query.ui.mjs
 // Live acceptance finding: opening the NYC scan from history left the LAST (London) query in the top input while showing the
-// NYC profile and results. The input must show the query of the scan being viewed. SKIP (exit 0) without esbuild/playwright.
+// NYC profile and results. Leads has no input now (GetFoolish/dazl-qa#6: searches are typed on the home page), so this pins what
+// remains of it: the last scan's profile never replaces the viewed scan's, and viewing starts nothing. SKIP (exit 0) without esbuild/playwright.
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -40,8 +41,6 @@ for (const [label, latestMs, statusMs] of [['latest slow (1000ms), status fast',
   await page.goto(`http://dazl.test/app/leads?job_id=${'c'.repeat(24)}`)
   await page.getByText(/Profile used: NYC dental practices/).waitFor({ timeout: 10000 })
   await page.waitForTimeout(1600) // past the slower response
-  const value = await page.locator('textarea').first().inputValue()
-  assert.equal(value, NYC, `[${label}] the top input must show the viewed scan's query, saw ${JSON.stringify(value)}`)
   assert.equal(await page.getByText(/London seed companies/).count(), 0, `[${label}] the London profile must not replace the viewed NYC profile`)
   assert.equal(await page.getByText(/Profile used: NYC dental practices/).count(), 1, `[${label}] viewed profile still shown`)
   assert.deepEqual(calls.filter(c => !c.startsWith('GET')), [], `[${label}] viewing a past scan starts nothing`)

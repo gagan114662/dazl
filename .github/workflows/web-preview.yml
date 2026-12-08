@@ -51,7 +51,7 @@ jobs:
           key: playwright-browser-full-v1-1.63.0-${{ runner.os }}-${{ runner.arch }}
       - run: npm install --no-save playwright@1.63.0 esbuild@0.25.0 && npx playwright install --with-deps chromium
       # Signed real Next and persisted SQLite workspace; no API stubs or paid scan.
-      - name: Signed saved-profile offer chooser (real browser and routes)
+      - name: Signed saved-profile offer preflight route, and Leads has no search form (real browser and routes)
         run: |
           node --experimental-strip-types test/ui/signed-offer-preflight-1436.ui.mjs
           node --experimental-strip-types test/ui/signed-offer-preflight-1436.ui.mjs --same-brand
@@ -62,21 +62,6 @@ jobs:
         run: node --experimental-strip-types test/smoke/signed-app-shell.smoke.mjs
       - name: Signed terminal and active accounting holds (real route and ledger)
         run: node --experimental-strip-types test/manual/icp-signed-loopback.mts --production-build
-      # The rendered price-estimate check (stubbed: no server, db, network or key). esbuild bundles the page; installed with playwright for this job only, the lockfile untouched. It must run, not skip.
-      - name: Rendered price-estimate and budget check
-        run: |
-          set -o pipefail
-          mkdir -p preview/budget
-          SHOTS=preview/budget node test/ui/budget.ui.mjs | tee /tmp/budget-ui.out
-          ! grep -q '^SKIP' /tmp/budget-ui.out
-      # The #876 compiled-plan view on the Leads review step (stubbed: no network, model or key; screenshots at 1280 and 390 px into preview/plan-view). It must run, not skip.
-      - name: Rendered query-plan view check
-        run: |
-          set -o pipefail
-          mkdir -p preview/plan-view
-          SHOTS=preview/plan-view node test/ui/plan-view.ui.mjs | tee /tmp/pv.out
-          ! grep -q '^NOT RUN' /tmp/pv.out
-      # The #379 research review block in both clients (stubbed: no network, model or key; screenshots into preview/research-review). It must run, not skip.
       # #902 request-lifecycle failures (stubbed: no Gmail, posting, sends or provider calls; phone + desktop). It must run, not skip.
       - name: Rendered request-failure states (send readiness, social, SEO, inbox, lead monitors)
         run: |
@@ -84,14 +69,6 @@ jobs:
           SHOTS=preview/request-failures node test/ui/request-failures.ui.mjs | tee /tmp/rf.out
           ! grep -q '^NOT RUN' /tmp/rf.out
           grep -q '^request-failures UI check passed' /tmp/rf.out
-      - name: Rendered research-review checks (first-run + leads draft editor)
-        run: |
-          set -o pipefail
-          SHOTS=preview/research-review node test/ui/research-review.ui.mjs | tee /tmp/rr1.out
-          ! grep -q '^NOT RUN' /tmp/rr1.out
-          SHOTS=preview/research-review node --experimental-strip-types test/ui/signed-website-review.ui.mjs | tee /tmp/rr2.out
-          ! grep -q '^NOT RUN' /tmp/rr2.out
-          grep -q '^Signed website' /tmp/rr2.out
       # The #436 unsupported-adapter gates in Settings > Connectors (stubbed: no worker, session or network; screenshots into preview/settings-advanced). It must run, not skip.
       - name: Rendered settings connectors unsupported-adapter check
         run: |
@@ -155,41 +132,22 @@ jobs:
           set -o pipefail
           SHOTS=preview/trial-status node test/ui/trial-status.ui.mjs | tee /tmp/ts.out
           ! grep -q '^NOT RUN' /tmp/ts.out
-      # The #409 website-first free read: a keyless account gets the page's own source-labeled facts and the manual profile - no inference, no auto-save, no key demand; the keyed path keeps the AI fill; a failed read says the true reason and leaves the manual path. It must run, not skip.
-      - name: Free site read (keyless facts with sources, keyed AI fill, failed read manual path)
-        run: |
-          set -o pipefail
-          SHOTS=preview/free-site-read node test/ui/free-site-read.ui.mjs | tee /tmp/fsr.out
-          ! grep -q '^NOT RUN' /tmp/fsr.out
-      # #917: a profile the scan would cut is refused in plain words (7th exclusion), and a fallback profile for a request over 300 characters discloses what it left out. Bundled LeadsClient, every call stubbed. It must run, not skip.
-      - name: Lossy profile refusal and fallback coverage (#917)
-        run: |
-          set -o pipefail
-          mkdir -p preview/lossy-profile
-          SHOTS=preview/lossy-profile node test/ui/lossy-profile.ui.mjs | tee /tmp/lp.out
-          ! grep -q '^SKIP' /tmp/lp.out
-      # #1095: back from Link Google, every result (linked, already, each failure) says how it went, restores the same search and reopens the step where it started, on onboarding and Leads, at 1280 and 390. It must run, not skip.
-      - name: Google link return (note, restored search, open step, Run enabled)
+      # #1095: back from Link Google on Leads, every result (linked, already, each failure) says how it went, at 1280 and 390. It must run, not skip.
+      - name: Google link return on Leads (note for every result)
         run: |
           set -o pipefail
           mkdir -p preview/google-link-return
           SHOTS=preview/google-link-return node test/ui/google-link-return.ui.mjs | tee /tmp/glr.out
           ! grep -q '^NOT RUN' /tmp/glr.out
-      # The #409 KeyInline nested-form regression: inside the first-run brain form, 'Save key' (click AND Enter) must run the real llm-key PUT with zero native document POSTs. It must run, not skip.
-      - name: KeyInline save inside the brain form (no nested-form capture, click + Enter)
-        run: |
-          set -o pipefail
-          SHOTS=preview/key-inline node test/ui/key-inline-save.ui.mjs | tee /tmp/ki.out
-          ! grep -q '^NOT RUN' /tmp/ki.out
-      # Claude-only first play: fixture server only. Fail if the explicit-mode browser regression skips.
-      - name: Claude-only first-play opt-in (no paid setup or silent fallback)
+      # A new account's Home has the one New search link and no setup wizard; inline sender details on Outreach. It must run, not skip.
+      - name: New-account Home and inline sender details
         run: |
           set -o pipefail
           mkdir -p preview/onboarding
           SHOTS=preview/onboarding node test/ui/onboarding.ui.mjs | tee /tmp/onboarding-claude.out
           grep -q '^onboarding UI check passed:' /tmp/onboarding-claude.out
           ! grep -q '^NOT RUN' /tmp/onboarding-claude.out
-      # Refs #919: exact production entry/progress labels with all-off, trial, no-key and enrichment-only fixtures.
+      # Refs #919: exact production progress labels with all-off and enrichment-only fixtures.
       - name: Truthful discovery availability at desktop and mobile (no live sources)
         run: |
           mkdir -p preview/source-availability/1280 preview/source-availability/390
@@ -227,16 +185,8 @@ jobs:
           ! grep -q '^NOT RUN' /tmp/rnr.out
           SHOTS=preview/readiness-steps node test/ui/readiness-steps.ui.mjs | tee /tmp/rds.out
           ! grep -q '^NOT RUN' /tmp/rds.out
-      # #917 follow-up: on the REAL build and CSS, the draft card's Run button stays inside the card at 390 px and the "left out"
-      # disclosure is not squeezed beside it. pipefail: a failure or a silent NOT RUN fails the job.
-      - name: Draft card Run button fits at 390 px with the left-out disclosure (#917)
-        run: |
-          set -o pipefail
-          mkdir -p preview/run-button-fit
-          SHOTS=preview/run-button-fit node test/ui/run-button-fit-917.ui.mjs | tee /tmp/rbf.out
-          ! grep -q '^NOT RUN' /tmp/rbf.out
-      # #1043: "Your business" on the real build (sections, site links, empty sections, edit keeps research, plays prefill
-      # Leads without starting a scan; 1280 and 390 px). pipefail: a failure or a silent NOT RUN fails the job.
+      # #1043: "Your business" on the real build (sections, site links, empty sections, edit keeps research;
+      # 1280 and 390 px). pipefail: a failure or a silent NOT RUN fails the job.
       - name: Your business page (#1043)
         run: |
           set -o pipefail

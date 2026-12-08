@@ -29,7 +29,7 @@ const srv = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'sta
 for (let i = 0; i < 150; i++) { try { await fetch(base + '/sign-in'); break } catch { await new Promise(r => setTimeout(r, 200)) } }
 
 const NYC = 'a'.repeat(24), QUERY = 'Dental practices in New York hiring front desk staff'
-const CHANGE = `/app/leads?q=${encodeURIComponent(QUERY)}`
+const CHANGE = '/app/leads' // Leads links to the home page's search form (GetFoolish/dazl-qa#6); no prefilled search
 const shot = async (target, name) => { if (process.env.SHOTS) await target.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`) }) }
 const b = await chromium.launch()
 let failed = false

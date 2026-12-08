@@ -1,7 +1,7 @@
 // #1040 rendered check: Home's "Last 30 days" on the REAL production build and CSS, with a session and every /api/* call
 // answered from a stub. It proves, at 1280 and 390 px: the four tiles show the counts and link to Leads / Outreach / Inbox;
 // the by-signal table's replied column adds up to the Replied tile; the latest leads and replies are listed; a new
-// workspace sees zeros and one next step ("Run your first play"); a failed read says so (never a row of zeros); no
+// workspace sees zeros and one next step (the "New search" link to the home page's form); a failed read says so (never a row of zeros); no
 // horizontal scroll. NOT part of `npm test`. Run:  cd web && npm run build && node test/ui/home-results-1040.ui.mjs
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
@@ -126,9 +126,10 @@ try {
   }
   { const { ctx, page } = await open(1280, ZERO)
     await page.getByTestId('results-empty').waitFor({ timeout: 20000 })
-    assert.match(await page.getByTestId('results-empty').textContent(), /Run your first play/)
-    assert.equal(await page.getByTestId('results-empty').getByRole('link', { name: 'Run your first play' }).getAttribute('href'), '/app/leads')
-    out.push('nothing in 30 days (business saved, no plays): zeros + Run your first play'); await ctx.close() }
+    assert.match(await page.getByTestId('results-empty').textContent(), /Start a search with New search, above\./)
+    assert.equal(await page.getByTestId('results-empty').getByRole('link').count(), 0, 'the empty state has no search link of its own')
+    assert.equal(await page.getByTestId('new-search').first().getAttribute('href'), '/#app', 'the one New search link goes to the home page form')
+    out.push('nothing in 30 days (business saved, no plays): zeros + New search'); await ctx.close() }
   { const { ctx, page } = await open(390, OFF)
     await page.getByTestId('reading-off').waitFor({ timeout: 20000 })
     assert.match(await page.getByTestId('reading-off').textContent(), /unknown, not zero/)

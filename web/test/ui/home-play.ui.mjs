@@ -9,8 +9,9 @@
 //      ready lead cards;
 //   3. "What dazl understands" shows only what is set (no "Not set", "Any", "Nothing", "Anywhere") plus one nudge;
 //   4. "This play searched with" shows 6 pills and "+N more", folded by default;
-//   5. a play with 0 leads ready shows a designed state whose actions only prefill Plays (Widen to 180 days lands on
-//      Plays with only the day count changed; place and signal open the full request to edit); Home writes nothing;
+//   5. a play with 0 leads ready shows a designed state with one next action naming what to change ("New search with a
+//      wider window"); it opens Leads, whose New search link goes to the home page's form (GetFoolish/dazl-qa#6: a
+//      search is typed there only); Home writes nothing;
 //   6. if the weekly-watch list cannot be read, the schedule reads unavailable, never "Ran once".
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
@@ -131,14 +132,13 @@ try {
         } else {
           assert.equal(await page.getByTestId('journey-line').textContent(), 'This play found 0 companies.')
           assert.equal(await page.getByTestId('journey-empty').isVisible(), true)
-          assert.deepEqual(await page.getByTestId('journey-empty').getByRole('link').allTextContents(), ['Widen to 180 days', 'Change the place or signal'])
-          // #1722: place and signal are one edit of the full request, one button; nothing claims to have dropped anything.
-          assert.equal(decodeURIComponent((await page.getByTestId('widen-edit').getAttribute('href')).split('q=')[1]), QUERY)
+          // One next action, naming what to change; it opens Leads, which carries the link to the home page's search form.
+          assert.deepEqual(await page.getByTestId('journey-empty').getByRole('link').allTextContents(), ['New search with a wider window'])
+          assert.equal(await page.getByTestId('widen-window').getAttribute('href'), '/app/leads')
           await page.getByTestId('widen-window').click()
-          await page.waitForURL(/\/app\/leads\?q=/)
-          await page.locator('#play').waitFor()
-          await page.waitForFunction(() => document.querySelector('#play')?.value.includes('180 days'))
-          assert.equal(await page.locator('#play').inputValue(), QUERY.replace('90 days', '180 days'), 'Plays opens with the widened sentence; nothing started')
+          await page.waitForURL(/\/app\/leads(\?|$)/)
+          await page.getByTestId('new-search-box').waitFor()
+          assert.equal(await page.getByTestId('new-search-box').getByTestId('new-search').getAttribute('href'), '/#app', 'Leads links to the home page form; nothing started')
         }
         assert.deepEqual(writes, [], 'Home and the widen action write nothing')
         void main
@@ -146,7 +146,7 @@ try {
       await ctx.close()
     }
   }
-  console.log(process.env.BEFORE_ONLY ? 'before shots taken' : 'home play UI check passed: short play name with Who/Signal/Pace and Live status, results first (5/3/2), only set facts + one nudge, 6 pills + "+11 more", designed zero state whose Widen action prefills Plays without running anything')
+  console.log(process.env.BEFORE_ONLY ? 'before shots taken' : 'home play UI check passed: short play name with Who/Signal/Pace and Live status, results first (5/3/2), only set facts + one nudge, 6 pills + "+11 more", designed zero state whose one action opens Leads without running anything')
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
 }

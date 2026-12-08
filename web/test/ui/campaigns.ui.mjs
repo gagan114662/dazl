@@ -115,7 +115,7 @@ try {
     assert.equal(await text(d, 'discovery'), 'Discovery1 foundfrom 1 candidates')
     assert.equal(await text(d, 'qualification'), 'QualificationNone passed: 1 rejected0 timing not confirmed, 0 research only, 0 unverified, 1 rejected', 'funnel')
     assert.equal(await d.getByTestId('next-action').textContent(), 'Try a broader search', 'next step')
-    assert.equal(await d.getByTestId('next-action').getAttribute('href'), `/app/leads?q=${encodeURIComponent('Dental practices in a big city - opening a new location')}`)
+    assert.equal(await d.getByTestId('next-action').getAttribute('href'), '/app/leads') // Leads links to the home page's search form (GetFoolish/dazl-qa#6); no prefilled search
     assert.doesNotMatch(await d.textContent(), /Leads found|Nothing waiting on you/)
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `no horizontal scroll at ${w}px`)
     if (process.env.SHOTS) await d.screenshot({ path: path.join(process.env.SHOTS, `none-passed-card-${w > 500 ? 'desktop' : 'mobile'}.png`) })

@@ -1,5 +1,4 @@
 [
   { "issue": 2173, "check": "ops/acceptance/checks/health-deep.sh" },
-  { "issue": 2172, "check": "ops/acceptance/checks/provider-rate-limit-retry.sh" },
-  { "issue": 2174, "check": "ops/acceptance/checks/first-run-kept-offer.sh" }
+  { "issue": 2172, "check": "ops/acceptance/checks/provider-rate-limit-retry.sh" }
 ]

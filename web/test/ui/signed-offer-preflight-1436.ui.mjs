@@ -2,6 +2,9 @@
 // provider stubs. Default runs Playwright too. Use --http-only where Chromium
 // is unavailable; --same-brand uses the current brand with stale targeting.
 // Build the ordinary app first; no confirmed scan is sent.
+// Leads has no search form (GetFoolish/dazl-qa#6: a search is typed on the home page's form), so the offer
+// preflight is proven on the signed estimate route itself; the browser part only proves Leads offers the
+// New search link, has no form, and admits nothing.
 import { createRequire } from 'node:module'
 import { createHash,randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -88,7 +91,7 @@ try{
   assert.equal(latest.data.icp.summary,buyer.summary)
   const leads=await fetch(base+'/app/leads',{headers:{cookie:'dazl_session='+token},redirect:'manual'})
   assert.equal(leads.status,200)
-  assert.match(await leads.text(),/Who do you want to reach/)
+  assert.doesNotMatch(await leads.text(),/Who do you want to reach/,'Leads has no search form of its own')
   const before=await request('/api/scan/estimate',{query,icp:latest.data.icp,reviewed:false})
   console.log('signed old-context quote status:',before.status,'same brand:',sameBrand)
   assert.equal(before.status,sameBrand?200:409,'only a different seller offer needs a choice')
@@ -115,48 +118,17 @@ try{
     const admissions=[]
     page.on('request',r=>{if(r.method()==='POST'&&new URL(r.url()).pathname==='/api/scan')admissions.push(r.url())})
     await page.goto(base+'/app/leads',{waitUntil:'networkidle'})
-    await page.getByTestId('business-profile').filter({hasText:buyer.summary}).waitFor()
-    await page.getByLabel('Who do you want to reach?').fill(query)
-    const estimateResponse=page.waitForResponse(r=>r.url()===base+'/api/scan/estimate')
-    await page.getByRole('button',{name:'Find leads'}).click()
-    const initial=await estimateResponse
-    const initialBody=initial.request().postDataJSON()
-    assert.equal(initialBody.query,query)
-    assert.equal(initialBody.icp.summary,query,'typed target is sent instead of saved dental buyer')
-    assert.deepEqual(initialBody.icp.where,[])
-    assert.equal(initialBody.icp.country,undefined)
-    assert.equal(initialBody.reviewed,false,'automatic projection is not a review')
-    if(sameBrand){
-      assert.equal(initial.status(),200)
-      assert.equal(await page.getByRole('button',{name:'Use: dazl',exact:true}).count(),0)
-      assert.equal(await page.getByRole('button',{name:'Keep saved targeting',exact:true}).count(),0)
-    }else{
-      assert.equal(initial.status(),409)
-      const use=page.getByRole('button',{name:'Use: '+chosenOffer,exact:true})
-      await use.waitFor()
-      assert.equal(await page.getByTestId('estimate-confirm').count(),0)
-      for(const width of [1280,390]){
-        await page.setViewportSize({width,height:900})
-        await use.scrollIntoViewIfNeeded()
-        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false)
-        const shots=process.env.SHOTS
-        if(shots){mkdirSync(shots,{recursive:true});await page.screenshot({path:join(shots,'different-choice-'+width+'.png')})}
-      }
-      if(sellerDescription)assert.doesNotMatch(await page.getByTestId('offer-chooser').innerText(),/parenthesis is unfinished/i,
-        'an ordinary seller description must not be blamed on a broken parenthesis')
-      const quoteResponse=page.waitForResponse(r=>r.url()===base+'/api/scan/estimate'&&r.status()===200)
-      await use.click()
-      const submitted=(await quoteResponse).request().postDataJSON()
-      assert.equal(submitted.query,query)
-      assert.equal(submitted.offer,chosenOffer)
-    }
-    await page.getByTestId('estimate-confirm-run').waitFor()
+    const link=page.getByTestId('new-search-box').getByTestId('new-search')
+    await link.waitFor()
+    assert.equal(await link.getAttribute('href'),'/#app','a new search starts on the home page form')
+    assert.equal(await page.getByLabel('Who do you want to reach?').count(),0)
+    assert.equal(await page.getByRole('button',{name:'Find leads'}).count(),0)
     assert.deepEqual(admissions,[])
     for(const width of [1280,390]){
       await page.setViewportSize({width,height:900})
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'no horizontal overflow')
       const shots=process.env.SHOTS
-      if(shots){mkdirSync(shots,{recursive:true});await page.screenshot({path:join(shots,(sameBrand?'same':'different')+'-offer-'+width+'.png'),fullPage:true})}
+      if(shots){mkdirSync(shots,{recursive:true});await page.screenshot({path:join(shots,(sameBrand?'same':'different')+'-leads-'+width+'.png'),fullPage:true})}
     }
     await context.close()
   }

@@ -120,21 +120,6 @@ jobs:
           name: lead-cards-${{ github.event.pull_request.head.sha || github.sha }}
           path: web/preview/lead-cards/*.png
           retention-days: 14
-      - name: Seller intelligence chain (fenced)
-        if: env.FULL_CI == 'true' && (success() || failure())
-        run: node test/smoke/intelligence-chain.smoke.mjs
-      - name: Signed website review, estimate, and confirmed submission
-        if: env.FULL_CI == 'true' && (success() || failure())
-        run: SHOTS=preview/leads-research-review node --experimental-strip-types test/ui/signed-website-review.ui.mjs
-      - name: Upload seller intelligence UI pixels
-        if: env.FULL_CI == 'true' && (always())
-        uses: actions/upload-artifact@v4
-        with:
-          name: intelligence-ui-${{ github.event.pull_request.head.sha || github.sha }}
-          path: |
-            web/preview/intelligence-chain
-            web/preview/leads-research-review
-          if-no-files-found: error
       # Scan view transparency: the unmodified fixture-fenced UI harness (test/ui/scan-transparency.ui.mjs)
       # must render real route bytes - provider failures, cost per verification pass, honest unavailable
       # states. The harness exits 0 on SKIP when esbuild/playwright are missing, so the grep makes the

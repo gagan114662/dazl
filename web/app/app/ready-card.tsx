@@ -40,9 +40,6 @@ export default function ReadyCard() {
             {x.fix && (x.fix.href.startsWith('/api/')
               // #1319: Link Google is a full-page round trip to Google (never a client-side route), and the main way forward
               ? <a href={x.fix.href} className={`${x.fix.primary ? 'btn-primary' : 'btn-ghost'} btn-sm shrink-0`} data-testid={`rc-${x.id}-fix`}>{x.fix.label}</a>
-              : x.fix.href.includes('?setup=')
-              // The setup steps read ?setup= once, on load, so that link loads the page.
-              ? <a href={x.fix.href} className="btn-ghost btn-sm shrink-0">{x.fix.label}</a>
               : <Link href={x.fix.href} className="btn-ghost btn-sm shrink-0">{x.fix.label}</Link>)}
           </li>
         ))}

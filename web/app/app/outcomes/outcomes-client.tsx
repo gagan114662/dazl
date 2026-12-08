@@ -9,6 +9,7 @@ import { scanOutcome } from '@/lib/scan/scan-outcome'
 import { Avatar, Pill } from '../ui/bits'
 import { Icon } from '../ui/icons'
 import InfoTip from '../ui/info-tip'
+import { NEW_SEARCH_LABEL, SEARCH_FORM_HREF } from '@/lib/search-entry'
 
 // Outcomes for one play: what the owner needs to act on, from read-only, play-scoped reads (lib/outcomes.ts). Approving,
 // sending, replying, pausing and quarantining stay on their own pages with their checks; this page reports and links.
@@ -45,7 +46,7 @@ export default function OutcomesClient() {
   </div>
   if (jobs === null) return shell(<p className="text-sm text-[var(--ink-2)] mt-4">Loading...</p>)
   if (jobs === 'failed') return shell(<p className="text-sm mt-4" role="alert">Could not load your plays. Reload to retry.</p>)
-  if (!play) return shell(<div className="card p-6 mt-5 text-sm" data-testid="outcomes-empty">{isJobId(asked) ? 'This play was not found.' : 'No plays yet.'} <Link className="btn-primary btn-sm ml-2" href="/app/leads">Find leads</Link></div>)
+  if (!play) return shell(<div className="card p-6 mt-5 text-sm" data-testid="outcomes-empty">{isJobId(asked) ? 'This play was not found.' : 'No plays yet.'} <a className="btn-primary btn-sm ml-2" href={SEARCH_FORM_HREF}>{NEW_SEARCH_LABEL}</a></div>)
 
   const o = outcomes({ jobId: play.id, scanFailed: play.status === 'failed' ? scanOutcome({ ...play, empty_reason: play.empty_reason ?? null }).label : null,
     leads: Array.isArray(leads) ? leads : null, messages: Array.isArray(messages) ? messages : null, replies: replies && replies !== 'failed' ? replies : null })

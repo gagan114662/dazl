@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { SEARCH_FORM_HREF } from '@/lib/search-entry'
 import { createHash, randomBytes, scryptSync } from 'crypto'
 import { cookies } from 'next/headers'
 import { createPasswordUser, createSession, SESSION_TTL_S } from '@/lib/auth-db'
@@ -93,7 +94,7 @@ export async function POST(req: NextRequest) {
     // cannot read) is resumed after a password sign-in too. Only an enum goes back; the claim route re-verifies the token.
     const resume = isClaimToken(req.cookies.get(PREVIEW_CLAIM_COOKIE)?.value) ? { resume: 'preview' as const } : {}
     if (form) return signUpFormRedirect(req, 'resume' in resume ? 'signed_in_claim' : 'signed_in')   // the session cookie is set above; the app (or the carried preview claim) opens
-    return NextResponse.json({ ok: true, redirect: '/app', ...resume })
+    return NextResponse.json({ ok: true, redirect: SEARCH_FORM_HREF, ...resume })
   } catch (e) {
     captureError(e, { source: 'route', where: '/api/auth/signup', method: 'POST', requestId: requestIdOf(req) })
     return fail('failed', { error: 'Something went wrong. Try again.' }, 500)

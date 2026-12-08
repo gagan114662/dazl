@@ -112,7 +112,7 @@ test('rejecting the last lead turns the card into "none passed" on every surface
   assert.deepEqual([after.run?.group, after.run?.tag], ['no_match', 'None passed'], 'status')
   assert.equal(after.run?.label, 'None passed: you rejected the 1 lead this search found', 'tooltip: never the scan-time "1 source-checked"')
   assert.deepEqual([after.discovery.leads, after.qualification.sourceChecked, after.qualification.rejected, after.contact.withContact], [1, 0, 1, 0], 'funnel')
-  assert.deepEqual(after.next, { label: 'Try a broader search', href: `/app/leads?q=${encodeURIComponent('Dental practices in a big city - opening a new location')}` }, 'next step')
+  assert.deepEqual(after.next, { label: 'Try a broader search', href: '/app/leads' }, 'next step')
   // Without a history record the row still says none passed, from its own counts.
   assert.equal(listCampaigns(db, 'A')[0].next.label, 'None passed: every lead was rejected. Try a broader search')
   // Releasing it brings the run back.

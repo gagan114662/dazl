@@ -1,15 +1,17 @@
-// End-to-end first-customer journey, every screen in order, following only what the pages offer. NOT part of `npm test`.
+// The first-customer journey inside the app, every screen in order, following only what the pages offer. NOT part of `npm test`.
 // Run:  cd web && npm run build && node test/ui/journey.ui.mjs   (SHOTS=<dir> saves a screenshot per step)
 // Real production build, throwaway database (the real profile route writes to it), server under
 // test/helpers/net-fence.ts, and every other /api/* call answered from a stub in the browser: no scan, no model call, no
 // key check, no draft is really created and no email is sent. The Gmail grant is simulated by answering
 // GET /api/gmail/connect with the same redirect Google's callback ends in (/app/settings?gmail=connected).
-// The page is opened ONCE at /app; after that every step is a click on something the page shows. It fails on a dead end:
+// A search is typed on the home page's form only (GetFoolish/dazl-qa#6; that page is another app, not covered here),
+// so this starts where that form hands over: the new search's live progress on Leads (/app/leads?job_id=...).
+// The page is opened ONCE there; after that every step is a click on something the page shows. It fails on a dead end:
 //   - a step whose next button or link is missing (the next click times out);
 //   - a step that needs a typed URL (there is no page.goto after the first);
 //   - an empty or blocked state with no next step;
 //   - a chunk-load error or the app error screen at any point.
-// Steps: website -> brain ready (profile inferred and saved) -> first play in one click -> live progress (queued,
+// Steps: live progress (queued,
 // running, done) -> lead cards (Approve one, Reject one with a reason) -> Review drafts -> Outreach draft -> Approve
 // -> sender details inline -> Connect Gmail (Settings) -> back to Outreach -> Send now -> sent.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
@@ -56,8 +58,6 @@ await ctx.route('**/*', async route => {
   if (p === '/api/gmail/connect') { state.gmail = { email: 'dana@brightsmile.example', status: 'active', read_granted: true }; return route.fulfill({ status: 302, headers: { location: `${base}/app/settings?gmail=connected` } }) }
   if (p === '/api/usage') return json({ plan: 'free', scans_used: 0, scan_limit: 10, has_key: false, trial: { funded: true, remaining: 3, cap: 3 } })
   if (p === '/api/scan/jobs') return json({ jobs: state.polls ? [{ id: JOB, status: Date.now() - state.startedAt > 7000 ? 'done' : 'running', error: null, query: 'Practice owners in Ohio - opened a new location', business_name: '', csv_domain: null, created_at: 1761500000, candidates: 3, verified: 2, needs_review: 0, dropped: 1, lead_count: 2, test_only: false, funded_by: 'trial' }] : [] })
-  if (p === '/api/scan/icp-from-url') return json({ icp: ICP, source: 'https://brightsmile.example/', sells: 'Online booking and reminders for dental practices' })
-  if (p === '/api/scan' && m === 'POST') { state.startedAt = Date.now(); return json({ job_id: JOB }, 202) }
   if (p === '/api/scan/status') {
     // Queued for 3 s, running until 7 s, then done: long enough to see each state.
     state.polls++
@@ -98,23 +98,9 @@ const shot = async name => { if (process.env.SHOTS) await page.screenshot({ path
 const T = { timeout: 15000 }
 const card = company => page.getByTestId('lead-card').filter({ hasText: company })
 try {
-  await page.goto(base + '/app', { waitUntil: 'networkidle' }) // the only typed URL
-  await step('website', async () => {
-    await page.getByLabel('Your website').fill('brightsmile.example')
-    await page.getByRole('button', { name: 'Read my site' }).click()
-  })
-  await step('brain', async () => {
-    // The read builds the brain, saves what it inferred and opens "Your brain is ready." - nothing else is asked.
-    await page.getByTestId('ready-step').waitFor(T)
-    assert.ok(await page.getByTestId('brain-node').count() > 0, 'the brain shows what the read inferred')
-  })
-  await step('play', async () => {
-    assert.equal(await page.getByTestId('first-play').count(), 3, 'three suggested plays')
-    await page.getByRole('button', { name: 'Find my first leads' }).click() // one click starts the first play
-    await page.getByTestId('first-progress').waitFor(T)
-    await page.getByRole('link', { name: 'Watch it live' }).click()
-    await page.waitForURL(/\/app\/leads\?job_id=/, T)
-  })
+  // The search was just started from the home page's form: its stubbed job is queued from now.
+  state.startedAt = Date.now(); state.polls = 1
+  await page.goto(`${base}/app/leads?job_id=${JOB}`, { waitUntil: 'domcontentloaded' }) // the only typed URL
   await step('progress', async () => {
     await page.getByText('Queued - waiting to start.').waitFor(T)
     await page.getByText('Scanning - this can take a few minutes.').waitFor(T)
@@ -180,9 +166,9 @@ try {
     await page.getByText(/^sent/).first().waitFor(T)
   })
   assert.deepEqual(writes.filter(w => !w.startsWith('GET')), [
-    'POST /api/scan/icp-from-url', 'POST /api/scan', `POST /api/leads/${C}/quarantine`, 'POST /api/outreach', 'POST /api/outreach/m1', 'PUT /api/outreach/settings', 'POST /api/outreach/m1',
+    `POST /api/leads/${C}/quarantine`, 'POST /api/outreach', 'POST /api/outreach/m1', 'PUT /api/outreach/settings', 'POST /api/outreach/m1',
   ], 'exactly the writes a user makes on this path (all stubbed)')
-  console.log(`journey UI check passed: ${n} steps from website to sent, every step reached by a click on the page, no dead end, no chunk-load or page error`)
+  console.log(`journey UI check passed: ${n} steps from live progress to sent, every step reached by a click on the page, no dead end, no chunk-load or page error`)
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
 }

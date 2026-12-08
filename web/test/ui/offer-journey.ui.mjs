@@ -1,15 +1,15 @@
 // The offer journey end to end (#349). NOT part of `npm test`.
 // Run:  cd web && npm run build && node test/ui/offer-journey.ui.mjs   (SHOTS=<dir> also saves screenshots)
 // Real production build, a throwaway synthetic database, the REAL routes and pages. Stand-ins only at the paid/network
-// boundary: the browser's /api/scan/icp answer, the model provider (test/helpers/ui-provider-stub.ts answers and records
-// every provider request in-process, with a master generated for this run sealing a synthetic key) and one synthetic
-// evidence page. The server runs under test/helpers/net-fence.ts, so any other non-loopback request throws and inherited
+// boundary: the model provider (test/helpers/ui-provider-stub.ts answers and records every provider request in-process,
+// with a master generated for this run sealing a synthetic key) and one synthetic evidence page. A search is typed on the
+// home page's form (GetFoolish/dazl-qa#6), another app, so the plays here are created by the same two requests a search
+// form sends, from a signed-in page: POST /api/scan/estimate, then POST /api/scan with its estimate_ack. The server runs under test/helpers/net-fence.ts, so any other non-loopback request throws and inherited
 // secrets are scrubbed; the browser aborts off-host requests. The tenant's saved profile sells dental appointment software
 // in New York City.
-//   1. Review: a London SaaS play selling CRM setup and outbound consulting is reviewed on Find leads. The page asks
-//      which offer this play is for; Run stays disabled. A direct POST /api/scan without a choice is refused
-//      (409 offer_conflict) and queues nothing.
-//   2. Explicit choice: the user picks the CRM offer on the page, confirms the estimate, and the play is created with
+//   1. Refusal: a London SaaS play selling CRM setup and outbound consulting is requested with no offer chosen. The
+//      direct POST /api/scan is refused (409 offer_conflict) and queues nothing.
+//   2. Explicit choice: the same request sent with the CRM offer and its estimate's ack creates the play with
 //      that offer stored on the play only (scan_jobs.offer); the saved profile and the dental play are unchanged.
 //   3. Context: research scoring for that play (offerBlockFor) states the CRM offer, never the dental one. The server
 //      runs no scans (SCAN_MAX_CONCURRENT=0); this process claims the pending play and runs the real runner forward to
@@ -25,9 +25,8 @@
 //   6. Another workspace can neither read the play (GET /api/campaigns/<id> 404) nor choose its offer (POST 404/403),
 //      and nothing changes.
 //   7. A later edit of the saved profile does not rewrite the confirmed play: it still sells CRM setup everywhere.
-//   8. Mobile (390) creation for a request that only withdraws the saved offer: a direct run is refused (stated null),
-//      the chooser invents nothing and Run stays disabled; the user writes this play's offer, and it is stored on the
-//      new play only.
+//   8. A request that only withdraws the saved offer (390): a direct run is refused (stated null, nothing invented);
+//      sent with this play's own written offer, it is stored on the new play only.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -96,12 +95,18 @@ async function context(token, width) {
   const ctx = await b.newContext({ viewport: { width, height: 900 } })
   await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
   const page = await ctx.newPage(); await page.route(u => u.origin !== base, r => r.abort())
-  // the one paid boundary: inferring the profile calls a model, so its answer is synthetic
-  await page.route('**/api/scan/icp', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ icp: ICP, inferred: true }) }))
   return { ctx, page }
 }
 // same-origin API calls from the page itself, as the app makes them
 const api = (page, method, url, body) => page.evaluate(async ([m, u, bd]) => { const r = await fetch(u, { method: m, headers: { 'content-type': 'application/json' }, body: bd === undefined ? undefined : JSON.stringify(bd) }); return { status: r.status, json: await r.json().catch(() => null) } }, [method, url, body])
+// What a search form does once the profile and the offer are settled: the estimate, then the run with its ack.
+const startPlay = async (page, query, offer) => {
+  const body = { query, offer, icp: ICP, reviewed: true }
+  const est = await api(page, 'POST', '/api/scan/estimate', body)
+  assert.equal(est.status, 200, JSON.stringify(est)); assert.equal(typeof est.json?.estimate?.ack, 'string', 'the estimate carries its ack')
+  const made = await api(page, 'POST', '/api/scan', { estimate_ack: est.json.estimate.ack, ...body })
+  assert.ok(made.status >= 200 && made.status < 300, `the run was accepted: ${JSON.stringify(made)}`)
+}
 const offerOn = async (page, url, wrap) => {
   await page.goto(base + url, { waitUntil: 'networkidle' })
   const card = page.getByTestId(wrap); await card.waitFor({ timeout: 15000 }); await card.scrollIntoViewIfNeeded()
@@ -111,23 +116,14 @@ const offerOn = async (page, url, wrap) => {
 
 try {
   const { ctx, page } = await context(tokenA, 1280)
-  // 1. review asks which offer this play is for; a direct run without a choice is refused and queues nothing
+  // 1. a direct run without an offer choice is refused and queues nothing
   await page.goto(base + '/app/leads', { waitUntil: 'networkidle' })
-  await page.getByPlaceholder('Find people who...').fill(QUERY)
-  await page.getByRole('button', { name: 'Review profile first' }).click()
-  const chooser = page.getByTestId('offer-chooser'); await chooser.waitFor({ timeout: 15000 })
-  assert.match(await chooser.innerText(), /CRM setup and outbound consulting/); assert.match(await chooser.innerText(), /appointment booking and reminder software/)
-  assert.ok(await page.getByRole('button', { name: 'Run scan with this profile' }).first().isDisabled(), 'Run is disabled until the offer is chosen')
-  await shot(page, 'journey-1-choice-1280')
   const direct = await api(page, 'POST', '/api/scan', { query: QUERY })
   assert.equal(direct.status, 409); assert.equal(direct.json.error, 'offer_conflict')
   assert.equal(read().jobs.length, s0.jobs.length, 'a refused admission queues nothing')
 
-  // 2. the explicit choice, then the estimate confirmation, creates the play with that offer stored on it
-  await page.getByTestId('offer-use-stated').click()
-  assert.equal(await page.getByTestId('review-offer-input').inputValue(), CRM)
-  await page.getByRole('button', { name: 'Run scan with this profile' }).first().click()
-  await page.getByTestId('estimate-confirm-run').click({ timeout: 15000 })
+  // 2. the explicit choice, then the estimate's ack, creates the play with that offer stored on it
+  await startPlay(page, QUERY, CRM)
   let s1
   for (let i = 0; i < 50 && !(s1 = read()).jobs.find(j => j.query === QUERY); i++) await new Promise(r => setTimeout(r, 200))
   const london = s1.jobs.find(j => j.query === QUERY)
@@ -274,8 +270,8 @@ try {
     await shot(p, 'journey-7-campaign-after-profile-edit-1280')
     await c.close() }
 
-  // 8. mobile creation and choice, for a request that only withdraws the saved offer: nothing is invented, Run stays
-  // disabled until the user keeps the saved offer or writes this play's own, and the written offer is stored on the play
+  // 8. a request that only withdraws the saved offer: nothing is invented by the refusal, and the offer written for
+  // this play is stored on the play
   { const { ctx: c, page: p } = await context(tokenA, 390)
     const SAVED8 = 'We sell payroll software to restaurants.', Q8 = 'Find Manchester agencies hiring. We no longer sell payroll software.', OWN = 'Bookkeeping for agencies'
     const s8 = read(); assert.equal(s8.sells, SAVED8)
@@ -283,26 +279,11 @@ try {
     const direct8 = await api(p, 'POST', '/api/scan', { query: Q8 })
     assert.equal(direct8.status, 409); assert.deepEqual([direct8.json.error, direct8.json.stated, direct8.json.withdrawn], ['offer_conflict', null, 'payroll software'])
     assert.deepEqual(read(), s8, 'a refused admission queues nothing')
-    await p.getByPlaceholder('Find people who...').fill(Q8)
-    await p.getByRole('button', { name: 'Review profile first' }).click()
-    const ch = p.getByTestId('offer-chooser'); await ch.waitFor({ timeout: 15000 })
-    assert.match(await ch.getByTestId('offer-withdrawn').innerText(), /do not offer payroll software/)
-    assert.equal(await ch.getByTestId('offer-use-stated').count(), 0, 'no offer is invented for a withdrawal')
-    const run8 = p.getByRole('button', { name: 'Run scan with this profile' }).first()
-    assert.ok(await run8.isDisabled(), 'Run is disabled until resolved')
-    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'no horizontal scroll at 390')
-    await ch.scrollIntoViewIfNeeded(); await shot(p, 'journey-8-withdrawn-choice-390')
-    await ch.getByTestId('offer-write').click()
-    assert.equal(await p.getByTestId('review-offer-input').inputValue(), '', 'the offer field starts empty: nothing invented')
-    assert.ok(await run8.isDisabled(), 'Run stays disabled with no offer')
-    await p.getByTestId('review-offer-input').fill(OWN)
-    await shot(p, 'journey-8-written-offer-390')
-    await run8.click()
-    await p.getByTestId('estimate-confirm-run').click({ timeout: 15000 })
+    await startPlay(p, Q8, OWN)
     let s9
     for (let i = 0; i < 50 && !(s9 = read()).jobs.find(j => j.query === Q8); i++) await new Promise(r => setTimeout(r, 200))
     const made8 = s9.jobs.find(j => j.query === Q8)
-    assert.ok(made8, 'the play was created from mobile'); assert.equal(made8.offer, OWN, 'the written offer is stored on that play')
+    assert.ok(made8, 'the play was created'); assert.equal(made8.offer, OWN, 'the written offer is stored on that play')
     assert.equal(s9.sells, SAVED8, 'the saved profile is unchanged')
     assert.deepEqual(s9.jobs.filter(j => j.id !== made8.id), s8.jobs, 'no other play changed')
     const camp8 = await offerOn(p, `/app/campaigns/${made8.id}`, 'campaign-offer')
@@ -310,7 +291,7 @@ try {
     await shot(p, 'journey-8-campaign-390')
     await c.close() }
 
-  console.log('offer journey passed: review asked for a choice and refused a direct run; the chosen CRM offer was stored on that play only and research uses it; a contested play refused drafts and rewrites until its own choice, then drafted with it; Home, campaign and drafts agree at 1280 and 390 and after reload; another workspace cannot read or choose; a later profile edit leaves the play unchanged; the London play ran through the real worker with its offer in research and scoring, drafted and rewrote with it; a withdrawal was resolved on mobile by writing the offer')
+  console.log('offer journey passed: a direct run with no offer chosen was refused; the chosen CRM offer was stored on that play only and research uses it; a contested play refused drafts and rewrites until its own choice, then drafted with it; Home, campaign and drafts agree at 1280 and 390 and after reload; another workspace cannot read or choose; a later profile edit leaves the play unchanged; the London play ran through the real worker with its offer in research and scoring, drafted and rewrote with it; a withdrawal was refused, then stored with the offer written for that play')
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
 }

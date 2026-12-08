@@ -83,7 +83,7 @@ test('the line on a card (past scans, Campaigns, a campaign, Home) renders the c
 // before the account has been read, which is what a server render and the first paint show.
 test('the refusal notice renders every refusal reason in its own words, as an alert, never the raw code', () => {
   for (const reason of TRIAL_REFUSALS) {
-    const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason, query: 'roofers in Lisbon' }))
+    const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason }))
     assert.match(html, /data-testid="trial-refusal-notice"/, reason)
     assert.match(html, /role="alert"/, reason)
     assert.ok(text(html).includes(TRIAL_REFUSAL_COPY[reason].text), `${reason}: ${text(html)}`)
@@ -92,17 +92,17 @@ test('the refusal notice renders every refusal reason in its own words, as an al
 })
 
 test('the refusal a person on a shared mailbox met (domain_used) renders its sentence; an unknown reason still renders words', () => {
-  const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason: 'domain_used', query: 'q' }))
+  const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason: 'domain_used' }))
   assert.match(text(html), /Another account with your email domain already used the free searches\./)
-  const unknown = renderToStaticMarkup(h(TrialRefusalNotice, { reason: 'something_new', query: 'q' }))
+  const unknown = renderToStaticMarkup(h(TrialRefusalNotice, { reason: 'something_new' }))
   assert.match(unknown, /data-testid="trial-refusal-notice"/)
   assert.ok(text(unknown).length > 10 && !text(unknown).includes('something_new'))
 })
 
 test('the refusal that asks for Google renders the Link Google action; the replaced lead sentence is the one shown', () => {
-  const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason: 'google_required', query: 'q' }))
+  const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason: 'google_required' }))
   assert.ok(text(html).includes(TRIAL_REFUSAL_COPY.google_required.text))
-  const replaced = renderToStaticMarkup(h(TrialRefusalNotice, { reason: 'google_required', query: 'q', text: 'Your one free search without Google is used.' }))
+  const replaced = renderToStaticMarkup(h(TrialRefusalNotice, { reason: 'google_required', text: 'Your one free search without Google is used.' }))
   assert.ok(text(replaced).includes('Your one free search without Google is used.'))
   assert.ok(!text(replaced).includes(TRIAL_REFUSAL_COPY.google_required.text))
 })

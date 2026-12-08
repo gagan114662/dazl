@@ -244,7 +244,7 @@ test('without mail delivery sign-up is exactly main\'s: the new account is signe
   const smtp = process.env.SYSTEM_MAIL_SMTP_URL; delete process.env.SYSTEM_MAIL_SMTP_URL
   try {
     const fresh = await signUp({ email: 'nomail-new@example.test', password: PW, name: 'Q', business_name: 'Q Co' })
-    assert.equal(fresh.status, 200); assert.deepEqual(JSON.parse(fresh.text), { ok: true, redirect: '/app' }, 'main\'s answer')
+    assert.equal(fresh.status, 200); assert.deepEqual(JSON.parse(fresh.text), { ok: true, redirect: '/#app' }, 'main\'s answer (the landing is the home page search form, GetFoolish/dazl-qa#6)')
     assert.deepEqual(fresh.jar, ['dazl_session'], 'signed in, as on main')
     const row = raw.prepare('SELECT email_confirmation_required AS f, email_verified_at AS v FROM users WHERE email = ?').get('nomail-new@example.test') as { f: number; v: unknown }
     assert.deepEqual({ ...row }, { f: 0, v: null }, 'no requirement without a way to confirm; nothing marked verified')

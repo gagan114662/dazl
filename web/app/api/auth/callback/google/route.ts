@@ -4,6 +4,7 @@ import { FRESH_AUTH_S } from '@/lib/sessions'
 import { getDb } from '@/lib/db/client'
 import { activateLifecycleForDb, recordLifecycleEventDb } from '@/lib/outreach/lifecycle'
 import { safeNext, type GoogleLinkResult } from '@/lib/google-link'
+import { SEARCH_FORM_HREF } from '@/lib/search-entry'
 import { exchangeCode, linkGoogle, parseCookie, resolveUser, sameString, signInConfig, verifyIdToken } from '@/lib/auth-google'
 import { clearClaimCookie, clearLinkNextCookie, clearOauthCookie, clearReturnCookie, LINK_NEXT_COOKIE, OAUTH_COOKIE, PREVIEW_CLAIM_COOKIE, redirectNoStore, RETURN_COOKIE, setClaimCookie, setLinkResultCookie, setSessionCookie } from '@/lib/auth-google-response'
 import { isClaimToken } from '@/lib/scan/preview-claim'
@@ -19,8 +20,10 @@ import { track } from '@/lib/analytics/track'
 // result goes with it in a short-lived cookie the page reads once (#1319), never in the address: no "?google=taken".
 function linkLanding(base: string, req: NextRequest, result: GoogleLinkResult): NextResponse {
   const next = safeNext(req.cookies.get(LINK_NEXT_COOKIE)?.value)
-  const res = redirectNoStore(new URL(next ?? '/app/settings#account', base))
-  setLinkResultCookie(res, base, result)
+  // No return page (the home page's own Link Google, GetFoolish/dazl-qa#6): back to the home page form, where the search
+  // was refused. Settings asks for itself and gets its Account section.
+  const res = redirectNoStore(new URL(next === '/app/settings' ? '/app/settings#account' : next ?? SEARCH_FORM_HREF, base))
+  setLinkResultCookie(res, base, result, next ? '/app' : '/')
   return res
 }
 // A failed round trip. In link mode the signed-in user goes back to the page that asked, with the reason, never to the
@@ -87,13 +90,13 @@ export async function GET(req: NextRequest) {
   // rather than leaving it behind; another account's session in the cookie is left alone.
   await replacedSession(req.cookies.get('dazl_session')?.value, r.user_id, db)
   const ret = req.cookies.get(RETURN_COOKIE)?.value
-  let landing = ret === 'settings' ? '/app/settings' : '/app'
+  let landing = ret === 'settings' ? '/app/settings' : SEARCH_FORM_HREF
   const session = await createSession(r.user_id, undefined, { device: deviceLabel(req.headers.get('user-agent')) })
   // #416: returning from a preview claim. A GET never consumes: the claim binds only on the confirm page's explicit
   // POST, same as the password path. The intent cookie is re-scoped so the claim route can read it there.
   let claimToken = ''
   if (ret === 'preview') claimToken = req.cookies.get(PREVIEW_CLAIM_COOKIE)?.value ?? ''
-  if (ret === 'preview') landing = isClaimToken(claimToken) ? '/preview/claim' : '/app' // lost intent cookie: safe landing, the link still works
+  if (ret === 'preview') landing = isClaimToken(claimToken) ? '/preview/claim' : SEARCH_FORM_HREF // lost intent cookie: safe landing, the link still works
   const res = redirectNoStore(new URL(landing, base))
   setSessionCookie(res, session, SESSION_TTL_S)
   clearOauthCookie(res, base)

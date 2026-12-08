@@ -4,8 +4,6 @@ import { test } from 'node:test'
 import ts from 'typescript'
 
 const paths = [
-  "app/app/first-run.tsx",
-  "app/app/manual-native-target-review.tsx",
   "app/app/social/social-client.tsx",
   "app/app/social/thread-metrics.tsx",
   "app/api/replies/[id]/route.ts",
@@ -20,8 +18,7 @@ const paths = [
   "lib/readiness.ts",
   "lib/scan/scan-outcome.ts",
   "lib/scan/qa-provider-policy.ts",
-  "lib/scan/price-estimate.ts",
-  "lib/scan/site-read-copy.ts"
+  "lib/scan/price-estimate.ts"
 ]
 
 const customerKey = /\b(?:AI|Anthropic(?: \(Claude\))?|Claude|model provider) keys?\b|\b(?:your|workspace.s own|free-search) (?:own |stored |active )?keys?\b|\bwithout a key\b/i

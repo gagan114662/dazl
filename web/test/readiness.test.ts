@@ -12,7 +12,7 @@ test('a new account: the steps in order, each to-do with its fix; Gmail goes to 
   assert.deepEqual(Object.keys(r), ['site', 'brain', 'key', 'sources', 'play', 'scan', 'review', 'gmail', 'sender', 'approved', 'limit'])
   assert.deepEqual(Object.values(r).map(x => x.state), ['todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'done'])
   assert.deepEqual(rows.filter(x => x.next).map(x => x.id), ['site'], 'exactly one next step: the first to-do')
-  assert.deepEqual(r.brain.fix, { kind: 'link', href: '/app?setup=brain', label: 'Build' })
+  assert.deepEqual(r.brain.fix, { kind: 'link', href: '/app/business', label: 'Build' })
   assert.equal(r.site.label, 'Website and business details', 'name, sells, and where the buyer profile comes from (website or a saved manual buyer profile)')
   assert.deepEqual(r.play.fix, { kind: 'link', href: '/app/leads', label: 'Write a play' })
   assert.equal(r.key.detail, 'free runs are used up')

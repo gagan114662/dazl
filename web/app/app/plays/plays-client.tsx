@@ -8,8 +8,8 @@ import { newLabel, playStatusLabel, readSeen, runEnded, runNowMessage, RUN_POLL_
 import { trialSummary, TRIAL_REFUSAL_COPY, type TrialBlock } from '@/lib/trial-copy'
 import { offersPlanInterest, planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
 import PlanInterestBox from '../plan-interest-box'
+import NewSearchLink from '../new-search-link'
 import { runNewLabel } from '@/lib/run-new-label'
-import { Icon } from '../ui/icons'
 import { Pill, type Tone } from '../ui/bits'
 
 // Plays: the searches you saved to repeat, with who each looks for, the signal, schedule, last and next run (to the
@@ -154,7 +154,7 @@ export default function PlaysClient() {
           <h1 className="text-3xl font-bold tracking-tight">Plays</h1>
           <p className="text-[var(--ink-2)] text-sm mt-1" data-testid="plays-intro">Your searches: the ones that run again on their schedule and keep finding new leads, and the ones you ran once. Nothing is sent to anyone without your OK. Every run&apos;s leads are in <Link className="underline" href="/app/leads?latest=1">Leads</Link>.</p>
         </div>
-        <Link href="/app/leads" className="btn-primary btn-sm shrink-0" data-testid="new-play"><Icon name="plays" className="w-4 h-4" />New play</Link>
+        <NewSearchLink className="btn-primary btn-sm shrink-0" testid="new-play" />
       </div>
       {trial && <p className="text-sm mb-4 text-[var(--ink-2)]" data-testid="plays-trial">{trialSummary(trial, billing).text}</p>}
       <div className="mb-4 empty:hidden"><PlanInterestBox show={!!trial && offersPlanInterest(trialSummary(trial, billing).text, billing)} state={planInterest} reason={trial?.blocked} onChange={setPlanInterest} /></div>
@@ -165,8 +165,8 @@ export default function PlaysClient() {
         : items.length === 0 ? (
           <div className="card p-6 text-sm" data-testid="plays-empty">
             <p className="font-semibold">No plays yet</p>
-            <p className="text-[var(--ink-2)] mt-1">Run your first search in Leads. When it finishes, dazl sets it to search again every day by itself and shows only companies you have not seen. You can also choose <b>Watch this weekly</b> on any search.</p>
-            <Link href="/app/leads" className="btn-ghost btn-sm mt-3 inline-flex">Start a play</Link>
+            <p className="text-[var(--ink-2)] mt-1">Run your first search from the dazl home page. When it finishes, dazl sets it to search again every day by itself and shows only companies you have not seen. You can also choose <b>Watch this weekly</b> on any search.</p>
+            <NewSearchLink className="btn-ghost btn-sm mt-3 inline-flex" testid="start-play" />
           </div>
         ) : (
           <div className="grid gap-3">

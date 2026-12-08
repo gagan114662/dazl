@@ -1,12 +1,11 @@
 // #1037: every lead row names the person to contact (name · title · LinkedIn or source), or "No buyer named yet",
-// on Leads AND on the first play's cards. NOT part of `npm test`.
+// on Leads. (The first-play cards on Home went with the first-run screen, GetFoolish/dazl-qa#6.) NOT part of `npm test`.
 // Run:  cd web && npm run build && node test/ui/lead-person.ui.mjs   (SHOTS=<dir> saves desktop + mobile screenshots)
 // Production build, throwaway database, server under test/helpers/net-fence.ts, EVERY /api/* call stubbed in the
 // browser (invented companies and people): no site is fetched, no search or model call is made, nothing is sent. It proves:
 //   1. Leads: each card shows its person line without opening Details: a public-search person with a LinkedIn link and
 //      the "search result, not verified as current" label; a site-listed person with a source link; "No buyer named
 //      yet" for a lead with nobody and for a lead whose only person has a former title (never shown);
-//   2. the first play (mode first5): once the play is done, each first-play card shows the same line;
 //   1b. held leads ("Needs your review" rows) show the same line: the stored person with the LinkedIn link, or "No buyer named yet";
 //   3. the lines fit at 390px (no element past the screen edge).
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
@@ -86,10 +85,8 @@ async function context(width, height) {
     if (!p.startsWith('/api/')) return route.continue()
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
     if (m !== 'GET') st.writes.push(`${m} ${p}`)
-    if (p === '/api/scan/icp-from-url') return json(READ)
     if (p === '/api/settings/profile' && m === 'POST') { st.profile = { ...st.profile, ...JSON.parse(req.postData()) }; return json({ ok: true }) }
     if (p === '/api/settings/profile') return json(st.profile)
-    if (p === '/api/scan' && m === 'POST') return json({ job_id: J })
     if (p === '/api/scan/status') { st.polls++; const done = st.polls >= 2; return json({ job_id: J, status: done ? 'done' : 'running', lead_count: 4, icp: READ.icp, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'B2B SaaS teams hiring their first SDR', first5: done ? F5 : { ...F5, state: 'finding', finding_more: true, verified: 0, leads: [] } }) }
     if (p === '/api/leads') return json({ job_id: J, status: 'done', hidden_count: 0, leads: [...LEADS, ...HELD] })
     if (p === '/api/scan/jobs') return json({ jobs: [] })
@@ -139,32 +136,10 @@ async function leadsPage(width, height, tag) {
   await ctx.close()
 }
 
-async function firstPlay(width, height, tag) {
-  const { ctx } = await context(width, height); const page = await ctx.newPage()
-  await page.goto(`${base}/app`, { waitUntil: 'networkidle' })
-  await page.getByTestId('site-step').waitFor({ timeout: 20000 })
-  await page.getByLabel('Your website').fill('dazl.ai')
-  await page.getByRole('button', { name: 'Read my site' }).click()
-  await page.getByTestId('ready-step').waitFor({ timeout: 20000 })
-  await page.getByTestId('ready-cta').click()
-  await page.getByTestId('first-lead-person').first().waitFor({ timeout: 30000 })
-  const cards = page.getByTestId('first-lead'); assert.equal(await cards.count(), 4)
-  for (const e of EXPECT) {
-    const line = cards.filter({ hasText: e.company }).getByTestId('first-lead-person')
-    assert.match((await line.innerText()).replace(/\s+/g, ' ').trim(), e.text.source.startsWith('^No buyer') ? /^No buyer named yet · Find contact$/ : e.text, `first play: ${e.company}`)
-    if (e.href) assert.equal(await line.locator('a').first().getAttribute('href'), e.href)
-  }
-  assert.equal(await fitsAt(page, '[data-testid=first-lead-person], [data-testid=first-lead-person] *'), 0, `first-play person lines fit at ${width}px`)
-  if (shotDir) { await page.waitForTimeout(400); await page.getByTestId('first-customers').screenshot({ path: path.join(shotDir, `first-play-${tag}.png`) }) }
-  await ctx.close()
-}
-
 try {
   await leadsPage(1280, 1000, 'desktop')
   await leadsPage(390, 844, 'mobile')
-  await firstPlay(1440, 900, 'desktop')
-  await firstPlay(390, 844, 'mobile')
-  console.log('lead person UI check passed: Leads cards and first-play cards name the person (name · title · LinkedIn/source, with its basis) or say "No buyer named yet"; a former title is never named; lines fit at 390px')
+  console.log('lead person UI check passed: Leads cards and held rows name the person (name · title · LinkedIn/source, with its basis) or say "No buyer named yet"; a former title is never named; lines fit at 390px')
 } finally {
   await b.close(); srv.kill()
   setTimeout(() => { try { rmSync(tmp, { recursive: true, force: true }) } catch { /* Windows may hold the db file a moment longer */ } }, 1500)

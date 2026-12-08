@@ -42,7 +42,7 @@ test('not shown: nothing is rendered', () => {
 
 test('a final refusal without billing shows the box and not the dead-end sentence', () => {
   for (const reason of ['attempts_cap', 'account_total_cap', 'domain_used']) {
-    const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason, query: 'q', billing: false, planInterest: OPEN }))
+    const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason, billing: false, planInterest: OPEN }))
     assert.match(html, /data-testid="plan-interest"/, reason)
     assert.doesNotMatch(text(html), DEAD_END, reason)
     assert.match(text(html), /No paid plan can be bought yet: leave your email and we will tell you when one can\. Questions: support@dazl\.ai\. Tell me when plans open We will email ana@example\.test once when paid plans open\. Nothing else\. Email me when plans open$/, reason)
@@ -50,14 +50,14 @@ test('a final refusal without billing shows the box and not the dead-end sentenc
 })
 
 test('the same refusal after the press, on a later visit: the confirmed box', () => {
-  const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason: 'attempts_cap', query: 'q', billing: false, planInterest: DONE }))
+  const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason: 'attempts_cap', billing: false, planInterest: DONE }))
   assert.match(html, /data-testid="plan-interest" data-state="confirmed"/)
   assert.match(text(html), /We will email you at ana@example\.test when plans open\. Don't email me$/)
 })
 
 test('with billing available: the sentence about Pro, and no box', () => {
   for (const reason of ['attempts_cap', 'account_total_cap', 'domain_used']) {
-    const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason, query: 'q', billing: true, planInterest: OPEN }))
+    const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason, billing: true, planInterest: OPEN }))
     assert.doesNotMatch(html, /data-testid="plan-interest"/, reason)
     assert.doesNotMatch(text(html), /Tell me when plans open|leave your email/, reason)
     assert.match(text(html), /the Pro plan lifts the monthly scan limit/, reason)
@@ -66,7 +66,7 @@ test('with billing available: the sentence about Pro, and no box', () => {
 
 test('a refusal that resets or has its own step shows no box', () => {
   for (const reason of ['google_required', 'global_daily_cap', 'not_configured', 'ip_throttle', 'something_new']) {
-    const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason, query: 'q', billing: false, planInterest: OPEN }))
+    const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason, billing: false, planInterest: OPEN }))
     assert.doesNotMatch(html, /data-testid="plan-interest"/, reason)
   }
 })

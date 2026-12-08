@@ -102,7 +102,7 @@ const checksPending = (j: { id: string; query: string; run_budget: string | null
   if (!hasCompanyFirstBudget(j.run_budget)) return null
   const v = shown.get(j.id)
   if (v === 'checking') return { label: 'Search still running', href: `/app/leads?job_id=${j.id}` }
-  if (v === 'unfinished') return { label: 'Final checks did not finish, so no lead can be shown. Run the search again', href: `/app/leads?q=${encodeURIComponent(j.query)}` }
+  if (v === 'unfinished') return { label: 'Final checks did not finish, so no lead can be shown. Run the search again', href: '/app/leads' }
   return null
 }
 // Is this lead outside what its company-first scan shows? Not company-first: never. Company-first without a read in `shown`: always (fail closed).
@@ -281,7 +281,7 @@ export function nextAction(c: Omit<Campaign, 'next'>, undrafted: number): Campai
     // own leads does; only a search where nothing passed offers a new one (the same rule as the run's own status, lib/run-status.ts currentRun).
     const q = listQual(c.qualification), passed = q.sourceChecked + q.confirmedByYou
     if (passed > 0) return { label: `${why} Open the search to see the ${plural(passed, 'lead', 'leads')} that passed`, href: leadsHref }
-    return { label: `${why} Change the search`, href: `/app/leads?q=${encodeURIComponent(c.query)}` }
+    return { label: `${why} Change the search`, href: '/app/leads' }
   }
   if (byChecks > 0) return { label: `${plural(byChecks, 'lead is', 'leads are')} held by checks (read-only): open the run to see why`, href: leadsHref }
   if (c.discovery.leads === 0) return { label: 'No leads from this search. Try a broader one', href: '/app/leads' }

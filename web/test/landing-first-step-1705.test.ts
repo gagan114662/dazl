@@ -12,9 +12,8 @@ import { readFileSync } from 'node:fs'
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
 
 test('#1705: hero, steps and OG text describe the same single first step: say who you want to reach', () => {
-  const page = read('app/page.tsx'), layout = read('app/layout.tsx'), leads = read('app/app/leads/leads-client.tsx')
-  // The app's real first screen asks this; the landing hero and step 1 say the same thing.
-  assert.match(leads, />Who do you want to reach\?</)
+  const page = read('app/page.tsx'), layout = read('app/layout.tsx')
+  // The landing hero and step 1 say the same thing. (The signed-in app no longer has a search box of its own: GetFoolish/dazl-qa#6.)
   assert.match(page, /Say who you want to reach\./)
   // The meta/OG description is the same first step, not a third pitch, and it does not overclaim proof:
   // dazl does not open every source page (#1716), so it shows the dated public proof for each lead.

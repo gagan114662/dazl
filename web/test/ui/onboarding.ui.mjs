@@ -1,20 +1,11 @@
-// Rendered first-run check (Home onboarding + inline sender details on Outreach). NOT part of `npm test`.
+// Rendered check for a new account's Home and the inline sender details on Outreach. NOT part of `npm test`.
 // Run:  cd web && npm run build && node test/ui/onboarding.ui.mjs   (SHOTS=<dir> also saves screenshots)
 // Runs the real production build with a throwaway database. /api/settings/profile goes to the REAL route (and that
 // temporary database); every other /api/* call is answered from a stub in the browser: no scan, no model call, no key
 // check, no email. Off-host requests are aborted. It proves:
-//   1. a first-run account sees the website step, and a keyless site read runs without ever asking for a key (#1703:
-//      searches and reads run on dazl's own keys; the fixture answers the funded founder read);
-//   2. the site read builds the brain and opens "Your brain is ready." (no scan starts on its own); "Edit what dazl
-//      inferred" opens the editable profile, filled from the read, including "what you sell";
-//   3. the play step is one "Who do you want to find?" box and three one-click suggested plays, with no caveat paragraphs;
-//      after Back -> Ohio changed to NYC -> continue, the plays and the sentence are the NYC ones, and ONE click on a
-//      suggestion sends exactly one POST /api/scan with that sentence and the edited profile, then lands on live progress;
-//   3b. every edited profile field (who buys, roles, industries, where, signals, sizes, skip) reaches that request,
-//      and a sentence the user typed is kept as typed;
-//   3c. the reviewed profile is saved by the real profile route: after a full reload, "Describe your business" shows
-//      the same buyer, roles, industries, place, signals, sizes and skip;
-//   4. Outreach asks for sender name and address inline, saves them via PUT /api/outreach/settings, and then shows them.
+//   1. a new account's Home has no setup steps and no search form of its own (GetFoolish/dazl-qa#6: a search is typed
+//      on the home page's form only): it shows the one "New search" link to /#app, and opening Home starts no scan;
+//   2. Outreach asks for sender name and address inline, saves them via PUT /api/outreach/settings, and then shows them.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 // The server runs under test/helpers/net-fence.ts, so it cannot reach any non-loopback host either.
 import { createRequire } from 'node:module'
@@ -39,9 +30,8 @@ const token = randomBytes(32).toString('hex'); db.prepare('INSERT INTO sessions 
 const port = pickUiPort(); const base = `http://127.0.0.1:${port}`
 const srv = spawn(process.execPath, [require.resolve('next/dist/bin/next'),'start','-p',String(port),'-H','127.0.0.1'], { cwd: dir, env: { PATH: process.env.PATH, DB_PATH: DB, SITECRAWL_ENABLED:'0', NEWS_SEARCH_ENABLED:'0', NODE_OPTIONS: `--experimental-strip-types --import ${path.join(dir, 'test/helpers/net-fence.ts')}` }, stdio: 'ignore' })
 for (let i=0;i<100;i++){ try { await fetch(base+'/sign-in'); break } catch { await new Promise(r=>setTimeout(r,200)) } }
-const calls = []; const scanBodies = []; const realProfile = []
-const state = { sender: null, oldFirstPlayServer: false, searchResponse: null }
-const ICP = { summary: 'Independent dental practices with 2-10 chairs that are growing.', who: ['Practice owners', 'Office managers'], industries: ['Dental'], sizes: [], where: ['Ohio'], signals: ['Opened a new location', 'Hiring front-desk staff', 'Switched practice software'], exclude: [] }
+const calls = []; const realProfile = []
+const state = { sender: null }
 const b = await chromium.launch(process.env.DAZL_UI_CHROMIUM ? { executablePath: process.env.DAZL_UI_CHROMIUM } : {}); const ctx = await b.newContext({ viewport: { width: 1280, height: 900 } })
 await ctx.addCookies([{ name:'dazl_session', value: token, url: base }])
 await ctx.route('**/*', async route => {
@@ -55,22 +45,7 @@ await ctx.route('**/*', async route => {
   // NOT stubbed: the real profile route on the production server and its temporary SQLite database.
   if (p === '/api/settings/profile') { calls.pop(); realProfile.push(m); return route.continue() }
   if (p === '/api/usage') return json({ plan: 'free', scans_used: 0, scan_limit: 10, has_key: false, trial: { funded: true, remaining: 3, cap: 3 } })
-  // #1703: a fresh founder's read is funded by the trial - no customer key is involved at any point.
-  if (p === '/api/scan/icp-from-url') return json({ icp: ICP, source: 'https://brightsmile.example/', sells: 'Online booking and reminders for dental practices' })
-  if (p === '/api/settings/llm-key' && m === 'PUT') return json({ error: 'gone' }, 410)
-  if (p === '/api/scan' && m === 'POST') {
-    const body = JSON.parse(req.postData()); scanBodies.push(body)
-    assert.ok(body.mode === undefined || body.mode === 'first5', 'production onboarding never posts a QA mode')
-    if (body.budget) assert.equal(body.mode, 'first5', 'only an explicit first play can opt into Web Search')
-    if (state.oldFirstPlayServer && Object.hasOwn(body, 'budget')) return json({ error: 'invalid_budget' }, 400)
-    if (body.budget?.web_search === 'anthropic_estimated_v1') {
-      if (state.searchResponse === 'no-key') return json({ error: 'qa_search_requires_own_key' }, 400)
-      return json({ job_id: 'c'.repeat(24), provider_policy: 'claude_only_v1', execution: 'local_once_v1',
-        ...(['confirmed','missing-target'].includes(state.searchResponse) ? { web_search_policy: 'anthropic_estimated_v1' } : {}),
-        ...(state.searchResponse === 'confirmed' ? {accepted_target:{...body.icp,query:body.query,who:['Operations manager']}} : {}) }, 202)
-    }
-    return json({ job_id: 'c'.repeat(24) }, 202)
-  }
+  if (p === '/api/scan' && m === 'POST') return json({ error: 'not_expected' }, 418)
   if (p === '/api/scan/status') return json({ status: 'running' })
   if (p === '/api/outreach/settings' && m === 'GET') return json({ gmail: { email: 'me@brightsmile.example', status: 'active', read_granted: false }, sender: state.sender, daily_cap: 20, sent_24h: 0 })
   if (p === '/api/outreach/settings' && m === 'PUT') { state.sender = JSON.parse(req.postData()); return json({ ok: true }) }
@@ -80,176 +55,15 @@ await ctx.route('**/*', async route => {
 })
 const page = await ctx.newPage()
 const shot = async name => { await page.waitForTimeout(400); if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`) }) }
-const plays = () => page.getByRole('group', { name: 'Suggested plays' }).getByRole('button')
-const sentence = () => page.getByLabel('Who do you want to find?')
-const cont = async () => { await page.getByRole('button', { name: 'Looks right, continue' }).click(); await page.getByText('Who do you want to find?').waitFor() }
-const back = async () => { await page.getByRole('button', { name: 'Back' }).click(); await page.getByText("Here's what we think you sell").waitFor() }
-const findLeads = async () => { await page.getByRole('button', { name: 'Find leads' }).click(); await page.waitForURL(/\/app\/leads\?job_id=/) }
-const PROFILE = { summary: ICP.summary, who: ICP.who, industries: ICP.industries, sizes: [], where: ['Ohio'], signals: ICP.signals, exclude: [] }
 
-// Scenario 1: website -> inline key -> profile -> plays; then Back, change Ohio to NYC, continue, Find leads.
+// A new account: Home, with the one link to the home page's search form. No setup steps, no form, nothing started.
 await page.goto(base + '/app', { waitUntil: 'networkidle' }); await shot('home')
-await page.getByText("What's your website?").waitFor()
-await page.getByLabel('Your website').fill('brightsmile.example'); await page.getByRole('button', { name: 'Read my site' }).click(); await shot('site-read')
-assert.ok(!calls.includes('POST /api/scan'), 'nothing is scanned before Find leads')
-// #1703: no customer is asked for a key, here or anywhere in the flow.
-assert.equal(await page.getByLabel('Your AI key').count(), 0, 'no key field is offered (#1703)')
-assert.equal(await page.getByRole('button', { name: 'Save key' }).count(), 0, 'no Save key button (#1703)')
-// The read builds the brain, saves what it inferred and opens "Your brain is ready."; the profile stays editable.
-await page.getByTestId('ready-step').waitFor({ timeout: 15000 }); await shot('ready')
-const registryNote = page.getByTestId('ready-step').getByTestId('optional-registry-note')
-await registryNote.waitFor({state:'visible'})
-assert.match(await registryNote.textContent(), /bonus evidence where available.*not checked by default or required to run a search/)
-
-assert.ok(!calls.includes('POST /api/scan'), 'the ready screen starts nothing on its own')
-await page.getByRole('button', { name: 'Edit what dazl inferred' }).click()
-await page.getByText("Here's what we think you sell").waitFor(); await shot('brain')
-assert.equal(await page.getByLabel('What you sell').inputValue(), 'Online booking and reminders for dental practices')
-await cont(); await shot('ask')
-assert.equal(await plays().count(), 3)
-assert.equal(await sentence().inputValue(), '', 'the box starts empty under its three suggestions')
-// One input, three plays, no caveat paragraphs on this screen (the profile summary sits behind its (i)).
-assert.equal(await page.locator('form:has(#ask) p:visible').count(), 0, 'no paragraphs on the play step')
-assert.equal(await page.getByText('Leads arrive on the Leads page').count(), 0)
-assert.equal(await page.locator('form:has(#ask) textarea').count(), 1, 'one input')
-await back()
-await page.getByLabel('Where').fill('NYC')
-await cont()
-assert.deepEqual(await plays().allTextContents(), ['Practice owners in NYC - opened a new location', 'Office managers in NYC - hiring front-desk staff', 'Practice owners in NYC - switched practice software'])
-assert.equal(await sentence().inputValue(), '', 'nothing from the old profile is kept in the box')
-assert.match(await page.getByLabel('Search profile').textContent(), /in NYC/)
-// One click on a suggested play starts the scan and goes straight to its live progress.
-await plays().nth(1).click(); await page.waitForURL(/\/app\/leads\?job_id=/)
-assert.deepEqual(scanBodies, [{ query: 'Office managers in NYC - hiring front-desk staff', icp: { ...PROFILE, where: ['NYC'] } }], 'exactly one request: the picked play and the edited profile')
-
-// Scenario 2: every edited profile field reaches the request; a sentence the user typed survives Back/continue as typed.
-scanBodies.length = 0
-// Once the business is saved, Home is the journey (not the steps again); ?setup=site reopens the steps on purpose.
-await page.goto(base + '/app', { waitUntil: 'networkidle' })
-await page.getByTestId('journey-understanding').waitFor({ timeout: 15000 })
-assert.equal(await page.getByText("What's your website?").count(), 0)
-await page.goto(base + '/app?setup=site', { waitUntil: 'networkidle' })
-await page.getByLabel('Your website').fill('brightsmile.example'); await page.getByRole('button', { name: 'Read my site' }).click()
-await page.getByTestId('ready-step').waitFor({ timeout: 15000 }); await page.getByRole('button', { name: 'Edit what dazl inferred' }).click()
-await page.getByText("Here's what we think you sell").waitFor()
-await page.getByLabel('Who buys it').fill('Group dental practices opening new offices')
-await page.getByLabel('Buyer roles').fill('Practice owners; COO')
-await page.getByLabel('Industries').fill('Dental; Orthodontics')
-await page.getByLabel('Where').fill('Austin, TX')
-await page.getByLabel('Signs they need you now').fill('Opened a new location')
-await page.getByLabel('Company sizes').fill('10-50 employees')
-await page.getByLabel('Skip').fill('Dental schools')
-await cont()
-await sentence().fill('Orthodontists in Austin opening a second office')
-await back(); await cont()
-assert.equal(await sentence().inputValue(), 'Orthodontists in Austin opening a second office', "the user's own sentence is kept")
-await findLeads()
-assert.deepEqual(scanBodies, [{ query: 'Orthodontists in Austin opening a second office', icp: { summary: 'Group dental practices opening new offices', who: ['Practice owners', 'COO'], industries: ['Dental', 'Orthodontics'], sizes: ['10-50 employees'], where: ['Austin, TX'], signals: ['Opened a new location'], exclude: ['Dental schools'] } }])
-
-// Scenario 3: full reload; the saved profile comes back from the real route, not from page memory.
-await page.goto(base + '/app?setup=site', { waitUntil: 'networkidle' })
-await page.getByText("What's your website?").waitFor()
-assert.equal(await page.getByLabel('Your website').inputValue(), 'https://brightsmile.example')
-await page.getByRole('button', { name: 'No website? Describe your business yourself' }).click()
-await page.getByText("Here's what we think you sell").waitFor()
-assert.equal(await page.getByText('these start empty').count(), 0, 'a saved profile is shown, so the screen does not say the fields start empty (#1571 wording is for an empty form only)')
-const val = l => page.getByLabel(l).inputValue()
-assert.deepEqual({ sells: await val('What you sell'), who: await val('Who buys it'), roles: await val('Buyer roles'), industries: await val('Industries'), where: await val('Where'), signals: await val('Signs they need you now'), sizes: await val('Company sizes'), skip: await val('Skip') },
-  { sells: 'Online booking and reminders for dental practices', who: 'Group dental practices opening new offices', roles: 'Practice owners; COO', industries: 'Dental; Orthodontics', where: 'Austin, TX', signals: 'Opened a new location', sizes: '10-50 employees', skip: 'Dental schools' })
-assert.ok(realProfile.includes('POST') && realProfile.filter(m => m === 'GET').length >= 3, 'the profile went through the real route')
-// Claude Web Search is an additional, per-play opt-in; nothing starts by checking it or following a refusal.
-await page.goto(base + '/app?setup=brain', { waitUntil: 'networkidle' })
-await cont()
-await sentence().fill('Oxford accounting practices recruiting an office manager')
-const optIn = page.getByTestId('claude-search-opt-in')
-const startSearch = page.getByRole('button', { name: 'Find leads' })
-await optIn.waitFor()
-assert.equal(await optIn.isChecked(), false)
-scanBodies.length = 0
-await optIn.check()
-assert.equal(scanBodies.length, 0)
-await page.getByText(/actual Anthropic charges can vary/).waitFor()
-const review = page.getByRole('region', {name:'Review targets for this search'})
-const openReview = async () => {
-  await startSearch.click()
-  await review.waitFor({state:'visible'})
-}
-const submitReviewed = async () => {
-  await openReview()
-  await review.getByRole('button',{name:'Confirm targets and find leads'}).click()
-}
-const profileWritesBefore = realProfile.filter(m => m === 'POST').length
-const preflightsBefore = calls.filter(m => m === 'POST /api/scan/icp').length
-await openReview()
-assert.match(await review.getByLabel('Unchanged search criteria').textContent(), /Exclude: Dental schools/)
-await review.getByLabel('Locations').fill('Durham, England')
-await review.getByLabel('Search request').fill('Canceled query for Durham')
-await review.getByRole('button',{name:'Cancel',exact:true}).click()
-assert.equal(scanBodies.length,0,'cancel never starts a search')
-await openReview()
-assert.equal(await review.getByLabel('Locations').inputValue(),'Austin, TX','canceled fields were not saved')
-assert.equal(await review.getByLabel('Search request').inputValue(),'Oxford accounting practices recruiting an office manager')
-await review.getByLabel('Locations').fill('')
-await review.getByRole('button',{name:'Confirm targets and find leads'}).click()
-assert.equal(scanBodies.length,0,'clearing a constraint never submits a broader search')
-await review.getByRole('button',{name:'Cancel',exact:true}).click()
-state.oldFirstPlayServer = true
-await submitReviewed()
-await page.getByRole('alert').filter({ hasText: 'does not support Claude Web Search' }).waitFor()
-assert.equal(scanBodies.length, 1, 'older server refuses, without starting or retrying an ordinary scan')
-state.oldFirstPlayServer = false
-await optIn.check()
-state.searchResponse = 'no-key'
-await submitReviewed()
-await page.getByRole('alert').filter({ hasText: 'cannot use the free trial' }).waitFor()
-assert.equal(await optIn.isChecked(), false)
-assert.equal(scanBodies.length, 2, 'key refusal does not submit a fallback')
-assert.deepEqual(scanBodies[1].budget, { web_search: 'anthropic_estimated_v1',target_review:'manual_v1' })
-state.searchResponse = 'missing-policy'
-await optIn.check()
-await openReview()
-await review.getByLabel('Buyer description').fill('Local accountancy practices')
-await review.getByLabel('Buyer roles').fill('Practice managers')
-await review.getByLabel('Locations').fill('Oxford, England')
-await review.getByLabel('Country restriction', {exact:false}).fill('GB')
-await review.getByLabel('Industries').fill('Accounting')
-await review.getByLabel('Buying signals').fill('Hiring an office manager')
-await review.getByRole('button',{name:'Confirm targets and find leads'}).click()
-await page.getByRole('alert').filter({ hasText: 'did not confirm the Claude Web Search policy' }).waitFor()
-assert.equal(scanBodies.length, 3, 'incomplete success never redirects or retries')
-assert.equal(await page.getByTestId('ready-step').count(), 0)
-state.searchResponse = 'missing-target'
-await optIn.check()
-await submitReviewed()
-await page.getByRole('alert').filter({hasText:'Could not verify the accepted target'}).waitFor()
-assert.equal(await page.getByTestId('ready-step').count(),0,'a successful response without target cannot display raw state')
-state.searchResponse = 'confirmed'
-await sentence().fill('Find machine shops in Oxford installing new equipment')
-await optIn.check()
-await openReview()
-assert.equal(await review.getByLabel('Locations').inputValue(),'Austin, TX','a prior play never rewrote the saved draft')
-assert.equal(await review.getByLabel('Search request').inputValue(),'Find machine shops in Oxford installing new equipment')
-await review.getByLabel('Search request').fill('Find machine shops in Wellington installing new equipment')
-await review.getByLabel('Buyer description').fill('Local machine shops')
-await review.getByLabel('Buyer roles').fill('Operations managers')
-await review.getByLabel('Locations').fill('Wellington, New Zealand')
-await review.getByLabel('Country restriction', {exact:false}).fill('NZ')
-await review.getByLabel('Industries').fill('Metalworking')
-await review.getByLabel('Buying signals').fill('Installing new equipment')
-await review.getByRole('button',{name:'Confirm targets and find leads'}).click()
-await page.getByTestId('ready-step').waitFor()
-const target = await page.getByTestId('first-submitted-target').textContent()
-for (const value of ['Search request: Find machine shops in Wellington installing new equipment','Local machine shops','Operations manager','Wellington, New Zealand','NZ','Metalworking','Installing new equipment']) assert.ok(target.includes(value),value)
-assert.doesNotMatch(target,/Oxford|Operations managers/,'display uses effective receipt, not original query or raw roles')
-assert.equal(scanBodies.at(-1).query,'Find machine shops in Wellington installing new equipment')
-assert.deepEqual(scanBodies.map(({ mode, budget }) => ({ mode, budget })), Array(5).fill({ mode: 'first5', budget: { web_search: 'anthropic_estimated_v1',target_review:'manual_v1' } }))
-assert.deepEqual([scanBodies[2],scanBodies[4]].map(({icp})=>[icp.where,icp.country,icp.industries,icp.signals,icp.exclude]),[
-  [['Oxford, England'],'GB',['Accounting'],['Hiring an office manager'],['Dental schools']],
-  [['Wellington, New Zealand'],'NZ',['Metalworking'],['Installing new equipment'],['Dental schools']],
-])
-assert.equal(realProfile.filter(m => m === 'POST').length, profileWritesBefore)
-assert.equal(calls.filter(m => m === 'POST /api/scan/icp').length, preflightsBefore)
-
+const newSearch = page.getByTestId('new-search').first()
+await newSearch.waitFor({ timeout: 15000 })
+assert.equal(await newSearch.getAttribute('href'), '/#app', 'New search goes to the home page form')
+assert.equal(await page.getByText("What's your website?").count(), 0, 'no website step on Home')
+assert.equal(await page.getByRole('button', { name: 'Find leads' }).count(), 0, 'no search form on Home')
+assert.ok(!calls.includes('POST /api/scan'), 'opening Home starts no scan')
 
 await page.goto(base + '/app/outreach', { waitUntil: 'networkidle' }); await shot('outreach')
 {

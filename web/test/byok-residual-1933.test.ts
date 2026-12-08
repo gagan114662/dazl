@@ -18,20 +18,19 @@ function literals(path: string): string[] {
   return out
 }
 
-for (const path of ['app/app/readiness.tsx', 'app/app/plays/plays-client.tsx', 'app/app/first-run.tsx', 'app/app/leads/leads-client.tsx']) {
+for (const path of ['app/app/readiness.tsx', 'app/app/plays/plays-client.tsx', 'app/app/leads/leads-client.tsx']) {
   test(`#1933 ${path} shows no customer AI-key copy`, () => {
     assert.deepEqual(literals(path).filter(s => customerKey.test(s)), [])
   })
 }
 
 test('#1933 control: unrelated reader-service wording about a key is untouched', () => {
-  const hit = literals('app/app/leads/leads-client.tsx').filter(s => /rate limits requests without a key/.test(s))
+  const hit = literals('lib/channels.ts').filter(s => /rate limits requests without a key/.test(s))
   assert.equal(hit.length, 1)
   assert.equal(customerKey.test(hit[0]), false)
 })
 
 test('#1933 control: the scan and settings copy that is not about a key still renders', () => {
   const all = literals('app/app/leads/leads-client.tsx').join('\n')
-  assert.match(all, /Discovery sources a scan here can use/)
   assert.match(all, /counts toward your monthly scans|count toward your monthly scans/)
 })
