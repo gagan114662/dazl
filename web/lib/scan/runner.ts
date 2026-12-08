@@ -7,6 +7,8 @@ import { isShown, type CheckedLead } from '../discover/check.ts'
 import { enrichLeads, samePerson } from '../discover/enrich.ts'
 import { DATE_UNCERTAIN_NOTE, reasonDateCounts, reasonLimitDays, reasonStaleNote } from '../discover/reason-dates.ts'
 import { runDiscovery, type DiscoveryRun } from '../discover/run.ts'
+import { ENGINE_REQUEST_TIMEOUT_MS, leadEngineClient, leadEngineConfig, type LeadEngineConfig } from '../lead-engine/client.ts'
+import { ENGINE_POLL_MS, ENGINE_STOP_GRACE_MS, engineCustomer, engineRequest, LeadEngineFailure, runLeadEngine } from '../lead-engine/run.ts'
 import { enqueuePostEngagement } from '../linkedin-tasks/engagers.ts'
 import { enqueueLanePeople, type LaneLead } from '../linkedin-tasks/lane-people.ts'
 import { COMPANY_FIRST_EXTRACTION, COMPANY_FIRST_SEARCH, companyFirstDiscoveryEnabled, hasCompanyFirstBudget, unmarkCompanyFirstBudget } from '../company-first/product-discovery.ts'
@@ -1358,6 +1360,10 @@ export interface RunDeps {
   onApolloEvidence?: (rows: Awaited<ReturnType<typeof collectApolloScanEvidence>>) => void
   discoverImpl?: typeof discoverLeads   // the loop itself, replaceable in tests
   enrichImpl?: typeof enrichLeads | null   // its second pass for people and websites; null switches it off
+  // The lead engine (lib/lead-engine, GetFoolish/dazl-qa#24). Default: LEAD_ENGINE_URL and LEAD_ENGINE_TOKEN from the environment, and
+  // without both the engine is not used. null forces it off; a test passes its own address, with fetchImpl as the engine.
+  leadEngine?: LeadEngineConfig | null
+  leadEngineSleep?: (ms: number) => Promise<void>   // the wait between its polls, replaceable in tests
   // newsHttp: the free news search's own HTTP (lib/search/news.ts), separate from the per-scan sources' sourceHttp.
   // trace: records this run's model calls and verifier page fetches (lib/evals/capture.ts, DAZL_TRACE_CAPTURE); absent = no recording.
   trace?: import('../evals/trace.ts').TraceRecorder
@@ -1457,6 +1463,19 @@ export function laneSwitchedOn(job: Pick<Job, 'query' | 'csv_domain'>, deps: Pic
   if (job.csv_domain || !job.query || job.query.trim().length < 3) return false
   return deps.discover === true || (deps.discover !== false && env.DAZL_DISCOVER_LANE !== '0')
 }
+// The lead engine in place of the built-in finder (GetFoolish/dazl-qa#24), when both its settings are present. One engine search a scan.
+// Its API takes no spending ceiling, so the search is bounded from here: a small goal (ENGINE_WANT organisations), a reservation of
+// ENGINE_RESERVE_USD made before the start, a stop once the cost the engine reports reaches 80% of what was reserved, and a stop at
+// the deadline. With less than ENGINE_MIN_ROOM_USD left to spend, or too little of the scan's own time limit left, the engine is not
+// asked and the built-in finder runs as it always has (it can run on a small budget; the engine cannot be told to).
+const ENGINE_RESERVE_USD = 3        // under the native-search reservation ceiling (US$3.50) and the scan's hard cap (CA$5)
+const ENGINE_MIN_ROOM_USD = 1.5     // the dearest search on the 2026-12-07 benchmark measured US$0.81, before the researchers' own turns
+const ENGINE_WANT = 5
+const ENGINE_MAX_MS = 10 * 60_000   // searches take about 1 to 9 minutes; one still running after this is stopped
+// What a stop needs after the deadline, kept clear of the scan's own time limit (SCAN_JOB_BUDGET_MS): the stop request, the wait
+// for the search to end, and the last read. The claim itself is renewed before every poll (assertOwned), so the stale-scan window
+// (lib/scan/store.ts, about 3 minutes) only has to outlive one wait plus one request.
+const ENGINE_DEADLINE_MARGIN_MS = ENGINE_STOP_GRACE_MS + 2 * ENGINE_REQUEST_TIMEOUT_MS + ENGINE_POLL_MS
 const DISCOVER_SCORE = { high: 85, medium: 65, low: 45 } as const
 export function discoveredLead(l: CheckedLead, now: number): VerifiedLead {
   // #2004: a day the proof page states in its own typed markup is on the page, but it is not PRINTED on it - the two are different
@@ -1486,7 +1505,7 @@ function isJobBankPosting(raw: string): boolean {
     /^\/jobsearch\/jobposting\/\d+\/?$/.test(url.pathname)
 }
 
-async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, crawlGet, freeSiteFetch, onApolloEvidence }: Pick<RunDeps, 'fetchImpl' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
+async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, crawlGet, freeSiteFetch, onApolloEvidence, leadEngine, leadEngineSleep }: Pick<RunDeps, 'fetchImpl' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'leadEngine' | 'leadEngineSleep'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
   const sells = db.prepare('SELECT offer, seller, icp_inferred FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { offer: string | null; seller: string | null; icp_inferred: number | null } | undefined
   let profile = job.icp ? normalizeIcp(safeJson(job.icp)) : null
   const savedSource = sells?.icp_inferred
@@ -1511,6 +1530,12 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     db.prepare("UPDATE scan_jobs SET icp = ?, icp_inferred = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?")
       .run(JSON.stringify(profile), source, job.id, job.user_id, job.attempts)
   }
+  // The lead engine answers this scan when it is switched on, the scan has no spend guard, and it has the money and the time for one
+  // engine search. Such a scan that already started a search (an earlier attempt saved its id) always goes back to that search.
+  const engineCfg = leadEngine === undefined ? leadEngineConfig() : leadEngine
+  const engineSearchId = engineCfg ? (db.prepare('SELECT engine_search_id FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { engine_search_id: string | null } | undefined)?.engine_search_id ?? null : null
+  // A search an earlier attempt started that this attempt will not poll is asked to stop (once, best effort) rather than left running.
+  const stopSavedSearch = async () => { if (engineCfg && engineSearchId) await leadEngineClient(engineCfg, fetchImpl ?? fetch).stop(engineSearchId).catch(() => {}) }
   // What this run may still spend: the tightest of the job's own budget, the account's limits and the scan's cap. With room for a full
   // run it gets the full search budget; with less (a free-trial run, or a request that set its own lower limit) it gets the smaller
   // budget and reserves what there is; with too little for even that, the scan stops and says so.
@@ -1525,11 +1550,25 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     const tightest = limits.reduce((a, b) => (b.usd < a.usd ? b : a))
     ledger.record('search:claude_discover', 'skipped_hold')
     ledger.report({ stop: { code: 'budget_stopped', spend_refusal_reason: tightest.reason, room: { left_usd: Math.max(0, Math.floor((Number.isFinite(room) ? room : 0) * 100) / 100), needed_usd: DISCOVER_TRIAL_MIN_USD } } })
+    await stopSavedSearch()
     finish(db, job, 'failed', 'budget_stopped', null, null, ledger)
     return 'failed'
   }
-  const small = room < DISCOVER_RESERVE_USD
-  const reserveUsd = Math.min(DISCOVER_RESERVE_USD, Math.floor(room * 100) / 100)
+  // The engine cannot measure what its researchers cost, so every engine search ends with an uncertain cost. On a scan with a spend
+  // guard (a free trial, its own max_usd, an account the operator named, a company-first request) an uncertain cost closes the
+  // attempt and discards its leads, and the engine never returns those leads to that account again. Such a scan is not sent to the
+  // engine at all: the built-in finder answers it exactly as it does with the engine switched off.
+  const engineAllowed = !!engineCfg && spendGuards.length === 0 && trialReserveUsd === null
+  const timeLimit = jobDeadlines.get(job), clockNow = timeLimit?.now ?? Date.now
+  let engineDeadlineAt = 0, viaEngine = false
+  // The clock is read only here, so a scan the engine does not answer reads it exactly as often as before.
+  if (engineAllowed) {
+    const at = clockNow()
+    engineDeadlineAt = Math.min(at + ENGINE_MAX_MS, timeLimit ? timeLimit.at - ENGINE_DEADLINE_MARGIN_MS : Infinity)
+    viaEngine = engineSearchId !== null || (room >= ENGINE_MIN_ROOM_USD && engineDeadlineAt - at >= ENGINE_POLL_MS)
+  } else await stopSavedSearch()
+  const small = !viaEngine && room < DISCOVER_RESERVE_USD
+  const reserveUsd = Math.min(viaEngine ? ENGINE_RESERVE_USD : DISCOVER_RESERVE_USD, Math.floor(room * 100) / 100)
   const source = 'search:claude_discover'
   ledger.record(source, 'started')
   assertOwned(db, job)
@@ -1543,14 +1582,50 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     return (fetchImpl ?? fetch)(input, init)
   }
   const market = resolveSearchMarket(job.query!, profile, await readAccountMarket(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id))
-  const hold = spendGuards.length ? await reserveNativeSearch(spendGuards, reserveUsd, () => assertOwned(db, job)) : await reserveScanSpend('llm.anthropic.web_search', () => reserveUsd)
+  // A reservation that is refused ends this attempt before the engine branch: a search an earlier attempt saved is stopped first.
+  const reserve = async () => (spendGuards.length ? await reserveNativeSearch(spendGuards, reserveUsd, () => assertOwned(db, job)) : await reserveScanSpend('llm.anthropic.web_search', () => reserveUsd))
+  const hold = await reserve().catch(async (e: unknown) => { if (viaEngine) await stopSavedSearch(); throw e })
   let run: DiscoveryRun
+  // Why this attempt no longer holds the scan, when the engine's polling found that out (see `owned` below).
+  let lost: unknown = null
+  // usedEngine: the engine answered (or may have started a search). engineRefused: the status with which it refused to start one.
+  let usedEngine = viaEngine, engineRefused: number | null = null
+  // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
+  const builtInRun = () => runDiscovery({ query: job.query!, ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
+    { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
+    { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
   try {
-    // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
-    run = await runDiscovery({ query: job.query!, ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
-      { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
-      { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
+    if (viaEngine && engineCfg) {
+      // The claim is renewed before every poll. A scan that was ended (or ran out of its own time) has its search stopped; one that
+      // another attempt holds, or will pick up, keeps its search: that attempt polls the id saved below.
+      const owned = () => {
+        try { assertOwned(db, job); return 'yes' as const } catch (e) {
+          lost = e
+          const row = db.prepare('SELECT status, attempts FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { status: string; attempts: number } | undefined
+          return row && (row.status === 'pending' || (row.status === 'running' && row.attempts !== job.attempts)) ? 'taken_over' as const : 'stopped' as const
+        }
+      }
+      try { run = await runLeadEngine(leadEngineClient(engineCfg, fetchImpl ?? fetch), {
+        customer: engineCustomer(job.user_id), request: engineRequest(job.query!, sells?.offer ?? sells?.seller ?? null), want: ENGINE_WANT,
+        maxUsd: reserveUsd * 0.8, deadlineAt: engineDeadlineAt, searchId: engineSearchId, idempotencyKey: job.id, owned, now: clockNow, ...(leadEngineSleep ? { sleep: leadEngineSleep } : {}),
+        // Saved on the scan before the first poll, under the same fence as every other write of this attempt.
+        onStarted: id => { if (db.prepare("UPDATE scan_jobs SET engine_search_id = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?").run(id, job.id, job.user_id, job.attempts).changes !== 1) throw new ScanStopped() },
+      }) } catch (e) {
+        // The engine refused to start a search (it is full: 429; or another 4xx): no search exists and nothing was spent. The
+        // built-in finder answers the scan on the reservation already made, as if the engine had not been asked.
+        if (!(e instanceof LeadEngineFailure) || e.mayHaveSpent || e.abandoned) throw e
+        usedEngine = false
+        engineRefused = e.status ?? null
+        run = await builtInRun()
+      }
+    } else run = await builtInRun()
   } catch (e) {
+    // The engine: only its own refusal of the start (a 4xx) means no search exists and nothing was spent. Anything else keeps the hold.
+    if (usedEngine) providerDispatchStarted = !(e instanceof LeadEngineFailure) || e.mayHaveSpent
+    // This attempt no longer holds the scan: the hold is kept (the search may have cost money) and the scan ends the way every
+    // other phase ends it - a stopped or re-claimed scan is left to whoever holds it, one past its time limit fails as scan_timeout.
+    const gone = e instanceof LeadEngineFailure && e.abandoned ? lost : e
+    if (usedEngine && (gone instanceof ScanStopped || gone instanceof ScanTimedOut)) { try { await hold?.uncertain() } catch { /* the hold stays reserved either way */ } throw gone }
     // An SDK preflight can throw before it invokes fetch. Give back the hold only with that evidence.
     await hold?.settle(providerDispatchStarted ? null : 0)
     failureCause.set(job, e)
@@ -1560,7 +1635,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     const status = (e as { status?: number })?.status
     // #2124: a request that reached the provider and then failed with no usable answer may have been billed: the hold above is
     // kept, and the scan says so (accounting_uncertain) rather than blaming a source. Nothing sent: source_error, settled at $0.
-    finish(db, job, 'failed', status === 401 || status === 403 ? 'key_rejected' : status === 429 ? 'provider_rate_limited' : providerDispatchStarted ? 'accounting_uncertain' : 'source_error', null, null, ledger)
+    // The engine's own answers are not the person's Claude key or Claude's rate limit, and are never reported in those words: a
+    // failed engine search may have cost money (accounting_uncertain, the hold kept above).
+    finish(db, job, 'failed', usedEngine ? (providerDispatchStarted ? 'accounting_uncertain' : 'source_error') : status === 401 || status === 403 ? 'key_rejected' : status === 429 ? 'provider_rate_limited' : providerDispatchStarted ? 'accounting_uncertain' : 'source_error', null, null, ledger)
     return 'failed'
   }
   await hold?.settle(run.accountingUncertain ? null : run.usd)
@@ -1581,7 +1658,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   }
   // #1579: the lane's own account goes into the saved run report, so a search that returns nothing says why (which budget it ran
   // with, how it stopped, and the engine's one-sentence note) instead of only "0 candidates".
-  ledger.report({ discover: { stop: run.stop, note: run.note, budget: small ? (room < DISCOVER_SMALL_MIN_USD ? 'smallest' : 'small') : 'full', searches: run.searches, source_urls: new Set(run.pages.map(url => canonicalUrl(url) ?? url)).size, requests: run.requests, passes: run.passes, returned: run.leads.length, shown: shown.length, ...(run.cut_short?.length ? { cut_short: run.cut_short } : {}), ...(run.parse_counts ? { parse_counts: run.parse_counts } : {}), usd: run.accountingUncertain ? null : run.usd, ...(run.emailDropped ? { email_dropped: 'not_on_source', emails_dropped: run.emailDropped } : {}), reason_dates: reasonDateCounts(live, reasonLimitDays()) } })
+  ledger.report({ discover: { stop: run.stop, note: run.note, budget: small ? (room < DISCOVER_SMALL_MIN_USD ? 'smallest' : 'small') : 'full', ...(usedEngine ? { via: 'lead_engine' as const } : {}), ...(engineRefused !== null ? { engine_refused: engineRefused } : {}), searches: run.searches, source_urls: new Set(run.pages.map(url => canonicalUrl(url) ?? url)).size, requests: run.requests, passes: run.passes, returned: run.leads.length, shown: shown.length, ...(run.cut_short?.length ? { cut_short: run.cut_short } : {}), ...(run.parse_counts ? { parse_counts: run.parse_counts } : {}), usd: run.accountingUncertain ? null : run.usd, ...(run.emailDropped ? { email_dropped: 'not_on_source', emails_dropped: run.emailDropped } : {}), reason_dates: reasonDateCounts(live, reasonLimitDays()) } })
   ledger.record(source, 'ok')
   // #1579 (production, 2026-11-23): a request accepted as company-first and answered here is the lane's scan. Left marked, every page, the
   // leads API and the spreadsheet hold its leads for the older rollout's final checks, which this lane never runs: 7 and 5 paid leads, none shown.
@@ -1614,7 +1691,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       const boundary = preview.lastIndexOf(', ')
       const value = missingWords.length <= 254 ? missingWords : `${boundary > 0 ? preview.slice(0, boundary) : preview}…`
       addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'claim_lacks',
-        value, label: 'Words missing from the cited evidence', confidence: null,
+        // An engine lead's claim_lacks are the request's conditions its reviewer could not confirm, not words absent from a quote.
+        value, label: usedEngine ? 'Conditions in the request that were not confirmed' : 'Words missing from the cited evidence', confidence: null,
         source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     }
     if (l.person) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: 'named on a public page', confidence: null,
@@ -3106,10 +3184,12 @@ export function requeueInFlightForShutdown(db: Database.Database): number {
        error = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') THEN 'accounting_uncertain' ELSE 'timeout' END,
        finished_at = ?, claimed_at = NULL
      WHERE id = ? AND status = 'running' AND attempts = ?
-       AND (attempts >= ? OR ? = 1 OR EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved'))`)
+       AND (attempts >= ? OR ? = 1 OR EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved'))
+     RETURNING error`)
   const queueHere = !process.env.DATABASE_URL
   for (const [job, token] of inFlightSet()) {
     try {
+      let endedAs = null as string | null // set inside the transaction; read only after it committed
       n += db.transaction((): number => {
         const now = Math.floor(Date.now() / 1000)
         // #1157 (lib/scan/free-orphans.ts): this attempt's free (US$0) call is settled at $0, and the MODEL call this process is abandoning
@@ -3123,7 +3203,9 @@ export function requeueInFlightForShutdown(db: Database.Database): number {
           db.prepare("UPDATE work_queue SET status = 'pending', not_before = ?, claimed_at = NULL, lease_expires_at = NULL, claim_token = NULL WHERE id = ? AND kind = 'scan' AND status = 'claimed' AND claim_token = ?")
             .run(now, job.id, token)
         }
-        if (c === 0 && end.run(now, job.id, job.attempts, MAX_ATTEMPTS, pinned ? 1 : 0).changes === 1) {
+        const ended = c === 0 ? end.get(now, job.id, job.attempts, MAX_ATTEMPTS, pinned ? 1 : 0) as { error: string } | undefined : undefined
+        if (ended) {
+          endedAs = ended.error
           // a trial scan's reservation is settled as the reaper settles it; the queue claim is closed by its token, so
           // the account's next scan is claimable at once
           try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(now); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() } catch (e) { if (!/no such table/i.test((e as Error).message)) throw e } // a store with no trial tables has nothing to settle; anything else rolls this scan's ending back (the lease reaper then does both)
@@ -3147,6 +3229,9 @@ export function requeueInFlightForShutdown(db: Database.Database): number {
         }
         return c
       })()
+      // GetFoolish/dazl-qa#32: the ending is committed (a rolled-back one never gets here), so it is reported as the
+      // runner reports its own endings, once for this job and attempt. A scan handed back to pending is not an ending.
+      if (endedAs) reportScanFailure(job, endedAs, null)
     } catch (e) { console.error(`[scan] stop: scan ${job.id} could not be handed back or ended (${e instanceof Error ? e.message.slice(0, 120) : 'error'}); the lease reaper will end it`) } // shutting down: the lease reaper is the fallback
   }
   return n

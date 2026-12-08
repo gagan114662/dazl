@@ -132,6 +132,8 @@ test('the results page takes its done notice from that function, sets it on ever
   assert.match(page, /import \{ doneNotice[^}]*\} from '@\/lib\/scan\/done-notice'/)
   assert.match(page, /setDoneNotice\(doneNotice\(s\)\)/, 'set from each status read, so a new scan or state replaces or clears it')
   assert.match(page, /status === 'done' && doneNote && /, 'rendered only for a finished scan')
-  assert.match(page, /data-testid=\{doneNote\.kind === 'partial' \? 'partial-result' : 'trial-stop'\}/)
+  // the markup moved into the component the page mounts, which test/scan-done-notice-render-27.test.ts renders
+  assert.match(page, /<ScanDoneNotice notice=\{doneNote\} \/>/)
+  assert.match(readFileSync(new URL('../app/app/leads/scan-done-notice.tsx', import.meta.url), 'utf8'), /data-testid=\{notice\.kind === 'partial' \? 'partial-result' : 'trial-stop'\}/)
   assert.doesNotMatch(page, /setTrialStop\(/, 'the old trial-only state is gone, not left beside the new one')
 })

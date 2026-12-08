@@ -95,7 +95,7 @@ export function previewSplit(leads: PreviewLead[]): PreviewSplit {
   return out
 }
 
-export interface JourneyJob { id: string; status: string; error: string | null; query: string | null; csv_domain: string | null; created_at: number; finished_at?: number | null; candidates: number | null; verified: number | null; needs_review: number | null; dropped: number | null; lead_count: number; test_only: boolean; empty_reason?: string | null; funded_by?: string | null; spend_usd?: number | null; settled_usd?: number | null; spend_rows?: number | null; uncertain_usd?: number | null; uncertain_steps?: number | null; trial_attempt_restored?: boolean }
+export interface JourneyJob { id: string; status: string; error: string | null; partial_sources?: string[] | null; query: string | null; csv_domain: string | null; created_at: number; finished_at?: number | null; candidates: number | null; verified: number | null; needs_review: number | null; dropped: number | null; lead_count: number; test_only: boolean; empty_reason?: string | null; funded_by?: string | null; spend_usd?: number | null; settled_usd?: number | null; spend_rows?: number | null; uncertain_usd?: number | null; uncertain_steps?: number | null; trial_attempt_restored?: boolean }
 export interface JourneyInput {
   profile: { website?: string; sells?: string; buyer?: unknown } | null   // null: could not load
   jobs: JourneyJob[] | null                                                // null: could not load
@@ -104,7 +104,8 @@ export interface JourneyInput {
   watches?: PlayRun[] | null                                               // the account's repeating plays (GET /api/watch); null or absent: not read
 }
 export type Stage = 'unknown' | 'no_profile' | 'no_play' | 'running' | 'failed' | 'zero' | 'all_held' | 'research_only' | 'no_contact' | 'useful'
-export interface Journey { stage: Stage; play: JourneyJob | null; split: PreviewSplit | null; action: { label: string; href: string } | null; line: string }
+// partial: the current play's finished scan did not do everything it set out to do; the cause in ordinary words (dazl-qa#14).
+export interface Journey { stage: Stage; play: JourneyJob | null; split: PreviewSplit | null; action: { label: string; href: string } | null; line: string; partial?: string }
 
 const own = (j: JourneyJob) => !!j.query && !j.csv_domain && !j.test_only
 const ACTIVE = new Set(['pending', 'running', 'enriching'])
@@ -124,6 +125,13 @@ export function currentPlay(jobs: JourneyJob[], plays?: PlayRun[] | null): Journ
 }
 
 export function journey(i: JourneyInput): Journey {
+  const j = journeyOf(i)
+  // dazl-qa#14: a finished play whose scan was cut short says so on Home too, whatever its stage; a play still running says nothing yet.
+  if (!j.play || ACTIVE.has(j.play.status)) return j
+  const partial = scanOutcome({ ...j.play, empty_reason: j.play.empty_reason ?? null }).partial
+  return partial ? { ...j, partial } : j
+}
+function journeyOf(i: JourneyInput): Journey {
   const base = { play: null, split: null }
   if (!i.profile || !i.jobs) return { ...base, stage: 'unknown', action: null, line: 'Could not load your account. Reload to retry.' }
   if (!i.profile.sells && !i.profile.website && !i.profile.buyer) return { ...base, stage: 'no_profile', action: { label: 'Tell dazl about your business', href: '/app?setup=site' }, line: 'Start with your website.' }

@@ -51,6 +51,7 @@ test('three paid trial failures use the three attempts: the fourth request is re
   const fourth = await start('10.0.0.9')
   assert.equal(fourth.status, 402, JSON.stringify(fourth))
   assert.equal(fourth.error, 'trial_exhausted')
+  assert.equal(fourth.reason, 'account_cap', 'the account\'s own count, which nothing resets')
   assert.equal(trialStatus(db, id, '10.0.0.9').remaining, 0)
   // admission refuses on its own too (the count it keeps under its lock), however the first check is reached
   assert.deepEqual(await admitTrialScan(sqliteDb(db), { id, email: 'pat@gmail.com' }), { ok: false, reason: 'attempts_cap' })
@@ -156,7 +157,8 @@ test('#1579 a listed account starts a scan past its attempts, its network\'s dai
   const b = account('pat@netcap.example')
   for (let i = 0; i < TRIAL_SCANS_PER_IP_PER_DAY; i++) b.db.prepare('INSERT INTO trial_scans (tenant_id, job_id, ip_hash) VALUES (?, ?, ?)').run('someone-else', `none${i}`, ipHash('10.6.0.1'))
   const capped = await start('10.6.0.1')
-  assert.deepEqual([capped.status, capped.error], [402, 'trial_exhausted'])
+  // GetFoolish/dazl-qa#2: the network's limit resets tomorrow, so it is named as itself, never as the account's searches being used up
+  assert.deepEqual([capped.status, capped.error, capped.reason], [402, 'trial_unavailable', 'ip_throttle'])
   const open = await listed('pat@netcap.example', '10.6.0.1')
   assert.equal(open.status, 202, JSON.stringify(open))
   assert.equal(reserved(b.db, open.job_id!), 1)
@@ -215,7 +217,7 @@ test('#1579 ordinary scans still throttle the shared network when exemption is u
       }
       sharedAccount(db, 'new@ordinary-fresh.example')
       const r = await start(ip)
-      assert.deepEqual([r.status, r.error], [402, 'trial_exhausted'], `ordinary network ceiling remains for list ${listed}`)
+      assert.deepEqual([r.status, r.error, r.reason], [402, 'trial_unavailable', 'ip_throttle'], `ordinary network ceiling remains for list ${listed}`)
       assert.equal((db.prepare('SELECT count(*) AS n FROM trial_scans WHERE ip_hash = ?').get(ipHash(ip)) as { n: number }).n, TRIAL_SCANS_PER_IP_PER_DAY)
     } finally { delete process.env.DAZL_TRIAL_QA_EXEMPT }
   }

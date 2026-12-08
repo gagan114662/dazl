@@ -5,6 +5,7 @@ import type { Campaign } from '@/lib/outreach/campaigns'
 import type { RunStatus } from '@/lib/run-status'
 import { qualificationLines } from '@/lib/outreach/campaign-view'
 import { runTone } from '@/lib/run-status'
+import { PartialMark } from '../leads/scan-done-notice'
 
 // One view per search, from discovery to the next action. The steps themselves (review, draft, approve, send, reply)
 // stay on their pages with their checks; this page only counts and links.
@@ -32,6 +33,8 @@ export default function CampaignsClient() {
                   {c.run && <span className={`pill ${runTone(c.run) === 'grey' ? '' : `pill-${runTone(c.run)}`}`} title={c.run.label} data-testid="run-tag" data-group={c.run.group}>{c.run.tag}</span>}
                   {c.run && c.run.group !== 'results' && <span data-testid="run-label">{c.run.label}</span>}
                 </div>
+                {/* dazl-qa#14: a run that was cut short says so on its card, with the cause */}
+                <PartialMark cause={c.run?.partial} />
               </div>
               {c.next.href
                 ? <Link href={c.next.href} className="btn-primary text-xs px-3 py-1.5 shrink-0 self-start whitespace-normal text-left" data-testid="next-action">{c.next.label}</Link>
