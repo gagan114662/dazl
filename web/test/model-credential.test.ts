@@ -16,6 +16,7 @@ import { runWithoutAccountSpend } from '../lib/scan/spend-cap.ts'
 import { runClaudeWebSearch } from '../lib/llm/claude-web-search.ts'
 import { retryingProviderFetch } from '../lib/llm/provider-retry.ts'
 import { anthropicCountTokens } from '../lib/llm/spend-guard.ts'
+import { listenForProviderOutcomes } from '../lib/llm/provider-outcome.ts'
 import { makeDeepHealth } from '../lib/ops/health-deep.ts'
 import { setErrorSinks } from '../lib/ops/errors.ts'
 import { credentialOutcome, flushModelOutcomes, noteModelOutcome, readModelCredential, recordModelOutcome, refusalSentence, resetModelOutcomeMemory, withModelKeyOwner, type ModelKeyScope } from '../lib/ops/model-credential.ts'
@@ -286,4 +287,63 @@ test('the token count before a completion: a rejected key is recorded, a count t
     const s = await written(db)
     assert.deepEqual([s.trial?.refused_in_a_row, s.trial?.class], [2, 'key_rejected'])
   })
+})
+
+// Second review of PR #2193: two app processes share one store. Each keeps its own memory of what it last wrote.
+// A second copy of the module (its own tally, its own "last success written") stands for the second process.
+const otherProcess = async (tag: string) => {
+  const m = (await import(`../lib/ops/model-credential.ts?process=${tag}`)) as typeof import('../lib/ops/model-credential.ts')
+  // loading the copy made it the listener for browser-safe reports (lib/llm/provider-outcome.ts): give that back to this process
+  listenForProviderOutcomes(noteModelOutcome)
+  return m
+}
+const fileStore = () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'model-cred-2p-'))
+  const open = () => { const h = new Database(path.join(dir, 'app.db')); h.pragma('journal_mode = WAL'); return h }
+  const a = open(); migrateAllSqlite(a)
+  return { dir, a, b: open() }
+}
+
+test('two processes: a success in one clears the refusal the other wrote, even moments after its own last success was written', async () => {
+  const B = await otherProcess('b1')
+  const { dir, a, b } = fileStore()
+  try {
+    let t = NOW
+    const inA = async (o: Parameters<typeof noteModelOutcome>[0]) => { withModelKeyOwner({ owner: 'trial', db: a, now: () => t }, () => noteModelOutcome(o)); await flushModelOutcomes() }
+    const inB = async (o: Parameters<typeof noteModelOutcome>[0]) => { B.withModelKeyOwner({ owner: 'trial', db: b, now: () => t }, () => B.noteModelOutcome(o)); await B.flushModelOutcomes() }
+    await inB({ status: 200, errorType: null, class: 'ok' })
+    t += 1
+    await inA({ status: 401, errorType: 'authentication_error', class: 'key_rejected' })
+    assert.equal((await health(a)).ok, false, 'red after the refusal')
+    t += 1
+    // B wrote a success two seconds ago; its next success must still be written, because the store now says "refused"
+    await inB({ status: 200, errorType: null, class: 'ok' })
+    const s = await readModelCredential(sqliteDb(a))
+    assert.deepEqual([s.trial?.refused_in_a_row, s.platform?.refused_in_a_row], [0, 0])
+    assert.equal((await health(a)).ok, true, 'the most recent call succeeded: not red')
+    // and with nothing refused in the store, B's further successes are still not written every time
+    const before = dump(a)
+    t += 1
+    await inB({ status: 200, errorType: null, class: 'ok' })
+    assert.equal(dump(a), before)
+  } finally { a.close(); b.close(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('two processes: an older success written late does not clear a newer refusal', async () => {
+  const B = await otherProcess('b2')
+  const { dir, a, b } = fileStore()
+  try {
+    // A: a success at NOW, not yet written. B: an out-of-credit answer three seconds later, written first.
+    withModelKeyOwner({ owner: 'trial', db: a, now: () => NOW }, () => noteModelOutcome({ status: 200, errorType: null, class: 'ok' }))
+    B.withModelKeyOwner({ owner: 'trial', db: b, now: () => NOW + 3 }, () => B.noteModelOutcome({ status: 400, errorType: 'invalid_request_error', class: 'out_of_credit' }))
+    await B.flushModelOutcomes()
+    await flushModelOutcomes()
+    const s = await readModelCredential(sqliteDb(a))
+    assert.deepEqual([s.trial?.refused_in_a_row, s.trial?.class, s.trial?.ok_at], [1, 'out_of_credit', NOW])
+    assert.equal((await health(a)).ok, false)
+    // a success after the refusal does clear it
+    withModelKeyOwner({ owner: 'trial', db: a, now: () => NOW + 4 }, () => noteModelOutcome({ status: 200, errorType: null, class: 'ok' }))
+    await flushModelOutcomes()
+    assert.equal((await readModelCredential(sqliteDb(a))).trial?.refused_in_a_row, 0)
+  } finally { a.close(); b.close(); rmSync(dir, { recursive: true, force: true }) }
 })

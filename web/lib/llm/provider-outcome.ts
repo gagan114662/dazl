@@ -28,6 +28,14 @@
 export type OutcomeClass = 'ok' | 'key_rejected' | 'out_of_credit' | 'request_rejected' | 'rate_limited' | 'overloaded' | 'uncertain'
 export interface ProviderOutcome { status: number; errorType: string | null; class: OutcomeClass }
 // No answer at all: the request timed out, the connection dropped, or the answer could not be read.
+// For a module that is also bundled for the browser (lib/llm/spend-guard.ts) and so must not import the server's
+// record (lib/ops/model-credential.ts): it reports here, and the record, where it is loaded, listens. Whose key a call
+// used is only ever named through that record, so wherever an outcome can count it is loaded. No listener: nothing.
+export type OutcomeListener = (o: ProviderOutcome, opts?: { refusalsOnly?: boolean }) => void
+const listener: { fn: OutcomeListener | null } = { fn: null }
+export function listenForProviderOutcomes(fn: OutcomeListener | null): void { listener.fn = fn }
+export function reportProviderOutcome(o: ProviderOutcome, opts?: { refusalsOnly?: boolean }): void { try { listener.fn?.(o, opts) } catch { /* best effort */ } }
+
 export const UNCERTAIN_OUTCOME: ProviderOutcome = Object.freeze({ status: 0, errorType: null, class: 'uncertain' })
 
 const CREDIT_TYPE = /^(billing_error|insufficient_quota|billing_not_active|payment_required|insufficient_funds)$/

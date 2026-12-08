@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { noteModelOutcome } from '../ops/model-credential.ts'
-import { readProviderOutcome } from './provider-outcome.ts'
+import { readProviderOutcome, reportProviderOutcome } from './provider-outcome.ts'
 import type { DetailedCompletion, Provider } from './provider.ts'
 import type { SharedPool } from './spend-pool.ts'
 import { completionCost, INPUT_MARGIN_TOKENS, PRICES_USD_PER_M } from './spend-pricing.ts'
@@ -217,7 +216,7 @@ export const anthropicCountTokens: TokenCounter = async (apiKey, model, prompt, 
     })
   } catch { throw new SpendRefused('count_failed') }
   // a refused key is recorded for the deep health check; a count that works is not proof the key can pay (lib/ops/model-credential.ts)
-  if (!res.ok) { noteModelOutcome(await readProviderOutcome(res), { refusalsOnly: true }); throw new SpendRefused('count_failed') }
+  if (!res.ok) { reportProviderOutcome(await readProviderOutcome(res), { refusalsOnly: true }); throw new SpendRefused('count_failed') }
   try {
     const n = ((await res.json()) as { input_tokens?: unknown }).input_tokens
     if (typeof n === 'number' && Number.isFinite(n) && n >= 0) return n
