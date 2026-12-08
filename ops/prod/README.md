@@ -9,14 +9,62 @@ for byte, so what runs is a reviewed file in this repository (NEVER-AGAIN #1, #2
 | `run-release.sh` | `ExecStart` of `dazl-prod@<port>.service`: loads the release env and runs `next start` directly. |
 | `pull-release.sh` | downloads and verifies the prebuilt build that GitHub made (size, sha256, `.build-commit`) and unpacks it. |
 | `dazl-prod@.service` | the systemd unit template behind `dazl-prod@<port>`: the app user (never root), `Restart=on-failure`, enabled at boot by the deploy. See "Supervised process (#1083)" below. |
+| `check-pages.py`, `check-hydration.mjs` | run by `deploy-prod.sh` on the new release before and after the switch: the sign-up pages and their bundles load, and the forms hydrate (#1116). |
+| `check-bridge.py` | run by `deploy-prod.sh` after the switch and after a rollback: asks the home page's bridge which release its searches reach. See "The home page's bridge" below. |
 | `check-installed.sh` | read-only: compares the installed copies (and, on the box, the installed unit template) with these, by sha256. Exit 1 and the file's name when one differs or is missing. |
 | `prebuilt-manifest.mjs` | builds the manifest the prebuilt workflow publishes. |
 | `legacy-v1/deploy-prod.sh` | the old v1 script from #1061. **Not what runs on the box. Never install it**: it refuses to run unless a test sets a variable. Kept only so `test_prod_prebuilt.py` can exercise `pull-release.sh` end to end. |
 
 **Changing a deploy script:** edit it here, review the diff, install it on the box, copy the installed file back, and update
-`PINNED` in `test_prod_v2.py`. `check-installed.sh` on the box then prints `installed = repo` for all five.
+`PINNED` in `test_prod_v2.py`. `check-installed.sh` on the box then prints `installed = repo` for all six.
 
-**New-host provisioning:** before using the workflow fallback `sudo /usr/local/lib/dazl-prod/deploy-prod.sh`, provision the reviewed deploy script and its four siblings (`pull-release.sh`, `run-release.sh`, `check-pages.py`, `check-hydration.mjs`) in `/usr/local/lib/dazl-prod`, owned by root and not writable by the deploy account. Run `ops/prod/check-installed.sh` from the reviewed checkout to verify all five. The run environment is managed separately; do not overwrite it when installing scripts or pulling a release.
+**New-host provisioning:** before using the workflow fallback `sudo /usr/local/lib/dazl-prod/deploy-prod.sh`, provision the reviewed deploy script and its five siblings (`pull-release.sh`, `run-release.sh`, `check-pages.py`, `check-hydration.mjs`, `check-bridge.py`) in `/usr/local/lib/dazl-prod`, owned by root and not writable by the deploy account. Run `ops/prod/check-installed.sh` from the reviewed checkout to verify all six. The run environment is managed separately; do not overwrite it when installing scripts or pulling a release.
+
+## The home page's bridge (GetFoolish/dazl-qa#49)
+
+The home page (repo `GetFoolish/dazl-next`, unit `dazl-next-compat` on `127.0.0.1:3110`) carries a visitor's search into
+this app on loopback, not through Caddy. It used to have one app port fixed in its unit file, so after every deploy it
+kept sending searches to the previous release, which the deploy leaves running as the rollback target.
+
+- **One source of truth for "which port is live":** the `reverse_proxy localhost:<port>` line of the `dazl.ai, www.dazl.ai`
+  block in `/etc/caddy/Caddyfile`. `deploy-prod.sh` reads and rewrites it (`live_port`, `switch_caddy`, by moving a new
+  file over the old one); the bridge reads the same line with the same pattern for every request. Nothing else records
+  the live port, and the deploy does not restart or reconfigure the bridge.
+- **Verified after every switch:** `check-bridge.py` asks the bridge (`GET /live-app` on loopback) which port and commit a
+  search would reach, right after the switch and again after the stability window. Anything but the new release is the
+  auto-rollback, like a failed public smoke. `--rollback` asks the same after it has switched and recorded the rollback;
+  it is never undone for the bridge, but it ends non-zero and says so. `--status` prints what the bridge reaches.
+- **A search already running when a deploy happens** stays with the old release, which keeps running as the rollback
+  target: its status, outcome and leads are rows in the one database both releases share, so the new release (and the
+  bridge, which now asks the new release) serves them. If the old release is stopped under a running search
+  (`--stop-port`, or the next deploy freeing that port), on SIGTERM the old process either hands the job back
+  (`pending`, to run again from the beginning) or ends it `failed`: `accounting_uncertain` when a paid call was in
+  flight (its hold is kept), `timeout` on its third attempt (`requeueInFlightForShutdown`, `web/lib/scan/runner.ts`).
+  After a kill the row stays `running` until its lease is about 195 s old and is then reaped with the same outcomes
+  (`reapStaleRunningJobs`, `web/lib/scan/store.ts`). Neither a handed-back job nor the reap happens by itself: there
+  is no timer. They wait for the next thing that kicks the runner on a running release: another search starting, or
+  an ordinary status poll from the app's own pages. The home page polls with `readonly=1`, which does neither, so a
+  home-page search stopped this way can sit unfinished until then. So: do not stop the old port while `scan_jobs`
+  has a `pending` or `running` row unless that is accepted.
+- **The escape hatch, for when the bridge is down for a reason that has nothing to do with the app** and the app must still
+  be deployed: `--bridge-check=warn` on the deploy's command line (anywhere on it; `sudo` does not carry the environment, so
+  a flag, not a variable). The deploy then goes through and logs the failed bridge check instead of rolling back. The deploy
+  workflow has it as the input `bridge_check` (`enforce` by default, or `warn`). The ops door (`/opt/dazl-ops/opsd.py`) is
+  not a file in this repository and passes no such flag yet: until it does, a deploy through the door always enforces, and
+  `warn` is reached through the workflow or by hand. `PROD_BRIDGE_CHECK=warn|off` in the script's own environment does the
+  same (`off` does not ask at all: a box with no home page). `PROD_BRIDGE_URL` is the bridge's address,
+  `http://127.0.0.1:<port>` only (default port 3110).
+- **Exit status of `--rollback`:** 0 done; 1 refused or failed (dazl.ai is where it was); **3 the rollback succeeded and
+  stands**, and the check after it failed: home-page searches do not reach the rolled-back release. Its log says
+  `ROLLED BACK: ...` first. Do not roll back again for a 3: look at `dazl-next-compat`.
+- **The live line is read one way.** `caddy_port_of` here and the bridge's `live_port.py` use the same pattern: the site
+  name starts its line, and the port is on the first line of the block that itself starts with `reverse_proxy localhost:`,
+  so a commented-out copy placed first is passed over. `caddy-live-port-vectors.json` is the same file, byte for byte, as
+  `tests/fixtures/caddy-live-port-vectors.json` in GetFoolish/dazl-next; each side's tests pin its sha256.
+- **Order when installing this: the home page first.** Install the new `deploy-prod.sh` and `check-bridge.py` on the box
+  only AFTER the home page release that answers `/live-app` (GetFoolish/dazl-next#99) is serving. A bridge from before it
+  has no `/live-app`: with these scripts installed first, every app deploy would switch, fail the bridge check, and roll
+  itself back, saying `the bridge on :3110 has no /live-app ... Release the home page ... first`.
 
 ## Supervised process (#1083)
 

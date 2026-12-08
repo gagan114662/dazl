@@ -8,6 +8,7 @@ import { defaultVendor, getKey } from '../llm/key-store.ts'
 import type { Vendor } from '../llm/vendors.ts'
 import { providers, type Provider, type DetailedCompletion } from '../llm/provider.ts'
 import { operatorKey } from '../scan/trial.ts'
+import { credentialStore, setModelKeyOwner, withModelKeyOwner } from '../ops/model-credential.ts'
 import { getMasterKey } from '../secrets.ts'
 import { draftOffer } from '../scan/play-offer-text.ts'
 import { playOfferRow } from './service.ts'
@@ -70,6 +71,7 @@ function pickProvider(db: Database.Database, tenantId: string, deps: LlmDeps, al
     if (platform) {
       ({ vendor, key } = platform)
       purpose = 'polish_platform'
+      setModelKeyOwner('platform') // the operator's key, not the workspace's (lib/ops/model-credential.ts)
     }
   }
   if (!vendor || !key) return null
@@ -132,7 +134,13 @@ export async function polishDraft(db: Database.Database, tenantId: string, messa
 }
 // The same, also returning the words it wrote (autopilot binds them to tell its own polish from an owner edit, #929).
 // baseRev: the words revision the caller bound (autopilot's inserted template); the polish starts only from that revision.
-export async function polishDraftWithWords(db: Database.Database, tenantId: string, messageId: string, businessName: string, deps: LlmDeps = {}, baseRev?: number, allowPlatform = false): Promise<PolishResult & { words?: { subject: string; body: string } }> {
+// Whose key the model call uses is recorded for the deep health check (lib/ops/model-credential.ts): a workspace's saved key is the
+// customer's; pickProvider names the operator's key 'platform' when it falls back to it. Set here, not inherited, because a draft can
+// be written from inside a scan that runs on another key.
+export function polishDraftWithWords(db: Database.Database, tenantId: string, messageId: string, businessName: string, deps: LlmDeps = {}, baseRev?: number, allowPlatform = false): Promise<PolishResult & { words?: { subject: string; body: string } }> {
+  return withModelKeyOwner({ owner: 'customer', db: credentialStore(db) }, () => polishWithWords(db, tenantId, messageId, businessName, deps, baseRev, allowPlatform))
+}
+async function polishWithWords(db: Database.Database, tenantId: string, messageId: string, businessName: string, deps: LlmDeps, baseRev: number | undefined, allowPlatform: boolean): Promise<PolishResult & { words?: { subject: string; body: string } }> {
   const p = pickProvider(db, tenantId, deps, allowPlatform)
   if (!p) { recordRefusal(db, tenantId, messageId, null, 'no_key'); return { rewritten: false, reason: 'no_key' } }
   const msg = db.prepare("SELECT m.id, m.words_rev, m.lead_id, l.company, l.name, l.signal, l.source_url, l.evidence_excerpt FROM outreach_messages m JOIN leads l ON l.id = m.lead_id WHERE m.id = ? AND m.tenant_id = ? AND m.status = 'draft'").get(messageId, tenantId) as { lead_id: string; words_rev: number } & LeadCtx & { id: string } | undefined
@@ -200,7 +208,10 @@ Match the seller's tone when given. No invented facts or numbers. Reply with the
 }
 
 // LLM follow-up body on the tenant's key with Memory; null means "use the template".
-export async function llmFollowupText(db: Database.Database, tenantId: string, step: number, lead: LeadCtx & { lead_id?: string }, businessName: string, bookingUrl: string | null | undefined, deps: LlmDeps = {}): Promise<string | null> {
+export function llmFollowupText(db: Database.Database, tenantId: string, step: number, lead: LeadCtx & { lead_id?: string }, businessName: string, bookingUrl: string | null | undefined, deps: LlmDeps = {}): Promise<string | null> {
+  return withModelKeyOwner({ owner: 'customer', db: credentialStore(db) }, () => followupText(db, tenantId, step, lead, businessName, bookingUrl, deps))
+}
+async function followupText(db: Database.Database, tenantId: string, step: number, lead: LeadCtx & { lead_id?: string }, businessName: string, bookingUrl: string | null | undefined, deps: LlmDeps = {}): Promise<string | null> {
   const p = pickProvider(db, tenantId, deps)
   if (!p) return null
   try {

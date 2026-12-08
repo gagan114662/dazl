@@ -14,7 +14,7 @@
 set -euo pipefail
 REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 INSTALLED=${1:-/usr/local/lib/dazl-prod}
-FILES=(deploy-prod.sh pull-release.sh run-release.sh check-pages.py check-hydration.mjs)
+FILES=(deploy-prod.sh pull-release.sh run-release.sh check-pages.py check-hydration.mjs check-bridge.py)
 UNIT=dazl-prod@.service
 UNIT_DIR=${PROD_UNIT_DIR:-}; [ $# -ge 1 ] || UNIT_DIR=${UNIT_DIR:-/etc/systemd/system}
 [ $# -le 1 ] || { echo "usage: check-installed.sh [installed-dir]" >&2; exit 2; }

@@ -125,7 +125,7 @@ jobs:
             def table: {
               "db_write": {"": "database write failed", "timeout": "database write timed out", "mismatch": "database write did not read back"},
               "scan_progress": {"": "scan progress check failed", "timeout": "scan progress check timed out", "stuck": "no scan has progressed"},
-              "provider_credential": {"": "provider credential check failed", "timeout": "provider credential check timed out", "missing": "provider credential missing"},
+              "provider_credential": {"": "provider credential check failed", "timeout": "provider credential check timed out", "missing": "provider credential missing", "refused": "model provider refused the key", "out_of_credit": "model provider account is out of credit"},
               "database": {"": "engine database write failed", "busy": "engine check still under way"},
               "credential": {"": "engine search credential missing"},
               "workers": {"": "engine workers not running"}};

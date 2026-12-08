@@ -195,6 +195,25 @@ test('#409 port: a keyless account reads on the trial key, admitted only after a
   assert.deepEqual(settled, [COST], 'settled to the reported usage at the listed price')
 })
 
+// GetFoolish/dazl-qa#31 (review of PR #2193): the free website read runs on the operator's key. Its answer must be recorded as the
+// app's own key, or an empty account that only meets visitors' site reads leaves deep health green.
+test("whose key a website read uses is marked for the health record: the operator's on the free read, the customer's on their own", async () => {
+  const { modelKeyOwner } = await import('../lib/ops/model-credential.ts')
+  const owners: (string | null)[] = []
+  const spy = (p: Provider): Provider => ({
+    ...p,
+    ...(p.complete ? { complete: async (...a: Parameters<NonNullable<Provider['complete']>>) => { owners.push(modelKeyOwner()); return p.complete!(...a) } } : {}),
+    ...(p.completeDetailed ? { completeDetailed: async (...a: Parameters<NonNullable<Provider['completeDetailed']>>) => { owners.push(modelKeyOwner()); return p.completeDetailed!(...a) } } : {}),
+  })
+  const empty = new Database(':memory:'); migrateKeys(empty)
+  const seen = { keys: [] as string[], max: [] as number[], bytes: [] as number[] }
+  const free = await icpFromWebsite(empty, 'A', 'https://acme.example', { master, lookup: pubLookup, fetchImpl: f, providers: { anthropic: spy(trialProvider(seen)) }, trial: admitted({ n: 0 }, []) })
+  assert.ok('icp' in free && free.funded === 'trial', JSON.stringify(free))
+  const own = await icpFromWebsite(setup(), 'A', 'https://acme.example', { master, lookup: pubLookup, fetchImpl: f, providers: { anthropic: spy(goodProvider) }, trial: admitted({ n: 0 }) })
+  assert.ok('icp' in own && own.funded === 'own', JSON.stringify(own))
+  assert.deepEqual(owners, ['platform', 'customer'])
+})
+
 test('#409 port: with its own key the read never touches the trial, even when a trial path is offered', async () => {
   const calls = { n: 0 }
   const out = await icpFromWebsite(setup(), 'A', 'https://acme.example', { master, lookup: pubLookup, fetchImpl: f, providers: { anthropic: goodProvider }, trial: admitted(calls) })
