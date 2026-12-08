@@ -3,7 +3,8 @@
 # (POST /__ops/deploy/prod?sha=..., POST /__ops/rollback/prod).
 #
 #   deploy-prod.sh <40-hex sha>    blue/green deploy of the PREBUILT build of <sha> (never builds on the box)
-#   deploy-prod.sh --rollback      point dazl.ai back at the previous release (still running), verified
+#   deploy-prod.sh --rollback      point dazl.ai back at the previous release (still running), verified; then the home page's
+#                                  bridge is asked whether its searches reach it too (never undone for that: it ends non-zero and says so)
 #   deploy-prod.sh --stop-port P   stop the release on port P to free memory; REFUSES if Caddy points at P
 #   deploy-prod.sh --status        live port, both ports' commit/instance, unit states, rollback target
 #
@@ -20,7 +21,8 @@
 #   8. switch Caddy: write Caddyfile.next, caddy validate, swap, reload (restore + reload on failure)
 #   9. public smoke (/, /sign-in = 200, /api/health commit = sha, instance = the new process), then a stability window
 #      (unit still active, no restarts, public still = sha). Any failure: switch Caddy back to the old port, verify it,
-#      then stop the failed new unit
+#      then stop the failed new unit. The same for the home page's bridge (GetFoolish/dazl-qa#49): asked, after the switch and
+#      again after the window, which release a home-page search reaches; anything but the new one switches back
 #  10. enable the new unit at boot, disable the old port's unit (it keeps RUNNING: instant rollback), record state
 #
 # Invariant: this script never stops the port Caddy points at, and never stops the port it just started while Caddy
@@ -33,6 +35,10 @@ PULL=$HERE/pull-release.sh
 RUNNER=$HERE/run-release.sh
 PAGES=$HERE/check-pages.py   # #1116: can a stranger use /sign-up (the page, its form, every bundle it names)
 HYD=$HERE/check-hydration.mjs   # #1116: did React attach to the sign-up / sign-in forms (a real headless browser, as the app user)
+BRIDGE=$HERE/check-bridge.py   # GetFoolish/dazl-qa#49: do the home page's searches reach the release Caddy now serves
+# The home page's bridge (GetFoolish/dazl-next, unit dazl-next-compat): it carries a visitor's search into this app on loopback and reads
+# the live port from $CADDY for every request. Nothing here restarts or reconfigures it; it is asked, on loopback, what it reaches.
+BRIDGE_URL=${PROD_BRIDGE_URL:-http://127.0.0.1:3110}
 CADDY=${PROD_CADDYFILE:-/etc/caddy/Caddyfile}
 CADDY_SITE=${PROD_CADDY_SITE:-dazl.ai, www.dazl.ai}          # the site block whose reverse_proxy port is switched
 CADDY_RELOAD=${PROD_CADDY_RELOAD:-systemctl reload caddy}
@@ -75,6 +81,16 @@ hydration_check() {
   [ "${PROD_HYDRATION_CHECK:-fatal}" = warn ] && { log "WARNING: the hydration check failed on $1 (PROD_HYDRATION_CHECK=warn: not fatal)"; return 0; }
   return 1
 }
+# GetFoolish/dazl-qa#49: does a search from the home page reach commit $1 on port $2? Asks the bridge (check-bridge.py: GET /live-app, a few
+# tries); starts no search. Fatal by default; PROD_BRIDGE_CHECK=warn only logs a failure, =off does not ask (a box without the home page).
+[[ ${PROD_BRIDGE_CHECK:-fatal} =~ ^(fatal|warn|off)$ ]] || { echo "PROD_BRIDGE_CHECK must be fatal, warn or off" >&2; exit 1; }
+[[ $BRIDGE_URL =~ ^http://127\.0\.0\.1:[1-9][0-9]{1,4}$ ]] || { echo "PROD_BRIDGE_URL must be http://127.0.0.1:<port>" >&2; exit 1; }
+bridge_check() {
+  [ "${PROD_BRIDGE_CHECK:-fatal}" = off ] && { log "NOT CHECKED (PROD_BRIDGE_CHECK=off): whether home-page searches reach $1 on :$2"; return 0; }
+  timeout -k 5 60 python3 -I "$BRIDGE" "$BRIDGE_URL" "$1" "$2" 8>&- && return 0
+  [ "${PROD_BRIDGE_CHECK:-fatal}" = warn ] && { log "WARNING: home-page searches do not reach $1 on :$2 (PROD_BRIDGE_CHECK=warn: not fatal)"; return 0; }
+  return 1
+}
 [[ ${PROD_HEALTH_MAX_TIME:-10} =~ ^[1-9][0-9]?$ ]] || { echo "PROD_HEALTH_MAX_TIME must be 1-99 seconds" >&2; exit 1; }
 # prints "<commit> <instance>" (empty fields when there is no answer). Every read is bounded.
 health() { { curl -s --connect-timeout 5 --max-time "${PROD_HEALTH_MAX_TIME:-10}" "$1/api/health" 2>/dev/null || true; } | python3 -c 'import sys,json
@@ -108,7 +124,7 @@ trusted_path() {
     dir=$(dirname -- "$dir")
   done
 }
-for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD"; do
+for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD" "$BRIDGE"; do
   trusted_path "$f" || die "$f is not root-owned / root-writable only; nothing done"
 done
 
@@ -225,6 +241,7 @@ status() {
     echo ":$p health=[$(health "http://127.0.0.1:$p")] unit=$(systemctl is-active "dazl-prod@$p.service" 2>/dev/null) enabled=$(systemctl is-enabled "dazl-prod@$p.service" 2>/dev/null) pids=[$(port_pids "$p" | tr '\n' ' ')] cgroup=[$(for x in $(port_pids "$p"); do unit_of "$x"; done | tr '\n' ' ')]"
   done
   [ -f "$STATE" ] && sed 's/^/state: /' "$STATE" || echo "state: none"
+  echo "home-page bridge ($BRIDGE_URL): $(timeout -k 5 20 python3 -I "$BRIDGE" "$BRIDGE_URL" --show 2>&1 || echo 'did not answer')"
   free -m | sed -n 2p
 }
 [ "${1:-}" = --status ] && { status; exit 0; }   # read-only: no lock needed
@@ -254,6 +271,9 @@ case "${1:-}" in
     fi
     write_state "$cur" "$NEW_SHA" "$PREV_SHA" "$PREV_PORT"
     set_boot "$PREV_PORT"
+    # GetFoolish/dazl-qa#49: the rollback stands whatever the bridge says (an emergency rollback is never undone or refused for it), but a
+    # bridge that does not follow it is said, and ends this run non-zero.
+    bridge_check "$PREV_SHA" "$PREV_PORT" || die "ROLLED BACK: dazl.ai now $PREV_SHA on :$PREV_PORT, BUT home-page searches do not reach it (see the bridge check above; 'deploy-prod.sh --status' shows what the bridge reaches). $NEW_SHA still running on :$cur"
     log "ROLLED BACK: dazl.ai now $PREV_SHA on :$PREV_PORT; $NEW_SHA still running on :$cur (rollback again to return)"; exit 0 ;;
 esac
 
@@ -413,6 +433,7 @@ fail_back() {
   log "AUTO-ROLLBACK: $1"
   if switch_caddy "$LIVE" && public_smoke "${OLD_SHA:-$SHA}" "$OLD_INST"; then
     log "dazl.ai is back on :$LIVE (${OLD_SHA:-?}, instance $OLD_INST)"
+    [ -z "$OLD_SHA" ] || bridge_check "$OLD_SHA" "$LIVE" || log "CRITICAL: dazl.ai is back on :$LIVE but home-page searches do not reach it. Check: deploy-prod.sh --status"
     stop_port "$NEW" "failed after the switch; Caddy is back on :$LIVE" || true
   else
     log "CRITICAL: switching back to :$LIVE did not verify; leaving BOTH releases running. Check: deploy-prod.sh --status"
@@ -424,6 +445,7 @@ TSW=$(date +%s)
 log "8/10 switched Caddy to :$NEW"
 public_smoke "$SHA" "$NEW_INST" pages || fail_back "public smoke failed"
 hydration_check "$PUBLIC_URL" 2 || fail_back "the hydration check failed on $PUBLIC_URL (the sign-up / sign-in form did not hydrate)"
+bridge_check "$SHA" "$NEW" || fail_back "home-page searches do not reach $SHA on :$NEW (the bridge check failed)"
 NR0=$(systemctl show -p NRestarts --value "dazl-prod@$NEW.service")
 # stability window: checked every second, so a crash of the new release switches back within ~1-2 s, not at the end
 for _ in $(seq 1 "$STABLE_S"); do
@@ -433,6 +455,7 @@ for _ in $(seq 1 "$STABLE_S"); do
   [ "$(systemctl show -p MainPID --value "dazl-prod@$NEW.service")" = "$MAINPID" ] || fail_back "dazl-prod@$NEW changed MainPID (its process died)"
 done
 public_smoke "$SHA" "$NEW_INST" pages || fail_back "public smoke failed after the ${STABLE_S}s stability window"
+bridge_check "$SHA" "$NEW" || fail_back "home-page searches do not reach $SHA on :$NEW (the bridge check failed after the ${STABLE_S}s stability window)"
 log "9/10 public smoke + ${STABLE_S}s stability ok"
 
 # --- 10. record, boot enablement, prune (the old release keeps running for an instant rollback)

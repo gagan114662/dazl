@@ -33,7 +33,11 @@ PINNED = {
     # #1089: the release-env mail check. NOT YET INSTALLED: this pin is this PR's file; Hermes installs it (check-installed.sh says so until then).
     # #1116 (headless hydration check): deploy-prod.sh runs check-hydration.mjs after check-pages.py. NOT YET INSTALLED: these two pins are
     # this PR's files; Hermes installs them (check-installed.sh says so until then).
-    'deploy-prod.sh': 'a562aa3ad8613a01227c58927a4ab08fd1cafb37415710938ec0e95ca0a6a467',
+    # GetFoolish/dazl-qa#49: deploy-prod.sh asks the home page's bridge, after the switch and after a rollback, which release its searches
+    # reach (check-bridge.py, new). NOT YET INSTALLED: these two pins are this PR's files; the box keeps a562aa3a and has no check-bridge.py
+    # until the owner reviews the diff and installs both, AFTER the home page release that answers /live-app (check-installed.sh says so until then).
+    'deploy-prod.sh': '391726af4b03de504cd3d50de8b2fe5b775b94884aa602d72200c2194bd77561',
+    'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
     'pull-release.sh': '029301eacd3ab83044e2d6cb58fd8206a8118af6c9cfe236cd0d3ac1e26a88d6',
@@ -91,7 +95,7 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
         # the switch rolls back, when check-hydration.mjs fails; it runs as the app user, fatal by default, never with the proof-only block.
         src = (HERE / 'deploy-prod.sh').read_text()
         self.assertIn('HYD=$HERE/check-hydration.mjs', src)
-        self.assertIn('for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD"; do', src)
+        self.assertIn('for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD" "$BRIDGE"; do', src)
         fn = src[src.index('hydration_check() {'):]
         fn = fn[:fn.index('\n}\n')]
         self.assertIn('as_app timeout -k 5 120 env -u HYDRATION_CHECK_BLOCK', fn)
@@ -104,6 +108,40 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
         # a rollback is never refused for it
         for line in [l for l in src.splitlines() if 'hydration_check "' in l]:
             self.assertNotIn('PREV_SHA', line); self.assertNotIn('OLD_SHA', line)
+
+    def test_the_switch_is_verified_through_the_home_pages_bridge(self):
+        # GetFoolish/dazl-qa#49: the home page's bridge sent searches to the previous release after every deploy. Statically, as above (the
+        # happy path cannot run in this sandbox; check-bridge.py itself is exercised in test_check_bridge.py). After the switch the deploy asks
+        # the bridge which commit and port a search reaches, and a wrong answer switches back like a failed public smoke.
+        src = (HERE / 'deploy-prod.sh').read_text()
+        self.assertIn('BRIDGE=$HERE/check-bridge.py', src)
+        self.assertIn('BRIDGE_URL=${PROD_BRIDGE_URL:-http://127.0.0.1:3110}', src)
+        fn = src[src.index('bridge_check() {'):]
+        fn = fn[:fn.index('\n}\n')]
+        self.assertIn('python3 -I "$BRIDGE" "$BRIDGE_URL" "$1" "$2"', fn)
+        self.assertIn('[ "${PROD_BRIDGE_CHECK:-fatal}" = warn ]', fn)
+        after = src[src.index('# --- 8+9.'):src.index('# --- 10.')]
+        # twice, like the public smoke: right after the switch and again after the stability window; each failure is the auto-rollback
+        self.assertEqual(after.count('bridge_check "$SHA" "$NEW" || fail_back "home-page searches do not reach'), 2)
+        self.assertLess(after.index('switch_caddy "$NEW"'), after.index('bridge_check "$SHA" "$NEW"'))
+        # the auto-rollback says whether the bridge followed it back, and never fails for it
+        back = src[src.index('fail_back() {'):src.index('switch_caddy "$NEW" ||')]
+        self.assertIn('bridge_check "$OLD_SHA" "$LIVE" || log "CRITICAL:', back)
+        # --rollback: an emergency rollback is never undone or refused for the bridge; it is recorded first, then the bridge is asked,
+        # and a wrong answer ends the run non-zero with what is wrong
+        rb = src[src.index('  --rollback)'):src.index('\nesac\n')]
+        self.assertLess(rb.index('write_state "$cur" "$NEW_SHA" "$PREV_SHA" "$PREV_PORT"'), rb.index('bridge_check "$PREV_SHA" "$PREV_PORT"'))
+        self.assertIn('bridge_check "$PREV_SHA" "$PREV_PORT" || die "ROLLED BACK: dazl.ai now $PREV_SHA on :$PREV_PORT, BUT home-page searches do not reach it', rb)
+        self.assertNotIn('switch_caddy "$cur"', rb[rb.index('bridge_check "$PREV_SHA"'):])
+        # --status shows it and decides nothing
+        st = src[src.index('status() {'):src.index('[ "${1:-}" = --status ]')]
+        self.assertIn('python3 -I "$BRIDGE" "$BRIDGE_URL" --show', st)
+
+    def test_a_bad_bridge_setting_is_refused(self):
+        r = subprocess.run(['bash', str(HERE / 'deploy-prod.sh'), 'a' * 40], env={'PATH': os.environ['PATH'], 'PROD_BRIDGE_CHECK': 'no'}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1); self.assertIn('PROD_BRIDGE_CHECK must be fatal, warn or off', r.stdout + r.stderr)
+        r = subprocess.run(['bash', str(HERE / 'deploy-prod.sh'), 'a' * 40], env={'PATH': os.environ['PATH'], 'PROD_BRIDGE_URL': 'http://localhost:3110'}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1); self.assertIn('PROD_BRIDGE_URL must be http://127.0.0.1:<port>', r.stdout + r.stderr)
 
     def test_a_bad_hydration_setting_is_refused(self):
         r = subprocess.run(['bash', str(HERE / 'deploy-prod.sh'), 'a' * 40], env={'PATH': os.environ['PATH'], 'PROD_HYDRATION_CHECK': 'off'}, capture_output=True, text=True, timeout=60)
