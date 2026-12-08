@@ -1,4 +1,5 @@
 import { isRecruitingInbox } from '../recruiting-inbox.ts'
+import { reasonLimitDays } from '../discover/reason-dates.ts'
 import type { Page } from './fetch-page.ts'
 import { classifySource } from './source-quality.ts'
 
@@ -23,7 +24,8 @@ export type Verdict =
   | { ok: true; confidence: number; contact: string | null; dateStatus: 'verified' | 'unverified' | 'undated'; retrievedAt: number; passage: string; judgeAttribution?: JudgeAttribution }
   | { ok: false; reason: string }
 
-export const MAX_AGE_DAYS = Number(process.env.SCAN_MAX_AGE_DAYS || 365)
+// The one reason-age limit (lib/discover/reason-dates.ts) unless this older engine's own setting says otherwise.
+export const MAX_AGE_DAYS = Number(process.env.SCAN_MAX_AGE_DAYS || reasonLimitDays())
 export const MIN_CONFIDENCE = 55
 
 // Letters, their combining marks and digits of ANY script are kept (Devanagari, Arabic, Han, kana, Cyrillic, Greek ... as well as Latin with its accents folded). Before, everything outside a-z was erased, so a Hindi,
