@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url'
 import type { AddressInfo } from 'node:net'
 import { BRIEF, HARD_MAX_CONCURRENCY, MAX_USD_PER_SEARCH, planProbe, runProbe, type Plan } from '../scripts/capacity-probe.mts'
 
+// the command is run with nothing in its environment but PATH: no token variable, and no setting of this test process
+const CHILD_ENV = { PATH: process.env.PATH ?? '' } as NodeJS.ProcessEnv
 const TOKENS = ['tok-alpha-1111', 'tok-bravo-2222', 'tok-charlie-3333', 'tok-delta-4444']
 const dir = mkdtempSync(join(tmpdir(), 'capacity-probe-'))
 const accountsFile = join(dir, 'accounts.txt')
@@ -175,7 +177,7 @@ test('timeouts and unknown flags are checked', () => {
 
 test('the command line refuses with exit 2 and makes no request', () => {
   const script = fileURLToPath(new URL('../scripts/capacity-probe.mts', import.meta.url))
-  const run = (args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', script, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '' } })
+  const run = (args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', script, ...args], { encoding: 'utf8', env: CHILD_ENV })
   const over = run(['--target', 'http://127.0.0.1:9', '--accounts', accountsFile, '--concurrency', '11', '--max-usd', '5'])
   assert.equal(over.status, 2)
   assert.match(over.stderr, /--concurrency/)
@@ -383,7 +385,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) test(`${signal} on the comm
     const out = join(dir, `interrupted-${signal}.json`)
     const script = fileURLToPath(new URL('../scripts/capacity-probe.mts', import.meta.url))
     const { spawn } = await import('node:child_process')
-    const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', script, '--target', s.target, '--accounts', accountsFile, '--concurrency', '3', '--max-usd', '3', '--poll', '1', '--timeout', '60', '--out', out], { env: { PATH: process.env.PATH ?? '' } })
+    const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', script, '--target', s.target, '--accounts', accountsFile, '--concurrency', '3', '--max-usd', '3', '--poll', '1', '--timeout', '60', '--out', out], { env: CHILD_ENV })
     let printed = ''
     child.stdout.on('data', d => { printed += d }); child.stderr.on('data', d => { printed += d })
     const exited = new Promise<number | null>(resolve => child.on('exit', resolve))
@@ -419,7 +421,7 @@ test('the summary file is written without tokens', async () => {
     const out = join(dir, 'summary.json')
     const script = fileURLToPath(new URL('../scripts/capacity-probe.mts', import.meta.url))
     const { spawn } = await import('node:child_process')
-    const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', script, '--target', s.target, '--accounts', accountsFile, '--concurrency', '2', '--max-usd', '2', '--poll', '1', '--timeout', '30', '--out', out], { env: { PATH: process.env.PATH ?? '' } })
+    const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', script, '--target', s.target, '--accounts', accountsFile, '--concurrency', '2', '--max-usd', '2', '--poll', '1', '--timeout', '30', '--out', out], { env: CHILD_ENV })
     let printed = ''
     child.stdout.on('data', d => { printed += d }); child.stderr.on('data', d => { printed += d })
     const code = await new Promise<number | null>(resolve => child.on('exit', resolve))
