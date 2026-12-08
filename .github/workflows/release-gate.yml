@@ -157,6 +157,16 @@ jobs:
           name: scan-transparency-ui-${{ github.event.pull_request.head.sha || github.sha }}
           path: web/preview/scan-transparency
           if-no-files-found: error
+      # The small search box Leads keeps where the home page site is not in front of the app (GetFoolish/dazl-qa#6):
+      # a refused search shows its notice outside the search form, the password step never starts the search again,
+      # and each bare code has a sentence and a working next step. A SKIP is a failed check here.
+      - name: Search box refusals (rendered, stubbed)
+        if: env.FULL_CI == 'true' && (success() || failure())
+        run: |
+          set -o pipefail
+          npm install --no-save esbuild playwright@1.63.0
+          node test/ui/app-search-refusal.ui.mjs 2>&1 | tee /tmp/app-search-refusal-ui.log
+          ! grep -q '^SKIP' /tmp/app-search-refusal-ui.log
       - name: Release identity and readiness
         if: env.FULL_CI == 'true' && (success() || failure())
         run: npm run test:smoke:release

@@ -13,7 +13,8 @@
 #   5. /app, /app/leads and /app?setup=site still exist and send a signed-out visitor to /sign-in (no page is served, so
 #      no wizard is served);
 # Signed-out GETs only: it posts nothing. (It once posted an empty sign-in; that shares the sign-in rate limit with real
-# customers and could fail a deploy for an unrelated reason. That the route refuses an empty body is a unit test in the suite.)
+# customers and could fail a deploy for an unrelated reason. That the route refuses an empty body with 401
+# and signs nobody in is web/test/auth-lifecycle-routes.test.ts (helpers/auth-lifecycle-routes-runtime.mts).)
 # Every step after 1 runs even when an earlier one fails; each failure is one line and the exit is 1 if there is any.
 # NOT proven here, because each needs a signed-in session:
 #   - that HOME_SEARCH_FORM=on is set in production's run environment (the file PROD_RUN_ENV names, ops/prod/deploy-prod.sh;
