@@ -89,7 +89,7 @@ export async function POST(req: NextRequest) {
   try { return await run } finally { if (inFlight.get(slot) === run) inFlight.delete(slot) }
 }
 
-const inFlight = new Map<string, Promise<NextResponse>>()
+const inFlight = new Map<string, Promise<Response>>()
 const invalidOperationKey = () => NextResponse.json({ error: 'invalid_operation_key', message: 'The Idempotency-Key must be 8 to 128 letters, digits or . _ : - and match operation_key when both are sent. Nothing started.' }, { status: 400 })
 
 type Operation = { key: string; hash: string; answer: (first: StartedOperation | null) => NextResponse | null; repeated: () => Promise<NextResponse | null> }
