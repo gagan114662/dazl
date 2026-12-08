@@ -193,6 +193,12 @@ function addColumns(db: Database.Database): void {
   // GetFoolish/dazl-qa#24: the lead-engine search this scan started (lib/lead-engine), saved before the first poll so a retried or
   // resumed scan polls that search and never starts a second one. NULL for every scan the engine did not answer. PG: migration 0078.
   add('scan_jobs', 'engine_search_id', 'TEXT CHECK (engine_search_id IS NULL OR length(engine_search_id) <= 64)')
+  // GetFoolish/dazl-qa#43: the key a start request named itself with (Idempotency-Key, lib/scan/operation-key.ts) and a hash
+  // of what it asked for, so a repeated start returns this job instead of starting another. NULL for every start without a
+  // key. One job per (workspace, key): the unique index below. PG: migration 0079.
+  add('scan_jobs', 'operation_key', 'TEXT CHECK (operation_key IS NULL OR length(operation_key) BETWEEN 8 AND 128)')
+  add('scan_jobs', 'operation_hash', 'TEXT CHECK (operation_hash IS NULL OR length(operation_hash) = 64)')
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS scan_jobs_operation_key ON scan_jobs (user_id, operation_key) WHERE operation_key IS NOT NULL')
   add('scan_jobs', 'drop_reasons', 'TEXT')
   add('scan_jobs', 'verified', 'INTEGER')
   add('scan_jobs', 'query', 'TEXT CHECK (query IS NULL OR length(query) <= 600)')
