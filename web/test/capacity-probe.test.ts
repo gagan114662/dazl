@@ -13,8 +13,8 @@ import { fileURLToPath } from 'node:url'
 import type { AddressInfo } from 'node:net'
 import { BRIEF, HARD_MAX_CONCURRENCY, MAX_USD_PER_SEARCH, planProbe, runProbe, type Plan } from '../scripts/capacity-probe.mts'
 
-// the command is run with nothing in its environment but PATH: no token variable, and no setting of this test process
-const CHILD_ENV = { PATH: process.env.PATH ?? '' } as NodeJS.ProcessEnv
+// the command is run with nothing in its environment but PATH (and the NODE_ENV the project's types require): no token variable, and no setting of this test process
+const CHILD_ENV: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? '', NODE_ENV: 'test' }
 const TOKENS = ['tok-alpha-1111', 'tok-bravo-2222', 'tok-charlie-3333', 'tok-delta-4444']
 const dir = mkdtempSync(join(tmpdir(), 'capacity-probe-'))
 const accountsFile = join(dir, 'accounts.txt')
