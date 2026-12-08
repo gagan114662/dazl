@@ -102,7 +102,7 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
   const q = currentQual(detail.leads)
   assert.deepEqual(q.discover, WANT, 'Campaign page')
   assert.deepEqual([q.sourceChecked + q.confirmedByYou, q.needsReview, q.research, q.noContact, q.rejected, q.unverified], [WANT.ready, WANT.review, WANT.research, WANT.no_contact, WANT.rejected, 0])
-  const page = currentRun(runStatusOf(recorded as never), q, 'q')
+  const page = currentRun(runStatusOf(recorded as never), q)
 
   // One sentence for the search, the same on all three.
   const line = '9 leads found: 1 ready (1 by email, 0 on LinkedIn), 3 with no contact yet, 2 need your review, 2 research only, 1 rejected'

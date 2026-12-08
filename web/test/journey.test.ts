@@ -47,9 +47,13 @@ test('wrong-company, undated, out-of-window, unverified, rejected and in-review 
 
 test('next action follows real state', () => {
   assert.equal(journey({ profile: null, jobs: [], leads: null, drafts: null }).stage, 'unknown')
-  assert.equal(journey({ profile: {}, jobs: [], leads: null, drafts: null }).stage, 'no_profile')
+  // GetFoolish/dazl-qa#6: with no search yet the next step is the New search link (no action of its own), profile or not
+  assert.equal(journey({ profile: {}, jobs: [], leads: null, drafts: null }).stage, 'no_play')
   const none = journey({ profile, jobs: [], leads: null, drafts: null })
-  assert.deepEqual([none.stage, none.action?.href], ['no_play', '/app/leads'])
+  assert.deepEqual([none.stage, none.action, none.line], ['no_play', null, 'No search yet. Start one with New search.'])
+  // a search exists but nothing is saved about the business: the profile is edited on Your business
+  const noProfile = journey({ profile: {}, jobs: [job()], leads: null, drafts: null })
+  assert.deepEqual([noProfile.stage, noProfile.action?.href], ['no_profile', '/app/business'])
   // Test fixtures and CSV imports are not plays.
   assert.equal(journey({ profile, jobs: [job({ test_only: true }), job({ csv_domain: 'x.com', query: null })], leads: null, drafts: null }).stage, 'no_play')
   const run = journey({ profile, jobs: [job({ created_at: 50 }), job({ id: 'c'.repeat(24), status: 'running', created_at: 10 })], leads: null, drafts: null })

@@ -44,8 +44,8 @@ test('#1579 the row and Details say the same thing about a person the new engine
   const jane = leadPerson(own, 'Head of Sales', Date.now(), site)
   if (jane) { assert.equal(jane.current, true); assert.equal(personBasis(jane), 'verified current') }
   assert.equal(personBasis({ name: 'A B', title: 'T', linkedin: null, source: null, via: 'the company website (listed with this title)', current: true }), 'verified current')
-  // both places that print the row use the one rule
-  for (const f of ['../app/app/leads/leads-client.tsx', '../app/app/first-run.tsx']) {
+  // the place that prints the row uses the one rule
+  for (const f of ['../app/app/leads/leads-client.tsx']) {
     assert.ok(src(f).includes('{personBasis(p)}'), `${f} prints the shared basis`)
     assert.equal(src(f).includes("p.current ? 'verified current'"), false, `${f} no longer decides the words itself`)
   }

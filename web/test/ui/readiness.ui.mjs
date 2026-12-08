@@ -3,12 +3,12 @@
 // Real production build, throwaway database, server under test/helpers/net-fence.ts. /api/settings/profile goes to the
 // REAL route; every other /api/* call is answered from a stub in the browser (no key check, no Gmail, no scan, no email).
 // It proves:
-//   1. an account that has searched sees the checklist (not the first-run flow): website and business brain, first play,
+//   1. an account that has searched sees the checklist (Home has no setup steps): website and business brain, first play,
 //      AI key, lead sources, Gmail, sender, daily sending limit, with "n of 7 done"; lead sources reads the server's
 //      source switches (GET /api/scan/sources) and the key (capability wording: what a scan can use, never "searched";
 //      without a key it says a scan cannot start), and turns done once a key makes web research usable;
-//   2. each missing item has its fix in place: business and sender save inline, the key is one inline field, and Gmail
-//      links to Settings (where its consent text is) - Home never starts the Google grant itself;
+//   2. each missing item has its fix in place: business and sender save inline, the buyer profile links to Your
+//      business (/app/business), and Gmail links to Settings (where its consent text is) - Home never starts the Google grant itself;
 //   3. after each inline fix the row turns done from re-read server state;
 //   4. "Your plays" lists own searches newest first, each play linked to its campaign page and its outcome to its leads: source-checked and
 //      needs-review counts separately (a done search with 0 verified / 5 needing review never reads "5 leads"), old
@@ -93,12 +93,12 @@ try {
   await page.getByTestId('setup-details').evaluate(d => { d.open = true }, null, { timeout: 15000 }) // the checklist is secondary, under Setup details
   await row('site').waitFor({ timeout: 15000 })
   await shot('home')
-  assert.equal(await page.getByText("What's your website?").count(), 0, 'not the first-run flow')
+  assert.equal(await page.getByText("What's your website?").count(), 0, 'Home has no website step')
   assert.deepEqual(await page.locator('li[data-testid^="ready-"]').evaluateAll(e => e.map(x => x.dataset.testid)), ['ready-site', 'ready-brain', 'ready-key', 'ready-sources', 'ready-play', 'ready-scan', 'ready-review', 'ready-gmail', 'ready-sender', 'ready-approved', 'ready-limit'])
   assert.equal(await page.getByTestId('ready-progress').textContent(), '5 of 11 done')
   assert.match(await row('site').textContent(), /Website and business details - missing business name, what you sell, website/)
   assert.match(await row('brain').textContent(), /Buyer profile \(who buys from you\) - not built yet/)
-  assert.equal(await row('brain').getByRole('link', { name: 'Build' }).getAttribute('href'), '/app?setup=brain')
+  assert.equal(await row('brain').getByRole('link', { name: 'Build' }).getAttribute('href'), '/app/business')
   assert.match(await row('play').textContent(), /First play - 5 searches written/)
   assert.match(await row('key').textContent(), /Searches - free runs are used up/)
   assert.match(await row('sources').textContent(), /Lead sources - a scan cannot start because your free runs are used up/)
@@ -144,13 +144,12 @@ try {
   await page.getByPlaceholder('Your name, as recipients will see it').fill('Dana Smith'); await page.getByPlaceholder(/Mailing address/).fill('1 Main St, Columbus, OH 43004, USA')
   await page.getByRole('button', { name: 'Save sender details' }).click()
   await row('sender').getByText('✓').waitFor()
-  // Brain: Build reopens the Home setup steps at the buyer profile; saving there (real profile route) turns the row done.
-  await row('brain').getByRole('link', { name: 'Build' }).click()
-  await page.waitForURL('**/app?setup=brain')
-  await page.getByText("Here's what we think you sell and who buys it").waitFor()
-  await page.getByLabel('Who buys it').fill('Independent dental practices with 2-10 chairs')
-  await page.getByRole('button', { name: 'Looks right, continue' }).click()
-  await page.getByRole('heading', { name: 'Who do you want to find?' }).waitFor() // saved; the steps replace Home while open
+  // Brain: Build links to Your business, where the profile is edited (GetFoolish/dazl-qa#6: Home has no setup steps).
+  // The buyer profile is saved here through the real profile route, the same request that page's editor sends; the
+  // row turns done from re-read state. (The editor itself is covered by business-1043.ui.mjs.)
+  assert.equal(await row('brain').getByRole('link', { name: 'Build' }).getAttribute('href'), '/app/business')
+  const saved = await page.evaluate(async () => (await fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sells: 'Online booking for dental practices', website: 'https://brightsmile.example', business_name: 'Bright Smile Software', buyer: { summary: 'Independent dental practices with 2-10 chairs', who: [], industries: [], sizes: [], where: [], signals: [], exclude: [] } }) })).status)
+  assert.equal(saved, 200, 'the real profile route saved the buyer profile')
   await page.goto(base + '/app', { waitUntil: 'networkidle' })
   await page.getByTestId('setup-details').evaluate(d => { d.open = true }, null, { timeout: 15000 })
   await row('brain').getByText('✓').waitFor()

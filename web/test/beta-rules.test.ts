@@ -243,7 +243,7 @@ test('E (#1721): Settings no longer has an AI key panel; the inline key prompt s
   const inline = src('app/app/key-inline.tsx')
   assert.doesNotMatch(inline.replace(/^\s*\/\/.*$/gm, ''), /platform\.openai\.com|OpenAI/, 'nothing the user sees offers an OpenAI key')
   assert.match(inline, /return null/, 'KeyInline renders nothing (#1703)')
-  for (const p of ['app/app/first-run.tsx', 'app/app/readiness.tsx']) assert.doesNotMatch(src(p), /Anthropic or OpenAI key/, p)
+  for (const p of ['app/app/readiness.tsx']) assert.doesNotMatch(src(p), /Anthropic or OpenAI key/, p)
 })
 
 test('A (#1620): Outreach offers no automatic sequences and Settings shows no Autopilot link or card while autopilot is not available', () => {

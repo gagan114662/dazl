@@ -4,20 +4,17 @@ import { CompanyFirstResultSummary } from '../company-first-result-summary'
 import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
 import type { CompanyFirstResultCounts } from '@/lib/scan/company-first-results'
-import { OptionalRegistryNote } from '../optional-registry-note'
 import { CrmPush } from './crm-push'
 import { FieldSource, PublishedEmailProvenance, ResearchPublishedEmail, WebsiteProvenance } from './field-provenance'
 import { windowNotice } from '@/lib/scan/window-notice'
-import { KEY_UNREADABLE_COPY, knownErrorCopy, lossyProfileCopy, profilePreviewNote, type PreviewNote } from '@/lib/error-copy'
-import { NO_KEY_SCAN_REFUSED, proNote, quotaUsedUp, trialExhaustedCopy, trialRefusedCopy } from '@/lib/trial-copy'
+import { KEY_UNREADABLE_COPY } from '@/lib/error-copy'
+import { proNote } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
-import TrialRefusalNotice, { savePendingSearch, takeGoogleLinkResult, takePendingSearch } from '../trial-refusal-notice'
-import PlanInterestBox from '../plan-interest-box'
-import { offersPlanInterest, planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
+import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notice'
+import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import { COST_PER_PASS_SCOPE, costPerShownLead, type CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
-import { buildSources } from '@/lib/sources/ui-sources'
 import { emptyLeadsMessage, lastRunNewLabel, readyRepeats, repeatingSearchesCopy, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
 import { eventTypeLabel } from '@/lib/events/labels'
 import { companySearchEligible, findContactOffered } from '@/lib/scan/find-contact-eligible'
@@ -34,15 +31,18 @@ import LeadsTable from './leads-table'
 import { reviewAction } from '@/lib/scan/review-action'
 import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
 import { recoveryNote } from '@/lib/lead-state'
-import { coreSources, socialLabel, socialSources, usableLabels, enrichmentLabels, analysisPrerequisite, type Advanced, type KeyState, type ServerSources, type SourceRow } from '@/lib/scan/source-availability'
+import { coreSources, usableLabels, enrichmentLabels, type KeyState, type ServerSources } from '@/lib/scan/source-availability'
 import { barCopy, scanCounts } from '@/lib/outreach/scan-drafts'
 import { publishedEmail, publishedContact, displayedEmailSource, emailsInText, contactSearchNote, domainBasisNote, domainBasisText } from '@/lib/outreach/published-email'
 import { domainUnresolvedText } from '@/lib/connectors/domain-unresolved'
 import { domainReviewFor } from '@/lib/outreach/domain-review-view'
 import SourceReview from './source-review'
 import PlayResearch from './play-research'
-import ResearchReview, { asResearchBlock } from '../research-review'
 import HiringFeed from './hiring-feed'
+import NewSearchLink from '../new-search-link'
+import AppSearchStart from './app-search-start'
+import GoLink from '../ui/go-link'
+import { useHomeForm } from '../search-entry-context'
 import { hiringTimingLine } from '@/lib/signals/hiring-timing-line'
 import QualifyPreview from './qualify-preview'
 import EvidenceRecheck from './evidence-recheck'
@@ -53,14 +53,7 @@ import WorkEmail, { type WorkEmailInitial } from './work-email'
 import { siteSettled, targetKey, workEmailOffered, workEmailTargets } from '@/lib/people/work-email-eligible'
 import VerificationFixture from './verification-fixture'
 import { leadCardDateLine } from '@/lib/scan/date-copy'
-import BudgetPanel from './budget-panel'
-import EstimateConfirm from './estimate-confirm'
-import { directOfferRun, scanOfferConflict, offerReady, estimateFailureCopy } from './offer-preflight'
-import { completeOffer, MAX_OFFER } from '@/lib/scan/play-offer-text'
-import type { RunEstimate } from '@/lib/scan/price-estimate'
-import { budgetFromForm, EMPTY_BUDGET_FORM, type BudgetForm } from '@/lib/scan/run-budget-form'
 import { evidenceOriginLabel, purgedNote } from '@/lib/scan/evidence-origin'
-import { playSuggestions, type PlaySuggestions } from '@/lib/play-suggestions'
 import { historyStatus, runTone, type CampaignRun } from '@/lib/run-status'
 import { reviewLaneWorkEmailTargets } from '@/lib/people/work-email-review-lane'
 import { outcomeOwnCopy, scanOutcome, type ScanOutcome } from '@/lib/scan/scan-outcome'
@@ -76,11 +69,8 @@ import SourceProgressList from './source-progress'
 import type { SourceProgress } from '@/lib/scan/progress'
 import { lastActivityNote } from '@/lib/scan/progress'
 import { statedOffer } from '@/lib/scan/play-offer-text'
-import { canQuoteWebsiteDraft, preSubmitOfferWarning, requestConfirmationProfile, reviewOffer, websiteReviewOffer } from './website-review-offer'
 import { fpTypeLabel } from '@/lib/signals/first-party-labels'
 import { runNewLabel } from '@/lib/run-new-label'
-import PlanViewCard from './plan-view'
-import { compileTargeting, planView } from '@/lib/scan/targeting'
 import { trackClient } from '@/lib/analytics/track-client'
 
 // Reject on the card is the existing reversible quarantine, with its own reason so the card can say "Rejected".
@@ -184,36 +174,6 @@ function dedupeLabel(label: string): string {
   }).join('; ')
 }
 
-// Names of the extra sources a run request carried (the body buildSources made), in the words More sources uses.
-const EXTRA_LABEL: Record<string, string> = { github: 'GitHub', youtube: 'YouTube', v2ex: 'V2EX', jobboards: 'Job postings', brreg: 'Norway business register', rss: 'Your feeds', web: 'Your web pages' }
-function extraLabels(body: Record<string, unknown> | null): string[] {
-  if (!body) return []
-  const adapters = Array.isArray(body.adapters) ? body.adapters as string[] : []
-  const advanced = Array.isArray(body.advanced) ? body.advanced as string[] : []
-  return [...adapters.map(a => EXTRA_LABEL[a] ?? a), ...advanced.map(socialLabel)]
-}
-
-// What a scan here can search, and each source it cannot, with the reason and the page that fixes it.
-// Capabilities, never a promise: a scan may skip an enabled source (news when another backend already found leads,
-// website reads when no lead qualifies), so the entry names what a scan here CAN use. Without an AI key no scan can
-// start at all, so that prerequisite comes first. Opt-in social sources are never listed; unavailable core and social
-// sources are listed with their reason, and a fix link only where the user can fix it.
-function SourceAvailability({ core, social, keyState }: { core: SourceRow[] | null; social: SourceRow[]; keyState: KeyState | null }) {
-  if (!core) return <p className="text-xs text-[#555] mt-2" data-testid="source-availability">Could not check which sources are available. Reload to retry.</p>
-  const off = [...core, ...social].filter(r => !r.usable)
-  const on = usableLabels(core)
-  const analysis = analysisPrerequisite(keyState)
-  const enrichment = enrichmentLabels(core)
-  return (
-    <div className="text-xs text-[#555] mt-2 space-y-1" data-testid="source-availability">
-      {analysis && !analysis.usable && <p data-testid="analysis-prerequisite">A scan needs analysis and extraction ({analysis.reason}). <a className="underline text-[#111]" href={analysis.fix!.href}>{analysis.fix!.label}</a>.</p>}
-      <p data-testid="sources-usable">{on ? <>Discovery sources a scan here can use: {on}. Extra sources are optional, under More sources.</> : <>No usable primary discovery source is available on this server. Optional sources can be chosen under More sources.</>}</p>
-      {enrichment && <p data-testid="sources-enrichment">After discovery: {enrichment}. This enriches leads already found; it does not discover leads.</p>}
-      {off.length > 0 && <p data-testid="sources-unavailable">Not available: {off.map((r, i) => <span key={r.id} data-testid={`source-off-${r.id}`}>{i > 0 && '; '}{r.label} ({r.reason}{r.fix && <>, <a className="underline text-[#111]" href={r.fix.href}>{r.fix.label}</a></>})</span>)}.</p>}
-    </div>
-  )
-}
-
 type ZeroResultScan = {
   status: string
   lead_count?: number | null
@@ -273,53 +233,28 @@ function renderZeroResultReason(scan: ZeroResultScan | null) {
 }
 
 export default function LeadsClient() {
+  const homeForm = useHomeForm()
   const [query, setQuery] = useState('')
   // #1095: a free-trial refusal shown as words with the way forward, and the result of a Google link started here.
-  const [trialRefused, setTrialRefused] = useState<{ reason: unknown; query: string } | null>(null)
+  const [trialRefused, setTrialRefused] = useState<{ reason: unknown } | null>(null)
   const [linkNote, setLinkNote] = useState<{ ok: boolean; text: string } | null>(null)
-  // A search restored after linking Google: the "restore the last profile" response below must not replace it.
-  const restoredSearch = useRef(false)
   useEffect(() => {
     const linked = takeGoogleLinkResult()
     if (!linked) return
-    // #1095: the search comes back after EVERY result. After a failed link it also stays saved for the next attempt.
-    const pending = takePendingSearch()
-    if (pending && !linked.ok) savePendingSearch(pending.query, pending.step ?? undefined, pending.at)
-    if (pending) restoredSearch.current = true
     // a failed link: the refusal is back with its way forward (Link Google again, or the password first)
-    queueMicrotask(() => { setLinkNote(linked); if (pending) setQuery(pending.query); if (!linked.ok) setTrialRefused({ reason: 'google_required', query: pending?.query ?? '' }) })
+    queueMicrotask(() => { setLinkNote(linked); if (!linked.ok) setTrialRefused({ reason: 'google_required' }) })
     // #1319: the note belongs to this one return from Google. Moving back/forward in history drops it, so it never
     // sticks on a Leads page whose address no longer carries ?google=.
     const drop = () => setLinkNote(null)
     window.addEventListener('popstate', drop)
     return () => window.removeEventListener('popstate', drop)
   }, [])
-  const playBox = useRef<HTMLTextAreaElement>(null)
-  // The play box grows to fit its text (a long query is never clipped to one line), at any width.
-  useEffect(() => {
-    const fit = () => { const t = playBox.current; if (t) { t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px` } }
-    fit(); window.addEventListener('resize', fit); return () => window.removeEventListener('resize', fit)
-  }, [query])
   // The request text of the job being VIEWED (history / deep link): the input must not keep the last typed or restored query
   // of another scan while showing this scan's profile and results (live acceptance run: NYC results under the London query).
   const queryShownFor = useRef<string | null>(null)
   // The job being viewed, readable from async callbacks: a slow "restore the last profile" response must never replace the
   // query or profile of a scan the user is looking at (whichever response arrives first). Synced on every render.
   const viewedJob = useRef('')
-  const [draft, setDraft] = useState<Icp | null>(null)
-  const websiteDraft = useRef<{query:string; siteOffer:string; invalidated:boolean; receipt:string}|null>(null)
-  const reviewPanel = useRef<HTMLDivElement>(null)
-  const websiteReadInFlight = useRef(false)
-  // The plan shown above Run (#876) is compiled HERE from exactly what Run sends: the request text now in the box and the profile now being edited. Any edit to either,
-  // a website fill, or a restored saved run, recompiles it on the spot, so it can never describe an earlier request or profile.
-  const draftPlan = useMemo(() => draft ? planView(compileTargeting(query, JSON.stringify(draft))) : null, [draft, query])
-  const [draftNote, setDraftNote] = useState<PreviewNote>({ text: '', dropped: null })
-  const [busy, setBusy] = useState(false)
-  const profilePreviewInFlight = useRef(false)
-  const [starting, setStarting] = useState(false)
-  // Optional per-run spend limit (same budget object as the API; partial, see budget-panel.tsx). Off by default.
-  const [budgetForm, setBudgetForm] = useState<BudgetForm>(EMPTY_BUDGET_FORM)
-  const budgetCheck = budgetFromForm(budgetForm)
   // The profile shown as "Profile used", with the sentence it was used for (null when unknown).
   const [icp, setIcp] = useState<{ icp: Icp; source: string; query?: string | null; websiteReview?: boolean } | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
@@ -336,7 +271,6 @@ export default function LeadsClient() {
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
   const [cancelNote, setCancelNote] = useState('')
   const [leads, setLeads] = useState<Lead[]>([])
-  const [error, setError] = useState('')
   // #1082: the run was limited by the platform's share of the search budget (from the status read)
   // keyed to the job it was read for: a previous run's note never shows under another job
   const [marketNotice, setMarketNotice] = useState<{ job: string; text: string } | null>(null)
@@ -360,15 +294,6 @@ export default function LeadsClient() {
   const statusFails = useRef(0)
   // Polling resumes a pending scan (a retry or a job reaped after a restart is only picked up by the status poll), so an adopted job is polled normally. ?passive=1 on the URL is the explicit no-kick QA mode: it never starts the runner, but a stale job may still be reaped to pending (not read-only).
   const passiveJob = useRef(false)
-  const [useGithub, setUseGithub] = useState(false)
-  const [useYoutube, setUseYoutube] = useState(false)
-  const [useV2ex, setUseV2ex] = useState(false)
-  const [useJobboards, setUseJobboards] = useState(false)
-  const [useBrreg, setUseBrreg] = useState(false)
-  const [feedText, setFeedText] = useState('')
-  const [pageText, setPageText] = useState('')
-
-  const lines = (v: string) => v.split('\n').map(x => x.trim()).filter(Boolean)
 
   const [drafted, setDrafted] = useState<Record<string, string>>({})
   const [crmOn, setCrmOn] = useState(false)
@@ -481,7 +406,6 @@ export default function LeadsClient() {
   const [cardResult, setCardResult] = useState<{ kind: 'approved' | 'rejected'; id: string; company: string; reason?: string } | null>(null)
   const [otherActiveJobId, setOtherActiveJobId] = useState<string | null>(null)
   const [otherActiveReadFailed, setOtherActiveReadFailed] = useState(false)
-  const scanActive = !!otherActiveJobId || (!!jobId && (status === 'pending' || status === 'running' || status === 'enriching'))
   const csvActive = !!csvBatch && ((csvBatch.counts.queued ?? 0) + (csvBatch.counts.running ?? 0) > 0)
   useEffect(() => {
     if (!csvActive || !csvBatch) return
@@ -496,8 +420,6 @@ export default function LeadsClient() {
   // (shownWorkEmails, #1036 / #1250).
   const noLookups = useMemo<unknown[]>(() => (workEmailPage ? [] : []), [workEmailPage])
   const workEmailInitial = (leadId: string): WorkEmailInitial | undefined => workEmailPage ? { providers: workEmailPage.providers_by_lead?.[leadId] ?? workEmailPage.providers, lookups: workEmailPage.lookups[leadId] ?? noLookups, guesses: workEmailPage.guesses?.[leadId] ?? NO_GUESSES } : undefined
-  const [siteUrl, setSiteUrl] = useState('')
-  const [siteBusy, setSiteBusy] = useState(false)
   const [showHidden, setShowHidden] = useState(false)
   const [showSeen, setShowSeen] = useState(false)
   async function confirmReview(leadId: string) {
@@ -572,70 +494,6 @@ export default function LeadsClient() {
     return ok
   }
 
-  // Optional: work out the profile for review before running. The sentence alone runs straight away (submit below).
-  async function preview() {
-    // Duplicate clicks can arrive before React paints the disabled button.
-    if (profilePreviewInFlight.current) return
-    profilePreviewInFlight.current = true
-    websiteDraft.current = null
-    setError(''); setDraft(null); setBusy(true)
-    try {
-      const r = await fetch('/api/scan/icp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query, ...(startIcp ? { prior_icp: startIcp } : {}) }) })
-      const j = await r.json().catch(() => ({}))
-      if (r.status === 400 && j.error === 'profile_lossy') { setError(lossyProfileCopy(j)); return }
-      if (!r.ok) { setError(knownErrorCopy(j.error) ?? (j.error === 'no_api_key' ? 'Could not build the profile right now. Try again later.' : j.error || 'Could not build the profile')); return }
-      await startOffer(query)
-      setDraft(j.icp)
-      setDraftNote(profilePreviewNote(j.inferred, j.coverage)) // #917: a cut-off fallback says so and shows what was left out
-    } catch {
-      setError('Could not reach the server. Check your connection and try again.')
-    } finally {
-      profilePreviewInFlight.current = false
-      setBusy(false)
-    }
-  }
-
-  // "Fill from my website": the returned profile is a draft for review - it is only
-  // ever persisted if the user runs a scan with it. Nothing is auto-saved.
-  async function fillFromSite() {
-    if (websiteReadInFlight.current) return
-    websiteReadInFlight.current = true
-    const requested = query
-    setError(''); setSiteBusy(true); setPendingEst(null)
-    try {
-      const r = await fetch('/api/scan/icp-from-url', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: siteUrl.trim() }) })
-      const j = await r.json().catch(() => ({}))
-      if (!r.ok) { setError(knownErrorCopy(j.error) ?? (j.error === 'no_api_key' ? 'Could not read that site right now. Describe your buyers above instead.' : j.error === 'invalid' || j.error === 'not_public' ? 'That address is not a public website.' : j.error === 'js_only' || j.error === 'not_html' ? 'We could not read enough text from that page (it may need JavaScript). Try your about page, or describe your buyers above.' : j.error === 'blocked' || j.error === 'timeout' ? 'That site did not let us read it. Describe your buyers above instead.' : 'Could not read that site. Describe your buyers above instead.')); return }
-      if (latestOfferQuery.current !== requested) return
-      if (!j.icp || !Array.isArray(j.icp.who)) {
-        setError('The site did not produce a profile to review. No search started.')
-        return
-      }
-      if (typeof j.website_draft_receipt !== 'string') {
-        setError('Could not verify where this website draft came from. No search started.')
-        return
-      }
-      const filled = j.icp as Icp
-      // A 'Who buys this?' answer carried across a recrawl is the person's own words: keep it visible in the draft.
-      const ansT = asResearchBlock((filled as { research?: unknown }).research)?.ans?.t?.trim()
-      if (ansT && !filled.who.some(x => x.trim().toLowerCase() === ansT.toLowerCase())) filled.who = [...filled.who, ansT]
-      const siteOffer = typeof j.sells === 'string' ? j.sells.trim() : ''
-      await startOffer(requested, siteOffer)
-      if (latestOfferQuery.current !== requested) return
-      websiteDraft.current = {query:requested,siteOffer,invalidated:false,receipt:j.website_draft_receipt}
-      setDraft(filled)
-      let host = 'your website'
-      try { host = new URL(j.source).hostname } catch { /* keep generic */ }
-      setDraftNote({ text: `Filled from ${host}. Edit anything that is off, then run the scan.`, dropped: null })
-    } catch {
-      setError('Could not reach the server. Check your connection and try again.')
-    } finally {
-      websiteReadInFlight.current = false
-      setSiteBusy(false)
-    }
-  }
-
-  const [advReady, setAdvReady] = useState<string[]>([])
   // The account's plan, for showing only the imports it can use. Unknown (load failed) keeps them visible: the server
   // refuses a free account with pro_only either way.
   const [plan, setPlan] = useState<'free' | 'pro' | null>(null)
@@ -644,128 +502,11 @@ export default function LeadsClient() {
   // GetFoolish/dazl-qa#2 (owner decision 2026-12-08): whether this account already asked to be told when plans open, and the
   // address the box names, from the same usage read; null until it answers
   const [planInterest, setPlanInterest] = useState<PlanInterestState | null>(null)
-  // the reason the server gave with the refusal now shown in the error line, stored with a sign-up made under it
-  const [refusedReason, setRefusedReason] = useState<unknown>(null)
   // Source availability (what a scan here can search, and why the rest cannot): operator switches, key state, socials.
   const [serverSrc, setServerSrc] = useState<ServerSources | null>(null)
   const [keyState, setKeyState] = useState<KeyState | null>(null)
-  const [advanced, setAdvanced] = useState<Advanced | null>(null)
   useEffect(() => { void fetch('/api/usage').then(r => r.ok ? r.json() : null).then(j => { if (j?.plan === 'free' || j?.plan === 'pro') setPlan(j.plan); if (j) { setKeyState({ has_key: j.has_key, trial: j.trial }); setBilling(j.billing_available === true); setPlanInterest(planInterestState(j)) } }).catch(() => {}) }, [])
   useEffect(() => { void fetch('/api/scan/sources').then(r => r.ok ? r.json() : null).then(j => { if (j) setServerSrc(j) }).catch(() => {}) }, [])
-  const [advPick, setAdvPick] = useState<string[]>([])
-  useEffect(() => { void fetch('/api/settings/advanced').then(r => r.ok ? r.json() : null).then(j => { if (j && Array.isArray(j.platforms)) setAdvanced(j); if (j?.available) setAdvReady(j.platforms.filter((p: { allowed?: boolean; consent: boolean; connected: boolean; enabled: boolean; operator_index?: boolean }) => p.allowed !== false && p.consent && ((p.connected && p.enabled) || p.operator_index)).map((p: { platform: string }) => p.platform)) }).catch(() => {}) }, [])
-
-  // #349: the saved profile's offer, filled by the same mount read that loads the plays (no second fetch).
-  const [savedProfile, setSavedProfile] = useState<{ offer: string | null; business: string; seller: string } | null>(null)
-  // What THIS play sells (#349; lib/scan/play-offer.ts). It starts from the request when the request names an offer, else
-  // from what a new play starts from (the business profile's offer, else the Memory positioning: the same base POST
-  // /api/scan checks a direct run against); when the two differ the user chooses before the scan runs. Stored with the
-  // play only: the business profile and earlier plays keep theirs.
-  const [offerText, setOfferText] = useState('')
-  // A choice still to make: from the review step, or from the server refusing a direct run (409 offer_conflict).
-  const [offerConflict, setOfferConflict] = useState<{ stated: string | null; saved: string; withdrawn?: string; ambiguous?: boolean; incomplete?: boolean; freshTarget?: boolean; direct: boolean; requested?: string } | null>(null)
-  // The saved offer could not be read at review time: a reviewed run states its offer, so the server does not compare it
-  // again. Run stays disabled until the check succeeds (fail closed), never treated as "nothing saved".
-  const [offerUnread, setOfferUnread] = useState(false)
-  async function startOffer(q: string, siteOffer?: string) {
-    // read at review time, not once per page: the profile or Memory may have changed in another tab since
-    const base = await fetch('/api/settings/profile').then(r => r.ok ? r.json() : null).then(p => p && (p.new_play_offer === null || typeof p.new_play_offer === 'string') ? { offer: p.new_play_offer as string | null, business: typeof p.business_name === 'string' ? p.business_name : '', seller: typeof p.sells === 'string' ? p.sells : '' } : null).catch(() => null)
-    if (latestOfferQuery.current !== q) return
-    setOfferUnread(!base)
-    if (!base) { setOfferText(statedOffer(q) ?? ''); setOfferConflict(null); return }
-    if (siteOffer !== undefined) {
-      const choice = websiteReviewOffer(q, base, siteOffer)
-      setOfferText(choice.offer)
-      setOfferConflict(choice.conflict ? {...choice.conflict,saved:choice.conflict.recorded,direct:false,requested:q} : null)
-      return
-    }
-    // the server's own resolution (effectiveOffer), with the base as the play's starting offer; a request naming the workspace
-    // against a different saved offer gets the same "Use: <workspace>" choice as a direct run (#1122)
-    const review = reviewOffer(q, base)
-    const c = review.conflict
-    if (c) {
-      // a request that withdraws an offer never falls back to the saved one: the user keeps it or writes this play's offer
-      setOfferText(c.stated ?? ''); setOfferConflict({ stated: c.stated, saved: c.recorded, ambiguous: c.ambiguous, ...(c.incomplete ? { incomplete: true } : {}), ...(c.withdrawn ? { withdrawn: c.withdrawn } : {}), ...(c.freshTarget ? { freshTarget: true } : {}), direct: false }); return
-    }
-    setOfferText(review.offer)
-    setOfferConflict(null)
-  }
-  // Extra sources this page asked the run for (unknown for a scan adopted after a reload: null).
-  const [runExtras, setRunExtras] = useState<string[] | null>(null)
-  // The price estimate shown before a run starts; the run begins only from its Confirm button (or is blocked with what to change).
-  const [pendingEst, setPendingEst] = useState<{ est: RunEstimate; query: string; withIcp: Icp | null; offer?: string; reviewed?: boolean; websiteApproval?:string; carryExclude?: string[] } | null>(null)
-  const latestOfferQuery = useRef(query)
-  latestOfferQuery.current = query
-  function receiveOfferConflict(status: number, payload: unknown, requested: string, reviewed?: boolean) {
-    const choice = scanOfferConflict(status, payload)
-    if (!choice) return false
-    if (latestOfferQuery.current === requested) {
-      setPendingEst(null)
-      setOfferConflict({ ...choice, direct: reviewed !== true, requested })
-    }
-    return true
-  }
-  async function run(withIcp: Icp | null, offer?: string, reviewed?: boolean, carryExclude?: string[]) {
-    if (scanActive) return
-    if (websiteReadInFlight.current || !canQuoteWebsiteDraft(websiteDraft.current, latestOfferQuery.current, reviewed === true)) {
-      reviewPanel.current?.focus()
-      return
-    }
-    if (budgetCheck.error) { setError(budgetCheck.error); return } // an enabled but invalid spend limit never starts a run
-    setError(''); setStarting(true); setPendingEst(null); setOfferConflict(null)
-    const requested = query
-    const websiteSource = websiteDraft.current?.receipt
-    const srcBody = buildSources({ github: useGithub, youtube: useYoutube, v2ex: useV2ex, jobboards: useJobboards, brreg: useBrreg, feedText, pageText, advPick })
-    try {
-      const body = JSON.stringify({ query: requested, ...(websiteSource ? { mode: 'website_profile_review_v1', website_draft_receipt: websiteSource } : {}), ...(offer ? { offer } : {}), ...(!withIcp && carryExclude?.length ? { carry_exclude: carryExclude } : {}), ...(withIcp ? { icp: withIcp } : {}), ...(reviewed !== undefined ? { reviewed } : {}), ...(srcBody ? { sources: srcBody } : {}), ...(budgetCheck.budget ? { budget: budgetCheck.budget } : {}) })
-      const er = await fetch('/api/scan/estimate', { method: 'POST', headers: { 'content-type': 'application/json' }, body })
-      const ej = await er.json().catch(() => ({}))
-      if (latestOfferQuery.current !== requested || receiveOfferConflict(er.status, ej, requested, reviewed)) return
-      // No estimate, no run: a paid scan is never started without showing what it will use.
-      if (er.status === 400 && ej.error === 'profile_lossy') { setError(lossyProfileCopy(ej)); return }   // keep the draft open so it can be fixed
-      if (!er.ok || !ej.estimate) { setError(estimateFailureCopy(er.status, ej)); return }
-      const websiteApproval = typeof ej.website_approval_receipt === 'string' ? ej.website_approval_receipt : undefined
-      if (websiteSource && !websiteApproval) { setError('The website review could not be verified. No search started.'); return }
-      setPendingEst({ est: ej.estimate as RunEstimate, query: requested, withIcp, offer, reviewed, websiteApproval, carryExclude })
-    } catch {
-      setError('Could not reach the server. Check your connection and try again.')
-    } finally {
-      setStarting(false)
-    }
-  }
-  async function confirmRun(ack: string, requested: string, withIcp: Icp | null, offer?: string, reviewed?: boolean, websiteApproval?:string, carryExclude?: string[]) {
-    if (scanActive) return
-    if (requested !== latestOfferQuery.current || websiteReadInFlight.current ||
-      !canQuoteWebsiteDraft(websiteDraft.current, requested, reviewed === true) ||
-      (websiteDraft.current && (!websiteApproval || draft !== withIcp || offerText !== offer))) { setPendingEst(null); return }
-    setError(''); setTrialRefused(null); setLinkNote(null); setStarting(true)
-    const srcBody = buildSources({ github: useGithub, youtube: useYoutube, v2ex: useV2ex, jobboards: useJobboards, brreg: useBrreg, feedText, pageText, advPick })
-    try {
-      const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ estimate_ack: ack, ...(websiteApproval ? { mode: 'website_profile_review_v1', website_approval_receipt: websiteApproval } : {}), research_decisions: asResearchBlock(withIcp?.research)?.decisions, query: requested, ...(withIcp ? { icp: withIcp } : {}), ...(reviewed !== undefined ? { reviewed } : {}), ...(offer && offer.trim().length >= 3 ? { offer: offer.trim() } : {}), ...(!withIcp && carryExclude?.length ? { carry_exclude: carryExclude } : {}), ...(srcBody ? { sources: srcBody } : {}), ...(budgetCheck.budget ? { budget: budgetCheck.budget } : {}) }) })
-      const j = await r.json().catch(() => ({}))
-      // The request names a different offer than the business profile: nothing was queued; ask which one this play is for.
-      if ((r.status === 409 && j.error === 'estimate_changed') || (r.status === 402 && j.error === 'over_budget')) { if (latestOfferQuery.current === requested) setPendingEst({ est: j.estimate as RunEstimate, query: requested, withIcp, offer, reviewed, websiteApproval, carryExclude }); return }
-      if (receiveOfferConflict(r.status, j, requested, reviewed)) return
-      if (r.status === 400 && typeof j.error === 'string' && j.error.includes(' ')) { setPendingEst(null); setError(j.error); return }   // a refusal Confirm cannot change
-      if (j.error === 'website_review_stale' || j.error === 'website_review_unavailable') {
-        setPendingEst(null); setError('The website review could not be verified. Read the site again before getting a new estimate. No search started.'); return
-      }
-      // A refusal that clicking Confirm again cannot change (free scans or the month used up, no key, the hourly start limit): take the cost panel and its Confirm button down, so the page never keeps offering a button that does nothing.
-      if (!r.ok && (r.status === 429 || ['trial_exhausted', 'quota_exceeded', 'no_api_key', 'trial_unavailable'].includes(String(j.error)))) setPendingEst(null)
-      if (!r.ok && j.error === 'trial_unavailable') { setTrialRefused({ reason: j.reason ?? null, query }); return }
-      // GetFoolish/dazl-qa#2: the server's reason for this refusal, stored with a "Tell me when plans open" sign-up made under it
-      if (!r.ok) setRefusedReason(j.reason ?? null)
-      if (!r.ok) { setError(knownErrorCopy(j.error) ?? (j.error === 'no_api_key' ? NO_KEY_SCAN_REFUSED : j.error === 'trial_unavailable' ? trialRefusedCopy(j.reason, billing) : j.error === 'trial_exhausted' ? trialExhaustedCopy(j.reason, billing) : j.error === 'quota_exceeded' ? quotaUsedUp(billing) : j.error || 'Could not start the scan')); if (j.error === 'invalid_budget' && j.detail) setError(`The spend limit was not accepted: ${String(j.detail).slice(0, 200)}`); return }
-      websiteDraft.current = null
-      setOfferConflict(null); setPendingEst(null)
-      setRunExtras(extraLabels(srcBody)); passiveJob.current = false; setJobId(j.job_id); setStatus('pending'); setEnrichInterrupted(false); setLeads([]); setQuality(null); setIcp(null); setDraft(null); setLeadsSoFar(0); setStatusError(null); statusFails.current = 0
-    } catch {
-      // A rejected fetch (offline, aborted) used to fail silently - the click looked dead.
-      setError('Could not reach the server. Check your connection and try again.')
-    } finally {
-      setStarting(false)
-    }
-  }
 
   useEffect(() => {
     if (!jobId || status === 'done' || status === 'failed' || statusError) return
@@ -797,7 +538,7 @@ export default function LeadsClient() {
       setQuality(s.quality ?? null); setCost(s.cost ?? null); setProviderIssues(Array.isArray(s.provider_issues) ? s.provider_issues : null); setProviderIssuesUnknown(s.provider_issues === null)
       if (s.icp) setIcp({ icp: s.icp, source: s.icp_source, websiteReview:s.website_profile_review === 'confirmed', query: typeof s.query === 'string' ? s.query : null })
       // #1095: a search restored after linking Google stays in the box even when the open job has its own query
-      if (typeof s.query === 'string' && s.query && queryShownFor.current !== jobId) { queryShownFor.current = jobId; if (restoredSearch.current) restoredSearch.current = false; else setQuery(s.query) } // only the first job load after a restore keeps the restored search
+      if (typeof s.query === 'string' && s.query && queryShownFor.current !== jobId) { queryShownFor.current = jobId; setQuery(s.query) } // only the first job load after a restore keeps the restored search
     }
     void tick() // immediate first check: a done deep link must not sit on a loading state for a full interval
     const t = setInterval(tick, 5000)
@@ -975,80 +716,17 @@ export default function LeadsClient() {
   // Restore the last profile so a reload never loses it (item: ICP persistence).
   useEffect(() => {
     if (jobId) return
-    // ?q= (Home's "Widen to 180 days" / "Add a city") only prefills the box; nothing runs until Find leads. A prefilled
-    // sentence differs from the last one, so the last reviewed profile is not reused for it.
-    const prefill = new URLSearchParams(window.location.search).get('q')
-    if (prefill) queueMicrotask(() => setQuery(prefill.slice(0, 600)))
     void fetch('/api/scan/latest').then(r => r.ok ? r.json() : null).then(j => {
       if (!j) return
       // Either order of responses: a job is being viewed (adopted, or named by the URL) => keep ITS query and profile.
       if (viewedJob.current || /^[a-f0-9]{24}$/.test(new URLSearchParams(window.location.search).get('job_id') ?? '')) return
-      if (restoredSearch.current) return // #1095: the search the user was running before linking Google wins
-      if (!prefill && j.query && !query) setQuery(q => q || j.query)
-      // #1043: a play from "Your business" (?q=...&fresh=1) is a new search built from the business profile, so the last
-      // run's reviewed profile is not carried onto it. Every other ?q= link (Home's widen/recover/change-the-search) keeps
-      // carrying the reviewed profile, as before.
-      const fresh = new URLSearchParams(window.location.search).get('fresh') === '1'
-      if (j.icp && !(prefill && fresh)) setIcp({ icp: j.icp, source: j.icp_source ?? 'user', query: typeof j.query === 'string' ? j.query : null })
+      if (j.query && !query) setQuery(q => q || j.query)
+      if (j.icp) setIcp({ icp: j.icp, source: j.icp_source ?? 'user', query: typeof j.query === 'string' ? j.query : null })
     }).catch(() => {})
   }, [])
 
-  // One-sentence play suggestions from the saved business details (examples when there are none). Filling the box is all
-  // a click does; the scan starts only from the existing buttons.
-  const [plays, setPlays] = useState<PlaySuggestions | null>(null)
-  // The saved business buyer profile (Home > Build, reviewed there): carried whole - with its research decisions,
-  // rejections and holds - into a first scan, so the first run never re-infers what the person already reviewed.
-  const [savedBuyer, setSavedBuyer] = useState<Icp | null>(null)
-  useEffect(() => { void fetch('/api/settings/profile').then(r => r.ok ? r.json() : null).catch(() => null).then(p => { setPlays(playSuggestions(p)); const o = p && typeof p === 'object' ? (p as { new_play_offer?: unknown; business_name?: unknown; sells?: unknown }) : null; if (o && (o.new_play_offer === null || typeof o.new_play_offer === 'string')) setSavedProfile({ offer: o.new_play_offer as string | null, business: typeof o.business_name === 'string' ? o.business_name : '', seller: typeof o.sells === 'string' ? o.sells : '' }); const b = p && typeof p === 'object' ? (p as { buyer?: unknown }).buyer : null; if (b && typeof b === 'object' && typeof (b as { summary?: unknown }).summary === 'string') setSavedBuyer(b as Icp) }) }, [])
-
   const core = coreSources(serverSrc, keyState)
 
-  // Repeating a search: when the sentence is the one a profile YOU reviewed was used for, Find leads runs with that
-  // reviewed profile instead of letting the server work out a new one (which silently discarded the review). A changed
-  // sentence, or a profile dazl only inferred, still gets a fresh profile; Review profile first always rebuilds it.
-  // A restored play profile ('user' or the durable raw 'carried'): repeating its sentence OR changing the sentence
-  // carries it whole - statuses, dismissals and holds intact - never a silent discard and never a fresh review.
-  // (Legacy icp_inferred = 0 is not review proof either: an ordinary repeat stays raw, statuses preserved.)
-  // Launch check #1571: a new sentence, or a profile that was only carried from the saved one, uses the profile saved NOW (a customer who
-  // changed their profile got the old play's profile and lost the new location). Only a profile reviewed for this same sentence repeats as it is.
-  const sameSentence = !!icp?.query && icp.query.trim().toLowerCase() === query.trim().toLowerCase()
-  const priorIcp = icp && sameSentence && (icp.source === 'user' || (icp.source === 'carried' && !savedBuyer)) ? icp.icp : null
-  // A first scan (no earlier play's profile to carry): run with the saved business profile instead of letting the
-  // server work out a new one, which silently discarded the review. The estimate step shows it before anything starts;
-  // Review profile first still builds a fresh one from the sentence.
-  const startIcp = priorIcp ?? savedBuyer ?? null
-  // Every carry runs as stored (reviewed: false): nothing is confirmed, rejected or answered by the run alone. ONLY
-  // the review editor's "Run scan with this profile" submits reviewed: true - the one explicit review event.
-  const startReviewed = startIcp ? false : undefined
-  const requestProfile = requestConfirmationProfile(query, priorIcp, savedBuyer)
-  function chooseDirectOffer(offer: string, saved: string, freshTarget = false) {
-    setOfferConflict(null)
-    // A different offer starts a different targeting profile for this play.
-    // Neither earlier reviewed plays nor Settings are changed.
-    // Reviewed exclusions (do-not-contact, competitors, disqualifiers) still go with the run either way.
-    const { icp: carry, carryExclude } = directOfferRun(offer, saved, startIcp, freshTarget || !!requestProfile)
-    void run(carry, offer, carry ? startReviewed : undefined, carryExclude)
-  }
-  const businessIcp = startIcp
-  const directChoice = offerConflict?.direct && offerConflict.requested === query ? offerConflict : null
-  const reviewChoice = offerConflict && !offerConflict.direct ? offerConflict : null
-  const openWebsiteDraft = draft ? websiteDraft.current : null
-  // #349: warn before submit when the request names an offer other than the saved one. Hidden once the submit-time
-  // chooser is up, during a scan, or while a website draft is open (it carries its own offer).
-  const offerWarning = useMemo(
-    () => savedProfile && !offerConflict && !scanActive && !openWebsiteDraft ? preSubmitOfferWarning(query, savedProfile) : null,
-    [savedProfile, query, offerConflict, scanActive, openWebsiteDraft],
-  )
-  const websiteDraftChanged = !canQuoteWebsiteDraft(openWebsiteDraft, query, true)
-  function invalidateWebsiteDraft(newQuery: string) {
-    if (websiteDraft.current && query !== newQuery) websiteDraft.current.invalidated = true
-  }
-  function discardWebsiteDraft() {
-    websiteDraft.current = null
-    setDraft(null); setPendingEst(null); setOfferConflict(null)
-  }
-
-  const input = 'field'
   // #1238: repeats are collapsed only when something new remains (lib/scan/leads-view.ts visibleReadyLeads)
   const currentView = resultView?.jobId === jobId ? resultView : null
   const showResultActions = !jobId || (currentView !== null && leads.length > 0) || (!statusError && (status === 'done' || status === 'failed'))
@@ -1082,8 +760,8 @@ export default function LeadsClient() {
       {/* A scan's own page reads like a conversation: its progress and leads first, the next ask at the bottom. */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight">{jobId ? 'Leads' : 'Find leads'}</h1>
-          <p className="text-[var(--ink-2)] text-sm mt-1">{jobId ? 'Approve the leads worth an email.' : 'Describe who you want to reach.'}<InfoTip>Companies matching your search, with the signal and source for each. Match is a heuristic - review fit yourself.</InfoTip></p>
+          <h1 className="text-3xl font-bold tracking-tight">Leads</h1>
+          <p className="text-[var(--ink-2)] text-sm mt-1">{jobId ? 'Approve the leads worth an email.' : 'Your searches and their leads.'}<InfoTip>Companies matching your search, with the signal and source for each. Match is a heuristic - review fit yourself.</InfoTip></p>
         </div>
         {showResultActions && <div className="flex gap-2 items-center">
           {/* The scan being viewed as one campaign: its play, every lead's status, drafts and sends. */}
@@ -1109,74 +787,26 @@ export default function LeadsClient() {
       </p>}
       {/* Back from Google (#1095): how the link went, and after a failure its way forward, above the search, on screen
           at any width (below the card it sat off screen at 390). */}
-      {linkNote && <p role="status" data-testid="google-link-note" className="text-sm mb-4 rounded-md border border-black/20 px-3 py-2">{linkNote.text}{linkNote.ok && query.trim() ? ' Your search is ready: run it.' : ''} <button type="button" className="underline ml-1" data-testid="google-link-note-dismiss" onClick={() => setLinkNote(null)}>Dismiss</button></p>}
-      {linkNote && trialRefused && <div className="mb-4" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} billing={billing} planInterest={planInterest} onPlanInterest={setPlanInterest} /></div>}
-      {/* Submitting the sentence runs the scan (the server works out the profile, as the run-without-review path always did)
-          and lands on live progress; reviewing the profile first is optional. */}
-      {pendingEst?.query === query && <EstimateConfirm est={pendingEst.est} query={query} billing={billing} planInterest={planInterest} onPlanInterest={setPlanInterest} busy={starting || scanActive} onConfirm={() => void confirmRun(pendingEst.est.ack, pendingEst.query, pendingEst.withIcp, pendingEst.offer, pendingEst.reviewed, pendingEst.websiteApproval, pendingEst.carryExclude)} onCancel={() => setPendingEst(null)} />}
-      <form onSubmit={e => { e.preventDefault(); if (openWebsiteDraft) reviewPanel.current?.focus(); else if (requestProfile) void run(null, undefined, undefined, requestProfile.carryExclude); else void run(startIcp, undefined, startReviewed) }} className={`${jobId ? 'card p-5 sm:p-6 mb-4 order-last mt-6' : 'card px-5 py-8 sm:px-12 sm:py-12 mb-5'}`}>
-        <div className={jobId ? '' : 'max-w-2xl mx-auto'}>
-        <label htmlFor="play" className={`block font-bold tracking-tight mb-4 ${jobId ? 'text-lg' : 'text-2xl sm:text-4xl text-center'}`}>Who do you want to reach?</label>
-        <div className="ask">
-          <textarea id="play" ref={playBox} rows={jobId ? 1 : 2} required minLength={3} maxLength={600} value={query} onChange={e => { invalidateWebsiteDraft(e.target.value); setQuery(e.target.value); setPendingEst(null); setOfferConflict(null); setTrialRefused(null); setLinkNote(null) }}
-            placeholder="Find people who..." />
-          <button disabled={busy || starting || siteBusy || scanActive || !!trialRefused} title={scanActive ? 'A scan is still running or finishing below' : undefined} className="btn-primary send"><Icon name="arrow" className="w-4 h-4 -rotate-90" /><span className="sr-only">{starting ? 'Starting...' : openWebsiteDraft ? 'Review website profile' : 'Find leads'}</span></button>
-        </div>
-        {!jobId && plays && <div className="mt-4 space-y-2" data-testid="play-suggestions">
-          {([['business', 'From your business details:', plays.business], ['examples', 'Examples:', plays.examples]] as const).filter(([, , items]) => items.length > 0).map(([k, label, items]) =>
-            <div key={k} className="flex flex-wrap items-center gap-2" data-testid={`play-suggestions-${k}`}>
-              <span className="text-xs text-[var(--ink-3)] mr-1">{label}</span>
-              {items.map(t => <button key={t} type="button" data-testid="play-suggestion" aria-pressed={query.trim() === t} onClick={() => { invalidateWebsiteDraft(t); setQuery(t); setPendingEst(null); setOfferConflict(null); setTrialRefused(null); setLinkNote(null) }} className="chip">{t}</button>)}
-            </div>)}
-        </div>}
-        <div className="flex flex-wrap gap-3 mt-4 items-center">
-          <button type="button" disabled={query.trim().length < 3 || busy || starting || siteBusy || scanActive} onClick={() => void preview()} className="btn-ghost btn-sm disabled:opacity-40">{busy ? 'Working out your profile...' : 'Review profile first'}</button>
-          {scanActive && !otherActiveJobId && <span className="text-xs text-gray-500" data-reason="scan-active">{status === 'enriching' ? 'The scan is finishing (contacts and fit checks). You can start another when it ends.' : 'A scan is already running. You can start another when it ends.'}</span>}
-        </div>
-        {directChoice && <div className="mt-3"><OfferChooser key={directChoice.requested} c={directChoice} onChoose={(o,choice) => chooseDirectOffer(o, directChoice.saved, choice === 'stated' && directChoice.freshTarget === true)} /></div>}
-        {offerWarning && <div className="rounded-xl border border-[#e8b04a] bg-[#fff7e6] px-4 py-3 text-sm mt-3" role="alert" data-testid="offer-conflict-warning">
-          This request describes a different offer than your saved profile sells. It asks for <strong>{offerWarning.stated}</strong>, but the saved profile sells <strong>{offerWarning.saved}</strong>. Find leads will ask you to confirm which offer this play sells before it runs; the saved profile is not changed. To rebuild the profile from this request instead, use Review profile first.
-        </div>}
-        {requestProfile && !openWebsiteDraft && !scanActive && !offerConflict?.direct && <p className="text-xs text-[#555] mt-2" data-testid="request-target">Search target: {query}</p>}
-        {!requestProfile && businessIcp && !openWebsiteDraft && !scanActive && !offerConflict?.direct && (!pendingEst || pendingEst.withIcp) && <p className="text-xs text-[#555] mt-2" data-testid="business-profile" data-profile-origin={priorIcp ? 'previous-play' : 'workspace'}>
-          {priorIcp ? 'Find leads reuses the profile you reviewed for this search as it is:' : 'Find leads uses the saved profile as it is:'} {businessIcp.summary.replace(/[.\s]+$/, '')}. Statements in it you have not reviewed stay marked as dazl&apos;s reads; your dismissals and holds still apply. Use Review profile first to build a new one from your sentence.
-        </p>}
-        </div>
-      </form>
+      {linkNote && <p role="status" data-testid="google-link-note" className="text-sm mb-4 rounded-md border border-black/20 px-3 py-2">{linkNote.text} <button type="button" className="underline ml-1" data-testid="google-link-note-dismiss" onClick={() => setLinkNote(null)}>Dismiss</button></p>}
+      {linkNote && trialRefused && <div className="mb-4" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} billing={billing} planInterest={planInterest} onPlanInterest={setPlanInterest} /></div>}
+      {/* GetFoolish/dazl-qa#6 (owner decision 2026-12-08): a search is typed on the home page's form only. This page shows
+          results; where it had its own search box it offers the one link to that form. */}
+      <div className={jobId ? 'card p-5 mb-4 order-last mt-6 flex flex-wrap items-center justify-between gap-3' : 'card px-5 py-8 mb-5 flex flex-wrap items-center justify-between gap-3'} data-testid="new-search-box">
+        {homeForm
+          ? <><p className="text-sm text-[var(--ink-2)]">Searches start on the dazl home page: say what you sell and who buys it there. The results come back to this page.</p><NewSearchLink /></>
+          : <AppSearchStart billing={billing} planInterest={planInterest} onPlanInterest={setPlanInterest} />}
+      </div>
       {/* #1038: the results list owns the top of a finished scan (the dense table needs 15 rows on a
           1440x900 screen); saved research moves below the list with the play box and settings. */}
       {jobId && status === 'done' && <div className="order-last"><PlayResearch key={jobId} jobId={jobId} /></div>}
       {/* Everything that tunes a play lives in one drawer, closed by default: sources, imports, past source results and
           warm paths. The play box above stays the only thing asking for attention. */}
       <details className={`drawer card ${jobId ? 'order-last' : 'mb-6'}`} data-testid="play-settings">
-        <summary><span className="flex items-center gap-2"><Icon name="sliders" className="w-4 h-4" />Settings for this play</span><span className="ml-auto text-xs font-normal text-[var(--ink-3)] hidden sm:inline">Sources, imports, profile, warm paths</span></summary>
+        <summary><span className="flex items-center gap-2"><Icon name="sliders" className="w-4 h-4" />Settings for this play</span><span className="ml-auto text-xs font-normal text-[var(--ink-3)] hidden sm:inline">Imports, source results, warm paths</span></summary>
         <div className="px-5 pb-5 space-y-4 text-sm border-t border-[var(--line)] pt-4">
-          {!jobId && <SourceAvailability core={core} social={socialSources(advanced)} keyState={keyState} />}
           <details className="mb-4 text-sm" data-testid="more-sources">
             <summary className="cursor-pointer text-[#555]">More sources</summary>
             <div className="mt-3 space-y-4 border-l border-black/10 pl-4">
-              <OptionalRegistryNote />
-              <div className="space-y-2">
-                <p className="text-xs font-medium text-[#111]">Add to this search</p>
-                  <label className="flex items-center gap-2 text-gray-300"><input type="checkbox" checked={useGithub} onChange={e => setUseGithub(e.target.checked)} /> Also search public GitHub repositories</label>
-                  <label className="flex items-center gap-2 text-gray-300"><input type="checkbox" checked={useYoutube} onChange={e => setUseYoutube(e.target.checked)} /> Also search public YouTube videos</label>
-                  <label className="flex items-center gap-2 text-gray-300"><input type="checkbox" checked={useV2ex} onChange={e => setUseV2ex(e.target.checked)} /> Also search public V2EX topics</label>
-                  <label className="flex items-center gap-2 text-gray-300"><input type="checkbox" checked={useBrreg} onChange={e => setUseBrreg(e.target.checked)} /> Also check Norway&apos;s business register for new businesses and new locations (requests that name a Norwegian place and an industry)</label>
-                  <label className="flex items-center gap-2 text-gray-300"><input type="checkbox" checked={useJobboards} onChange={e => setUseJobboards(e.target.checked)} /> Also read public job postings (Greenhouse, Ashby, Lever) for a US state in your request</label>
-                  <label className="block text-xs text-gray-500">Web page URLs to read (https only, one per line, up to 3). Pages are read through a third-party reader service: the URLs are sent to it, and it rate limits requests without a key.</label>
-                  <textarea className={`${input} w-full`} rows={2} value={pageText} onChange={e => setPageText(e.target.value)} placeholder="https://example.com/blog/post" />
-                  <label className="block text-xs text-gray-500">RSS or Atom feed URLs to include (https only, one per line, up to 5)</label>
-                  <textarea className={`${input} w-full`} rows={2} value={feedText} onChange={e => setFeedText(e.target.value)} placeholder="https://example.com/news/feed.xml" />
-                  {advReady.map(p => <label key={p} className="flex items-center gap-2 text-gray-300"><input type="checkbox" checked={advPick.includes(p)} onChange={e => setAdvPick(e.target.checked ? [...advPick, p] : advPick.filter(x => x !== p))} /> {p === "x" ? "Also search X posts (via web index, no account risk)" : `Also search ${socialLabel(p)} (uses operator session, posts may be flagged)`}</label>)}
-                  <p className="text-xs text-gray-500">Items from these sources are checked against their page like every other lead.</p>
-              </div>
-              <div>
-                <p className="text-xs font-medium text-[#111]">Fill the profile from your website</p>
-              <div className="flex gap-2 mt-1 items-center">
-                <input type="text" value={siteUrl} onChange={e => setSiteUrl(e.target.value)} maxLength={300} placeholder="Your website - we will fill the profile from it" className={`${input} flex-1`} />
-                <button type="button" onClick={() => void fillFromSite()} disabled={siteBusy || siteUrl.trim().length < 5} className="text-gray-400 hover:text-white text-sm px-3 whitespace-nowrap disabled:opacity-40">{siteBusy ? 'Reading your site...' : 'Fill from my website'}</button>
-              </div>
-              </div>
               <SourceReview />
               <HiringFeed />
               {plan === 'free'
@@ -1263,60 +893,15 @@ export default function LeadsClient() {
           <WarmConnections />
         </div>
       </details>
-      {draft && (
-        <div className="card p-4 mb-6 text-sm" tabIndex={-1} ref={reviewPanel}>
-          {openWebsiteDraft && <div className="mb-3 text-sm">
-            <p>{websiteDraftChanged ? 'The request changed after this website profile was prepared. Read the site again or discard this draft before continuing.' : 'Review this website draft and choose the offer for this play before getting a price.'}</p>
-            <button type="button" className="btn-ghost btn-sm" onClick={discardWebsiteDraft}>Discard website draft</button>
-          </div>}
-          {/* Above BOTH Run buttons: the spend limit and what it does not cover are read before anything starts. */}
-          <BudgetPanel form={budgetForm} setForm={setBudgetForm} hasKey={keyState ? keyState.has_key : null} />
-          <PlanViewCard plan={draftPlan} />
-          {/* #917: the note and the left-out text stack above the Run button on a phone or small tablet (side by side from lg up, where the card is wide enough), so the button never
-              leaves the card and the disclosure is never squeezed beside it (test/ui/run-button-fit-917.ui.mjs, real CSS). */}
-          <div className="flex flex-col gap-3 mb-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="min-w-0 flex-1 space-y-2">
-              <p className="text-gray-400" data-testid="draft-note">{draftNote.text}</p>
-              {draftNote.dropped && <p className="text-sm border-l-2 border-[var(--pink)] pl-3 break-words" data-testid="draft-dropped"><span className="font-semibold">The generated profile originally left out: </span>&ldquo;&hellip;{draftNote.dropped}&rdquo;</p>}
-            </div>
-            <button onClick={() => run(draft, offerText, true)} disabled={starting || scanActive || siteBusy || websiteDraftChanged || !!budgetCheck.error || !!reviewChoice || offerUnread || !offerReady(offerText)} className="btn-primary w-full lg:w-auto lg:shrink-0 disabled:opacity-40">{starting ? 'Starting...' : 'Run scan with this profile'}</button>
-          </div>
-          {/* What this play sells: reviewed with the profile, stored with this play only. */}
-          <div className="mb-3" data-testid="review-offer">
-            {offerUnread && <div className="rounded-xl border border-[#e8b04a] bg-[#fff7e6] px-4 py-3 text-sm mb-2" role="alert" data-testid="offer-unread">
-              <p>dazl could not read your saved offer, so it cannot check this request against it. Nothing runs until it can.</p>
-              <button type="button" className="btn-ghost btn-sm mt-2" onClick={() => void startOffer(query, openWebsiteDraft?.siteOffer)} data-testid="offer-recheck">Check again</button>
-            </div>}
-            {reviewChoice ? <OfferChooser c={reviewChoice} onChoose={o => { setOfferText(o); setOfferConflict(null) }} onWrite={() => { setOfferText(''); setOfferConflict(null) }} />
-              : <>
-                <label className="block text-xs text-gray-500 mb-1" htmlFor="play-offer">What you sell for this play</label>
-                <input id="play-offer" className={`${input} w-full`} maxLength={150} value={offerText} onChange={e => setOfferText(e.target.value)} placeholder="e.g. CRM setup and outbound consulting" data-testid="review-offer-input" />
-                <p className="text-xs text-[#555] mt-1">Used for this play&apos;s research and drafts only. Your business profile and earlier plays keep theirs.</p>
-              </>}
-          </div>
-          {draft.window_days ? <p className="text-xs text-[#555] mb-2" data-testid="draft-window">Time window for this run: the last {draft.window_days} days</p> : null}
-          <label className="block text-xs text-gray-500 mb-1">Who you want</label>
-          <textarea className={`${input} w-full mb-2`} rows={2} maxLength={300} value={draft.summary} onChange={e => setDraft({ ...draft, summary: e.target.value })} />
-          {([['who', 'Roles or kinds of buyer (one per line)'], ['industries', 'Industries (one per line, empty means any)'], ['sizes', 'Company sizes (one per line, empty means any)'], ['where', 'Where (one per line, empty means anywhere)'], ['signals', 'Buying signals to look for (one per line)'], ['exclude', 'Skip these (one per line)']] as const).map(([k, label]) => (
-            <div key={k}>
-              <label className="block text-xs text-gray-500 mb-1">{label}</label>
-              <textarea className={`${input} w-full mb-2`} rows={2} value={draft[k].join('\n')} onChange={e => setDraft({ ...draft, [k]: lines(e.target.value) })} />
-            </div>
-          ))}
-          {asResearchBlock((draft as { research?: unknown }).research) && <ResearchReview research={asResearchBlock((draft as { research?: unknown }).research)!} onChange={r => setDraft(d => d ? { ...d, research: r } : d)} onAdd={(f, t) => setDraft(d => d ? { ...d, [f]: [...d[f], t] } : d)} onRemove={(f, t) => { const target = t.replace(/\s+/g, ' ').trim().toLowerCase(); setDraft(d => d ? { ...d, [f]: d[f].filter(x => x.replace(/\s+/g, ' ').trim().toLowerCase() !== target) } : d) }} onOfferPick={name => { const offer = completeOffer(name); if (!offer) return; setOfferText(offer); if (websiteDraft.current && reviewChoice) setOfferConflict(null) }} />}
-          <button onClick={() => run(draft, offerText, true)} disabled={starting || scanActive || siteBusy || websiteDraftChanged || !!budgetCheck.error || !!reviewChoice || offerUnread || !offerReady(offerText)} className="btn-primary disabled:opacity-40">{starting ? 'Starting...' : 'Run scan with this profile'}</button>
-        </div>
-      )}
-      {/* Outside the collapsed profile details: a closed <details> hid the notice and its button (found by the rendered check, test/ui/window-edit.ui.mjs). */}
-      {icp && !draft && (<>
+      {/* Outside the collapsed profile details: a closed <details> hid the notice and its button. */}
+      {icp && (<>
         {/* Owner direction (#204): when the user's own constraint excluded results, say so and offer to widen it explicitly - never relax it quietly. */}
         {(() => {
           const wn = windowNotice(leads, icp.icp.window_days)
           if (!wn) return null
           return (
             <p className="text-xs text-[#555] mb-2">
-              {wn.text}{' '}
-              {wn.editTo && <button className="underline text-[#111]" onClick={() => { setDraft({ ...icp.icp, window_days: wn.editTo! }); setDraftNote({ text: wn.editNote!, dropped: null }) }}>{wn.editLabel}</button>}
+              {wn.text}
             </p>
           )
         })()}
@@ -1335,16 +920,12 @@ export default function LeadsClient() {
             {icp.icp.window_days ? <li>Only signals from the last {icp.icp.window_days} days</li> : null}
           </ul>
           <div className="flex items-center gap-3 mt-2">
-            <button className="underline text-[#111] text-xs" onClick={() => { setDraft(icp.icp); setDraftNote({ text: 'Edit the profile and run again.', dropped: null }) }}>Edit and run again</button>
             <button className="underline text-[#111] text-xs" onClick={() => void watchReq({ query: query.trim(), icp: icp.icp })}>Watch this weekly</button>
           </div>
           {watchNote && <p className="text-xs text-gray-500 mt-1">{watchNote}</p>}
         </details>
       </>)}
-      {error && <p role="alert" className="text-red-300 text-sm mb-4 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2">{error}</p>}
-      {/* a search refused because the free searches are used up (trialExhaustedCopy), while no plan can be bought */}
-      <div className="mb-4 empty:hidden"><PlanInterestBox show={offersPlanInterest(error, billing)} state={planInterest} reason={refusedReason} onChange={setPlanInterest} /></div>
-      {trialRefused && !linkNote && <div className="mb-4" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} billing={billing} planInterest={planInterest} onPlanInterest={setPlanInterest} /></div>}
+      {trialRefused && !linkNote && <div className="mb-4" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} billing={billing} planInterest={planInterest} onPlanInterest={setPlanInterest} /></div>}
       {jobId && status === 'loading' && !statusError && (
         <div className="card p-4 mb-4 flex items-center gap-3">
           <span className="inline-block h-4 w-4 rounded-full border-2 border-gray-500 border-t-white animate-spin" aria-hidden />
@@ -1368,7 +949,7 @@ export default function LeadsClient() {
               <span className="font-semibold">{status === 'pending' ? 'Queued - waiting to start.' : 'Scanning - this can take a few minutes.'}</span>
               <InfoTip label="About this scan">
                 <span className="block">{leadsSoFar > 0 ? `${leadsSoFar} lead${leadsSoFar === 1 ? '' : 's'} so far` : status === 'pending' ? 'Not started' : 'Running'}{status === 'pending' ? (createdAt ? ` - queued ${Math.max(0, Math.floor((now - createdAt) / 60))} min ago` : '') : startedAt ? ` - running ${Math.max(0, Math.floor((now - startedAt) / 60))} min` : ''}{attempt ? ` - attempt ${attempt[0]} of ${attempt[1]}` : ''}</span>
-                <span className="block mt-1" data-testid="run-sources">{core ? `Discovery sources this scan can use: ${[usableLabels(core), ...(runExtras ?? [])].filter(Boolean).join(', ') || 'no usable primary discovery source'}${runExtras === null ? ' (plus any extra sources chosen when it started)' : ''}.${enrichmentLabels(core) ? ` After discovery: ${enrichmentLabels(core)} (enrichment only).` : ''}` : 'Could not check which sources this scan can use.'}</span>
+                <span className="block mt-1" data-testid="run-sources">{core ? `Discovery sources this scan can use: ${usableLabels(core) || 'no usable primary discovery source'}.${enrichmentLabels(core) ? ` After discovery: ${enrichmentLabels(core)} (enrichment only).` : ''}` : 'Could not check which sources this scan can use.'}</span>
                 <span className="block mt-1">A scan that stops responding is retried automatically, up to {attempt?.[1] ?? 3} attempts.</span>
               </InfoTip>
             </div>
@@ -1507,7 +1088,7 @@ export default function LeadsClient() {
                 {!pending && <PartialMark cause={run.partial} className="mb-3 -mt-1" />}
                 <div className="mt-auto flex flex-wrap gap-2">
                   <a className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.id}`}>Open</a>
-                  {!pending && h.next && (h.next.href ? <a className="btn-ghost btn-sm" href={h.next.href} data-testid="next-step">{h.next.text}</a> : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
+                  {!pending && h.next && (h.next.href ? <GoLink className="btn-ghost btn-sm" href={h.next.href} testid="next-step">{h.next.text}</GoLink> : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
                 </div>
               </div>
             )
@@ -1916,43 +1497,4 @@ export default function LeadsClient() {
 function DiscoveredVia({ l }: { l: { discovered_via?: string | null; discovered_via_link?: string | null } }) {
   if (!l.discovered_via || !l.discovered_via_link) return null
   return <span className="text-xs text-[#555] ml-2" data-testid="discovered-via">{l.discovered_via} (<a className="underline" href={l.discovered_via_link} target="_blank" rel="noopener noreferrer">gdeltproject.org</a>)</span>
-}
-
-// The request names a different offer than the business profile: the user picks which one this play is for before it
-// runs. Nothing is changed in the profile.
-// A request that only withdraws an offer ("We no longer sell X.") names nothing to use instead: the user keeps the saved
-// offer or writes this play's own (onWrite empties the offer field below; nothing is invented).
-function OfferChooser({ c, onChoose, onWrite }: { c: { stated: string | null; saved: string; withdrawn?: string; ambiguous?: boolean; incomplete?: boolean; freshTarget?: boolean }; onChoose: (offer: string, choice: 'stated' | 'saved') => void; onWrite?: () => void }) {
-  const [writing, setWriting] = useState(false)
-  const [writtenOffer, setWrittenOffer] = useState('')
-  const manualOnly = c.incomplete || (c.ambiguous && !c.saved)
-  const explicitOffer = completeOffer(writtenOffer)
-  const namesWorkspace = c.freshTarget && c.stated && c.stated.trim().toLowerCase() !== c.saved.trim().toLowerCase()
-  // The targeting choice is the direct run's only (#1122): on the review screen the targeting is the editor below, built from
-  // this request, so the choice there is only what this play sells.
-  const targeting = c.freshTarget && !onWrite
-  return <div className="rounded-xl border border-[#e8b04a] bg-[#fff7e6] px-4 py-3 text-sm" role="alert" data-testid="offer-chooser">
-    <p className="font-semibold">Which offer is this play for?</p>
-    {c.incomplete && c.stated ? <p className="mt-1 text-[var(--ink-2)]">This request says you sell <strong>{c.stated}</strong>. Confirm this offer before running the search.</p>
-      : c.incomplete && !c.saved ? <p className="mt-1 text-[var(--ink-2)]">There is no saved offer for this workspace. Write what this play sells before running the search.</p>
-      : c.incomplete ? <p className="mt-1 text-[var(--ink-2)]">The saved offer is incomplete. Write the full offer before running this play.</p>
-      : targeting && c.stated ? <p className="mt-1 text-[var(--ink-2)]">This request names <strong>{c.stated}</strong>. Build targeting from this request or keep the saved targeting. Neither choice changes Settings.</p>
-      : c.freshTarget && c.stated ? <p className="mt-1 text-[var(--ink-2)]" data-testid="offer-names-workspace">This request names <strong>{c.stated}</strong>; your saved offer is <strong>{c.saved.replace(/\.$/, "")}</strong>. Choose what this play sells. Neither choice changes Settings.</p>
-      : c.stated
-      ? <p className="mt-1 text-[var(--ink-2)]">Your request says you sell <strong>{c.stated}</strong>; your business profile says <strong>{c.saved.replace(/\.$/, "")}</strong>. dazl researches and drafts this play for the one you choose. Your profile is not changed.</p>
-      : c.ambiguous ? <p className="mt-1 text-[var(--ink-2)]">The request does not identify one clear offer. Choose or write this play’s offer before it runs.</p>
-      : <p className="mt-1 text-[var(--ink-2)]" data-testid="offer-withdrawn">Your request says you do not offer <strong>{c.withdrawn}</strong>; your business profile says <strong>{c.saved.replace(/\.$/, "")}</strong>. Say what this play sells before it runs. Your profile is not changed.</p>}
-    <div className="mt-2 flex flex-wrap gap-2">
-      {c.stated && <button type="button" className="btn-primary btn-sm" onClick={() => namesWorkspace ? setWriting(true) : onChoose(c.stated!, 'stated')} data-testid="offer-use-stated">Use: {c.stated}</button>}
-      {c.saved && <button type="button" className="btn-ghost btn-sm" onClick={() => onChoose(c.saved, 'saved')} data-testid="offer-use-saved">{targeting ? 'Keep saved targeting' : `Use: ${c.saved}`}</button>}
-      {!c.stated && (onWrite || manualOnly) && <button type="button" className="btn-primary btn-sm" onClick={onWrite ?? (() => setWriting(true))} data-testid="offer-write">Write what this play sells</button>}
-    </div>
-    {writing && <div className="mt-3 flex flex-wrap items-end gap-2">
-      <label className="flex flex-col gap-1">What does this play sell?
-        <input className="field" value={writtenOffer} maxLength={MAX_OFFER} onChange={e => setWrittenOffer(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }} />
-      </label>
-      <button type="button" className="btn-primary btn-sm" disabled={!explicitOffer || explicitOffer.toLowerCase() === c.stated?.trim().toLowerCase()} onClick={() => explicitOffer && onChoose(explicitOffer, 'stated')}>Use this offer</button>
-    </div>}
-    {!c.stated && !onWrite && !manualOnly && <p className="mt-2 text-xs text-[var(--ink-2)]">Or use Review profile first to write what this play sells.</p>}
-  </div>
 }

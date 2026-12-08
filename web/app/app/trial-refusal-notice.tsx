@@ -7,25 +7,10 @@ import { offersPlanInterest, type PlanInterestState } from '@/lib/plan-interest-
 import PlanInterestBox from '@/app/app/plan-interest-box'
 
 // #1095: a refused free-trial scan, in words, with the way forward (never the raw code). Google-required on a password
-// account links Google to THIS account and comes back to this page with the same search ready to run.
-export const PENDING_SEARCH_KEY = 'dazl_pending_search'
+// account links Google to THIS account and comes back to this page. Searches are typed on the home page's form
+// (GetFoolish/dazl-qa#6), so there is no search of this page's to keep across the round trip.
 type Account = NoticeAccount
 
-// step: where on the page the search was started (the first-run steps), so the page can reopen there.
-// at: when it was first saved; a re-save after a failed link keeps it, so retries never extend the 30 minutes.
-export function savePendingSearch(query: string, step?: string, at = Date.now()): void {
-  try { sessionStorage.setItem(PENDING_SEARCH_KEY, JSON.stringify({ query, step: step ?? null, at })) } catch { /* private mode: the search is retyped */ }
-}
-// The search saved before leaving for Google, if it is recent (30 min); read once. Read it only after a link that
-// worked: after a failed one it stays for the next attempt.
-export function takePendingSearch(): { query: string; step: string | null; at: number } | null {
-  try {
-    const raw = sessionStorage.getItem(PENDING_SEARCH_KEY)
-    sessionStorage.removeItem(PENDING_SEARCH_KEY)
-    const v = raw ? JSON.parse(raw) as { query?: unknown; step?: unknown; at?: unknown } : null
-    return v && typeof v.query === 'string' && typeof v.at === 'number' && Date.now() - v.at < 30 * 60_000 ? { query: v.query, step: typeof v.step === 'string' ? v.step : null, at: v.at } : null
-  } catch { return null }
-}
 // The result of a Google link this page asked for, read once (#1319: from the short-lived cookie the callback sets, never
 // the address; an old ?google= address is still read and removed from the address bar).
 export function takeGoogleLinkResult(): { ok: boolean; text: string } | null {
@@ -34,7 +19,7 @@ export function takeGoogleLinkResult(): { ok: boolean; text: string } | null {
   if (!result) return null
   // cleared so a reload shows nothing: the cookie lib/auth-google-response.ts setLinkResultCookie set is matched by
   // (name, domain, path); with and without the Domain the server may have given it
-  for (const domain of ['', `; Domain=.${window.location.hostname}`]) document.cookie = `${GOOGLE_LINK_RESULT_COOKIE}=; Max-Age=0; Path=/app; SameSite=Lax${domain}`
+  for (const path of ['/app', '/']) for (const domain of ['', `; Domain=.${window.location.hostname}`]) document.cookie = `${GOOGLE_LINK_RESULT_COOKIE}=; Max-Age=0; Path=${path}; SameSite=Lax${domain}`
   if (search !== window.location.search) window.history.replaceState(null, '', window.location.pathname + search + window.location.hash)
   return result
 }
@@ -52,7 +37,7 @@ async function loadAccount(): Promise<Account | typeof ACCOUNT_LOAD_FAILED> {
 // planInterest / onPlanInterest (GetFoolish/dazl-qa#2, owner decision 2026-12-08): the page's plan-interest state from the
 // same usage read, and its setter; a refusal nothing can change, while no plan can be bought, carries the "Tell me when
 // plans open" box under its words.
-export default function TrialRefusalNotice({ reason, query, step, text, billing = false, planInterest = null, onPlanInterest }: { reason: unknown; query: string; step?: string; text?: string; billing?: boolean; planInterest?: PlanInterestState | null; onPlanInterest?: (next: PlanInterestState) => void }) {
+export default function TrialRefusalNotice({ reason, text, billing = false, planInterest = null, onPlanInterest }: { reason: unknown; text?: string; billing?: boolean; planInterest?: PlanInterestState | null; onPlanInterest?: (next: PlanInterestState) => void }) {
   const [account, setAccount] = useState<Account | typeof ACCOUNT_LOAD_FAILED | null>(null)
   const [here, setHere] = useState('/app')
   const [note, setNote] = useState('')
@@ -87,7 +72,7 @@ export default function TrialRefusalNotice({ reason, query, step, text, billing 
               <input id="trial-reauth-password" type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} placeholder="Your password" className="field !py-1.5 text-sm" />
               <button type="submit" className="btn-primary btn-sm">{a.label}</button>
             </form>
-            : <a key={a.kind} href={a.href} onClick={() => { if (a.kind === 'link_google') savePendingSearch(query, step) }} className={a.kind === 'link_google' ? 'btn-primary btn-sm' : 'btn-ghost btn-sm'}>{a.label}</a>)}
+            : <a key={a.kind} href={a.href} className={a.kind === 'link_google' ? 'btn-primary btn-sm' : 'btn-ghost btn-sm'}>{a.label}</a>)}
       </div>}
       {note && <p className="mt-2 text-dazl-muted" role="status">{note}</p>}
       <PlanInterestBox show={offersPlanInterest(n.text, billing)} state={planInterest} reason={reason} onChange={onPlanInterest} />

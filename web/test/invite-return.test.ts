@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {keepInvite,afterSignIn,keepClaim,claimIntent,googleStartHref,clearClaim} from '../lib/invite-return.ts'
+import {keepInvite,afterSignIn,keepClaim,claimIntent,googleStartHref,clearClaim,keepFromHome,fromHome} from '../lib/invite-return.ts'
 test('invitation continuation is tab-local, fragment-only, single use and rejects non-token destinations',()=>{
  const store=new Map<string,string>();let replaced='';const old={window:globalThis.window,history:globalThis.history,sessionStorage:globalThis.sessionStorage}
  Object.assign(globalThis,{window:{location:{hash:'#t='+'a'.repeat(64),pathname:'/sign-in',search:''}},history:{replaceState:(_a:unknown,_b:string,p:string)=>{replaced=p}},sessionStorage:{getItem:(k:string)=>store.get(k)??null,setItem:(k:string,v:string)=>store.set(k,v),removeItem:(k:string)=>store.delete(k)}})
@@ -32,6 +32,29 @@ test('every auth path keeps the claim: Google from sign-in/sign-up goes through 
   assert.equal(afterSignIn(),'/preview/claim','password sign-up/sign-in lands on the claim')
   clearClaim()
   assert.equal(afterSignIn('preview'),'/preview/claim','the Google-path cookie intent (resume enum) is honoured after a password sign-in')
-  for(const v of ['https://evil.test','/app/settings','//evil.test',undefined,null,1]) assert.equal(afterSignIn(v),'/app','anything but the enum is a generic landing, never a redirect target')
+  for(const v of ['https://evil.test','/app/settings','//evil.test',undefined,null,1]) assert.equal(afterSignIn(v),'/app','anything but the enum is the generic landing, never a redirect target')
+ }finally{Object.assign(globalThis,old)}
+})
+
+// GetFoolish/dazl-qa#6: the landing is the sign-in answer's `redirect`, honoured only when it is one of the two fixed
+// landings; a visitor the home page sent over (?from=home) is remembered for this tab and for one sign-in.
+test('the landing after sign-in is the server\'s answer when it is /app or /#app and nothing else; from=home is kept for one sign-in',()=>{
+ const store=new Map<string,string>();const old={window:globalThis.window,history:globalThis.history,sessionStorage:globalThis.sessionStorage}
+ const win={location:{hash:'',pathname:'/sign-in',search:''}}
+ Object.assign(globalThis,{window:win,history:{replaceState:()=>{}},sessionStorage:{getItem:(k:string)=>store.get(k)??null,setItem:(k:string,v:string)=>store.set(k,v),removeItem:(k:string)=>store.delete(k)}})
+ try{
+  assert.equal(afterSignIn(undefined,'/#app'),'/#app','the home page form, when the server says so')
+  assert.equal(afterSignIn(undefined,'/app'),'/app')
+  for(const v of ['https://evil.test','//evil.test','/#app/../x','/app/settings','/#APP','/',undefined,null,1,{}]) assert.equal(afterSignIn(undefined,v),'/app','never a free address')
+  assert.equal(afterSignIn('preview','/#app'),'/preview/claim','a carried preview claim still wins')
+  store.set('dazl_invite','a'.repeat(64));assert.equal(afterSignIn(undefined,'/#app'),'/app/join#t='+'a'.repeat(64),'an invitation still wins')
+  // not sent by the home page: nothing kept, the plain Google start
+  keepFromHome();assert.equal(fromHome(),false);assert.equal(googleStartHref(),'/api/auth/google')
+  for(const q of ['?from=away','?from=https%3A%2F%2Fevil.test','?from=HOME']){win.location.search=q;keepFromHome();assert.equal(fromHome(),false,q)}
+  win.location.search='?from=home';keepFromHome()
+  assert.equal(fromHome(),true);assert.equal(store.get('dazl_from'),'home','only the fixed word is kept')
+  assert.equal(googleStartHref(),'/api/auth/google?from=home','Google carries the marker to the start route')
+  keepClaim('c'.repeat(32)+'.'+'d'.repeat(32),'Clinic Soft');assert.equal(googleStartHref(),'/api/preview/'+'c'.repeat(32)+'.'+'d'.repeat(32)+'/google','a preview claim still starts through its own route');clearClaim()
+  assert.equal(afterSignIn(undefined,'/#app'),'/#app');assert.equal(fromHome(),false,'used once: the next sign-in in this tab is not marked')
  }finally{Object.assign(globalThis,old)}
 })

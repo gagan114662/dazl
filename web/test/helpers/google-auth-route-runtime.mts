@@ -39,6 +39,10 @@ const req = (url: string, cookie?: string) => new NextRequest(url, { headers: { 
 const STAGING = { DAZL_ENV: 'staging', PUBLIC_BASE_URL: 'https://staging.dazl.ai', GOOGLE_SIGNIN_CLIENT_ID: SID, GOOGLE_SIGNIN_CLIENT_SECRET: SSEC }
 // #1319: the Google link result for the page (dazl_google_link, /app only, short-lived), '' when none was set
 const linkResult = (r: Response) => /^dazl_google_link=([a-z_]+);.*Path=\/app/i.exec(r.headers.getSetCookie().find(c => c.startsWith('dazl_google_link=')) ?? '')?.[1] ?? ''
+// GetFoolish/dazl-qa#6: where the home page site is in front of the app (HOME_SEARCH_FORM=on), a link with no return
+// page goes back to the home page form (/#app), so its result cookie is readable there (Path=/ exactly, not /app); ''
+// when none was set or it is scoped to /app
+const linkResultHome = (r: Response) => /^dazl_google_link=([a-z_]+);.*Path=\/(?:;|$)/i.exec(r.headers.getSetCookie().find(c => c.startsWith('dazl_google_link=')) ?? '')?.[1] ?? ''
 const noStore = (r: Response) => assert.match(r.headers.get('cache-control') ?? '', /no-store/, 'never cached')
 const unavailable = (r: Response) => { assert.equal(r.status, 307); assert.match(r.headers.get('location')!, /\/sign-in\?error=google_unavailable$/); noStore(r) }
 
@@ -146,18 +150,23 @@ test('linking Google from Settings: only the fresh, verified session of the acco
   await createPasswordUser({ id: 'L', email: 'link@example.test', name: 'L', business_name: 'L', password_hash: 'h', salt: 's' })
   getAuthDb().prepare("UPDATE users SET email_verified_at = 1 WHERE id = 'L'").run()
   idEmail = 'link@example.test'; idSub = 'g-link'
-  const flow = async (session?: string) => {
-    const s = await start.GET(req('https://staging.dazl.ai/api/auth/google?link=1'))
+  // Settings' "Add Google sign-in" asks to come back to itself (next=/app/settings) and lands on its Account section;
+  // a link with no return page lands there too (with the home page site in front it goes to that site's form: see the
+  // HOME_SEARCH_FORM=on test below).
+  const flow = async (session?: string, fromSettings = true) => {
+    const s = await start.GET(req(`https://staging.dazl.ai/api/auth/google?link=1${fromSettings ? '&next=%2Fapp%2Fsettings' : ''}`))
     assert.ok(s.headers.getSetCookie().some(c => /^dazl_return=link;/.test(c)))
+    if (fromSettings) assert.ok(s.headers.getSetCookie().some(c => /^dazl_link_next=%2Fapp%2Fsettings;/.test(c)), 'the Settings return page is kept for the callback')
     const c = /dazl_oauth=([^;]+)/.exec(s.headers.getSetCookie().join('\n'))![1]
     const [state, n] = c.split('.'); nonce = n
-    const r = await callback.GET(req(`https://staging.dazl.ai/api/auth/callback/google?code=l&state=${state}`, `dazl_oauth=${c}; dazl_return=link${session ? `; dazl_session=${session}` : ''}`))
+    const r = await callback.GET(req(`https://staging.dazl.ai/api/auth/callback/google?code=l&state=${state}`, `dazl_oauth=${c}; dazl_return=link${fromSettings ? '; dazl_link_next=%2Fapp%2Fsettings' : ''}${session ? `; dazl_session=${session}` : ''}`))
     assert.ok(!r.headers.getSetCookie().some(x => /^dazl_session=[0-9a-f]/.test(x)), 'linking never makes a new session')
     // #1319: the result rides in a short-lived cookie for the page, never in the address
     return `${r.headers.get('location')} ${linkResult(r)}`
   }
   const linked = () => getAuthDb().prepare("SELECT user_id FROM oauth_identities WHERE subject = 'g-link'").get()
   assert.equal(await flow(), 'https://staging.dazl.ai/app/settings#account signed_out')
+  assert.equal(await flow(undefined, false), 'https://staging.dazl.ai/app/settings#account signed_out', 'no return page: Settings, with the result cookie scoped to the app')
   const stale = await createSession('L')
   getAuthDb().prepare('UPDATE sessions SET authed_at = ? WHERE user_id = ?').run(Math.floor(Date.now() / 1000) - 7200, 'L')
   assert.equal(await flow(stale), 'https://staging.dazl.ai/app/settings#account reauth_required')
@@ -191,9 +200,9 @@ test('#1095 a failed or cancelled Google LINK clears link mode and its return pa
   assert.equal(failedLink.headers.get('location'), 'https://staging.dazl.ai/app/leads'); assert.equal(linkResult(failedLink), 'failed')
   assert.match(set(failedLink, 'dazl_return'), /^dazl_return=;.*Max-Age=0/i, 'link mode cleared: the next plain sign-in signs in')
   assert.match(set(failedLink, 'dazl_link_next'), /^dazl_link_next=;.*Max-Age=0/i)
-  // no (or an unsafe) return page: Settings, with the reason
+  // no (or an unsafe) return page: Settings, with the reason in the app-scoped cookie
   const noNext = await callback.GET(req('https://staging.dazl.ai/api/auth/callback/google?error=access_denied', 'dazl_return=link; dazl_link_next=https%3A%2F%2Fevil.example'))
-  assert.equal(noNext.headers.get('location'), 'https://staging.dazl.ai/app/settings#account'); assert.equal(linkResult(noNext), 'failed')
+  assert.equal(noNext.headers.get('location'), 'https://staging.dazl.ai/app/settings#account'); assert.equal(linkResult(noNext), 'failed'); assert.equal(linkResultHome(noNext), '', 'scoped to /app')
   const withQuery = await callback.GET(req('https://staging.dazl.ai/api/auth/callback/google?error=access_denied', 'dazl_return=link; dazl_link_next=%2Fapp%2Fleads%3Fjob_id%3Dabc'))
   assert.equal(withQuery.headers.get('location'), 'https://staging.dazl.ai/app/leads?job_id=abc'); assert.equal(linkResult(withQuery), 'failed')
   // a plain (non-link) failed sign-in still goes to the sign-in page
@@ -248,4 +257,61 @@ test('#1095 verify-and-link is safe: a cross-site link start is refused; a link 
   const r2 = await callback.GET(req(`https://staging.dazl.ai/api/auth/callback/google?code=c2&state=${state2}`, `dazl_oauth=${c2}; dazl_return=link; dazl_session=${mine}`))
   assert.equal(r2.headers.get('location'), 'https://staging.dazl.ai/app/settings#account'); assert.equal(linkResult(r2), 'linked')
   assert.equal(revoked(other).revoked_at, null, 'a confirmed account keeps its other sessions')
+})
+
+// GetFoolish/dazl-qa#6: production sets HOME_SEARCH_FORM=on (the home page site, with the one search form, is in front
+// of the app). The landing then depends on where the visitor came from and whether the account has a search yet.
+test('HOME_SEARCH_FORM=on: Google sign-in lands on the home page form for a new account or a visitor it sent over, on the app for an account with searches; a link with no return page goes back to the form', async () => {
+  setEnv(STAGING)
+  const { migrateScan } = await import('../../lib/scan/store.ts')
+  const db = getAuthDb(); migrateScan(db)
+  const signIn = async (email: string, sub: string, fromHome = false) => {
+    idEmail = email; idSub = sub
+    const s = await start.GET(req(`https://staging.dazl.ai/api/auth/google${fromHome ? '?from=home' : ''}`))
+    const from = s.headers.getSetCookie().find(c => c.startsWith('dazl_from=')) ?? ''
+    if (fromHome) for (const a of [/^dazl_from=home;/, /Max-Age=600/, /Path=\/api\/auth/, /HttpOnly/, /Secure/]) assert.match(from, a)
+    else assert.equal(from, '', 'no marker unless the home page sent the visitor')
+    const c = /dazl_oauth=([^;]+)/.exec(s.headers.getSetCookie().join('\n'))![1]
+    const [state, n] = c.split('.'); nonce = n
+    const r = await callback.GET(req(`https://staging.dazl.ai/api/auth/callback/google?code=h&state=${state}`, `dazl_oauth=${c}${fromHome ? '; dazl_from=home' : ''}`))
+    assert.ok(r.headers.getSetCookie().some(x => /^dazl_session=[0-9a-f]{64};/.test(x)), 'signed in')
+    assert.ok(r.headers.getSetCookie().some(x => /^dazl_from=;.*Max-Age=0/.test(x)), 'the marker is used once')
+    noStore(r)
+    return r.headers.get('location')
+  }
+  const tenantOf = (email: string) => (db.prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: string }).id
+  const search = (email: string) => db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location) VALUES (?, ?, 'x', 'x', 'x')").run(`job-${email}`, tenantOf(email))
+  try {
+    process.env.HOME_SEARCH_FORM = 'on'
+    assert.equal(await signIn('new-home@example.test', 'g-h1'), 'https://staging.dazl.ai/#app', 'no search yet: the form')
+    search('new-home@example.test')
+    assert.equal(await signIn('new-home@example.test', 'g-h1'), 'https://staging.dazl.ai/app', 'an account with a search: the app, whatever the home page site does')
+    assert.equal(await signIn('new-home@example.test', 'g-h1', true), 'https://staging.dazl.ai/#app', 'sent over by the home page: back to its form, searches or not')
+    // another workspace's search is not this account's
+    assert.equal(await signIn('other-home@example.test', 'g-h2'), 'https://staging.dazl.ai/#app')
+    // a spoofed marker value is not the fixed word
+    idEmail = 'new-home@example.test'; idSub = 'g-h1'
+    const s = await start.GET(req('https://staging.dazl.ai/api/auth/google?from=https%3A%2F%2Fevil.example'))
+    assert.ok(!s.headers.getSetCookie().some(c => c.startsWith('dazl_from=')))
+    const c = /dazl_oauth=([^;]+)/.exec(s.headers.getSetCookie().join('\n'))![1]
+    const [state, n] = c.split('.'); nonce = n
+    const forged = await callback.GET(req(`https://staging.dazl.ai/api/auth/callback/google?code=h&state=${state}`, `dazl_oauth=${c}; dazl_from=https%3A%2F%2Fevil.example`))
+    assert.equal(forged.headers.get('location'), 'https://staging.dazl.ai/app', 'only the fixed word counts; the landing is never taken from the cookie')
+    // Link Google with no return page (the home page's own Link Google): back to the form, with the result where that page can read it
+    const noNext = await callback.GET(req('https://staging.dazl.ai/api/auth/callback/google?error=access_denied', 'dazl_return=link; dazl_link_next=https%3A%2F%2Fevil.example'))
+    assert.equal(noNext.headers.get('location'), 'https://staging.dazl.ai/#app'); assert.equal(linkResultHome(noNext), 'failed'); assert.equal(linkResult(noNext), '', 'not scoped to /app: the home page reads it')
+    // ...and one that names an app page still goes there, with the app-scoped cookie
+    const withNext = await callback.GET(req('https://staging.dazl.ai/api/auth/callback/google?error=access_denied', 'dazl_return=link; dazl_link_next=%2Fapp%2Fsettings'))
+    assert.equal(withNext.headers.get('location'), 'https://staging.dazl.ai/app/settings#account'); assert.equal(linkResult(withNext), 'failed')
+    // re-authenticating from Settings still lands on Settings
+    idEmail = 'new-home@example.test'; idSub = 'g-h1'
+    const s3 = await start.GET(req('https://staging.dazl.ai/api/auth/google?reauth=1'))
+    const c3 = /dazl_oauth=([^;]+)/.exec(s3.headers.getSetCookie().join('\n'))![1]
+    const [state3, n3] = c3.split('.'); nonce = n3
+    const back = await callback.GET(req(`https://staging.dazl.ai/api/auth/callback/google?code=h&state=${state3}`, `dazl_oauth=${c3}; dazl_return=settings`))
+    assert.equal(back.headers.get('location'), 'https://staging.dazl.ai/app/settings')
+    // any other value is off
+    process.env.HOME_SEARCH_FORM = '1'
+    assert.equal(await signIn('other-home@example.test', 'g-h2', true), 'https://staging.dazl.ai/app')
+  } finally { delete process.env.HOME_SEARCH_FORM }
 })

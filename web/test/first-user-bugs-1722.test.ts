@@ -4,13 +4,14 @@ import { readFileSync } from 'node:fs'
 import { playName, widenActions } from '../lib/play-card.ts'
 
 test('#1722 place and signal are one button when both open the same request', () => {
+  // GetFoolish/dazl-qa#6: a changed search is a new search on the home page's form, so there is one action, to Leads
+  // (which carries the New search link); the label says what to change.
   const q = 'Dental owners in NYC, 90 days, hiring front-desk staff'
   const acts = widenActions(q, { window_days: 90, where: ['NYC'], signals: ['hiring'] })
-  assert.deepEqual(acts.map(a => a.label), ['Widen to 180 days', 'Change the place or signal'])
-  assert.equal(new Set(acts.map(a => a.href)).size, acts.length, 'no two buttons share a URL')
-  assert.ok(decodeURIComponent(acts[1].href).includes(q), 'the one button still opens the full request for editing')
-  // Without signals the place button is unchanged.
-  assert.deepEqual(widenActions(q, { window_days: 90, where: ['NYC'] }).map(a => a.label), ['Widen to 180 days', 'Change the place'])
+  assert.deepEqual(acts, [{ label: 'New search with a wider window', href: '/app/leads', testid: 'widen-window' }])
+  // No wider window to offer: still one button, for place and signal together.
+  assert.deepEqual(widenActions(q, { window_days: 365, where: ['NYC'], signals: ['hiring'] }).map(a => a.label), ['New search with another place or signal'])
+  assert.deepEqual(widenActions(q, { window_days: 365, where: ['NYC'] }).map(a => a.label), ['New search with another place or signal'])
 })
 
 test('#1722 an industry that already names companies is not doubled', () => {

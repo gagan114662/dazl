@@ -1,14 +1,16 @@
 // #1095: coming back from "Link Google" (/api/auth/callback/google -> the page that asked, ?google=<result>) never
 // dead-ends. NOT part of `npm test`. Run:  cd web && npm run build && node test/ui/google-link-return.ui.mjs
 // (SHOTS=<dir> saves 1280 and 390 screenshots). Production build, throwaway database, no outside network:
-// every non-app request aborted and every /api/* call stubbed in the browser (no Google, no scan). For every result (linked,
-// already, and each failure incl. failed), on onboarding (/app, at the ready and ask steps) and on Leads, it asserts:
-//   the note says how it went; the saved search is back in the box (after a failure it also stays saved for the next
-//   attempt); onboarding reopens the step where the search started (never Home without a word); Run is enabled.
+// every non-app request aborted and every /api/* call stubbed in the browser (no Google, no scan). Searches are typed on
+// the home page's form (GetFoolish/dazl-qa#6), so the app has no onboarding steps or search box to return to: the app
+// page that shows the result is Leads. For every result (linked, already, and each failure incl. failed) it asserts:
+//   the note says how it went (and promises no search to run: there is no box here); after a failure the refusal is
+//   back with its way forward (Link Google back to this page, or the password first); ?google= is read once and removed;
+//   the note goes on Dismiss and on history movement; a result sent in the one-return cookie reads the same way, once.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { spawn, execFileSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
@@ -30,11 +32,10 @@ const srv = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'sta
 for (let i = 0; i < 150; i++) { try { await fetch(base + '/sign-in'); break } catch { await new Promise(r => setTimeout(r, 200)) } }
 
 const JOB = 'c'.repeat(24)
-const QUERY = 'Find founders of SaaS companies hiring a controller'
 const PROFILE = { business_name: 'Ledgerline', sells: 'Bookkeeping for founders', website: 'ledgerline.example', buyer: { summary: 'Founders of small SaaS companies', who: ['Founder'], industries: ['Software'], sizes: [], where: ['United States'], signals: ['hiring a controller'], exclude: [] }, new_play_offer: null }
 // what each result must say (lib/google-link.ts googleLinkResultCopy)
 const RESULTS = [
-  ['linked', true, /Google sign-in is added to this account\. Your search is ready: run it\./],
+  ['linked', true, /Google sign-in is added to this account\./],
   ['already', true, /Google sign-in was already added\./],
   ['failed', false, /Google sign-in was not added \(cancelled or failed\)/],
   ['google_unverified', false, /Google has not verified that email address/],
@@ -44,13 +45,8 @@ const RESULTS = [
   ['signed_out', false, /Sign in first, then add Google sign-in/],
   ['unverified', false, /Confirm your email first/], // no longer returned; an old ?google= in a bookmark still reads
 ]
-// #1095 (Hermes review): the server's own estimate for a password account refused the free trial for google_required, so the
-// cost panel on Leads is checked with what /api/scan/estimate really returns for it (lib/scan/price-estimate.ts estimateRun).
-const BLOCKED_EST = JSON.parse(execFileSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e',
-  "import { estimateRun } from './lib/scan/price-estimate.ts'; process.stdout.write(JSON.stringify(estimateRun({ budget: null, payer: 'trial', limited: true, trialRefusal: 'google_required', trialUsed: 0 })))"],
-  { cwd: dir, env: { PATH: process.env.PATH } }).toString())
 const b = await chromium.launch()
-async function open(width, url, pending, profile = PROFILE, linkCookie = null) {
+async function open(width, url, linkCookie = null) {
   const fresh = !/google=reauth_required/.test(url) // the server said the session is stale: so does /api/auth/reauth
   const ctx = await b.newContext({ viewport: { width, height: 900 } })
   await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
@@ -62,23 +58,18 @@ async function open(width, url, pending, profile = PROFILE, linkCookie = null) {
     if (!p.startsWith('/api/')) return route.continue()
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
     if (p === '/api/usage') return json({ plan: 'free', scans_used: 0, scan_limit: 10, has_key: false, trial: { funded: true, remaining: 3, cap: 3, blocked: null } })
-    if (p === '/api/settings/profile') return json(profile)
+    if (p === '/api/settings/profile') return json(PROFILE)
     if (p === '/api/settings/advanced') return json({ available: true, platforms: [] })
     if (p === '/api/scan/jobs') return json({ jobs: [] })
-    if (p === '/api/scan/latest') return json({ query: 'an OLDER search from the last job', icp: null }) // must never replace the restored one
-    // an older job open on Leads (?job_id=): its own query must not replace the restored search
+    if (p === '/api/scan/latest') return json({ query: 'an OLDER search from the last job', icp: null })
     if (p === '/api/scan/status') return json({ status: 'done', query: 'an OLDER search from the open job', lead_count: 0, attempts: 1, max_attempts: 3 })
     if (p === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: [] })
-    if (p === '/api/scan/icp') return json({ icp: PROFILE.buyer, inferred: true })
-    if (p === '/api/scan/estimate') return json({ estimate: BLOCKED_EST })
     if (p === '/api/scan' && req.method() === 'POST') return json({ error: 'fenced: no scan starts in this check' }, 418)
     if (p === '/api/auth/email') return json({ email: 'pat@example.test', verified: false, google: false })
     if (p === '/api/auth/reauth') return json({ fresh, method: 'password' })
     return json({}, 404)
   })
   const page = await ctx.newPage()
-  await page.goto(`${base}/robots.txt`)
-  if (pending) await page.evaluate(([q, step]) => sessionStorage.setItem('dazl_pending_search', JSON.stringify({ query: q, step, at: Date.now() })), [QUERY, pending])
   await page.goto(base + url, { waitUntil: 'networkidle' })
   return { ctx, page }
 }
@@ -94,179 +85,77 @@ async function wayForward(page, ok, result, label) {
     assert.match(href ?? '', /^\/api\/auth\/google\?link=1&next=%2Fapp/, `${label}: Link Google back to this page`)
   }
 }
-const saved = page => page.evaluate(() => sessionStorage.getItem('dazl_pending_search'))
 const noOverflow = async (page, label) => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${label}: no horizontal scroll`)
 let checks = 0; const failures = []
 async function check(label, fn) { try { await fn(); checks++ } catch (e) { failures.push(`${label}: ${e.message.split('\n')[0]}`) } }
 try {
   for (const width of [1280, 390]) {
     for (const [result, ok, copy] of RESULTS) {
-      // onboarding, search started at the ready step
-      await check(`/app ready ${result} @${width}`, async () => {
-        const { ctx, page } = await open(width, `/app?google=${result}`, 'ready')
-        const label = `/app ready ${result} @${width}`
-        try {
-        await page.getByTestId('ready-step').waitFor({ timeout: 8000 })
-        assert.match(await page.getByTestId('google-link-note').innerText(), copy, `${label}: the note`)
-        assert.equal(await page.getByTestId('first-ask').inputValue(), QUERY, `${label}: the same search is back`)
-        await wayForward(page, ok, result, label)
-        assert.equal(await page.getByTestId('ready-cta').isEnabled(), ok, `${label}: Run is ${ok ? 'enabled' : 'disabled while the refusal and its way forward show'}`)
-        assert.equal(new URL(page.url()).searchParams.get('google'), null, `${label}: ?google= read once and removed`)
-        assert.equal(await saved(page) !== null, !ok, `${label}: ${ok ? 'consumed after success' : 'kept for the next attempt after a failure'}`)
-        await noOverflow(page, label)
-        if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `app-ready-${result}-${width}.png`), fullPage: true })
-        } finally { await ctx.close() }
-      })
-      // onboarding, search started at the ask step
-      await check(`/app ask ${result} @${width}`, async () => {
-        const { ctx, page } = await open(width, `/app?google=${result}`, 'ask')
-        const label = `/app ask ${result} @${width}`
-        try {
-        await page.locator('#ask').waitFor({ timeout: 8000 })
-        assert.match(await page.getByTestId('google-link-note').innerText(), copy, `${label}: the note`)
-        assert.equal(await page.locator('#ask').inputValue(), QUERY, `${label}: the same search is back`)
-        await wayForward(page, ok, result, label)
-        assert.equal(await page.locator('form:has(#ask) button.send').isEnabled(), ok, `${label}: Run is ${ok ? 'enabled' : 'disabled while the refusal shows'}`)
-        await noOverflow(page, label)
-        if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `app-ask-${result}-${width}.png`), fullPage: true })
-        } finally { await ctx.close() }
-      })
-      // Leads
       await check(`/app/leads ${result} @${width}`, async () => {
-        const o = await open(width, `/app/leads?google=${result}`, 'leads')
+        const o = await open(width, `/app/leads?google=${result}`)
         const label = `/app/leads ${result} @${width}`
         try {
         await o.page.getByTestId('google-link-note').waitFor({ timeout: 8000 })
         assert.match(await o.page.getByTestId('google-link-note').innerText(), copy, `${label}: the note`)
-        // on screen without scrolling (at 390 it sits below the search card)
+        assert.doesNotMatch(await o.page.getByTestId('google-link-note').innerText(), /Your search is ready/, `${label}: no search of this page's is promised`)
         const inView = await o.page.getByTestId('google-link-note').evaluate(e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight })
         assert.equal(inView, true, `${label}: the note is on screen`)
-        await o.page.waitForTimeout(300) // let /api/scan/latest land: it must not replace the restored search
-        assert.equal(await o.page.locator('#play').inputValue(), QUERY, `${label}: the same search is back`)
         await wayForward(o.page, ok, result, label)
-        assert.equal(await o.page.locator('form:has(#play) button.send').isEnabled(), ok, `${label}: Find leads is ${ok ? 'enabled' : 'disabled while the refusal shows'}`)
-        assert.equal(await saved(o.page) !== null, !ok, `${label}: ${ok ? 'consumed' : 'kept'}`)
+        assert.equal(await o.page.locator('#play').count(), 0, `${label}: the removed search form is not on Leads`)
+        assert.equal(await o.page.getByTestId('new-search-box').getByTestId('app-search-start').count(), 1, `${label}: a search starts at the search box (no home page site in front of this server)`)
+        assert.equal(new URL(o.page.url()).searchParams.get('google'), null, `${label}: ?google= read once and removed`)
         await noOverflow(o.page, label)
         if (process.env.SHOTS) await o.page.screenshot({ path: path.join(process.env.SHOTS, `leads-${result}-${width}.png`), fullPage: true })
         } finally { await o.ctx.close() }
       })
     }
-    // #1325 F1 (Hermes review, AC-5): the one-return note lives for one return on onboarding as on Leads. It goes away
-    // on history movement (popstate) and on Dismiss, at every place onboarding renders it (ready, ask, site steps), and on
-    // picking a suggested play; Leads keeps the same controls.
+    // #1325 F1 (Hermes review, AC-5): the one-return note lives for one return. It goes away on history movement
+    // (popstate) and on Dismiss.
     const gone = async (page, label) => { await page.waitForTimeout(150); assert.equal(await page.getByTestId('google-link-note').count(), 0, label) }
     const popstate = page => page.evaluate(() => { history.pushState(null, '', location.pathname + '#moved'); window.dispatchEvent(new PopStateEvent('popstate')) })
-    for (const [where, url, pending, ready] of [['/app ready', '/app?google=taken', 'ready', 'ready-step'], ['/app ask', '/app?google=taken', 'ask', null], ['/app site', '/app?google=taken', 'site', 'site-step'], ['/app/leads', '/app/leads?google=taken', 'leads', null]]) {
-      for (const how of ['popstate', 'Dismiss']) {
-        await check(`${where} note cleared by ${how} @${width}`, async () => {
-          const { ctx, page } = await open(width, url, pending)
-          const label = `${where} note cleared by ${how} @${width}`
-          try {
-            await page.getByTestId('google-link-note').waitFor({ timeout: 8000 })
-            if (ready) assert.equal(await page.getByTestId(ready).count(), 1, `${label}: on the ${ready}`)
-            if (how === 'popstate') await popstate(page)
-            else {
-              assert.equal(await page.getByTestId('google-link-note-dismiss').count(), 1, `${label}: one Dismiss button`)
-              await page.getByTestId('google-link-note-dismiss').click()
-            }
-            await gone(page, `${label}: the note is gone`)
-          } finally { await ctx.close() }
-        })
-      }
-    }
-    await check(`/app ready note cleared by a suggested play @${width}`, async () => {
-      const { ctx, page } = await open(width, '/app?google=linked', 'ready')
-      const label = `/app ready suggestion @${width}`
-      try {
-        await page.getByTestId('google-link-note').waitFor({ timeout: 8000 })
-        const play = page.getByTestId('first-play').first(); await play.waitFor({ timeout: 8000 })
-        await play.click()
-        await gone(page, `${label}: picking a suggested play clears the note`)
-      } finally { await ctx.close() }
-    })
-    // #1095 (Hermes review): the cost panel for a run the free trial refused claims no payer (never "Paid by the shared
-    // free trial" above "Free searches need a Google account") and offers Link Google back to this page.
-    await check(`/app/leads blocked trial estimate @${width}`, async () => {
-      const o = await open(width, '/app/leads', null)
-      const label = `/app/leads blocked estimate @${width}`
-      try {
-        await o.page.locator('#play').waitFor({ timeout: 8000 })
-        await o.page.locator('#play').fill(QUERY)
-        await o.page.locator('form:has(#play) button.send').click()
-        const panel = o.page.getByTestId('estimate-confirm'); await panel.waitFor({ timeout: 15000 })
-        assert.equal(await panel.getAttribute('data-verdict'), 'blocked', `${label}: blocked`)
-        const t = await panel.innerText()
-        assert.doesNotMatch(t, /Paid by the shared free trial/i, `${label}: a refused run is not paid by the trial`)
-        assert.match(t, /Free searches need a Google account/, `${label}: why, in words`)
-        assert.doesNotMatch(t, /AI key/, `${label}: no key to add (#1704)`)
-        await wayForward(o.page, false, 'failed', label)
-        assert.equal(await o.page.getByTestId('estimate-confirm-run').count(), 0, `${label}: no Run button`)
-        await noOverflow(o.page, label)
-        if (process.env.SHOTS) await o.page.screenshot({ path: path.join(process.env.SHOTS, `leads-blocked-estimate-${width}.png`), fullPage: true })
-      } finally { await o.ctx.close() }
-    })
-    // Leads with an older job open (?job_id=): the job's status tick must not replace the restored search
-    await check(`/app/leads?job_id linked @${width}`, async () => {
-      const o = await open(width, `/app/leads?job_id=${JOB}&google=linked`, 'leads')
-      try {
-        await o.page.getByTestId('google-link-note').waitFor({ timeout: 8000 })
-        await o.page.waitForTimeout(1500) // the first status tick lands
-        assert.equal(await o.page.locator('#play').inputValue(), QUERY, `job_id @${width}: the restored search stays`)
-      } finally { await o.ctx.close() }
-    })
-    // a new account with nothing known about the business and no saved search: the website step with the note,
-    // never a 'Your brain is ready' card with nothing in it
-    await check(`/app empty profile, no saved search @${width}`, async () => {
-      const { ctx, page } = await open(width, '/app?google=failed', null, { business_name: '', sells: '', website: '', buyer: null })
-      try {
-        await page.getByTestId('site-step').waitFor({ timeout: 8000 })
-        assert.match(await page.getByTestId('google-link-note').innerText(), /not added \(cancelled or failed\)/, `empty profile @${width}: the note`)
-        await wayForward(page, false, 'failed', `empty profile @${width}`)
-        assert.equal(await page.getByTestId('ready-step').count(), 0, `empty profile @${width}: no empty ready card`)
-      } finally { await ctx.close() }
-    })
-    // a link started from the website step (the free site read's guard) comes back there with its way forward
-    await check(`/app site step failed @${width}`, async () => {
-      const { ctx, page } = await open(width, '/app?google=failed', 'site')
-      try {
-        await page.getByTestId('site-step').waitFor({ timeout: 8000 })
-        assert.match(await page.getByTestId('google-link-note').innerText(), /not added/, `site @${width}: the note`)
-        assert.match(await page.getByTestId('trial-refusal').innerText(), /Link Google to this account to read your site free/, `site @${width}: the site-read wording`)
-        await wayForward(page, false, 'failed', `site @${width}`)
-      } finally { await ctx.close() }
-    })
-    // the reviewer's repro: a failed result with NO saved search still says how it went (never silent Home)
-    // #1319 item 3: Google account taken. The callback returns to the exact page the person started on (onboarding step or
-    // Leads search) with the result in a cookie: the note shows, the search is back, 'taken' is never in the address, and
-    // the result is read once (a reload shows no note).
-    for (const [where, url, pending, input] of [['/app ready', '/app', 'ready', '[data-testid="first-ask"]'], ['/app/leads', '/app/leads', 'leads', '#play']]) {
-      await check(`${where} taken via cookie @${width}`, async () => {
-        const { ctx, page } = await open(width, url, pending, PROFILE, 'taken')
-        const label = `${where} taken via cookie @${width}`
+    for (const how of ['popstate', 'Dismiss']) {
+      await check(`/app/leads note cleared by ${how} @${width}`, async () => {
+        const { ctx, page } = await open(width, '/app/leads?google=taken')
+        const label = `/app/leads note cleared by ${how} @${width}`
         try {
           await page.getByTestId('google-link-note').waitFor({ timeout: 8000 })
-          assert.match(await page.getByTestId('google-link-note').innerText(), /already signs in to another dazl account/, `${label}: the plain message`)
-          await page.waitForTimeout(300)
-          assert.equal(await page.locator(input).inputValue(), QUERY, `${label}: the same search is back`)
-          await wayForward(page, false, 'taken', label)
-          assert.equal(new URL(page.url()).pathname, url, `${label}: still where it started`)
-          assert.doesNotMatch(page.url(), /taken|google=/, `${label}: nothing about the result in the address`)
-          assert.equal((await ctx.cookies(base + url)).some(c => c.name === 'dazl_google_link'), false, `${label}: read once`)
-          await page.reload({ waitUntil: 'networkidle' }); await page.waitForTimeout(300)
-          assert.equal(await page.getByTestId('google-link-note').count(), 0, `${label}: no note after a reload`)
-          if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `taken-cookie-${where.replace(/\W+/g, '-')}-${width}.png`), fullPage: true })
+          if (how === 'popstate') await popstate(page)
+          else {
+            assert.equal(await page.getByTestId('google-link-note-dismiss').count(), 1, `${label}: one Dismiss button`)
+            await page.getByTestId('google-link-note-dismiss').click()
+          }
+          await gone(page, `${label}: the note is gone`)
         } finally { await ctx.close() }
       })
     }
-    await check(`/app no saved search mismatch @${width}`, async () => {
-      const { ctx, page } = await open(width, '/app?google=mismatch', null)
+    // Leads with an older job open (?job_id=): the note and the way forward still show
+    await check(`/app/leads?job_id failed @${width}`, async () => {
+      const o = await open(width, `/app/leads?job_id=${JOB}&google=failed`)
+      try {
+        await o.page.getByTestId('google-link-note').waitFor({ timeout: 8000 })
+        await wayForward(o.page, false, 'failed', `job_id @${width}`)
+      } finally { await o.ctx.close() }
+    })
+    // #1319 item 3: Google account taken. The callback returns to the page the person started on with the result in a
+    // cookie: the note shows, 'taken' is never in the address, and the result is read once (a reload shows no note).
+    await check(`/app/leads taken via cookie @${width}`, async () => {
+      const url = '/app/leads'
+      const { ctx, page } = await open(width, url, 'taken')
+      const label = `/app/leads taken via cookie @${width}`
       try {
         await page.getByTestId('google-link-note').waitFor({ timeout: 8000 })
-        assert.match(await page.getByTestId('google-link-note').innerText(), /uses a different email/, `/app no saved search @${width}`)
+        assert.match(await page.getByTestId('google-link-note').innerText(), /already signs in to another dazl account/, `${label}: the plain message`)
+        await wayForward(page, false, 'taken', label)
+        assert.equal(new URL(page.url()).pathname, url, `${label}: still where it started`)
+        assert.doesNotMatch(page.url(), /taken|google=/, `${label}: nothing about the result in the address`)
+        assert.equal((await ctx.cookies(base + url)).some(c => c.name === 'dazl_google_link'), false, `${label}: read once`)
+        await page.reload({ waitUntil: 'networkidle' }); await page.waitForTimeout(300)
+        assert.equal(await page.getByTestId('google-link-note').count(), 0, `${label}: no note after a reload`)
+        if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `taken-cookie-app-leads-${width}.png`), fullPage: true })
       } finally { await ctx.close() }
     })
   }
   if (failures.length) { console.error(`FAIL google-link-return: ${failures.length} of ${checks + failures.length} page checks\n  ${failures.join('\n  ')}`); process.exitCode = 1 }
-  else console.log(`OK google-link-return: ${checks} page checks (results x {/app ready, /app ask, /app/leads} x {1280, 390})`)
+  else console.log(`OK google-link-return: ${checks} page checks (results on /app/leads x {1280, 390})`)
 } catch (e) { console.error('FAIL', e.message); process.exitCode = 1 }
 finally { await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true }) }

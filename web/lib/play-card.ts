@@ -1,6 +1,6 @@
 // The Play card on Home: a short name for a play, its Who / Signal / Pace rows and status, the "searched with" pills,
 // and the next actions when a play found nothing useful. Pure and display-only: nothing here runs a scan; an action only
-// prefills the Plays box (/app/leads?q=...) for the user to start.
+// opens Leads, which links to the home page's search form (GetFoolish/dazl-qa#6).
 import type { ResearchCause } from './lead-state.ts'
 export interface PlayIcp { summary?: string; who?: string[]; industries?: string[]; where?: string[]; sizes?: string[]; signals?: string[]; exclude?: string[]; window_days?: number }
 // #1042: auto = the first play's automatic repeat, which runs every day; skipped = a run the free plan's daily cap skipped
@@ -100,27 +100,17 @@ export function constraintPills(icp: PlayIcp): { text: string; kind: 'plain' | '
 }
 export const PILLS_SHOWN = 6
 
-// Next actions when a play found nothing ready. Each opens Plays with a sentence in the box; nothing starts until Find
-// leads. Only a rewrite that is exact is made for the user: the time window's day count is swapped and every other word
-// of the request is kept. Place and signal are not rewritten here (a sentence cannot be edited safely by pattern): those
-// actions open the full original request for the user to change, and say so.
-// `causes` (why the held leads are research only) makes the list reason-aware: widening the window is offered only when
-// a dated lead was just too old, never for a missing date; undated or customer-mention leads get a way to change the
-// source or signal instead. Omitted, the generic list is kept.
+// Next actions when a play found nothing ready: one, naming what to change.
+// `causes` (why the held leads are research only) makes it reason-aware: a wider window is offered only when a dated
+// lead was just too old, never for a missing date; undated or customer-mention leads get another signal or source.
 export function widenActions(query: string | null, icp: PlayIcp | null, causes?: ResearchCause[]): { label: string; href: string; testid: string }[] {
-  const q = (query ?? '').trim()
-  if (!q) return [{ label: 'Write a new play', href: '/app/leads', testid: 'widen-new' }]
-  const plays = (s: string) => `/app/leads?q=${encodeURIComponent(s)}`
-  const out: { label: string; href: string; testid: string }[] = []
+  // GetFoolish/dazl-qa#6: a search is typed on the home page's form only, so a changed search is a new search there.
+  // Leads carries the link to it; what to change is said in the one label.
+  const q = (query ?? '').trim(), to = '/app/leads'
+  if (!q) return [{ label: 'Start a new search', href: to, testid: 'widen-new' }]
   const days = icp?.window_days
-  const inText = /\b(\d+)\s*days?\b/i.exec(q)
-  // Only when the request states its window as "<N> days" and N is the saved window: that one number changes.
-  if ((!causes || causes.includes('older')) && typeof days === 'number' && days < 180 && inText && Number(inText[1]) === days) out.push({ label: 'Widen to 180 days', href: plays(q.replace(inText[0], `${180} days`)), testid: 'widen-window' })
-  // #1722: 'Change the place' and 'Change the signal' opened the same URL - two buttons for one action. Both open the
-  // full request for editing (a sentence is not rewritten by pattern), so when both apply they are one button.
-  if ((icp?.signals?.length ?? 0) > 0 || causes?.length) out.push({ label: icp?.where?.length ? 'Change the place or signal' : 'Set the place or signal', href: plays(q), testid: 'widen-edit' })
-  else out.push({ label: icp?.where?.length ? 'Change the place' : 'Add a place', href: plays(q), testid: 'widen-city' })
-  if (causes?.some(c => c === 'undated' || c === 'unsupported' || c === 'closed')) out.unshift({ label: 'Try a signal with dated sources', href: plays(q), testid: 'recover-dated' })
-  if (causes?.includes('customer')) out.push({ label: 'Search another source', href: plays(q), testid: 'recover-source' })
-  return out
+  if ((!causes || causes.includes('older')) && typeof days === 'number' && days < 180) return [{ label: 'New search with a wider window', href: to, testid: 'widen-window' }]
+  if (causes?.some(c => c === 'undated' || c === 'unsupported' || c === 'closed')) return [{ label: 'New search with a signal that has dated sources', href: to, testid: 'recover-dated' }]
+  if (causes?.includes('customer')) return [{ label: 'New search on another source', href: to, testid: 'recover-source' }]
+  return [{ label: icp?.where?.length ? 'New search with another place or signal' : 'New search with a place or signal', href: to, testid: 'widen-edit' }]
 }

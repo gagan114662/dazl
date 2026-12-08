@@ -142,7 +142,6 @@ export const NON_REQUEST_HOSTS: Record<string, string> = {
   'calendly.com': 'booking-link detection pattern, never fetched',
   'www.crtc.gc.ca': 'guidance link in a comment',
   'acme.com': 'documentation example',
-  'example.com': 'documentation example',
   'www.google.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'www.yelp.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'www.yellowpages.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',

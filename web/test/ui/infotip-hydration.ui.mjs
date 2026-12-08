@@ -6,7 +6,7 @@
 // React's useId is tree-position based: identical on every SSR pass and across hydration.
 // Run:  cd web && npm run build && node test/ui/infotip-hydration.ui.mjs
 // Production build, throwaway database, server under test/helpers/net-fence.ts, every /api/* stubbed in the browser.
-// Covers the whole InfoTip/Caveat mount class: /app (journey, feature-discovery, first-run), /app/leads,
+// Covers the whole InfoTip/Caveat mount class: /app (journey, feature-discovery), /app/leads,
 // /app/settings, /app/outcomes, /app/outreach. It proves, per page:
 //   1. two successive SSR fetches emit IDENTICAL tooltip aria-describedby values (the old counter fails this: ids
 //      increment with every request);

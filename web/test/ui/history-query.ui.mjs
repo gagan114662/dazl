@@ -1,6 +1,7 @@
 // Rendered check, fully stubbed (no server, db, network or key). Run: cd web && NODE_PATH=<dir with esbuild and playwright> node test/ui/history-query.ui.mjs
 // Live acceptance finding: opening the NYC scan from history left the LAST (London) query in the top input while showing the
-// NYC profile and results. The input must show the query of the scan being viewed. SKIP (exit 0) without esbuild/playwright.
+// NYC profile and results. Leads has no input now (GetFoolish/dazl-qa#6: searches are typed on the home page), so this pins what
+// remains of it: the last scan's profile never replaces the viewed scan's, and viewing starts nothing. SKIP (exit 0) without esbuild/playwright.
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -11,7 +12,10 @@ try { esbuild = require('esbuild'); ({ chromium } = require('playwright')) } cat
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const bundle = await esbuild.build({
   stdin: { contents: `import React from 'react'; import { createRoot } from 'react-dom/client'; import LeadsClient from '@/app/app/leads/leads-client'; createRoot(document.getElementById('root')).render(<LeadsClient />)`, resolveDir: root, loader: 'tsx' },
-  bundle: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic', logLevel: 'error', alias: { '@': root }, define: { 'process.env.NODE_ENV': '"development"', 'process.env.NEXT_PUBLIC_DAZL_STAGING': '""' },
+  bundle: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic', logLevel: 'error', alias: { '@': root },
+  // process.env as a whole object: Leads links through next/link (app/app/ui/go-link.tsx), whose client runtime reads
+  // process.env.__NEXT_* values the single-key defines miss; a bare `process` reference throws in the browser.
+  define: { 'process.env': '{"NODE_ENV":"development","NEXT_PUBLIC_DAZL_STAGING":""}', 'process.env.NODE_ENV': '"development"', 'process.env.NEXT_PUBLIC_DAZL_STAGING': '""' },
   plugins: [{ name: 'node-shims', setup(b) { b.onResolve({ filter: /^node:crypto$/ }, () => ({ path: 'crypto-shim', namespace: 'shim' })); b.onLoad({ filter: /.*/, namespace: 'shim' }, () => ({ contents: 'export const createHash = () => ({ update() { return this }, digest() { return "shim" } }); export const randomBytes = () => { throw new Error("crypto-shim: randomBytes must never execute in a browser fixture - bundling only") }', loader: 'js' })) } }],
 })
 const js = bundle.outputFiles[0].text
@@ -40,8 +44,6 @@ for (const [label, latestMs, statusMs] of [['latest slow (1000ms), status fast',
   await page.goto(`http://dazl.test/app/leads?job_id=${'c'.repeat(24)}`)
   await page.getByText(/Profile used: NYC dental practices/).waitFor({ timeout: 10000 })
   await page.waitForTimeout(1600) // past the slower response
-  const value = await page.locator('textarea').first().inputValue()
-  assert.equal(value, NYC, `[${label}] the top input must show the viewed scan's query, saw ${JSON.stringify(value)}`)
   assert.equal(await page.getByText(/London seed companies/).count(), 0, `[${label}] the London profile must not replace the viewed NYC profile`)
   assert.equal(await page.getByText(/Profile used: NYC dental practices/).count(), 1, `[${label}] viewed profile still shown`)
   assert.deepEqual(calls.filter(c => !c.startsWith('GET')), [], `[${label}] viewing a past scan starts nothing`)

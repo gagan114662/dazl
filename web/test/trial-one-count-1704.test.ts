@@ -1,4 +1,4 @@
-// #1704: one free-search count everywhere. Settings > Plan, Home (setup card and first-run), Plays, /sign-up and /sign-in
+// #1704: one free-search count everywhere. Settings > Plan, Home (setup card), Plays, /sign-up and /sign-in
 // used to build their trial lines separately ("3 of 3 free trial scans left", "using free searches (3 left)", "up to three
 // free searches", "Free scans need Google sign-in", "Add your AI key"). Every page now renders the same number and noun from
 // lib/trial-copy.ts, the rule from the server's allowance constants, and no "Add your AI key" step (BYOK is going, #1703).
@@ -47,10 +47,6 @@ test('#1704 Home: the setup card says the same count as Settings', () => {
   const search = readyItems(i).find(x => x.id === 'search')!
   assert.equal(search.state, 'done')
   assert.match(search.detail, new RegExp(`^${COUNT}\\. Sources: `))
-  // the first-run screens (Home before the first search) show the same text from the same function
-  const firstRun = shown('app/app/first-run.tsx')
-  assert.equal((firstRun.match(/trialCountText\(usage\.trial\)/g) ?? []).length, 2, 'the heading and the pill use the shared count')
-  assert.doesNotMatch(firstRun, /free search\$\{trialLeft === 1/, 'no second, hand-built count')
 })
 
 test('#1704 Plays: the page shows the shared count, and a play paused on used-up free searches asks for no key', () => {
@@ -118,7 +114,7 @@ test('#1704 no "Add your AI key" anywhere a trial line is shown', () => {
   for (const t of texts) assert.doesNotMatch(t, /AI key/, t)
   // the trial count is never hand-written as a number in the copy (it was `${3}` on the Leads refusal)
   assert.doesNotMatch(src('lib/trial-copy.ts'), /\$\{3\}|three free/)
-  for (const p of ['lib/trial-copy.ts', 'app/app/settings/plan-panel.tsx', 'app/app/first-run.tsx', 'app/app/plays/plays-client.tsx', 'lib/play-new-view.ts', 'lib/ready-card.ts', 'app/sign-up/sign-up-form.tsx', 'app/sign-up/page.tsx', 'app/sign-in/page.tsx']) {
+  for (const p of ['lib/trial-copy.ts', 'app/app/settings/plan-panel.tsx', 'app/app/plays/plays-client.tsx', 'lib/play-new-view.ts', 'lib/ready-card.ts', 'app/sign-up/sign-up-form.tsx', 'app/sign-up/page.tsx', 'app/sign-in/page.tsx']) {
     assert.doesNotMatch(shown(p), AI_KEY, p)
   }
 })

@@ -1,11 +1,10 @@
 'use client'
 // #1043: "Your business". Reads the stored business profile, Memory and Competitors (the same records every search and
 // draft reads), shows them as sections with where each item came from, and edits them in place: the profile with the
-// form below, Memory and Competitors with their own Settings editors. Suggested plays open Leads with the search filled
-// in; nothing runs or is charged until the user presses Find leads there and sees the cost.
-import Link from 'next/link'
+// form below, Memory and Competitors with their own Settings editors. This is where the business profile is edited
+// now that Home has no setup steps (GetFoolish/dazl-qa#6); a search is typed on the home page's form.
 import { useCallback, useEffect, useState } from 'react'
-import { businessPlays, businessSections, profilePayload, type BrainMemory, type BrainProfile, type BrainSection, type Source } from '@/lib/business-brain'
+import { businessSections, profilePayload, type BrainMemory, type BrainProfile, type BrainSection, type Source } from '@/lib/business-brain'
 import type { Icp } from '@/lib/scan/icp'
 import MemoryPanel from '../settings/memory-panel'
 import CompetitorsPanel from '../settings/competitors-panel'
@@ -111,19 +110,12 @@ export default function BusinessClient() {
   useEffect(() => { queueMicrotask(() => void load()) }, [load])
   if (!data) return <div className="p-8 max-w-2xl"><p className="text-sm text-[#555]">Loading what dazl knows about your business...</p></div>
   const sections = businessSections(data.profile, data.memory, data.competitors)
-  const plays = businessPlays(data.profile, data.competitors)
   const hasSite = sections.some(x => x.items.some(i => i.source.kind === 'site'))
   return (
     <div className="p-4 sm:p-8 max-w-2xl">
       <h1 className="text-2xl font-semibold mb-1">Your business</h1>
       <p className="text-sm text-[#555] mb-5">What dazl knows about your business. Every search and draft starts from it; change anything that is wrong. {hasSite ? 'Items from your website link to the page they came from.' : 'dazl has not read your website yet, so nothing here links back to a page on it.'}</p>
       {data.failed.length > 0 && <p className="text-sm mb-4" role="alert" data-testid="load-failed">Could not load your {data.failed.join(', ')}. Those sections may be incomplete; refresh to retry.</p>}
-      <section className="card p-5 mb-6" aria-labelledby="h-plays" data-testid="plays">
-        <h2 id="h-plays" className="font-semibold mb-2">Suggested plays</h2>
-        {plays.length === 0 ? <p className="text-sm text-[#555]" data-testid="no-plays">{data.failed.includes('profile') ? 'Could not load your profile, so no plays yet. Refresh to retry.' : 'Add buyer roles and a buying signal below and dazl will suggest plays from them.'}</p>
-          : <><ul className="space-y-2">{plays.map(p => <li key={p.query}><Link className="underline break-words" href={`/app/leads?q=${encodeURIComponent(p.query)}&fresh=1`} data-testid="play">{p.query}</Link><span className="text-xs text-[#555]" data-testid="play-label"> <span aria-hidden="true">{'\u2192'}</span> fills in the search on Leads, starts nothing</span></li>)}</ul>
-            <p className="text-xs text-[#555] mt-2">Opens Leads with this search filled in. Nothing runs until you press Find leads and see the cost.</p></>}
-      </section>
       {sections.map(s => <Section key={s.id} s={s} data={data} onSaved={() => void load()} open={openId === s.id} setOpen={v => setOpenId(v ? s.id : null)} />)}
     </div>)
 }
