@@ -76,7 +76,7 @@ test('qa#2 review 1: a network limit that resets tomorrow is never told "no othe
   for (const r of [undefined, 'ip_throttle', 7]) assert.equal(copy.trialExhaustedCopy(r), 'Your free searches are used up.')
   // Leads and the first-run screen both word it through that one function
   assert.match(src('app/app/leads/leads-client.tsx'), /j\.error === 'trial_exhausted' \? trialExhaustedCopy\(j\.reason, billing\)/)
-  assert.match(src('app/app/first-run.tsx'), /j\.error === 'trial_exhausted' \? trialExhaustedCopy\(j\.reason, billing\) : ''/)
+  assert.match(src('app/app/first-run.tsx'), /j\.error === 'trial_exhausted' \? trialExhaustedCopy\(j\.reason, billing\) : NO_KEY_SCAN_REFUSED/)
 })
 
 test('qa#2: no refusal, in any state, with billing off or on, tells the person to do something that cannot be done', () => {
