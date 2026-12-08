@@ -1,0 +1,290 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  dazl off-server uptime check (dazl-qa#31, #32): every minute one Lambda asks the three public health addresses and
+  emails through SNS when one stops answering healthy, while it stays down, and when it is back. See README.md.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Where the alerts go. AWS emails this address a confirmation link once; nothing arrives until it is clicked.
+    AllowedPattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    ConstraintDescription: must be an email address
+  HealthUrl:
+    Type: String
+    Default: https://dazl.ai/api/health
+    AllowedPattern: '^https://[^\s]+$'
+    Description: The app's health address (healthy = 200 with "ok" true)
+  DeepHealthUrl:
+    Type: String
+    Default: https://dazl.ai/api/health/deep
+    AllowedPattern: '^https://[^\s]+$'
+    Description: The app's deep health address (healthy = 200, "ok" true and every component in "checks" ok)
+  EngineDeepHealthUrl:
+    Type: String
+    Default: https://api.dazl.ai/dazl/health/deep
+    AllowedPattern: '^https://[^\s]+$'
+    Description: The lead engine's deep health address (same rule)
+  FailuresBeforeAlert:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 60
+    Description: Runs in a row (one a minute) a check must fail before the first alert
+  ReminderMinutes:
+    Type: Number
+    Default: 60
+    MinValue: 5
+    MaxValue: 1440
+    Description: Minutes between reminders while a check stays down
+
+Resources:
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: dazl uptime
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: offhost-uptime }
+
+  # What the check remembers between runs (how many runs in a row each check has failed, when it last told): one
+  # standard parameter, which costs nothing. The Lambda overwrites the value; an update of this stack leaves it alone.
+  ProbeState:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/${AWS::StackName}/state'
+      Description: State of the dazl off-server uptime check. Written by its Lambda; do not edit.
+      Type: String
+      Value: '{}'
+      Tags:
+        project: dazl
+        component: offhost-uptime
+
+  ProbeLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-probe'
+      RetentionInDays: 30
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: offhost-uptime }
+
+  # Least privilege: send to the one topic, write its own log group, read and write its own state. Nothing else.
+  ProbeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: probe
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref AlertTopic
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub '${ProbeLogs.Arn}'
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:PutParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/state'
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: offhost-uptime }
+
+  Probe:
+    Type: AWS::Lambda::Function
+    DependsOn: ProbeLogs
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-probe'
+      Description: dazl off-server uptime check; the code is ops/offhost-aws/index.js
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 30
+      Role: !GetAtt ProbeRole.Arn
+      Environment:
+        Variables:
+          TOPIC: !Ref AlertTopic
+          STATE: !Ref ProbeState
+          URL_APP: !Ref HealthUrl
+          URL_DEEP: !Ref DeepHealthUrl
+          URL_ENGINE: !Ref EngineDeepHealthUrl
+          FAILURES: !Ref FailuresBeforeAlert
+          REMIND: !Ref ReminderMinutes
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: offhost-uptime }
+      Code:
+        # written by `node ops/offhost-aws/embed.mjs` from index.js: change that file, not these lines
+        ZipFile: |
+          const NAMES = { app: 'app health', deep: 'app deep health', engine: 'lead engine deep health' }
+          const obj = v => v && typeof v === 'object' && !Array.isArray(v)
+          const utc = t => new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
+          const scrub = s => String(s)
+          .replace(/\b(bearer|basic)\s+[^\s"']+/gi, '$1 [removed]')
+          .replace(/((?:token|key|secret|passw(?:or)?d|authorization|cookie|credential|signature)\w*["']?\s*[:=]\s*["']?)[^"'\s,;&{}[\]]+/gi, '$1[removed]')
+          .replace(/[\w+/=-]{20,}/g, m => /\d/.test(m) || !m.includes('/') ? '[removed]' : m)
+          .replace(/\s+/g, ' ').trim().slice(0, 200)
+          function judge(rule, status, text) {
+          let b
+          try { b = JSON.parse(text) } catch { b = null }
+          const c = rule === 'deep' && obj(b) && obj(b.checks) ? Object.entries(b.checks) : []
+          const bad = c.filter(([, v]) => !(obj(v) && v.ok === true)).map(([k]) => /^[a-z_]{1,30}$/.test(k) ? k : 'unnamed').slice(0, 8)
+          if (status === 200 && obj(b) && b.ok === true && (rule !== 'deep' || (c.length && !bad.length))) return null
+          return `HTTP ${status}${bad.length ? `, not ok: ${bad.join(', ')}` : ''}: "${scrub(text)}"`
+          }
+          async function check(url, rule, ms) {
+          try {
+          const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(ms), headers: { 'user-agent': 'dazl-uptime-aws' } })
+          return judge(rule, r.status, await r.text())
+          } catch (e) {
+          const code = e && e.cause && /^[A-Z_0-9]{1,40}$/.test(e.cause.code) ? ` (${e.cause.code})` : ''
+          return e && /^(Timeout|Abort)Error$/.test(e.name) ? `nothing within ${ms / 1000} s` : `nothing: connection failed${code}`
+          }
+          }
+          function decide(prev, results, now, cfg) {
+          const next = {}, out = []
+          for (const { id, url, what } of results) {
+          const p = obj(prev[id]) ? prev[id] : {}, name = NAMES[id], look = `\nLook at: ${url}`
+          if (what === null) {
+          if (p.alerted > 0) out.push({ subject: `dazl BACK UP: ${name}`, text: `BACK UP: ${name} (${url})\nHealthy again at ${utc(now)}. It was not healthy since ${utc(p.since)}.${look}` })
+          continue
+          }
+          const s = { fails: (p.fails > 0 ? p.fails : 0) + 1, since: p.since > 0 ? p.since : now, alerted: p.alerted > 0 ? p.alerted : 0 }
+          if (s.fails >= cfg.failures && (!s.alerted || now - s.alerted >= cfg.remindMin * 60000)) {
+          const word = s.alerted ? 'STILL DOWN' : 'DOWN'
+          out.push({ subject: `dazl ${word}: ${name}`, text: `${word}: ${name} (${url})\nNot healthy since ${utc(s.since)} (${s.fails} checks in a row).\nWhat answered: ${what}${look}` })
+          s.alerted = now
+          }
+          next[id] = s
+          }
+          return { next, out }
+          }
+          async function run(event, env, io) {
+          if (event && event.test) {
+          await io.say('dazl test alert', `Alerts reach this address. Nothing is wrong. Sent at ${utc(io.now())}.`)
+          return { test: 'sent' }
+          }
+          const raw = await io.get()
+          let prev
+          try { prev = JSON.parse(raw) } catch { prev = null }
+          const results = await Promise.all(Object.keys(NAMES).map(async id => {
+          const url = env['URL_' + id.toUpperCase()]
+          return { id, url, what: await io.check(url, id === 'app' ? 'http' : 'deep', 10000) }
+          }))
+          const { next, out } = decide(obj(prev) ? prev : {}, results, io.now(), { failures: +env.FAILURES, remindMin: +env.REMIND })
+          if (out.length) await io.say(out[0].subject + (out.length > 1 ? ` (and ${out.length - 1} more)` : ''), out.map(o => o.text).join('\n\n') + '\n\nThe dazl uptime check: checked from AWS, outside the server.')
+          const json = JSON.stringify(next)
+          if (json !== raw) await io.put(json)
+          const log = { sent: out.length, results }
+          console.log(JSON.stringify(log))
+          return log
+          }
+          exports.handler = event => {
+          const env = process.env, now = Date.now, sns = require('@aws-sdk/client-sns'), ssm = require('@aws-sdk/client-ssm'), store = new ssm.SSMClient()
+          return run(event, env, {
+          get: async () => (await store.send(new ssm.GetParameterCommand({ Name: env.STATE }))).Parameter.Value,
+          put: Value => store.send(new ssm.PutParameterCommand({ Name: env.STATE, Value, Overwrite: true })),
+          say: (Subject, Message) => new sns.SNSClient().send(new sns.PublishCommand({ TopicArn: env.TOPIC, Subject, Message })),
+          check, now,
+          })
+          }
+          Object.assign(exports, { scrub, judge, check, decide, run })
+  # A run that failed is not run again by AWS: the next minute's run is the retry, so a streak counts minutes.
+  ProbeNoRetry:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref Probe
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+      MaximumEventAgeInSeconds: 60
+
+  EveryMinute:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Runs the dazl off-server uptime check once a minute
+      ScheduleExpression: rate(1 minute)
+      State: ENABLED
+      Targets:
+        - Id: probe
+          Arn: !GetAtt Probe.Arn
+
+  EveryMinuteMayRun:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Probe
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt EveryMinute.Arn
+
+  # The check on the check, so a broken probe is not silent. Both tell the same topic, and tell again when it is over.
+  ProbeErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: >-
+        The dazl off-server uptime check itself is failing (three runs in a row ended in an error): it may not be
+        watching production, or could not send or remember an alert. Look at the function's log group.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref Probe }
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: offhost-uptime }
+
+  ProbeNotRunning:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: >-
+        The dazl off-server uptime check has not run for 10 minutes: nothing is watching production from outside the
+        server. Look at the schedule rule and the function.
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref Probe }
+      Statistic: Sum
+      Period: 600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: offhost-uptime }
+
+Outputs:
+  FunctionName:
+    Description: The Lambda to invoke for a test alert
+    Value: !Ref Probe
+  TopicArn:
+    Description: The SNS topic the alerts go to
+    Value: !Ref AlertTopic
+  LogGroup:
+    Description: One line per run
+    Value: !Ref ProbeLogs
