@@ -31,6 +31,7 @@ const walkLead = lead({ date_status: 'unverified', event_date_proof: null, timin
 test('the walk\'s lead: unconfirmed proof page AND a date from the search index only is research, not "Needs your review"', () => {
   assert.equal(discoverState(walkLead), 'research')
   assert.equal(heldState(walkLead as never)?.state, 'research')
+  assert.equal(heldState(walkLead as never)?.cause, 'undated', 'said as no usable date, not as "not a fit"')
   const split = reviewListSplit([walkLead])
   assert.equal(split.review.length, 0, 'the list that carries the "I checked the source - use it" button does not hold it')
   assert.equal(split.research.length, 1)

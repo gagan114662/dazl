@@ -11,7 +11,7 @@
 import { companyTied } from '../people/company-tie.ts'
 import { onlyNameOnly, recommendedPerson, HISTORICAL_CONNECTORS, type PersonContact } from '../people/rank.ts'
 import { leadPerson } from '../people/lead-person.ts'
-import { discoverApprove, discoverContact, discoverLinkedIn, discoverMissing, discoverProofHold, discoverSite, isDiscoverLead } from '../discover/card.ts'
+import { discoverState, discoverApprove, discoverContact, discoverLinkedIn, discoverMissing, discoverProofHold, discoverSite, isDiscoverLead } from '../discover/card.ts'
 import { domainBasisFor, publishedContact, PUBLISHED_EMAIL_RE, type DomainBasisKind } from '../outreach/published-email.ts'
 import { eventDateCopy } from './date-copy.ts'
 import { domainReviewFor } from '../outreach/domain-review-view.ts'
@@ -109,7 +109,8 @@ export function opportunityCard(l: CardLead, buyerRoles = '', now: Date = new Da
     const who = c?.person ? { name: c.person.name, title: c.person.title, link: c.person.linkedin, identity: c.person.source ? 'named on a public page' : 'named in the run' } : null
     if (!c?.email) missing.push('a published email address')
     const hold = discoverProofHold(d as never), reach = discoverLinkedIn(d as never)
-    const next = l.quarantined_at ? 'None: quarantined.' : l.review_reason ? 'Check the source yourself before using this lead.'
+    // GetFoolish/dazl-qa#41: only a lead the person's check can free is told to check its source; one held by something else says that hold
+    const next = l.quarantined_at ? 'None: quarantined.' : l.review_reason ? (discoverState(d as never) === 'review' || !hold ? 'Check the source yourself before using this lead.' : hold)
       : approve.ok ? `Draft a first message${who ? ` to ${who.name}` : ''} introducing your offer; mention the event only as context.`
       // #1579: the same rule as the "Message on LinkedIn" button (discoverLinkedIn). A proof hold (no date, a required check, not a fit)
       // is the next step in its own words; "Message ... on LinkedIn" is said only when that button is on the card.

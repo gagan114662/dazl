@@ -9,16 +9,16 @@
 import { knownSourceName } from './source-progress-copy.ts'
 
 // What an internal identifier looks like in a customer text: a step id (kind:name), or a bare engine or provider name.
-export const INTERNAL_IDENTIFIER = /\b(?:search|adapter|enrich|scan|verify|engine|people|review|dropped):[a-z0-9][a-z0-9_.-]*|\bclaude_[a-z0-9_]+|\btinyfish\b/i
+export const INTERNAL_IDENTIFIER = /\b(?:search|adapter|enrich|scan|verify|engine|people|review|dropped):[a-z0-9_]+|\bclaude_[a-z0-9_]+|\btinyfish\b/i
 
-const STEP = /\b(search|adapter|enrich|scan|verify|engine|people|review|dropped):([a-z0-9][a-z0-9_.-]*)/gi
+const STEP = /\b(search|adapter|enrich|scan|verify|engine|people|review|dropped):([a-z0-9_]+(?:-[a-z0-9_]+)*)/gi   // ends at a letter, digit or underscore: a full stop after it is the sentence's
 const ENRICH: Record<string, string> = { apollo: 'Apollo', pdl: 'People Data Labs' }   // third parties the customer chose by name in Settings
 // A step this file does not know, said by its kind. Never the id itself.
-const KIND: Record<string, string> = { search: 'Web search', adapter: 'A public source', enrich: 'A contact lookup', scan: 'A step of the search', verify: 'The evidence check', engine: 'The lead search', people: 'The people search' }
+const KIND: Record<string, string> = { search: 'Web search', adapter: 'Another public source', enrich: 'Another contact provider', scan: 'A step of the search', verify: 'The evidence check', engine: 'The lead search', people: 'The people search' }
 
 // One step id, as words.
 export function customerSource(id: string): string {
-  const m = /^([a-z]+):([a-z0-9][a-z0-9_.-]*)$/i.exec(id.trim())
+  const m = /^([a-z]+):([a-z0-9_]+(?:-[a-z0-9_]+)*)$/i.exec(id.trim())
   if (!m) return customerText(id)
   const kind = m[1].toLowerCase(), name = m[2].toLowerCase()
   if (kind === 'review' || kind === 'dropped') return name.replace(/[_-]+/g, ' ')   // a reason key: its own words, without the prefix

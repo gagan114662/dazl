@@ -7,7 +7,9 @@
 // "widen the window" fix unless a dated lead was only too old. Unknown reasons fail closed to research.
 import { heldReason, NO_OWN_BUYER, NO_PUBLISHED_EMAIL, type PreviewLead } from './journey.ts'
 import { reviewCanNameBuyer } from './people/buyer-reach.ts'
-import { discoverReady, discoverState, isDiscoverLead } from './discover/card.ts'
+import { discoverReady, discoverState, isDiscoverLead, signalStale } from './discover/card.ts'
+import { hasDiscoveryEventDate } from './discover/timing.ts'
+import { reasonLimitDays } from './discover/reason-dates.ts'
 
 export function isUnconfirmedTimingResearch(lead: {
   timing?: string | null
@@ -97,7 +99,10 @@ export function heldState(l: PreviewLead & { review_reason?: string | null; huma
     if (s === 'rejected' || s === 'review') return { state: s, cause: null }
     if (s === 'no_contact') return { state: 'research', cause: 'contact' }
     const confirmedHold = uncheckableCause(l.human_confirmed_from)
-    return { state: 'research', cause: confirmedHold ?? (!l.event_date ? 'undated' : l.gate_held ? 'unsupported' : 'unfit') }
+    // a date that is only the search index's is no usable date, and one past the limit is old: neither is "not a fit" (GetFoolish/dazl-qa#41)
+    const d = l as { timing_note?: string | null; reason_max_age_days?: number | null; fit?: number | null; intent?: number | null }
+    const dateCause = !hasDiscoveryEventDate({ event_date: l.event_date, timing_note: d.timing_note }) ? 'undated' as const : signalStale(l.event_date, new Date(), reasonLimitDays(d.reason_max_age_days)) ? 'older' as const : null
+    return { state: 'research', cause: confirmedHold ?? (!l.event_date ? 'undated' : l.gate_held ? 'unsupported' : dateCause ?? 'unfit') }
   }
   const why = heldReason(l)
   if (!why) return null
