@@ -190,6 +190,9 @@ function addColumns(db: Database.Database): void {
   add('scan_jobs', 'run_budget', 'TEXT') // per-run budget controls (CSV company imports and POST /api/scan); null = current behavior
   add('scan_jobs', 'estimate', 'TEXT') // the price estimate shown at start (JSON: total range, rows, payer, cap); null for older jobs
   add('scan_jobs', 'spend_reserved_usd', 'REAL') // what this job has already RESERVED under max_usd, saved per call so a retry/restart continues from it
+  // GetFoolish/dazl-qa#24: the lead-engine search this scan started (lib/lead-engine), saved before the first poll so a retried or
+  // resumed scan polls that search and never starts a second one. NULL for every scan the engine did not answer. PG: migration 0078.
+  add('scan_jobs', 'engine_search_id', 'TEXT CHECK (engine_search_id IS NULL OR length(engine_search_id) <= 64)')
   add('scan_jobs', 'drop_reasons', 'TEXT')
   add('scan_jobs', 'verified', 'INTEGER')
   add('scan_jobs', 'query', 'TEXT CHECK (query IS NULL OR length(query) <= 600)')
