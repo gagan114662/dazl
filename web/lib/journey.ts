@@ -13,6 +13,7 @@ import type { CardLead } from './scan/opportunity.ts'
 import { heldState, type ResearchCause } from './lead-state.ts'
 import { leadPerson } from './people/lead-person.ts'
 import { identityOf } from './scan/opportunity.ts'
+import { SEARCH_FORM_HREF } from './search-entry.ts'
 
 // #1037: a ready lead names its buyer - a person the company's own website lists, with a title and the LinkedIn profile that page links
 // (lib/people/lead-person.ts). The row applies the same rule with the play's buyer roles; here no roles are passed, so a ready lead's row
@@ -134,9 +135,11 @@ export function journey(i: JourneyInput): Journey {
 function journeyOf(i: JourneyInput): Journey {
   const base = { play: null, split: null }
   if (!i.profile || !i.jobs) return { ...base, stage: 'unknown', action: null, line: 'Could not load your account. Reload to retry.' }
-  if (!i.profile.sells && !i.profile.website && !i.profile.buyer) return { ...base, stage: 'no_profile', action: { label: 'Tell dazl about your business', href: '/app?setup=site' }, line: 'Start with your website.' }
   const play = currentPlay(i.jobs, i.watches)
-  if (!play) return { ...base, stage: 'no_play', action: { label: 'Find your first leads', href: '/app/leads' }, line: 'Describe who you want to reach.' }
+  // GetFoolish/dazl-qa#6: a search is typed on the home page's form (Home's New search link); Home has no form of its own
+  if (!play) return { ...base, stage: 'no_play', action: null, line: 'No search yet. Start one with New search.' }
+  // a search exists but nothing is saved about the business: the profile is edited on Your business
+  if (!i.profile.sells && !i.profile.website && !i.profile.buyer) return { ...base, stage: 'no_profile', action: { label: 'Tell dazl about your business', href: '/app/business' }, line: 'Add what you sell and who buys it.' }
   const leadsHref = `/app/leads?job_id=${play.id}`
   if (ACTIVE.has(play.status)) return { ...base, play, stage: 'running', action: { label: 'See progress', href: leadsHref }, line: play.status === 'pending' ? 'Your play is queued.' : play.status === 'enriching' ? 'Your play is finishing.' : 'Your play is searching now.' }
   const o = scanOutcome({ ...play, empty_reason: play.empty_reason ?? null })
@@ -156,9 +159,8 @@ function journeyOf(i: JourneyInput): Journey {
     // Proof found, nobody to reach yet, and nothing that is research only: the step is to open the leads, not to change the search.
     const k = split.noContact.length
     if (k > 0 && split.research.length === 0) return { ...base, play, split, stage: 'no_contact', action: { label: `Open ${k} lead${plural(k)} with no contact yet`, href: leadsHref }, line: `0 opportunities. ${k} lead${k === 1 ? ' has' : 's have'} proof but no contact found yet.` }
-    const q = play.query ? `/app/leads?q=${encodeURIComponent(play.query)}` : '/app/leads'
     const n = split.research.length
-    return { ...base, play, split, stage: 'research_only', action: { label: 'Change the search', href: q }, line: `0 opportunities. ${n} research-only lead${plural(n)}: checking ${n === 1 ? 'it' : 'them'} cannot make ${n === 1 ? 'it' : 'them'} ready.` }
+    return { ...base, play, split, stage: 'research_only', action: { label: 'Change the search', href: SEARCH_FORM_HREF }, line: `0 opportunities. ${n} research-only lead${plural(n)}: checking ${n === 1 ? 'it' : 'them'} cannot make ${n === 1 ? 'it' : 'them'} ready.` }
   }
   const n = split.opportunities.length
   // Drafts are read from this play's own campaign only; unknown drafts never borrow another campaign's count.

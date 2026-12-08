@@ -26,14 +26,20 @@ export const RETURN_COOKIE = 'dazl_return'
 export const setReturnCookie = (res: NextResponse, base: string, value: 'settings' | 'link' | 'preview' = 'settings') => res.cookies.set(RETURN_COOKIE, value, cookieOpts(base, 600, '/api/auth'))
 export const clearReturnCookie = (res: NextResponse, base: string) => res.cookies.set(RETURN_COOKIE, '', cookieOpts(base, 0, '/api/auth'))
 // #1095: the app page a Google link was started from (lib/google-link.ts safeNext validates it on write and on read).
+// GetFoolish/dazl-qa#6: a sign-in the home page sent over (?from=home on the start route) lands back on its form. Only
+// the fixed word is stored; ten minutes, readable only by the sign-in routes.
+export const FROM_COOKIE = 'dazl_from'
+export const setFromCookie = (res: NextResponse, base: string) => res.cookies.set(FROM_COOKIE, 'home', cookieOpts(base, 600, '/api/auth'))
+export const clearFromCookie = (res: NextResponse, base: string) => res.cookies.set(FROM_COOKIE, '', cookieOpts(base, 0, '/api/auth'))
 export const LINK_NEXT_COOKIE = 'dazl_link_next'
 export const setLinkNextCookie = (res: NextResponse, base: string, value: string) => res.cookies.set(LINK_NEXT_COOKIE, value, cookieOpts(base, 600, '/api/auth'))
 export const clearLinkNextCookie = (res: NextResponse, base: string) => res.cookies.set(LINK_NEXT_COOKIE, '', cookieOpts(base, 0, '/api/auth'))
 // #1319: the result of a Google link, for the page it returns to (lib/google-link.ts GOOGLE_LINK_RESULT_COOKIE), never in
 // the address. Readable by that page's script (it shows the message, then clears it), so not HttpOnly; it holds only one
-// of the fixed GOOGLE_LINK_RESULTS words, nothing private. Two minutes, /app pages only.
-export const setLinkResultCookie = (res: NextResponse, base: string, result: GoogleLinkResult) =>
-  res.cookies.set(GOOGLE_LINK_RESULT_COOKIE, result, { ...cookieOpts(base, 120, '/app'), httpOnly: false })
+// of the fixed GOOGLE_LINK_RESULTS words, nothing private. Two minutes, /app pages only; '/' when the link returns to the
+// home page form (GetFoolish/dazl-qa#6), which is the page that has to read it.
+export const setLinkResultCookie = (res: NextResponse, base: string, result: GoogleLinkResult, path: '/app' | '/' = '/app') =>
+  res.cookies.set(GOOGLE_LINK_RESULT_COOKIE, result, { ...cookieOpts(base, 120, path), httpOnly: false })
 // The preview claim being continued through sign-in (#416): the claim token itself, host-only, short-lived. Path '/'
 // because both the Google callback and the claim route must read it; it carries no PII and is already a public-page URL.
 // Set only from a validated preview row (app/api/preview/[token]/google); every reader re-verifies it before any use.

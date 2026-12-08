@@ -425,13 +425,18 @@ export const releasedBeforeCost = (r: LedgerRow) => !isRead(r) && settled(r) && 
 // GetFoolish/dazl-qa#48: a search that was refused before it ran gives its place and its reserve back (releasedBeforeCost), so
 // nothing above ever stops it being started again. This is its own limit: once the account's last RELEASED_ATTEMPTS_PER_DAY
 // free searches admitted today were ALL given back at no cost, the next one is refused until the next platform day
-// ('released_attempts_cap'). In a row only: a search that ran (or is still running) in between starts the count again.
+// ('released_attempts_cap'). In a row only: a search that ran to an end in between starts the count again; one still in flight is skipped.
 // An interruption that kept its spend is not counted here: its money already counts toward the account total.
 export const RELEASED_ATTEMPTS_PER_DAY = 3
 export function releasedInARowToday(rows: LedgerRow[], tenantId: string, day: number): number {
   const mine = rows.filter(r => r.tenant_id === tenantId && !isRead(r) && Number(r.day) === day).sort((a, b) => Number(b.created_at ?? 0) - Number(a.created_at ?? 0))
   let n = 0
-  for (const r of mine) { if (r.status === 'failed' && r.error !== 'accounting_uncertain' && releasedBeforeCost(r)) n++; else break }
+  for (const r of mine) {
+    // still in flight (not linked to a search yet, queued, running, or ended but not settled): neither a break nor part of the row.
+    // Counting it as a break let searches started side by side step past the limit.
+    if (!settled(r)) continue
+    if (r.status === 'failed' && r.error !== 'accounting_uncertain' && releasedBeforeCost(r)) n++; else break
+  }
   return n
 }
 export function ledger(rows: LedgerRow[], tenantId: string, day: number): { account: number; today: number; attempts: number } {

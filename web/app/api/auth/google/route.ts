@@ -1,6 +1,6 @@
 import { connection, NextRequest } from 'next/server'
 import { signInConfig, startAuth } from '@/lib/auth-google'
-import { clearLinkNextCookie, redirectNoStore, setLinkNextCookie, setLinkResultCookie, setOauthCookie, setReturnCookie } from '@/lib/auth-google-response'
+import { clearLinkNextCookie, redirectNoStore, setFromCookie, setLinkNextCookie, setLinkResultCookie, setOauthCookie, setReturnCookie } from '@/lib/auth-google-response'
 import { safeNext } from '@/lib/google-link'
 import { clientIp, rateLimit } from '@/lib/rate-limit'
 
@@ -23,6 +23,7 @@ export async function GET(req: NextRequest) {
   const { url, cookie } = startAuth(cfg.clientId, cfg.redirectUri)
   const res = redirectNoStore(url)
   setOauthCookie(res, cfg.base, cookie)
+  if (req.nextUrl.searchParams.get('from') === 'home') setFromCookie(res, cfg.base)
   // ?reauth=1: re-authenticating from Settings (fresh sign-in for secrets, billing, members); come back there
   if (req.nextUrl.searchParams.get('reauth') === '1') setReturnCookie(res, cfg.base)
   // ?link=1: add Google sign-in to the signed-in account (Settings > Account); the callback decides, never this route

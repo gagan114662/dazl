@@ -77,6 +77,26 @@ test('#48 review: only searches in a row count: one that ran in between starts t
   })
 })
 
+// Second review: a search still queued or running (or a reservation not yet linked to a search) is neither a break in the row nor
+// part of it. Counting it as a break let overlapping searches step past the limit.
+test('#48 second review: three given back and one still in flight: the next start is refused', async () => {
+  await withStore(async ({ db, search }) => {
+    for (let i = 0; i < 3; i++) await search(user, NOW + i * 10, 'refused')
+    // admitted while the count was still two, in a second tab; it is still running
+    await db.run("UPDATE scan_jobs SET created_at = created_at WHERE user_id = ?", [user.id])
+    const a = await db.run('INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at) SELECT ?, tenant_id, NULL, reserve_usd, day, ? FROM trial_reservations WHERE tenant_id = ? LIMIT 1', ['unlinked-fixture', NOW + 40, user.id])
+    assert.equal(a.changes, 1)
+    assert.equal(await trialRefusal(db, user, { env, now: NOW + 50 }), 'released_attempts_cap', 'an unlinked reservation does not reset the count')
+  })
+  await withStore(async ({ db, search }) => {
+    await search(user, NOW, 'refused'); await search(user, NOW + 10, 'refused')
+    await search(user, NOW + 20, 'running')
+    assert.equal(await trialRefusal(db, user, { env, now: NOW + 30 }), null, 'two given back and one running: still admitted')
+    await search(user, NOW + 30, 'refused')
+    assert.equal(await trialRefusal(db, user, { env, now: NOW + 40 }), 'released_attempts_cap', 'three given back around a running one')
+  })
+})
+
 test('#48 review: the refusal is said in plain words with when to come back and who to ask', () => {
   const text = TRIAL_REFUSAL_COPY.released_attempts_cap.text
   assert.equal(text, 'Several searches in a row could not run today, so free searches are paused on this account until tomorrow. Nothing was used from your allowance. Try again tomorrow, or contact us if it keeps happening.')

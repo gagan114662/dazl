@@ -24,7 +24,7 @@ const FIX = {
 // sign-in render their forms in the initial HTML: the real exposure, covered here.
 const CASES = [
   // #1116: sign-up WORKS without its script: the form posts to /api/auth/signup, which creates the account and redirects
-  // back with a code ("Check your email"), or into the app when this deployment sends no confirmation mail.
+  // back with a code ("Check your email"), or to the app when this deployment sends no confirmation mail.
   { path: '/sign-up', works: true, fields: { name: FIX.name, email: FIX.email, business_name: FIX.business_name, password: FIX.password } },
   { path: '/sign-in', fields: { email: FIX.email, password: FIX.password } },
 ]
@@ -32,6 +32,9 @@ const CASES = [
 const srv = await startServer()
 const { base } = srv
 const failures = []
+// Signed in, the account lands on the app: this server has no home page site in front of it (lib/search-entry.ts; with
+// HOME_SEARCH_FORM=on it is that site's search form, /#app, covered by test/signup-form-1116.test.ts).
+const signedInLanding = u => u.pathname === '/app'
 const expectedSignups = [FIX.email]
 let browser
 try {
@@ -64,9 +67,9 @@ try {
       // 200 re-render of the page: no action handler exists, so nothing mutates and nothing echoes (both
       // asserted separately). Anything else (redirect carrying values, 5xx) is a failure.
       if (c.works) {
-        // the native post reached the route and the visitor is told what happened (or is in the app): never a silent reload
+        // the native post reached the route and the visitor is told what happened (or is signed in, on the home page's search form): never a silent reload
         const text = await page.locator('body').innerText()
-        const ok = (landed.pathname === '/sign-up' && landed.search === '?sent=1' && /Check your email/.test(text)) || landed.pathname.startsWith('/app')
+        const ok = (landed.pathname === '/sign-up' && landed.search === '?sent=1' && /Check your email/.test(text)) || signedInLanding(landed)
         if (!ok) errsAt(`sign-up without script did not finish: landed ${landed.pathname}${landed.search}, page says "${text.replace(/\s+/g, ' ').slice(0, 80)}"`)
       } else if (method === 'POST' && ![405, 200].includes(resp.status())) errsAt(`native POST answered HTTP ${resp.status()}, expected the harmless 405 or page re-render`)
     }
@@ -98,9 +101,9 @@ try {
     const email = `smoke-nohydrate-${width}@invalid.test`
     expectedSignups.push(email)
     await p2.fill('input[name=name]', FIX.name); await p2.fill('input[name=email]', email); await p2.fill('input[name=password]', FIX.password)
-    await Promise.all([p2.waitForURL(u => u.search === '?sent=1' || u.pathname.startsWith('/app'), { timeout: 15000 }).catch(() => {}), p2.click('button[type=submit]')])
+    await Promise.all([p2.waitForURL(u => u.search === '?sent=1' || signedInLanding(u), { timeout: 15000 }).catch(() => {}), p2.click('button[type=submit]')])
     const landed = new URL(p2.url()), text = (await p2.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ')
-    const ok = !hydrated && posts.join() === '/api/auth/signup' && ((landed.pathname === '/sign-up' && landed.search === '?sent=1' && /Check your email/.test(text)) || landed.pathname.startsWith('/app')) && !decodeURIComponent(landed.href).includes(email)
+    const ok = !hydrated && posts.join() === '/api/auth/signup' && ((landed.pathname === '/sign-up' && landed.search === '?sent=1' && /Check your email/.test(text)) || signedInLanding(landed)) && !decodeURIComponent(landed.href).includes(email)
     console.log(`${ok ? 'ok  ' : 'FAIL'} scripts failed to load, ${width}px: hydrated=${hydrated}, posts=${posts.join(',')}, landed ${landed.pathname}${landed.search}, "${text.slice(0, 60)}"`)
     if (!ok) failures.push(`/sign-up with its scripts failing to load at ${width}px did not create the account and say so`)
     if (process.env.SHOTS) await p2.screenshot({ path: `${process.env.SHOTS}/signup-no-hydration-${width}.png` })
@@ -123,8 +126,8 @@ try {
       if (await p3.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) failures.push('/sign-up overflows the mobile viewport')
       await submit.tap()
     } else await submit.click()
-    await p3.waitForFunction(() => /Check your email/.test(document.body.innerText) || location.pathname.startsWith('/app'), null, { timeout: 15000 }).catch(() => {})
-    const ok = types.length === 1 && types[0].includes('application/json') && (/Check your email/.test(await p3.locator('body').innerText()) || new URL(p3.url()).pathname.startsWith('/app'))
+    await p3.waitForFunction(() => /Check your email/.test(document.body.innerText) || location.pathname === '/app', null, { timeout: 15000 }).catch(() => {})
+    const ok = types.length === 1 && types[0].includes('application/json') && (/Check your email/.test(await p3.locator('body').innerText()) || signedInLanding(new URL(p3.url())))
     console.log(`${ok ? 'ok  ' : 'FAIL'} hydrated form at ${width}px posts JSON (${types.join(',')}) and finishes`)
     if (!ok) failures.push(`the hydrated sign-up form did not post JSON exactly once and finish at ${width}px`)
     await c3.close()

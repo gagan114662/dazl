@@ -12,6 +12,8 @@ import StallWatch from './stall-watch'
 import WorkspaceReloadHint from './workspace-reload-hint'
 import { Icon } from './ui/icons'
 import { OPENING_ID, stallWatchScript } from '@/lib/stall-recovery'
+import { homeFormPresent } from '@/lib/search-entry'
+import { SearchEntryProvider } from './search-entry-context'
 
 async function AuthGate({ children }: { children: React.ReactNode }) {
   // #988: the session check reads the clock (expiry). Opt this subtree into request time first, so the prerender never
@@ -22,7 +24,7 @@ async function AuthGate({ children }: { children: React.ReactNode }) {
   // server log, instead of leaving "Opening your workspace…" up forever (prod 2026-11-21).
   if (!(await checkSessionWithin(token, { getDb, stage: 'layout' }))) redirect('/sign-in')
 
-  return <>{children}</>
+  return <SearchEntryProvider homeForm={homeFormPresent()}>{children}</SearchEntryProvider>
 }
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {

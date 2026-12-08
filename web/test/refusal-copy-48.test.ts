@@ -66,15 +66,15 @@ test('#48 review: a search that truly may have used something says so in one pla
   assert.doesNotMatch(client, /counted as billed|interrupted while a paid step/)
 })
 
-test('#48 review: "Try again" sends the failed search\'s own request, not what is in the box', () => {
-  const retry = /data-testid="scan-retry"[^>]*onClick=\{([^}]*(?:\{[^}]*\}[^}]*)*)\}/.exec(client)?.[1] ?? ''
-  assert.ok(retry, 'the retry control exists')
-  assert.doesNotMatch(retry, /requestSubmit|playBox/, 'it does not submit the form, which holds whatever was typed since')
-  assert.match(retry, /failedBrief/)
-  // the brief is the one the failed job's own status carried, and run() sends that text
-  assert.match(client, /failedBrief\.current = s\.status === 'failed' && typeof s\.query === 'string' \? s\.query : null/)
-  assert.match(client, /const requested = brief \?\? query/)
-  // shown for service trouble only: a request that can never run, or a refused key, is not sent again as it is
-  assert.match(client, /failedRefusal === 'service' && <p[^>]*><button[^>]*data-testid="scan-retry"/)
+// PR #2191 removed the app's big search form and its run(); the small Leads box needs "what you sell" as well, which a failed
+// search's status does not carry. So there is no one-click retry here: the sentence says to try again, and the box is on the page.
+test('#48 review: no retry control that would send something other than the failed search; the key case links to Settings', () => {
+  assert.doesNotMatch(client, /scan-retry|failedBrief|requestSubmit/)
   assert.match(client, /failedRefusal === 'own_key' && <p[^>]*><a[^>]*href="\/app\/settings"[^>]*data-testid="scan-refused-key"/)
+})
+
+test('#48 second review: the rate-limit sentence does not say a refused request stays counted, because a proven refusal is given back', () => {
+  const text = /jobError === 'provider_rate_limited' \? '([^']*)'/.exec(client)?.[1] ?? ''
+  assert.equal(text, 'The search service was too busy to take this search, and it was not sent again automatically. A request that was refused before it ran used nothing from your allowance; anything that did run has been counted. No leads were saved. Try again in a few minutes.')
+  assert.doesNotMatch(text, /stays counted|does not claim/)
 })

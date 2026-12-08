@@ -53,7 +53,7 @@ test('#1603 the connect route starts a plain send-only connect and does not reco
 })
 
 test('#1603 no Connect Gmail screen shows the reply-reading notice or says connecting accepts it', () => {
-  for (const f of ['../app/app/onboarding/first-review.tsx', '../app/app/settings/gmail-panel.tsx', '../app/app/settings/replies-panel.tsx', '../app/app/gmail-gate.tsx', '../app/api/outreach/settings/route.ts']) {
+  for (const f of ['../app/app/settings/gmail-panel.tsx', '../app/app/settings/replies-panel.tsx', '../app/app/gmail-gate.tsx', '../app/api/outreach/settings/route.ts']) {
     const src = readFileSync(new URL(f, import.meta.url), 'utf8')
     assert.doesNotMatch(src, /read_notice|agree to the reply-reading|untick the read access|leave the read access ticked/, f)
   }

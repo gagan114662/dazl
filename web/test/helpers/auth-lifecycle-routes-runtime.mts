@@ -118,3 +118,14 @@ test('tampered and unknown links activate nothing', async () => {
   assert.equal((raw.prepare("SELECT COUNT(*) AS n FROM lifecycle_events WHERE email = 'safe@example.test'").get() as { n: number }).n, 0, 'no conversion recorded for the untouched address')
 })
 console.log('AUTH LIFECYCLE ROUTES ok')
+
+// Cited by ops/acceptance/checks/one-search-screen.sh, which no longer posts to the live sign-in route.
+test('an empty sign-in body is refused 401 and signs nobody in', async () => {
+  const before = (raw.prepare('SELECT COUNT(*) AS n FROM sessions').get() as { n: number }).n
+  const jar = new Map()
+  const res = await withJar(jar, () => signin.POST(req('/api/auth/signin', {})))
+  assert.equal(res.status, 401)
+  assert.deepEqual(await res.json(), { error: 'Invalid email or password' })
+  assert.equal(res.headers.get('set-cookie'), null)
+  assert.equal((raw.prepare('SELECT COUNT(*) AS n FROM sessions').get() as { n: number }).n, before)
+})

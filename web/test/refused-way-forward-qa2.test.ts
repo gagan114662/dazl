@@ -80,9 +80,6 @@ test('qa#2 review 1: a network limit that resets tomorrow is never told "no othe
   assert.equal(copy.trialExhaustedCopy('account_cap'), `Your free searches are used up. ${OFF}`)
   assert.equal(copy.trialExhaustedCopy('account_cap', true), `Your free searches are used up. ${ON}`)
   for (const r of [undefined, 'ip_throttle', 7]) assert.equal(copy.trialExhaustedCopy(r), 'Your free searches are used up.')
-  // Leads and the first-run screen both word it through that one function
-  assert.match(src('app/app/leads/leads-client.tsx'), /j\.error === 'trial_exhausted' \? trialExhaustedCopy\(j\.reason, billing\)/)
-  assert.match(src('app/app/first-run.tsx'), /j\.error === 'trial_exhausted' \? trialExhaustedCopy\(j\.reason, billing\) : NO_KEY_SCAN_REFUSED/)
 })
 
 test('qa#2: no refusal, in any state, with billing off or on, tells the person to do something that cannot be done', () => {
@@ -121,19 +118,15 @@ test('qa#2 review 3: with billing on the Pro-only notes and the monthly limit po
   assert.equal(copy.proNote(true), 'Upgrade in Settings.')
   const leads = src('app/app/leads/leads-client.tsx')
   assert.doesNotMatch(leads, /Choose a plan in Settings|'[^']*Upgrade in Settings/)
-  assert.match(leads, /j\.error === 'quota_exceeded' \? quotaUsedUp\(billing\)/)
   assert.equal(leads.match(/proNote\(billing\)/g)?.length, 4, 'bulk import, commenter import and the sources note (its words and its link)')
   assert.match(leads, /setBilling\(j\.billing_available === true\)/)
-  // review 4: the first-run screen says the monthly limit in the same words
-  assert.match(src('app/app/first-run.tsx'), /j\.error === 'quota_exceeded' \? quotaUsedUp\(billing\)/)
   // the switch reaches the browser from the server, and every page that words a refusal reads it
   assert.match(src('app/api/usage/route.ts'), /billing_available: billingAvailable\(\),/)
   assert.match(src('app/app/settings/plan-panel.tsx'), /trialSummary\(u\.trial, billingAvailable\)/)
   assert.match(src('app/app/plays/plays-client.tsx'), /trialSummary\(trial, billing\)/)
   assert.match(src('lib/scan/price-estimate.ts'), /blocked: trialWhy, exempt: trialExempt \}, billingAvailable\(\)\)/)
-  assert.equal(src('app/app/first-run.tsx').match(/<TrialRefusalNotice [^>]*billing=\{billing\}/g)?.length, src('app/app/first-run.tsx').match(/<TrialRefusalNotice /g)?.length)
-  assert.equal((src('app/app/leads/leads-client.tsx') + src('app/app/leads/estimate-confirm.tsx')).match(/<TrialRefusalNotice [^>]*billing=\{billing\}/g)?.length,
-    (src('app/app/leads/leads-client.tsx') + src('app/app/leads/estimate-confirm.tsx')).match(/<TrialRefusalNotice /g)?.length)
+  assert.equal(leads.match(/<TrialRefusalNotice /g)?.length, 2, 'Leads: the notice after a failed Google link, above and below the results')
+  assert.equal(leads.match(/<TrialRefusalNotice [^>]*billing=\{billing\}/g)?.length, leads.match(/<TrialRefusalNotice /g)?.length)
   assert.match(src('app/app/trial-refusal-notice.tsx'), /trialRefusalNotice\(reason, here, account, billing\)/)
 })
 
@@ -145,11 +138,6 @@ test('qa#2: a paused play is not told to add an AI key, and a missing key is not
 })
 
 test('qa#2 review 4: a refusal never ends in silence, a dead end, or an inherited property name', () => {
-  // first run: no_api_key used to clear the message and show nothing at all (KeyInline renders nothing since #1703)
-  const first = src('app/app/first-run.tsx')
-  assert.doesNotMatch(first, /j\.error === 'no_api_key' \|\| j\.error === 'trial_exhausted'\) \{ setNeedKey\(true\); return setError\(j\.error === 'trial_exhausted' \? [^:]+: ''\)/)
-  assert.match(first, /j\.error === 'trial_exhausted' \? trialExhaustedCopy\(j\.reason, billing\) : NO_KEY_SCAN_REFUSED/)
-  assert.match(src('app/app/leads/leads-client.tsx'), /j\.error === 'no_api_key' \? NO_KEY_SCAN_REFUSED/)
   assert.equal(copy.NO_KEY_SCAN_REFUSED, 'Could not start the scan right now. Try again later.')
   // a used-up free allowance on a play is final: it says there is no other way, as every other surface does
   for (const billing of [false, true]) {

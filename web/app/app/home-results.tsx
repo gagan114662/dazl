@@ -83,7 +83,7 @@ export default function HomeResultsPanel() {
         <h3 className="text-sm font-semibold mb-2">{unfinished.length === 1 ? 'A search that did not finish' : 'Searches that did not finish'}</h3>
         <ul className="space-y-1 text-sm">{unfinished.map(u => <li key={u.id} className="min-w-0"><span className="text-[var(--ink-3)]">{day(u.at)}</span> {u.text} <Link className="underline" href={u.href}>{u.retry ? 'Open it to try again' : 'Open'}</Link></li>)}</ul>
       </div>}
-      {empty ? <p className="text-sm mt-3" data-testid="results-empty">Nothing yet in the last {r.window_days} days. <Link className="underline" href="/app/leads">Run your first play</Link> to find leads.</p> : <>
+      {empty ? <p className="text-sm mt-3" data-testid="results-empty">Nothing yet in the last {r.window_days} days. Start a search with New search, above.</p> : <>
         <div className="grid sm:grid-cols-2 gap-3 mt-3">
           <div className="card p-4"><h3 className="text-sm font-semibold mb-2">Latest leads <span className="font-normal text-[var(--ink-3)]" data-testid="new-leads">{latestLeadsCount(t.leads, ready)}</span></h3>
             {r.latest_leads.length === 0 ? <p className="text-sm text-[var(--ink-3)]">No new leads in this period.</p>

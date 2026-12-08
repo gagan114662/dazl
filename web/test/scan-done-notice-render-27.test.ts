@@ -29,7 +29,4 @@ test('#14 every screen that shows a scan mounts those components', () => {
   assert.match(src('campaigns/campaigns-client.tsx'), /<PartialMark cause=\{c\.run\?\.partial\} \/>/, 'a Campaigns card')
   assert.match(src('campaigns/[id]/campaign-view.tsx'), /<PartialMark cause=\{scanOutcome\(/, "a campaign's page")
   assert.equal(src('journey.tsx').match(/<PartialMark cause=\{j\.partial\} \/>/g)?.length, 2, 'Home, both layouts')
-  const first = src('first-run.tsx')
-  assert.match(first, /note: doneNotice\(j\)/, 'the first-run screen reads it from the same status')
-  assert.match(first, /first\?\.status === 'done' && first\.note && .*<ScanDoneNotice notice=\{first\.note\} \/>/)
 })

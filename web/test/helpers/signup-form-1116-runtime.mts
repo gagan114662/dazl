@@ -7,7 +7,7 @@ import Database from 'better-sqlite3'
 import { NextRequest } from 'next/server'
 import { setScanDb } from './tenant-route-db.ts'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
-import { signUpFormError, SIGN_UP_FORM_ERRORS } from '../../lib/signup-form-fallback.ts'
+import { signUpFormError, signUpFormRedirect, SIGN_UP_FORM_ERRORS } from '../../lib/signup-form-fallback.ts'
 
 globalThis.fetch = (async (u: unknown) => { throw new Error(`Unexpected network call ${String(u)}`) }) as typeof fetch
 process.env.SYSTEM_MAIL_SMTP_URL = 'smtp://fixture.invalid'; process.env.SYSTEM_MAIL_FROM = 'fixture@example.test'
@@ -72,4 +72,23 @@ test('#1116 the same address posted again natively gets the same "check your ema
   assert.equal(res.status, 303); assert.equal(res.headers.get('location'), '/sign-up?sent=1')
   assert.equal(users(), before, 'no second account')
   console.log('SIGNUP FORM 1116 ok')
+})
+
+// GetFoolish/dazl-qa#6: a native post that signs the person in lands where the scripted path lands, as a relative
+// Location: the app, or the home page's search form where that site is in front of the app (HOME_SEARCH_FORM=on: a new
+// account has no search yet). A browser carrying a preview claim still goes on to claim it.
+test('qa#6 a native post that signs in lands on the app, or on the home page search form where there is one; a preview claim still wins', () => {
+  const req = formReq(FIELDS)
+  const signedIn = signUpFormRedirect(req, 'signed_in')
+  assert.equal(signedIn.status, 303); assert.equal(signedIn.headers.get('location'), '/app')
+  assert.equal(signUpFormRedirect(req, 'signed_in_claim').headers.get('location'), '/preview/claim')
+  try {
+    process.env.HOME_SEARCH_FORM = 'on'
+    const home = signUpFormRedirect(req, 'signed_in')
+    assert.equal(home.status, 303); assert.equal(home.headers.get('location'), '/#app')
+    assert.equal(signUpFormRedirect(req, 'signed_in_claim').headers.get('location'), '/preview/claim')
+    assert.equal(signUpFormRedirect(req, 'sent').headers.get('location'), '/sign-up?sent=1')
+    process.env.HOME_SEARCH_FORM = 'true'
+    assert.equal(signUpFormRedirect(req, 'signed_in').headers.get('location'), '/app', 'any value but "on" is off')
+  } finally { delete process.env.HOME_SEARCH_FORM }
 })

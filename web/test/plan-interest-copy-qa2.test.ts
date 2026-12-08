@@ -86,22 +86,15 @@ test("the page's own usage read carries the state: no second request", () => {
 test('every screen that words a final refusal mounts the one box, with the state from its own usage read', () => {
   const mounts = (s: string) => s.match(/<PlanInterestBox /g)?.length ?? 0
   const notice = src('app/app/trial-refusal-notice.tsx')
-  assert.match(notice, /<PlanInterestBox show=\{offersPlanInterest\(n\.text, billing\)\} state=\{planInterest\} reason={reason} onChange={onPlanInterest} \/>/, 'Leads, the estimate and first run: the refusal notice')
+  assert.match(notice, /<PlanInterestBox show=\{offersPlanInterest\(n\.text, billing\)\} state=\{planInterest\} reason={reason} onChange={onPlanInterest} \/>/, 'Leads: the refusal notice')
   // every mount of the notice hands it the state
-  for (const f of ['app/app/first-run.tsx', 'app/app/leads/leads-client.tsx', 'app/app/leads/estimate-confirm.tsx']) {
-    const s = src(f)
-    assert.equal(s.match(/<TrialRefusalNotice [^>]*planInterest=\{planInterest\}[^>]*onPlanInterest=\{[^}]+\}/g)?.length, s.match(/<TrialRefusalNotice /g)?.length, f)
-  }
-  const first = src('app/app/first-run.tsx')
-  assert.equal(mounts(first), 4, 'first run: under each of the three error lines and under the allowance heading')
-  assert.equal(first.match(/<PlanInterestBox show=\{offersPlanInterest\(error, billing\)\} state=\{planInterest\} reason=\{refusedReason\}/g)?.length, 3)
-  // the reason stored is the one the server gave for this refusal, never a guess
-  assert.match(first, /setRefusedReason\(j\.reason \?\? null\)/)
-  assert.doesNotMatch(first, /reason="account_cap"/)
-  assert.match(first, /<PlanInterestBox show=\{!!usage\?\.trial && trialLeft === 0 && !hasKey && offersPlanInterest\(trialSummary\(usage\.trial, billing\)\.text, billing\)\}/)
+  // (GetFoolish/dazl-qa#6: the first-run wizard, the estimate and the Leads search form with its error line are gone;
+  // on Leads a refusal is the notice after a failed Google link.)
   const leads = src('app/app/leads/leads-client.tsx')
-  assert.match(leads, /<PlanInterestBox show=\{offersPlanInterest\(error, billing\)\} state=\{planInterest\} reason=\{refusedReason\}/, 'Leads: under the error line')
-  assert.match(leads, /setRefusedReason\(j\.reason \?\? null\)/)
+  assert.equal(leads.match(/<TrialRefusalNotice /g)?.length, 2)
+  assert.equal(leads.match(/<TrialRefusalNotice [^>]*planInterest=\{planInterest\}[^>]*onPlanInterest=\{[^}]+\}/g)?.length, leads.match(/<TrialRefusalNotice /g)?.length, 'app/app/leads/leads-client.tsx')
+  // the reason handed on is the one the refusal carries, never a guess
+  assert.equal(leads.match(/<TrialRefusalNotice reason=\{trialRefused\.reason\} /g)?.length, 2)
   assert.doesNotMatch(leads, /reason="account_cap"/)
   assert.match(leads, /setPlanInterest\(planInterestState\(j\)\)/)
   const plays = src('app/app/plays/plays-client.tsx')

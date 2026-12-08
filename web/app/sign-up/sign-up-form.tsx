@@ -1,16 +1,18 @@
 "use client"
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { afterSignIn, keepInvite } from '@/lib/invite-return'
+import { afterSignIn, fromHome, keepFromHome, keepInvite } from '@/lib/invite-return'
 import { ClaimContextBanner, useClaimContext } from '../preview/claim/context-banner'
 import { ResendConfirmationButton } from '../resend-confirmation'
+
+// After signing in: the home page's search form (lib/search-entry.ts), an invitation or a preview claim. The home page is
+// another app on this origin, so the browser loads the address; the router would look for a route of this app.
+function leaveFor(to: string) { window.location.assign(to) }
 
 // sentWithoutScript / errorWithoutScript (#1116): the outcome of a NATIVE post of this form (it was submitted before or
 // without its script; the route redirected back with a code). Rendered on the server, so they show with no script.
 // trialRule (#1704): the free-search rule line (lib/trial-copy.ts trialRuleLine), read by the page on the server; sign-in shows the same one.
 export default function SignUpForm({ trialRule = '', sentWithoutScript = false, errorWithoutScript = '' }: { trialRule?: string; sentWithoutScript?: boolean; errorWithoutScript?: string }) {
-  const router = useRouter()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(errorWithoutScript)
   const claim = useClaimContext()
@@ -20,7 +22,7 @@ export default function SignUpForm({ trialRule = '', sentWithoutScript = false, 
   // main and this form continues into the app as before.
   const [sent, setSent] = useState('')
 
-  useEffect(() => { keepInvite() }, [])
+  useEffect(() => { keepFromHome(); keepInvite() }, [])
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -42,7 +44,7 @@ export default function SignUpForm({ trialRule = '', sentWithoutScript = false, 
     const data = await res.json()
     if (!res.ok) { setError(data.error || 'Signup failed'); setLoading(false); return }
     if (data.check_email === true) { setSent(String(fd.get('email') ?? '')); return }
-    router.push(afterSignIn(data.resume))
+    leaveFor(afterSignIn(data.resume, data.redirect))
   }
 
   // Non-assertive on purpose: the same answer covers a sent link, a taken address (which gets a notice instead), a
@@ -138,14 +140,13 @@ const noSubscribe = () => () => {}
 // The sign-in form. trialRule (#1704): the free-search rule line, read by app/sign-in/page.tsx at request time. The page's
 // own address is read as an external store (empty on the server) so the return notice needs no state set in an effect.
 export function SignInForm({ trialRule = '' }: { trialRule?: ReactNode }) {
-  const router = useRouter()
   const [loading, setLoading] = useState(false)
   const search = useSyncExternalStore(noSubscribe, () => window.location.search, () => '')
   // null until the form is submitted: until then the address's notice shows; a submit replaces it, as before
   const [submitError, setError] = useState<string | null>(null)
   const error = submitError ?? signInNotice(search)
   const claim = useClaimContext()
-  useEffect(() => { keepInvite() }, [])
+  useEffect(() => { keepFromHome(); keepInvite() }, [])
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -154,11 +155,11 @@ export function SignInForm({ trialRule = '' }: { trialRule?: ReactNode }) {
     const res = await fetch('/api/auth/signin', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: fd.get('email'), password: fd.get('password') })
+      body: JSON.stringify({ email: fd.get('email'), password: fd.get('password'), ...(fromHome() ? { from: 'home' } : {}) })
     })
     const data = await res.json()
     if (!res.ok) { setError(data.error || 'Sign in failed'); setLoading(false); return }
-    router.push(afterSignIn(data.resume))
+    leaveFor(afterSignIn(data.resume, data.redirect))
   }
 
   return (

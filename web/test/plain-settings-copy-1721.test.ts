@@ -1,4 +1,4 @@
-// #1721: the Settings panels and the pre-run estimate box speak to a customer, not to an operator or a developer.
+// #1721: the Settings panels speak to a customer, not to an operator or a developer.
 // Reads the rendered copy from the component sources (the strings are literals in the JSX).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -12,7 +12,6 @@ const FILES = {
   advanced: 'app/app/settings/advanced-panel.tsx',
   memory: 'app/app/settings/memory-panel.tsx',
   usage: 'app/app/settings/usage-panel.tsx',
-  estimate: 'app/app/leads/estimate-confirm.tsx',
 }
 
 test('connectors panel: no env var names, tier jargon, API-key talk or "throwaway"', () => {
@@ -44,18 +43,4 @@ test('usage panel: no "provider-reported usage" wording', () => {
   assert.doesNotMatch(s, /what your provider reported back/)
   assert.doesNotMatch(s, /your AI provider bills you directly/)
   assert.match(s, /not a cost estimate/)
-})
-
-test('estimate box: plain column names and labels', () => {
-  const s = src(FILES.estimate)
-  for (const jargon of ['Provider / source', 'Unit price', 'Expected use', 'Projected', '>Assumptions<', 'counts against your limit']) {
-    assert.ok(!s.includes(jargon), `estimate box still says ${JSON.stringify(jargon)}`)
-  }
-  for (const plain of ['What it uses', 'Price each', 'How much', 'Estimate', 'Estimated total', 'How we worked this out']) {
-    assert.ok(s.includes(plain), `estimate box missing ${JSON.stringify(plain)}`)
-  }
-  // The #1319 customer view and its test ids stay.
-  assert.match(s, /customerView\(est\)/)
-  assert.match(s, /data-testid="estimate-assumptions"/)
-  assert.match(s, /data-testid="estimate-total"/)
 })

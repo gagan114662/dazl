@@ -29,23 +29,26 @@ test('pills keep every constraint in a fixed order', () => {
   assert.deepEqual(constraintPills({ who: ['Owner'], where: ['NYC'], window_days: 90, signals: ['Hiring'], exclude: ['chains'] }).map(p => p.text), ['Owner', 'in NYC', 'past 90 days', 'Hiring', 'skip chains'])
 })
 
-test('widen actions: only the window number is rewritten; place and signal open the full request unchanged', () => {
+test('widen actions: one action, to Leads, whose label names what to change; no request text travels in the link', () => {
+  // GetFoolish/dazl-qa#6: a search is typed on the home page's form only, so a changed search is a new search there.
   const q = 'Founders of London B2B SaaS startups (10-50 staff) that announced seed funding in the past 90 days and are currently hiring sales staff; skip agencies and recruiters; I need founder contacts.'
   const icp = { summary: 'London B2B SaaS startups that announced seed funding in the past 90 days and are currently hiring sales staff', where: ['London'], sizes: ['10-50 employees'], window_days: 90, signals: ['Seed funding', 'Hiring sales staff'], exclude: ['Agencies', 'Recruiters'], who: ['Founder'] }
-  const a = widenActions(q, icp)
-  assert.deepEqual(a.map(x => x.label), ['Widen to 180 days', 'Change the place or signal'], '#1722: two buttons for one identical action are one button')
-  const prefill = (x: { href: string }) => decodeURIComponent(x.href.split('q=')[1])
-  assert.equal(prefill(a[0]), q.replace('90 days', '180 days'), 'only the day count changes')
-  for (const x of a) for (const kept of ['London', '10-50 staff', 'skip agencies and recruiters', 'I need founder contacts']) assert.ok(prefill(x).includes(kept), `${x.label} keeps "${kept}"`)
-  assert.equal(prefill(a[1]), q, 'place and signal are changed by the user, from the full request; nothing claims it was dropped')
-  assert.ok(!a.some(x => /drop/i.test(x.label)))
-  assert.ok(a.every(x => x.href.startsWith('/app/leads?q=')))
+  assert.deepEqual(widenActions(q, icp), [{ label: 'New search with a wider window', href: '/app/leads', testid: 'widen-window' }])
+  assert.deepEqual(widenActions(q, { ...icp, window_days: 365 }), [{ label: 'New search with another place or signal', href: '/app/leads', testid: 'widen-edit' }], '#1722: place and signal are one button')
+  assert.deepEqual(widenActions(q, { ...icp, window_days: 365, where: [] }), [{ label: 'New search with a place or signal', href: '/app/leads', testid: 'widen-edit' }])
+  assert.deepEqual(widenActions('  ', icp), [{ label: 'Start a new search', href: '/app/leads', testid: 'widen-new' }])
+  assert.deepEqual(widenActions(null, null), [{ label: 'Start a new search', href: '/app/leads', testid: 'widen-new' }])
+  for (const c of [undefined, ['older'], ['undated'], ['customer'], ['need']] as const) {
+    const a = widenActions(q, icp, c as never)
+    assert.equal(a.length, 1); assert.equal(a[0].href, '/app/leads'); assert.ok(!/drop/i.test(a[0].label))
+  }
 })
 
-test('widen window only when the request states the saved window as "<N> days"', () => {
-  assert.deepEqual(widenActions('Dental owners in NYC opening a second office', { window_days: 90, where: ['NYC'] }).map(x => x.label), ['Change the place'], 'no window in the text: nothing is appended or guessed')
-  assert.deepEqual(widenActions('Dental owners, past 60 days', { window_days: 90 }).map(x => x.label), ['Add a place'], 'a different number in the text is not the saved window')
-  assert.deepEqual(widenActions('Dental owners in the past 365 days', { window_days: 365 }).map(x => x.label), ['Add a place'])
+test('a wider window is offered only while the saved window is under 180 days', () => {
+  assert.deepEqual(widenActions('Dental owners in NYC opening a second office', { window_days: 90, where: ['NYC'] }).map(x => x.label), ['New search with a wider window'])
+  assert.deepEqual(widenActions('Dental owners, past 180 days', { window_days: 180 }).map(x => x.label), ['New search with a place or signal'])
+  assert.deepEqual(widenActions('Dental owners in the past 365 days', { window_days: 365 }).map(x => x.label), ['New search with a place or signal'])
+  assert.deepEqual(widenActions('Dental owners in NYC', { where: ['NYC'] }).map(x => x.label), ['New search with another place or signal'], 'no saved window: nothing is guessed')
 })
 
 test('shortened fallback titles cut before a qualifier they cannot show completely', () => {

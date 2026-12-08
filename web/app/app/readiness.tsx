@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from 'react'
 import KeyInline from './key-inline'
 import SenderInline, { SenderSavedNote } from './sender-inline'
 import { normalizeWebsite } from '@/lib/onboarding'
-import { Icon } from './ui/icons'
 import { Pill } from './ui/bits'
 import { loadReadinessInput } from './readiness-input'
 import { subscribeFocusRefresh } from '@/lib/focus-refresh'
@@ -106,9 +105,7 @@ export default function Readiness() {
               {r.next && <span className="ml-auto shrink-0 hidden sm:inline" data-testid="next-step-tag"><Pill tone="lav">Next step</Pill></span>}
               {/* A done row has a fix only when part of it is still optional to set up (a lead source that is not available). */}
               {r.fix && (r.fix.kind === 'link'
-                // A same-page link with ?setup= must load the page (the setup steps read it once, on load).
-                ? r.fix.href.includes('?setup=') ? <a href={r.fix.href} className={`${r.next ? 'btn-primary' : 'btn-ghost'} btn-sm shrink-0`}>{r.fix.label}</a>
-                  : <Link href={r.fix.href} className={`${r.next ? 'btn-primary' : 'btn-ghost'} btn-sm shrink-0`}>{r.fix.label}</Link>
+                ? <Link href={r.fix.href} className={`${r.next ? 'btn-primary' : 'btn-ghost'} btn-sm shrink-0`}>{r.fix.label}</Link>
                 : <button type="button" className={`${r.next ? 'btn-primary' : 'btn-ghost'} btn-sm shrink-0`} aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? null : r.id)}>{r.fix.label}</button>)}
             </div>
             {open === r.id && r.id === 'site' && <form onSubmit={saveSite} className="mt-3 flex flex-col gap-2">
@@ -126,7 +123,7 @@ export default function Readiness() {
       </div>}
 
       {/* No plays yet: nothing to list (the First play row and the setup steps below point to the first one). */}
-      {(plays === null || plays.length > 0) && <div className={`flex items-center justify-between mb-3 ${done < rows.length || reopened ? 'mt-8' : ''}`}><h2 className="text-lg font-bold tracking-tight">Your plays</h2><Link className="btn-primary btn-sm" href="/app/leads"><Icon name="spark" className="w-3.5 h-3.5" />New play</Link></div>}
+      {(plays === null || plays.length > 0) && <div className={`flex items-center justify-between mb-3 ${done < rows.length || reopened ? 'mt-8' : ''}`}><h2 className="text-lg font-bold tracking-tight">Your plays</h2></div>}
       {plays === null ? <p className="text-sm text-[var(--ink-2)]">Could not load your searches. Reload to retry.</p>
         : plays.length === 0 ? null
         : <>

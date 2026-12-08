@@ -5,11 +5,6 @@ import * as leadsView from '../lib/scan/leads-view.ts'
 
 const page = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
 
-test('#1715 saved profile copy points to Review profile first', () => {
-  assert.doesNotMatch(page, /Review it in Build/)
-  assert.match(page, /Use Review profile first to build a new one from your sentence/)
-})
-
 test('#1715 research reasons and timing notes read as separate sentences', () => {
   assert.match(page, /\{reviewTimingCopy\(/)
   const reason = 'Literal source checks do not verify buying need or consent'

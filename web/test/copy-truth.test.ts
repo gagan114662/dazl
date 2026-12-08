@@ -111,18 +111,3 @@ test('homepage evidence and coverage claims match what a scan returns (Instinct 
   assert.doesNotMatch(demo, /fit \{l\.fit\}\/5|held for/)
   assert.match(read('lib/landing-examples.ts'), /scenarios: \[\n    \{ id: 'dental-nyc', chip: 'Dental · New York'/)
 })
-
-test('onboarding "brain ready" copy matches behaviour: no approve-every-send, no unconditional follow-up stop, no contact-today promise', () => {
-  const fr = read('app/app/first-run.tsx')
-  assert.doesNotMatch(fr, /You approve every email before it sends|Follow-ups stop the moment|contact today/)
-  assert.match(fr, /autopilot is off unless you turn it on/)
-  assert.match(fr, /held for your review/)
-})
-
-test('first-review copy names the Autopilot exception wherever it says you approve before sending (as on the homepage, #338)', () => {
-  const fr = read('app/app/onboarding/first-review.tsx')
-  assert.doesNotMatch(fr, /Nothing sends until you approve/)
-  const claims = fr.split(/(?<=[.!?'])\s+/).filter(x => /\bapprove\b/i.test(x) && /Outreach|\bsends?\b/.test(x))
-  assert.ok(claims.length >= 2)
-  for (const c of claims) assert.match(c, /unless you turn on Autopilot/, c)
-})

@@ -55,7 +55,7 @@ export function readinessRows(i: ReadinessInput): Row[] {
   const b = p?.buyer
   const brain: Row = !p ? { id: 'brain', label: BRAIN, state: 'unknown', detail: 'could not check - your profile did not load', fix: null }
     : b && ((b.who?.length ?? 0) > 0 || !!b.summary?.trim()) ? { id: 'brain', label: BRAIN, state: 'done', detail: b.summary?.trim() || (b.who ?? []).join(', '), fix: null }
-    : { id: 'brain', label: BRAIN, state: 'todo', detail: 'not built yet: dazl drafts it from your website, you edit it', fix: { kind: 'link', href: '/app?setup=brain', label: 'Build' } }
+    : { id: 'brain', label: BRAIN, state: 'todo', detail: 'not built yet: add who buys from you on Your business', fix: { kind: 'link', href: '/app/business', label: 'Build' } }
   // Any search the account wrote itself counts, whatever it found; imports and test fixtures are not plays.
   // Instinct #288: the jobs list is the newest 20. Its contents prove a play or a finished scan exists; its silence
   // proves nothing when it is full, so absence comes from the complete totals, or is "?" when they are missing.

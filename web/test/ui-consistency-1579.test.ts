@@ -25,7 +25,7 @@ test('Leads with no scan open never says "No leads yet" when past scans hold lea
   assert.match(leadsPage, /!jobId && !pastJobs \? null/)
 })
 
-// 2. Campaigns: a search that still has leads that passed sent its next step to a new search (?q=) instead of to its own leads.
+// 2. Campaigns: a search that still has leads that passed sent its next step to a new search instead of to its own leads.
 const campaign = (q: Partial<Campaign['qualification']>): Omit<Campaign, 'next'> => ({
   id: 'e'.repeat(24), query: 'Dental practices in Ohio - opening a new location', status: 'done', error: null, created_at: 0,
   discovery: { candidates: 7, leads: 7 },
@@ -34,7 +34,7 @@ const campaign = (q: Partial<Campaign['qualification']>): Omit<Campaign, 'next'>
   outreach: { drafts: 0, approved: 0, sent: 0, draftsReady: 0, draftsSetup: 0, draftsHeld: 0, approvedReady: 0, approvedSetup: 0, approvedHeld: 0 },
   sequence: { active: 0, stopped: 0 }, reply: { replied: 0, interested: 0, bounced: 0, optOuts: 0 },
 })
-test('Campaigns next step: a search with leads that passed opens that search (job_id), never a new search (q)', () => {
+test('Campaigns next step: a search with leads that passed opens that search (job_id), never the way to a new search', () => {
   const open = `/app/leads?job_id=${'e'.repeat(24)}`
   // the production shape: 2 source-checked, 5 research only
   const mixed = nextAction(campaign({ sourceChecked: 2, research: 5 }), 0)
@@ -45,10 +45,10 @@ test('Campaigns next step: a search with leads that passed opens that search (jo
   // a source-checked lead that is itself held as research has not passed: nothing passed, so the step is still a new search
   const heldOnly = nextAction(campaign({ sourceChecked: 1, held: 1, heldResearch: 1, heldResearchSourceChecked: 1 }), 0)
   assert.match(heldOnly.label, /Change the search$/)
-  assert.match(heldOnly.href!, /^\/app\/leads\?q=/)
+  assert.equal(heldOnly.href, '/#app', 'the search form (lib/search-entry.ts SEARCH_FORM_HREF; GoLink renders the one that exists, GetFoolish/dazl-qa#6), never this search\'s own job_id')
   // nothing passed: "Change the search" still starts a new search on purpose (#352/#683), unchanged
   const none = nextAction(campaign({ research: 5 }), 0)
-  assert.deepEqual(none, { label: '5 research-only leads: checking them cannot make them ready. Change the search', href: `/app/leads?q=${encodeURIComponent('Dental practices in Ohio - opening a new location')}` })
+  assert.deepEqual(none, { label: '5 research-only leads: checking them cannot make them ready. Change the search', href: '/#app' })
 })
 
 // 3. Home's play box showed a repeating play but linked to a later hand-run search of the same sentence, not the play's own last run.
