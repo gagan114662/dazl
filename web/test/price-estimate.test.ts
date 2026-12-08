@@ -127,9 +127,9 @@ test('monthly constraint: daily and monthly limits are labelled with their own r
   // #1319 (Quest): the daily limit is the account's day cap (ownerCapUsd), not a run's max_usd
   const m = estimateRun({ budget: null, payer: 'you', ownerCapUsd: 2, reservedUsd: 0.5, ownerMonthCapUsd: 3, reservedMonthUsd: 2.4 })
   assert.equal(m.cap.binding, 'monthly'); assert.ok(Math.abs((m.cap.remaining_usd ?? 0) - 0.6) < 1e-9)
-  assert.match(capLine(m.cap, m.cap.capped_total)!, /^Daily limit: \$2\.00 \(\$0\.50 already reserved today\); Monthly limit: \$3\.00 \(\$2\.40 already reserved this month\); \$0\.60 left \(monthly limit binds\)\./)
+  assert.match(capLine(m.cap, m.cap.capped_total)!, /^Daily limit: \$2\.00 \(\$0\.50 already reserved today\); Monthly limit: \$3\.00 \(\$2\.40 already reserved this month\); \$0\.60 left \(set by the monthly limit\)\./)
   const d = estimateRun({ budget: null, payer: 'you', ownerCapUsd: 2, reservedUsd: 1.9, ownerMonthCapUsd: 30, reservedMonthUsd: 1 })
-  assert.equal(d.cap.binding, 'daily'); assert.match(capLine(d.cap, d.cap.capped_total)!, /\$0\.10 left \(daily limit binds\)/)
+  assert.equal(d.cap.binding, 'daily'); assert.match(capLine(d.cap, d.cap.capped_total)!, /\$0\.10 left \(set by the daily limit\)/)
   assert.equal(capLine(estimateRun({ budget: null, payer: 'you' }).cap, { min: 0, max: 0 }), null)
 })
 

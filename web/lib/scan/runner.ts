@@ -21,6 +21,7 @@ import type Database from 'better-sqlite3'
 import { defaultVendor, readKey } from '../llm/key-store.ts'
 import { operatorKey, trialStatus } from './trial.ts'
 import { ProviderError, providers, anthropicModel, type Provider } from '../llm/provider.ts'
+import { classifyProviderFailure, refusalScanCode } from '../llm/provider-refusal.ts'
 import { buyerFitWorstCaseUsd } from './price-estimate.ts'
 import { readRequestPlan, cachedRequestPlan, planPrompt, PLAN_MAX_TOKENS } from './request-plan.ts'
 import type { Vendor } from '../llm/vendors.ts'
@@ -1574,12 +1575,14 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   assertOwned(db, job)
   // Repeating watches exclude companies found on earlier runs.
   const known = job.watch_id ? (db.prepare('SELECT DISTINCT l.company FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.watch_id = ? AND l.company <> ? ORDER BY l.created_at DESC LIMIT 80').all(job.user_id, job.watch_id, '') as { company: string }[]).map(r => r.company) : []
-  let providerDispatchStarted = false
+  let providerDispatchStarted = false, providerAccepted = 0, providerUnanswered = 0
   const providerFetch: typeof fetch = (input, init) => {
     const signal = init && 'signal' in init ? init.signal : input instanceof Request ? input.signal : null
     if (signal?.aborted) return Promise.reject(signal.reason)
     providerDispatchStarted = true
-    return (fetchImpl ?? fetch)(input, init)
+    // GetFoolish/dazl-qa#48: what became of each request that left, for the refusal rule in the catch below. A request the provider
+    // accepted (2xx: it may be billed whatever happens next) and one that got no answer at all are both counted.
+    return (fetchImpl ?? fetch)(input, init).then(res => { if (res.ok) providerAccepted++; return res }, e => { providerUnanswered++; throw e })
   }
   const market = resolveSearchMarket(job.query!, profile, await readAccountMarket(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id))
   // A reservation that is refused ends this attempt before the engine branch: a search an earlier attempt saved is stopped first.
@@ -1626,8 +1629,19 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     // other phase ends it - a stopped or re-claimed scan is left to whoever holds it, one past its time limit fails as scan_timeout.
     const gone = e instanceof LeadEngineFailure && e.abandoned ? lost : e
     if (usedEngine && (gone instanceof ScanStopped || gone instanceof ScanTimedOut)) { try { await hold?.uncertain() } catch { /* the hold stays reserved either way */ } throw gone }
+    // GetFoolish/dazl-qa#48: the provider REFUSED the request before running anything (lib/llm/provider-refusal.ts: its own error
+    // envelope, a documented refusal status and type - 400 "credit balance is too low", 402, 404, 413), and no other request of
+    // this search was accepted or left unanswered. Nothing ran, so nothing is held: the reservation settles at $0 on the scan, the
+    // account's windows and the free allowance, exactly as a proven 429 already does. A refusal after an accepted request, a 5xx, a
+    // timeout or a dropped connection is not this: the hold below is kept.
+    const answer = classifyProviderFailure(e)
+    const refused = !usedEngine && providerDispatchStarted && answer.ran === 'no' && answer.status !== null && providerAccepted === 0 && providerUnanswered === 0
     // An SDK preflight can throw before it invokes fetch. Give back the hold only with that evidence.
-    await hold?.settle(providerDispatchStarted ? null : 0)
+    if (refused && hold) {
+      // the same two holds `reserve` above makes: a guarded scan's (the scan row, the guards and the account's windows) or the plain one
+      if (spendGuards.length) await (hold as Awaited<ReturnType<typeof reserveNativeSearch>>).rejected(answer.status!, true)
+      else { await hold.settle(0); void hold.rejected(answer.status!) }
+    } else await hold?.settle(providerDispatchStarted ? null : 0)
     failureCause.set(job, e)
     // #2124: a SpendRefused is a pre-send refusal (a budget/limit/accounting stop) - report the honest refusal code, never source_error.
     if (e instanceof SpendRefused) { const code = refusalCode(e, ledger); ledger.report({ stop: { code, spend_refusal_reason: e.reason } }); finish(db, job, 'failed', code, null, null, ledger); return 'failed' }
@@ -1637,7 +1651,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     // kept, and the scan says so (accounting_uncertain) rather than blaming a source. Nothing sent: source_error, settled at $0.
     // The engine's own answers are not the person's Claude key or Claude's rate limit, and are never reported in those words: a
     // failed engine search may have cost money (accounting_uncertain, the hold kept above).
-    finish(db, job, 'failed', usedEngine ? (providerDispatchStarted ? 'accounting_uncertain' : 'source_error') : status === 401 || status === 403 ? 'key_rejected' : status === 429 ? 'provider_rate_limited' : providerDispatchStarted ? 'accounting_uncertain' : 'source_error', null, null, ledger)
+    finish(db, job, 'failed', usedEngine ? (providerDispatchStarted ? 'accounting_uncertain' : 'source_error') : refused ? refusalScanCode(answer.status!) : status === 401 || status === 403 ? 'key_rejected' : status === 429 ? 'provider_rate_limited' : providerDispatchStarted ? 'accounting_uncertain' : 'source_error', null, null, ledger)
     return 'failed'
   }
   await hold?.settle(run.accountingUncertain ? null : run.usd)
@@ -2326,7 +2340,8 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
           if (spendAttemptUncertain()) { finish(db, job, 'failed', 'accounting_uncertain', null, null, ledger); return 'failed' }
           if (e.code === 'provider_limit_violation') { finish(db, job, 'failed', 'native_search_provider_limit', null, null, ledger); return 'failed' }
           if (e.code === 'key_rejected') { finish(db, job, 'failed', 'key_rejected', null, null, ledger); return 'failed' }
-          if (spendAttemptRejected() !== null) { finish(db, job, 'failed', rejectionCode(spendAttemptRejected()!), null, null, ledger); return 'failed' }
+          // #48: the status the provider answered with goes to the failure log (the search error itself carries a fixed code only)
+          if (spendAttemptRejected() !== null) { failureCause.set(job, { status: spendAttemptRejected() }); finish(db, job, 'failed', rejectionCode(spendAttemptRejected()!), null, null, ledger); return 'failed' }
           // A failed preflight count sent no paid search. Public adapters can still contribute.
           break
         } else throw e

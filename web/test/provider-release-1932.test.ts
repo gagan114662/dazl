@@ -38,10 +38,10 @@ bothEngines('#1932: a provider-refused scan releases its charge and its trial se
     const j = await db.get<{ r: number; c: number }>('SELECT spend_reserved_usd AS r, spend_cap_reserved_usd AS c FROM scan_jobs WHERE id = ?', [job])
     assert.deepEqual([j?.r, j?.c], [0, 0], 'the reservation columns are cleared')
     const o = (await readScanStatus(db, 'A', job))?.outcome as { label: string; detail?: string }
-    assert.equal(o.label, 'Stopped - the AI provider refused a request')
+    // GetFoolish/dazl-qa#48: the plain reason and the next action, with no provider or charge wording
+    assert.equal(o.label, 'The search service is temporarily unavailable')
     assert.doesNotMatch(o.detail ?? '', /counted against your limits/)
-    assert.match(o.detail ?? '', /nothing was charged/)
-    assert.match(o.detail ?? '', /didn't use a free search/)
+    assert.equal(o.detail, 'The search service is temporarily unavailable. Nothing was used from your allowance. Try again in a few minutes.')
     const rec = (await historyJobs(db, 'A')).find(x => x.id === job) as unknown as ScanRecord
     assert.equal(rec.trial_attempt_restored, true, 'Past scans agrees: the free search was given back')
     assert.equal(scanOutcome(rec).detail, o.detail, 'status page and Past scans phrase it the same way')

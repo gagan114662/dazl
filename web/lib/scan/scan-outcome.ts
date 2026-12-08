@@ -26,7 +26,7 @@ export type ScanOutcomeKind = 'running' | 'enriching' | 'leads' | 'review_only' 
 // partial: set when the scan did not do everything it set out to do (a source answered in part, or the discovery run was cut short):
 // the cause in ordinary words, the same text that follows "Partial: " in detail. Every screen that lists the scan shows it
 // (GetFoolish/dazl-qa#14), so it does not depend on which screen keeps or replaces the detail.
-export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; next: { text: string; href: string } | null; accounts_for_failed_source?: true; says_what_to_do?: true; partial?: string }
+export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; next: { text: string; href: string } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; partial?: string }
 export interface ScanRecord {
   id: string; status: string; error: string | null; funded_by?: string | null
   candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; lead_count?: number | null
@@ -81,6 +81,10 @@ function emptyResult(j: ScanRecord, open: string): ScanOutcome {
 const sourcesFailed = (j: ScanRecord) => (j.failed_sources ?? []).length > 0
 
 const NEW_SCAN = '/app/leads'
+// GetFoolish/dazl-qa#48: a search the provider refused before anything ran and that used nothing (the reserve released, the free
+// search given back). The same words in the app, on the Past scans list, on Home and in what the public home page is handed.
+export const SERVICE_UNAVAILABLE_LABEL = 'The search service is temporarily unavailable'
+export const SERVICE_UNAVAILABLE_COPY = 'The search service is temporarily unavailable. Nothing was used from your allowance. Try again in a few minutes.'
 // The scan page shows what the run recorded about it (search results, pages read, what extraction was given).
 const NONE_EXTRACTED = (open: string, why?: string | null): ScanOutcome => ({ kind: 'none_extracted', label: 'No candidates were extracted', detail: why || 'Nothing more was recorded about what the search returned. This does not show that no matching companies exist.', next: { text: 'See what the scan read', href: open } })
 const TRIAL_KEY: ScanOutcome = { kind: 'failed', label: 'Failed - the free-search service had trouble', next: { text: 'Try again later', href: NEW_SCAN } }
@@ -110,6 +114,8 @@ const PARTIAL_KINDS: ScanOutcomeKind[] = ['leads', 'review_only', 'all_dropped',
 // naming the source that never ran. null for every other outcome: that view keeps its own copy. Reads the status payload's `outcome`.
 export function outcomeOwnCopy(o: unknown): string | null {
   const x = o && typeof o === 'object' ? o as Partial<ScanOutcome> : null
+  // #48: the service-unavailable outcome is one whole sentence already (its label is that sentence's first clause)
+  if (x?.service_unavailable === true) return SERVICE_UNAVAILABLE_COPY
   if (!x || (x.accounts_for_failed_source !== true && x.says_what_to_do !== true) || typeof x.label !== 'string' || !x.label) return null
   return typeof x.detail === 'string' && x.detail ? `${x.label}. ${x.detail}` : x.label
 }
@@ -179,7 +185,9 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
         const jobCostCounted = typeof j.spend_usd === 'number' && Number.isFinite(j.spend_usd) && j.spend_usd > 0
         const spendRead = j.uncertain_usd !== undefined || j.settled_usd !== undefined || j.spend_rows !== undefined
         if (spendRead && !countedSteps(j) && !countedAmount(j) && !settledSpend && !jobCostCounted) {
-          return { kind: 'stopped', label: 'Stopped - the AI provider refused a request', detail: j.trial_attempt_restored === true ? "The provider refused the request before anything ran, so nothing was charged, and it didn't use a free search. Nothing was concluded about whether leads exist." : 'The provider refused the request before anything ran, so nothing was charged. Nothing was concluded about whether leads exist.', next: { text: 'Start a new scan', href: NEW_SCAN } }
+          // GetFoolish/dazl-qa#48: what the person needs is the reason in plain words and what to do next. The search is the same
+          // request again, and it cost them nothing: no provider, charge or free-search wording.
+          return { kind: 'stopped', service_unavailable: true, label: SERVICE_UNAVAILABLE_LABEL, detail: SERVICE_UNAVAILABLE_COPY, next: { text: 'Try again', href: NEW_SCAN } }
         }
         return { kind: 'stopped', label: 'Stopped - the AI provider refused a request', detail: 'The provider answered a request with a refusal. dazl did not retry it automatically, and it does not claim the request was free: it stays counted against your limits. Nothing was concluded about whether leads exist. A new scan runs paid steps again and may be charged again.', next: { text: 'Start a new scan', href: NEW_SCAN } }
       }

@@ -2,8 +2,8 @@
 // the same one a crashed scan uses: lib/scan/crash.ts). Before this, only a crash reached it: a scan the provider rate
 // limited, whose key was rejected, that timed out or whose spend could not be accounted for ended quietly.
 //
-// What the event carries, and nothing else: the failure code, the scan job id, the attempt number and the provider
-// error class (a fixed word). Never the request, the query, an email, a company, lead data, the tenant id or a
+// What the event carries, and nothing else: the failure code, the scan job id, the attempt number, the provider
+// error class (a fixed word) and, when the provider answered, its HTTP status and error type (a fixed word). Never the request, the query, an email, a company, lead data, the tenant id or a
 // provider's message. A job error that is not a known code (the runner stores a provider message for a scan whose
 // retries ran out) is reported as 'unlisted': the text is never sent.
 //
@@ -61,6 +61,7 @@
 // process.
 import { captureError } from '../ops/errors.ts'
 import { ProviderError } from '../llm/provider.ts'
+import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 
 export const FAULT_SCAN_ENDINGS: ReadonlySet<string> = new Set([
   'provider_rate_limited', 'provider_rejected', 'key_rejected', 'key_unreadable', 'scan_timeout', 'timeout', 'accounting_failed',
@@ -74,7 +75,10 @@ export const EXPECTED_SCAN_ENDINGS: ReadonlySet<string> = new Set([
 ])
 
 export type ProviderErrorClass = 'auth' | 'rate_limited' | 'rejected' | 'uncertain' | 'not_charged' | 'none'
-export interface ScanFailureEvent { code: string; job: string; attempt: number; provider_error: ProviderErrorClass }
+// provider_status / provider_error_type (GetFoolish/dazl-qa#48): the HTTP status the provider answered with and its error type word, when
+// the error that ended the scan carries them (lib/llm/provider-refusal.ts). The 2026-12-08 failures could not be told apart from the log:
+// it said only 'uncertain'. Absent when the provider gave no answer (a timeout, a dropped connection) or no provider error ended the scan.
+export interface ScanFailureEvent { code: string; job: string; attempt: number; provider_error: ProviderErrorClass; provider_status?: number; provider_error_type?: string }
 
 // The class of the provider error behind the ending: read from the error that ended the scan when it is a provider
 // error, else from the code (many stages turn the provider's answer into a later refusal, so the code is what is left).
@@ -101,7 +105,7 @@ export class ScanFailedError extends Error {
 // The real reporter. `where` is cut to a length the reporter's scrub leaves alone (it replaces any run of 32 or more
 // word characters); the exact code is in the record's `scan` field.
 const send = (e: ScanFailureEvent): void => {
-  captureError(new ScanFailedError(e), { source: 'worker', where: `scan-failed:${e.code.slice(0, 31)}`, ref: e.job, scan: { code: e.code, attempt: e.attempt, provider_error: e.provider_error } })
+  captureError(new ScanFailedError(e), { source: 'worker', where: `scan-failed:${e.code.slice(0, 31)}`, ref: e.job, scan: { code: e.code, attempt: e.attempt, provider_error: e.provider_error, ...(e.provider_status !== undefined ? { provider_status: e.provider_status } : {}), ...(e.provider_error_type !== undefined ? { provider_error_type: e.provider_error_type } : {}) } })
 }
 let reporter: (e: ScanFailureEvent) => void = send
 // Tests replace the reporter; returns a restore function.
@@ -128,7 +132,9 @@ export function reportScanFailure(job: { id: string; attempts: number }, error: 
     if (reported.size > MAX_REMEMBERED) reported.delete(reported.values().next().value!)
     const code = FAULT_SCAN_ENDINGS.has(error) ? error : 'unlisted'
     sent++
-    reporter({ code, job: job.id, attempt: job.attempts, provider_error: providerErrorClass(code, cause) })
+    const answer = classifyProviderFailure(cause)
+    reporter({ code, job: job.id, attempt: job.attempts, provider_error: providerErrorClass(code, cause),
+      ...(answer.status !== null ? { provider_status: answer.status } : {}), ...(answer.errorType !== null ? { provider_error_type: answer.errorType } : {}) })
     return true
   } catch { return true }
 }

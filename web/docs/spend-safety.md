@@ -108,6 +108,18 @@ paths keep the guards above.
 3. **Settle once**, after the call, to the vendor-reported cost (`settled`); a replay changes nothing. A failed call, or
    one with no usable cost, keeps its full worst case (`kept`). A crash between reserve and settle leaves `reserved` at the
    worst case, which every later attempt of the scan still counts: never released.
+   One exception, by proof (GetFoolish/dazl-qa#48, `lib/llm/provider-refusal.ts`): a model request the provider **refused before
+   running anything** settles at USD 0. Proof is all of: an HTTP status (the provider answered instead of opening a
+   response), the provider's own error envelope with its request id in header and body, and a documented refusal status
+   and type as a pair (400 `invalid_request_error` or `billing_error`, which is how "credit balance is too low" arrives;
+   401 `authentication_error`; 402 `billing_error`; 403 `permission_error`; 404 `not_found_error`; 413
+   `request_too_large`; 422 `invalid_request_error`; 429 under the existing rate-limit rule). In the discovery step it
+   also needs that no other request of the search was accepted or left unanswered. A 5xx, a timeout, a dropped
+   connection, an error after the stream opened, a bare status with no envelope and a refusal after an accepted request
+   all keep the rule above. The same function decides at every model settle site (the discovery search and its
+   people and evidence steps, the direct web search, model completions) and gives the failure log its status and
+   error type. Searches held before this rule existed are released by `scripts/correct-refused-calls.mts`
+   (`lib/ops/refused-call-correction.ts`: the rule, a dry run by default, the operator's evidence, a saved record).
 4. **The cap**: `DAZL_SCAN_CAP_CAD` (default and hard ceiling 5; higher values are clamped) over
    `DAZL_SCAN_CAP_FX_CAD_PER_USD` (default and floor 1.50 CAD per USD; lower values are clamped), so USD 3.3333 at most;
    the column's CHECK holds the same bound. The scan's own `run_budget.max_usd` only lowers it, and the first cap a scan

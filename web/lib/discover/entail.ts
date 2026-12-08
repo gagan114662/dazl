@@ -1,5 +1,6 @@
 // One yes/no question to Claude's small model about a claim's cited on-page proof.
 import Anthropic from '@anthropic-ai/sdk'
+import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import type { AskSignal, SignalAnswer } from './check.ts'
 import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
 
@@ -52,7 +53,7 @@ export function signalJudge(deps: { apiKey: string; fetch?: typeof fetch; signal
     if (!conditions.length || !saysYes(reply)) return saysYes(reply)
     const states = conditionStates(reply, conditions.length)
     return { yes: true, contradicted: conditions.filter((_, i) => states[i] === 'contradicted'), unconfirmed: conditions.filter((_, i) => states[i] === 'not_shown') } satisfies SignalAnswer
-    } catch (e) { usage.accountingUncertain = true; throw e }
+    } catch (e) { if (classifyProviderFailure(e).ran !== 'no') usage.accountingUncertain = true; throw e }   // GetFoolish/dazl-qa#48: one request, refused before it ran: nothing unaccounted
   }
   return { ask, usage }
 }

@@ -1,0 +1,23 @@
+// GetFoolish/dazl-qa#48: the searches of the last weeks that ended without finishing, for Home (app/app/home-results.tsx). The public
+// home page sends a person whose search failed to "previous activity", which is Home: it must show that search and why it stopped.
+// Pure, and safe in the browser: it reads the rows GET /api/scan/jobs already returns (lib/scan/history-jobs.ts) and phrases each one
+// with the same rule Past scans uses (scan-outcome.ts), so the two pages cannot disagree.
+import { outcomeOwnCopy, scanOutcome, type ScanRecord } from './scan-outcome.ts'
+
+export interface UnfinishedRun { id: string; at: number; text: string; href: string; retry: boolean }
+
+const JOB_ID = /^[0-9a-f]{24}$/
+export function unfinishedRuns(jobs: unknown, sinceS: number, max = 3): UnfinishedRun[] {
+  const out: UnfinishedRun[] = []
+  for (const j of Array.isArray(jobs) ? jobs : []) {
+    if (!j || typeof j !== 'object') continue
+    const r = j as Partial<ScanRecord> & { created_at?: unknown }
+    // a search the person stopped themselves is not a failure to report back to them
+    if (r.status !== 'failed' || r.error === 'cancelled' || typeof r.id !== 'string' || !JOB_ID.test(r.id)) continue
+    const at = typeof r.created_at === 'number' && Number.isFinite(r.created_at) ? r.created_at : null
+    if (at === null || at < sinceS) continue
+    const o = scanOutcome(r as ScanRecord)
+    out.push({ id: r.id, at, text: outcomeOwnCopy(o) ?? o.label, href: `/app/leads?job_id=${r.id}`, retry: o.service_unavailable === true })
+  }
+  return out.sort((a, b) => b.at - a.at).slice(0, Math.max(0, max))
+}

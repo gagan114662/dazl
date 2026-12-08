@@ -1,5 +1,6 @@
 import { LLM_TIMEOUT_MS } from './provider.ts'
 import { reserveNativeScanSearches } from '../discover/search-budget.ts'
+import { classifyProviderAnswer } from './provider-refusal.ts'
 import { CLAUDE_SEARCH_MODEL, claudeSearchMaxUses, CLAUDE_SEARCH_MAX_OUTPUT, USD_PER_SEARCH, MICROS, ClaudeSearchError, claudeSearchEstimate, type ClaudeSearchEstimate, type ClaudeSearchUsageDiagnostic, type ClaudeUsageSnapshot } from './claude-web-search-estimate.ts'
 export { CLAUDE_SEARCH_MODEL, CLAUDE_SEARCH_MAX_USES, CLAUDE_SEARCH_MAX_OUTPUT, CLAUDE_SEARCH_ASSUMED_INPUT_PER_SEARCH, CLAUDE_COMPANY_FIRST_ASSUMED_INPUT_PER_SEARCH, CLAUDE_COMPANY_FIRST_MAX_CALLS, CLAUDE_COMPANY_FIRST_MAX_USES, COMPANY_FIRST_MAX_PUBLISHER_READS, claudeSearchMaxUses, ClaudeSearchError, claudeSearchEstimate, type ClaudeSearchEstimate, type ClaudeSearchFailure } from './claude-web-search-estimate.ts'
 
@@ -108,7 +109,8 @@ export function parseClaudeSearchUsage(response: unknown): ClaudeSearchUsage | n
 export interface ClaudeSearchHold {
   settle(actualUsd: number, usage: ClaudeSearchUsage): Promise<void> | void
   uncertain(): Promise<void> | void
-  rejected(status: number): Promise<void> | void
+  // ranNothing: the answer proved the request did not run (lib/llm/provider-refusal.ts); the reservation is given back
+  rejected(status: number, ranNothing?: boolean): Promise<void> | void
 }
 // The pinned direct-search tool's six documented error codes. Unknown provider bytes never escape.
 function resultErrorCode(value: unknown) {
@@ -292,9 +294,22 @@ export async function runClaudeWebSearch(
   alive()
   // a non-OK answer's error body is read under the same 20 s stall window (Qodo on #1526): headers without a finished body
   // never wait for the 150 s cap
+  // GetFoolish/dazl-qa#48: an answer that is the provider's own refusal of the request (lib/llm/provider-refusal.ts: its error envelope,
+  // request id and a documented refusal status + type, e.g. 400 "credit balance is too low", 402, 404, 413) ran nothing: the
+  // reservation is given back, as for a proven 429 below. An unreadable or unlisted answer is not that and is handled as before.
+  if (!r.ok && r.status !== 429) {
+    let refused = false
+    try { refused = classifyProviderAnswer(r.status, await r.json(), r.headers.get('request-id')).ran === 'no' } catch { /* unreadable: not proven */ }
+    if (refused) {
+      clearTimeout(stallTimer)
+      await searches?.settle(0)
+      await hold.rejected(r.status, true)
+      throw new ClaudeSearchError(r.status === 401 || r.status === 403 ? 'key_rejected' : 'provider_refused')
+    }
+  }
   if (r.status === 401 || r.status === 403) {
     clearTimeout(stallTimer)
-    // Authentication/permission refusal is known, but that does not mean the vendor billed zero.
+    // Authentication/permission refusal is known, but without the provider's own envelope that does not mean the vendor billed zero.
     await hold.rejected(r.status)
     throw new ClaudeSearchError('key_rejected')
   }

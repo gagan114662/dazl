@@ -3,6 +3,7 @@
 // own people. It runs on the small model, in parallel, and only fills fields that are empty. It never changes the signal,
 // its date or its proof, and never replaces a person the first pass already found.
 import Anthropic from '@anthropic-ai/sdk'
+import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import { isGenericInbox, nameBound } from '../outreach/generic-inbox.ts'
 import { isPersonName } from '../people/job-title-name.ts'
 import { configuredSearchAllowance, createSearchBudget, type SearchBudget } from './search-budget.ts'
@@ -269,7 +270,7 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
 // Fills the empty person and website fields of the leads that need it. A lead whose call fails is returned unchanged.
 export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string | null; maxLeads?: number }, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget; retry?: ProviderRetryOptions }, concurrency = 4): Promise<{ leads: DiscoveredLead[]; usage: DiscoverUsage; seen: SeenPage[]; enriched: number; accountingUncertain?: boolean }> {
   if (ENRICH_MODEL !== 'claude-haiku-5-5') throw new Error('Enrichment requires the supported small-model cost policy')
-  let next = 0, enriched = 0, accountingUncertain = false
+  let next = 0, enriched = 0, accountingUncertain = false, refused = false
   // GetFoolish/dazl-qa#36: a rate-limit 429 the provider did not process is waited out and sent again (lib/llm/provider-retry.ts). Nothing is
   // sent again once another lookup's accounting became uncertain: unknown spending stops further paid work.
   const client = new Anthropic({ apiKey: deps.apiKey, fetch: retryingProviderFetch(deps.fetch, { ...deps.retry, mayRetry: () => !accountingUncertain && (deps.retry?.mayRetry?.() ?? true) }), maxRetries: 0 })
@@ -280,13 +281,18 @@ export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string |
   const todo = leads.map((l, i) => ({ l, i })).filter(x => needsEnrichment(x.l)).slice(0, o.maxLeads ?? 12)
   await Promise.all(Array.from({ length: Math.min(concurrency, todo.length) }, async () => {
     for (let k = next++; k < todo.length; k = next++) {
-      if (accountingUncertain) break
+      if (accountingUncertain || refused) break
       const { l, i } = todo[k]
       try {
         const merged = mergeEnriched(l, await enrichOne(client, l, o.offer ?? null, seen, usage, searchBudget, () => !accountingUncertain, deps.signal))
         if (merged.person !== l.person || merged.domain !== l.domain || merged.linkedin_url !== l.linkedin_url || merged.email !== l.email) enriched++
         out[i] = merged
-      } catch { accountingUncertain = true }
+      } catch (e) {
+        // GetFoolish/dazl-qa#48: a lookup the provider refused before running anything (lib/llm/provider-refusal.ts) cost nothing, and
+        // every answered turn before it is already in `usage`. The lead stays as it was and no further lookup is sent.
+        if (classifyProviderFailure(e).ran === 'no') refused = true
+        else accountingUncertain = true
+      }
     }
   }))
   return { leads: out, usage: { ...usage, usd: usdOf(usage) }, seen: [...seen.values()], enriched, accountingUncertain }

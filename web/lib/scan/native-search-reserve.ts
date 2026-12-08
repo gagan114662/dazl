@@ -68,11 +68,13 @@ export async function reserveNativeSearch(guards: SpendGuard[], usd: number, che
         await settleAll(g, actualUsd - usd, actualUsd, held)
       })
     },
-    async rejected(status: number) {
+    // ranNothing (GetFoolish/dazl-qa#48): the caller holds the proof that the provider refused the request before running anything
+    // (lib/llm/provider-refusal.ts classifyProviderAnswer said 'no', and no other request of the search was accepted or unanswered).
+    async rejected(status: number, ranNothing = false) {
       return once(async () => {
-        // Only the provider's authenticated, pre-generation rate-limit envelope takes the zero-usage path.
-        // Other known refusals keep the estimate without blocking a later independent attempt.
-        const actual = status === 429 ? 0 : null
+        // Only an answer proven to have run nothing takes the zero-usage path: the provider's authenticated, pre-generation
+        // rate-limit envelope, or a refusal the caller proved. Other refusals keep the estimate without blocking a later independent attempt.
+        const actual = status === 429 || ranNothing ? 0 : null
         await transport.settle(actual)
         if (spendAttemptUncertain()) throw new SpendAccountingFailed(new Error('native search rejection settlement unavailable'))
         transport.rejected(status)
