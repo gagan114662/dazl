@@ -91,10 +91,10 @@ export const SERVICE_UNAVAILABLE_COPY = 'The search service is temporarily unava
 // The same refusal where trying again in a few minutes can never work, so the words say what to change instead:
 // the provider will never accept the request as written (too large, not found, malformed) ...
 const REQUEST_REFUSED: ScanOutcome = { kind: 'stopped', refusal: 'request', label: 'We could not run this search as written', detail: 'We could not run this search as written. Nothing was used from your allowance. Shorten or change the description and try again.', next: { text: 'Change the search', href: NEW_SCAN } }
-// ... or the workspace's own saved key was refused, or the account behind it is out of credit: they change it in Settings.
-const OWN_KEY_REFUSED = (credit: boolean): ScanOutcome => ({ kind: 'failed', refusal: 'own_key', label: credit ? 'Your Claude key\'s account is out of credit' : 'Your saved Claude key was refused',
-  detail: credit ? 'The account behind your saved Claude key is out of credit, so this search did not run. Add credit to that account or change the key in Settings, then search again.' : 'Your saved Claude key was refused, so this search did not run. Update the key in Settings, then search again.',
-  next: { text: 'Update your key in Settings', href: '/app/settings' } })
+// ... or the workspace's own AI account refused it or is out of credit: they change it in Settings. (No key wording: #1933.)
+const OWN_KEY_REFUSED = (credit: boolean): ScanOutcome => ({ kind: 'failed', refusal: 'own_key', label: credit ? 'The connected AI account is out of credit' : 'The connected AI account refused this search',
+  detail: credit ? 'The AI account connected to this workspace is out of credit, so this search did not run. Add credit to that account or change it in Settings, then search again.' : 'The AI account connected to this workspace refused this search, so it did not run. Check the connection in Settings, then search again.',
+  next: { text: 'Open Settings', href: '/app/settings' } })
 const SERVICE_REFUSED: ScanOutcome = { kind: 'stopped', service_unavailable: true, refusal: 'service', label: SERVICE_UNAVAILABLE_LABEL, detail: SERVICE_UNAVAILABLE_COPY, next: { text: 'Try again', href: NEW_SCAN } }
 // A job known to be a free search (dazl's key) never gets the own-key words, whatever was recorded.
 const refusedOutcome = (j: ScanRecord): ScanOutcome => j.provider_refusal === 'request' ? REQUEST_REFUSED

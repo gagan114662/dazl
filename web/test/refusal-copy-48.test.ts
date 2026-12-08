@@ -39,10 +39,10 @@ test('#48 review: service trouble, the customer\'s own key and a request that ca
   assert.equal(scanOutcome(refused({ provider_refusal: 'request' })).detail, request.detail, 'the same on the workspace\'s own key')
 
   const key = scanOutcome(refused({ provider_refusal: 'own_key' })), credit = scanOutcome(refused({ provider_refusal: 'own_key_credit' }))
-  assert.equal(key.detail, 'Your saved Claude key was refused, so this search did not run. Update the key in Settings, then search again.')
-  assert.equal(credit.detail, 'The account behind your saved Claude key is out of credit, so this search did not run. Add credit to that account or change the key in Settings, then search again.')
+  assert.equal(key.detail, 'The AI account connected to this workspace refused this search, so it did not run. Check the connection in Settings, then search again.')
+  assert.equal(credit.detail, 'The AI account connected to this workspace is out of credit, so this search did not run. Add credit to that account or change it in Settings, then search again.')
   for (const o of [key, credit]) {
-    assert.deepEqual(o.next, { text: 'Update your key in Settings', href: '/app/settings' })
+    assert.deepEqual(o.next, { text: 'Open Settings', href: '/app/settings' })
     assert.equal(o.refusal, 'own_key')
     assert.doesNotMatch(o.detail!, /temporarily unavailable|few minutes/)
   }

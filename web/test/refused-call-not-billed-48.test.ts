@@ -167,7 +167,7 @@ test('#48 a search on the workspace\'s own key that the provider refused settles
       const db = sqliteDb(raw), shown = (await readScanStatus(db, 'T', id))?.outcome as { detail?: string; next: { href: string } | null; refusal?: string }
       const listed = scanOutcome((await historyJobs(db, 'T')).find(row => row.id === id) as never)
       if (error === 'provider_rejected') {
-        assert.equal(shown.detail, 'The account behind your saved Claude key is out of credit, so this search did not run. Add credit to that account or change the key in Settings, then search again.')
+        assert.equal(shown.detail, 'The AI account connected to this workspace is out of credit, so this search did not run. Add credit to that account or change it in Settings, then search again.')
         assert.deepEqual([shown.next?.href, shown.refusal, listed.detail], ['/app/settings', 'own_key', shown.detail])
       } else assert.equal(shown.refusal, undefined)
     } finally { raw.close(); delete process.env.DAZL_MASTER_KEY }
