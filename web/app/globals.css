@@ -1,10 +1,10 @@
 @import "tailwindcss";
 @import "./design-tokens.css";
 
-/* The home page's two typefaces, self-hosted (public/fonts; origin and licence in public/fonts/LICENSE.txt). Same
+/* The home page's two typefaces, self-hosted (public/fonts, each beside its licence; the short hash in a file name is the start of its sha256, so a changed file gets a new address and next.config.ts can cache /fonts/ for a year). Same
    family names, weight ranges and font-display as the home page's @font-face rules (dazl-next workspace_style.py). */
-@font-face { font-family: "Dazl Serif"; src: url("/fonts/dazl-serif.woff2") format("woff2"); font-weight: 200 800; font-style: normal; font-display: swap; }
-@font-face { font-family: "Dazl Sans"; src: url("/fonts/dazl-sans.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Dazl Serif"; src: url("/fonts/dazl-serif.62981321.woff2") format("woff2"); font-weight: 200 800; font-style: normal; font-display: swap; }
+@font-face { font-family: "Dazl Sans"; src: url("/fonts/dazl-sans.3100e775.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
 
 /* Readability on the cream canvas: Tailwind's stock gray-300 (#d1d5db) and gray-400 (#9ca3af) fail WCAG AA at 12px.
    Remap the scale steps this app actually uses to the home page's muted text colour (6.7:1 on the canvas, 6.8:1 on
@@ -61,9 +61,9 @@ h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
 }
 /* #1649: a form's submit button in sentence case, like the heading and links beside it. */
 .btn-plain { font-family: inherit; letter-spacing: inherit; text-transform: none; font-size: .875rem; }
-.btn-primary { background: var(--color-dazl-ink); color: #fff; border-color: var(--color-dazl-ink); }
+.btn-primary { background: var(--color-dazl-ink); color: var(--color-dazl-surface); border-color: var(--color-dazl-ink); }
 .btn-primary:hover { background: var(--color-dazl-ink-hover); border-color: var(--color-dazl-ink-hover); }
-.btn-accent { background: var(--color-dazl-ink); color: #fff; border-color: var(--color-dazl-ink); }
+.btn-accent { background: var(--color-dazl-ink); color: var(--color-dazl-surface); border-color: var(--color-dazl-ink); }
 .btn-accent:hover { background: var(--color-dazl-ink-hover); border-color: var(--color-dazl-ink-hover); }
 .btn-ghost { background: transparent; color: var(--color-dazl-ink); border-color: var(--color-dazl-ink); }
 .btn-ghost:hover { background: var(--color-dazl-wash); }
@@ -76,7 +76,7 @@ h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
 /* illustration stage: blue gradient card */
 .stage { background: var(--color-dazl-notice); border: 1px solid var(--line); border-radius: var(--radius-dazl-notice); }
 .tab { font-size: .72rem; padding: .35rem .8rem; border-radius: var(--radius-dazl-control); color: var(--color-dazl-muted); }
-.tab[data-on="true"] { background: var(--color-dazl-ink); color: #fff; }
+.tab[data-on="true"] { background: var(--color-dazl-ink); color: var(--color-dazl-surface); }
 .badge-review { border-style: dashed; color: var(--color-dazl-muted); border-color: var(--color-dazl-muted); }
 
 /* ---------------------------------------------------------------------------------------------------------------
@@ -116,7 +116,7 @@ h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
   font-family: inherit; text-transform: none; letter-spacing: inherit; font-weight: 700; font-size: .9rem;
   padding: .6rem 1.15rem; border-radius: var(--radius-dazl-control); line-height: 1.25; border: 0;
 }
-.app-ui .btn-primary, .app-ui .btn-accent { background: var(--ink); color: #fff; }
+.app-ui .btn-primary, .app-ui .btn-accent { background: var(--ink); color: var(--color-dazl-surface); }
 .app-ui .btn-primary:hover, .app-ui .btn-accent:hover { background: var(--color-dazl-ink-hover); }
 /* the home page's outlined button; the line is an inset shadow, so the button keeps its size */
 .app-ui .btn-ghost { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
@@ -131,7 +131,7 @@ h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
 .ask:focus-within { border-color: var(--ink); box-shadow: 0 0 0 3px var(--color-dazl-accent), 0 10px 30px -18px rgba(34,29,26,.35); }
 .ask textarea { display: block; width: 100%; background: transparent; border: 0; outline: 0; resize: none; padding: 1.05rem 4.25rem 1.05rem 1.25rem; font-size: 1.05rem; line-height: 1.5; color: var(--ink); }
 .ask textarea::placeholder { color: var(--ink-3); }
-.app-ui .ask .send { padding: 0; position: absolute; right: .7rem; bottom: .6rem; width: 2.75rem; height: 2.75rem; /* #672: 44px touch target */ border-radius: 0; isolation: isolate; background: transparent; color: #fff; display: inline-flex; align-items: center; justify-content: center; transition: opacity .15s; }
+.app-ui .ask .send { padding: 0; position: absolute; right: .7rem; bottom: .6rem; width: 2.75rem; height: 2.75rem; /* #672: 44px touch target */ border-radius: 0; isolation: isolate; background: transparent; color: var(--color-dazl-surface); display: inline-flex; align-items: center; justify-content: center; transition: opacity .15s; }
 /* #672: the hit box is a full 44px SQUARE (a border-radius clips hit-testing, so the textarea under a round button's
    corner answered a probe at its corner and read as occluding it); the visible circle is drawn by ::before. */
 .app-ui .ask .send::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 999px; background: var(--ink); transition: background .15s; }
@@ -153,15 +153,15 @@ h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
 .pill-peach { background: #f3eeea; color: var(--ink-3); }
 .pill-pink { background: var(--pink-bg); color: #a3173f; }
 .pill-lav { background: var(--lav-bg); color: var(--color-dazl-accent); }
-.pill-plain { background: #fff; border: 1px solid var(--line-2); font-weight: 500; }
-.chip { display: inline-flex; align-items: center; gap: .4rem; text-align: left; font-size: .85rem; padding: .5rem .85rem; border-radius: var(--radius-dazl-control); background: #fff; border: 1px solid var(--line); color: var(--ink); transition: border-color .15s, background .15s; }
+.pill-plain { background: var(--color-dazl-surface); border: 1px solid var(--line-2); font-weight: 500; }
+.chip { display: inline-flex; align-items: center; gap: .4rem; text-align: left; font-size: .85rem; padding: .5rem .85rem; border-radius: var(--radius-dazl-control); background: var(--color-dazl-surface); border: 1px solid var(--line); color: var(--ink); transition: border-color .15s, background .15s; }
 .chip:hover { border-color: var(--line-2); background: var(--color-dazl-notice); }
 .chip[aria-pressed="true"] { background: var(--soft); border-color: transparent; }
 
 /* Tabs (segmented). */
 .seg { display: inline-flex; gap: .25rem; padding: .25rem; border-radius: 12px; background: #f1ebe5; }
 .seg button { min-height: 2.75rem; min-width: 2.75rem; font-size: .82rem; font-weight: 600; padding: .4rem .9rem; border-radius: 9px; color: var(--ink-2); }
-.seg button[aria-selected="true"] { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(34,29,26,.12); }
+.seg button[aria-selected="true"] { background: var(--color-dazl-surface); color: var(--ink); box-shadow: 0 1px 2px rgba(34,29,26,.12); }
 
 /* (i) info tooltips: caveats live here. Opens on hover, keyboard focus or click. */
 .infotip { position: relative; display: inline-flex; vertical-align: middle; }
@@ -172,11 +172,11 @@ h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
 /* #672: at 390px the 44px button reserves its own line space so it never overlaps a control above or below; from 1024px
    the vertical margins are pulled in so the (i) does not make its line taller. */
 @media (min-width: 1024px) { .infotip > button { margin: -.825rem 0; } }
-.infotip > button::before { content: ""; position: absolute; inset: .825rem; z-index: -1; border-radius: 999px; border: 1px solid var(--line-2); background: #fff; }
+.infotip > button::before { content: ""; position: absolute; inset: .825rem; z-index: -1; border-radius: 999px; border: 1px solid var(--line-2); background: var(--color-dazl-surface); }
 .infotip > button:hover, .infotip > button:focus-visible { color: var(--ink); outline: none; }
 .infotip > button:hover::before, .infotip > button:focus-visible::before { border-color: var(--ink); }
-.infotip > [role="tooltip"] { display: none; position: absolute; z-index: 40; left: 50%; top: calc(100% + .45rem); transform: translateX(-50%); width: min(22rem, 80vw); background: var(--ink); color: #fff; font-size: .78rem; font-weight: 400; font-style: normal; line-height: 1.45; text-align: left; padding: .7rem .85rem; border-radius: var(--radius-dazl-card); box-shadow: 0 12px 28px -8px rgba(34,29,26,.45); white-space: normal; letter-spacing: 0; text-transform: none; }
-.infotip > [role="tooltip"] a { color: #fff; text-decoration: underline; }
+.infotip > [role="tooltip"] { display: none; position: absolute; z-index: 40; left: 50%; top: calc(100% + .45rem); transform: translateX(-50%); width: min(22rem, 80vw); background: var(--ink); color: var(--color-dazl-surface); font-size: .78rem; font-weight: 400; font-style: normal; line-height: 1.45; text-align: left; padding: .7rem .85rem; border-radius: var(--radius-dazl-card); box-shadow: 0 12px 28px -8px rgba(34,29,26,.45); white-space: normal; letter-spacing: 0; text-transform: none; }
+.infotip > [role="tooltip"] a { color: var(--color-dazl-surface); text-decoration: underline; }
 .infotip[data-open="true"] > [role="tooltip"], .infotip:hover > [role="tooltip"], .infotip:focus-within > [role="tooltip"] { display: block; }
 
 /* Drawer-style disclosure ("Settings for this play"). */
@@ -208,7 +208,7 @@ h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
 .lp { overflow-x: clip; }
 .lp-h1 { font-size: clamp(2.6rem, 7vw, 4.5rem); font-weight: 700; line-height: 1.02; letter-spacing: -0.04em; color: var(--ink); }
 .lp-h2 { font-size: clamp(1.8rem, 4vw, 2.5rem); font-weight: 700; letter-spacing: -0.03em; }
-.lp-card { background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 1px 2px rgba(44,0,42,.04), 0 12px 32px -22px rgba(44,0,42,.22); }
+.lp-card { background: var(--color-dazl-surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 1px 2px rgba(44,0,42,.04), 0 12px 32px -22px rgba(44,0,42,.22); }
 .lp-url { font-size: 1.05rem; padding: .7rem .95rem; border: 1px solid var(--line-2); border-radius: 10px; min-height: 2.9rem; display: flex; align-items: center; }
 .lp-caret { display: inline-block; width: 2px; height: 1.15em; margin-left: 2px; background: var(--ink); animation: lp-blink 1s steps(1) infinite; }
 @keyframes lp-blink { 50% { opacity: 0; } }
@@ -234,12 +234,12 @@ h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
 @media (max-width: 639px) { .rc-item { flex-wrap: wrap; } .rc-item > div { flex: 1 1 calc(100% - 2.75rem); } }
 .rc-dot { width: 1.75rem; height: 1.75rem; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: .78rem; font-weight: 700; flex-shrink: 0; background: #f3eeea; color: var(--ink-3); }
 .rc-dot-done { background: var(--mint-bg); color: #17694a; }
-.rc-dot-next { background: var(--ink); color: #fff; }
+.rc-dot-next { background: var(--ink); color: var(--color-dazl-surface); }
 .lp-quote { font-size: .92rem; line-height: 1.45; color: var(--ink); border-left: 2px solid var(--mint); padding-left: .65rem; }
 
 /* #534: skip link - visually hidden until keyboard focus. */
-.skip-link { position: absolute; left: -9999px; top: 0; z-index: 100; background: var(--color-dazl-ink); color: #fff; padding: .75rem 1.25rem; border-radius: 0 0 6px 0; font-size: .875rem; }
-.skip-link:focus-visible { left: 0; outline: 2px solid #fff; outline-offset: 2px; }
+.skip-link { position: absolute; left: -9999px; top: 0; z-index: 100; background: var(--color-dazl-ink); color: var(--color-dazl-surface); padding: .75rem 1.25rem; border-radius: 0 0 6px 0; font-size: .875rem; }
+.skip-link:focus-visible { left: 0; outline: 2px solid var(--color-dazl-surface); outline-offset: 2px; }
 /* #673: the skip link's target shows where focus landed (inset, so the scrolling pane does not clip it). */
 #main:focus-visible { outline: 3px solid var(--color-dazl-accent); outline-offset: -3px; }
 /* #534: marketing nav links meet the 44px touch target. */

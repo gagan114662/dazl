@@ -61,4 +61,6 @@ test('qa#46: the focus ring and the borders that mark a control meet 3:1 against
   assert.ok(pair('accent', 'canvas') >= 3, 'focus ring on the canvas')
   assert.ok(pair('accent', 'surface') >= 3, 'focus ring on a card')
   assert.ok(pair('ink', 'canvas') >= 3, 'outlined button border')
+  assert.ok(pair('line-strong', 'canvas') >= 3, 'field border against the field (canvas) and the page')
+  assert.ok(pair('line-strong', 'surface') >= 3, 'field border against a card')
 })

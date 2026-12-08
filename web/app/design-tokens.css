@@ -5,10 +5,13 @@
  *   - colours, radii, focus ring, font stacks: dazl-next/workspace_style.py (the STYLE string served as /workspace.css;
  *     the two :root rules, .button, .card, .field input, .status-card, :focus-visible)
  *   - the two font files: dazl-next/workspace_fonts.py (SERIF_FONT, SANS_FONT), copied byte for byte to
- *     public/fonts/dazl-serif.woff2 and public/fonts/dazl-sans.woff2 (licence: public/fonts/LICENSE.txt)
- * Copied at dazl-next 4699049 (2026-12-08). test/one-look-tokens-qa46.test.ts fails when a value here differs from the
- * pinned home-page values, and, when the dazl-next checkout is beside this one, when the home page itself has moved.
- * Change the home page first, then this file and the pinned copy in that test, in one pull request.
+ *     public/fonts/dazl-serif.62981321.woff2 (Newsreader; licence public/fonts/Newsreader-OFL.txt) and
+ *     public/fonts/dazl-sans.3100e775.woff2 (Inter; licence public/fonts/Inter-LICENSE.txt)
+ * Copied at dazl-next 4699049 (2026-12-08); that commit's stylesheet is kept whole in
+ * test/fixtures/home-page-workspace-4699049.css. test/one-look-tokens-qa46.test.ts reads the values out of that copy
+ * and fails when one here differs; when a dazl-next checkout is beside this one it also fails when the home page has
+ * moved away from the copy. Change the home page first, then this file and the copy, in one pull request.
+ * ONE STATED DIFFERENCE: --color-dazl-line-strong (see its comment). The test names it; any other difference fails.
  * Marketing sizes scale between 320px and 1240px. */
 @theme static {
   /* --- home page values (name on the home page in the comment) --- */
@@ -19,9 +22,12 @@
   --color-dazl-accent: #ad380c;        /* --accent: brand dot, links in cards, focus ring */
   --color-dazl-wash: #fbefe1;          /* --amber-wash: outlined button hover, selected rows */
   --color-dazl-dark: #201710;          /* --dark: announcement bar */
-  --color-dazl-surface: #ffffff;       /* .card background */
+  --color-dazl-surface: #ffffff;       /* .card background; text on the primary button */
   --color-dazl-ink-hover: #41332b;     /* .primary-button:hover */
-  --color-dazl-line-strong: #c2b6a8;   /* .field input border */
+  /* .field input border. NOT the home page's value (#c2b6a8, 1.9:1): a field's border is its only boundary, and WCAG
+     1.4.11 asks 3:1. Same hue, darker: 3.4:1 on the canvas, 3.5:1 on a card. Take the home page's value again once it
+     meets 3:1 (test/one-look-tokens-qa46.test.ts APP_DIFFERENCES). */
+  --color-dazl-line-strong: #92887e;
   --color-dazl-notice: #fcf7ee;        /* .status-card background */
   --color-dazl-notice-line: #e6d4bd;   /* .status-card border */
   --color-dazl-alert: #9b2c1d;         /* .field-note[data-over] */

@@ -44,7 +44,10 @@ const nextConfig: NextConfig = {
   async headers() {
     // staging (DAZL_ENV=staging, lib/staging.ts) is never indexed
     const staging = process.env.DAZL_ENV === 'staging' ? [{ key: 'X-Robots-Tag', value: 'noindex, nofollow' }] : []
-    return [{ source: '/:path*', headers: [...securityHeaders, ...staging] }]
+    // The self-hosted fonts (public/fonts) carry the start of their sha256 in the file name, so a changed font is a new
+    // address and a year's immutable cache is safe. Listed after the catch-all so this Cache-Control is the one sent.
+    const fonts = [{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }]
+    return [{ source: '/:path*', headers: [...securityHeaders, ...staging] }, { source: '/fonts/:file*', headers: fonts }]
   },
   turbopack: {
     rules: {

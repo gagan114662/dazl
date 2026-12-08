@@ -32,8 +32,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         {/* The two self-hosted faces every page paints first with (text, and the serif page heading). font-display: swap
             covers a slow fetch. crossOrigin is required for a font preload to be reused, even from the same origin. */}
-        <link rel="preload" href="/fonts/dazl-sans.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
-        <link rel="preload" href="/fonts/dazl-serif.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+        <link rel="preload" href="/fonts/dazl-sans.3100e775.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+        <link rel="preload" href="/fonts/dazl-serif.62981321.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
         {/* Runs before the page's chunks load; see lib/chunk-recovery.ts for the bounded reload policy. */}
         <script dangerouslySetInnerHTML={{ __html: chunkRecoveryScript(process.env.NEXT_PUBLIC_DAZL_BUILD || '') }} />
       </head>
