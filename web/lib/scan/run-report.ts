@@ -48,7 +48,7 @@ export interface ReportParts {
   source_skips?: { source: string; status: string; reason: string }[]
   // The Claude discovery lane's own account of its run (#1579, production job 1569fa9c: 0 leads and nothing saved to say why):
   // how it stopped, the budget it ran with, what it returned and the one sentence it gives when it found fewer leads than asked.
-  discover?: { stop: string; note: string | null; budget: 'full' | 'small' | 'smallest'; searches: number; source_urls?: number; requests: number; passes: number; returned: number; shown: number; usd: number | null; parse_counts?: ParseDropCounts; cut_short?: string[]; via?: 'lead_engine'; engine_refused?: number
+  discover?: { stop: string; note: string | null; budget: 'full' | 'small' | 'smallest'; searches: number; source_urls?: number; requests: number; passes: number; returned: number; shown: number; usd: number | null; parse_counts?: ParseDropCounts; cut_short?: string[]; conditions?: string[]; via?: 'lead_engine'; engine_refused?: number
     // GetFoolish/dazl-qa#16: the reason-age limit in force for the run, and how many leads lost their date as stale or kept it as uncertain.
     reason_dates?: { max_age_days: number; stale: number; date_uncertain: number } } | null
 }

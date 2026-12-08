@@ -10,6 +10,7 @@ import { atsPostingRef } from '../sources/ats-posting.ts'
 import { companyKey } from '../scan/evidence.ts'
 import { configuredSearchAllowance, createSearchBudget, searchAllowance } from './search-budget.ts'
 import { meterSignalJudge, signalJudge, type SignalJudge } from './entail.ts'
+import { requestConditions } from './conditions.ts'
 import { checkEmailSource, checkLeads, isShown, postingRecord, type CheckedLead } from './check.ts'
 import { dropUnseenProfile, enrichLeads, mergeEnriched, needsEnrichment } from './enrich.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
@@ -17,7 +18,7 @@ import { PROVIDER_RETRY_TOTAL_WAIT_MS } from '../llm/provider-retry.ts'
 
 export interface DiscoveryBudget { maxUsd: number; maxSearches?: number; maxFetches?: number; enrichLeads?: number; wantShown?: number }
 // pages: every URL the run's searches and page reads returned (the scan lane looks for LinkedIn posts among them).
-export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: number; searches: number; requests: number; passes: number; enriched: number; emailDropped: number; stop: string; model: string; note: string | null; accountingUncertain?: boolean; discoveryUncertain?: boolean; parse_counts?: ParseDropCounts; cut_short?: CutShort[] }
+export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: number; searches: number; requests: number; passes: number; enriched: number; emailDropped: number; stop: string; model: string; note: string | null; accountingUncertain?: boolean; discoveryUncertain?: boolean; parse_counts?: ParseDropCounts; cut_short?: CutShort[]; conditions?: string[] }
 // Each way a run ended before it had done what it set out to do, so a finished scan can say its result is partial and why
 // (lib/scan/progress.ts puts the words to these). A run that found what was asked for and ended on its own records none.
 //   second_pass_no_room / second_pass_refused: fewer leads shown than asked for, and the money left did not allow another search.
@@ -94,7 +95,7 @@ async function checkRunLeads(result: { leads: DiscoveredLead[]; seen: SeenPage[]
   const inputs = result.leads.map(lead => dropUnseenProfile(lead, result.seen))
   const checked = await checkLeads(inputs, result.seen, deps.fetch, 4, judge?.ask)
   const alternates = checked.flatMap((lead, index) => {
-    if (lead.proof === 'gone' || (isShown(lead) && lead.proof_read_by && lead.evidence_url === inputs[index].evidence_url)) return []
+    if (lead.proof === 'gone' || lead.contradicted_conditions?.length || (isShown(lead) && lead.proof_read_by && lead.evidence_url === inputs[index].evidence_url)) return []
     if (isShown(lead) && lead.date_source === 'page' && lead.date_on_page) return []
     const candidate = employerAlternate(inputs[index], result.seen)
     return candidate ? [{ index, candidate }] : []
@@ -146,10 +147,13 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   let parseCounts = first.parse_counts
   const rawJudge = deps.judge === undefined ? signalJudge(api) : deps.judge
   const remaining = () => budget.maxUsd - usage.usd - (rawJudge?.usage.usd ?? 0)
-  const judge = rawJudge && meterSignalJudge(rawJudge, remaining)
+  // GetFoolish/dazl-qa#15: the conditions the request states, read once by rule; each lead's one judge request answers them too.
+  const conditions = requestConditions(input.query, input.profile, input.profileCarried)
+  const judge = rawJudge && meterSignalJudge(rawJudge, remaining, conditions)
   let emailDropped = 0
   const check = async (result: { leads: DiscoveredLead[]; seen: SeenPage[] }) => {
-    const checked = await checkRunLeads(result, deps, judge)
+    // A lead nobody judged on the conditions (no judge, an unread page, a judge that answers only yes or no) has shown none of them.
+    const checked = (await checkRunLeads(result, deps, judge)).map(lead => !conditions.length || lead.unconfirmed_conditions || lead.contradicted_conditions?.length ? lead : { ...lead, unconfirmed_conditions: conditions })
     emailDropped += checked.filter((lead, index) => result.leads[index].email && !lead.email).length
     return checked
   }
@@ -196,7 +200,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   // the launch budget returned 10 of 39 leads that way with no people pass at all (staging benchmark, `171d9102`). The pass takes
   // the first `enrichLeads` of this list, so shown leads never lose their place. A lead whose proof page is gone gets no call.
   let enriched = 0
-  const wants = (l: CheckedLead) => l.proof !== 'gone' && needsEnrichment(l)
+  const wants = (l: CheckedLead) => l.proof !== 'gone' && !l.contradicted_conditions?.length && needsEnrichment(l)
   const todo = [...leads.filter(l => isShown(l) && wants(l)), ...leads.filter(l => !isShown(l) && wants(l))]
   // Review of PR #1690: the pass was only checked once against the run's ceiling, before it started, so a run that had spent nearly
   // all of it could still start a full pass and settle past its reservation (now more likely, with leads in review included). The
@@ -239,6 +243,6 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
     accountingUncertain ||= judge.usage.accountingUncertain === true
   }
   if (capped && leads.filter(isShown).length < want) cutShort.add('search_cap_short')
-  return { pages, leads, ...(cutShort.size ? { cut_short: CUT_SHORT.filter(c => cutShort.has(c)) } : {}), ...(parseCounts ? { parse_counts: parseCounts } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes, enriched, emailDropped, stop: accountingUncertain ? 'accounting_uncertain' : stop, model, ...(discoveryUncertain ? { discoveryUncertain: true } : {}),
+  return { pages, leads, ...(conditions.length ? { conditions } : {}), ...(cutShort.size ? { cut_short: CUT_SHORT.filter(c => cutShort.has(c)) } : {}), ...(parseCounts ? { parse_counts: parseCounts } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes, enriched, emailDropped, stop: accountingUncertain ? 'accounting_uncertain' : stop, model, ...(discoveryUncertain ? { discoveryUncertain: true } : {}),
     note: accountingUncertain ? 'Some research could not be accounted for. Earlier evidence is kept; the full spending reservation remains held.' : note, accountingUncertain }
 }
