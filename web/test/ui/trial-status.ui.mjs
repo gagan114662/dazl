@@ -35,12 +35,12 @@ const SCENES = [
   ['fresh', usage({ funded: true, remaining: 3, used: 0, exempt: false, cap: 3, blocked: null }), 'available', '3 free searches left.'],
   ['available', usage({ funded: true, remaining: 2, used: 1, exempt: false, cap: 3, blocked: null }), 'available', '2 free searches left (1 used).'],
   ['qa', usage({ funded: true, remaining: 3, used: 2, exempt: true, cap: 3, blocked: null }), 'available', 'QA account: unlimited free searches (2 used).'],
-  ['used-up', usage({ funded: false, remaining: 0, used: 3, exempt: false, cap: 3, blocked: 'account_cap' }), 'exhausted', 'You have used all 3 free search attempts (a failed attempt that cost something counts; one that stopped after an interruption, or at its spending limit before finding any company, does not).'],
+  ['used-up', usage({ funded: false, remaining: 0, used: 3, exempt: false, cap: 3, blocked: 'account_cap' }), 'exhausted', 'You have used all 3 free search attempts (a failed attempt that cost something counts; one that stopped after an interruption, or at its spending limit before finding any company, does not). There is no other way to run a search yet: the beta is free and no paid plan is on sale. Questions: support@dazl.ai.'],
   ['throttled', usage({ funded: false, remaining: 3, used: 0, exempt: false, cap: 3, blocked: 'ip_throttle' }), 'throttled', 'Too many free searches from your network today. Try again tomorrow. You have used 0 of 3 free search attempts.'],
   ['email-used', usage({ funded: false, remaining: 0, used: 1, exempt: false, cap: 3, blocked: 'google_required' }), 'ineligible', 'You have used 1 free search on this account. More need Google sign-in: link Google to this account (no card).'],
   // The money ceiling reached by website reads on the trial, with every scan attempt still unused: the line says
   // which allowance, that reads count toward it, and the true attempt count.
-  ['allowance', usage({ funded: false, remaining: 3, used: 0, exempt: false, cap: 3, blocked: 'account_total_cap' }), 'exhausted', "Your free searches' spending allowance is used up (website reads on the free trial count toward it). You have used 0 of 3 free search attempts."],
+  ['allowance', usage({ funded: false, remaining: 3, used: 0, exempt: false, cap: 3, blocked: 'account_total_cap' }), 'exhausted', "Your free searches' spending allowance is used up (website reads on the free trial count toward it). You have used 0 of 3 free search attempts. There is no other way to run a search yet: the beta is free and no paid plan is on sale. Questions: support@dazl.ai."],
 ]
 const b = await chromium.launch()
 try {

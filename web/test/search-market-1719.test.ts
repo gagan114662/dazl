@@ -16,6 +16,7 @@ import { userMessage } from '../lib/discover/agent.ts'
 import { buildRunReport, readRunReport, writeRunReport } from '../lib/scan/run-report.ts'
 import { readScanStatus } from '../lib/scan/status-read-service.ts'
 import { migrateSourceStats } from '../lib/search/trace.ts'
+import { doneNotice, type DoneNotice } from '../lib/scan/done-notice.ts'
 
 test('place-free search shares a non-US account market with TinyFish and the discovery planner', () => {
   const query = 'Find manufacturers adding warehouse capacity'
@@ -220,12 +221,15 @@ test('#1719: first-play polling cannot restore an older result after completion'
   const end = source.indexOf('  }, [firstId, firstStatus])', start)
   assert.ok(start >= 0 && end > start)
   let read: (() => Promise<void>) | undefined
-  let current = { id: 'job', status: 'running', marketNotice: null as string | null }
+  let current = { id: 'job', status: 'running', marketNotice: null as string | null, note: undefined as DoneNotice | null | undefined }
   const older = Promise.withResolvers<unknown>()
   const newer = Promise.withResolvers<unknown>()
   const responses = [older, newer]
   runInNewContext(`(() => { ${source.slice(start, end)} })()`, {
     firstStatus: 'running', firstId: 'job', POLL_MS: 100,
+    // The poll now also reads the finished scan's own notice (cut short, or a free scan's spending stop) from the same status
+    // answer. This block runs outside the module, so the real reader is handed in: the same function the screen imports.
+    doneNotice,
     fetch: async () => ({ ok: true, json: () => responses.shift()!.promise }),
     setFirst: (update: (state: typeof current) => typeof current) => { current = update(current) },
     setTimeout: (poll: typeof read) => { read = poll },
@@ -234,12 +238,14 @@ test('#1719: first-play polling cannot restore an older result after completion'
   assert.ok(read)
   const firstPoll = read()
   const secondPoll = read()
-  newer.resolve({ status: 'done', attempts: 1, run_report: [{ attempt: 1, market_notice: MARKET_NOTICE }] })
+  newer.resolve({ status: 'done', attempts: 1, lead_count: 2, outcome: { label: 'Finished', detail: 'Partial: the search was cut short.' }, run_report: [{ attempt: 1, market_notice: MARKET_NOTICE }] })
   await secondPoll
   older.resolve({ status: 'running', attempts: 1, run_report: [] })
   await firstPoll
   assert.equal(current.status, 'done')
   assert.equal(current.marketNotice, MARKET_NOTICE)
+  // The late, older answer (still running: no notice) must not wipe the cut-short notice the completed answer carried.
+  assert.deepEqual(current.note, { kind: 'partial', label: 'This result is partial', detail: 'the search was cut short.' })
 })
 
 test('#1719: browser locale only initializes the actor’s personal workspace', async t => {

@@ -3,6 +3,8 @@ import { OptionalRegistryNote } from './optional-registry-note'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import TrialRefusalNotice, { savePendingSearch, takeGoogleLinkResult, takePendingSearch } from './trial-refusal-notice'
 import { useRouter } from 'next/navigation'
+import { doneNotice, type DoneNotice } from '@/lib/scan/done-notice'
+import { ScanDoneNotice } from './leads/scan-done-notice'
 import KeyInline from './key-inline'
 import { normalizeWebsite, suggestPlays, type Brain } from '@/lib/onboarding'
 import { knownErrorCopy } from '@/lib/error-copy'
@@ -13,7 +15,7 @@ import BrainGraph from './onboarding/brain-graph'
 import FirstReview from './onboarding/first-review'
 import { brainFacts, type BrainFact } from '@/lib/brain'
 import { siteReadReason } from '@/lib/scan/site-read-copy'
-import { FREE_SEARCHES_USED_UP, trialCountText, trialSummary, type TrialBlock } from '@/lib/trial-copy'
+import { NO_KEY_SCAN_REFUSED, quotaUsedUp, trialCountText, trialExhaustedCopy, trialSummary, type TrialBlock } from '@/lib/trial-copy'
 import { previewSplit, type PreviewLead } from '@/lib/journey'
 import ResearchReview, { asResearchBlock } from './research-review'
 import { approveState, leadCardSummary } from '@/lib/scan/lead-card'
@@ -33,7 +35,7 @@ const CLAUDE_SEARCH_POLICY = 'anthropic_estimated_v1'
 
 
 type Step = 'site' | 'building' | 'ready' | 'review' | 'brain' | 'ask'
-interface Usage { has_key: boolean; trial: TrialBlock | null }
+interface Usage { has_key: boolean; trial: TrialBlock | null; billing_available?: boolean }
 
 // Lists are separated by semicolons, as in Home's profile editor (lib/journey.ts), so an item that contains a comma
 // ("London, UK", "Head of Sales, EMEA") stays one item from the read to the scan.
@@ -106,7 +108,7 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
   // The first play started from the ready screen, watched in place: its status and, once done, its ready leads.
   // f5: the fast first scan's view (lib/scan/first5.ts, served by the status route for a mode=first5 job): live
   // per-source progress, candidates so far and the verified leads. null for a job without it (then the leads read is used).
-  const [first, setFirst] = useState<{ id: string; status: string; leads: PreviewLead[] | null; f5: First5View | null; marketNotice?: string; query: string; claudeSearch: boolean; reviewedTarget?:AcceptedTarget } | null>(null)
+  const [first, setFirst] = useState<{ id: string; status: string; leads: PreviewLead[] | null; f5: First5View | null; marketNotice?: string; note?: DoneNotice | null; query: string; claudeSearch: boolean; reviewedTarget?:AcceptedTarget } | null>(null)
 
   // Fills the step-2 buyer fields from a profile (the saved one on load, or a fresh website read). The saved profile's
   // research block comes back too: reopening the editor (?setup=brain) must keep every Add/Dismiss, hold and answer it
@@ -210,7 +212,8 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
       applied = sequence
       const report = j.run_report?.at(-1)
       const marketNotice = report?.attempt === j.attempts ? report?.market_notice : null
-      setFirst(f => f && f.id === firstId ? { ...f, status: j.status, marketNotice, f5: j.first5 && typeof j.first5 === 'object' ? j.first5 : f.f5 } : f)
+      // note: what a finished scan says about itself (a free scan's spending stop, or a result that is partial and why), from this same status read
+      setFirst(f => f && f.id === firstId ? { ...f, status: j.status, marketNotice, note: doneNotice(j), f5: j.first5 && typeof j.first5 === 'object' ? j.first5 : f.f5 } : f)
     }
     // The first read right away (the live view should not sit empty for a whole interval), then every few seconds.
     const t0 = setTimeout(poll, 400)
@@ -222,6 +225,8 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
   if (ready === 'home') return <>{children}</>
 
   const hasKey = !!usage?.has_key
+  // GetFoolish/dazl-qa#2: whether a plan can be bought (GET /api/usage); false until known
+  const billing = usage?.billing_available === true
   const trialLeft = !hasKey && usage?.trial?.funded ? usage.trial.remaining : 0
   // Keyless with no trial searches: no path on the ready step may promise or start a search this account cannot run.
   const noPool = !hasKey && usage !== null && trialLeft === 0
@@ -379,8 +384,8 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
       if (useClaudeSearch && (j.error === 'qa_isolation_unavailable' || j.error === 'qa_local_busy')) return setError(j.message || 'The Claude Web Search worker could not start. Nothing started.')
       // #1095: never the raw code; the reason in words and the way forward (Link Google for a password account)
       if (j.error === 'trial_unavailable') { setTrialRefused({ reason: j.reason ?? null, query: sentence.trim() }); return }
-      if (j.error === 'no_api_key' || j.error === 'trial_exhausted') { setNeedKey(true); return setError(j.error === 'trial_exhausted' ? FREE_SEARCHES_USED_UP : '') }
-      setError(knownErrorCopy(j.error) ?? (j.error === 'quota_exceeded' ? `You have used ${j.used} of ${j.limit} scans on your plan.` : j.error || 'Could not start the search.'))
+      if (j.error === 'no_api_key' || j.error === 'trial_exhausted') { setNeedKey(true); return setError(j.error === 'trial_exhausted' ? trialExhaustedCopy(j.reason, billing) : NO_KEY_SCAN_REFUSED) }
+      setError(knownErrorCopy(j.error) ?? (j.error === 'quota_exceeded' ? quotaUsedUp(billing) : j.error || 'Could not start the search.'))
     } catch { setError('Could not reach the server. Check your connection and try again.') } finally { setBusy(false) }
   }
 
@@ -451,7 +456,7 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
               <p className="text-[var(--ink-2)] mt-3">dazl learns your business from it and finds your first leads.</p>
               {error && <p className="text-sm mt-4 text-[var(--pink)]" role="alert">{error}</p>}
               {linkNote && <p className={`text-sm mt-4 ${linkNote.ok ? 'text-[var(--ink)]' : 'text-[var(--pink)]'}`} role="status" data-testid="google-link-note">{linkNote.text} <button type="button" className="underline ml-1" data-testid="google-link-note-dismiss" onClick={() => setLinkNote(null)}>Dismiss</button></p>}
-              {linkNote && trialRefused && <div className="mt-4 text-left" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} step="site" text="Link Google to this account to read your site free (no card)." /></div>}
+              {linkNote && trialRefused && <div className="mt-4 text-left" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} step="site" billing={billing} text="Link Google to this account to read your site free (no card)." /></div>}
               <form onSubmit={readSite} className="mt-7 flex gap-2 rounded-2xl bg-white border border-[var(--line-2)] p-2 shadow-[0_12px_30px_-18px_rgba(42,10,36,.35)]">
                 <input className="flex-1 min-w-0 bg-transparent px-3 text-lg outline-none" aria-label="Your website" placeholder="yourcompany.com" maxLength={200} value={website} onChange={e => setWebsite(e.target.value)} />
                 <button className="btn-primary btn-lg" disabled={busy || website.trim().length < 4}>{busy ? 'Reading your site...' : 'Read my site'}</button>
@@ -476,13 +481,15 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
                 <h1 className="text-4xl sm:text-[52px] leading-tight font-bold tracking-tight mt-4 text-[#2a0a24]">Your brain is ready.</h1>
                 {first?.marketNotice && <p className="text-sm mt-2" role="status">{first.marketNotice}</p>}
                 <p className="text-[var(--ink-2)] text-lg mt-2" data-testid="ready-subhead">{f5 ? (f5Live ? 'dazl is finding your first leads now.' : f5Ready ? `dazl found ${f5Ready} lead${f5Ready === 1 ? '' : 's'} ready to contact.` : f5Found && ready ? `dazl found ${f5Found} lead${f5Found === 1 ? '' : 's'}; each needs a contact or more evidence before outreach.` : 'Your first play is done. See what it found.') : first?.status === 'done' ? (ready?.length ? `dazl found ${ready.length} lead${ready.length === 1 ? '' : 's'} ready to contact.` : readyLeads.length ? `dazl found ${readyLeads.length} lead${readyLeads.length === 1 ? '' : 's'}; each needs a contact or more evidence before outreach.` : 'Your first play is done. See what it found.') : active ? 'dazl is finding your first leads now.' : `dazl knows ${sells ? 'what you sell and ' : ''}who buys it. Review it, then find your first leads.`}</p>
+                {/* dazl-qa#14: the first play's result says when it was cut short, here as on Leads */}
+                {first?.status === 'done' && first.note && <div className="mt-4 max-w-xl mx-auto"><ScanDoneNotice notice={first.note} /></div>}
               </div>
               {error && <p className="text-sm mt-4 text-center text-[var(--pink)]" role="alert">{error}</p>}
               {linkNote && <p className={`text-sm mt-4 text-center ${linkNote.ok ? 'text-[var(--ink)]' : 'text-[var(--pink)]'}`} role="status" data-testid="google-link-note">{linkNote.text}{linkNote.ok && ask.trim() ? ' Your search is ready: run it.' : ''} <button type="button" className="underline ml-1" data-testid="google-link-note-dismiss" onClick={() => setLinkNote(null)}>Dismiss</button></p>}
-              {trialRefused && <div className="mt-4 max-w-xl mx-auto" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} step="ready" /></div>}
+              {trialRefused && <div className="mt-4 max-w-xl mx-auto" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} step="ready" billing={billing} /></div>}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mt-9">
                 <section className="onb-card p-5 sm:p-8 flex flex-col min-w-0" data-testid="ready-plan">
-                  <h2 className="text-xl font-bold tracking-tight">{trialLeft > 0 && usage?.trial ? trialCountText(usage.trial) : hasKey ? 'Search allowance' : usage?.trial ? trialSummary(usage.trial).text : 'Search availability'}</h2>
+                  <h2 className="text-xl font-bold tracking-tight">{trialLeft > 0 && usage?.trial ? trialCountText(usage.trial) : hasKey ? 'Search allowance' : usage?.trial ? trialSummary(usage.trial, billing).text : 'Search availability'}</h2>
                   <ul className="mt-5 space-y-3 text-[15px]">
                     {['Finds companies with a dated, public reason to buy', 'Every lead links to the page it came from', 'Leads that fail a check are held for your review', 'Emails go from your own Gmail; autopilot is off unless you turn it on'].map(t => <li key={t} className="flex gap-3"><span className="mt-0.5 inline-flex w-5 h-5 shrink-0 rounded-full bg-[var(--mint-bg)] items-center justify-center"><Icon name="check" className="w-3 h-3 text-[var(--live)]" /></span>{t}</li>)}
                   </ul>
@@ -623,7 +630,7 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
       <ol className="flex flex-wrap gap-x-6 gap-y-2 text-sm mb-6" aria-label="Setup steps">{dot('site', 1, 'Your website')}{dot('brain', 2, 'What you sell')}{dot('ask', 3, 'Who to find')}</ol>
       {error && <p className="text-sm text-[#111] border-l-2 border-[#111] pl-3 mb-4" role="alert">{error}</p>}
       {linkNote && <p className="text-sm text-[#111] border-l-2 border-[#111] pl-3 mb-4" role="status" data-testid="google-link-note">{linkNote.text}{linkNote.ok && ask.trim() ? ' Your search is ready: run it.' : ''} <button type="button" className="underline ml-1" data-testid="google-link-note-dismiss" onClick={() => setLinkNote(null)}>Dismiss</button></p>}
-      {trialRefused && <div className="mb-4" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} step="ask" /></div>}
+      {trialRefused && <div className="mb-4" data-testid="trial-refusal"><TrialRefusalNotice reason={trialRefused.reason} query={trialRefused.query} step="ask" billing={billing} /></div>}
 
       {step === 'brain' && <form onSubmit={saveBrain} className="card p-6 flex flex-col gap-3 text-sm">
         <h2 className="text-xl font-semibold">{freeRead ? `We read ${freeRead.site} - here is what the page itself says` : manual ? 'Tell us what you sell and who buys it' : 'Here\'s what we think you sell and who buys it'}</h2>
@@ -634,7 +641,7 @@ export default function FirstRun({ children }: { children: React.ReactNode }) {
             : <ul className="flex flex-col gap-2">{freeRead.facts.map((fact, i) => <li key={i}><span className="text-xs uppercase tracking-wide text-[#666]">{fact.kind === 'title' ? 'Page title' : 'Page description'}</span><br />{fact.text} <a className="underline text-xs" href={fact.source} target="_blank" rel="noreferrer">source</a></li>)}</ul>}
         </div>}
         {/* #1095: a password account is told how to link Google (the free read's guard), never "sign in with Google" */}
-        {freeRead && !hasKey && freeRead.trial === 'google_required' && <div className="mb-1" data-testid="site-read-trial-refusal"><TrialRefusalNotice reason="google_required" query="" step="site" text="Link Google to this account to read your site free (no card)." /></div>}
+        {freeRead && !hasKey && freeRead.trial === 'google_required' && <div className="mb-1" data-testid="site-read-trial-refusal"><TrialRefusalNotice reason="google_required" query="" step="site" billing={billing} text="Link Google to this account to read your site free (no card)." /></div>}
         {freeRead && !hasKey && <p data-testid="site-read-reason">{siteReadReason(freeRead.trial ?? null)}</p>}
         {asResearchBlock(research) && <ResearchReview research={asResearchBlock(research)!} onChange={r => setResearch(r)} onAdd={(f, t) => { const set = { who: setWho, industries: setIndustries, sizes: setSizes, where: setWhere, exclude: setExclude }[f]; set(prev => prev ? `${prev}; ${t}` : t) }} onRemove={(f, t) => { const set = { who: setWho, industries: setIndustries, sizes: setSizes, where: setWhere, exclude: setExclude }[f]; const target = t.replace(/\s+/g, ' ').trim().toLowerCase(); set(prev => prev.split(';').map(x => x.trim()).filter(x => x && x.replace(/\s+/g, ' ').toLowerCase() !== target).join('; ')) }} onOfferPick={n => setSells(n)} />}
         <label className="flex flex-col gap-1">Business name <span className="text-xs text-[#666]">used in your email drafts</span><input className="field" maxLength={150} value={bizName} onChange={e => setBizName(e.target.value)} /></label>
