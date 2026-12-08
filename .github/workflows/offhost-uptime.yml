@@ -65,8 +65,16 @@ jobs:
           # (this job's own result, not the run's: a red deep-health job is not "production was down")
           prev=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow offhost-uptime.yml --status completed --limit 1 --json databaseId,createdAt --jq '.[0] | "\(.databaseId) \(.createdAt[0:13])"' 2>/dev/null || true)
           prev_id=${prev%% *}; prev_hour=${prev##* }
-          prev_result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prev_id/jobs" --jq '[.jobs[] | select(.name == "ping") | .conclusion][0] // ""' 2>/dev/null || true)
+          prev_result=unknown
+          if [ -n "$prev_id" ]; then prev_result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prev_id/jobs" --jq '[.jobs[] | select(.name == "ping") | .conclusion][0] // ""' 2>/dev/null) || prev_result=unknown; fi
           now=$(date -u +%H:%M)
+          # GitHub did not say how the last run ended: neither "it was up" nor "it was down" is known. Sending the
+          # first-alert text then would repeat every five minutes, so only the first run of an hour speaks.
+          if [ "$prev_result" = unknown ]; then
+            echo "the previous run could not be read"
+            case "${now#*:}" in 00|01|02|03|04) prev_result= ;; *) prev_result=failure; prev_hour=$(date -u +%Y-%m-%dT%H) ;; esac
+            [ "$up" = 1 ] && prev_result=
+          fi
           if [ "$up" = 1 ]; then
             echo "production is up ($HEALTH_URL)"
             if [ "$prev_result" = failure ]; then send "dazl.ai is BACK UP ($now UTC), seen from outside the server." || true; fi
@@ -99,7 +107,8 @@ jobs:
         run: |
           set -u
           case "$DEEP_TARGET" in app) what="app" ;; engine) what="lead engine" ;; *) echo "::error::unknown target"; exit 2 ;; esac
-          if [ "$DEEP_URL" = off ] || [ "$DEEP_URL" = OFF ]; then echo "the $what deep health check is switched off (ENGINE_DEEP_HEALTH_URL=off)"; exit 0; fi
+          DEEP_URL=$(printf '%s' "$DEEP_URL" | tr -d '[:space:]')
+          if [ "$(printf '%s' "$DEEP_URL" | tr 'A-Z' 'a-z')" = off ]; then echo "the $what deep health check is switched off (ENGINE_DEEP_HEALTH_URL=off)"; exit 0; fi
           # one Telegram message; the destination is never printed, only the HTTP status
           send() {
             case "${OPS_ALERT_WEBHOOK_URL:-}" in
@@ -107,10 +116,10 @@ jobs:
               *) echo "no Telegram alert destination set (repo secret OPS_ALERT_WEBHOOK_URL): NOT sent: $1"; return 1 ;;
             esac
             code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 --data-urlencode "text=$1" --data-urlencode 'disable_web_page_preview=true' "$OPS_ALERT_WEBHOOK_URL" || true)
-            echo "alert sent, HTTP $code: $1"
+            echo "alert attempt, HTTP $code (200 = delivered): $1"
             [ "$code" = 200 ]
           }
-          # the answer in words: nothing when green, else "RED: ...", "SLOW (not confirmed red): ..." or "UNREADABLE: ...".
+          # the answer in words: "GREEN", else "RED: ...", "SLOW (not confirmed red): ..." or "UNREADABLE: ...".
           # Built from the component NAMES and their fixed reason words only; an unlisted component is counted.
           words='
             def table: {
@@ -127,27 +136,36 @@ jobs:
                 else "" end;
             def stuck: . as $e
               | if reason == "stuck" and ($e.value.stuck | type) == "number" and $e.value.stuck > 0 and $e.value.stuck < 1000000000 and ($e.value.stuck | floor) == $e.value.stuck
-                then " (\($e.value.stuck) stuck past the limit)" else "" end;
-            if type != "object" then "UNREADABLE: HTTP \($code) \(if $code == "200" then "but" else "and" end) the answer is not a JSON object"
-            elif (.checks | type) != "object" or (.checks | length) == 0 then "UNREADABLE: HTTP \($code) without component states"
+                then " (\($e.value.stuck | floor) stuck past the limit)" else "" end;
+            if length != 1 or (.[0] | type) != "object" then "UNREADABLE: HTTP \($code) \(if $code == "200" then "but" else "and" end) the answer is not a JSON object"
+            else .[0] |
+            if (.checks | type) != "object" or (.checks | length) == 0 then "UNREADABLE: HTTP \($code) without component states"
             else
               [.checks | to_entries[] | select((.value | type) != "object" or .value.ok != true)] as $bad
               | [$bad[] | select(.key as $k | table | has($k))] as $known
               | (($bad | length) - ($known | length)) as $unlisted
               | if ($bad | length) == 0 then
-                  (if $code == "200" and .ok == true then "" elif $code == "200" then "RED: HTTP 200, not ok, no failing component named" else "RED: HTTP \($code), no failing component named" end)
+                  (if $code == "200" and .ok == true then "GREEN" elif $code == "200" then "RED: HTTP 200, not ok, no failing component named" else "RED: HTTP \($code), no failing component named" end)
                 else
                   ([$known[] | table[.key][reason] + stuck] + (if $unlisted > 0 then ["\($unlisted) unlisted check\(if $unlisted == 1 then "" else "s" end) failed"] else [] end) | join(", ")) as $w
                   | (if $unlisted == 0 and ([$known[] | reason | select(. != "timeout" and . != "busy")] | length) == 0 then "SLOW (not confirmed red): " else "RED: " end) + $w
                 end
-            end'
-          # green = nothing to say; three tries, 20 seconds apart, so one bad answer is not an alert
+            end end'
+          # three tries, 20 seconds apart, so one bad answer is not an alert. Green is only ever the word GREEN from
+          # the program above for one JSON document: an empty answer, a redirect or a proxy's page is UNREADABLE.
           why=
           for try in 1 2 3; do
-            rc=0; code=$(curl -s -o deep.json -w '%{http_code}' --connect-timeout 10 --max-time 20 "$DEEP_URL") || rc=$?
+            case "$DEEP_URL" in
+              https://*|http://127.0.0.1:*) rc=0; code=$(curl -s -o deep.json -w '%{http_code}' --connect-timeout 10 --max-time 20 "$DEEP_URL") || rc=$? ;;
+              *) why="UNREACHABLE: the address is not an https address"; echo "$why (repository variable ENGINE_DEEP_HEALTH_URL)"; break ;;
+            esac
+            case "$code" in [0-9][0-9][0-9]) ;; *) code=000 ;; esac
+            [ "$code" = 200 ] && unreadable="UNREADABLE: HTTP 200 but the answer is not a JSON object" || unreadable="UNREADABLE: HTTP $code and the answer is not a JSON object"
             if [ "$rc" = 28 ]; then why="SLOW (not confirmed red): no answer in 20 s"
             elif [ "$rc" != 0 ] || [ "$code" = 000 ]; then why="UNREACHABLE: connection failed"
-            else why=$(jq -r --arg code "$code" "$words" deep.json 2>/dev/null) || why="UNREADABLE: HTTP $code $([ "$code" = 200 ] && echo but || echo and) the answer is not a JSON object"
+            else
+              why=$(jq -rs --arg code "$code" "$words" deep.json 2>/dev/null) || why=$unreadable
+              case "$why" in GREEN) why= ;; "RED: "*|"SLOW (not confirmed red): "*|"UNREADABLE: "*) ;; *) why=$unreadable ;; esac
             fi
             [ -n "$why" ] || break
             echo "try $try: $why"
@@ -157,8 +175,15 @@ jobs:
           # the run before this one: this job failed = this check was not green then
           prev=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow offhost-uptime.yml --status completed --limit 1 --json databaseId,createdAt --jq '.[0] | "\(.databaseId) \(.createdAt[0:13])"' 2>/dev/null || true)
           prev_id=${prev%% *}; prev_hour=${prev##* }
-          prev_result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prev_id/jobs" --jq "[.jobs[] | select(.name == \"deep-$DEEP_TARGET\") | .conclusion][0] // \"\"" 2>/dev/null || true)
+          prev_result=unknown
+          if [ -n "$prev_id" ]; then prev_result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prev_id/jobs" --jq "[.jobs[] | select(.name == \"deep-$DEEP_TARGET\") | .conclusion][0] // \"\"" 2>/dev/null) || prev_result=unknown; fi
           now=$(date -u +%H:%M)
+          # the previous run could not be read: only the first run of an hour speaks (see the job ping)
+          if [ "$prev_result" = unknown ]; then
+            echo "the previous run could not be read"
+            case "${now#*:}" in 00|01|02|03|04) prev_result= ;; *) prev_result=failure; prev_hour=$(date -u +%Y-%m-%dT%H) ;; esac
+            [ -z "$why" ] && prev_result=
+          fi
           if [ -z "$why" ]; then
             echo "the $what deep health is green"
             if [ "$prev_result" = failure ]; then send "dazl $what deep health is GREEN again ($now UTC), checked from outside the server." || true; fi

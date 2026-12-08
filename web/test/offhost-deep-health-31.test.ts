@@ -71,10 +71,11 @@ exec ${realCurl} --max-time 1 "\${args[@]}"`)
 // gh: `run list` and `api .../jobs` answer the fixtures through the caller's own --jq
 sh('gh', `expr=; file=; prev=
 for a in "$@"; do [ "$prev" = --jq ] && expr=$a; case "$a" in list) file=${runsJson} ;; repos/*/actions/runs/*/jobs) file=${jobsJson} ;; esac; prev=$a; done
+[ -z "\${GH_FAIL:-}" ] || { echo "gh stand-in: API failure" >&2; exit 1; }
 [ -n "$file" ] && [ -n "$expr" ] || { echo "gh stand-in: unexpected call: $*" >&2; exit 1; }
 jq -r "$expr" "$file"`)
 sh('sleep', 'exit 0')
-sh('date', `case "$*" in *%Y-%m-%dT%H*) echo "\${FAKE_HOUR:-2026-12-07T10}" ;; *) echo 10:07 ;; esac`)
+sh('date', `case "$*" in *%Y-%m-%dT%H*) echo "\${FAKE_HOUR:-2026-12-07T10}" ;; *) echo "\${FAKE_NOW:-10:07}" ;; esac`)
 
 const sentNow = () => existsSync(sent) ? readFileSync(sent, 'utf8').trim().split('\n').filter(Boolean) : []
 // the previous run: when it was made and how each job ended
@@ -202,4 +203,57 @@ test('the health job: a red deep job in the previous run is not "production was 
   r = await runJob('ping', env); assert.equal(r.code, 1, r.out); assert.equal(sentNow().length, before + 2, 'already told this hour')
   previous({ ping: 'failure', 'deep-app': 'success', 'deep-engine': 'success' }, '2026-12-07T09')
   r = await runJob('ping', env); s = sentNow().slice(before); assert.equal(s.length, 3); assert.match(s[2], /^dazl\.ai is STILL DOWN/)
+})
+
+// review: an answer with no body at all must never read as green
+test('an empty answer is UNREADABLE whatever its status, and cannot cancel a red answer before it', tools, async () => {
+  const before = sentNow().length
+  previous(allGreen)
+  for (const status of [200, 204, 301, 404, 503]) {
+    queue['/engine'] = [{ status, body: '' }]
+    const r = await deep('engine'); assert.equal(r.code, 1, `${status}: ${r.out}`)
+  }
+  queue['/engine'] = [{ status: 200, body: ' \n' }]; let r = await deep('engine'); assert.equal(r.code, 1, r.out)
+  // two documents in one answer are not one green answer
+  queue['/engine'] = [{ status: 200, body: `${JSON.stringify(engineGreen())}\n${JSON.stringify(red(engineGreen(), 'workers', {}))}` }]; r = await deep('engine'); assert.equal(r.code, 1, r.out)
+  const s = sentNow().slice(before).map(x => x.replace(/ \(10:07 UTC\).*$/, ''))
+  assert.deepEqual(s, [...[200, 204, 301, 404, 503].map(c => `dazl lead engine deep health is UNREADABLE: HTTP ${c} ${c === 200 ? 'but' : 'and'} the answer is not a JSON object`),
+    'dazl lead engine deep health is UNREADABLE: HTTP 200 but the answer is not a JSON object', 'dazl lead engine deep health is UNREADABLE: HTTP 200 but the answer is not a JSON object'])
+  queue['/app'] = [{ status: 503, body: red(appGreen(), 'db_write', { reason: 'error' }) }, { status: 200, body: '' }, { status: 200, body: '' }]
+  r = await deep('app'); assert.equal(r.code, 1, r.out); assert.match(sentNow().at(-1)!, /^dazl app deep health is UNREADABLE/)
+})
+
+test('the stuck count is written as a whole number, never as the digits the answer carried', tools, async () => {
+  previous(allGreen)
+  queue['/app'] = [{ status: 503, body: '{"ok":false,"checks":{"scan_progress":{"ok":false,"reason":"stuck","stuck":7.0000000000000000000000000000000000000000000000004242424242}}}' }]
+  let r = await deep('app'); assert.equal(r.code, 1, r.out); assert.ok(!r.out.includes('4242')); assert.match(sentNow().at(-1)!, /RED: no scan has progressed \(7 stuck past the limit\) \(10:07/)
+  queue['/app'] = [{ status: 503, body: '{"ok":false,"checks":{"scan_progress":{"ok":false,"reason":"stuck","stuck":1e3}}}' }]
+  r = await deep('app'); assert.match(sentNow().at(-1)!, /\(1000 stuck past the limit\)/)
+  queue['/app'] = [{ status: 503, body: '{"ok":false,"checks":{"scan_progress":{"ok":false,"reason":"stuck","stuck":2.5}}}' }]
+  r = await deep('app'); assert.match(sentNow().at(-1)!, /RED: no scan has progressed \(10:07/)
+})
+
+test('when the previous run cannot be read, a red check is told in the first run of an hour only, not every five minutes', tools, async () => {
+  const before = sentNow().length
+  queue['/app'] = [{ status: 503, body: red(appGreen(), 'db_write', { reason: 'error' }) }]
+  queue['/health'] = [{ status: 500, body: {} }]
+  for (const now of ['10:07', '10:12', '10:57']) {
+    let r = await deep('app', { GH_FAIL: '1', FAKE_NOW: now }); assert.equal(r.code, 1, r.out); assert.match(r.out, /previous run could not be read/)
+    r = await runJob('ping', { HEALTH_URL: `${base}/health`, TEST_ALERT: 'false', GH_FAIL: '1', FAKE_NOW: now }); assert.equal(r.code, 1, r.out)
+  }
+  assert.equal(sentNow().length, before, 'nothing outside the first five minutes of an hour')
+  let r = await deep('app', { GH_FAIL: '1', FAKE_NOW: '11:03' }); assert.equal(r.code, 1, r.out)
+  r = await runJob('ping', { HEALTH_URL: `${base}/health`, TEST_ALERT: 'false', GH_FAIL: '1', FAKE_NOW: '11:03' }); assert.equal(r.code, 1, r.out)
+  const s = sentNow().slice(before); assert.equal(s.length, 2, r.out); assert.match(s[0], /^dazl app deep health is RED: database write failed \(11:03 UTC\)/); assert.match(s[1], /^dazl\.ai is DOWN \(11:03 UTC\)/)
+  // green with an unreadable previous run: nothing to say
+  queue['/app'] = [{ status: 200, body: appGreen() }]
+  r = await deep('app', { GH_FAIL: '1', FAKE_NOW: '11:03' }); assert.equal(r.code, 0, r.out); assert.equal(sentNow().length, before + 2)
+})
+
+test('"Off" with any case or spaces switches the engine job off; an address that is not https is told, not asked', tools, async () => {
+  const before = sentNow().length
+  previous(allGreen)
+  for (const v of ['Off', ' off ', 'OFF']) { const r = await deep('engine', { DEEP_URL: v }); assert.equal(r.code, 0, r.out); assert.match(r.out, /switched off/) }
+  const r = await deep('engine', { DEEP_URL: `http://engine.example/${LEAK}` }); assert.equal(r.code, 1, r.out); assert.ok(!r.out.includes(LEAK))
+  const s = sentNow().slice(before); assert.equal(s.length, 1); assert.match(s[0], /^dazl lead engine deep health is UNREACHABLE: the address is not an https address \(10:07/)
 })

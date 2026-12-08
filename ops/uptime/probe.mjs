@@ -40,8 +40,9 @@
 //   UNREADABLE   the answer is not JSON or carries no component states (a proxy's error page): the HTTP status only
 // Same counting as every check: nothing after one failure, one alert after --fail-after in a row, hourly reminders, one
 // notice when it is green again. While a deep check is already alerted, a component that newly turns red (or the check
-// turning from slow to red) is told once more, at once ("is now RED"); each component at most once per outage, so a
-// flapping answer cannot send a stream. The probe restarts nothing: what to do about a red check is the owner's call.
+// turning from slow to red) is told once more ("is now RED") when two runs in a row saw it; each component at most
+// once per outage, so a flapping answer cannot send a stream. A check that stays SLOW is never called red: its hourly
+// reminder says how long. An engine address that is not usable is told as that check's failure; the others still run. The probe restarts nothing: what to do about a red check is the owner's call.
 //   node ops/uptime/probe.mjs --print-checks   prints the checks this command line and environment select, and exits
 //   node ops/uptime/probe.mjs --test-alert     sends one test message to the alert destination and exits (0 = delivered,
 //                                              1 = not): the operator's "do alerts arrive?" check. Probes nothing.
@@ -62,13 +63,21 @@ const failAfter = int('--fail-after', 2, 1), remindS = int('--remind-s', 3600, 6
 const DEFAULTS = ['prod=https://dazl.ai/api/health=http', 'prod-scheduler=https://dazl.ai/api/health/scheduler=scheduler', 'staging=https://staging.dazl.ai/api/health=http', 'prod-deep=https://dazl.ai/api/health/deep=deep']
 // the lead engine's deep check: the flag, else the environment, else (only with the default checks) its public address
 const engineDeep = (one('--engine-deep') ?? process.env.UPTIME_ENGINE_DEEP_URL ?? '').trim() || (all('--check').length ? 'off' : 'https://api.dazl.ai/dazl/health/deep')
-const checks = [...(all('--check').length ? all('--check') : DEFAULTS), ...(engineDeep.toLowerCase() === 'off' ? [] : [`engine-deep=${engineDeep}=deep`])].map(spec => {
+const usable = u => u.protocol === 'https:' || (u.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname))
+const checks = (all('--check').length ? all('--check') : DEFAULTS).map(spec => {
   const m = /^([a-z0-9][a-z0-9-]{0,31})=(.+?)(?:=(http|scheduler|deep))?$/.exec(spec); if (!m) usage(`bad --check ${JSON.stringify(spec)} (name=url[=http|scheduler|deep])`)
   let u; try { u = new URL(m[2]) } catch { usage(`bad URL in --check ${m[1]}`) }
   if (u.protocol !== 'https:' && !['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)) usage(`--check ${m[1]}: the URL must be https (or loopback)`)
   return { name: m[1], url: u.href, rule: m[3] ?? 'http' }
 })
-if (new Set(checks.map(c => c.name)).size !== checks.length) usage('two checks share a name (engine-deep is the --engine-deep / UPTIME_ENGINE_DEEP_URL check)')
+if (new Set(checks.map(c => c.name)).size !== checks.length) usage('two --check entries share a name')
+// The engine's address comes from an env file an operator edits: a value that is not a usable address must not stop
+// the other checks (exit 2 would silence all of them). It becomes that one check's own failure, told like any other;
+// the value itself is never printed. A --check already named engine-deep stands, and this one is left out.
+if (engineDeep.toLowerCase() !== 'off' && !checks.some(c => c.name === 'engine-deep')) {
+  let u = null; try { u = new URL(engineDeep) } catch { /* told below */ }
+  checks.push(u && usable(u) && !u.username && !u.password ? { name: 'engine-deep', url: u.href, rule: 'deep' } : { name: 'engine-deep', url: 'address not usable', rule: 'deep', misset: true })
+}
 if (printChecks) { console.log(JSON.stringify(checks)); process.exit(0) }
 
 // dazl-qa#31 deep health: the words for each component, by its name and its fixed reason word ('' = any other reason).
@@ -120,9 +129,10 @@ function readStalls(c, body) {
 // one probe: null = up, else a short reason built here (never the response body); a deep check answers
 // { kind, reason, failing, keys } (readDeep) instead
 async function probe(c) {
+  if (c.misset) return { kind: 'unreachable', reason: 'the engine address is not usable: set UPTIME_ENGINE_DEEP_URL (or --engine-deep) to an https address, or to off', failing: [], keys: ['unreachable'] }
   try {
     const r = await fetch(c.url, { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'dazl-uptime-probe' } })
-    const body = await r.json().catch(() => undefined)
+    const body = await r.json().catch(e => { if (c.rule === 'deep' && e instanceof Error && ['TimeoutError', 'AbortError'].includes(e.name)) throw e; return undefined })
     if (c.rule === 'deep') return readDeep(r.status, body)
     if (c.rule === 'scheduler') {
       readStalls(c, body)
@@ -136,7 +146,9 @@ async function probe(c) {
     const n = e instanceof Error ? e.name : 'Error', code = e instanceof Error && e.cause && typeof e.cause === 'object' && typeof e.cause.code === 'string' && /^[A-Z_0-9]{1,40}$/.test(e.cause.code) ? ` ${e.cause.code}` : ''
     const reason = n === 'TimeoutError' ? `no answer in ${timeoutMs} ms` : `${['TypeError', 'AbortError'].includes(n) ? 'connection failed' : 'error'}${code}`
     if (c.rule !== 'deep') return reason
-    return n === 'TimeoutError' ? { kind: 'slow', reason, failing: [], keys: ['slow'] } : { kind: 'unreachable', reason, failing: [], keys: ['unreachable'] }
+    // (a stall while the body was being read ends as an AbortError or a TimeoutError: both are "no answer in time")
+    const late = n === 'TimeoutError' || (n === 'AbortError' && !code)
+    return late ? { kind: 'slow', reason: `no answer in ${timeoutMs} ms`, failing: [], keys: ['slow'] } : { kind: 'unreachable', reason, failing: [], keys: ['unreachable'] }
   }
 }
 
@@ -185,7 +197,8 @@ for (const { c, reason, deep } of results) {
   const prev = state[c.name] && typeof state[c.name] === 'object' ? state[c.name] : {}
   const s = { fails: Number.isSafeInteger(prev.fails) ? prev.fails : 0, down: prev.down === true, since: typeof prev.since === 'number' ? prev.since : null, alerted_at: typeof prev.alerted_at === 'number' ? prev.alerted_at : null, reason: typeof prev.reason === 'string' ? prev.reason : null }
   const isDeep = c.rule === 'deep', UP = isDeep ? 'GREEN again' : 'back UP'
-  if (isDeep) { s.kind = KINDS.includes(prev.kind) ? prev.kind : 'red'; s.keys = Array.isArray(prev.keys) ? prev.keys.filter(k => typeof k === 'string').slice(0, 32) : [] }
+  const strs = v => Array.isArray(v) ? v.filter(k => typeof k === 'string').slice(0, 32) : []
+  if (isDeep) { s.kind = KINDS.includes(prev.kind) ? prev.kind : 'red'; s.keys = strs(prev.keys); s.pending = strs(prev.pending) }
   const base = { type: 'uptime', check: c.name, url: c.url, host: os.hostname(), at: iso(now) }
   if (reason === null) {
     if (s.down) {
@@ -213,14 +226,18 @@ for (const { c, reason, deep } of results) {
   if (isDeep) {
     s.kind = deep.kind
     // already alerted, not yet time for a reminder: said again only for something not yet told in this outage that is
-    // not merely slow (a component newly red, slow turned red, unreachable). Each key once, so flapping cannot stream.
+    // not merely slow (a component newly red, slow turned red, unreachable), and only once it has been seen in
+    // --fail-after runs in a row like any first alert (2: `pending` is what the run before saw and had not told).
+    // Each key once, so flapping cannot stream.
     const fresh = deep.keys.filter(k => !s.keys.includes(k) && k !== 'slow' && !k.endsWith(':slow'))
-    const changed = !due && s.down && fresh.length > 0
+    const seenBefore = failAfter <= 1 ? fresh : fresh.filter(k => s.pending.includes(k))
+    const changed = !due && s.down && seenBefore.length > 0
+    s.pending = fresh
     if (due || changed) {
       const K = deep.kind.toUpperCase(), note = deep.kind === 'slow' ? SLOW_NOTE : ''
       const ok = await send({ ...base, level: deep.kind === 'slow' ? 'warn' : 'error', state: `${due && s.down ? 'still_' : ''}${deep.kind}`, reason, failing: deep.failing, failing_since: iso(s.since), consecutive_failures: s.fails },
         `dazl ${c.name} is ${changed ? 'now ' : due && s.down ? 'STILL ' : ''}${K}${note}: ${reason} (${c.url}), failing for about ${mins} min, ${s.fails} checks in a row. Seen from ${os.hostname()}.`)
-      if (ok) { s.down = true; s.alerted_at = due ? now : s.alerted_at; s.keys = [...new Set([...s.keys, ...deep.keys])].slice(0, 32) }
+      if (ok) { s.down = true; s.alerted_at = due ? now : s.alerted_at; s.keys = [...new Set([...s.keys, ...deep.keys])].slice(0, 32); s.pending = [] }
     }
   } else if (due) {
     const ok = await send({ ...base, level: 'error', state: s.down ? 'still_down' : 'down', reason, failing_since: iso(s.since), consecutive_failures: s.fails },

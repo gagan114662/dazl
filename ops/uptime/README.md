@@ -89,14 +89,18 @@ checks say that) and carries nothing from the answer but component names:
 - `is UNREACHABLE: connection failed`; `is UNREADABLE: HTTP 502 and the answer is not a JSON object` (a proxy's page).
 
 Counting is the probe's usual: nothing after one failure, one alert after 2 in a row, a reminder every hour, one
-"GREEN again". While a check is already alerted, a component that newly turns red is told once more at once
-("is now RED"), each component at most once per outage. The off-server check tries three times in a minute and keeps
-one fact per job (was it red last run), so it tells a change of component only with its hourly reminder.
+"GREEN again". While a check is already alerted, a component that newly turns red is told once more ("is now RED")
+when two runs in a row saw it, each component at most once per outage. A check that stays SLOW is never called red:
+its hourly reminder says how long it has lasted. The off-server check tries three times in a minute and keeps one
+fact per job (was it red last run), so it tells a change of component only with its hourly reminder; when GitHub
+cannot say how the last run ended, only the first run of an hour speaks.
 
 **The engine's address** is `UPTIME_ENGINE_DEEP_URL` in the probe's env file (a second line beside
 `OPS_ALERT_WEBHOOK_URL`), or `--engine-deep`; `UPTIME_ENGINE_DEEP_URL=off` switches that check off. For the
 off-server check it is the repository variable `ENGINE_DEEP_HEALTH_URL` (`gh variable set ENGINE_DEEP_HEALTH_URL
---body off`). Each check is asked on its own: an engine that cannot be reached never hides the app's result.
+--body off`). Each check is asked on its own: an engine that cannot be reached never hides the app's result, and a
+value that is not an https address is told as that check's failure ("the engine address is not usable") while the
+others still run. The address is printed in alerts and logs: never put a token or `user:password@` in it.
 
 **Nothing is restarted.** A red deep check tells someone; whether it should also restart the app or the engine is
 the owner's decision and is not built. **To take effect on the box, run `install.sh` again** (it copies `probe.mjs`;

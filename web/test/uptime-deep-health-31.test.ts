@@ -24,8 +24,9 @@ const engineGreen = (): Json => ({ ok: true, checks: { database: { ok: true }, c
 const appRed = (name: string, v: Json): Json => { const b = appGreen() as { ok: boolean; failing: string[]; checks: Record<string, Json> }; b.ok = false; b.failing = [name]; b.checks[name] = { ...b.checks[name], ...v, ok: false }; return b }
 const engineRed = (name: string, why: string): Json => { const b = engineGreen() as { ok: boolean; checks: Record<string, Json> }; b.ok = false; b.checks[name] = { ok: false, why }; return b }
 
-// the stand-in: each path answers what `mode` says. 'hang' never answers; a string is sent as it is (not JSON).
-type Answer = { status: number; body: Json | string } | 'hang'
+// the stand-in: each path answers what `mode` says. 'hang' never answers; 'stall' sends its headers and half a body
+// and then nothing; a string is sent as it is (not JSON).
+type Answer = { status: number; body: Json | string } | 'hang' | 'stall'
 const green = (): { app: Answer; engine: Answer } => ({ app: { status: 200, body: appGreen() }, engine: { status: 200, body: engineGreen() } })
 let mode = green()
 const hung: import('node:http').ServerResponse[] = []
@@ -33,6 +34,7 @@ const server = createServer((req, res) => {
   const a = req.url === '/app-deep' ? mode.app : req.url === '/engine-deep' ? mode.engine : undefined
   if (!a) { res.writeHead(404); res.end(); return }
   if (a === 'hang') { hung.push(res); return }
+  if (a === 'stall') { hung.push(res); res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"ok":true,'); return }
   res.writeHead(a.status, { 'content-type': typeof a.body === 'string' ? 'text/html' : 'application/json' }); res.end(typeof a.body === 'string' ? a.body : JSON.stringify(a.body))
 })
 await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
@@ -114,6 +116,12 @@ test('no answer in time is reported as SLOW, never as down; so is a component th
   assert.deepEqual(r.line?.checks[1], { check: 'engine-deep', up: true }, 'the engine is still reported')
   mode = green(); r = await run(st); a = alerts().slice(before); assert.equal(a.length, 2); assert.equal(a[1].state, 'recovered')
 
+  // an answer that starts and then stalls is slow too, not "unreadable"
+  st = stateFile(); before = alerts().length
+  mode = green(); mode.engine = 'stall'
+  await run(st, ['--timeout-ms', '400']); r = await run(st, ['--timeout-ms', '400']); a = alerts().slice(before); assert.equal(a.length, 1, r.out)
+  assert.deepEqual([a[0].check, a[0].state, a[0].level, a[0].reason], ['engine-deep', 'slow', 'warn', 'no answer in 400 ms'])
+
   // the app answered, but one of its own checks ran out of its budget; the engine is busy with a check
   st = stateFile(); before = alerts().length
   mode = { app: { status: 503, body: appRed('db_write', { reason: 'timeout' }) }, engine: { status: 503, body: engineRed('database', 'a check is still under way') } }
@@ -172,9 +180,22 @@ test('the engine check can be switched off, and its address set, by flag or by U
   r = await viaEnv('off'); assert.ok(!names(r.out).some(c => c.startsWith('engine-deep')), r.out); assert.ok(names(r.out).some(c => c.startsWith('prod-deep=')), 'the app\'s own deep check stays')
   r = await viaEnv('https://engine.example/dazl/health/deep'); assert.ok(names(r.out).includes('engine-deep=https://engine.example/dazl/health/deep=deep'), r.out)
   r = await viaEnv('off', ['--engine-deep', ENGINE]); assert.ok(names(r.out).includes(`engine-deep=${ENGINE}=deep`), 'the flag wins')
-  r = await viaEnv('http://engine.example/x'); assert.equal(r.code, 2, 'a plain-http outside address is refused')
-  r = await viaEnv('', ['--check', `engine-deep=${ENGINE}=deep`, '--engine-deep', ENGINE]); assert.equal(r.code, 2, 'not twice under one name')
+  r = await viaEnv('off', ['--check', `engine-deep=${ENGINE}=deep`, '--engine-deep', 'https://engine.example/x']); assert.deepEqual(names(r.out), [`engine-deep=${ENGINE}=deep`], 'a --check of that name stands; not twice')
   assert.equal(alerts().length, before, 'nothing was sent')
+})
+
+test('an engine address that is not usable is that check\'s own failure: the other checks still run, and the value is never printed', async () => {
+  for (const bad of [`disabled-${LEAK}`, `http://engine.example/${LEAK}`, `https://user:${LEAK}@engine.example/x`]) {
+    const st = stateFile(), before = alerts().length
+    mode = green()
+    let r = await run(st, ['--engine-deep', 'ignored'], { UPTIME_ENGINE_DEEP_URL: bad }); assert.equal(r.code, 1, r.out)
+    // (the flag wins over the environment: say it by the environment alone too)
+    r = await run(st, ['--engine-deep', bad]); assert.equal(r.code, 1, r.out)
+    assert.deepEqual(r.line?.checks[0], { check: 'app-deep', up: true }, 'the app is still checked and reported')
+    const a = alerts().slice(before); assert.equal(a.length, 1, r.out)
+    assert.deepEqual([a[0].check, a[0].state, a[0].url], ['engine-deep', 'unreachable', 'address not usable']); assert.match(String(a[0].text), /the engine address is not usable: set UPTIME_ENGINE_DEEP_URL/)
+    clean(a[0]); assert.ok(!r.out.includes(LEAK))
+  }
 })
 
 test('an unreachable engine is reported as unreachable, and the app\'s own result is still reported', async () => {
@@ -205,13 +226,17 @@ test('de-bounce: one red answer between two green ones never alerts; a reminder 
   await run(st, ['--remind-s', '60']); assert.equal(alerts().length, before + 2, 'one reminder per interval')
 })
 
-test('a component that turns red while the check is already alerted is told once; a changing count or a slow turn is not', async () => {
+test('a component that turns red while the check is already alerted is told once, after two runs in a row; a changing count or a slow turn is not', async () => {
   const st = stateFile(), before = alerts().length
   mode = green(); mode.app = 'hang'
   await run(st, ['--timeout-ms', '400']); await run(st, ['--timeout-ms', '400']); assert.equal(alerts().length, before + 1, 'slow')
-  // slow turns out to be red: said at once, once
+  // one red answer, one proxy page and one refused-looking answer in a slow spell are blips, not escalations
+  for (const blip of [{ status: 503, body: appRed('db_write', { reason: 'error' }) }, 'hang', { status: 502, body: '<html>x</html>' }, 'hang', { status: 503, body: appRed('provider_credential', { reason: 'missing' }) }, 'hang'] as Answer[]) { mode.app = blip; await run(st, ['--timeout-ms', '400']) }
+  assert.equal(alerts().length, before + 1, 'a single different answer while slow is not told')
+  // slow turns out to be red: said once, when the second run in a row sees it
   mode.app = { status: 503, body: appRed('scan_progress', { reason: 'stuck', stuck: 1 }) }
-  let r = await run(st); let a = alerts().slice(before); assert.equal(a.length, 2, r.out)
+  let r = await run(st); assert.equal(alerts().length, before + 1, 'not after one run')
+  r = await run(st); let a = alerts().slice(before); assert.equal(a.length, 2, r.out)
   assert.deepEqual([a[1].state, a[1].reason, a[1].failing], ['red', 'no scan has progressed (1 stuck past the limit)', ['scan_progress']]); assert.match(String(a[1].text), /dazl app-deep is now RED: no scan has progressed/)
   // the count moves, the check goes slow and red again, the same component: nothing more
   for (const next of [{ status: 503, body: appRed('scan_progress', { reason: 'stuck', stuck: 2 }) }, 'hang', { status: 503, body: appRed('scan_progress', { reason: 'stuck', stuck: 5 }) }] as Answer[]) { mode.app = next; await run(st, ['--timeout-ms', '400']) }
