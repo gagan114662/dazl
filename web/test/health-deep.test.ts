@@ -10,7 +10,9 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { sqliteDb, type Db } from '../lib/db/client.ts'
 import { setErrorSinks, type ErrorRecord } from '../lib/ops/errors.ts'
 import { STALE_RUNNING_S } from '../lib/scan/store.ts'
-import { DEEP_CACHE_MS, deepHealthResponse, makeDeepHealth, resetDeepHealthReport } from '../lib/ops/health-deep.ts'
+import { DEEP_CACHE_MS, REFUSAL_FRESH_S, deepHealthResponse, makeDeepHealth, resetDeepHealthReport } from '../lib/ops/health-deep.ts'
+import { recordModelOutcome } from '../lib/ops/model-credential.ts'
+import { MODEL_PROBE_EVERY_S, type ModelProbeAdapter } from '../lib/ops/model-probe.ts'
 
 const NOW = 1_900_000_000
 const SECRET = 'sk-ant-api03-FIXTUREsecretFIXTUREsecretFIXTURE'
@@ -20,10 +22,12 @@ const running = (db: Database.Database, id: string, claimedAt: number) => {
   db.prepare("UPDATE scan_jobs SET status = 'running', claimed_at = ? WHERE id = ?").run(claimedAt, id)
 }
 // a probe with its own clock: `ms` moves the cache clock, `now` is the store's time in seconds
-function probe(db: Database.Database, o: { env?: Record<string, string | undefined>; wrap?: (d: Db) => Db } = {}) {
+function probe(db: Database.Database, o: { env?: Record<string, string | undefined>; wrap?: (d: Db) => Db; fetchImpl?: typeof fetch; probeTimeoutMs?: number; adapters?: Record<string, ModelProbeAdapter> } = {}) {
   const t = { ms: 0 }
   const base = sqliteDb(db)
-  const check = makeDeepHealth({ db: async () => (o.wrap ? o.wrap(base) : base), env: () => o.env ?? { DAZL_TRIAL_ANTHROPIC_KEY: SECRET }, now: () => NOW, cacheClock: () => t.ms })
+  const check = makeDeepHealth({ db: async () => (o.wrap ? o.wrap(base) : base), env: () => o.env ?? { DAZL_TRIAL_ANTHROPIC_KEY: SECRET }, now: () => NOW, cacheClock: () => t.ms,
+    // no test reaches the network: a probe that is switched on without its own fetch fails the test
+    fetchImpl: o.fetchImpl ?? (async () => { throw new Error('the provider must not be called') }) as unknown as typeof fetch, ...(o.probeTimeoutMs ? { probeTimeoutMs: o.probeTimeoutMs } : {}), ...(o.adapters ? { adapters: o.adapters } : {}) })
   return { check, t }
 }
 const quiet = () => { const seen: ErrorRecord[] = []; resetDeepHealthReport(); const restore = setErrorSinks([r => { seen.push(r) }]); return { seen, restore } }
@@ -155,6 +159,256 @@ test('no secret in the output: not the key, not its last characters, not an env 
       const body = JSON.parse(text)
       assert.deepEqual(Object.keys(body).sort(), ['age_s', 'checks', 'commit', 'db', 'failing', 'instance', 'ok'])
     }
+  } finally { q.restore() }
+})
+
+// ---- GetFoolish/dazl-qa#31, #32: a key the provider refuses turns the check red ----
+const CREDIT_BODY = JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: `Your credit balance is too low to access the API. key ${SECRET} org acme-private-org` }, request_id: 'req_private_011' })
+const REJECTED = () => new Response(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: `invalid x-api-key ${SECRET}` }, request_id: 'req_private_011' }), { status: 401 })
+const LEAKS = /sk-ant|FIXTURE|acme-private|req_private|Your credit balance|x-api-key|api\.anthropic|invalid_request_error|authentication_error/
+
+test('the model provider refused the last calls with the trial key: 503 with one plain sentence, until a call succeeds', async () => {
+  const q = quiet()
+  try {
+    const db = store(), d = sqliteDb(db)
+    for (let i = 0; i < 3; i++) await recordModelOutcome(d, 'trial', 'out_of_credit', NOW - 60 + i)
+    const res = await deepHealthResponse(probe(db).check)
+    const text = await res.text(), body = JSON.parse(text)
+    assert.equal(res.status, 503, text)
+    assert.deepEqual(body.failing, ['provider_credential'])
+    const c = body.checks.provider_credential
+    assert.deepEqual([c.ok, c.reason], [false, 'out_of_credit'])
+    assert.equal(c.detail, 'the model provider refused the last 3 calls with the trial key: credit balance too low')
+    assert.deepEqual(c.calls.trial, { refused_in_a_row: 3, refused_total: 3, class: 'out_of_credit', refused_at: NOW - 58 })
+    assert.doesNotMatch(c.note, /presence only/)
+    assert.equal(q.seen.filter(r => r.where === 'health-deep:failing').length, 1)
+    // a call succeeds: green on the next read
+    await recordModelOutcome(d, 'trial', 'ok', NOW)
+    const again = await probe(db).check()
+    assert.deepEqual([again.ok, again.failing, again.checks.provider_credential.detail], [true, [], undefined])
+    assert.deepEqual(again.checks.provider_credential.calls?.trial, { refused_in_a_row: 0, refused_total: 3, class: null, refused_at: NOW - 58 })
+  } finally { q.restore() }
+})
+
+test('a rejected key on the platform path is red too, said with its own words', async () => {
+  const q = quiet()
+  try {
+    const db = store()
+    await recordModelOutcome(sqliteDb(db), 'platform', 'key_rejected', NOW)
+    const h = await probe(db).check()
+    assert.deepEqual([h.ok, h.checks.provider_credential.ok, (h.checks.provider_credential as { reason?: string }).reason], [false, false, 'refused'])
+    assert.equal(h.checks.provider_credential.detail, 'the model provider refused the last call with the platform key: key rejected')
+  } finally { q.restore() }
+})
+
+test("a paying customer's own key refused is counted and is not red", async () => {
+  const q = quiet()
+  try {
+    const db = store(), d = sqliteDb(db)
+    await recordModelOutcome(d, 'customer', 'key_rejected', NOW - 5)
+    await recordModelOutcome(d, 'customer', 'out_of_credit', NOW)
+    const res = await deepHealthResponse(probe(db).check)
+    const body = await res.json()
+    assert.equal(res.status, 200)
+    assert.deepEqual(body.checks.provider_credential.calls.customer, { refused_in_a_row: 2, refused_total: 2, class: 'out_of_credit', refused_at: NOW })
+    assert.equal(body.checks.provider_credential.detail, undefined)
+    assert.equal(q.seen.length, 0)
+  } finally { q.restore() }
+})
+
+test("refusals of the operator's key recorded before it was removed do not hold the check red once only workspace keys remain", async () => {
+  const q = quiet()
+  try {
+    const db = store()
+    await recordModelOutcome(sqliteDb(db), 'trial', 'key_rejected', NOW)
+    db.prepare("INSERT INTO tenant_llm_keys (tenant_id, vendor, ciphertext, last4, validated_at) VALUES ('tenant-private-9', 'anthropic', 'ciphertext-private', '9f3k', ?)").run(NOW)
+    assert.equal((await probe(db, { env: {} }).check()).ok, true)
+  } finally { q.restore() }
+})
+
+// ---- reviewer's cases on PR #2193: an old refusal, one refused permission, a key the provider now accepts ----
+test('a refusal older than 24 hours with nothing newer is not red: the note says when, and that it was not re-checked', async () => {
+  const q = quiet()
+  try {
+    const db = store(), d = sqliteDb(db)
+    await recordModelOutcome(d, 'trial', 'key_rejected', NOW - 3 * 86_400)
+    const h = await probe(db).check()
+    assert.deepEqual([h.ok, h.failing, h.checks.provider_credential.detail], [true, [], undefined])
+    assert.equal(h.checks.provider_credential.note, `last refused at ${new Date((NOW - 3 * 86_400) * 1000).toISOString().slice(0, 16)}Z, not re-checked`)
+    assert.equal(h.checks.provider_credential.calls?.trial?.refused_in_a_row, 1)   // still counted
+    // just inside the day: red; at the day: not
+    const edge = store()
+    await recordModelOutcome(sqliteDb(edge), 'trial', 'out_of_credit', NOW - REFUSAL_FRESH_S + 1)
+    assert.equal((await probe(edge).check()).ok, false)
+    const over = store()
+    await recordModelOutcome(sqliteDb(over), 'trial', 'out_of_credit', NOW - REFUSAL_FRESH_S)
+    assert.equal((await probe(over).check()).ok, true)
+    assert.equal(q.seen.filter(r => r.where === 'health-deep:failing').length, 1)
+  } finally { q.restore() }
+})
+
+test('one refused permission is not red; two in a row are. An invalid key or an empty account is red at once', async () => {
+  const q = quiet()
+  try {
+    const db = store(), d = sqliteDb(db)
+    await recordModelOutcome(d, 'trial', 'permission_denied', NOW - 10)
+    let h = await probe(db).check()
+    assert.deepEqual([h.ok, h.checks.provider_credential.calls?.trial?.class], [true, 'permission_denied'])
+    await recordModelOutcome(d, 'trial', 'permission_denied', NOW - 5)
+    h = await probe(db).check()
+    assert.deepEqual([h.ok, (h.checks.provider_credential as { reason?: string }).reason, h.checks.provider_credential.detail], [false, 'refused', 'the model provider refused the last 2 calls with the trial key: permission refused'])
+    for (const cls of ['key_rejected', 'out_of_credit'] as const) {
+      const one = store()
+      await recordModelOutcome(sqliteDb(one), 'platform', cls, NOW)
+      assert.equal((await probe(one).check()).ok, false, cls)
+    }
+  } finally { q.restore() }
+})
+
+test('the active check answering ok ends a rejected-key red from real calls; it does not end an out-of-credit one', async () => {
+  const q = quiet()
+  try {
+    const accepted = () => new Response('{"data":[]}', { status: 200 })
+    const db = store()
+    await recordModelOutcome(sqliteDb(db), 'trial', 'key_rejected', NOW - 3600)
+    assert.equal((await probe(db).check()).ok, false)                      // the check is off: red
+    const h = await probe(db, { fetchImpl: counted(accepted).f, env: { DAZL_TRIAL_ANTHROPIC_KEY: SECRET, DAZL_HEALTH_MODEL_PROBE: 'anthropic' } }).check()
+    assert.deepEqual([h.ok, h.checks.provider_credential.probe], [true, 'ok'])
+    assert.match(h.checks.provider_credential.note, /^last refused at \d{4}-\d\d-\d\dT\d\d:\d\dZ; a no-cost check with the provider has been accepted since$/)
+    const credit = store()
+    await recordModelOutcome(sqliteDb(credit), 'trial', 'out_of_credit', NOW - 3600)
+    const x = await probe(credit, { fetchImpl: counted(accepted).f, env: { DAZL_TRIAL_ANTHROPIC_KEY: SECRET, DAZL_HEALTH_MODEL_PROBE: 'anthropic' } }).check()
+    assert.deepEqual([x.ok, x.checks.provider_credential.probe, (x.checks.provider_credential as { reason?: string }).reason], [false, 'ok', 'out_of_credit'])
+  } finally { q.restore() }
+})
+
+const PROBE_ON = { DAZL_TRIAL_ANTHROPIC_KEY: SECRET, DAZL_HEALTH_MODEL_PROBE: 'anthropic' }
+const counted = (answer: () => Response | Promise<Response>) => {
+  const seen: { url: string; headers: Record<string, string>; method: string }[] = []
+  const f = (async (url: string | URL, init?: RequestInit) => { seen.push({ url: String(url), headers: Object.fromEntries(new Headers(init?.headers).entries()), method: init?.method ?? 'GET' }); return answer() }) as unknown as typeof fetch
+  return { f, seen }
+}
+
+test('the active check is off by default: the provider is never called', async () => {
+  const q = quiet()
+  try {
+    const c = counted(REJECTED)
+    const h = await probe(store(), { fetchImpl: c.f }).check()
+    assert.deepEqual([h.ok, h.checks.provider_credential.probe, c.seen.length], [true, 'off', 0])
+    for (const v of ['', 'off', '0', 'no', 'some-vendor-without-an-adapter']) {
+      const x = await probe(store(), { fetchImpl: c.f, env: { DAZL_TRIAL_ANTHROPIC_KEY: SECRET, DAZL_HEALTH_MODEL_PROBE: v } }).check()
+      assert.deepEqual([x.ok, x.checks.provider_credential.probe, c.seen.length], [true, 'off', 0], v)
+    }
+  } finally { q.restore() }
+})
+
+test('the active check, switched on: one no-cost request (list models), at most once per interval, accepted = green', async () => {
+  const q = quiet()
+  try {
+    const c = counted(() => new Response(JSON.stringify({ data: [] }), { status: 200 }))
+    const p = probe(store(), { fetchImpl: c.f, env: PROBE_ON })
+    const h = await p.check()
+    assert.deepEqual([h.ok, h.checks.provider_credential.probe], [true, 'ok'])
+    assert.equal(c.seen.length, 1)
+    // spends nothing: a GET to the models list, never a completion
+    assert.deepEqual([c.seen[0]!.method, new URL(c.seen[0]!.url).pathname], ['GET', '/v1/models'])
+    assert.doesNotMatch(h.checks.provider_credential.note, /presence only/)
+    // the health cache expires many times inside the probe's own interval: still one request
+    for (const ms of [DEEP_CACHE_MS + 1, 60_000, MODEL_PROBE_EVERY_S * 1000 - 1]) { p.t.ms = ms; await p.check() }
+    assert.equal(c.seen.length, 1)
+    p.t.ms = MODEL_PROBE_EVERY_S * 1000 + DEEP_CACHE_MS + 1; await p.check()
+    assert.equal(c.seen.length, 2)
+  } finally { q.restore() }
+})
+
+for (const [name, answer, reason, words] of [
+  ['a rejected key', () => new Response(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: `invalid x-api-key ${SECRET}` } }), { status: 401 }), 'refused', 'key rejected'],
+  ['an account out of credit', () => new Response(CREDIT_BODY, { status: 400 }), 'out_of_credit', 'credit balance too low'],
+] as const) {
+  test(`the active check: ${name} turns the check red; an accepted key on a later check turns it green`, async () => {
+    const q = quiet()
+    try {
+      let refuse = true
+      const c = counted(() => refuse ? answer() : new Response('{}', { status: 200 }))
+      const p = probe(store(), { fetchImpl: c.f, env: PROBE_ON })
+      const res = await deepHealthResponse(p.check)
+      const text = await res.text(), body = JSON.parse(text)
+      assert.equal(res.status, 503, text)
+      assert.deepEqual([body.failing, body.checks.provider_credential.reason, body.checks.provider_credential.probe], [['provider_credential'], reason, reason === 'refused' ? 'key_rejected' : reason])
+      assert.equal(body.checks.provider_credential.detail, `the model provider refused a no-cost check of the app's key: ${words}`)
+      assert.doesNotMatch(text, LEAKS)
+      refuse = false
+      p.t.ms = MODEL_PROBE_EVERY_S * 1000 + 1
+      assert.equal((await p.check()).ok, true)
+    } finally { q.restore() }
+  })
+}
+
+test('the active check never hangs health: a provider that does not answer is cut off, and is not called red', async () => {
+  const q = quiet()
+  try {
+    const c = counted(() => new Promise<Response>(() => { /* never answers */ }))
+    const t0 = Date.now()
+    const h = await probe(store(), { fetchImpl: c.f, env: PROBE_ON, probeTimeoutMs: 80 }).check()
+    assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`)
+    assert.deepEqual([h.ok, h.checks.provider_credential.ok, h.checks.provider_credential.probe], [true, true, 'inconclusive'])
+    // a rate limit, a server fault and a dropped connection are not a refusal either
+    // nor is a 401 or 403 that is not the provider's own (a proxy's page), or a permission the provider refuses on this request
+    const permission = () => new Response(JSON.stringify({ type: 'error', error: { type: 'permission_error', message: 'x' } }), { status: 403 })
+    for (const a of [() => new Response('{}', { status: 429 }), () => new Response('upstream', { status: 502 }), () => { throw new TypeError('fetch failed') }, () => new Response('<html>Forbidden</html>', { status: 403 }), () => new Response('', { status: 401 }), permission]) {
+      const x = await probe(store(), { fetchImpl: counted(a as () => Response).f, env: PROBE_ON }).check()
+      assert.deepEqual([x.ok, x.checks.provider_credential.probe], [true, 'inconclusive'])
+    }
+  } finally { q.restore() }
+})
+
+test('the active check: after a refusal, an answer that says nothing (a timeout) does not turn the check green', async () => {
+  const q = quiet()
+  try {
+    let mode: 'refuse' | 'silent' = 'refuse'
+    const c = counted(() => mode === 'refuse' ? REJECTED() : new Response('{}', { status: 503 }))
+    const p = probe(store(), { fetchImpl: c.f, env: PROBE_ON })
+    assert.equal((await p.check()).ok, false)
+    mode = 'silent'; p.t.ms = MODEL_PROBE_EVERY_S * 1000 + 1
+    const h = await p.check()
+    assert.deepEqual([h.ok, h.checks.provider_credential.probe, c.seen.length], [false, 'key_rejected', 2])
+  } finally { q.restore() }
+})
+
+test('the active check is provider-neutral: another provider is one small adapter, no other change', async () => {
+  const q = quiet()
+  try {
+    const other: ModelProbeAdapter = { keyEnv: 'OTHER_VENDOR_KEY', request: key => ({ url: 'https://models.other-vendor.example/v2/list', headers: { authorization: `Bearer ${key}` } }) }
+    const c = counted(() => new Response(JSON.stringify({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } }), { status: 429 }))
+    const h = await probe(store(), { fetchImpl: c.f, adapters: { other }, env: { DAZL_TRIAL_ANTHROPIC_KEY: SECRET, OTHER_VENDOR_KEY: 'other-private-key-000000000000', DAZL_HEALTH_MODEL_PROBE: 'other' } }).check()
+    assert.deepEqual([h.ok, (h.checks.provider_credential as { reason?: string }).reason], [false, 'out_of_credit'])
+    assert.deepEqual([c.seen[0]!.url, c.seen[0]!.headers.authorization], ['https://models.other-vendor.example/v2/list', 'Bearer other-private-key-000000000000'])
+    // switched on with no key for that provider: said, not red, nothing sent
+    const none = counted(() => new Response('{}', { status: 200 }))
+    const x = await probe(store(), { fetchImpl: none.f, adapters: { other }, env: { DAZL_TRIAL_ANTHROPIC_KEY: SECRET, DAZL_HEALTH_MODEL_PROBE: 'other' } }).check()
+    assert.deepEqual([x.ok, x.checks.provider_credential.probe, none.seen.length], [true, 'no_key', 0])
+  } finally { q.restore() }
+})
+
+test('no secret in a red answer: not the key, a prefix of it, the provider error body, its request id or its address', async () => {
+  const q = quiet()
+  try {
+    const db = store()
+    await recordModelOutcome(sqliteDb(db), 'trial', 'out_of_credit', NOW)
+    await recordModelOutcome(sqliteDb(db), 'customer', 'key_rejected', NOW)
+    const c = counted(() => new Response(CREDIT_BODY, { status: 400, headers: { 'request-id': 'req_private_011' } }))
+    const res = await deepHealthResponse(probe(db, { fetchImpl: c.f, env: { ...PROBE_ON, DATABASE_URL: 'postgres://dazl:pw-private@db.internal:5432/dazl' } }).check)
+    const text = await res.text()
+    assert.equal(res.status, 503)
+    for (let n = 6; n <= SECRET.length; n++) assert.ok(!text.includes(SECRET.slice(0, n)) && !text.includes(SECRET.slice(-n)), `a ${n}-character piece of the key is in the answer`)
+    assert.doesNotMatch(text, LEAKS)
+    assert.ok(!/pw-private|db\.internal/.test(text), text)
+    // the whole credential check is fixed words, whole numbers and booleans: every string in it is one this file knows
+    const allowed = /^(out_of_credit|refused|key_rejected|ok|off|inconclusive|no_key|from the app's most recent model calls and a no-cost check with the provider|the model provider refused the last call with the trial key: credit balance too low)$/
+    const walk = (v: unknown): void => { if (typeof v === 'string') assert.match(v, allowed); else if (v && typeof v === 'object') Object.values(v).forEach(walk); else assert.ok(v === null || typeof v === 'number' || typeof v === 'boolean', String(v)) }
+    walk(JSON.parse(text).checks.provider_credential)
+    // nor in what goes to the error reporter
+    assert.doesNotMatch(JSON.stringify(q.seen), LEAKS)
   } finally { q.restore() }
 })
 

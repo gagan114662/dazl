@@ -198,6 +198,9 @@ test('ok, slow and down mean the same for both probes: ops/uptime/probe.mjs is g
     [503, '{"ok":false,"checks":{"database":{"ok":false,"why":"something else"}}}'],
     [503, '{"ok":false,"checks":{"database":{"ok":false,"reason":"timeout"}}}'],
     [503, '{"ok":false,"checks":{"credential":{"ok":false,"reason":"timeout"}}}'],
+    // dazl-qa#31/#32: the model provider refused the app's key: down for both, never slow
+    [503, '{"ok":false,"checks":{"db_write":{"ok":true},"provider_credential":{"ok":false,"reason":"refused","detail":"the model provider refused the last call with the trial key: key rejected"}}}'],
+    [503, '{"ok":false,"checks":{"provider_credential":{"ok":false,"reason":"out_of_credit","detail":"the model provider refused the last 3 calls with the trial key: credit balance too low"}}}'],
     [503, '{"ok":false,"checks":{"workers":{"ok":false,"reason":"busy"}}}'],
     [503, '{"ok":false,"checks":{"new_thing":{"ok":false,"reason":"timeout"}}}'],
     [503, '{"ok":false,"checks":{"db_write":{"ok":false,"reason":"timeout"},"new_thing":{"ok":false}}}'],
@@ -224,7 +227,7 @@ test('ok, slow and down mean the same for both probes: ops/uptime/probe.mjs is g
       assert.equal(mine, await other(`${url}/`, 'deep', String(n)), `answer ${n}: ${answers[n][1]}`)
       seen.push(mine)
     }
-    assert.equal(seen.join(''), 'odddddddddssssdddddddd')
+    assert.equal(seen.join(''), 'odddddddddssssdddddddddd')
     // no answer in time: slow for a deep check, down for the plain health check, in both probes
     assert.equal((await probe.check(`${url}/hang`, 'deep', 400))?.k, 's')
     assert.equal(await other(`${url}/hang`, 'deep', 'hang-deep'), 's')
