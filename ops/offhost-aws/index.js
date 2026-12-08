@@ -1,17 +1,20 @@
-// The off-server uptime check that runs in AWS (dazl-qa#31, #32): one Lambda a minute, email through SNS.
+// The off-server uptime check that runs in AWS (dazl-qa#31, #32): the probe function, once a minute. It asks the
+// health addresses and decides what to say; saying it is the other function's job (alert.js), the only one that may
+// read the alert address.
 // template.yaml carries a copy of this file with the comment lines and the indentation removed, because CloudFormation
 // takes at most 4096 characters of inline code: after any change here run `node ops/offhost-aws/embed.mjs`
-// (web/test/offhost-aws-probe-32.test.ts fails while the two differ). So: comments on their own lines only, no
-// multi-line strings, Node's standard library and the AWS SDK that the Lambda runtime already has, nothing else.
+// (web/test/offhost-aws-probe-32.test.ts tests the copy, and fails while the two differ). So: comments on their own
+// lines only, no multi-line strings, Node's standard library and the AWS SDK the Lambda runtime already has.
 const NAMES = { app: 'app health', deep: 'app deep health', engine: 'lead engine deep health' }
 const obj = v => v && typeof v === 'object' && !Array.isArray(v)
 const utc = t => new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
 
 // What an address answered, safe to put in an email: anything that looks like a token or a key is removed (a value
-// after "Bearer", a value whose name says token/key/secret/password..., any run of 20 or more key-like characters),
-// then the first 200 characters are kept.
+// after "Bearer", a Telegram bot token, a value whose name says token/key/secret/password..., any run of 20 or more
+// key-like characters), then the first 200 characters are kept.
 const scrub = s => String(s)
   .replace(/\b(bearer|basic)\s+[^\s"']+/gi, '$1 [removed]')
+  .replace(/\d{5,}:[\w-]{20,}/g, '[removed]')
   .replace(/((?:token|key|secret|passw(?:or)?d|authorization|cookie|credential|signature)\w*["']?\s*[:=]\s*["']?)[^"'\s,;&{}[\]]+/gi, '$1[removed]')
   .replace(/[\w+/=-]{20,}/g, m => /\d/.test(m) || !m.includes('/') ? '[removed]' : m)
   .replace(/\s+/g, ' ').trim().slice(0, 200)
@@ -49,13 +52,12 @@ function decide(prev, results, now, cfg) {
   for (const { id, url, what } of results) {
     const p = obj(prev[id]) ? prev[id] : {}, name = NAMES[id], look = `\nLook at: ${url}`
     if (what === null) {
-      if (p.alerted > 0) out.push({ subject: `dazl BACK UP: ${name}`, text: `BACK UP: ${name} (${url})\nHealthy again at ${utc(now)}. It was not healthy since ${utc(p.since)}.${look}` })
+      if (p.alerted > 0) out.push(`dazl BACK UP: ${name} (${url})\nHealthy again at ${utc(now)}. It was not healthy since ${utc(p.since)}.${look}`)
       continue
     }
     const s = { fails: (p.fails > 0 ? p.fails : 0) + 1, since: p.since > 0 ? p.since : now, alerted: p.alerted > 0 ? p.alerted : 0 }
     if (s.fails >= cfg.failures && (!s.alerted || now - s.alerted >= cfg.remindMin * 60000)) {
-      const word = s.alerted ? 'STILL DOWN' : 'DOWN'
-      out.push({ subject: `dazl ${word}: ${name}`, text: `${word}: ${name} (${url})\nNot healthy since ${utc(s.since)} (${s.fails} checks in a row).\nWhat answered: ${what}${look}` })
+      out.push(`dazl ${s.alerted ? 'STILL ' : ''}DOWN: ${name} (${url})\nNot healthy since ${utc(s.since)} (${s.fails} checks in a row).\nWhat answered: ${what}${look}`)
       s.alerted = now
     }
     next[id] = s
@@ -63,23 +65,22 @@ function decide(prev, results, now, cfg) {
   return { next, out }
 }
 
-// One run. io = { get, put: the state; say: one email; check; now }. Everything a run has to say is ONE email, and
-// the state is written only after it was sent: a failed send throws (the alarm on this function's errors tells) and
-// the same message is owed again on the next run. Nothing is written while the state does not change.
-async function run(event, env, io) {
-  if (event && event.test) {
-    await io.say('dazl test alert', `Alerts reach this address. Nothing is wrong. Sent at ${utc(io.now())}.`)
-    return { test: 'sent' }
-  }
-  const raw = await io.get()
+// One run. io = { get, put: the state; say: one message; check; now }. Everything a run has to say is ONE message,
+// and the state is written only after it was sent: a failed send throws and the same message is owed again on the
+// next run. `_ran` in the state is when a run last completed, rewritten at most every 5 minutes: the self-check in
+// alert.js reads it, so a probe that stops running, or can no longer send, is told.
+async function run(env, io) {
+  const raw = await io.get(), now = io.now()
   let prev
   try { prev = JSON.parse(raw) } catch { prev = null }
+  if (!obj(prev)) prev = {}
   const results = await Promise.all(Object.keys(NAMES).map(async id => {
     const url = env['URL_' + id.toUpperCase()]
     return { id, url, what: await io.check(url, id === 'app' ? 'http' : 'deep', 10000) }
   }))
-  const { next, out } = decide(obj(prev) ? prev : {}, results, io.now(), { failures: +env.FAILURES, remindMin: +env.REMIND })
-  if (out.length) await io.say(out[0].subject + (out.length > 1 ? ` (and ${out.length - 1} more)` : ''), out.map(o => o.text).join('\n\n') + '\n\nThe dazl uptime check: checked from AWS, outside the server.')
+  const { next, out } = decide(prev, results, now, { failures: +env.FAILURES, remindMin: +env.REMIND })
+  if (out.length) await io.say(out.join('\n\n') + '\n\nChecked from AWS, outside the server.')
+  next._ran = now - prev._ran < 300000 ? prev._ran : now
   const json = JSON.stringify(next)
   if (json !== raw) await io.put(json)
   const log = { sent: out.length, results }
@@ -87,13 +88,16 @@ async function run(event, env, io) {
   return log
 }
 
-exports.handler = event => {
-  const env = process.env, now = Date.now, sns = require('@aws-sdk/client-sns'), ssm = require('@aws-sdk/client-ssm'), store = new ssm.SSMClient()
-  return run(event, env, {
+exports.handler = () => {
+  const env = process.env, ssm = require('@aws-sdk/client-ssm'), lambda = require('@aws-sdk/client-lambda'), store = new ssm.SSMClient()
+  return run(env, {
     get: async () => (await store.send(new ssm.GetParameterCommand({ Name: env.STATE }))).Parameter.Value,
     put: Value => store.send(new ssm.PutParameterCommand({ Name: env.STATE, Value, Overwrite: true })),
-    say: (Subject, Message) => new sns.SNSClient().send(new sns.PublishCommand({ TopicArn: env.TOPIC, Subject, Message })),
-    check, now,
+    say: async text => {
+      const r = await new lambda.LambdaClient().send(new lambda.InvokeCommand({ FunctionName: env.ALERT, Payload: JSON.stringify({ text }) }))
+      if (r.FunctionError) throw new Error('the alert was not sent')
+    },
+    check, now: Date.now,
   })
 }
 Object.assign(exports, { scrub, judge, check, decide, run })

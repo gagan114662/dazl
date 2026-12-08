@@ -1,14 +1,17 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
-  dazl off-server uptime check (dazl-qa#31, #32): every minute one Lambda asks the three public health addresses and
-  emails through SNS when one stops answering healthy, while it stays down, and when it is back. See README.md.
+  dazl off-server uptime check (dazl-qa#31, #32): every minute one Lambda asks the three public health addresses, and
+  a second one posts to the alert destination production already uses when one stops answering healthy, while it
+  stays down, and when it is back. See ops/offhost-aws/README.md.
 
 Parameters:
-  AlertEmail:
+  AlertUrlParameter:
     Type: String
-    Description: Where the alerts go. AWS emails this address a confirmation link once; nothing arrives until it is clicked.
-    AllowedPattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
-    ConstraintDescription: must be an email address
+    Default: /dazl/offhost-uptime/alert-url
+    AllowedPattern: '^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$'
+    Description: >-
+      The NAME of an SSM SecureString parameter (encrypted with the AWS-managed key aws/ssm) that holds the alert
+      address. The name only: the address itself is never given to this stack.
   HealthUrl:
     Type: String
     Default: https://dazl.ai/api/health
@@ -38,26 +41,27 @@ Parameters:
     Description: Minutes between reminders while a check stays down
 
 Resources:
-  AlertTopic:
-    Type: AWS::SNS::Topic
-    Properties:
-      DisplayName: dazl uptime
-      Subscription:
-        - Protocol: email
-          Endpoint: !Ref AlertEmail
-      Tags:
-        - { Key: project, Value: dazl }
-        - { Key: component, Value: offhost-uptime }
-
-  # What the check remembers between runs (how many runs in a row each check has failed, when it last told): one
-  # standard parameter, which costs nothing. The Lambda overwrites the value; an update of this stack leaves it alone.
+  # What the probe remembers between runs (how many runs in a row each check has failed, when it last told, when it
+  # last completed a run): one standard parameter, which costs nothing. An update of this stack leaves the value alone.
   ProbeState:
     Type: AWS::SSM::Parameter
     Properties:
       Name: !Sub '/${AWS::StackName}/state'
-      Description: State of the dazl off-server uptime check. Written by its Lambda; do not edit.
+      Description: State of the dazl off-server uptime check. Written by its probe function; do not edit.
       Type: String
       Value: '{}'
+      Tags:
+        project: dazl
+        component: offhost-uptime
+
+  # When the self-check last said "the probe is not running" (0 = it has nothing to take back).
+  SelfcheckState:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/${AWS::StackName}/selfcheck'
+      Description: State of the self-check of the dazl off-server uptime check. Written by its alert function; do not edit.
+      Type: String
+      Value: '0'
       Tags:
         project: dazl
         component: offhost-uptime
@@ -73,7 +77,19 @@ Resources:
         - { Key: project, Value: dazl }
         - { Key: component, Value: offhost-uptime }
 
-  # Least privilege: send to the one topic, write its own log group, read and write its own state. Nothing else.
+  AlertLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-alert'
+      RetentionInDays: 30
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: offhost-uptime }
+
+  # The probe: write its own log group, read and write its own state, invoke the alert function. It cannot read the
+  # alert address.
   ProbeRole:
     Type: AWS::IAM::Role
     Properties:
@@ -89,9 +105,6 @@ Resources:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
-                Action: sns:Publish
-                Resource: !Ref AlertTopic
-              - Effect: Allow
                 Action:
                   - logs:CreateLogStream
                   - logs:PutLogEvents
@@ -101,6 +114,52 @@ Resources:
                   - ssm:GetParameter
                   - ssm:PutParameter
                 Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/state'
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub '${Alert.Arn}'
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: offhost-uptime }
+
+  # The alert function: write its own log group, read the alert address (that one SecureString, decrypted only through
+  # SSM with the AWS-managed key aws/ssm), read the probe's state, read and write the self-check's state.
+  AlertRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: alert
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub '${AlertLogs.Arn}'
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${AlertUrlParameter}'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/state'
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:PutParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/selfcheck'
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+                  ForAnyValue:StringEquals:
+                    kms:ResourceAliases: alias/aws/ssm
       Tags:
         - { Key: project, Value: dazl }
         - { Key: component, Value: offhost-uptime }
@@ -110,16 +169,16 @@ Resources:
     DependsOn: ProbeLogs
     Properties:
       FunctionName: !Sub '${AWS::StackName}-probe'
-      Description: dazl off-server uptime check; the code is ops/offhost-aws/index.js
+      Description: dazl off-server uptime check, the probe; the code is ops/offhost-aws/index.js
       Runtime: nodejs22.x
       Architectures: [arm64]
       Handler: index.handler
       MemorySize: 128
-      Timeout: 30
+      Timeout: 45
       Role: !GetAtt ProbeRole.Arn
       Environment:
         Variables:
-          TOPIC: !Ref AlertTopic
+          ALERT: !Ref Alert
           STATE: !Ref ProbeState
           URL_APP: !Ref HealthUrl
           URL_DEEP: !Ref DeepHealthUrl
@@ -130,13 +189,14 @@ Resources:
         - { Key: project, Value: dazl }
         - { Key: component, Value: offhost-uptime }
       Code:
-        # written by `node ops/offhost-aws/embed.mjs` from index.js: change that file, not these lines
+        # code: index.js
         ZipFile: |
           const NAMES = { app: 'app health', deep: 'app deep health', engine: 'lead engine deep health' }
           const obj = v => v && typeof v === 'object' && !Array.isArray(v)
           const utc = t => new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
           const scrub = s => String(s)
           .replace(/\b(bearer|basic)\s+[^\s"']+/gi, '$1 [removed]')
+          .replace(/\d{5,}:[\w-]{20,}/g, '[removed]')
           .replace(/((?:token|key|secret|passw(?:or)?d|authorization|cookie|credential|signature)\w*["']?\s*[:=]\s*["']?)[^"'\s,;&{}[\]]+/gi, '$1[removed]')
           .replace(/[\w+/=-]{20,}/g, m => /\d/.test(m) || !m.includes('/') ? '[removed]' : m)
           .replace(/\s+/g, ' ').trim().slice(0, 200)
@@ -162,54 +222,150 @@ Resources:
           for (const { id, url, what } of results) {
           const p = obj(prev[id]) ? prev[id] : {}, name = NAMES[id], look = `\nLook at: ${url}`
           if (what === null) {
-          if (p.alerted > 0) out.push({ subject: `dazl BACK UP: ${name}`, text: `BACK UP: ${name} (${url})\nHealthy again at ${utc(now)}. It was not healthy since ${utc(p.since)}.${look}` })
+          if (p.alerted > 0) out.push(`dazl BACK UP: ${name} (${url})\nHealthy again at ${utc(now)}. It was not healthy since ${utc(p.since)}.${look}`)
           continue
           }
           const s = { fails: (p.fails > 0 ? p.fails : 0) + 1, since: p.since > 0 ? p.since : now, alerted: p.alerted > 0 ? p.alerted : 0 }
           if (s.fails >= cfg.failures && (!s.alerted || now - s.alerted >= cfg.remindMin * 60000)) {
-          const word = s.alerted ? 'STILL DOWN' : 'DOWN'
-          out.push({ subject: `dazl ${word}: ${name}`, text: `${word}: ${name} (${url})\nNot healthy since ${utc(s.since)} (${s.fails} checks in a row).\nWhat answered: ${what}${look}` })
+          out.push(`dazl ${s.alerted ? 'STILL ' : ''}DOWN: ${name} (${url})\nNot healthy since ${utc(s.since)} (${s.fails} checks in a row).\nWhat answered: ${what}${look}`)
           s.alerted = now
           }
           next[id] = s
           }
           return { next, out }
           }
-          async function run(event, env, io) {
-          if (event && event.test) {
-          await io.say('dazl test alert', `Alerts reach this address. Nothing is wrong. Sent at ${utc(io.now())}.`)
-          return { test: 'sent' }
-          }
-          const raw = await io.get()
+          async function run(env, io) {
+          const raw = await io.get(), now = io.now()
           let prev
           try { prev = JSON.parse(raw) } catch { prev = null }
+          if (!obj(prev)) prev = {}
           const results = await Promise.all(Object.keys(NAMES).map(async id => {
           const url = env['URL_' + id.toUpperCase()]
           return { id, url, what: await io.check(url, id === 'app' ? 'http' : 'deep', 10000) }
           }))
-          const { next, out } = decide(obj(prev) ? prev : {}, results, io.now(), { failures: +env.FAILURES, remindMin: +env.REMIND })
-          if (out.length) await io.say(out[0].subject + (out.length > 1 ? ` (and ${out.length - 1} more)` : ''), out.map(o => o.text).join('\n\n') + '\n\nThe dazl uptime check: checked from AWS, outside the server.')
+          const { next, out } = decide(prev, results, now, { failures: +env.FAILURES, remindMin: +env.REMIND })
+          if (out.length) await io.say(out.join('\n\n') + '\n\nChecked from AWS, outside the server.')
+          next._ran = now - prev._ran < 300000 ? prev._ran : now
           const json = JSON.stringify(next)
           if (json !== raw) await io.put(json)
           const log = { sent: out.length, results }
           console.log(JSON.stringify(log))
           return log
           }
-          exports.handler = event => {
-          const env = process.env, now = Date.now, sns = require('@aws-sdk/client-sns'), ssm = require('@aws-sdk/client-ssm'), store = new ssm.SSMClient()
-          return run(event, env, {
+          exports.handler = () => {
+          const env = process.env, ssm = require('@aws-sdk/client-ssm'), lambda = require('@aws-sdk/client-lambda'), store = new ssm.SSMClient()
+          return run(env, {
           get: async () => (await store.send(new ssm.GetParameterCommand({ Name: env.STATE }))).Parameter.Value,
           put: Value => store.send(new ssm.PutParameterCommand({ Name: env.STATE, Value, Overwrite: true })),
-          say: (Subject, Message) => new sns.SNSClient().send(new sns.PublishCommand({ TopicArn: env.TOPIC, Subject, Message })),
-          check, now,
+          say: async text => {
+          const r = await new lambda.LambdaClient().send(new lambda.InvokeCommand({ FunctionName: env.ALERT, Payload: JSON.stringify({ text }) }))
+          if (r.FunctionError) throw new Error('the alert was not sent')
+          },
+          check, now: Date.now,
           })
           }
           Object.assign(exports, { scrub, judge, check, decide, run })
-  # A run that failed is not run again by AWS: the next minute's run is the retry, so a streak counts minutes.
+  Alert:
+    Type: AWS::Lambda::Function
+    DependsOn: AlertLogs
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-alert'
+      Description: dazl off-server uptime check, the alert sender and self-check; the code is ops/offhost-aws/alert.js
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 20
+      Role: !GetAtt AlertRole.Arn
+      Environment:
+        Variables:
+          SECRET: !Ref AlertUrlParameter
+          STATE: !Ref ProbeState
+          TOLD: !Ref SelfcheckState
+          PROBE: !Sub '${AWS::StackName}-probe'
+          REMIND: !Ref ReminderMinutes
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: offhost-uptime }
+      Code:
+        # code: alert.js
+        ZipFile: |
+          const utc = t => new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
+          function alertRequest(url, payload, text) {
+          if (!url || !/^https:\/\//.test(url)) return null
+          let u; try { u = new URL(url) } catch { return null }
+          const tg = u.hostname.replace(/\.$/, '').toLowerCase() === 'api.telegram.org'
+          if (tg && !/^\/bot[^/]+\/sendMessage$/.test(u.pathname)) return null
+          if (tg) {
+          const chat = u.searchParams.get('chat_id')?.trim()
+          if (!chat || !/^-?\d{1,20}$|^@[A-Za-z0-9_]{4,64}$/.test(chat)) return null
+          return { url: `${u.origin}${u.pathname}`, body: JSON.stringify({ chat_id: /^-?\d{1,15}$/.test(chat) ? Number(chat) : chat, text: text.slice(0, 4000) || 'dazl alert', disable_web_page_preview: true }) }
+          }
+          return { url, body: JSON.stringify({ text, ...payload }) }
+          }
+          let address = ''
+          async function send(io, text) {
+          address = address || (await io.secret()).trim()
+          const req = alertRequest(address, { type: 'uptime', source: 'aws' }, text)
+          let status = 'no usable alert destination: the SecureString must hold an https webhook or https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>'
+          if (req) {
+          try {
+          status = (await io.fetch(req.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: req.body, redirect: 'error', signal: AbortSignal.timeout(10000) })).status
+          } catch (e) {
+          status = e instanceof Error ? e.name : 'Error'
+          }
+          if (status >= 200 && status < 300) return
+          status = `alert not delivered (${status > 0 ? 'HTTP ' : ''}${status})`
+          }
+          address = ''
+          throw new Error(status)
+          }
+          async function run(event, env, io) {
+          const now = io.now()
+          if (event && event.selfcheck) {
+          let ran = 0
+          try { ran = JSON.parse(await io.get(env.STATE))._ran } catch { ran = 0 }
+          if (!(ran > 0)) ran = 0
+          const told = +(await io.get(env.TOLD)) || 0, stale = now - ran > 600000
+          if (stale && !(told && now - told < env.REMIND * 60000)) {
+          await send(io, `dazl uptime check (AWS) is ${told ? 'STILL ' : ''}NOT RUNNING: its last complete run was ${ran ? utc(ran) : 'never'}. Nothing is watching production from outside the server. Look at the log group /aws/lambda/${env.PROBE}`)
+          await io.put(env.TOLD, String(now))
+          } else if (!stale && told) {
+          await send(io, `dazl uptime check (AWS) is RUNNING again (${utc(now)}).`)
+          await io.put(env.TOLD, '0')
+          }
+          return { selfcheck: stale ? 'stale' : 'ok' }
+          }
+          const text = event && event.test ? `dazl test alert from the off-server check (AWS) at ${utc(now)}: alerts reach this destination. Nothing is wrong.` : event && event.text
+          if (!text || typeof text !== 'string') throw new Error('no text to send')
+          await send(io, text)
+          return { sent: true }
+          }
+          exports.handler = event => {
+          const env = process.env, ssm = require('@aws-sdk/client-ssm'), store = new ssm.SSMClient()
+          const get = async (Name, WithDecryption) => (await store.send(new ssm.GetParameterCommand({ Name, WithDecryption }))).Parameter.Value
+          return run(event, env, {
+          secret: () => get(env.SECRET, true),
+          get,
+          put: (Name, Value) => store.send(new ssm.PutParameterCommand({ Name, Value, Overwrite: true })),
+          fetch,
+          now: Date.now,
+          })
+          }
+          Object.assign(exports, { alertRequest, run, forget: () => { address = '' } })
+  # A run that failed is not run again by AWS: the next scheduled run is the retry, so a streak counts minutes.
   ProbeNoRetry:
     Type: AWS::Lambda::EventInvokeConfig
     Properties:
       FunctionName: !Ref Probe
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+      MaximumEventAgeInSeconds: 60
+
+  AlertNoRetry:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref Alert
       Qualifier: $LATEST
       MaximumRetryAttempts: 0
       MaximumEventAgeInSeconds: 60
@@ -232,59 +388,34 @@ Resources:
       Principal: events.amazonaws.com
       SourceArn: !GetAtt EveryMinute.Arn
 
-  # The check on the check, so a broken probe is not silent. Both tell the same topic, and tell again when it is over.
-  ProbeErrors:
-    Type: AWS::CloudWatch::Alarm
+  # The check on the check: a second schedule, to the other function, tells when the probe has not completed a run
+  # for over 10 minutes.
+  EveryTenMinutes:
+    Type: AWS::Events::Rule
     Properties:
-      AlarmDescription: >-
-        The dazl off-server uptime check itself is failing (three runs in a row ended in an error): it may not be
-        watching production, or could not send or remember an alert. Look at the function's log group.
-      Namespace: AWS/Lambda
-      MetricName: Errors
-      Dimensions:
-        - { Name: FunctionName, Value: !Ref Probe }
-      Statistic: Sum
-      Period: 60
-      EvaluationPeriods: 3
-      DatapointsToAlarm: 3
-      Threshold: 1
-      ComparisonOperator: GreaterThanOrEqualToThreshold
-      TreatMissingData: notBreaching
-      AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
-      Tags:
-        - { Key: project, Value: dazl }
-        - { Key: component, Value: offhost-uptime }
+      Description: Asks every 10 minutes whether the dazl off-server uptime check is still running
+      ScheduleExpression: rate(10 minutes)
+      State: ENABLED
+      Targets:
+        - Id: selfcheck
+          Arn: !GetAtt Alert.Arn
+          Input: '{"selfcheck":true}'
 
-  ProbeNotRunning:
-    Type: AWS::CloudWatch::Alarm
+  EveryTenMinutesMayRun:
+    Type: AWS::Lambda::Permission
     Properties:
-      AlarmDescription: >-
-        The dazl off-server uptime check has not run for 10 minutes: nothing is watching production from outside the
-        server. Look at the schedule rule and the function.
-      Namespace: AWS/Lambda
-      MetricName: Invocations
-      Dimensions:
-        - { Name: FunctionName, Value: !Ref Probe }
-      Statistic: Sum
-      Period: 600
-      EvaluationPeriods: 1
-      Threshold: 1
-      ComparisonOperator: LessThanThreshold
-      TreatMissingData: breaching
-      AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
-      Tags:
-        - { Key: project, Value: dazl }
-        - { Key: component, Value: offhost-uptime }
+      FunctionName: !Ref Alert
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt EveryTenMinutes.Arn
 
 Outputs:
-  FunctionName:
-    Description: The Lambda to invoke for a test alert
+  AlertFunctionName:
+    Description: The Lambda to invoke with {"test":true} for a test alert
+    Value: !Ref Alert
+  ProbeFunctionName:
+    Description: The Lambda that asks the health addresses once a minute
     Value: !Ref Probe
-  TopicArn:
-    Description: The SNS topic the alerts go to
-    Value: !Ref AlertTopic
-  LogGroup:
+  ProbeLogGroup:
     Description: One line per run
     Value: !Ref ProbeLogs

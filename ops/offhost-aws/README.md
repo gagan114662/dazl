@@ -1,17 +1,18 @@
 # Off-server uptime check in AWS
 
-Private tracker: GetFoolish/dazl-qa#31 and #32. Approved by the owner on 2026-12-08.
+Private tracker: GetFoolish/dazl-qa#31 and #32. Approved by the owner on 2026-12-08; alerts go to the production
+Telegram bot (owner, same day). No SNS and no SES: the account's organisation forbids creating an SNS topic.
 
 The probe in `ops/uptime` runs on the production server, so it cannot say that the server itself is off. The GitHub
 schedule (`.github/workflows/offhost-uptime.yml`) is meant to run every 5 minutes and in practice ran 4 times in 31
 hours. This check runs in AWS instead, in the account that hosts the lead engine (us-east-2), once a minute.
 
-**Not deployed by this repository.** Nothing here runs until someone with access to the AWS account runs the deploy
-command below.
+**Not deployed by this repository.** Nothing here runs until someone with access to the AWS account does the two
+steps under "Deploy".
 
 ## What it does
 
-Every minute one Lambda asks three addresses (10 seconds each, TLS verified, redirects not followed):
+Every minute the probe function asks three addresses (10 seconds each, TLS verified, redirects not followed):
 
 | check | address (a stack parameter) | healthy means |
 | --- | --- | --- |
@@ -22,80 +23,132 @@ Every minute one Lambda asks three addresses (10 seconds each, TLS verified, red
 These are the rules of `ops/uptime/probe.mjs`, so both probes agree on what is healthy (a test asks both the same
 answers). Anything else is down: another status, a redirect, a page that is not JSON, no answer in 10 seconds.
 
-- **One** email when a check has failed `FailuresBeforeAlert` runs in a row (default 3, so about 3 minutes).
+- **One** message when a check has failed `FailuresBeforeAlert` runs in a row (default 3, so about 3 minutes).
 - **One** reminder every `ReminderMinutes` (default 60) while it stays down.
-- **One** email when it is healthy again.
-- Checks that change in the same minute share one email (the whole server off is one email, not three).
+- **One** message when it is healthy again.
+- Checks that change in the same minute share one message (the whole server off is one message, not three).
 
-An email says what is down, since when (UTC), what answered (the status and the first 200 characters, with anything
+A message says what is down, since when (UTC), what answered (the status and the first 200 characters, with anything
 that looks like a token or a key removed) and the address to look at:
 
 ```
-DOWN: app health (https://dazl.ai/api/health)
+dazl DOWN: app health (https://dazl.ai/api/health)
 Not healthy since 2026-12-08 10:00 UTC (3 checks in a row).
 What answered: HTTP 502: "<html> <h1>502 Bad Gateway</h1> </html>"
 Look at: https://dazl.ai/api/health
+
+Checked from AWS, outside the server.
 ```
 
-The check on the check: two CloudWatch alarms email the same address when the Lambda ends in an error three runs in a
-row (this includes "the alert could not be sent"), and when it has not run at all for 10 minutes. Those two emails are
-AWS's own alarm format; the first lines carry the description in plain words.
+### Where the messages go
+
+To the destination production already uses: the `OPS_ALERT_WEBHOOK_URL` address of `ops/uptime/README.md` (a Telegram
+`https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>` address, or any https webhook that takes JSON with
+`text`). The request is built by the same function as in `ops/uptime/probe.mjs` (a test fails when the two differ).
+
+That address is a secret: it carries the bot's token. It lives in one SSM SecureString parameter. The stack is given
+only the parameter's **name**; the alert function reads the value when it runs and keeps it for the life of its
+container. It is never a stack parameter, an environment variable, a log line or part of an error.
+
+### The check on the check
+
+A second schedule runs every 10 minutes and asks whether the probe has completed a run in the last 10 minutes (the
+probe records that in its state, at least every 5 minutes, and only after anything it had to say was sent). If not:
+one message "dazl uptime check (AWS) is NOT RUNNING", a reminder every `ReminderMinutes`, and one message when it
+runs again. This catches the probe's schedule being off, the probe failing every run, and its state being unwritable.
 
 ## What is in the stack
 
-`template.yaml`: an EventBridge rule (`rate(1 minute)`), the Lambda (Node.js 22, 128 MB, no dependency), an SNS topic
-with the email subscription, one SSM parameter for the state, a log group kept 30 days, two alarms, and a role that
-may only publish to that topic, write that log group and read and write that parameter.
+`template.yaml`, 14 resources, all named after the stack:
 
-State is one standard SSM parameter rather than a DynamoDB table: it costs nothing, is one resource, and one small
-JSON value is all there is to keep. It is written only when something changes, so not at all while everything is healthy.
+- two EventBridge rules: `rate(1 minute)` to the probe, `rate(10 minutes)` to the alert function's self-check;
+- two Lambda functions (Node.js 22, arm64, 128 MB, no dependency): the **probe** (`index.js`: asks, decides) and
+  the **alert** function (`alert.js`: sends, and does the self-check);
+- two SSM standard parameters for state, two log groups kept 30 days, two roles, two "do not retry" settings and
+  two permissions for the rules.
 
-The Lambda's code is `index.js`. The template carries a copy without comments (CloudFormation takes 4096 characters
-inline, which is what lets one command deploy it with no bucket). After changing `index.js`:
+Why two functions rather than one: CloudFormation takes 4096 characters of inline code per function, and inline is
+what lets one command deploy this with no bucket. The split also means the function that reads answers from the
+internet cannot read the alert address:
+
+- probe role: write its own log group, read and write its own state, invoke the alert function;
+- alert role: write its own log group, read the one SecureString (decrypt only through SSM, only with the
+  AWS-managed key `aws/ssm`), read the probe's state, read and write the self-check's state.
+
+State is SSM standard parameters rather than a DynamoDB table: they cost nothing and two small values are all there
+is to keep.
+
+The template carries a copy of `index.js` and `alert.js` without comments. After changing either:
 
 ```
 node ops/offhost-aws/embed.mjs
 cd web && node --experimental-strip-types --import ./test/helpers/net-fence.ts --test test/offhost-aws-probe-32.test.ts
 ```
 
-The test fails while the template does not carry the current code.
+The tests run the copy in the template, and fail while it is not the current code.
 
 ## Deploy
 
-Needs the AWS CLI signed in to the lead engine's account with rights to create the resources above. Put the real
-address in place of `YOU@EXAMPLE.COM` on the command line only: never commit it.
+Needs the AWS CLI signed in to the lead engine's account.
+
+### 1. Put the alert address in a SecureString, without printing it
+
+The address is already on the production server (`/etc/dazl-uptime/env`, one line `OPS_ALERT_WEBHOOK_URL=...`). Pipe
+it from there straight into SSM, so it is never shown, never in the shell history and never in a file on this
+machine (`PROD` = however you reach the server over ssh):
+
+```
+ssh PROD "sudo sed -n 's/^OPS_ALERT_WEBHOOK_URL=//p' /etc/dazl-uptime/env" | head -1 | tr -d "\n\r'\"" \
+  | aws ssm put-parameter --region us-east-2 --name /dazl/offhost-uptime/alert-url \
+      --type SecureString --overwrite --value file:///dev/stdin > /dev/null
+```
+
+No `--key-id`: the parameter must be encrypted with the AWS-managed key `aws/ssm`, which is the default. To see that
+it is there without reading it:
+
+```
+aws ssm describe-parameters --region us-east-2 \
+  --parameter-filters Key=Name,Values=/dazl/offhost-uptime/alert-url \
+  --query 'Parameters[].[Name,Type,KeyId,LastModifiedDate]' --output text
+```
+
+Never run `aws ssm get-parameter --with-decryption` on it in a shared terminal: that prints the bot's token.
+
+### 2. Create the stack
 
 ```
 aws cloudformation deploy --region us-east-2 --stack-name dazl-offhost-uptime \
   --template-file ops/offhost-aws/template.yaml --capabilities CAPABILITY_IAM \
-  --parameter-overrides AlertEmail=YOU@EXAMPLE.COM \
   --tags project=dazl component=offhost-uptime
 ```
 
-Then:
+Then send the test alert (below) and see it arrive in Telegram.
 
-1. **Click the link in the email "AWS Notification - Subscription Confirmation".** Until then nothing is delivered,
-   and nothing says so.
-2. Send the test alert (below) and see it arrive.
-3. Expect, in the first 10 minutes, possibly one alarm email "has not run for 10 minutes" followed by its OK: the
-   alarm starts before the first run has been counted.
+In the first 10 minutes there may be one "NOT RUNNING" message followed by "RUNNING again": the self-check can run
+before the probe's first run.
 
 ## Update
 
-The same command. Parameters that are not named keep their values when the stack exists, so `--parameter-overrides`
-is only needed for what changes, for example `FailuresBeforeAlert=5` or a new `AlertEmail` (a new address gets a new
-confirmation email). An update does not reset the state.
+The same `aws cloudformation deploy` command. To change a setting add, for example,
+`--parameter-overrides FailuresBeforeAlert=5`; parameters that are not named keep their values. An update does not
+reset the state.
+
+A new alert address: repeat step 1. No deploy is needed. The alert function keeps the old address for the life of
+its container (minutes to hours), so send a test alert afterwards: if it fails once, the next try reads the new one.
 
 ## Test alert
 
-Sends one message "dazl test alert" and checks nothing:
+Sends one message "dazl test alert from the off-server check (AWS)" and checks nothing:
 
 ```
-aws lambda invoke --region us-east-2 --function-name dazl-offhost-uptime-probe \
+aws lambda invoke --region us-east-2 --function-name dazl-offhost-uptime-alert \
   --cli-binary-format raw-in-base64-out --payload '{"test":true}' /dev/stdout
 ```
 
-It prints `{"test":"sent"}` when SNS took the message. An error there means the alert could not be sent.
+It prints `{"sent":true}` when the destination took the message. An `errorMessage` there says why not, without the
+address: `alert not delivered (HTTP 401)` (the destination refused: wrong token or chat), `no usable alert
+destination` (the parameter does not hold a usable address), or an AWS error naming the parameter (missing, or not
+readable).
 
 To see what each run found: the log group `/aws/lambda/dazl-offhost-uptime-probe` has one line per run.
 
@@ -103,35 +156,40 @@ To see what each run found: the log group `/aws/lambda/dazl-offhost-uptime-probe
 
 ```
 aws cloudformation delete-stack --region us-east-2 --stack-name dazl-offhost-uptime
+aws ssm delete-parameter --region us-east-2 --name /dazl/offhost-uptime/alert-url
 ```
 
-That removes everything, the log group and the state included.
+The first removes everything in the stack, log groups and state included. The SecureString is not part of the
+stack, so the second removes it.
 
 ## Cost
 
-About US$0.30 to US$0.50 a month at list price in us-east-2, and close to nothing while the account is inside the
+About US$0.10 to US$0.25 a month at list price in us-east-2, and close to nothing while the account is inside the
 free allowances:
 
-- Lambda: 43,200 runs a month at 128 MB, a second or two each: about US$0.10 to US$0.20 (inside the always-free
-  allowance of 1 million runs and 400,000 GB-seconds if the account uses little else).
-- CloudWatch: two alarms at US$0.10 each; logs about 30 MB a month, about US$0.02.
-- EventBridge schedule, SSM standard parameter: no charge. SNS email: the first 1,000 a month are free.
+- Lambda: about 47,500 runs a month at 128 MB, a second or two each: about US$0.10 to US$0.20 (inside the
+  always-free allowance of 1 million runs and 400,000 GB-seconds if the account uses little else).
+- CloudWatch logs: about 30 MB a month, about US$0.02.
+- EventBridge schedules, SSM standard parameters and their reads and writes, the AWS-managed key: no charge.
 
 ## What it does not cover
 
-- It tells by email only. No Telegram, no phone call, nothing wakes anyone up.
-- An unconfirmed or mistyped address: AWS accepts the stack and delivers nothing. Run the test alert after every
-  deploy and after changing the address.
+- **The alert function, its schedule, or the alert destination failing.** The self-check lives in the alert
+  function. If that function is broken, both schedules are off, the SecureString is missing or wrong, or Telegram
+  refuses the bot, nothing is sent and nothing says so: the only trace is the two log groups. There is no second
+  channel (no SNS, no email). The cover is the test alert after every deploy and every change of the address, and the
+  on-server probe, which uses the same destination but its own copy of the address.
+- **AWS us-east-2 as a whole.** The lead engine runs in the same account and region as this check; a failure of the
+  region takes both down and nothing is sent. The on-server probe (which also asks the engine) is the cover.
+- A dead probe is told 10 to 20 minutes after its last complete run, not at once.
 - It says a check is down, not why in the on-server probe's words: no RED / SLOW distinction and no "database write
   failed" wording. It names the components that are not ok and quotes the start of the answer.
 - It restarts nothing.
 - It sees production from one AWS region. A network problem between us-east-2 and the server reads as "down"; a
   problem only visitors elsewhere have is not seen.
-- The lead engine runs in the same account and region as this check. A failure of AWS us-east-2 as a whole takes both
-  down and nothing is sent; the on-server probe (which also asks the engine) is the cover for that.
 - The scheduler and staging checks of `ops/uptime/probe.mjs`, and its stalled-workspace notices, are not repeated here.
-- A streak counts runs, and a run that could not send its email does not count: the first alert comes after
+- A streak counts runs, and a run that could not send its message does not count: the first alert comes after
   `FailuresBeforeAlert` runs, about that many minutes, a little later if AWS starts a run late.
-- The removal of secret-looking text is by shape (a value after `Bearer`, a value named token/key/secret/password,
-  long key-like runs). A short secret in an unusual field would pass. The health addresses are public and are not
-  meant to answer with secrets in the first place.
+- The removal of secret-looking text from what an address answered is by shape (a value after `Bearer`, a Telegram
+  bot token, a value named token/key/secret/password, long key-like runs). A short secret in an unusual field would
+  pass. The health addresses are public and are not meant to answer with secrets in the first place.
