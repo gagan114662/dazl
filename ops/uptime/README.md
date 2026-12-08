@@ -121,22 +121,31 @@ for a key being present. It is now red in three cases (`web/lib/ops/health-deep.
 
 Where the last two come from:
 
-1. **The app's real calls.** Every model call a scan or a draft makes (the discovery lane included) records what the provider said about
-   the key (`web/lib/ops/model-credential.ts`: a class and counts only, in the `work_queue_meta` table). The check is
-   red from the first refusal of the operator's key (`trial` = a free scan, `platform` = outside a scan) and stays red
-   **until a call with that key succeeds**. The answer carries one sentence, for example
-   `the model provider refused the last 3 calls with the trial key: credit balance too low`.
+1. **The app's real calls.** Every model call a scan, a draft or the free website read makes (the discovery lane
+   included) records what the provider said about the key (`web/lib/ops/model-credential.ts`: a class and counts only,
+   in the `work_queue_meta` table, written a couple of seconds after the call, never during it). The check is red
+   when the operator's key (`trial` = a free scan, `platform` = outside a scan) is refused:
+   - at once when the provider says the key is invalid or the account cannot pay (credit balance, billing, usage limit);
+   - at the second refusal in a row when the provider refuses a permission (a 403 of its own);
+   - never for a rate limit, an overloaded provider, a rejected request, or a 401/403 that is not the provider's own
+     answer (a proxy's page).
+
+   It stays red **until a call with that key succeeds**, or the refusal is 24 hours old with nothing newer: then it
+   is not red and the answer's `note` says `last refused at <time>, not re-checked`. The answer carries one sentence,
+   for example `the model provider refused the last 3 calls with the trial key: credit balance too low`.
    A paying customer's own saved key being refused is that customer's matter: it is counted (`calls.customer`) and
    never turns the check red.
 2. **An optional no-cost check**, for when nothing is running. Off unless `DAZL_HEALTH_MODEL_PROBE=anthropic` is in the
    app's environment. Then the app asks the provider for its list of models (no tokens, no charge) at most once every
    `DAZL_HEALTH_MODEL_PROBE_EVERY_S` seconds (default 300, 60 to 3600), gives up after 1.5 s, and keeps the answer in
-   between. A refusal is red; no answer, a rate limit or a server fault is `inconclusive` and never red.
+   between. An invalid key or an account that cannot pay is red; no answer, a rate limit, a server fault or a
+   refused permission is `inconclusive` and never red. An ok answer also ends a rejected-key red from (1): the key is
+   accepted now. It does not end an out-of-credit one.
    Not verified against the live provider: whether an account with **no credit** is refused on that request. If the
    provider still lists models for an empty account, only (1) shows the empty account.
 
-After the cause is fixed (credit added, key replaced), the check stays red until one real call succeeds: run one
-search. The alert words above are in this probe and in `.github/workflows/offhost-uptime.yml`; a probe that has not
+After credit is added the check stays red until one real call succeeds (run one search) or 24 hours pass. After a
+key is replaced it turns green at the next successful call, or at the no-cost check's next ok when that is on. The alert words above are in this probe and in `.github/workflows/offhost-uptime.yml`; a probe that has not
 been installed again since (`ops/owner/install-downtime-alert.sh`) still tells it as RED, with the older words
 `provider credential check failed`. The AWS check (`ops/offhost-aws/`) tells it as DOWN naming `provider_credential`.
 None of the three treats it as SLOW.
@@ -174,7 +183,8 @@ Before starting:
    revoked one). The script restarts staging and keeps the old env file beside it as `.before-key-swap-<time>`.
 3. Deep health is still green: nothing has called the provider yet. That is expected, and is what (2) above is for.
 4. Start one free search on staging, signed in as the acceptance account. It ends failed with "key rejected".
-5. `curl -s https://staging.dazl.ai/api/health/deep` now answers 503 with
+5. Within about 20 s (the record is written 2 s after the call; the answer is cached 15 s)
+   `curl -s https://staging.dazl.ai/api/health/deep` answers 503 with
    `"failing":["provider_credential"]`, `"reason":"refused"` and
    `"detail":"the model provider refused the last call with the trial key: key rejected"`. Check the answer has no
    part of the key in it.
@@ -184,8 +194,8 @@ Before starting:
    is set. Record the time of the failed search and the time each message arrived: "within minutes" is the claim.
 7. Put the real key back: copy the `.before-key-swap-<time>` file back over the env file and restart staging (the
    script's own undo), or run the swap script again with the real key.
-8. Deep health is **still red**: it stays red until a call succeeds. Start one free search; when its first model
-   call is answered, deep health answers 200 again. Run the probe once more: it sends `GREEN again`.
+8. Deep health is **still red**: it stays red until a call succeeds (or 24 hours pass). Start one free search; a
+   few seconds after its first model call is answered, deep health answers 200 again. Run the probe once more: it sends `GREEN again`.
 9. Optional, the no-cost check: add `DAZL_HEALTH_MODEL_PROBE=anthropic` to staging's env file, restart, repeat steps
    2 and 5 **without** starting a search. Deep health should turn red within 15 s of the first request after the
    restart, with `"probe":"key_rejected"`. Remove the setting afterwards unless the owner wants it kept.
