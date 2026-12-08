@@ -794,7 +794,7 @@ export default function LeadsClient() {
       <div className={jobId ? 'card p-5 mb-4 order-last mt-6 flex flex-wrap items-center justify-between gap-3' : 'card px-5 py-8 mb-5 flex flex-wrap items-center justify-between gap-3'} data-testid="new-search-box">
         {homeForm
           ? <><p className="text-sm text-[var(--ink-2)]">Searches start on the dazl home page: say what you sell and who buys it there. The results come back to this page.</p><NewSearchLink /></>
-          : <AppSearchStart />}
+          : <AppSearchStart billing={billing} planInterest={planInterest} onPlanInterest={setPlanInterest} />}
       </div>
       {/* #1038: the results list owns the top of a finished scan (the dense table needs 15 rows on a
           1440x900 screen); saved research moves below the list with the play box and settings. */}

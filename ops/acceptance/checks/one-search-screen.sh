@@ -12,7 +12,8 @@
 #      visitor sent over by the home page is remembered under (absent from every earlier build);
 #   5. /app, /app/leads and /app?setup=site still exist and send a signed-out visitor to /sign-in (no page is served, so
 #      no wizard is served);
-#   6. POST /api/auth/signin is alive: an empty body is answered 401 (or 400) and creates nothing.
+# Signed-out GETs only: it posts nothing. (It once posted an empty sign-in; that shares the sign-in rate limit with real
+# customers and could fail a deploy for an unrelated reason. That the route refuses an empty body is a unit test in the suite.)
 # Every step after 1 runs even when an earlier one fails; each failure is one line and the exit is 1 if there is any.
 # NOT proven here, because each needs a signed-in session:
 #   - that HOME_SEARCH_FORM=on is set in production's run environment (the file PROD_RUN_ENV names, ops/prod/deploy-prod.sh;
@@ -26,10 +27,11 @@ set -uo pipefail
 : "${BASE_URL:?}" "${SHA:?}"
 failed=0
 fail() { echo "FAIL: $1"; failed=$((failed + 1)); }
+ok() { echo "ok: $1"; }
 
 health=$(curl -fsS --max-time 30 "$BASE_URL/api/health" 2>/dev/null) || { echo "FAIL: $BASE_URL/api/health did not answer 2xx, so the live commit is unknown"; exit 1; }
 live=$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log(j.commit||j.sha||j.build?.commit||"")}catch{console.log("")}})' <<<"$health")
-[ "$live" = "$SHA" ] || { echo "FAIL: live commit is ${live:-unknown}, expected $SHA"; exit 1; }
+if [ "$live" = "$SHA" ]; then ok "the live commit is $SHA"; else fail "live commit is ${live:-unknown}, expected $SHA"; fi
 
 gone() { if git cat-file -e "$SHA:$1" 2>/dev/null; then fail "$1 is still in $SHA"; fi; }
 has() { git grep -q -F -e "$2" "$SHA" -- "$1" 2>/dev/null || fail "$1 in $SHA lacks: $2"; }
@@ -46,8 +48,14 @@ else
   fail "commit $SHA is not in this checkout, so its contents cannot be checked"
 fi
 
-home=$(curl -fsS --max-time 30 "$BASE_URL/" 2>/dev/null) || { fail "GET / did not answer 2xx"; home=""; }
-grep -q 'id="app"' <<<"$home" || fail "the home page at / does not serve the search form's section (id=\"app\"): the home page site is not in front of this server (expected only in production; staging, previews and local servers cannot pass this step)"
+# The home page is another site (dazl-next) in front of this app. When it does not answer, that is its outage, not a
+# fault of this change: said in its own words so nobody reads it as a failed release of the app.
+if home=$(curl -fsS --max-time 30 "$BASE_URL/" 2>/dev/null); then
+  if grep -q 'id="app"' <<<"$home"; then ok "the home page at / serves the search form's section (id=\"app\")"
+  else fail "the home page at / answered but does not serve the search form's section (id=\"app\"): the home page site is not in front of this server (expected only in production; staging, previews and local servers serve the app's own landing page there)"; fi
+else
+  fail "HOME PAGE UNREACHABLE: GET $BASE_URL/ did not answer 2xx. That is the home page site (a separate service), not this change: the app steps below still say whether the release itself is right. Sign-in sends new customers to that page, so check it and run this again."
+fi
 
 page=$(curl -fsS --max-time 30 "$BASE_URL/sign-in" 2>/dev/null) || { fail "GET /sign-in did not answer 2xx"; page=""; }
 found=0
@@ -58,20 +66,17 @@ while IFS= read -r src; do
   js=$(curl -fsS --max-time 30 "$BASE_URL$src" 2>/dev/null) || continue
   if grep -q -F 'dazl_from' <<<"$js"; then found=1; break; fi
 done < <(grep -o '/_next/static/[A-Za-z0-9_./~-]*\.js' <<<"$page" | sort -u)
-[ "$found" = 1 ] || fail "no script of the served sign-in page carries the new sign-in code (dazl_from)"
+if [ "$found" = 1 ]; then ok "the served sign-in page runs the new sign-in code (dazl_from)"; else fail "no script of the served sign-in page carries the new sign-in code (dazl_from)"; fi
 if grep -q -F -e "Fill from my website" -e "Read my site" -e "onboarding-screen" <<<"$page"; then fail "the sign-in page serves a removed form"; fi
 
 for path in /app /app/leads "/app?setup=site"; do
   out=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code} %{redirect_url}' "$BASE_URL$path" 2>/dev/null) || out="000 "
   code=${out%% *}; to=${out#* }
   case "$code" in
-    30[1278]) case "$to" in */sign-in|*/sign-in\?*) ;; *) fail "$path redirected a signed-out visitor to ${to:-nowhere}, expected /sign-in" ;; esac ;;
+    30[1278]) case "$to" in */sign-in|*/sign-in\?*) ok "$path sends a signed-out visitor to /sign-in" ;; *) fail "$path redirected a signed-out visitor to ${to:-nowhere}, expected /sign-in" ;; esac ;;
     *) fail "$path answered $code to a signed-out visitor, expected a redirect to /sign-in" ;;
   esac
 done
 
-code=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' --data '{}' "$BASE_URL/api/auth/signin" 2>/dev/null) || code=000
-case "$code" in 400|401) ;; *) fail "POST /api/auth/signin answered $code to an empty body, expected 401 or 400" ;; esac
-
 if [ "$failed" -gt 0 ]; then echo "$failed step(s) failed for $SHA at $BASE_URL"; exit 1; fi
-echo "live commit $SHA: the home page serves the search form, sign-in runs the new landing code, the removed screens are gone from the commit, and the app routes and sign-in route answer. NOT proven (signed-out check, no test account exists): HOME_SEARCH_FORM=on in the file PROD_RUN_ENV names, the /#app landing of a sign-in, and the signed-in pages"
+echo "live commit $SHA: the home page serves the search form, sign-in runs the new landing code, the removed screens are gone from the commit and the app routes answer. NOT proven (signed-out check, no test account exists): HOME_SEARCH_FORM=on in the file PROD_RUN_ENV names, the /#app landing of a sign-in, and the signed-in pages"

@@ -100,7 +100,7 @@ test('/app has no search form of its own: one New search link', () => {
 
 test('/app/leads shows results; where it had a form it has the link, and its own box only where there is no home page form', () => {
   const leads = read('app/app/leads/leads-client.tsx')
-  assert.match(leads, /\{homeForm\s*\? <><p[^\n]*<NewSearchLink \/><\/>\s*: <AppSearchStart \/>\}/)
+  assert.match(leads, /\{homeForm\s*\? <><p[^\n]*<NewSearchLink \/><\/>\s*: <AppSearchStart [^\n]*\/>\}/)
   for (const gone of ['Who do you want to reach?', 'Describe who you want to reach', 'Find people who...', 'Review profile first', "'/api/scan'", '/api/scan/icp', 'EstimateConfirm', 'play-suggestion'])
     assert.equal(leads.includes(gone), false, gone)
   assert.doesNotMatch(leads, /<textarea id="play"/)
