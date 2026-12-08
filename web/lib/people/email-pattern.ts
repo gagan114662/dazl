@@ -374,7 +374,7 @@ export async function reserveVerifySlot(db: Database.Database, s: { tenantId: st
     if (!mark()) return 'lost'
     db.prepare('INSERT INTO email_verify_usage (verifier, month, n) VALUES (?, ?, 1) ON CONFLICT (verifier, month) DO UPDATE SET n = email_verify_usage.n + 1').run(vname, monthKey)
     return 'ok'
-  })()
+  }).immediate()
   if (r !== 'ok') throw new VerifySlotRefused(r)
 }
 
