@@ -1,4 +1,5 @@
 import { reuseSellerDecisions, type DecisionPack } from './intelligence.ts'
+import { credentialStore, setModelKeyOwner, withModelKeyOwner } from '../ops/model-credential.ts'
 import type Database from 'better-sqlite3'
 import { inAccount, ownerGuarded, spendAccountingFailed, spendRefused } from '../llm/owner-guard.ts'
 import { readKey } from '../llm/key-store.ts'
@@ -172,7 +173,13 @@ export interface IcpFromSiteDeps { fetchImpl?: typeof fetch; lookup?: Lookup; ma
   // trial-funded read. Called at most once, only after a readable page exists; undefined = free read only.
   trial?: () => Promise<SiteReadAdmission> }
 
-export async function icpFromWebsite(db: Database.Database, tenantId: string, rawUrl: string, deps: IcpFromSiteDeps = {}): Promise<{ icp: Icp; source: string; sells: string; funded?: 'own' | 'trial'; truncated?: true } | FreeSiteRead | { error: IcpFromSiteError; reason?: DraftReason }> {
+// Whose key the read's model call uses is marked for the deep health record (lib/ops/model-credential.ts): the workspace's own saved key
+// is the customer's; the free read below runs on the operator's key and says so before its call ('platform': a refusal there turns
+// deep health red). Set here, not inherited from whatever started the read.
+export function icpFromWebsite(db: Database.Database, tenantId: string, rawUrl: string, deps: IcpFromSiteDeps = {}): Promise<{ icp: Icp; source: string; sells: string; funded?: 'own' | 'trial'; truncated?: true } | FreeSiteRead | { error: IcpFromSiteError; reason?: DraftReason }> {
+  return withModelKeyOwner({ owner: 'customer', db: credentialStore(db) }, () => readWebsite(db, tenantId, rawUrl, deps))
+}
+async function readWebsite(db: Database.Database, tenantId: string, rawUrl: string, deps: IcpFromSiteDeps): Promise<{ icp: Icp; source: string; sells: string; funded?: 'own' | 'trial'; truncated?: true } | FreeSiteRead | { error: IcpFromSiteError; reason?: DraftReason }> {
   // Fetch first (#409): reading the public page is free and needs no AI key. Only the model step below does. It
   // runs on the tenant's own key, or - admitted per read, after a readable page exists - on the trial key.
   const started = Date.now()
@@ -214,6 +221,7 @@ export async function icpFromWebsite(db: Database.Database, tenantId: string, ra
     const homePage = [{ url: page.finalUrl, kind: 'home', title: home.title, text: home.text }]
     try {
       // One guarded call, its usage kept: settles the reservation to what the vendor reported (never a second call).
+      setModelKeyOwner('platform') // the operator's key (the admission's), not the workspace's
       const det = await guarded.completeDetailed!(adm.key.key, fitPromptBytes(site, homePage, TRIAL_SITE_READ_PROMPT_MAX_BYTES), deps.fetchImpl, TRIAL_SITE_READ_MAX_OUTPUT_TOKENS)
       // The same truth rules as the own-key read (#1002): an answer cut off at the trial cap can still hold a
       // complete leading draft (recovered, flagged truncated); a malformed or profile-less answer is a failed
