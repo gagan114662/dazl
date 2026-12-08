@@ -132,7 +132,7 @@ test('qa#2 review 3: with billing on the Pro-only notes and the monthly limit po
 })
 
 test('qa#2: a paused play is not told to add an AI key, and a missing key is not named as the cause', () => {
-  const label = (why: string) => savedPlays([{ id: 'w1', query: 'dentists hiring', interval_hours: 24, active: false, paused_reason: why, last_run_at: null, next_run_at: null, last_job_id: null, last_new: null } as never], [], [])[0].status.label
+  const label = (why: string) => savedPlays([{ id: 'w1', query: 'dentists hiring', interval_hours: 24, active: false, paused_reason: why, last_run_at: null, next_run_at: null, last_job_id: null, last_new: null } as never], [])[0].status.label
   assert.equal(label('trial_used'), 'Paused: your free searches are used up')
   for (const why of ['no_key', 'no_api_key']) assert.equal(label(why), "Paused: it can't run for this workspace right now")
   for (const why of ['trial_used', 'no_key', 'no_api_key', 'quota', 'quota_exceeded']) assert.doesNotMatch(label(why), CANNOT_BE_DONE, why)
