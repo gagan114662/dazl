@@ -74,7 +74,7 @@ export async function runPlayNow(db: Db, userId: string, kind: PlayKind, id: str
   let trial: TrialRun | null = null
   if (funder) {
     const a = await admitTrialRun(db, funder, now, env)
-    if (!a.ok) return { error: a.reason === 'global_daily_cap' ? 'trial_busy' : a.reason === 'attempts_cap' || a.reason === 'account_total_cap' ? 'trial_used' : a.reason === 'google_required' ? 'trial_google_required' : a.reason === 'domain_used' ? 'trial_domain_used' : 'no_api_key' }
+    if (!a.ok) return { error: a.reason === 'global_daily_cap' || a.reason === 'released_attempts_cap' ? 'trial_busy' : a.reason === 'attempts_cap' || a.reason === 'account_total_cap' ? 'trial_used' : a.reason === 'google_required' ? 'trial_google_required' : a.reason === 'domain_used' ? 'trial_domain_used' : 'no_api_key' }
     trial = a.run
   }
   const offer = play ? { offer: play.offer, seller: play.seller ?? undefined } : {}

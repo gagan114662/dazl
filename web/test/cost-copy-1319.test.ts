@@ -27,11 +27,11 @@ test('the amount left names the per-run limit when that is what binds, not the d
   const run = estimateRun({ budget: { max_usd: 3.33 }, payer: 'you', ownerCapUsd: 10, reservedUsd: 1 })
   assert.ok(Math.abs((run.cap.remaining_usd ?? 0) - 3.33) < 1e-9)
   assert.equal(run.cap.binding, 'run')
-  assert.match(capLine(run.cap, run.cap.capped_total)!, /\$3\.33 left \(this run's limit binds\)/)
-  assert.doesNotMatch(capLine(run.cap, run.cap.capped_total)!, /daily limit binds/)
+  assert.match(capLine(run.cap, run.cap.capped_total)!, /\$3\.33 left \(set by this run's limit\)/)
+  assert.doesNotMatch(capLine(run.cap, run.cap.capped_total)!, /set by the daily limit/)
   // the daily limit still binds when its room is the smaller one
   const day = estimateRun({ budget: { max_usd: 3.33 }, payer: 'you', ownerCapUsd: 2, reservedUsd: 1 })
-  assert.equal(day.cap.binding, 'daily'); assert.match(capLine(day.cap, day.cap.capped_total)!, /\$1\.00 left \(daily limit binds\)/)
+  assert.equal(day.cap.binding, 'daily'); assert.match(capLine(day.cap, day.cap.capped_total)!, /\$1\.00 left \(set by the daily limit\)/)
   // a tie names the daily limit; a tighter month still names the month
   assert.equal(estimateRun({ budget: { max_usd: 1 }, payer: 'you', ownerCapUsd: 2, reservedUsd: 1 }).cap.binding, 'daily')
   assert.equal(estimateRun({ budget: { max_usd: 3.33 }, payer: 'you', ownerCapUsd: 10, reservedUsd: 1, ownerMonthCapUsd: 5, reservedMonthUsd: 4 }).cap.binding, 'monthly')
@@ -93,20 +93,20 @@ test('an account the operator did not name: the run limit and the enforced daily
   assert.equal(est.cap.max_usd, day, 'the daily cap shown is the one the transport enforces')
   const line = capLine(est.cap, est.cap.capped_total)!
   assert.match(line, /^This run's limit: \$3\.33; Daily limit: \$\d+\.\d\d \(\$1\.00 already reserved today\);/)
-  assert.match(line, /\$3\.33 left \(this run's limit binds\)/)
+  assert.match(line, /\$3\.33 left \(set by this run's limit\)/)
 })
 
 test('the daily cap shown follows the deployment setting the transport reads, and binds when it is the tighter', async () => {
   const { est, day } = await serverEstimate({ DAZL_OWNER_DAY_MAX_USD: '4', DAZL_RUN_MAX_USD_USERS: undefined }, 2)
   assert.equal(day, 4); assert.equal(est.cap.max_usd, 4)
-  assert.match(capLine(est.cap, est.cap.capped_total)!, /^This run's limit: \$3\.33; Daily limit: \$4\.00 \(\$2\.00 already reserved today\);.*\$2\.00 left \(daily limit binds\)/)
+  assert.match(capLine(est.cap, est.cap.capped_total)!, /^This run's limit: \$3\.33; Daily limit: \$4\.00 \(\$2\.00 already reserved today\);.*\$2\.00 left \(set by the daily limit\)/)
 })
 
 test('with no daily cap known to the estimate, a run limit is never called a daily limit nor charged the day\'s reservations', () => {
   const e = estimateRun({ budget: { max_usd: 1 }, payer: 'you', reservedUsd: 0.95 })
   assert.ok(Math.abs((e.cap.remaining_usd ?? 0) - 1) < 1e-9); assert.equal(e.cap.binding, 'run')
   const line = capLine(e.cap, e.cap.capped_total)!
-  assert.match(line, /^This run's limit: \$1\.00; \$1\.00 left \(this run's limit binds\)\./); assert.doesNotMatch(line, /[Dd]aily|reserved today/)
+  assert.match(line, /^This run's limit: \$1\.00; \$1\.00 left \(set by this run's limit\)\./); assert.doesNotMatch(line, /[Dd]aily|reserved today/)
 })
 
 // Council: the caps shown never change what the run does. Bring-your-own enrichment is switched off only by what switches it off in the
@@ -124,7 +124,7 @@ test('an unnamed account with no run limit: its own enrichment row stays on, as 
 test('the month window shown is the one the transport enforces, and binds when tighter', async () => {
   const { est, month } = await serverEstimate({ ...ALL_OFF, DAZL_OWNER_MONTH_MAX_USD: '5' }, 0, { reservedMonth: 4 })
   assert.equal(month, 5); assert.equal(est.cap.month_cap_usd, 5); assert.equal(est.cap.binding, 'monthly')
-  assert.match(capLine(est.cap, est.cap.capped_total)!, /Monthly limit: \$5\.00 \(\$4\.00 already reserved this month\); \$1\.00 left \(monthly limit binds\)/)
+  assert.match(capLine(est.cap, est.cap.capped_total)!, /Monthly limit: \$5\.00 \(\$4\.00 already reserved this month\); \$1\.00 left \(set by the monthly limit\)/)
 })
 
 test('a run with no limit of its own is blocked when the enforced daily cap has too little room', async () => {

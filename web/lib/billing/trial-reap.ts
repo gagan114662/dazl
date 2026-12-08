@@ -26,25 +26,20 @@ export const RELEASE_CREATION_RESERVE_SQL = `UPDATE scan_jobs SET spend_reserved
     AND (COALESCE(spend_reserved_usd, 0) > 0 OR COALESCE(spend_cap_reserved_usd, 0) > 0)`
 type AsyncDb = { run(sql: string, p?: unknown[]): Promise<unknown> }
 const nowS = () => Math.floor(Date.now() / 1000)
-// #1932: a scan that failed as provider_rejected had a paid call REFUSED by the provider (an HTTP 4xx answer -
-// credit balance too low, an invalid request): the provider ran nothing and billed nothing, but the refused
-// call's hold settled 'kept' at its reserve, so the job showed ~$0.03 and the trial attempt stayed used. When
-// every spend row on the job is the refused call itself, the job's columns hold only the refusal's reserve:
-// clearing them makes the settled reservation count $0 in the trial ledger and gives the attempt back
-// (trial-budget.ts releasedBeforeCost / trial.ts TRIAL_USED_SQL: a failed, non-cancelled scan whose
-// spend_reserved_usd is 0). A row blocks the release if it carries money that is not the refusal's own:
-// a 'settled' row with an actual cost above $0, a still-'reserved' row priced above $0 (its call's outcome
-// never settled - it may yet be billed), or a SECOND money-carrying 'kept' row. 'kept' means the provider
-// may have run and billed the call (a request sent, no answer read back); the refused call always records
-// exactly one such row of its own, so any other kept row is an earlier call whose cost is unknown - wiping
-// its reserve would wipe a possible charge (Ziggy's 0.1102 case: a kept $0.0847 call, then the refusal).
-// A settled $0 free step recorded nothing, and a $0 reservation can only ever settle at $0, so neither
-// blocks: a refused scan never charges. A lost or unanswered call takes the accounting_uncertain path
-// instead, never this one. A job with any recorded spend is untouched: its charge and its attempt stay.
+// #1932, narrowed by GetFoolish/dazl-qa#48: a scan that failed as provider_rejected had a paid call answered with a 4xx.
+// Whether that call is released is decided ONCE, where the answer is read (lib/llm/provider-refusal.ts, the allow-list
+// of exact status and error type pairs): a refusal on the list settles its row at $0 ('settled'), any other 4xx keeps
+// its worst case ('kept') because it may have been billed. This statement follows that decision and adds none of its
+// own: it clears the job's reservation columns only when no row carries money, so the settled reservation counts $0
+// in the trial ledger and the attempt is given back (trial-budget.ts releasedBeforeCost / trial.ts TRIAL_USED_SQL).
+// A row blocks the release if it carries money: a 'settled' row with an actual cost above $0, a still-'reserved' row
+// priced above $0 (its outcome never settled), or ANY money-carrying 'kept' row. Before #48 one kept row was taken to
+// be the refusal itself and released on read; that released a bare 4xx with no proof, against docs/spend-safety.md
+// ("The call stays counted"). A settled $0 step recorded nothing and never blocks.
 export const RELEASE_REFUSAL_RESERVE_SQL = `UPDATE scan_jobs SET spend_reserved_usd = 0, spend_cap_reserved_usd = 0
   WHERE status = 'failed' AND error = 'provider_rejected'
     AND NOT EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND ((c.status = 'settled' AND COALESCE(c.actual_usd, 0) > 0) OR (c.status = 'reserved' AND COALESCE(c.reserve_usd, 0) > 0)))
-    AND (SELECT COUNT(*) FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'kept' AND COALESCE(c.reserve_usd, 0) > 0) <= 1
+    AND (SELECT COUNT(*) FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'kept' AND COALESCE(c.reserve_usd, 0) > 0) = 0
     AND (COALESCE(spend_reserved_usd, 0) > 0 OR COALESCE(spend_cap_reserved_usd, 0) > 0)`
 export async function settleReapedTrial(db: AsyncDb, now = nowS()): Promise<void> { try { await db.run(SETTLE_REAPED_TRIAL_SQL, [now]); await db.run(RELEASE_CREATION_RESERVE_SQL); await db.run(RELEASE_REFUSAL_RESERVE_SQL) } catch { /* a store without the trial table: nothing to settle */ } }
 // Z2 (#1921): the same settle and releases, scoped to one job. A scan that died before the runner's finalizer
@@ -70,7 +65,7 @@ export const RELEASE_CREATION_RESERVE_FOR_JOB_SQL = `UPDATE scan_jobs SET spend_
 export const RELEASE_REFUSAL_RESERVE_FOR_JOB_SQL = `UPDATE scan_jobs SET spend_reserved_usd = 0, spend_cap_reserved_usd = 0
   WHERE status = 'failed' AND error = 'provider_rejected'
     AND NOT EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND ((c.status = 'settled' AND COALESCE(c.actual_usd, 0) > 0) OR (c.status = 'reserved' AND COALESCE(c.reserve_usd, 0) > 0)))
-    AND (SELECT COUNT(*) FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'kept' AND COALESCE(c.reserve_usd, 0) > 0) <= 1
+    AND (SELECT COUNT(*) FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'kept' AND COALESCE(c.reserve_usd, 0) > 0) = 0
     AND (COALESCE(spend_reserved_usd, 0) > 0 OR COALESCE(spend_cap_reserved_usd, 0) > 0)
     AND scan_jobs.id = ?`
 export async function settleReapedTrialForJob(db: AsyncDb, jobId: string, now = nowS()): Promise<void> { try { await db.run(SETTLE_REAPED_TRIAL_FOR_JOB_SQL, [now, jobId]); await db.run(RELEASE_CREATION_RESERVE_FOR_JOB_SQL, [jobId]); await db.run(RELEASE_REFUSAL_RESERVE_FOR_JOB_SQL, [jobId]) } catch { /* a store without the trial table: nothing to settle */ } }

@@ -2,6 +2,7 @@ import { LLM_TIMEOUT_MS } from './provider.ts'
 import { noteModelOutcome } from '../ops/model-credential.ts'
 import { readProviderOutcome, UNCERTAIN_OUTCOME, type ProviderOutcome } from './provider-outcome.ts'
 import { reserveNativeScanSearches } from '../discover/search-budget.ts'
+import { ranNothing } from './provider-refusal.ts'
 import { CLAUDE_SEARCH_MODEL, claudeSearchMaxUses, CLAUDE_SEARCH_MAX_OUTPUT, USD_PER_SEARCH, MICROS, ClaudeSearchError, claudeSearchEstimate, type ClaudeSearchEstimate, type ClaudeSearchUsageDiagnostic, type ClaudeUsageSnapshot } from './claude-web-search-estimate.ts'
 export { CLAUDE_SEARCH_MODEL, CLAUDE_SEARCH_MAX_USES, CLAUDE_SEARCH_MAX_OUTPUT, CLAUDE_SEARCH_ASSUMED_INPUT_PER_SEARCH, CLAUDE_COMPANY_FIRST_ASSUMED_INPUT_PER_SEARCH, CLAUDE_COMPANY_FIRST_MAX_CALLS, CLAUDE_COMPANY_FIRST_MAX_USES, COMPANY_FIRST_MAX_PUBLISHER_READS, claudeSearchMaxUses, ClaudeSearchError, claudeSearchEstimate, type ClaudeSearchEstimate, type ClaudeSearchFailure } from './claude-web-search-estimate.ts'
 
@@ -112,7 +113,8 @@ export function parseClaudeSearchUsage(response: unknown): ClaudeSearchUsage | n
 export interface ClaudeSearchHold {
   settle(actualUsd: number, usage: ClaudeSearchUsage): Promise<void> | void
   uncertain(): Promise<void> | void
-  rejected(status: number): Promise<void> | void
+  // ranNothing: the answer proved the request did not run (lib/llm/provider-refusal.ts); the reservation is given back
+  rejected(status: number, ranNothing?: boolean): Promise<void> | void
 }
 // The pinned direct-search tool's six documented error codes. Unknown provider bytes never escape.
 function resultErrorCode(value: unknown) {
@@ -305,9 +307,18 @@ export async function runClaudeWebSearch(
   if (outcome) noteModelOutcome(outcome)
   // a non-OK answer's error body is read under the same 20 s stall window (Qodo on #1526): headers without a finished body
   // never wait for the 150 s cap
+  // GetFoolish/dazl-qa#48: an answer that proves nothing ran (lib/llm/provider-refusal.ts ranNothing: the provider's own envelope refusing
+  // the key, the account's credit or the request, e.g. 400 "credit balance is too low", 402, 404, 413) gives the reservation back, as
+  // a proven 429 does below. An answer without the envelope, or any other status, is handled as before.
+  if (ranNothing(outcome)) {
+    clearTimeout(stallTimer)
+    await searches?.settle(0)
+    await hold.rejected(r.status, true)
+    throw failed(r.status === 401 || r.status === 403 ? 'key_rejected' : 'provider_refused', undefined, outcome!)
+  }
   if (r.status === 401 || r.status === 403) {
     clearTimeout(stallTimer)
-    // Authentication/permission refusal is known, but that does not mean the vendor billed zero.
+    // Authentication/permission refusal is known, but without the provider's own envelope that does not mean the vendor billed zero.
     await hold.rejected(r.status)
     throw failed('key_rejected', undefined, outcome!)
   }

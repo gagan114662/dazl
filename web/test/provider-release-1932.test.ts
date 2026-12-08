@@ -38,10 +38,10 @@ bothEngines('#1932: a provider-refused scan releases its charge and its trial se
     const j = await db.get<{ r: number; c: number }>('SELECT spend_reserved_usd AS r, spend_cap_reserved_usd AS c FROM scan_jobs WHERE id = ?', [job])
     assert.deepEqual([j?.r, j?.c], [0, 0], 'the reservation columns are cleared')
     const o = (await readScanStatus(db, 'A', job))?.outcome as { label: string; detail?: string }
-    assert.equal(o.label, 'Stopped - the AI provider refused a request')
+    // GetFoolish/dazl-qa#48: the plain reason and the next action, with no provider or charge wording
+    assert.equal(o.label, 'The search service is temporarily unavailable')
     assert.doesNotMatch(o.detail ?? '', /counted against your limits/)
-    assert.match(o.detail ?? '', /nothing was charged/)
-    assert.match(o.detail ?? '', /didn't use a free search/)
+    assert.equal(o.detail, 'The search service is temporarily unavailable. Nothing was used from your allowance. Try again in a few minutes.')
     const rec = (await historyJobs(db, 'A')).find(x => x.id === job) as unknown as ScanRecord
     assert.equal(rec.trial_attempt_restored, true, 'Past scans agrees: the free search was given back')
     assert.equal(scanOutcome(rec).detail, o.detail, 'status page and Past scans phrase it the same way')
@@ -58,6 +58,22 @@ bothEngines('#1932: a provider-refused scan releases its charge and its trial se
   })
 })
 
+// GetFoolish/dazl-qa#48 review: 'kept' is the row of a refusal that is NOT on the allow-list (a bare 4xx, a server-fault type on a
+// 4xx). It may have been billed, so reading the scan does not release it: docs/spend-safety.md, "The call stays counted".
+bothEngines('#48 review: a refusal that left a kept row stays counted when the scan is read', async ({ db }) => {
+  await mkUser(db)
+  await withTrialEnv(async () => {
+    const job = await seedProviderRejected(db, 'A', undefined, false)
+    await settleReapedTrial(db)
+    const o = (await readScanStatus(db, 'A', job))?.outcome as { label: string; detail?: string }
+    const l = ledger(await ledgerRows(db, 'A'), 'A', today())
+    assert.deepEqual([l.account, l.attempts], [0.0255, 1], 'the reserve and the search stay counted')
+    const j = await db.get<{ r: number; c: number }>('SELECT spend_reserved_usd AS r, spend_cap_reserved_usd AS c FROM scan_jobs WHERE id = ?', [job])
+    assert.deepEqual([j?.r, j?.c], [0.0255, 0.0255])
+    assert.doesNotMatch(o.detail ?? '', /Nothing was used/)
+  })
+})
+
 bothEngines('#1932: a settled $0 free step before the refusal does not block the release - a refused scan never charges', async ({ db }) => {
   await mkUser(db)
   await withTrialEnv(async () => {
@@ -65,7 +81,7 @@ bothEngines('#1932: a settled $0 free step before the refusal does not block the
     const job = await createJob(db, 'A', { business_name: 'b', industry: 'cleaning', location: 'Toronto' }, null, now)
     await db.run("UPDATE scan_jobs SET status = 'running', claimed_at = ?, attempts = 1 WHERE id = ?", [now, job])
     await db.run("INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, actual_usd, status, reason, created_at, settled_at) VALUES ('f1', 'A', ?, 1, 'tinyfish.search', 0, 0, 'settled', NULL, ?, ?)", [job, now + 1, now + 2])
-    await db.run("INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, actual_usd, status, reason, created_at, settled_at) VALUES ('f2', 'A', ?, 1, 'llm.anthropic', 0.0255, NULL, 'kept', NULL, ?, ?)", [job, now + 3, now + 4])
+    await db.run("INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, actual_usd, status, reason, created_at, settled_at) VALUES ('f2', 'A', ?, 1, 'llm.anthropic', 0.0255, 0, 'settled', NULL, ?, ?)", [job, now + 3, now + 4])
     await db.run("UPDATE scan_jobs SET status = 'failed', error = 'provider_rejected', finished_at = ?, claimed_at = NULL, funded_by = 'trial', spend_reserved_usd = 0.0255, spend_cap_reserved_usd = 0.0255 WHERE id = ?", [now + 5, job])
     await db.run("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at, settled_at, settled_attempt) VALUES ('r-free', 'A', ?, 0.75, ?, ?, ?, 1)", [job, Math.floor(now / 86400), now, now + 6])
     await settleReapedTrial(db)

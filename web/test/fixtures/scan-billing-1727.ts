@@ -36,10 +36,11 @@ export async function seedFailedAtCreation(db: Db, tenant: string): Promise<stri
 // provider_rejected, funded by trial, ONE spend row llm.anthropic status 'kept' with reserve_usd 0.0255 and
 // actual_usd NULL - the reserve stayed as the scan's recorded cost ($0.03 shown) and the trial reservation,
 // settled by the runner's finalizer, still counts the attempt and the $0.0255 against the trial.
-export async function seedProviderRejected(db: Db, tenant: string, now = Math.floor(Date.now() / 1000)): Promise<string> {
+// `proven` (GetFoolish/dazl-qa#48 review): a refusal on the allow-list settles at $0 ('settled'); one that is not stays 'kept'.
+export async function seedProviderRejected(db: Db, tenant: string, now = Math.floor(Date.now() / 1000), proven = true): Promise<string> {
   const job = await createJob(db, tenant, { business_name: 'b', industry: 'cleaning', location: 'Toronto' }, null, now)
   await db.run("UPDATE scan_jobs SET status = 'running', claimed_at = ?, attempts = 1 WHERE id = ?", [now, job])
-  await db.run(SPEND_CALL, ['p1', tenant, job, 'llm.anthropic', 0.0255, null, 'kept', now + 2, now + 3])
+  await db.run(SPEND_CALL, ['p1', tenant, job, 'llm.anthropic', 0.0255, proven ? 0 : null, proven ? 'settled' : 'kept', now + 2, now + 3])
   await db.run("UPDATE scan_jobs SET status = 'failed', error = 'provider_rejected', finished_at = ?, claimed_at = NULL, funded_by = 'trial', spend_reserved_usd = 0.0255, spend_cap_reserved_usd = 0.0255 WHERE id = ?", [now + 4, job])
   await db.run("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at, settled_at, settled_attempt) VALUES ('r-refused', ?, ?, 0.75, ?, ?, ?, 1)",
     [tenant, job, Math.floor(now / 86400), now, now + 5])

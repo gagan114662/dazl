@@ -125,7 +125,9 @@ export function compareActual(est: Pick<RunEstimate, 'total' | 'rows'>, a: Actua
   // to state. The token breakdown sentence against a $0.00-$0.00 estimate said nothing and read as a fault.
   const noBreakdown = (reqs === null || reqs === 0) && usd === null && (a.refusedBeforeSending ?? 0) === 0 && modelEst.max === 0
   if (final !== null && held === 0 && (mixed || noBreakdown)) summary = `Final cost ${formatEstimateUsd(final)}.`
-  else if (final !== null && held !== null) summary = `Final cost ${formatEstimateUsd(final)}${heldNote}. ${summary}`
+  // GetFoolish/dazl-qa#48: with nothing recorded per model call there is no breakdown to add. The fallback sentence ("Actual model cost
+  // was not recorded (model-request estimate $0.00-$0.00)") is a note for an engineer, and a customer read it on a failed free search.
+  else if (final !== null && held !== null) summary = noBreakdown ? `Final cost ${formatEstimateUsd(final)}${heldNote}.` : `Final cost ${formatEstimateUsd(final)}${heldNote}. ${summary}`
   else if (capRes !== null && capRes > 0) summary += ` Reserved under this run's spend cap: ${formatEstimateUsd(capRes)} (a reservation, not a settled charge).`
   return { final_usd: final !== null && held !== null ? final : null, model_usd: usd, model_usd_complete: complete, searches: a.searches, reserved_usd: a.reservedUsd, cap_reserved_usd: capRes, estimate: clampToCap(est.total, trialCapUsd), within, summary }
 }
@@ -139,7 +141,7 @@ export function capLine(cap: RunEstimate['cap'], capped: Range): string | null {
   if (cap.run_max_usd != null) parts.push(`This run's limit: ${cur(cap.run_max_usd)}`)
   if (cap.max_usd != null) parts.push(`Daily limit: ${cur(cap.max_usd)}${cap.unknown ? '' : cap.reserved_usd > 0 ? ` (${cur(cap.reserved_usd)} already reserved today)` : ''}`)
   if (cap.month_cap_usd != null) parts.push(`Monthly limit: ${cur(cap.month_cap_usd)}${cap.unknown ? '' : cap.month_reserved_usd > 0 ? ` (${cur(cap.month_reserved_usd)} already reserved this month)` : ''}`)
-  const left = cap.unknown || cap.remaining_usd === null ? 'Remaining: unknown (your shared spend could not be read)' : `${cur(cap.remaining_usd)} left${cap.binding ? ` (${cap.binding === 'run' ? "this run's" : cap.binding} limit binds)` : ''}`
+  const left = cap.unknown || cap.remaining_usd === null ? 'Remaining: unknown (your shared spend could not be read)' : `${cur(cap.remaining_usd)} left${cap.binding ? ` (set by ${cap.binding === 'run' ? "this run's" : `the ${cap.binding}`} limit)` : ''}`
   return `${parts.join('; ')}; ${left}. Model requests expected: ${capped.min === capped.max ? cur(capped.min) : `${cur(capped.min)} - ${cur(capped.max)}`}.`
 }
 

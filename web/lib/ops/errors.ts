@@ -22,9 +22,9 @@ export interface ErrorContext {
   where: string
   method?: string
   tenantId?: string | null
-  // a failed scan (lib/scan/failure-report.ts): its failure code, attempt number and provider error class; each is dropped
+  // a failed scan (lib/scan/failure-report.ts): its failure code, attempt number, provider error class and, when the provider answered, its HTTP status and error type word; each is dropped
   // unless it has its fixed shape (a lowercase code, a small whole number, a lowercase class word)
-  scan?: { code: string; attempt: number; provider_error: string }
+  scan?: { code: string; attempt: number; provider_error: string; provider_status?: number; provider_error_type?: string }
   // a Stripe event id (signature-verified webhook) or a scan job id; dropped unless it has one of those shapes
   ref?: string
   // the request id proxy.ts gave the request (lib/ops/request-log.ts): a random UUIDv4, dropped unless it has that shape
@@ -41,7 +41,7 @@ export interface ErrorRecord {
   tenant: string | null
   ref?: string
   request_id?: string
-  scan?: { code: string; attempt: number; provider_error: string }
+  scan?: { code: string; attempt: number; provider_error: string; provider_status?: number; provider_error_type?: string }
   error: { name: string; message: string; stack: string[]; cause?: { name: string; message: string } }
   fingerprint: string
 }
@@ -98,10 +98,14 @@ function describe(e: unknown): { name: string; message: string; stack: string[] 
 }
 
 // The scan fields of a failed-scan record: kept only when all three have their fixed shape, so no free text gets in.
-function scanFields(s: ErrorContext['scan']): { code: string; attempt: number; provider_error: string } | null {
+function scanFields(s: ErrorContext['scan']): { code: string; attempt: number; provider_error: string; provider_status?: number; provider_error_type?: string } | null {
   if (!s || typeof s.code !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(s.code) || !Number.isSafeInteger(s.attempt) || s.attempt < 0 || s.attempt > 9999
     || typeof s.provider_error !== 'string' || !/^[a-z][a-z_]{0,31}$/.test(s.provider_error)) return null
-  return { code: s.code, attempt: s.attempt, provider_error: s.provider_error }
+  // GetFoolish/dazl-qa#48: the provider's HTTP status and its error type word (lib/llm/provider-refusal.ts: one of a fixed list), each
+  // kept only in its fixed shape. Never the provider's message, a header or a key.
+  const status = Number.isInteger(s.provider_status) && s.provider_status! >= 100 && s.provider_status! <= 599 ? s.provider_status : undefined
+  const type = typeof s.provider_error_type === 'string' && /^[a-z][a-z_]{0,31}$/.test(s.provider_error_type) ? s.provider_error_type : undefined
+  return { code: s.code, attempt: s.attempt, provider_error: s.provider_error, ...(status !== undefined ? { provider_status: status } : {}), ...(type !== undefined ? { provider_error_type: type } : {}) }
 }
 
 export function toRecord(e: unknown, ctx: ErrorContext, now = new Date()): ErrorRecord {

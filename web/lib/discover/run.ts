@@ -14,6 +14,7 @@ import { requestConditions } from './conditions.ts'
 import { checkEmailSource, checkLeads, isShown, postingRecord, type CheckedLead } from './check.ts'
 import { dropUnseenProfile, enrichLeads, mergeEnriched, needsEnrichment } from './enrich.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
+import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import { PROVIDER_RETRY_TOTAL_WAIT_MS } from '../llm/provider-retry.ts'
 
 export interface DiscoveryBudget { maxUsd: number; maxSearches?: number; maxFetches?: number; enrichLeads?: number; wantShown?: number }
@@ -191,8 +192,11 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
     } catch (e) {
       // #2124: a SpendRefused is thrown BEFORE the request is sent - nothing was dispatched or billed, so it is a clean refusal, not
       // accounting_uncertain. Only a genuine failure (a request that may have been billed) marks the attempt uncertain.
-      if (!(e instanceof SpendRefused)) { accountingUncertain = true; discoveryUncertain = true }
-      else cutShort.add('second_pass_refused')
+      // GetFoolish/dazl-qa#48: so is a request the provider refused before running anything (its own error envelope, lib/llm/provider-refusal.ts):
+      // it cost nothing, and the run keeps the cost it knows. The search did not happen, which is recorded as an interruption.
+      if (e instanceof SpendRefused) cutShort.add('second_pass_refused')
+      else if (classifyProviderFailure(e).ran === 'no') cutShort.add('second_pass_unknown')
+      else { accountingUncertain = true; discoveryUncertain = true }
     }
   }
   // People, websites and published emails for the leads that lack them: the shown ones first, then the ones that wait for the person's
@@ -234,8 +238,9 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
     } catch (e) {
       // #2124: a SpendRefused is thrown BEFORE the request is sent - nothing was dispatched or billed, so it is a clean refusal, not
       // accounting_uncertain. Only a genuine failure (a request that may have been billed) marks the attempt uncertain.
-      if (!(e instanceof SpendRefused)) { accountingUncertain = true; discoveryUncertain = true }
-      else cutShort.add('people_pass_refused')
+      // GetFoolish/dazl-qa#48: nor is a request the provider refused before running anything (lib/llm/provider-refusal.ts).
+      if (e instanceof SpendRefused) cutShort.add('people_pass_refused')
+      else if (classifyProviderFailure(e).ran !== 'no') { accountingUncertain = true; discoveryUncertain = true }
     }
   }
   if (judge) {

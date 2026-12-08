@@ -8,6 +8,7 @@ import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
 import { holdWords, homeWindowHeading, homeWindowScope, latestLeadsCount } from '@/lib/outreach/hold-words'
 import { signalLabel } from '@/lib/outreach/signal-label'
+import { unfinishedRuns, type UnfinishedRun } from '@/lib/scan/unfinished-runs'
 
 const REPLY_WORD: Record<string, string> = { positive: 'Interested', negative: 'Not interested', other: 'Replied', opt_out: 'Opted out', uncertain: 'Replied' }
 const day = (s: number) => new Date(s * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
@@ -24,9 +25,17 @@ export default function HomeResultsPanel() {
     void fetch('/api/home/results').then(x => x.ok ? x.json() : Promise.reject(new Error(String(x.status))))
       .then(j => setR(j && typeof j === 'object' && j.tiles ? j as HomeResults : 'failed')).catch(() => setR('failed'))
   }, [])
+  // GetFoolish/dazl-qa#48: the searches that did not finish, from the list Past scans reads. The public home page sends a person here
+  // ("previous activity") when a search fails, so the failed search and its reason are on this page. A read that fails lists none.
+  const [jobs, setJobs] = useState<unknown[] | null>(null)
+  useEffect(() => {
+    void fetch('/api/scan/jobs').then(x => x.ok ? x.json() : Promise.reject(new Error(String(x.status))))
+      .then(j => setJobs(j && typeof j === 'object' && Array.isArray(j.jobs) ? j.jobs : [])).catch(() => setJobs([]))
+  }, [])
   if (r === null) return null
   if (r === 'failed') return <p className="text-sm text-[var(--ink-3)] mb-4" role="status" data-testid="results-unread">Your last 30 days could not be loaded. Refresh to retry.</p>
   const t = r.tiles
+  const unfinished: UnfinishedRun[] = jobs ? unfinishedRuns(jobs, r.since) : []
   const readyScans = ready && ready !== 'failed' ? ready.scans ?? [] : []
   // The tile and every line open the list of checked leads (/app/leads/checked), which shows exactly the rows the number
   // counts, one company each, whether they sit in one scan or several. Each row there opens its own scan.
@@ -70,6 +79,10 @@ export default function HomeResultsPanel() {
         {heldRows.map((h, i) => <span key={h.reason}>{i > 0 && ', '}<Link className="underline" data-testid="held-line" href={`/app/leads/checked?why=${encodeURIComponent(h.reason)}`}>{heldText(h)}{h.scans > 1 ? ` (in ${h.scans} scans)` : ''}</Link></span>)}
       </p>}
       {t.replied === null && <p className="text-sm mt-3" role="status" data-testid="reading-off">Gmail reply reading is off, so replies to these emails are unknown, not zero. <Link className="underline" href="/app/settings#gmail">Turn it on in Settings</Link>.</p>}
+      {unfinished.length > 0 && <div className="card p-4 mt-3" data-testid="unfinished-runs">
+        <h3 className="text-sm font-semibold mb-2">{unfinished.length === 1 ? 'A search that did not finish' : 'Searches that did not finish'}</h3>
+        <ul className="space-y-1 text-sm">{unfinished.map(u => <li key={u.id} className="min-w-0"><span className="text-[var(--ink-3)]">{day(u.at)}</span> {u.text} <Link className="underline" href={u.href}>{u.retry ? 'Open it to try again' : 'Open'}</Link></li>)}</ul>
+      </div>}
       {empty ? <p className="text-sm mt-3" data-testid="results-empty">Nothing yet in the last {r.window_days} days. Start a search with New search, above.</p> : <>
         <div className="grid sm:grid-cols-2 gap-3 mt-3">
           <div className="card p-4"><h3 className="text-sm font-semibold mb-2">Latest leads <span className="font-normal text-[var(--ink-3)]" data-testid="new-leads">{latestLeadsCount(t.leads, ready)}</span></h3>

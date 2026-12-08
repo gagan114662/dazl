@@ -26,7 +26,7 @@ export type ScanOutcomeKind = 'running' | 'enriching' | 'leads' | 'review_only' 
 // partial: set when the scan did not do everything it set out to do (a source answered in part, or the discovery run was cut short):
 // the cause in ordinary words, the same text that follows "Partial: " in detail. Every screen that lists the scan shows it
 // (GetFoolish/dazl-qa#14), so it does not depend on which screen keeps or replaces the detail.
-export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; next: { text: string; href: string } | null; accounts_for_failed_source?: true; says_what_to_do?: true; partial?: string }
+export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; next: { text: string; href: string } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; refusal?: 'service' | 'own_key' | 'request'; partial?: string }
 export interface ScanRecord {
   id: string; status: string; error: string | null; funded_by?: string | null
   candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; lead_count?: number | null
@@ -42,6 +42,9 @@ export interface ScanRecord {
   // From the run report's stop block, when recorded: the exact spend-refusal reason that caused the stop. NULL means
   // not recorded (legacy rows) - never proof of any particular reason.
   stop_refusal_reason?: string | null
+  // GetFoolish/dazl-qa#48, from the same stop block: what the person can do about a refusal the provider proved ('service',
+  // 'own_key', 'own_key_credit', 'request'). Omitted or null when not recorded: then the service sentence stands, as before.
+  provider_refusal?: string | null
   // #1435, from the same stop block: what was left under the tightest limit and the least a search needs, when the search did not
   // start for lack of budget. Omitted or null when not recorded.
   stop_room?: { left_usd: number; needed_usd: number } | null
@@ -81,6 +84,21 @@ function emptyResult(j: ScanRecord, open: string): ScanOutcome {
 const sourcesFailed = (j: ScanRecord) => (j.failed_sources ?? []).length > 0
 
 const NEW_SCAN = '/app/leads'
+// GetFoolish/dazl-qa#48: a search the provider refused before anything ran and that used nothing (the reserve released, the free
+// search given back). The same words in the app, on the Past scans list, on Home and in what the public home page is handed.
+export const SERVICE_UNAVAILABLE_LABEL = 'The search service is temporarily unavailable'
+export const SERVICE_UNAVAILABLE_COPY = 'The search service is temporarily unavailable. Nothing was used from your allowance. Try again in a few minutes.'
+// The same refusal where trying again in a few minutes can never work, so the words say what to change instead:
+// the provider will never accept the request as written (too large, not found, malformed) ...
+const REQUEST_REFUSED: ScanOutcome = { kind: 'stopped', refusal: 'request', label: 'We could not run this search as written', detail: 'We could not run this search as written. Nothing was used from your allowance. Shorten or change the description and try again.', next: { text: 'Change the search', href: NEW_SCAN } }
+// ... or the workspace's own AI account refused it or is out of credit: they change it in Settings. (No key wording: #1933.)
+const OWN_KEY_REFUSED = (credit: boolean): ScanOutcome => ({ kind: 'failed', refusal: 'own_key', label: credit ? 'The connected AI account is out of credit' : 'The connected AI account refused this search',
+  detail: credit ? 'The AI account connected to this workspace is out of credit, so this search did not run. Add credit to that account or change it in Settings, then search again.' : 'The AI account connected to this workspace refused this search, so it did not run. Check the connection in Settings, then search again.',
+  next: { text: 'Open Settings', href: '/app/settings' } })
+const SERVICE_REFUSED: ScanOutcome = { kind: 'stopped', service_unavailable: true, refusal: 'service', label: SERVICE_UNAVAILABLE_LABEL, detail: SERVICE_UNAVAILABLE_COPY, next: { text: 'Try again', href: NEW_SCAN } }
+// A job known to be a free search (dazl's key) never gets the own-key words, whatever was recorded.
+const refusedOutcome = (j: ScanRecord): ScanOutcome => j.provider_refusal === 'request' ? REQUEST_REFUSED
+  : (j.provider_refusal === 'own_key' || j.provider_refusal === 'own_key_credit') && j.funded_by !== 'trial' ? OWN_KEY_REFUSED(j.provider_refusal === 'own_key_credit') : SERVICE_REFUSED
 // The scan page shows what the run recorded about it (search results, pages read, what extraction was given).
 const NONE_EXTRACTED = (open: string, why?: string | null): ScanOutcome => ({ kind: 'none_extracted', label: 'No candidates were extracted', detail: why || 'Nothing more was recorded about what the search returned. This does not show that no matching companies exist.', next: { text: 'See what the scan read', href: open } })
 const TRIAL_KEY: ScanOutcome = { kind: 'failed', label: 'Failed - the free-search service had trouble', next: { text: 'Try again later', href: NEW_SCAN } }
@@ -110,6 +128,9 @@ const PARTIAL_KINDS: ScanOutcomeKind[] = ['leads', 'review_only', 'all_dropped',
 // naming the source that never ran. null for every other outcome: that view keeps its own copy. Reads the status payload's `outcome`.
 export function outcomeOwnCopy(o: unknown): string | null {
   const x = o && typeof o === 'object' ? o as Partial<ScanOutcome> : null
+  // #48: a refusal that used nothing is one whole sentence already (the detail), whichever of the three it is
+  if ((x?.refusal === 'service' || x?.refusal === 'own_key' || x?.refusal === 'request') && typeof x.detail === 'string' && x.detail) return x.detail
+  if (x?.service_unavailable === true) return SERVICE_UNAVAILABLE_COPY
   if (!x || (x.accounts_for_failed_source !== true && x.says_what_to_do !== true) || typeof x.label !== 'string' || !x.label) return null
   return typeof x.detail === 'string' && x.detail ? `${x.label}. ${x.detail}` : x.label
 }
@@ -179,7 +200,9 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
         const jobCostCounted = typeof j.spend_usd === 'number' && Number.isFinite(j.spend_usd) && j.spend_usd > 0
         const spendRead = j.uncertain_usd !== undefined || j.settled_usd !== undefined || j.spend_rows !== undefined
         if (spendRead && !countedSteps(j) && !countedAmount(j) && !settledSpend && !jobCostCounted) {
-          return { kind: 'stopped', label: 'Stopped - the AI provider refused a request', detail: j.trial_attempt_restored === true ? "The provider refused the request before anything ran, so nothing was charged, and it didn't use a free search. Nothing was concluded about whether leads exist." : 'The provider refused the request before anything ran, so nothing was charged. Nothing was concluded about whether leads exist.', next: { text: 'Start a new scan', href: NEW_SCAN } }
+          // GetFoolish/dazl-qa#48: what the person needs is the reason in plain words and what to do next, and that it cost them
+          // nothing: no provider, charge or free-search wording. Which of the three texts depends on what they can do about it.
+          return refusedOutcome(j)
         }
         return { kind: 'stopped', label: 'Stopped - the AI provider refused a request', detail: 'The provider answered a request with a refusal. dazl did not retry it automatically, and it does not claim the request was free: it stays counted against your limits. Nothing was concluded about whether leads exist. A new scan runs paid steps again and may be charged again.', next: { text: 'Start a new scan', href: NEW_SCAN } }
       }
@@ -226,7 +249,8 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
       case 'trial_key_invalid': return TRIAL_KEY
       case 'trial_unavailable': return { kind: 'failed', says_what_to_do: true, label: 'Not started - free scans are not available right now', detail: 'No search was run.', next: { text: 'Try again later', href: NEW_SCAN } }
       case 'key_rejected':
-        return j.funded_by === 'trial' ? TRIAL_KEY
+        // dazl-qa#48: a 401 / 403 the run recorded as a refusal of the workspace's own key says so, with where to change it
+        return j.funded_by === 'trial' ? TRIAL_KEY : j.provider_refusal === 'own_key' ? OWN_KEY_REFUSED(false)
           : { kind: 'failed', label: 'Failed - the AI provider refused a request', next: { text: 'Review your plan in Settings', href: '/app/settings' } }
       default: return sourcesFailed(j)
         ? { kind: 'failed', label: `Failed - ${j.failed_sources!.join(', ')} had an error`, detail: 'A source or an infrastructure step failed; this is not an empty search.', next: { text: 'Try again', href: NEW_SCAN } }

@@ -95,7 +95,7 @@ test('runner: the provider rejects the key (401) -> failed/key_rejected reports 
   try {
     const x = await run({ modelAnswer: () => new Response('{}', { status: 401 }) })
     assert.deepEqual([x.row.status, x.row.error], ['failed', 'key_rejected'])
-    assert.deepEqual(s.seen, [{ code: 'key_rejected', job: x.row.id, attempt: x.row.attempts, provider_error: 'auth' }])
+    assert.deepEqual(s.seen, [{ code: 'key_rejected', job: x.row.id, attempt: x.row.attempts, provider_error: 'auth', provider_status: 401 }])   // GetFoolish/dazl-qa#48: the status the provider answered with is logged
   } finally { s.restore() }
 })
 
@@ -152,7 +152,7 @@ test('a failure text that is not a known code reports as "unlisted": the text it
   const s = stub()
   try {
     reportScanFailure({ id: JOB, attempts: 3 }, 'upstream said: quota for jane@customer.example exceeded on Acme Roofing', new ProviderError('retry', 'upstream said: quota for jane@customer.example exceeded', 'none', 500))
-    assert.deepEqual(s.seen, [{ code: 'unlisted', job: JOB, attempt: 3, provider_error: 'not_charged' }])
+    assert.deepEqual(s.seen, [{ code: 'unlisted', job: JOB, attempt: 3, provider_error: 'not_charged', provider_status: 500 }])   // #48: the status is a number; the text is still never sent
   } finally { s.restore() }
 })
 
@@ -198,7 +198,7 @@ test('the real reporter: one error record with the code, job id, attempt and cla
     const [a, b] = records as [ErrorRecord, ErrorRecord]
     assert.deepEqual([a.source, a.ref, a.tenant, a.error.name], ['worker', JOB, null, 'ScanFailedError'])
     assert.deepEqual(a.scan, { code: 'native_search_accounting_pending', attempt: 2, provider_error: 'none' })
-    assert.deepEqual(b.scan, { code: 'provider_rate_limited', attempt: 1, provider_error: 'rate_limited' })
+    assert.deepEqual(b.scan, { code: 'provider_rate_limited', attempt: 1, provider_error: 'rate_limited', provider_status: 429 })
     // `where` names the code, so the alert webhook and Sentry (which send `where`, never the message or ref) say which failure it is,
     // and each code has its own fingerprint (its own once-per-window alert)
     assert.equal(b.where, 'scan-failed:provider_rate_limited')

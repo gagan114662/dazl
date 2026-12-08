@@ -207,7 +207,7 @@ export const TRIAL_BUDGET_REASON = 'trial_budget_reached'
 
 // Every reason a free-trial scan can be refused. The copy for each (lib/trial-copy.ts TRIAL_REFUSAL_COPY) is checked
 // against this list, so a new reason cannot ship without words a customer can read (#1095).
-export const TRIAL_REFUSALS = ['not_configured', 'google_required', 'domain_used', 'attempts_cap', 'account_total_cap', 'global_daily_cap'] as const
+export const TRIAL_REFUSALS = ['not_configured', 'google_required', 'domain_used', 'attempts_cap', 'account_total_cap', 'global_daily_cap', 'released_attempts_cap'] as const
 export type TrialRefusal = typeof TRIAL_REFUSALS[number]
 // #402: the account setup every free-trial run (scan or website read) needs before admission, as the product truth record's
 // `requires` tokens (lib/product-truth.ts). refusal() below enforces exactly this list, so the record and the gate cannot drift.
@@ -422,6 +422,23 @@ export const releasedBeforeCost = (r: LedgerRow) => !isRead(r) && settled(r) && 
   && (r.error === 'accounting_uncertain'
     ? r.has_saved_leads === false || r.has_saved_leads === 0
     : r.error !== 'cancelled' && Number(r.spend_reserved_usd ?? 0) === 0)))
+// GetFoolish/dazl-qa#48: a search that was refused before it ran gives its place and its reserve back (releasedBeforeCost), so
+// nothing above ever stops it being started again. This is its own limit: once the account's last RELEASED_ATTEMPTS_PER_DAY
+// free searches admitted today were ALL given back at no cost, the next one is refused until the next platform day
+// ('released_attempts_cap'). In a row only: a search that ran to an end in between starts the count again; one still in flight is skipped.
+// An interruption that kept its spend is not counted here: its money already counts toward the account total.
+export const RELEASED_ATTEMPTS_PER_DAY = 3
+export function releasedInARowToday(rows: LedgerRow[], tenantId: string, day: number): number {
+  const mine = rows.filter(r => r.tenant_id === tenantId && !isRead(r) && Number(r.day) === day).sort((a, b) => Number(b.created_at ?? 0) - Number(a.created_at ?? 0))
+  let n = 0
+  for (const r of mine) {
+    // still in flight (not linked to a search yet, queued, running, or ended but not settled): neither a break nor part of the row.
+    // Counting it as a break let searches started side by side step past the limit.
+    if (!settled(r)) continue
+    if (r.status === 'failed' && r.error !== 'accounting_uncertain' && releasedBeforeCost(r)) n++; else break
+  }
+  return n
+}
 export function ledger(rows: LedgerRow[], tenantId: string, day: number): { account: number; today: number; attempts: number } {
   let account = 0, today = 0, attempts = 0
   for (const r of rows) {
@@ -458,12 +475,15 @@ function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet,
   if (!exempt && (yield* companyDomainUsed(t, user))) return 'domain_used'
   // a few new accounts a day per domain that is neither a listed mailbox provider nor such a company (domainStartsBooked)
   if (!exempt && (yield* domainStartsBooked(t, user, day, env))) return 'global_daily_cap'
-  const l = ledger(yield* t.all<LedgerRow>(LEDGER_SQL, [user.id, day, day, platformDayStart(day), platformDayStart(day)]), user.id, day)
+  const rows = yield* t.all<LedgerRow>(LEDGER_SQL, [user.id, day, day, platformDayStart(day), platformDayStart(day)])
+  const l = ledger(rows, user.id, day)
   // a small tolerance for float sums (0.1 + 0.2), far below a cent
   // three admitted attempts that can cost dazl money per account, paid failures and cancellations included
   // (#1095: one without Google; past it the answer is to link Google, which opens the rest)
   if (!exempt && l.attempts >= attemptsCap) return attemptsCap < TRIAL_SCANS_PER_ACCOUNT ? 'google_required' : 'attempts_cap'
   if (!exempt && l.account + reserveUsd > caps.accountTotalUsd + 1e-9) return 'account_total_cap'
+  // dazl-qa#48: searches that keep being refused at no cost are not an unlimited loop (releasedInARowToday)
+  if (!exempt && releasedInARowToday(rows, user.id, day) >= RELEASED_ATTEMPTS_PER_DAY) return 'released_attempts_cap'
   if (l.today + reserveUsd > globalDailyCapUsd(caps.globalDailyUsd, day, env) + 1e-9) return 'global_daily_cap'
   return null
 }

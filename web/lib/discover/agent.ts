@@ -5,6 +5,7 @@
 // A record is a claim with its proof attached (evidence_url, signal_date). lib/discover/check.ts then reads the proof page
 // itself and labels the record; it never hides one.
 import Anthropic from '@anthropic-ai/sdk'
+import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import type { SearchMarket } from '../scan/search-market.ts'
 import { profileMarketLines } from './profile-market.ts'
 import { intentSearchPlan } from './intent-search-plan.ts'
@@ -183,7 +184,10 @@ export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string
     const system = finalAnswer
       ? SYSTEM + '\nThe search allowance is exhausted. Return the final JSON now with every supported company you already found. Do not call tools or invent results.'
       : SYSTEM
-    const res = await client.beta.messages.stream({
+    // GetFoolish/dazl-qa#48: an error this call throws with the provider's own refusal on it (lib/llm/provider-refusal.ts) is read by
+    // the callers as "nothing ran, nothing to hold". That is only true of the FIRST request: an earlier turn of this same call was
+    // answered and its cost is counted nowhere once the call throws, so a refusal after it is thrown as a plain error (still uncertain).
+    const res: Anthropic.Beta.BetaMessage = await (async (): Promise<Anthropic.Beta.BetaMessage> => { try { return await client.beta.messages.stream({
       model: DISCOVER_MODEL, max_tokens: 16000, service_tier: 'standard_only',
       output_config: { effort: 'medium' },
       // Caching is what keeps this loop affordable: every search adds its results to the prompt, and without a cache point the whole
@@ -196,7 +200,12 @@ export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string
         { type: 'web_fetch_20250910', name: 'web_fetch', max_uses: Math.max(1, input.maxFetches ?? MAX_FETCHES), max_content_tokens: 6000 },
       ],
       messages,
-    }, { signal: deps.signal }).finalMessage()
+    }, { signal: deps.signal }).finalMessage() } catch (e) {
+      if (classifyProviderFailure(e).ran !== 'no') throw e
+      if (usage.requests > 0) throw new Error('Discovery was refused after an answered request; reservation retained')
+      await reservation.settle(0)   // the refused request ran no search
+      throw e
+    } })()
     if (![res.usage.input_tokens, res.usage.output_tokens, res.usage.cache_read_input_tokens, res.usage.cache_creation_input_tokens]
       .every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)) {
       throw new Error('Discovery usage is unavailable; reservation retained')

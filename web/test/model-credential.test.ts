@@ -236,7 +236,8 @@ test('a real search call: a rejected key and an out-of-credit answer are recorde
   const hold = (log: string[]) => ({ settle: async () => { log.push('settle') }, uncertain: () => { log.push('uncertain') }, rejected: async (status: number) => { log.push(`rejected:${status}`) } })
   for (const [res, code, mark, cls] of [
     [REJECTED, 'key_rejected', 'rejected:401', 'key_rejected'],
-    [CREDIT, 'request_uncertain', 'uncertain', 'out_of_credit'],
+    // GetFoolish/dazl-qa#48: an out-of-credit answer ran nothing, so the search ends as a refusal and its reservation is given back
+    [CREDIT, 'provider_refused', 'rejected:400', 'out_of_credit'],
   ] as const) {
     resetModelOutcomeMemory()
     const { raw, db } = store()

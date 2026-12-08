@@ -72,7 +72,8 @@ export const LLM_TIMEOUT_MS = configuredTimeoutMs(process.env.SCAN_LLM_TIMEOUT_M
 // authentication_error, 403 permission_error, 404 not_found_error, 413 request_too_large, 429 rate_limit_error) and OpenAI
 // https://developers.openai.com/api/docs/guides/error-codes (400, 401, 403, 404, 429). Neither page states that a rejected request is not billed,
 // so this list is a reviewed ASSUMPTION about what a rejection means, not a vendor guarantee. Everything else (402, 408, 409, 422, 425, 499,
-// any 5xx, any unlisted 4xx) is uncertain and fails the scan closed.
+// any 5xx, any unlisted 4xx) is uncertain and fails the scan closed, unless the answer is the provider's own refusal envelope
+// (GetFoolish/dazl-qa#48, lib/llm/provider-refusal.ts ranNothing: e.g. 402 billing_error, 422 invalid_request_error), which is 'rejected' and settles at $0.
 const DECLINED_STATUS: ReadonlySet<number> = new Set([400, 401, 403, 404, 413, 429])
 async function post(url: string, headers: Record<string, string>, body: unknown, fetchImpl: typeof fetch) {
   let res: Response
@@ -86,7 +87,9 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
   const outcome = await readProviderOutcome(res)
   noteModelOutcome(outcome)
   if (res.status === 401 || res.status === 403) throw new ProviderError('auth', 'key_rejected', 'rejected', res.status, outcome)
-  if (!res.ok) throw new ProviderError('retry', `provider_${res.status}`, DECLINED_STATUS.has(res.status) ? 'rejected' : 'uncertain', res.status, outcome)
+  // GetFoolish/dazl-qa#48: an answer that proves nothing ran (ranNothing: key refused, out of credit, request refused, each with the provider's
+  // own envelope) is 'rejected' whatever its status (402 and 422 are not in DECLINED_STATUS), and settles at $0 (anthropicCompletion below).
+  if (!res.ok) throw new ProviderError('retry', `provider_${res.status}`, DECLINED_STATUS.has(res.status) || ranNothing(outcome) ? 'rejected' : 'uncertain', res.status, outcome)
   try {
     return (await res.json()) as Record<string, unknown>
   } catch {
@@ -97,6 +100,7 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
 import { SpendRefused } from './spend-guard.ts'
 import { noteModelOutcome } from '../ops/model-credential.ts'
 import { readProviderOutcome, UNCERTAIN_OUTCOME, type ProviderOutcome } from './provider-outcome.ts'
+import { ranNothing } from './provider-refusal.ts'
 import { configuredTimeoutMs } from './timeout-env.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd, type SpendHold } from '../scan/spend-cap.ts'
 
@@ -151,7 +155,7 @@ async function anthropicCompletion(requested: string, apiKey: string, prompt: st
         { model: requested, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] },
         fetchImpl,
       )
-    } catch (e) { if (e instanceof ProviderError && e.charge !== 'uncertain') { await hold?.settle(null); if (e.charge === 'rejected') hold?.rejected(e.status ?? 0) } else hold?.uncertain(); throw e } // an uncertain failure leaves its row 'reserved': maybe billed, never re-run automatically
+    } catch (e) { if (e instanceof ProviderError && e.charge !== 'uncertain') { await hold?.settle(ranNothing(e.outcome) ? 0 : null); if (e.charge === 'rejected') hold?.rejected(e.status ?? 0) } else hold?.uncertain(); throw e } // an uncertain failure leaves its row 'reserved': maybe billed, never re-run automatically
     const u = (json.usage ?? {}) as Obj
     const num = (v: unknown) => (typeof v === 'number' ? v : undefined)
     const out: DetailedCompletion = {
@@ -182,7 +186,7 @@ export const openaiProvider: Provider = {
     const hold = await reserveScanSpend('llm.openai', () => modelCostUsd(requested, prompt, maxTokens))
     let json: Record<string, unknown>
     try { json = await post('https://api.openai.com/v1/responses', { authorization: `Bearer ${apiKey}` }, { model: requested, input: prompt, max_output_tokens: maxTokens }, fetchImpl) }
-    catch (e) { if (e instanceof ProviderError && e.charge !== 'uncertain') { await hold?.settle(null); if (e.charge === 'rejected') hold?.rejected(e.status ?? 0) } else hold?.uncertain(); throw e }
+    catch (e) { if (e instanceof ProviderError && e.charge !== 'uncertain') { await hold?.settle(ranNothing(e.outcome) ? 0 : null); if (e.charge === 'rejected') hold?.rejected(e.status ?? 0) } else hold?.uncertain(); throw e }
     let text = ''
     for (const item of arr(json.output)) if (item.type === 'message') for (const part of arr(item.content)) if (part.type === 'output_text' && typeof part.text === 'string') text += part.text
     const u = (json.usage ?? {}) as Obj

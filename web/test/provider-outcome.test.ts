@@ -95,8 +95,8 @@ test('a search call: the thrown error carries the outcome', async () => {
   const hold = () => ({ settle: async () => {}, uncertain: () => {}, rejected: async () => {} })
   for (const [res, code, cls] of [
     [() => err(401, 'authentication_error', 'invalid x-api-key'), 'key_rejected', 'key_rejected'],
-    [() => err(400, 'invalid_request_error', 'Your credit balance is too low to access the Anthropic API.'), 'request_uncertain', 'out_of_credit'],
-    [() => err(400, 'invalid_request_error', 'tools.0: unknown'), 'request_uncertain', 'request_rejected'],
+    [() => err(400, 'invalid_request_error', 'Your credit balance is too low to access the Anthropic API.'), 'provider_refused', 'out_of_credit'],   // GetFoolish/dazl-qa#48: a refusal, not "uncertain"
+    [() => err(400, 'invalid_request_error', 'tools.0: unknown'), 'provider_refused', 'request_rejected'],
   ] as const) {
     let n = 0
     const f = (async () => (++n === 1 ? Response.json({ input_tokens: 1500 }) : res())) as unknown as typeof fetch

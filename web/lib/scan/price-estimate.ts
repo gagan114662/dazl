@@ -32,7 +32,7 @@ export const UNKNOWN_MODEL = 'unknown model (could not be read)'
 export const limitReservable = (model: string): boolean => Object.prototype.hasOwnProperty.call(PRICES_USD_PER_M, model)
 // The trial refusals that stop a run for this account now (trialRefusal in lib/billing/trial-budget.ts). FREE_TRIAL_SCANS mirrors TRIAL_SCANS_PER_ACCOUNT
 // (pinned by test/trial-interrupted-attempt.test.ts): this module is imported by the browser, so it cannot import the server-side trial module.
-const TRIAL_BLOCKS = new Set(['attempts_cap', 'account_total_cap', 'global_daily_cap', 'domain_used', 'google_required'])
+const TRIAL_BLOCKS = new Set(['attempts_cap', 'account_total_cap', 'global_daily_cap', 'released_attempts_cap', 'domain_used', 'google_required'])
 export const FREE_TRIAL_SCANS = 3
 export interface EstimateInput {
   budget: RunBudget | null

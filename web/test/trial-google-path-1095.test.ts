@@ -11,11 +11,11 @@ import { trialRefusalNotice, TRIAL_REFUSAL_COPY, ACCOUNT_LOAD_FAILED, noticeAcco
 import { estimateRun, estimatePayerLine } from '../lib/scan/price-estimate.ts'
 import { safeNext, linkGoogleHref, googleLinkResultCopy, GOOGLE_LINK_RESULTS } from '../lib/google-link.ts'
 
-const RAW = /\b(trial_unavailable|google_required|domain_used|attempts_cap|account_total_cap|global_daily_cap|not_configured)\b/
+const RAW = /\b(trial_unavailable|google_required|domain_used|attempts_cap|account_total_cap|global_daily_cap|not_configured|released_attempts_cap)\b/
 
 // #1704: the account's own key is no longer a way forward (BYOK is being removed, #1703). Google is the one step that opens
 // more free searches; a daily limit says when to come back; every other refusal is said in words with nothing to press.
-const NEXT: Record<string, string[]> = { google_required: ['link_google'], domain_used: [], attempts_cap: [], account_total_cap: [], global_daily_cap: [], not_configured: [] }
+const NEXT: Record<string, string[]> = { google_required: ['link_google'], domain_used: [], attempts_cap: [], account_total_cap: [], global_daily_cap: [], not_configured: [], released_attempts_cap: [] }
 test('#1095: every TrialRefusal member has plain-English copy and its exact next step; a new member without copy fails here', () => {
   assert.deepEqual(Object.keys(TRIAL_REFUSAL_COPY).sort(), [...TRIAL_REFUSALS].sort())
   assert.deepEqual(Object.keys(NEXT).sort(), [...TRIAL_REFUSALS].sort(), 'every reason has its expected step here too')
