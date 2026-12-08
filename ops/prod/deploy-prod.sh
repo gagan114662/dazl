@@ -7,6 +7,10 @@
 #                                  bridge is asked whether its searches reach it too (never undone for that: it ends non-zero and says so)
 #   deploy-prod.sh --stop-port P   stop the release on port P to free memory; REFUSES if Caddy points at P
 #   deploy-prod.sh --status        live port, both ports' commit/instance, unit states, rollback target
+#   --bridge-check=warn            with a deploy or --rollback: log a failed bridge check instead of acting on it (see bridge_check)
+#
+# Exit status: 0 done | 1 refused, or failed and put back (the last line says which; nothing is left half-switched) | 3 --rollback only:
+# the rollback SUCCEEDED and stands, and the check after it failed: the home page's searches do not reach the rolled-back release.
 #
 # Deploy steps (any failure before the switch leaves dazl.ai untouched; any failure after it switches back):
 #   0. preflight: one deploy at a time (global lock), live port read from Caddy, live release answers, enough RAM
@@ -83,12 +87,17 @@ hydration_check() {
 }
 # GetFoolish/dazl-qa#49: does a search from the home page reach commit $1 on port $2? Asks the bridge (check-bridge.py: GET /live-app, a few
 # tries); starts no search. Fatal by default; PROD_BRIDGE_CHECK=warn only logs a failure, =off does not ask (a box without the home page).
-[[ ${PROD_BRIDGE_CHECK:-fatal} =~ ^(fatal|warn|off)$ ]] || { echo "PROD_BRIDGE_CHECK must be fatal, warn or off" >&2; exit 1; }
+# --bridge-check=fatal|warn|off, anywhere on the command line, sets it for this run: sudo does not carry the environment, so this is how the
+# deploy workflow's bridge_check input (and an ops door that passes it on) reaches here. THE ESCAPE HATCH for when the bridge is down for a
+# reason that has nothing to do with the app, and the app must still be deployed: warn deploys and logs the failed check. Default: enforced.
+ARGS=(); for a in "$@"; do case "$a" in --bridge-check=*) PROD_BRIDGE_CHECK=${a#--bridge-check=} ;; *) ARGS+=("$a") ;; esac; done
+set -- ${ARGS[@]+"${ARGS[@]}"}
+[[ ${PROD_BRIDGE_CHECK-fatal} =~ ^(fatal|warn|off)$ ]] || { echo "PROD_BRIDGE_CHECK must be fatal, warn or off" >&2; exit 1; }
 [[ $BRIDGE_URL =~ ^http://127\.0\.0\.1:[1-9][0-9]{1,4}$ ]] || { echo "PROD_BRIDGE_URL must be http://127.0.0.1:<port>" >&2; exit 1; }
 bridge_check() {
-  [ "${PROD_BRIDGE_CHECK:-fatal}" = off ] && { log "NOT CHECKED (PROD_BRIDGE_CHECK=off): whether home-page searches reach $1 on :$2"; return 0; }
+  [ "${PROD_BRIDGE_CHECK-fatal}" = off ] && { log "NOT CHECKED (PROD_BRIDGE_CHECK=off): whether home-page searches reach $1 on :$2"; return 0; }
   timeout -k 5 60 python3 -I "$BRIDGE" "$BRIDGE_URL" "$1" "$2" 8>&- && return 0
-  [ "${PROD_BRIDGE_CHECK:-fatal}" = warn ] && { log "WARNING: home-page searches do not reach $1 on :$2 (PROD_BRIDGE_CHECK=warn: not fatal)"; return 0; }
+  [ "${PROD_BRIDGE_CHECK-fatal}" = warn ] && { log "WARNING: home-page searches do not reach $1 on :$2 (PROD_BRIDGE_CHECK=warn: not fatal)"; return 0; }
   return 1
 }
 [[ ${PROD_HEALTH_MAX_TIME:-10} =~ ^[1-9][0-9]?$ ]] || { echo "PROD_HEALTH_MAX_TIME must be 1-99 seconds" >&2; exit 1; }
@@ -128,24 +137,33 @@ for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD" "$BRIDGE"; do
   trusted_path "$f" || die "$f is not root-owned / root-writable only; nothing done"
 done
 
-caddy_regex() { python3 -c 'import re,sys;print(re.escape(sys.argv[1]))' "$CADDY_SITE"; }
-live_port() { python3 - "$CADDY" "$(caddy_regex)" <<'PY'
+# Which port is live: the port on the site block's own proxy line in the Caddy file. ONE pattern, here and in the home page's bridge
+# (GetFoolish/dazl-next live_port.py), held together by caddy-live-port-vectors.json, which both repositories carry byte for byte
+# (GetFoolish/dazl-qa#49). The site name starts its line (a site whose name merely ends the same, or the name in a comment, is not it);
+# then whole lines of that block, none closing a brace, up to the first line that itself starts with the proxy directive, so a
+# commented-out copy of the line is passed over.
+caddy_port_of() {  # $1 = Caddy file, $2 = site block name. Prints the port, or nothing when there is no such line.
+python3 - "$1" "$2" <<'PY'
 import re, sys
-m = re.search(sys.argv[2] + r' \{[^}]*?reverse_proxy localhost:(\d+)', open(sys.argv[1]).read())
+m = re.search(r'(?m)^' + re.escape(sys.argv[2]) + r' \{[ \t]*\n(?:[^}\n]*\n)*?[ \t]*reverse_proxy localhost:(\d+)', open(sys.argv[1]).read())
 print(m.group(1) if m else '')
 PY
 }
+caddy_with_port() {  # $1 = Caddy file, $2 = site block name, $3 = port, $4 = file to write: $1 with that one line's port replaced.
+python3 - "$1" "$2" "$3" "$4" <<'PY'
+import re, sys
+t = open(sys.argv[1]).read()
+n, hits = re.subn(r'(?m)(^' + re.escape(sys.argv[2]) + r' \{[ \t]*\n(?:[^}\n]*\n)*?[ \t]*reverse_proxy localhost:)\d+', r'\g<1>' + sys.argv[3], t, count=1)
+if hits != 1:
+    sys.exit('caddy site block not found')
+open(sys.argv[4], 'w').write(n)
+PY
+}
+live_port() { caddy_port_of "$CADDY" "$CADDY_SITE"; }
 switch_caddy() {  # $1 = port. Validated before it replaces the live file; a failed reload restores the old file.
   local bak; bak="$CADDY.bak-ops-$(date +%Y%m%dT%H%M%S)"
   cp -a "$CADDY" "$bak"
-  python3 - "$CADDY" "$1" "$CADDY.next" "$(caddy_regex)" <<'PY'
-import re, sys
-t = open(sys.argv[1]).read()
-n = re.sub('(' + sys.argv[4] + r' \{[^}]*?reverse_proxy localhost:)\d+', r'\g<1>' + sys.argv[2], t, count=1)
-if n == t and ('localhost:' + sys.argv[2]) not in t:
-    sys.exit('caddy site block not found')
-open(sys.argv[3], 'w').write(n)
-PY
+  caddy_with_port "$CADDY" "$CADDY_SITE" "$1" "$CADDY.next" || { rm -f -- "$CADDY.next"; log "no '$CADDY_SITE' proxy line in $CADDY to switch"; return 1; }
   caddy validate --config "$CADDY.next" --adapter caddyfile >/dev/null 2>&1 || { rm -f -- "$CADDY.next"; log "caddy validate refused the new config"; return 1; }
   chown --reference="$CADDY" "$CADDY.next" && chmod --reference="$CADDY" "$CADDY.next"
   mv -f -- "$CADDY.next" "$CADDY"
@@ -171,9 +189,7 @@ stop_port() {
   [ "$port" != "$live" ] || { log "REFUSING to stop :$port: Caddy points dazl.ai at it ($why)"; return 1; }
   # absolute guard, independent of PROD_CADDYFILE/PROD_CADDY_SITE overrides: never stop the port the REAL dazl.ai
   # Caddy block points at (a test run or a mis-set override must not be able to take prod down)
-  real=$(python3 -c 'import re,sys
-m=re.search(r"dazl\.ai, www\.dazl\.ai \{[^}]*?reverse_proxy localhost:(\d+)", open("/etc/caddy/Caddyfile").read())
-print(m.group(1) if m else "")' 2>/dev/null || true)
+  real=$(caddy_port_of /etc/caddy/Caddyfile 'dazl.ai, www.dazl.ai' 2>/dev/null || true)
   [ -n "$real" ] || { log "REFUSING to stop :$port: cannot read the real dazl.ai port from /etc/caddy/Caddyfile"; return 1; }
   [ "$port" != "$real" ] || { log "REFUSING to stop :$port: the REAL dazl.ai Caddy block points at it ($why)"; return 1; }
   # always stop the unit (also catches 'activating'/auto-restart after a crash, which is-active does not report)
@@ -273,8 +289,9 @@ case "${1:-}" in
     set_boot "$PREV_PORT"
     # GetFoolish/dazl-qa#49: the rollback stands whatever the bridge says (an emergency rollback is never undone or refused for it), but a
     # bridge that does not follow it is said, and ends this run non-zero.
-    bridge_check "$PREV_SHA" "$PREV_PORT" || die "ROLLED BACK: dazl.ai now $PREV_SHA on :$PREV_PORT, BUT home-page searches do not reach it (see the bridge check above; 'deploy-prod.sh --status' shows what the bridge reaches). $NEW_SHA still running on :$cur"
-    log "ROLLED BACK: dazl.ai now $PREV_SHA on :$PREV_PORT; $NEW_SHA still running on :$cur (rollback again to return)"; exit 0 ;;
+    log "ROLLED BACK: dazl.ai now $PREV_SHA on :$PREV_PORT; $NEW_SHA still running on :$cur (rollback again to return)"
+    bridge_check "$PREV_SHA" "$PREV_PORT" || { log "THE ROLLBACK SUCCEEDED AND STANDS (exit status 3): dazl.ai serves $PREV_SHA on :$PREV_PORT. What failed is the check after it: home-page searches do not reach that release (see the bridge check above; 'deploy-prod.sh --status' shows what the bridge reaches). Do not roll back again for this: look at dazl-next-compat"; exit 3; }
+    exit 0 ;;
 esac
 
 SHA=${1:?usage: deploy-prod.sh <40-hex sha> | --rollback | --stop-port <port> | --status}

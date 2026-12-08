@@ -46,10 +46,25 @@ kept sending searches to the previous release, which the deploy leaves running a
   an ordinary status poll from the app's own pages. The home page polls with `readonly=1`, which does neither, so a
   home-page search stopped this way can sit unfinished until then. So: do not stop the old port while `scan_jobs`
   has a `pending` or `running` row unless that is accepted.
-- `PROD_BRIDGE_CHECK=warn` logs a failed bridge check without rolling back; `=off` does not ask (a box with no home page).
-  `PROD_BRIDGE_URL` is the bridge's address, `http://127.0.0.1:<port>` only (default port 3110).
-- **Order when installing this:** release the home page first (a bridge from before this change has no `/live-app`, so
-  the check fails and every deploy would roll back), then install `deploy-prod.sh` and `check-bridge.py`.
+- **The escape hatch, for when the bridge is down for a reason that has nothing to do with the app** and the app must still
+  be deployed: `--bridge-check=warn` on the deploy's command line (anywhere on it; `sudo` does not carry the environment, so
+  a flag, not a variable). The deploy then goes through and logs the failed bridge check instead of rolling back. The deploy
+  workflow has it as the input `bridge_check` (`enforce` by default, or `warn`). The ops door (`/opt/dazl-ops/opsd.py`) is
+  not a file in this repository and passes no such flag yet: until it does, a deploy through the door always enforces, and
+  `warn` is reached through the workflow or by hand. `PROD_BRIDGE_CHECK=warn|off` in the script's own environment does the
+  same (`off` does not ask at all: a box with no home page). `PROD_BRIDGE_URL` is the bridge's address,
+  `http://127.0.0.1:<port>` only (default port 3110).
+- **Exit status of `--rollback`:** 0 done; 1 refused or failed (dazl.ai is where it was); **3 the rollback succeeded and
+  stands**, and the check after it failed: home-page searches do not reach the rolled-back release. Its log says
+  `ROLLED BACK: ...` first. Do not roll back again for a 3: look at `dazl-next-compat`.
+- **The live line is read one way.** `caddy_port_of` here and the bridge's `live_port.py` use the same pattern: the site
+  name starts its line, and the port is on the first line of the block that itself starts with `reverse_proxy localhost:`,
+  so a commented-out copy placed first is passed over. `caddy-live-port-vectors.json` is the same file, byte for byte, as
+  `tests/fixtures/caddy-live-port-vectors.json` in GetFoolish/dazl-next; each side's tests pin its sha256.
+- **Order when installing this: the home page first.** Install the new `deploy-prod.sh` and `check-bridge.py` on the box
+  only AFTER the home page release that answers `/live-app` (GetFoolish/dazl-next#99) is serving. A bridge from before it
+  has no `/live-app`: with these scripts installed first, every app deploy would switch, fail the bridge check, and roll
+  itself back, saying `the bridge on :3110 has no /live-app ... Release the home page ... first`.
 
 ## Supervised process (#1083)
 
