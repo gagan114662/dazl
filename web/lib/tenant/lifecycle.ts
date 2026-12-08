@@ -323,9 +323,6 @@ export async function deleteTenant(d: DbLike, tenant: string, o: { policy?: Dele
     // rate-limit counters are global, but a key can carry the tenant id as one of its ':'-separated parts (lib/rate-limit.ts):
     // those go too, matched as a whole part, so another tenant whose id extends this one keeps its counters
     if (cols.has('rate_limits')) yield* tx.run("DELETE FROM rate_limits WHERE (':' || key || ':') LIKE ? ESCAPE '\\'", [`%:${tenant.replace(/[\\%_]/g, m => `\\${m}`)}:%`])
-    // sign-ups to hear when plans open belong to the account that pressed (plan_interest.user_id, erased above); a row
-    // another account made while acting in this workspace names it too (workspace_id), and goes with it
-    if (cols.has('plan_interest')) yield* tx.run('DELETE FROM plan_interest WHERE workspace_id = ?', [tenant])
     yield* tx.run('DELETE FROM users WHERE id = ?', [tenant])
     if (has('memberships')) yield* tx.run('DELETE FROM organizations WHERE id = ?', [tenant])
     yield* closingEventTx(tx, tenant, t!.requested_by, 'tenant.deletion_erased', now)

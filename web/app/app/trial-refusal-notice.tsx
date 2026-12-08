@@ -52,7 +52,7 @@ async function loadAccount(): Promise<Account | typeof ACCOUNT_LOAD_FAILED> {
 // planInterest / onPlanInterest (GetFoolish/dazl-qa#2, owner decision 2026-12-08): the page's plan-interest state from the
 // same usage read, and its setter; a refusal nothing can change, while no plan can be bought, carries the "Tell me when
 // plans open" box under its words.
-export default function TrialRefusalNotice({ reason, query, step, text, billing = false, planInterest = null, onPlanInterest }: { reason: unknown; query: string; step?: string; text?: string; billing?: boolean; planInterest?: PlanInterestState | null; onPlanInterest?: (email: string) => void }) {
+export default function TrialRefusalNotice({ reason, query, step, text, billing = false, planInterest = null, onPlanInterest }: { reason: unknown; query: string; step?: string; text?: string; billing?: boolean; planInterest?: PlanInterestState | null; onPlanInterest?: (next: PlanInterestState) => void }) {
   const [account, setAccount] = useState<Account | typeof ACCOUNT_LOAD_FAILED | null>(null)
   const [here, setHere] = useState('/app')
   const [note, setNote] = useState('')
@@ -90,7 +90,7 @@ export default function TrialRefusalNotice({ reason, query, step, text, billing 
             : <a key={a.kind} href={a.href} onClick={() => { if (a.kind === 'link_google') savePendingSearch(query, step) }} className={a.kind === 'link_google' ? 'btn-primary btn-sm' : 'btn-ghost btn-sm'}>{a.label}</a>)}
       </div>}
       {note && <p className="mt-2 text-[#555]" role="status">{note}</p>}
-      <PlanInterestBox show={offersPlanInterest(n.text, billing)} state={planInterest} reason={reason} onSaved={onPlanInterest} />
+      <PlanInterestBox show={offersPlanInterest(n.text, billing)} state={planInterest} reason={reason} onChange={onPlanInterest} />
     </div>
   )
 }

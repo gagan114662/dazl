@@ -42,7 +42,6 @@ export default function PlaysClient() {
   // GetFoolish/dazl-qa#2 (owner decision 2026-12-08): whether this account already asked to be told when plans open, and the
   // address the box names, from the same usage read; null until it answers
   const [planInterest, setPlanInterest] = useState<PlanInterestState | null>(null)
-  const savedPlanInterest = (email: string) => setPlanInterest({ registered: true, email })
   async function toggleRuns(p: SavedPlay) {
     const k = keyOf(p)
     if (k in runs) { setRuns(r => { const rest = { ...r }; delete rest[k]; return rest }); return }
@@ -158,7 +157,7 @@ export default function PlaysClient() {
         <Link href="/app/leads" className="btn-primary btn-sm shrink-0" data-testid="new-play"><Icon name="plays" className="w-4 h-4" />New play</Link>
       </div>
       {trial && <p className="text-sm mb-4 text-[var(--ink-2)]" data-testid="plays-trial">{trialSummary(trial, billing).text}</p>}
-      <div className="mb-4 empty:hidden"><PlanInterestBox show={!!trial && offersPlanInterest(trialSummary(trial, billing).text, billing)} state={planInterest} reason={trial?.blocked} onSaved={savedPlanInterest} /></div>
+      <div className="mb-4 empty:hidden"><PlanInterestBox show={!!trial && offersPlanInterest(trialSummary(trial, billing).text, billing)} state={planInterest} reason={trial?.blocked} onChange={setPlanInterest} /></div>
       {err && <p className="text-sm mb-4 text-[#a3173f]" role="alert" data-testid="plays-error">{err}</p>}
       {/* A list that did not load is never shown as "no plays". */}
       {answer === 'failed' ? <p className="text-sm mb-4" role="alert" data-testid="plays-unavailable">Could not load your plays. Refresh to retry.</p>
@@ -204,7 +203,7 @@ export default function PlaysClient() {
                     <button type="button" className="btn-ghost btn-sm" disabled={busy === p.id} onClick={() => void act(p, 'delete')} data-testid="play-delete">Delete</button>
                   </div>
                   {answer && <p className={`text-sm mt-3 ${answer.ok ? '' : 'text-[#a3173f]'}`} role={answer.ok ? 'status' : 'alert'} data-testid="play-run-now-result">{answer.text}{!answer.ok && answer.text.includes('Settings') && <> <Link className="underline" href="/app/settings">Open Settings</Link></>}</p>}
-                  {answer && <PlanInterestBox show={offersPlanInterest(answer.text, billing)} state={planInterest} reason={answer.text.includes(TRIAL_REFUSAL_COPY.domain_used.text) ? 'domain_used' : 'trial_used'} onSaved={savedPlanInterest} />}
+                  {answer && <PlanInterestBox show={offersPlanInterest(answer.text, billing)} state={planInterest} reason={answer.text.includes(TRIAL_REFUSAL_COPY.domain_used.text) ? 'domain_used' : 'trial_used'} onChange={setPlanInterest} />}
                   {f === 'failed' && <p className="text-xs text-[var(--ink-3)] mt-3" data-testid="play-new-failed">Could not check this play for new leads. Refresh to retry.</p>}
                   {nf && nf.total === 0 && <p className="text-xs text-[var(--ink-3)] mt-3" data-testid="play-new-none">{newLabel(0, nf.checked)}</p>}
                   {openNew[k] && nf && <NewList data={nf} kind={p.kind} onSeen={() => markSeen(p)} />}

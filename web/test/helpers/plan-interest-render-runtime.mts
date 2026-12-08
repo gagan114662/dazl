@@ -26,8 +26,9 @@ test('the box, not yet pressed: heading, one line naming the account address, on
 test('the box, already pressed on an earlier visit: the confirmation, and no button', () => {
   const html = renderToStaticMarkup(h(PlanInterestBox, { show: true, state: DONE, reason: 'attempts_cap' }))
   assert.match(html, /data-state="confirmed"/)
-  assert.equal(text(html), 'Tell me when plans open We will email you at ana@example.test when plans open.')
-  assert.doesNotMatch(html, /<button/)
+  assert.equal(text(html), "Tell me when plans open We will email you at ana@example.test when plans open. Don't email me")
+  assert.equal(html.match(/<button /g)?.length, 1, 'the way to withdraw, and nothing else to press')
+  assert.match(html, /data-testid="plan-interest-withdraw"/)
 })
 
 test('the box before the usage read answers: still there, without naming an address it does not know', () => {
@@ -51,8 +52,7 @@ test('a final refusal without billing shows the box and not the dead-end sentenc
 test('the same refusal after the press, on a later visit: the confirmed box', () => {
   const html = renderToStaticMarkup(h(TrialRefusalNotice, { reason: 'attempts_cap', query: 'q', billing: false, planInterest: DONE }))
   assert.match(html, /data-testid="plan-interest" data-state="confirmed"/)
-  assert.match(text(html), /We will email you at ana@example\.test when plans open\.$/)
-  assert.doesNotMatch(html, /<button/)
+  assert.match(text(html), /We will email you at ana@example\.test when plans open\. Don't email me$/)
 })
 
 test('with billing available: the sentence about Pro, and no box', () => {

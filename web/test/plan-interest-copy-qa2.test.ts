@@ -20,6 +20,14 @@ test('the words of the box', () => {
   assert.equal(box.planInterestLine('ana@example.test'), 'We will email ana@example.test once when paid plans open. Nothing else.')
   assert.equal(box.planInterestLine(null), "We will email your account's address once when paid plans open. Nothing else.")
   assert.equal(box.planInterestConfirmed('ana@example.test'), 'We will email you at ana@example.test when plans open.')
+  assert.equal(box.PLAN_INTEREST_WITHDRAW, "Don't email me")
+})
+
+test('a press that did not work says what is true for that answer, not "try again" for all of them', () => {
+  assert.equal(box.planInterestFailure(401), 'You are signed out. Sign in again, then press this.')
+  assert.equal(box.planInterestFailure(409), 'Paid plans are open now, so there is nothing to wait for: see your plan in Settings.')
+  assert.equal(box.planInterestFailure(429), 'Too many tries. Wait a moment, then try again.')
+  for (const s of [0, 400, 500, 503]) assert.equal(box.planInterestFailure(s), 'Could not save that. Try again.')
 })
 
 test('billing off: a final refusal no longer ends at "no other way"; it says no plan can be bought yet and to leave an email', () => {
@@ -72,13 +80,13 @@ test("the page's own usage read carries the state: no second request", () => {
   assert.deepEqual(box.planInterestState({ plan_interest: true, plan_interest_email: 'ana@example.test' }), { registered: true, email: 'ana@example.test' })
   assert.deepEqual(box.planInterestState({ plan_interest: false, plan_interest_email: 'ana@example.test' }), { registered: false, email: 'ana@example.test' })
   for (const u of [null, undefined, {}, { plan_interest: true }, { plan_interest: 'yes', plan_interest_email: 'a@b.test' }, { plan_interest_email: 7, plan_interest: false }]) assert.equal(box.planInterestState(u), null)
-  assert.match(src('app/api/usage/route.ts'), /plan_interest: interest !== null, plan_interest_email: interest\?\.email \?\? user\.email,/)
+  assert.match(src('app/api/usage/route.ts'), /plan_interest: interest !== null, plan_interest_email: user\.email,/)
 })
 
 test('every screen that words a final refusal mounts the one box, with the state from its own usage read', () => {
   const mounts = (s: string) => s.match(/<PlanInterestBox /g)?.length ?? 0
   const notice = src('app/app/trial-refusal-notice.tsx')
-  assert.match(notice, /<PlanInterestBox show=\{offersPlanInterest\(n\.text, billing\)\} state=\{planInterest\} reason=\{reason\} onSaved=\{onPlanInterest\} \/>/, 'Leads, the estimate and first run: the refusal notice')
+  assert.match(notice, /<PlanInterestBox show=\{offersPlanInterest\(n\.text, billing\)\} state=\{planInterest\} reason={reason} onChange={onPlanInterest} \/>/, 'Leads, the estimate and first run: the refusal notice')
   // every mount of the notice hands it the state
   for (const f of ['app/app/first-run.tsx', 'app/app/leads/leads-client.tsx', 'app/app/leads/estimate-confirm.tsx']) {
     const s = src(f)
@@ -86,10 +94,15 @@ test('every screen that words a final refusal mounts the one box, with the state
   }
   const first = src('app/app/first-run.tsx')
   assert.equal(mounts(first), 4, 'first run: under each of the three error lines and under the allowance heading')
-  assert.equal(first.match(/<PlanInterestBox show=\{offersPlanInterest\(error, billing\)\}/g)?.length, 3)
+  assert.equal(first.match(/<PlanInterestBox show=\{offersPlanInterest\(error, billing\)\} state=\{planInterest\} reason=\{refusedReason\}/g)?.length, 3)
+  // the reason stored is the one the server gave for this refusal, never a guess
+  assert.match(first, /setRefusedReason\(j\.reason \?\? null\)/)
+  assert.doesNotMatch(first, /reason="account_cap"/)
   assert.match(first, /<PlanInterestBox show=\{!!usage\?\.trial && trialLeft === 0 && !hasKey && offersPlanInterest\(trialSummary\(usage\.trial, billing\)\.text, billing\)\}/)
   const leads = src('app/app/leads/leads-client.tsx')
-  assert.match(leads, /<PlanInterestBox show=\{offersPlanInterest\(error, billing\)\}/, 'Leads: under the error line')
+  assert.match(leads, /<PlanInterestBox show=\{offersPlanInterest\(error, billing\)\} state=\{planInterest\} reason=\{refusedReason\}/, 'Leads: under the error line')
+  assert.match(leads, /setRefusedReason\(j\.reason \?\? null\)/)
+  assert.doesNotMatch(leads, /reason="account_cap"/)
   assert.match(leads, /setPlanInterest\(planInterestState\(j\)\)/)
   const plays = src('app/app/plays/plays-client.tsx')
   assert.equal(mounts(plays), 2, 'Plays: under the allowance line and under a Find leads now answer')
@@ -101,4 +114,7 @@ test('every screen that words a final refusal mounts the one box, with the state
   const b = src('app/app/plan-interest-box.tsx')
   assert.match(b, /fetch\('\/api\/plan-interest', \{ method: 'POST', headers: \{ 'content-type': 'application\/json' \}, body: JSON\.stringify\(\{ reason: planInterestReason\(reason\) \}\) \}\)/)
   assert.doesNotMatch(b, /<input|<textarea|<select/)
+  // the way to withdraw, and an answer that is not OK says what that answer means
+  assert.match(b, /fetch\('\/api\/plan-interest', \{ method: 'DELETE', headers: \{ 'content-type': 'application\/json' \}, body: '\{\}' \}\)/)
+  assert.match(b, /planInterestFailure\(r\?\.status \?\? 0\)/)
 })

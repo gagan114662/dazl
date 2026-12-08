@@ -29,13 +29,14 @@ export async function GET(req: NextRequest) {
   const exempt = !t || t.reason === 'not_configured' ? false : await trialQaExemptAccount(db, principal!.id)
   const { finished } = await historyTotals(db, user.tenantId)
   // GetFoolish/dazl-qa#2 (owner decision 2026-12-08): whether this account already asked to be told when plans open,
-  // and the address the box names (the one saved, else the account's own), so the page needs no second request
+  // and the address the box names (the account's current one, which is the one that will be mailed), so the page
+  // needs no second request
   const interest = await readPlanInterest(db, user.actorId)
   return NextResponse.json({
     finished_searches: finished,
     // GetFoolish/dazl-qa#2: whether a plan can be bought (lib/beta.ts), so no page words a refusal around one that cannot
     billing_available: billingAvailable(),
-    plan_interest: interest !== null, plan_interest_email: interest?.email ?? user.email,
+    plan_interest: interest !== null, plan_interest_email: user.email,
     plan: q.plan, scans_used: q.used, scan_limit: q.limit, has_key: keyed,
     billing_status: await readBillingStatus(db, user.tenantId), // e.g. past_due after a failed payment while Stripe retries (still Pro)
     trial: t ? { funded: t.funded && blocked === null, remaining: t.remaining, used: t.used, exempt, cap: TRIAL_SCANS_PER_ACCOUNT, blocked } : null,

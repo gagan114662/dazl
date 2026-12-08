@@ -604,7 +604,8 @@ CREATE TABLE plan_interest (
       workspace_id TEXT NOT NULL,
       email TEXT NOT NULL CHECK (char_length(email) BETWEEN 3 AND 320),
       reason TEXT NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 40),
-      created_at BIGINT NOT NULL
+      created_at BIGINT NOT NULL,
+      notified_at BIGINT
     );
 
 CREATE TABLE play_alerts (

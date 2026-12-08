@@ -5,7 +5,16 @@
 // rule. Pressing the button saves one row (lib/plan-interest.ts); no email is sent by it.
 export const PLAN_INTEREST_HEADING = 'Tell me when plans open'
 export const PLAN_INTEREST_BUTTON = 'Email me when plans open'
-export const PLAN_INTEREST_FAILED = 'Could not save that. Try again.'
+// The confirmed state's way out: deletes the sign-up (DELETE /api/plan-interest), so "nothing else" can be held to.
+export const PLAN_INTEREST_WITHDRAW = "Don't email me"
+// What a press that did not work says, by the answer's HTTP status (POST and DELETE /api/plan-interest): each says
+// what is true for it. 0: no answer at all.
+export function planInterestFailure(status: number): string {
+  if (status === 401) return 'You are signed out. Sign in again, then press this.'
+  if (status === 409) return 'Paid plans are open now, so there is nothing to wait for: see your plan in Settings.'
+  if (status === 429) return 'Too many tries. Wait a moment, then try again.'
+  return 'Could not save that. Try again.'
+}
 // What happens, in one line. email: the signed-in account's address; unknown while the usage read has not answered.
 export const planInterestLine = (email?: string | null) => `We will email ${email || "your account's address"} once when paid plans open. Nothing else.`
 export const planInterestConfirmed = (email: string) => `We will email you at ${email} when plans open.`
@@ -22,8 +31,8 @@ export type PlanInterestReason = typeof PLAN_INTEREST_REASONS[number] | 'other'
 export const planInterestReason = (r: unknown): PlanInterestReason =>
   typeof r === 'string' && (PLAN_INTEREST_REASONS as readonly string[]).includes(r) ? r as PlanInterestReason : 'other'
 
-// registered: this account already pressed the button. email: the address the confirmation names (the one saved), or,
-// before a press, the account's own.
+// registered: this account already pressed the button. email: the account's own current address, which is the one
+// that will be mailed and the one the box names before and after the press.
 export interface PlanInterestState { registered: boolean; email: string }
 export function planInterestState(usage: unknown): PlanInterestState | null {
   const u = usage && typeof usage === 'object' ? usage as { plan_interest?: unknown; plan_interest_email?: unknown } : null

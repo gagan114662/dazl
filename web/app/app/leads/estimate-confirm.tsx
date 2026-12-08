@@ -8,7 +8,7 @@ const range = (r: { min: number; max: number }) => r.min === r.max ? usd(r.min) 
 
 // The menu shown BEFORE a scan that can spend money: each provider/source with its unit price, the projected total as a range
 // with its assumptions, and the user's confirmation. A blocked estimate has no Run button, only what to change.
-export default function EstimateConfirm({ est, busy, onConfirm, onCancel, query = '', billing = false, planInterest = null, onPlanInterest }: { est: RunEstimate; busy: boolean; onConfirm: () => void; onCancel: () => void; query?: string; billing?: boolean; planInterest?: PlanInterestState | null; onPlanInterest?: (email: string) => void }) {
+export default function EstimateConfirm({ est, busy, onConfirm, onCancel, query = '', billing = false, planInterest = null, onPlanInterest }: { est: RunEstimate; busy: boolean; onConfirm: () => void; onCancel: () => void; query?: string; billing?: boolean; planInterest?: PlanInterestState | null; onPlanInterest?: (next: PlanInterestState) => void }) {
   const v = est.verdict
   // #1728: beside a trial refusal, money lines contradict the block ("$0.75 left" next to "your
   // trial is refused"). On a refusal the panel shows only the refusal and what to do next.
