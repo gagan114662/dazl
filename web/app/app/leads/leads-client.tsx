@@ -771,14 +771,14 @@ export default function LeadsClient() {
         </div>}
       </div>
       {leadRowTotal && <p className="mb-3 text-sm text-[var(--ink-2)]" data-testid="leads-overall-row-total">
-        {leadRowTotal === 'failed' ? 'Could not load your leads.' : <>
-          Last {leadRowTotal.days} days: {leadRowTotal.count} {leadRowTotal.count === 1 ? 'lead' : 'leads'} found.
+        {leadRowTotal === 'failed' ? 'Could not load the total number of lead rows.' : <>
+          Across your workspace, last {leadRowTotal.days} days: {leadRowTotal.count} lead {leadRowTotal.count === 1 ? 'row' : 'rows'} found.
         </>}
       </p>}
       {ready && (
         <p className="mb-3 text-sm text-[var(--ink-2)]" data-testid="leads-overall-total">
-          {ready === 'failed' ? 'Could not check your leads. Refresh to retry.' : <>
-            {ready.ready}{ready.capped ? '+' : ''} ready to contact{ready.judged > 0 && ` (of ${ready.judged} checked)`}{ready.capped ? '.' : '.'}
+          {ready === 'failed' ? 'Could not check workspace lead totals. Refresh to retry.' : <>
+            Last {ready.window_days} days: {ready.ready}{ready.capped ? ' or more' : ''} ready of {ready.judged} {ready.judged === 1 ? 'company' : 'companies'} checked{ready.scans.length > 0 && `, across ${ready.scans.length} ${ready.scans.length === 1 ? 'search' : 'searches'}`}{ready.capped ? ' so far.' : '.'}
           </>}
         </p>
       )}
@@ -987,13 +987,13 @@ export default function LeadsClient() {
       {jobId && status === 'done' && doneNote && (!zeroResultScan || visibleLeads.length > 0) && <ScanDoneNotice notice={doneNote} />}
       {jobId && statusError && (
         <p className="text-gray-400 text-sm mb-4">{statusError === 'not_found'
-          ? <>That search was not found in this account. <a className="underline text-[#111]" href="/app/leads">View your searches</a>.</>
-          : <>Could not load the search status. <button className="underline text-[#111]" onClick={() => { statusFails.current = 0; setStatusError(null) }}>Retry</button></>}</p>
+          ? <>That scan was not found in this account. <a className="underline text-[#111]" href="/app/leads">View your past scans</a>.</>
+          : <>Could not load the scan status - this may be a connection problem, and the scan itself may still be running. <button className="underline text-[#111]" onClick={() => { statusFails.current = 0; setStatusError(null) }}>Retry</button></>}</p>
       )}
       {watches.length > 0 && (
         <div className="card p-4 mb-4 text-sm">
-          <h2 className="text-sm font-semibold mb-1" data-testid="repeating-heading">{repeatingSearchesCopy(!!jobId).heading}</h2>
-          <p className="text-gray-500 text-xs mb-2">These searches run automatically and only show new leads.{repeatingSearchesCopy(!!jobId).scope && <span data-testid="repeating-scope"> {repeatingSearchesCopy(!!jobId).scope}</span>}</p>
+          <h2 className="text-sm font-semibold mb-1" data-testid="repeating-heading">{repeatingSearchesCopy(!!jobId).heading} <a className="underline font-normal text-xs ml-1" href="/app/plays" data-testid="manage-plays">Manage in Plays</a></h2>
+          <p className="text-gray-500 text-xs mb-2">These searches re-run on their own (your first play every day, a search you chose to watch once a week) and only show leads you have not seen.{repeatingSearchesCopy(!!jobId).scope && <span data-testid="repeating-scope"> {repeatingSearchesCopy(!!jobId).scope}</span>}</p>
           {watches.map(w => (
             <div key={w.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 border-t border-white/5 first:border-t-0">
               <span className="text-[#111] min-w-0 flex-1 truncate" title={w.query} data-testid="watch-query">{w.query}</span>
@@ -1045,7 +1045,7 @@ export default function LeadsClient() {
       {process.env.NEXT_PUBLIC_DAZL_STAGING === '1' && <VerificationFixture />}
       {!jobId && pastJobs && pastJobs.length > 0 && (
         <section className="mb-6" aria-labelledby="your-plays">
-          <h2 id="your-plays" className="text-xl font-bold tracking-tight mb-3">Past searches<InfoTip>Pick one to review its leads.</InfoTip></h2>
+          <h2 id="your-plays" className="text-xl font-bold tracking-tight mb-3">Past scans<InfoTip>Pick one to review its leads. Nothing runs until you start a new scan above.</InfoTip></h2>
           {pastJobs.length >= 20 && ready && ready !== 'failed' && (() => {
             const listed = new Set(pastJobs.map(job => job.id))
             const older = ready.scans.filter(scan => !listed.has(scan.job_id))
