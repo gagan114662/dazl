@@ -43,5 +43,5 @@ test('a page that loaded does nothing', () => {
 test('the /app layout fallback carries the watch and its id', () => {
   const src = readFileSync(new URL('../app/app/layout.tsx', import.meta.url), 'utf8')
   const fb = src.slice(src.indexOf('<Suspense fallback={'), src.indexOf('<AuthGate>'))
-  assert.match(fb, /id=\{OPENING_ID\}/); assert.match(fb, /stallWatchScript\(\)/); assert.match(fb, /Opening your workspace/)
+  assert.match(fb, /id=\{OPENING_ID\}/); assert.match(fb, /stallWatchScript\(\)/); assert.match(fb, /Loading/)
 })
