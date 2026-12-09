@@ -17,11 +17,11 @@ const srv = await startServer()
 let browser
 try {
   browser = await chromium.launch()
-  // Link prefetching loads other routes' chunks too, so pick the Settings chunk(s) by content instead of by request.
+  // Link prefetching loads other routes' chunks too, so pick the Leads chunk(s) by content instead of by request.
   const dir = path.join(root, '.next/static/chunks')
   const chunksWith = text => readdirSync(dir).filter(f => f.endsWith('.js') && readFileSync(path.join(dir, f), 'utf8').includes(text)).map(f => `/_next/static/chunks/${f}`)
-  const missing = chunksWith('Account') || chunksWith('Settings')
-  assert.ok(missing.length > 0, 'found chunks only /app/settings needs')
+  const missing = chunksWith('Manage in Plays')
+  assert.ok(missing.length > 0, 'found chunks only /app/leads needs')
 
   async function scenario(name, { from, breakFirst }) {
     const ctx = await newContext(browser, srv)
@@ -32,10 +32,10 @@ try {
     page.on('pageerror', e => errors.push(e.name))
     await page.goto(srv.base + from, { waitUntil: 'networkidle' }).catch(() => {})
     broken = true
-    if (from === '/app/settings') await page.reload().catch(() => {}) // the next visit of an already-open page after a deploy
+    if (from === '/app/leads') await page.reload().catch(() => {}) // the next visit of an already-open page after a deploy
     else {
-      // Jobs-style nav: Settings is a direct link in the sidebar
-      await page.locator('aside').getByRole('link', { name: 'Settings', exact: true }).click()
+      // Jobs-style nav: Leads is a direct link in the sidebar
+      await page.locator('aside').getByRole('link', { name: 'Leads', exact: true }).click()
     }
     await page.waitForTimeout(8000) // a looping page would keep loading documents here
     // The <head> script's notice is appended to <body>; the page's own error boundary (app/app/error.tsx) is in <main>.
@@ -51,9 +51,9 @@ try {
   }
 
   // A: chunk gone before the tab opened (old HTML/new server): the first page itself fails, then the user navigates.
-  const a = await scenario('A missing from the start, then client navigation', { from: '/app/leads', breakFirst: true })
+  const a = await scenario('A missing from the start, then client navigation', { from: '/app/settings', breakFirst: true })
   // B: chunk removed while the page was open, then the page is visited again.
-  const b = await scenario('B direct visit', { from: '/app/settings' })
+  const b = await scenario('B direct visit', { from: '/app/leads' })
   for (const [r, max] of [[a, 2], [b, 3]]) {
     assert.ok(r.docs <= max, `bounded document loads: ${r.docs} > ${max}`)
     assert.equal(r.shown, true, 'the notice is shown after the one automatic reload')
