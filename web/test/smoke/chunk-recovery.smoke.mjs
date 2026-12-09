@@ -1,6 +1,6 @@
 // Chunk-load fault injection on the production build. NOT part of `npm test`. Run after `npm run build`:
 //   npm run test:smoke:chunks
-// Answers the Outreach page's JavaScript chunk with 404 (a deploy that removed it) and checks the recovery policy in
+// Answers the Settings page's JavaScript chunk with 404 (a deploy that removed it) and checks the recovery policy in
 // lib/chunk-recovery.ts end to end in Chromium: at most ONE automatic reload, then the "dazl was updated" notice with a
 // Reload button, no reload loop, and no write request (POST/PUT/PATCH/DELETE) from any of it. Without the recovery the
 // directly loaded page renders but never becomes interactive, and client navigation into it throws ChunkLoadError.
@@ -17,11 +17,11 @@ const srv = await startServer()
 let browser
 try {
   browser = await chromium.launch()
-  // Link prefetching loads other routes' chunks too, so pick the Outreach chunk(s) by content instead of by request.
+  // Link prefetching loads other routes' chunks too, so pick the Settings chunk(s) by content instead of by request.
   const dir = path.join(root, '.next/static/chunks')
   const chunksWith = text => readdirSync(dir).filter(f => f.endsWith('.js') && readFileSync(path.join(dir, f), 'utf8').includes(text)).map(f => `/_next/static/chunks/${f}`)
-  const missing = chunksWith('Create 3-step sequence (templates)')
-  assert.ok(missing.length > 0, 'found chunks only /app/outreach needs')
+  const missing = chunksWith('Account') || chunksWith('Settings')
+  assert.ok(missing.length > 0, 'found chunks only /app/settings needs')
 
   async function scenario(name, { from, breakFirst }) {
     const ctx = await newContext(browser, srv)
@@ -32,11 +32,10 @@ try {
     page.on('pageerror', e => errors.push(e.name))
     await page.goto(srv.base + from, { waitUntil: 'networkidle' }).catch(() => {})
     broken = true
-    if (from === '/app/outreach') await page.reload().catch(() => {}) // the next visit of an already-open page after a deploy
+    if (from === '/app/settings') await page.reload().catch(() => {}) // the next visit of an already-open page after a deploy
     else {
-      // Jobs-style nav: Outreach is under More, so expand it first
-      await page.locator('aside').getByRole('button', { name: 'More' }).click()
-      await page.locator('aside').getByRole('link', { name: 'Outreach', exact: true }).click()
+      // Jobs-style nav: Settings is a direct link in the sidebar
+      await page.locator('aside').getByRole('link', { name: 'Settings', exact: true }).click()
     }
     await page.waitForTimeout(8000) // a looping page would keep loading documents here
     // The <head> script's notice is appended to <body>; the page's own error boundary (app/app/error.tsx) is in <main>.
@@ -52,9 +51,9 @@ try {
   }
 
   // A: chunk gone before the tab opened (old HTML/new server): the first page itself fails, then the user navigates.
-  const a = await scenario('A missing from the start, then client navigation', { from: '/app/settings', breakFirst: true })
+  const a = await scenario('A missing from the start, then client navigation', { from: '/app/leads', breakFirst: true })
   // B: chunk removed while the page was open, then the page is visited again.
-  const b = await scenario('B direct visit', { from: '/app/outreach' })
+  const b = await scenario('B direct visit', { from: '/app/settings' })
   for (const [r, max] of [[a, 2], [b, 3]]) {
     assert.ok(r.docs <= max, `bounded document loads: ${r.docs} > ${max}`)
     assert.equal(r.shown, true, 'the notice is shown after the one automatic reload')
