@@ -73,7 +73,7 @@ async function SettingsBody() {
         <details className="mt-4">
           <summary className="text-sm text-[var(--ink-2)] cursor-pointer hover:text-[var(--ink)]">Business profile</summary>
           <div className="mt-4 pl-4 border-l-2 border-[var(--line)]">
-            <MemoryPanel />
+            <div id="memory" className="scroll-mt-6"><MemoryPanel /></div>
             <CompetitorsPanel />
           </div>
         </details>
@@ -84,7 +84,7 @@ async function SettingsBody() {
         <h2 className="text-lg font-semibold mb-4">Connected apps</h2>
         <GmailPanel />
         <LinkedInExtensionPanel />
-        <CrmPanel />
+        <div id="crm" className="scroll-mt-6"><CrmPanel /></div>
         {autopilotAvailable() && <AutopilotPanel />}
         <details className="mt-4">
           <summary className="text-sm text-[var(--ink-2)] cursor-pointer hover:text-[var(--ink)]">Advanced</summary>
