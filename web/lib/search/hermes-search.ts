@@ -10,7 +10,6 @@
  */
 
 import type { CheckedLead } from '../discover/check.ts'
-import type { DiscoveryRun } from '../discover/run.ts'
 import type { DiscoverUsage } from '../discover/agent.ts'
 
 const HERMES_SEARCH_URL = process.env.HERMES_SEARCH_URL || 'http://localhost:8001'
