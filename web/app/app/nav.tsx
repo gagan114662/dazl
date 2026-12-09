@@ -9,13 +9,15 @@ import { Icon, type IconName } from './ui/icons'
 // Everything else is accessible via direct URL but not shown in nav.
 type Item = { href: string; label: string; icon: IconName; match: (p: string) => boolean }
 
-// The 3 essential items only:
+// The core items for lead finding workflow:
 // 1. Search - start finding leads
 // 2. Leads - see your results  
-// 3. Settings - configure your account
+// 3. Plays - manage saved searches/automations
+// 4. Settings - configure your account
 const NAV_ITEMS: Item[] = [
   { href: '/app', label: 'Search', icon: 'home', match: p => p === '/app' },
   { href: '/app/leads?latest=1', label: 'Leads', icon: 'leads', match: p => p === '/app/leads' || p.startsWith('/app/leads/') },
+  { href: '/app/plays', label: 'Plays', icon: 'plays', match: p => p.startsWith('/app/plays') },
   { href: '/app/settings', label: 'Settings', icon: 'settings', match: p => p.startsWith('/app/settings') },
 ]
 
