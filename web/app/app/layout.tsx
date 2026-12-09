@@ -54,7 +54,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <main id="main" tabIndex={-1} className="flex-1 min-w-0 overflow-auto max-md:peer-checked:hidden">
         <Suspense fallback={
           <div id={OPENING_ID} className="p-4 sm:p-8" role="status">
-            <p className="text-sm font-medium">Opening your workspace…</p>
+            <p className="text-sm font-medium">Loading…</p>
             <WorkspaceReloadHint />
             {/* #1463: reloads once if the streamed page never arrives, then shows a Reload button (lib/stall-recovery.ts) */}
             <script dangerouslySetInnerHTML={{ __html: stallWatchScript() }} />
