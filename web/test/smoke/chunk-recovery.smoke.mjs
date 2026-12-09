@@ -33,7 +33,11 @@ try {
     await page.goto(srv.base + from, { waitUntil: 'networkidle' }).catch(() => {})
     broken = true
     if (from === '/app/outreach') await page.reload().catch(() => {}) // the next visit of an already-open page after a deploy
-    else await page.locator('aside').getByRole('link', { name: 'Outreach', exact: true }).click()
+    else {
+      // Jobs-style nav: Outreach is under More, so expand it first
+      await page.locator('aside').getByRole('button', { name: 'More' }).click()
+      await page.locator('aside').getByRole('link', { name: 'Outreach', exact: true }).click()
+    }
     await page.waitForTimeout(8000) // a looping page would keep loading documents here
     // The <head> script's notice is appended to <body>; the page's own error boundary (app/app/error.tsx) is in <main>.
     const notice = page.locator('body > [role="alert"]').filter({ hasText: 'dazl was updated' })
