@@ -1,9 +1,9 @@
 import HomeResultsPanel from './home-results'
 import Readiness from './readiness'
+import NewSearchLink from './new-search-link'
 import Journey from './journey'
 import ReadyCard from './ready-card'
 import FeatureDiscovery from './feature-discovery'
-import Link from 'next/link'
 
 // Jobs-style home: Focus on ONE action. The search is the product.
 // Stats and details only appear when there's something worth showing.
@@ -17,15 +17,7 @@ export default function AppHome() {
         <p className="text-[var(--ink-2)] text-lg mb-6 max-w-xl mx-auto">
           Tell us what you sell. We&apos;ll find businesses with a dated, public reason to buy — and the person to contact.
         </p>
-        <Link
-          href="/"
-          className="inline-flex items-center gap-2 px-6 py-3 bg-black text-white rounded-full font-semibold text-lg hover:bg-black/80 transition"
-        >
-          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-          </svg>
-          Start a search
-        </Link>
+        <NewSearchLink className="inline-flex items-center gap-2 px-6 py-3 bg-black text-white rounded-full font-semibold text-lg hover:bg-black/80 transition" />
       </div>
       
       {/* Results section - only meaningful content */}

@@ -109,13 +109,11 @@ export function trialSummary(t: TrialBlock, billing = false): { state: TrialCopy
 // #1704: the rule, said the same way on sign-up and sign-in. funded: a free search can be admitted on this deployment
 // (trialFundable). emailPath: a password account can run its first search free here (the password switch is on and the
 // address can be confirmed by mail). cap / emailCap: TRIAL_SCANS_PER_ACCOUNT and PASSWORD_TRIAL_SCANS, read by the page.
-// JOBS FIX: Don't create anxiety by showing different limits for different sign-in methods.
-// Just say "free searches available" and let them discover the details later.
 export interface TrialRule { funded: boolean; emailPath: boolean; cap: number; emailCap: number }
 export function trialRuleLine(r: TrialRule): string {
   if (!r.funded) return ''
-  // Simplified: just say free searches are available. No anxiety about which method gives more.
-  return 'Free searches available during beta. No card required.'
+  const google = `With Google: up to ${freeSearches(r.cap)}.`
+  return r.emailPath ? `${google} With email: ${freeSearches(r.emailCap)}.` : google
 }
 
 // #1095: what a refused free search says, for every refusal reason, and the way forward. Typed against
