@@ -20,7 +20,7 @@ try {
   // Link prefetching loads other routes' chunks too, so pick the Leads chunk(s) by content instead of by request.
   const dir = path.join(root, '.next/static/chunks')
   const chunksWith = text => readdirSync(dir).filter(f => f.endsWith('.js') && readFileSync(path.join(dir, f), 'utf8').includes(text)).map(f => `/_next/static/chunks/${f}`)
-  const missing = chunksWith('Manage in Plays')
+  const missing = chunksWith('Download CSV')
   assert.ok(missing.length > 0, 'found chunks only /app/leads needs')
 
   async function scenario(name, { from, breakFirst }) {
@@ -93,7 +93,7 @@ try {
     assert.ok(bodyText.length > 0, `${name}: never a blank page`)
     assert.deepEqual(writes, [], `${name}: nothing written`)
   }
-  await navInto('C Leads via client navigation', { gone: chunksWith('Manage in Plays'), from: '/app/settings', signedIn: true, click: p => p.locator('aside').getByRole('link', { name: 'Leads', exact: true }).click() })
+  await navInto('C Leads via client navigation', { gone: chunksWith('Download CSV'), from: '/app/settings', signedIn: true, click: p => p.locator('aside').getByRole('link', { name: 'Leads', exact: true }).click() })
   await navInto('D sign-in via client navigation (outside /app)', { gone: chunksWith('Enter your email to continue'), from: '/', signedIn: false, click: p => p.getByRole('link', { name: 'Sign in' }).first().click() })
   console.log(`\nChunk-load recovery is bounded on the production build (${missing.length} chunk(s) removed).`)
 } finally {
