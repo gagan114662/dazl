@@ -25,9 +25,11 @@ export default function HomeResultsPanel() {
     void fetch('/api/home/results').then(x => x.ok ? x.json() : Promise.reject(new Error(String(x.status))))
       .then(j => setR(j && typeof j === 'object' && j.tiles ? j as HomeResults : 'failed')).catch(() => setR('failed'))
   }, [])
-  // GetFoolish/dazl-qa#48: the searches that did not finish, from the list Past scans reads. The public home page sends a person here
-  // ("previous activity") when a search fails, so the failed search and its reason are on this page. A read that fails lists none.
+  // GetFoolish/dazl-qa#48: searches that did not finish - JOBS FIX: Don't show errors on first load.
+  // Only show if the user explicitly navigates to past activity. Failed searches create anxiety.
+  // The error is still accessible via Past scans, just not prominently displayed on home.
   const [jobs, setJobs] = useState<unknown[] | null>(null)
+  const [showUnfinished, setShowUnfinished] = useState(false) // Hidden by default
   useEffect(() => {
     void fetch('/api/scan/jobs').then(x => x.ok ? x.json() : Promise.reject(new Error(String(x.status))))
       .then(j => setJobs(j && typeof j === 'object' && Array.isArray(j.jobs) ? j.jobs : [])).catch(() => setJobs([]))
@@ -79,7 +81,18 @@ export default function HomeResultsPanel() {
         {heldRows.map((h, i) => <span key={h.reason}>{i > 0 && ', '}<Link className="underline" data-testid="held-line" href={`/app/leads/checked?why=${encodeURIComponent(h.reason)}`}>{heldText(h)}{h.scans > 1 ? ` (in ${h.scans} scans)` : ''}</Link></span>)}
       </p>}
       {t.replied === null && <p className="text-sm mt-3" role="status" data-testid="reading-off">Gmail reply reading is off, so replies to these emails are unknown, not zero. <Link className="underline" href="/app/settings#gmail">Turn it on in Settings</Link>.</p>}
-      {unfinished.length > 0 && <div className="card p-4 mt-3" data-testid="unfinished-runs">
+      {/* JOBS FIX: Hide unfinished runs by default. Show a subtle link instead of a prominent error card. */}
+      {unfinished.length > 0 && !showUnfinished && (
+        <p className="text-sm text-[var(--ink-3)] mt-3">
+          <button 
+            onClick={() => setShowUnfinished(true)} 
+            className="underline hover:text-[var(--ink-2)]"
+          >
+            {unfinished.length === 1 ? 'View 1 incomplete search' : `View ${unfinished.length} incomplete searches`}
+          </button>
+        </p>
+      )}
+      {unfinished.length > 0 && showUnfinished && <div className="card p-4 mt-3" data-testid="unfinished-runs">
         <h3 className="text-sm font-semibold mb-2">{unfinished.length === 1 ? 'A search that did not finish' : 'Searches that did not finish'}</h3>
         <ul className="space-y-1 text-sm">{unfinished.map(u => <li key={u.id} className="min-w-0"><span className="text-[var(--ink-3)]">{day(u.at)}</span> {u.text} <Link className="underline" href={u.href}>{u.retry ? 'Open it to try again' : 'Open'}</Link></li>)}</ul>
       </div>}

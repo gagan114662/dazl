@@ -5,26 +5,25 @@ import { usePathname, useSearchParams } from 'next/navigation'
 import { closeMobileMenu } from './nav-toggle'
 import { Icon, type IconName } from './ui/icons'
 
-// The app's sidebar: Home, then Find (Plays, Leads) and Engage (Campaigns, Outreach, Inbox), with the less-used pages
-// under More and Settings at the bottom. Outreach stays in Engage: it is where drafts are approved and sent.
+// The app's sidebar: minimal Jobs-style navigation. Only the essential items visible.
+// Everything else is accessible but hidden under More to reduce cognitive load.
 type Item = { href: string; label: string; icon: IconName; match: (p: string, q: URLSearchParams) => boolean }
 const HOME: Item = { href: '/app', label: 'Home', icon: 'home', match: p => p === '/app' }
+// Jobs principle: 3 main items max. Search, Leads, Settings. Everything else under More.
 const GROUPS: { title: string; items: Item[] }[] = [
   { title: 'Find', items: [
-    // Plays = saved, repeating searches and their schedules; Leads = searching and every run's results.
-    // #1043: what dazl knows about your business (profile, Memory, Competitors), editable, with plays built from it
-    { href: '/app/business', label: 'Your business', icon: 'spark', match: p => p.startsWith('/app/business') },
-    { href: '/app/plays', label: 'Plays', icon: 'plays', match: p => p.startsWith('/app/plays') },
-    { href: '/app/leads?latest=1', label: 'Leads', icon: 'leads', match: p => p === '/app/leads' },
-  ] },
-  { title: 'Engage', items: [
-    { href: '/app/outcomes', label: 'Outcomes', icon: 'check', match: p => p.startsWith('/app/outcomes') },
-    { href: '/app/campaigns', label: 'Campaigns', icon: 'campaigns', match: p => p.startsWith('/app/campaigns') },
-    { href: '/app/outreach', label: 'Outreach', icon: 'outreach', match: p => p.startsWith('/app/outreach') },
-    { href: '/app/inbox', label: 'Inbox', icon: 'inbox', match: p => p.startsWith('/app/inbox') },
+    // Leads = the results, the core value. One click to see buyers.
+    { href: '/app/leads?latest=1', label: 'Leads', icon: 'leads', match: p => p === '/app/leads' || p.startsWith('/app/leads/') },
   ] },
 ]
+// Moved most items under More - accessible but not cluttering the main view
 const MORE: Item[] = [
+  { href: '/app/business', label: 'Your business', icon: 'spark', match: p => p.startsWith('/app/business') },
+  { href: '/app/plays', label: 'Plays', icon: 'plays', match: p => p.startsWith('/app/plays') },
+  { href: '/app/outcomes', label: 'Outcomes', icon: 'check', match: p => p.startsWith('/app/outcomes') },
+  { href: '/app/campaigns', label: 'Campaigns', icon: 'campaigns', match: p => p.startsWith('/app/campaigns') },
+  { href: '/app/outreach', label: 'Outreach', icon: 'outreach', match: p => p.startsWith('/app/outreach') },
+  { href: '/app/inbox', label: 'Inbox', icon: 'inbox', match: p => p.startsWith('/app/inbox') },
   { href: '/app/follow-ups', label: 'Follow-ups', icon: 'followups', match: p => p.startsWith('/app/follow-ups') },
   { href: '/app/social', label: 'Social opportunities', icon: 'social', match: p => p.startsWith('/app/social') },
   { href: '/app/seo', label: 'SEO', icon: 'seo', match: p => p.startsWith('/app/seo') },
