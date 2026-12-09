@@ -1,10 +1,8 @@
 import HomeResultsPanel from './home-results'
 import Readiness from './readiness'
-import NewSearchLink from './new-search-link'
 import Journey from './journey'
 import ReadyCard from './ready-card'
 import FeatureDiscovery from './feature-discovery'
-import InfoTip from './ui/info-tip'
 import Link from 'next/link'
 
 // Jobs-style home: Focus on ONE action. The search is the product.
@@ -17,7 +15,7 @@ export default function AppHome() {
       <div className="text-center mb-8">
         <h1 className="text-4xl font-bold tracking-tight mb-3">Find your next customer</h1>
         <p className="text-[var(--ink-2)] text-lg mb-6 max-w-xl mx-auto">
-          Tell us what you sell. We'll find businesses with a dated, public reason to buy — and the person to contact.
+          Tell us what you sell. We&apos;ll find businesses with a dated, public reason to buy — and the person to contact.
         </p>
         <Link
           href="/"
