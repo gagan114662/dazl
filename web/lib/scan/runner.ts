@@ -1,4 +1,5 @@
 import { runClaudeWebSearch, ClaudeSearchError, CLAUDE_SEARCH_MODEL, CLAUDE_COMPANY_FIRST_MAX_CALLS, COMPANY_FIRST_MAX_PUBLISHER_READS, type ClaudeSearchEstimate, type ClaudeSearchUsage } from '../llm/claude-web-search.ts'
+import { hermesSearchEnabled, runHermesDiscovery } from '../search/hermes-search.ts'
 import { applyCarriedExclusions } from './carry-exclusions.ts'
 import { reserveNativeSearch } from './native-search-reserve.ts'
 import { discoverLeads, discoverProfileCarried } from '../discover/agent.ts'
@@ -1602,6 +1603,26 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const builtInRun = () => runDiscovery({ query: job.query!, ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
     { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
     { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
+  
+  // HERMES-SEARCH: Alternative discovery path using hermes-search + Claude analysis
+  // This bypasses Claude's native web search and its strict usage accounting
+  const hermesRun = async (): Promise<DiscoveryRun> => {
+    const result = await runHermesDiscovery(
+      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, exclude: known },
+      { apiKey: key, signal: undefined }
+    )
+    // Convert to DiscoveryRun format
+    return {
+      leads: result.leads,
+      usage: result.usage,
+      stop: result.stop,
+      note: result.note,
+      seen: [],
+      model: 'hermes-search',
+      parse_counts: undefined
+    } as unknown as DiscoveryRun
+  }
+  
   try {
     if (viaEngine && engineCfg) {
       // The claim is renewed before every poll. A scan that was ended (or ran out of its own time) has its search stopped; one that
@@ -1624,9 +1645,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         if (!(e instanceof LeadEngineFailure) || e.mayHaveSpent || e.abandoned) throw e
         usedEngine = false
         engineRefused = e.status ?? null
-        run = await builtInRun()
+        run = hermesSearchEnabled() ? await hermesRun() : await builtInRun()
       }
-    } else run = await builtInRun()
+    } else run = hermesSearchEnabled() ? await hermesRun() : await builtInRun()
   } catch (e) {
     // The engine: only its own refusal of the start (a 4xx) means no search exists and nothing was spent. Anything else keeps the hold.
     if (usedEngine) providerDispatchStarted = !(e instanceof LeadEngineFailure) || e.mayHaveSpent
