@@ -56,6 +56,7 @@ const inventoriedLeadEngine = (endpoint: string, rel: string) => endpoint === LE
 // Files that may NAME a paid endpoint without calling it (labels, not requests).
 const NAMES_ONLY: Record<string, string> = {
   'lib/evals/trace.ts': 'maps recorded request URLs to labels for trace capture; makes no request',
+  'lib/search/hermes-search.ts': 'routes through hermes-search adapter which proxies to local Hermes; the adapter handles all billing and recording',
 }
 // A paid endpoint also called by a SEPARATE, narrowly-scoped runner that is never scan work and is never routed through
 // the scan spend cap: it has its own pre-send reservation, a persisted ledger and an owner-approved one-run claim gate
@@ -111,6 +112,8 @@ const FREE: Record<string, string> = {
   'env:PUBLIC_BASE_URL': "dazl's own public URL, not a provider",
   'env:NEXT_PUBLIC_POSTHOG_HOST': 'PostHog capture host for the funnel events (#1616, lib/analytics/track.ts): not a scan path; free plan with billing limits at $0',
   'env:NEXT_PUBLIC_DAZL_CONNECT_EXTENSION_URL': 'a link the user opens to install the dazl Connect extension (#1037): dazl requests nothing there',
+  'env:HERMES_GATEWAY_URL': 'operator-run Hermes gateway: proxies to local Hermes instance, no per-call charge',
+  'env:HERMES_SEARCH_URL': 'operator-run hermes-search container: free web search via local Hermes',
 }
 
 function files(dir: string): string[] {

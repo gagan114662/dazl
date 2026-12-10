@@ -58,6 +58,7 @@ const EXEMPT_SEND: Record<string, string> = {
   'lib/ops/model-probe.ts': 'the deep health check\'s own no-cost request: its answer goes straight into the health answer',
   'lib/evals/judge-validation-run.ts': 'offline tooling: the judge validation run an operator starts by hand from a script, on a key named for that run; it is not part of the deployed app and serves no customer',
   'lib/legal/policy.ts': 'sends nothing: the table of outside hosts the app may contact and who runs each, which the legal pages are checked against',
+  'lib/search/hermes-search.ts': 'routes through hermes-search adapter which proxies to local Hermes instance; the adapter records outcomes, not this module',
 }
 // the one way a recorded client file may use the vendor: `import Anthropic from '@anthropic-ai/sdk'` (plus type imports)
 const SDK_IMPORT_OK = /^import\s+(type\s+)?(Anthropic|\{[^}]*\}|Anthropic\s*,\s*\{[^}]*\})\s+from\s+'@anthropic-ai\/sdk'$/
