@@ -56,6 +56,7 @@ const inventoriedLeadEngine = (endpoint: string, rel: string) => endpoint === LE
 // Files that may NAME a paid endpoint without calling it (labels, not requests).
 const NAMES_ONLY: Record<string, string> = {
   'lib/evals/trace.ts': 'maps recorded request URLs to labels for trace capture; makes no request',
+  'lib/search/hermes-search.ts': 'routes through hermes-search adapter which proxies to local Hermes; the adapter handles all billing and recording',
 }
 // A paid endpoint also called by a SEPARATE, narrowly-scoped runner that is never scan work and is never routed through
 // the scan spend cap: it has its own pre-send reservation, a persisted ledger and an owner-approved one-run claim gate

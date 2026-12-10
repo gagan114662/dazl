@@ -193,6 +193,7 @@ export const NON_REQUEST_HOSTS: Record<string, string> = {
   'aitoolsdirectory.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'botw.org': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'techcrunch.com': 'static publication-list data (lib/scan/source-quality.ts), never fetched',
+  'company.com': 'documentation example in hermes-search response schema',
 }
 
 // Every source the capability matrix ships (lib/sources/capability-matrix.ts) mapped to the name the policy text
