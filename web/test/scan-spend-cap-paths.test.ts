@@ -112,6 +112,8 @@ const FREE: Record<string, string> = {
   'env:PUBLIC_BASE_URL': "dazl's own public URL, not a provider",
   'env:NEXT_PUBLIC_POSTHOG_HOST': 'PostHog capture host for the funnel events (#1616, lib/analytics/track.ts): not a scan path; free plan with billing limits at $0',
   'env:NEXT_PUBLIC_DAZL_CONNECT_EXTENSION_URL': 'a link the user opens to install the dazl Connect extension (#1037): dazl requests nothing there',
+  'env:HERMES_GATEWAY_URL': 'operator-run Hermes gateway: proxies to local Hermes instance, no per-call charge',
+  'env:HERMES_SEARCH_URL': 'operator-run hermes-search container: free web search via local Hermes',
 }
 
 function files(dir: string): string[] {
