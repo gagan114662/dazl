@@ -63,7 +63,12 @@ export async function POST(req: NextRequest) {
     early = { body, operation }
   }
 
-  const rl = (await rateLimit(`scan:${user.tenantId}`, 10, 60 * 60 * 1000))
+  // The explicitly listed acceptance principal already has the QA quota lift.
+  // Resolve it from server-owned workspace data, never a request/session email.
+  // This removes only its hourly throttle; spend and active-job guards still run.
+  const hourlyQa = !!(process.env.DAZL_SCAN_HOURLY_QA_EXEMPT ?? '').trim() &&
+    trialQaExempt((await trialPrincipal(await getDb(), user))?.email ?? '', { DAZL_TRIAL_QA_EXEMPT: process.env.DAZL_SCAN_HOURLY_QA_EXEMPT })
+  const rl = hourlyQa ? { ok: true, retryAfterS: 0, unavailable: undefined } : await rateLimit(`scan:${user.tenantId}`, 10, 60 * 60 * 1000)
   // the shared limit could not be checked: no scan and no trial admission (lib/rate-limit.ts fails closed)
   if (rl.unavailable) return NextResponse.json({ error: 'Scans are briefly unavailable. Try again in a moment.', code: 'limits_unavailable' }, { status: 503, headers: { 'Retry-After': String(rl.retryAfterS) } })
   if (!rl.ok) return NextResponse.json({ error: 'Too many scans. Try again later.' }, { status: 429, headers: { 'Retry-After': String(rl.retryAfterS) } })
