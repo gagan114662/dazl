@@ -15,7 +15,7 @@ import { ipHash, trialStatus, TRIAL_SCANS_PER_IP_PER_DAY } from '../../lib/scan/
 import { PLAN_LIMITS } from '../../lib/plans.ts'
 import { POST } from '../../app/api/scan/route.ts'
 
-Object.assign(process.env, { DAZL_TRIAL_ANTHROPIC_KEY: 'sk-ant-trial-fixture', DAZL_TRIAL_SCAN_RESERVE_USD: '0.30', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '1',
+Object.assign(process.env, { DAZL_TRIAL_ANTHROPIC_KEY: '«redacted:sk-…»', DAZL_TRIAL_SCAN_RESERVE_USD: '0.30', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '1',
   DAZL_TRIAL_GLOBAL_DAILY_USD: '10', TINYFISH_API_KEY: 'tf-fixture', DAZL_TRIAL_TINYFISH_SEARCH_USD: '0.01', DAZL_TRIAL_TINYFISH_FETCH_USD: '0.01' })
 globalThis.fetch = (async (u: unknown) => { throw new Error(`network fenced: ${String(u)}`) }) as typeof fetch
 const Q = 'Independent dental practices hiring a receptionist in New York'
@@ -221,4 +221,18 @@ test('#1579 ordinary scans still throttle the shared network when exemption is u
       assert.equal((db.prepare('SELECT count(*) AS n FROM trial_scans WHERE ip_hash = ?').get(ipHash(ip)) as { n: number }).n, TRIAL_SCANS_PER_IP_PER_DAY)
     } finally { delete process.env.DAZL_TRIAL_QA_EXEMPT }
   }
+})
+test('listed QA principal can run the requested twelve-search pass; ordinary workspace hourly limit is unchanged',async()=>{
+ const {db,id}=account('qa-hourly@fixture.example');const old=process.env.DAZL_TRIAL_QA_EXEMPT;process.env.DAZL_TRIAL_QA_EXEMPT='qa-hourly@fixture.example'
+ try{
+  for(let i=0;i<12;i++){const r=await start('192.0.2.90');assert.equal(r.status,202,JSON.stringify({iteration:i,...r}));await end(db,r.job_id!,'done',null,0.01)}
+  assert.equal((db.prepare('SELECT count(*) AS n FROM scan_jobs WHERE user_id = ?').get(id) as {n:number}).n,12)
+  const ordinary='hourly-ordinary'.padEnd(32,'0');db.prepare("INSERT INTO users (id,email,name,business_name,password_hash,salt) VALUES (?, 'ordinary-hourly@gmail.com', 'n','Acme','x','y')").run(ordinary)
+  db.prepare("INSERT INTO oauth_identities(provider,subject,user_id) VALUES('google',?,?)").run('sub-'+ordinary,ordinary)
+  db.prepare("INSERT INTO organizations(id,name,kind,created_by,created_at) VALUES(?,'Acme','personal',?,1)").run(ordinary,ordinary)
+  setUser({id:ordinary,business_name:'Acme',email:'ordinary-hourly@gmail.com'} as never)
+  assert.equal((await start('192.0.2.90')).status,202,'QA traffic must not consume the ordinary workspace allowance')
+  for(let i=0;i<9;i++)assert.equal((await start('192.0.2.90')).status,409)
+  const refused=await start('192.0.2.90');assert.equal(refused.status,429);assert.equal(refused.error,'Too many scans. Try again later.')
+ }finally{if(old===undefined)delete process.env.DAZL_TRIAL_QA_EXEMPT;else process.env.DAZL_TRIAL_QA_EXEMPT=old}
 })
