@@ -50,6 +50,7 @@ const LEADS = [
   lead(M, 'Maple Family Dentistry', { contact: 'office@mapledental.example', enrichments: companySite('mapledental.example', 'Sam Ortiz, Office manager', 'sam-ortiz-example') }),
   lead(C, 'Lakeside Smiles'),
 ]
+LEADS[0].why='{"buyer_fit":true,"reason_code":"source_owner_unknown"}'
 LEADS[0].priority={graded:true,fit:4,intent:4,action:3,evidence_score:9,reasons:['Matches your search'],uncounted:['source_owner_unknown']}
 LEADS[0].enrichments.push({connector:'discover',kind:'buyer_fit',value:'{"buyer_fit":true,"competitive_relation":"end_buyer"}',label:'gateway_payload_v19',source_url:'https://brightdental.example/team',source_date:'2026-12-11',confidence:null}, {connector:'sitecrawl',kind:'tech',value:'WordPress',label:'tech_engine_v2',source_url:'https://brightdental.example',source_date:'2026-12-11',confidence:null})
 const writes = []; const drafts = []
@@ -78,9 +79,9 @@ const tab = t => page.getByTestId(`tab-${t}`)
 try {
  await page.goto(`${base}/app/leads?job_id=${JOB}&passive=1`,{waitUntil:'networkidle'})
  await page.getByRole('button',{name:'Cards',exact:true}).click()
- const bright=card('Bright Dental');await bright.waitFor();const detail=bright.locator('..');await detail.locator('summary').filter({hasText:/^Details$/}).click({timeout:3000})
+ const bright=card('Bright Dental');await bright.waitFor();const detail=bright.locator('..');await detail.locator('summary').filter({hasText:/^(Details|Why we picked them)$/}).click({timeout:3000})
  const text=await detail.innerText();assert.doesNotMatch(text,/ICP grade|source_owner_unknown/);assert.doesNotMatch(text,/buyer_fit|competitive_relation|gateway_payload|tech_engine|via discover|via sitecrawl|ICP grade/)
- assert.match(text,/Dana Smith/);assert.match(text,/dana@brightdental/);assert.match(text,/WordPress/)
+ assert.match(text,/Why we picked them/);assert.match(text,/Dana Smith/);assert.match(text,/dana@brightdental/);assert.match(text,/WordPress/)
  assert.equal(await detail.getByRole('link',{name:'source',exact:true}).count()>0,true,'meaningful source links remain')
  await shot('plain-lead-details');assert.equal(writes.filter(w=>/scan|outreach|checkout|polish/.test(w.p)).length,0)
  console.log('PASS raw payloads and internal labels absent; contact, useful facts and source links retained (offline fixture)')
