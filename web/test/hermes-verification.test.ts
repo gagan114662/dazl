@@ -319,3 +319,18 @@ test('the seventh buyer is not starved of contact-page research after six earlie
  assert.equal(extractions,14)
 })
 
+
+test('a published departmental mailbox cannot suppress named-person LinkedIn fallback',async()=>{
+ const department={...pages[1],text:'Lumen Properties team. Avery Lane, Facilities Director. Contact communications@lumen.example.'}
+ const profile={url:'https://www.linkedin.com/in/avery-lane-lumen-fixture',title:'Avery Lane - Facilities Director at Lumen Properties',page_age:null,text:null}
+ let profileLookups=0
+ const r=await verifyDiscoveredBuyers([base],'Oakville','Grounds maintenance',{
+  search:async queries=>{if(queries.some(q=>q.includes('"Avery Lane" "Lumen Properties" LinkedIn'))){profileLookups++;return [profile]}return [pages[0],department]},
+  read:async u=>u===pages[0].url?pages[0]:u===department.url?department:null,
+  extract:async()=>({...answer,email:'communications@lumen.example'}),now:new Date('2026-12-11')
+ })
+ assert.ok(profileLookups>0,'an address the named-buyer card refuses must not stop contact research')
+ assert.equal(r[0].email,null);assert.equal(r[0].linkedin_url,profile.url)
+ assert.equal(r[0].date_on_page,true)
+})
+
