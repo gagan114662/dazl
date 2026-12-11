@@ -191,7 +191,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   const verifiedPerson = person && isPersonName(person) && title && entries.some(entry => {
     for (const { before, after } of aroundName(entry, person, 300)) {
       const nearby = `${before} ${person} ${after}`
-      if (!containsPhrase(nearby, title) || (!ownPage(candidate.person_source_url) && !containsPhrase(nearby, lead.company))) continue
+      if (!containsPhrase(nearby.replace(/&/g, ' and '), title.replace(/&/g, ' and ')) || (!ownPage(candidate.person_source_url) && !containsPhrase(nearby, lead.company))) continue
       if (!/\b(?:former|retired|emeritus|assistant to)\b/i.test(`${before.slice(-30)} ${person} ${after.slice(0, 50)}`)) return true
     }
     return false

@@ -175,3 +175,12 @@ test('retained contact facts still require their original page to be present and
  assert.equal(got.date_on_page,true)
 })
 
+
+test('equivalent and/ampersand title punctuation does not erase a source-checked buying-role person',async()=>{
+ const team={...pages[1],text:'Lumen Properties. Avery Lane, President and CEO. avery.lane@lumen.example'}
+ const got=await verifyBuyerEvidence(base,[pages[0],team],{...answer,title:'President & CEO'},new Date('2026-12-11T00:00:00Z'))
+ assert.equal(got.person,'Avery Lane');assert.equal(got.email,answer.email)
+ const wrong=await verifyBuyerEvidence(base,[pages[0],{...team,text:'Lumen Properties. Avery Lane, President. avery.lane@lumen.example'}],{...answer,title:'President & CEO'},new Date('2026-12-11T00:00:00Z'))
+ assert.equal(wrong.person,null);assert.equal(wrong.email,null,'a missing substantive role is still not verified')
+})
+
