@@ -111,3 +111,20 @@ test('already known contact pages cannot crowd a newly read dated news page out 
  assert.equal(extracts,2);assert.equal(got[0].date_on_page,true);assert.equal(got[0].signal_seen,true)
 })
 
+
+test('a failed optional repair retains already verified contact evidence',async()=>{
+ let extracts=0
+ const got=await verifyDiscoveredBuyers([base],'Oakville, Canada','Grounds maintenance',{
+  search:async()=>pages,
+  read:async(url)=>pages.find(p=>p.url===url)??{...pages[1],url},
+  extract:async()=>{if(++extracts===1)return {...answer,signal_date:null};throw new Error('model_response_invalid')},
+  now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.equal(extracts,2);assert.equal(got[0].person,'Avery Lane');assert.equal(got[0].email,answer.email)
+ assert.equal(got[0].date,null,'failed follow-up must not fabricate dated proof')
+})
+test('verification claims the literal read announcement rather than an unsupported model inference',async()=>{
+ const got=await verifyBuyerEvidence(base,pages,{...answer,signal:'Lumen Properties urgently seeks a new grounds supplier'},new Date('2026-12-11T00:00:00Z'))
+ assert.equal(got.signal,quote);assert.equal(got.signal_seen,true);assert.equal(got.date_on_page,true)
+})
+

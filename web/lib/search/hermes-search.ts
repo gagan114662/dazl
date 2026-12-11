@@ -111,6 +111,8 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
     if(!plan.location.toLowerCase().includes(country.toLowerCase()))plan.location+=', '+country
     plan.search_queries=plan.search_queries.map(q=>q.toLowerCase().includes(country.toLowerCase())?q:q+' '+country)
   }
+  const breadth=plan.buyer_types.slice(0,3).map(type=>type.replace(/\([^)]*\)/g,'').trim()+' '+plan.location)
+  plan.search_queries=[...new Set([...breadth,...plan.search_queries])].slice(0,9)
   return plan
 }
 

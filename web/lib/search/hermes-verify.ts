@@ -1,4 +1,4 @@
-import {checkLead,type CheckedLead} from '../discover/check.ts'
+import {checkLead,quoteOnPage,type CheckedLead} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
 import {parseEnriched,verifyContact,pickSeenProfile} from '../discover/enrich.ts'
 export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answer:unknown,now=new Date()):Promise<CheckedLead>{
@@ -8,7 +8,9 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
  contact.linkedin_url=pickSeenProfile(contact.person,lead.company,seen)
  const url=typeof a.evidence_url==='string'&&seen.get(a.evidence_url)?.text?a.evidence_url:lead.evidence_url
  const quote=typeof a.evidence_quote==='string'&&a.evidence_quote.length<=1000?a.evidence_quote:null
- const signal=typeof a.signal==='string'&&a.signal.length<=600?a.signal:lead.signal
+ const proposed=typeof a.signal==='string'&&a.signal.length<=600?a.signal:lead.signal
+ const source=seen.get(url)?.text
+ const signal=quote&&source&&quoteOnPage(quote,source)?quote:proposed
  const day=typeof a.signal_date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(a.signal_date)?a.signal_date:null
  const candidate={...lead,...contact,signal,signal_date:day,evidence_url:url,evidence_quote:quote}
  if(!seen.get(url)?.text)return {...lead,...contact}
@@ -58,7 +60,7 @@ export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string
     const code=error instanceof Error?error.message:''
     if(['accounting_uncertain','accounting_failed','ownership_lost'].includes(code)){fatal=error;continue}
     console.error(JSON.stringify({type:'buyer_verification_unavailable',code:/^[a-z_]{1,60}$/.test(code)?code:'verification_failed'}))
-    out[i]={...lead,proof_check:code==='scan_spend_cap'?'spend_cap':'unavailable'}
+    out[i]={...out[i],proof_check:code==='scan_spend_cap'?'spend_cap':'unavailable'}
    }
   }
  }))

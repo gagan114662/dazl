@@ -176,3 +176,19 @@ test('resolved country context reaches buyer queries instead of inventing a diff
  }finally{globalThis.fetch=real}
 })
 
+
+test('supplier-heavy model queries cannot replace independent buyer-category discovery',async()=>{
+ const real=globalThis.fetch;const searched:string[]=[]
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test'){searched.push(...b.queries);return Response.json({})}
+  return Response.json({response:JSON.stringify({seller_category:'IT support',buyer_types:['accounting firms','clinics'],buyer_contacts:['Manager'],location:'Hamilton',search_queries:['Hamilton IT support providers']})})
+ }
+ try{
+  await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'managed IT Hamilton',offer:'IT support',market:{country:'CA'}},{apiKey:'fixture',readPage:async()=>null}))
+  assert.ok(searched.some(q=>q.includes('accounting firms')&&!q.includes('IT support')))
+  assert.ok(searched.some(q=>q.includes('clinics')&&!q.includes('IT support')))
+ }finally{globalThis.fetch=real}
+})
+
