@@ -17,7 +17,9 @@ export function queueAlerts(stats: QueueKindStats[], th: QueueThresholds = DEFAU
   for (const s of stats) {
     const wait = th.maxWaitS[s.kind] ?? th.defaultMaxWaitS
     if (s.oldestPendingAgeS > wait) out.push({ kind: s.kind, alert: 'queue_age', value: s.oldestPendingAgeS, limit: wait })
-    if (s.failed > th.maxFailed) out.push({ kind: s.kind, alert: 'dead_letters', value: s.failed, limit: th.maxFailed })
+    // Dead letters from the last 24 hours (DbQueue.stats failedRecent); stats built without it fall back to the total.
+    const dead = s.failedRecent ?? s.failed
+    if (dead > th.maxFailed) out.push({ kind: s.kind, alert: 'dead_letters', value: dead, limit: th.maxFailed })
     if (s.expiredClaims > th.maxExpired) out.push({ kind: s.kind, alert: 'expired_claims', value: s.expiredClaims, limit: th.maxExpired })
   }
   return out

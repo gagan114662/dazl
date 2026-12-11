@@ -132,6 +132,8 @@ export interface QueueKindStats {
   pending: number
   claimed: number
   failed: number
+  // Failed items created in the last 24 hours: what the dead-letter alert reads. Older failures stay in `failed`.
+  failedRecent?: number
   // Seconds the oldest claimable pending item has waited past its not_before; 0 when none.
   oldestPendingAgeS: number
   // Claims whose lease ran out and are not reaped yet (a worker died or hung).

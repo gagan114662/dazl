@@ -113,6 +113,9 @@ export function* requeueIn(t: Tx, token: number, now: number): TxBody<boolean> {
     [now, token])).changes === 1
 }
 
+// Owner's decision 2026-12-11: the dead-letter alert counts failures from the last 24 hours. Rows are never deleted for it.
+export const DEAD_LETTER_WINDOW_S = 24 * 60 * 60
+
 export class DbQueue {
   private db: Db
   private backoff: BackoffPolicy
@@ -230,19 +233,21 @@ export class DbQueue {
     return rows.map(toItem)
   }
 
-  // Per-kind depth, dead letters, oldest wait and expired claims: what the queue alerts read (lib/queue/alerts.ts).
+  // Per-kind depth, dead letters (all, and those created in the last 24 hours), oldest wait and expired claims: what the queue
+  // alerts read (lib/queue/alerts.ts).
   // Counts only; no tenant ids or payloads.
   async stats(now?: number): Promise<QueueKindStats[]> {
     const t = now ?? nowS()
-    const rows = await this.db.all<{ kind: string; pending: number; claimed: number; failed: number; oldest: number | null; expired: number }>(
+    const rows = await this.db.all<{ kind: string; pending: number; claimed: number; failed: number; failed_recent: number; oldest: number | null; expired: number }>(
       `SELECT kind,
               SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
               SUM(CASE WHEN status = 'claimed' THEN 1 ELSE 0 END) AS claimed,
               SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+              SUM(CASE WHEN status = 'failed' AND created_at >= ? THEN 1 ELSE 0 END) AS failed_recent,
               MIN(CASE WHEN status = 'pending' AND not_before <= ? THEN not_before END) AS oldest,
               SUM(CASE WHEN status = 'claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ? THEN 1 ELSE 0 END) AS expired
-       FROM work_queue GROUP BY kind ORDER BY kind`, [t, t])
-    return rows.map(r => ({ kind: r.kind, pending: Number(r.pending), claimed: Number(r.claimed), failed: Number(r.failed), oldestPendingAgeS: r.oldest === null ? 0 : Math.max(0, t - Number(r.oldest)), expiredClaims: Number(r.expired) }))
+       FROM work_queue GROUP BY kind ORDER BY kind`, [t - DEAD_LETTER_WINDOW_S, t, t])
+    return rows.map(r => ({ kind: r.kind, pending: Number(r.pending), claimed: Number(r.claimed), failed: Number(r.failed), failedRecent: Number(r.failed_recent), oldestPendingAgeS: r.oldest === null ? 0 : Math.max(0, t - Number(r.oldest)), expiredClaims: Number(r.expired) }))
   }
 
   async get(id: string): Promise<WorkItem | undefined> {
