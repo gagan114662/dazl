@@ -55,7 +55,7 @@ export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string
    const lead=leads[i]
    if(lead.confidence==='low'&&lead.signal.includes('not a confirmed buyer'))continue
    try {
-    const hits=await deps.search([`"${lead.company}" ${location} official website leadership team contact`,`"${lead.company}" ${location} news events expansion`]).catch(()=>[])
+    const hits=await deps.search([`${lead.company} ${location} official website leadership team contact`,`"${lead.company}" ${location} news events expansion`]).catch(()=>[])
     const urls=[...new Set([lead.evidence_url,...hits.slice(0,5).map(p=>p.url)])]
     let opened=(await Promise.all(urls.map(url=>deps.read(url).catch(()=>null)))).filter((p):p is SeenPage=>!!p?.text)
     if(!opened.length){out[i]={...lead,proof_check:'unavailable'};continue}

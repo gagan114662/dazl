@@ -261,3 +261,18 @@ test('profile lookup uses the homepage-verified employer name rather than a venu
  assert.equal(got[0].linkedin_url,profile.url);assert.equal(got[0].date_on_page,true,JSON.stringify(got[0]))
 })
 
+
+test('qualified venue labels cannot restrict own-site discovery to an exact quoted phrase',async()=>{
+ const company='Lumen Properties Oakville'
+ const dated={...pages[0],text:quote.replace('Lumen Properties',company)}
+ const root={url:'https://lumen.example/',title:'Lumen Properties',page_age:null,text:'Lumen Properties manages commercial buildings. Our Oakville office serves local property owners.'}
+ const profile={url:'https://www.linkedin.com/in/avery-lane',title:'Avery Lane - Lumen Properties | LinkedIn',page_age:null,text:null}
+ const full=[dated,pages[1],root]
+ const got=await verifyDiscoveredBuyers([{...base,company}],'Oakville, Ontario, Canada','Grounds maintenance',{
+  search:async queries=>queries.some(q=>q.includes('official website')&&!q.includes('"'+company+'"'))?full:queries.some(q=>q.includes('"Avery Lane"')&&q.includes('"Lumen Properties"'))?[profile]:[],
+  read:async url=>full.find(p=>p.url===url)??null,
+  extract:async()=>({...answer,signal:dated.text,evidence_quote:dated.text,email:null,email_source_url:null}),now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.equal(got[0].linkedin_url,profile.url);assert.equal(got[0].date_on_page,true)
+})
+
