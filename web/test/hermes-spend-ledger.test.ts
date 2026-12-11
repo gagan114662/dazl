@@ -5,7 +5,7 @@ import { runWithScanSpend, scanCapConfig, scanSpendCalls } from '../lib/scan/spe
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
-const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096 }
+const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1' }
 const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
 const tenant = 'f'.repeat(32)
 const plan = { seller_category: 'bread seller', buyer_types: ['offices'], buyer_contacts: ['Office manager'], location: 'Toronto', search_queries: ['office catering buyers in Toronto'] }
@@ -24,7 +24,7 @@ for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', '
       assert.equal(rows.length, modelCalls + 1, 'each dispatch has its own ledger row, independent of equal-timestamp ordering')
       modelCalls++
       if(mode==='transport-uncertain')throw new TypeError('connection lost')
-      return Response.json({ model: 'claude-sonnet-4-6', ...(mode === 'unknown-usage' ? {} : { usage: { prompt_tokens: 100, completion_tokens: 20 } }), response: JSON.stringify(modelCalls === 1 ? plan : [{ company: 'Northstar Offices', evidence_url: 'https://offices.fixture.test/catering', signal: 'Orders office catering', buyer_fit: true, is_competitor: false }]) })
+      return Response.json({ model: 'claude-sonnet-4-6', ...(mode === 'unknown-usage' ? {} : { usage: { prompt_tokens: 100, completion_tokens: 20 } }), response: JSON.stringify(modelCalls === 1 ? plan : [{ company: 'Northstar Offices', evidence_url: 'https://offices.fixture.test/catering', signal: 'Orders office catering', buyer_fit: true, is_competitor: false, competitive_relation:'end_buyer' }]) })
     }
     try {
       const result = await runWithScanSpend({ db, jobId: mode, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: mode === 'no-room' ? 0.000001 : 1 }, () => runHermesDiscovery({ query: 'bread seller Toronto' }, { readPage:async()=>null, apiKey: 'HERMES_FIXTURE', maxUsd: mode === 'discovery-ceiling' ? 0.000001 : 1 }))

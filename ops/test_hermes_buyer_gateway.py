@@ -54,6 +54,8 @@ class BoundedCompletion(unittest.TestCase):
         item = fmt['schema']['properties']['candidates']['items']
         self.assertEqual(item['properties']['buyer_fit']['type'], 'boolean')
         self.assertIn('is_competitor', item['required'])
+        self.assertIn('competitive_relation', item['required'])
+        self.assertEqual(item['properties']['competitive_relation']['enum'], ['end_buyer', 'same_category', 'close_substitute', 'unknown'])
         self.assertNotIn('tools', sent[0])
 
     def test_uncertain_transport_is_never_retried(self):

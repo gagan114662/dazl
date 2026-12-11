@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
-const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096 }
+const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1' }
 const { runHermesDiscovery } = await import(process.env.DAZL_TEST_HERMES_BASELINE || '../lib/search/hermes-search.ts') as typeof import('../lib/search/hermes-search.ts')
 const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')
 
@@ -27,8 +27,8 @@ test('seller brief finds supported buyers and excludes a competitor without fall
       modelCalls++
       if (modelCalls === 1) return Response.json({ text: JSON.stringify({ seller_category: 'wholesale bread supplier', seller_offer: 'bread and pastries', buyer_types: ['office catering teams', 'hotels'], buyer_contacts: ['Catering manager', 'Food purchasing manager'], location: 'Mississauga', search_queries: ['office catering purchasing bread Mississauga', 'hotels seeking bread suppliers Mississauga'] }) })
       return Response.json({ text: JSON.stringify([
-        { company: 'Northstar Offices', evidence_url: evidence[0].url, signal: 'Buys bread for breakfast catering', buyer_fit: true, is_competitor: false },
-        { company: 'Harbor Hotel', evidence_url: evidence[1].url, signal: 'Seeking a bread supplier', buyer_fit: true, is_competitor: false },
+        { company: 'Northstar Offices', evidence_url: evidence[0].url, signal: 'Buys bread for breakfast catering', buyer_fit: true, is_competitor: false, competitive_relation:'end_buyer' },
+        { company: 'Harbor Hotel', evidence_url: evidence[1].url, signal: 'Seeking a bread supplier', buyer_fit: true, is_competitor: false, competitive_relation:'end_buyer' },
         { company: 'Neighbour Bakery', evidence_url: evidence[2].url, signal: 'Sells wholesale bread', buyer_fit: false, is_competitor: true },
       ]) })
     }
@@ -86,7 +86,7 @@ test('an explicit bakery-buyer request for a flour seller keeps an eligible bake
     calls++
     return Response.json({ response: JSON.stringify(calls === 1
       ? { seller_category: 'flour supplier', buyer_types: ['bakeries'], buyer_contacts: ['Purchasing manager'], location: 'Mississauga', search_queries: ['bakeries purchasing flour in Mississauga'] }
-      : [{ company: 'Neighbour Bakery', evidence_url: evidence[2].url, signal: 'Uses flour to make wholesale bread', buyer_fit: true, is_competitor: false }]) })
+      : [{ company: 'Neighbour Bakery', evidence_url: evidence[2].url, signal: 'Uses flour to make wholesale bread', buyer_fit: true, is_competitor: false, competitive_relation:'end_buyer' }]) })
   }
   try {
     const result = await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'Find bakery buyers in Mississauga', offer: 'We supply flour' }, { readPage:async()=>null, apiKey: 'hermes-search' }))
@@ -104,7 +104,7 @@ test('a documented candidate envelope retains supported buyers without trusting 
     const body=JSON.parse(String(init?.body))
     if(u.hostname==='search.fixture.test') return Response.json(Object.fromEntries(body.queries.map((q:string)=>[q,evidence])))
     calls++
-    return Response.json({response:JSON.stringify(calls===1?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Mississauga',search_queries:['hotel buyers Mississauga']}:{candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Serves guest breakfasts',buyer_fit:true,is_competitor:false}]})})
+    return Response.json({response:JSON.stringify(calls===1?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Mississauga',search_queries:['hotel buyers Mississauga']}:{candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Serves guest breakfasts',buyer_fit:true,is_competitor: false, competitive_relation:'end_buyer'}]})})
   }
   try {
     const result=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Mississauga',offer:'Wholesale bread'},{readPage:async()=>null,apiKey:'fixture'}))
@@ -136,7 +136,7 @@ test('one full query cannot starve independent buyer categories of evidence',asy
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
   const b=JSON.parse(String(init?.body))
   if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,q.includes('hotels')?[evidence[1]]:Array.from({length:12},(_,i)=>({title:'Office index '+i,url:'https://index.fixture.test/'+i,snippet:'Office index'}))])))
-  calls++;return Response.json({response:JSON.stringify(calls===1?{seller_category:'bread supplier',buyer_types:['offices','hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['offices','venues']}:b.prompt.includes(evidence[1].url)?{candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Seeking bread supplier',buyer_fit:true,is_competitor:false}]}:{candidates:[]})})
+  calls++;return Response.json({response:JSON.stringify(calls===1?{seller_category:'bread supplier',buyer_types:['offices','hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['offices','venues']}:b.prompt.includes(evidence[1].url)?{candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Seeking bread supplier',buyer_fit:true,is_competitor: false, competitive_relation:'end_buyer'}]}:{candidates:[]})})
  }
  try {
   const got=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Wholesale bread'},{readPage:async()=>null,apiKey:'fixture'}))
@@ -152,7 +152,7 @@ test('a single complete json tag wrapper is formatting, not a failed buyer analy
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
   const b=JSON.parse(String(init?.body))
   if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[evidence[1]]])))
-  n++;return Response.json({response:n===1?JSON.stringify({seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['hotel buyers Oakville']}):'<json>'+JSON.stringify({candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Seeking bread supplier',buyer_fit:true,is_competitor:false}]})+'</json>'})
+  n++;return Response.json({response:n===1?JSON.stringify({seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['hotel buyers Oakville']}):'<json>'+JSON.stringify({candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Seeking bread supplier',buyer_fit:true,is_competitor: false, competitive_relation:'end_buyer'}]})+'</json>'})
  }
  try{
   const got=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread'},{apiKey:'fixture',readPage:async()=>null}))
@@ -200,7 +200,7 @@ test('every paid buyer stage requests its bounded structured response kind',asyn
   const b=JSON.parse(String(init?.body))
   if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[evidence[1]]])))
   kinds.push(b.response_kind)
-  return Response.json({response:JSON.stringify(kinds.length===1?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['hotel buyers Oakville']}:{candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Serves guest breakfasts',buyer_fit:true,is_competitor:false}]})})
+  return Response.json({response:JSON.stringify(kinds.length===1?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['hotel buyers Oakville']}:{candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Serves guest breakfasts',buyer_fit:true,is_competitor: false, competitive_relation:'end_buyer'}]})})
  }
  try{
   const got=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread'},{apiKey:'fixture',readPage:async()=>null}))
@@ -217,7 +217,7 @@ test('readable directory body can ground a buyer identity missing from its index
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
   const b=JSON.parse(String(init?.body))
   if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[directory]])))
-  n++;return Response.json({response:JSON.stringify(n===1?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['Oakville hotels']}:n===2?{candidates:[{company:'Harbor Hotel',evidence_url:directory.url,signal:'Serves hotel breakfasts',buyer_fit:true,is_competitor:false}]}:{domain:null,person:null,signal:null,signal_date:null})})
+  n++;return Response.json({response:JSON.stringify(n===1?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['Oakville hotels']}:n===2?{candidates:[{company:'Harbor Hotel',evidence_url:directory.url,signal:'Serves hotel breakfasts',buyer_fit:true,is_competitor: false, competitive_relation:'end_buyer'}]}:{domain:null,person:null,signal:null,signal_date:null})})
  }
  try{
   const got=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread'},{apiKey:'fixture',readPage:async url=>url===directory.url?{url,title:directory.title,text:'Harbor Hotel operates a hotel in Oakville and serves guest breakfasts.',page_age:null}:null}))
@@ -234,7 +234,7 @@ test('a synchronous source reader failure does not discard an independently read
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
   const b=JSON.parse(String(init?.body))
   if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[evidence[2],directory]])))
-  n++;return Response.json({response:JSON.stringify(n===1?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['Oakville hotels']}:n===2?{candidates:[{company:'Harbor Hotel',evidence_url:directory.url,signal:'Serves hotel breakfasts',buyer_fit:true,is_competitor:false}]}:{domain:null,person:null,signal:null,signal_date:null})})
+  n++;return Response.json({response:JSON.stringify(n===1?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['Oakville hotels']}:n===2?{candidates:[{company:'Harbor Hotel',evidence_url:directory.url,signal:'Serves hotel breakfasts',buyer_fit:true,is_competitor: false, competitive_relation:'end_buyer'}]}:{domain:null,person:null,signal:null,signal_date:null})})
  }
  try{
   const got=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread'},{apiKey:'fixture',readPage:url=>{if(url===evidence[2].url)throw new Error('one_source_failed');return Promise.resolve(url===directory.url?{url,title:directory.title,text:'Harbor Hotel operates a hotel in Oakville and serves guest breakfasts.',page_age:null}:null)}}))
@@ -256,7 +256,7 @@ test('broad buyer discovery covers late segments and classifies more than six ca
   if(b.response_kind==='buyer_plan')return Response.json({response:JSON.stringify({seller_category:'wholesale food supplier',buyer_types:types,buyer_contacts:['Office manager','Events manager'],location:'Oakville',search_queries:['Oakville businesses opening new offices']})})
   assert.equal(b.response_kind,'buyer_candidates');classifications++
   const docs=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);assert.ok(docs.length<=12,'one classifier never receives an unbounded evidence payload')
-  return Response.json({response:JSON.stringify({candidates:docs.slice(0,6).map((r:{title:string,url:string},i:number)=>({company:r.title,evidence_url:r.url,signal:'Operates corporate event space',buyer_fit:i!==5,is_competitor:i===5}))})})
+  return Response.json({response:JSON.stringify({candidates:docs.slice(0,6).map((r:{title:string,url:string},i:number)=>({company:r.title,evidence_url:r.url,signal:'Operates corporate event space',buyer_fit:i!==5,is_competitor:i===5,competitive_relation:i===5?'same_category':'end_buyer'}))})})
  }
  try{
   const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Wholesale food for all the requested buyer segments'},{readPage:async()=>null,apiKey:'fixture'}))
@@ -277,8 +277,25 @@ test('one settled malformed classification batch cannot erase independently clas
   if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,Array.from({length:24},(_,i)=>({title:'Example Organisation '+i,url:'https://org'+i+'.fixture.test/news',snippet:'Example Organisation '+i+' operates an office with staff catering needs.'}))])))
   if(b.response_kind==='buyer_plan')return Response.json({response:JSON.stringify({seller_category:'food supplier',buyer_types:['offices'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
   classifications++;const docs=JSON.parse(b.prompt.split('EVIDENCE: ')[1])
-  return Response.json({response:classifications===1?JSON.stringify({candidates:[{company:docs[0].title,evidence_url:docs[0].url,signal:'Operates an office',buyer_fit:true,is_competitor:false}]}):'settled unreadable response'})
+  return Response.json({response:classifications===1?JSON.stringify({candidates:[{company:docs[0].title,evidence_url:docs[0].url,signal:'Operates an office',buyer_fit:true,is_competitor: false, competitive_relation:'end_buyer'}]}):'settled unreadable response'})
  }
  try{const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Wholesale food'},{readPage:async()=>null,apiKey:'fixture'}));assert.equal(r.stop,'end_turn');assert.equal(r.leads.length,1);assert.equal(classifications,2,'no paid retries of a settled malformed batch')}finally{globalThis.fetch=real}
+})
+
+test('same-category and close-substitute sellers cannot pass on contradictory buyer flags in any industry',async()=>{
+ const real=globalThis.fetch
+ for(const [query,offer] of [['bakery Oakville','Wholesale bread and pastries'],['commercial cleaning Milton','Office cleaning services'],['recruitment agency Toronto','Recruitment services']]){
+  const docs=[['Example Peer','same_category'],['Example Substitute','close_substitute'],['Example Customer','end_buyer'],['Example Unclear','unknown']].map(([title,relation],i)=>({title,url:'https://scope'+i+'.fixture.test/',snippet:title+' operates a documented business',relation}))
+  globalThis.fetch=async(input,init)=>{
+   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
+   const b=JSON.parse(String(init?.body))
+   if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))
+   if(b.response_kind==='buyer_plan')return Response.json({response:JSON.stringify({seller_category:offer,buyer_types:['offices'],buyer_contacts:['Manager'],location:'Ontario',search_queries:['office customers Ontario']})})
+   return Response.json({response:JSON.stringify({candidates:docs.map(d=>({company:d.title,evidence_url:d.url,signal:'Operates documented business',buyer_fit:true,is_competitor:false,competitive_relation:d.relation}))})})
+  }
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query,offer},{readPage:async()=>null,apiKey:'fixture'}))
+  assert.deepEqual(r.leads.map(l=>l.company),['Example Customer'],'both close substitutes and unknown competitive roles must fail closed for '+query)
+ }
+ globalThis.fetch=real
 })
 

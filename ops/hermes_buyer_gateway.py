@@ -18,6 +18,7 @@ SCHEMAS = {
     'buyer_candidates': object_schema({'candidates': {'type': 'array', 'items': object_schema({
         'company': TEXT, 'evidence_url': TEXT, 'signal': TEXT,
         'buyer_fit': {'type': 'boolean'}, 'is_competitor': {'type': 'boolean'},
+        'competitive_relation': {'type': 'string', 'enum': ['end_buyer', 'same_category', 'close_substitute', 'unknown']},
     })}}),
     'buyer_verification': object_schema({key: NULLABLE_TEXT for key in (
         'domain', 'signal', 'signal_date', 'evidence_url', 'evidence_quote',
@@ -82,7 +83,7 @@ def create_app(token, complete=None):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1'})
     async def analyze(request):
         if semaphore.locked():
             return web.json_response({'error': 'busy'}, status=429)

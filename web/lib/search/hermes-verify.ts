@@ -69,10 +69,11 @@ export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string
     const prompt=makePrompt(opened,hits)
     let answer=await deps.extract(prompt)
     out[i]=await verifyBuyerEvidence(out[i],pages,answer,deps.now)
-    if(repairs<6&&(!out[i].person||!out[i].date_on_page||(!out[i].email&&!out[i].linkedin_url))){
-      repairs++
+    const needsContactRepair=!out[i].person||(!out[i].email&&!out[i].linkedin_url)
+    if(needsContactRepair||(repairs<6&&!out[i].date_on_page)){
+      if(!needsContactRepair)repairs++
       const year=(deps.now??new Date()).getUTCFullYear()
-      const moreHits=await deps.search([`"${lead.company}" ${location} ${year} news press release`,`"${lead.company}" ${out[i].person??'founder director'} contact`]).catch(()=>[])
+      const moreHits=await deps.search([`"${lead.company}" ${location} ${year} news press release`,`"${lead.company}" ${out[i].person??'owner founder director'} contact team about LinkedIn`]).catch(()=>[])
       const domain=out[i].domain?.replace(/^www\./,'')
       const nav=opened.filter(p=>{try{return new URL(p.url).hostname.replace(/^www\./,'')===domain}catch{return false}}).flatMap(p=>p.navigation_links??[]).filter(url=>{try{const u=new URL(url);return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&u.hostname.replace(/^www\./,'')===domain}catch{return false}})
       const needsContact=!out[i].person||(!out[i].email&&!out[i].linkedin_url)
@@ -98,7 +99,7 @@ export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string
     }
     if(out[i].person&&!out[i].email&&!out[i].linkedin_url){
       const employer=verifiedCompanyNames(lead.company,out[i].domain,new Map(pages.map(p=>[p.url,p]))).at(-1)??lead.company
-      const profiles=await deps.search([`"${out[i].person}" "${employer}" ${location} LinkedIn`]).catch(()=>[])
+      const profiles=await deps.search([`"${out[i].person}" "${employer}" LinkedIn`]).catch(()=>[])
       out[i]=await verifyBuyerEvidence(out[i],[...pages,...profiles.map(p=>({...p,text:null}))],answer,deps.now)
     }
    }catch(error){
