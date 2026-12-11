@@ -93,3 +93,21 @@ test('new contact pages do not evict already read dated proof from the final ver
  assert.equal(extracts,2);assert.equal(got[0].date_on_page,true);assert.equal(got[0].signal_seen,true)
 })
 
+
+test('already known contact pages cannot crowd a newly read dated news page out of a repair',async()=>{
+ let extracts=0,searches=0
+ const staff={...pages[1],url:'https://lumen.example/staff'}
+ const prior={...pages[0],text:'Lumen Properties operates commercial properties in Oakville.'}
+ const fresh={...pages[0],url:'https://lumen.example/news/new'}
+ const got=await verifyDiscoveredBuyers([base],'Oakville, Canada','Grounds maintenance',{
+  search:async()=>++searches===1?[prior,staff]:[fresh],
+  read:async(url)=>url===base.evidence_url?prior:url===fresh.url?fresh:{...staff,url},
+  extract:async(prompt)=>{
+   extracts++
+   const withStaff={...answer,person_source_url:staff.url,email_source_url:staff.url}
+   return extracts===1?{...withStaff,signal:base.signal,signal_date:null,evidence_quote:null}:prompt.includes(quote)?{...withStaff,evidence_url:fresh.url}:{...withStaff,signal_date:null,evidence_quote:null}
+  },now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.equal(extracts,2);assert.equal(got[0].date_on_page,true);assert.equal(got[0].signal_seen,true)
+})
+

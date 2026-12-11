@@ -37,7 +37,9 @@ export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string
       const year=(deps.now??new Date()).getUTCFullYear()
       const moreHits=await deps.search([`"${lead.company}" ${location} ${year} news press release`,`"${lead.company}" ${out[i].person??'founder director'} contact`]).catch(()=>[])
       const own=out[i].domain?['/about','/about-us','/team','/contact'].map(path=>'https://'+out[i].domain+path):[]
-      const freshUrls=[...new Set([...own,...moreHits.slice(0,4).map(p=>p.url)])].filter(url=>!opened.some(p=>p.url===url))
+      const researchUrls=moreHits.slice(0,4).map(p=>p.url)
+      const balanced=researchUrls.flatMap((url,j)=>own[j]?[url,own[j]]:[url]).concat(own.slice(researchUrls.length))
+      const freshUrls=[...new Set(balanced)].filter(url=>!opened.some(p=>p.url===url))
       const more=(await Promise.all(freshUrls.map(url=>deps.read(url).catch(()=>null)))).filter((p):p is SeenPage=>!!p?.text)
       if(more.length){
         const preferred=opened.filter(p=>p.url===out[i].evidence_url||p.url===out[i].person_source_url)
