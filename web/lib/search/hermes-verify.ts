@@ -35,7 +35,13 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
   ...(!incoming.person&&lead.person?{person:lead.person,title:lead.title,person_source_url:lead.person_source_url}:{}),
   ...(!incoming.email&&lead.email?{email:lead.email,email_source_url:lead.email_source_url}:{}),
  }:incoming
- const contact=verifyContact(lead,previous,seen)
+ let contact=verifyContact(lead,previous,seen)
+ // The first pass independently verifies the proposed current person/title.
+ // If research found a better reachable buyer, bind their proposed mailbox to
+ // that verified person, not to the unreachable person selected in an earlier pass.
+ // The strict card projection below still refuses colleagues' and shared addresses.
+ if(contact.person&&lead.person&&contact.person!==lead.person&&!contact.email&&previous.email)
+  contact=verifyContact({...lead,person:contact.person},previous,seen)
  // Continue researching when the exact contact projection used by the card and
  // outreach gate refuses this mailbox. Publication alone does not bind it to a person.
  const usable=discoverContact({source_kind:'discover',name:contact.person??lead.person,company_domain:contact.domain,enrichments:[
@@ -81,7 +87,7 @@ export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string
     if(needsContactRepair||(repairs<6&&!out[i].date_on_page)){
       if(!needsContactRepair)repairs++
       const year=(deps.now??new Date()).getUTCFullYear()
-      const moreHits=await deps.search([`"${lead.company}" ${location} ${year} news press release`,`"${lead.company}" ${out[i].person??'owner founder director'} contact team about LinkedIn`]).catch(()=>[])
+      const moreHits=await deps.search([`"${lead.company}" ${location} ${year} news press release`,`"${lead.company}" ${location} ${(deps.buyerRoles?.length?deps.buyerRoles:['purchasing','operations','administration']).slice(0,3).join(' ')} staff team work email`]).catch(()=>[])
       const domain=out[i].domain?.replace(/^www\./,'')
       const nav=opened.filter(p=>{try{return new URL(p.url).hostname.replace(/^www\./,'')===domain}catch{return false}}).flatMap(p=>p.navigation_links??[]).filter(url=>{try{const u=new URL(url);return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&u.hostname.replace(/^www\./,'')===domain}catch{return false}})
       const needsContact=!out[i].person||(!out[i].email&&!out[i].linkedin_url)

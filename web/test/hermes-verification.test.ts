@@ -334,3 +334,22 @@ test('a published departmental mailbox cannot suppress named-person LinkedIn fal
  assert.equal(r[0].date_on_page,true)
 })
 
+test('a source-verified reachable buyer may replace the previously selected unreachable executive',async()=>{
+ const staff={...pages[1],text:'Lumen Properties team. Morgan Reed, Office Manager. mreed@lumen.example.'}
+ const previous={...base,person:'Avery Lane',title:'Chief Executive Officer',person_source_url:pages[1].url,email:null,email_source_url:null}
+ const r=await verifyBuyerEvidence(previous,[pages[0],staff],{...answer,person:'Morgan Reed',title:'Office Manager',email:'mreed@lumen.example'},new Date('2026-12-11'))
+ assert.equal(r.person,'Morgan Reed');assert.equal(r.email,'mreed@lumen.example');assert.equal(r.date_on_page,true)
+ const wrong=await verifyBuyerEvidence(previous,[pages[0],{...staff,text:staff.text+' Avery Lane, Chief Executive Officer. alane@lumen.example.'}],{...answer,person:'Morgan Reed',title:'Office Manager',email:'alane@lumen.example'},new Date('2026-12-11'))
+ assert.equal(wrong.email,null,'a different employee address still cannot be assigned to the replacement buyer')
+})
+
+test('contact repair searches the requested buying role instead of remaining locked to an unreachable person',async()=>{
+ const executive={...pages[1],text:'Lumen Properties team. Avery Lane, Facilities Director.'}
+ const staff={url:'https://lumen.example/team/office',title:'Lumen Properties office team',page_age:null,text:'Lumen Properties team. Morgan Reed, Office Manager. mreed@lumen.example.'}
+ const r=await verifyDiscoveredBuyers([base],'Oakville','Grounds maintenance',{
+  buyerRoles:['Office Manager'],search:async queries=>queries.some(q=>q.includes('Office Manager')&&q.includes('email'))?[staff]:[pages[0],executive],
+  read:async u=>u===staff.url?staff:u===pages[0].url?pages[0]:u===executive.url?executive:null,
+  extract:async prompt=>prompt.includes('Morgan Reed')?{...answer,person:'Morgan Reed',title:'Office Manager',person_source_url:staff.url,email:'mreed@lumen.example',email_source_url:staff.url}:{...answer,email:null,email_source_url:null},now:new Date('2026-12-11')
+ })
+ assert.equal(r[0].person,'Morgan Reed');assert.equal(r[0].email,'mreed@lumen.example')
+})
