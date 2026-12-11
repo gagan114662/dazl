@@ -29,6 +29,22 @@ class FreeSourceFallback(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await search_queries(['query'], empty))['all_unavailable'])
 
 class SplitFeedFallback(unittest.IsolatedAsyncioTestCase):
+    async def test_primary_selects_independent_free_engines_not_blocked_defaults(self):
+        from free_buyer_sources import fetch_source
+        testcase=self
+        class Response:
+            status=200
+            @property
+            def content(self): return self
+            async def __aenter__(self): return self
+            async def __aexit__(self,*args): pass
+            async def iter_chunked(self,size): yield b'{"results":[]}'
+        class Client:
+            def get(self,url,**kwargs):
+                testcase.assertEqual(kwargs['params'].get('engines'),'brave,yahoo','the blocked default engine pool must not be used')
+                return Response()
+        self.assertEqual(await fetch_source(Client(),'searxng','fixture hotels','http://fixture.invalid'),[])
+
     async def test_real_chunked_feed_is_read_completely_before_parsing(self):
         import asyncio
         from aiohttp import web, ClientSession

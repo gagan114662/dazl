@@ -55,7 +55,7 @@ class ResultLinks(HTMLParser):
 
 
 async def fetch_source(client, source, query, upstream):
-    if source=='searxng': url=upstream+'/search';params={'q':query,'format':'json'}
+    if source=='searxng': url=upstream+'/search';params={'q':query,'format':'json','engines':'brave,yahoo'}
     elif source=='bing-rss': url='https://www.bing.com/search';params={'q':query,'format':'rss'}
     else: url='https://html.duckduckgo.com/html/';params={'q':query}
     async with client.get(url, params=params) as response:
