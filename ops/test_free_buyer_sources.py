@@ -64,10 +64,9 @@ class SplitFeedFallback(unittest.IsolatedAsyncioTestCase):
                 class LocalOnly:
                     def get(self,url,**kwargs):
                         return client.get(server.make_url('/feed' if 'bing.com' in url else '/unavailable'))
-                got=await search_queries(['hotel buyers'],lambda source,query:fetch_source(LocalOnly(),source,query,'http://fixture.invalid'))
-                self.assertEqual(len(got['results']['hotel buyers']),1,'a valid split feed must survive a dead primary source')
-                self.assertEqual(got['sources']['hotel buyers'],'bing-rss')
-                self.assertFalse(got['all_unavailable'])
+                # The feed reader is kept (and still must read a split body whole) although the feed is no longer a default source.
+                rows=await fetch_source(LocalOnly(),'bing-rss','hotel buyers','http://fixture.invalid')
+                self.assertEqual([r['url'] for r in rows],['https://hotel.example/'],'a split feed body is read completely before parsing')
 
 if __name__ == '__main__': unittest.main()
 
