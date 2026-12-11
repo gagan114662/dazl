@@ -143,7 +143,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const data=await freeQueries(plan.search_queries,usage,deps.signal)
     const byUrl = collectBuyerEvidence(plan.search_queries,data)
     if (!byUrl.size) return result([], 'end_turn', 'No buyer search evidence found')
-    const read=deps.readPage??(async (url:string)=>{const page=await fetchPageDetailed(url,async()=>null,AbortSignal.timeout(8000),{includeEmailLinks:true,includeNavigationLinks:true,allow:next=>new URL(next).hostname.replace(/^www\./,'')===new URL(url).hostname.replace(/^www\./,''),blocked:()=>{}});return 'text' in page?{url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links}:null})
+    const read=deps.readPage??(async (url:string)=>{const page=await fetchPageDetailed(url,async()=>null,AbortSignal.timeout(8000),{includeEmailLinks:true,includeNavigationLinks:true,allow:next=>new URL(next).hostname.replace(/^www\./,'')===new URL(url).hostname.replace(/^www\./,''),blocked:()=>{}});return 'text' in page?{url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts}:null})
     const cache=new Map<string,Promise<SeenPage|null>>()
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
     const reading=[...byUrl.values()];let nextPage=0

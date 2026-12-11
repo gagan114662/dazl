@@ -19,7 +19,7 @@ import { dateRivals, reasonAgeDays, reasonLimitDays, reasonStale } from './reaso
 export type ProofState = 'confirmed' | 'listed' | 'company_not_on_page' | 'unseen' | 'gone'
 // date_source distinguishes a date taken from an opened source from the search index's day for the page itself.
 // date_on_page records whether the exact calendar day was found in the proof page's text.
-export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[] }
+export interface CheckedLead extends DiscoveredLead { contact_research?: {reason:string; pages_read:number; team_pages_read:number; linkedin_match:boolean}; proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[] }
 // A lead is shown when its proof is confirmed or listed (launch brief, Step 3). Everything else about it only changes its label.
 // ...and something the run actually saw speaks of the SIGNAL, not just of the company (signal_seen, set by the checks below):
 //   - a page whose text was read: the words the run quoted as evidence are in that text, and in one place where they stand the page's
@@ -214,7 +214,7 @@ export async function checkEmailSource<T extends Pick<DiscoveredLead, 'email' | 
   const url = source && publicUrl(source)
   if (email && url) {
     const key = emailPageKey(url)
-    if (!atsPostingRef(url.href) && seen.some(page => page.text && emailPageKey(page.url) === key && emailInPageText(email, page.text))) return lead
+    if (!atsPostingRef(url.href) && seen.some(page => emailPageKey(page.url) === key && ((page.text && emailInPageText(email, page.text)) || page.structured_contacts?.some(person=>person.email?.toLowerCase()===email.toLowerCase())))) return lead
     const page = await read(url.href).catch(() => null)
     if (page?.text && emailInPageText(email, page.text)) return lead
   }

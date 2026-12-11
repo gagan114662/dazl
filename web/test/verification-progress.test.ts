@@ -35,3 +35,29 @@ test('a failed incremental save stops later publications instead of silently los
  }),/ownership_lost/)
  assert.equal(saved,1)
 })
+test('unreadable companies still publish a saved explicit research failure',async()=>{
+ const published:CheckedLead[]=[]
+ await verifyDiscoveredBuyers([{...buyer,domain:null,person:null}],'Oakville','Office catering',{
+  search:async()=>[],read:async()=>null,extract:async()=>{throw new Error('must_not_extract')},onLeadVerified:l=>{published.push(l)}
+ })
+ assert.equal(published.length,1)
+ assert.equal(published[0].contact_research?.reason,'no_readable_source')
+})
+test('structured public contacts reach the research prompt and the saved record',async()=>{
+ let sawRecord=false
+ const structured={...page,text:'Buyer Offices. '+quote,structured_contacts:[{name:'Dana Ruiz',role:'Office Manager',email:'dana.ruiz@buyer.example',employer:'Buyer Offices'}]}
+ const results=await verifyDiscoveredBuyers([{...buyer,person:null}],'Oakville','Office catering',{
+  search:async()=>[],read:async u=>u===url?structured:null,
+  extract:async prompt=>{sawRecord ||= prompt.includes('structured_contacts')&&prompt.includes('dana.ruiz@buyer.example');return {...answer,email:'dana.ruiz@buyer.example',email_source_url:url}}
+ })
+ assert.equal(sawRecord,true)
+ assert.equal(results[0].email,'dana.ruiz@buyer.example')
+ assert.equal(results[0].contact_research?.reason,'verified_work_email')
+})
+test('an unreadable-company save failure remains fatal, including unknown storage errors',async()=>{
+ let saved=0
+ await assert.rejects(verifyDiscoveredBuyers([buyer,buyer],'Oakville','Office catering',{
+  search:async()=>[],read:async()=>null,extract:async()=>answer,onLeadVerified:()=>{saved++;throw new Error('disk_write_failed')}
+ }),/disk_write_failed/)
+ assert.equal(saved,1)
+})

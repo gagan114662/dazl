@@ -1,3 +1,4 @@
+import { publicPeople } from '../contacts/public-schema.ts'
 import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
 import { scanLookupAll, scanLookupCb } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import https from 'node:https'
@@ -12,7 +13,7 @@ import { withAtsReadSlot } from './ats-read-slots.ts' // #1127: at most ATS_RECO
 // page is a public ATS board's own API record for exactly this posting URL (lib/sources/ats-posting.ts): the board's
 // first-published day for it, the posting's own structured publish date (#460).
 // board: set only for a posting read through its board's API record (#1126); the identity the verifier matches instead of the title
-export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[] }
+export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 
 // True only for addresses on the public internet. Everything private, loopback,
 // link-local, cloud-metadata, CGNAT, multicast or reserved is refused.
@@ -354,7 +355,7 @@ async function fetchPageRead(
       } else {
         const t = htmlToText(html, hopPolicy?.includeEmailLinks)
         thin = classifyThin(html, t.text)
-        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(html,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
+        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(html,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
       }
       if (thin === 'blocked') hopPolicy?.blocked(url)
       // a board API that refused the record is a refusal: never sent to the rendering service
@@ -363,7 +364,7 @@ async function fetchPageRead(
       const rendered = await render(url.toString())
       if (rendered) {
         const t = htmlToText(rendered, hopPolicy?.includeEmailLinks)
-        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(rendered,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) }
+        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(rendered,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) }
       }
       return { fail: thin }
     }

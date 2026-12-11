@@ -216,14 +216,19 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   const title = candidate.title
   const entries = !personPage ? [] : ownPage(candidate.person_source_url)
     ? [personPage] : personPage.split(/\r?\n[ \t]*\r?\n/)
-  const verifiedPerson = person && isPersonName(person) && title && entries.some(entry => {
+  const schemaPeople=(url:string|null)=>url?seen.get(url)?.structured_contacts??[]:[]
+  const schemaEmployer=(employer:string|null,url:string|null)=>employer
+    ? verifiedCompanyNames(lead.company,domain,seen).some(name=>fold(name).replace(/[^a-z0-9]/g,'')===fold(employer).replace(/[^a-z0-9]/g,''))
+    : ownPage(url)&&/\/(?:team|our-team|meet-the-team|staff|people|leadership|contact(?:-us)?|about(?:-us)?)(?:\/|$)/i.test(url??'')
+  const schemaPerson=person&&isPersonName(person)&&title&&schemaPeople(candidate.person_source_url).some(record=>samePerson(person,record.name)&&record.role&&containsPhrase(record.role.replace(/&/g,' and '),title.replace(/&/g,' and '))&&!/\b(?:former|retired|emeritus|assistant to)\b/i.test(record.role)&&schemaEmployer(record.employer,candidate.person_source_url))
+  const verifiedPerson = schemaPerson || (person && isPersonName(person) && title && entries.some(entry => {
     for (const { before, after } of aroundName(entry, person, 300)) {
       const nearby = `${before} ${person} ${after}`
       if (!containsPhrase(nearby.replace(/&/g, ' and '), title.replace(/&/g, ' and ')) || (!ownPage(candidate.person_source_url) && !containsPhrase(nearby, lead.company))) continue
       if (!/\b(?:former|retired|emeritus|assistant to)\b/i.test(`${before.slice(-30)} ${person} ${after.slice(0, 50)}`)) return true
     }
     return false
-  })
+  }))
   // LinkedIn often blocks body fetches. A unique profile observed by this lookup
   // can still establish a manual contact when its public title matches the exact
   // person, buying role and employer. This never verifies a guessed email.
@@ -245,8 +250,9 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const [local, addressDomain] = email.split('@')
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     const source = seen.get(contact.email_source_url!)?.text
+    const structuredEmail=schemaPeople(contact.email_source_url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&schemaEmployer(record.employer,contact.email_source_url))
     if (addressDomain === domain && !isGenericInbox(mailbox) && !/^(?:support|billing|careers|hr|noreply|webmaster|helpdesk|patients?|manager|owner|doctor|dentist)$/.test(mailbox) &&
-      source && addressBesideName(source, buyer, email)) return { ...contact, email }
+      ((source && addressBesideName(source, buyer, email)) || structuredEmail)) return { ...contact, email }
   }
   return { ...contact, email: null, email_source_url: null }
 }
