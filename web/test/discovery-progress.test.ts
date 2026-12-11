@@ -1,0 +1,36 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import Database from 'better-sqlite3'
+import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
+import * as runner from '../lib/scan/runner.ts'
+const seed=()=>{
+ const db=new Database(':memory:');migrateAllSqlite(db)
+ db.prepare("INSERT INTO scan_jobs(id,user_id,business_name,industry,location,status,attempts,query) VALUES('job-a','owner-a','Buyer search','offices','Oakville','running',1,'offices Oakville')").run()
+ const job={id:'job-a',user_id:'owner-a',attempts:1,query:'offices Oakville',icp:null,csv_domain:null}
+ const lead={company:'Buyer Offices',domain:'buyer.example',person:'Dana Ruiz',title:'Office Manager',person_source_url:'https://buyer.example/team',email:'dana.ruiz@buyer.example',email_source_url:'https://buyer.example/team',linkedin_url:null,signal:'Runs weekly catered breakfasts for forty office staff.',why:'Runs weekly catered breakfasts for forty office staff.',evidence_url:'https://buyer.example/about',evidence_quote:'Buyer Offices runs weekly catered breakfasts for forty office staff.',confidence:'medium',proof:'confirmed',proof_read_by:'dazl',signal_seen:true,quote_on_page:true,claim_lacks:[],date:null,date_source:null,date_on_page:false}
+ return {db,job,lead}
+}
+test('a verified lead is saved while the scan is still running, with its buyer contact',()=>{
+ const fn=(runner as unknown as Record<string,Function>).streamDiscoveryLeadProgress
+ assert.equal(typeof fn,'function','the running search needs an incremental writer')
+ const {db,job,lead}=seed();fn(db,job,lead)
+ assert.equal(db.prepare('SELECT count(*) n FROM leads').pluck().get(),1)
+ assert.deepEqual(db.prepare('SELECT status,finished_at FROM scan_jobs').get(),{status:'running',finished_at:null})
+ assert.equal(db.prepare("SELECT count(*) n FROM lead_enrichments WHERE connector='discover' AND kind IN ('person','email')").pluck().get(),2)
+ fn(db,job,lead)
+ assert.equal(db.prepare('SELECT count(*) n FROM leads').pluck().get(),1,'repeated progress must not duplicate a lead')
+ assert.equal(db.prepare("SELECT count(*) n FROM lead_enrichments WHERE connector='discover' AND kind IN ('person','email')").pluck().get(),2)
+ db.close()
+})
+test('a stale attempt or another tenant cannot save progress, and unverified prospects are not published',()=>{
+ const fn=(runner as unknown as Record<string,Function>).streamDiscoveryLeadProgress
+ assert.equal(typeof fn,'function')
+ for(const change of [{attempts:2},{user_id:'owner-b'}]){
+  const {db,job,lead}=seed();assert.throws(()=>fn(db,{...job,...change},lead));assert.equal(db.prepare('SELECT count(*) n FROM leads').pluck().get(),0);db.close()
+ }
+ const {db,job,lead}=seed();fn(db,job,{...lead,proof:'unseen',signal_seen:false});assert.equal(db.prepare('SELECT count(*) n FROM leads').pluck().get(),0);db.close()
+})
+test('a merely listed buyer is not prematurely published as source-verified',()=>{
+ const fn=(runner as unknown as Record<string,Function>).streamDiscoveryLeadProgress
+ const {db,job,lead}=seed();fn(db,job,{...lead,proof:'listed'});assert.equal(db.prepare('SELECT count(*) FROM leads').pluck().get(),0);db.close()
+})

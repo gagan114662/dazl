@@ -72,7 +72,7 @@ test('a scan through the lane: confirmed leads are ready, an undated one too, an
   // #1238: Home calls a lead ready only when an action is available for it (Approve, or Message on LinkedIn: lib/discover/card.ts discoverState).
   // Both leads are still saved and listed on the Leads page (found in `leads` above); Home used to count both as ready with no action for either.
   assert.equal(why('Northwind Dental'), 'no contact found yet', 'confirmed and dated, with a named person but no address or profile of theirs: not ready yet')
-  assert.equal(why('Harbour Smiles'), 'the signal has no date, so its timing is unknown', 'no date: its Approve is off, so Home does not call it ready')
+  assert.equal(why('Harbour Smiles'), 'no contact found yet', 'an undated buyer is not held for timing; this fixture still lacks a verified named-person contact')
   assert.equal(why('Ghost Dental'), 'needs your review', 'a proof page the run never saw and dazl could not read is not shown as ready')
   const nw = leads.find(l => l.company === 'Northwind Dental')!
   assert.deepEqual([nw.source_kind, nw.company_domain, nw.event_date, nw.event_date_proof, nw.name], ['discover', 'northwind-dental.example', '2026-10-14', 'page_bound', 'Dana Ruiz'])

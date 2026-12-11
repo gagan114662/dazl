@@ -545,17 +545,31 @@ export default function LeadsClient() {
     return () => { stop = true; clearInterval(t) }
   }, [jobId, status, statusError])
 
-  const loadLeads = async () => {
+  const loadLeads = async (signal?: AbortSignal) => {
     if (!jobId) return
-    const l = await fetch(`/api/leads?job_id=${jobId}${showHidden ? '&all=1' : ''}`)
-    if (l.ok) {
+    const l = await fetch(`/api/leads?job_id=${jobId}${showHidden ? '&all=1' : ''}`, { signal })
+    if (l.ok && !signal?.aborted) {
       const j = await l.json()
+      if (signal?.aborted) return
       if (Array.isArray(j.leads)) trackClient('leads_shown', { count: j.leads.length, job_id: jobId })
       setLeads(j.leads); setHeldView({ jobId: j.job_id, items: Array.isArray(j.held) ? j.held : [] }); setHiddenCount(j.hidden_count ?? 0); setWorkEmailPage(j.work_email ?? null)
       setResultView({ jobId, counts: j.company_first_counts ?? null, marked: j.company_first === true || j.company_first_counts != null, discover: j.discover_counts ?? null })
     }
   }
-  useEffect(() => { if (status === 'done' || status === 'enriching') void loadLeads() }, [jobId, status, showHidden])
+  useEffect(() => {
+    if (!jobId) return
+    const controller = new AbortController()
+    let busy = false
+    const tick = async () => {
+      if (busy) return
+      busy = true
+      try { await loadLeads(controller.signal) } catch { /* a failed refresh never erases saved leads */ }
+      finally { busy = false }
+    }
+    void tick()
+    const timer = status !== 'done' && status !== 'failed' ? setInterval(tick, 5000) : null
+    return () => { controller.abort(); if (timer !== null) clearInterval(timer) }
+  }, [jobId, status, showHidden])
   // Interrupted enrichment lookups (a rate limit or crash left the outcome unknown): nothing retried itself, so a
   // lookup that may have been charged is never re-billed on its own. The owner retries each one explicitly, with
   // the cost and limits stated next to the button (GET /api/enrich/held -> costText).

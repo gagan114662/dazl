@@ -242,6 +242,12 @@ export const DISCOVER_STATE_LABEL: Record<DiscoverState, string> = { rejected: '
 // whose line names both channels) but is NOT ready here: nobody can be emailed, and the manual LinkedIn
 // message is the person's own step, offered on the card.
 export const discoverReady = (s: DiscoverState): boolean => s === 'ready_email'
+/** A verified LinkedIn buyer is reachable manually, not a verified email recipient. */
+export function discoverContactChannel(lead: DiscoverStateLead): 'email' | 'linkedin' | null {
+  if (lead.quarantined_at) return null
+  if (discoverReady(discoverState(lead))) return 'email'
+  return discoverLinkedIn(lead) ? 'linkedin' : null
+}
 // HOT is a READY buyer with a verified current public event date, never a substitute for buyer/contact checks.
 export function discoverHeat(lead: DiscoverStateLead, now: Date = new Date()): 'HOT' | 'READY' | null {
   if (!discoverReady(discoverState(lead))) return null

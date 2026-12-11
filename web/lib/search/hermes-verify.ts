@@ -3,6 +3,7 @@ import type {SeenPage} from '../discover/agent.ts'
 import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames} from '../discover/enrich.ts'
 import {discoverContact,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
 import {hotSignalQueries} from './hot-signals.ts'
+import {buyerContactQueries} from './buyer-contact-queries.ts'
 // Keep the old prefix, then add literal contact/date/role windows from deeper
 // page content. Verification still reads the complete original page, never this collage.
 export function evidenceExcerpt(source:string,maxBytes=4000):string {
@@ -66,7 +67,7 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
  if(!seen.get(url)?.text)return {...lead,...contact}
  return checkLead(candidate,[...seen.values()],undefined,undefined,now)
 }
-export interface BuyerVerificationDeps {search:(queries:string[])=>Promise<SeenPage[]>;read:(url:string)=>Promise<SeenPage|null>;extract:(prompt:string)=>Promise<unknown>;now?:Date;buyerRoles?:string[]}
+export interface BuyerVerificationDeps {search:(queries:string[])=>Promise<SeenPage[]>;read:(url:string)=>Promise<SeenPage|null>;extract:(prompt:string)=>Promise<unknown>;now?:Date;buyerRoles?:string[];onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>}
 export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string,offer:string|null,deps:BuyerVerificationDeps):Promise<CheckedLead[]>{
  const out=[...leads];let next=0;let fatal:unknown=null;let repairs=0
  await Promise.all(Array.from({length:Math.min(1,leads.length)},async()=>{
@@ -84,15 +85,15 @@ export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string
     const prompt=makePrompt(opened,hits)
     let answer=await deps.extract(prompt)
     out[i]=await verifyBuyerEvidence(out[i],pages,answer,deps.now)
-    const needsContactRepair=!out[i].person||(!out[i].email&&!out[i].linkedin_url)
+    const needsContactRepair=!out[i].person||!out[i].email
     if(needsContactRepair||(repairs<6&&!out[i].date_on_page)){
       if(!needsContactRepair)repairs++
       const hotQueries=hotSignalQueries(lead.company,location,deps.now)
-      const contactQueries=[`"${lead.company}" ${JSON.stringify(deps.buyerRoles?.[0]??'Office Manager')} work email`,`"${lead.company}" ${out[i].person?JSON.stringify(out[i].person):'staff directory'} email`,`"${lead.company}" team contact email`]
-      const moreHits=await deps.search(needsContactRepair?[...contactQueries,...hotQueries.slice(0,2)]:hotQueries).catch(()=>[])
+      const contactQueries=buyerContactQueries(lead.company,out[i].domain??null,out[i].person??null,deps.buyerRoles??[])
+      const moreHits=await deps.search(needsContactRepair?contactQueries:hotQueries).catch(()=>[])
       const domain=out[i].domain?.replace(/^www\./,'')
       const nav=opened.filter(p=>{try{return new URL(p.url).hostname.replace(/^www\./,'')===domain}catch{return false}}).flatMap(p=>p.navigation_links??[]).filter(url=>{try{const u=new URL(url);return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&u.hostname.replace(/^www\./,'')===domain}catch{return false}})
-      const needsContact=!out[i].person||(!out[i].email&&!out[i].linkedin_url)
+      const needsContact=!out[i].person||!out[i].email
       const rank=(url:string)=>needsContact?(/staff|team|people/i.test(url)?3:/leadership|director/i.test(url)?2:/contact/i.test(url)?1:0):(/news|press|blog|career|jobs|vacanc/i.test(url)?2:/events|project|portfolio/i.test(url)?1:0)
       nav.sort((a,b)=>rank(b)-rank(a))
       const own=domain?['/about','/about-us','/team','/contact'].map(path=>'https://'+domain+path):[]
@@ -124,6 +125,7 @@ export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string
     console.error(JSON.stringify({type:'buyer_verification_unavailable',code:/^[a-z_]{1,60}$/.test(code)?code:'verification_failed'}))
     out[i]={...out[i],proof_check:code==='scan_spend_cap'?'spend_cap':'unavailable'}
    }
+   if (!fatal) { try { await deps.onLeadVerified?.(out[i]) } catch(error) { fatal=error } }
   }
  }))
  if(fatal)throw fatal

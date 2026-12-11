@@ -1,0 +1,37 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { verifyDiscoveredBuyers } from '../lib/search/hermes-verify.ts'
+import type { CheckedLead } from '../lib/discover/check.ts'
+const url='https://buyer.example/about'
+const profile={url:'https://www.linkedin.com/in/dana-ruiz',title:'Dana Ruiz - Office Manager - Buyer Offices',text:null,page_age:null}
+const quote='Runs weekly catered breakfasts for forty office staff.'
+const page={url,title:'Buyer Offices team',text:'Buyer Offices. Dana Ruiz, Office Manager. '+quote,page_age:null}
+const buyer={company:'Buyer Offices',domain:'buyer.example',person:'Dana Ruiz',title:'Office Manager',person_source_url:url,email:null,email_source_url:null,linkedin_url:null,signal:quote,why:quote,evidence_url:url,evidence_quote:quote,confidence:'medium',proof:'confirmed',proof_read_by:'dazl',signal_seen:true,quote_on_page:true,claim_lacks:[],date:null,date_source:null,date_on_page:false} as unknown as CheckedLead
+const answer={company:'Buyer Offices',domain:'buyer.example',person:'Dana Ruiz',title:'Office Manager',person_source_url:url,email:null,email_source_url:null,evidence_url:url,evidence_quote:quote,signal:quote,why:quote,date:null}
+test('LinkedIn does not stop research for the work email required by READY',async()=>{
+ const queries:string[]=[]
+ await verifyDiscoveredBuyers([buyer],'Oakville','Office catering',{
+  search:async qs=>{queries.push(...qs);return [profile]},read:async u=>u===url?page:null,extract:async()=>answer
+ })
+ assert.ok(queries.some(q=>/work email|staff directory.*email/i.test(q)),'a named LinkedIn contact still needs work-email research')
+})
+test('the first verified buyer is published before the next buyer finishes',async()=>{
+ let published!:()=>void;const firstPublished=new Promise<void>(r=>{published=r})
+ let release!:()=>void;const blocked=new Promise<void>(r=>{release=r})
+ const progress:CheckedLead[]=[];let finished=false
+ const pipeline=verifyDiscoveredBuyers([buyer,{...buyer,evidence_url:'https://second.example/about'}],'Oakville','Office catering',{
+  search:async()=>[],read:async u=>{if(u==='https://second.example/about'){await blocked;return null}return u===url?page:null},extract:async()=>answer,
+  onLeadVerified:async l=>{progress.push(l);published()}
+ }).then(()=>{finished=true})
+ await firstPublished
+ assert.equal(progress.length,1);assert.equal(finished,false)
+ release();await pipeline
+})
+test('a failed incremental save stops later publications instead of silently losing results',async()=>{
+ let saved=0
+ await assert.rejects(verifyDiscoveredBuyers([buyer,buyer],'Oakville','Office catering',{
+  search:async()=>[],read:async u=>u===url?page:null,extract:async()=>answer,
+  onLeadVerified:async()=>{saved++;throw new Error('ownership_lost')}
+ }),/ownership_lost/)
+ assert.equal(saved,1)
+})

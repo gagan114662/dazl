@@ -5,7 +5,7 @@ import { discoverStatesFromRows } from '../lib/discover/state-db.ts'
 
 const buyer = { source_kind:'discover', name:'Dana Ruiz', company_domain:'buyer.example', fit:4, intent:3,
  signal:'Runs weekly catered breakfasts for its forty office employees.', why:'Runs weekly catered breakfasts for its forty office employees.',
- event_date:null, date_status:'undated', review_reason:null, enrichments:[
+ event_date:null, date_status:'undated', review_reason:null as string|null, enrichments:[
  {connector:'discover',kind:'person',value:'Dana Ruiz, Office Manager',source_url:'https://buyer.example/team'},
  {connector:'discover',kind:'email',value:'dana.ruiz@buyer.example',label:card.PAGE_PROVEN_EMAIL_LABEL,source_url:'https://buyer.example/team'}] }
 test('undated real buyer with named verified work email and specific reason is READY',()=>{
@@ -45,4 +45,15 @@ test('an unverified address does not become READY',()=>{
 test('date-only review state does not block READY, but unverified buyer proof still does',()=>{
  assert.equal(card.discoverState({...buyer,review_reason:'event_timing_unconfirmed'}),'ready_email')
  assert.notEqual(card.discoverState({...buyer,review_reason:'source_review_required'}),'ready_email')
+})
+test('verified named LinkedIn buyers are contactable, without inventing a verified work email',()=>{
+ const channel=(card as unknown as {discoverContactChannel:(lead:typeof buyer & {review_reason?:string|null})=>'email'|'linkedin'|null}).discoverContactChannel
+ assert.equal(typeof channel,'function')
+ const linked={...buyer,enrichments:[buyer.enrichments[0],{connector:'discover',kind:'linkedin',value:'https://linkedin.com/in/dana-ruiz',source_url:'https://buyer.example/team'}]}
+ assert.equal(channel(linked),'linkedin')
+ assert.notEqual(card.discoverState(linked),'ready_email')
+ assert.equal(channel(buyer),'email')
+ assert.equal(channel({...linked,review_reason:'competitor'}),null)
+ assert.equal(channel({...linked,review_reason:'source_review_required'}),null)
+ assert.equal(channel({...linked,enrichments:[]}),null)
 })
