@@ -67,6 +67,8 @@ async def fetch_source(client, source, query, upstream):
     if source=='searxng':
         import json
         result=json.loads(data)
+        failed={row[0] for row in result.get('unresponsive_engines',[]) if isinstance(row,list) and row and isinstance(row[0],str)}
+        if not result.get('results') and {'brave','yahoo'}.issubset(failed): raise ValueError('source_unavailable')
         return [{'title':r.get('title',''),'url':r.get('url',''),'snippet':r.get('content','')} for r in result.get('results',[])[:12]]
     if source=='bing-rss':
         root=ET.fromstring(data)

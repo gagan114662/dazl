@@ -70,3 +70,20 @@ class SplitFeedFallback(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(got['all_unavailable'])
 
 if __name__ == '__main__': unittest.main()
+
+class ExhaustedEngines(unittest.IsolatedAsyncioTestCase):
+    async def test_http_success_with_all_engines_failed_is_not_valid_empty(self):
+        import json
+        from free_buyer_sources import fetch_source
+        class Response:
+            status=200
+            @property
+            def content(self): return self
+            async def __aenter__(self): return self
+            async def __aexit__(self,*args): pass
+            async def iter_chunked(self,size): yield json.dumps({'results':[], 'unresponsive_engines':[['brave','timeout'],['yahoo','timeout']]}).encode()
+        class Client:
+            def get(self,*args,**kwargs): return Response()
+        with self.assertRaisesRegex(ValueError,'source_unavailable'):
+            await fetch_source(Client(),'searxng','fixture hotels','http://fixture.invalid')
+

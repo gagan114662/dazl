@@ -113,3 +113,20 @@ test('a documented candidate envelope retains supported buyers without trusting 
     assert.equal(calls,2,'normalization never retries a paid call')
   } finally {globalThis.fetch=realFetch}
 })
+
+test('unreadable paid buyer response keeps independent real search results, unverified, without retrying', async()=>{
+ const real=globalThis.fetch;let calls=0
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,evidence.slice(0,2)])))
+  calls++;return Response.json({response:calls===1?JSON.stringify({seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['hotel buyers Oakville']}):'unreadable model output'})
+ }
+ try {
+  const got=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Wholesale bread'},{apiKey:'fixture'}))
+  assert.equal(got.stop,'end_turn');assert.equal(got.leads.length,2)
+  assert.ok(got.leads.every(l=>l.proof==='unseen'&&!l.email&&!l.person&&l.signal.includes('not a confirmed buyer')))
+  assert.equal(calls,2,'no paid model retry or seller-category fallback');assert.equal(got.pages.length,2)
+ } finally {globalThis.fetch=real}
+})
+
