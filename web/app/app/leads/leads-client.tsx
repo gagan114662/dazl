@@ -7,10 +7,10 @@ import type { CompanyFirstResultCounts } from '@/lib/scan/company-first-results'
 import { CrmPush } from './crm-push'
 import { FieldSource, PublishedEmailProvenance, ResearchPublishedEmail, WebsiteProvenance } from './field-provenance'
 import { windowNotice } from '@/lib/scan/window-notice'
-import { KEY_UNREADABLE_COPY } from '@/lib/error-copy'
 import { proNote } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
 import FailedSearch from './failed-search'
+import LeadFacts from './lead-facts'
 import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notice'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -35,7 +35,7 @@ import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
 import { recoveryNote } from '@/lib/lead-state'
 import { coreSources, usableLabels, enrichmentLabels, type KeyState, type ServerSources } from '@/lib/scan/source-availability'
 import { barCopy, scanCounts } from '@/lib/outreach/scan-drafts'
-import { publishedEmail, publishedContact, displayedEmailSource, emailsInText, contactSearchNote, domainBasisNote, domainBasisText } from '@/lib/outreach/published-email'
+import { publishedEmail, publishedContact, displayedEmailSource, emailsInText, contactSearchNote, domainBasisNote } from '@/lib/outreach/published-email'
 import { domainUnresolvedText } from '@/lib/connectors/domain-unresolved'
 import { domainReviewFor } from '@/lib/outreach/domain-review-view'
 import SourceReview from './source-review'
@@ -71,7 +71,6 @@ import SourceProgressList from './source-progress'
 import type { SourceProgress } from '@/lib/scan/progress'
 import { lastActivityNote } from '@/lib/scan/progress'
 import { statedOffer } from '@/lib/scan/play-offer-text'
-import { fpTypeLabel } from '@/lib/signals/first-party-labels'
 import { runNewLabel } from '@/lib/run-new-label'
 import { trackClient } from '@/lib/analytics/track-client'
 
@@ -162,18 +161,6 @@ function reviewLabel(reason: string | null | undefined, sourceKind?: string | nu
     if (sourceKind !== 'manual_source') return "dazl couldn't confirm the signal on the source page. Review the evidence before using this lead."
   }
   return reason && Object.hasOwn(REVIEW, reason) ? REVIEW[reason] : undefined
-}
-
-// Enrichment labels join example titles with '; ' - older rows can repeat one
-// title per posting. Show each distinct title once; the count stays untouched.
-function dedupeLabel(label: string): string {
-  const seen = new Set<string>()
-  return label.split('; ').map(t => t.trim()).filter(t => {
-    const k = t.toLowerCase()
-    if (!t || seen.has(k)) return false
-    seen.add(k)
-    return true
-  }).join('; ')
 }
 
 type ZeroResultScan = {
@@ -286,13 +273,13 @@ export default function LeadsClient() {
   // Provider failures during THIS scan (rejected/rate-limited key etc.). null = audit store unreadable: not recorded, never read as 'no issues'.
   const [providerIssues, setProviderIssues] = useState<ProviderIssue[] | null>(null)
   const [providerIssuesUnknown, setProviderIssuesUnknown] = useState(false) // API said null: record unreadable - not an all-clear
-  const [jobError, setJobError] = useState('')
+  const [, setJobError] = useState('')
   const [, setFailedOwnCopy] = useState<string | null>(null) // #1157: a failed job's own outcome words when they name a source that failed (lib/scan/scan-outcome.ts outcomeOwnCopy)
   const [failedRefusal, setFailedRefusal] = useState<ScanOutcome['refusal'] | null>(null) // dazl-qa#48: a refusal that used nothing, and what the person can do about it
   const [doneNote, setDoneNotice] = useState<DoneNotice | null>(null) // what a finished scan says above its leads: a free scan's spending stop, or a result that is partial and why (lib/scan/done-notice.ts)
   const [enrichInterrupted, setEnrichInterrupted] = useState(false) // enrichment started but never ended (crash/restart): contacts and fit may be incomplete
-  const [emptyReason, setEmptyReason] = useState<string | null>(null) // why a scan that read pages still extracted nothing (counts only)
-  const [stopRefusalReason, setStopRefusalReason] = useState<string | null>(null) // the recorded stop provenance; null = no reason kept (legacy), so budget words stay neutral
+  const [, setEmptyReason] = useState<string | null>(null) // why a scan that read pages still extracted nothing (counts only)
+  const [, setStopRefusalReason] = useState<string | null>(null) // the recorded stop provenance; null = no reason kept (legacy), so budget words stay neutral
   const [statusError, setStatusError] = useState<'not_found' | 'unavailable' | null>(null)
   const statusFails = useRef(0)
   // Polling resumes a pending scan (a retry or a job reaped after a restart is only picked up by the status poll), so an adopted job is polled normally. ?passive=1 on the URL is the explicit no-kick QA mode: it never starts the runner, but a stale job may still be reaped to pending (not read-only).
@@ -1034,10 +1021,10 @@ export default function LeadsClient() {
             : <>No per-lead cost to show: {perLead.unavailable}.{perLead.model_usd !== null ? ` The model cost ($${perLead.model_usd < 0.01 ? perLead.model_usd.toFixed(4) : perLead.model_usd.toFixed(2)}) is still shown above.` : ''}</>}
         </p>
       )}
-      {providerIssuesUnknown && (status === 'done' || status === 'failed') && (
+      {providerIssuesUnknown && status === 'done' && (
         <p className="text-xs text-[var(--ink-2)] mb-3" data-testid="scan-provider-issues-unknown">Provider failures can&apos;t be shown for this scan: the record of provider calls isn&apos;t available. This is not an all-clear.</p>
       )}
-      {providerIssues && providerIssues.length > 0 && (
+      {providerIssues && providerIssues.length > 0 && status === 'done' && (
         <div className="text-xs mb-3 rounded border border-[#e8b04a] bg-[#fff8e6] text-[#8a5a00] px-3 py-2" data-testid="scan-provider-issues" role="status">
           {providerIssues.map((i, k) => <p key={`${i.connector}:${i.status}:${k}`}>{providerIssueText(i)}</p>)}
         </div>
@@ -1313,31 +1300,8 @@ export default function LeadsClient() {
               )
             })()}
             <WarmPath leadId={l.id} company={l.company} signal={l.signal} />
-            {l.enrichments && l.enrichments.some(e => e.kind !== 'contact' && e.kind !== 'person' && e.kind !== 'domain_review') && (
-              <div className="text-xs mt-1 space-y-0.5">
-                {l.enrichments.filter(e => e.kind !== 'contact' && e.kind !== 'person' && e.kind !== 'domain_review' && e.kind !== 'domain_check' && e.kind !== 'timing_proof' && e.kind !== 'tech_scan' && e.kind !== 'condition_unconfirmed' && e.kind !== 'condition_contradicted').map(e => (
-                  e.kind === 'domain_unresolved' ? <div key={e.kind + e.value} className="text-gray-500">No company website confirmed: {domainUnresolvedText(e.label)}.</div> :
-                  <div key={e.kind + e.value} className="text-gray-400">
-                    {e.kind === 'hiring' && <div className="text-[#555]">{e.label?.startsWith('Requested role:') ? `Hiring for ${(e.value.includes(' - posted ') ? e.value.slice(0, e.value.lastIndexOf(' - posted ')) : e.value).replace(/^Open role on its careers page: /, '')}. This may relate to your offer; buying need isn't verified.` : 'Hiring activity only. A requested-role match and buying need are not verified.'}</div>}
-                    <span className="text-[#111]">{e.kind === 'domain' ? e.value.split('|')[0] : e.connector === 'first_party' ? fpTypeLabel(e.value) : e.value}</span>{e.kind === 'domain' ? ` (${domainBasisText(e)})` : e.label && !e.label.startsWith('contact-context-v1:') ? ` (${dedupeLabel(e.label)})` : ''} <span className="text-gray-500">{e.kind === 'tech' ? 'seen on the company website' : e.kind === 'tech_change' ? 'a change between dated checks of the same company web page' : e.connector === 'sitecrawl' ? 'from a company website page' : e.connector === 'hunter' ? 'via Hunter (earlier)' : e.connector === 'first_party' ? `${fpTypeLabel(e.value)} recorded by your own site, consent recorded (account-level unless submitted by the person)` : e.connector === 'scan:targeting' ? 'a condition from your request, checked only on this lead\'s verified sources (unknown is not false)' : `via ${e.connector}`}{e.confidence !== null && !e.connector.startsWith('signals:') ? `, ${e.confidence}% confidence` : ''}{e.entity_status === 'unconfirmed' ? ' - entity unconfirmed (name match only), check the source before relying on this' : e.entity_status === 'heuristic' ? ' - entity matched by name only (heuristic, not independently confirmed)' : ''}, {e.kind === 'hiring' && !e.value.includes(' - posted ') && !e.value.includes('sales/GTM role') ? `checked ${e.source_date}; original posting date unknown` : e.kind === 'hiring' ? `posting date ${e.source_date}` : e.kind === 'hiring-role' ? (e.value.includes(' - posted ') ? `posting date ${e.source_date}` : `checked ${e.source_date}; ${/older than the last/.test(e.label ?? '') ? 'posting date outside the window, not stored' : 'posting date unknown'}`) : e.connector === 'scan:targeting' ? (/, evidence dated \d{4}-\d{2}-\d{2}$/.test(e.value) ? 'dated by its own source' : /, no evidence date$/.test(e.value) ? `checked ${e.source_date}` : `recorded ${e.source_date} (an older check: evidence date not stated)`) : `seen ${e.source_date}`}</span>{' '}
-                    <a className="underline text-[#111]" href={e.source_url} target="_blank" rel="noopener noreferrer nofollow">source</a>
-                  </div>
-                ))}
-              </div>
-            )}
-            {l.priority && (l.priority.graded || l.priority.evidence_score > 0) && (
-              <div className="text-xs mt-1 space-y-0.5">
-                <div className="text-gray-500 uppercase tracking-wide text-[10px]">Why this company, why now</div>
-                {l.priority.graded ? (
-                  <div className="text-gray-400">ICP grade {l.priority.fit} + {l.priority.intent} + {l.priority.action} = {(l.priority.fit ?? 0) + (l.priority.intent ?? 0) + (l.priority.action ?? 0)}/15, evidence <span className="text-[#111]">+{l.priority.evidence_score}</span></div>
-                ) : (
-                  <div className="text-gray-400">Not ICP-graded - evidence +{l.priority.evidence_score}, but fit is unverified</div>
-                )}
-                {l.priority.reasons.map((r, i) => <div key={`r${i}`} className="text-gray-400">+ {r}</div>)}
-                {l.priority.uncounted.map((u, i) => <div key={`u${i}`} className="text-gray-500">not scored: {u}</div>)}
-                <div className="text-gray-500">Leads rank by ICP fit first, then evidence - more evidence never outranks a better fit. Heuristic, not a prediction: same type + source-stated date grouped as one event; source independence not verified (syndication possible).</div>
-              </div>
-            )}
+            {l.enrichments && <LeadFacts facts={l.enrichments} />}
+            {l.priority && <p className="text-xs mt-2 text-[var(--ink-2)]">{l.priority.graded && l.priority.fit != null ? `Match score: ${l.priority.fit} out of 5.` : 'Match not checked yet.'}</p>}
             {l.lookalike && (
               <div className="text-xs mt-1 text-gray-400">
                 {l.lookalike.state === 'scored'
