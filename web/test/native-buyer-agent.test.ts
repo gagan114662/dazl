@@ -74,7 +74,7 @@ test('when the buyers are people, public request boards are searched first and e
   const b=JSON.parse(String(init?.body))
   if(u.hostname==='search.fixture.test'){searched.push(...b.queries);return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[{url:board,title:'Housekeeping jobs in Oakville',snippet:'Families looking for housekeepers.'}]])))}
   kinds.push(b.response_kind)
-  if(b.response_kind==='buyer_plan')return Response.json({text:JSON.stringify({seller_category:'house cleaning',buyer_types:['households'],buyer_contacts:['homeowner'],location:'Oakville',search_queries:['homes Oakville'],buyer_kind:'individuals',request_queries:['looking for house cleaner Oakville','housekeeper wanted Oakville']})})
+  if(b.response_kind==='buyer_plan')return Response.json({text:JSON.stringify({seller_category:'house cleaning',buyer_types:[],buyer_contacts:[],location:'Oakville',search_queries:[],buyer_kind:'individuals',request_queries:['looking for house cleaner Oakville','housekeeper wanted Oakville']})})
   if(b.response_kind==='buyer_requests')return Response.json({text:JSON.stringify({posts:[{poster:'Carolina B.',quote,post_url:null,date_printed:'December 3, 2026',role:'person_requesting',reply_contact:null},{poster:'Sparkle Pros',quote:'We offer residential cleaning across Oakville.',post_url:null,date_printed:null,role:'seller_advertising',reply_contact:null}]})})
   throw new Error('unexpected model call '+b.response_kind)
  }

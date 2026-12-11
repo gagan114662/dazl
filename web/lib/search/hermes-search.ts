@@ -118,7 +118,9 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   const p = value as Record<string, unknown>
   const plan = { seller_category: typeof p.seller_category === 'string' ? p.seller_category.trim() : '', buyer_types: strings(p.buyer_types).slice(0, 10), buyer_contacts: strings(p.buyer_contacts), location: typeof p.location === 'string' ? p.location.trim() : '', search_queries: strings(p.search_queries).slice(0, 6), buyer_kind: (p.buyer_kind === 'individuals' || p.buyer_kind === 'both' ? p.buyer_kind : 'organisations') as BuyerPlan['buyer_kind'], request_queries: strings(p.request_queries).filter(q => q.length <= 300).slice(0, 6) }
   if (!plan.request_queries.length) plan.buyer_kind = 'organisations'
-  if (!plan.seller_category || !plan.buyer_types.length || !plan.search_queries.length || plan.search_queries.some(q => q.length > 500 || q.toLowerCase() === query.trim().toLowerCase())) throw new Error('buyer_intent_unresolved')
+  // People who buy for themselves are found through their own public requests: such a plan needs no organisation list.
+  const peopleOnly = plan.buyer_kind === 'individuals'
+  if (!plan.seller_category || (!peopleOnly && (!plan.buyer_types.length || !plan.search_queries.length)) || plan.search_queries.some(q => q.length > 500 || q.toLowerCase() === query.trim().toLowerCase())) throw new Error('buyer_intent_unresolved')
   if(country){
     if(countriesIn(plan.location).some(c=>c!==market?.country))throw new Error('buyer_market_mismatch')
     if(!plan.location.toLowerCase().includes(country.toLowerCase()))plan.location+=', '+country
