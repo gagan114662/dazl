@@ -1146,9 +1146,9 @@ export default function LeadsClient() {
       {jobId && (() => {
         const rows=undatedProofProspects([...researchLeads,...reviewSplit.review]).filter(l=>peopleSearchable(l.review_reason))
         return rows.length>0 ? <section className="card p-4 mb-4" data-testid="proof-undated-prospects">
-          <h2 className="font-semibold">{rows.length} named prospect{rows.length===1?'':'s'} — proof undated</h2>
+          <h2 className="font-semibold">{rows.length} research prospect{rows.length===1?'':'s'} — proof undated</h2>
           <p className="text-xs my-2">Kept as research, not counted as READY. We found no verified event day for this proof. No date has been invented; these prospects will not be emailed automatically.</p>
-          {rows.map(l=><div key={l.id} className="py-2 border-t"><strong>{l.company}</strong> — {l.name}<span className="ml-2 text-xs">Proof undated</span><ResearchPublishedEmail lead={l}/><a className="text-xs underline" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open proof</a></div>)}
+          {rows.map(l=><div key={l.id} className="py-2 border-t"><strong>{l.company}</strong> — {l.name || 'Contact not found'}<span className="ml-2 text-xs">Proof undated</span><ResearchPublishedEmail lead={l}/><a className="text-xs underline" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open proof</a></div>)}
         </section>:null
       })()}
       {jobId && visibleLeads.length > 0 && (() => {
