@@ -6,7 +6,7 @@ import type { DiscoveryRun } from '../discover/run.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
 
-const MODEL = 'claude-sonnet-4-5'
+const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
 const SEARCH = process.env.HERMES_SEARCH_URL || 'http://localhost:8001'
 export interface HermesSearchResult { title: string; url: string; snippet: string; date?: string }
@@ -50,7 +50,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     if (contract.completion_contract !== 'single-anthropic-v1' || contract.model !== MODEL || contract.max_tokens !== MAX_TOKENS || contract.tool_calls !== false || contract.retries !== 0) throw new Error('gateway_unbounded')
     dispatched = true
     const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: MODEL, max_tokens: MAX_TOKENS }), signal })
-    if (!response.ok) { hold?.rejected(response.status); throw new Error('model_request_failed') }
+    if (!response.ok) { hold?.rejected(response.status); throw Object.assign(new Error(response.status === 404 ? 'discovery_model_unavailable' : 'model_request_failed'), { status: response.status }) }
     const data = await response.json()
     const raw = data.usage
     const normalized = raw ? { input_tokens: raw.input_tokens ?? raw.prompt_tokens, output_tokens: raw.output_tokens ?? raw.completion_tokens, cache_creation_input_tokens: raw.cache_creation_input_tokens, cache_read_input_tokens: raw.cache_read_input_tokens } : undefined
@@ -87,7 +87,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   try {
     const plan = await planBuyers(input.query, input.offer ?? null, deps.signal, usage, Math.min(deps.maxUsd ?? 1, 1))
     const response = await fetch(`${(process.env.HERMES_SEARCH_URL || SEARCH).replace(/\/$/, '')}/search`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ queries: plan.search_queries }), signal: deps.signal })
-    if (!response.ok) throw new Error('buyer_search_failed')
+    if (!response.ok) throw new Error(response.status === 503 ? 'search_sources_unavailable' : 'buyer_search_failed')
     const data: HermesSearchResponse = await response.json()
     const byUrl = new Map<string, HermesSearchResult>()
     for (const q of plan.search_queries) {

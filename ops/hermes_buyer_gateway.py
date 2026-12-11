@@ -1,5 +1,5 @@
 """Bounded Dazl completion transport: one native Claude call, no agent or tools."""
-MODEL = 'claude-sonnet-4-5'
+MODEL = 'claude-sonnet-4-6'
 MAX_TOKENS = 4096
 CONTRACT = 'single-anthropic-v1'
 

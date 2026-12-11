@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
-const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-5', max_tokens: 4096, tool_calls: false, retries: 0 }
+const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0 }
 const { runHermesDiscovery } = await import(process.env.DAZL_TEST_HERMES_BASELINE || '../lib/search/hermes-search.ts') as typeof import('../lib/search/hermes-search.ts')
 const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')
 

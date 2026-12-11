@@ -18,7 +18,7 @@ class BoundedCompletion(unittest.TestCase):
             calls.append(('create', kw))
             if reply_error:
                 raise TimeoutError('fixture timeout')
-            return SimpleNamespace(model='claude-sonnet-4-5', content=[SimpleNamespace(type='text', text='[]')], usage=SimpleNamespace(model_dump=lambda: {'input_tokens': 100, 'output_tokens': 20}))
+            return SimpleNamespace(model='claude-sonnet-4-6', content=[SimpleNamespace(type='text', text='[]')], usage=SimpleNamespace(model_dump=lambda: {'input_tokens': 100, 'output_tokens': 20}))
         def build(*args, **kw):
             calls.append(('build', kw))
             return SimpleNamespace(messages=SimpleNamespace(create=create), close=lambda: None)
@@ -28,25 +28,25 @@ class BoundedCompletion(unittest.TestCase):
 
     def test_exactly_one_bounded_native_call_returns_real_receipt(self):
         calls, deps = self.fixture()
-        out = gateway.complete_once({'prompt': 'Fixture research only', 'max_tokens': 1024, 'model': 'claude-sonnet-4-5'}, **deps)
+        out = gateway.complete_once({'prompt': 'Fixture research only', 'max_tokens': 1024, 'model': 'claude-sonnet-4-6'}, **deps)
         sent = [kw for name, kw in calls if name == 'create']
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0]['max_tokens'], 1024)
         self.assertNotIn('tools', sent[0])
-        self.assertEqual(out.get('model'), 'claude-sonnet-4-5')
+        self.assertEqual(out.get('model'), 'claude-sonnet-4-6')
         self.assertEqual(out.get('usage'), {'input_tokens': 100, 'output_tokens': 20})
 
     def test_invalid_budget_or_extra_tool_input_never_resolves_or_dispatches(self):
         for extra in ({'max_tokens': 4097}, {'max_tokens': 0}, {'max_tokens': True}, {'tools': ['web_search']}, {'model': 'unpriced-model'}, {'prompt': 'x' * 32001}):
             calls, deps = self.fixture()
             with self.assertRaises(ValueError):
-                gateway.complete_once({'prompt': 'fixture', 'max_tokens': 1024, 'model': 'claude-sonnet-4-5', **extra}, **deps)
+                gateway.complete_once({'prompt': 'fixture', 'max_tokens': 1024, 'model': 'claude-sonnet-4-6', **extra}, **deps)
             self.assertEqual(calls, [])
 
     def test_uncertain_transport_is_never_retried(self):
         calls, deps = self.fixture(reply_error=True)
         with self.assertRaises(TimeoutError):
-            gateway.complete_once({'prompt': 'fixture', 'max_tokens': 1024, 'model': 'claude-sonnet-4-5'}, **deps)
+            gateway.complete_once({'prompt': 'fixture', 'max_tokens': 1024, 'model': 'claude-sonnet-4-6'}, **deps)
         self.assertEqual(len([x for x in calls if x[0] == 'create']), 1)
 
 class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):

@@ -1664,6 +1664,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     failureCause.set(job, e)
     // #2124: a SpendRefused is a pre-send refusal (a budget/limit/accounting stop) - report the honest refusal code, never source_error.
     if (e instanceof SpendRefused) { const code = refusalCode(e, ledger); ledger.report({ stop: { code, spend_refusal_reason: e.reason } }); finish(db, job, 'failed', code, null, null, ledger); return 'failed' }
+    if (e instanceof Error && ['search_sources_unavailable', 'discovery_model_unavailable'].includes(e.message)) {
+      ledger.record(source, 'error'); finish(db, job, 'failed', e.message, null, null, ledger); return 'failed'
+    }
     ledger.record(source, 'error')
     const status = (e as { status?: number })?.status
     // #2124: a request that reached the provider and then failed with no usable answer may have been billed: the hold above is
