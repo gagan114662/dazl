@@ -61,3 +61,13 @@ test('an unreadable-company save failure remains fatal, including unknown storag
  }),/disk_write_failed/)
  assert.equal(saved,1)
 })
+test('deep team records stay inside the verifier model input limit',async()=>{
+ let maxBytes=0
+ const pages=Array.from({length:6},(_,i)=>({...page,url:i?'https://buyer.example/team/'+i:url,text:page.text.repeat(150),structured_contacts:Array.from({length:100},()=>({name:'Dana Ruiz',role:'Office Manager',email:'dana.ruiz@buyer.example',employer:'Buyer Offices'}))}))
+ await verifyDiscoveredBuyers([buyer],'Oakville','Office catering',{
+  search:async()=>pages.slice(1),read:async u=>pages.find(p=>p.url===u)??null,
+  extract:async prompt=>{maxBytes=Math.max(maxBytes,Buffer.byteLength(prompt,'utf8'));return answer}
+ })
+ assert.ok(maxBytes>0)
+ assert.ok(maxBytes<=31000,'team records must not exceed the 32000-byte analysis contract')
+})
