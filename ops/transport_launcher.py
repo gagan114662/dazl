@@ -6,11 +6,12 @@ import sys
 from aiohttp import web, ClientSession, ClientTimeout
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from free_buyer_sources import search_queries, fetch_source
+from free_buyer_sources import search_queries, fetch_source, SearchState
 
 
 def search_app(upstream='http://127.0.0.1:48902'):
     semaphore = asyncio.Semaphore(3)
+    state = SearchState()
     async def search(request):
         try:
             data = await request.json()
@@ -21,7 +22,7 @@ def search_app(upstream='http://127.0.0.1:48902'):
             return web.json_response({'error': 'invalid_queries'}, status=400)
         async with semaphore:
             async with ClientSession(timeout=ClientTimeout(total=12)) as client:
-                outcome = await search_queries(queries, lambda source, query: fetch_source(client, source, query, upstream))
+                outcome = await search_queries(queries, lambda source, query: fetch_source(client, source, query, upstream), state)
         if outcome['all_unavailable']:
             return web.json_response({'error': 'search_sources_unavailable', 'message': 'All search sources are temporarily unavailable. No leads were saved. Try again later.'}, status=503)
         return web.json_response({**outcome['results'], '_sources': outcome['sources']})

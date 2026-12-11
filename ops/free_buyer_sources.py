@@ -5,7 +5,7 @@ import re
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, parse_qs
-SOURCES = ('searxng', 'bing-rss', 'duckduckgo')
+SOURCES = ('searxng', 'searxng-google-cse', 'duckduckgo', 'bing-rss')
 
 
 def clean(rows):
@@ -21,20 +21,79 @@ def clean(rows):
     return out
 
 
-async def search_queries(queries, fetcher):
+class SearchState:
+    """Shared between requests: remembers answers and leaves a refusing source alone for a while."""
+    TTL = 1800.0
+    BACKOFF = 60.0
+    BACKOFF_MAX = 900.0
+    MAX_ENTRIES = 2000
+
+    def __init__(self, clock=None, parallel=3):
+        import time
+        self.clock = clock or time.monotonic
+        self.cache = {}
+        self.cooling = {}
+        self.failures = {}
+        self.gate = asyncio.Semaphore(parallel)
+
+    @staticmethod
+    def key(query):
+        return ' '.join(str(query).lower().split())
+
+    def cached(self, query):
+        hit = self.cache.get(self.key(query))
+        if not hit: return None
+        if hit[0] <= self.clock():
+            self.cache.pop(self.key(query), None); return None
+        return hit[1]
+
+    def remember(self, query, rows):
+        if len(self.cache) >= self.MAX_ENTRIES:
+            now = self.clock()
+            for k in [k for k, v in self.cache.items() if v[0] <= now]: self.cache.pop(k, None)
+            if len(self.cache) >= self.MAX_ENTRIES: self.cache.pop(next(iter(self.cache)))
+        self.cache[self.key(query)] = (self.clock() + self.TTL, rows)
+
+    def resting(self, source):
+        return self.cooling.get(source, 0.0) > self.clock()
+
+    def refused(self, source):
+        n = self.failures.get(source, 0) + 1
+        self.failures[source] = n
+        self.cooling[source] = self.clock() + min(self.BACKOFF * (2 ** (n - 1)), self.BACKOFF_MAX)
+
+    def answered(self, source):
+        self.failures.pop(source, None); self.cooling.pop(source, None)
+
+
+async def search_queries(queries, fetcher, state=None):
+    state = state or SearchState()
     async def one(query):
+        hit = state.cached(query)
+        if hit is not None: return hit, 'cache', False
         answered = False
         for source in SOURCES:
+            if state.resting(source): continue
             try:
-                rows = await fetcher(source, query)
+                async with state.gate:
+                    rows = await fetcher(source, query)
                 if not isinstance(rows, list): raise ValueError('invalid_source_response')
                 answered = True
+                state.answered(source)
                 valid = clean(rows)
-                if valid: return query, valid, source, False
-            except Exception:
+                if valid:
+                    state.remember(query, valid)
+                    return valid, source, False
+            except Exception as error:
+                # Only a refusal (429/denied) or a dead connection rests the source; one slow or odd query does not.
+                refusal = str(error) == 'source_unavailable' or (isinstance(error, OSError) and not isinstance(error, TimeoutError))
+                if refusal: state.refused(source)
                 continue
-        return query, [], None, not answered
-    rows = await asyncio.gather(*(one(q) for q in queries))
+        return [], None, not answered
+    unique = {}
+    for q in queries: unique.setdefault(state.key(q), q)
+    done = dict(zip(unique, await asyncio.gather(*(one(q) for q in unique.values()))))
+    rows = [(q, *done[state.key(q)]) for q in queries]
     return {'results': {q:r for q,r,_,_ in rows}, 'sources': {q:s for q,_,s,_ in rows}, 'all_unavailable': bool(rows) and all(failed for _,_,_,failed in rows)}
 
 
@@ -55,7 +114,8 @@ class ResultLinks(HTMLParser):
 
 
 async def fetch_source(client, source, query, upstream):
-    if source=='searxng': url=upstream+'/search';params={'q':query,'format':'json','engines':'brave,yahoo'}
+    engines={'searxng':('brave','yahoo'),'searxng-google-cse':('google cse',)}.get(source)
+    if engines: url=upstream+'/search';params={'q':query,'format':'json','engines':','.join(engines)}
     elif source=='bing-rss': url='https://www.bing.com/search';params={'q':query,'format':'rss'}
     else: url='https://html.duckduckgo.com/html/';params={'q':query}
     async with client.get(url, params=params) as response:
@@ -64,11 +124,11 @@ async def fetch_source(client, source, query, upstream):
         async for chunk in response.content.iter_chunked(65536):
             data.extend(chunk)
             if len(data)>1048576: raise ValueError('source_response_too_large')
-    if source=='searxng':
+    if engines:
         import json
         result=json.loads(data)
         failed={row[0] for row in result.get('unresponsive_engines',[]) if isinstance(row,list) and row and isinstance(row[0],str)}
-        if not result.get('results') and {'brave','yahoo'}.issubset(failed): raise ValueError('source_unavailable')
+        if not result.get('results') and set(engines).issubset(failed): raise ValueError('source_unavailable')
         return [{'title':r.get('title',''),'url':r.get('url',''),'snippet':r.get('content','')} for r in result.get('results',[])[:12]]
     if source=='bing-rss':
         root=ET.fromstring(data)

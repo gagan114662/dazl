@@ -116,3 +116,18 @@ test('an own-name email on the company site with no printed role finishes as con
  assert.equal(result.person,'Dana Ruiz');assert.equal(result.title,null);assert.equal(result.email,'dana.ruiz@buyer.example')
  assert.equal(result.contact_research?.reason,'own_name_email_role_unconfirmed')
 })
+
+test('a company gets three searches of at most two queries each; the next one is refused and it must read or finish',async()=>{
+ const sent:string[][]=[];let turns=0,told=''
+ const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+  search:async q=>{sent.push(q);return []},read:async u=>u===url?page:null,mx:async()=>true,
+  ask:async prompt=>{
+   turns++
+   if(turns<=4)return {action:'search',queries:['q'+turns+'a','q'+turns+'b','q'+turns+'c']}
+   told=prompt;return {action:'finish',record}
+  },publish:()=>{}
+ })
+ assert.deepEqual(sent,[['q1a','q1b'],['q2a','q2b'],['q3a','q3b']],'three searches, two queries each, reach the search service')
+ assert.match(told,/search limit/i,'the agent is told why the fourth search did not run')
+ assert.equal(result.email,record.email,'the limit never costs a contact the pages already support')
+})

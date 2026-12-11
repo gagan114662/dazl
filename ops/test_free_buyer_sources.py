@@ -10,7 +10,7 @@ class FreeSourceFallback(unittest.IsolatedAsyncioTestCase):
             return [{'title': 'Fixture Offices', 'url': 'https://offices.example/catering', 'snippet': 'Office catering needs'}]
         got = await search_queries(['office catering Toronto'], fetch)
         self.assertEqual(len(got['results'].get('office catering Toronto', [])), 1)
-        self.assertEqual(calls, ['searxng', 'bing-rss'])
+        self.assertEqual(calls, ['searxng', 'searxng-google-cse'], 'the keyless Google engine is the first fallback; the unlocalised Bing feed is last')
         self.assertFalse(got['all_unavailable'])
 
     async def test_one_failed_query_cannot_discard_a_successful_sibling(self):
@@ -87,3 +87,72 @@ class ExhaustedEngines(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError,'source_unavailable'):
             await fetch_source(Client(),'searxng','fixture hotels','http://fixture.invalid')
 
+
+class SearchVolume(unittest.IsolatedAsyncioTestCase):
+    async def test_a_repeated_query_is_answered_from_the_cache_without_another_request(self):
+        from free_buyer_sources import SearchState
+        calls = []
+        async def fetch(source, query):
+            calls.append((source, query))
+            return [{'title': 'Fixture Offices', 'url': 'https://offices.example/', 'snippet': 'Offices'}]
+        state = SearchState(clock=lambda: 100.0)
+        first = await search_queries(['offices Oakville'], fetch, state)
+        again = await search_queries(['offices Oakville', '  Offices   OAKVILLE '], fetch, state)
+        self.assertEqual(calls, [('searxng', 'offices Oakville')])
+        self.assertEqual(again['results']['offices Oakville'], first['results']['offices Oakville'])
+        self.assertEqual(len(again['results']['  Offices   OAKVILLE ']), 1)
+        self.assertEqual(again['sources']['offices Oakville'], 'cache')
+
+    async def test_cache_entries_expire_and_empty_answers_are_not_cached(self):
+        from free_buyer_sources import SearchState
+        now = [0.0]; calls = []
+        async def fetch(source, query):
+            calls.append(source)
+            return [] if query == 'nothing' else [{'title': 'A', 'url': 'https://a.example/', 'snippet': 'a'}]
+        state = SearchState(clock=lambda: now[0])
+        await search_queries(['q'], fetch, state); now[0] = 1801.0; await search_queries(['q'], fetch, state)
+        self.assertEqual(calls.count('searxng'), 2)
+        before = len(calls); await search_queries(['nothing'], fetch, state); await search_queries(['nothing'], fetch, state)
+        self.assertGreater(len(calls) - before, 4, 'an empty answer is asked again, not remembered')
+
+    async def test_a_refused_source_is_left_alone_with_growing_backoff_then_tried_again(self):
+        from free_buyer_sources import SearchState
+        now = [0.0]; calls = []
+        async def fetch(source, query):
+            calls.append(source)
+            if source == 'searxng': raise ValueError('source_unavailable')
+            return [{'title': 'A', 'url': 'https://a.example/' + query, 'snippet': 'a'}]
+        state = SearchState(clock=lambda: now[0])
+        await search_queries(['q1'], fetch, state)
+        await search_queries(['q2'], fetch, state)
+        self.assertEqual(calls.count('searxng'), 1, 'a source that just refused is not asked again straight away')
+        now[0] = 61.0; await search_queries(['q3'], fetch, state)
+        self.assertEqual(calls.count('searxng'), 2)
+        now[0] = 61.0 + 61.0; await search_queries(['q4'], fetch, state)
+        self.assertEqual(calls.count('searxng'), 2, 'the second refusal doubles the wait')
+        now[0] = 61.0 + 121.0; await search_queries(['q5'], fetch, state)
+        self.assertEqual(calls.count('searxng'), 3)
+
+    async def test_every_source_cooling_down_reports_unavailable_not_an_empty_search(self):
+        from free_buyer_sources import SearchState
+        async def fetch(source, query): raise ConnectionError('offline fixture')
+        state = SearchState(clock=lambda: 0.0)
+        await search_queries(['q1'], fetch, state)
+        self.assertTrue((await search_queries(['q2'], fetch, state))['all_unavailable'])
+
+    async def test_the_keyless_google_engine_is_requested_by_name(self):
+        from free_buyer_sources import fetch_source
+        seen = {}
+        class Response:
+            status = 200
+            @property
+            def content(self): return self
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+            async def iter_chunked(self, size): yield b'{"results":[{"title":"A","url":"https://a.example/","content":"a"}]}'
+        class Client:
+            def get(self, url, **kwargs):
+                seen.update(kwargs['params']); return Response()
+        rows = await fetch_source(Client(), 'searxng-google-cse', 'fixture', 'http://fixture.invalid')
+        self.assertEqual(seen.get('engines'), 'google cse'); self.assertEqual(len(rows), 1)
+        self.assertNotIn('key', ' '.join(seen).lower(), 'no API key is ever sent')

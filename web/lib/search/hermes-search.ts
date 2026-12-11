@@ -33,6 +33,8 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
  return data
 }
 
+// Companies researched at once. Free search sources suspend a caller that sends more.
+const RESEARCH_PARALLEL = 3
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
 const SEARCH = process.env.HERMES_SEARCH_URL || 'http://localhost:8001'
@@ -171,16 +173,29 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
     const checked:CheckedLead[]=[]
     const active=new Set<Promise<void>>();let agentFailure:unknown=null
+    // One search run asks each distinct question once: company agents share answers instead of repeating each other.
+    const asked=new Map<string,Promise<HermesSearchResult[]>>()
+    const searchOnce=async(queries:string[]):Promise<HermesSearchResponse>=>{
+      const norm=(q:string)=>q.toLowerCase().split(/\s+/).filter(Boolean).join(' ')
+      const fresh=[...new Map(queries.filter(q=>!asked.has(norm(q))).map(q=>[norm(q),q])).values()]
+      if(fresh.length){
+        const batch=freeQueries(fresh,usage,deps.signal,pulse)
+        for(const q of fresh){const one=batch.then(data=>data[q]??[]);asked.set(norm(q),one);one.catch(()=>{asked.delete(norm(q))})}
+      }
+      const out:HermesSearchResponse={}
+      for(const q of queries)out[q]=await asked.get(norm(q))!
+      return out
+    }
     const resolver=new Resolver({timeout:2000,tries:1})
     const schedule=async(lead:CheckedLead)=>{
-      while(active.size>=8)await Promise.race(active)
+      while(active.size>=RESEARCH_PARALLEL)await Promise.race(active)
       if(agentFailure)throw agentFailure
       const indexed=indexedEvidence.get(lead.evidence_url)
       let task:Promise<void>
       task=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,brief:input.query},{
         ask:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn'),
         read:readOnce,
-        search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
+        search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
         publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:deps.signal

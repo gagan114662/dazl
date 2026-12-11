@@ -23,10 +23,11 @@ function webUrl(value:unknown):value is string {
  if(typeof value!=='string')return false
  try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!/^(?:localhost|127\.|0\.|10\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[)/i.test(u.hostname)&&!u.hostname.endsWith('.local')}catch{return false}
 }
+export const MAX_SEARCHES=3,MAX_QUERIES=2
 export async function researchBuyer(lead:CheckedLead,context:{location:string;offer:string|null;roles:string[];brief?:string},deps:ResearchDeps):Promise<CheckedLead>{
  const pages=new Map<string,SeenPage>((deps.initialEvidence??[]).map(p=>[p.url,{...p}]))
  const mx=new Map<string,boolean>(),done=new Map<string,string>(),finishes=new Map<string,number>(),unreadable=new Set<string>()
- let feedback:unknown=null,checked=lead,reads=0,teamReads=0,repeats=0,turns=0,refused=0,final=false
+ let feedback:unknown=null,checked=lead,searches=0,reads=0,teamReads=0,repeats=0,turns=0,refused=0,final=false
  // The best record the checks have accepted so far: a later, weaker answer never erases a verified contact.
  const rank=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?2:0)+(l.person&&(l.email||l.linkedin_url)?1:0)
  let best=lead
@@ -74,8 +75,11 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   }
   if(step.action==='finish'){const f=JSON.stringify(step.record??null);finishes.set(f,(finishes.get(f)??0)+1);if(finishes.get(f)!>2)return finish(reads?'buyer_evidence_not_verified':'no_readable_source')}
   if(step.action==='search'){
-   const queries=Array.isArray(step.queries)?step.queries.filter((q):q is string=>typeof q==='string'&&!!q.trim()):[]
+   // Free search sources throttle under volume: a company gets a few well-aimed searches, then works from the pages it has.
+   if(searches>=MAX_SEARCHES){feedback={error:'Search limit reached for this company ('+MAX_SEARCHES+' searches). No more searches will run. Read a page already listed under SOURCES (team, about, contact), or finish with what the sources support.'};done.set(key!,'not run: search limit reached');continue}
+   const queries=(Array.isArray(step.queries)?step.queries.filter((q):q is string=>typeof q==='string'&&!!q.trim()):[]).slice(0,MAX_QUERIES)
    if(!queries.length){feedback={error:'Provide a useful business/person search query.'};continue}
+   searches++
    try{const found=await deps.search(queries);for(const p of found)if(webUrl(p.url)&&!pages.get(p.url)?.text)pages.set(p.url,p);feedback={search_results:found.map(p=>({url:p.url,title:p.title,search_title:p.search_title,search_snippet:p.search_snippet}))};done.set(key!,found.length+' results')}
    catch{feedback={error:'This search source was unavailable. Try another public clue or an observed company URL.'};done.set(key!,'search unavailable')}
   }else if(step.action==='read'){
