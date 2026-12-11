@@ -64,9 +64,17 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
  console.info(JSON.stringify({type:'buyer_contact_check',person_proposed:!!previous.person,title_proposed:!!previous.title,person_page_read:!!(previous.person_source_url&&seen.get(previous.person_source_url)?.text),domain_accepted:!!contact.domain,person_verified:!!contact.person,email_proposed:!!previous.email,email_verified:!!contact.email}))
  contact.linkedin_url=verifiedCompanyNames(lead.company,contact.domain,seen).map(name=>pickSeenProfile(contact.person,name,seen)).find(Boolean)??null
  const url=typeof a.evidence_url==='string'&&seen.get(a.evidence_url)?.text?a.evidence_url:lead.evidence_url
- const quote=typeof a.evidence_quote==='string'&&a.evidence_quote.length<=1000?a.evidence_quote:null
+ const proposedQuote=typeof a.evidence_quote==='string'&&a.evidence_quote.length<=1000?a.evidence_quote:null
  const proposed=typeof a.signal==='string'&&a.signal.length<=600?a.signal:lead.signal
  const source=seen.get(url)?.text
+ // A quote the model stitched with an ellipsis is not on the page as written, but its parts may be. Keep the longest
+ // part that is literally on the page as the proof (one continuous passage of at least five words); a quote with no
+ // such part, or one with no ellipsis at all, is left as it is and fails the proof check as before.
+ let quote=proposedQuote
+ if(quote&&source&&!quoteOnPage(quote,source)){
+  const parts=quote.split(/\s*(?:\[\s*(?:…|\.{3,})\s*\]|…|\.{3,})\s*/u).map(p=>p.trim()).filter(p=>p.split(/\s+/).length>=5)
+  if(parts.length&&parts.join('')!==quote.trim())quote=parts.sort((x,y)=>y.length-x.length).find(p=>quoteOnPage(p,source))??quote
+ }
  const signal=quote&&source&&quoteOnPage(quote,source)?quote:proposed
  const suppliedDay=typeof a.signal_date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(a.signal_date)?a.signal_date:null
  const sameProof=url===lead.evidence_url&&!!quote&&quote===lead.evidence_quote

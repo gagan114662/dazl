@@ -1442,7 +1442,7 @@ async function runJobUntraced(db: Database.Database, job: Job, deps: RunDeps): P
   // Whose key this scan's model calls use, for the deep health check (lib/ops/model-credential.ts): a free scan runs on the operator's
   // key (the app's own: a refusal turns the check red), every other scan on its owner's saved key (counted, not red).
   return withModelKeyOwner({ owner: job.funded_by === 'trial' ? 'trial' : 'customer', db: credentialStore(db) }, () => {
-    return runWithScanSpend({ db, jobId: job.id, tenantId: job.user_id, attempt: job.attempts, cap: scanCapConfig(), requestMaxUsd, claudeOnly, subscriptionResearch:hermesSearchEnabled()&&process.env.DAZL_BUYER_RESEARCH_AGENT!=='0', nativeSearch: deps.discover !== false && discoverLaneEnabled(job, 'anthropic', deps.discover ? {} : process.env, job.funded_by === 'trial' ? trialCaps()?.reserveUsd ?? null : null), accountLimits: hermesSearchEnabled() ? (ownerLimits(job.user_id) ?? accountLimits(job.user_id)) : pooledByRunner ? null : accountLimits(job.user_id) }, () => runJobCapped(db, job, deps))
+    return runWithScanSpend({ db, jobId: job.id, tenantId: job.user_id, attempt: job.attempts, cap: scanCapConfig(), requestMaxUsd, claudeOnly, nativeSearch: deps.discover !== false && discoverLaneEnabled(job, 'anthropic', deps.discover ? {} : process.env, job.funded_by === 'trial' ? trialCaps()?.reserveUsd ?? null : null), accountLimits: hermesSearchEnabled() ? (ownerLimits(job.user_id) ?? accountLimits(job.user_id)) : pooledByRunner ? null : accountLimits(job.user_id) }, () => runJobCapped(db, job, deps))
   })
 }
 
@@ -1650,7 +1650,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const hermesRun = async (): Promise<DiscoveryRun> => {
     const result = await runHermesDiscovery(
       { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, exclude: known, market },
-      { apiKey: key, signal: undefined, jobId: job.id, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id) && Number.isFinite(capRoom) ? capRoom : Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8) }
+      { apiKey: key, signal: undefined, jobId: job.id, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8) }
     )
     if (result.stop === 'error') {
       const message = result.failure?.message ?? 'buyer_discovery_failed'

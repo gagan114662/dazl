@@ -63,11 +63,10 @@ const publicUrl = (v: unknown): v is string => {
 async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_plan'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'='buyer_verification'): Promise<unknown> {
   if (Buffer.byteLength(prompt, 'utf8') > 32000) throw new Error('model_input_too_large')
   const url = endpoint()
-  const hold = await reserveScanSpend('llm.anthropic', () => {
-    const cost = modelCostUsd(MODEL, prompt+'x'.repeat(4096), MAX_TOKENS)
-    if (process.env.DAZL_BUYER_RESEARCH_AGENT==='0'&&!(Number.isFinite(maxUsd) && maxUsd > 0 && usage.usd + cost <= maxUsd)) throw new SpendRefused('scan_spend_cap')
-    return cost
-  })
+  // The per-search ceiling holds whether or not a ledger context exists; only the operator-named owner account passes Infinity.
+  const worstCase = modelCostUsd(MODEL, prompt+'x'.repeat(4096), MAX_TOKENS)
+  if (maxUsd!==Infinity&&!(Number.isFinite(maxUsd) && maxUsd > 0 && usage.usd + worstCase <= maxUsd)) throw new SpendRefused('scan_spend_cap')
+  const hold = await reserveScanSpend('llm.anthropic', () => worstCase)
   let settled = false, dispatched = false
   try {
     const token = process.env.DAZL_HERMES_GATEWAY_TOKEN

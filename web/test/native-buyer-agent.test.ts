@@ -33,6 +33,11 @@ test('native search researches and incrementally saves more than sixty companies
   assert.ok(peak>=8,'at least eight independent company research agents must overlap')
  }finally{globalThis.fetch=real}
 })
+test('agent research keeps the customer per-search dollar ceiling: no model call is sent past it',async()=>{
+ const real=globalThis.fetch;let dispatches=0
+ globalThis.fetch=async input=>{const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract);if(u.hostname==='hermes.fixture.test')dispatches++;return Response.json({text:'{}'})}
+ try{const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread'},{apiKey:'fixture',maxUsd:0.000001,readPage:async()=>null}));assert.equal(dispatches,0,'nothing may be sent once the ceiling is reached');assert.equal(r.stop,'error')}finally{globalThis.fetch=real}
+})
 test('agent research refuses non-subscription authentication before any completion dispatch',async()=>{
  const real=globalThis.fetch;let dispatches=0
  globalThis.fetch=async input=>{if(new URL(String(input)).pathname==='/health')return Response.json({...contract,subscription_auth:false});dispatches++;return Response.json({text:'{}'})}
