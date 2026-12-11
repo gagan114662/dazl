@@ -1,0 +1,37 @@
+/* Signed-in presentation only. Public marketing typography stays unchanged. */
+html:has(.app-shell), body:has(.app-shell) {
+  background-color: #fff !important;
+}
+.app-shell {
+  --color-dazl-canvas: #fff;
+  --canvas: #fff;
+  --line: #e6e8eb;
+  --line-2: #cbd0d7;
+  --color-dazl-line: #e6e8eb;
+  --color-dazl-line-strong: #cbd0d7;
+  --radius-dazl-card: 12px;
+  --space-grid: 8px;
+  font-family: var(--font-dazl-body);
+  -webkit-font-smoothing: antialiased;
+}
+.app-shell :is(h1, h2, h3, h4, h5, h6, .font-serif),
+.app-shell .infotip > button {
+  font-family: var(--font-dazl-body);
+  font-style: normal;
+}
+.app-shell main {
+  max-width: 1100px;
+  width: 100%;
+  margin-inline: auto;
+  background: #fff;
+}
+.app-shell :is(.card, .row-box) {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+}
+.app-shell main :is(.gap-3, .gap-3\.5) { gap: 16px; }
+.app-shell main .gap-5 { gap: 24px; }
+.app-shell main .p-3 { padding: 16px; }
+.app-shell main .p-5 { padding: 24px; }
+.app-shell main .space-y-3 > :not(:last-child) { margin-block-end: 16px; }
