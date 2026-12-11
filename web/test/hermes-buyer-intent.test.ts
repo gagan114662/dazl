@@ -313,3 +313,30 @@ test('specific dated-event queries survive planning instead of being replaced by
  try{const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread for offices with 20+ staff'},{readPage:async()=>null,apiKey:'fixture'}));assert.equal(dispatched[0],eventQuery,'dated business events get retrieval priority');assert.ok(r.pages.includes(fresh.url));assert.equal(r.leads[0]?.company,fresh.title);assert.notEqual(r.leads[0]?.proof,'confirmed','an event-query result is not checked event-date proof')}finally{globalThis.fetch=real}
 })
 
+
+test('candidate selection sees an actual dated buying request beyond website navigation',async()=>{
+ const real=globalThis.fetch
+ const quote='Rivergate Offices invites cleaning proposals for its Toronto building on December 4, 2026.'
+ const news={title:'Rivergate Offices procurement notice',url:'https://rivergate.fixture.test/news/cleaning',snippet:'Rivergate Offices company announcements'}
+ const team={url:'https://rivergate.fixture.test/team',title:'Rivergate Offices team',page_age:null,text:'Rivergate Offices. Morgan Reed, Facilities Manager. morgan@rivergate.fixture.test'}
+ let candidatePrompt=''
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[news]])))
+  assert.equal(u.hostname,'hermes.fixture.test','no real provider calls')
+  let response:unknown
+  if(b.response_kind==='buyer_plan')response={seller_category:'commercial cleaning',buyer_types:['office buildings'],buyer_contacts:['Facilities Manager'],location:'Toronto',search_queries:['Toronto offices cleaning proposals December 2026']}
+  else if(b.response_kind==='buyer_candidates'){
+   candidatePrompt=b.prompt
+   response={candidates:b.prompt.includes(quote)?[{company:'Rivergate Offices',evidence_url:news.url,signal:quote,buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}]:[]}
+  }else response={domain:'rivergate.fixture.test',signal:quote,signal_date:'2026-12-04',evidence_url:news.url,evidence_quote:quote,person:'Morgan Reed',title:'Facilities Manager',person_source_url:team.url,email:'morgan@rivergate.fixture.test',email_source_url:team.url,linkedin_url:null}
+  return Response.json({response:JSON.stringify(response)})
+ }
+ try {
+  const result=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'commercial cleaning Toronto',offer:'Office cleaning services'},{apiKey:'fixture',readPage:async url=>url===news.url?{...news,page_age:null,text:'Navigation menu '.repeat(450)+quote+' Ordinary page copy '.repeat(200)}:url===team.url?team:null}))
+  assert.ok(candidatePrompt.includes(quote),'the classifier must receive the literal buying request from the page, not just navigation')
+  assert.equal(result.leads.length,1);assert.equal(result.leads[0].date_on_page,true,JSON.stringify(result.leads[0]))
+  assert.equal(result.leads[0].email,'morgan@rivergate.fixture.test')
+ }finally{globalThis.fetch=real}
+})

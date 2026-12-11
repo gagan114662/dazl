@@ -5,7 +5,7 @@ import type { DiscoverUsage } from '../discover/agent.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
-import { verifyDiscoveredBuyers } from './hermes-verify.ts'
+import { evidenceExcerpt, verifyDiscoveredBuyers } from './hermes-verify.ts'
 import {interleaveBuyerResults} from './buyer-source-order.ts'
 import {fetchPageDetailed} from '../scan/fetch-page.ts'
 import type {SeenPage} from '../discover/agent.ts'
@@ -147,7 +147,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     await Promise.all(Array.from({length:Math.min(6,reading.length)},async()=>{
       for(let i=nextPage++;i<reading.length;i=nextPage++){
         const r=reading[i],page=await readOnce(r.url)
-        if(page?.text)r.snippet=Buffer.from(r.snippet.slice(0,800)+'\nREAD PAGE: '+page.text,'utf8').subarray(0,1400).toString('utf8')
+        if(page?.text)r.snippet=evidenceExcerpt(page.text,1400)
       }
     }))
     const collected:unknown[]=[]

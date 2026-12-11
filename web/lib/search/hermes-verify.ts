@@ -4,9 +4,9 @@ import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames} from '
 import {discoverContact,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
 // Keep the old prefix, then add literal contact/date/role windows from deeper
 // page content. Verification still reads the complete original page, never this collage.
-function evidenceExcerpt(source:string):string {
- if(Buffer.byteLength(source,'utf8')<=4000)return source
- const head=Buffer.from(source,'utf8').subarray(0,2000).toString('utf8')
+export function evidenceExcerpt(source:string,maxBytes=4000):string {
+ if(Buffer.byteLength(source,'utf8')<=maxBytes)return source
+ const head=Buffer.from(source,'utf8').subarray(0,Math.min(2000,Math.floor(maxBytes/2))).toString('utf8')
  const parts=[head],ranges:Array<[number,number]>=[[0,head.length]]
  let used=Buffer.byteLength(head,'utf8')
  const patterns=[/\b(?:\d{4}-\d{2}-\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember|t)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+\d{4})\b/gi,/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi,/\b(?:director|chief|president|founder|manager|partner)\b/gi]
@@ -17,7 +17,7 @@ function evidenceExcerpt(source:string):string {
    const start=Math.max(0,match.index-180),end=Math.min(source.length,match.index+match[0].length+300)
    if(ranges.some(([a,b])=>start>=a&&end<=b))continue
    const part=source.slice(start,end),size=Buffer.byteLength(part,'utf8')+30
-   if(used+size>4000)continue
+   if(used+size>maxBytes)continue
    parts.push(part);ranges.push([start,end]);used+=size
   }
  }
