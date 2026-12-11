@@ -29,6 +29,7 @@ import { currencyText, splitByCurrency } from '@/lib/people/currency'
 import { ResearchRationale } from './research-rationale'
 import { undatedProofProspects } from '@/lib/scan/proof-undated'
 import { OpportunityCardView } from './opportunity-card'
+import { discoverHeat, discoverHeatRank } from '@/lib/discover/card'
 import { cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
 import { reviewAction } from '@/lib/scan/review-action'
@@ -744,7 +745,7 @@ export default function LeadsClient() {
   const unconfirmedTiming = leads.filter(isUnconfirmedTimingResearch)
   const unconfirmedIds = new Set(unconfirmedTiming.map(l => l.id))
   const readyCandidates = leads.filter(l => !unconfirmedIds.has(l.id))
-  const visibleLeads = visibleReadyLeads(readyCandidates, showSeen)
+  const visibleLeads = visibleReadyLeads(readyCandidates, showSeen).sort((a, b) => discoverHeatRank(a) - discoverHeatRank(b))
   const zeroResultScan = zeroResultStatus?.jobId === jobId && zeroResultStatus?.scan.status === status ? zeroResultStatus.scan : null
   const reviewSplit = reviewListSplit(leads)
   const researchLeads = [...reviewSplit.research, ...unconfirmedTiming]
@@ -1202,6 +1203,7 @@ export default function LeadsClient() {
                 ? { ok: false as const, reason: 'The recipient needs a visible email source before you can approve.' }
                 : c.approve
               return <div data-testid="lead-card">
+                {discoverHeat(l) && <span className="pill pill-mint mb-2" data-testid="lead-heat">{discoverHeat(l)}{discoverHeat(l) === 'HOT' && l.event_date ? ` · ${l.event_date}` : ''}</span>}
                 {/* Below sm the actions sit under the identity so the company, contact and any warning get the full width. */}
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="flex items-start gap-3 min-w-0">

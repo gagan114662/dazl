@@ -21,7 +21,7 @@ import { norm, replySafetyStale } from './store.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked } from './contact-route.ts'
 import { classifyPurpose, pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
-import { discoverContact, emailOnCompanySite } from '../discover/card.ts'
+import { discoverContact, emailOnCompanySite, discoverProofHold } from '../discover/card.ts'
 import { isGenericInbox } from './generic-inbox.ts'
 import { undeliverableAddress } from './undeliverable-address.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
@@ -405,8 +405,8 @@ export function discoverRecipientRefusalsForJob(
 function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null }, leadId: string) {
   if (requiredGateHeld(db, tenantId, leadId)) throw new OutreachError('sales_hiring_check_failed')
   const state = db.prepare('SELECT review_reason, company_domain FROM leads WHERE id = ?').get(leadId) as { review_reason: string | null; company_domain: string | null } | undefined
-  if (state?.review_reason || evidenceStateOf(lead) === 'unverified') throw new OutreachError('lead_not_verified')
-  if (currentnessHeld(db, tenantId, leadId)) throw new OutreachError('lead_currentness_unconfirmed')
+  if (discoverProofHold({ ...lead, review_reason: state?.review_reason }) || evidenceStateOf(lead) === 'unverified') throw new OutreachError('lead_not_verified')
+  // READY no longer requires a date. Actual send authorization and suppression checks remain separate.
   if (lead.fit === 0 && lead.intent === null) throw new OutreachError('lead_ungraded')
   // #1250: a shared inbox (info@, sales@, reception@ ...) is not a contact and is never drafted to; the first address that is not one is used
   // and the address must be the named person's own, as the card decides it (lib/discover/card.ts discoverContact): one rule, read here too

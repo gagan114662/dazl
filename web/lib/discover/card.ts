@@ -4,7 +4,7 @@ import { deliverabilityBlocked } from '../outreach/contact-route.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
 import { hasDiscoveryEventDate } from './timing.ts'
-import { REASON_MAX_AGE_DAYS_DEFAULT, reasonLimitDays, reasonStaleHold } from './reason-dates.ts'
+import { reasonLimitDays } from './reason-dates.ts'
 // What a lead from the Claude discovery lane says about itself on its card: how sure dazl is, and plainly what is missing
 // (launch brief, Step 3: a missing date, person or website lowers confidence and is said; it never hides the lead).
 export interface DiscoverCardLead {
@@ -143,7 +143,7 @@ export const signalStale = (eventDate: string | null | undefined, now: Date = ne
 // What holds a discovery lead whatever its contact: rejected, a required check, an unconfirmed proof page, no date, a signal more than
 // a year old, not graded a fit.
 // One list, read by Approve (email) and by the LinkedIn route below.
-type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null }
+type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null }
 export function discoverProofHold(l: ProofLead, now: Date = new Date()): string | null {
   if (l.quarantined_at) return 'Rejected. Undo to use it again.'
   if (l.gate_held) return 'A required check has not passed. Research only.'
@@ -154,13 +154,12 @@ export function discoverProofHold(l: ProofLead, now: Date = new Date()): string 
     return 'The signal date is verified, but the rest of the proof still needs checking. Open the cited source under Needs your review.'
   }
   if (l.review_reason === CONDITION_CONTRADICTED) return 'The evidence appears to contradict a condition in your request. Check the source under Needs your review first.'
-  if (l.review_reason) return 'dazl could not confirm this lead\'s proof page. Check the source under Needs your review first.'
-  // a date the proof check found and dropped as too old or as a future date is said as that, never as a page with no date
-  if (!l.event_date) return reasonStaleHold(l.timing_note) ?? 'The signal has no date, so its timing is unknown. Open the proof to check it.'
-  if (!hasDiscoveryEventDate(l)) return 'The event date is unconfirmed. Research only.'
-  const limit = reasonLimitDays(l.reason_max_age_days)
-  if (signalStale(l.event_date, now, limit)) return `The signal is more than ${limit === REASON_MAX_AGE_DAYS_DEFAULT ? 'a year' : `${limit} days`} old. It stays here as background; it is not a reason to write now.`
-  if (l.fit === 0 && l.intent === null) return 'Graded as not a fit for your profile.'
+  const dateOnly = new Set(['event_timing_unconfirmed', 'event_date_bad_date', 'event_date_future_date', 'event_date_stale', 'outside_window', 'outside_window_undated'])
+  if (l.review_reason && !dateOnly.has(l.review_reason)) return 'dazl could not confirm this lead\'s proof page. Check the source under Needs your review first.'
+  // Owner policy: a dated public signal upgrades a qualified buyer to HOT; it is not required for READY.
+  if (l.fit == null || l.fit < 2) return 'Graded as not a fit for your profile.'
+  const reason = [l.fit_rationale, l.why, l.icp_match, l.signal].find(s => typeof s === 'string' && s.trim().length >= 20 && !/[{}\[\]]/.test(s))
+  if (!reason) return 'A specific reason to contact this buyer is still needed.'
   return null
 }
 // A named buyer’s LinkedIn profile can be offered for manual outreach when no personal email is published. The user sends the first message on LinkedIn themselves; dazl opens the profile and automates nothing.
@@ -218,7 +217,7 @@ export function discoverState(lead: DiscoverStateLead): DiscoverState {
   // Would the hold go away, or change, if the user confirmed the proof page? Then it is theirs to check. Otherwise no check lifts it.
   if (held) return discoverProofHold({ ...l, review_reason: null }) !== held ? 'review' : 'research'
   const address = discoverContact(l)?.email?.address
-  if (!address) return 'no_contact'
+  if (!address || !(l.enrichments ?? []).some(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row))) return 'no_contact'
   const storedEmailRefused = (l.enrichments ?? []).some(row => row.kind === 'email' && row.value?.trim().toLowerCase() === address && row.suppressed === 1)
   const mailboxRefused = discoveryMailboxRefused(l, address)
   if (discoverApprove(l).ok && !storedEmailRefused && !mailboxRefused && emailOnCompanySite(address, null, l.company_domain)) return 'ready_email'
@@ -242,6 +241,12 @@ export const DISCOVER_STATE_LABEL: Record<DiscoverState, string> = { rejected: '
 // whose line names both channels) but is NOT ready here: nobody can be emailed, and the manual LinkedIn
 // message is the person's own step, offered on the card.
 export const discoverReady = (s: DiscoverState): boolean => s === 'ready_email'
+// HOT is a READY buyer with a verified current public event date, never a substitute for buyer/contact checks.
+export function discoverHeat(lead: DiscoverStateLead, now: Date = new Date()): 'HOT' | 'READY' | null {
+  if (!discoverReady(discoverState(lead))) return null
+  return hasDiscoveryEventDate(lead) && eventDayVerified(lead, { now }) && !signalStale(lead.event_date, now, reasonLimitDays(lead.reason_max_age_days)) ? 'HOT' : 'READY'
+}
+export const discoverHeatRank = (lead: DiscoverStateLead): number => { const heat = discoverHeat(lead); return heat === 'HOT' ? 0 : heat === 'READY' ? 1 : 2 }
 // Why a lead that is not ready is not, in the short words the Home tile and the checked list group by; null when it is ready.
 export function discoverNotReady(lead: DiscoverStateLead): string | null {
   const s = discoverState(lead)
@@ -264,11 +269,11 @@ export function discoverCounts(states: Iterable<DiscoverState>): DiscoverCounts 
   const c: DiscoverCounts = { found: 0, ready: 0, ready_email: 0, ready_linkedin: 0, no_contact: 0, review: 0, research: 0, rejected: 0 }
   // The line's own total is the sum of its parts ("N ready (a by email, b on LinkedIn)"), so both ready
   // channels count here even though discoverReady (the acting surfaces' rule) is email only.
-  for (const s of states) { c.found++; c[s]++; if (s === 'ready_email' || s === 'ready_linkedin') c.ready++ }
+  for (const s of states) { c.found++; c[s]++; if (s === 'ready_email') c.ready++ }
   return c
 }
 export function discoverCountParts(c: DiscoverCounts): string[] {
-  return [`${c.ready} ready (${c.ready_email} by email, ${c.ready_linkedin} on LinkedIn)`, `${c.no_contact} with no contact yet`,
+  return [`${c.ready} ready by verified work email`, `${c.no_contact} with no contact yet`,
     `${c.review} need${c.review === 1 ? 's' : ''} your review`, `${c.research} research only`, `${c.rejected} rejected`]
 }
 export const discoverCountsLine = (c: DiscoverCounts): string => `${c.found} lead${c.found === 1 ? '' : 's'} found: ${discoverCountParts(c).join(', ')}`

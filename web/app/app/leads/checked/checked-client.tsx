@@ -43,7 +43,7 @@ export default function CheckedClient() {
           {rows.map(c => (
             <li key={c.lead_id} className="p-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm min-w-0" data-testid="checked-row">
               <Link className="underline break-words min-w-0" href={`/app/leads?job_id=${c.job_id}`}>{c.company}</Link>
-              <span className="text-[var(--ink-3)]">{c.ready ? 'Ready' : holdWords(c.reason, 1).replace(/^./, x => x.toUpperCase())}</span>
+              <span className="text-[var(--ink-3)]">{c.ready ? (c.heat ?? 'READY') : holdWords(c.reason, 1).replace(/^./, x => x.toUpperCase())}</span>
               {c.ready && <ReadyLeadDetails detail={c.details} />}
             </li>))}
         </ul>}

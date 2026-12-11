@@ -17,7 +17,7 @@ import { countedOnHome, type PreviewLead } from '@/lib/journey'
 import { companyKey } from '@/lib/scan/evidence'
 import { RESULTS_WINDOW_DAYS } from '@/lib/outreach/home-results'
 import { companyFirstShown, gateHoldReason, heldByChecksOf } from '@/lib/outreach/campaigns'
-import { discoverContact, emailOnCompanySite, isDiscoverLead } from '@/lib/discover/card'
+import { discoverContact, emailOnCompanySite, isDiscoverLead, discoverHeat } from '@/lib/discover/card'
 import { leadPerson } from '@/lib/people/lead-person'
 import { identityOf } from '@/lib/scan/opportunity'
 import { recordedDeliverability } from '@/lib/outreach/contact-route'
@@ -32,7 +32,7 @@ export const SCAN_READ_MAX = 500      // listLeads' own ceiling per scan
 
 // companies: every company judged, in the order met, with its verdict - what the breakdown lines and the tile open
 // (/app/leads/checked lists exactly these rows, so a line's number is the number of rows its link shows).
-export interface ReadyCompany { lead_id: string; company: string; job_id: string; ready: boolean; reason: string; details?: ReadyLeadDetails }
+export interface ReadyCompany { lead_id: string; company: string; job_id: string; ready: boolean; reason: string; heat?: 'HOT' | 'READY' | null; details?: ReadyLeadDetails }
 interface ReadyLeadDetails {
   signal: string | null
   event_date: string | null
@@ -135,7 +135,7 @@ export async function homeReady(tenantId: string, now: number = Math.floor(Date.
       const why = byChecks(l.id) ? gateHoldReason(j, shown) : leadHoldReason(db, tenantId, l as never, enr[l.id] ?? [], timingOpts, at)   // lib/outreach/lead-hold.ts: the one rule
       if (!v) { v = { lead_id: l.id, company: l.company || 'Unnamed company', job_id: id, ready: !why, reason: why ?? '' }; companies.push(v) }
       else if (!why) { v.ready = true; v.reason = ''; v.job_id = id; v.lead_id = l.id; v.company = l.company || v.company }   // held in a newer scan, ready in this one: ready wins
-      if (!why) v.details = detailsOf(db, tenantId, { ...l, enrichments: enr[l.id] ?? [] }, buyerRoles, at)
+      if (!why) { v.details = detailsOf(db, tenantId, { ...l, enrichments: enr[l.id] ?? [] }, buyerRoles, at); v.heat = discoverHeat({ ...l, enrichments: enr[l.id] ?? [] }, at) }
       for (const k of keys) byKey.set(k, v)
     }
     if (whole) checked++; else capped = true
@@ -152,5 +152,5 @@ export async function homeReady(tenantId: string, now: number = Math.floor(Date.
   const ready = companies.filter(v => v.ready).length
   return { window_days: RESULTS_WINDOW_DAYS, ready, judged: companies.length, scans_checked: checked, scans_in_window: jobs.length, capped,
     leads_checked: judgedLeads, leads_in_window: jobs.reduce((a, j) => a + Number(j.n), 0),
-    scans: [...scans].map(([job_id, n]) => ({ job_id, ready: n })), held: heldList, companies }
+    scans: [...scans].map(([job_id, n]) => ({ job_id, ready: n })), held: heldList, companies: companies.sort((a,b) => (a.heat === 'HOT' ? 0 : a.ready ? 1 : 2) - (b.heat === 'HOT' ? 0 : b.ready ? 1 : 2)) }
 }

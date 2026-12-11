@@ -10,12 +10,13 @@ import { reviewCanNameBuyer } from './people/buyer-reach.ts'
 import { discoverReady, discoverState, isDiscoverLead } from './discover/card.ts'
 
 export function isUnconfirmedTimingResearch(lead: {
+  source_kind?: string | null
   timing?: string | null
   review_reason?: string | null
   quarantined_at?: unknown
   human_confirmed_at?: number | null
 }): boolean {
-  return lead.timing === 'unconfirmed' && !lead.review_reason && !lead.quarantined_at && lead.human_confirmed_at == null
+  return lead.source_kind !== 'discover' && lead.timing === 'unconfirmed' && !lead.review_reason && !lead.quarantined_at && lead.human_confirmed_at == null
 }
 
 export type HeldState = 'review' | 'research' | 'rejected'
