@@ -26,7 +26,7 @@ export function evidenceExcerpt(source:string,maxBytes=4000):string {
  return parts.join('\n[separate source excerpt]\n')
 }
 
-export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answer:unknown,now=new Date()):Promise<CheckedLead>{
+export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answer:unknown,now=new Date(),opts:{narrowQuote?:boolean}={}):Promise<CheckedLead>{
  if(!answer||typeof answer!=='object'||Array.isArray(answer))return lead
  const a=answer as Record<string,unknown>,seen=new Map<string,SeenPage>()
  for(const page of pages)if(!seen.get(page.url)?.text||page.text)seen.set(page.url,page)
@@ -83,7 +83,19 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
  const day=suppliedDay??(sameProof&&lead.date_on_page?lead.date:null)
  const candidate={...lead,...contact,signal,signal_date:day,evidence_url:url,evidence_quote:quote}
  if(!seen.get(url)?.text)return {...lead,...contact}
- return checkLead(candidate,[...seen.values()],undefined,undefined,now)
+ const result=await checkLead(candidate,[...seen.values()],undefined,undefined,now)
+ // A verbatim quote longer than one sentence cannot be stated by any single statement, and statements are never pooled
+ // (#1726). Narrow the proof to the longest single sentence of the quote that the page prints and that passes on its own.
+ // Only a sentence that itself names this company may stand as its proof; a neighbouring sentence about someone else never does.
+ if(opts.narrowQuote&&result.proof==='confirmed'&&result.quote_on_page&&!result.signal_seen&&quote&&signal===quote){
+  const sentences=quote.split(/(?<=[.!?])\s+/u).map(p=>p.trim()).filter(p=>p.split(/\s+/).length>=5).sort((x,y)=>y.length-x.length)
+  for(const sentence of sentences){
+   if(sentence===quote.trim()||!names(sentence,lead.company))continue
+   const narrowed=await checkLead({...candidate,signal:sentence,evidence_quote:sentence},[...seen.values()],undefined,undefined,now)
+   if(narrowed.proof==='confirmed'&&narrowed.signal_seen)return narrowed
+  }
+ }
+ return result
 }
 export interface BuyerVerificationDeps {stopAfterRealCompanies?:number;initialEvidence?:(lead:CheckedLead)=>SeenPage[];search:(queries:string[])=>Promise<SeenPage[]>;read:(url:string)=>Promise<SeenPage|null>;extract:(prompt:string)=>Promise<unknown>;now?:Date;buyerRoles?:string[];onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>}
 export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string,offer:string|null,deps:BuyerVerificationDeps):Promise<CheckedLead[]>{

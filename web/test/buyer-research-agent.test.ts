@@ -39,3 +39,47 @@ test('MX-positive guessed addresses never become verified emails',async()=>{
  const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office catering',roles:['Office Manager']},{search:async()=>[],read:async()=>page,mx:async()=>true,publish:()=>{},ask:async()=>++calls===1?{action:'mx',domain:'buyer.example'}:{action:'finish',record:{...record,email:'dana.guessed@buyer.example',status:'not_publicly_found'}}})
  assert.equal(result.email,null)
 })
+
+test('a repeated tool request is answered from memory, and a LinkedIn search-result match still becomes the saved contact',async()=>{
+ const profile='https://www.linkedin.com/in/dana-ruiz'
+ const about={url,title:'Buyer Offices',page_age:null,text:'Buyer Offices. '+quote}
+ let turns=0,profileReads=0;const prompts:string[]=[];const emitted:CheckedLead[]=[]
+ const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+  search:async()=>[{url:profile,title:'Dana Ruiz - Office Manager - Buyer Offices | LinkedIn',search_title:'Dana Ruiz - Office Manager - Buyer Offices | LinkedIn',search_snippet:'Office Manager · Experience: Buyer Offices · Location: Oakville',text:null,page_age:null}],
+  read:async u=>{if(u===profile){profileReads++;return null}return u===url?about:null},mx:async()=>true,
+  ask:async prompt=>{
+   prompts.push(prompt);turns++
+   if(turns===1)return {action:'search',queries:['Buyer Offices Oakville office manager LinkedIn']}
+   if(turns<=4)return {action:'read',url:profile}
+   return {action:'finish',record:{...record,email:null,email_source_url:null,person_source_url:profile,linkedin_url:profile,status:'complete'}}
+  },publish:lead=>{emitted.push(lead)}
+ })
+ assert.equal(profileReads,1,'an unreadable page is not fetched again')
+ assert.match(prompts[3],/ALREADY DONE/);assert.ok(prompts[3].includes(profile),'the agent is told what it already tried')
+ assert.match(prompts[4],/already|repeat/i,'a repeat gets feedback instead of ending the research')
+ assert.equal(result.person,'Dana Ruiz');assert.equal(result.linkedin_url,profile);assert.equal(result.email,null)
+ assert.equal(result.contact_research?.reason,'linkedin_only_no_verified_work_email');assert.equal(emitted.length,1)
+})
+test('an agent that only repeats itself is given one forced finish and then ends honestly',async()=>{
+ let turns=0,sawFinal=false
+ const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office catering',roles:['Office Manager']},{search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:()=>{},
+  ask:async prompt=>{turns++;sawFinal ||= /FINISH NOW/.test(prompt);return {action:'search',queries:['same query']}}})
+ assert.ok(sawFinal,'the agent is asked to finish with what it has before research ends')
+ assert.ok(turns<=8,'a stuck agent cannot loop forever');assert.equal(result.contact_research?.reason,'no_new_public_evidence')
+})
+
+
+test('a verified contact whose evidence quote fails gets a targeted repair turn even when the agent says nothing more can be found',async()=>{
+ let turns=0;const prompts:string[]=[]
+ const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office catering',roles:['Office Manager']},{search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:()=>{},
+  ask:async prompt=>{prompts.push(prompt);return ++turns===1?{action:'finish',record:{...record,evidence_quote:'Words that are not on the page at all, anywhere.',status:'not_publicly_found'}}:{action:'finish',record}}})
+ assert.equal(turns,2);assert.match(prompts[1],/contact is verified/i)
+ assert.equal(result.proof,'confirmed');assert.equal(result.email,record.email);assert.equal(result.contact_research?.reason,'verified_work_email')
+})
+
+test('a later weaker answer cannot erase a contact the checks already accepted',async()=>{
+ let turns=0;const emitted:CheckedLead[]=[]
+ const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office catering',roles:['Office Manager']},{search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:l=>{emitted.push(l)},
+  ask:async()=>++turns===1?{action:'finish',record:{...record,evidence_quote:'Words that are not on the page at all, anywhere.'}}:{action:'finish',record:{...record,person:'Somebody Unlisted',email:null,email_source_url:null,evidence_quote:'Still not on the page, sadly, at all.',status:'not_publicly_found'}}})
+ assert.equal(result.person,'Dana Ruiz');assert.equal(result.email,record.email);assert.equal(emitted[0].person,'Dana Ruiz')
+})
