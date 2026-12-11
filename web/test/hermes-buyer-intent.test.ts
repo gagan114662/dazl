@@ -1,0 +1,96 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
+process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
+process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
+const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-5', max_tokens: 4096, tool_calls: false, retries: 0 }
+const { runHermesDiscovery } = await import(process.env.DAZL_TEST_HERMES_BASELINE || '../lib/search/hermes-search.ts') as typeof import('../lib/search/hermes-search.ts')
+const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')
+
+const evidence = [
+  { title: 'Northstar Offices — Catering', url: 'https://offices.fixture.test/catering', snippet: 'Northstar Offices buys bread and pastries for its office breakfast catering.' },
+  { title: 'Harbor Hotel — Suppliers', url: 'https://hotel.fixture.test/suppliers', snippet: 'Harbor Hotel seeks a bread supplier for its guest breakfasts.' },
+  { title: 'Neighbour Bakery — Wholesale bread', url: 'https://bakery.fixture.test/wholesale', snippet: 'Neighbour Bakery sells wholesale bread and pastries to local businesses.' },
+]
+
+test('seller brief finds supported buyers and excludes a competitor without falling back to seller-name searches', async () => {
+  const realFetch = globalThis.fetch
+  const searchQueries: string[] = []
+  let modelCalls = 0
+  globalThis.fetch = async (input, init) => {
+    if (new URL(String(input)).pathname === '/health') return Response.json(gatewayContract)
+    const url = new URL(String(input))
+    const body = JSON.parse(String(init?.body))
+    if (url.hostname === 'hermes.fixture.test') {
+      assert.equal(url.pathname, '/api/hermes/analyze')
+      modelCalls++
+      if (modelCalls === 1) return Response.json({ text: JSON.stringify({ seller_category: 'wholesale bread supplier', seller_offer: 'bread and pastries', buyer_types: ['office catering teams', 'hotels'], buyer_contacts: ['Catering manager', 'Food purchasing manager'], location: 'Mississauga', search_queries: ['office catering purchasing bread Mississauga', 'hotels seeking bread suppliers Mississauga'] }) })
+      return Response.json({ text: JSON.stringify([
+        { company: 'Northstar Offices', evidence_url: evidence[0].url, signal: 'Buys bread for breakfast catering', buyer_fit: true, is_competitor: false },
+        { company: 'Harbor Hotel', evidence_url: evidence[1].url, signal: 'Seeking a bread supplier', buyer_fit: true, is_competitor: false },
+        { company: 'Neighbour Bakery', evidence_url: evidence[2].url, signal: 'Sells wholesale bread', buyer_fit: false, is_competitor: true },
+      ]) })
+    }
+    assert.equal(url.hostname, 'search.fixture.test', 'no external network is permitted')
+    assert.equal(url.pathname, '/search')
+    searchQueries.push(...body.queries)
+    return Response.json(Object.fromEntries(body.queries.map((q: string) => [q, evidence])))
+  }
+  try {
+    const result = await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'bakery Mississauga', offer: 'We sell wholesale bread and pastries' }, { apiKey: 'HERMES_FIXTURE' }))
+    assert.deepEqual(result.leads.map(l => l.company).sort(), ['Harbor Hotel', 'Northstar Offices'], 'a valid buyer survives and the seller peer does not')
+    assert.ok(searchQueries.length > 0)
+    assert.ok(searchQueries.every(q => q !== 'bakery Mississauga'), 'planner failure must not silently search the seller category')
+    assert.equal(modelCalls, 2, 'planner plus bounded classification; no hidden model-driven search loop')
+    assert.ok(result.leads.every(l => l.proof !== 'confirmed'), 'a search snippet is not checked page evidence')
+    assert.ok('pages' in result && Array.isArray(result.pages), 'the real scan runner requires a page ledger, not just usage')
+    assert.ok('requests' in result && result.requests === 2)
+    assert.ok('passes' in result && result.passes === 1)
+    assert.ok(result.leads.every(l => ['listed', 'unseen'].includes(l.proof)), 'use the real checked-lead proof contract')
+  } finally { globalThis.fetch = realFetch }
+})
+
+test('no account spending context means no model or search dispatch', async () => {
+  const realFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => { calls++; return Response.json({ error: 'unavailable' }, { status: 503 }) }
+  try {
+    const result = await runHermesDiscovery({ query: 'bakery Mississauga' }, { apiKey: 'HERMES_FIXTURE' })
+    assert.equal(calls, 0, 'unfunded calls must be refused before the transport')
+    assert.equal(result.stop, 'error')
+    assert.match(result.note ?? '', /no_spend_context/)
+  } finally { globalThis.fetch = realFetch }
+})
+
+test('failed buyer planning never falls back to searching the seller category', async () => {
+  const realFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async (input) => { if (new URL(String(input)).pathname === '/health') return Response.json(gatewayContract); calls++; return Response.json({ error: 'unavailable' }, { status: 503 }) }
+  try {
+    const result = await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'commercial cleaning Mississauga' }, { apiKey: 'HERMES_FIXTURE' }))
+    assert.equal(calls, 1, 'a planning refusal stops all subsequent model and search calls')
+    assert.equal(result.stop, 'error')
+    assert.deepEqual(result.leads, [])
+  } finally { globalThis.fetch = realFetch }
+})
+
+test('an explicit bakery-buyer request for a flour seller keeps an eligible bakery, including the native response envelope', async () => {
+  const realFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async (input, init) => {
+    if (new URL(String(input)).pathname === '/health') return Response.json(gatewayContract)
+    const url = new URL(String(input)), body = JSON.parse(String(init?.body))
+    if (url.hostname === 'search.fixture.test') return Response.json(Object.fromEntries(body.queries.map((q: string) => [q, evidence])))
+    assert.equal(url.hostname, 'hermes.fixture.test')
+    calls++
+    return Response.json({ response: JSON.stringify(calls === 1
+      ? { seller_category: 'flour supplier', buyer_types: ['bakeries'], buyer_contacts: ['Purchasing manager'], location: 'Mississauga', search_queries: ['bakeries purchasing flour in Mississauga'] }
+      : [{ company: 'Neighbour Bakery', evidence_url: evidence[2].url, signal: 'Uses flour to make wholesale bread', buyer_fit: true, is_competitor: false }]) })
+  }
+  try {
+    const result = await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'Find bakery buyers in Mississauga', offer: 'We supply flour' }, { apiKey: 'hermes-search' }))
+    assert.deepEqual(result.leads.map(l => l.company), ['Neighbour Bakery'], 'no category blacklist or key-prefix routing')
+    assert.equal(result.stop, 'end_turn')
+  } finally { globalThis.fetch = realFetch }
+})

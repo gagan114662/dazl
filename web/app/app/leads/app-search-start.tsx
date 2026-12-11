@@ -1,5 +1,5 @@
 'use client'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
 import { offersPlanInterest, type PlanInterestState } from '@/lib/plan-interest-copy'
 import TrialRefusalNotice from '../trial-refusal-notice'
@@ -21,16 +21,20 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest }
   const [offer, setOffer] = useState('')
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
   const [error, setError] = useState('')
   const [refused, setRefused] = useState<StartRefusal | null>(null)
   async function start(e: React.FormEvent) {
-    e.preventDefault(); setError(''); setRefused(null); setBusy(true)
+    e.preventDefault()
+    if (submitting.current) return
+    submitting.current = true
+    setError(''); setRefused(null); setBusy(true)
     try {
       const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: offer.trim(), query: query.trim() }) })
       const j = await r.json().catch(() => ({}))
       if (r.ok && typeof j.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { open(`/app/leads?job_id=${j.job_id}`); return }
       setRefused(startRefusal(r.status, j, billing))
-    } catch { setError('Could not reach the server. Check your connection and try again.') } finally { setBusy(false) }
+    } catch { setError('Could not reach the server. Check your connection and try again.') } finally { submitting.current = false; setBusy(false) }
   }
   return (
     <div className="w-full">

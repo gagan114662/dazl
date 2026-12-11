@@ -23,27 +23,27 @@ function files(dir: string, out: string[] = []): string[] {
 test('the search form address is the home page with its form open', () => {
   // dazl-next workspace_page.py: the form sits in #app, shown only when the address ends in #app, and a kept offer
   // (localStorage dazl.draft-offer.v1) is put back into it on load
-  assert.equal(SEARCH_FORM_HREF, '/#app')
+  assert.equal(SEARCH_FORM_HREF, '/app#new-search')
   assert.equal(NEW_SEARCH_LABEL, 'New search')
 })
 
 test('the home page site being in front of the app is a setting, never a hostname guess', () => {
   assert.equal(homeFormPresent({ HOME_SEARCH_FORM: 'on' }), true)
   for (const env of [{}, { HOME_SEARCH_FORM: '' }, { HOME_SEARCH_FORM: '1' }, { PUBLIC_BASE_URL: 'https://dazl.ai' }]) assert.equal(homeFormPresent(env), false)
-  assert.equal(searchFormHref(true), '/#app')
+  assert.equal(searchFormHref(true), '/app#new-search')
   // without it the app keeps one search box, on Leads
   assert.equal(searchFormHref(false), APP_SEARCH_HREF)
-  assert.equal(APP_SEARCH_HREF, '/app/leads#new-search')
+  assert.equal(APP_SEARCH_HREF, '/app#new-search')
 })
 
 test('where sign-in lands: the form for a customer from the home page or with no search yet, the app for one with searches', () => {
-  assert.equal(signInLanding({ homeForm: true, fromHome: false, hasSearches: false }), '/#app')
-  assert.equal(signInLanding({ homeForm: true, fromHome: true, hasSearches: true }), '/#app')
+  assert.equal(signInLanding({ homeForm: true, fromHome: false, hasSearches: false }), '/app')
+  assert.equal(signInLanding({ homeForm: true, fromHome: true, hasSearches: true }), '/app')
   // a returning customer's sign-in does not depend on the home page site being up
   assert.equal(signInLanding({ homeForm: true, fromHome: false, hasSearches: true }), '/app')
   // staging, previews, a local run: there is no such form, whatever the marker says
   for (const fromHome of [true, false]) for (const hasSearches of [true, false]) assert.equal(signInLanding({ homeForm: false, fromHome, hasSearches }), '/app')
-  for (const v of ['/app', '/#app']) assert.equal(isLanding(v), true)
+  for (const v of ['/app', '/app#new-search']) assert.equal(isLanding(v), true)
   for (const v of ['https://evil.test', '//evil.test', '/app/settings', '/#app?x', '', null, 1]) assert.equal(isLanding(v), false)
 })
 
@@ -52,12 +52,12 @@ test('the sign-in forms take only the two fixed landings from the answer; an inv
   const old = { sessionStorage: globalThis.sessionStorage }
   Object.assign(globalThis, { sessionStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) } })
   try {
-    assert.equal(afterSignIn(undefined, '/#app'), '/#app')
+    assert.equal(afterSignIn(undefined, '/app#new-search'), '/app#new-search')
     assert.equal(afterSignIn(undefined, '/app'), '/app')
     for (const v of ['https://evil.test', '//evil.test', '/app/settings', undefined, null, 1]) assert.equal(afterSignIn(undefined, v), '/app')
     store.set('dazl_invite', 'a'.repeat(64))
-    assert.equal(afterSignIn(undefined, '/#app'), `/app/join#t=${'a'.repeat(64)}`)
-    assert.equal(afterSignIn('preview', '/#app'), '/preview/claim')
+    assert.equal(afterSignIn(undefined, '/app#new-search'), `/app/join#t=${'a'.repeat(64)}`)
+    assert.equal(afterSignIn('preview', '/app#new-search'), '/preview/claim')
     // the from=home marker is this tab's and is used once
     store.set('dazl_from', 'home'); afterSignIn(); assert.equal(store.has('dazl_from'), false)
   } finally { Object.assign(globalThis, old) }
@@ -86,11 +86,12 @@ test('Google sign-in follows the same rule; a Google link returns to its page, o
   assert.match(landing, /catch \{ return '\/app' \}/)
 })
 
-test('/app has no search form of its own: one New search link', () => {
+test('/app owns the signed-in composer and one New search link', () => {
   assert.equal(existsSync(join(root, 'app/app/first-run.tsx')), false)
   const page = read('app/app/page.tsx')
   assert.doesNotMatch(page, /FirstRun|first-run/)
   assert.equal(page.match(/<NewSearchLink\b/g)?.length, 1)
+  assert.match(page, /<HomeSearch\s*\/>/)
   const link = read('app/app/new-search-link.tsx')
   // a plain link to the form that exists here: the home page is not a route of this app, so it must load
   assert.match(link, /<a href=\{useSearchFormHref\(\)\}/)

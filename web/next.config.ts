@@ -41,6 +41,8 @@ const nextConfig: NextConfig = {
       { source: '/signin', destination: '/sign-in', permanent: true },
       { source: '/signup', destination: '/sign-up', permanent: true },
       { source: '/register', destination: '/sign-up', permanent: true },
+      { source: '/app/search', destination: '/app#new-search', permanent: false },
+      { source: '/app/plays/new', destination: '/app#new-search', permanent: false },
     ]
   },
   async headers() {

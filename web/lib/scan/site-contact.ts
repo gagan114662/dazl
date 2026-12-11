@@ -54,6 +54,14 @@ export function onCompanySite(r: SiteRow, ld: string | null): boolean {
 export const isFounderRoute = (r: SiteRow): boolean =>
   r.kind === 'phone' || (r.kind === 'email' && emailIdentity(r.value) !== null && !isRecruitingInbox(r.value) && !NOT_A_FOUNDER_ROUTE.test(r.value.trim().split('@')[0].replace(/[._-]/g, '')))
 
+// P0-2: LinkedIn profile as valid contact route (work email OR LinkedIn)
+export const isLinkedInRoute = (r: SiteRow): boolean =>
+  r.kind === 'linkedin' && LINKEDIN_PROFILE.test(r.value)
+
+// Combined check: phone, email, or LinkedIn profile
+export const isValidContactRoute = (r: SiteRow): boolean =>
+  isFounderRoute(r) || isLinkedInRoute(r)
+
 const canonical = (a: SiteRow, b: SiteRow): number => cmp(a.kind, b.kind) || cmp(a.value, b.value) || cmp(a.source_url ?? '', b.source_url ?? '') || cmp(a.label ?? '', b.label ?? '')
 const cmp = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0)
 // PM call (#1513): for a Head of Sales request, a person named in the company's own posting with its top sales title ((S)VP / EVP of Sales,
@@ -69,7 +77,7 @@ export const postingTopSales = (value: string, who: string): boolean => HEAD_OF_
 // two or more of the requested role's words, or the top-sales reading for an exact Head of Sales request.
 export const postingPersonMatches = (value: string, who: string): boolean => { const t = value.split(',').slice(1).join(',').trim(); return FOUNDER.test(t) || titleMatches(t, who).length >= 2 || postingTopSales(value, who) }
 export interface SiteContact { confirmed: boolean; domain: string | null; person: SiteRow | null; route: SiteRow | null }
-const ROWS_SQL = "SELECT connector, kind, value, label, source_url FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND connector = 'sitecrawl' AND kind IN ('person', 'phone', 'email')"
+const ROWS_SQL = "SELECT connector, kind, value, label, source_url FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND ((connector = 'sitecrawl' AND kind IN ('person', 'phone', 'email')) OR (connector = 'discover' AND kind = 'linkedin'))"
 // The lead's current confirmed domain, role-matching person and published route, from the rows as they are now. Pass `rows` to
 // reuse rows already read under the same tenant; they are filtered here either way.
 export function currentSiteContact(db: Database.Database, tenantId: string, lead: { id: string; company_domain: string | null }, who: string, rows?: SiteRow[]): SiteContact {
@@ -87,6 +95,6 @@ export function siteContactFromRows(domain:string|null,confirmed:boolean,who:str
   return {
     confirmed, domain: ld,
     person: own.find(r => r.kind === 'person' && (r.label === OWN_POSTING_PERSON_LABEL ? postingPersonMatches(r.value, who || 'founder') : personMatchesRole(r.value, who || 'founder'))) ?? null,
-    route: own.find(isFounderRoute) ?? null,
+    route: own.find(isValidContactRoute) ?? null,
   }
 }

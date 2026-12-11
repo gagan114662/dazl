@@ -1440,7 +1440,7 @@ async function runJobUntraced(db: Database.Database, job: Job, deps: RunDeps): P
   // Whose key this scan's model calls use, for the deep health check (lib/ops/model-credential.ts): a free scan runs on the operator's
   // key (the app's own: a refusal turns the check red), every other scan on its owner's saved key (counted, not red).
   return withModelKeyOwner({ owner: job.funded_by === 'trial' ? 'trial' : 'customer', db: credentialStore(db) }, () => {
-    return runWithScanSpend({ db, jobId: job.id, tenantId: job.user_id, attempt: job.attempts, cap: scanCapConfig(), requestMaxUsd, claudeOnly, nativeSearch: deps.discover !== false && discoverLaneEnabled(job, 'anthropic', deps.discover ? {} : process.env, job.funded_by === 'trial' ? trialCaps()?.reserveUsd ?? null : null), accountLimits: pooledByRunner ? null : accountLimits(job.user_id) }, () => runJobCapped(db, job, deps))
+    return runWithScanSpend({ db, jobId: job.id, tenantId: job.user_id, attempt: job.attempts, cap: scanCapConfig(), requestMaxUsd, claudeOnly, nativeSearch: deps.discover !== false && discoverLaneEnabled(job, 'anthropic', deps.discover ? {} : process.env, job.funded_by === 'trial' ? trialCaps()?.reserveUsd ?? null : null), accountLimits: hermesSearchEnabled() ? (ownerLimits(job.user_id) ?? accountLimits(job.user_id)) : pooledByRunner ? null : accountLimits(job.user_id) }, () => runJobCapped(db, job, deps))
   })
 }
 
@@ -1593,7 +1593,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const market = resolveSearchMarket(job.query!, profile, await readAccountMarket(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id))
   // A reservation that is refused ends this attempt before the engine branch: a search an earlier attempt saved is stopped first.
   const reserve = async () => (spendGuards.length ? await reserveNativeSearch(spendGuards, reserveUsd, () => assertOwned(db, job)) : await reserveScanSpend('llm.anthropic.web_search', () => reserveUsd))
-  const hold = await reserve().catch(async (e: unknown) => { if (viaEngine) await stopSavedSearch(); throw e })
+  // Hermes completions reserve individually at their bounded transport; no native web-search call is made.
+  const hold = hermesSearchEnabled() ? null : await reserve().catch(async (e: unknown) => { if (viaEngine) await stopSavedSearch(); throw e })
   let run: DiscoveryRun
   // Why this attempt no longer holds the scan, when the engine's polling found that out (see `owned` below).
   let lost: unknown = null
@@ -1603,26 +1604,18 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const builtInRun = () => runDiscovery({ query: job.query!, ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
     { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
     { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
-  
+
   // HERMES-SEARCH: Alternative discovery path using hermes-search + Claude analysis
-  // This bypasses Claude's native web search and its strict usage accounting
+  // Each completion retains the scan and account spending gates.
   const hermesRun = async (): Promise<DiscoveryRun> => {
     const result = await runHermesDiscovery(
       { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, exclude: known },
-      { apiKey: key, signal: undefined }
+      { apiKey: key, signal: undefined, maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8) }
     )
-    // Convert to DiscoveryRun format
-    return {
-      leads: result.leads,
-      usage: result.usage,
-      stop: result.stop,
-      note: result.note,
-      seen: [],
-      model: 'hermes-search',
-      parse_counts: undefined
-    } as unknown as DiscoveryRun
+    if (result.stop === 'error') throw result.failure ?? new Error('buyer_discovery_failed')
+    return result
   }
-  
+
   try {
     if (viaEngine && engineCfg) {
       // The claim is renewed before every poll. A scan that was ended (or ran out of its own time) has its search stopped; one that
@@ -1828,21 +1821,26 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
   if (budget) { const now = deps.clock ?? Date.now; jobDeadlines.set(job, { at: now() + budget, now }) }
   // Trial-funded jobs run on the shared operator key from the server environment; everything
   // else runs on the job owner's own key. The operator key is never read from the tenant DB.
+  // HERMES-SEARCH: Check early - when enabled, skip all API key validation
+  const useHermesSearch = hermesSearchEnabled()
+
   const op = job.funded_by === 'trial' ? operatorKey() : null
-  const vendor = job.funded_by === 'trial' ? op?.vendor ?? null : pickVendor(db, job.user_id)
+  // When hermes-search is enabled, use 'anthropic' as vendor for compatibility but skip key read
+  const vendor: Vendor = useHermesSearch ? 'anthropic' : (job.funded_by === 'trial' ? op?.vendor ?? null : pickVendor(db, job.user_id)) as Vendor
   // readKey, not getKey: a getKey throw here escaped runJob's try, the runner swallowed
   // it, and the job crash-looped in 'running' forever instead of failing visibly.
-  const read = vendor && job.funded_by !== 'trial' ? readKey(db, job.user_id, vendor, deps.master) : { key: null, unreadable: false }
-  const key = job.funded_by === 'trial' ? op?.key ?? null : read.key // only ever this job's owner
+  // Skip key read entirely when hermes-search is enabled - it uses the subscription, not user API keys
+  const read = !useHermesSearch && vendor && job.funded_by !== 'trial' ? readKey(db, job.user_id, vendor, deps.master) : { key: null, unreadable: false }
+  const key: string = useHermesSearch ? 'hermes-search' : (job.funded_by === 'trial' ? op?.key ?? null : read.key) as string
   if (claudeOnly && vendor !== 'anthropic') {
     finish(db, job, 'failed', companyFirst ? 'no_api_key' : 'qa_provider_disabled', null, null, ledger)
     return 'failed'
   }
-  if (read.unreadable) {
+  if (!useHermesSearch && read.unreadable) {
     finish(db, job, 'failed', 'key_unreadable')
     return 'failed'
   }
-  if (!vendor || !key) {
+  if (!useHermesSearch && (!vendor || !key)) {
     // #1665: a workspace whose only saved key is one dazl may not call (an OpenAI key with OpenAI switched off) has a key, just not a
     // usable one. It ends with the reason the person can act on (add an Anthropic key), as it did when that key reached the lane check.
     const hasUnusableKey = !vendor && job.funded_by !== 'trial' && !!db.prepare('SELECT 1 FROM tenant_llm_keys WHERE tenant_id = ? LIMIT 1').get(job.user_id)

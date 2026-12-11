@@ -5,10 +5,9 @@ import Journey from './journey'
 import ReadyCard from './ready-card'
 import FeatureDiscovery from './feature-discovery'
 import InfoTip from './ui/info-tip'
+import HomeSearch from './home-search'
 
-// One Home for new and returning accounts: the account's activity and results (the journey: what dazl understands, the
-// one next action, the current search's opportunities). A search is started on the home page's form, never here
-// (GetFoolish/dazl-qa#6): the one New search link goes there. Setup details stay secondary and collapsed.
+// Search directly inside signed-in Home; keep existing results and setup below it.
 export default function AppHome() {
   return (
     <div className="p-4 sm:p-8 max-w-5xl mx-auto">
@@ -17,6 +16,7 @@ export default function AppHome() {
         <NewSearchLink />
       </div>
       <p className="text-[var(--ink-2)] text-sm mt-1 mb-6">Find businesses that need what you sell.<InfoTip>Each lead keeps a public source. You email them from your own Gmail after you approve every word.</InfoTip></p>
+      <HomeSearch />
       <HomeResultsPanel />
       <ReadyCard />
       <Journey />
