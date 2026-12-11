@@ -88,9 +88,14 @@ export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string
    let lead=leads[i];let pagesRead=0,teamPagesRead=0
    if(lead.confidence==='low'&&lead.signal.includes('not a confirmed buyer')){out[i]={...lead,contact_research:{reason:'buyer_not_confirmed',pages_read:0,team_pages_read:0,linkedin_match:false}};continue}
    try {
-    const hits=[...(deps.initialEvidence?.(lead)??[]),...await deps.search([`${lead.company} ${location} official website ${(deps.buyerRoles??['leadership']).slice(0,3).join(' ')} team contact`,`"${lead.company}" ${location} news events expansion`]).catch(()=>[])]
+    const seed=await deps.read(lead.evidence_url).catch(()=>null)
+    // Reuse a readable staff/contact page before dispatching another web search.
+    // These are retrieval clues only; the normal source/person/email checks below
+    // still decide whether the proposed contact is genuine and usable.
+    const contactOnSeed=!!seed?.text&&(!!seed.structured_contacts?.some(p=>p.role&&p.email)||(/\b(owner|principal|manager|director|founder|coordinator|hr)\b/i.test(seed.text)&&/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(seed.text)))
+    const hits=[...(deps.initialEvidence?.(lead)??[]),...(contactOnSeed?[]:await deps.search([`${lead.company} ${location} official website ${(deps.buyerRoles??['leadership']).slice(0,3).join(' ')} team contact`,`"${lead.company}" ${location} news events expansion`]).catch(()=>[]))]
     const urls=[...new Set([lead.evidence_url,...hits.slice(0,5).map(p=>p.url)])]
-    let opened=(await Promise.all(urls.map(url=>deps.read(url).catch(()=>null)))).filter((p):p is SeenPage=>!!p?.text)
+    let opened=(await Promise.all(urls.map(url=>url===lead.evidence_url?Promise.resolve(seed):deps.read(url).catch(()=>null)))).filter((p):p is SeenPage=>!!p?.text)
     opened=opened.map(page=>{const indexed=hits.find(hit=>hit.url===page.url);return {...page,search_title:indexed?.search_title??indexed?.title??undefined,search_snippet:indexed?.search_snippet}})
     pagesRead=opened.length
     if(!opened.length){out[i]={...lead,proof_check:'unavailable',contact_research:{reason:'no_readable_source',pages_read:0,team_pages_read:0,linkedin_match:false}};try{await deps.onLeadVerified?.(out[i])}catch(error){fatal=error};continue}
@@ -115,7 +120,7 @@ export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string
     out[i]=await verifyBuyerEvidence(out[i],pages,answer,deps.now)
     lead=out[i]
     const needsContactRepair=!out[i].person||!out[i].email
-    if(!out[i].buyer_excluded&&(needsContactRepair||(repairs<6&&!out[i].date_on_page))){
+    if(!out[i].buyer_excluded&&(needsContactRepair||(!contactOnSeed&&repairs<6&&!out[i].date_on_page))){
       if(!needsContactRepair)repairs++
       const hotQueries=hotSignalQueries(lead.company,location,deps.now)
       const contactQueries=buyerContactQueries(lead.company,out[i].domain??null,out[i].person??null,deps.buyerRoles??[])

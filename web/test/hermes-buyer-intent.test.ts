@@ -273,16 +273,16 @@ test('broad buyer discovery covers late segments and classifies more than six ca
 })
 
 test('one settled malformed classification batch cannot erase independently classified buyers from another batch',async()=>{
- const real=globalThis.fetch;let classifications=0
+ const real=globalThis.fetch;let classifications=0;const classifiedUrls:string[]=[]
  globalThis.fetch=async(input,init)=>{
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
   const b=JSON.parse(String(init?.body))
   if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,Array.from({length:24},(_,i)=>({title:'Example Organisation '+i,url:'https://org'+i+'.fixture.test/news',snippet:'Example Organisation '+i+' operates an office with staff catering needs.'}))])))
   if(b.response_kind==='buyer_plan')return Response.json({response:JSON.stringify({seller_category:'food supplier',buyer_types:['offices'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
-  classifications++;const docs=JSON.parse(b.prompt.split('EVIDENCE: ')[1])
+  classifications++;const docs=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);classifiedUrls.push(...docs.map((d:{url:string})=>d.url))
   return Response.json({response:classifications===1?JSON.stringify({candidates:[{company:docs[0].title,evidence_url:docs[0].url,signal:'Operates an office',buyer_fit:true,is_competitor: false, competitive_relation:'end_buyer'}]}):'settled unreadable response'})
  }
- try{const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Wholesale food'},{readPage:async()=>null,apiKey:'fixture'}));assert.equal(r.stop,'end_turn');assert.equal(r.leads.length,1);assert.equal(classifications,2,'no paid retries of a settled malformed batch')}finally{globalThis.fetch=real}
+ try{const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Wholesale food'},{readPage:async()=>null,apiKey:'fixture'}));assert.equal(r.stop,'end_turn');assert.equal(r.leads.length,1);assert.ok(classifications>=2);assert.equal(classifiedUrls.length,24,'all evidence is classified');assert.equal(new Set(classifiedUrls).size,24,'no paid retries of a settled malformed batch')}finally{globalThis.fetch=real}
 })
 
 test('same-category and close-substitute sellers cannot pass on contradictory buyer flags in any industry',async()=>{
