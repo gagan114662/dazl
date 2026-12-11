@@ -83,3 +83,28 @@ test('a later weaker answer cannot erase a contact the checks already accepted',
   ask:async()=>++turns===1?{action:'finish',record:{...record,evidence_quote:'Words that are not on the page at all, anywhere.'}}:{action:'finish',record:{...record,person:'Somebody Unlisted',email:null,email_source_url:null,evidence_quote:'Still not on the page, sadly, at all.',status:'not_publicly_found'}}})
  assert.equal(result.person,'Dana Ruiz');assert.equal(result.email,record.email);assert.equal(emitted[0].person,'Dana Ruiz')
 })
+
+test('a refused finish says exactly what to fix: an unread person page, an unread company site, a guessed email',async()=>{
+ const elsewhere='https://directory.example/buyer-offices'
+ let turns=0;const prompts:string[]=[]
+ await researchBuyer!({...seed,evidence_url:'https://news.example/story'},{location:'Oakville',offer:'Office catering',roles:['Office Manager']},{search:async()=>[],read:async u=>u==='https://news.example/story'?{url:u,title:'News',page_age:null,text:'Buyer Offices opened in Oakville. '+quote}:null,mx:async()=>true,publish:()=>{},
+  ask:async prompt=>{prompts.push(prompt);return ++turns===1?{action:'finish',record:{...record,evidence_url:'https://news.example/story',person_source_url:elsewhere,email_source_url:elsewhere}}:{action:'finish',record:{...record,person:null,title:null,email:null,status:'not_publicly_found'}}}})
+ const fb=prompts[1].split('LAST TOOL/VALIDATION RESULT: ')[1]
+ assert.ok(fb.includes(elsewhere)&&/has not been read/i.test(fb),'names the page that must be opened')
+ assert.match(fb,/buyer\.example/);assert.match(fb,/own website/i)
+ assert.match(fb,/email.*(printed|null)/i,'a guessed email must be dropped, not retried')
+})
+
+test('four refused finishes end the research with the best accepted record instead of twenty more attempts',async()=>{
+ let turns=0,sawFinal=false
+ const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office catering',roles:['Office Manager']},{search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:()=>{},
+  ask:async prompt=>{turns++;sawFinal ||= /FINISH NOW/.test(prompt);return {action:'finish',record:{...record,title:'Invented Title '+turns}}}})
+ assert.ok(sawFinal);assert.ok(turns<=6,'got '+turns);assert.equal(result.person,null,'an invented title is never accepted')
+})
+test('a LinkedIn result that does not match is quoted back so the role can be copied from it',async()=>{
+ const profile='https://www.linkedin.com/in/dana-ruiz';let turns=0;const prompts:string[]=[]
+ await researchBuyer!(seed,{location:'Oakville',offer:'Office catering',roles:['Office Manager']},{search:async()=>[{url:profile,title:'Dana Ruiz - Office Manager - Buyer Offices | LinkedIn',search_title:'Dana Ruiz - Office Manager - Buyer Offices | LinkedIn',text:null,page_age:null}],read:async u=>u===url?{...page,text:'Buyer Offices. '+quote}:null,mx:async()=>true,publish:()=>{},
+  ask:async prompt=>{prompts.push(prompt);turns++;return turns===1?{action:'search',queries:['Dana Ruiz Buyer Offices']}:turns===2?{action:'finish',record:{...record,title:'Office Manager / Owner',email:null,email_source_url:null,person_source_url:profile,linkedin_url:profile}}:{action:'finish',record:{...record,person:null,title:null,email:null,status:'not_publicly_found'}}}})
+ const fb=prompts[2].split('LAST TOOL/VALIDATION RESULT: ')[1]
+ assert.ok(fb.includes('Dana Ruiz - Office Manager - Buyer Offices | LinkedIn'));assert.match(fb,/word for word/)
+})
