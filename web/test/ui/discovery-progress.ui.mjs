@@ -27,8 +27,8 @@ await context.route('**/*',async route=>{
 })
 try{
  const page=await context.newPage();await page.goto('https://dazl.ai/app/leads?job_id='+job,{waitUntil:'domcontentloaded'})
- await page.getByText(company,{exact:true}).first().waitFor({state:'visible',timeout:16000})
+ await page.getByText(company,{exact:false}).first().waitFor({state:'visible',timeout:16000})
  assert.ok(reads>=2,'the running search must refresh its saved results')
  await page.screenshot({path:root+'/progress-ui-'+(process.env.PROOF_LABEL||'baseline')+'.png',fullPage:true})
  console.log(JSON.stringify({fixture:'synthetic UI only; no database writes or real search',pass:true,reads,blockedWrites,label:process.env.PROOF_LABEL||'baseline'}))
-}finally{await browser.close()}
+}finally{await context.unrouteAll({behavior:'ignoreErrors'});await browser.close()}

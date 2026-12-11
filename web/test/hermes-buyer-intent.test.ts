@@ -17,6 +17,7 @@ const evidence = [
 test('seller brief finds supported buyers and excludes a competitor without falling back to seller-name searches', async () => {
   const realFetch = globalThis.fetch
   const searchQueries: string[] = []
+  let progressPulses = 0
   let modelCalls = 0
   globalThis.fetch = async (input, init) => {
     if (new URL(String(input)).pathname === '/health') return Response.json(gatewayContract)
@@ -38,7 +39,8 @@ test('seller brief finds supported buyers and excludes a competitor without fall
     return Response.json(Object.fromEntries(body.queries.map((q: string) => [q, evidence])))
   }
   try {
-    const result = await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'bakery Mississauga', offer: 'We sell wholesale bread and pastries' }, { readPage:async()=>null, apiKey: 'HERMES_FIXTURE' }))
+    const result = await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'bakery Mississauga', offer: 'We sell wholesale bread and pastries' }, { readPage:async()=>null, apiKey: 'HERMES_FIXTURE', onProgress:()=>{progressPulses++} }))
+    assert.ok(progressPulses >= evidence.length, 'free source reads must renew the live search and queue lease')
     assert.deepEqual(result.leads.map(l => l.company).sort(), ['Harbor Hotel', 'Northstar Offices'], 'a valid buyer survives and the seller peer does not')
     assert.ok(searchQueries.length > 0)
     assert.ok(searchQueries.every(q => q !== 'bakery Mississauga'), 'planner failure must not silently search the seller category')
