@@ -10,6 +10,8 @@ import {interleaveBuyerResults} from './buyer-source-order.ts'
 import {collectBuyerEvidence} from './buyer-evidence-pool.ts'
 import {expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
 import {fetchPageDetailed} from '../scan/fetch-page.ts'
+import {researchBuyer} from './buyer-research-agent.ts'
+import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
 import type {SearchMarket} from '../scan/search-market.ts'
 import {countriesIn} from '../scan/countries.ts'
@@ -58,12 +60,12 @@ const publicUrl = (v: unknown): v is string => {
   try { const u = new URL(v); return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password } catch { return false }
 }
 
-async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_plan'|'buyer_candidates'|'buyer_verification'='buyer_verification'): Promise<unknown> {
+async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_plan'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'='buyer_verification'): Promise<unknown> {
   if (Buffer.byteLength(prompt, 'utf8') > 32000) throw new Error('model_input_too_large')
   const url = endpoint()
   const hold = await reserveScanSpend('llm.anthropic', () => {
     const cost = modelCostUsd(MODEL, prompt+'x'.repeat(4096), MAX_TOKENS)
-    if (!(Number.isFinite(maxUsd) && maxUsd > 0 && usage.usd + cost <= maxUsd)) throw new SpendRefused('scan_spend_cap')
+    if (process.env.DAZL_BUYER_RESEARCH_AGENT==='0'&&!(Number.isFinite(maxUsd) && maxUsd > 0 && usage.usd + cost <= maxUsd)) throw new SpendRefused('scan_spend_cap')
     return cost
   })
   let settled = false, dispatched = false
@@ -74,9 +76,10 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     const health = await fetch(new URL('/health', url), { headers, signal })
     if (!health.ok) throw new Error('gateway_unavailable')
     const contract = await health.json()
+    if(process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'&&contract.subscription_auth!==true)throw new Error('subscription_auth_required')
     if (contract.completion_contract !== 'single-anthropic-v1' || contract.model !== MODEL || contract.max_tokens !== MAX_TOKENS || contract.tool_calls !== false || contract.retries !== 0 || contract.structured_outputs !== true || contract.schema_max_bytes !== 4096 || contract.competitive_scope !== 'end-buyer-v1') throw new Error('gateway_unbounded')
     dispatched = true
-    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: MODEL, max_tokens: MAX_TOKENS, response_kind: responseKind }), signal })
+    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: MODEL, max_tokens: MAX_TOKENS, response_kind: responseKind==='buyer_research_turn'?undefined:responseKind }), signal })
     if (!response.ok) { hold?.rejected(response.status); throw Object.assign(new Error(response.status === 404 ? 'discovery_model_unavailable' : 'model_request_failed'), { status: response.status }) }
     const data = await response.json()
     const raw = data.usage
@@ -141,6 +144,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   const usage: DiscoverUsage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 0, requests: 0, usd: 0 }
   const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error } => ({ leads, usage, stop, note, pages, usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: usage.searches ? 1 : 0, enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
   try {
+    const agentMode=process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'
     const plan = await planBuyers(input.query, input.offer ?? null, deps.signal, usage, deps.maxUsd ?? 1,input.market)
     console.info(JSON.stringify({type:'buyer_search_plan',job_id:deps.jobId,location:plan.location,buyer_types:plan.buyer_types,queries:plan.search_queries}))
     plan.search_queries=expandBuyerQueries(plan.search_queries,plan.buyer_types,plan.location,plan.buyer_contacts)
@@ -150,14 +154,14 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const sourceController=new AbortController()
     const sourceSignal=deps.signal?AbortSignal.any([deps.signal,sourceController.signal]):sourceController.signal
     const receive=(data:HermesSearchResponse)=>{
-      for(const [url,row] of collectBuyerEvidence(Object.keys(data),data,300)){
-        if(byUrl.has(url)||byUrl.size>=300)continue
+      for(const [url,row] of collectBuyerEvidence(Object.keys(data),data,agentMode?Infinity:300)){
+        if(byUrl.has(url))continue
         byUrl.set(url,{...row});indexedEvidence.set(url,{...row});pending.push(byUrl.get(url)!)
       }
       wake?.();wake=null
     }
     const sources:Array<Promise<unknown>>=[freeQueries(plan.search_queries,usage,sourceSignal,pulse,receive)]
-    if(process.env.DAZL_OSM_SOURCES!=='0')sources.push(osmBuyerListings(plan.location,plan.buyer_types,sourceSignal).then(rows=>receive({['OpenStreetMap named buyer listings '+plan.location]:rows})))
+    if(!agentMode&&process.env.DAZL_OSM_SOURCES!=='0')sources.push(osmBuyerListings(plan.location,plan.buyer_types,sourceSignal).then(rows=>receive({['OpenStreetMap named buyer listings '+plan.location]:rows})))
     const sourcing=Promise.allSettled(sources).then(lanes=>{
       for(let i=0;i<lanes.length;i++)if(lanes[i].status==='rejected')console.warn(JSON.stringify({type:'buyer_source_unavailable',source:i===0?'web_search':'openstreetmap'}))
       if(lanes.every(lane=>lane.status==='rejected'))sourceFailure=new Error('search_sources_unavailable')
@@ -167,6 +171,23 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const cache=new Map<string,Promise<SeenPage|null>>()
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
     const checked:CheckedLead[]=[]
+    const active=new Set<Promise<void>>();let agentFailure:unknown=null
+    const resolver=new Resolver({timeout:2000,tries:1})
+    const schedule=async(lead:CheckedLead)=>{
+      while(active.size>=8)await Promise.race(active)
+      if(agentFailure)throw agentFailure
+      const indexed=indexedEvidence.get(lead.evidence_url)
+      let task:Promise<void>
+      task=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,brief:input.query},{
+        ask:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn'),
+        read:readOnce,
+        search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
+        mx:async domain=>(await resolver.resolveMx(domain)).length>0,
+        initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
+        publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:deps.signal
+      }).then(lead=>{checked.push(lead)}).catch(error=>{agentFailure??=error}).finally(()=>{active.delete(task)})
+      active.add(task)
+    }
     let successfulBatches=0,parsedCount=0,acceptedCount=0
     const excluded = new Set((input.exclude ?? []).map(s => s.trim().toLowerCase()))
     const seen = new Set<string>()
@@ -206,6 +227,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const ranked=await Promise.all(leads.map(async lead=>{const page=await cache.get(lead.evidence_url),source=byUrl.get(lead.evidence_url);return {lead,score:(page?.structured_contacts?.some(p=>p.role)?5:0)+(/linkedin\.com\/in\//i.test(lead.evidence_url)?5:0)+(/\b(owner|principal|manager|director|founder|broker|coordinator|hr)\b/i.test(source?.snippet??'')?2:0)+(/@[a-z0-9.-]+\.[a-z]{2,}/i.test(source?.snippet??'')?1:0)}}))
     leads.splice(0,leads.length,...ranked.sort((a,b)=>b.score-a.score).map(row=>row.lead))
     if(leads.length)deps.onVerification?.('start')
+    if(agentMode){for(const lead of leads)await schedule(lead);acceptedCount+=leads.length;continue}
     const group=await verifyDiscoveredBuyers(leads,plan.location,input.offer??null,{
       buyerRoles:plan.buyer_contacts,stopAfterRealCompanies:50,
       initialEvidence:lead=>{const row=indexedEvidence.get(lead.evidence_url);return row?[{url:row.url,title:row.title,search_title:row.title,search_snippet:row.snippet,page_age:null,text:null}]:[]},
@@ -218,7 +240,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const realCompanies=new Set(checked.filter(l=>l.proof==='confirmed'&&!l.buyer_excluded&&isShown(l)).map(l=>l.domain?.toLowerCase().replace(/^www\./,'')??l.company.toLowerCase()))
     if(realCompanies.size>=50||acceptedCount>=100)break
     }
-    } finally {sourceController.abort();await sourcing}
+    } finally {sourceController.abort();await sourcing;await Promise.all(active)}
+    if(agentFailure)throw agentFailure
     await pulse();deps.signal?.throwIfAborted()
     if(sourceFailure&&!byUrl.size)throw sourceFailure
     if(!successfulBatches)return result([],'end_turn',byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found',[...byUrl.keys()])

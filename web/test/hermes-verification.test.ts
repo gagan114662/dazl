@@ -1,4 +1,5 @@
 import test from 'node:test'
+process.env.DAZL_BUYER_RESEARCH_AGENT='0'
 import assert from 'node:assert/strict'
 import { verifyBuyerEvidence,verifyDiscoveredBuyers,evidenceExcerpt } from '../lib/search/hermes-verify.ts'
 import type { CheckedLead } from '../lib/discover/check.ts'

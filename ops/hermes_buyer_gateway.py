@@ -65,8 +65,20 @@ def native_complete(payload):
     def resolve(**kwargs):
         runtime = resolve_runtime_provider(**kwargs)
         runtime['is_oauth'] = anthropic_route_is_oauth(runtime.get('base_url'), runtime.get('api_key'), provider='anthropic')
+        if not runtime['is_oauth']:
+            raise ValueError('subscription_auth_required')
         return runtime
     return complete_once(payload, resolve=resolve, build=build_anthropic_client, kwargs_for=build_anthropic_kwargs)
+
+
+def native_subscription_auth():
+    try:
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+        from agent.anthropic_adapter import anthropic_route_is_oauth
+        runtime = resolve_runtime_provider(requested='anthropic', target_model=MODEL)
+        return runtime.get('provider') == 'anthropic' and runtime.get('api_mode') == 'anthropic_messages' and anthropic_route_is_oauth(runtime.get('base_url'), runtime.get('api_key'), provider='anthropic')
+    except Exception:
+        return False
 
 
 def create_app(token, complete=None):
@@ -75,18 +87,17 @@ def create_app(token, complete=None):
     from aiohttp import web
     if not isinstance(token, str) or not token:
         raise ValueError('gateway_auth_missing')
+    subscription_auth = bool(complete is None and native_subscription_auth())
     complete = complete or native_complete
-    semaphore = asyncio.Semaphore(2)
+    semaphore = asyncio.Semaphore(8)
     @web.middleware
     async def authenticated(request, handler):
         if not hmac.compare_digest(request.headers.get('Authorization', ''), 'Bearer ' + token):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1'})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'subscription_auth': subscription_auth})
     async def analyze(request):
-        if semaphore.locked():
-            return web.json_response({'error': 'busy'}, status=429)
         try:
             payload = await request.json()
         except Exception:

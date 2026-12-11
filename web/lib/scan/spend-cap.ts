@@ -183,6 +183,7 @@ export interface ScanSpendCtx {
   // The scan may reserve Claude's own web search: the discovery lane (lib/scan/runner.ts runDiscoverLane). Like every other paid step it
   // is reserved at its worst case before the call, under this scan's cap and the account's limits, and settled at what it cost.
   nativeSearch?: boolean
+  subscriptionResearch?: boolean
   // #846/#847: the owner's day/month account caps (lib/llm/spend-pool.ts accountLimits), reserved on tenant_spend_pools
   // in the same transaction as this scan's cap, for every priced step of the scan (#1167: models, render, TinyFish, Apollo /
   // PDL). Null when the runner reserves the owner pool itself for model calls (an account with its own operator entry:
@@ -248,7 +249,8 @@ const isModel = (kind: string) => kind === 'llm.anthropic' || kind === 'llm.anth
 // already counts it for an operator-named account, so it is never counted twice). Every OTHER priced step (TinyFish search / fetch past the
 // free allowance, render, the BYOK Apollo / PDL lookups): the same windows, or the named account's own entry when the runner guards its
 // models itself (the PooledGuard counts models only). A free step (US$0) moves no window.
-const windowsFor = (ctx: ScanSpendCtx, kind: string): PoolLimits | null => (isModel(kind) ? ctx.accountLimits : ctx.accountLimits ?? tenantLimits(ctx.tenantId))
+const subscriptionResearchAI=(ctx:ScanSpendCtx,kind:string):boolean=>kind==='llm.anthropic'&&ctx.nativeSearch===true&&process.env.DAZL_HERMES_SEARCH==='1'&&(ctx.subscriptionResearch===true||(process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS??'').split(',').some(id=>id.trim()===ctx.tenantId&&id.trim()!=='*'))
+const windowsFor = (ctx: ScanSpendCtx, kind: string): PoolLimits | null => subscriptionResearchAI(ctx,kind)?null:(isModel(kind) ? ctx.accountLimits : ctx.accountLimits ?? tenantLimits(ctx.tenantId))
 // Runs fn with the scan's spend context: every gated paid call inside it (awaited or not) reserves on this scan.
 export function runWithScanSpend<T>(ctx: ScanSpendCtx, fn: () => Promise<T>): Promise<T> { return store.run(ctx, fn) }
 export function scanSpendContext(): ScanSpendCtx | undefined { return store.getStore() }
@@ -398,8 +400,8 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
           `UPDATE scan_jobs SET spend_cap_usd = CASE WHEN spend_cap_usd IS NOT NULL AND spend_cap_usd < ? THEN spend_cap_usd ELSE ? END,
              spend_cap_reserved_usd = spend_cap_reserved_usd + ?, claimed_at = ${dbClock}
            WHERE id = ? AND user_id = ? AND attempts = ? AND status IN ('running', 'done')
-             AND spend_cap_reserved_usd + ? <= (CASE WHEN spend_cap_usd IS NOT NULL AND spend_cap_usd < ? THEN spend_cap_usd ELSE ? END) + ?`,
-          [cap!, cap!, usd, ctx.jobId, ctx.tenantId, attempt, usd, cap!, cap!, EPS])
+             AND (? = 1 OR spend_cap_reserved_usd + ? <= (CASE WHEN spend_cap_usd IS NOT NULL AND spend_cap_usd < ? THEN spend_cap_usd ELSE ? END) + ?)`,
+          [cap!, cap!, usd, ctx.jobId, ctx.tenantId, attempt, subscriptionResearchAI(ctx,kind)?1:0, usd, cap!, cap!, EPS])
         if (r.changes === 1) {
           yield* t.run("INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, actual_usd, status, reason, created_at, settled_at) VALUES (?, ?, ?, ?, ?, ?, NULL, 'reserved', NULL, ?, NULL)",
             [id, ctx.tenantId, ctx.jobId, attempt, kind, usd, at])

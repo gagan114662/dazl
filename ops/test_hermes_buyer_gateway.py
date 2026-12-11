@@ -58,6 +58,15 @@ class BoundedCompletion(unittest.TestCase):
         self.assertEqual(item['properties']['competitive_relation']['enum'], ['end_buyer', 'same_category', 'close_substitute', 'unknown'])
         self.assertNotIn('tools', sent[0])
 
+    def test_native_gateway_refuses_api_key_auth_before_client_creation(self):
+        import sys
+        from unittest.mock import patch
+        fake_runtime = SimpleNamespace(resolve_runtime_provider=lambda **kw: {'provider': 'anthropic', 'api_mode': 'anthropic_messages', 'api_key': 'fixture-api-key', 'base_url': 'https://api.anthropic.com'})
+        fake_adapter = SimpleNamespace(anthropic_route_is_oauth=lambda *a, **kw: False, build_anthropic_client=lambda *a, **kw: self.fail('API-key completion must not be dispatched'), build_anthropic_kwargs=lambda **kw: kw)
+        with patch.dict(sys.modules, {'hermes_cli.runtime_provider': fake_runtime, 'agent.anthropic_adapter': fake_adapter}):
+            with self.assertRaisesRegex(ValueError, 'subscription_auth_required'):
+                gateway.native_complete({'prompt': 'Fixture only'})
+
     def test_uncertain_transport_is_never_retried(self):
         calls, deps = self.fixture(reply_error=True)
         with self.assertRaises(TimeoutError):
@@ -84,12 +93,44 @@ class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(contract.get('completion_contract'), 'single-anthropic-v1')
             self.assertEqual(contract.get('tool_calls'), False)
             self.assertEqual(contract.get('retries'), 0)
+            self.assertIs(contract.get('subscription_auth'), False)
             result = await client.post('/api/hermes/analyze', headers=headers, json={'prompt': 'fixture', 'model': gateway.MODEL, 'max_tokens': 1024})
             self.assertEqual(result.status, 200)
             self.assertEqual((await result.json()).get('model'), gateway.MODEL)
             self.assertEqual(len(calls), 1)
         finally:
             await client.close()
+
+class ConcurrentResearch(unittest.IsolatedAsyncioTestCase):
+    async def test_eight_authenticated_research_agents_are_not_rejected_as_busy(self):
+        import asyncio, threading
+        from aiohttp.test_utils import TestClient, TestServer
+        entered = 0
+        lock, release, all_entered = threading.Lock(), threading.Event(), threading.Event()
+        def complete(payload):
+            nonlocal entered
+            with lock:
+                entered += 1
+                if entered >= 8:
+                    all_entered.set()
+            release.wait(2)
+            return {'response': '{}', 'model': gateway.MODEL, 'usage': {'input_tokens': 100, 'output_tokens': 20}}
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', complete)))
+        await client.start_server()
+        async def send():
+            return await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'}, json={'prompt': 'Fixture research only'})
+        tasks = [asyncio.create_task(send()) for _ in range(8)]
+        try:
+            self.assertTrue(await asyncio.to_thread(all_entered.wait, 0.3), 'eight research agents must reach the native provider concurrently')
+            ninth = asyncio.create_task(send())
+            tasks.append(ninth)
+            await asyncio.sleep(0.02)
+            self.assertFalse(ninth.done(), 'discovery beside eight agents must wait instead of receiving a poisoning 429')
+        finally:
+            release.set()
+            responses = await asyncio.gather(*tasks)
+            await client.close()
+        self.assertEqual([r.status for r in responses], [200] * 9)
 
 if __name__ == '__main__':
     unittest.main()
