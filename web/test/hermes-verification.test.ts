@@ -235,3 +235,29 @@ test('missing-date repair prioritizes discovered news ahead of undated service n
  assert.ok(reads.has(fresh.url));assert.equal(got[0].date_on_page,true);assert.equal(got[0].email,answer.email)
 })
 
+
+test('a source-backed trading name can verify a named buyer when a directory appends the location',async()=>{
+ const labelled={...base,company:'Lumen Properties Oakville'}
+ const root={url:'https://lumen.example/',title:'Lumen Properties',page_age:null,text:'Lumen Properties manages commercial buildings. Our Oakville office serves local property owners.'}
+ const profile={url:'https://www.linkedin.com/in/avery-lane',title:'Avery Lane - Lumen Properties | LinkedIn',page_age:null,text:null}
+ const got=await verifyBuyerEvidence(labelled,[...pages,root,profile],{...answer,email:null,email_source_url:null},new Date('2026-12-11T00:00:00Z'))
+ assert.equal(got.domain,'lumen.example');assert.equal(got.person,'Avery Lane');assert.equal(got.linkedin_url,profile.url)
+ const wrong={...root,title:'Other Properties',text:'Lumen Properties serves Oakville. Other Properties is our own organisation.'}
+ const held=await verifyBuyerEvidence(labelled,[...pages,wrong,profile],{...answer,email:null,email_source_url:null},new Date('2026-12-11T00:00:00Z'))
+ assert.equal(held.domain,null);assert.equal(held.linkedin_url,null,'a third-party mention cannot establish an own-site alias')
+})
+
+
+test('profile lookup uses the homepage-verified employer name rather than a venue location suffix',async()=>{
+ let searches=0
+ const root={url:'https://lumen.example/',title:'Lumen Properties',page_age:null,text:'Lumen Properties manages commercial buildings. Our Oakville office serves local property owners.'}
+ const profile={url:'https://www.linkedin.com/in/avery-lane',title:'Avery Lane - Lumen Properties | LinkedIn',page_age:null,text:null}
+ const dated={...pages[0],text:quote.replace('Lumen Properties','Lumen Properties Oakville')}
+ const full=[dated,pages[1],root]
+ const got=await verifyDiscoveredBuyers([{...base,company:'Lumen Properties Oakville'}],'Oakville, Ontario, Canada','Grounds maintenance',{
+  search:async queries=>++searches===1?full:queries.some(q=>q.includes('"Lumen Properties"'))?[profile]:[],
+  read:async url=>full.find(p=>p.url===url)??null,extract:async()=>({...answer,signal:dated.text,evidence_quote:dated.text,email:null,email_source_url:null}),now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.equal(got[0].linkedin_url,profile.url);assert.equal(got[0].date_on_page,true,JSON.stringify(got[0]))
+})
+

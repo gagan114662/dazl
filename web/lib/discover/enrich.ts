@@ -177,11 +177,28 @@ function addressBesideName(text: string, name: string, email: string): boolean {
   return false
 }
 
+// Directory labels can append a place to a trading name. Accept a shorter name
+// only from a read homepage title, with every original label word on that homepage.
+export function verifiedCompanyNames(company:string,domain:string|null,seen:ReadonlyMap<string,SeenPage>):string[]{
+ const names=[company],words=company.match(/[\p{L}\p{N}]+/gu)??[]
+ if(!domain||words.length<3)return names
+ for(const page of seen.values()){
+  let root=false
+  try{root=new URL(page.url).pathname==='/'}catch{continue}
+  if(!root||host(page.url)!==domain||!page.text||!page.title||!words.every(w=>containsPhrase(page.text!,w)))continue
+  for(let n=words.length-1;n>=2;n--){
+   const alias=words.slice(0,n).join(' ')
+   if(containsPhrase(page.title,alias)){names.push(alias);break}
+  }
+ }
+ return [...new Set(names)]
+}
+
 export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: ReadonlyMap<string, SeenPage>): Enriched {
   const personPage = candidate.person_source_url ? seen.get(candidate.person_source_url)?.text : null
   const proposedDomain = candidate.domain
   const domain = lead.domain ?? (proposedDomain && [...seen.values()].some(page =>
-    host(page.url) === proposedDomain && page.text && containsPhrase(page.text, lead.company)) ? proposedDomain : null)
+    host(page.url) === proposedDomain && page.text && (containsPhrase(page.text, lead.company) || verifiedCompanyNames(lead.company,proposedDomain,seen).length>1)) ? proposedDomain : null)
   candidate = { ...candidate, domain }
   const ownPage = (url: string | null) => !!domain && !!url && host(url) === domain
   const person = candidate.person

@@ -1,6 +1,6 @@
 import {checkLead,quoteOnPage,type CheckedLead} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
-import {parseEnriched,verifyContact,pickSeenProfile} from '../discover/enrich.ts'
+import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames} from '../discover/enrich.ts'
 // Keep the old prefix, then add literal contact/date/role windows from deeper
 // page content. Verification still reads the complete original page, never this collage.
 function evidenceExcerpt(source:string):string {
@@ -36,7 +36,7 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
  }:incoming
  const contact=verifyContact(lead,previous,seen)
  console.info(JSON.stringify({type:'buyer_contact_check',person_proposed:!!previous.person,title_proposed:!!previous.title,person_page_read:!!(previous.person_source_url&&seen.get(previous.person_source_url)?.text),domain_accepted:!!contact.domain,person_verified:!!contact.person,email_proposed:!!previous.email,email_verified:!!contact.email}))
- contact.linkedin_url=pickSeenProfile(contact.person,lead.company,seen)
+ contact.linkedin_url=verifiedCompanyNames(lead.company,contact.domain,seen).map(name=>pickSeenProfile(contact.person,name,seen)).find(Boolean)??null
  const url=typeof a.evidence_url==='string'&&seen.get(a.evidence_url)?.text?a.evidence_url:lead.evidence_url
  const quote=typeof a.evidence_quote==='string'&&a.evidence_quote.length<=1000?a.evidence_quote:null
  const proposed=typeof a.signal==='string'&&a.signal.length<=600?a.signal:lead.signal
@@ -88,7 +88,8 @@ export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string
       }
     }
     if(out[i].person&&!out[i].email&&!out[i].linkedin_url){
-      const profiles=await deps.search([`"${out[i].person}" "${lead.company}" ${location} LinkedIn`]).catch(()=>[])
+      const employer=verifiedCompanyNames(lead.company,out[i].domain,new Map(pages.map(p=>[p.url,p]))).at(-1)??lead.company
+      const profiles=await deps.search([`"${out[i].person}" "${employer}" ${location} LinkedIn`]).catch(()=>[])
       out[i]=await verifyBuyerEvidence(out[i],[...pages,...profiles.map(p=>({...p,text:null}))],answer,deps.now)
     }
    }catch(error){
