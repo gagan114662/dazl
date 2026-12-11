@@ -98,7 +98,7 @@ test('a refused finish says exactly what to fix: an unread person page, an unrea
 test('four refused finishes end the research with the best accepted record instead of twenty more attempts',async()=>{
  let turns=0,sawFinal=false
  const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office catering',roles:['Office Manager']},{search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:()=>{},
-  ask:async prompt=>{turns++;sawFinal ||= /FINISH NOW/.test(prompt);return {action:'finish',record:{...record,title:'Invented Title '+turns}}}})
+  ask:async prompt=>{turns++;sawFinal ||= /FINISH NOW/.test(prompt);return {action:'finish',record:{...record,title:'Invented Title '+turns,email:null,email_source_url:null}}}})
  assert.ok(sawFinal);assert.ok(turns<=6,'got '+turns);assert.equal(result.person,null,'an invented title is never accepted')
 })
 test('a LinkedIn result that does not match is quoted back so the role can be copied from it',async()=>{
@@ -107,4 +107,12 @@ test('a LinkedIn result that does not match is quoted back so the role can be co
   ask:async prompt=>{prompts.push(prompt);turns++;return turns===1?{action:'search',queries:['Dana Ruiz Buyer Offices']}:turns===2?{action:'finish',record:{...record,title:'Office Manager / Owner',email:null,email_source_url:null,person_source_url:profile,linkedin_url:profile}}:{action:'finish',record:{...record,person:null,title:null,email:null,status:'not_publicly_found'}}}})
  const fb=prompts[2].split('LAST TOOL/VALIDATION RESULT: ')[1]
  assert.ok(fb.includes('Dana Ruiz - Office Manager - Buyer Offices | LinkedIn'));assert.match(fb,/word for word/)
+})
+
+test('an own-name email on the company site with no printed role finishes as contact found, role not confirmed',async()=>{
+ const bare={url,title:'Buyer Offices',page_age:null,text:'Buyer Offices. '+quote+' dana.ruiz@buyer.example'}
+ const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office catering',roles:['Office Manager']},{search:async()=>[],read:async u=>u===url?bare:null,mx:async()=>true,publish:()=>{},
+  ask:async()=>({action:'finish',record:{...record,title:null}})})
+ assert.equal(result.person,'Dana Ruiz');assert.equal(result.title,null);assert.equal(result.email,'dana.ruiz@buyer.example')
+ assert.equal(result.contact_research?.reason,'own_name_email_role_unconfirmed')
 })

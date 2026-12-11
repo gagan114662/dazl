@@ -252,6 +252,26 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   }
   const profile=profiles.size===1?[...profiles.values()][0]:null
   const profilePerson=!!profile
+  // Owner decision 2026-12-11: with no verified role and no LinkedIn match, a person is still a contact when the company's own
+  // website prints an address that carries their own name. The role stays blank ("contact found, role not confirmed").
+  // The address must be printed on a page that was read on the company's own domain, be on that domain, and not be a shared or
+  // role inbox. Its local part must carry the surname (samina.sial@, ssial@); a first-name address (samina@) counts only when a
+  // page of the company's own site prints the full name. A guessed address is on no page, so it never passes.
+  const ownNameEmail = (() => {
+    if (verifiedPerson || profilePerson || !person || !isPersonName(person) || !candidate.email || !ownPage(candidate.email_source_url)) return null
+    const address = candidate.email.trim().toLowerCase(), [local, addressDomain] = address.split('@')
+    const source = seen.get(candidate.email_source_url!)?.text
+    if (!local || addressDomain !== domain || !source || !source.toLowerCase().includes(address)) return null
+    const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
+    // A desk word anywhere in the address (harbour.team@, sales.oakville@) makes it a desk, whatever "name" it was given.
+    if (local.split(/[._+-]/).some(token => isGenericInbox(token + '@' + addressDomain))) return null
+    if (isGenericInbox(address) || /^(?:support|billing|careers|hr|noreply|webmaster|helpdesk|patients?|manager|owner|doctor|dentist)$/.test(mailbox) || !nameBound(local, person)) return null
+    const parts = fold(person).match(/[a-z]+/g) ?? [], surname = parts[parts.length - 1] ?? ''
+    const carriesSurname = parts.length >= 2 && surname.length >= 3 && mailbox.includes(surname)
+    const namePrinted = [...seen.values()].some(p => ownPage(p.url) && !!p.text && containsPhrase(p.text, person))
+    return carriesSurname || namePrinted ? address : null
+  })()
+  if (ownNameEmail) return { ...candidate, title: null, person_source_url: candidate.email_source_url, linkedin_url: null, email: ownNameEmail }
   const contact = verifiedPerson ? candidate : profilePerson
     ? { ...candidate, person_source_url:profile, linkedin_url:profile }
     : { ...candidate, person: null, title: null, person_source_url: null, linkedin_url: null }

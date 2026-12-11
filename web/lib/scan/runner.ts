@@ -1516,6 +1516,7 @@ function isJobBankPosting(raw: string): boolean {
 
 const publicContactResearchReasons:Record<string,string> = {
  verified_work_email:'Named buyer’s work email verified',
+ own_name_email_role_unconfirmed:'Contact found: own-name work email on the company’s site; role not confirmed',
  linkedin_only_no_verified_work_email:'Named buyer’s LinkedIn verified; no work email found',
  no_readable_source:'No readable public source found',
  no_company_site_established:'Could not establish the company’s website',
@@ -1528,6 +1529,8 @@ const publicContactResearchReasons:Record<string,string> = {
  }
 const publicContactResearchReason = (reason:string):string => publicContactResearchReasons[reason]??'Contact research did not finish'
 const publicBuyerPersonLabel = (url:string|null|undefined):string => /^https?:\/\/(?:[a-z0-9-]+\.)?linkedin\.com\/in\//i.test(url??'') ? 'name, role and employer matched in an observed LinkedIn result' : 'named on a public page'
+// Owner decision 2026-12-11: a person accepted on an own-name email alone carries no role, and the record says so.
+const buyerPersonLabel = (l:CheckedLead):string => !l.title&&!!l.email&&!!l.email_source_url&&l.person_source_url===l.email_source_url ? 'contact found, role not confirmed' : publicBuyerPersonLabel(l.person_source_url)
 
 export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lead: CheckedLead): void {
   db.transaction(() => {
@@ -1545,7 +1548,7 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
       if (!existing) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind,value:value.slice(0,254),label,confidence:null,source_url:source,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
     }
     if(lead.contact_research) add('contact_research',publicContactResearchReason(lead.contact_research.reason),lead.evidence_url,'Contact research result')
-    if(lead.person) add('person',[lead.person,lead.title].filter(Boolean).join(', '),lead.person_source_url??lead.evidence_url,publicBuyerPersonLabel(lead.person_source_url))
+    if(lead.person) add('person',[lead.person,lead.title].filter(Boolean).join(', '),lead.person_source_url??lead.evidence_url,buyerPersonLabel(lead))
     if(lead.email&&lead.email_source_url) add('email',lead.email,lead.email_source_url,PAGE_PROVEN_EMAIL_LABEL)
     if(lead.linkedin_url) add('linkedin',lead.linkedin_url,lead.person_source_url??lead.evidence_url,'linked from a public page')
   }).immediate()
@@ -1789,7 +1792,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     }
     if (l.contact_research) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'contact_research',value:publicContactResearchReason(l.contact_research.reason),label:'Contact research result',confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
-    if (l.person) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: publicBuyerPersonLabel(l.person_source_url), confidence: null,
+    if (l.person) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: buyerPersonLabel(l), confidence: null,
       source_url: l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     if (l.email && l.email_source_url) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'email', value: l.email.slice(0, 254), label: PAGE_PROVEN_EMAIL_LABEL, confidence: null,
       source_url: l.email_source_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })

@@ -182,7 +182,10 @@ test('equivalent and/ampersand title punctuation does not erase a source-checked
  const got=await verifyBuyerEvidence(base,[pages[0],team],{...answer,title:'President & CEO'},new Date('2026-12-11T00:00:00Z'))
  assert.equal(got.person,'Avery Lane');assert.equal(got.email,answer.email)
  const wrong=await verifyBuyerEvidence(base,[pages[0],{...team,text:'Lumen Properties. Avery Lane, President. avery.lane@lumen.example'}],{...answer,title:'President & CEO'},new Date('2026-12-11T00:00:00Z'))
- assert.equal(wrong.person,null);assert.equal(wrong.email,null,'a missing substantive role is still not verified')
+ // Owner decision 2026-12-11: the unprinted role is still refused, but the own-name address on the company's site keeps the contact.
+ assert.equal(wrong.title,null,'a missing substantive role is still not verified');assert.equal(wrong.person,'Avery Lane');assert.equal(wrong.email,answer.email)
+ const shared=await verifyBuyerEvidence(base,[pages[0],{...team,text:'Lumen Properties. Avery Lane, President. info@lumen.example'}],{...answer,title:'President & CEO',email:'info@lumen.example'},new Date('2026-12-11T00:00:00Z'))
+ assert.equal(shared.person,null);assert.equal(shared.email,null,'a shared inbox never makes a contact')
 })
 
 

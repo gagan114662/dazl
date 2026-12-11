@@ -34,3 +34,19 @@ test('a merely listed buyer is not prematurely published as source-verified',()=
  const fn=(runner as unknown as Record<string,Function>).streamDiscoveryLeadProgress
  const {db,job,lead}=seed();fn(db,job,{...lead,proof:'listed'});assert.equal(db.prepare('SELECT count(*) FROM leads').pluck().get(),0);db.close()
 })
+
+test('a contact accepted on an own-name email alone is saved as "contact found, role not confirmed", never with a role',()=>{
+ const fn=(runner as unknown as Record<string,Function>).streamDiscoveryLeadProgress
+ const {db,job,lead}=seed();fn(db,job,{...lead,title:null,contact_research:{reason:'own_name_email_role_unconfirmed',pages_read:1,team_pages_read:1,linkedin_match:false}})
+ const rows=db.prepare("SELECT kind,value,label FROM lead_enrichments WHERE connector='discover' ORDER BY kind").all() as Array<{kind:string;value:string;label:string}>
+ assert.deepEqual(rows.find(r=>r.kind==='person'),{kind:'person',value:'Dana Ruiz',label:'contact found, role not confirmed'})
+ assert.match(rows.find(r=>r.kind==='contact_research')!.value,/role not confirmed/i)
+ assert.equal(rows.find(r=>r.kind==='email')!.value,'dana.ruiz@buyer.example')
+ db.close()
+})
+test('the lead row says role not confirmed for a discovered person with no title, and is unchanged for one with a title',async()=>{
+ const {personBasis}=await import('../lib/people/lead-person.ts')
+ const base={name:'Dana Ruiz',linkedin:null,source:'https://buyer.example/team',via:'named on a public page',current:false}
+ assert.equal(personBasis({...base,title:''}),'contact found, role not confirmed')
+ assert.equal(personBasis({...base,title:'Office Manager'}),'named on a public page, not verified as current')
+})

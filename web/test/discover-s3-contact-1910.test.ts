@@ -76,7 +76,13 @@ test('S3 needs the registry to tie the person to this business in the same entry
     page(registry, 'Cedar Dental: Taylor Kay, Dentist.\n\nFir Dental: Dana Ruiz, Practice Manager.'),
     page(team, `${personText} ${email}`),
   ])
-  assert.deepEqual([result.person, result.email], [null, null])
+  // Owner decision 2026-12-11: the registry entry still ties nobody to this business, so no role is taken from it. The company's
+  // own team page prints this person's name and own-name address, which makes a contact with the role left blank.
+  assert.deepEqual([result.person, result.title, result.email], [name, null, email])
+  const noOwnSite = await lookup({ person_source_url: registry, email_source_url: registry }, [
+    page(registry, `Cedar Dental: Taylor Kay, Dentist.\n\nFir Dental: Dana Ruiz, Practice Manager. ${email}`),
+  ])
+  assert.deepEqual([noOwnSite.person, noOwnSite.email], [null, null], 'a registry alone never ties the person or the address')
 })
 
 test('S3 reads a long single-line team page and keeps only the matching person’s address', async () => {
