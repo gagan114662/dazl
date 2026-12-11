@@ -18,3 +18,11 @@ test('LinkedIn identity refuses unseen, company-only, former, wrong-employer, wr
  const invalid=[[],[result('Renee Martin - Office Manager - Other Properties | LinkedIn')],[result('Renee Martin - Lumen Properties | LinkedIn')],[result('Renee Martin - Former Office Manager - Lumen Properties | LinkedIn')],[result('Renee Martin - Assistant to Office Manager - Lumen Properties | LinkedIn')],[result('Renee Martin - Office Manager - Lumen Properties | LinkedIn','https://linkedin.com/company/lumen-properties')],[result('Renee Martin - Office Manager - Lumen Properties | LinkedIn'),result('Renee Martin - Office Manager - Lumen Properties | LinkedIn','https://linkedin.com/in/another-renee-martin')]]
  for(const profiles of invalid){const got=verifyContact(lead,candidate,seen(profiles));assert.equal(got.person,null);assert.equal(got.linkedin_url,null);assert.equal(got.email,null)}
 })
+test('LinkedIn contact fallback does not require guessing a company website domain',()=>{
+ const got=verifyContact(lead,{...candidate,domain:null},seen([result('Renee Martin - Office Manager - Lumen Properties | LinkedIn')]))
+ assert.equal(got.person,'Renee Martin');assert.equal(got.linkedin_url,profile);assert.equal(got.domain,null);assert.equal(got.email,null)
+})
+test('a role at another employer cannot borrow the target company from a separate headline clause',()=>{
+ const got=verifyContact(lead,candidate,seen([result('Renee Martin - Office Manager at Other Properties | Helping Lumen Properties | LinkedIn')]))
+ assert.equal(got.person,null);assert.equal(got.linkedin_url,null)
+})

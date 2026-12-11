@@ -194,6 +194,17 @@ export function verifiedCompanyNames(company:string,domain:string|null,seen:Read
  return [...new Set(names)]
 }
 
+function profileRoleAtEmployer(headline:string, role:string, company:string):boolean {
+  const words=(s:string)=>fold(s).replace(/&/g,' and ').match(/[a-z0-9]+/g)??[]
+  const firm=words(company), position=words(role)
+  while(firm.length&&LEGAL_FORM.includes(firm.at(-1)!))firm.pop()
+  if(firm[0]==='the')firm.shift()
+  if(!firm.length||!position.length||/\b(?:former|retired|emeritus|assistant to)\b/i.test(headline))return false
+  const r=position.join('[^a-z0-9]+'),c=firm.join('[^a-z0-9]+')
+  const join='(?:\\s+(?:at|with)\\s+|\\s*[-–—|,@]\\s*)'
+  return new RegExp(`\\b(?:${r}${join}${c}|${c}${join}${r})\\b`,'i').test(fold(headline).replace(/&/g,' and '))
+}
+
 export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: ReadonlyMap<string, SeenPage>): Enriched {
   const personPage = candidate.person_source_url ? seen.get(candidate.person_source_url)?.text : null
   const proposedDomain = candidate.domain
@@ -216,10 +227,15 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   // LinkedIn often blocks body fetches. A unique profile observed by this lookup
   // can still establish a manual contact when its public title matches the exact
   // person, buying role and employer. This never verifies a guessed email.
-  const profile = !verifiedPerson && domain && person && isPersonName(person) && title
-    ? verifiedCompanyNames(lead.company,domain,seen).map(company=>pickSeenProfile(person,company,seen)).find(Boolean) ?? null : null
-  const profileTitle = profile ? seen.get(profile)?.title ?? '' : ''
-  const profilePerson = !!profile && containsPhrase(profileTitle.replace(/&/g,' and '),title!.replace(/&/g,' and ')) && !/\b(?:former|retired|emeritus|assistant to)\b/i.test(profileTitle)
+  const profiles=new Map<string,string>()
+  if(!verifiedPerson && person && isPersonName(person) && title){
+    for(const company of verifiedCompanyNames(lead.company,domain,seen)){
+      const url=pickSeenProfile(person,company,seen),key=url?profileKey(url):null
+      if(url&&key&&profileRoleAtEmployer(seen.get(url)?.title??'',title,company))profiles.set(key,url)
+    }
+  }
+  const profile=profiles.size===1?[...profiles.values()][0]:null
+  const profilePerson=!!profile
   const contact = verifiedPerson ? candidate : profilePerson
     ? { ...candidate, person_source_url:profile, linkedin_url:profile }
     : { ...candidate, person: null, title: null, person_source_url: null, linkedin_url: null }
