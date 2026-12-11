@@ -107,7 +107,18 @@ export function statesSignal(signal: string, company: string, textToSearch: stri
 export interface SignalAnswer { yes: boolean; contradicted: string[]; unconfirmed: string[] }
 export type AskSignal = (signal: string, company: string, statements: string[], page?: string, conditions?: readonly string[]) => Promise<boolean | 'spend_cap' | 'unavailable' | SignalAnswer>
 // The page's own statements: a line or block, cut again where a full stop, question mark, exclamation mark or semicolon ends one.
-const statements = (page: string): string[] => page.split(/\n+|(?<=[.!?…;])\s+/).map(s => s.trim()).filter(Boolean)
+const statements = (page: string): string[] => page.split(/\n+/).flatMap(line => {
+  const out: string[] = []; let start = 0
+  for (const boundary of line.matchAll(/[.!?…;]\s+/g)) {
+    const at = boundary.index
+    // A printed date such as "Sept. 10, 2026" is one lexical unit,
+    // not two independent assertions. Do not join ordinary full stops.
+    if (line[at] === '.' && /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)$/i.test(line.slice(Math.max(0, at - 5), at)) && /^\s+(?:0?[1-9]|[12]\d|3[01])(?:,\s*|\s+)(?:19|20)\d{2}\b/.test(line.slice(at + 1))) continue
+    out.push(line.slice(start, at + 1).trim()); start = at + boundary[0].length
+  }
+  out.push(line.slice(start).trim())
+  return out.filter(Boolean)
+})
 // The quoted evidence must be contiguous after formatting normalization, even if its edges clip a word. An explicit ellipsis can omit
 // words inside a single statement, but each quoted fragment must still occur there in order.
 // This, not the run's excerpt, is what a claim is judged against: an excerpt stops where the run cut it (300 characters at most), and

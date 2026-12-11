@@ -276,3 +276,14 @@ test('qualified venue labels cannot restrict own-site discovery to an exact quot
  assert.equal(got[0].linkedin_url,profile.url);assert.equal(got[0].date_on_page,true)
 })
 
+
+test('a month abbreviation inside a printed date cannot split an exact supported event quote',async()=>{
+ const literal='Lumen Properties will hold its new office opening on Thursday, Sept. 10, 2026 at 1 p.m.'
+ const source={...pages[0],text:literal}
+ const got=await verifyBuyerEvidence(base,[source,pages[1]],{...answer,signal:literal,evidence_quote:literal,signal_date:'2026-09-10'},new Date('2026-12-11T00:00:00Z'))
+ assert.equal(got.quote_on_page,true);assert.equal(got.signal_seen,true);assert.deepEqual(got.claim_lacks,[])
+ const separate='Lumen Properties announced an expansion. Another company holds an opening on Sept. 10, 2026 at 1 p.m.'
+ const held=await verifyBuyerEvidence(base,[{...source,text:separate},pages[1]],{...answer,signal:separate,evidence_quote:separate,signal_date:'2026-09-10'},new Date('2026-12-11T00:00:00Z'))
+ assert.equal(held.signal_seen,false,'a real full stop must still prevent combining separate companies and events')
+})
+
