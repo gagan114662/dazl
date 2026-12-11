@@ -94,3 +94,22 @@ test('an explicit bakery-buyer request for a flour seller keeps an eligible bake
     assert.equal(result.stop, 'end_turn')
   } finally { globalThis.fetch = realFetch }
 })
+
+test('a documented candidate envelope retains supported buyers without trusting arbitrary object values', async () => {
+  const realFetch=globalThis.fetch
+  let calls=0
+  globalThis.fetch=async (input,init)=>{
+    const u=new URL(String(input))
+    if(u.pathname==='/health') return Response.json(gatewayContract)
+    const body=JSON.parse(String(init?.body))
+    if(u.hostname==='search.fixture.test') return Response.json(Object.fromEntries(body.queries.map((q:string)=>[q,evidence])))
+    calls++
+    return Response.json({response:JSON.stringify(calls===1?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Mississauga',search_queries:['hotel buyers Mississauga']}:{candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Serves guest breakfasts',buyer_fit:true,is_competitor:false}]})})
+  }
+  try {
+    const result=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Mississauga',offer:'Wholesale bread'},{apiKey:'fixture'}))
+    assert.deepEqual(result.leads.map(x=>x.company),['Harbor Hotel'])
+    assert.equal(result.stop,'end_turn')
+    assert.equal(calls,2,'normalization never retries a paid call')
+  } finally {globalThis.fetch=realFetch}
+})

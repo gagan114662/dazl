@@ -1612,7 +1612,12 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, exclude: known },
       { apiKey: key, signal: undefined, maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8) }
     )
-    if (result.stop === 'error') throw result.failure ?? new Error('buyer_discovery_failed')
+    if (result.stop === 'error') {
+      const message = result.failure?.message ?? 'buyer_discovery_failed'
+      console.error(JSON.stringify({ type: 'buyer_discovery_failed', job_id: job.id, code: /^[a-z_]{1,60}$/.test(message) ? message : 'discovery_failed', searches: result.searches, requests: result.requests }))
+      ledger.report({ discover: { stop: 'error', note: 'Research stopped before buyer results could be confirmed.', budget: small ? 'small' : 'full', searches: result.searches, source_urls: result.pages.length, requests: result.requests, passes: result.passes, returned: 0, shown: 0, usd: result.usd } })
+      throw result.failure ?? new Error('buyer_discovery_failed')
+    }
     return result
   }
 
