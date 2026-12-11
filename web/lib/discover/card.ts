@@ -112,6 +112,14 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
     ?? named[0]
   return { person, email: e ? { address: e.value!.trim().toLowerCase(), source: e.source_url! } : null, sharedInbox: mails.some(r => isGenericInbox(r.value)), otherAddress: mails.some(r => !isGenericInbox(r.value) && !own(r)) }
 }
+/** An inferred address is display-only, never an email recipient or READY proof. */
+export function discoverLikelyEmail(lead:Parameters<typeof discoverContact>[0]&{quarantined_at?:number|null}):{address:string;label:string}|null{
+ if(lead.quarantined_at||!isDiscoverLead(lead)||discoverContact(lead)?.email)return null
+ const person=discoverContact(lead)?.person
+ if(!person?.name)return null
+ const row=lead.enrichments?.find(e=>e.connector==='discover'&&e.kind==='likely_email'&&e.value&&EMAIL.test(e.value.trim().toLowerCase())&&!isGenericInbox(e.value)&&emailOnCompanySite(e.value,null,lead.company_domain)&&nameBound(e.value.trim().toLowerCase().split('@')[0],person.name))
+ return row?.value?{address:row.value.trim(),label:'Likely email — not verified'}:null
+}
 // The address is PUBLISHED BY THE COMPANY: the page that prints it is on the lead's own website (the site or a subdomain of it).
 // A mailbox on the company's domain is not enough: the same address copied onto a directory or a data site is someone else's
 // publication, and nothing shows the company put it there (review of #1574).

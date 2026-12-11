@@ -80,7 +80,7 @@ const LEGAL_FORM = ['inc', 'llc', 'ltd', 'limited', 'corp', 'corporation', 'gmbh
 /** Join only an explicit indexed employer field to a role-only profile headline.
  * This remains search metadata, never a fetched biography, email or date proof. */
 function observedProfileHeadline(page:SeenPage|undefined,company:string):string{
- const title=(page?.title??'').replace(/\s*[|\-–—]\s*linkedin\s*$/i,'')
+ const title=(page?.search_title??page?.title??'').replace(/\s*[|\-–—]\s*linkedin\s*$/i,'')
  const rest=title.match(/^.*?\s[-–—|]\s([\s\S]*)$/)?.[1]
  const snippet=page?.search_snippet??''
  if(!rest||/\b(?:at|with)\s|@|\s[-–—|]\s/i.test(rest)||/\b(?:ex|former|formerly|previously|past|retired|emeritus|assistant to)\b/i.test(snippet))return title

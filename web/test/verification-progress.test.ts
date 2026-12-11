@@ -71,3 +71,10 @@ test('deep team records stay inside the verifier model input limit',async()=>{
  assert.ok(maxBytes>0)
  assert.ok(maxBytes<=31000,'team records must not exceed the 32000-byte analysis contract')
 })
+test('the research limit counts completed distinct buyers, never unprocessed input claims',async()=>{
+ let saved=0
+ await verifyDiscoveredBuyers([buyer,buyer],'Oakville','Office catering',{
+  stopAfterRealCompanies:1,search:async()=>[],read:async u=>u===url?page:null,extract:async()=>answer,onLeadVerified:()=>{saved++}
+ })
+ assert.equal(saved,1)
+})

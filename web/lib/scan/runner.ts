@@ -1524,6 +1524,7 @@ const publicContactResearchReasons:Record<string,string> = {
  verification_unavailable:'Contact verification could not finish',
  research_budget_stopped:'Contact research stopped at the search budget',
  buyer_not_confirmed:'Could not confirm this company is a buyer',
+ competitor_excluded:'Excluded: this company sells the same category or a close substitute',
  }
 const publicContactResearchReason = (reason:string):string => publicContactResearchReasons[reason]??'Contact research did not finish'
 const publicBuyerPersonLabel = (url:string|null|undefined):string => /^https?:\/\/(?:[a-z0-9-]+\.)?linkedin\.com\/in\//i.test(url??'') ? 'name, role and employer matched in an observed LinkedIn result' : 'named on a public page'

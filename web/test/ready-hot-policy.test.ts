@@ -68,3 +68,14 @@ test('named verified LinkedIn buyers are READY for manual contact, never approve
  assert.equal(card.discoverCounts(['ready_linkedin']).ready,1)
  for(const bad of [{...linked,review_reason:'competitor'},{...linked,why:'',signal:''},{...linked,quarantined_at:1},{...linked,enrichments:[]}])assert.equal(card.discoverReady(card.discoverState(bad)),false)
 })
+test('likely email stays visibly unverified and never grants email readiness or approval',()=>{
+ assert.equal(typeof card.discoverLikelyEmail,'function')
+ const likely={...buyer,enrichments:[buyer.enrichments[0],{connector:'discover',kind:'likely_email',value:'dana.ruiz@buyer.example',label:'Likely email — not verified',source_url:'https://buyer.example/team'}]}
+ assert.equal(card.discoverLikelyEmail(likely)?.address,'dana.ruiz@buyer.example')
+ assert.equal(card.discoverContact(likely)?.email,null)
+ assert.equal(card.discoverApprove(likely).ok,false)
+ assert.equal(card.discoverReady(card.discoverState(likely)),false)
+ for(const address of ['info@buyer.example','other.person@buyer.example','dana.ruiz@elsewhere.example']){
+  assert.equal(card.discoverLikelyEmail({...likely,enrichments:[likely.enrichments[0],{...likely.enrichments[1],value:address}]}),null)
+ }
+})

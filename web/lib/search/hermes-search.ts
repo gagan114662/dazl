@@ -8,22 +8,25 @@ import { SpendRefused } from '../llm/spend-guard.ts'
 import { evidenceExcerpt, verifyDiscoveredBuyers } from './hermes-verify.ts'
 import {interleaveBuyerResults} from './buyer-source-order.ts'
 import {collectBuyerEvidence} from './buyer-evidence-pool.ts'
+import {expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
 import {fetchPageDetailed} from '../scan/fetch-page.ts'
 import type {SeenPage} from '../discover/agent.ts'
 import type {SearchMarket} from '../scan/search-market.ts'
 import {countriesIn} from '../scan/countries.ts'
 
-async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal):Promise<HermesSearchResponse>{
- const data:HermesSearchResponse={};let answered=0
- for(let at=0;at<queries.length;at+=3){
-  const batch=queries.slice(at,at+3);usage.searches+=batch.length
-  try{
-   const response=await fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({queries:batch}),signal})
-   if(!response.ok)continue
-   const body=await response.json();answered++
-   for(const q of batch)data[q]=Array.isArray(body[q])?body[q]:[]
-  }catch(error){if(signal?.aborted)throw error}
- }
+async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>):Promise<HermesSearchResponse>{
+ const data:HermesSearchResponse={};let answered=0,next=0
+ const batches:Array<string[]>=[];for(let i=0;i<queries.length;i+=3)batches.push(queries.slice(i,i+3))
+ await Promise.all(Array.from({length:Math.min(3,batches.length)},async()=>{
+  for(let i=next++;i<batches.length;i=next++){
+   const batch=batches[i];usage.searches+=batch.length;await onProgress?.()
+   try{
+    const response=await fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({queries:batch}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)})
+    if(response.ok){const body=await response.json();answered++;for(const q of batch)data[q]=Array.isArray(body[q])?body[q]:[]}
+   }catch(error){if(signal?.aborted)throw error}
+   await onProgress?.()
+  }
+ }))
  if(!answered)throw new Error('search_sources_unavailable')
  return data
 }
@@ -140,8 +143,16 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   try {
     const plan = await planBuyers(input.query, input.offer ?? null, deps.signal, usage, deps.maxUsd ?? 1,input.market)
     console.info(JSON.stringify({type:'buyer_search_plan',job_id:deps.jobId,location:plan.location,buyer_types:plan.buyer_types,queries:plan.search_queries}))
-    const data=await freeQueries(plan.search_queries,usage,deps.signal)
-    const byUrl = collectBuyerEvidence(plan.search_queries,data)
+    plan.search_queries=expandBuyerQueries(plan.search_queries,plan.buyer_types,plan.location,plan.buyer_contacts)
+    const lanes=await Promise.allSettled([freeQueries(plan.search_queries,usage,deps.signal,pulse),process.env.DAZL_OSM_SOURCES==='0'?Promise.resolve([]):osmBuyerListings(plan.location,plan.buyer_types,deps.signal)])
+    if(lanes.every(lane=>lane.status==='rejected'))throw new Error('search_sources_unavailable')
+    const data:HermesSearchResponse=lanes[0].status==='fulfilled'?lanes[0].value:{}
+    const osmQuery='OpenStreetMap named buyer listings '+plan.location
+    if(lanes[1].status==='fulfilled'&&lanes[1].value.length){data[osmQuery]=lanes[1].value;plan.search_queries.push(osmQuery)}
+    for(let i=0;i<lanes.length;i++)if(lanes[i].status==='rejected')console.warn(JSON.stringify({type:'buyer_source_unavailable',source:i===0?'web_search':'openstreetmap'}))
+    await pulse()
+    const byUrl = collectBuyerEvidence(plan.search_queries,data,300)
+    const indexedEvidence=new Map([...byUrl].map(([url,row])=>[url,{...row}]))
     if (!byUrl.size) return result([], 'end_turn', 'No buyer search evidence found')
     const read=deps.readPage??(async (url:string)=>{const page=await fetchPageDetailed(url,async()=>null,AbortSignal.timeout(8000),{includeEmailLinks:true,includeNavigationLinks:true,allow:next=>new URL(next).hostname.replace(/^www\./,'')===new URL(url).hostname.replace(/^www\./,''),blocked:()=>{}});return 'text' in page?{url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts}:null})
     const cache=new Map<string,Promise<SeenPage|null>>()
@@ -150,7 +161,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     await Promise.all(Array.from({length:Math.min(6,reading.length)},async()=>{
       for(let i=nextPage++;i<reading.length;i=nextPage++){
         const r=reading[i],page=await readOnce(r.url)
-        if(page?.text)r.snippet=evidenceExcerpt(page.text,1400)
+        if(page?.text&&!/linkedin\.com\/in\//i.test(r.url))r.snippet=evidenceExcerpt(page.text,1400)
       }
     }))
     const collected:unknown[]=[]
@@ -175,7 +186,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const seen = new Set<string>()
     const leads: CheckedLead[] = []
     for (const raw of candidates) {
-      if(leads.length>=60)break
+      if(leads.length>=100)break
       if (!raw || typeof raw !== 'object') continue
       const c = raw as Candidate
       if (typeof c.company !== 'string' || typeof c.signal !== 'string' || c.buyer_fit !== true || c.is_competitor !== false || c.competitive_relation !== 'end_buyer' || !byUrl.has(c.evidence_url)) continue
@@ -185,11 +196,14 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       leads.push({ company: name, domain: null, signal: c.signal, signal_date: null, evidence_url: c.evidence_url, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: c.signal, proof: evidence.title.toLowerCase().includes(key) ? 'listed' : 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
     }
     console.info(JSON.stringify({type:'buyer_classification_result',job_id:deps.jobId,parsed:candidates.length,accepted:leads.length,source_urls:byUrl.size}))
+    const ranked=await Promise.all(leads.map(async lead=>{const page=await cache.get(lead.evidence_url),source=byUrl.get(lead.evidence_url);return {lead,score:(page?.structured_contacts?.some(p=>p.role)?5:0)+(/linkedin\.com\/in\//i.test(lead.evidence_url)?5:0)+(/\b(owner|principal|manager|director|founder|broker|coordinator|hr)\b/i.test(source?.snippet??'')?2:0)+(/@[a-z0-9.-]+\.[a-z]{2,}/i.test(source?.snippet??'')?1:0)}}))
+    leads.splice(0,leads.length,...ranked.sort((a,b)=>b.score-a.score).map(row=>row.lead))
     if(leads.length)deps.onVerification?.('start')
     const checked=await verifyDiscoveredBuyers(leads,plan.location,input.offer??null,{
-      buyerRoles:plan.buyer_contacts,
+      buyerRoles:plan.buyer_contacts,stopAfterRealCompanies:50,
+      initialEvidence:lead=>{const row=indexedEvidence.get(lead.evidence_url);return row?[{url:row.url,title:row.title,search_title:row.title,search_snippet:row.snippet,page_age:null,text:null}]:[]},
       onLeadVerified:deps.onLeadVerified,
-      search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal);return interleaveBuyerResults(queries,hits,12).map(r=>({url:r.url,title:r.title,search_snippet:r.snippet,page_age:null,text:null}))},
+      search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse);return interleaveBuyerResults(queries,hits,12).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,page_age:null,text:null}))},
       read:readOnce,
       extract:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1)
     }).finally(()=>{if(leads.length)deps.onVerification?.('finish')})

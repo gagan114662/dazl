@@ -1,4 +1,4 @@
-import { discoverContact, discoverSite, emailOnCompanySite } from '../../../lib/discover/card.ts'
+import { discoverContact, discoverSite, emailOnCompanySite, discoverLikelyEmail } from '../../../lib/discover/card.ts'
 import { peopleSearchable } from '../../../lib/people/searchable-holds.ts'
 import { domainBasisFor, publishedContact, type PublishedEmailLead } from '../../../lib/outreach/published-email.ts'
 
@@ -98,6 +98,10 @@ function EmailProvenance({ email, displayOnly }: { email: NonNullable<ReturnType
   </div>
 }
 
+export function LikelyEmailProvenance({lead}:{lead:EmailLead}){
+ const email=discoverLikelyEmail(lead)
+ return email?<div className="text-xs text-[var(--ink-2)] break-words" data-testid="likely-email">Likely email: {email.address} <span>— not verified</span></div>:null
+}
 export function PublishedEmailProvenance({ lead }: { lead: EmailLead }) {
   const email = emailEvidence(lead)
   if (!email) return <div className="text-xs text-[var(--ink-2)]">Published work email unavailable</div>

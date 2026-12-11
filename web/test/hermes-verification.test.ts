@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { verifyBuyerEvidence,verifyDiscoveredBuyers } from '../lib/search/hermes-verify.ts'
+import { verifyBuyerEvidence,verifyDiscoveredBuyers,evidenceExcerpt } from '../lib/search/hermes-verify.ts'
 import type { CheckedLead } from '../lib/discover/check.ts'
 const base:CheckedLead={company:'Lumen Properties',domain:null,signal:'Potential grounds buyer',signal_date:null,evidence_url:'https://lumen.example/news',evidence_quote:null,person:null,title:null,person_source_url:null,linkedin_url:null,email:null,email_source_url:null,confidence:'medium',why:'Property manager',proof:'unseen',proof_read_by:null,quote_on_page:false,signal_seen:false,claim_lacks:[],date_on_page:false,page_age:null,date:null,date_source:null}
 const quote='Lumen Properties opens a new Oakville office on December 1, 2026.'
@@ -366,4 +366,24 @@ test('deep abbreviated event dates survive navigation and unrelated footer mailb
  })
  assert.equal(got[0].date_on_page,true,'a literally printed event date must reach extraction even when footer email is present')
  assert.equal(got[0].date,'2026-11-20');assert.equal(got[0].email,answer.email)
+})
+test('deep source excerpts preserve owner and principal contact records before incidental dates',()=>{
+ for(const role of ['Owner','Principal','Broker of Record','HR Lead','Events Coordinator']){
+  const text='Navigation '.repeat(700)+Array.from({length:10},()=> ' May 1, 2026. '+'Other public announcements. '.repeat(40)).join('')+'Sage Patel, '+role+' at Lumen Properties. Contact the office about supplier enquiries.'
+  assert.ok(evidenceExcerpt(text).includes('Sage Patel, '+role),role+' must survive source clipping')
+ }
+})
+test('a source-confirmed competing seller is excluded rather than published as a buyer',async()=>{
+ const text='Lumen Properties sells the same commercial grounds maintenance service as the seller.'
+ const got=await verifyBuyerEvidence(base,[{...pages[0],text}],{...answer,competitive_relation:'same_category',primary_business_quote:text,primary_business_source_url:base.evidence_url})
+ assert.equal(got.buyer_excluded,'competitor');assert.equal(got.signal_seen,false);assert.equal(got.proof,'unseen')
+ const unsupported=await verifyBuyerEvidence(base,pages,{...answer,competitive_relation:'same_category',primary_business_quote:'An invented competitor statement',primary_business_source_url:base.evidence_url})
+ assert.notEqual(unsupported.buyer_excluded,'competitor')
+})
+test('an incorrectly labelled directory entry takes the exact organization name from its own source record',async()=>{
+ const record={...pages[0],title:'Lumen Properties - Oakville',text:'Organization: Lumen Properties. '+quote}
+ const got=await verifyBuyerEvidence({...base,company:'Property companies in Oakville'},[record,pages[1]],{...answer,canonical_company:'Lumen Properties'})
+ assert.equal(got.company,'Lumen Properties')
+ const unrelated=await verifyBuyerEvidence(base,pages,{...answer,canonical_company:'Another Company'})
+ assert.equal(unrelated.company,base.company)
 })
