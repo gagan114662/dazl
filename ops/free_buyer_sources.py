@@ -5,7 +5,8 @@ import re
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, parse_qs
-SOURCES = ('searxng', 'searxng-google-cse', 'duckduckgo', 'bing-rss')
+# The Bing feed is no longer asked: from these servers it answers with unrelated foreign-language pages, which is worse than no answer.
+SOURCES = ('searxng', 'searxng-google-cse', 'searxng-yandex', 'duckduckgo')
 
 
 def clean(rows):
@@ -114,7 +115,7 @@ class ResultLinks(HTMLParser):
 
 
 async def fetch_source(client, source, query, upstream):
-    engines={'searxng':('brave','yahoo'),'searxng-google-cse':('google cse',)}.get(source)
+    engines={'searxng':('brave','yahoo'),'searxng-google-cse':('google cse',),'searxng-yandex':('yandex',)}.get(source)
     if engines: url=upstream+'/search';params={'q':query,'format':'json','engines':','.join(engines),'language':'en'}
     elif source=='bing-rss': url='https://www.bing.com/search';params={'q':query,'format':'rss'}
     else: url='https://html.duckduckgo.com/html/';params={'q':query}

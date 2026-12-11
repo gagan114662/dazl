@@ -156,3 +156,8 @@ class SearchVolume(unittest.IsolatedAsyncioTestCase):
         rows = await fetch_source(Client(), 'searxng-google-cse', 'fixture', 'http://fixture.invalid')
         self.assertEqual(seen.get('engines'), 'google cse'); self.assertEqual(len(rows), 1)
         self.assertNotIn('key', ' '.join(seen).lower(), 'no API key is ever sent')
+
+    async def test_the_unlocalised_bing_feed_is_never_a_source_and_yandex_is_the_keyless_third(self):
+        import free_buyer_sources
+        self.assertNotIn('bing-rss', free_buyer_sources.SOURCES, 'it answered Canadian queries with unrelated foreign pages')
+        self.assertEqual(free_buyer_sources.SOURCES[:3], ('searxng', 'searxng-google-cse', 'searxng-yandex'))
