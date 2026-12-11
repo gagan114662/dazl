@@ -43,6 +43,7 @@ test('seller brief finds supported buyers and excludes a competitor without fall
     assert.ok(progressPulses >= evidence.length, 'free source reads must renew the live search and queue lease')
     assert.deepEqual(result.leads.map(l => l.company).sort(), ['Harbor Hotel', 'Northstar Offices'], 'a valid buyer survives and the seller peer does not')
     assert.ok(searchQueries.length > 0)
+    assert.ok(searchQueries.some(q=>/Catering manager|Food purchasing manager/i.test(q)&&/email|staff directory/i.test(q)), 'initial buyer discovery must target named purchasing contacts, not just dated company announcements')
     assert.ok(searchQueries.every(q => q !== 'bakery Mississauga'), 'planner failure must not silently search the seller category')
     assert.equal(modelCalls, 2, 'planner plus bounded classification; no hidden model-driven search loop')
     assert.ok(result.leads.every(l => l.proof !== 'confirmed'), 'a search snippet is not checked page evidence')
@@ -312,7 +313,7 @@ test('specific dated-event queries survive planning instead of being replaced by
   if(b.response_kind==='buyer_plan')return Response.json({response:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices with 20+ staff'],buyer_contacts:['Office manager'],location:'Oakville',search_queries:[eventQuery]})})
   return Response.json({response:JSON.stringify({candidates:b.prompt.includes(fresh.url)?[{company:fresh.title,evidence_url:fresh.url,signal:'Announced an Oakville headquarters opening',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}]:[]})})
  }
- try{const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread for offices with 20+ staff'},{readPage:async()=>null,apiKey:'fixture'}));assert.equal(dispatched[0],eventQuery,'dated business events get retrieval priority');assert.ok(r.pages.includes(fresh.url));assert.equal(r.leads[0]?.company,fresh.title);assert.notEqual(r.leads[0]?.proof,'confirmed','an event-query result is not checked event-date proof')}finally{globalThis.fetch=real}
+ try{const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread for offices with 20+ staff'},{readPage:async()=>null,apiKey:'fixture'}));assert.match(dispatched[0],/Office manager.*email/,'named buyers get retrieval priority');assert.ok(dispatched.includes(eventQuery),'the exact dated-event query is retained for optional HOT evidence');assert.ok(r.pages.includes(fresh.url));assert.equal(r.leads[0]?.company,fresh.title);assert.notEqual(r.leads[0]?.proof,'confirmed','an event-query result is not checked event-date proof')}finally{globalThis.fetch=real}
 })
 
 
