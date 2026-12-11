@@ -1,0 +1,11 @@
+import RetrySearch from './retry-search'
+import InfoTip from '../ui/info-tip'
+
+export default function FailedSearch({ jobId }: { jobId: string }) {
+  return <section role="alert" data-testid="scan-failure" className="border border-red-300 bg-red-50 text-red-950 rounded-lg p-5 mb-4">
+    <h2 className="font-semibold mb-2">This search did not finish</h2>
+    <p className="text-sm mb-2">Your search settings are saved. Retry runs the same search again.</p>
+    <p className="text-sm mb-4">No Dazl charge for this failed search. <InfoTip label="About AI provider usage">Your AI provider may still charge for work already completed. Retrying is a new search and uses your existing budget limits.</InfoTip></p>
+    <RetrySearch jobId={jobId} />
+  </section>
+}
