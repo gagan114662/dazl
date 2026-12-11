@@ -135,7 +135,7 @@ test('one full query cannot starve independent buyer categories of evidence',asy
  globalThis.fetch=async(input,init)=>{
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
   const b=JSON.parse(String(init?.body))
-  if(u.hostname==='search.fixture.test')return Response.json({offices:Array.from({length:12},(_,i)=>({title:'Office index '+i,url:'https://index.fixture.test/'+i,snippet:'Office index'})),venues:[evidence[1]]})
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,q.includes('hotels')?[evidence[1]]:Array.from({length:12},(_,i)=>({title:'Office index '+i,url:'https://index.fixture.test/'+i,snippet:'Office index'}))])))
   calls++;return Response.json({response:JSON.stringify(calls===1?{seller_category:'bread supplier',buyer_types:['offices','hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['offices','venues']}:b.prompt.includes(evidence[1].url)?{candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Seeking bread supplier',buyer_fit:true,is_competitor:false}]}:{candidates:[]})})
  }
  try {
@@ -188,6 +188,7 @@ test('supplier-heavy model queries cannot replace independent buyer-category dis
   await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'managed IT Hamilton',offer:'IT support',market:{country:'CA'}},{apiKey:'fixture',readPage:async()=>null}))
   assert.ok(searched.some(q=>q.includes('accounting firms')&&!q.includes('IT support')))
   assert.ok(searched.some(q=>q.includes('clinics')&&!q.includes('IT support')))
+  assert.ok(searched.every(q=>!q.includes('IT support providers')),'supplier-query drift must not be sent to a buyer search')
  }finally{globalThis.fetch=real}
 })
 

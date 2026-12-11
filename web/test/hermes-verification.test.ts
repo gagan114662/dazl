@@ -128,3 +128,50 @@ test('verification claims the literal read announcement rather than an unsupport
  assert.equal(got.signal,quote);assert.equal(got.signal_seen,true);assert.equal(got.date_on_page,true)
 })
 
+
+test('navigation cannot hide dated proof and published contacts beyond the prompt prefix',async()=>{
+ const deep=pages.map(p=>({...p,text:'Navigation menu '.repeat(450)+p.text}))
+ const got=await verifyDiscoveredBuyers([base],'Oakville','Grounds maintenance',{
+  search:async()=>deep,read:async url=>deep.find(p=>p.url===url)??null,
+  extract:async prompt=>prompt.includes(answer.email)&&prompt.includes(quote)?answer:{...answer,person:null,title:null,email:null,signal_date:null,evidence_quote:null},
+  now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.equal(got[0].person,'Avery Lane');assert.equal(got[0].email,answer.email)
+ assert.equal(got[0].date_on_page,true);assert.equal(got[0].date,'2026-12-01')
+})
+
+
+test('profile search duplicates cannot overwrite already read proof and contact pages',async()=>{
+ const team={...pages[1],text:'Lumen Properties. Avery Lane, Facilities Director. '+'Navigation menu '.repeat(450)+'Published mailbox: avery.lane@lumen.example'}
+ const full=[pages[0],team]
+ const got=await verifyDiscoveredBuyers([base],'Oakville','Grounds maintenance',{
+  search:async()=>full,read:async url=>full.find(p=>p.url===url)??null,extract:async()=>answer,
+  now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.equal(got[0].date_on_page,true);assert.equal(got[0].email,null,'name-to-mailbox distance is checked on original source, never joined excerpts')
+})
+
+
+test('a successful dated-proof repair cannot erase independently verified contact facts with null fields',async()=>{
+ let searches=0,extracts=0
+ const prior={...pages[0],text:'Lumen Properties operates commercial properties in Oakville.'}
+ const fresh={...pages[0],url:'https://lumen.example/launch'}
+ const full=[prior,pages[1],fresh]
+ const got=await verifyDiscoveredBuyers([base],'Oakville','Grounds maintenance',{
+  search:async()=>++searches===1?[prior,pages[1]]:[fresh],
+  read:async url=>full.find(p=>p.url===url)??null,
+  extract:async()=>++extracts===1?{...answer,signal:prior.text,signal_date:null,evidence_quote:prior.text}:{...answer,evidence_url:fresh.url,person:null,title:null,person_source_url:null,email:null,email_source_url:null},
+  now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.equal(extracts,2);assert.equal(got[0].date_on_page,true)
+ assert.equal(got[0].person,'Avery Lane');assert.equal(got[0].email,answer.email)
+})
+
+
+test('retained contact facts still require their original page to be present and checked',async()=>{
+ const known=await verifyBuyerEvidence(base,pages,answer,new Date('2026-12-11T00:00:00Z'))
+ const got=await verifyBuyerEvidence(known,[pages[0]],{...answer,person:null,title:null,person_source_url:null,email:null,email_source_url:null},new Date('2026-12-11T00:00:00Z'))
+ assert.equal(got.person,null);assert.equal(got.email,null)
+ assert.equal(got.date_on_page,true)
+})
+
