@@ -6,10 +6,10 @@ import {discoverContact,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
 // page content. Verification still reads the complete original page, never this collage.
 function evidenceExcerpt(source:string):string {
  if(Buffer.byteLength(source,'utf8')<=4000)return source
- const head=Buffer.from(source,'utf8').subarray(0,3200).toString('utf8')
+ const head=Buffer.from(source,'utf8').subarray(0,2000).toString('utf8')
  const parts=[head],ranges:Array<[number,number]>=[[0,head.length]]
  let used=Buffer.byteLength(head,'utf8')
- const patterns=[/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi,/\b(?:\d{4}-\d{2}-\d{2}|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},?\s+\d{4})\b/gi,/\b(?:director|chief|president|founder|manager|partner)\b/gi]
+ const patterns=[/\b(?:\d{4}-\d{2}-\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember|t)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+\d{4})\b/gi,/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi,/\b(?:director|chief|president|founder|manager|partner)\b/gi]
  for(const pattern of patterns){
   let count=0
   for(const match of source.matchAll(pattern)){

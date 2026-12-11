@@ -353,3 +353,17 @@ test('contact repair searches the requested buying role instead of remaining loc
  })
  assert.equal(r[0].person,'Morgan Reed');assert.equal(r[0].email,'mreed@lumen.example')
 })
+
+test('deep abbreviated event dates survive navigation and unrelated footer mailboxes',async()=>{
+ const datedQuote='Lumen Properties opened its Oakville office on Nov. 20, 2026.'
+ const dated={...pages[0],text:'Navigation menu '.repeat(450)+datedQuote+' Unrelated directory text '.repeat(130)+'General enquiries: footer@lumen.example'}
+ const full=[dated,pages[1]]
+ const expected={...answer,signal:'Lumen Properties opened its Oakville office',signal_date:'2026-11-20',evidence_quote:datedQuote}
+ const got=await verifyDiscoveredBuyers([base],'Oakville','Grounds maintenance',{
+  search:async()=>full,read:async url=>full.find(p=>p.url===url)??null,
+  extract:async prompt=>prompt.includes(datedQuote)?expected:{...expected,signal_date:null,evidence_quote:null},
+  now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.equal(got[0].date_on_page,true,'a literally printed event date must reach extraction even when footer email is present')
+ assert.equal(got[0].date,'2026-11-20');assert.equal(got[0].email,answer.email)
+})
