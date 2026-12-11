@@ -287,3 +287,11 @@ test('a month abbreviation inside a printed date cannot split an exact supported
  assert.equal(held.signal_seen,false,'a real full stop must still prevent combining separate companies and events')
 })
 
+test('a later contact extraction cannot erase a checked day for the unchanged exact proof',async()=>{
+ const checked=await verifyBuyerEvidence(base,pages,answer,new Date('2026-12-11T00:00:00Z'))
+ const again=await verifyBuyerEvidence(checked,pages,{...answer,signal_date:null},new Date('2026-12-11T00:00:00Z'))
+ assert.equal(again.date_on_page,true);assert.equal(again.date,'2026-12-01')
+ const changed=await verifyBuyerEvidence(checked,pages,{...answer,signal_date:null,evidence_quote:'Lumen Properties',signal:'Lumen Properties'},new Date('2026-12-11T00:00:00Z'))
+ assert.equal(changed.date_on_page,false,'a different quote cannot inherit the earlier event day')
+})
+

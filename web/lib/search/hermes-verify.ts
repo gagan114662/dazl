@@ -42,7 +42,11 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
  const proposed=typeof a.signal==='string'&&a.signal.length<=600?a.signal:lead.signal
  const source=seen.get(url)?.text
  const signal=quote&&source&&quoteOnPage(quote,source)?quote:proposed
- const day=typeof a.signal_date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(a.signal_date)?a.signal_date:null
+ const suppliedDay=typeof a.signal_date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(a.signal_date)?a.signal_date:null
+ const sameProof=url===lead.evidence_url&&!!quote&&quote===lead.evidence_quote
+ // A null optional extraction cannot erase a checked day for the same proof.
+ // checkLead below still revalidates it against the currently read page.
+ const day=suppliedDay??(sameProof&&lead.date_on_page?lead.date:null)
  const candidate={...lead,...contact,signal,signal_date:day,evidence_url:url,evidence_quote:quote}
  if(!seen.get(url)?.text)return {...lead,...contact}
  return checkLead(candidate,[...seen.values()],undefined,undefined,now)
