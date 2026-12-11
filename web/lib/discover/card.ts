@@ -5,6 +5,7 @@ import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
 import { hasDiscoveryEventDate } from './timing.ts'
 import { reasonLimitDays } from './reason-dates.ts'
+import { hotSignalKind, hotSignalWithinWindow, HOT_SIGNAL_LABEL } from '../search/hot-signals.ts'
 // What a lead from the Claude discovery lane says about itself on its card: how sure dazl is, and plainly what is missing
 // (launch brief, Step 3: a missing date, person or website lowers confidence and is said; it never hides the lead).
 export interface DiscoverCardLead {
@@ -143,7 +144,7 @@ export const signalStale = (eventDate: string | null | undefined, now: Date = ne
 // What holds a discovery lead whatever its contact: rejected, a required check, an unconfirmed proof page, no date, a signal more than
 // a year old, not graded a fit.
 // One list, read by Approve (email) and by the LinkedIn route below.
-type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null }
+type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
 export function discoverProofHold(l: ProofLead, now: Date = new Date()): string | null {
   if (l.quarantined_at) return 'Rejected. Undo to use it again.'
   if (l.gate_held) return 'A required check has not passed. Research only.'
@@ -244,7 +245,13 @@ export const discoverReady = (s: DiscoverState): boolean => s === 'ready_email'
 // HOT is a READY buyer with a verified current public event date, never a substitute for buyer/contact checks.
 export function discoverHeat(lead: DiscoverStateLead, now: Date = new Date()): 'HOT' | 'READY' | null {
   if (!discoverReady(discoverState(lead))) return null
-  return hasDiscoveryEventDate(lead) && eventDayVerified(lead, { now }) && !signalStale(lead.event_date, now, reasonLimitDays(lead.reason_max_age_days)) ? 'HOT' : 'READY'
+  return hasDiscoveryEventDate(lead) && eventDayVerified(lead, { now }) && hotSignalWithinWindow(hotSignalKind(lead.signal ?? ''),lead.event_date,now) && !signalStale(lead.event_date, now, reasonLimitDays(lead.reason_max_age_days)) ? 'HOT' : 'READY'
+}
+export function discoverHotSignal(lead: DiscoverStateLead) {
+ const kind=hotSignalKind(lead.signal ?? '')
+ if (!kind || discoverHeat(lead)!=='HOT' || !lead.event_date || !lead.source_url) return null
+ try { const u=new URL(lead.source_url); if (!['https:','http:'].includes(u.protocol)||u.username||u.password) return null } catch { return null }
+ return {kind,label:HOT_SIGNAL_LABEL[kind],date:lead.event_date,source_url:lead.source_url}
 }
 export const discoverHeatRank = (lead: DiscoverStateLead): number => { const heat = discoverHeat(lead); return heat === 'HOT' ? 0 : heat === 'READY' ? 1 : 2 }
 // Why a lead that is not ready is not, in the short words the Home tile and the checked list group by; null when it is ready.

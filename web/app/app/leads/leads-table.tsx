@@ -5,7 +5,8 @@
 // leads-table-sort.ts. The checkbox/bulk column arrives with the bulk-bar PR; row click opens the
 // side panel in the next PR.
 import { useState } from 'react'
-import { discoverHeat, discoverHeatRank } from '@/lib/discover/card'
+import { discoverHeatRank } from '@/lib/discover/card'
+import { LeadHeatBadge } from './lead-heat-badge'
 import { leadCardSummary } from '@/lib/scan/lead-card'
 import { leadPerson, personBasis } from '@/lib/people/lead-person'
 import { identityOf } from '@/lib/scan/opportunity'
@@ -56,7 +57,7 @@ export default function LeadsTable({ leads, icpWho, drafted, approved, onWriteMe
             const person = leadPerson(l.enrichments, icpWho, undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
             return (
               <tr key={l.id} data-testid="leads-row" data-lead-id={l.id} className="align-middle h-7 hover:bg-white transition-colors">
-                <td className="px-3 py-1 font-medium whitespace-nowrap">{discoverHeat(l) && <span className="pill pill-mint mr-2" data-testid="lead-heat">{discoverHeat(l)}</span>}{c.company}</td>
+                <td className="px-3 py-1 font-medium whitespace-nowrap"><LeadHeatBadge lead={l} />{c.company}</td>
                 <td className="px-3 py-1">
                   {person
                     ? <span className="block max-w-56 truncate whitespace-nowrap">{person.name}{person.title ? <span className="text-xs text-[var(--ink-3)]">{' · '}{person.title}</span> : null}<span className="text-xs text-[var(--ink-3)]" data-testid="lead-person-basis"> ({personBasis(person)})</span></span>

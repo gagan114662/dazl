@@ -29,7 +29,8 @@ import { currencyText, splitByCurrency } from '@/lib/people/currency'
 import { ResearchRationale } from './research-rationale'
 import { undatedProofProspects } from '@/lib/scan/proof-undated'
 import { OpportunityCardView } from './opportunity-card'
-import { discoverHeat, discoverHeatRank } from '@/lib/discover/card'
+import { discoverHeatRank } from '@/lib/discover/card'
+import { LeadHeatBadge } from './lead-heat-badge'
 import { cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
 import { reviewAction } from '@/lib/scan/review-action'
@@ -1203,7 +1204,7 @@ export default function LeadsClient() {
                 ? { ok: false as const, reason: 'The recipient needs a visible email source before you can approve.' }
                 : c.approve
               return <div data-testid="lead-card">
-                {discoverHeat(l) && <span className="pill pill-mint mb-2" data-testid="lead-heat">{discoverHeat(l)}{discoverHeat(l) === 'HOT' && l.event_date ? ` · ${l.event_date}` : ''}</span>}
+                <LeadHeatBadge lead={l} />
                 {/* Below sm the actions sit under the identity so the company, contact and any warning get the full width. */}
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="flex items-start gap-3 min-w-0">
