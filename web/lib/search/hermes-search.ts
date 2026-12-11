@@ -79,7 +79,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     if(process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'&&contract.subscription_auth!==true)throw new Error('subscription_auth_required')
     if (contract.completion_contract !== 'single-anthropic-v1' || contract.model !== MODEL || contract.max_tokens !== MAX_TOKENS || contract.tool_calls !== false || contract.retries !== 0 || contract.structured_outputs !== true || contract.schema_max_bytes !== 4096 || contract.competitive_scope !== 'end-buyer-v1') throw new Error('gateway_unbounded')
     dispatched = true
-    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: MODEL, max_tokens: MAX_TOKENS, response_kind: responseKind==='buyer_research_turn'?undefined:responseKind }), signal })
+    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: MODEL, max_tokens: MAX_TOKENS, response_kind: responseKind }), signal })
     if (!response.ok) { hold?.rejected(response.status); throw Object.assign(new Error(response.status === 404 ? 'discovery_model_unavailable' : 'model_request_failed'), { status: response.status }) }
     const data = await response.json()
     const raw = data.usage
@@ -219,7 +219,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const c = raw as Candidate
       if (typeof c.company !== 'string' || typeof c.signal !== 'string' || c.buyer_fit !== true || c.is_competitor !== false || c.competitive_relation !== 'end_buyer' || !byUrl.has(c.evidence_url)) continue
       const name = c.company.trim(), key = name.toLowerCase(), evidence = byUrl.get(c.evidence_url)!
-      if (!name || excluded.has(key) || seen.has(key) || !`${evidence.title} ${evidence.snippet}`.toLowerCase().includes(key)) continue
+      if (!name || excluded.has(key) || seen.has(key) || (!agentMode&&!`${evidence.title} ${evidence.snippet}`.toLowerCase().includes(key))) continue
       seen.add(key)
       leads.push({ company: name, domain: null, signal: c.signal, signal_date: null, evidence_url: c.evidence_url, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: c.signal, proof: evidence.title.toLowerCase().includes(key) ? 'listed' : 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
     }

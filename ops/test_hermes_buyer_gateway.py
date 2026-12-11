@@ -58,6 +58,16 @@ class BoundedCompletion(unittest.TestCase):
         self.assertEqual(item['properties']['competitive_relation']['enum'], ['end_buyer', 'same_category', 'close_substitute', 'unknown'])
         self.assertNotIn('tools', sent[0])
 
+    def test_research_agent_has_an_enforced_action_and_record_schema(self):
+        import json
+        calls, deps = self.fixture()
+        gateway.complete_once({'prompt': 'Fixture agent turn', 'response_kind': 'buyer_research_turn'}, **deps)
+        sent = [kw for name, kw in calls if name == 'create'][0]
+        schema = sent['output_config']['format']['schema']
+        self.assertEqual(schema['properties']['action']['enum'], ['search', 'read', 'mx', 'finish'])
+        self.assertIn('evidence_quote', schema['properties']['record']['properties'])
+        self.assertLessEqual(len(json.dumps(schema).encode()), gateway.SCHEMA_MAX_BYTES)
+
     def test_native_gateway_refuses_api_key_auth_before_client_creation(self):
         import sys
         from unittest.mock import patch

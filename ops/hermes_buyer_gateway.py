@@ -20,6 +20,17 @@ SCHEMAS = {
         'buyer_fit': {'type': 'boolean'}, 'is_competitor': {'type': 'boolean'},
         'competitive_relation': {'type': 'string', 'enum': ['end_buyer', 'same_category', 'close_substitute', 'unknown']},
     })}}),
+    'buyer_research_turn': object_schema({
+        'action': {'type': 'string', 'enum': ['search', 'read', 'mx', 'finish']},
+        'queries': {'type': ['array', 'null'], 'items': TEXT},
+        'url': NULLABLE_TEXT, 'domain': NULLABLE_TEXT,
+        'record': {**object_schema({key: NULLABLE_TEXT for key in (
+            'domain', 'person', 'title', 'person_source_url', 'email', 'email_source_url',
+            'linkedin_url', 'evidence_url', 'evidence_quote', 'signal', 'signal_date', 'why',
+            'canonical_company', 'primary_business_quote', 'primary_business_source_url',
+            'competitive_relation', 'status',
+        )}), 'type': ['object', 'null']},
+    }),
     'buyer_verification': object_schema({key: NULLABLE_TEXT for key in (
         'domain', 'signal', 'signal_date', 'evidence_url', 'evidence_quote',
         'person', 'title', 'person_source_url', 'email', 'email_source_url', 'linkedin_url',
