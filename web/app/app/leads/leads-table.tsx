@@ -5,7 +5,7 @@
 // leads-table-sort.ts. The checkbox/bulk column arrives with the bulk-bar PR; row click opens the
 // side panel in the next PR.
 import { useState } from 'react'
-import { discoverHeatRank } from '@/lib/discover/card'
+import { discoverHeatRank, discoverRequestReply } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
 import { leadCardSummary } from '@/lib/scan/lead-card'
 import { leadPerson, personBasis } from '@/lib/people/lead-person'
@@ -61,6 +61,7 @@ export default function LeadsTable({ leads, icpWho, drafted, approved, onWriteMe
                 <td className="px-3 py-1">
                   {person
                     ? <span className="block max-w-56 truncate whitespace-nowrap">{person.name}{person.title ? <span className="text-xs text-[var(--ink-3)]">{' · '}{person.title}</span> : null}<span className="text-xs text-[var(--ink-3)]" data-testid="lead-person-basis"> ({personBasis(person)})</span></span>
+                    : discoverRequestReply(l) ? <span className="text-[var(--ink-2)]" data-testid="request-reply-cell">Asked publicly · reply on the post</span>
                     : <span className="text-[var(--ink-3)]">No buyer named yet</span>}
                 </td>
                 <td className="px-3 py-1 max-w-72 whitespace-nowrap truncate">

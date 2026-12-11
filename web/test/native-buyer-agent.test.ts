@@ -66,3 +66,24 @@ test('the same search asked by several company agents reaches the search service
   assert.equal(asked.filter(q=>q.trim().toLowerCase()===shared.toLowerCase()).length,1,'six agents asking the same thing cost one search, not twelve')
  }finally{globalThis.fetch=real}
 })
+test('when the buyers are people, public request boards are searched first and each request is saved as a lead; organisation research is not run',async()=>{
+ const real=globalThis.fetch;const kinds:string[]=[],searched:string[]=[];const saved:Array<{company:string;reply?:string;reason?:string}>=[]
+ const board='https://board.fixture.test/jobs/housekeepers/oakville',quote='We are a family of four looking for someone to clean our house every two weeks.'
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test'){searched.push(...b.queries);return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[{url:board,title:'Housekeeping jobs in Oakville',snippet:'Families looking for housekeepers.'}]])))}
+  kinds.push(b.response_kind)
+  if(b.response_kind==='buyer_plan')return Response.json({text:JSON.stringify({seller_category:'house cleaning',buyer_types:['households'],buyer_contacts:['homeowner'],location:'Oakville',search_queries:['homes Oakville'],buyer_kind:'individuals',request_queries:['looking for house cleaner Oakville','housekeeper wanted Oakville']})})
+  if(b.response_kind==='buyer_requests')return Response.json({text:JSON.stringify({posts:[{poster:'Carolina B.',quote,post_url:null,date_printed:'December 3, 2026',role:'person_requesting',reply_contact:null},{poster:'Sparkle Pros',quote:'We offer residential cleaning across Oakville.',post_url:null,date_printed:null,role:'seller_advertising',reply_contact:null}]})})
+  throw new Error('unexpected model call '+b.response_kind)
+ }
+ try{
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'house cleaner Oakville',offer:'House cleaning for homes'},{apiKey:'fixture',readPage:async url=>url===board?{url,title:'Housekeeping jobs in Oakville',page_age:null,text:'Carolina B. Posted December 3, 2026\n'+quote+'\nSparkle Pros\nWe offer residential cleaning across Oakville.'}:null,onLeadVerified:l=>{saved.push({company:l.company,reply:l.request_reply,reason:l.contact_research?.reason})}}))
+  assert.equal(r.stop,'end_turn',r.note??'')
+  assert.deepEqual(searched.sort(),['housekeeper wanted Oakville','looking for house cleaner Oakville'],'only the request searches run')
+  assert.deepEqual(kinds,['buyer_plan','buyer_requests'])
+  assert.equal(saved.length,1);assert.match(saved[0].company,/Carolina B\./);assert.match(saved[0].reply??'',/reply through the post on board\.fixture\.test/i);assert.equal(saved[0].reason,'public_request_post')
+  assert.equal(r.leads.length,1)
+ }finally{globalThis.fetch=real}
+})

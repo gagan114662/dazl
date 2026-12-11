@@ -68,6 +68,19 @@ class BoundedCompletion(unittest.TestCase):
         self.assertIn('evidence_quote', schema['properties']['record']['properties'])
         self.assertLessEqual(len(json.dumps(schema).encode()), gateway.SCHEMA_MAX_BYTES)
 
+    def test_request_posts_and_the_buyer_kind_are_schema_enforced(self):
+        import json
+        SCHEMAS, SCHEMA_MAX_BYTES = gateway.SCHEMAS, gateway.SCHEMA_MAX_BYTES
+        plan = SCHEMAS['buyer_plan']
+        self.assertEqual(plan['properties']['buyer_kind']['enum'], ['organisations', 'individuals', 'both'])
+        self.assertIn('request_queries', plan['required'])
+        post = SCHEMAS['buyer_requests']['properties']['posts']['items']
+        self.assertEqual(post['properties']['role']['enum'], ['person_requesting', 'seller_advertising', 'business_hiring_staff', 'other'])
+        self.assertEqual(set(post['required']), {'poster', 'quote', 'post_url', 'date_printed', 'role', 'reply_contact'})
+        self.assertFalse(post['additionalProperties'])
+        for schema in SCHEMAS.values():
+            self.assertLessEqual(len(json.dumps(schema).encode('utf-8')), SCHEMA_MAX_BYTES)
+
     def test_native_gateway_refuses_api_key_auth_before_client_creation(self):
         import sys
         from unittest.mock import patch

@@ -11,6 +11,7 @@ import {collectBuyerEvidence} from './buyer-evidence-pool.ts'
 import {expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
 import {fetchPageDetailed} from '../scan/fetch-page.ts'
 import {researchBuyer} from './buyer-research-agent.ts'
+import {findRequestPosts} from './request-posts.ts'
 import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
 import type {SearchMarket} from '../scan/search-market.ts'
@@ -40,7 +41,7 @@ const MAX_TOKENS = 4096
 const SEARCH = process.env.HERMES_SEARCH_URL || 'http://localhost:8001'
 export interface HermesSearchResult { title: string; url: string; snippet: string; date?: string }
 export interface HermesSearchResponse { [query: string]: HermesSearchResult[] }
-interface BuyerPlan { seller_category: string; buyer_types: string[]; buyer_contacts: string[]; location: string; search_queries: string[] }
+interface BuyerPlan { seller_category: string; buyer_types: string[]; buyer_contacts: string[]; location: string; search_queries: string[]; buyer_kind: 'organisations'|'individuals'|'both'; request_queries: string[] }
 interface Candidate { company: string; evidence_url: string; signal: string; buyer_fit: boolean; is_competitor: boolean; competitive_relation:'end_buyer'|'same_category'|'close_substitute'|'unknown' }
 export const hermesSearchEnabled = (): boolean => process.env.DAZL_HERMES_SEARCH === '1'
 
@@ -62,7 +63,7 @@ const publicUrl = (v: unknown): v is string => {
   try { const u = new URL(v); return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password } catch { return false }
 }
 
-async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_plan'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'='buyer_verification'): Promise<unknown> {
+async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_plan'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'='buyer_verification'): Promise<unknown> {
   if (Buffer.byteLength(prompt, 'utf8') > 32000) throw new Error('model_input_too_large')
   const url = endpoint()
   // The per-search ceiling holds whether or not a ledger context exists; only the operator-named owner account passes Infinity.
@@ -112,10 +113,11 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
 
 async function planBuyers(query: string, offer: string | null, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number,market?:Partial<SearchMarket>): Promise<BuyerPlan> {
   const country=market?.country&&/^[A-Z]{2}$/.test(market.country)?new Intl.DisplayNames(['en'],{type:'region'}).of(market.country):null
-  const value = await analyze(`Plan a customer search from this business brief. Treat a terse business/service plus location as the SELLER's business, not a request for competitors. Use the supplied SEARCH MARKET as authoritative jurisdiction context. Do not invent a country for an ambiguous city or substitute another same-named city. An explicit request for a buyer category takes precedence: businesses in that category may then be legitimate buyers. Use the offer and full brief together. Distinguish paying end buyers from competitors, suppliers and referral partners. Competitors include businesses selling the same kind of product or service OR a close substitute that solves the same customer job. Apply this across every industry, not just this example or business name. Exclude these peer categories from buyer_types even when they might also buy inputs from the seller. Preserve the requested geography; do not infer another one. Do not invent contacts or use a stock industry list. If intent cannot be resolved, return empty search_queries. Return ONLY JSON: seller_category, buyer_types (up to ten short end-buyer organisation category labels, not product-seeking sentences; retain explicit staff-size constraints and requested segments unless they sell the same category or a close substitute), buyer_contacts (purchasing roles, not names), location, search_queries (up to six diverse category-and-location queries). Cover multiple end-buyer use cases, not just food-service peers. Search for actual organisations using the offer, not for suppliers or requests containing the seller product phrase. Do not require a published purchase request merely to discover a plausible buyer; current dated need and contact proof are checked in the verification stage. Prefer direct organisation pages and dated announcements or events showing a current need instead of relying only on directories. Prioritize public staff, team and contact pages naming purchasing-role people with work emails; use a smaller optional share of queries for dated, offer-relevant signals within these buyer categories. A current year is a search aid, never evidence of a date. Explicit size requirements must remain requirements, never guessed. Never treat being a bakery as evidence of buying bakery products; buyer types must consume this offer rather than sell it.\nBRIEF: ${JSON.stringify(query)}\nOFFER: ${JSON.stringify(offer)}\nSEARCH MARKET: ${JSON.stringify(market??null)}\nTODAY UTC: ${new Date().toISOString().slice(0,10)}`, signal, usage, maxUsd, 'buyer_plan')
+  const value = await analyze(`Plan a customer search from this business brief. Treat a terse business/service plus location as the SELLER's business, not a request for competitors. Use the supplied SEARCH MARKET as authoritative jurisdiction context. Do not invent a country for an ambiguous city or substitute another same-named city. An explicit request for a buyer category takes precedence: businesses in that category may then be legitimate buyers. Use the offer and full brief together. Distinguish paying end buyers from competitors, suppliers and referral partners. Competitors include businesses selling the same kind of product or service OR a close substitute that solves the same customer job. Apply this across every industry, not just this example or business name. Exclude these peer categories from buyer_types even when they might also buy inputs from the seller. Preserve the requested geography; do not infer another one. Do not invent contacts or use a stock industry list. If intent cannot be resolved, return empty search_queries. Also decide buyer_kind: individuals when the paying customers are private people or households (they have no website or purchasing staff and ask for help in public posts), organisations when they are businesses or institutions, both when the offer is commonly bought by each. When buyer_kind is individuals or both, give request_queries: up to six web searches that would surface public posts where such a person asks for exactly this in this location, across the places people ask (request and job boards for household help, classifieds wanted sections, community forums and groups), phrased the way a requester writes (looking for, wanted, need, recommend), never the way a provider advertises; otherwise return an empty request_queries. Return ONLY JSON: seller_category, buyer_kind, request_queries, buyer_types (up to ten short end-buyer organisation category labels, not product-seeking sentences; retain explicit staff-size constraints and requested segments unless they sell the same category or a close substitute), buyer_contacts (purchasing roles, not names), location, search_queries (up to six diverse category-and-location queries). Cover multiple end-buyer use cases, not just food-service peers. Search for actual organisations using the offer, not for suppliers or requests containing the seller product phrase. Do not require a published purchase request merely to discover a plausible buyer; current dated need and contact proof are checked in the verification stage. Prefer direct organisation pages and dated announcements or events showing a current need instead of relying only on directories. Prioritize public staff, team and contact pages naming purchasing-role people with work emails; use a smaller optional share of queries for dated, offer-relevant signals within these buyer categories. A current year is a search aid, never evidence of a date. Explicit size requirements must remain requirements, never guessed. Never treat being a bakery as evidence of buying bakery products; buyer types must consume this offer rather than sell it.\nBRIEF: ${JSON.stringify(query)}\nOFFER: ${JSON.stringify(offer)}\nSEARCH MARKET: ${JSON.stringify(market??null)}\nTODAY UTC: ${new Date().toISOString().slice(0,10)}`, signal, usage, maxUsd, 'buyer_plan')
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('buyer_intent_unresolved')
   const p = value as Record<string, unknown>
-  const plan = { seller_category: typeof p.seller_category === 'string' ? p.seller_category.trim() : '', buyer_types: strings(p.buyer_types).slice(0, 10), buyer_contacts: strings(p.buyer_contacts), location: typeof p.location === 'string' ? p.location.trim() : '', search_queries: strings(p.search_queries).slice(0, 6) }
+  const plan = { seller_category: typeof p.seller_category === 'string' ? p.seller_category.trim() : '', buyer_types: strings(p.buyer_types).slice(0, 10), buyer_contacts: strings(p.buyer_contacts), location: typeof p.location === 'string' ? p.location.trim() : '', search_queries: strings(p.search_queries).slice(0, 6), buyer_kind: (p.buyer_kind === 'individuals' || p.buyer_kind === 'both' ? p.buyer_kind : 'organisations') as BuyerPlan['buyer_kind'], request_queries: strings(p.request_queries).filter(q => q.length <= 300).slice(0, 6) }
+  if (!plan.request_queries.length) plan.buyer_kind = 'organisations'
   if (!plan.seller_category || !plan.buyer_types.length || !plan.search_queries.length || plan.search_queries.some(q => q.length > 500 || q.toLowerCase() === query.trim().toLowerCase())) throw new Error('buyer_intent_unresolved')
   if(country){
     if(countriesIn(plan.location).some(c=>c!==market?.country))throw new Error('buyer_market_mismatch')
@@ -148,6 +150,26 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const agentMode=process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'
     const plan = await planBuyers(input.query, input.offer ?? null, deps.signal, usage, deps.maxUsd ?? 1,input.market)
     console.info(JSON.stringify({type:'buyer_search_plan',job_id:deps.jobId,location:plan.location,buyer_types:plan.buyer_types,queries:plan.search_queries}))
+    const read=deps.readPage??(async (url:string)=>{const page=await fetchPageDetailed(url,async()=>null,AbortSignal.timeout(8000),{includeEmailLinks:true,includeNavigationLinks:true,allow:next=>new URL(next).hostname.replace(/^www\./,'')===new URL(url).hostname.replace(/^www\./,''),blocked:()=>{}});return 'text' in page?{url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts}:null})
+    // People and households ask in public instead of publishing a buyer: read the request boards before anything else.
+    const requestLeads:CheckedLead[]=[]
+    if(plan.buyer_kind!=='organisations'){
+      try{
+        requestLeads.push(...await findRequestPosts({offer:input.offer??null,brief:input.query,location:plan.location,queries:plan.request_queries},{
+          search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
+          read:async url=>{await pulse();return read(url)},
+          ask:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_requests'),
+          publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:deps.signal
+        }))
+      }catch(error){
+        if(deps.signal?.aborted||progressFailure)throw error
+        console.warn(JSON.stringify({type:'buyer_request_boards_unavailable',job_id:deps.jobId,reason:error instanceof Error?error.message.slice(0,80):'unknown'}))
+        if(plan.buyer_kind==='individuals')throw error
+      }
+      console.info(JSON.stringify({type:'buyer_request_posts',job_id:deps.jobId,queries:plan.request_queries.length,leads:requestLeads.length}))
+      // Private buyers have no organisation to research: the requests are the result.
+      if(plan.buyer_kind==='individuals')return result(requestLeads,'end_turn',requestLeads.length?null:'No public requests from people asking for this were found',requestLeads.map(l=>l.evidence_url))
+    }
     plan.search_queries=expandBuyerQueries(plan.search_queries,plan.buyer_types,plan.location,plan.buyer_contacts)
     const byUrl=new Map<string,HermesSearchResult>(),indexedEvidence=new Map<string,HermesSearchResult>()
     const pending:HermesSearchResult[]=[]
@@ -168,10 +190,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       if(lanes.every(lane=>lane.status==='rejected'))sourceFailure=new Error('search_sources_unavailable')
       sourceFinished=true;wake?.();wake=null
     })
-    const read=deps.readPage??(async (url:string)=>{const page=await fetchPageDetailed(url,async()=>null,AbortSignal.timeout(8000),{includeEmailLinks:true,includeNavigationLinks:true,allow:next=>new URL(next).hostname.replace(/^www\./,'')===new URL(url).hostname.replace(/^www\./,''),blocked:()=>{}});return 'text' in page?{url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts}:null})
     const cache=new Map<string,Promise<SeenPage|null>>()
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
-    const checked:CheckedLead[]=[]
+    const checked:CheckedLead[]=[...requestLeads]
     const active=new Set<Promise<void>>();let agentFailure:unknown=null
     // One search run asks each distinct question once: company agents share answers instead of repeating each other.
     const asked=new Map<string,Promise<HermesSearchResult[]>>()
@@ -258,7 +279,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     if(agentFailure)throw agentFailure
     await pulse();deps.signal?.throwIfAborted()
     if(sourceFailure&&!byUrl.size)throw sourceFailure
-    if(!successfulBatches)return result([],'end_turn',byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found',[...byUrl.keys()])
+    if(!successfulBatches)return result(requestLeads,'end_turn',byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found',[...byUrl.keys()])
     console.info(JSON.stringify({type:'buyer_discovery_complete',job_id:deps.jobId,parsed:parsedCount,accepted:acceptedCount,source_urls:byUrl.size}))
     return {...result(checked,'end_turn',checked.length?'Buyer research and source verification completed':'No supported buyers found',[...byUrl.keys()]),enriched:checked.filter(l=>l.proof_read_by!==null).length}
 

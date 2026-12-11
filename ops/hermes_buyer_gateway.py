@@ -14,7 +14,13 @@ SCHEMAS = {
     'buyer_plan': object_schema({
         'seller_category': TEXT, 'buyer_types': TEXTS, 'buyer_contacts': TEXTS,
         'location': TEXT, 'search_queries': TEXTS,
+        'buyer_kind': {'type': 'string', 'enum': ['organisations', 'individuals', 'both']}, 'request_queries': TEXTS,
     }),
+    'buyer_requests': object_schema({'posts': {'type': 'array', 'items': object_schema({
+        'poster': NULLABLE_TEXT, 'quote': TEXT, 'post_url': NULLABLE_TEXT, 'date_printed': NULLABLE_TEXT,
+        'role': {'type': 'string', 'enum': ['person_requesting', 'seller_advertising', 'business_hiring_staff', 'other']},
+        'reply_contact': NULLABLE_TEXT,
+    })}}),
     'buyer_candidates': object_schema({'candidates': {'type': 'array', 'items': object_schema({
         'company': TEXT, 'evidence_url': TEXT, 'signal': TEXT,
         'buyer_fit': {'type': 'boolean'}, 'is_competitor': {'type': 'boolean'},

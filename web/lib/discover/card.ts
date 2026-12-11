@@ -112,6 +112,14 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
     ?? named[0]
   return { person, email: e ? { address: e.value!.trim().toLowerCase(), source: e.source_url! } : null, sharedInbox: mails.some(r => isGenericInbox(r.value)), otherAddress: mails.some(r => !isGenericInbox(r.value) && !own(r)) }
 }
+/** A public request post (a person asking for the service): how the run says to answer it, and the post to answer on. */
+export function discoverRequestReply(lead:{source_kind?:string|null;source_url?:string|null;quarantined_at?:number|null;enrichments?:Row[]|null}):{text:string;post:string|null}|null{
+ if(lead.quarantined_at||!isDiscoverLead(lead))return null
+ const row=lead.enrichments?.find(e=>e.connector==='discover'&&e.kind==='request_reply'&&!!e.value?.trim())
+ if(!row)return null
+ const post=row.source_url??lead.source_url??null
+ return {text:row.value!.trim(),post:post&&/^https?:\/\//i.test(post)?post:null}
+}
 /** An inferred address is display-only, never an email recipient or READY proof. */
 export function discoverLikelyEmail(lead:Parameters<typeof discoverContact>[0]&{quarantined_at?:number|null}):{address:string;label:string}|null{
  if(lead.quarantined_at||!isDiscoverLead(lead)||discoverContact(lead)?.email)return null
