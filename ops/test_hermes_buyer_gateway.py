@@ -75,7 +75,7 @@ class BoundedCompletion(unittest.TestCase):
         self.assertEqual(plan['properties']['buyer_kind']['enum'], ['organisations', 'individuals', 'both'])
         self.assertIn('request_queries', plan['required'])
         post = SCHEMAS['buyer_requests']['properties']['posts']['items']
-        self.assertEqual(post['properties']['role']['enum'], ['person_requesting', 'seller_advertising', 'business_hiring_staff', 'other'])
+        self.assertEqual(post['properties']['role']['enum'], ['person_requesting', 'different_need', 'seller_advertising', 'business_hiring_staff', 'other'])
         self.assertEqual(set(post['required']), {'poster', 'quote', 'post_url', 'date_printed', 'role', 'reply_contact'})
         self.assertFalse(post['additionalProperties'])
         for schema in SCHEMAS.values():

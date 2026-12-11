@@ -18,7 +18,7 @@ SCHEMAS = {
     }),
     'buyer_requests': object_schema({'posts': {'type': 'array', 'items': object_schema({
         'poster': NULLABLE_TEXT, 'quote': TEXT, 'post_url': NULLABLE_TEXT, 'date_printed': NULLABLE_TEXT,
-        'role': {'type': 'string', 'enum': ['person_requesting', 'seller_advertising', 'business_hiring_staff', 'other']},
+        'role': {'type': 'string', 'enum': ['person_requesting', 'different_need', 'seller_advertising', 'business_hiring_staff', 'other']},
         'reply_contact': NULLABLE_TEXT,
     })}}),
     'buyer_candidates': object_schema({'candidates': {'type': 'array', 'items': object_schema({

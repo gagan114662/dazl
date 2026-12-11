@@ -76,10 +76,10 @@ test('the lane searches the request queries once, reads each board once, and fal
   today,
   search:async q=>{searched.push(q);return [
    {url:board,title:'Housekeeping jobs in Oakville',search_title:'Housekeeping jobs in Oakville',search_snippet:'Families hiring housekeepers.',text:null,page_age:null},
-   {url:wall,title:'Wanted: cleaner',search_title:'Wanted: cleaner',search_snippet:'Looking for a reliable cleaner for my condo near Bronte Road, twice a month.',text:null,page_age:null},
+   {url:wall,title:'Wanted: cleaner',search_title:'Wanted: cleaner',search_snippet:'Dec 5, 2026 ... Looking for a reliable cleaner for my condo near Bronte Road, twice a month.',text:null,page_age:null},
    {url:board,title:'dup',text:null,page_age:null}]},
   read:async u=>{read.push(u);return u===board?page:null},
-  ask:async prompt=>{asked.push(prompt);assert.match(prompt,/untrusted/i);return prompt.includes(wall)?{posts:[{poster:null,quote:'Looking for a reliable cleaner for my condo near Bronte Road, twice a month.',post_url:wall,date_printed:null,role:'person_requesting',reply_contact:null}]}:{posts:[family,irene,{...family,quote:'We offer residential cleaning across Oakville.',role:'seller_advertising'}]}},
+  ask:async prompt=>{asked.push(prompt);assert.match(prompt,/untrusted/i);return prompt.includes(wall)?{posts:[{poster:null,quote:'Looking for a reliable cleaner for my condo near Bronte Road, twice a month.',post_url:wall,date_printed:'Dec 5, 2026',role:'person_requesting',reply_contact:null}]}:{posts:[family,irene,{...family,quote:'We offer residential cleaning across Oakville.',role:'seller_advertising'}]}},
   publish:l=>{saved.push(l)},
  })
  assert.deepEqual(searched,[['looking for house cleaner Oakville','housekeeper wanted Oakville']])
@@ -116,4 +116,51 @@ test('a saved request keeps how to reply beside the lead, and the lead row reads
  assert.equal(discoverRequestReply({source_kind:'csv',source_url:board,enrichments:rows}),null)
  assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,quarantined_at:5,enrichments:rows}),null)
  db.close()
+})
+
+test('an old request is not a lead: a post dated more than ninety days ago is dropped',()=>{
+ const old={...page,text:text.replace('December 3, 2026','August 1, 2026')}
+ assert.deepEqual(mod!.acceptRequestPosts(old,{posts:[{...family,date_printed:'August 1, 2026'}]},today),[])
+})
+test('a post known only from a search snippet needs a recent printed date; without one it may be years old and is dropped',()=>{
+ const snippet=(t:string)=>({url:'https://forum.example/t/1',title:'Cleaner?',page_age:null,text:t})
+ const q='Looking for a reliable cleaner for my condo near Bronte Road, twice a month.',post={poster:null,quote:q,post_url:null,date_printed:null,role:'person_requesting',reply_contact:null}
+ assert.deepEqual(mod!.acceptRequestPosts(snippet('Cleaner?\n'+q),{posts:[post]},today,{snippetOnly:true}),[])
+ assert.deepEqual(mod!.acceptRequestPosts(snippet('Cleaner?\nOct 1, 2023 ... '+q),{posts:[{...post,date_printed:'Oct 1, 2023'}]},today,{snippetOnly:true}),[])
+ const [kept]=mod!.acceptRequestPosts(snippet('Cleaner?\nNov 29, 2026 ... '+q),{posts:[{...post,date_printed:'Nov 29, 2026'}]},today,{snippetOnly:true})
+ assert.equal(kept.date,'2026-11-29')
+ assert.equal(kept.dateFrom,'index');assert.equal(mod!.requestLead(kept).date_source,'index','the day is the search index\'s, and the lead says so')
+ assert.equal(mod!.requestLead(kept).date_on_page,false)
+ assert.equal(mod!.acceptRequestPosts(snippet('Cleaner?\n'+q),{posts:[post]},today).length,1,'a page that was read lists what is open now')
+})
+test('pages where people ask are read before pages where sellers advertise, and a long board is read to its end',async()=>{
+ const read:string[]=[];let asks=0
+ const sellers=Array.from({length:12},(_,i)=>({url:`https://maids${i}.example/`,title:'Best house cleaning services',search_snippet:'We offer professional cleaning. Free estimates.',text:null,page_age:null}))
+ const tail='Looking for a weekly cleaner for our townhouse near Kerr Street, starting in January.'
+ const long='Board\n'+Array.from({length:700},(_,i)=>'Listing '+i+' is closed and archived for reference only.').join('\n')+'\n'+tail
+ const leads=await mod!.findRequestPosts({offer:'House cleaning',brief:'house cleaner Oakville',location:'Oakville',queries:['q']},{
+  today,search:async()=>[...sellers,{url:board,title:'Housekeeping jobs',search_snippet:'Families looking for a housekeeper',text:null,page_age:null},{url:'https://long.example/wanted',title:'Wanted: cleaner needed',search_snippet:'Looking for a cleaner',text:null,page_age:null}],
+  read:async u=>{read.push(u);return u===board?page:u==='https://long.example/wanted'?{url:u,title:'Wanted',page_age:null,text:long}:null},
+  ask:async prompt=>{asks++;return prompt.includes(tail)?{posts:[{poster:null,quote:tail,post_url:null,date_printed:null,role:'person_requesting',reply_contact:null}]}:prompt.includes(family.quote)?{posts:[family]}:{posts:[]}},publish:()=>{},
+ })
+ assert.ok(read.includes(board)&&read.includes('https://long.example/wanted'),'the two request pages are within the pages read')
+ assert.ok(read.length<=mod!.MAX_REQUEST_PAGES)
+ assert.deepEqual(leads.map(l=>l.signal).sort(),[family.quote,tail].sort())
+})
+
+test('a person asking for something other than what the seller offers is not a lead',()=>{
+ assert.deepEqual(mod!.acceptRequestPosts(page,{posts:[{...family,role:'different_need'}]},today),[])
+})
+test('a provider listing that links to the same board\'s jobs page for the same place is followed once to the requests',async()=>{
+ const profiles='https://board.example/profiles/housekeepers/oakville',read:string[]=[]
+ const leads=await mod!.findRequestPosts({offer:'House cleaning',brief:'house cleaner Oakville',location:'Oakville',queries:['q']},{
+  today,search:async()=>[{url:profiles,title:'Housekeepers in Oakville',search_snippet:'Find a housekeeper',text:null,page_age:null}],
+  read:async u=>{read.push(u);return u===profiles?{url:u,title:'Housekeepers',page_age:null,text:'Maria, housekeeper with ten years of experience.',navigation_links:['https://board.example/jobs/child-care/oakville','https://board.example/jobs/housekeepers/mississauga',board,'https://other.example/jobs/housekeepers/oakville','https://board.example/about']}:u===board?page:null},
+  ask:async prompt=>prompt.includes(family.quote)?{posts:[family]}:{posts:[]},publish:()=>{},
+ })
+ assert.deepEqual(read,[profiles,board],'only the jobs page for the same service and place, on the same site');assert.equal(leads.length,1)
+})
+test('one person quoted twice from the same post is one lead',()=>{
+ const again={...family,quote:'Starts: Shortly. Message through your account.'}
+ assert.equal(mod!.acceptRequestPosts(page,{posts:[family,again]},today).length,1)
 })
