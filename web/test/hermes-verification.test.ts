@@ -66,3 +66,30 @@ test('paid evidence extractions are serial within a run so the discovery spend c
  assert.equal(maximum,1)
 })
 
+
+test('a valid but incomplete first pass reads the verified own-site team page before one bounded second extraction',async()=>{
+ let extracts=0;const readUrls:string[]=[]
+ const got=await verifyDiscoveredBuyers([base],'Oakville, Canada','Grounds maintenance',{
+  search:async()=>[pages[0]],
+  read:async(url)=>{readUrls.push(url);return pages.find(p=>p.url===url)??null},
+  extract:async()=>++extracts===1?{...answer,person:null,title:null,person_source_url:null,email:null,email_source_url:null}:answer,
+  now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.ok(readUrls.includes('https://lumen.example/team'),'a proven own site must be crawled rather than relying only on search snippets')
+ assert.equal(extracts,2,'only one new-evidence repair pass is allowed')
+ assert.equal(got[0].person,'Avery Lane');assert.equal(got[0].email,answer.email);assert.equal(got[0].date_on_page,true)
+})
+
+
+test('new contact pages do not evict already read dated proof from the final verification record',async()=>{
+ let extracts=0,searches=0
+ const more=Array.from({length:4},(_,i)=>({url:'https://lumen.example/more/'+i,title:'Lumen Properties',page_age:null,text:null}))
+ const got=await verifyDiscoveredBuyers([base],'Oakville, Canada','Grounds maintenance',{
+  search:async()=>++searches===1?[pages[0]]:more,
+  read:async(url)=>url===base.evidence_url?pages[0]:{...pages[1],url},
+  extract:async()=>++extracts===1?{...answer,person:null,title:null,person_source_url:null,email:null,email_source_url:null}:{...answer,person_source_url:'https://lumen.example/team',email_source_url:'https://lumen.example/team'},
+  now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.equal(extracts,2);assert.equal(got[0].date_on_page,true);assert.equal(got[0].signal_seen,true)
+})
+
