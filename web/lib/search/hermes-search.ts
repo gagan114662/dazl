@@ -117,8 +117,11 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   const categories=plan.buyer_types.map(type=>type.replace(/\b(?:seeking|requiring|needing)\b.*$/i,'').trim()+' '+plan.location)
   const year=new Date().getUTCFullYear()
   const dated=categories.map(q=>q+' (opening OR moving OR hiring OR anniversary OR event) ('+year+' OR '+(year-1)+')')
-  // Query buyer entities and their events, not vendor-style purchase descriptions.
-  plan.search_queries=[...new Set([...categories,...dated])].slice(0,20)
+  // Preserve the planner's specific business-event searches: replacing them all
+  // with evergreen category searches starved verification of dated source pages.
+  // These are retrieval hints only; dates still require the normal source check.
+  const eventQueries=plan.search_queries.filter(q=>/\b(?:open(?:ing|ed|s)?|mov(?:ing|ed|e)|relocat(?:ion|ing|ed)|hir(?:ing|ed)|anniversary|expan(?:sion|ding|ded)|launch(?:ing|ed)?|raised|funding|tender|rfp|engage(?:ment|d))\b/i.test(q))
+  plan.search_queries=[...new Set([...eventQueries,...dated,...categories])].slice(0,26)
   return plan
 }
 

@@ -299,3 +299,17 @@ test('same-category and close-substitute sellers cannot pass on contradictory bu
  globalThis.fetch=real
 })
 
+test('specific dated-event queries survive planning instead of being replaced by evergreen category searches',async()=>{
+ const real=globalThis.fetch;const dispatched:string[]=[]
+ const eventQuery='Oakville companies announcing new headquarters opening 2026'
+ const fresh={title:'Example Growth Company',url:'https://growth.fixture.test/opening',snippet:'Example Growth Company announced a new Oakville headquarters opening.'}
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test'){dispatched.push(...b.queries);return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,q===eventQuery?[fresh]:[evidence[0]]])))}
+  if(b.response_kind==='buyer_plan')return Response.json({response:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices with 20+ staff'],buyer_contacts:['Office manager'],location:'Oakville',search_queries:[eventQuery]})})
+  return Response.json({response:JSON.stringify({candidates:b.prompt.includes(fresh.url)?[{company:fresh.title,evidence_url:fresh.url,signal:'Announced an Oakville headquarters opening',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}]:[]})})
+ }
+ try{const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread for offices with 20+ staff'},{readPage:async()=>null,apiKey:'fixture'}));assert.equal(dispatched[0],eventQuery,'dated business events get retrieval priority');assert.ok(r.pages.includes(fresh.url));assert.equal(r.leads[0]?.company,fresh.title);assert.notEqual(r.leads[0]?.proof,'confirmed','an event-query result is not checked event-date proof')}finally{globalThis.fetch=real}
+})
+
