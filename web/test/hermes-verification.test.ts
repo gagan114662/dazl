@@ -295,3 +295,15 @@ test('a later contact extraction cannot erase a checked day for the unchanged ex
  assert.equal(changed.date_on_page,false,'a different quote cannot inherit the earlier event day')
 })
 
+test('a dated buyer with a named but unreachable person follows its staff link before giving up on a work contact',async()=>{
+ let extracts=0;const staff='https://lumen.example/staff-details'
+ const teaser={...pages[1],text:'Lumen Properties Avery Lane, Facilities Director',navigation_links:[staff]}
+ const r=await verifyDiscoveredBuyers([base],'Oakville','Grounds maintenance',{
+  search:async()=>[pages[0],teaser],
+  read:async u=>u===staff?{...pages[1],url:staff}:u===pages[0].url?pages[0]:u===teaser.url?teaser:null,
+  extract:async()=>++extracts===1?{...answer,email:null,email_source_url:null}:{...answer,person_source_url:staff,email_source_url:staff},now:new Date('2026-12-11')
+ })
+ assert.equal(r[0].email,'avery.lane@lumen.example','a dated quote and a name alone are not a completed contact search')
+ assert.equal(r[0].date_on_page,true);assert.equal(extracts,2)
+})
+

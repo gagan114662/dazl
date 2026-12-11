@@ -242,3 +242,43 @@ test('a synchronous source reader failure does not discard an independently read
  }finally{globalThis.fetch=real}
 })
 
+
+test('broad buyer discovery covers late segments and classifies more than six candidates in bounded source batches',async()=>{
+ const real=globalThis.fetch;const qs:string[]=[];let classifications=0
+ const types=['office teams with 20+ staff','event organisers','venues','schools','brokerages','businesses moving premises','businesses hiring','businesses celebrating milestones']
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test'){
+   qs.push(...b.queries)
+   return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,Array.from({length:3},(_,rank)=>{const n=types.findIndex(v=>q.startsWith(v));const id=Math.max(n,0)*3+rank;return {title:'Example Buyer '+id,url:'https://buyer'+id+'.fixture.test/news',snippet:'Example Buyer '+id+' operates a corporate event space with staff catering needs.'}})])))
+  }
+  if(b.response_kind==='buyer_plan')return Response.json({response:JSON.stringify({seller_category:'wholesale food supplier',buyer_types:types,buyer_contacts:['Office manager','Events manager'],location:'Oakville',search_queries:['Oakville businesses opening new offices']})})
+  assert.equal(b.response_kind,'buyer_candidates');classifications++
+  const docs=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);assert.ok(docs.length<=12,'one classifier never receives an unbounded evidence payload')
+  return Response.json({response:JSON.stringify({candidates:docs.slice(0,6).map((r:{title:string,url:string},i:number)=>({company:r.title,evidence_url:r.url,signal:'Operates corporate event space',buyer_fit:i!==5,is_competitor:i===5}))})})
+ }
+ try{
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Wholesale food for all the requested buyer segments'},{readPage:async()=>null,apiKey:'fixture'}))
+  assert.equal(r.stop,'end_turn',r.note??'')
+  assert.ok(qs.some(q=>q.startsWith(types[7])),'later buyer segments cannot be silently cut off')
+  assert.ok(classifications>=2,'a single six-candidate response cannot be the whole buyer search')
+  assert.ok(r.leads.length>=10,'several supported buyer cohorts must survive discovery, without being called READY')
+  assert.equal(new Set(r.leads.map(l=>l.company)).size,r.leads.length)
+  assert.ok(r.leads.every(l=>l.proof!=='confirmed'),'wider discovery does not fake source verification')
+ }finally{globalThis.fetch=real}
+})
+
+test('one settled malformed classification batch cannot erase independently classified buyers from another batch',async()=>{
+ const real=globalThis.fetch;let classifications=0
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,Array.from({length:24},(_,i)=>({title:'Example Organisation '+i,url:'https://org'+i+'.fixture.test/news',snippet:'Example Organisation '+i+' operates an office with staff catering needs.'}))])))
+  if(b.response_kind==='buyer_plan')return Response.json({response:JSON.stringify({seller_category:'food supplier',buyer_types:['offices'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
+  classifications++;const docs=JSON.parse(b.prompt.split('EVIDENCE: ')[1])
+  return Response.json({response:classifications===1?JSON.stringify({candidates:[{company:docs[0].title,evidence_url:docs[0].url,signal:'Operates an office',buyer_fit:true,is_competitor:false}]}):'settled unreadable response'})
+ }
+ try{const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Wholesale food'},{readPage:async()=>null,apiKey:'fixture'}));assert.equal(r.stop,'end_turn');assert.equal(r.leads.length,1);assert.equal(classifications,2,'no paid retries of a settled malformed batch')}finally{globalThis.fetch=real}
+})
+
