@@ -1514,6 +1514,8 @@ function isJobBankPosting(raw: string): boolean {
     /^\/jobsearch\/jobposting\/\d+\/?$/.test(url.pathname)
 }
 
+const publicBuyerPersonLabel = (url:string|null|undefined):string => /^https?:\/\/(?:[a-z0-9-]+\.)?linkedin\.com\/in\//i.test(url??'') ? 'name, role and employer matched in an observed LinkedIn result' : 'named on a public page'
+
 export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lead: CheckedLead): void {
   db.transaction(() => {
     const owned = db.prepare("SELECT 1 FROM scan_jobs WHERE id=? AND user_id=? AND status='running' AND attempts=?").get(job.id,job.user_id,job.attempts)
@@ -1529,7 +1531,7 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
       const existing=db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind=? AND value=? AND source_url=?").get(job.user_id,row.id,kind,value.slice(0,254),source)
       if (!existing) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind,value:value.slice(0,254),label,confidence:null,source_url:source,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
     }
-    if(lead.person) add('person',[lead.person,lead.title].filter(Boolean).join(', '),lead.person_source_url??lead.evidence_url,'named on a public page')
+    if(lead.person) add('person',[lead.person,lead.title].filter(Boolean).join(', '),lead.person_source_url??lead.evidence_url,publicBuyerPersonLabel(lead.person_source_url))
     if(lead.email&&lead.email_source_url) add('email',lead.email,lead.email_source_url,PAGE_PROVEN_EMAIL_LABEL)
     if(lead.linkedin_url) add('linkedin',lead.linkedin_url,lead.person_source_url??lead.evidence_url,'linked from a public page')
   }).immediate()
@@ -1772,7 +1774,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         value, label: usedEngine ? 'Conditions in the request that were not confirmed' : 'Words missing from the cited evidence', confidence: null,
         source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     }
-    if (l.person) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: 'named on a public page', confidence: null,
+    if (l.person) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: publicBuyerPersonLabel(l.person_source_url), confidence: null,
       source_url: l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     if (l.email && l.email_source_url) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'email', value: l.email.slice(0, 254), label: PAGE_PROVEN_EMAIL_LABEL, confidence: null,
       source_url: l.email_source_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })

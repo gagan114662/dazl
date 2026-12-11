@@ -5,7 +5,7 @@ export function buyerContactQueries(company:string,domain:string|null,person:str
   const host=domain?.trim().toLowerCase().replace(/^www\./,'')
   const validHost=host&&/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)?host:null
   const scope=validHost?`site:${validHost}`:companyQuery
-  const queries=[`${scope} ${name} work email`,`${scope} team staff contact email ${roles.slice(0,2).map(quoted).join(' ')}`,`${companyQuery} ${name} LinkedIn`,`${companyQuery} ${name} email`]
+  const queries=[`${scope} ${name} work email`,`${scope} team staff contact email ${roles.slice(0,2).map(quoted).join(' ')}`,`site:linkedin.com/in ${companyQuery} ${person?name:roles.slice(0,2).map(quoted).join(' OR ')||'purchasing contact'} LinkedIn`,`${companyQuery} ${name} email`]
   const parts=person?.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().split(/\s+/).map(p=>p.replace(/[^a-z'-]/g,'').replace(/['-]/g,'')).filter(Boolean)??[]
   if(validHost&&parts.length>=2){
     const first=parts[0],last=parts.at(-1)!

@@ -213,7 +213,16 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     }
     return false
   })
-  const contact = verifiedPerson ? candidate : { ...candidate, person: null, title: null, person_source_url: null, linkedin_url: null }
+  // LinkedIn often blocks body fetches. A unique profile observed by this lookup
+  // can still establish a manual contact when its public title matches the exact
+  // person, buying role and employer. This never verifies a guessed email.
+  const profile = !verifiedPerson && domain && person && isPersonName(person) && title
+    ? verifiedCompanyNames(lead.company,domain,seen).map(company=>pickSeenProfile(person,company,seen)).find(Boolean) ?? null : null
+  const profileTitle = profile ? seen.get(profile)?.title ?? '' : ''
+  const profilePerson = !!profile && containsPhrase(profileTitle.replace(/&/g,' and '),title!.replace(/&/g,' and ')) && !/\b(?:former|retired|emeritus|assistant to)\b/i.test(profileTitle)
+  const contact = verifiedPerson ? candidate : profilePerson
+    ? { ...candidate, person_source_url:profile, linkedin_url:profile }
+    : { ...candidate, person: null, title: null, person_source_url: null, linkedin_url: null }
   const buyer = lead.person ?? contact.person
   const email = contact.email?.toLowerCase()
   if (buyer && isPersonName(buyer) && (!person || samePerson(buyer, contact.person)) && email && ownPage(contact.email_source_url)) {

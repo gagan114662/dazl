@@ -15,3 +15,7 @@ test('missing or unsafe identity does not produce invented addresses',()=>{
  }
  assert.ok(contact.buyerContactQueries('Buyer Offices','buyer.example',null,[]).every(q=>!q.includes('@')))
 })
+test('an unknown buyer name is researched through observed employer-and-role LinkedIn profiles',()=>{
+ const queries=contact.buyerContactQueries('Buyer Offices','buyer.example',null,['Facilities Manager'])
+ assert.ok(queries.some(q=>q.includes('site:linkedin.com/in')&&q.includes('Buyer Offices')&&q.includes('Facilities Manager')))
+})
