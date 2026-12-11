@@ -1610,7 +1610,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   let verificationStarted:number|null=null, verificationFinished:number|null=null
   const hermesRun = async (): Promise<DiscoveryRun> => {
     const result = await runHermesDiscovery(
-      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, exclude: known },
+      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, exclude: known, market },
       { apiKey: key, signal: undefined, jobId: job.id, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8) }
     )
     if (result.stop === 'error') {

@@ -161,3 +161,18 @@ test('a single complete json tag wrapper is formatting, not a failed buyer analy
  }finally{globalThis.fetch=real}
 })
 
+
+test('resolved country context reaches buyer queries instead of inventing a different same-named city',async()=>{
+ const real=globalThis.fetch;let n=0;const searched:string[]=[]
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test'){searched.push(...b.queries);return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[evidence[1]]])))}
+  n++;return Response.json({response:JSON.stringify(n===1?{seller_category:'IT support',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Hamilton',search_queries:['Hamilton hotels']}:{candidates:[]})})
+ }
+ try{
+  const got=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'managed IT Hamilton',offer:'IT support',market:{country:'CA',language:'en'}},{apiKey:'fixture',readPage:async()=>null}))
+  assert.equal(got.stop,'end_turn');assert.ok(searched.length>0);assert.ok(searched.every(q=>q.includes('Canada')),'resolved country must qualify every buyer query')
+ }finally{globalThis.fetch=real}
+})
+

@@ -43,3 +43,26 @@ test('a same-name profile at another employer is not a LinkedIn contact',async()
  assert.equal(got.linkedin_url,null)
 })
 
+
+test('a verified named buyer gets a separate observed profile lookup when no personal email is published',async()=>{
+ let queries=0,extracts=0
+ const profile={url:'https://www.linkedin.com/in/avery-lane',title:'Avery Lane - Lumen Properties | LinkedIn',page_age:null,text:null}
+ const got=await verifyDiscoveredBuyers([base],'Oakville, Canada','Grounds maintenance',{
+  search:async()=>++queries===1?pages:[profile],
+  read:async(url)=>pages.find(p=>p.url===url)??null,
+  extract:async()=>{extracts++;return {...answer,email:null,email_source_url:null}},now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.equal(queries,2);assert.equal(extracts,1,'profile lookup does not repeat the paid extraction')
+ assert.equal(got[0].linkedin_url,profile.url);assert.equal(got[0].signal_seen,true);assert.equal(got[0].date_on_page,true)
+})
+
+
+test('paid evidence extractions are serial within a run so the discovery spend ceiling sees settled prior usage',async()=>{
+ let active=0,maximum=0
+ await verifyDiscoveredBuyers([base,{...base,company:'Other Properties'}],'Oakville','Grounds maintenance',{
+  search:async()=>pages,read:async(url)=>pages.find(p=>p.url===url)??null,
+  extract:async()=>{active++;maximum=Math.max(maximum,active);await new Promise(r=>setTimeout(r,10));active--;return answer},now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.equal(maximum,1)
+})
+
