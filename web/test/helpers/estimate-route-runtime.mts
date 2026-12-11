@@ -269,7 +269,7 @@ test('reduced remaining room: reserving all but $0.50 of the daily cap after the
   const body = { query: Q, budget: { max_usd: 2, judge: false } }
   const e = await (await est(body)).json() as { estimate: { ack: string; verdict: { warning: string | null }; cap: { reserved_usd: number } } }
   assert.equal(e.estimate.verdict.warning, null); assert.equal(e.estimate.cap.reserved_usd, 0)
-  const dayReserved = accountLimits(tenant).day - 0.5
+  const dayReserved = (accountLimits(tenant).day ?? assert.fail('Capped fixture requires a daily limit')) - 0.5
   db.prepare('INSERT INTO tenant_spend_pools (tenant_id, period, reserved_usd, reported_usd, calls, updated_at) VALUES (?, ?, ?, 0, 1, ?)').run(tenant, periodOf('day', Math.floor(Date.now() / 1000)), dayReserved, Math.floor(Date.now() / 1000))
   const r = await scan({ ...body, estimate_ack: e.estimate.ack }); const j = await r.json() as { error: string; estimate: { ack: string; verdict: { warning: string | null }; cap: { reserved_usd: number; remaining_usd: number } } }
   assert.equal(r.status, 409); assert.equal(j.error, 'estimate_changed'); assert.equal(j.estimate.cap.reserved_usd, dayReserved); assert.ok(Math.abs(j.estimate.cap.remaining_usd - 0.5) < 1e-9)

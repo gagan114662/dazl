@@ -84,7 +84,7 @@ async function serverEstimate(env: Record<string, string | undefined>, reservedT
     const body = { query: 'B2B SaaS startups in Toronto hiring a first SDR', ...('budget' in opts ? (opts.budget === undefined ? {} : { budget: opts.budget }) : { budget: { max_usd: 3.33 } }) }
     const r = await estimateForBody(body, { db: asDb(raw), tenantId: 't-unnamed', hasOwnKey: true, enrichmentVendors: opts.vendors ?? [], model: 'claude-sonnet-4-5' })
     assert.ok(r.ok, JSON.stringify(r))
-    return { est: r.ok ? r.estimate : null!, day: accountLimits('t-unnamed').day, month: accountLimits('t-unnamed').month }
+    return { est: r.ok ? r.estimate : null!, day: accountLimits('t-unnamed').day ?? assert.fail('Capped fixture requires a daily limit'), month: accountLimits('t-unnamed').month }
   } finally { for (const k of Object.keys(saved)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k] } }
 }
 
