@@ -1514,6 +1514,18 @@ function isJobBankPosting(raw: string): boolean {
     /^\/jobsearch\/jobposting\/\d+\/?$/.test(url.pathname)
 }
 
+const publicContactResearchReasons:Record<string,string> = {
+ verified_work_email:'Named buyer’s work email verified',
+ linkedin_only_no_verified_work_email:'Named buyer’s LinkedIn verified; no work email found',
+ no_readable_source:'No readable public source found',
+ no_company_site_established:'Could not establish the company’s website',
+ no_verified_buying_role_person:'No named buying-role person could be verified',
+ no_verified_email_or_linkedin:'Named person found, but no verified email or LinkedIn match',
+ verification_unavailable:'Contact verification could not finish',
+ research_budget_stopped:'Contact research stopped at the search budget',
+ buyer_not_confirmed:'Could not confirm this company is a buyer',
+ }
+const publicContactResearchReason = (reason:string):string => publicContactResearchReasons[reason]??'Contact research did not finish'
 const publicBuyerPersonLabel = (url:string|null|undefined):string => /^https?:\/\/(?:[a-z0-9-]+\.)?linkedin\.com\/in\//i.test(url??'') ? 'name, role and employer matched in an observed LinkedIn result' : 'named on a public page'
 
 export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lead: CheckedLead): void {
@@ -1531,7 +1543,7 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
       const existing=db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind=? AND value=? AND source_url=?").get(job.user_id,row.id,kind,value.slice(0,254),source)
       if (!existing) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind,value:value.slice(0,254),label,confidence:null,source_url:source,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
     }
-    if(lead.contact_research) add('contact_research',JSON.stringify(lead.contact_research),lead.evidence_url,'Contact research result')
+    if(lead.contact_research) add('contact_research',publicContactResearchReason(lead.contact_research.reason),lead.evidence_url,'Contact research result')
     if(lead.person) add('person',[lead.person,lead.title].filter(Boolean).join(', '),lead.person_source_url??lead.evidence_url,publicBuyerPersonLabel(lead.person_source_url))
     if(lead.email&&lead.email_source_url) add('email',lead.email,lead.email_source_url,PAGE_PROVEN_EMAIL_LABEL)
     if(lead.linkedin_url) add('linkedin',lead.linkedin_url,lead.person_source_url??lead.evidence_url,'linked from a public page')
@@ -1775,7 +1787,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         value, label: usedEngine ? 'Conditions in the request that were not confirmed' : 'Words missing from the cited evidence', confidence: null,
         source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     }
-    if (l.contact_research) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'contact_research',value:JSON.stringify(l.contact_research).slice(0,254),label:'Contact research result',confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
+    if (l.contact_research) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'contact_research',value:publicContactResearchReason(l.contact_research.reason),label:'Contact research result',confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
     if (l.person) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: publicBuyerPersonLabel(l.person_source_url), confidence: null,
       source_url: l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     if (l.email && l.email_source_url) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'email', value: l.email.slice(0, 254), label: PAGE_PROVEN_EMAIL_LABEL, confidence: null,

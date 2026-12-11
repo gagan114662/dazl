@@ -189,7 +189,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const checked=await verifyDiscoveredBuyers(leads,plan.location,input.offer??null,{
       buyerRoles:plan.buyer_contacts,
       onLeadVerified:deps.onLeadVerified,
-      search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal);return interleaveBuyerResults(queries,hits,12).map(r=>({url:r.url,title:r.title,page_age:null,text:null}))},
+      search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal);return interleaveBuyerResults(queries,hits,12).map(r=>({url:r.url,title:r.title,search_snippet:r.snippet,page_age:null,text:null}))},
       read:readOnce,
       extract:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1)
     }).finally(()=>{if(leads.length)deps.onVerification?.('finish')})

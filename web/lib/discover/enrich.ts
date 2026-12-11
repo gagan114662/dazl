@@ -77,6 +77,17 @@ const fold = (s: string | null | undefined): string => (s ?? '').toLowerCase().n
 export const companyWords = (company: string | null | undefined): string[] => (fold(company).replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').match(/[a-z0-9]{3,}/g) ?? []).filter(w => !COMPANY_FILLER.includes(w)).slice(0, 2)
 const OVER = /\b(?:ex|former|formerly|previously|past)\b/
 const LEGAL_FORM = ['inc', 'llc', 'ltd', 'limited', 'corp', 'corporation', 'gmbh', 'plc', 'pty', 'llp', 'co', 'company']
+/** Join only an explicit indexed employer field to a role-only profile headline.
+ * This remains search metadata, never a fetched biography, email or date proof. */
+function observedProfileHeadline(page:SeenPage|undefined,company:string):string{
+ const title=(page?.title??'').replace(/\s*[|\-–—]\s*linkedin\s*$/i,'')
+ const rest=title.match(/^.*?\s[-–—|]\s([\s\S]*)$/)?.[1]
+ const snippet=page?.search_snippet??''
+ if(!rest||/\b(?:at|with)\s|@|\s[-–—|]\s/i.test(rest)||/\b(?:ex|former|formerly|previously|past|retired|emeritus|assistant to)\b/i.test(snippet))return title
+ const employer=snippet.match(/(?:^|[·•\n])\s*Experience:\s*([^·•\n]+)/i)?.[1]?.trim()
+ const canonical=(s:string)=>{const w=fold(s).match(/[a-z0-9]+/g)??[];while(w.length&&LEGAL_FORM.includes(w.at(-1)!))w.pop();if(w[0]==='the')w.shift();return w.join(' ')}
+ return employer&&canonical(employer)===canonical(company)?title+' - '+employer:title
+}
 export function pickSeenProfile(person: string | null, company: string | null, seen: ReadonlyMap<string, SeenPage>): string | null {
   const who = nameParts(person), firm = companyWords(company)
   if (who.length < 2 || !firm.length) return null
@@ -93,7 +104,7 @@ export function pickSeenProfile(person: string | null, company: string | null, s
   for (const [url, page] of seen) {
     const key = profileKey(url)
     if (!key) continue
-    const title = fold(page.title).replace(/\s*[|\-–—]\s*linkedin\s*$/, '')
+    const title = fold(observedProfileHeadline(page,company!))
     const cut = title.search(/\s[-–—|]\s|\|/)
     if (cut < 0) continue
     const owner = nameParts(title.slice(0, cut))
@@ -236,7 +247,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   if(!verifiedPerson && person && isPersonName(person) && title){
     for(const company of verifiedCompanyNames(lead.company,domain,seen)){
       const url=pickSeenProfile(person,company,seen),key=url?profileKey(url):null
-      if(url&&key&&profileRoleAtEmployer(seen.get(url)?.title??'',title,company))profiles.set(key,url)
+      if(url&&key&&profileRoleAtEmployer(observedProfileHeadline(seen.get(url),company),title,company))profiles.set(key,url)
     }
   }
   const profile=profiles.size===1?[...profiles.values()][0]:null

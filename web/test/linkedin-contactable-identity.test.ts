@@ -26,3 +26,11 @@ test('a role at another employer cannot borrow the target company from a separat
  const got=verifyContact(lead,candidate,seen([result('Renee Martin - Office Manager at Other Properties | Helping Lumen Properties | LinkedIn')]))
  assert.equal(got.person,null);assert.equal(got.linkedin_url,null)
 })
+test('an indexed LinkedIn employer field can corroborate its separate role headline, never an arbitrary mention',()=>{
+ const observed={...result('Renee Martin - Office Manager | LinkedIn'),search_snippet:'Office Manager · Experience: Lumen Properties · Location: Oakville'}
+ const got=verifyContact(lead,candidate,seen([observed]))
+ assert.equal(got.person,'Renee Martin');assert.equal(got.linkedin_url,profile);assert.equal(got.email,null)
+ for(const row of [{...observed,search_snippet:'Helping clients such as Lumen Properties'}, {...observed,title:'Renee Martin - Office Manager at Other Properties | LinkedIn'}, {...observed,search_snippet:'Former Office Manager · Experience: Lumen Properties · Location: Oakville'}]){
+  assert.equal(verifyContact(lead,candidate,seen([row])).person,null)
+ }
+})

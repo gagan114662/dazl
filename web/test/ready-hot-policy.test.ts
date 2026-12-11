@@ -37,7 +37,7 @@ test('stored-row counters use the same undated READY verdict',()=>{
  const states=discoverStatesFromRows(rows,stored).get('job-a')!
  assert.equal(states.get('lead-a'),'ready_email')
  assert.equal(card.discoverCounts(states.values()).ready,1)
- assert.equal(card.discoverCounts(['ready_linkedin']).ready,0)
+ assert.equal(card.discoverCounts(['ready_linkedin']).ready,1)
 })
 test('an unverified address does not become READY',()=>{
  assert.notEqual(card.discoverState({...buyer,enrichments:[buyer.enrichments[0],{...buyer.enrichments[1],label:'published on a public page'}]}),'ready_email')
@@ -56,4 +56,15 @@ test('verified named LinkedIn buyers are contactable, without inventing a verifi
  assert.equal(channel({...linked,review_reason:'competitor'}),null)
  assert.equal(channel({...linked,review_reason:'source_review_required'}),null)
  assert.equal(channel({...linked,enrichments:[]}),null)
+})
+test('named verified LinkedIn buyers are READY for manual contact, never approved as email recipients',()=>{
+ const linked={...buyer,enrichments:[buyer.enrichments[0],{connector:'discover',kind:'linkedin',value:'https://linkedin.com/in/dana-ruiz',source_url:'https://buyer.example/team'}]}
+ assert.equal(card.discoverState(linked),'ready_linkedin')
+ assert.equal(card.discoverReady(card.discoverState(linked)),true)
+ assert.equal(card.discoverHeat(linked),'READY')
+ assert.equal(card.discoverContactChannel(linked),'linkedin')
+ assert.equal(card.discoverApprove(linked).ok,false)
+ assert.equal(card.discoverContact(linked)?.email,null)
+ assert.equal(card.discoverCounts(['ready_linkedin']).ready,1)
+ for(const bad of [{...linked,review_reason:'competitor'},{...linked,why:'',signal:''},{...linked,quarantined_at:1},{...linked,enrichments:[]}])assert.equal(card.discoverReady(card.discoverState(bad)),false)
 })
