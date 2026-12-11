@@ -30,6 +30,7 @@ const MORE: Item[] = [
   { href: '/app/seo', label: 'SEO', icon: 'seo', match: p => p.startsWith('/app/seo') },
   { href: '/app/scorecard', label: 'Scorecard', icon: 'check', match: p => p.startsWith('/app/scorecard') },
 ]
+const PRICING: Item = { href: '/pricing', label: 'Plans and pricing', icon: 'check', match: p => p === '/pricing' }
 const SETTINGS: Item = { href: '/app/settings', label: 'Settings', icon: 'settings', match: p => p.startsWith('/app/settings') }
 
 function NavLink({ item, p, q }: { item: Item; p: string; q: URLSearchParams }) {
@@ -71,7 +72,7 @@ export default function Nav() {
         </summary>
         <div className="flex flex-col gap-0.5 mt-0.5">{MORE.map(i => <NavLink key={i.href} item={i} p={p} q={q} />)}</div>
       </details>
-      <div className="mt-4"><NavLink item={SETTINGS} p={p} q={q} /></div>
+      <div className="mt-4"><NavLink item={PRICING} p={p} q={q} /><NavLink item={SETTINGS} p={p} q={q} /></div>
     </nav>
   )
 }
