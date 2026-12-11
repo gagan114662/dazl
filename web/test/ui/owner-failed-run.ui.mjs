@@ -59,7 +59,7 @@ await ctx.route('**/*', async route => {
   if (!p.startsWith('/api/')) return route.continue()
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
   if (m !== 'GET') writes.push({ m, p, body: req.postData() ? JSON.parse(req.postData()) : null })
-  if (p === '/api/scan/status') return json({ error:'source_error',cost:{estimate:{total:{min:0.3,max:1}},actual:{summary:'Final cost $0.44'}},status: 'failed', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location', quality: { candidates: 5, passed: 3, needs_review: 0, dropped: 2, drop_reasons: { stale: 2 } } })
+  if (p === '/api/scan/status') return json({ error:process.env.DAZL_TEST_FAILURE_CODE || 'source_error',cost:{estimate:{total:{min:0.3,max:1}},actual:{summary:'Final cost $0.44'}},status: 'failed', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location', quality: { candidates: 5, passed: 3, needs_review: 0, dropped: 2, drop_reasons: { stale: 2 } } })
   if (p === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: LEADS })
   if (p === '/api/scan/jobs') return json({ jobs: [] })
   if (p === `/api/campaigns/${JOB}`) return json({ job: { id: JOB }, leads: [], messages: drafts.map((lead_id, i) => ({ id: `m${i}`, lead_id, to_email: 'x@y.example', subject: 'Hi', status: 'draft', created_at: 1, sent_at: null })) })
@@ -80,9 +80,11 @@ try {
  assert.equal(await failure.getAttribute('role'),'alert');assert.match(await failure.innerText(),/No Dazl charge/)
  assert.doesNotMatch(await page.locator('main').innerText(),/accounting_uncertain|Final cost|Estimated \$/)
  await shot('failed-run')
+ if (process.env.DAZL_TEST_FAILURE_CODE) { assert.equal(writes.length,0);console.log('PASS failed '+process.env.DAZL_TEST_FAILURE_CODE+': no Final cost and no new search'); } else {
  await failure.getByRole('button',{name:'Retry',exact:true}).evaluate(b=>{b.click();b.click()})
  await page.waitForURL(/job_id=f{24}/,{timeout:10000})
  const requests=writes.filter(w=>w.p==='/api/scan/retry');assert.equal(requests.length,1);assert.deepEqual(requests[0].body,{job_id:JOB})
  assert.equal(writes.filter(w=>/outreach|checkout|polish/.test(w.p)).length,0)
+ }
  console.log('PASS plain failed-run box; no Dazl-charge text; one idempotent retry of original job (isolated API fixture)')
 } finally {await ctx.close();await b.close();srv.kill();rmSync(tmp,{recursive:true,force:true})}

@@ -19,6 +19,7 @@ try {
   await page.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url())
     if (url.pathname === '/bundle.js') return route.fulfill({ contentType: 'text/javascript', body: bundle.outputFiles[0].text })
+    if (url.pathname === '/api/settings/profile') return route.fulfill({contentType:'application/json',body:JSON.stringify({sells:req.method()==='POST'?req.postDataJSON().sells:'Commercial cleaning services'})})
     if (url.pathname === '/api/usage') return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ plan: 'free', billing_available: false }) })
     if (url.pathname === '/api/scan') {
       assert.equal(req.method(), 'POST')
