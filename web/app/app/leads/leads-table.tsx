@@ -14,11 +14,13 @@ import { readLeadsSort, writeLeadsSort, sortLeads, type LeadsSort, type LeadsSor
 
 type TableLead = Parameters<typeof leadCardSummary>[0] & { id: string }
 
-export default function LeadsTable({ leads, icpWho, drafted, approved }: {
+export default function LeadsTable({ leads, icpWho, drafted, approved, onWriteMessage, writing = {} }: {
   leads: TableLead[]
   icpWho: string
   drafted: Set<string> | null | undefined
   approved: Record<string, unknown>
+  onWriteMessage?: (leadId: string) => void
+  writing?: Record<string, boolean>
 }) {
   const [sort, setSort] = useState<LeadsSort>(() => readLeadsSort())
   const choose = (key: LeadsSortKey) => {
@@ -44,6 +46,7 @@ export default function LeadsTable({ leads, icpWho, drafted, approved }: {
             </th>
             <th className="px-3 py-2 font-medium">Email</th>
             <th className="px-3 py-2 font-medium">Approval</th>
+            {onWriteMessage && <th className="px-3 py-2 font-medium">Message</th>}
           </tr>
         </thead>
         <tbody className="divide-y divide-[var(--line)]">
@@ -73,6 +76,7 @@ export default function LeadsTable({ leads, icpWho, drafted, approved }: {
                     ? <span className="text-xs text-[var(--ink-3)]">couldn&apos;t load</span>
                     : <span className="text-xs text-[var(--ink-3)]">To decide</span>}
                 </td>
+                {onWriteMessage && <td className="px-3 py-1 whitespace-nowrap">{!l.quarantined_at && c.approve.ok ? <button type="button" className="btn-primary btn-sm min-h-10" disabled={!!writing[l.id]} onClick={() => onWriteMessage(l.id)}>{writing[l.id] ? 'Writing…' : 'Write a message'}</button> : <span className="text-xs text-[var(--ink-3)]">Contact not ready</span>}</td>}
               </tr>
             )
           })}
