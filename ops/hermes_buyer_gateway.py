@@ -2,15 +2,40 @@
 MODEL = 'claude-sonnet-4-6'
 MAX_TOKENS = 4096
 CONTRACT = 'single-anthropic-v1'
+SCHEMA_MAX_BYTES = 4096
+
+def object_schema(properties):
+    return {'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False}
+
+TEXT = {'type': 'string'}
+NULLABLE_TEXT = {'type': ['string', 'null']}
+TEXTS = {'type': 'array', 'items': TEXT}
+SCHEMAS = {
+    'buyer_plan': object_schema({
+        'seller_category': TEXT, 'buyer_types': TEXTS, 'buyer_contacts': TEXTS,
+        'location': TEXT, 'search_queries': TEXTS,
+    }),
+    'buyer_candidates': object_schema({'candidates': {'type': 'array', 'items': object_schema({
+        'company': TEXT, 'evidence_url': TEXT, 'signal': TEXT,
+        'buyer_fit': {'type': 'boolean'}, 'is_competitor': {'type': 'boolean'},
+    })}}),
+    'buyer_verification': object_schema({key: NULLABLE_TEXT for key in (
+        'domain', 'signal', 'signal_date', 'evidence_url', 'evidence_quote',
+        'person', 'title', 'person_source_url', 'email', 'email_source_url', 'linkedin_url',
+    )}),
+}
 
 def complete_once(payload, *, resolve, build, kwargs_for):
-    if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model'}:
+    if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind'}:
         raise ValueError('unsupported_request')
     prompt, tokens = payload.get('prompt'), payload.get('max_tokens', MAX_TOKENS)
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode('utf-8')) > 32000:
         raise ValueError('invalid_prompt')
     if type(tokens) is not int or not 1 <= tokens <= MAX_TOKENS or payload.get('model', MODEL) != MODEL:
         raise ValueError('invalid_completion_limit')
+    kind = payload.get('response_kind')
+    if kind is not None and (not isinstance(kind, str) or kind not in SCHEMAS):
+        raise ValueError('unsupported_response_kind')
     runtime = resolve(requested='anthropic', target_model=MODEL)
     if runtime.get('provider') != 'anthropic' or runtime.get('api_mode') != 'anthropic_messages' or not runtime.get('api_key'):
         raise ValueError('anthropic_auth_unavailable')
@@ -20,8 +45,14 @@ def complete_once(payload, *, resolve, build, kwargs_for):
         # Enforce the transport boundary even if the native compatibility adapter changes.
         if kwargs.get('max_tokens') != tokens or kwargs.get('tools') or kwargs.get('thinking'):
             raise ValueError('unbounded_completion')
+        if kind is not None:
+            import json
+            schema = SCHEMAS[kind]
+            if len(json.dumps(schema).encode('utf-8')) > SCHEMA_MAX_BYTES:
+                raise ValueError('schema_too_large')
+            kwargs['output_config'] = {**kwargs.get('output_config', {}), 'format': {'type': 'json_schema', 'schema': schema}}
         reply = client.messages.create(**kwargs)
-        return {'response': ''.join(b.text for b in reply.content if b.type == 'text'), 'model': reply.model, 'usage': reply.usage.model_dump()}
+        return {'response': ''.join(b.text for b in reply.content if b.type == 'text'), 'model': reply.model, 'usage': reply.usage.model_dump(), 'stop_reason': getattr(reply, 'stop_reason', None)}
     finally:
         client.close()
 
@@ -51,7 +82,7 @@ def create_app(token, complete=None):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES})
     async def analyze(request):
         if semaphore.locked():
             return web.json_response({'error': 'busy'}, status=429)

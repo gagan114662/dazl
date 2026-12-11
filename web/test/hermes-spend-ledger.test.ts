@@ -5,7 +5,7 @@ import { runWithScanSpend, scanCapConfig, scanSpendCalls } from '../lib/scan/spe
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
-const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0 }
+const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096 }
 const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
 const tenant = 'f'.repeat(32)
 const plan = { seller_category: 'bread seller', buyer_types: ['offices'], buyer_contacts: ['Office manager'], location: 'Toronto', search_queries: ['office catering buyers in Toronto'] }

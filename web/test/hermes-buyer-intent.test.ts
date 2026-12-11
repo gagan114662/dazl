@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
-const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0 }
+const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096 }
 const { runHermesDiscovery } = await import(process.env.DAZL_TEST_HERMES_BASELINE || '../lib/search/hermes-search.ts') as typeof import('../lib/search/hermes-search.ts')
 const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')
 
@@ -114,19 +114,18 @@ test('a documented candidate envelope retains supported buyers without trusting 
   } finally {globalThis.fetch=realFetch}
 })
 
-test('unreadable paid buyer response keeps independent real search results, unverified, without retrying', async()=>{
+test('unreadable classification retains source URLs but never publishes unclassified competitors as leads', async()=>{
  const real=globalThis.fetch;let calls=0
  globalThis.fetch=async(input,init)=>{
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
   const b=JSON.parse(String(init?.body))
-  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,evidence.slice(0,2)])))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,evidence])))
   calls++;return Response.json({response:calls===1?JSON.stringify({seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['hotel buyers Oakville']}):'unreadable model output'})
  }
  try {
   const got=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Wholesale bread'},{readPage:async()=>null,apiKey:'fixture'}))
-  assert.equal(got.stop,'end_turn');assert.equal(got.leads.length,2)
-  assert.ok(got.leads.every(l=>l.proof==='unseen'&&!l.email&&!l.person&&l.signal.includes('not a confirmed buyer')))
-  assert.equal(calls,2,'no paid model retry or seller-category fallback');assert.equal(got.pages.length,2)
+  assert.equal(got.stop,'end_turn');assert.equal(got.leads.length,0,'unclassified supplier titles must not become buyer-company records')
+  assert.equal(calls,2,'no paid model retry or seller-category fallback');assert.equal(got.pages.length,3,'independent search evidence remains in the source ledger')
  } finally {globalThis.fetch=real}
 })
 
@@ -189,6 +188,56 @@ test('supplier-heavy model queries cannot replace independent buyer-category dis
   await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'managed IT Hamilton',offer:'IT support',market:{country:'CA'}},{apiKey:'fixture',readPage:async()=>null}))
   assert.ok(searched.some(q=>q.includes('accounting firms')&&!q.includes('IT support')))
   assert.ok(searched.some(q=>q.includes('clinics')&&!q.includes('IT support')))
+ }finally{globalThis.fetch=real}
+})
+
+
+test('every paid buyer stage requests its bounded structured response kind',async()=>{
+ const real=globalThis.fetch;const kinds:unknown[]=[]
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json({...gatewayContract,structured_outputs:true,schema_max_bytes:4096})
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[evidence[1]]])))
+  kinds.push(b.response_kind)
+  return Response.json({response:JSON.stringify(kinds.length===1?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['hotel buyers Oakville']}:{candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Serves guest breakfasts',buyer_fit:true,is_competitor:false}]})})
+ }
+ try{
+  const got=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread'},{apiKey:'fixture',readPage:async()=>null}))
+  assert.deepEqual(kinds,['buyer_plan','buyer_candidates'])
+  assert.equal(got.leads[0]?.company,'Harbor Hotel')
+ }finally{globalThis.fetch=real}
+})
+
+
+test('readable directory body can ground a buyer identity missing from its index snippet',async()=>{
+ const real=globalThis.fetch;let n=0
+ const directory={title:'Oakville business directory',url:'https://directory.fixture.test/hotels',snippet:'Local organisations'}
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[directory]])))
+  n++;return Response.json({response:JSON.stringify(n===1?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['Oakville hotels']}:n===2?{candidates:[{company:'Harbor Hotel',evidence_url:directory.url,signal:'Serves hotel breakfasts',buyer_fit:true,is_competitor:false}]}:{domain:null,person:null,signal:null,signal_date:null})})
+ }
+ try{
+  const got=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread'},{apiKey:'fixture',readPage:async url=>url===directory.url?{url,title:directory.title,text:'Harbor Hotel operates a hotel in Oakville and serves guest breakfasts.',page_age:null}:null}))
+  assert.equal(got.leads[0]?.company,'Harbor Hotel','actual directory text must reach both classification and identity grounding')
+  assert.ok(got.leads.every(l=>!l.date_on_page),'reading a directory never manufactures dated intent')
+ }finally{globalThis.fetch=real}
+})
+
+
+test('a synchronous source reader failure does not discard an independently readable buyer page',async()=>{
+ const real=globalThis.fetch;let n=0
+ const directory={title:'Oakville business directory',url:'https://directory.fixture.test/hotels',snippet:'Local organisations'}
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[evidence[2],directory]])))
+  n++;return Response.json({response:JSON.stringify(n===1?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['Oakville hotels']}:n===2?{candidates:[{company:'Harbor Hotel',evidence_url:directory.url,signal:'Serves hotel breakfasts',buyer_fit:true,is_competitor:false}]}:{domain:null,person:null,signal:null,signal_date:null})})
+ }
+ try{
+  const got=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread'},{apiKey:'fixture',readPage:url=>{if(url===evidence[2].url)throw new Error('one_source_failed');return Promise.resolve(url===directory.url?{url,title:directory.title,text:'Harbor Hotel operates a hotel in Oakville and serves guest breakfasts.',page_age:null}:null)}}))
+  assert.equal(got.stop,'end_turn');assert.equal(got.leads[0]?.company,'Harbor Hotel')
  }finally{globalThis.fetch=real}
 })
 

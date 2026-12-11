@@ -37,11 +37,24 @@ class BoundedCompletion(unittest.TestCase):
         self.assertEqual(out.get('usage'), {'input_tokens': 100, 'output_tokens': 20})
 
     def test_invalid_budget_or_extra_tool_input_never_resolves_or_dispatches(self):
-        for extra in ({'max_tokens': 4097}, {'max_tokens': 0}, {'max_tokens': True}, {'tools': ['web_search']}, {'model': 'unpriced-model'}, {'prompt': 'x' * 32001}):
+        for extra in ({'max_tokens': 4097}, {'max_tokens': 0}, {'max_tokens': True}, {'tools': ['web_search']}, {'model': 'unpriced-model'}, {'prompt': 'x' * 32001}, {'response_kind': 'unknown'}, {'response_kind': []}):
             calls, deps = self.fixture()
             with self.assertRaises(ValueError):
                 gateway.complete_once({'prompt': 'fixture', 'max_tokens': 1024, 'model': 'claude-sonnet-4-6', **extra}, **deps)
             self.assertEqual(calls, [])
+
+    def test_buyer_schema_is_enforced_by_native_provider_without_tools_or_retry(self):
+        calls, deps = self.fixture()
+        gateway.complete_once({'prompt': 'Fixture only', 'response_kind': 'buyer_candidates'}, **deps)
+        sent = [kw for name, kw in calls if name == 'create']
+        self.assertEqual(len(sent), 1)
+        fmt = sent[0].get('output_config', {}).get('format', {})
+        self.assertEqual(fmt.get('type'), 'json_schema')
+        self.assertFalse(fmt['schema']['additionalProperties'])
+        item = fmt['schema']['properties']['candidates']['items']
+        self.assertEqual(item['properties']['buyer_fit']['type'], 'boolean')
+        self.assertIn('is_competitor', item['required'])
+        self.assertNotIn('tools', sent[0])
 
     def test_uncertain_transport_is_never_retried(self):
         calls, deps = self.fixture(reply_error=True)
