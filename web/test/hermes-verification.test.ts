@@ -184,3 +184,54 @@ test('equivalent and/ampersand title punctuation does not erase a source-checked
  assert.equal(wrong.person,null);assert.equal(wrong.email,null,'a missing substantive role is still not verified')
 })
 
+
+test('verification follows a discovered verified-own-site staff URL, not only guessed team paths',async()=>{
+ let extracts=0;const reads:string[]=[]
+ const staff={...pages[1],url:'https://lumen.example/about/staff-members/'}
+ const home={...pages[0],navigation_links:[staff.url,'https://other.example/staff/']}
+ const got=await verifyDiscoveredBuyers([base],'Oakville, Ontario, Canada','Grounds maintenance',{
+  search:async()=>[home],read:async url=>{reads.push(url);return url===home.url?home:url===staff.url?staff:null},
+  extract:async()=>++extracts===1?{...answer,person:null,title:null,person_source_url:null,email:null,email_source_url:null}:{...answer,person_source_url:staff.url,email_source_url:staff.url},
+  now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.ok(reads.includes(staff.url),'follow the real staff navigation target')
+ assert.ok(!reads.some(u=>u.includes('other.example')),'a navigation link cannot widen company scope')
+ assert.equal(got[0].person,'Avery Lane');assert.equal(got[0].email,answer.email);assert.equal(got[0].date_on_page,true)
+})
+
+
+test('verification receives trusted as-of date, age window and jurisdiction before choosing proof',async()=>{
+ let prompt=''
+ await verifyDiscoveredBuyers([base],'Oakville, Ontario, Canada','Grounds maintenance',{
+  search:async()=>pages,read:async url=>pages.find(p=>p.url===url)??null,
+  extract:async p=>{prompt=p;return answer},now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.ok(prompt.includes('2026-12-11'));assert.ok(prompt.includes('365 days'))
+ assert.ok(prompt.includes('Oakville, Ontario, Canada'))
+})
+
+
+test('published mailto addresses remain beside their named contact instead of an unrelated page footer',async()=>{
+ const {htmlToText}=await import('../lib/scan/fetch-page.ts')
+ const html='<div>Lumen Properties. Avery Lane, Facilities Director. <a href="mailto:avery.lane%40lumen.example?subject=Hello">Email Avery</a></div>'+'<p>Navigation and other company information</p>'.repeat(100)
+ const team={...pages[1],text:htmlToText(html,true).text}
+ const got=await verifyBuyerEvidence(base,[pages[0],team],answer,new Date('2026-12-11T00:00:00Z'))
+ assert.equal(got.person,'Avery Lane');assert.equal(got.email,answer.email)
+ const plain=htmlToText(html,false).text
+ assert.ok(!plain.includes(answer.email),'callers that did not opt into email links remain unchanged')
+})
+
+
+test('missing-date repair prioritizes discovered news ahead of undated service navigation',async()=>{
+ let extracts=0;const reads=new Set<string>()
+ const fresh={...pages[0],url:'https://lumen.example/news/new-office'}
+ const generic={...pages[0],text:'Lumen Properties operates commercial properties in Oakville.',navigation_links:['https://lumen.example/events/one','https://lumen.example/events/two','https://lumen.example/projects/three',fresh.url]}
+ const incomplete={...answer,signal:generic.text,signal_date:null,evidence_quote:generic.text}
+ const got=await verifyDiscoveredBuyers([base],'Oakville, Ontario, Canada','Grounds maintenance',{
+  search:async()=>[generic,pages[1]],read:async url=>{reads.add(url);return url===generic.url?generic:url===pages[1].url?pages[1]:url===fresh.url?fresh:url.includes('/events/')||url.includes('/projects/')?{...generic,url}:null},
+  extract:async()=>++extracts===1||!reads.has(fresh.url)?incomplete:{...answer,evidence_url:fresh.url},
+  now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.ok(reads.has(fresh.url));assert.equal(got[0].date_on_page,true);assert.equal(got[0].email,answer.email)
+})
+
