@@ -87,7 +87,7 @@ import { enrichJobSignals } from '../signals/index.ts'
 import { techQueries } from '../signals/tech-observations.ts'
 import { compileTargeting, planConditions } from './targeting.ts'
 import { applySalesHiringGate, requestedGateRoles, failClosedSalesHiring, persistHeldState, postingKey, type QuoteEvidence, type HeldLead } from './sales-hiring-gate.ts'
-import { beginEnrichment, endEnrichment, ENRICH_STALE_S } from './enrichment.ts'
+import { beginEnrichment, endEnrichment, recordInlineVerification, ENRICH_STALE_S } from './enrichment.ts'
 import { snapshotLeads, completeLeads } from './completion.ts'
 import { regradeFromKeptContacts, enforceContactSource } from './contact-agreement.ts'
 import { primarySignalKind } from './score.ts'
@@ -1607,10 +1607,11 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
 
   // HERMES-SEARCH: Alternative discovery path using hermes-search + Claude analysis
   // Each completion retains the scan and account spending gates.
+  let verificationStarted:number|null=null, verificationFinished:number|null=null
   const hermesRun = async (): Promise<DiscoveryRun> => {
     const result = await runHermesDiscovery(
       { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, exclude: known },
-      { apiKey: key, signal: undefined, maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8) }
+      { apiKey: key, signal: undefined, jobId: job.id, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8) }
     )
     if (result.stop === 'error') {
       const message = result.failure?.message ?? 'buyer_discovery_failed'
@@ -1714,6 +1715,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // #2124: when the paid discovery/enrich step's usage was unknown, the scan ends accounting_uncertain but keeps the leads already found
   // (for review) - never 'done' with no error, never re-run (that could bill it twice).
   if (!finish(db, job, run.discoveryUncertain ? 'failed' : 'done', run.discoveryUncertain ? 'accounting_uncertain' : null, out, checked.length, ledger)) return 'failed'
+  if(verificationStarted!==null&&verificationFinished!==null)recordInlineVerification(db,job.id,job.user_id,job.attempts,verificationStarted,verificationFinished)
   // What the lead row has no column for at insert time: the lane's tag, the company's own website, and the person with the page that names them.
   const rows = db.prepare('SELECT id, company, source_url FROM leads WHERE scan_job_id = ?').all(job.id) as { id: string; company: string; source_url: string }[]
   const tag = db.prepare('UPDATE leads SET source_kind = ?, company_domain = COALESCE(?, company_domain) WHERE id = ?')

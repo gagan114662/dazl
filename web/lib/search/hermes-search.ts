@@ -5,6 +5,24 @@ import type { DiscoverUsage } from '../discover/agent.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
+import { verifyDiscoveredBuyers } from './hermes-verify.ts'
+import {fetchPageDetailed} from '../scan/fetch-page.ts'
+import type {SeenPage} from '../discover/agent.ts'
+
+async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal):Promise<HermesSearchResponse>{
+ const data:HermesSearchResponse={};let answered=0
+ for(let at=0;at<queries.length;at+=3){
+  const batch=queries.slice(at,at+3);usage.searches+=batch.length
+  try{
+   const response=await fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({queries:batch}),signal})
+   if(!response.ok)continue
+   const body=await response.json();answered++
+   for(const q of batch)data[q]=Array.isArray(body[q])?body[q]:[]
+  }catch(error){if(signal?.aborted)throw error}
+ }
+ if(!answered)throw new Error('search_sources_unavailable')
+ return data
+}
 
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
@@ -23,7 +41,9 @@ function endpoint(): string {
 }
 function jsonReply(text: unknown): unknown {
   if (typeof text !== 'string') throw new Error('model_response_invalid')
-  try { return JSON.parse(text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')) } catch { throw new Error('model_response_invalid') }
+  const formatted=text.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')
+  const wrapped=/^<json>\s*([\s\S]*?)\s*<\/json>$/i.exec(formatted)
+  try { return JSON.parse(wrapped?wrapped[1]:formatted) } catch { throw new Error('model_response_invalid') }
 }
 const strings = (v: unknown): string[] => Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && !!s.trim()).map(s => s.trim()) : []
 const publicUrl = (v: unknown): v is string => {
@@ -67,36 +87,37 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     usage.usd += cost ?? 0
     return jsonReply(data.response ?? data.text)
   } catch (error) {
-    if (!settled) await hold?.settle(dispatched ? null : 0)
+    if (!settled) {
+      await hold?.settle(dispatched ? null : 0)
+      const status=(error as {status?:number})?.status
+      if(dispatched && (status===undefined || status>=500))throw new Error('accounting_uncertain',{cause:error})
+    }
     throw error
   }
 }
 
 async function planBuyers(query: string, offer: string | null, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number): Promise<BuyerPlan> {
-  const value = await analyze(`Plan a customer search from this business brief. Treat a terse business/service plus location as the SELLER's business, not a request for competitors. An explicit request for a buyer category takes precedence: businesses in that category may then be legitimate buyers. Use the offer and full brief together. Distinguish paying buyers from competitors, suppliers and referral partners. Preserve the requested geography; do not infer another one. Do not invent contacts or use a stock industry list. If intent cannot be resolved, return empty search_queries. Return ONLY JSON: seller_category, buyer_types (plausible buyer categories), buyer_contacts (purchasing roles, not names), location, search_queries (up to three buyer-directed queries including the supplied location).\nBRIEF: ${JSON.stringify(query)}\nOFFER: ${JSON.stringify(offer)}`, signal, usage, maxUsd)
+  const value = await analyze(`Plan a customer search from this business brief. Treat a terse business/service plus location as the SELLER's business, not a request for competitors. An explicit request for a buyer category takes precedence: businesses in that category may then be legitimate buyers. Use the offer and full brief together. Distinguish paying buyers from competitors, suppliers and referral partners. Preserve the requested geography; do not infer another one. Do not invent contacts or use a stock industry list. If intent cannot be resolved, return empty search_queries. Return ONLY JSON: seller_category, buyer_types (plausible buyer categories), buyer_contacts (purchasing roles, not names), location, search_queries (up to six diverse category-and-location queries). Cover multiple end-buyer use cases, not just food-service peers. Search for actual organisations using the offer, not for suppliers or requests containing the seller product phrase. Do not require a published purchase request merely to discover a plausible buyer; current dated need and contact proof are checked in the verification stage. Explicit size requirements must remain requirements, never guessed. Never treat being a bakery as evidence of buying bakery products; buyer types must consume this offer rather than sell it.\nBRIEF: ${JSON.stringify(query)}\nOFFER: ${JSON.stringify(offer)}`, signal, usage, maxUsd)
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('buyer_intent_unresolved')
   const p = value as Record<string, unknown>
-  const plan = { seller_category: typeof p.seller_category === 'string' ? p.seller_category.trim() : '', buyer_types: strings(p.buyer_types).slice(0, 7), buyer_contacts: strings(p.buyer_contacts), location: typeof p.location === 'string' ? p.location.trim() : '', search_queries: strings(p.search_queries).slice(0, 3) }
+  const plan = { seller_category: typeof p.seller_category === 'string' ? p.seller_category.trim() : '', buyer_types: strings(p.buyer_types).slice(0, 7), buyer_contacts: strings(p.buyer_contacts), location: typeof p.location === 'string' ? p.location.trim() : '', search_queries: strings(p.search_queries).slice(0, 6) }
   if (!plan.seller_category || !plan.buyer_types.length || !plan.search_queries.length || plan.search_queries.some(q => q.length > 500 || q.toLowerCase() === query.trim().toLowerCase())) throw new Error('buyer_intent_unresolved')
   return plan
 }
 
-export async function runHermesDiscovery(input: { query: string; offer?: string | null; exclude?: string[] }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
+export async function runHermesDiscovery(input: { query: string; offer?: string | null; exclude?: string[] }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; onVerification?:(phase:'start'|'finish')=>void; readPage?:(url:string)=>Promise<SeenPage|null> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
   const usage: DiscoverUsage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 0, requests: 0, usd: 0 }
   const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error } => ({ leads, usage, stop, note, pages, usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: usage.searches ? 1 : 0, enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
   try {
     const plan = await planBuyers(input.query, input.offer ?? null, deps.signal, usage, Math.min(deps.maxUsd ?? 1, 1))
-    const response = await fetch(`${(process.env.HERMES_SEARCH_URL || SEARCH).replace(/\/$/, '')}/search`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ queries: plan.search_queries }), signal: deps.signal })
-    if (!response.ok) throw new Error(response.status === 503 ? 'search_sources_unavailable' : 'buyer_search_failed')
-    const data: HermesSearchResponse = await response.json()
+    console.info(JSON.stringify({type:'buyer_search_plan',job_id:deps.jobId,location:plan.location,buyer_types:plan.buyer_types,queries:plan.search_queries}))
+    const data=await freeQueries(plan.search_queries,usage,deps.signal)
     const byUrl = new Map<string, HermesSearchResult>()
-    for (const q of plan.search_queries) {
-      usage.searches++
-      for (const r of Array.isArray(data[q]) ? data[q] : []) {
-        if (r && publicUrl(r.url) && typeof r.title === 'string' && typeof r.snippet === 'string') byUrl.set(r.url, { title: r.title.slice(0, 300), url: r.url, snippet: r.snippet.slice(0, 1000) })
-        if (byUrl.size >= 12) break
-      }
-      if (byUrl.size >= 12) break
+    // Share the evidence ceiling across buyer categories, not just the first query.
+    for (let rank=0;rank<12 && byUrl.size<12;rank++) for (const q of plan.search_queries) {
+      const r=Array.isArray(data[q])?data[q][rank]:null
+      if (r && publicUrl(r.url) && typeof r.title==='string' && typeof r.snippet==='string') byUrl.set(r.url,{title:r.title.slice(0,300),url:r.url,snippet:r.snippet.slice(0,1000)})
+      if (byUrl.size>=12) break
     }
     if (!byUrl.size) return result([], 'end_turn', 'No buyer search evidence found')
     let responseCandidates: unknown
@@ -116,7 +137,15 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       seen.add(key)
       leads.push({ company: name, domain: null, signal: c.signal, signal_date: null, evidence_url: c.evidence_url, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: c.signal, proof: evidence.title.toLowerCase().includes(key) ? 'listed' : 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
     }
-    return result(leads, 'end_turn', leads.length ? 'Buyer candidates found; source checks still required' : 'No supported buyers found', [...byUrl.keys()])
+    console.info(JSON.stringify({type:'buyer_classification_result',job_id:deps.jobId,parsed:candidates.length,accepted:leads.length,source_urls:byUrl.size}))
+    if(leads.length)deps.onVerification?.('start')
+    const checked=await verifyDiscoveredBuyers(leads,plan.location,input.offer??null,{
+      search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal);return queries.flatMap(q=>(hits[q]??[]).map(r=>({url:r.url,title:r.title,page_age:null,text:null})))},
+      read:deps.readPage??(async url=>{const page=await fetchPageDetailed(url,async()=>null,AbortSignal.timeout(8000),{includeEmailLinks:true,allow:next=>new URL(next).hostname.replace(/^www\./,'')===new URL(url).hostname.replace(/^www\./,''),blocked:()=>{}});return 'text' in page?{url,title:page.title,page_age:null,text:page.text}:null}),
+      extract:prompt=>analyze(prompt,deps.signal,usage,Math.min(deps.maxUsd??1,1))
+    }).finally(()=>{if(leads.length)deps.onVerification?.('finish')})
+    return {...result(checked,'end_turn',checked.length?'Buyer research and source verification completed':'No supported buyers found',[...byUrl.keys()]),enriched:checked.filter(l=>l.proof_read_by!==null).length}
+
     } catch (error) {
       const code=error instanceof Error?error.message:''
       // Only a received, settled but unreadable response is recoverable. Unknown

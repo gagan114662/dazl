@@ -1,0 +1,45 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { verifyBuyerEvidence,verifyDiscoveredBuyers } from '../lib/search/hermes-verify.ts'
+import type { CheckedLead } from '../lib/discover/check.ts'
+const base:CheckedLead={company:'Lumen Properties',domain:null,signal:'Potential grounds buyer',signal_date:null,evidence_url:'https://lumen.example/news',evidence_quote:null,person:null,title:null,person_source_url:null,linkedin_url:null,email:null,email_source_url:null,confidence:'medium',why:'Property manager',proof:'unseen',proof_read_by:null,quote_on_page:false,signal_seen:false,claim_lacks:[],date_on_page:false,page_age:null,date:null,date_source:null}
+const quote='Lumen Properties opens a new Oakville office on December 1, 2026.'
+const pages=[{url:base.evidence_url,title:'Lumen Properties opens office',page_age:null,text:quote},{url:'https://lumen.example/team',title:'Lumen Properties team',page_age:null,text:'Lumen Properties. Avery Lane, Facilities Director. avery.lane@lumen.example'}]
+const answer={domain:'lumen.example',signal:'Lumen Properties opens a new Oakville office',signal_date:'2026-12-01',evidence_url:base.evidence_url,evidence_quote:quote,person:'Avery Lane',title:'Facilities Director',person_source_url:'https://lumen.example/team',email:'avery.lane@lumen.example',email_source_url:'https://lumen.example/team',linkedin_url:null}
+test('real page checks finish with dated proof and a named published own-domain contact',async()=>{
+ const got=await verifyBuyerEvidence(base,pages,answer,new Date('2026-12-11T00:00:00Z'))
+ assert.equal(got.proof,'confirmed');assert.equal(got.quote_on_page,true);assert.equal(got.signal_seen,true)
+ assert.equal(got.date_on_page,true);assert.equal(got.date,'2026-12-01')
+ assert.equal(got.person,'Avery Lane');assert.equal(got.email,'avery.lane@lumen.example')
+})
+test('fabricated date, unseen quote and wrong-domain contact cannot become verified',async()=>{
+ const got=await verifyBuyerEvidence(base,pages,{...answer,signal_date:'2026-12-10',evidence_quote:'Invented purchase',email:'avery@other.example',email_source_url:'https://other.example/team'},new Date('2026-12-11T00:00:00Z'))
+ assert.equal(got.signal_seen,false);assert.equal(got.date,null);assert.equal(got.email,null)
+})
+
+test('discovery verification actually reads sources and completes rather than leaving every candidate untouched',async()=>{
+ let reads=0,extracts=0
+ const got=await verifyDiscoveredBuyers([base],'Oakville','Grounds maintenance',{
+  search:async()=>pages,
+  read:async(url)=>{reads++;return pages.find(p=>p.url===url)??null},
+  extract:async()=>{extracts++;return answer},now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.ok(reads>0,'the source reader must actually run');assert.equal(extracts,1)
+ assert.equal(got[0].signal_seen,true);assert.equal(got[0].person,'Avery Lane')
+})
+
+test('one unreadable source does not discard a published contact from another readable source',async()=>{
+ let extracted=0
+ const got=await verifyDiscoveredBuyers([base],'Oakville','Grounds maintenance',{
+  search:async()=>pages,
+  read:async(url)=>url===base.evidence_url?null:pages.find(p=>p.url===url)??null,
+  extract:async()=>{extracted++;return answer},now:new Date('2026-12-11T00:00:00Z')
+ })
+ assert.equal(extracted,1);assert.equal(got[0].person,'Avery Lane');assert.equal(got[0].email,'avery.lane@lumen.example')
+ assert.equal(got[0].signal_seen,false,'a missing proof page stays unverified even when contact was found')
+})
+test('a same-name profile at another employer is not a LinkedIn contact',async()=>{
+ const got=await verifyBuyerEvidence(base,[...pages,{url:'https://www.linkedin.com/in/avery-lane',title:'Avery Lane - Other Company | LinkedIn',page_age:null,text:null}],{...answer,linkedin_url:'https://www.linkedin.com/in/avery-lane'},new Date('2026-12-11T00:00:00Z'))
+ assert.equal(got.linkedin_url,null)
+})
+

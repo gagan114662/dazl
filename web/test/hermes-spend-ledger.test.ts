@@ -9,7 +9,7 @@ const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'cl
 const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
 const tenant = 'f'.repeat(32)
 const plan = { seller_category: 'bread seller', buyer_types: ['offices'], buyer_contacts: ['Office manager'], location: 'Toronto', search_queries: ['office catering buyers in Toronto'] }
-for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage'] as const) {
+for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', 'transport-uncertain'] as const) {
   bothEngines(`Hermes model ledger: ${mode}`, async ({ db }) => {
     await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, tenant, 'Seller', 'food', 'Toronto'])
     const realFetch = globalThis.fetch
@@ -23,15 +23,16 @@ for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage'] a
       assert.equal(rows.filter(r => r.status === 'reserved').length, 1, 'one durable reservation precedes this dispatch')
       assert.equal(rows.length, modelCalls + 1, 'each dispatch has its own ledger row, independent of equal-timestamp ordering')
       modelCalls++
+      if(mode==='transport-uncertain')throw new TypeError('connection lost')
       return Response.json({ model: 'claude-sonnet-4-6', ...(mode === 'unknown-usage' ? {} : { usage: { prompt_tokens: 100, completion_tokens: 20 } }), response: JSON.stringify(modelCalls === 1 ? plan : [{ company: 'Northstar Offices', evidence_url: 'https://offices.fixture.test/catering', signal: 'Orders office catering', buyer_fit: true, is_competitor: false }]) })
     }
     try {
-      const result = await runWithScanSpend({ db, jobId: mode, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: mode === 'no-room' ? 0.000001 : 1 }, () => runHermesDiscovery({ query: 'bread seller Toronto' }, { apiKey: 'HERMES_FIXTURE', maxUsd: mode === 'discovery-ceiling' ? 0.000001 : 1 }))
+      const result = await runWithScanSpend({ db, jobId: mode, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: mode === 'no-room' ? 0.000001 : 1 }, () => runHermesDiscovery({ query: 'bread seller Toronto' }, { readPage:async()=>null, apiKey: 'HERMES_FIXTURE', maxUsd: mode === 'discovery-ceiling' ? 0.000001 : 1 }))
       const rows = await scanSpendCalls(db, mode, tenant)
       if (mode === 'funded') {
         assert.equal(result.stop, 'end_turn', result.note ?? '')
         assert.equal(modelCalls, 2)
-        assert.equal(searchCalls, 1)
+        assert.equal(searchCalls, 2, 'discovery and the bounded source-verification lookup both run')
         assert.deepEqual(result.leads.map(l => l.company), ['Northstar Offices'])
         assert.equal(rows.length, 2)
         assert.ok(rows.every(r => r.status === 'settled' && r.actual_usd !== null && r.actual_usd > 0))
@@ -49,6 +50,7 @@ for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage'] a
         assert.equal(rows[0].status, 'kept')
         assert.ok(rows[0].reserve_usd > 0)
         assert.equal(rows[0].actual_usd, null)
+        if(mode==='transport-uncertain')assert.equal(result.failure?.message,'accounting_uncertain')
       }
     } finally { globalThis.fetch = realFetch }
   })
