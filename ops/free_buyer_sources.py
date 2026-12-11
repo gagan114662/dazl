@@ -60,8 +60,10 @@ async def fetch_source(client, source, query, upstream):
     else: url='https://html.duckduckgo.com/html/';params={'q':query}
     async with client.get(url, params=params) as response:
         if response.status != 200: raise ValueError('source_unavailable')
-        data=await response.content.read(1048577)
-        if len(data)>1048576: raise ValueError('source_response_too_large')
+        data=bytearray()
+        async for chunk in response.content.iter_chunked(65536):
+            data.extend(chunk)
+            if len(data)>1048576: raise ValueError('source_response_too_large')
     if source=='searxng':
         import json
         result=json.loads(data)
