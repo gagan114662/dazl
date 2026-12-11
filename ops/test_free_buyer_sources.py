@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from free_buyer_sources import search_queries
 
@@ -155,6 +156,22 @@ class SearchVolume(unittest.IsolatedAsyncioTestCase):
         rows = await fetch_source(Client(), 'searxng-google-cse', 'fixture', 'http://fixture.invalid')
         self.assertEqual(seen.get('engines'), 'google cse'); self.assertEqual(len(rows), 1)
         self.assertNotIn('key', ' '.join(seen).lower(), 'no API key is ever sent')
+
+    async def test_upstream_searches_go_out_one_at_a_time_with_a_pause_between_them(self):
+        from free_buyer_sources import SearchState
+        now = [0.0]; slept = []; active = [0]; peak = [0]; started = []
+        async def sleep(seconds): slept.append(seconds); now[0] += seconds
+        async def fetch(source, query):
+            active[0] += 1; peak[0] = max(peak[0], active[0]); started.append(now[0])
+            await asyncio.sleep(0); active[0] -= 1
+            return [{'title': 'A', 'url': 'https://a.example/' + query, 'snippet': 'a'}]
+        state = SearchState(clock=lambda: now[0], sleep=sleep)
+        await search_queries(['q1', 'q2', 'q3'], fetch, state)
+        self.assertEqual(peak[0], 1, 'never two upstream searches at once')
+        self.assertEqual(len(started), 3)
+        self.assertTrue(all(b - a >= SearchState.GAP for a, b in zip(started, started[1:])), started)
+        before = len(slept); await search_queries(['q1'], fetch, state)
+        self.assertEqual(len(slept), before, 'a cached answer waits for nothing')
 
     async def test_the_unlocalised_bing_feed_is_never_a_source_and_yandex_is_the_keyless_third(self):
         import free_buyer_sources

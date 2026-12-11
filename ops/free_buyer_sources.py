@@ -28,14 +28,25 @@ class SearchState:
     BACKOFF = 60.0
     BACKOFF_MAX = 900.0
     MAX_ENTRIES = 2000
+    GAP = 1.5  # seconds between two upstream searches: the free engines suspend a caller that sends bursts
 
-    def __init__(self, clock=None, parallel=3):
+    def __init__(self, clock=None, parallel=1, sleep=None, gap=None):
         import time
         self.clock = clock or time.monotonic
         self.cache = {}
         self.cooling = {}
         self.failures = {}
         self.gate = asyncio.Semaphore(parallel)
+        self.sleep = sleep or asyncio.sleep
+        self.last = None
+        self.gap = self.GAP if gap is None else gap
+
+    async def turn(self):
+        # Called inside the gate: wait out the rest of the pause since the previous upstream search began.
+        if self.last is not None:
+            wait = self.gap - (self.clock() - self.last)
+            if wait > 0: await self.sleep(wait)
+        self.last = self.clock()
 
     @staticmethod
     def key(query):
@@ -68,7 +79,7 @@ class SearchState:
 
 
 async def search_queries(queries, fetcher, state=None):
-    state = state or SearchState()
+    state = state or SearchState(gap=0)  # a one-off call has nothing to pace against
     async def one(query):
         hit = state.cached(query)
         if hit is not None: return hit, 'cache', False
@@ -77,6 +88,8 @@ async def search_queries(queries, fetcher, state=None):
             if state.resting(source): continue
             try:
                 async with state.gate:
+                    if state.resting(source): continue
+                    await state.turn()
                     rows = await fetcher(source, query)
                 if not isinstance(rows, list): raise ValueError('invalid_source_response')
                 answered = True
