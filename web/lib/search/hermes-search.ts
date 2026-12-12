@@ -22,13 +22,16 @@ import {countriesIn} from '../scan/countries.ts'
 async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>,onBatch?:(data:HermesSearchResponse)=>void):Promise<HermesSearchResponse>{
  const data:HermesSearchResponse={};let answered=0,next=0
  const batches:Array<string[]>=[];for(let i=0;i<queries.length;i+=3)batches.push(queries.slice(i,i+3))
+ // A batch the search service did not answer in time loses its pages: say so, so a thin search is never a silent one.
+ const dropped=(batch:string[],status:number|string)=>console.warn(JSON.stringify({type:'buyer_search_batch_dropped',queries:batch.length,status}))
  await Promise.all(Array.from({length:Math.min(3,batches.length)},async()=>{
   for(let i=next++;i<batches.length;i=next++){
    signal?.throwIfAborted();const batch=batches[i];usage.searches+=batch.length;await onProgress?.()
    try{
     const response=await fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({queries:batch}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)})
     if(response.ok){const body=await response.json();answered++;const received:HermesSearchResponse={};for(const q of batch)data[q]=received[q]=Array.isArray(body[q])?body[q]:[];onBatch?.(received)}
-   }catch(error){if(signal?.aborted)throw error}
+    else dropped(batch,response.status)
+   }catch(error){if(signal?.aborted)throw error;dropped(batch,error instanceof Error&&error.name==='TimeoutError'?'timeout':'unreachable')}
    await onProgress?.()
   }
  }))
