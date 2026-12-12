@@ -180,7 +180,7 @@ test('lists, datasets and junk lines are never researched, and one organisation 
 })
 test('one organisation found under two names on the same website is one lead; a contact found under the second name goes on the first',async()=>{
  const real=globalThis.fetch
- const docs=[{url:'https://rockstar.fixture.test/contact',title:'Rock Star Brokerage',person:false},{url:'https://rockstar.fixture.test/about',title:'Rock Star Real Estate',person:true},{url:'https://other.fixture.test/team',title:'Other Offices',person:true}]
+ const docs=[{url:'https://rockstar.fixture.test/contact',title:'Rock Star Brokerage',person:false},{url:'https://rockstar.fixture.test/about',title:'Star Homes Oakville',person:true},{url:'https://other.fixture.test/team',title:'Other Offices',person:true}]
   .map(d=>({...d,snippet:d.title+' operates an Oakville office for forty staff.'}))
  const published:Array<{company:string;person:string|null;url:string}>=[];const withdrawn:string[]=[]
  globalThis.fetch=async(input,init)=>{

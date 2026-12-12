@@ -19,6 +19,7 @@ export function candidateRejection(name:string,signal:string,evidence:{url:strin
  if(said.length<2||/\d+(?:\.\d+)?%\s*complete/i.test(signal))return 'junk_evidence'
  return null
 }
+const KIND=new Set(['realty','real','estate','brokerage','group','holdings','enterprises','associates','partners','services','solutions','agency','team','company'])
 // place: the searched location ("Milton, Ontario, Canada"). Its region and country words at the end of a name add nothing
 // ("FirstService Residential Canada" / "... Ontario"), as long as two words of the name remain.
 export function sameOrganisation(a:string,b:string,place?:string):boolean {
@@ -31,6 +32,9 @@ export function sameOrganisation(a:string,b:string,place?:string):boolean {
   // The same words in another order ("Halton Region" / "Region of Halton").
   const bag=(w:string[])=>w.filter(v=>v!=='of'&&v!=='the').sort().join(' ')
   if(x.length>=2&&y.length>=2&&bag(x)===bag(y))return true
+  // A kind-of-business word at the end adds nothing to a name ("LandLord" / "LandLord Realty", "Kipling Group" / "Kipling").
+  const bare=(w:string[])=>{const out=[...w];while(out.length>1&&KIND.has(out.at(-1)!))out.pop();return out.join(' ')}
+  if(bare(x)===bare(y))return true
   const [short,long]=x.length<=y.length?[x,y]:[y,x]
   // One name continuing the other ("Town of Oakville" / "Town of Oakville Special Events Services") is a unit of the same body.
   return short.length>=2&&short.every((w,i)=>long[i]===w)

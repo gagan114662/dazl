@@ -58,3 +58,9 @@ test('one organisation written in another word order, with its name in brackets,
  assert.equal(same('Milton Mall','Milton Ontario','Milton, Ontario, Canada'),false,'a place word is never taken off a two-word name')
  assert.equal(same('Royal Bank','Bank Royal Trust'),false)
 })
+test('a one-word name with a kind-of-business word added is the same organisation; a different second word is not',()=>{
+ const same=mod!.sameOrganisation as (a:string,b:string,place?:string)=>boolean
+ assert.ok(same('LandLord','LandLord Realty'));assert.ok(same('Kipling Group Inc.','Kipling'));assert.ok(same('Invidiata','Invidiata Real Estate'))
+ assert.equal(same('LandLord','LandLord Insurance'),false);assert.equal(same('Oakville','Oakville Realty'),true,'known limit: a bare place name is never a company name on its own')
+ assert.equal(same('Royal','Royal Bank'),false)
+})
