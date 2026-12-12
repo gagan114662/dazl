@@ -1545,6 +1545,11 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
     const row=db.prepare('SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url=?').get(job.id,lead.company.slice(0,150),lead.evidence_url) as {id:string}|undefined
     if (!row) return
     db.prepare("UPDATE leads SET source_kind='discover',company_domain=COALESCE(?,company_domain) WHERE id=?").run(lead.domain,row.id)
+    // A company shown as soon as its proof page was read is the same lead when its research ends: the person found is put on it,
+    // and the fully checked record's own words replace the early sentence. A name already stored is never overwritten.
+    const final=discoveredLead(lead,now)
+    if (final.name) db.prepare("UPDATE leads SET name=? WHERE id=? AND COALESCE(name,'')=''").run(final.name,row.id)
+    if (lead.contact_research) db.prepare('UPDATE leads SET signal=?, evidence_excerpt=?, why=COALESCE(?,why) WHERE id=?').run(final.signal,final.excerpt,final.why??null,row.id)
     if (hasCompanyFirstBudget(job.run_budget)) db.prepare("UPDATE scan_jobs SET run_budget=? WHERE id=? AND user_id=? AND attempts=? AND status='running'").run(unmarkCompanyFirstBudget(job.run_budget??null),job.id,job.user_id,job.attempts)
     const add=(kind:string,value:string,source:string,label:string)=>{
       const existing=db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind=? AND value=? AND source_url=?").get(job.user_id,row.id,kind,value.slice(0,254),source)
@@ -1555,6 +1560,24 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
     if(lead.person) add('person',[lead.person,lead.title].filter(Boolean).join(', '),lead.person_source_url??lead.evidence_url,buyerPersonLabel(lead))
     if(lead.email&&lead.email_source_url) add('email',lead.email,lead.email_source_url,PAGE_PROVEN_EMAIL_LABEL)
     if(lead.linkedin_url) add('linkedin',lead.linkedin_url,lead.person_source_url??lead.evidence_url,'linked from a public page')
+  }).immediate()
+}
+
+// Takes back a lead that was shown early, before its research, and that the research then ruled out (a competitor, not an end
+// buyer, or a proof that did not hold). Only a lead that is still exactly that early lead is removed: one that carries a
+// person, or that the user confirmed, rejected or wrote to, stays. Same ownership rule as streamDiscoveryLeadProgress.
+export function withdrawDiscoveryLead(db: Database.Database, job: Job, lead: CheckedLead): void {
+  db.transaction(() => {
+    const owned = db.prepare("SELECT 1 FROM scan_jobs WHERE id=? AND user_id=? AND status='running' AND attempts=?").get(job.id,job.user_id,job.attempts)
+    if (!owned) throw new ScanStopped()
+    const row=db.prepare("SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url=? AND source_kind='discover' AND COALESCE(name,'')='' AND human_confirmed_at IS NULL AND quarantined_at IS NULL").get(job.id,lead.company.slice(0,150),lead.evidence_url) as {id:string}|undefined
+    if (!row) return
+    if (db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind IN ('person','email','linkedin','request_reply') LIMIT 1").get(job.user_id,row.id)) return
+    const tables=new Set((db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as {name:string}[]).map(t=>t.name))
+    if (tables.has('outreach_messages') && db.prepare('SELECT 1 FROM outreach_messages WHERE lead_id=? LIMIT 1').get(row.id)) return
+    for (const t of ['work_email_lookups','email_candidates','email_patterns','lead_enrichments']) if (tables.has(t)) db.prepare(`DELETE FROM ${t} WHERE tenant_id = ? AND lead_id = ?`).run(job.user_id,row.id)
+    if (tables.has('lead_sources')) db.prepare('DELETE FROM lead_sources WHERE lead_id = ?').run(row.id)
+    db.prepare('DELETE FROM leads WHERE id = ? AND scan_job_id = ?').run(row.id,job.id)
   }).immediate()
 }
 
@@ -1657,7 +1680,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const hermesRun = async (): Promise<DiscoveryRun> => {
     const result = await runHermesDiscovery(
       { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, exclude: known, market },
-      { apiKey: key, signal: undefined, jobId: job.id, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8) }
+      { apiKey: key, signal: undefined, jobId: job.id, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead), onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8) }
     )
     if (result.stop === 'error') {
       const message = result.failure?.message ?? 'buyer_discovery_failed'

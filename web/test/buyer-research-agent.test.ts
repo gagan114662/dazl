@@ -176,3 +176,44 @@ test('page addresses are compared by the page they name; a different page never 
  assert.equal(seenUrl(pages,'https://buyer.example/unseen'),'https://buyer.example/unseen','an unseen address stays unseen')
  assert.equal(seenUrl(pages,null),null);assert.equal(seenUrl(pages,'javascript:alert(1)'),'javascript:alert(1)')
 })
+// The first lead used to appear only when a company's whole contact research had finished (minutes). A company whose own page
+// proves it is shown as soon as that page is read; the contact is added to the same lead when the research ends.
+const earlyDeps=(asks:unknown[],log:string[],over:object={})=>({
+ search:async()=>[{url,title:'Buyer Offices team',text:null,page_age:null}],read:async(u:string)=>u===url?page:null,mx:async()=>true,
+ ask:async()=>{log.push('ask');return asks.shift()},publish:(l:CheckedLead)=>{log.push('publish:'+(l.person??'-'))},withdraw:(l:CheckedLead)=>{log.push('withdraw:'+l.company)},...over})
+test('a company proven by its own page is published before any research turn, then again with its contact',async()=>{
+ const log:string[]=[]
+ const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},earlyDeps([{action:'finish',record}],log))
+ assert.deepEqual(log,['publish:-','ask','publish:Dana Ruiz'],'shown first without a contact, then with it; never withdrawn')
+ assert.equal(result.email,record.email)
+})
+test('an early lead the research then rules out is withdrawn; one it cannot improve stays as found',async()=>{
+ const competitor:string[]=[]
+ await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},earlyDeps([{action:'finish',record:{...record,competitive_relation:'same_category',primary_business_source_url:url,primary_business_quote:quote}}],competitor))
+ assert.equal(competitor[0],'publish:-');assert.ok(competitor.includes('withdraw:Buyer Offices'),'a competitor is taken back: '+JSON.stringify(competitor))
+ const notBuyer:string[]=[]
+ await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},earlyDeps([{action:'finish',record:{...record,competitive_relation:'referral_partner'}}],notBuyer))
+ assert.ok(notBuyer.includes('withdraw:Buyer Offices'),'not an end buyer: taken back')
+ const noContact:string[]=[]
+ const kept=await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},earlyDeps([{action:'finish',record:{...record,person:null,title:null,person_source_url:null,email:null,email_source_url:null,status:'not_publicly_found'}}],noContact))
+ assert.ok(!noContact.some(x=>x.startsWith('withdraw')),'no contact found is not a reason to take the company back')
+ assert.equal(kept.proof,'confirmed')
+})
+test('nothing is published early when the page was not read, does not name the company, or no withdraw is wired',async()=>{
+ for(const over of [{read:async()=>null},{read:async(u:string)=>u===url?{...page,title:'Team',text:'Dana Ruiz, Office Manager. Our Oakville office has forty staff and a kitchen.'}:null}]){
+  const log:string[]=[]
+  await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},earlyDeps([{action:'finish',record:{...record,status:'not_publicly_found'}},{action:'finish',record:{...record,status:'not_publicly_found'}},{action:'finish',record:{...record,status:'not_publicly_found'}}],log,over))
+  assert.notEqual(log[0],'publish:-',JSON.stringify(log))
+ }
+ const log:string[]=[]
+ await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},earlyDeps([{action:'finish',record}],log,{withdraw:undefined}))
+ assert.deepEqual(log,['ask','publish:Dana Ruiz'],'without a way to take a lead back, nothing is shown before it is checked')
+})
+test('an organisation the research says is not an end buyer is never published, even with a verified contact',async()=>{
+ const emitted:CheckedLead[]=[]
+ const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+  search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,
+  ask:async()=>({action:'finish',record:{...record,competitive_relation:'referral_partner'}}),publish:lead=>{emitted.push(lead)}})
+ assert.notEqual(result.proof,'confirmed');assert.equal(result.contact_research?.reason,'buyer_fit_not_established')
+ assert.ok(emitted.every(l=>l.proof!=='confirmed'),'nothing saveable was published')
+})

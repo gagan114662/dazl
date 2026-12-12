@@ -50,3 +50,32 @@ test('the lead row says role not confirmed for a discovered person with no title
  assert.equal(personBasis({...base,title:''}),'contact found, role not confirmed')
  assert.equal(personBasis({...base,title:'Office Manager'}),'named on a public page, not verified as current')
 })
+
+// A company is shown as soon as its proof page is read; its contact arrives when the research ends, on the SAME lead.
+test('a lead shown early gains its contact when the research ends: one lead, named, with the person and the email',()=>{
+ const fn=(runner as unknown as Record<string,Function>).streamDiscoveryLeadProgress
+ const {db,job,lead}=seed()
+ fn(db,job,{...lead,person:null,title:null,person_source_url:null,email:null,email_source_url:null})
+ assert.deepEqual(db.prepare('SELECT count(*) n, max(name) name FROM leads').get(),{n:1,name:''})
+ fn(db,job,lead)
+ assert.equal(db.prepare('SELECT count(*) n FROM leads').pluck().get(),1,'still one lead')
+ assert.equal(db.prepare('SELECT name FROM leads').pluck().get(),'Dana Ruiz','the lead now carries the person')
+ assert.equal(db.prepare("SELECT count(*) n FROM lead_enrichments WHERE connector='discover' AND kind IN ('person','email')").pluck().get(),2)
+ db.close()
+})
+test('a lead shown early and then ruled out is taken back with everything stored for it; a lead the person acted on is never removed',()=>{
+ const fns=runner as unknown as Record<string,Function>
+ const show=fns.streamDiscoveryLeadProgress,withdraw=fns.withdrawDiscoveryLead
+ assert.equal(typeof withdraw,'function','the running search needs a way to take an early lead back')
+ const early=(l:object):object=>{return {...l,person:null,title:null,person_source_url:null,email:null,email_source_url:null}};
+ {const {db,job,lead}=seed();show(db,job,early(lead));withdraw(db,job,early(lead))
+  assert.equal(db.prepare('SELECT count(*) n FROM leads').pluck().get(),0);assert.equal(db.prepare('SELECT count(*) n FROM lead_enrichments').pluck().get(),0)
+  withdraw(db,job,early(lead));db.close()}
+ {const {db,job,lead}=seed();show(db,job,early(lead));show(db,job,{...lead,company:'Other Offices',evidence_url:'https://other.example/about'})
+  withdraw(db,job,early(lead));assert.deepEqual(db.prepare('SELECT company FROM leads').pluck().all(),['Other Offices'],'only the named lead goes');db.close()}
+ for(const act of ["UPDATE leads SET human_confirmed_at=1","UPDATE leads SET quarantined_at=1"]){
+  const {db,job,lead}=seed();show(db,job,early(lead));db.prepare(act).run();withdraw(db,job,early(lead))
+  assert.equal(db.prepare('SELECT count(*) n FROM leads').pluck().get(),1,act);db.close()}
+ {const {db,job,lead}=seed();show(db,job,lead);withdraw(db,job,early(lead));assert.equal(db.prepare('SELECT count(*) n FROM leads').pluck().get(),1,'a lead that already carries a contact is not an early lead');db.close()}
+ for(const change of [{attempts:2},{user_id:'owner-b'}]){const {db,job,lead}=seed();show(db,job,early(lead));assert.throws(()=>withdraw(db,{...job,...change},early(lead)));assert.equal(db.prepare('SELECT count(*) n FROM leads').pluck().get(),1);db.close()}
+})

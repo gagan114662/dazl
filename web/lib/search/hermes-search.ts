@@ -145,7 +145,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   return plan
 }
 
-export async function runHermesDiscovery(input: { query: string; offer?: string | null; exclude?: string[]; market?:Partial<SearchMarket> }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
+export async function runHermesDiscovery(input: { query: string; offer?: string | null; exclude?: string[]; market?:Partial<SearchMarket> }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
   let progressFailure: unknown = null
   const pulse = async () => {
     if (progressFailure) throw progressFailure
@@ -236,7 +236,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
-        publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:deps.signal
+        publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:deps.signal,
+        // Shown early only where the caller can take a lead back.
+        ...(deps.onLeadWithdrawn?{withdraw:async (lead:CheckedLead)=>{await deps.onLeadWithdrawn!(lead);console.info(JSON.stringify({type:'buyer_early_lead_withdrawn',job_id:deps.jobId}))}}:{})
       }).then(lead=>{checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),pages_read:lead.contact_research?.pages_read??null}))}).catch(error=>{agentFailure??=error}).finally(()=>{active.delete(task)})
       active.add(task)
     }

@@ -9,6 +9,8 @@ export interface ResearchDeps {
  read:(url:string)=>Promise<SeenPage|null>
  mx:(domain:string)=>Promise<boolean>
  publish:(lead:CheckedLead)=>void|Promise<void>
+ // Takes back a lead that was shown early (before its research) and that the research then ruled out. Without it nothing is shown early.
+ withdraw?:(lead:CheckedLead)=>void|Promise<void>
  initialEvidence?:SeenPage[]
  progress?:()=>void|Promise<void>
  signal?:AbortSignal
@@ -35,6 +37,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  const finish=async(reason:string)=>{
   if(rank(best)>rank(checked)){checked=best;if(rank(best)===3)reason=best.email?(best.title?'verified_work_email':'own_name_email_role_unconfirmed'):'linkedin_only_no_verified_work_email'}
   checked={...checked,contact_research:{reason,pages_read:reads,team_pages_read:teamReads,linkedin_match:!!checked.linkedin_url}}
+  // The lead shown early is the same saved lead only when the research ends on the same company and proof page, still confirmed.
+  if(early&&!(checked.proof==='confirmed'&&isShown(checked)&&checked.company===early.company&&checked.evidence_url===early.evidence_url)){await deps.withdraw!(early);early=null}
   await deps.publish(checked);return checked
  }
  const open=async(url:string)=>{
@@ -46,6 +50,18 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   return page
  }
  if(webUrl(lead.evidence_url))await open(lead.evidence_url)
+ // Show the company as soon as its own proof page is read: one sentence of that page that names it, checked the same way as any
+ // proof. The contact is added to the same lead when the research ends; a company the research rules out is taken back.
+ let early:CheckedLead|null=null
+ const proofPage=pages.get(lead.evidence_url)?.text
+ if(deps.withdraw&&proofPage){
+  const fold=(t:string)=>' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' '
+  const naming=proofPage.split(/(?<=[.!?])\s+|\n+/u).map(s=>s.trim()).filter(s=>s.length<=600&&s.split(/\s+/).length>=5&&fold(s).includes(fold(lead.company))).slice(0,4)
+  for(const sentence of naming){
+   const shown=await verifyBuyerEvidence(lead,[...pages.values()],{evidence_url:lead.evidence_url,evidence_quote:sentence,signal:sentence,competitive_relation:'end_buyer'})
+   if(shown.proof==='confirmed'&&isShown(shown)&&!shown.buyer_excluded&&shown.company===lead.company){early=shown;await deps.publish(shown);break}
+  }
+ }
  for(;;){
   deps.signal?.throwIfAborted();await deps.progress?.()
   const ledger=[...pages.values()].map(p=>({url:p.url,title:p.title,search_title:p.search_title,search_snippet:p.search_snippet,text:p.text?evidenceExcerpt(p.text,1600):null,navigation_links:p.navigation_links,structured_contacts:p.structured_contacts}))
@@ -96,11 +112,13 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    // An address written another way (www, trailing slash, a LinkedIn country host or language suffix) is the observed page it names.
    for(const field of ['person_source_url','linkedin_url','email_source_url','evidence_url','primary_business_source_url'])if(field in record)record[field]=seenUrl(pages,record[field])
    checked=await verifyBuyerEvidence(lead,[...pages.values()],record,undefined,{narrowQuote:true})
-   if(rank(checked)>rank(best))best=checked
-   if(checked.buyer_excluded)return finish('competitor_excluded')
+   // A record that says the organisation competes with the seller, or is not an end buyer, rules it out: an earlier accepted
+   // record never brings it back.
+   if(checked.buyer_excluded){best=lead;return finish('competitor_excluded')}
    if(record.competitive_relation!=='end_buyer'){
-    checked={...checked,proof:'unseen',signal_seen:false};return finish('buyer_fit_not_established')
+    best=lead;checked={...checked,proof:'unseen',signal_seen:false};return finish('buyer_fit_not_established')
    }
+   if(rank(checked)>rank(best))best=checked
    if(checked.proof==='confirmed'&&isShown(checked)){
     if(typeof record.why==='string'&&record.why.trim()&&record.why.length<=1000)checked={...checked,why:record.why.trim()}
     if(checked.person&&(checked.email||checked.linkedin_url))return finish(checked.email?(checked.title?'verified_work_email':'own_name_email_role_unconfirmed'):'linkedin_only_no_verified_work_email')
