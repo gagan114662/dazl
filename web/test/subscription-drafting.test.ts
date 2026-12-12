@@ -97,3 +97,23 @@ test('a prompt or answer size the link does not accept is refused before anythin
   await assert.rejects(subscriptionProvider.completeDetailed!('', 'short', fetchImpl, 4097), SpendRefused)
   assert.equal(calls.length, 0)
 }))
+test('sequence follow-up steps are written through the subscription link too', () => withLink(async () => {
+  const { migrateAllSqlite } = await import('../lib/db/sqlite-migrations.ts')
+  const { createSequence, draftSequenceSteps } = await import('../lib/outreach/sequences.ts')
+  for (const withKey of [false, true]) {
+    const db = new Database(':memory:'); migrateAllSqlite(db)
+    if (withKey) saveKey(db, 'A', 'anthropic', KEY, master)
+    saveSettings(db, 'A', { sender_name: 'G', postal_address: '1 King St W, Toronto ON, Canada', booking_url: null })
+    saveMemory(db, 'A', { positioning: 'software that ramps new sales hires' })
+    db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES ('j1', 'A', 'b', 'i', 'l', 'running')").run()
+    db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence, human_confirmed_at, human_confirmed_from) VALUES ('l1', 'j1', 'Pat', 'Acme', 'pat@acme.example', 'hiring AEs', 'https://n.example/a', 'quote', 80, 1800000000, 'test_review')").run()
+    db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'j1'").run()
+    const seq = createSequence(db, 'A', createDraft(db, 'A', 'l1', 'Acme'), { businessName: 'Acme' })
+    const nudge = 'Hi Pat, a quick nudge about the AE hiring you posted. Worth a short call this week?\n\nThanks,'
+    const { calls, fetchImpl } = link(nudge)
+    await draftSequenceSteps(db, 'A', seq, 'Acme', { fetchImpl, master })
+    noKeyLeft(calls)
+    assert.equal(calls.filter(c => c.url === LINK).length, 2, 'one completion per follow-up step')
+    assert.deepEqual((db.prepare('SELECT body FROM sequence_steps WHERE sequence_id = ? AND step > 1 ORDER BY step').all(seq) as { body: string }[]).map(b => b.body), [nudge, nudge])
+  }
+}))
