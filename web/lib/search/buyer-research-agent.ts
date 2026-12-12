@@ -253,6 +253,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
      // The website counts only once the usual check establishes it as this company's own (a page of it names the company).
      if(home?.text&&!checked.domain)checked=await verifyBuyerEvidence(lead,[...pages.values()],record,undefined,{narrowQuote:true})
      const fresh=home?.text&&checked.domain?await openPeoplePages(home,front):0
+     // Logged so the yield of this step can be read per search: was the front page readable, the website established, and how many people pages it opened.
+     deps.note?.({people_pages:{front_read:!!home?.text,site_established:!!checked.domain,opened:fresh}})
      if(fresh&&!checked.person){if(rank(checked)>rank(best)){best=checked;bestRecord=record};feedback={note:'The company\'s own team, contact and about pages were just read and are now listed with text under SOURCES. If one of them prints a named person in a buying role, finish again with that person: the name and the title copied exactly as printed, person_source_url set to that page, and their own email only if that page prints it beside their name. If none does, finish again exactly as before.'};continue}
     }catch{/* the website could not be opened: the record stands as it was */}
    }
