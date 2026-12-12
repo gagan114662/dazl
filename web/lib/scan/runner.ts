@@ -1528,6 +1528,7 @@ const publicContactResearchReasons:Record<string,string> = {
  verification_unavailable:'Contact verification could not finish',
  research_budget_stopped:'Contact research stopped at the search budget',
  buyer_not_confirmed:'Could not confirm this company is a buyer',
+ buyer_evidence_not_verified:'Proof weak: the source names the company, but no sentence passed the check',
  competitor_excluded:'Excluded: this company sells the same category or a close substitute',
  }
 const publicContactResearchReason = (reason:string):string => publicContactResearchReasons[reason]??'Contact research did not finish'
@@ -1535,13 +1536,20 @@ const publicBuyerPersonLabel = (url:string|null|undefined):string => /^https?:\/
 // Owner decision 2026-12-11: a person accepted on an own-name email alone carries no role, and the record says so.
 const buyerPersonLabel = (l:CheckedLead):string => !l.title&&!!l.email&&!!l.email_source_url&&l.person_source_url===l.email_source_url ? 'contact found, role not confirmed' : publicBuyerPersonLabel(l.person_source_url)
 
+const RULED_OUT=new Set(['competitor_excluded','outside_service_area','buyer_fit_not_established'])
 export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lead: CheckedLead): void {
   db.transaction(() => {
     const owned = db.prepare("SELECT 1 FROM scan_jobs WHERE id=? AND user_id=? AND status='running' AND attempts=?").get(job.id,job.user_id,job.attempts)
     if (!owned) throw new ScanStopped()
-    if (lead.proof!=='confirmed' || !isShown(lead) || lead.evidence_url.length>500) return
+    if (lead.proof!=='confirmed' || lead.evidence_url.length>500) return
     const now=Math.floor(Date.now()/1000)
-    if (!finish(db,job,'done',null,{leads:[discoveredLead(lead,now)],review:[],dropped:{}},null,undefined,true)) throw new ScanStopped()
+    // Owner rule 2026-12-12: a researched company whose source page was read and names it, but whose proof sentence did not
+    // pass the check, is kept for the person's review ("proof weak") the moment its research ends, with the contact that was
+    // verified. Never as a verified lead; a company the research ruled out, or one not yet researched, is not kept this way.
+    const weak=!isShown(lead)
+    if (weak && (!lead.contact_research || lead.buyer_excluded || lead.contradicted_conditions?.length || RULED_OUT.has(lead.contact_research.reason))) return
+    const saved=discoveredLead(lead,now)
+    if (!finish(db,job,'done',null,weak?{leads:[],review:[{...saved,review_reason:'source_review_required'}],dropped:{}}:{leads:[saved],review:[],dropped:{}},null,undefined,true)) throw new ScanStopped()
     const row=db.prepare('SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url=?').get(job.id,lead.company.slice(0,150),lead.evidence_url) as {id:string}|undefined
     if (!row) return
     db.prepare("UPDATE leads SET source_kind='discover',company_domain=COALESCE(?,company_domain) WHERE id=?").run(lead.domain,row.id)

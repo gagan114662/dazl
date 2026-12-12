@@ -90,3 +90,21 @@ test('a lead shown early says it is still being researched; the research result 
  assert.deepEqual(research(),['Named buyer’s work email verified'])
  db.close()
 })
+// Owner rule (2026-12-12): a researched company whose source page was read and names it, but whose proof sentence did not pass
+// the check, is kept for the person's review as "proof weak" the moment its research ends, with any contact that was verified.
+// It is never shown as a verified lead, and a company the research ruled out is still not kept.
+test('a researched company with a real source but a weak proof sentence is kept for review at once, with its verified contact',()=>{
+ const show=(runner as unknown as Record<string,Function>).streamDiscoveryLeadProgress
+ const {db,job,lead}=seed()
+ const weak={...lead,signal_seen:false,contact_research:{reason:'buyer_evidence_not_verified',pages_read:2,team_pages_read:1,linkedin_match:false}}
+ show(db,job,weak)
+ assert.equal(db.prepare('SELECT count(*) FROM leads WHERE review_reason IS NULL').pluck().get(),0,'not a verified lead')
+ const held=db.prepare('SELECT company,review_reason,source_url FROM leads').all()
+ assert.deepEqual(held,[{company:'Buyer Offices',review_reason:'source_review_required',source_url:'https://buyer.example/about'}])
+ show(db,job,weak);assert.equal(db.prepare('SELECT count(*) FROM leads').pluck().get(),1,'once')
+ assert.deepEqual(db.prepare("SELECT kind,value FROM lead_enrichments WHERE connector='discover' ORDER BY kind").all().map((r:any)=>r.kind),['contact_research','email','person'],'the verified contact and the reason are on it')
+ assert.match(db.prepare("SELECT value FROM lead_enrichments WHERE kind='contact_research'").pluck().get() as string,/^Proof weak/)
+ for(const out of [{...weak,proof:'unseen'},{...weak,buyer_excluded:'competitor'},{...weak,contact_research:{...weak.contact_research,reason:'buyer_fit_not_established'}},{...weak,contact_research:{...weak.contact_research,reason:'outside_service_area'}},{...weak,contact_research:undefined}]){
+  const s=seed();show(s.db,s.job,out);assert.equal(s.db.prepare('SELECT count(*) FROM leads').pluck().get(),0);s.db.close()}
+ db.close()
+})
