@@ -318,3 +318,28 @@ test('the company search starts on the plan alone: it never waits for the list o
   assert.ok(events.indexOf('search')>=0&&events.indexOf('search')<events.indexOf('venues answered'),'searching began before the venues were answered: '+JSON.stringify(events))
  }finally{globalThis.fetch=real}
 })
+test('a running search reports what it has found and is checking before its first lead, and never lists a confirmed company as still open',async()=>{
+ const real=globalThis.fetch;const said:{found:number;checking:number;confirmed:number;companies:{name:string;state:string}[]}[]=[];let firstLeadAt=-1
+ const docs=Array.from({length:4},(_,i)=>({url:`https://live${i}.fixture.test/about`,title:`Live ${i} Offices`,snippet:`Live ${i} Offices operates an Oakville office for forty staff.`}))
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))
+  if(b.response_kind==='buyer_company_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
+  if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:p.title+' operates an Oakville office for forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}
+  const buyer=JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]);const d=docs.find(x=>x.url===buyer.evidence_url)!,domain=new URL(d.url).hostname
+  await new Promise(r=>setTimeout(r,40))
+  const quote=d.title+' operates an Oakville office for forty staff.'
+  return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:null,domain,person:'Dana Ruiz',title:'Office Manager',person_source_url:d.url,email:'dana.ruiz@'+domain,email_source_url:d.url,linkedin_url:null,evidence_url:d.url,evidence_quote:quote,signal:quote,signal_date:null,why:'Workplace breakfast supplies for its forty staff.',primary_business_quote:null,primary_business_source_url:null,competitive_relation:'end_buyer',status:'complete'}})})
+ }
+ try{
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',
+   readPage:async url=>{const p=docs.find(d=>d.url===url);return p?{url,title:p.title,text:p.title+'. Dana Ruiz, Office Manager. dana.ruiz@'+new URL(url).hostname+'. '+p.snippet,page_age:null}:null},
+   onLeadVerified:()=>{if(firstLeadAt<0)firstLeadAt=said.length},onDiscoveryProgress:p=>{said.push(JSON.parse(JSON.stringify(p)))}}))
+  assert.equal(r.stop,'end_turn',r.note??'')
+  assert.ok(firstLeadAt>=2,'progress was reported before the first lead: '+firstLeadAt)
+  assert.equal(said[0].found,4);assert.equal(said[0].companies.length,4,'all four are named as soon as they are found')
+  assert.ok(said.slice(0,firstLeadAt).some(p=>p.checking>0),'and the ones being checked are marked')
+  assert.deepEqual(said.at(-1),{found:4,checking:0,confirmed:4,companies:[]},'at the end every company is a lead and none is left open')
+ }finally{globalThis.fetch=real}
+})

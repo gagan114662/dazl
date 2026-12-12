@@ -11,6 +11,7 @@ import {collectBuyerEvidence} from './buyer-evidence-pool.ts'
 import {expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
 import {fetchPageDetailed} from '../scan/fetch-page.ts'
 import {researchBuyer} from './buyer-research-agent.ts'
+import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
 import {candidateRejection,sameOrganisation,sameWebsite} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
@@ -169,7 +170,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   return plan
 }
 
-export async function runHermesDiscovery(input: { query: string; offer?: string | null; exclude?: string[]; market?:Partial<SearchMarket> }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
+export async function runHermesDiscovery(input: { query: string; offer?: string | null; exclude?: string[]; market?:Partial<SearchMarket> }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
   let progressFailure: unknown = null
   const pulse = async () => {
     if (progressFailure) throw progressFailure
@@ -280,6 +281,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     }
     const settled=(l:CheckedLead):CheckedLead=>{const site=l.domain?[...owners.keys()].find(h=>sameWebsite(h,l.domain)):undefined,o=site?owners.get(site):undefined;return o&&o.lead.company===l.company?o.lead:l}
     const resolver=new Resolver({timeout:2000,tries:1})
+    // What the search can say before its first lead: the companies found and the ones being checked (never shown as leads).
+    const live=new LiveProgressTracker(p=>deps.onDiscoveryProgress?.(p))
     // Finding companies runs a little ahead of researching them: with every research slot busy, up to RESEARCH_LOOKAHEAD accepted
     // companies wait their turn while the next group is classified and shown. More than that would show companies whose
     // contact research the search may never reach.
@@ -295,8 +298,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       })
     }
     const startResearch=(lead:CheckedLead)=>{
-      const indexed=indexedEvidence.get(lead.evidence_url)
+      const indexed=indexedEvidence.get(lead.evidence_url),found=lead.company
       let task:Promise<void>
+      void live.checking(found)
       task=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,brief:input.query},{
         ask:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn'),
         read:readOnce,
@@ -305,7 +309,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
         publish:publishOnce,progress:pulse,signal:deps.signal,
         note:event=>console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,...event})),
-      }).then(lead=>{if(merged.has(lead.company))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),pages_read:lead.contact_research?.pages_read??null}))}).catch(error=>{agentFailure??=error}).finally(()=>{active.delete(task)})
+      }).then(lead=>{void live.done(found,lead.proof==='confirmed'&&isShown(lead));if(merged.has(lead.company))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),pages_read:lead.contact_research?.pages_read??null}))}).catch(error=>{void live.done(found,false);agentFailure??=error}).finally(()=>{active.delete(task)})
       active.add(task)
     }
     let successfulBatches=0,parsedCount=0,acceptedCount=0
@@ -355,7 +359,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     leads.splice(0,leads.length,...ranked.sort((a,b)=>b.score-a.score).map(row=>row.lead))
     if(leads.length)deps.onVerification?.('start')
     // Owner decision 2026-12-12: a company is shown only once its research has confirmed it, so no lead is ever taken back.
-    if(agentMode){for(const lead of leads)await schedule(lead);acceptedCount+=leads.length;continue}
+    if(agentMode){await live.found(leads.map(l=>l.company));for(const lead of leads)await schedule(lead);acceptedCount+=leads.length;continue}
     const group=await verifyDiscoveredBuyers(leads,plan.location,input.offer??null,{
       buyerRoles:plan.buyer_contacts,stopAfterRealCompanies:50,
       initialEvidence:lead=>{const row=indexedEvidence.get(lead.evidence_url);return row?[{url:row.url,title:row.title,search_title:row.title,search_snippet:row.snippet,page_age:null,text:null}]:[]},

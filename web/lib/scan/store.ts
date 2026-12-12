@@ -193,6 +193,8 @@ function addColumns(db: Database.Database): void {
   // GetFoolish/dazl-qa#24: the lead-engine search this scan started (lib/lead-engine), saved before the first poll so a retried or
   // resumed scan polls that search and never starts a second one. NULL for every scan the engine did not answer. PG: migration 0078.
   add('scan_jobs', 'engine_search_id', 'TEXT CHECK (engine_search_id IS NULL OR length(engine_search_id) <= 64)')
+  // What a running search has found and is checking, before its first lead (lib/scan/live-progress.ts, JSON). NULL when not running.
+  add('scan_jobs', 'live_progress', 'TEXT CHECK (live_progress IS NULL OR length(live_progress) <= 6000)')
   // GetFoolish/dazl-qa#43: the key a start request named itself with (Idempotency-Key, lib/scan/operation-key.ts) and a hash
   // of what it asked for, so a repeated start returns this job instead of starting another. NULL for every start without a
   // key. One job per (workspace, key): the unique index below. PG: migration 0079.
