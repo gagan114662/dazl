@@ -4,6 +4,7 @@ import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
 import { offersPlanInterest, type PlanInterestState } from '@/lib/plan-interest-copy'
 import TrialRefusalNotice from '../trial-refusal-notice'
 import PlanInterestBox from '../plan-interest-box'
+import { WELCOME_HREF, WELCOME_SKIPPED_KEY } from '@/lib/welcome'
 
 // The search box for a place where the home page site is not in front of this app (staging, previews, a local run:
 // lib/search-entry.ts homeFormPresent). Production never renders it: there the home page's form is the only one. What
@@ -14,6 +15,8 @@ function focusField(field: 'offer' | 'query') { if (field === 'offer') open('/ap
 
 // Loading the search's own page is a page load, outside the component (as the sign-in forms do).
 function open(to: string) { window.location.assign(to) }
+// A person who pressed "Skip for now" on the setup is not sent back to it during this visit.
+function skippedWelcome(): boolean { try { return sessionStorage.getItem(WELCOME_SKIPPED_KEY) === '1' } catch { return false } }
 
 // billing / planInterest / onPlanInterest: the page's own read of GET /api/usage, as every refusal on Leads uses. A
 // refused search says its reason and carries its control (lib/scan/start-refusal.ts), as the removed form did.
@@ -36,6 +39,8 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest }
   const [error, setError] = useState('')
   const [refused, setRefused] = useState<StartRefusal | null>(null)
   const needsOffer = profileReady && offer.length < 3
+  // An account that has not said what it sells starts with the setup (website, a few confirmations, first search).
+  useEffect(() => { if (needsOffer && !skippedWelcome()) open(WELCOME_HREF) }, [needsOffer])
   async function start(e: React.FormEvent) {
     e.preventDefault()
     if (submitting.current || !profileReady || needsOffer) return
@@ -55,7 +60,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest }
         <textarea id="app-search-query" className="field w-full" rows={3} required minLength={3} maxLength={600} value={query} onChange={e => setQuery(e.target.value)} placeholder="Offices in Oakville with 20 or more staff" />
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <button className="btn-primary" disabled={busy || !profileReady || needsOffer}>{busy ? 'Starting...' : 'Start search'}</button>
-          {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={SELLS_SETTINGS_HREF}>Add it in Settings</a></p>}
+          {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={WELCOME_HREF}>Set it up</a></p>}
         </div>
         {error && <p role="alert" className="text-sm mt-2">{error}</p>}
       </form>

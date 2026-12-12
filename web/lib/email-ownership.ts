@@ -67,6 +67,12 @@ export async function emailStatus(db: Db, userId: string): Promise<{ email: stri
   return r ? { email: r.email, verified: r.v !== null, google: !!r.g } : null
 }
 
+/** The name the account was created with (sign-up form or Google), for a greeting. Null when none was given. */
+export async function accountName(db: Db, userId: string): Promise<string | null> {
+  const r = await db.get<{ name: string | null }>('SELECT name FROM users WHERE id = ?', [userId])
+  return typeof r?.name === 'string' && r.name.trim() ? r.name.trim() : null
+}
+
 export async function isEmailVerified(db: Db, userId: string): Promise<boolean> {
   return !!(await db.get('SELECT 1 AS x FROM users WHERE id = ? AND email_verified_at IS NOT NULL', [userId]))
 }
