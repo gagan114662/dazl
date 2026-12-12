@@ -65,7 +65,7 @@ import { leadCardDateLine } from '@/lib/scan/date-copy'
 import { evidenceOriginLabel, purgedNote } from '@/lib/scan/evidence-origin'
 import { historyStatus, runTone, type CampaignRun } from '@/lib/run-status'
 import { reviewLaneWorkEmailTargets } from '@/lib/people/work-email-review-lane'
-import { outcomeOwnCopy, scanOutcome, type ScanOutcome } from '@/lib/scan/scan-outcome'
+import { scanOutcome, type ScanOutcome } from '@/lib/scan/scan-outcome'
 import { doneNotice, type DoneNotice } from '@/lib/scan/done-notice'
 import { stillResearching, STILL_RESEARCHING_LINE } from '@/lib/discover/card'
 import { PartialMark, ScanDoneNotice } from './scan-done-notice'
@@ -283,7 +283,7 @@ export default function LeadsClient() {
   const [providerIssues, setProviderIssues] = useState<ProviderIssue[] | null>(null)
   const [providerIssuesUnknown, setProviderIssuesUnknown] = useState(false) // API said null: record unreadable - not an all-clear
   const [, setJobError] = useState('')
-  const [, setFailedOwnCopy] = useState<string | null>(null) // #1157: a failed job's own outcome words when they name a source that failed (lib/scan/scan-outcome.ts outcomeOwnCopy)
+
   const [failedRefusal, setFailedRefusal] = useState<ScanOutcome['refusal'] | null>(null) // dazl-qa#48: a refusal that used nothing, and what the person can do about it
   const [doneNote, setDoneNotice] = useState<DoneNotice | null>(null) // what a finished scan says above its leads: a free scan's spending stop, or a result that is partial and why (lib/scan/done-notice.ts)
   const [enrichInterrupted, setEnrichInterrupted] = useState(false) // enrichment started but never ended (crash/restart): contacts and fit may be incomplete
@@ -540,7 +540,7 @@ export default function LeadsClient() {
       const notice = report?.attempt === s.attempts ? report?.market_notice : null
       setMarketNotice(typeof notice === 'string' ? { job: jobId, text: notice } : null)
       if (!stop) setZeroResultStatus((s.status === 'done' || (s.status === 'failed' && s.error === 'no_candidates')) && s.lead_count === 0 ? { jobId, scan: s } : null)
-      setStatus(s.status); setLive(s.status === 'running' && s.live && typeof s.live === 'object' ? s.live as LiveProgress : null); setEnrichInterrupted(s.enrichment?.state === 'interrupted'); setEmptyReason(typeof s.empty_reason === 'string' ? s.empty_reason : null); setCapacityNote(typeof s.capacity_note === 'string' ? { job: jobId!, text: s.capacity_note } : null); setStopRefusalReason(typeof s.stop_refusal_reason === 'string' ? s.stop_refusal_reason : null); setJobError(s.error ?? ''); setFailedOwnCopy(s.status === 'failed' ? outcomeOwnCopy(s.outcome) : null); setFailedRefusal(s.status === 'failed' ? (s.outcome as ScanOutcome | null)?.refusal ?? null : null); setDoneNotice(doneNotice(s)); setLeadsSoFar(s.lead_count ?? 0); setProgress(Array.isArray(s.progress) ? s.progress : null); setStartedAt(typeof s.running_since === 'number' ? s.running_since : null); setLastProgressAt(typeof s.last_progress_at === 'number' ? s.last_progress_at : null); setCreatedAt(s.created_at ?? null); setAttempt(s.attempts ? [s.attempts, s.max_attempts ?? 3] : null); setNow(Math.floor(Date.now() / 1000))
+      setStatus(s.status); setLive(s.status === 'running' && s.live && typeof s.live === 'object' ? s.live as LiveProgress : null); setEnrichInterrupted(s.enrichment?.state === 'interrupted'); setEmptyReason(typeof s.empty_reason === 'string' ? s.empty_reason : null); setCapacityNote(typeof s.capacity_note === 'string' ? { job: jobId!, text: s.capacity_note } : null); setStopRefusalReason(typeof s.stop_refusal_reason === 'string' ? s.stop_refusal_reason : null); setJobError(s.error ?? ''); setFailedRefusal(s.status === 'failed' ? (s.outcome as ScanOutcome | null)?.refusal ?? null : null); setDoneNotice(doneNotice(s)); setLeadsSoFar(s.lead_count ?? 0); setProgress(Array.isArray(s.progress) ? s.progress : null); setStartedAt(typeof s.running_since === 'number' ? s.running_since : null); setLastProgressAt(typeof s.last_progress_at === 'number' ? s.last_progress_at : null); setCreatedAt(s.created_at ?? null); setAttempt(s.attempts ? [s.attempts, s.max_attempts ?? 3] : null); setNow(Math.floor(Date.now() / 1000))
       setQuality(s.quality ?? null); setCost(s.cost ?? null); setProviderIssues(Array.isArray(s.provider_issues) ? s.provider_issues : null); setProviderIssuesUnknown(s.provider_issues === null)
       if (s.icp) setIcp({ icp: s.icp, source: s.icp_source, websiteReview:s.website_profile_review === 'confirmed', query: typeof s.query === 'string' ? s.query : null })
       // #1095: a search restored after linking Google stays in the box even when the open job has its own query
@@ -819,10 +819,9 @@ export default function LeadsClient() {
       {/* #1038: the results list owns the top of a finished scan (the dense table needs 15 rows on a
           1440x900 screen); saved research moves below the list with the play box and settings. */}
       {jobId && status === 'done' && <div className="order-last"><PlayResearch key={jobId} jobId={jobId} /></div>}
-      {/* Everything that tunes a play lives in one drawer, closed by default: sources, imports, past source results and
-          warm paths. The play box above stays the only thing asking for attention. */}
+      {/* Less-used search settings stay in one drawer, closed by default. */}
       <details className={`drawer card ${jobId ? 'order-last' : 'mb-6'}`} data-testid="play-settings">
-        <summary><span className="flex items-center gap-2"><Icon name="sliders" className="w-4 h-4" />Settings for this play</span><span className="ml-auto text-xs font-normal text-[var(--ink-3)] hidden sm:inline">Imports, source results, warm paths</span></summary>
+        <summary><span className="flex items-center gap-2"><Icon name="sliders" className="w-4 h-4" />Settings for this search</span><span className="ml-auto text-xs font-normal text-[var(--ink-3)] hidden sm:inline">Imports, source results, people you know</span></summary>
         <div className="px-5 pb-5 space-y-4 text-sm border-t border-[var(--line)] pt-4">
           <details className="mb-4 text-sm" data-testid="more-sources">
             <summary className="cursor-pointer text-[#555]">More sources</summary>
@@ -957,7 +956,7 @@ export default function LeadsClient() {
           {/* The stages are what the scan record can honestly tell apart: queued, running (search + read), finishing (contacts
               + fit checks), done. Below it, each source that has started reports live (progress from the status poll). */}
           <Stepper steps={[
-            { label: 'Read your profile and play', state: status === 'pending' ? 'live' : 'done', note: status === 'pending' ? `Queued${createdAt ? ` ${Math.max(0, Math.floor((now - createdAt) / 60))} min` : ''}` : undefined },
+            { label: 'Read your profile and search', state: status === 'pending' ? 'live' : 'done', note: status === 'pending' ? `Queued${createdAt ? ` ${Math.max(0, Math.floor((now - createdAt) / 60))} min` : ''}` : undefined },
             { label: 'Search and read sources', state: status === 'running' ? 'live' : 'todo', note: status === 'running' ? `Searching...${startedAt ? ` ${Math.max(0, Math.floor((now - startedAt) / 60))} min` : ''}${lastActivityNote(now, lastProgressAt) && !lastActivityNote(now, lastProgressAt)!.quiet ? ` - ${lastActivityNote(now, lastProgressAt)!.text.toLowerCase()}` : ''}` : undefined },
             { label: 'Check fit and find contacts', state: 'todo' },
             { label: leadsSoFar > 0 ? `Found ${leadsSoFar} lead${leadsSoFar === 1 ? '' : 's'}` : 'Found leads', state: 'todo', note: leadsSoFar > 0 ? 'so far' : undefined },
@@ -999,7 +998,7 @@ export default function LeadsClient() {
       {jobId && status === 'enriching' && (
         <div className="card p-5 mb-4 space-y-4" role="status" data-testid="scan-progress">
           <Stepper steps={[
-            { label: 'Read your profile and play', state: 'done' },
+            { label: 'Read your profile and search', state: 'done' },
             { label: 'Search and read sources', state: 'done' },
             { label: 'Check fit and find contacts', state: 'live', note: 'Checking...' },
             { label: leadsSoFar > 0 ? `Found ${leadsSoFar} lead${leadsSoFar === 1 ? '' : 's'}` : 'Found leads', state: 'todo' },
@@ -1044,7 +1043,7 @@ export default function LeadsClient() {
         </div>
       )}
       {/* GetFoolish/dazl-qa#48: a search the service refused used nothing, so there is no cost line to read */}
-      {cost && showsCostLine(status, failedRefusal) && (
+      {status !== 'failed' && cost && showsCostLine(status, failedRefusal) && (
         <p className="text-xs text-[var(--ink-2)] mb-3" data-testid="scan-cost" data-within={cost.actual?.within ?? 'unknown'}>
           Estimated ${cost.estimate.total.min.toFixed(2)} - ${cost.estimate.total.max.toFixed(2)} at start.{cost.estimate.trial_cap_line ? <> <span data-testid="scan-cost-trial-cap">{cost.estimate.trial_cap_line}</span></> : null} {cost.actual ? cost.actual.summary : 'Actual cost not recorded.'}
         </p>
@@ -1158,7 +1157,7 @@ export default function LeadsClient() {
       {heldEnrich.length > 0 && (
         <section className="card p-4 mb-4 text-sm" aria-label="Contact enrichment needs attention" data-testid="enrich-held">
           <p className="font-semibold mb-1">Contact enrichment needs attention</p>
-          <p className="text-[var(--ink-2)] mb-3">A company or contact lookup was interrupted (a rate limit or a crash) and was not retried automatically, so a lookup that may have been charged is never re-billed on its own.</p>
+          <p className="text-[var(--ink-2)] mb-3">A company or contact lookup was interrupted and was not repeated automatically because the first result is unknown.</p>
           <ul className="space-y-3">
             {heldEnrich.map(h => (
               <li key={`${h.leadId}:${h.provider}:${h.step}`} className="flex flex-wrap items-center gap-3">
@@ -1288,7 +1287,7 @@ export default function LeadsClient() {
               <summary className="text-xs text-[#555] cursor-pointer min-h-11 flex items-center">Why we picked them</summary>
               <div className="mt-2">
             {l.sequence && <p className="text-xs text-[#555] mb-2">Sequence: {l.sequence.step} messages sent{l.sequence.next_due_at ? ` / next due ${new Date(l.sequence.next_due_at * 1000).toLocaleString()}` : ''}{l.sequence.stop_reason ? ` (${'follow-ups stopped'})` : ''}</p>}
-            {!l.quarantined_at && <p className="text-xs mb-1"><button className="underline text-[#555]" onClick={() => quarantine(l.id)}>Quarantine (wrong company or contacts)</button></p>}
+            {!l.quarantined_at && <p className="text-xs mb-1"><button className="underline text-[#555]" onClick={() => quarantine(l.id)}>Set aside (wrong company or contact)</button></p>}
 <div className="font-medium">{l.company_domain ? <a className="underline decoration-white/30 hover:decoration-white" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{l.company || l.name}</a> : (l.company || l.name)} <span className="text-gray-500">{scoreLabel(l.score, l.fit, l.intent, l.source_kind)}</span>
               {!!l.watch_new && <>{' '}<span className="ml-1 text-[10px] uppercase tracking-wide text-green-300 border border-green-300/30 px-1 py-0.5">new</span></>}
               {l.stage === 'booked_call' && <span className="ml-2 text-[10px] uppercase tracking-wide text-blue-300 border border-blue-300/30 px-1 py-0.5">booked call</span>}
