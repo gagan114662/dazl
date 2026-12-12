@@ -254,3 +254,34 @@ test('no extra search when the contact already has a route, or when no person wa
  assert.equal((await routeRun([],record,page)).asked.length,0,'a verified email needs nothing more')
  assert.equal((await routeRun([],{...noRoute,person:null,title:null,person_source_url:null})).asked.length,0,'nobody to look for')
 })
+// The people who buy are named on a company's own team, staff, about or contact page far more often than on the page that
+// first mentioned the company. Those pages of the company's own site are opened before the first research turn.
+test('the company\'s own team and contact pages are opened before the first turn, so the agent starts with the people on them',async()=>{
+ const home='https://buyer.example/',team='https://buyer.example/our-team',contact='https://buyer.example/contact-us'
+ const opened:string[]=[];let first=''
+ const result=await researchBuyer!({...seed,evidence_url:home},{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+  search:async()=>[],mx:async()=>true,publish:()=>{},
+  read:async u=>{opened.push(u)
+   if(u===home)return {url:home,title:'Buyer Offices',page_age:null,text:'Buyer Offices. '+quote,navigation_links:[team,contact,'https://buyer.example/blog/news','https://elsewhere.example/team','https://buyer.example/careers']}
+   if(u===team)return {url:team,title:'Our team',page_age:null,text:'Buyer Offices team. Dana Ruiz, Office Manager. dana.ruiz@buyer.example.'}
+   if(u===contact)return {url:contact,title:'Contact',page_age:null,text:'Contact Buyer Offices at 1 King Street, Oakville.'}
+   return null},
+  ask:async prompt=>{first||=prompt;return {action:'finish',record:{...record,person_source_url:team,email_source_url:team,evidence_url:home}}}})
+ assert.deepEqual(opened.slice(0,1),[home]);assert.ok(opened.includes(team)&&opened.includes(contact),'team and contact pages opened: '+JSON.stringify(opened))
+ assert.ok(!opened.includes('https://elsewhere.example/team'),'never another site\'s page');assert.ok(!opened.includes('https://buyer.example/blog/news'),'only pages about people or contact')
+ assert.match(first,/Dana Ruiz, Office Manager/,'the first turn already sees the team page');assert.equal(result.email,'dana.ruiz@buyer.example')
+})
+test('team pages are not fetched from a directory or social page that merely mentions the company, and at most three are opened',async()=>{
+ const dir='https://directory.example/listing/buyer-offices';const opened:string[]=[]
+ await researchBuyer!({...seed,evidence_url:dir},{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+  search:async()=>[],mx:async()=>true,publish:()=>{},
+  read:async u=>{opened.push(u);return u===dir?{url:dir,title:'Top offices in Oakville',page_age:null,text:'Buyer Offices and forty other offices. '+quote,navigation_links:['https://directory.example/about','https://directory.example/contact','https://directory.example/team']}:null},
+  ask:async()=>({action:'finish',record:{...noRoute,person:null,title:null,person_source_url:null,evidence_url:dir}})})
+ assert.deepEqual(opened,[dir],'a page whose site is not the company\'s own leads nowhere')
+ const many:string[]=[]
+ await researchBuyer!({...seed,evidence_url:'https://buyer.example/'},{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+  search:async()=>[],mx:async()=>true,publish:()=>{},
+  read:async u=>{many.push(u);return u==='https://buyer.example/'?{url:u,title:'Buyer Offices',page_age:null,text:'Buyer Offices. '+quote,navigation_links:['/team','/staff','/about','/people','/leadership','/contact'].map(p=>'https://buyer.example'+p)}:{url:u,title:'x',page_age:null,text:'Buyer Offices page.'}},
+  ask:async()=>({action:'finish',record:{...noRoute,person:null,title:null,person_source_url:null,evidence_url:'https://buyer.example/'}})})
+ assert.equal(many.length,4,'the proof page and three more: '+JSON.stringify(many))
+})

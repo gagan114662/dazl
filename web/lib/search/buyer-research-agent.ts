@@ -1,3 +1,4 @@
+import {sameWebsite} from './buyer-candidate-filter.ts'
 import {seenUrl} from './seen-url.ts'
 import {isShown,type CheckedLead} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
@@ -78,6 +79,18 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   return page
  }
  if(webUrl(lead.evidence_url))await open(lead.evidence_url)
+ // The people who buy are named on the company's own team, staff, about or contact page far more often than on the page that
+ // first mentioned it. When the proof page is the company's own site (its title names the company, and the host is not one
+ // shared by many organisations), up to three such pages of that site are opened before the first turn.
+ {
+  const proof=pages.get(lead.evidence_url),fold=(t:string)=>' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' '
+  let here:URL|null=null;try{here=new URL(lead.evidence_url)}catch{/* not a web address */}
+  if(proof?.text&&here&&sameWebsite(here.hostname,here.hostname)&&fold(proof.title??'').includes(fold(lead.company))){
+   const kind=(path:string)=>/(?:^|[\/_-])(?:our-?)?(?:team|staff|people|leadership|management|directory)(?:$|[\/_.-])/i.test(path)?0:/(?:^|[\/_-])contact/i.test(path)?1:/(?:^|[\/_-])(?:about|who-we-are)/i.test(path)?2:-1
+   const own=[...new Set(proof.navigation_links??[])].flatMap(link=>{try{const u=new URL(link,here!);const k=kind(u.pathname);return k>=0&&u.hostname.replace(/^www\./,'')===here!.hostname.replace(/^www\./,'')&&u.href!==here!.href&&webUrl(u.href)?[{url:u.href,k}]:[]}catch{return []}})
+   await Promise.all(own.sort((x,y)=>x.k-y.k).slice(0,3).map(x=>open(x.url)))
+  }
+ }
  // Shown before the research (by the caller, the moment the company was accepted, or here when the caller has not): the
  // contact is added to the same lead when the research ends; a company the research rules out is taken back.
  let early:CheckedLead|null=deps.shownEarly??null
