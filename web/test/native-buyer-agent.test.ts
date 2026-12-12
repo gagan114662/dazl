@@ -111,6 +111,30 @@ test('every search first asks where these buyers post, then reads those places a
   assert.equal(r.leads.length,2)
  }finally{globalThis.fetch=real}
 })
+test('company research does not wait for the request boards: a slow board never delays the first company lead',async()=>{
+ const real=globalThis.fetch;const kinds:string[]=[];const saved:string[]=[];let venuePrompt=''
+ const tender='https://tenders.fixture.test/open/oakville',quote='The school board invites quotations for daily bread and pastry supply to its cafeterias for the 2027 school year.'
+ const doc={url:'https://buyer0.fixture.test/team',title:'Buyer 0 Offices',snippet:'Buyer 0 Offices operates an Oakville office for forty staff.'}
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,q.includes('tenders')?[]:[doc]])))
+  kinds.push(b.response_kind)
+  if(b.response_kind==='buyer_plan'){venuePrompt=b.prompt;}
+  if(b.response_kind==='buyer_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville'],buyer_kind:'organisations',request_queries:[],venues:[{name:'Tenders',domain:'tenders.fixture.test',kind:'tender portal',search_query:'tenders.fixture.test bread supply Oakville',listing_url:tender}]})})
+  if(b.response_kind==='buyer_requests')return Response.json({text:JSON.stringify({posts:b.prompt.includes(quote)?[{poster:null,quote,post_url:null,date_printed:null,role:'person_requesting',reply_contact:null}]:[]})})
+  if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:p.title+' operates an Oakville office for forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}
+  const q=doc.title+' operates an Oakville office for forty staff.'
+  return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:doc.title,domain:'buyer0.fixture.test',person:'Dana Ruiz',title:'Office Manager',person_source_url:doc.url,email:'dana.ruiz@buyer0.fixture.test',email_source_url:doc.url,evidence_url:doc.url,evidence_quote:q,signal:q,why:'Workplace breakfasts.',competitive_relation:'end_buyer',status:'complete'}})})
+ }
+ let markSaved=()=>{};const companySaved=new Promise<void>(r=>{markSaved=r})
+ try{
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Wholesale bread'},{apiKey:'fixture',readPage:async url=>url===tender?(await Promise.race([companySaved,new Promise(r=>setTimeout(r,4000))]),{url,title:'Open tenders',page_age:null,text:'Open tenders\n'+quote}):url===doc.url?{url,title:doc.title,text:doc.title+'. Dana Ruiz, Office Manager. dana.ruiz@buyer0.fixture.test. '+doc.snippet,page_age:null}:null,onLeadVerified:l=>{saved.push(l.contact_research?.reason??'');if(l.contact_research?.reason==='verified_work_email')markSaved()}}))
+  assert.equal(r.stop,'end_turn',r.note??'')
+  assert.deepEqual(saved,['verified_work_email','public_request_post'],'the company lead is saved while the board is still being read')
+  assert.equal(r.leads.length,2);assert.equal(r.leads[0].contact_research?.reason,'public_request_post','requests still lead the result')
+ }finally{globalThis.fetch=real}
+})
 test('lists, datasets and junk lines are never researched, and one organisation under two names is researched once',async()=>{
  const real=globalThis.fetch;const researched:string[]=[]
  const rows=[['Town of Oakville','https://town.fixture.test/hall','Town of Oakville runs community centres with staff kitchens across the town.'],['Town of Oakville (Special Events)','https://town.fixture.test/events','Town of Oakville special events staff book catering for civic receptions.'],['Event planners in Oakville','https://list.fixture.test/planners','A directory listing many event planners with their phone numbers.'],['Ministry Staff','https://data.fixture.test/dataset/staff','This dataset includes a list of ministry staff and contact information.'],['Ikea Partnership','https://ikea.fixture.test/x','Ikea Partnership 33.33% Complete 2'],['Mosaic Events','https://mosaic.fixture.test/about','Mosaic Events plans corporate events for Oakville companies every month.']]

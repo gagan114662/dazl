@@ -155,12 +155,14 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const plan = await planBuyers(input.query, input.offer ?? null, deps.signal, usage, deps.maxUsd ?? 1,input.market)
     console.info(JSON.stringify({type:'buyer_search_plan',job_id:deps.jobId,location:plan.location,buyer_types:plan.buyer_types,queries:plan.search_queries}))
     const read=deps.readPage??(async (url:string)=>{const page=await fetchPageDetailed(url,async()=>null,AbortSignal.timeout(8000),{includeEmailLinks:true,includeNavigationLinks:true,allow:next=>new URL(next).hostname.replace(/^www\./,'')===new URL(url).hostname.replace(/^www\./,''),blocked:()=>{}});return 'text' in page?{url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts}:null})
-    // People and households ask in public instead of publishing a buyer: read the request boards before anything else.
+    // People and households ask in public instead of publishing a buyer: the request boards are read first when the buyers are
+    // people only, and alongside the company research otherwise, so a slow board never delays the first company lead.
     const requestLeads:CheckedLead[]=[]
     // The first question of every search, as a person would ask it: where do THESE buyers post requests or show they are buying?
     const venues:Venue[]=plan.venues
     console.info(JSON.stringify({type:'buyer_venues',job_id:deps.jobId,venues:venues.map(v=>({domain:v.domain,listing:v.listing_url}))}))
-    if(plan.buyer_kind!=='organisations'||venues.length){
+    const requestLane=async():Promise<void>=>{
+      if(!(plan.buyer_kind!=='organisations'||venues.length))return
       try{
         requestLeads.push(...await findRequestPosts({offer:input.offer??null,brief:input.query,location:plan.location,queries:plan.request_queries,venues},{
           search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
@@ -176,9 +178,11 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         if(plan.buyer_kind==='individuals')throw error
       }
       console.info(JSON.stringify({type:'buyer_request_posts',job_id:deps.jobId,queries:plan.request_queries.length,leads:requestLeads.length}))
-      // Private buyers have no organisation to research: the requests are the result.
-      if(plan.buyer_kind==='individuals')return result(requestLeads,'end_turn',requestLeads.length?null:'No public requests from people asking for this were found',requestLeads.map(l=>l.evidence_url))
     }
+    // Private buyers have no organisation to research: the requests are the result.
+    if(plan.buyer_kind==='individuals'){await requestLane();return result(requestLeads,'end_turn',requestLeads.length?null:'No public requests from people asking for this were found',requestLeads.map(l=>l.evidence_url))}
+    let requestFailure:unknown=null
+    const requestsRunning=requestLane().catch(error=>{requestFailure=error})
     plan.search_queries=expandBuyerQueries(plan.search_queries,plan.buyer_types,plan.location,plan.buyer_contacts)
     const byUrl=new Map<string,HermesSearchResult>(),indexedEvidence=new Map<string,HermesSearchResult>()
     const pending:HermesSearchResult[]=[]
@@ -201,7 +205,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     })
     const cache=new Map<string,Promise<SeenPage|null>>()
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
-    const checked:CheckedLead[]=[...requestLeads]
+    const checked:CheckedLead[]=[]
     const active=new Set<Promise<void>>();let agentFailure:unknown=null
     // One search run asks each distinct question once: company agents share answers instead of repeating each other.
     const asked=new Map<string,Promise<HermesSearchResult[]>>()
@@ -288,8 +292,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const realCompanies=new Set(checked.filter(l=>l.proof==='confirmed'&&!l.buyer_excluded&&isShown(l)).map(l=>l.domain?.toLowerCase().replace(/^www\./,'')??l.company.toLowerCase()))
     if(realCompanies.size>=50||acceptedCount>=100)break
     }
-    } finally {sourceController.abort();await sourcing;await Promise.all(active)}
+    } finally {sourceController.abort();await sourcing;await Promise.all(active);await requestsRunning}
     if(agentFailure)throw agentFailure
+    if(requestFailure)throw requestFailure
+    checked.unshift(...requestLeads)
     await pulse();deps.signal?.throwIfAborted()
     if(sourceFailure&&!byUrl.size)throw sourceFailure
     if(!successfulBatches)return result(requestLeads,'end_turn',byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found',[...byUrl.keys()])
