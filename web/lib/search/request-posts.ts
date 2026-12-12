@@ -14,7 +14,7 @@ export interface RequestDeps {
  today?:Date
  note?:(event:Record<string,unknown>)=>void
 }
-export const MAX_REQUEST_QUERIES=12,MAX_REQUEST_PAGES=20,MAX_FOLLOWED=6,MAX_VENUES=10
+export const MAX_REQUEST_QUERIES=12,MAX_REQUEST_PAGES=20,MAX_FOLLOWED=6,MAX_VENUES=10,MAX_DIRECT=4
 // A place the planner names for THESE buyers: a niche marketplace, classifieds section, community group, tender portal...
 export interface Venue { name:string; domain:string; search_query:string; listing_url:string|null }
 const DOMAIN=/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/
@@ -124,7 +124,8 @@ export async function findRequestPosts(ctx:{offer:string|null;brief:string;locat
  const found=queries.length?await deps.search(queries):[]
  const city=ctx.location.split(',')[0].trim().toLowerCase()
  const hits:SeenPage[]=[...new Map(found.filter(p=>{try{return ['http:','https:'].includes(new URL(p.url).protocol)}catch{return false}}).map(p=>[p.url,p])).values()].map((p,i)=>{const words=[p.search_title??p.title,p.search_snippet].filter(Boolean).join(' ');return {p,i,score:(ASKING.test(words)?2:0)-(SELLING.test(words)?2:0)-(/\b(?:best|top \d+)\b/i.test(words)?1:0)}}).sort((a,b)=>b.score-a.score||a.i-b.i).map(r=>r.p)
- hits.unshift(...direct.filter(d=>!hits.some(h=>h.url===d.url)));hits.splice(MAX_REQUEST_PAGES)
+ // Search results keep their own page allowance; a few named listing pages are opened on top of it, never instead of it.
+ hits.splice(MAX_REQUEST_PAGES);hits.unshift(...direct.filter(d=>!hits.some(h=>h.url===d.url)).slice(0,MAX_DIRECT))
  deps.note?.({queries,venues:venues.map(v=>v.domain),direct:direct.length,results:found.length,pages:hits.length})
  const leads:CheckedLead[]=[],seen=new Set<string>(),known=new Set(hits.map(h=>h.url));let next=0,followed=0
  await Promise.all(Array.from({length:Math.min(3,hits.length)},async()=>{
