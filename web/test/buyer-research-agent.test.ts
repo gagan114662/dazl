@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type {CheckedLead} from '../lib/discover/check.ts'
+import {isShown} from '../lib/discover/check.ts'
 const {researchBuyer,runResearchPool}=await import('../lib/search/buyer-research-agent.ts').catch(()=>({researchBuyer:undefined,runResearchPool:undefined}))
 const url='https://buyer.example/team'
 const quote='Buyer Offices operates an Oakville office for forty staff.'
@@ -298,4 +299,20 @@ test('once a decision-maker is named and verified the company gets five searches
  })
  assert.equal(sent.filter(q=>q[0].startsWith('dana ruiz linkedin')).length,5,'five of the agent\'s own searches ran: '+JSON.stringify(sent))
  assert.match(told,/search limit reached for this company \(5 searches\)/i)
+})
+// A company shown early already has a proof sentence that passed the check. When the research then fails only because the
+// sentence it proposed does not hold, the lead keeps its early proof and gains whatever contact the research verified. A company
+// the research rules out (a competitor, out of area, not a fit) is still taken back.
+test('research that ends without a proof sentence of its own keeps the early proof and the verified contact; a ruled-out company is still withdrawn',async()=>{
+ const withdrawn:string[]=[],published:CheckedLead[]=[]
+ const run=(rec:object)=>researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+  search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:l=>{published.push(l)},withdraw:l=>{withdrawn.push(l.company)},
+  ask:async()=>({action:'finish',record:rec})})
+ const kept=await run({...record,evidence_quote:'A sentence this page does not print anywhere at all.',signal:'A sentence this page does not print anywhere at all.'})
+ assert.equal(kept.proof,'confirmed');assert.ok(isShown(kept),'the early proof stands');assert.deepEqual(withdrawn,[])
+ assert.equal(kept.person,'Dana Ruiz');assert.equal(kept.email,'dana.ruiz@buyer.example')
+ assert.equal(kept.contact_research?.reason,'verified_work_email')
+ assert.ok(page.text!.includes(kept.evidence_quote!),'and its sentence is one the page prints')
+ const out=await run({...record,competitive_relation:'same_category'})
+ assert.equal(out.proof==='confirmed'&&isShown(out),false);assert.deepEqual(withdrawn,['Buyer Offices'])
 })

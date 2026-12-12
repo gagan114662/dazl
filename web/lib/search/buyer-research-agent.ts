@@ -66,6 +66,13 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     if(again.proof==='confirmed'&&isShown(again)&&again.person===checked.person&&again.linkedin_url&&!again.buyer_excluded){checked={...again,why:checked.why};reason='linkedin_only_no_verified_work_email'}
    }catch{/* the search source was unavailable: the lead stands as it was */}
   }
+  // The company was shown early on a proof sentence that passed the check. Research that ends only without a proof sentence of
+  // its own (not ruled out as a competitor, out of area or not a fit) keeps that proof and gains the contact it verified.
+  if(early&&(reason==='buyer_evidence_not_verified'||reason==='no_readable_source')&&!(checked.proof==='confirmed'&&isShown(checked))&&!checked.buyer_excluded&&checked.company===early.company){
+   const contact={domain:checked.domain??early.domain,person:checked.person,title:checked.title,person_source_url:checked.person_source_url,email:checked.email,email_source_url:checked.email_source_url,linkedin_url:checked.linkedin_url}
+   checked={...early,...contact}
+   reason=checked.person?(checked.email?(checked.title?'verified_work_email':'own_name_email_role_unconfirmed'):checked.linkedin_url?'linkedin_only_no_verified_work_email':'no_verified_email_or_linkedin'):'no_verified_buying_role_person'
+  }
   checked={...checked,contact_research:{reason,pages_read:reads,team_pages_read:teamReads,linkedin_match:!!checked.linkedin_url}}
   // The lead shown early is the same saved lead only when the research ends on the same company and proof page, still confirmed.
   if(early&&!(checked.proof==='confirmed'&&isShown(checked)&&checked.company===early.company&&checked.evidence_url===early.evidence_url)){await deps.withdraw?.(early);early=null}
