@@ -278,7 +278,14 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       console.info(JSON.stringify({type:'buyer_request_posts',job_id:deps.jobId,queries:plan.request_queries.length,leads:requestLeads.length}))
     }
     // Private buyers have no organisation to research: the requests are the result.
-    if(plan.buyer_kind==='individuals'){await requestLane();return result(requestLeads,'end_turn',requestLeads.length?null:'No public requests from people asking for this were found',requestLeads.map(l=>l.evidence_url))}
+    // When no such request turns up and the plan also named kinds of organisation, those are looked for instead of ending empty.
+    let requestsRead=false
+    if(plan.buyer_kind==='individuals'){
+      await requestLane();requestsRead=true
+      if(requestLeads.length||!plan.buyer_types.length||!plan.search_queries.length)return result(requestLeads,'end_turn',requestLeads.length?null:'No public requests from people asking for this were found',requestLeads.map(l=>l.evidence_url))
+      console.info(JSON.stringify({type:'buyer_people_requests_empty',job_id:deps.jobId,buyer_types:plan.buyer_types.length}))
+      plan.buyer_kind='both'
+    }
     let requestFailure:unknown=null
     plan.search_queries=expandBuyerQueries(plan.search_queries,plan.buyer_types,plan.location,plan.buyer_contacts)
     const byUrl=new Map<string,HermesSearchResult>(),indexedEvidence=new Map<string,HermesSearchResult>()
@@ -301,7 +308,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       sourceFinished=true;wake?.();wake=null
     })
     // The boards are searched once the company search has answered: the free search sources drop a caller that asks for both at once.
-    const requestsRunning=sourcing.then(requestLane).catch(error=>{requestFailure=error})
+    const requestsRunning=requestsRead?Promise.resolve():sourcing.then(requestLane).catch(error=>{requestFailure=error})
     const cache=new Map<string,Promise<SeenPage|null>>()
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
     const checked:CheckedLead[]=[]

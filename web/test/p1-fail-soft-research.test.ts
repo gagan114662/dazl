@@ -94,3 +94,30 @@ test('when every company breaks the search itself failed: it is not passed off a
   assert.equal(r.stop,'error');assert.equal(saved.length,0)
  }finally{globalThis.fetch=real}
 })
+test('buyers planned as private people whose public requests turn up nothing are then looked for as organisations: the search does not end empty',async()=>{
+ const real=globalThis.fetch;const saved:string[]=[];let active=0,peak=0
+ const docs=Array.from({length:6},(_,i)=>({url:`https://buyer${i}.fixture.test/team`,title:`Buyer ${i} Offices`,snippet:`Buyer ${i} Offices operates an Oakville office for forty staff.`}))
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))
+  assert.equal(u.hostname,'hermes.fixture.test','no OSM or paid service')
+  if(b.response_kind==='buyer_company_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville'],buyer_kind:'individuals',request_queries:['looking for bread Oakville']})})
+  if(b.response_kind==='buyer_candidates'){
+   const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title+(p.url===docs[0].url?', Inc.':''),evidence_url:p.url,signal:p.title+' operates an Oakville office for forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})
+  }
+  if(b.response_kind==='buyer_requests')return Response.json({text:JSON.stringify({posts:[]})})
+  const agent=b.prompt.includes("action:'search'")
+  const legacy=docs.find(d=>b.prompt.includes('"company":"'+d.title+'"'))??docs[0]
+  const buyer=agent?JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]):{company:legacy.title,evidence_url:legacy.url};const domain=new URL(buyer.evidence_url).hostname
+  active++;peak=Math.max(peak,active);await new Promise(r=>setTimeout(r,5));active--
+  if(false)throw new TypeError('fetch failed')
+  const official=docs.find(d=>d.url===buyer.evidence_url)!.title
+  const record={canonical_company:official,domain,person:'Dana Ruiz',title:'Office Manager',person_source_url:buyer.evidence_url,email:'dana.ruiz@'+domain,email_source_url:buyer.evidence_url,evidence_url:buyer.evidence_url,evidence_quote:official+' operates an Oakville office for forty staff.',signal:official+' operates an Oakville office for forty staff.',why:'Workplace breakfast supplies for its forty staff.',competitive_relation:'end_buyer',status:'complete'}
+  return Response.json({text:JSON.stringify(agent?{action:'finish',record}:record)})
+ }
+ try{
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',readPage:async url=>{const p=docs.find(d=>d.url===url);return p?{url,title:p.title,text:p.title+'. Dana Ruiz, Office Manager. dana.ruiz@'+new URL(url).hostname+'. '+p.snippet,page_age:null}:null},onLeadVerified:l=>{assert.equal(l.proof,'confirmed');saved.push(l.company)}}))
+  assert.equal(r.stop,'end_turn',r.note??'');assert.equal(new Set(saved).size,6,'the organisations the plan named are researched')
+ }finally{globalThis.fetch=real}
+})
