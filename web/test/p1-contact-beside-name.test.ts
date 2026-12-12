@@ -42,3 +42,14 @@ test('the same address somewhere else on the page, or beside another person, is 
   const other = await run('Buyer Offices. Dana Ruiz, Office Manager. ' + quote + ' ' + 'Our history spans many years of service to the community. '.repeat(12) + 'Devon Marsh Reid: dmr@buyer.example.')
   assert.equal(other.email ?? null, null)
 })
+
+test('a person\'s address at another domain is ready by email when the company\'s own website prints it, and not when another site does', () => {
+  const said = 'Runs weekly catered breakfasts for its forty office employees.'
+  const lead = (page: string, address = 'dana.ruiz@parentgroup.example') => ({ source_kind: 'discover', name: 'Dana Ruiz', company_domain: 'buyeroffices.example', fit: 4, intent: 3, signal: said, why: said,
+    event_date: null, date_status: 'undated', review_reason: null, enrichments: [
+      { connector: 'discover', kind: 'person', value: 'Dana Ruiz, Office Manager', source_url: 'https://buyeroffices.example/team' },
+      { connector: 'discover', kind: 'email', value: address, source_url: page, label: PAGE_PROVEN_EMAIL_LABEL }] })
+  assert.equal(discoverState(lead('https://buyeroffices.example/team', 'dana.ruiz@buyeroffices.example') as never), 'ready_email')
+  assert.equal(discoverState(lead('https://buyeroffices.example/team') as never), 'ready_email', 'printed on the company\'s own website')
+  assert.equal(discoverState(lead('https://directory.example/buyer-offices') as never), 'no_contact', 'printed only on another site')
+})

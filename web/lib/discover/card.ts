@@ -121,7 +121,7 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
     return nameBound(local, person.name) || (doctor && nameBound(local.replace(/^dr[._-]?/, ''), person.name))
   }
   const named = mails.filter(own)
-  const e = named.find(row => emailOnCompanySite(row.value!, null, l.company_domain))
+  const e = named.find(row => emailOnCompanySite(row.value!, row.source_url, l.company_domain))
     ?? named[0]
   return { person, email: e ? { address: e.value!.trim().toLowerCase(), source: e.source_url! } : null, sharedInbox: mails.some(r => isGenericInbox(r.value)), otherAddress: mails.some(r => !isGenericInbox(r.value) && !own(r)) }
 }
@@ -253,15 +253,18 @@ export function discoverState(lead: DiscoverStateLead): DiscoverState {
   // A person who asked for the service in public is reached where they asked: the reply route the run recorded is the contact.
   if (discoverRequestReply(l as never)) return 'ready_request'
   const address = discoverContact(l)?.email?.address
+  // Owner decision 2026-11-23: an address at another domain counts when the company's own website prints it, so the page it was
+  // read on is part of the question (the draft check in lib/outreach/service.ts asks it the same way).
+  const printedOn = discoverContact(l)?.email?.source ?? null
   if (!address || !(l.enrichments ?? []).some(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row))) return (discoverContact(l)?.person?.title||roleNotConfirmed(l.enrichments))&&discoverLinkedIn(l)?'ready_linkedin':'no_contact'
   const storedEmailRefused = (l.enrichments ?? []).some(row => row.kind === 'email' && row.value?.trim().toLowerCase() === address && row.suppressed === 1)
   const mailboxRefused = discoveryMailboxRefused(l, address)
-  if (discoverApprove(l).ok && !storedEmailRefused && !mailboxRefused && emailOnCompanySite(address, null, l.company_domain)) return 'ready_email'
+  if (discoverApprove(l).ok && !storedEmailRefused && !mailboxRefused && emailOnCompanySite(address, printedOn, l.company_domain)) return 'ready_email'
   // #1926: the person's own address is published but cannot be used — on the do-not-contact list, undeliverable,
   // or not the company's own site/domain — and their own LinkedIn profile is known. The card offers "Ready to
   // reach on LinkedIn" for exactly this lead, so the count says ready_linkedin, not "no contact yet". Every fact
   // read here is one both readers of the state (the stored-row counters and the page) can see, so they agree.
-  if ((storedEmailRefused || mailboxRefused || !emailOnCompanySite(address, null, l.company_domain)) && discoverLinkedIn(l)) return 'ready_linkedin'
+  if ((storedEmailRefused || mailboxRefused || !emailOnCompanySite(address, printedOn, l.company_domain)) && discoverLinkedIn(l)) return 'ready_linkedin'
   return 'no_contact'
 }
 
