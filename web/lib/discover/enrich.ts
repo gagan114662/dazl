@@ -291,6 +291,12 @@ export function siteNamesCompany(company: string, domain: string, text: string):
   if (!words.length) return false
   const core = words.join(' ')
   if (core !== fold(company) && words.join('').length >= 4 && containsPhrase(text, core)) return true
+  // A name given with a branch or a description at its end ("Royal LePage Realty Plus Oakville, Brokerage") is named by a page
+  // that prints the rest as one phrase of three or more words and prints each left-out word somewhere too.
+  for (const drop of [1, 2]) {
+    const head = words.slice(0, -drop), tail = words.slice(-drop)
+    if (head.length >= 3 && containsPhrase(text, head.join(' ')) && tail.every(word => word.length >= 4 && containsPhrase(text, word))) return true
+  }
   const labels = domain.toLowerCase().replace(/^www\./, '').split('.')
   const label = (labels.length >= 3 && labels.at(-1)!.length === 2 && labels.at(-2)!.length <= 3 ? labels.at(-3) : labels.at(-2)) ?? ''
   const compact = label.replace(/[^a-z0-9]/g, '')
