@@ -30,7 +30,7 @@ const MORE: Item[] = [
   { href: '/app/seo', label: 'SEO', icon: 'seo', match: p => p.startsWith('/app/seo') },
   { href: '/app/scorecard', label: 'Scorecard', icon: 'check', match: p => p.startsWith('/app/scorecard') },
 ]
-const PRICING: Item = { href: '/pricing', label: 'Plans and pricing', icon: 'check', match: p => p === '/pricing' }
+const PRICING: Item = { href: '/app/billing', label: 'Plans and pricing', icon: 'check', match: p => p === '/app/billing' }
 const SETTINGS: Item = { href: '/app/settings', label: 'Settings', icon: 'settings', match: p => p.startsWith('/app/settings') }
 
 function NavLink({ item, p, q }: { item: Item; p: string; q: URLSearchParams }) {
