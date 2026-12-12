@@ -118,7 +118,7 @@ export function requestLead(post:RequestPost):CheckedLead {
  return {
   company,domain:null,signal:post.quote,signal_date:post.date,evidence_url:post.url,evidence_quote:post.quote,
   person:null,title:null,person_source_url:null,linkedin_url:null,email:null,email_source_url:null,confidence:'medium',
-  why:`Asked for this in a public post on ${post.board}${post.date&&post.dateFrom==='page'?' dated '+post.date:''}. ${post.reply}`,
+  why:`Asked publicly on ${post.board}${post.date&&post.dateFrom==='page'?' on '+post.date:''}: “${post.quote.length>600?post.quote.slice(0,600)+'…':post.quote}” ${post.reply}`,
   proof:'confirmed',proof_read_by:'dazl',quote_on_page:true,signal_seen:true,claim_lacks:[],
   date_on_page:post.dateFrom==='page',page_age:null,date:post.date,date_source:post.dateFrom,
   request_reply:post.reply,contact_research:{reason:'public_request_post',pages_read:1,team_pages_read:0,linkedin_match:false},

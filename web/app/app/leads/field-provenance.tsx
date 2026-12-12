@@ -27,7 +27,7 @@ type WebsiteLead = Pick<PublishedEmailLead, 'enrichments'> & {
 
 export function WebsiteProvenance({ lead }: { lead: WebsiteLead }) {
   const domain = discoverSite(lead.company_domain)
-  if (!domain) return <span className="text-[var(--ink-2)]">Company website unavailable</span>
+  if (!domain) return discoverRequestReply(lead as Parameters<typeof discoverRequestReply>[0]) ? null : <span className="text-[var(--ink-2)]">Company website unavailable</span>
 
   const basis = domainBasisFor(`website@${domain}`, lead.enrichments)
   const page = webUrl(basis.url)

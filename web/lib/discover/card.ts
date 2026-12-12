@@ -194,6 +194,8 @@ export function discoverLinkedIn(l: ProofLead & { source_kind?: string | null; n
 export function discoverApprove(l: ProofLead & { company_domain?: string | null; source_kind?: string | null; name?: string | null; enrichments?: Row[]; recipient_refused?: string | null }, now: Date = new Date()): { ok: true } | { ok: false; reason: string } {
   const held = discoverProofHold(l, now)
   if (held) return { ok: false, reason: held }
+  // A person who asked in a public post is answered on that post: there is no mailbox to approve, and none is missing.
+  if (discoverRequestReply(l as Parameters<typeof discoverRequestReply>[0])) return { ok: false, reason: 'Reply on the post. This person asked publicly; open the post to answer them.' }
   const c = discoverContact(l)
   if (!c?.email && c?.otherAddress) return { ok: false, reason: `The published address does not carry this person's name, so it is not known to be theirs.${c.person?.linkedin ? ' Reach them through their LinkedIn profile.' : ''}` }
   if (!c?.email && c?.sharedInbox) return { ok: false, reason: `Only a shared inbox (such as info@ or sales@) is published for this lead, and that is not a contact.${c.person?.linkedin ? ' Reach them through their LinkedIn profile.' : ''}` }
@@ -274,7 +276,8 @@ export function discoverHotSignal(lead: DiscoverStateLead) {
  try { const u=new URL(lead.source_url); if (!['https:','http:'].includes(u.protocol)||u.username||u.password) return null } catch { return null }
  return {kind,label:HOT_SIGNAL_LABEL[kind],date:lead.event_date,source_url:lead.source_url}
 }
-export const discoverHeatRank = (lead: DiscoverStateLead): number => { const heat = discoverHeat(lead); return heat === 'HOT' ? 0 : heat === 'READY' ? 1 : 2 }
+// HOT, then READY, then public requests (explicit demand, answered on the post), then everything else.
+export const discoverHeatRank = (lead: DiscoverStateLead): number => { const heat = discoverHeat(lead); return heat === 'HOT' ? 0 : heat === 'READY' ? 1 : discoverRequestReply(lead as Parameters<typeof discoverRequestReply>[0]) ? 1.5 : 2 }
 // Why a lead that is not ready is not, in the short words the Home tile and the checked list group by; null when it is ready.
 export function discoverNotReady(lead: DiscoverStateLead): string | null {
   const s = discoverState(lead)

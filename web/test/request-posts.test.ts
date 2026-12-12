@@ -213,3 +213,13 @@ test('the card always says when the request was posted, or plainly that the post
  assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,event_date:'2026-12-03',enrichments:rows}).posted,'Posted 2026-12-03')
  assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,event_date:null,enrichments:rows}).posted,'Posting date not shown on the post')
 })
+test('a request card leads with the person\'s own words, sorts ahead of companies with no contact, and never says an email is missing',async()=>{
+ const card=await import('../lib/discover/card.ts') as unknown as Record<string,Function>
+ const lead=mod!.requestLead(mod!.acceptRequestPosts(page,{posts:[family]},today)[0])
+ assert.match(lead.why,/“We are a family of four looking for someone to clean our house every two weeks\.”/)
+ const rows=[{connector:'discover',kind:'request_reply',value:lead.request_reply,source_url:board}]
+ const request={source_kind:'discover',source_url:board,name:'',company_domain:null,confidence:70,event_date:null,fit:3,intent:3,why:lead.why,signal:lead.signal,enrichments:rows}
+ const company={...request,enrichments:[]}
+ assert.ok(card.discoverHeatRank(request)<card.discoverHeatRank(company),'an explicit request comes before a company nobody can be reached at')
+ assert.match(card.discoverApprove(request).reason,/reply on the post/i);assert.doesNotMatch(card.discoverApprove(request).reason,/email/i)
+})
