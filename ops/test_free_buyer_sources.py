@@ -111,7 +111,7 @@ class SearchVolume(unittest.IsolatedAsyncioTestCase):
             return [] if query == 'nothing' else [{'title': 'A', 'url': 'https://a.example/', 'snippet': 'a'}]
         state = SearchState(clock=lambda: now[0])
         await search_queries(['q'], fetch, state); now[0] = 1801.0; await search_queries(['q'], fetch, state)
-        self.assertEqual(calls.count('searxng'), 2)
+        self.assertEqual(len(calls), 2, 'asked upstream again once the remembered answer expired')
         before = len(calls); await search_queries(['nothing'], fetch, state); await search_queries(['nothing'], fetch, state)
         self.assertGreater(len(calls) - before, 4, 'an empty answer is asked again, not remembered')
 
@@ -120,8 +120,8 @@ class SearchVolume(unittest.IsolatedAsyncioTestCase):
         now = [0.0]; calls = []
         async def fetch(source, query):
             calls.append(source)
-            if source == 'searxng': raise ValueError('source_unavailable')
-            return [{'title': 'A', 'url': 'https://a.example/' + query, 'snippet': 'a'}]
+            # every source refuses, so each query walks all of them whichever one its turn starts at
+            raise ValueError('source_unavailable')
         state = SearchState(clock=lambda: now[0])
         await search_queries(['q1'], fetch, state)
         await search_queries(['q2'], fetch, state)
@@ -177,3 +177,39 @@ class SearchVolume(unittest.IsolatedAsyncioTestCase):
         import free_buyer_sources
         self.assertNotIn('bing-rss', free_buyer_sources.SOURCES, 'it answered Canadian queries with unrelated foreign pages')
         self.assertEqual(free_buyer_sources.SOURCES[:3], ('searxng', 'searxng-google-cse', 'searxng-yandex'))
+
+
+class SpreadAcrossFreeSources(unittest.IsolatedAsyncioTestCase):
+    """One caller sending every query to the same engine first gets that engine suspended. Queries take turns across the sources."""
+    async def test_successive_queries_start_at_different_sources(self):
+        from free_buyer_sources import SearchState, SOURCES
+        first = []
+        async def fetch(source, query):
+            first.append((query, source))
+            return [{'title': 'Fixture', 'url': 'https://buyer.example/' + query.replace(' ', '-'), 'snippet': 'x'}]
+        state = SearchState(gap=0)
+        for i in range(len(SOURCES) * 2): await search_queries(['query %d' % i], fetch, state)
+        used = [s for _, s in first]
+        self.assertEqual(used[:len(SOURCES)], list(SOURCES), 'each source is asked first once before any is asked twice')
+        self.assertEqual(used[len(SOURCES):], list(SOURCES), 'and the turn comes round again')
+
+    async def test_a_refusing_source_is_passed_over_and_the_query_is_still_answered(self):
+        from free_buyer_sources import SearchState, SOURCES
+        calls = []
+        async def fetch(source, query):
+            calls.append(source)
+            if source == SOURCES[1]: raise ValueError('source_unavailable')
+            return [{'title': 'Fixture', 'url': 'https://buyer.example/' + query.replace(' ', '-'), 'snippet': 'x'}]
+        state = SearchState(gap=0)
+        got = [await search_queries(['q %d' % i], fetch, state) for i in range(len(SOURCES) + 1)]
+        self.assertTrue(all(g['results'][q] for g in got for q in g['results']), 'every query is answered')
+        self.assertEqual(calls.count(SOURCES[1]), 1, 'the refusing source is asked once, then rested')
+        self.assertEqual(calls[1:3], [SOURCES[1], SOURCES[2]], 'its query moves on to the next source')
+
+    async def test_a_one_off_call_still_starts_at_the_first_source(self):
+        from free_buyer_sources import SOURCES
+        calls = []
+        async def fetch(source, query):
+            calls.append(source); return [{'title': 'F', 'url': 'https://buyer.example/a', 'snippet': 'x'}]
+        await search_queries(['only'], fetch)
+        self.assertEqual(calls, [SOURCES[0]])

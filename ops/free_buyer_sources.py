@@ -40,6 +40,7 @@ class SearchState:
         self.sleep = sleep or asyncio.sleep
         self.last = None
         self.gap = self.GAP if gap is None else gap
+        self.started = 0
 
     async def turn(self):
         # Called inside the gate: wait out the rest of the pause since the previous upstream search began.
@@ -47,6 +48,12 @@ class SearchState:
             wait = self.gap - (self.clock() - self.last)
             if wait > 0: await self.sleep(wait)
         self.last = self.clock()
+
+    def order(self):
+        # Each new query starts one source further along: a caller that sends every query to the same engine first gets
+        # that engine suspended, while the others sit idle. The rest follow in their usual order as fallbacks.
+        i = self.started % len(SOURCES); self.started += 1
+        return SOURCES[i:] + SOURCES[:i]
 
     @staticmethod
     def key(query):
@@ -84,7 +91,7 @@ async def search_queries(queries, fetcher, state=None):
         hit = state.cached(query)
         if hit is not None: return hit, 'cache', False
         answered = False
-        for source in SOURCES:
+        for source in state.order():
             if state.resting(source): continue
             try:
                 async with state.gate:

@@ -237,7 +237,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
         publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:deps.signal
-      }).then(lead=>{checked.push(lead)}).catch(error=>{agentFailure??=error}).finally(()=>{active.delete(task)})
+      }).then(lead=>{checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),pages_read:lead.contact_research?.pages_read??null}))}).catch(error=>{agentFailure??=error}).finally(()=>{active.delete(task)})
       active.add(task)
     }
     let successfulBatches=0,parsedCount=0,acceptedCount=0
