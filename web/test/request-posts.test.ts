@@ -122,6 +122,12 @@ test('an old request is not a lead: a post dated more than ninety days ago is dr
  const old={...page,text:text.replace('December 3, 2026','August 1, 2026')}
  assert.deepEqual(mod!.acceptRequestPosts(old,{posts:[{...family,date_printed:'August 1, 2026'}]},today),[])
 })
+test('an archived page that still says yesterday uses the indexed page day, not the scan day',()=>{
+ const quote='Looking for a reliable cleaner for our Oakville office every weekday morning.'
+ const archived={url:'https://board.example/archive/old-request',title:'Archived request',page_age:'August 2, 2023',text:`Archived request\nYesterday\n${quote}`}
+ const post={poster:null,quote,post_url:null,date_printed:'Yesterday',role:'person_requesting',reply_contact:null}
+ assert.deepEqual(mod!.acceptRequestPosts(archived,{posts:[post]},today),[],'an old archived item must not become yesterday on every scan')
+})
 test('a post known only from a search snippet needs a recent printed date; without one it may be years old and is dropped',()=>{
  const snippet=(t:string)=>({url:'https://forum.example/t/1',title:'Cleaner?',page_age:null,text:t})
  const q='Looking for a reliable cleaner for my condo near Bronte Road, twice a month.',post={poster:null,quote:q,post_url:null,date_printed:null,role:'person_requesting',reply_contact:null}
