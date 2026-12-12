@@ -4,7 +4,7 @@ import { hermesSearchEnabled, runHermesDiscovery } from '../search/hermes-search
 import { applyCarriedExclusions } from './carry-exclusions.ts'
 import { reserveNativeSearch } from './native-search-reserve.ts'
 import { discoverLeads, discoverProfileCarried } from '../discover/agent.ts'
-import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, PAGE_PROVEN_EMAIL_LABEL } from '../discover/card.ts'
+import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, PAGE_PROVEN_EMAIL_LABEL, STILL_RESEARCHING } from '../discover/card.ts'
 import { isShown, type CheckedLead } from '../discover/check.ts'
 import { enrichLeads, samePerson } from '../discover/enrich.ts'
 import { DATE_UNCERTAIN_NOTE, reasonDateCounts, reasonLimitDays, reasonStaleNote } from '../discover/reason-dates.ts'
@@ -1555,6 +1555,9 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
       const existing=db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind=? AND value=? AND source_url=?").get(job.user_id,row.id,kind,value.slice(0,254),source)
       if (!existing) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind,value:value.slice(0,254),label,confidence:null,source_url:source,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
     }
+    // Shown before its research: the lead says so until the research result replaces these words.
+    if(lead.contact_research) db.prepare("DELETE FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind='contact_research' AND value=?").run(job.user_id,row.id,STILL_RESEARCHING)
+    else if(!lead.request_reply&&!lead.person&&!db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind='contact_research'").get(job.user_id,row.id)) add('contact_research',STILL_RESEARCHING,lead.evidence_url,'Contact research result')
     if(lead.contact_research) add('contact_research',publicContactResearchReason(lead.contact_research.reason),lead.evidence_url,'Contact research result')
     if(lead.request_reply) add('request_reply',lead.request_reply,lead.evidence_url,REQUEST_REPLY_LABEL)
     if(lead.person) add('person',[lead.person,lead.title].filter(Boolean).join(', '),lead.person_source_url??lead.evidence_url,buyerPersonLabel(lead))

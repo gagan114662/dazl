@@ -256,6 +256,12 @@ function discoveryMailboxRefused(l: DiscoverStateLead, address: string): boolean
   const rows = l.enrichments ?? []
   return deliverabilityBlocked(address, rows.flatMap(row => row.value && row.kind === 'deliverability' ? [{ ...row, value: row.value, connector: row.connector ?? '' }] : []))
 }
+// A company shown before its contact research (lib/scan/runner.ts streamDiscoveryLeadProgress): no contact has been looked for
+// yet, which is not the same as none found. The research result replaces the marker.
+export const STILL_RESEARCHING = 'Still researching this company'
+export const STILL_RESEARCHING_LINE = 'Still researching - no contact looked for yet'
+export const stillResearching = (rows: ReadonlyArray<{ connector?: string | null; kind?: string | null; value?: string | null }> | null | undefined): boolean =>
+  !!rows?.some(r => r.connector === 'discover' && r.kind === 'contact_research' && r.value === STILL_RESEARCHING)
 // The words for one lead's state, the same on every page that labels a lead.
 export const DISCOVER_STATE_LABEL: Record<DiscoverState, string> = { rejected: 'Rejected', review: 'Needs your review', research: 'Research only - checking the source cannot make it ready',
   ready_email: 'Ready - approve it to draft an email', ready_linkedin: 'Ready - message them on LinkedIn', ready_request: 'Ready - reply to their request', no_contact: 'No contact found yet' }
@@ -292,6 +298,7 @@ export function discoverNotReady(lead: DiscoverStateLead): string | null {
   // the state learned to name its LinkedIn channel for the counts.
   if (s === 'no_contact' || s === 'ready_linkedin') {
     const address = discoverContact(lead)?.email?.address
+    if (s === 'no_contact' && stillResearching(lead.enrichments)) return 'still being researched'
     return address && discoveryMailboxRefused(lead, address) ? "email can't receive mail" : 'no contact found yet'
   }
   const first = (discoverProofHold(asSaved(lead)) ?? '').split('. ')[0].replace(/\.$/, '')

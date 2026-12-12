@@ -79,3 +79,14 @@ test('a lead shown early and then ruled out is taken back with everything stored
  {const {db,job,lead}=seed();show(db,job,lead);withdraw(db,job,early(lead));assert.equal(db.prepare('SELECT count(*) n FROM leads').pluck().get(),1,'a lead that already carries a contact is not an early lead');db.close()}
  for(const change of [{attempts:2},{user_id:'owner-b'}]){const {db,job,lead}=seed();show(db,job,early(lead));assert.throws(()=>withdraw(db,{...job,...change},early(lead)));assert.equal(db.prepare('SELECT count(*) n FROM leads').pluck().get(),1);db.close()}
 })
+// A company shown before its research is "still researching": it says so on the lead, and the words go when the research ends.
+test('a lead shown early says it is still being researched; the research result replaces those words',()=>{
+ const show=(runner as unknown as Record<string,Function>).streamDiscoveryLeadProgress
+ const {db,job,lead}=seed()
+ const research=()=>db.prepare("SELECT value FROM lead_enrichments WHERE connector='discover' AND kind='contact_research'").pluck().all()
+ show(db,job,{...lead,person:null,title:null,person_source_url:null,email:null,email_source_url:null,contact_research:undefined})
+ assert.deepEqual(research(),['Still researching this company'])
+ show(db,job,{...lead,contact_research:{reason:'verified_work_email',pages_read:1,team_pages_read:1,linkedin_match:false}})
+ assert.deepEqual(research(),['Named buyer’s work email verified'])
+ db.close()
+})
