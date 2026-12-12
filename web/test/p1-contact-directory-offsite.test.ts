@@ -124,3 +124,13 @@ test('a profile at another employer, or two different people who both fit, is st
   assert.equal(pickSeenProfile('Dana Ruiz', 'Northwind Dental', results([['https://ca.linkedin.com/in/dana-ruiz', 'Dana Ruiz - Northwind Dental | LinkedIn'], ['https://ca.linkedin.com/in/dana-m-ruiz', 'Dana Maria Ruiz - Northwind Dental | LinkedIn']])), null)
   assert.equal(pickSeenProfile('Robin Vale', 'Harbour Labs', results([['https://ca.linkedin.com/in/robin-vale-smith', 'Robin Vale Smith - Harbour Labs | LinkedIn']])), null, 'a longer surname is another person')
 })
+
+test('a team or unit of the same brokerage is that brokerage; another office of the brand under its own name is a separate buyer', () => {
+  const place = 'Oakville, Ontario, Canada'
+  assert.ok(sameOrganisation('Royal LePage Real Estate Services Ltd., Brokerage', 'Royal LePage Real Estate Services Success Team, Brokerage', place))
+  assert.ok(sameOrganisation('Royal LePage Real Estate Services Ltd., Brokerage', 'Royal LePage Real Estate Services Ltd., Brokerage - Oakville', place))
+  assert.equal(sameOrganisation('Royal LePage Real Estate Services Ltd., Brokerage', 'Royal LePage Realty Plus Oakville, Brokerage', place), false)
+  assert.equal(sameOrganisation('RE/MAX Aboutowne Realty Corp., Brokerage', 'RE/MAX Escarpment Realty Inc., Brokerage', place), false)
+  assert.equal(sameOrganisation('Oakville Soccer Club', 'Oakville Hockey Club', place), false)
+  assert.equal(sameOrganisation('Harbour Inc.', 'Harbour Ltd. Catering Supplies', place), false, 'one word in common is not a name')
+})

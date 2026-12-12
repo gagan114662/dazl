@@ -58,7 +58,11 @@ export function sameOrganisation(a:string,b:string,place?:string):boolean {
   // plural ending, the same two or more words are the same place.
   const core=(w:string[])=>w.filter(v=>!town.has(v)&&!PREMISES.has(v)&&v!=='of'&&v!=='the').map(v=>v.length>4&&v.endsWith('s')&&!v.endsWith('ss')?v.slice(0,-1):v).sort().join(' ')
   if(town.size&&core(x).split(' ').length>=2&&core(x)===core(y))return true
-  const [short,long]=x.length<=y.length?[x,y]:[y,x]
+  // A legal form inside a name ("... Services Ltd., Brokerage" / "... Services Success Team, Brokerage") says nothing about which body
+  // it is: the continuing-name rule below reads the names without them, so a team of a brokerage is that brokerage.
+  const LEGAL=new Set(['ltd','limited','inc','incorporated','corp','corporation','llc','llp','co','brokerage'])
+  const plainX=x.filter(w=>!LEGAL.has(w)),plainY=y.filter(w=>!LEGAL.has(w))
+  const [short,long]=plainX.length<=plainY.length?[plainX,plainY]:[plainY,plainX]
   // One name continuing the other ("Town of Oakville" / "Town of Oakville Special Events Services") is a unit of the same body.
   return short.length>=2&&short.every((w,i)=>long[i]===w)
  }
