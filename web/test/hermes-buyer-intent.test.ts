@@ -360,5 +360,11 @@ test('an occasion named in the brief (companies hiring, moving, opening) means t
    assert.match(prompts[kind],/never the businesses that sell services for it/,kind)
    assert.match(prompts[kind],/Apply this to any occasion and any industry/,kind+': a general rule, not a list of trades')
   }
+  // The buyer is whoever chooses and pays: a tenant is not the buyer of services to the landlord's property, and stated limits count.
+  {const kind='buyer_candidates'
+   assert.match(prompts[kind],/the party that itself chooses and pays for this offer/)
+   assert.match(prompts[kind],/a guess that it \\"would need\\" the offer is not evidence|a guess that it "would need" the offer is not evidence/)
+   assert.match(prompts[kind],/When the OFFER states limits/)
+  }
  }finally{globalThis.fetch=real}
 })
