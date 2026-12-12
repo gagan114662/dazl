@@ -8,6 +8,8 @@ import { useSearchFormHref } from '../search-entry-context'
 // to the form that exists here (the home page site is not a route of this app); every other one is an app route.
 export default function GoLink({ href, className, testid, children }: { href: string; className?: string; testid?: string; children: ReactNode }) {
   const form = useSearchFormHref()
+  // An email address is a plain link: the router has nowhere to take it.
+  if (href.startsWith('mailto:')) return <a href={href} className={className} data-testid={testid}>{children}</a>
   return href === SEARCH_FORM_HREF
     ? <a href={form} className={className} data-testid={testid}>{children}</a>
     : <Link href={href} className={className} data-testid={testid}>{children}</Link>

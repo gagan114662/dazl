@@ -3,7 +3,7 @@
 // Pure, and safe in the browser: it reads the rows GET /api/scan/jobs already returns (lib/scan/history-jobs.ts) and phrases each one
 // with the same rule Past scans uses (scan-outcome.ts), so the two pages cannot disagree.
 import { scanOutcome, type ScanRecord } from './scan-outcome.ts'
-import { SEARCH_PROBLEM, SPEND_LIMIT } from '../plain-problem.ts'
+import { SEARCH_PROBLEM, SPEND_LIMIT, SPEND_LIMIT_NEXT } from '../plain-problem.ts'
 
 export interface UnfinishedRun { id: string; at: number; text: string; href: string; retry: boolean }
 
@@ -19,7 +19,7 @@ export function unfinishedRuns(jobs: unknown, sinceS: number, max = 3): Unfinish
     if (at === null || at < sinceS) continue
     // One plain sentence and a rerun of the same search; the recorded cause stays in the scan record.
     const limit = scanOutcome(r as ScanRecord).spend_limit === true
-    out.push({ id: r.id, at, text: limit ? SPEND_LIMIT : SEARCH_PROBLEM, href: limit ? '/app/settings' : `/app/leads?job_id=${r.id}`, retry: !limit })
+    out.push({ id: r.id, at, text: limit ? SPEND_LIMIT : SEARCH_PROBLEM, href: limit ? SPEND_LIMIT_NEXT.href : `/app/leads?job_id=${r.id}`, retry: !limit })
   }
   return out.sort((a, b) => b.at - a.at).slice(0, Math.max(0, max))
 }
