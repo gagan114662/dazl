@@ -1,4 +1,5 @@
 'use client'
+import RetrySearch from '../../leads/retry-search'
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import { isJobId } from '@/lib/outreach/scan-drafts'
@@ -56,7 +57,7 @@ export default function CampaignView({ id }: { id: string }) {
         return <><span className={`pill mb-2 ${run.group === 'technical' ? 'pill-pink' : run.group === 'results' ? 'pill-mint' : run.group === 'running' ? 'pill-peach' : ''}`} data-testid="run-tag" data-group={run.group}>{run.tag}</span>
         <p className="text-[#555] text-sm mb-1" data-testid="campaign-status" data-outcome={o.kind}>
           Scan: {run.label}{job.created_at ? ` - started ${new Date(job.created_at * 1000).toLocaleDateString()}` : ''}
-          {run.next && <>. <GoLink className="underline" href={run.next.href} testid="next-step">{run.next.text}</GoLink></>}
+          {run.next && (run.next.rerun ? <RetrySearch jobId={job.id} label={run.next.text} className="underline" wrap="inline-block ml-1" testid="next-step" /> : <>. <GoLink className="underline" href={run.next.href} testid="next-step">{run.next.text}</GoLink></>)}
           {run.detail && <span className="block text-xs mt-1" data-testid="outcome-detail">{run.detail}</span>}
         </p>
         {/* the restated run replaces the detail when every lead is rejected or research only: the cause is then shown on its own line */}

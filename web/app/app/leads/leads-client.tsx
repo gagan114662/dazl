@@ -11,6 +11,8 @@ import { windowNotice } from '@/lib/scan/window-notice'
 import { proNote } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
 import FailedSearch from './failed-search'
+import RetrySearch from './retry-search'
+import { showsCostLine } from '@/lib/scan/cost-line'
 import LeadFacts from './lead-facts'
 import { plainResearchText } from './plain-research-text'
 import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notice'
@@ -185,7 +187,7 @@ type ZeroResultScan = {
   }[] | null
 }
 
-function renderZeroResultReason(scan: ZeroResultScan | null) {
+function renderZeroResultReason(scan: ZeroResultScan | null, jobId: string | null = null) {
   if (!scan || scan.lead_count !== 0) return null
   const outcome = scan.outcome
   const terminalEmpty = scan.status === 'failed' && scan.error === 'no_candidates' &&
@@ -218,7 +220,7 @@ function renderZeroResultReason(scan: ZeroResultScan | null) {
     <div className="p-10 text-center text-sm text-gray-500" data-testid="zero-result-reason">
       <p>{reason}</p>
       {detail && <p className="mt-1">{detail}</p>}
-      {next ? <a href={next.href} className="btn-ghost btn-sm mt-3">{next.text}</a>
+      {next ? (next.rerun && jobId ? <RetrySearch jobId={jobId} label={next.text} className="btn-ghost btn-sm mt-3" wrap="" /> : <a href={next.href} className="btn-ghost btn-sm mt-3">{next.text}</a>)
         : <p className="mt-1">{helper.nextStep}</p>}
       {!next && helper.action && <a href={helper.action.href} className="btn-ghost btn-sm mt-3">{helper.action.label}</a>}
     </div>
@@ -1027,7 +1029,7 @@ export default function LeadsClient() {
         </div>
       )}
       {/* GetFoolish/dazl-qa#48: a search the service refused used nothing, so there is no cost line to read */}
-      {cost && status === 'done' && !failedRefusal && (
+      {cost && showsCostLine(status, failedRefusal) && (
         <p className="text-xs text-[var(--ink-2)] mb-3" data-testid="scan-cost" data-within={cost.actual?.within ?? 'unknown'}>
           Estimated ${cost.estimate.total.min.toFixed(2)} - ${cost.estimate.total.max.toFixed(2)} at start.{cost.estimate.trial_cap_line ? <> <span data-testid="scan-cost-trial-cap">{cost.estimate.trial_cap_line}</span></> : null} {cost.actual ? cost.actual.summary : 'Actual cost not recorded.'}
         </p>
@@ -1107,7 +1109,7 @@ export default function LeadsClient() {
                 {!pending && <PartialMark cause={run.partial} className="mb-3 -mt-1" />}
                 <div className="mt-auto flex flex-wrap gap-2">
                   <a className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.id}`}>Open</a>
-                  {!pending && h.next && (h.next.href ? <GoLink className="btn-ghost btn-sm" href={h.next.href} testid="next-step">{h.next.text}</GoLink> : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
+                  {!pending && h.next && (h.next.rerun ? <RetrySearch jobId={j.id} label={h.next.text} className="btn-ghost btn-sm" wrap="" testid="next-step" /> : h.next.href ? <GoLink className="btn-ghost btn-sm" href={h.next.href} testid="next-step">{h.next.text}</GoLink> : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
                 </div>
               </div>
             )
@@ -1189,7 +1191,7 @@ export default function LeadsClient() {
           // #1579: with no scan open, nothing is said until the past scans have been read ("No leads yet" beside a list of them was false).
           status === 'loading' || status === 'failed' || statusError ? null
             : !jobId && !pastJobs ? null
-            : renderZeroResultReason(zeroResultScan) ?? <p className="p-10 text-center text-gray-500 text-sm">{unconfirmedTiming.length > 0
+            : renderZeroResultReason(zeroResultScan, jobId) ?? <p className="p-10 text-center text-gray-500 text-sm">{unconfirmedTiming.length > 0
               ? 'Leads with unconfirmed timing are listed under Research only.'
               : status === 'done' && currentView?.marked && currentView.counts?.reviewable === 0
               ? 'No leads passed the checks for review.'

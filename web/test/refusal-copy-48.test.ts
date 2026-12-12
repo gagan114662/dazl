@@ -27,7 +27,7 @@ test('#48 review: which of the three texts a refusal gets is decided from the cl
 test('#48 review: service trouble, the customer\'s own key and a request that can never run each read differently', () => {
   const service = scanOutcome(refused({ provider_refusal: 'service', funded_by: 'trial' }))
   assert.equal(service.detail, SERVICE_UNAVAILABLE_COPY)
-  assert.deepEqual(service.next, { text: 'Try again', href: '/app/leads' })
+  assert.deepEqual(service.next, { text: 'Try again', href: '/app/leads', rerun: true })
   assert.equal(service.refusal, 'service')
   // not recorded (rows from before this change, and the corrected runs): the service sentence, as before
   assert.equal(scanOutcome(refused({})).detail, SERVICE_UNAVAILABLE_COPY)

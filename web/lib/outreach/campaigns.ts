@@ -55,7 +55,7 @@ export interface Campaign {
   outreach: { drafts: number; approved: number; sent: number; draftsReady: number; draftsSetup: number; draftsHeld: number; approvedReady: number; approvedSetup: number; approvedHeld: number }
   sequence: { active: number; stopped: number }
   reply: { replied: number; interested: number; bounced: number; optOuts: number }
-  next: { label: string; href: string | null }
+  next: { label: string; href: string | null; rerun?: true }
 }
 
 // GET /api/campaigns?limit: 1-20, else the default 10. 20 = the Leads history's own size (lib/scan/store-db.ts listJobs), so the

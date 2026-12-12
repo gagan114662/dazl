@@ -77,7 +77,7 @@ const tab = t => page.getByTestId(`tab-${t}`)
 try {
  await page.goto(`${base}/app/leads?job_id=${JOB}&passive=1`,{waitUntil:'networkidle'})
  const failure=page.getByTestId('scan-failure');await failure.waitFor({timeout:3000})
- assert.equal(await failure.getAttribute('role'),'alert');assert.match(await failure.innerText(),/No Dazl charge/)
+ assert.equal(await failure.getAttribute('role'),'alert');assert.match(await failure.innerText(),/No charge, this search failed\./)
  assert.doesNotMatch(await page.locator('main').innerText(),/accounting_uncertain|Final cost|Estimated \$/)
  await shot('failed-run')
  if (process.env.DAZL_TEST_FAILURE_CODE) { assert.equal(writes.length,0);console.log('PASS failed '+process.env.DAZL_TEST_FAILURE_CODE+': no Final cost and no new search'); } else {

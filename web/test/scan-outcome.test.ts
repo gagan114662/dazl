@@ -22,7 +22,7 @@ test('failed, none-extracted and all-rejected scans are distinct outcomes, each 
 
   const fail = failed('provider said no')
   assert.equal(fail.kind, 'failed')
-  assert.deepEqual(fail.next, { text: 'Try again', href: '/app/leads' })
+  assert.deepEqual(fail.next, { text: 'Try again', href: '/app/leads', rerun: true })
   assert.notEqual(zero.label, fail.label)
   assert.notEqual(dropped.label, zero.label)
 })

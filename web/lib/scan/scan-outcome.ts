@@ -26,7 +26,7 @@ export type ScanOutcomeKind = 'running' | 'enriching' | 'leads' | 'review_only' 
 // partial: set when the scan did not do everything it set out to do (a source answered in part, or the discovery run was cut short):
 // the cause in ordinary words, the same text that follows "Partial: " in detail. Every screen that lists the scan shows it
 // (GetFoolish/dazl-qa#14), so it does not depend on which screen keeps or replaces the detail.
-export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; next: { text: string; href: string } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; refusal?: 'service' | 'own_key' | 'request'; partial?: string }
+export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; next: { text: string; href: string; rerun?: true } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; refusal?: 'service' | 'own_key' | 'request'; partial?: string }
 export interface ScanRecord {
   id: string; status: string; error: string | null; funded_by?: string | null
   candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; lead_count?: number | null
@@ -84,6 +84,8 @@ function emptyResult(j: ScanRecord, open: string): ScanOutcome {
 const sourcesFailed = (j: ScanRecord) => (j.failed_sources ?? []).length > 0
 
 const NEW_SCAN = '/app/leads'
+// rerun: the step runs this same search again. A screen that knows the search starts it right there (POST /api/scan/retry);
+// the address is only where the step leads on a screen that does not. Steps that ask for a change first never carry it.
 // GetFoolish/dazl-qa#48: a search the provider refused before anything ran and that used nothing (the reserve released, the free
 // search given back). The same words in the app, on the Past scans list, on Home and in what the public home page is handed.
 export const SERVICE_UNAVAILABLE_LABEL = 'The search service is temporarily unavailable'
@@ -95,7 +97,7 @@ const REQUEST_REFUSED: ScanOutcome = { kind: 'stopped', refusal: 'request', labe
 const OWN_KEY_REFUSED = (credit: boolean): ScanOutcome => ({ kind: 'failed', refusal: 'own_key', label: credit ? 'The connected AI account is out of credit' : 'The connected AI account refused this search',
   detail: credit ? 'The AI account connected to this workspace is out of credit, so this search did not run. Add credit to that account or change it in Settings, then search again.' : 'The AI account connected to this workspace refused this search, so it did not run. Check the connection in Settings, then search again.',
   next: { text: 'Open Settings', href: '/app/settings' } })
-const SERVICE_REFUSED: ScanOutcome = { kind: 'stopped', service_unavailable: true, refusal: 'service', label: SERVICE_UNAVAILABLE_LABEL, detail: SERVICE_UNAVAILABLE_COPY, next: { text: 'Try again', href: NEW_SCAN } }
+const SERVICE_REFUSED: ScanOutcome = { kind: 'stopped', service_unavailable: true, refusal: 'service', label: SERVICE_UNAVAILABLE_LABEL, detail: SERVICE_UNAVAILABLE_COPY, next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
 // A job known to be a free search (dazl's key) never gets the own-key words, whatever was recorded.
 const refusedOutcome = (j: ScanRecord): ScanOutcome => j.provider_refusal === 'request' ? REQUEST_REFUSED
   : (j.provider_refusal === 'own_key' || j.provider_refusal === 'own_key_credit') && j.funded_by !== 'trial' ? OWN_KEY_REFUSED(j.provider_refusal === 'own_key_credit') : SERVICE_REFUSED
@@ -148,7 +150,7 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
   const open = `/app/leads?job_id=${j.id}`
   if (j.status === 'failed') {
     switch (j.error) {
-      case 'no_candidates': return sourcesFailed(j) ? { kind: 'failed', label: `Failed - ${j.failed_sources!.join(', ')} had an error`, detail: 'A source failed, so the empty result is not proof that nothing matches.', next: { text: 'Try again', href: NEW_SCAN } } : emptyResult(j, open)
+      case 'no_candidates': return sourcesFailed(j) ? { kind: 'failed', label: `Failed - ${j.failed_sources!.join(', ')} had an error`, detail: 'A source failed, so the empty result is not proof that nothing matches.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } } : emptyResult(j, open)
       case 'budget_stopped': {
         // Only the typed report provenance (the run report's stop.spend_refusal_reason) may name a specific numeric
         // control. A legacy budget_stopped row kept no reason: never claim a limit refused, never advise changing one.
@@ -168,25 +170,25 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
           return { kind: 'stopped', label: 'Stopped by its spending cap - not an empty search', detail: 'The run\'s recorded spending cap refused the next paid step before it ran. That cap may be the run\'s own budget or the service\'s per-scan limit; which one was binding was not kept with this stop.', next: { text: 'View search options', href: NEW_SCAN } }
         if (r === 'owner_pool_limit')   // OWNER_POOL_LIMIT_REASON (spend-pool.ts): the shared day/month pool refused, NOT this run's budget - never advise touching the per-scan budget
           return { kind: 'stopped', label: 'Stopped by the shared account spending limit - not an empty search', detail: 'The account-wide day/month spending limit refused the next paid step before it ran. The per-scan budget did not cause this: raising or removing it would not have searched further.', next: { text: 'Try again later', href: NEW_SCAN } }
-        return { kind: 'stopped', label: 'Stopped before it could conclude', detail: 'This run was recorded as a budget stop, but its exact reason was not kept: it may not have been a budget limit, so raising or removing the budget may not change anything. Nothing was concluded about whether leads exist.', next: { text: 'Run the search again', href: NEW_SCAN } }
+        return { kind: 'stopped', label: 'Stopped before it could conclude', detail: 'This run was recorded as a budget stop, but its exact reason was not kept: it may not have been a budget limit, so raising or removing the budget may not change anything. Nothing was concluded about whether leads exist.', next: { text: 'Run the search again', href: NEW_SCAN, rerun: true } }
       }
       case 'source_error': return sourcesFailed(j)
-        ? { kind: 'failed', label: `Failed - ${j.failed_sources!.join(', ')} had an error`, detail: 'A source failed, so the run stopped before it could conclude. The budget did not cause this: raising or removing it would not have searched further. This is not an empty search.', next: { text: 'Try again', href: NEW_SCAN } }
-        : { kind: 'failed', label: 'Failed - a source had an error', detail: 'A source failed, so the run stopped before it could conclude. The budget did not cause this. This is not an empty search.', next: { text: 'Try again', href: NEW_SCAN } }
+        ? { kind: 'failed', label: `Failed - ${j.failed_sources!.join(', ')} had an error`, detail: 'A source failed, so the run stopped before it could conclude. The budget did not cause this: raising or removing it would not have searched further. This is not an empty search.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
+        : { kind: 'failed', label: 'Failed - a source had an error', detail: 'A source failed, so the run stopped before it could conclude. The budget did not cause this. This is not an empty search.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
       // #1157: one source failed while another searched clean and found nothing: the search concluded with that source missing
-      case 'no_discovery': if (sourcesFailed(j)) return { kind: 'stopped', accounts_for_failed_source: true, label: `Nothing found - ${j.failed_sources!.join(', ')} could not be searched`, detail: 'One source had an error and was skipped; the other sources this run could use searched and found nothing. Broader paid research was out of scope for this run. This does not show that no company matches: the skipped source may have had results.', next: { text: 'Try again', href: NEW_SCAN } }
+      case 'no_discovery': if (sourcesFailed(j)) return { kind: 'stopped', accounts_for_failed_source: true, label: `Nothing found - ${j.failed_sources!.join(', ')} could not be searched`, detail: 'One source had an error and was skipped; the other sources this run could use searched and found nothing. Broader paid research was out of scope for this run. This does not show that no company matches: the skipped source may have had results.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
         return { kind: 'stopped', label: 'Nothing found in the sources this run could use', detail: 'The sources this run was allowed to use searched and found nothing, and broader paid research was out of scope for it. This does not show that no company matches.', next: { text: 'Run a broader search', href: NEW_SCAN } }
       case 'no_lead_source': return { kind: 'stopped', label: 'Stopped - no lead source could run', detail: 'No source this run may use could search: the free news search did not run (switched off on this server, or the request has no usable profile) and the capped web search was off, not set up or refused before any search, so nothing was searched. Nothing was concluded about whether leads exist, and nothing was charged for a search.', next: { text: 'Start a new scan', href: NEW_SCAN } }
       case 'search_allowance_reached': { const o: ScanOutcome = { kind: 'stopped', label: 'Stopped - the web search allowance for today was used up', detail: 'The search step was refused before it sent anything because this account\'s web search allowance for the day (or its share of the platform\'s) is used up. It is not an empty search and not a budget limit: raising or removing the budget would not change it. Nothing was concluded about whether leads exist.', next: { text: 'Try again after the day turns over (UTC)', href: NEW_SCAN } }
         // #1157: the allowance is what stopped the main search; a source that also failed is named beside it, never instead of it
         return sourcesFailed(j) ? { ...o, accounts_for_failed_source: true, detail: `${o.detail} Also, ${j.failed_sources!.join(', ')} had an error and gave nothing either.` } : o }
-      case 'unbounded_fallback_hold': return { kind: 'stopped', label: 'Stopped - the free sources could not conclude', detail: 'The broader paid research step has no price bound, so the run stopped instead of starting it. Raising or removing the budget would not change this. Nothing was concluded about whether leads exist.', next: { text: 'Try again', href: NEW_SCAN } }
+      case 'unbounded_fallback_hold': return { kind: 'stopped', label: 'Stopped - the free sources could not conclude', detail: 'The broader paid research step has no price bound, so the run stopped instead of starting it. Raising or removing the budget would not change this. Nothing was concluded about whether leads exist.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
       case 'model_unpriced': return { kind: 'failed', label: 'Failed - the configured model has no known price', detail: 'No paid step was allowed because its cost could not be bounded. Raising the budget would not help.', next: { text: 'Check the model setup', href: '/app/settings' } }
-      case 'spend_count_failed': return { kind: 'failed', label: 'Failed - a paid step\'s cost could not be estimated in advance', detail: 'The step was not sent. Raising the budget would not help.', next: { text: 'Try again', href: NEW_SCAN } }
-      case 'spend_accounting_unavailable': return { kind: 'stopped', label: 'Stopped - spend accounting could not be written', detail: 'No further paid step was allowed. This is a safety stop, not a budget limit: raising the budget would not help. Nothing was concluded about whether leads exist.', next: { text: 'Try again', href: NEW_SCAN } }
+      case 'spend_count_failed': return { kind: 'failed', label: 'Failed - a paid step\'s cost could not be estimated in advance', detail: 'The step was not sent. Raising the budget would not help.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
+      case 'spend_accounting_unavailable': return { kind: 'stopped', label: 'Stopped - spend accounting could not be written', detail: 'No further paid step was allowed. This is a safety stop, not a budget limit: raising the budget would not help. Nothing was concluded about whether leads exist.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
       case 'ownership_lost': return { kind: 'failed', label: 'Failed - this run lost ownership of its own job', detail: 'Another process took the job over, so this run stopped. This was not a budget stop.', next: { text: 'Start a new scan', href: NEW_SCAN } }
-      case 'spend_config_invalid': return { kind: 'failed', label: 'Failed - the spend configuration was invalid', detail: 'No paid step ran. Raising the budget would not help.', next: { text: 'Try again', href: NEW_SCAN } }
-      case 'spend_refused': return { kind: 'stopped', label: 'Stopped - a paid step was refused before it was sent', detail: 'Nothing was concluded about whether leads exist.', next: { text: 'Try again', href: NEW_SCAN } }
+      case 'spend_config_invalid': return { kind: 'failed', label: 'Failed - the spend configuration was invalid', detail: 'No paid step ran. Raising the budget would not help.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
+      case 'spend_refused': return { kind: 'stopped', label: 'Stopped - a paid step was refused before it was sent', detail: 'Nothing was concluded about whether leads exist.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
       case 'accounting_failed': return { kind: 'stopped', label: 'Stopped - the cost of one paid step could not be recorded', detail: 'dazl did not retry it automatically. That step may have been billed, so its worst-case cost stays counted against your limits. This is not an empty search: nothing was concluded about whether leads exist. A new scan runs paid steps again and may be charged again.', next: { text: 'Start a new scan', href: NEW_SCAN } }
       case 'provider_rate_limited': return { kind: 'stopped', label: 'Stopped - the AI provider rate-limited a request', detail: 'The provider refused a request because of its rate limit. dazl did not retry it automatically, and it does not claim the request was free: it stays counted against your limits. Nothing was concluded about whether leads exist. A new scan runs paid steps again and may be charged again.', next: { text: 'Start a new scan', href: NEW_SCAN } }
       case 'provider_rejected': {
@@ -253,8 +255,8 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
         return j.funded_by === 'trial' ? TRIAL_KEY : j.provider_refusal === 'own_key' ? OWN_KEY_REFUSED(false)
           : { kind: 'failed', label: 'Failed - the AI provider refused a request', next: { text: 'Review your plan in Settings', href: '/app/settings' } }
       default: return sourcesFailed(j)
-        ? { kind: 'failed', label: `Failed - ${j.failed_sources!.join(', ')} had an error`, detail: 'A source or an infrastructure step failed; this is not an empty search.', next: { text: 'Try again', href: NEW_SCAN } }
-        : { kind: 'failed', label: 'Failed', next: { text: 'Try again', href: NEW_SCAN } }
+        ? { kind: 'failed', label: `Failed - ${j.failed_sources!.join(', ')} had an error`, detail: 'A source or an infrastructure step failed; this is not an empty search.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
+        : { kind: 'failed', label: 'Failed', next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
     }
   }
   if (j.status === 'done' && j.error === 'trial_budget_reached') return trialStopped(j, open)
@@ -270,11 +272,11 @@ function finished(j: ScanRecord, open: string): ScanOutcome {
     const n = j.lead_count ?? 0
     return n > 0
       ? { kind: 'unrecorded', label: 'Counts unavailable - this older scan did not record its check results', next: { text: 'Open its leads', href: open } }
-      : { kind: 'unrecorded', label: 'Finished with no leads - this older scan did not record whether nothing matched or everything was dropped', next: { text: 'Run the search again', href: NEW_SCAN } }
+      : { kind: 'unrecorded', label: 'Finished with no leads - this older scan did not record whether nothing matched or everything was dropped', next: { text: 'Run the search again', href: NEW_SCAN, rerun: true } }
   }
   const verified = j.verified ?? 0, review = j.needs_review ?? 0, found = j.candidates ?? 0, dropped = j.dropped ?? 0
   // The runner only finishes 'done' after it had companies to check, but a 0 here still means exactly that.
-  if (found === 0 && verified === 0 && review === 0) return sourcesFailed(j) ? { kind: 'failed', label: `Failed - ${j.failed_sources!.join(', ')} had an error`, detail: 'A source failed, so the empty result is not proof that nothing matches.', next: { text: 'Try again', href: NEW_SCAN } } : emptyResult(j, open)
+  if (found === 0 && verified === 0 && review === 0) return sourcesFailed(j) ? { kind: 'failed', label: `Failed - ${j.failed_sources!.join(', ')} had an error`, detail: 'A source failed, so the empty result is not proof that nothing matches.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } } : emptyResult(j, open)
   if (verified > 0) return { kind: 'leads', label: `${found} found: ${verified} source-checked, ${review} need${review === 1 ? 's' : ''} your review, ${dropped} dropped`, next: null }
   if (review > 0) return { kind: 'review_only', label: `${found} found: none passed the checks on their own, ${review} need${review === 1 ? 's' : ''} your review`, next: { text: `Review ${review === 1 ? 'it' : 'them'}`, href: open } }
   return { kind: 'all_dropped', label: `${found} found, all dropped by the checks`, ...(j.reject_reasons ? { detail: `Rejected: ${reasonList(j.reject_reasons)}.` } : {}), next: { text: 'See why they were dropped', href: open } }

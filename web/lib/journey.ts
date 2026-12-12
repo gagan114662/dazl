@@ -106,7 +106,7 @@ export interface JourneyInput {
 }
 export type Stage = 'unknown' | 'no_profile' | 'no_play' | 'running' | 'failed' | 'zero' | 'all_held' | 'research_only' | 'no_contact' | 'useful'
 // partial: the current play's finished scan did not do everything it set out to do; the cause in ordinary words (dazl-qa#14).
-export interface Journey { stage: Stage; play: JourneyJob | null; split: PreviewSplit | null; action: { label: string; href: string } | null; line: string; partial?: string }
+export interface Journey { stage: Stage; play: JourneyJob | null; split: PreviewSplit | null; action: { label: string; href: string; rerun_job?: string } | null; line: string; partial?: string }
 
 const own = (j: JourneyJob) => !!j.query && !j.csv_domain && !j.test_only
 const ACTIVE = new Set(['pending', 'running', 'enriching'])
@@ -145,7 +145,7 @@ function journeyOf(i: JourneyInput): Journey {
   const o = scanOutcome({ ...play, empty_reason: play.empty_reason ?? null })
   const kind: ScanOutcomeKind = o.kind
   if (kind === 'running' || kind === 'enriching') return { ...base, play, stage: 'running', action: { label: 'See progress', href: leadsHref }, line: 'Your play is finishing.' }
-  if (kind === 'failed' || kind === 'stopped') return { ...base, play, stage: 'failed', action: o.next ? { label: o.next.text, href: o.next.href } : null, line: o.label }
+  if (kind === 'failed' || kind === 'stopped') return { ...base, play, stage: 'failed', action: o.next ? { label: o.next.text, href: o.next.href, ...(o.next.rerun ? { rerun_job: play.id } : {}) } : null, line: o.label }
   if (kind === 'none_extracted') return { ...base, play, stage: 'zero', action: { label: 'Try a broader play', href: '/app/leads' }, line: 'This play found 0 companies.' }
   // From here the scan saved leads (or recorded drops). The preview decides; a lead list that did not load is not a zero.
   if (!i.leads) return { ...base, play, stage: 'unknown', action: { label: 'Open its leads', href: leadsHref }, line: 'Could not load this play\'s leads.' }

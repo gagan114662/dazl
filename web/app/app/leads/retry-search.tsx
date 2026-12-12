@@ -1,6 +1,8 @@
 'use client'
 import {useRef,useState} from 'react'
-export default function RetrySearch({jobId}:{jobId:string}) {
+// Runs the same search again (POST /api/scan/retry: the original request and offer, one new search per press) and opens it.
+// Used wherever a failed search offers "Try again": the failure notice, the history card, a campaign, Home.
+export default function RetrySearch({jobId,label='Retry',className='btn-primary btn-sm',wrap='mb-4',testid}:{jobId:string;label?:string;className?:string;wrap?:string;testid?:string}) {
   const active=useRef(false), key=useRef<string|null>(null)
   const [busy,setBusy]=useState(false),[error,setError]=useState('')
   async function retry() {
@@ -15,5 +17,5 @@ export default function RetrySearch({jobId}:{jobId:string}) {
     } catch {setError('We could not confirm whether it started. Try again to check the same request; it will not create a duplicate.')}
     finally {active.current=false;setBusy(false)}
   }
-  return <div className="mb-4"><button type="button" className="btn-primary btn-sm" disabled={busy} onClick={()=>void retry()}>{busy?'Starting…':'Retry'}</button>{error&&<p role="alert" className="text-sm mt-2">{error}</p>}</div>
+  return <div className={wrap}><button type="button" className={className} data-testid={testid} disabled={busy} onClick={()=>void retry()}>{busy?'Starting…':label}</button>{error&&<p role="alert" className="text-sm mt-2">{error}</p>}</div>
 }

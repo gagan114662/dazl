@@ -1,4 +1,5 @@
 'use client'
+import RetrySearch from '../leads/retry-search'
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import type { Campaign } from '@/lib/outreach/campaigns'
@@ -38,7 +39,8 @@ export default function CampaignsClient() {
                 {/* dazl-qa#14: a run that was cut short says so on its card, with the cause */}
                 <PartialMark cause={c.run?.partial} />
               </div>
-              {c.next.href
+              {c.next.rerun ? <RetrySearch jobId={c.id} label={c.next.label} className="btn-primary text-xs px-3 py-1.5 shrink-0 self-start whitespace-normal text-left" wrap="shrink-0 self-start" testid="next-action" />
+                : c.next.href
                 ? <GoLink href={c.next.href} className="btn-primary text-xs px-3 py-1.5 shrink-0 self-start whitespace-normal text-left" testid="next-action">{c.next.label}</GoLink>
                 : <span className="text-xs text-[#555] shrink-0" data-testid="next-action">{c.next.label}</span>}
             </div>
