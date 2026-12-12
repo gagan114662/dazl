@@ -131,3 +131,48 @@ test('a company gets three searches of at most two queries each; the next one is
  assert.match(told,/search limit/i,'the agent is told why the fourth search did not run')
  assert.equal(result.email,record.email,'the limit never costs a contact the pages already support')
 })
+test('a LinkedIn profile cited without the country host or language suffix its search result carried is the same profile, and is accepted',async()=>{
+ const about={url,title:'Buyer Offices',page_age:null,text:'Buyer Offices. '+quote}
+ for(const [found,cited] of [
+  ['https://ca.linkedin.com/in/dana-ruiz-09464212/fr','https://ca.linkedin.com/in/dana-ruiz-09464212'],
+  ['https://ca.linkedin.com/in/dana-ruiz-09464212','https://www.linkedin.com/in/dana-ruiz-09464212/'],
+  ['https://www.linkedin.com/in/dana-ruiz-09464212?trk=public_profile','https://linkedin.com/in/dana-ruiz-09464212'],
+ ]){
+  let turns=0
+  const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+   search:async()=>[{url:found,title:'Dana Ruiz - Office Manager - Buyer Offices | LinkedIn',search_title:'Dana Ruiz - Office Manager - Buyer Offices | LinkedIn',search_snippet:'Office Manager · Experience: Buyer Offices · Location: Oakville',text:null,page_age:null}],
+   read:async u=>u===url?about:null,mx:async()=>true,
+   ask:async()=>++turns===1?{action:'search',queries:['Buyer Offices Oakville office manager LinkedIn']}:{action:'finish',record:{...record,email:null,email_source_url:null,person_source_url:cited,linkedin_url:cited,status:'complete'}},
+   publish:()=>{}
+  })
+  assert.equal(result.person,'Dana Ruiz',found+' cited as '+cited);assert.equal(result.contact_research?.reason,'linkedin_only_no_verified_work_email')
+  assert.equal(result.linkedin_url,found,'the address saved is the one the search actually returned')
+  assert.ok(turns<=2,'accepted on the first finish, not after repair turns')
+ }
+})
+test('an address the search never returned is never saved: the contact rests only on the profile that was actually seen',async()=>{
+ const about={url,title:'Buyer Offices',page_age:null,text:'Buyer Offices. '+quote}
+ for(const cited of ['https://www.linkedin.com/in/dana-ruiz-99999999','https://www.linkedin.com/in/dana','https://buyer.example/people/dana-ruiz']){
+  let turns=0
+  const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+   search:async()=>[{url:'https://ca.linkedin.com/in/dana-ruiz-09464212/fr',title:'Dana Ruiz - Office Manager - Buyer Offices | LinkedIn',search_title:'Dana Ruiz - Office Manager - Buyer Offices | LinkedIn',search_snippet:'Office Manager · Experience: Buyer Offices',text:null,page_age:null}],
+   read:async u=>u===url?about:null,mx:async()=>true,
+   ask:async()=>++turns===1?{action:'search',queries:['Buyer Offices Oakville office manager LinkedIn']}:{action:'finish',record:{...record,email:null,email_source_url:null,person_source_url:cited,linkedin_url:cited,status:turns>2?'not_publicly_found':'complete'}},
+   publish:()=>{}
+  })
+  assert.notEqual(result.linkedin_url,cited,cited);assert.notEqual(result.person_source_url,cited,cited)
+  assert.ok(result.linkedin_url===null||result.linkedin_url==='https://ca.linkedin.com/in/dana-ruiz-09464212/fr',String(result.linkedin_url))
+ }
+})
+test('page addresses are compared by the page they name; a different page never matches',async()=>{
+ const {pageIdentity,seenUrl}=await import('../lib/search/seen-url.ts')
+ const same=(a:string,b:string)=>assert.equal(pageIdentity(a),pageIdentity(b),a+' vs '+b)
+ same('https://www.buyer.example/team/','http://buyer.example/team#staff')
+ same('https://ca.linkedin.com/in/Dana-Ruiz-09464212/fr','https://www.linkedin.com/in/dana-ruiz-09464212?trk=x')
+ for(const [a,b] of [['https://buyer.example/team','https://buyer.example/about'],['https://buyer.example/p?id=1','https://buyer.example/p?id=2'],['https://www.linkedin.com/in/dana-ruiz-09464212','https://www.linkedin.com/in/dana-ruiz'],['https://www.linkedin.com/in/dana-ruiz','https://www.linkedin.com/company/dana-ruiz'],['https://buyer.example/team','https://other.example/team']])
+  assert.notEqual(pageIdentity(a),pageIdentity(b),a+' vs '+b)
+ const pages=new Map([['https://buyer.example/team/',{text:null}],['http://buyer.example/team',{text:'read'}]])
+ assert.equal(seenUrl(pages,'https://www.buyer.example/team'),'http://buyer.example/team','the copy that was read wins')
+ assert.equal(seenUrl(pages,'https://buyer.example/unseen'),'https://buyer.example/unseen','an unseen address stays unseen')
+ assert.equal(seenUrl(pages,null),null);assert.equal(seenUrl(pages,'javascript:alert(1)'),'javascript:alert(1)')
+})

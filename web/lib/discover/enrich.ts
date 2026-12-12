@@ -35,9 +35,11 @@ const host = (v: unknown): string | null => {
   const s = str(v, 253).toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/[/?#].*$/, '').replace(/^www\./, '')
   return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/.test(s) ? s : null
 }
-// A person's own profile: a LinkedIn host and a path /in/<name>. A company page, a post or a search page is not one.
-const isProfileUrl = (url: string): boolean => { try { const u = new URL(url); return /(^|\.)linkedin\.com$/.test(u.hostname) && /^\/in\/[^/]{2,}\/?$/.test(u.pathname) } catch { return false } }
-const profileKey = (url: string): string | null => { try { const u = new URL(url); return isProfileUrl(url) ? decodeURIComponent(u.pathname).toLowerCase().replace(/\/$/, '') : null } catch { return null } }
+// A person's own profile: a LinkedIn host and a path /in/<name>, optionally followed by the language of the copy a search engine
+// indexed (/in/<name>/fr). A company page, a post or a search page is not one. The same profile in two languages is one profile.
+const PROFILE_PATH = /^\/in\/([^/]{2,})(?:\/[a-z]{2}(?:-[a-z]{2})?)?\/?$/i
+const isProfileUrl = (url: string): boolean => { try { const u = new URL(url); return /(^|\.)linkedin\.com$/.test(u.hostname) && PROFILE_PATH.test(u.pathname) } catch { return false } }
+const profileKey = (url: string): string | null => { try { const u = new URL(url); const m = /(^|\.)linkedin\.com$/.test(u.hostname) ? PROFILE_PATH.exec(u.pathname) : null; return m ? '/in/' + decodeURIComponent(m[1]).toLowerCase() : null } catch { return null } }
 // The same person: the same first and last name, ignoring case, accents, spacing, a title (Dr.) and middle names or initials.
 const nameParts = (n: string | null): string[] => (n ?? '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/\b(?:dr|mr|mrs|ms|prof)\.?\s/g, ' ').match(/[a-z]{2,}/g) ?? []
 export const samePerson = (a: string | null, b: string | null): boolean => { const x = nameParts(a), y = nameParts(b); return x.length >= 2 && y.length >= 2 && x[0] === y[0] && x[x.length - 1] === y[y.length - 1] }

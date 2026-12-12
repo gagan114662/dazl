@@ -1,3 +1,4 @@
+import {seenUrl} from './seen-url.ts'
 import {isShown,type CheckedLead} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
 import {evidenceExcerpt,verifyBuyerEvidence} from './hermes-verify.ts'
@@ -91,7 +92,9 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    if(!/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(domain)){feedback={error:'Invalid domain; do not repair or guess malformed identifiers.'};continue}
    const hasMx=await deps.mx(domain).catch(()=>false);mx.set(domain.toLowerCase(),hasMx);done.set(key!,hasMx?'mail servers present':'no mail servers');feedback={domain,mx_present:hasMx,address_verified:false,meaning:'MX does not establish mailbox existence, ownership or permission.'}
   }else if(step.action==='finish'&&step.record&&typeof step.record==='object'&&!Array.isArray(step.record)){
-   const record=step.record as Record<string,unknown>
+   const record={...(step.record as Record<string,unknown>)}
+   // An address written another way (www, trailing slash, a LinkedIn country host or language suffix) is the observed page it names.
+   for(const field of ['person_source_url','linkedin_url','email_source_url','evidence_url','primary_business_source_url'])if(field in record)record[field]=seenUrl(pages,record[field])
    checked=await verifyBuyerEvidence(lead,[...pages.values()],record,undefined,{narrowQuote:true})
    if(rank(checked)>rank(best))best=checked
    if(checked.buyer_excluded)return finish('competitor_excluded')
