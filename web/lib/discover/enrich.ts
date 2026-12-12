@@ -82,9 +82,16 @@ const LEGAL_FORM = ['inc', 'llc', 'ltd', 'limited', 'corp', 'corporation', 'gmbh
 /** Join only an explicit indexed employer field to a role-only profile headline.
  * This remains search metadata, never a fetched biography, email or date proof. */
 function observedProfileHeadline(page:SeenPage|undefined,company:string):string{
- const title=(page?.search_title??page?.title??'').replace(/\s*[|\-–—]\s*linkedin\s*$/i,'')
- const rest=title.match(/^.*?\s[-–—|]\s([\s\S]*)$/)?.[1]
+ let title=(page?.search_title??page?.title??'').replace(/\s*[|\-–—]\s*linkedin\s*$/i,'')
  const snippet=page?.search_snippet??''
+ // A search engine cuts a long title short ("... at Halton District ...") and prints the same headline in full at the start of the
+ // snippet. The full headline is taken from there only when it continues the visible part of the title word for word.
+ const shown=title.replace(/\s*(?:\.{3}|…)\s*$/,'')
+ if(shown!==title){
+  const visible=shown.match(/^.*?\s[-–—|]\s([\s\S]*)$/)?.[1]?.trim(),full=(snippet.split(/\s*[·•\n]\s*/)[0]??'').trim()
+  if(visible&&visible.length>=8&&full.length>visible.length&&fold(full).startsWith(fold(visible)))title=shown.slice(0,shown.length-visible.length)+full
+ }
+ const rest=title.match(/^.*?\s[-–—|]\s([\s\S]*)$/)?.[1]
  if(!rest||/\b(?:at|with)\s|@|\s[-–—|]\s/i.test(rest)||/\b(?:ex|former|formerly|previously|past|retired|emeritus|assistant to)\b/i.test(snippet))return title
  const employer=snippet.match(/(?:^|[·•\n])\s*Experience:\s*([^·•\n]+)/i)?.[1]?.trim()
  const canonical=(s:string)=>{const w=fold(s).match(/[a-z0-9]+/g)??[];while(w.length&&LEGAL_FORM.includes(w.at(-1)!))w.pop();if(w[0]==='the')w.shift();return w.join(' ')}
