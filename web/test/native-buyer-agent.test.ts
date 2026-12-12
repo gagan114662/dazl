@@ -343,3 +343,87 @@ test('a running search reports what it has found and is checking before its firs
   assert.deepEqual(said.at(-1),{found:4,checking:0,confirmed:4,companies:[]},'at the end every company is a lead and none is left open')
  }finally{globalThis.fetch=real}
 })
+
+test('one rejected subscription completion is retried without charge, then that company is skipped without failing companies already found',async()=>{
+ const real=globalThis.fetch,realWarn=console.warn;const warned:Record<string,unknown>[]=[];console.warn=(line:unknown)=>{try{warned.push(JSON.parse(String(line)))}catch{}}
+ const docs=Array.from({length:2},(_,i)=>({url:`https://refusal${i}.fixture.test/team`,title:`Refusal ${i} Offices`,snippet:`Refusal ${i} Offices operates an Oakville office for forty staff.`}))
+ let rejected=0
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))
+  if(b.response_kind==='buyer_company_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
+  if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:p.title+' operates an Oakville office for forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}
+  const buyer=JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]);const d=docs.find(x=>x.url===buyer.evidence_url)!
+  if(d===docs[0]&&rejected++<2)return Response.json({error:'invalid_completion'},{status:400})
+  const domain=new URL(d.url).hostname,quote=d.title+' operates an Oakville office for forty staff.'
+  return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:d.title,domain,person:'Dana Ruiz',title:'Office Manager',person_source_url:d.url,email:'dana.ruiz@'+domain,email_source_url:d.url,evidence_url:d.url,evidence_quote:quote,signal:quote,why:'Workplace breakfasts.',competitive_relation:'end_buyer',status:'complete'}})})
+ }
+ try{
+  const saved:string[]=[]
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',readPage:async url=>{const d=docs.find(x=>x.url===url);return d?{url,title:d.title,text:d.title+'. Dana Ruiz, Office Manager. dana.ruiz@'+new URL(url).hostname+'. '+d.snippet,page_age:null}:null},onLeadVerified:l=>{saved.push(l.company)}}))
+  assert.equal(r.stop,'end_turn',r.note??'');assert.deepEqual(saved,[docs[1].title]);assert.equal(rejected,2,'one retry, then stop asking for this company')
+  assert.ok(warned.some(w=>w.type==='buyer_completion_rejected'&&w.stage==='buyer_research_turn'&&w.status===400&&w.retry===true))
+  assert.ok(warned.some(w=>w.type==='buyer_research_unavailable'&&w.company===docs[0].title),'the skipped company is recorded')
+ }finally{globalThis.fetch=real;console.warn=realWarn}
+})
+
+test('an unavailable planning completion is skipped: a generic free-source plan keeps the search going',async()=>{
+ const real=globalThis.fetch,realInfo=console.info;const planEvents:Array<Record<string,unknown>>=[];const docs=[{url:'https://fallback.fixture.test/team',title:'Fallback Offices',snippet:'Fallback Offices operates an Oakville office for forty staff.'}];let plans=0
+ console.info=(...args:unknown[])=>{try{const event=JSON.parse(String(args[0]));if(event.type==='buyer_search_plan')planEvents.push(event)}catch{}}
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))
+  if(b.response_kind==='buyer_venues')return Response.json({text:JSON.stringify({venues:[]})})
+  if(b.response_kind==='buyer_company_plan'&&plans++<2)return Response.json({error:'completion_unavailable'},{status:502})
+  if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:p.title+' operates an Oakville office for forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}
+  const quote=docs[0].title+' operates an Oakville office for forty staff.'
+  return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:docs[0].title,domain:'fallback.fixture.test',person:'Dana Ruiz',title:'Office Manager',person_source_url:docs[0].url,email:'dana.ruiz@fallback.fixture.test',email_source_url:docs[0].url,evidence_url:docs[0].url,evidence_quote:quote,signal:quote,why:'Workplace breakfasts.',competitive_relation:'end_buyer',status:'complete'}})})
+ }
+ try{
+  const saved:string[]=[]
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering',location:'Oakville'},{apiKey:'fixture',readPage:async url=>url===docs[0].url?{...docs[0],text:docs[0].title+'. Dana Ruiz, Office Manager. dana.ruiz@fallback.fixture.test. '+docs[0].snippet,page_age:null}:null,onLeadVerified:l=>{saved.push(l.company)}}))
+  assert.equal(r.stop,'end_turn',r.note??'');assert.deepEqual(saved,[docs[0].title]);assert.equal(plans,2,'one retry, then the failed planning source is skipped');assert.equal(planEvents[0]?.location,'Oakville','the job location survives the planning-source fallback')
+ }finally{globalThis.fetch=real;console.info=realInfo}
+})
+
+test('a transient planning source failure retries once and then uses the successful answer',async()=>{
+ const real=globalThis.fetch,realWarn=console.warn;const warned:Array<Record<string,unknown>>=[];const docs=[{url:'https://retry.fixture.test/team',title:'Retry Offices',snippet:'Retry Offices operates in Oakville with forty staff.'}];let plans=0
+ console.warn=(...args:unknown[])=>{try{warned.push(JSON.parse(String(args[0])))}catch{}}
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body));if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))
+  if(b.response_kind==='buyer_venues')return Response.json({text:JSON.stringify({venues:[]})})
+  if(b.response_kind==='buyer_company_plan'){if(plans++===0)return Response.json({error:'completion_unavailable'},{status:502});return Response.json({text:JSON.stringify({seller_category:'office catering',buyer_kind:'organisations',request_queries:[],buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['offices Oakville']})})}
+  if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:docs[0].snippet,buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}
+  return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:docs[0].title,domain:'retry.fixture.test',person:'Dana Ruiz',title:'Office Manager',person_source_url:docs[0].url,email:'dana.ruiz@retry.fixture.test',email_source_url:docs[0].url,evidence_url:docs[0].url,evidence_quote:docs[0].snippet,signal:docs[0].snippet,why:'Office catering fit.',competitive_relation:'end_buyer',status:'complete'}})})
+ }
+ try{const saved:string[]=[];const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'office catering Oakville',offer:'Breakfast for offices'},{apiKey:'fixture',readPage:async url=>url===docs[0].url?{...docs[0],text:`${docs[0].title}. Dana Ruiz, Office Manager. dana.ruiz@retry.fixture.test. ${docs[0].snippet}`,page_age:null}:null,onLeadVerified:l=>{saved.push(l.company)}}));assert.equal(r.stop,'end_turn');assert.equal(plans,2);assert.deepEqual(saved,[docs[0].title]);assert.ok(!warned.some(w=>w.type==='buyer_plan_source_unavailable'))}
+ finally{globalThis.fetch=real;console.warn=realWarn}
+})
+
+test('one unavailable classification batch is skipped while later source evidence is classified and researched',async()=>{
+ const real=globalThis.fetch
+ const docs=Array.from({length:8},(_,i)=>({url:`https://batch${i}.fixture.test/team`,title:`Batch ${i} Offices`,snippet:`Batch ${i} Offices operates in Oakville with forty staff.`}))
+ let rejected=0
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))
+  if(b.response_kind==='buyer_venues')return Response.json({text:JSON.stringify({venues:[]})})
+  if(b.response_kind==='buyer_company_plan')return Response.json({text:JSON.stringify({seller_category:'office catering',buyer_kind:'organisations',request_queries:[],buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['offices Oakville']})})
+  if(b.response_kind==='buyer_candidates'){
+   const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1])
+   if(batch.some((p:{title:string})=>p.title===docs[0].title)&&rejected++<2)return Response.json({error:'completion_unavailable'},{status:502})
+   return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:p.title+' operates in Oakville with forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})
+  }
+  const buyer=JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]);const d=docs.find(x=>x.url===buyer.evidence_url)!
+  return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:d.title,domain:new URL(d.url).hostname,person:'Dana Ruiz',title:'Office Manager',person_source_url:d.url,email:`dana.ruiz@${new URL(d.url).hostname}`,email_source_url:d.url,evidence_url:d.url,evidence_quote:d.snippet,signal:d.snippet,why:'Office catering fit.',competitive_relation:'end_buyer',status:'complete'}})})
+ }
+ try{
+  const saved:string[]=[]
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'office catering Oakville',offer:'Breakfast for offices'},{apiKey:'fixture',readPage:async url=>{const d=docs.find(x=>x.url===url);return d?{url,title:d.title,text:`${d.title}. Dana Ruiz, Office Manager. dana.ruiz@${new URL(url).hostname}. ${d.snippet}`,page_age:null}:null},onLeadVerified:l=>{saved.push(l.company)}}))
+  assert.equal(r.stop,'end_turn',r.note??'');assert.equal(rejected,2);assert.ok(saved.length>0,'a later batch still publishes verified buyers');assert.ok(saved.every(name=>!docs.slice(0,6).some(d=>d.title===name)),'the unavailable batch is not guessed or published')
+ }finally{globalThis.fetch=real}
+})
