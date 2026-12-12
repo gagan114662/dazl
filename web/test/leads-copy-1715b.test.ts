@@ -58,8 +58,8 @@ test('#1715b: the dropped line joins reasons and never prints a raw key', () => 
 const research = readFileSync(new URL('../app/app/leads/play-research.tsx', import.meta.url), 'utf8')
 
 test('#1715b: the play research intro says the same honest thing in plain words', () => {
-  assert.ok(research.includes('Extra research you saved to this play, separate from this scan'))
-  assert.ok(research.includes('We have not checked that these companies fit, want to buy, or agreed to be contacted'))
+  assert.ok(research.includes('Extra research you saved to this search, separate from its results'))
+  assert.ok(research.includes('We have not checked that these companies match, want to buy, or agreed to be contacted'))
   assert.ok(research.includes('A professional contact link is not an email address you can send to.'))
   assert.ok(research.includes('cannot approve, draft to, send to, or count these cards as qualified leads'))
   assert.ok(!research.includes('Supplemental research'), 'the stiff label is gone')
