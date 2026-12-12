@@ -41,6 +41,7 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
 
 // Companies researched at once. Free search sources suspend a caller that sends more.
 const RESEARCH_PARALLEL = 3
+const RESEARCH_LOOKAHEAD = 6
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
 const SEARCH = process.env.HERMES_SEARCH_URL || 'http://localhost:8001'
@@ -259,9 +260,21 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       if(early){shownEarly.set(lead,early);await publishOnce(early)}
       else console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,early_lead:'not_shown',why:page?.text?'no_sentence_of_the_page_proved_it':'proof_page_not_readable'}))
     }
+    // Finding companies runs a little ahead of researching them: with every research slot busy, up to RESEARCH_LOOKAHEAD accepted
+    // companies wait their turn while the next group is classified and shown. More than that would show companies whose
+    // contact research the search may never reach.
+    let backlog=0,starting:Promise<void>=Promise.resolve()
     const schedule=async(lead:CheckedLead)=>{
-      while(active.size>=RESEARCH_PARALLEL)await Promise.race(active)
+      while(backlog>=RESEARCH_LOOKAHEAD){deps.signal?.throwIfAborted();if(agentFailure)throw agentFailure;await new Promise(resolve=>setTimeout(resolve,25))}
       if(agentFailure)throw agentFailure
+      backlog++
+      starting=starting.then(async()=>{
+        try{while(active.size>=RESEARCH_PARALLEL)await Promise.race(active)}finally{backlog--}
+        if(agentFailure||deps.signal?.aborted)return
+        startResearch(lead)
+      })
+    }
+    const startResearch=(lead:CheckedLead)=>{
       const indexed=indexedEvidence.get(lead.evidence_url)
       let task:Promise<void>
       task=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,brief:input.query},{
@@ -287,7 +300,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       if(!pending.length){if(sourceFinished)break;await new Promise<void>(resolve=>{wake=resolve});continue}
       // Do not crawl/classify the entire search before looking for a contact.
       // Each bounded group flows through real verification and durable publication.
-      const score=(r:HermesSearchResult)=>(/linkedin\.com\/in\//i.test(r.url)?5:0)+(/\b(owner|principal|manager|director|founder|coordinator|hr)\b/i.test(r.snippet)?2:0)+(/@[a-z0-9.-]+\.[a-z]{2,}/i.test(r.snippet)?1:0)
+      // Until a company has been shown, pages that can be read come first: a LinkedIn profile cannot be opened, so a company
+      // found only there cannot be shown before its research ends.
+      const profile=shownEarly.size?5:-5
+      const score=(r:HermesSearchResult)=>(/linkedin\.com\//i.test(r.url)?profile:0)+(/\b(owner|principal|manager|director|founder|coordinator|hr)\b/i.test(r.snippet)?2:0)+(/@[a-z0-9.-]+\.[a-z]{2,}/i.test(r.snippet)?1:0)
       pending.sort((a,b)=>score(b)-score(a))
       const batch=pending.splice(0,6),batchUrls=new Set(batch.map(r=>r.url))
       await Promise.all(batch.map(async r=>{const page=await readOnce(r.url);if(page?.text&&!/linkedin\.com\/in\//i.test(r.url))r.snippet=evidenceExcerpt(page.text,1400)}))
@@ -334,7 +350,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const realCompanies=new Set(checked.filter(l=>l.proof==='confirmed'&&!l.buyer_excluded&&isShown(l)).map(l=>l.domain?.toLowerCase().replace(/^www\./,'')??l.company.toLowerCase()))
     if(realCompanies.size>=50||acceptedCount>=100)break
     }
-    } finally {sourceController.abort();await sourcing;await Promise.all(active);await requestsRunning}
+    } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning}
     if(agentFailure)throw agentFailure
     if(requestFailure)throw requestFailure
     checked.unshift(...requestLeads)
