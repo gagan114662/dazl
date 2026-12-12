@@ -97,6 +97,8 @@ function observedProfileHeadline(page:SeenPage|undefined,company:string):string{
  const canonical=(s:string)=>{const w=fold(s).match(/[a-z0-9]+/g)??[];while(w.length&&LEGAL_FORM.includes(w.at(-1)!))w.pop();if(w[0]==='the')w.shift();return w.join(' ')}
  return employer&&canonical(employer)===canonical(company)?title+' - '+employer:title
 }
+// Letters after a name that are not part of it: dotted abbreviations (b.ed., ph.d, p.eng.) and common designations, at the end only.
+const CREDENTIALS = /(?:\s+(?:(?:[a-z]{1,4}\.){1,3}[a-z]{0,4}\.?|mba|cpa|cfa|phd|pmp|rece|cga|cma|ca|msc|bsc|ba|ma|md|jd|llb|llm|peng|cfp|crp|sres|abr|csc)(?=\s|$))+\s*$/
 export function pickSeenProfile(person: string | null, company: string | null, seen: ReadonlyMap<string, SeenPage>): string | null {
   const who = nameParts(person), firm = companyWords(company)
   if (who.length < 2 || !firm.length) return null
@@ -117,7 +119,11 @@ export function pickSeenProfile(person: string | null, company: string | null, s
     const cut = title.search(/\s[-–—|]\s|\|/)
     if (cut < 0) continue
     // Letters after the name (", CITP", ", MBA, PMP") are credentials, not part of it: the name is what stands before the first comma.
-    const owner = nameParts(title.slice(0, cut).split(',')[0])
+    // The same letters are often written without the comma ("Lucy Jeffrey B.Ed.", "Sam Okafor MBA"): a dotted abbreviation or a
+    // known designation at the end of the name is dropped the same way.
+    // Never when that would leave a single word: "Amadou Ba" is a name.
+    const written = title.slice(0, cut).split(',')[0], bare = nameParts(written.replace(CREDENTIALS, ' '))
+    const owner = bare.length >= 2 ? bare : nameParts(written)
     if (owner.length < 2 || owner[0] !== who[0] || owner[owner.length - 1] !== who[who.length - 1]) continue
     const rest = title.slice(cut), m = phrase.exec(rest)
     // a job that is over is not this company's person, whether it says so before the name ("ex Northwind") or after ("Northwind (former)")

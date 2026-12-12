@@ -33,8 +33,11 @@ const PREMISES=new Set(['hall','center','venue','facility','building','complex',
 // A listing can file an organisation under one of its people ("Nadia Maharaj, Royal LePage Real Estate Services Ltd., Brokerage"):
 // the organisation is what follows the person's name.
 export function organisationName(name:string):string {
- const m=/^([^,]{3,60}),\s*(.{3,})$/.exec(name.trim())
- return m&&isPersonName(m[1])&&!/^(?:inc|ltd|llc|corp|co|limited|incorporated|brokerage|llp|pllc)\b\.?$/i.test(m[2].trim())&&m[2].trim().split(/\s+/).length>=2?m[2].trim():name
+ // "Name, Company" or "Name – Company" / "Name - Company" / "Name | Company" (a dash or bar with a space on both sides).
+ const m=/^([^,–—|]{3,60}?)(?:,\s*|\s+[-–—|]\s+)(.{3,})$/.exec(name.trim())
+ // A team or firm named after people ("Goodale Miller Team", "Smith & Jones") is not a person.
+ const firm=/&|\b(?:team|group|associates|partners|realty|homes|properties|brokerage|inc|ltd|llc|corp|company|co)\b/i
+ return m&&isPersonName(m[1])&&!firm.test(m[1])&&m[1].trim().split(/\s+/).length<=3&&!/^(?:inc|ltd|llc|corp|co|limited|incorporated|brokerage|llp|pllc)\b\.?$/i.test(m[2].trim())&&m[2].trim().split(/\s+/).length>=2?m[2].trim():name
 }
 export function sameOrganisation(a:string,b:string,place?:string):boolean {
  const region=new Set(place?words(place.split(',').slice(1).join(' ')):[])

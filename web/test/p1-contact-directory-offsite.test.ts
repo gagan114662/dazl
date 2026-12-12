@@ -67,7 +67,9 @@ test('one unreadable model reply is asked again; a second ends that company only
 test('an organisation filed under one of its people is that organisation, once', () => {
   assert.equal(organisationName('Nadia Maharaj, Royal LePage Real Estate Services Ltd., Brokerage'), 'Royal LePage Real Estate Services Ltd., Brokerage')
   assert.ok(sameOrganisation('Nadia Maharaj, Royal LePage Real Estate Services Ltd., Brokerage', 'Royal LePage Real Estate Services Ltd., Brokerage'))
-  for (const kept of ['Milton, Ontario (Town of Milton)', 'Smith, Jones & Partners', 'Jane Weatherhead & Associates (RE/MAX Aboutowne Realty Corp., Brokerage)', 'Dana Ruiz, Inc.']) assert.equal(organisationName(kept), kept)
+  for (const filed of ['Nadia Maharaj – Royal LePage Real Estate Services Ltd., Brokerage', 'Nadia Maharaj - Royal LePage Real Estate Services Ltd., Brokerage', 'Nadia Maharaj | Royal LePage Real Estate Services Ltd., Brokerage'])
+    assert.ok(sameOrganisation(filed, 'Royal LePage Real Estate Services Ltd., Brokerage'), filed)
+  for (const kept of ['Goodale Miller Team - Century 21 Miller Real Estate', 'Coca-Cola Canada', 'Brokerage - Oakville', 'Milton, Ontario (Town of Milton)', 'Smith, Jones & Partners', 'Jane Weatherhead & Associates (RE/MAX Aboutowne Realty Corp., Brokerage)', 'Dana Ruiz, Inc.']) assert.equal(organisationName(kept), kept)
 })
 
 test('a company kept on its first proof still gets the LinkedIn search for its named person', async () => {
@@ -106,4 +108,19 @@ test('a company proven on a directory gets its own website\'s people pages read 
   // nothing readable there: the lead stands as it was, with no extra turn
   const none = await run(null)
   assert.equal(none.lead.person ?? null, null); assert.equal(none.asks, 1)
+})
+
+import { pickSeenProfile } from '../lib/discover/enrich.ts'
+const results = (rows: [string, string][]) => new Map(rows.map(([url, title]) => [url, { url, title, search_title: title, page_age: null, text: null }])) as never
+test('letters after a name on a profile are not part of the name', () => {
+  const a = 'https://ca.linkedin.com/in/robin-vale-b-ed-953895108', b = 'https://ca.linkedin.com/in/robinvaleceo'
+  assert.equal(pickSeenProfile('Robin Vale', 'The Harbour Nation', results([[a, 'Robin Vale B.ED - The Harbour Nation® | LinkedIn']])), a)
+  assert.equal(pickSeenProfile('Robin Vale', 'The Harbour Nation', results([[a, 'Robin Vale B.ED - The Harbour Nation® | LinkedIn'], [b, 'Robin Vale B.Ed. - The Harbour Nation® | LinkedIn']])), null, 'two profiles that both fit are still left for a person to settle')
+  assert.equal(pickSeenProfile('Amadou Ba', 'Harbour Labs', results([['https://ca.linkedin.com/in/amadou-ba', 'Amadou Ba - Harbour Labs | LinkedIn']])), 'https://ca.linkedin.com/in/amadou-ba', 'a short surname is not a designation')
+  assert.equal(pickSeenProfile('Robin Vale', 'Harbour Labs', results([['https://ca.linkedin.com/in/robin-vale-mba', 'Robin Vale MBA - Harbour Labs | LinkedIn']])), 'https://ca.linkedin.com/in/robin-vale-mba')
+})
+test('a profile at another employer, or two different people who both fit, is still nobody\'s', () => {
+  assert.equal(pickSeenProfile('Nicky Saini', 'Royal LePage Realty Plus Oakville', results([['https://ca.linkedin.com/in/nicky-saini', 'Nicky Saini - Pontis Realty Inc., Brokerage | LinkedIn']])), null)
+  assert.equal(pickSeenProfile('Dana Ruiz', 'Northwind Dental', results([['https://ca.linkedin.com/in/dana-ruiz', 'Dana Ruiz - Northwind Dental | LinkedIn'], ['https://ca.linkedin.com/in/dana-m-ruiz', 'Dana Maria Ruiz - Northwind Dental | LinkedIn']])), null)
+  assert.equal(pickSeenProfile('Robin Vale', 'Harbour Labs', results([['https://ca.linkedin.com/in/robin-vale-smith', 'Robin Vale Smith - Harbour Labs | LinkedIn']])), null, 'a longer surname is another person')
 })
