@@ -216,11 +216,27 @@ function profileRoleAtEmployer(headline:string, role:string, company:string):boo
   return new RegExp(`\\b(?:${r}${join}${c}|${c}${join}${r})\\b`,'i').test(fold(headline).replace(/&/g,' and '))
 }
 
+// A page that was read on the proposed site establishes it as the company's own when it names the company: the name as given,
+// or the name without a bracketed note or legal suffix (as one phrase: its words scattered over a page prove nothing). A site whose own address IS the whole name
+// (mosaicevents.ca for Mosaic Events) is the company's once one of its pages has been read. One shared word never is enough.
+export function siteNamesCompany(company: string, domain: string, text: string): boolean {
+  if (containsPhrase(text, company)) return true
+  const words = fold(company).replace(/\([^)]*\)?/g, ' ').replace(/&/g, ' and ').match(/[a-z0-9]+/g) ?? []
+  while (words.length > 1 && LEGAL_FORM.includes(words.at(-1)!)) words.pop()
+  if (!words.length) return false
+  const core = words.join(' ')
+  if (core !== fold(company) && words.join('').length >= 4 && containsPhrase(text, core)) return true
+  const labels = domain.toLowerCase().replace(/^www\./, '').split('.')
+  const label = (labels.length >= 3 && labels.at(-1)!.length === 2 && labels.at(-2)!.length <= 3 ? labels.at(-3) : labels.at(-2)) ?? ''
+  const compact = label.replace(/[^a-z0-9]/g, '')
+  return compact.length >= 6 && [words.join(''), words[0] === 'the' ? words.slice(1).join('') : 'the' + words.join('')].includes(compact)
+}
+
 export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: ReadonlyMap<string, SeenPage>): Enriched {
   const personPage = candidate.person_source_url ? seen.get(candidate.person_source_url)?.text : null
   const proposedDomain = candidate.domain
   const domain = lead.domain ?? (proposedDomain && [...seen.values()].some(page =>
-    host(page.url) === proposedDomain && page.text && (containsPhrase(page.text, lead.company) || verifiedCompanyNames(lead.company,proposedDomain,seen).length>1)) ? proposedDomain : null)
+    host(page.url) === proposedDomain && page.text && (siteNamesCompany(lead.company, proposedDomain, page.text) || verifiedCompanyNames(lead.company,proposedDomain,seen).length>1)) ? proposedDomain : null)
   candidate = { ...candidate, domain }
   const ownPage = (url: string | null) => !!domain && !!url && host(url) === domain
   const person = candidate.person
