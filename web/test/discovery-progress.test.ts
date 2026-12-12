@@ -108,3 +108,15 @@ test('a researched company with a real source but a weak proof sentence is kept 
   const s=seed();show(s.db,s.job,out);assert.equal(s.db.prepare('SELECT count(*) FROM leads').pluck().get(),0);s.db.close()}
  db.close()
 })
+// What a finished search holds for the person's review: unconfirmed leads they could confirm by reading the source. A company
+// the research ruled out (a competitor, out of area, not a fit) or one with no readable source at all is not one of those.
+test('a finished search never puts a ruled-out company or one with no readable source in the review list',()=>{
+ const reviewable=(runner as unknown as Record<string,Function>).reviewableDiscovery
+ assert.equal(typeof reviewable,'function')
+ const {lead}=seed();const weak={...lead,signal_seen:false}
+ const r=(reason:string)=>({reason,pages_read:1,team_pages_read:0,linkedin_match:false})
+ assert.equal(reviewable({...weak,contact_research:r('buyer_evidence_not_verified')}),true)
+ assert.equal(reviewable(weak),true,'a lead from a search without research is reviewed as before')
+ for(const reason of ['competitor_excluded','outside_service_area','buyer_fit_not_established','no_readable_source'])assert.equal(reviewable({...weak,proof:'unseen',contact_research:r(reason)}),false,reason)
+ assert.equal(reviewable({...weak,buyer_excluded:'competitor'}),false)
+})

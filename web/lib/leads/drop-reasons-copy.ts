@@ -16,6 +16,7 @@ const PHRASES: Record<string, [string, string]> = {
   claim_unclear: ['page did not clearly support the claim', 'pages did not clearly support the claim'],
   page_unreachable: ['page could not be loaded', 'pages could not be loaded'],
   page_not_found: ['page was gone', 'pages were gone'],
+  ruled_out_by_research: ['was ruled out by research (a competitor, out of area, not a fit, or no readable source)', 'were ruled out by research (competitors, out of area, not a fit, or no readable source)'],
   source_cap: ['quote was over the 3-per-page cap', 'quotes were over the 3-per-page cap'],
   url_refused: ['address was unsafe or unsupported', 'addresses were unsafe or unsupported'],
   duplicate: ['company was a duplicate', 'companies were duplicates'],

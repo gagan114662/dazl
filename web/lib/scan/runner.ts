@@ -1537,6 +1537,9 @@ const publicBuyerPersonLabel = (url:string|null|undefined):string => /^https?:\/
 const buyerPersonLabel = (l:CheckedLead):string => !l.title&&!!l.email&&!!l.email_source_url&&l.person_source_url===l.email_source_url ? 'contact found, role not confirmed' : publicBuyerPersonLabel(l.person_source_url)
 
 const RULED_OUT=new Set(['competitor_excluded','outside_service_area','buyer_fit_not_established'])
+// What goes to the person's review when a search finishes: an unconfirmed lead they could confirm by reading the source. A
+// company the research ruled out, or one for which nothing readable was found, is dropped and counted, never listed.
+export const reviewableDiscovery=(l:CheckedLead):boolean=>!l.buyer_excluded&&!(l.contact_research&&(RULED_OUT.has(l.contact_research.reason)||l.contact_research.reason==='no_readable_source'))
 export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lead: CheckedLead): void {
   db.transaction(() => {
     const owned = db.prepare("SELECT 1 FROM scan_jobs WHERE id=? AND user_id=? AND status='running' AND attempts=?").get(job.id,job.user_id,job.attempts)
@@ -1773,14 +1776,14 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // "Job not found"). A proof page that is gone (lib/discover/check.ts 'gone') proves nothing and cannot be reviewed either: such a
   // lead is dropped and counted, never listed. Every other unconfirmed lead still goes to the person's review.
   const gone = checked.filter(l => l.proof === 'gone'), live = checked.filter(l => l.proof !== 'gone')
-  const shown = live.filter(isShown), unconfirmed = live.filter(l => !isShown(l))
+  const shown = live.filter(isShown), unconfirmed = live.filter(l => !isShown(l) && reviewableDiscovery(l)), ruledOut = live.filter(l => !isShown(l) && !reviewableDiscovery(l))
   const out: VerifyOutcome = {
     leads: shown.map(l => discoveredLead(l, now)),
     // GetFoolish/dazl-qa#15: a lead whose proof contradicts a condition the request states is held under its own reason.
     review: unconfirmed.map(l => ({ ...discoveredLead(l, now), review_reason: l.contradicted_conditions?.length ? CONDITION_CONTRADICTED : 'source_review_required',
       ...(l.proof_check ? { timing_note: l.proof_check === 'spend_cap' ? 'Proof not checked (spend cap).' : 'Proof could not be checked.' } : {}),
     })),
-    dropped: gone.length ? { page_not_found: gone.length } : {},   // the Leads page's words for it: "page no longer exists"
+    dropped: { ...(gone.length ? { page_not_found: gone.length } : {}), ...(ruledOut.length ? { ruled_out_by_research: ruledOut.length } : {}) },   // the Leads page's words for it: "page no longer exists"
   }
   // #1579: the lane's own account goes into the saved run report, so a search that returns nothing says why (which budget it ran
   // with, how it stopped, and the engine's one-sentence note) instead of only "0 candidates".
