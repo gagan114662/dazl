@@ -69,3 +69,22 @@ test('an organisation filed under one of its people is that organisation, once',
   assert.ok(sameOrganisation('Nadia Maharaj, Royal LePage Real Estate Services Ltd., Brokerage', 'Royal LePage Real Estate Services Ltd., Brokerage'))
   for (const kept of ['Milton, Ontario (Town of Milton)', 'Smith, Jones & Partners', 'Jane Weatherhead & Associates (RE/MAX Aboutowne Realty Corp., Brokerage)', 'Dana Ruiz, Inc.']) assert.equal(organisationName(kept), kept)
 })
+
+test('a company kept on its first proof still gets the LinkedIn search for its named person', async () => {
+  const home = 'https://buyer.example/team', said = 'Buyer Offices operates an Oakville office for forty staff.'
+  const body = 'Buyer Offices. Dana Ruiz, Office Manager. ' + said
+  const first = { company: 'Buyer Offices', domain: null, person: null, title: null, email: null, signal: said, why: said, evidence_url: home, proof: 'listed', confidence: 'medium' } as CheckedLead
+  const weak = { company: 'Buyer Offices', domain: 'buyer.example', person: 'Dana Ruiz', title: 'Office Manager', person_source_url: home, email: null, email_source_url: null, evidence_url: home, evidence_quote: 'A sentence the page does not print.', signal: 'A sentence the page does not print.', why: said, competitive_relation: 'end_buyer', status: 'complete' }
+  const profile = { url: 'https://www.linkedin.com/in/dana-ruiz', title: 'Dana Ruiz - Office Manager - Buyer Offices | LinkedIn', text: null, page_age: null }
+  const run = (results: unknown[]) => { const asked: string[][] = []; return researchBuyer(first, { location: 'Oakville', offer: 'Office bakery catering', roles: ['Office Manager'] }, {
+    search: async q => { asked.push(q); return results as never }, mx: async () => true, publish: () => {}, withdraw: () => {}, ask: async () => ({ action: 'finish', record: weak }),
+    read: async u => u === home ? { url: home, title: 'Buyer Offices team', page_age: null, text: body } : null,
+  }).then(lead => ({ lead, asked })) }
+  const found = await run([profile])
+  assert.ok(found.asked.some(q => q.some(s => /linkedin/i.test(s) && s.includes('Dana Ruiz'))), 'the profile search ran')
+  assert.equal(found.lead.proof, 'confirmed'); assert.equal(found.lead.person, 'Dana Ruiz'); assert.equal(found.lead.linkedin_url, profile.url)
+  assert.equal(found.lead.contact_research?.reason, 'linkedin_only_no_verified_work_email')
+  // a profile at another employer is not hers at this company
+  const wrong = await run([{ ...profile, title: 'Dana Ruiz - Office Manager - Other Company | LinkedIn' }])
+  assert.equal(wrong.lead.linkedin_url ?? null, null)
+})

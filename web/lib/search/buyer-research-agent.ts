@@ -78,7 +78,10 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   // company. Only a result that names the person, their role and this employer is accepted, by the same check as any other.
   const routeRecord=checked.person?(bestRecord&&bestRecord.person===checked.person?bestRecord:personRecord&&personRecord.person===checked.person?personRecord:bestRecord):personRecord
   const named=checked.person??(typeof routeRecord?.person==='string'&&routeRecord.person.trim()?routeRecord.person.trim():null)
-  if(!routeSearched&&routeRecord&&named&&checked.proof==='confirmed'&&isShown(checked)&&!checked.buyer_excluded&&!checked.email&&!checked.linkedin_url){
+  // A company kept on the proof it was first shown with (below) gets the same search: its person is no less real because the
+  // research's own proof sentence failed.
+  const onEarlyProof=!!early&&(reason==='buyer_evidence_not_verified'||reason==='no_readable_source')&&!(checked.proof==='confirmed'&&isShown(checked))&&!checked.buyer_excluded&&checked.company===early.company
+  if(!routeSearched&&routeRecord&&named&&((checked.proof==='confirmed'&&isShown(checked))||onEarlyProof)&&!checked.buyer_excluded&&!checked.email&&!checked.linkedin_url){
    routeSearched=true
    try{
     // The company as written, and without its legal form: a profile seldom carries "Inc., Brokerage".
@@ -88,6 +91,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     // A person the pages did not verify is re-checked against the profile results alone: the same check decides, nothing is assumed.
     const again=await verifyBuyerEvidence(lead,[...pages.values()],routeRecord,undefined,{narrowQuote:true})
     if(again.proof==='confirmed'&&isShown(again)&&again.person&&(!checked.person||again.person===checked.person)&&again.linkedin_url&&!again.buyer_excluded){checked={...again,why:checked.why};reason='linkedin_only_no_verified_work_email'}
+    // On the early proof only the verified person and their profile are taken; the proof stays the one already shown.
+    else if(onEarlyProof&&again.person&&(!checked.person||again.person===checked.person)&&again.linkedin_url&&!again.buyer_excluded)checked={...checked,person:again.person,title:again.title,person_source_url:again.person_source_url,linkedin_url:again.linkedin_url}
    }catch{/* the search source was unavailable: the lead stands as it was */}
   }
   // The company was shown early on a proof sentence that passed the check. Research that ends only without a proof sentence of
