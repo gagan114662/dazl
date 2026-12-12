@@ -41,6 +41,14 @@ export function welcomeCards(read: WelcomeRead): WelcomeCard[] {
   return cards.filter(c => c.required || c.id === 'sizes' || c.options.length > 0)
 }
 
+/** The cards whose answers the first search is made of. Once the last of them is confirmed the search can start, and any card
+ *  after it (what shows they need you now) is answered while the search is already running. -1: no card left to answer meanwhile. */
+const SEARCH_CARDS: CardId[] = ['who', 'where', 'industries', 'sizes']
+export function searchStartsAfter(cards: WelcomeCard[]): number {
+  const last = cards.reduce((at, c, i) => SEARCH_CARDS.includes(c.id) ? i : at, -1)
+  return last >= 0 && last + 1 < cards.length ? last : -1
+}
+
 export const startingPicks = (cards: WelcomeCard[]): Picks => {
   const picks: Picks = { who: [], where: [], industries: [], sizes: [], signals: [] }
   for (const c of cards) picks[c.id] = [...c.ticked]

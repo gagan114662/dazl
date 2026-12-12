@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { firstName, readFailure, startingPicks, welcomeBuyer, welcomeCards, welcomeQuery, welcomeRead, WELCOME_SKIPPED_KEY, type CardId, type Picks, type WelcomeCard, type WelcomeRead } from '@/lib/welcome'
+import { firstName, readFailure, searchStartsAfter, startingPicks, welcomeBuyer, welcomeCards, welcomeQuery, welcomeRead, WELCOME_SKIPPED_KEY, type CardId, type Picks, type WelcomeCard, type WelcomeRead } from '@/lib/welcome'
 import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
 import TrialRefusalNotice from '../trial-refusal-notice'
@@ -28,6 +28,9 @@ export default function WelcomeClient() {
   const [error, setError] = useState('')
   const [seconds, setSeconds] = useState(0)
   const [busy, setBusy] = useState(false)
+  // the first search, once started ahead of the last card
+  const [early, setEarly] = useState<Promise<{ job: string } | { refused: StartRefusal } | { failed: string }> | null>(null)
+  const searching = early !== null
   // A first search the free allowance refuses (for one, an account that has not linked Google yet) shows the same notice,
   // with the same control, as the search field does. The answers are already saved by then.
   const [refused, setRefused] = useState<StartRefusal | null>(null)
@@ -77,28 +80,48 @@ export default function WelcomeClient() {
     if (!picks[card.id].includes(typed)) setPicks(p => ({ ...p, [card.id]: [...p[card.id], typed] }))
     setOwn('')
   }
+  type Began = { job: string } | { refused: StartRefusal } | { failed: string }
+  const saveAnswers = (r: WelcomeRead, p: Picks, query: string) => {
+    const website = r.source || site.trim()
+    return fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sells, ...(website ? { website } : {}), buyer: welcomeBuyer({ ...r, summary: r.summary || query }, p) }) })
+  }
+  // Saves the answers so far and starts the first search. It touches no screen state: the caller decides what to show.
+  async function startSearch(r: WelcomeRead, p: Picks, query: string): Promise<Began> {
+    try {
+      const save = await saveAnswers(r, p, query)
+      if (!save.ok) return { failed: save.status === 403 ? 'You need permission to edit this business profile.' : 'Could not save your answers. Try again.' }
+      window.dispatchEvent(new Event('profile-updated'))
+      const res = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: sells, query }) })
+      const j = await res.json().catch(() => ({}))
+      if (res.ok && typeof j.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) return { job: j.job_id }
+      return { refused: startRefusal(res.status, j, billing) }
+    } catch { return { failed: 'Could not reach the server. Check your connection and try again.' } }
+  }
   async function finish() {
     const query = welcomeQuery(picks)
     if (busy || !read || !query) return
     setBusy(true); setError(''); setRefused(null); setSeconds(0); setStep('starting')
     try {
-      const website = read.source || site.trim()
-      const save = await fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sells, ...(website ? { website } : {}), buyer: welcomeBuyer({ ...read, summary: read.summary || query }, picks) }) })
-      if (!save.ok) { setError(save.status === 403 ? 'You need permission to edit this business profile.' : 'Could not save your answers. Try again.'); setStep('cards'); return }
-      window.dispatchEvent(new Event('profile-updated'))
-      const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: sells, query }) })
-      const j = await r.json().catch(() => ({}))
-      if (r.ok && typeof j.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { go(`/app/leads?job_id=${j.job_id}`); return }
-      // Your answers are saved; only the search did not start. Say why, and where it can be started from.
-      const why = startRefusal(r.status, j, billing)
-      setRefused(why); setError(why.notice === 'text' ? why.text + ' Your answers are saved.' : ''); setStep('cards')
-    } catch { setError('Could not reach the server. Check your connection and try again.'); setStep('cards') } finally { setBusy(false) }
+      // The search may already be running (it starts once the answers it is made of are confirmed): then only the last
+      // answers are saved. One that did not start then is tried again now, and says why if it still cannot.
+      let began = early ? await early : null
+      if (began && 'job' in began) { await saveAnswers(read, picks, query).catch(() => null); window.dispatchEvent(new Event('profile-updated')) }
+      else { setEarly(null); began = await startSearch(read, picks, query) }
+      if ('job' in began) { go(`/app/leads?job_id=${began.job}`); return }
+      if ('failed' in began) { setError(began.failed); setStep('cards'); return }
+      // Your answers are saved; only the search did not start. Say why.
+      setRefused(began.refused); setError(began.refused.notice === 'text' ? began.refused.text + ' Your answers are saved.' : ''); setStep('cards')
+    } finally { setBusy(false) }
   }
   function next() {
     if (!card) return
     if (card.required && picks[card.id].length === 0) { setError('Add at least one.'); return }
     setError(''); setOwn('')
-    if (at + 1 < cards.length) setAt(at + 1); else void finish()
+    if (at + 1 >= cards.length) { void finish(); return }
+    // the answers the search is made of are in: start it now, and ask what is left while it runs
+    const query = welcomeQuery(picks)
+    if (read && query && !early && at === searchStartsAfter(cards)) setEarly(startSearch(read, picks, query))
+    setAt(at + 1)
   }
   function skip() { try { sessionStorage.setItem(WELCOME_SKIPPED_KEY, '1') } catch { /* asked again next visit */ } go('/app/settings#account') }
 
@@ -151,6 +174,7 @@ export default function WelcomeClient() {
           <span className="flex gap-1.5 mt-3 shrink-0" aria-label={`Question ${at + 1} of ${cards.length}`}>{cards.map((c, i) => <span key={c.id} aria-hidden className={`w-2 h-2 rounded-full ${i === at ? 'bg-[var(--ink)]' : 'border border-[var(--line-2)]'}`} />)}</span>
         </div>
         {card.note && <p className="text-sm text-[var(--ink-2)] mb-4">{card.note}</p>}
+        {searching && at > searchStartsAfter(cards) && <p className="text-sm text-[var(--ink-2)] mb-4" data-testid="welcome-searching">dazl is already searching while you answer this.</p>}
         <ul className="mt-4 space-y-2">
           {card.options.map(option => {
             const on = chosen.includes(option)
@@ -170,7 +194,7 @@ export default function WelcomeClient() {
       {primary && <div className="mt-8 flex items-center justify-end gap-5">
         {step === 'site' && <button type="button" className="mr-auto text-sm text-[var(--ink-2)] underline underline-offset-4" onClick={skip} data-testid="welcome-skip">Skip for now</button>}
         {step === 'company' && <button type="button" className="text-sm text-[var(--ink-2)]" onClick={() => setEditing(v => !v)}>{editing ? 'Done editing' : 'Edit'}</button>}
-        {step === 'cards' && <button type="button" className="text-sm text-[var(--ink-2)]" onClick={() => { setError(''); setOwn(''); if (at > 0) setAt(at - 1); else setStep('company') }}>Back</button>}
+        {step === 'cards' && !(searching && at === searchStartsAfter(cards) + 1) && <button type="button" className="text-sm text-[var(--ink-2)]" onClick={() => { setError(''); setOwn(''); if (at > 0) setAt(at - 1); else setStep('company') }}>Back</button>}
         <button className="btn-primary" type={primary.submit ? 'submit' : 'button'} form={primary.submit ? 'welcome-form' : undefined} onClick={primary.onClick} data-testid="welcome-next">{primary.label}</button>
       </div>}
     </div>

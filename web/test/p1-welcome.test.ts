@@ -47,7 +47,8 @@ test('the greeting uses the account\'s own first name or none; a failed read say
 test('the page: one field first, one card at a time, saves the profile then starts the search; Home sends a new account there', () => {
   const page = code('app/app/welcome/welcome-client.tsx')
   assert.match(page, /fetch\('\/api\/scan\/icp-from-url', \{ method: 'POST'/)
-  assert.match(page, /fetch\('\/api\/settings\/profile', \{ method: 'POST'[^\n]*buyer: welcomeBuyer\(\{ \.\.\.read, summary: read\.summary \|\| query \}, picks\)/)
+  assert.match(page, /fetch\('\/api\/settings\/profile', \{ method: 'POST'[^\n]*buyer: welcomeBuyer\(\{ \.\.\.r, summary: r\.summary \|\| query \}, p\)/)
+  assert.match(page, /const save = await saveAnswers\(r, p, query\)\n\s+if \(!save\.ok\) return \{ failed:/, 'a search is never started on answers that were not saved')
   assert.match(page, /fetch\('\/api\/scan', \{ method: 'POST'[^\n]*JSON\.stringify\(\{ offer: sells, query \}\)/)
   assert.ok(page.indexOf("'/api/settings/profile'") < page.indexOf("fetch('/api/scan', {"), 'the profile is saved before the search starts')
   assert.equal((page.match(/className="btn-primary/g) ?? []).length, 1, 'one primary button, whatever the step')
@@ -57,4 +58,19 @@ test('the page: one field first, one card at a time, saves the profile then star
   const box = code('app/app/leads/app-search-start.tsx')
   assert.match(box, /if \(needsOffer && !skippedWelcome\(\)\) open\(WELCOME_HREF\)/)
   assert.match(code('app/api/auth/email/route.ts'), /\{ \.\.\.status, name: await accountName\(db, user\.actorId\) \}/)
+})
+
+test('the first search starts once the answers it is made of are confirmed; what is left is asked while it runs', async () => {
+  const { searchStartsAfter, welcomeCards } = await import('../lib/welcome.ts')
+  const read = { sells: 'Bread', summary: '', who: ['office managers'], industries: ['property management'], sizes: [], where: ['Oakville'], signals: ['opening a new office'], exclude: [], source: '' }
+  const cards = welcomeCards(read)
+  assert.deepEqual(cards.map(c => c.id), ['who', 'where', 'industries', 'sizes', 'signals'])
+  assert.equal(searchStartsAfter(cards), 3, 'after the size card, with the signals card still to answer')
+  // nothing left to answer meanwhile: the search starts from the last card's own button, as before
+  assert.equal(searchStartsAfter(welcomeCards({ ...read, signals: [] })), -1)
+  const page = (await import('node:fs')).readFileSync(new URL('../app/app/welcome/welcome-client.tsx', import.meta.url), 'utf8')
+  assert.match(page, /!early && at === searchStartsAfter\(cards\)\) setEarly\(startSearch\(read, picks, query\)\)/)
+  // an answer the running search was made of cannot be changed behind its back
+  assert.match(page, /!\(searching && at === searchStartsAfter\(cards\) \+ 1\) && <button[^\n]*>Back<\/button>/)
+  assert.match(page, /data-testid="welcome-searching">dazl is already searching while you answer this\.</)
 })

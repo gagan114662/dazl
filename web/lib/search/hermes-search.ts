@@ -62,6 +62,8 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
 const RESEARCH_PARALLEL = 3
 const SOURCE_RETRIES = 8, SOURCE_RETRY_MS = 20000
 const BATCH_RETRIES = 2, BATCH_BACKOFF_MS = 2000
+// This many companies in a row breaking, with none researched, is the search itself failing, not one bad company.
+const RESEARCH_BROKE_STOP=5
 const RESEARCH_LOOKAHEAD = 6
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
@@ -304,6 +306,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
     const checked:CheckedLead[]=[]
     const active=new Set<Promise<void>>();let agentFailure:unknown=null,fitChecks=0
+    // One company whose research breaks (a page or an answer that never came) is skipped and the search goes on with the
+    // others. The whole search stops only when it was stopped, reached its spending limit, or every company so far broke.
+    let researchBroke=0,researchDone=0
+    const stopsSearch=(error:unknown)=>!!deps.signal?.aborted||!!progressFailure||error instanceof SpendRefused
     // One search run asks each distinct question once: company agents share answers instead of repeating each other.
     const asked=new Map<string,Promise<HermesSearchResult[]>>()
     const searchOnce=async(queries:string[]):Promise<HermesSearchResponse>=>{
@@ -372,10 +378,13 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
         publish:publishOnce,progress:pulse,signal:deps.signal,
         note:event=>console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,...event})),
-      }).then(lead=>{void live.done(found,lead.proof==='confirmed'&&isShown(lead));if(merged.has(lead.company))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),turns:lead.contact_research?.turns??null,pages_read:lead.contact_research?.pages_read??null,team_pages_read:lead.contact_research?.team_pages_read??null,person:!!lead.person,titled:!!lead.title}))}).catch(error=>{
+      }).then(lead=>{researchDone++;void live.done(found,lead.proof==='confirmed'&&isShown(lead));if(merged.has(lead.company))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),turns:lead.contact_research?.turns??null,pages_read:lead.contact_research?.pages_read??null,team_pages_read:lead.contact_research?.team_pages_read??null,person:!!lead.person,titled:!!lead.title}))}).catch(error=>{
         void live.done(found,false)
         if(error instanceof CompletionRejected){console.warn(JSON.stringify({type:'buyer_research_unavailable',job_id:deps.jobId,company:found,status:error.status}));return}
-        agentFailure??=error
+        if(stopsSearch(error)){agentFailure??=error;return}
+        researchBroke++
+        console.warn(JSON.stringify({type:'buyer_research_failed',job_id:deps.jobId,error:(error instanceof Error?`${error.name}: ${error.message}`:'unknown').slice(0,160),broke:researchBroke,done:researchDone}))
+        if(researchBroke>=RESEARCH_BROKE_STOP&&!researchDone)agentFailure??=error
       }).finally(()=>{active.delete(task)})
       active.add(task)
     }
@@ -442,7 +451,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     }
     } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning}
     if(agentFailure)throw agentFailure
-    if(requestFailure)throw requestFailure
+    // Public requests are one source beside company research: when they break and company research has leads, the search keeps those.
+    let requestsBroke=false
+    if(requestFailure){if(stopsSearch(requestFailure)||!checked.some(l=>l.proof==='confirmed'&&isShown(l)))throw requestFailure;requestsBroke=true;console.warn(JSON.stringify({type:'buyer_request_boards_failed',job_id:deps.jobId,error:(requestFailure instanceof Error?`${requestFailure.name}: ${requestFailure.message}`:'unknown').slice(0,160)}))}
     checked.unshift(...requestLeads)
     await pulse();deps.signal?.throwIfAborted()
     if(sourceFailure&&!byUrl.size)throw sourceFailure
@@ -461,7 +472,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       kept.push(l)
     }
     const out=all.filter(l=>kept.includes(l))
-    return {...result(out,'end_turn',out.length?'Buyer research and source verification completed':'No supported buyers found',[...byUrl.keys()]),enriched:out.filter(l=>l.proof_read_by!==null).length}
+    return {...result(out,'end_turn',out.length?'Buyer research and source verification completed':'No supported buyers found',[...byUrl.keys()]),enriched:out.filter(l=>l.proof_read_by!==null).length,...(researchBroke||requestsBroke?{cut_short:['companies_unchecked' as const]}:{})}
 
   } catch (error) {
     return result([], 'error', error instanceof Error ? error.message : 'buyer_search_failed', [], error instanceof Error ? error : new Error('buyer_search_failed'))

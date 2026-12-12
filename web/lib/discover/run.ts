@@ -30,7 +30,7 @@ export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: numb
 //   people_pass_partial_room: the money left paid for looking up only some of the leads the pass was going to take.
 //   engine_*: a run answered by the lead engine (lib/lead-engine/run.ts). engine_incomplete / engine_stopped: the engine's search
 //     ended that way on its own account. engine_deadline / engine_spend_limit: this app stopped it, out of time or at what it may spend.
-export const CUT_SHORT = ['second_pass_no_room', 'second_pass_refused', 'second_pass_max_tokens', 'second_pass_pause_turn', 'second_pass_refusal', 'second_pass_unknown', 'search_cap_short', 'people_pass_no_room', 'people_pass_partial_room', 'people_pass_refused', 'engine_incomplete', 'engine_stopped', 'engine_deadline', 'engine_spend_limit'] as const
+export const CUT_SHORT = ['second_pass_no_room', 'second_pass_refused', 'second_pass_max_tokens', 'second_pass_pause_turn', 'second_pass_refusal', 'second_pass_unknown', 'search_cap_short', 'people_pass_no_room', 'people_pass_partial_room', 'people_pass_refused', 'engine_incomplete', 'engine_stopped', 'engine_deadline', 'engine_spend_limit', 'companies_unchecked'] as const
 export type CutShort = typeof CUT_SHORT[number]
 export interface DiscoveryDeps {
   apiKey: string
