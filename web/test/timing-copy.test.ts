@@ -56,8 +56,8 @@ test('headline: proof_backed never claims timing unconfirmed, and never claims n
   assert.doesNotMatch(h, /verified/i)
   assert.doesNotMatch(h, /timing (is |are )?unconfirmed/i)
   assert.match(h, /Current need is unconfirmed\./)
-  assert.match(h, /historical, not a currentness verdict/)
-  assert.ok(savedGradeWhy({ why: null, fit: null, intent: null, action: null }, pb).startsWith('This lead has no saved grade. ' + timingHeadline(pb)))
+  assert.match(h, /Earlier ratings are not proof of a current need/)
+  assert.ok(savedGradeWhy({ why: null, fit: null, intent: null, action: null }, pb).startsWith('This lead has not been rated. ' + timingHeadline(pb)))
 })
 
 test('headline: unconfirmed states name the gap; need stays unconfirmed', () => {
@@ -69,7 +69,7 @@ test('headline: unconfirmed states name the gap; need stays unconfirmed', () => 
   assert.doesNotMatch(u, /proof-backed/i)
   assert.match(savedGradeWhy({ why: 'x' }, { timing: 'unconfirmed', reason: 'no_proof' }), /^Event timing and current need are unconfirmed\./)
   // Legacy callers (no timing arg) keep the original wording.
-  assert.equal(savedGradeWhy({ why: 'x' }), 'Event timing and current need are unconfirmed. Saved grades are historical, not a currentness verdict.')
+  assert.equal(savedGradeWhy({ why: 'x' }), 'Event timing and current need are unconfirmed. Earlier ratings are not proof of a current need.')
 })
 
 test('date copy: proof-backed drops "claimed/association unconfirmed", keeps need unconfirmed', () => {
