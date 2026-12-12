@@ -285,6 +285,13 @@ export const STILL_RESEARCHING = 'Still researching this company'
 export const STILL_RESEARCHING_LINE = 'Still researching - no contact looked for yet'
 export const stillResearching = (rows: ReadonlyArray<{ connector?: string | null; kind?: string | null; value?: string | null }> | null | undefined): boolean =>
   !!rows?.some(r => r.connector === 'discover' && r.kind === 'contact_research' && r.value === STILL_RESEARCHING)
+// Owner decision 2026-12-12: a named person whose only address is a worked-out one is its own category, "Ready, likely email (not
+// verified)". It is never one of the verified ready states above: the lead's state stays no_contact, every count of verified
+// ready leads is unchanged, and this says only that a person may choose to draft to the likely address themselves.
+export const LIKELY_READY_LABEL = 'Ready, likely email (not verified)'
+export function discoverLikelyReady(lead: DiscoverStateLead): boolean {
+  return discoverState(lead) === 'no_contact' && !!discoverLikelyEmail(lead as Parameters<typeof discoverLikelyEmail>[0])
+}
 // The words for one lead's state, the same on every page that labels a lead.
 export const DISCOVER_STATE_LABEL: Record<DiscoverState, string> = { rejected: 'Rejected', review: 'Needs your review', research: 'Research only - checking the source cannot make it ready',
   ready_email: 'Ready - approve it to draft an email', ready_linkedin: 'Ready - message them on LinkedIn', ready_request: 'Ready - reply to their request', no_contact: 'No contact found yet' }

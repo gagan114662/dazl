@@ -63,7 +63,8 @@ export async function POST(req: NextRequest) {
         businessName = (await db.get<{ name: string | null }>('SELECT name FROM users WHERE id = ?', [user.actorId]))?.name ?? ''
       }
     }
-    const id = createDraft(getScanDb(), user.tenantId, body.lead_id, businessName, { manual: true })
+    // likely: the person pressed "Draft to likely email" on the lead. Only that button sends it; Approve never does.
+    const id = createDraft(getScanDb(), user.tenantId, body.lead_id, businessName, { manual: true, likely: body.likely === true })
     // Drafts are template-only here: an LLM rewrite bills the tenant's provider key,
     // so it happens only via an explicit click on POST /api/outreach/polish.
     return NextResponse.json({ id }, { status: 201 })
