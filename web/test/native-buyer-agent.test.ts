@@ -112,13 +112,13 @@ test('every search first asks where these buyers post, then reads those places a
  }finally{globalThis.fetch=real}
 })
 test('company research does not wait for the request boards: a slow board never delays the first company lead',async()=>{
- const real=globalThis.fetch;const kinds:string[]=[];const saved:string[]=[];let venuePrompt=''
+ const real=globalThis.fetch;const searched:string[]=[];const kinds:string[]=[];const saved:string[]=[];let venuePrompt=''
  const tender='https://tenders.fixture.test/open/oakville',quote='The school board invites quotations for daily bread and pastry supply to its cafeterias for the 2027 school year.'
  const doc={url:'https://buyer0.fixture.test/team',title:'Buyer 0 Offices',snippet:'Buyer 0 Offices operates an Oakville office for forty staff.'}
  globalThis.fetch=async(input,init)=>{
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
   const b=JSON.parse(String(init?.body))
-  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,q.includes('tenders')?[]:[doc]])))
+  if(u.hostname==='search.fixture.test'){for(const q of b.queries as string[])searched.push(q.includes('tenders')?'board':'company');return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,q.includes('tenders')?[]:[doc]])))}
   kinds.push(b.response_kind)
   if(b.response_kind==='buyer_plan'){venuePrompt=b.prompt;}
   if(b.response_kind==='buyer_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville'],buyer_kind:'organisations',request_queries:[],venues:[{name:'Tenders',domain:'tenders.fixture.test',kind:'tender portal',search_query:'tenders.fixture.test bread supply Oakville',listing_url:tender}]})})
@@ -132,6 +132,7 @@ test('company research does not wait for the request boards: a slow board never 
   const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Wholesale bread'},{apiKey:'fixture',readPage:async url=>url===tender?(await Promise.race([companySaved,new Promise(r=>setTimeout(r,4000))]),{url,title:'Open tenders',page_age:null,text:'Open tenders\n'+quote}):url===doc.url?{url,title:doc.title,text:doc.title+'. Dana Ruiz, Office Manager. dana.ruiz@buyer0.fixture.test. '+doc.snippet,page_age:null}:null,onLeadVerified:l=>{saved.push(l.contact_research?.reason??'');if(l.contact_research?.reason==='verified_work_email')markSaved()}}))
   assert.equal(r.stop,'end_turn',r.note??'')
   assert.deepEqual(saved,['verified_work_email','public_request_post'],'the company lead is saved while the board is still being read')
+  assert.ok(searched.includes('board')&&searched[0]==='company','the company search is sent first; the boards are searched after it has answered, so the two never compete for the search sources: '+searched.join(','))
   assert.equal(r.leads.length,2);assert.equal(r.leads[0].contact_research?.reason,'public_request_post','requests still lead the result')
  }finally{globalThis.fetch=real}
 })
