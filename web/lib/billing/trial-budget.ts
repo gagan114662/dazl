@@ -418,10 +418,13 @@ const countsToday = (r: LedgerRow, day: number) => Number(r.day) === day
 // Only the attempt COUNT: its recorded spend still counts as money (reservationCost), so the $0.30 / $1 / $10 caps are unchanged. A stop that
 // kept any candidate, or whose candidate count was never recorded (null), keeps its place. Mirrored by lib/scan/trial.ts TRIAL_USED_SQL.
 const stoppedEmpty = (r: LedgerRow) => r.status === 'done' && r.error === TRIAL_BUDGET_REASON && r.candidates !== null && r.candidates !== undefined && Number(r.candidates) === 0
-export const releasedBeforeCost = (r: LedgerRow) => !isRead(r) && settled(r) && (stoppedEmpty(r) || (r.status === 'failed'
-  && (r.error === 'accounting_uncertain'
-    ? r.has_saved_leads === false || r.has_saved_leads === 0
-    : r.error !== 'cancelled' && Number(r.spend_reserved_usd ?? 0) === 0)))
+// Owner rule (2026-12-12): a search that FAILED is never charged. Once its run has settled it gives its place back and counts
+// nothing against the account's allowance (failedUncharged, used by ledger below), whether or not it had paid for work or saved
+// leads before it failed. A search the person stopped ('cancelled') is their own choice, not a failure: it keeps its place and
+// its cost. What was really spent still counts toward the day-wide ceiling, which protects dazl, not the person's allowance.
+// Repeated failures are bounded by RELEASED_ATTEMPTS_PER_DAY below. Mirrored by lib/scan/trial.ts TRIAL_USED_SQL.
+export const failedUncharged = (r: LedgerRow) => !isRead(r) && settled(r) && r.status === 'failed' && r.error !== 'cancelled'
+export const releasedBeforeCost = (r: LedgerRow) => !isRead(r) && settled(r) && (stoppedEmpty(r) || failedUncharged(r))
 // GetFoolish/dazl-qa#48: a search that was refused before it ran gives its place and its reserve back (releasedBeforeCost), so
 // nothing above ever stops it being started again. This is its own limit: once the account's last RELEASED_ATTEMPTS_PER_DAY
 // free searches admitted today were ALL given back at no cost, the next one is refused until the next platform day
@@ -445,7 +448,7 @@ export function ledger(rows: LedgerRow[], tenantId: string, day: number): { acco
     // website reads are money in the wallet, not scan attempts
     if (r.tenant_id === tenantId && !isRead(r) && !releasedBeforeCost(r)) attempts++
     const cost = reservationCost(r)
-    if (r.tenant_id === tenantId) account += cost
+    if (r.tenant_id === tenantId && !failedUncharged(r)) account += cost
     if (countsToday(r, day)) today += cost
   }
   return { account, today, attempts }
@@ -567,12 +570,12 @@ export async function trialAllowanceLeft(db: Db, tenantId: string, o: { now?: nu
   } catch { return null }
 }
 
-// The customer-facing outcome must only promise an attempt refund if the current trial attempt settled without saved leads.
+// The customer-facing outcome promises the free search back only once it is back: the search failed (not stopped by the person)
+// and its current attempt has settled (failedUncharged, as SQL).
 export async function interruptedTrialAttemptRestored(db: Db, tenantId: string, jobId: string): Promise<boolean> {
   const row = await db.get(`SELECT 1 FROM trial_reservations r JOIN scan_jobs j ON j.id = r.job_id AND j.user_id = r.tenant_id
     WHERE r.tenant_id = ? AND r.job_id = ? AND r.kind = 'scan'
-      AND j.status = 'failed' AND ((j.error = 'accounting_uncertain' AND ${SETTLED_SQL})
-        OR (j.error = 'provider_rejected' AND ${SETTLED_SQL} AND COALESCE(j.spend_reserved_usd, 0) = 0 AND COALESCE(j.spend_cap_reserved_usd, 0) = 0)) AND NOT ${HAS_SAVED_LEADS_SQL}`,
+      AND j.status = 'failed' AND COALESCE(j.error, '') <> 'cancelled' AND ${SETTLED_SQL}`,
     [tenantId, jobId]).catch(() => undefined)
   return row != null
 }

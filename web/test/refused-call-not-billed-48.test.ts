@@ -111,21 +111,21 @@ test('#48 control: a 500 answer stays uncertain and keeps the reserve', async ()
   const r = await runTrial([refusal(500, 'api_error', 'Internal server error')])
   assert.deepEqual(r.first.state, { status: 'failed', error: 'accounting_uncertain', attempts: 1, run: 0.75, cap: 0.75 })
   assert.deepEqual(r.first.calls, [{ status: 'reserved', reserve_usd: 0.75, actual_usd: null }])
-  assert.equal(r.first.allowance, 1.5)
+  assert.equal(r.first.allowance, 2.25) // owner rule 2026-12-12: a failed search is never charged to the account's allowance (test/failed-search-not-charged.test.ts); the job keeps its own reserve record
   assert.deepEqual(r.events.map(e => [e.code, e.provider_status, e.provider_error_type]), [['accounting_uncertain', 500, 'api_error']])
 })
 
 test('#48 control: a connection that drops after the request left stays uncertain', async () => {
   const r = await runTrial([() => { throw new Error('socket hang up') }])
   assert.deepEqual(r.first.state, { status: 'failed', error: 'accounting_uncertain', attempts: 1, run: 0.75, cap: 0.75 })
-  assert.equal(r.first.allowance, 1.5)
+  assert.equal(r.first.allowance, 2.25) // owner rule 2026-12-12: a failed search is never charged to the account's allowance (test/failed-search-not-charged.test.ts); the job keeps its own reserve record
   assert.deepEqual(r.events.map(e => [e.code, e.provider_status ?? null, e.provider_error_type ?? null]), [['accounting_uncertain', null, null]])
 })
 
 test('#48 control: a 400 from something that is not the provider (no envelope, no request id) stays uncertain', async () => {
   const r = await runTrial([() => new Response('<html>400 Bad Request</html>', { status: 400 })])
   assert.equal(r.first.state?.error, 'accounting_uncertain')
-  assert.equal(r.first.allowance, 1.5)
+  assert.equal(r.first.allowance, 2.25) // owner rule 2026-12-12: a failed search is never charged to the account's allowance (test/failed-search-not-charged.test.ts); the job keeps its own reserve record
 })
 
 test('#48 control: an error after the stream opened stays uncertain', async () => {

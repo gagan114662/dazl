@@ -239,12 +239,17 @@ const fail = async (db: Db, jobId: string, error: string, spent: number) => {
   await settle(db, jobId)
 }
 
-bothEngines('trial attempts: three admitted attempts per account that can cost money, paid failures and cancellations included', async ({ db }) => {
+bothEngines('trial attempts: three admitted attempts per account; a failed search gives its place back, a cancellation keeps it', async ({ db }) => {
   const a = await user(db, 'a'.repeat(32), 'a@gmail.com')
   for (let i = 0; i < 3; i++) await fail(db, await scan(db, a.id, reservation(await admit(db, a))), 'provider_error', 0.02)
-  // $0.06 of $1 spent: the attempts run out, not the money; on later days too
-  assert.deepEqual(await admit(db, a), { ok: false, reason: 'attempts_cap' })
-  assert.deepEqual(await admit(db, a, NOW + 40 * 86400), { ok: false, reason: 'attempts_cap' })
+  // owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts): three paid failures leave all three places; three in a row pause free searches for the day only
+  assert.deepEqual(await admit(db, a), { ok: false, reason: 'released_attempts_cap' })
+  assert.equal((await admit(db, a, NOW + 40 * 86400)).ok, true, 'on a later day the account runs again')
+  // three searches the person stopped are used ones, on later days too
+  const c = await user(db, 'c'.repeat(32), 'c@gmail.com')
+  for (let i = 0; i < 3; i++) await fail(db, await scan(db, c.id, reservation(await admit(db, c))), 'cancelled', 0.02)
+  assert.deepEqual(await admit(db, c), { ok: false, reason: 'attempts_cap' })
+  assert.deepEqual(await admit(db, c, NOW + 40 * 86400), { ok: false, reason: 'attempts_cap' })
   // what keeps a place: a cancellation that reserved nothing, a reservation that never got its scan, a running scan,
   // a failure whose attempt has not settled yet; what gives it back: a failure before any cost, once settled
   const b = await user(db, 'b'.repeat(32), 'b@gmail.com')
@@ -257,7 +262,7 @@ bothEngines('trial attempts: three admitted attempts per account that can cost m
   const again = await scan(db, b.id, reservation(await admit(db, b)))                          // the released place, used again
   assert.deepEqual(await admit(db, b), { ok: false, reason: 'attempts_cap' }, 'running: holds the third place')
   await fail(db, again, 'provider_error', 0.01)
-  assert.deepEqual(await admit(db, b), { ok: false, reason: 'attempts_cap' }, 'a paid failure keeps it')
+  assert.equal((await admit(db, b)).ok, true, 'a paid failure gives its place back: owner rule 2026-12-12 (test/failed-search-not-charged.test.ts)')
 })
 
 bothEngines('trial attempts: concurrent admissions on separate Postgres pools never pass three', async ({ db, kind, url, schema }) => {

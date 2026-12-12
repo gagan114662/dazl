@@ -43,7 +43,8 @@ test('(c) ledger: every other ending keeps its place (controls)', () => {
   assert.equal(one({ settled_at: null, settled_attempt: null }), 1, 'a stop whose run has not settled holds it')
   assert.equal(one({ settled_attempt: 0 }), 1, "an earlier attempt's settle does not release it")
   assert.equal(one({ status: 'running', settled_at: null, settled_attempt: null }), 1, 'running holds it')
-  assert.equal(one({ status: 'failed', error: 'budget_stopped', spend_reserved_usd: 0.12 }), 1, 'a paid failure still holds it (unchanged)')
+  assert.equal(one({ status: 'failed', error: 'budget_stopped', spend_reserved_usd: 0.12 }), 0, 'a failure gives its place back even after paid work: owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts)')
+  assert.equal(one({ status: 'failed', error: 'cancelled', spend_reserved_usd: 0.12 }), 1, 'a search the person stopped holds it')
   assert.equal(one({ status: 'done', error: null }), 1, 'a finished scan holds it')
 })
 bothEngines('(c) admission: three empty trial stops leave all three free scans, the first check and the counter agree, and the $1 total still binds', async ({ db }) => {
