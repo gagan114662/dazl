@@ -106,6 +106,15 @@ const completionRefusal=async(response:Response):Promise<string|null>=>{
 }
 const retryPause=()=>new Promise(resolve=>setTimeout(resolve,Number(process.env.HERMES_COMPLETION_BACKOFF_MS??'400')))
 
+// Which step each model request belonged to, so one search's requests and cost can be read per step in the log.
+export type StageUse=Record<string,{requests:number;usd:number;input_tokens:number;output_tokens:number}>
+const stageUse=new WeakMap<DiscoverUsage,StageUse>()
+export const stageUsage=(usage:DiscoverUsage):StageUse=>stageUse.get(usage)??{}
+export function addStageUse(usage:DiscoverUsage,stage:string,usd:number,input:number,output:number){
+  const all=stageUse.get(usage)??{};stageUse.set(usage,all)
+  const s=all[stage]??={requests:0,usd:0,input_tokens:0,output_tokens:0}
+  s.requests++;s.usd=Math.round((s.usd+usd)*1e4)/1e4;s.input_tokens+=input;s.output_tokens+=output
+}
 async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'='buyer_verification'): Promise<unknown> {
   if (Buffer.byteLength(prompt, 'utf8') > 32000) throw new Error('model_input_too_large')
   const url = endpoint()
@@ -154,6 +163,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     usage.cache_read_tokens += normalized?.cache_read_input_tokens ?? 0
     usage.cache_write_tokens += normalized?.cache_creation_input_tokens ?? 0
     usage.usd += cost ?? 0
+    addStageUse(usage,responseKind,cost??0,normalized?.input_tokens??0,normalized?.output_tokens??0)
     try { return jsonReply(data.response ?? data.text) } catch(error) {
       console.error(JSON.stringify({type:'buyer_response_format',stage:responseKind,stop_reason:data.stop_reason??null,response_chars:typeof (data.response??data.text)==='string'?(data.response??data.text).length:0}))
       throw error
@@ -434,7 +444,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     await pulse();deps.signal?.throwIfAborted()
     if(sourceFailure&&!byUrl.size)throw sourceFailure
     if(!successfulBatches)return result(requestLeads,'end_turn',byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found',[...byUrl.keys()])
-    console.info(JSON.stringify({type:'buyer_discovery_complete',job_id:deps.jobId,parsed:parsedCount,accepted:acceptedCount,source_urls:byUrl.size}))
+    console.info(JSON.stringify({type:'buyer_discovery_complete',job_id:deps.jobId,parsed:parsedCount,accepted:acceptedCount,source_urls:byUrl.size,requests:usage.requests,usd:Math.round(usage.usd*100)/100,by_stage:stageUsage(usage)}))
     // One organisation, one lead, also among those that end unconfirmed: a lead with a contact is kept over one without, a
     // confirmed one over an unconfirmed one, and an unconfirmed lead on a website that is another lead's own is dropped.
     const worth=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?2:0)+(hasContact(l)?1:0)

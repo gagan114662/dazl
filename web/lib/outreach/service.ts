@@ -189,8 +189,18 @@ export function saveSettings(db: Database.Database, tenantId: string, s: Setting
   const booking_url = cleanBookingUrl(s.booking_url)
   db.prepare('INSERT INTO outreach_settings (tenant_id, sender_name, postal_address, booking_url) VALUES (?, ?, ?, ?) ON CONFLICT(tenant_id) DO UPDATE SET sender_name = excluded.sender_name, postal_address = excluded.postal_address, booking_url = excluded.booking_url').run(tenantId, sender_name, postal_address, booking_url || null)
 }
-export const getSettings = (db: Database.Database, tenantId: string) =>
+// What the account typed on the Outreach settings form, exactly as stored (the form edits this).
+export const storedSettings = (db: Database.Database, tenantId: string) =>
   db.prepare('SELECT sender_name, postal_address, booking_url FROM outreach_settings WHERE tenant_id = ?').get(tenantId) as Settings | undefined
+// The identity a message is sent under: the saved settings, with the name taken from the business profile when the
+// account has one (the name the draft signs with), so the footer never carries a different name than the profile.
+export const getSettings = (db: Database.Database, tenantId: string): Settings | undefined => {
+  const s = storedSettings(db, tenantId)
+  if (!s) return s
+  let business = ''
+  try { business = ((db.prepare('SELECT business_name FROM users WHERE id = ?').get(tenantId) as { business_name?: string | null } | undefined)?.business_name ?? '').replace(ctl, ' ').trim() } catch { /* a store without the profile keeps the saved name */ }
+  return business && !/^dazl$/i.test(business) ? { ...s, sender_name: business.slice(0, 100) } : s
+}
 
 // ---------- drafts ----------
 const hash = (to: string, subject: string, body: string) => createHash('sha256').update(JSON.stringify([to, subject, body])).digest('hex')
@@ -640,7 +650,10 @@ export function resolveUncertain(db: Database.Database, tenantId: string, id: st
 }
 
 export function composeBody(body: string, s: Settings, unsubUrl: string): string {
-  return `${body.trim()}\n\n--\n${s.sender_name}\n${s.postal_address}\n\nIf you would rather not get emails like this, unsubscribe here: ${unsubUrl}\n`
+  // The name once (a draft that already signs with it is not signed twice), and the postal address only when one is saved.
+  const text = body.trim(), name = s.sender_name.trim(), address = (s.postal_address ?? '').trim()
+  const lines = [...(name && text.split('\n').pop()?.trim() !== name ? [name] : []), ...(address ? [address] : [])]
+  return `${text}\n\n${lines.length ? `--\n${lines.join('\n')}\n\n` : ''}If you would rather not get emails like this, unsubscribe here: ${unsubUrl}\n`
 }
 
 // What the send path appends after the saved words (same composeBody): name, mailing address, unsubscribe line.
