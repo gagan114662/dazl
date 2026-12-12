@@ -223,3 +223,19 @@ test('a request card leads with the person\'s own words, sorts ahead of companie
  assert.ok(card.discoverHeatRank(request)<card.discoverHeatRank(company),'an explicit request comes before a company nobody can be reached at')
  assert.match(card.discoverApprove(request).reason,/reply on the post/i);assert.doesNotMatch(card.discoverApprove(request).reason,/email/i)
 })
+// One request is often listed on several boards (a town's tender on its own portal and on two tender aggregators).
+test('the same request listed on several boards is one lead; a different request by the same organisation is another',()=>{
+ const same=(mod as unknown as {sameRequest:(a:object,b:object)=>boolean}).sameRequest
+ assert.equal(typeof same,'function')
+ const post=(o:object)=>({poster:null,quote:'',url:'https://x.example/',date:null,dateFrom:null,reply:'r',board:'x.example',...o})
+ const own=post({poster:'The Corporation of the Town of Milton',board:'milton.bidsandtenders.ca',url:'https://milton.bidsandtenders.ca/Tender/Detail/c898',quote:'The Corporation of the Town of Milton invites qualified contractors to submit a tender for grass cutting, landscaping, and grounds maintenance for Areas 1, 2, 7, 8, and 10. Service is required for road allowances.'})
+ const partner=post({poster:'Milton',board:'tenderpartner.ca',url:'https://tenderpartner.ca/tenders/ontario',quote:'RFT 26-109F - Grass Cutting, Landscaping and Grounds Maintenance Throughout Town of Milton (Areas 3 and 6)'})
+ const civic=post({poster:'Town of Milton',board:'civiciq.com',url:'https://civiciq.com/public-rfp/town-of-milton-grass-cutting-landscaping-and-grounds-maintenance-rft-26-109f-areas-3-and-6-2026',quote:'The Corporation of the Town of Milton invites qualified contractors to submit a tender for grass cutting, landscaping, and grounds maintenance for Areas 3 and 6. Service is required for road allowances.'})
+ assert.ok(same(partner,civic),'the same tender number, on two boards')
+ assert.equal(same(own,civic),false,'the same wording for other areas is another tender')
+ assert.equal(same(own,partner),false)
+ const copy=post({poster:'Town of Milton',board:'other.example',quote:'The Corporation of the Town of Milton invites qualified contractors to submit a tender for grass cutting, landscaping and grounds maintenance for Areas 3 and 6. Service is required for road allowances.'})
+ assert.ok(same(civic,copy),'the same words and the same numbers, without a tender number')
+ assert.equal(same(post({poster:'Town of Oakville',quote:'RFT 26-109F - Grass cutting'}),partner),false,'another organisation\'s tender with the same number')
+ assert.equal(same(post({poster:'Carolina B.',quote:'We are a family of four looking for someone to clean our house every two weeks.'}),post({poster:'Irene T.',quote:'We are a family of five looking for someone to clean our house every two weeks.'})),false)
+})

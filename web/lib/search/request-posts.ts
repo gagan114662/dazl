@@ -112,6 +112,34 @@ export function acceptRequestPosts(page:SeenPage,raw:unknown,today:Date=new Date
  return out
 }
 
+// One request is often listed on several boards (a town's tender on its own portal and on tender aggregators). Two posts are the
+// same request when the same organisation posted both and either they carry the same reference number (in the words or the
+// address), or they say the same thing with the same numbers. The same wording with other numbers (other areas, another lot) is
+// another request; so is anything by another poster.
+const POSTER_FORM=new Set(['the','of','corporation','town','city','municipality','township','county','region','regional','district'])
+const posterWords=(p:string|null)=>new Set(fold(p??'').split(' ').filter(w=>w&&!POSTER_FORM.has(w)))
+const reference=(post:RequestPost):string|null=>{
+ let path='';try{path=decodeURIComponent(new URL(post.url).pathname)}catch{/* not an address */}
+ for(const text of [fold(post.quote),fold(path)]){
+  const m=/\b(rf[ptqi]|rfsq|itt|eoi|tender|bid)\s*(\d{2,4})\s+(\d{2,6}[a-z]?)\b/.exec(text)??/\b(rf[ptqi]|rfsq|itt|eoi|tender|bid)\s*()(\d{4,}[a-z]?)\b/.exec(text)
+  if(m)return m[1]+' '+m[2]+' '+m[3]
+ }
+ return null
+}
+export function sameRequest(a:RequestPost,b:RequestPost):boolean {
+ const pa=posterWords(a.poster),pb=posterWords(b.poster)
+ if(!pa.size||!pb.size)return false
+ const [small,large]=pa.size<=pb.size?[pa,pb]:[pb,pa]
+ if(![...small].every(w=>large.has(w)))return false
+ const ra=reference(a),rb=reference(b)
+ if(ra&&rb)return ra===rb
+ const words=(q:string)=>new Set(fold(q).split(' ').filter(w=>w.length>=3)),numbers=(q:string)=>[...new Set(q.match(/\d+/g)??[])].sort().join(' ')
+ const wa=words(a.quote),wb=words(b.quote)
+ if(wa.size<8||wb.size<8||numbers(a.quote)!==numbers(b.quote))return false
+ const shared=[...wa].filter(w=>wb.has(w)).length
+ return shared/(wa.size+wb.size-shared)>=0.8
+}
+
 export function requestLead(post:RequestPost):CheckedLead {
  const short=post.quote.length>70?post.quote.slice(0,70).replace(/\s+\S*$/,'')+'…':post.quote
  const company=(post.poster?`${post.poster} · request on ${post.board}`:`Request on ${post.board}: “${short}”`).slice(0,150)
@@ -136,6 +164,7 @@ function parts(text:string,bytes=18000,max=3):string[] {
  return out
 }
 export async function findRequestPosts(ctx:{offer:string|null;brief:string;location:string;queries:string[];venues?:Venue[]},deps:RequestDeps):Promise<CheckedLead[]> {
+ const kept:RequestPost[]=[]   // every request already made a lead, to recognise the same one on another board
  const venues=cleanVenues({venues:ctx.venues??[]})
  const queries=[...new Set([...ctx.queries,...venues.map(v=>v.search_query)].map(q=>q.trim()).filter(Boolean))].slice(0,MAX_REQUEST_QUERIES)
  const direct:SeenPage[]=venues.flatMap(v=>v.listing_url?[{url:v.listing_url,title:v.name,page_age:null,text:null}]:[])
@@ -174,7 +203,8 @@ export async function findRequestPosts(ctx:{offer:string|null;brief:string;locat
     }
     for(const post of accepted){
      const key=fold(post.quote),who=post.poster?'by '+fold(post.poster)+' '+post.board:null;if(seen.has(key)||(who&&seen.has(who)))continue
-     seen.add(key);if(who)seen.add(who);const lead=requestLead(post);leads.push(lead);await deps.publish(lead)
+     if(kept.some(k=>sameRequest(k,post)))continue
+     kept.push(post);seen.add(key);if(who)seen.add(who);const lead=requestLead(post);leads.push(lead);await deps.publish(lead)
     }
    }catch(error){if(deps.signal?.aborted)throw error}
   }
