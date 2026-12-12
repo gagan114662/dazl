@@ -1,4 +1,5 @@
 import { PAID_VENDOR_OFF } from '../paid-vendors.ts'
+import { customerSource } from '../customer-text.ts'
 // One plain sentence per recorded provider failure, for the scan view. Pure text: this module is
 // imported by the browser bundle, so it must never pull the data layer or any server-only import.
 // 'auth' names the key as the thing to fix; nothing here guesses WHY a provider rate-limited or errored.
@@ -34,7 +35,7 @@ export interface ProviderIssue {
 }
 
 export function providerIssueText(issue: ProviderIssue): string {
-  const who = issue.connector === 'enrich:apollo' ? 'Apollo' : issue.connector === 'enrich:pdl' ? 'People Data Labs' : issue.connector
+  const who = customerSource(issue.connector)   // Apollo, People Data Labs; any other connector by what it is, never by its id
   const n = issue.lookups_affected
   const affected = n === 1 ? '1 lookup affected' : `${n} lookups affected`
   switch (issue.status) {

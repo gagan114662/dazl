@@ -295,7 +295,8 @@ test('the new reason is reviewable: the judge can be wrong, so the person sees t
   assert.equal(RESEARCH_REASONS.has('condition_contradicted'), false)
   assert.equal(uncheckableCause('condition_contradicted'), null)
   assert.equal(reviewIsActionable({ review_reason: 'condition_contradicted' }), true)
-  assert.match(discoverProofHold({ review_reason: 'condition_contradicted' } as never) ?? '', /appears to contradict a condition in your request/)
+  // a dated lead: with no date the date is what holds it, and the card says that instead (GetFoolish/dazl-qa#41)
+  assert.match(discoverProofHold({ review_reason: 'condition_contradicted', event_date: new Date().toISOString().slice(0, 10), fit: 4, intent: 4 } as never) ?? '', /appears to contradict a condition in your request/)
   assert.equal(peopleSearchable('condition_contradicted'), false)
 })
 

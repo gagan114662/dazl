@@ -1,17 +1,11 @@
 // Words for the live per-source progress the status route serves (lib/scan/progress.ts). Display only: every count is
 // shown as recorded, and a count that is not known yet (null) reads as "-", never as 0.
 import type { SourceProgress } from './scan/progress.ts'
+import { customerSource } from './customer-text.ts'
 
-const NAMES: Record<string, string> = {
-  'search:tinyfish': 'Web search', 'search:claude_discover': 'Finding leads and checking their proof', 'search:news': 'News articles', 'search:anthropic': 'Web research with your AI key', 'search:openai': 'Web research with your AI key',
-  'adapter:jobboards': 'Job postings', 'adapter:github': 'GitHub', 'adapter:youtube': 'YouTube', 'adapter:v2ex': 'V2EX', 'adapter:rss': 'Feeds', 'adapter:pages': 'Web pages', 'adapter:brreg': 'Norway business register', 'adapter:careers': 'Company careers pages', 'adapter:companies-house': 'UK Companies House',
-  'adapter:reddit': 'Reddit', 'adapter:x': 'X posts', 'adapter:linkedin': 'LinkedIn', 'adapter:facebook': 'Facebook',
-}
-export function sourceName(source: string): string {
-  if (NAMES[source]) return NAMES[source]
-  const bare = source.replace(/^[a-z]+:/, '').replace(/[_-]+/g, ' ')
-  return bare ? bare[0].toUpperCase() + bare.slice(1) : source
-}
+// A source's name on a progress row. One function names every source to a customer (lib/customer-text.ts): a source it does not know is
+// said by what kind of step it is, never by its id made pretty ("search:claude_discover_v2" used to read "Claude discover v2").
+export const sourceName = (source: string): string => customerSource(source)
 
 // The state word on the right of a row.
 export function stateText(p: SourceProgress): string {

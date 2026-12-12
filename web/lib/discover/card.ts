@@ -3,7 +3,7 @@ import { isPersonName } from '../people/job-title-name.ts'
 import { deliverabilityBlocked } from '../outreach/contact-route.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
-import { hasDiscoveryEventDate } from './timing.ts'
+import { discoverTimingDay, hasDiscoveryEventDate, sourcePublishedDay } from './timing.ts'
 import { REASON_MAX_AGE_DAYS_DEFAULT, reasonLimitDays, reasonStaleHold } from './reason-dates.ts'
 // What a lead from the Claude discovery lane says about itself on its card: how sure dazl is, and plainly what is missing
 // (launch brief, Step 3: a missing date, person or website lowers confidence and is said; it never hides the lead).
@@ -18,7 +18,9 @@ export function discoverConfidence(l: Pick<DiscoverCardLead, 'confidence'>): 'hi
 }
 export function discoverMissing(l: DiscoverCardLead): string[] {
   const missing: string[] = []
-  if (!l.event_date) missing.push('a date for the signal')
+  const published = l.event_date ? null : sourcePublishedDay(l.timing_note)
+  if (published) missing.push(`the day of the event itself (the source page prints ${published}, not confirmed)`)
+  else if (!l.event_date) missing.push('a date for the signal')
   else if (l.date_status !== 'verified') missing.push(l.timing_note ? 'a date printed on the page (the date shown is when the page was published)' : 'the date confirmed on the page')
   if (!namesPerson(l)) missing.push('a named person')
   if (!discoverSite(l.company_domain)) missing.push('the company website')
@@ -143,6 +145,8 @@ export const signalStale = (eventDate: string | null | undefined, now: Date = ne
 // What holds a discovery lead whatever its contact: rejected, a required check, an unconfirmed proof page, no date, a signal more than
 // a year old, not graded a fit.
 // One list, read by Approve (email) and by the LinkedIn route below.
+// The lead as confirming it would leave it (lib/scan/review-confirm.ts): the reason moves to human_confirmed_from and is cleared.
+const afterConfirm = <T extends { review_reason?: string | null; human_confirmed_from?: string | null }>(l: T): T => ({ ...l, review_reason: null, human_confirmed_from: l.human_confirmed_from ?? l.review_reason })
 type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null }
 export function discoverProofHold(l: ProofLead, now: Date = new Date()): string | null {
   if (l.quarantined_at) return 'Rejected. Undo to use it again.'
@@ -150,16 +154,25 @@ export function discoverProofHold(l: ProofLead, now: Date = new Date()): string 
   if (l.review_reason === 'public_sector_non_buyer' || l.human_confirmed_from === 'public_sector_non_buyer') return 'Not a fit for this offer. The organization is a public-sector body.'
   const confirmedHold = uncheckableCause(l.human_confirmed_from)
   if (confirmedHold) return `Research only: ${CAUSE_TEXT[confirmedHold]}.`
+  // GetFoolish/dazl-qa#41: a person's check lifts an unconfirmed proof page and nothing else. When something would still hold the lead
+  // after they confirmed it (no page date, a date past the limit, not a fit, a cause no check changes), THAT is what holds it: it is
+  // said here, and the lead is research (discoverState), so no page offers "I checked the source - use it" for a lead it cannot free.
+  if (l.review_reason) { const stays = discoverProofHold(afterConfirm(l), now); if (stays) return stays }
   if (l.review_reason === 'source_review_required' && eventDayVerified(l, { now })) {
     return 'The signal date is verified, but the rest of the proof still needs checking. Open the cited source under Needs your review.'
   }
+  // GetFoolish/dazl-qa#41: the source prints the day it was published and nothing gives the day of the event. Said as exactly that.
+  const published = l.event_date ? null : sourcePublishedDay(l.timing_note)
+  if (l.review_reason === 'source_review_required' && published) return `The source page prints the date ${published}. dazl has not confirmed that date, and the page does not give the day of the event itself. Open the source under Needs your review and check the timing yourself.`
   if (l.review_reason === CONDITION_CONTRADICTED) return 'The evidence appears to contradict a condition in your request. Check the source under Needs your review first.'
   if (l.review_reason) return 'dazl could not confirm this lead\'s proof page. Check the source under Needs your review first.'
   // a date the proof check found and dropped as too old or as a future date is said as that, never as a page with no date
-  if (!l.event_date) return reasonStaleHold(l.timing_note) ?? 'The signal has no date, so its timing is unknown. Open the proof to check it.'
-  if (!hasDiscoveryEventDate(l)) return 'The event date is unconfirmed. Research only.'
+  // With no event date, a lead the person confirmed after checking a source that prints its publication day is timed by that day.
+  const day = discoverTimingDay(l)
+  if (!l.event_date && !day) return reasonStaleHold(l.timing_note) ?? 'The signal has no date, so its timing is unknown. Open the proof to check it.'
+  if (l.event_date && !hasDiscoveryEventDate(l)) return 'The event date is unconfirmed. Research only.'
   const limit = reasonLimitDays(l.reason_max_age_days)
-  if (signalStale(l.event_date, now, limit)) return `The signal is more than ${limit === REASON_MAX_AGE_DAYS_DEFAULT ? 'a year' : `${limit} days`} old. It stays here as background; it is not a reason to write now.`
+  if (signalStale(day, now, limit)) return `The signal is more than ${limit === REASON_MAX_AGE_DAYS_DEFAULT ? 'a year' : `${limit} days`} old. It stays here as background; it is not a reason to write now.`
   if (l.fit === 0 && l.intent === null) return 'Graded as not a fit for your profile.'
   return null
 }
@@ -195,7 +208,7 @@ export function discoverApprove(l: ProofLead & { company_domain?: string | null;
 // Campaigns and a campaign's page, the checked list) asks this, so the same lead is called the same thing everywhere. Built from the four
 // functions above and nothing else:
 //   rejected        the user rejected it
-//   review          its proof page is not confirmed: the user can check it under Needs your review
+//   review          its proof page is not confirmed and nothing else holds it: the user can check it under Needs your review
 //   research        something no check by the user can lift holds it (no date, not graded a fit, a required check)
 //   ready_email     Approve is on: a draft email to the named person's own published address
 //   ready_linkedin  the person's own address is published but cannot be used (refused, undeliverable, or not the
@@ -215,8 +228,10 @@ export function discoverState(lead: DiscoverStateLead): DiscoverState {
   if (l.quarantined_at) return 'rejected'
   if (l.review_reason === 'public_sector_non_buyer') return 'research'
   const held = discoverProofHold(l)
-  // Would the hold go away, or change, if the user confirmed the proof page? Then it is theirs to check. Otherwise no check lifts it.
-  if (held) return discoverProofHold({ ...l, review_reason: null }) !== held ? 'review' : 'research'
+  // Would the hold GO AWAY if the user confirmed the proof page? Then it is theirs to check. Otherwise no check lifts it. (It used to ask
+  // whether the hold would go away "or change": a lead with an unconfirmed page AND no page date was called review, its button promised
+  // a usable lead, and pressing it only swapped one hold's words for the other's. GetFoolish/dazl-qa#41.)
+  if (held) return l.review_reason && discoverProofHold(afterConfirm(l)) === null ? 'review' : 'research'
   const address = discoverContact(l)?.email?.address
   if (!address) return 'no_contact'
   const storedEmailRefused = (l.enrichments ?? []).some(row => row.kind === 'email' && row.value?.trim().toLowerCase() === address && row.suppressed === 1)

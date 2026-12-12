@@ -1,6 +1,7 @@
 'use client'
 import type { SourceProgress } from '@/lib/scan/progress'
 import { countsText, sourceName, stateText } from '@/lib/source-progress-copy'
+import { customerText } from '@/lib/customer-text'
 
 // Live per-source progress while a scan runs: one row per source that has started, with its state and, once it has
 // reported them, how many companies it found and what the checks made of them. Read from the status poll (the route's
@@ -19,7 +20,7 @@ export default function SourceProgressList({ progress }: { progress: SourceProgr
               <span className="font-medium">{sourceName(p.source)}</span>
               <span className={`ml-auto ${p.state === 'failed' ? 'text-[var(--pink)] font-semibold' : 'text-[var(--ink-3)]'}`} data-testid="source-state">{stateText(p)}</span>
             </div>
-            {(counts || p.note) && <div className="text-[var(--ink-2)] mt-0.5 pl-4" data-testid="source-counts">{[counts, p.note].filter(Boolean).join(' - ')}</div>}
+            {(counts || p.note) && <div className="text-[var(--ink-2)] mt-0.5 pl-4" data-testid="source-counts">{[counts, p.note ? customerText(p.note) : null].filter(Boolean).join(' - ')}</div>}
           </li>
         )
       })}

@@ -5,11 +5,12 @@ import type { DiscoveredLead, SeenPage } from './agent.ts'
 import { emailsInText } from '../outreach/published-email.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { fetchPageDetailed, htmlToText } from '../scan/fetch-page.ts'
-import { dateMentions } from '../scan/date-in-text.ts'
+import { dateMentions, eventYears } from '../scan/date-in-text.ts'
 import { eventDateBound } from '../scan/event-date-binding.ts'
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../scan/timing-proof.ts'
 import { atsDate, careersAtsDate } from './ats-dates.ts'
 import { dateRivals, reasonAgeDays, reasonLimitDays, reasonStale } from './reason-dates.ts'
+import { publishedLineDay } from './published-line.ts'
 
 // confirmed: the page text (as Claude's reader returned it, or as dazl fetched it) names the company.
 // listed: the page came back in the run's search results with the company in its title, but nobody could read its text.
@@ -19,7 +20,7 @@ import { dateRivals, reasonAgeDays, reasonLimitDays, reasonStale } from './reaso
 export type ProofState = 'confirmed' | 'listed' | 'company_not_on_page' | 'unseen' | 'gone'
 // date_source distinguishes a date taken from an opened source from the search index's day for the page itself.
 // date_on_page records whether the exact calendar day was found in the proof page's text.
-export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[] }
+export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; source_published?: string; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[] }
 // A lead is shown when its proof is confirmed or listed (launch brief, Step 3). Everything else about it only changes its label.
 // ...and something the run actually saw speaks of the SIGNAL, not just of the company (signal_seen, set by the checks below):
 //   - a page whose text was read: the words the run quoted as evidence are in that text, and in one place where they stand the page's
@@ -463,6 +464,26 @@ export function profileOnPage(html: string, person: string): string | null {
   }
   return found.size === 1 ? [...found.values()][0] : null
 }
+// GetFoolish/dazl-qa#41: the day the page PRINTS as its publication line (lib/discover/published-line.ts), for a confirmed lead that
+// has no day from the page at all (none bound to the event sentence, none typed in the markup, none from a board record).
+// It is the day the SOURCE was published. It is not the day of the event (the walk's own page was published on 20 August for an
+// opening on 24 August), so it is never stored as the lead's date and it never verifies anything: it is kept apart, as
+// source_published, and the lead waits for a person to check the timing (lib/scan/runner.ts sends it to review).
+// Not for a hiring lead (a posting is dated by its own record), not when the quote itself names an earlier year (old news on a new
+// page, #460), not a day past the reason-age limit or in the future, and not on a page where the day may be another item's
+// (GetFoolish/dazl-qa#16, lib/discover/reason-dates.ts): two or more other dates by the quote, or, when the quote is not on the page
+// to measure from, two or more other dates anywhere on it.
+export function withPublishedLine(c: CheckedLead, body: string, now: Date): CheckedLead {
+  if (c.proof !== 'confirmed' || c.date_source === 'page' || c.date_on_page || c.date_certain === false || c.date_proof === 'ats_structured' || isDiscoveryHiringLead(c)) return c
+  const day = publishedLineDay(body, now.toISOString().slice(0, 10), indexDate(c.page_age ?? null, now).date, t => companyOnPage(c.company, t))
+  if (!day) return c
+  if (eventYears(c.evidence_quote ?? '').some(y => y <= Number(day.slice(0, 4)) - 2)) return c
+  if (reasonStale(reasonAgeDays(day, now), reasonLimitDays())) return c
+  const near = dateRivals(body, c.evidence_quote, day)
+  if (near.conflict) return c
+  if (!near.found && new Set(dateMentions(body).map(m => m.day ?? body.slice(m.index, m.end)).filter(d => d !== day)).size >= 2) return c
+  return { ...c, date: null, date_source: null, date_on_page: false, source_published: day }
+}
 // What the proof page itself adds to a confirmed lead: a date (the job board's own record of the posting, else the page's structured
 // data) when the run and the page text gave none, and the named person's LinkedIn profile when the page links it. `html` is dazl's raw
 // read when it has one; otherwise the page is fetched once, and only when something is still missing.
@@ -538,7 +559,7 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
   // 1. the text Claude's reader returned for this very page
   if (hit?.text) {
     lead = await checkEmailSource(lead, seen)
-    return fromPage(await settle(judge(lead, hit.text, 'reader', hit.page_age, now), hit.text, ask), null, publicUrl(lead.evidence_url), fetchImpl, timeoutMs, now)
+    return withPublishedLine(await fromPage(await settle(judge(lead, hit.text, 'reader', hit.page_age, now), hit.text, ask), null, publicUrl(lead.evidence_url), fetchImpl, timeoutMs, now), hit.text, now)
   }
   // 2. dazl's own read of the page
   const u = publicUrl(lead.evidence_url)
@@ -550,7 +571,7 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
         const html = (await r.text()).slice(0, 1_500_000), body = text(html)
         const emailPage = { url: r.url || u.href, title: null, page_age: null, text: htmlToText(html, true).text }
         lead = await checkEmailSource(lead, [...seen, emailPage])
-        return fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now), body, ask), html, u, fetchImpl, timeoutMs, now)
+        return withPublishedLine(await fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now), body, ask), html, u, fetchImpl, timeoutMs, now), body, now)
       }
       denied = r.status === 401 || r.status === 403
       // dazl asked and the address is gone: a search result's title does not bring it back
@@ -562,7 +583,7 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
     const read = seen.find(p => p.text && pageKey(p.url) === pageKey(alternate.url))
     if (read?.text) {
       const candidate = { ...lead, evidence_url: alternate.url, evidence_quote: alternate.quote, signal_date: alternate.date }
-      const checked = await settle(judge(candidate, read.text, 'reader', read.page_age, now), read.text, ask)
+      const checked = withPublishedLine(await settle(judge(candidate, read.text, 'reader', read.page_age, now), read.text, ask), read.text, now)
       if (isShown(checked)) return checkEmailSource(checked, seen)
     }
   }
