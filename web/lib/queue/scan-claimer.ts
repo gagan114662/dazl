@@ -228,7 +228,10 @@ export async function kickSharedScanQueue<J extends ClaimedScan>(d: SharedScanDe
       .catch(e => { d.onCrash(bound, e); return 'failed' as const })
       .then(async outcome => {
         // applied=false: the token no longer owned the item (handed back, reaped or re-claimed), so nothing changed
-        const applied = outcome === 'done' ? await q.complete(token)
+        // A search the person stopped is not work that died: its item is completed, never left as a dead letter.
+        const stopped = outcome === 'failed' && await d.domain.get<{ error: string | null }>('SELECT error FROM scan_jobs WHERE id = ? AND user_id = ?', [bound.id, bound.user_id])
+          .then(r => r?.error === 'cancelled' || r?.error === 'stopped_early').catch(() => false)
+        const applied = outcome === 'done' || stopped ? await q.complete(token)
           : (await q.fail(token, { retryable: outcome === 'retry', error: outcome === 'retry' ? 'executor_retry' : 'executor_failed' })) !== 'stale'
         log(`[shared-queue] settled scan=${bound.id} attempt=${bound.attempts} token=${token} outcome=${outcome} applied=${applied} instance=${owner}`)
       })

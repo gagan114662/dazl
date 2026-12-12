@@ -238,15 +238,22 @@ export class DbQueue {
   // Counts only; no tenant ids or payloads.
   async stats(now?: number): Promise<QueueKindStats[]> {
     const t = now ?? nowS()
-    const rows = await this.db.all<{ kind: string; pending: number; claimed: number; failed: number; failed_recent: number; oldest: number | null; expired: number }>(
-      `SELECT kind,
+    type StatRow = { kind: string; pending: number; claimed: number; failed: number; failed_recent: number; oldest: number | null; expired: number }
+    // A dead letter is work that died. A search the person stopped (its scan ended 'cancelled', or 'stopped_early' with its
+    // leads kept) is their own choice: it stays in the total and is not a recent dead letter. Where the scans live in another
+    // store than the queue, that cannot be read here and every failed item counts, as before.
+    const sql = (stopped: string) => `SELECT kind,
               SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
               SUM(CASE WHEN status = 'claimed' THEN 1 ELSE 0 END) AS claimed,
               SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
-              SUM(CASE WHEN status = 'failed' AND created_at >= ? THEN 1 ELSE 0 END) AS failed_recent,
+              SUM(CASE WHEN status = 'failed' AND created_at >= ?${stopped} THEN 1 ELSE 0 END) AS failed_recent,
               MIN(CASE WHEN status = 'pending' AND not_before <= ? THEN not_before END) AS oldest,
               SUM(CASE WHEN status = 'claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ? THEN 1 ELSE 0 END) AS expired
-       FROM work_queue GROUP BY kind ORDER BY kind`, [t - DEAD_LETTER_WINDOW_S, t, t])
+       FROM work_queue GROUP BY kind ORDER BY kind`
+    const args = [t - DEAD_LETTER_WINDOW_S, t, t]
+    const NOT_STOPPED = " AND NOT (kind = 'scan' AND EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id = work_queue.id AND j.error IN ('cancelled', 'stopped_early')))"
+    let rows: StatRow[]
+    try { rows = await this.db.all<StatRow>(sql(NOT_STOPPED), args) } catch { rows = await this.db.all<StatRow>(sql(''), args) }
     return rows.map(r => ({ kind: r.kind, pending: Number(r.pending), claimed: Number(r.claimed), failed: Number(r.failed), failedRecent: Number(r.failed_recent), oldestPendingAgeS: r.oldest === null ? 0 : Math.max(0, t - Number(r.oldest)), expiredClaims: Number(r.expired) }))
   }
 

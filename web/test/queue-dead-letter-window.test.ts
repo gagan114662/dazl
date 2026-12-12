@@ -18,3 +18,18 @@ bothEngines('dead letters: 21 failed scans older than a day do not alert; 21 wit
   await db.run("UPDATE work_queue SET status = 'failed'")
   assert.deepEqual(queueAlerts(await q.stats(T0 + DAY + 60)), [], '20 recent failures are at the limit, not over it, whatever the older total')
 })
+// A search the person stopped is their own choice, not work that died: it is no dead letter, whether it kept leads or not.
+bothEngines('dead letters: searches the person stopped are not counted; searches that really failed are', async ({ db }) => {
+  const { createJob } = await import('../lib/scan/store-db.ts')
+  const q = new DbQueue(db, { rng: () => 0.5 })
+  const ends: Array<[string, string | null]> = [...Array(17).fill(['failed', 'cancelled']), ['done', 'stopped_early'], ['done', 'stopped_early'], ['failed', 'search_sources_unavailable'], ['failed', 'search_sources_unavailable'], ['failed', 'search_sources_unavailable'], ['failed', 'source_error']]
+  for (const [i, [status, error]] of ends.entries()) {
+    const id = await createJob(db, 'T' + i, { business_name: 'b', industry: 'i', location: 'l' }, null, T0)
+    await db.run("UPDATE scan_jobs SET status = 'running', attempts = 1 WHERE id = ?", [id])
+    await db.run('UPDATE scan_jobs SET status = ?, error = ?, finished_at = ? WHERE id = ?', [status, error, T0 + 5, id])
+    await db.run("INSERT INTO work_queue (id, tenant_id, kind, status, attempts, max_attempts, not_before, created_at) VALUES (?, ?, 'scan', 'failed', 1, 1, ?, ?)", [id, 'T' + i, T0, T0])
+  }
+  const stats = await q.stats(T0 + 60)
+  assert.deepEqual(stats.map(s => [s.kind, s.failed, s.failedRecent]), [['scan', 23, 4]], 'all 23 rows stay in the total; four are dead letters')
+  assert.deepEqual(queueAlerts(stats), [])
+})
