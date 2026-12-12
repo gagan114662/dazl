@@ -41,6 +41,7 @@ class SearchState:
         self.last = None
         self.gap = self.GAP if gap is None else gap
         self.started = 0
+        self.probed = None
 
     async def turn(self):
         # Called inside the gate: wait out the rest of the pause since the previous upstream search began.
@@ -80,9 +81,21 @@ class SearchState:
         n = self.failures.get(source, 0) + 1
         self.failures[source] = n
         self.cooling[source] = self.clock() + min(self.BACKOFF * (2 ** (n - 1)), self.BACKOFF_MAX)
+        self.probed = self.clock()  # a source that just refused is not probed straight away
 
     def answered(self, source):
         self.failures.pop(source, None); self.cooling.pop(source, None)
+
+    PROBE_GAP = 15.0
+
+    def probe(self):
+        # With every source resting, a query would fail without anyone being asked. The source due back soonest is asked
+        # anyway, at most once per PROBE_GAP: one answer brings it back; a refusal costs one request.
+        now = self.clock()
+        if not all(self.resting(s) for s in SOURCES): return None
+        if self.probed is not None and now - self.probed < self.PROBE_GAP: return None
+        self.probed = now
+        return min(SOURCES, key=lambda s: self.cooling.get(s, 0.0))
 
 
 async def search_queries(queries, fetcher, state=None):
@@ -91,11 +104,15 @@ async def search_queries(queries, fetcher, state=None):
         hit = state.cached(query)
         if hit is not None: return hit, 'cache', False
         answered = False
-        for source in state.order():
-            if state.resting(source): continue
+        candidates = [s for s in state.order() if not state.resting(s)]
+        if not candidates:
+            probe = state.probe()
+            candidates = [probe] if probe else []
+        for source in candidates:
+            if state.resting(source) and len(candidates) > 1: continue
             try:
                 async with state.gate:
-                    if state.resting(source): continue
+                    if state.resting(source) and len(candidates) > 1: continue
                     await state.turn()
                     rows = await fetcher(source, query)
                 if not isinstance(rows, list): raise ValueError('invalid_source_response')

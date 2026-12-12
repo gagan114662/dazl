@@ -94,6 +94,13 @@ export function statesSignal(signal: string, company: string, textToSearch: stri
   return want > 0 && missing.length === 0 &&
     !POLARITY_CUE.test(fold(textToSearch)) && !/n['’]t\b/i.test(textToSearch)
 }
+// A statement states itself: when the signal line IS the page's own statement, word for word, a polarity cue inside it ("weddings
+// like no other", "without a contract") changes nothing. The cue only makes a paraphrase uncertain.
+const sameWords = (a: string, b: string) => fold(a).replace(/[^\p{L}\p{N}]+/gu, ' ').trim() === fold(b).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+function statesItself(signal: string, company: string, statement: string): boolean {
+  const { want, missing } = signalWordsIn(signal, company, statement)
+  return want > 0 && missing.length === 0 && sameWords(signal, statement)
+}
 // When the quoted evidence IS on a read page and its statements do not carry every word of the signal line, the words cannot settle
 // it either way. Measured on staging, 2026-11-23 (commit 96111ddd, two real searches, 15 leads): the every-word rule alone showed 1
 // of 15, although 12 had their quote on a page naming the company (the companies' own sites and job postings). The engine's signal
@@ -317,7 +324,7 @@ function judge(lead: DiscoveredLead, body: string, by: 'reader' | 'dazl', page_a
     if (boundDays.size === 1) day = [...boundDays][0]
   }
   return { ...lead, ...(day ? { date: day, date_source: 'page' as const } : indexDate(page_age, now)), proof: named ? 'confirmed' : 'company_not_on_page', proof_read_by: by, page_age,
-    quote_on_page: said.length > 0, signal_seen: named && citedStatements.some(s => statesSignal(lead.signal, lead.company, s)), claim_lacks: nearest.missing, date_on_page: statedDay !== null && !uncertain, ...(uncertain ? { date_certain: false as const } : {}) }
+    quote_on_page: said.length > 0, signal_seen: named && citedStatements.some(s => statesSignal(lead.signal, lead.company, s) || statesItself(lead.signal, lead.company, s)), claim_lacks: nearest.missing, date_on_page: statedDay !== null && !uncertain, ...(uncertain ? { date_certain: false as const } : {}) }
 }
 
 // For metered Discovery, the judge decides whether the cited text supports the claim. A refusal or unavailable judge leaves it held.

@@ -391,3 +391,15 @@ test('an incorrectly labelled directory entry takes the exact organization name 
  const unrelated=await verifyBuyerEvidence(base,pages,{...answer,canonical_company:'Another Company'})
  assert.equal(unrelated.company,base.company)
 })
+// A sentence copied from the page states itself. Words such as "no", "not" or "without" in it ("weddings like no other") only make
+// a PARAPHRASE uncertain; they never make the page's own sentence untrue of itself.
+test('a proof sentence that is the page\'s own sentence is proof even when it contains "no" or "without"; one the page does not print is not',async()=>{
+ const said='Lumen Properties has the perfect room for corporate breakfasts, seminars and weddings like no other.'
+ const page={url:base.evidence_url,title:'Lumen Properties',page_age:null,text:'Welcome. '+said+' Each room has its own entrance.'}
+ const record={domain:null,signal:said,signal_date:null,evidence_url:page.url,evidence_quote:said,person:null,title:null,person_source_url:null,email:null,email_source_url:null,linkedin_url:null}
+ const got=await verifyBuyerEvidence(base,[page],record,new Date('2026-12-11T00:00:00Z'))
+ assert.equal(got.proof,'confirmed');assert.equal(got.signal_seen,true)
+ assert.equal(got.signal,said,'the lead says what the page says, in the page\'s words')
+ const absent=await verifyBuyerEvidence(base,[{...page,text:'Welcome. Each room has its own entrance.'}],record,new Date('2026-12-11T00:00:00Z'))
+ assert.equal(absent.signal_seen,false,'a sentence the page does not print is still not proof')
+})

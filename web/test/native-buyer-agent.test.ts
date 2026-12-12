@@ -260,3 +260,22 @@ test('finding companies is not held up by full research slots: the next group is
   assert.equal(order.filter(x=>x.startsWith('final:')).length,12,'and every company was still researched')
  }finally{globalThis.fetch=real}
 })
+test('search sources that are all resting when a search starts are asked again after a pause; the search does not fail in seconds',async()=>{
+ const real=globalThis.fetch;process.env.HERMES_SEARCH_RETRY_MS='40'
+ const doc={url:'https://rested.fixture.test/about',title:'Rested Offices',snippet:'Rested Offices operates an Oakville office for forty staff.'}
+ let searches=0,first=0
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test'){searches++;first||=Date.now();return Date.now()-first<80?Response.json({error:'search_sources_unavailable'},{status:503}):Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[doc]])))}
+  if(b.response_kind==='buyer_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
+  if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:doc.snippet,buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}
+  return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:null,domain:'rested.fixture.test',person:'Dana Ruiz',title:'Office Manager',person_source_url:doc.url,email:'dana.ruiz@rested.fixture.test',email_source_url:doc.url,linkedin_url:null,evidence_url:doc.url,evidence_quote:doc.snippet,signal:doc.snippet,signal_date:null,why:'Workplace breakfast supplies for its forty staff.',primary_business_quote:null,primary_business_source_url:null,competitive_relation:'end_buyer',status:'complete'}})})
+ }
+ try{
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',
+   readPage:async url=>url===doc.url?{url,title:doc.title,text:doc.title+'. Dana Ruiz, Office Manager. dana.ruiz@rested.fixture.test. '+doc.snippet,page_age:null}:null}))
+  assert.equal(r.stop,'end_turn',r.note??'');assert.ok(searches>=3,'asked again after the refusals: '+searches)
+  assert.equal(r.leads.filter(l=>l.proof==='confirmed').length,1)
+ }finally{globalThis.fetch=real;delete process.env.HERMES_SEARCH_RETRY_MS}
+})

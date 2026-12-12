@@ -28,7 +28,14 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
   for(let i=next++;i<batches.length;i=next++){
    signal?.throwIfAborted();const batch=batches[i];usage.searches+=batch.length;await onProgress?.()
    try{
-    const response=await fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({queries:batch}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)})
+    const ask=()=>fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({queries:batch}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)})
+    let response=await ask()
+    // Sources that all rest at once (a search that starts right after a heavy one) come back within minutes. Until one batch has
+    // answered, a refused batch is asked again after a pause instead of the whole search failing in seconds.
+    for(let again=0;response.status===503&&!answered&&again<SOURCE_RETRIES;again++){
+     await new Promise(resolve=>setTimeout(resolve,Number(process.env.HERMES_SEARCH_RETRY_MS)||SOURCE_RETRY_MS));signal?.throwIfAborted();await onProgress?.()
+     if(!answered)response=await ask()
+    }
     if(response.ok){const body=await response.json();answered++;const received:HermesSearchResponse={};for(const q of batch)data[q]=received[q]=Array.isArray(body[q])?body[q]:[];onBatch?.(received)}
     else dropped(batch,response.status)
    }catch(error){if(signal?.aborted)throw error;dropped(batch,error instanceof Error&&error.name==='TimeoutError'?'timeout':'unreachable')}
@@ -41,6 +48,7 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
 
 // Companies researched at once. Free search sources suspend a caller that sends more.
 const RESEARCH_PARALLEL = 3
+const SOURCE_RETRIES = 8, SOURCE_RETRY_MS = 20000
 const RESEARCH_LOOKAHEAD = 6
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096

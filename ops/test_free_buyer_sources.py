@@ -120,8 +120,10 @@ class SearchVolume(unittest.IsolatedAsyncioTestCase):
         now = [0.0]; calls = []
         async def fetch(source, query):
             calls.append(source)
-            # every source refuses, so each query walks all of them whichever one its turn starts at
-            raise ValueError('source_unavailable')
+            # one source refuses and the others answer with nothing, so each query walks all of them whichever one its turn
+            # starts at (with every source resting, the one due back soonest is probed instead: tested below)
+            if source == 'searxng': raise ValueError('source_unavailable')
+            return []
         state = SearchState(clock=lambda: now[0])
         await search_queries(['q1'], fetch, state)
         await search_queries(['q2'], fetch, state)
@@ -139,6 +141,36 @@ class SearchVolume(unittest.IsolatedAsyncioTestCase):
         state = SearchState(clock=lambda: 0.0)
         await search_queries(['q1'], fetch, state)
         self.assertTrue((await search_queries(['q2'], fetch, state))['all_unavailable'])
+
+    async def test_when_every_source_is_resting_the_one_due_back_soonest_is_still_asked(self):
+        # A search that starts right after a heavy one found every source resting and failed in seconds without asking anyone.
+        from free_buyer_sources import SearchState
+        now = [0.0]; calls = []; up = [False]
+        async def fetch(source, query):
+            calls.append(source)
+            if not up[0]: raise ConnectionError('offline fixture')
+            return [{'title': 'A', 'url': 'https://a.example/', 'snippet': 's'}]
+        state = SearchState(clock=lambda: now[0], gap=0)
+        await search_queries(['q1'], fetch, state)
+        self.assertEqual(len(calls), 4, 'all four refused and now rest')
+        up[0] = True; now[0] = 20.0
+        got = await search_queries(['q2'], fetch, state)
+        self.assertFalse(got['all_unavailable']); self.assertEqual(len(got['results']['q2']), 1)
+        self.assertEqual(len(calls), 5, 'one source was asked, not all four')
+
+    async def test_resting_sources_are_probed_at_most_once_in_a_while(self):
+        from free_buyer_sources import SearchState
+        now = [0.0]; calls = []
+        async def fetch(source, query):
+            calls.append(source); raise ConnectionError('offline fixture')
+        state = SearchState(clock=lambda: now[0], gap=0)
+        await search_queries(['q1'], fetch, state)
+        now[0] = 20.0
+        got = await search_queries(['q2', 'q3', 'q4'], fetch, state)
+        self.assertTrue(got['all_unavailable'])
+        self.assertEqual(len(calls), 5, 'three queries cost one probe')
+        now[0] = 30.0; await search_queries(['q5'], fetch, state)
+        self.assertEqual(len(calls), 5, 'and not another one ten seconds later')
 
     async def test_the_keyless_google_engine_is_requested_by_name(self):
         from free_buyer_sources import fetch_source
