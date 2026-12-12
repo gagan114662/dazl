@@ -77,3 +77,21 @@
 .app-shell .lead-panel { position: fixed; inset-block: 0; right: 0; width: min(520px, 100vw); z-index: 30; overflow-y: auto; background: var(--canvas); border-left: 1px solid var(--line); }
 .app-shell .lead-panel-bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 44px; padding: 0 16px; background: var(--canvas); border-bottom: 1px solid var(--line); }
 .app-shell .lead-panel .lead-card-row { padding: 16px; background: var(--canvas); }
+
+/* SETTINGS: divided rows, label on the left and its control on the right; no boxes, and no primary button (nothing on
+   this screen is the one thing to do). */
+.app-shell [data-testid="settings-page"] { max-width: 760px; }
+.app-shell [data-testid="settings-page"] section { margin-bottom: 32px; }
+.app-shell [data-testid="settings-page"] section > h2 { color: var(--ink-2); font-weight: 500; padding-bottom: 8px; margin: 0; border-bottom: 1px solid var(--line); }
+.app-shell [data-testid="settings-page"] .card { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 16px 0; margin: 0; }
+.app-shell [data-testid="settings-page"] .card .card { border-top: 0; }
+.app-shell [data-testid="settings-page"] :is(.btn-primary, .btn-accent) { background: var(--canvas); color: var(--ink); border: 1px solid var(--line); }
+.app-shell [data-testid="settings-page"] :is(.btn-primary, .btn-accent):hover { background: var(--soft); }
+.app-shell [data-testid="settings-page"] details.drawer > summary { min-height: 36px; display: flex; align-items: center; font-weight: 500; cursor: pointer; }
+@media (min-width: 768px) {
+  .app-shell [data-testid="sells-panel"] { display: grid; grid-template-columns: 240px minmax(0, 1fr); column-gap: 24px; align-items: start; }
+  .app-shell [data-testid="sells-panel"] > label { grid-column: 1; grid-row: 1; margin: 0; }
+  .app-shell [data-testid="sells-panel"] > p { grid-column: 1; grid-row: 2; margin: 0; }
+  .app-shell [data-testid="sells-panel"] > input { grid-column: 2; grid-row: 1; }
+  .app-shell [data-testid="sells-panel"] > div { grid-column: 2; grid-row: 2; margin-top: 8px; }
+}
