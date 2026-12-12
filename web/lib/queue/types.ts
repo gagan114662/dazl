@@ -110,6 +110,8 @@ export interface ClaimOptions {
   // other tenants stay queued but are never claimed - including ids removed
   // from the list after enqueue.
   tenants?: string[]
+  // Never claim these item ids (the scan lane: searches reserved for another release). They stay queued for their owner.
+  exceptIds?: string[]
   // A lane (#355): maxInFlight and perTenantInFlight count only items of `kinds`, so work in another lane (expensive
   // research) holding its slots never blocks this one (reply checks, suppression). Requires `kinds`. Default: the caps
   // count every claimed item (the original behaviour).

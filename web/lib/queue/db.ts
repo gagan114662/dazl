@@ -177,14 +177,15 @@ export class DbQueue {
       if (inFlight >= maxInFlight) return null
       const kinds = opts?.kinds?.length ? `AND w.kind IN (${opts.kinds.map(() => '?').join(', ')})` : ''
       const tenants = opts?.tenants?.length ? `AND w.tenant_id IN (${opts.tenants.map(() => '?').join(', ')})` : ''
+      const ids = opts?.exceptIds?.length ? `AND w.id NOT IN (${opts.exceptIds.map(() => '?').join(', ')})` : ''
       // FIFO: the oldest claimable item whose tenant is under its in-flight cap (head-of-line across tenants).
       // Round-robin: the tenant whose last claim is oldest (never claimed = 0) first, then its oldest item.
       const row = yield* t.get<Row>(
         `SELECT w.* FROM work_queue w${rr ? " LEFT JOIN work_queue_meta m ON m.k = 't:' || w.tenant_id" : ''}
-         WHERE w.status = 'pending' AND w.not_before <= ? ${kinds} ${tenants}
+         WHERE w.status = 'pending' AND w.not_before <= ? ${kinds} ${tenants} ${ids}
            AND (SELECT count(*) FROM work_queue c WHERE c.status = 'claimed' AND c.tenant_id = w.tenant_id${laneSql('c.')}) < ?
          ORDER BY ${rr ? 'COALESCE(m.v, 0), ' : ''}w.created_at, w.id LIMIT 1${pg ? ' FOR UPDATE OF w SKIP LOCKED' : ''}`,
-        [now, ...(opts?.kinds ?? []), ...(opts?.tenants ?? []), ...laneArgs, perTenant])
+        [now, ...(opts?.kinds ?? []), ...(opts?.tenants ?? []), ...(opts?.exceptIds ?? []), ...laneArgs, perTenant])
       if (!row) return null
       yield* t.run('INSERT INTO work_queue_meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v', [`t:${row.tenant_id}`, token])
       // Who takes this attempt (#836): the latest claimer stays on the row after it settles, and the bounded log keeps the

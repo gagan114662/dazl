@@ -25,6 +25,7 @@ import { normalizeSources } from '@/lib/sources'
 import { reserveStrictLocalSlot, runStrictLocalJob } from '@/lib/scan/strict-local-launch'
 import type { Job } from '@/lib/scan/runner'
 import { kickRunner, pickVendor } from '@/lib/scan/runner'
+import { runOnTag } from '@/lib/ops/release-role'
 import { recordTrialScan, trialStatus } from '@/lib/scan/trial'
 import { readSellerLine } from '@/lib/auth-db'
 import { isFirst5NativeSearchRequest, isManualNativeTargetRequest, QA_NATIVE_WEB_SEARCH_OWN_KEY_MESSAGE, QA_NATIVE_WEB_SEARCH_POLICY, QA_CLAUDE_ONLY, QA_LOCAL_EXECUTION, isFirst5RequestMode, qaClaudeOnlyBudget, strictLocalTopologySupported } from '@/lib/scan/qa-provider-policy'
@@ -368,6 +369,10 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
         createQueryJob(db, user.tenantId, { id: jid, query, icp: sized ? sized.json : carry.stub, sources: sel ? JSON.stringify(sel) : null, seller: sellerSnapshot, offer: offer || null, inheritedOffer: snapshot, runBudget, icpReviewed: body?.reviewed === true, icpFromQuery: fromQuery, icpRetained: retained })
       }
       else createJob(db, user.tenantId, { id: jid, business_name, industry, location }, runBudget)
+      // A release that is not the live one keeps the searches it is asked for: tagged with its build in this same
+      // transaction, so the live release never sees an untagged copy to claim (lib/ops/release-role.ts).
+      const reserved = runOnTag()
+      if (reserved) db.prepare('UPDATE scan_jobs SET run_on = ? WHERE id = ? AND user_id = ?').run(reserved, jid, user.tenantId)
       if (operation) yield* bindOperationKey(t, user.tenantId, jid, operation.key, operation.hash, nowS)
       if (websiteApproval && !recordQueuedWebsiteApproval(db, websiteApproval, jid)) {
         refused = NextResponse.json({ error: 'website_review_stale' }, { status: 409 })
