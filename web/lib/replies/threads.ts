@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3'
+import { subscriptionLink, subscriptionProvider } from '../llm/subscription-provider.ts'
 import { ownerGuarded, spendRefused } from '../llm/owner-guard.ts'
 import { randomBytes } from 'node:crypto'
 import { audit, getEnabledCredential } from '../connectors/store.ts'
@@ -137,14 +138,16 @@ export async function gradeBuyerIntent(
   candidate: { title: string; quote: string },
   deps: { fetchImpl?: typeof fetch; master?: Buffer; sells?: string; website?: string } = {},
 ): Promise<BuyerIntent | 'no' | null> {
-  const vendor = (keyStatus(db, tenantId)[0]?.vendor ?? null) as Vendor | null
+  // The subscription link when it is configured (no key is read or sent); otherwise the account's own key.
+  const viaLink = subscriptionLink() !== null
+  const vendor = viaLink ? 'anthropic' as const : (keyStatus(db, tenantId)[0]?.vendor ?? null) as Vendor | null
   if (!vendor) return null
   // readKey, not getKey: an unreadable stored key must leave rows ungraded, never 500 the refresh.
-  const key = readKey(db, tenantId, vendor, deps.master).key
-  if (!key) return null
+  const key = viaLink ? '' : readKey(db, tenantId, vendor, deps.master).key
+  if (!viaLink && !key) return null
   let out: string
   try {
-    out = (await ownerGuarded(db, tenantId, providers[vendor]).complete!(key, INTENT_PROMPT(deps.sells ?? '', deps.website ?? '', candidate), deps.fetchImpl ?? fetch, 200)).trim().toLowerCase()
+    out = (await ownerGuarded(db, tenantId, viaLink ? subscriptionProvider : providers[vendor]).complete!(key ?? '', INTENT_PROMPT(deps.sells ?? '', deps.website ?? '', candidate), deps.fetchImpl ?? fetch, 200)).trim().toLowerCase()
   } catch { return null }
   const word = out.split(/[^a-z]+/)[0]
   return word === 'yes' ? 'yes' : word === 'no' ? 'no' : word === 'uncertain' ? 'uncertain' : null
@@ -304,15 +307,17 @@ export type DraftResult = { draft: string; status: 'draft' } | { error: 'no_key'
 export async function draftReply(db: Database.Database, tenantId: string, threadId: string, profile: { sells: string; website: string }, deps: { fetchImpl?: typeof fetch; master?: Buffer; now?: number } = {}): Promise<DraftResult> {
   const t = getThread(db, tenantId, threadId)
   if (!t) return { error: 'not_found' }
-  const vendor = (keyStatus(db, tenantId)[0]?.vendor ?? null) as Vendor | null
+  // The subscription link when it is configured (no key is read or sent); otherwise the account's own key.
+  const viaLink = subscriptionLink() !== null
+  const vendor = viaLink ? 'anthropic' as const : (keyStatus(db, tenantId)[0]?.vendor ?? null) as Vendor | null
   if (!vendor) return { error: 'no_key' }
-  const read = readKey(db, tenantId, vendor, deps.master)
+  const read = viaLink ? { unreadable: false, key: '' } : readKey(db, tenantId, vendor, deps.master)
   if (read.unreadable) return { error: 'key_unreadable' }
   const key = read.key
-  if (!key) return { error: 'no_key' }
+  if (!viaLink && !key) return { error: 'no_key' }
   let draft: string
   try {
-    draft = (await ownerGuarded(db, tenantId, providers[vendor]).complete!(key, PROMPT(t.platform, t, profile.sells, profile.website), deps.fetchImpl ?? fetch, 800)).trim()
+    draft = (await ownerGuarded(db, tenantId, viaLink ? subscriptionProvider : providers[vendor]).complete!(key ?? '', PROMPT(t.platform, t, profile.sells, profile.website), deps.fetchImpl ?? fetch, 800)).trim()
   } catch (e) {
     if (spendRefused(e)) return { error: 'spend_limit' }
     if (e instanceof ProviderError && e.kind === 'auth') return { error: 'key_rejected' }
