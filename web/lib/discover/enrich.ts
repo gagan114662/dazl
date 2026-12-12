@@ -179,6 +179,8 @@ function* aroundName(text: string, name: string, radius: number) {
   }
 }
 
+// Mailboxes anyone can open: an address there says nothing about where a person works.
+const CONSUMER_MAIL = /^(?:gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton|protonmail|pm|gmx|mail|zoho|yandex|rogers|bell|sympatico|shaw|telus|cogeco|comcast|verizon|att|btinternet)\.(?:[a-z]{2,}|co\.[a-z]{2})$/
 function addressBesideName(text: string, name: string, email: string): boolean {
   // A compact directory can show multiple addresses within 200 characters. In
   // that case the address must also match this person's name, never a neighbour's.
@@ -363,7 +365,10 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     if (verifiedPerson || profilePerson || !person || !isPersonName(person) || !candidate.email || !ownPage(candidate.email_source_url)) return null
     const address = candidate.email.trim().toLowerCase(), [local, addressDomain] = address.split('@')
     const source = seen.get(candidate.email_source_url!)?.text
-    if (!local || addressDomain !== domain || !source || !source.toLowerCase().includes(address)) return null
+    if (!local || !addressDomain || !source || !source.toLowerCase().includes(address)) return null
+    // The company's own page may print a person's address on another business domain (a franchise's, a parent's, the person's
+    // own practice). It is theirs only when it stands right beside their name there; a consumer mailbox is never a work email.
+    if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address))) return null
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     // A desk word anywhere in the address (harbour.team@, sales.oakville@) makes it a desk, whatever "name" it was given.
     if (local.split(/[._+-]/).some(token => isGenericInbox(token + '@' + addressDomain))) return null
@@ -374,7 +379,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const parts = fold(person).match(/[a-z]+/g) ?? [], surname = parts[parts.length - 1] ?? ''
     const carriesSurname = parts.length >= 2 && surname.length >= 3 && mailbox.includes(surname)
     const namePrinted = [...seen.values()].some(p => ownPage(p.url) && !!p.text && containsPhrase(p.text, person))
-    return carriesSurname || namePrinted ? address : null
+    return carriesSurname || namePrinted || addressDomain !== domain ? address : null
   })()
   if (ownNameEmail) return { ...candidate, title: null, person_source_url: candidate.email_source_url, linkedin_url: null, email: ownNameEmail }
   const contact = verifiedPerson ? candidate : profilePerson
@@ -388,7 +393,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     const source = seen.get(contact.email_source_url!)?.text
     const structuredEmail=schemaPeople(contact.email_source_url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&schemaEmployer(record.employer,contact.email_source_url))
-    if (addressDomain === domain && !isGenericInbox(mailbox) && !/^(?:support|billing|careers|hr|noreply|webmaster|helpdesk|patients?|manager|owner|doctor|dentist)$/.test(mailbox) &&
+    if ((addressDomain === domain || !CONSUMER_MAIL.test(addressDomain ?? '')) && !isGenericInbox(mailbox) && !/^(?:support|billing|careers|hr|noreply|webmaster|helpdesk|patients?|manager|owner|doctor|dentist)$/.test(mailbox) &&
       ((source && addressBesideName(source, buyer, email)) || structuredEmail)) return { ...contact, email }
   }
   return { ...contact, email: null, email_source_url: null }

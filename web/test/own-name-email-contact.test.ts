@@ -57,3 +57,18 @@ test('beside the name still refuses a shared inbox, an address elsewhere on the 
  ]
  for(const [why,c,pages] of cases){const got=verifyContact(lead,c,seen(...pages));assert.equal(got.email,null,why)}
 })
+
+// The company's own page sometimes prints a person's address on another business domain (a franchise's, the person's own
+// practice). Printed right beside their name there, it is their work address. A consumer mailbox never is.
+test('an address on another business domain counts when the company\'s own page prints it beside the person\'s name',()=>{
+ const text='Harbour HR. Samina Sial, Owner. samina@saminasial.example. 407 Shore Rd, Oakville.'
+ const got=verifyContact(lead,candidate({email:'samina@saminasial.example'}),seen(page(text)))
+ assert.equal(got.person,'Samina Sial');assert.equal(got.email,'samina@saminasial.example')
+ const refused:Array<[string,Enriched,string]>=[
+  ['a consumer mailbox',candidate({email:'samina.sial@gmail.com'}),text.replace('samina@saminasial.example','samina.sial@gmail.com')],
+  ['not beside the name',candidate({email:'samina@saminasial.example'}),'Harbour HR. Samina Sial, Owner. '+'Our story continues over many years of service to Oakville employers. '.repeat(6)+'samina@saminasial.example'],
+  ['a shared inbox on the other domain',candidate({email:'info@saminasial.example'}),text.replace('samina@','info@')],
+  ['two addresses beside the name and this one does not spell it',candidate({email:'office7@franchise.example'}),'Harbour HR. Samina Sial, Owner. office7@franchise.example desk9@franchise.example'],
+ ]
+ for(const [why,c,t] of refused)assert.equal(verifyContact(lead,c,seen(page(t))).email,null,why)
+})

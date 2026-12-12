@@ -61,7 +61,9 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   if(!routeSearched&&bestRecord&&checked.proof==='confirmed'&&isShown(checked)&&checked.person&&!checked.email&&!checked.linkedin_url){
    routeSearched=true
    try{
-    const found=await deps.search(['"'+checked.person+'" "'+checked.company+'" LinkedIn']);searches++
+    // The company as written, and without its legal form: a profile seldom carries "Inc., Brokerage".
+    const plain=checked.company.replace(/\b(?:inc|ltd|llc|corp|co|limited|incorporated|corporation|brokerage)\b\.?/gi,' ').replace(/[,()]+/g,' ').replace(/\s+/g,' ').trim()
+    const found=await deps.search([...new Set(['"'+checked.person+'" "'+checked.company+'" LinkedIn','"'+checked.person+'" '+plain+' LinkedIn'])]);searches++
     for(const p of found)if(webUrl(p.url)&&!pages.get(p.url)?.text)pages.set(p.url,p)
     const again=await verifyBuyerEvidence(lead,[...pages.values()],bestRecord,undefined,{narrowQuote:true})
     if(again.proof==='confirmed'&&isShown(again)&&again.person===checked.person&&again.linkedin_url&&!again.buyer_excluded){checked={...again,why:checked.why};reason='linkedin_only_no_verified_work_email'}
