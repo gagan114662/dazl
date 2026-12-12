@@ -12,14 +12,13 @@ import { proNote } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
 import FailedSearch from './failed-search'
 import RetrySearch from './retry-search'
-import { showsCostLine } from '@/lib/scan/cost-line'
 import LeadFacts from './lead-facts'
 import { plainResearchText } from './plain-research-text'
 import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notice'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
-import { COST_PER_PASS_SCOPE, costPerShownLead, type CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
+import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
 import { emptyLeadsMessage, lastRunNewLabel, readyRepeats, repeatingSearchesCopy, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
 import { eventTypeLabel } from '@/lib/events/labels'
 import { companySearchEligible, findContactOffered } from '@/lib/scan/find-contact-eligible'
@@ -32,8 +31,9 @@ import { currencyText, splitByCurrency } from '@/lib/people/currency'
 import { ResearchRationale } from './research-rationale'
 import { undatedProofProspects } from '@/lib/scan/proof-undated'
 import { OpportunityCardView } from './opportunity-card'
-import { discoverHeatRank } from '@/lib/discover/card'
+import { discoverHeat, discoverHeatRank } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
+import { plainRun, SEARCH_PROBLEM_NEXT } from '@/lib/plain-problem'
 import { cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
 import { reviewAction } from '@/lib/scan/review-action'
@@ -763,12 +763,11 @@ export default function LeadsClient() {
   const unconfirmedIds = new Set(unconfirmedTiming.map(l => l.id))
   const readyCandidates = leads.filter(l => !unconfirmedIds.has(l.id))
   const visibleLeads = visibleReadyLeads(readyCandidates, showSeen).sort((a, b) => discoverHeatRank(a) - discoverHeatRank(b))
+  // The one number the page leads with: a named person with a verified work email or LinkedIn profile (the same rule as the badge).
+  const readyToContact = leads.filter(l => !l.quarantined_at && discoverHeat(l) !== null).length
   const zeroResultScan = zeroResultStatus?.jobId === jobId && zeroResultStatus?.scan.status === status ? zeroResultStatus.scan : null
   const reviewSplit = reviewListSplit(leads)
   const researchLeads = [...reviewSplit.research, ...unconfirmedTiming]
-  // #1122: the cost line divides by the leads this page shows, never by the scan's verified counter
-  // currentView is set only by a successful GET /api/leads for this job: until then there is no per-lead line at all
-  const perLead = costPerShownLead({ model_usd: cost?.actual?.model_usd ?? null, scanEnded: status === 'done' || status === 'failed', leads: readyCandidates, showSeen, leadsRead: currentView !== null })
   const repeats = readyRepeats(readyCandidates)
 
   return (
@@ -785,15 +784,10 @@ export default function LeadsClient() {
           <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>
         </div>}
       </div>
-      {leadRowTotal && <p className="mb-3 text-sm text-[var(--ink-2)]" data-testid="leads-overall-row-total">
-        {leadRowTotal === 'failed' ? 'Could not load the total number of lead rows.' : <>
-          Across your workspace, last {leadRowTotal.days} days: {leadRowTotal.count} lead {leadRowTotal.count === 1 ? 'row' : 'rows'} found.
-        </>}
-      </p>}
-      {ready && (
-        <p className="mb-3 text-sm text-[var(--ink-2)]" data-testid="leads-overall-total">
+      {ready && !jobId && (
+        <p className="mb-3 text-sm font-semibold" data-testid="leads-overall-total">
           {ready === 'failed' ? 'Could not check workspace lead totals. Refresh to retry.' : <>
-            Last {ready.window_days} days: {ready.ready}{ready.capped ? ' or more' : ''} ready of {ready.judged} {ready.judged === 1 ? 'company' : 'companies'} checked{ready.scans.length > 0 && `, across ${ready.scans.length} ${ready.scans.length === 1 ? 'search' : 'searches'}`}{ready.capped ? ' so far.' : '.'}
+            {ready.ready}{ready.capped ? ' or more' : ''} {ready.ready === 1 ? 'lead' : 'leads'} ready to contact
           </>}
         </p>
       )}
@@ -1038,19 +1032,6 @@ export default function LeadsClient() {
           ))}
         </div>
       )}
-      {/* GetFoolish/dazl-qa#48: a search the service refused used nothing, so there is no cost line to read */}
-      {status !== 'failed' && cost && showsCostLine(status, failedRefusal) && (
-        <p className="text-xs text-[var(--ink-2)] mb-3" data-testid="scan-cost" data-within={cost.actual?.within ?? 'unknown'}>
-          Estimated ${cost.estimate.total.min.toFixed(2)} - ${cost.estimate.total.max.toFixed(2)} at start.{cost.estimate.trial_cap_line ? <> <span data-testid="scan-cost-trial-cap">{cost.estimate.trial_cap_line}</span></> : null} {cost.actual ? cost.actual.summary : 'Actual cost not recorded.'}
-        </p>
-      )}
-      {cost?.per_verification_pass && perLead && perLead.unavailable !== 'model cost not recorded' && status === 'done' && (
-        <p className="text-xs text-[var(--ink-2)] mb-3" data-testid="scan-cost-per-pass" data-unavailable={perLead.unavailable ?? ''}>
-          {perLead.usd_per_lead !== null
-            ? <>Model cost per lead: ${perLead.usd_per_lead < 0.01 ? perLead.usd_per_lead.toFixed(4) : perLead.usd_per_lead.toFixed(2)} across {perLead.shown} {perLead.shown === 1 ? 'lead' : 'leads'} shown. {cost.model_scope ?? COST_PER_PASS_SCOPE}</>
-            : <>No per-lead cost to show: {perLead.unavailable}.{perLead.model_usd !== null ? ` The model cost ($${perLead.model_usd < 0.01 ? perLead.model_usd.toFixed(4) : perLead.model_usd.toFixed(2)}) is still shown above.` : ''}</>}
-        </p>
-      )}
       {providerIssuesUnknown && status === 'done' && (
         <p className="text-xs text-[var(--ink-2)] mb-3" data-testid="scan-provider-issues-unknown">Provider failures can&apos;t be shown for this scan: the record of provider calls isn&apos;t available. This is not an all-clear.</p>
       )}
@@ -1059,7 +1040,7 @@ export default function LeadsClient() {
           {providerIssues.map((i, k) => <p key={`${i.connector}:${i.status}:${k}`}>{providerIssueText(i)}</p>)}
         </div>
       )}
-      {currentView && status === 'done' && <p className="text-sm font-semibold mb-3" data-testid="lead-total">{leads.length} {leads.length === 1 ? 'lead' : 'leads'}</p>}
+      {currentView && status === 'done' && <p className="text-sm font-semibold mb-3" data-testid="lead-total">{readyToContact} {readyToContact === 1 ? 'lead' : 'leads'} ready to contact</p>}
       {process.env.NEXT_PUBLIC_DAZL_STAGING === '1' && <VerificationFixture />}
       {!jobId && pastJobs && pastJobs.length > 0 && (
         <section className="mb-6" aria-labelledby="your-plays">
@@ -1084,7 +1065,8 @@ export default function LeadsClient() {
             const o = scanOutcome(j)
             // The run's state in the same words as its Campaigns card, counted from the leads as they stand now (#1136,
             // lib/run-status.ts historyStatus); a scan Campaigns does not list keeps what it recorded
-            const h = historyStatus(j, currentRuns instanceof Map ? currentRuns.get(j.id) : undefined)
+            const h0 = historyStatus(j, currentRuns instanceof Map ? currentRuns.get(j.id) : undefined)
+            const h = h0.run.group === 'technical' ? { ...h0, run: plainRun(h0.run), next: { ...SEARCH_PROBLEM_NEXT } } : h0
             // until the current counts arrive, no verdict at all: never the scan-time "N need your review" for a moment
             const pending = currentRuns === null && o.kind !== 'running' && o.kind !== 'enriching'
             const run = h.run, pill = pending ? 'Checking...' : run.tag
@@ -1160,9 +1142,9 @@ export default function LeadsClient() {
       {jobId && (() => {
         const rows=undatedProofProspects([...researchLeads,...reviewSplit.review]).filter(l=>peopleSearchable(l.review_reason))
         return rows.length>0 ? <section className="card p-4 mb-4" data-testid="proof-undated-prospects">
-          <h2 className="font-semibold">{rows.length} research prospect{rows.length===1?'':'s'} — proof undated</h2>
-          <p className="text-xs my-2">Kept as research, not counted as READY. We found no verified event day for this proof. No date has been invented; these prospects will not be emailed automatically.</p>
-          {rows.map(l=><div key={l.id} className="py-2 border-t"><strong>{l.company}</strong> — {l.name || 'Contact not found'}<span className="ml-2 text-xs">Proof undated</span><ResearchPublishedEmail lead={l}/><a className="text-xs underline" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open proof</a></div>)}
+          <h2 className="font-semibold">Date not shown on source</h2>
+          <p className="text-xs my-2">Kept for research, not counted as ready to contact. The source does not show a date for this. No date has been invented; these prospects will not be emailed automatically.</p>
+          {rows.map(l=><div key={l.id} className="py-2 border-t"><strong>{l.company}</strong> — {l.name || 'Contact not found'}<span className="ml-2 text-xs">Date not shown on source</span><ResearchPublishedEmail lead={l}/><a className="text-xs underline" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open proof</a></div>)}
         </section>:null
       })()}
       {jobId && visibleLeads.length > 0 && (() => {
@@ -1170,7 +1152,7 @@ export default function LeadsClient() {
         const count = { review: n.toReview, approved: n.approved, rejected: n.rejected }
         return <div className="flex flex-wrap items-center gap-2 mb-3">
           <div className="seg" role="tablist" aria-label="Filter leads" data-testid="lead-tabs">
-            {(['review', 'approved', 'rejected'] as const).map(t => <button key={t} type="button" role="tab" aria-selected={leadTab === t} onClick={() => setLeadTab(t)} data-testid={`tab-${t}`}>{{ review: 'To decide', approved: 'Approved', rejected: 'Rejected' }[t]} <span className="text-[var(--ink-3)]">{count[t] ?? '?'}</span></button>)}
+            {(['review', 'approved', 'rejected'] as const).map(t => <button key={t} type="button" role="tab" aria-selected={leadTab === t} onClick={() => setLeadTab(t)} data-testid={`tab-${t}`}>{{ review: 'To decide', approved: 'Approved', rejected: 'Rejected' }[t]}</button>)}
           </div>
           {/* "Approved" on a card only makes a draft: the email itself is still approved in Outreach before anything sends. */}
           <InfoTip label="About these counts"><span data-testid="card-counts-scope">Cards below, not counting Needs your review{!showSeen && repeats.collapsible ? ' or hidden already-seen leads' : ''}. </span>{n.approved === null ? <span data-testid="card-counts-note">Drafts could not be loaded, so Approved is unknown.</span> : <span data-testid="card-counts-note">Approving a card makes a draft; each email is still approved in Outreach before it sends.</span>}</InfoTip>

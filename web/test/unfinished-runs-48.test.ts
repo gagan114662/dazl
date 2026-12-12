@@ -40,7 +40,7 @@ test('#48 the status payload carries the same sentence for the app page and for 
 test('#48 the app page offers the retry and hides the cost line for a refused search; Home shows the list', () => {
   const leads = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
   // Owner rule: a failed search is not charged and shows no cost line (lib/scan/cost-line.ts, test/try-again-reruns.test.ts).
-  assert.match(leads, /cost && showsCostLine\(status, failedRefusal\) && \(\s*<p[^>]*data-testid="scan-cost"/)
+  assert.doesNotMatch(leads, /data-testid="scan-cost"/, 'no cost line is shown to customers on any search')
   const home = readFileSync(new URL('../app/app/home-results.tsx', import.meta.url), 'utf8')
   assert.match(home, /data-testid="unfinished-runs"/)
   assert.match(home, /unfinishedRuns\(/)

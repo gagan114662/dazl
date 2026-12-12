@@ -46,7 +46,7 @@ test("a legacy rejected-key scan, migrated by the real migrateScan, is worded ne
   const campaign = async (id: string) => { const d = (await campaignDetail(sqliteDb(db), 'A', id))!; return scanOutcome({ ...d.job, lead_count: d.leads.length }).label }
   assert.deepEqual([await campaign(legacy), await campaign(fresh), await campaign(trial)], [NEUTRAL, NEUTRAL, 'Failed - the free-search service had trouble'])
   const plays = Object.fromEntries(recentPlays(jobs).map(p => [p.query, p.outcome]))
-  assert.deepEqual(plays, { 'Legacy search': 'failed: AI provider refused a request', 'Trial search': 'failed: free-search service trouble', 'New search': 'failed: AI provider refused a request' })
+  assert.deepEqual(plays, { 'Legacy search': 'hit a problem', 'Trial search': 'hit a problem', 'New search': 'hit a problem' })
   assert.equal(await campaignDetail(sqliteDb(db), 'A', other), null)
   assert.equal(snap(db), before, 'reading writes nothing')
 })

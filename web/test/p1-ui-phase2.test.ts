@@ -11,7 +11,7 @@ test('draft uses the typed business, lead name and verified reason without produ
  assert.match(draft.body,/Harbour Dental posted an office manager opening/)
  assert.match(draft.body,/At Northstar Bookkeeping,/)
  assert.doesNotMatch(draft.body,/\bdazl\b|Sam Seller|Test User/i)
- assert.ok(draft.body.endsWith('Thanks,'),'stored draft has no test signature')
+ assert.ok(draft.body.endsWith('Thanks,\nNorthstar Bookkeeping'),'stored draft signs with the typed business, no test signature')
  const productNamed=composeDraftCopy({name:'Maya Chen',company:'Harbour Dental',signal:'hiring',signal_kind:'hiring',evidence_excerpt:'Harbour Dental posted an office manager opening',confidence:0.9,human_confirmed_at:null,event_date:'2026-10-14'},'dazl','Handle month-end bookkeeping for businesses')
  assert.match(productNamed.body,/We handle month-end bookkeeping for businesses/)
  assert.doesNotMatch(productNamed.body,/\bdazl\b/i,'the software name is never presented as the customer business')

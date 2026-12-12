@@ -2,6 +2,7 @@
 // Pure and read-only. It never loosens a gate: a lead enters the preview only when every existing check already passed
 // (identity confirmed or not in doubt, a dated source whose day the cited source proves (day_verified), inside the requested window, not held, rejected or in
 // review). Everything else is counted separately as "needs review / research" and never adds to the opportunity count.
+import { SEARCH_PROBLEM, SEARCH_PROBLEM_NEXT } from './plain-problem.ts'
 import { discoverNotReady, isDiscoverLead } from './discover/card.ts'
 import { evidenceStateOf } from './outreach/evidence-state.ts'
 import { domainReviewFor } from './outreach/domain-review-view.ts'
@@ -145,7 +146,7 @@ function journeyOf(i: JourneyInput): Journey {
   const o = scanOutcome({ ...play, empty_reason: play.empty_reason ?? null })
   const kind: ScanOutcomeKind = o.kind
   if (kind === 'running' || kind === 'enriching') return { ...base, play, stage: 'running', action: { label: 'See progress', href: leadsHref }, line: 'Your play is finishing.' }
-  if (kind === 'failed' || kind === 'stopped') return { ...base, play, stage: 'failed', action: o.next ? { label: o.next.text, href: o.next.href, ...(o.next.rerun ? { rerun_job: play.id } : {}) } : null, line: o.label }
+  if (kind === 'failed' || kind === 'stopped') return { ...base, play, stage: 'failed', action: { label: SEARCH_PROBLEM_NEXT.text, href: leadsHref, rerun_job: play.id }, line: SEARCH_PROBLEM }
   if (kind === 'none_extracted') return { ...base, play, stage: 'zero', action: { label: 'Try a broader play', href: '/app/leads' }, line: 'This play found 0 companies.' }
   // From here the scan saved leads (or recorded drops). The preview decides; a lead list that did not load is not a zero.
   if (!i.leads) return { ...base, play, stage: 'unknown', action: { label: 'Open its leads', href: leadsHref }, line: 'Could not load this play\'s leads.' }
