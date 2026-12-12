@@ -67,13 +67,13 @@ test('the same search asked by several company agents reaches the search service
  }finally{globalThis.fetch=real}
 })
 test('a search batch the search service did not answer is reported with its size, and the run keeps the pages that did arrive',async()=>{
- const real=globalThis.fetch,realWarn=console.warn;const asked:string[]=[];let searches=0;const warned:Record<string,unknown>[]=[];console.warn=(line:unknown)=>{try{warned.push(JSON.parse(String(line)))}catch{}};const shared='Oakville business directory office managers'
+ const real=globalThis.fetch,realWarn=console.warn;const asked:string[]=[];let searches=0,refused='';process.env.HERMES_SEARCH_BACKOFF_MS='5';const warned:Record<string,unknown>[]=[];console.warn=(line:unknown)=>{try{warned.push(JSON.parse(String(line)))}catch{}};const shared='Oakville business directory office managers'
  const docs=Array.from({length:6},(_,i)=>({url:`https://buyer${i}.fixture.test/team`,title:`Buyer ${i} Offices`,snippet:`Buyer ${i} Offices operates an Oakville office for forty staff.`}))
  const turn=new Map<string,number>()
  globalThis.fetch=async(input,init)=>{
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
   const b=JSON.parse(String(init?.body))
-  if(u.hostname==='search.fixture.test'){asked.push(...b.queries);if(++searches===2)return Response.json({error:'search_sources_unavailable'},{status:503});return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))}
+  if(u.hostname==='search.fixture.test'){asked.push(...b.queries);const key=b.queries.join('|');if(++searches===2)refused=key;if(key===refused)return Response.json({error:'search_sources_unavailable'},{status:503});return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))}
   if(b.response_kind==='buyer_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
   if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:p.title+' operates an Oakville office for forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}
   const buyer=JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]);const domain=new URL(buyer.evidence_url).hostname
@@ -88,7 +88,7 @@ test('a search batch the search service did not answer is reported with its size
   assert.equal(r.stop,'end_turn',r.note??'');assert.equal(new Set(saved).size,6)
   const dropped=warned.filter(w=>w.type==='buyer_search_batch_dropped')
   assert.equal(dropped.length,1,'the unanswered batch is said, not silently lost');assert.equal(dropped[0].status,503);assert.ok(Number(dropped[0].queries)>=1)
- }finally{globalThis.fetch=real;console.warn=realWarn}
+ }finally{globalThis.fetch=real;console.warn=realWarn;delete process.env.HERMES_SEARCH_BACKOFF_MS}
 })
 test('when the buyers are people, public request boards are searched first and each request is saved as a lead; organisation research is not run',async()=>{
  const real=globalThis.fetch;const kinds:string[]=[],searched:string[]=[];const saved:Array<{company:string;reply?:string;reason?:string}>=[]
@@ -278,4 +278,22 @@ test('search sources that are all resting when a search starts are asked again a
   assert.equal(r.stop,'end_turn',r.note??'');assert.ok(searches>=3,'asked again after the refusals: '+searches)
   assert.equal(r.leads.filter(l=>l.proof==='confirmed').length,1)
  }finally{globalThis.fetch=real;delete process.env.HERMES_SEARCH_RETRY_MS}
+})
+test('a search batch that times out or cannot be reached is asked again with a pause instead of being lost',async()=>{
+ const real=globalThis.fetch;process.env.HERMES_SEARCH_BACKOFF_MS='5'
+ const doc={url:'https://retry.fixture.test/about',title:'Retry Offices',snippet:'Retry Offices operates an Oakville office for forty staff.'}
+ let searches=0;const failedOnce=new Set<string>()
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test'){searches++;const key=b.queries.join('|');if(!failedOnce.has(key)){failedOnce.add(key);throw new TypeError('fetch failed')}return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[doc]])))}
+  if(b.response_kind==='buyer_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
+  if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:doc.snippet,buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}
+  return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:null,domain:'retry.fixture.test',person:'Dana Ruiz',title:'Office Manager',person_source_url:doc.url,email:'dana.ruiz@retry.fixture.test',email_source_url:doc.url,linkedin_url:null,evidence_url:doc.url,evidence_quote:doc.snippet,signal:doc.snippet,signal_date:null,why:'Workplace breakfast supplies for its forty staff.',primary_business_quote:null,primary_business_source_url:null,competitive_relation:'end_buyer',status:'complete'}})})
+ }
+ try{
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',
+   readPage:async url=>url===doc.url?{url,title:doc.title,text:doc.title+'. Dana Ruiz, Office Manager. dana.ruiz@retry.fixture.test. '+doc.snippet,page_age:null}:null}))
+  assert.equal(r.stop,'end_turn',r.note??'');assert.equal(r.leads.filter(l=>l.proof==='confirmed').length,1);assert.ok(searches>=2)
+ }finally{globalThis.fetch=real;delete process.env.HERMES_SEARCH_BACKOFF_MS}
 })

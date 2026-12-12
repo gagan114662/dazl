@@ -29,14 +29,24 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
    signal?.throwIfAborted();const batch=batches[i];usage.searches+=batch.length;await onProgress?.()
    try{
     const ask=()=>fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({queries:batch}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)})
-    let response=await ask()
+    // One attempt: an answer, or why there was none (the service did not answer in time, or could not be reached).
+    const once=async():Promise<Response|'timeout'|'unreachable'>=>{try{return await ask()}catch(error){if(signal?.aborted)throw error;return error instanceof Error&&error.name==='TimeoutError'?'timeout':'unreachable'}}
+    const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
+    let response=await once()
     // Sources that all rest at once (a search that starts right after a heavy one) come back within minutes. Until one batch has
     // answered, a refused batch is asked again after a pause instead of the whole search failing in seconds.
-    for(let again=0;response.status===503&&!answered&&again<SOURCE_RETRIES;again++){
-     await new Promise(resolve=>setTimeout(resolve,Number(process.env.HERMES_SEARCH_RETRY_MS)||SOURCE_RETRY_MS));signal?.throwIfAborted();await onProgress?.()
-     if(!answered)response=await ask()
+    for(let again=0;typeof response!=='string'&&response.status===503&&!answered&&again<SOURCE_RETRIES;again++){
+     await pause(Number(process.env.HERMES_SEARCH_RETRY_MS)||SOURCE_RETRY_MS);signal?.throwIfAborted();await onProgress?.()
+     if(!answered)response=await once()
     }
-    if(response.ok){const body=await response.json();answered++;const received:HermesSearchResponse={};for(const q of batch)data[q]=received[q]=Array.isArray(body[q])?body[q]:[];onBatch?.(received)}
+    // A batch that timed out or was refused under load is asked again, twice, with a growing pause: the search service keeps
+    // working on a query after the caller gives up and remembers its answer, so the second ask is usually answered at once.
+    for(let again=0;again<BATCH_RETRIES&&(typeof response==='string'||response.status===503||response.status===429);again++){
+     await pause((Number(process.env.HERMES_SEARCH_BACKOFF_MS)||BATCH_BACKOFF_MS)*3**again);signal?.throwIfAborted();await onProgress?.()
+     response=await once()
+    }
+    if(typeof response==='string')dropped(batch,response)
+    else if(response.ok){const body=await response.json();answered++;const received:HermesSearchResponse={};for(const q of batch)data[q]=received[q]=Array.isArray(body[q])?body[q]:[];onBatch?.(received)}
     else dropped(batch,response.status)
    }catch(error){if(signal?.aborted)throw error;dropped(batch,error instanceof Error&&error.name==='TimeoutError'?'timeout':'unreachable')}
    await onProgress?.()
@@ -49,6 +59,7 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
 // Companies researched at once. Free search sources suspend a caller that sends more.
 const RESEARCH_PARALLEL = 3
 const SOURCE_RETRIES = 8, SOURCE_RETRY_MS = 20000
+const BATCH_RETRIES = 2, BATCH_BACKOFF_MS = 2000
 const RESEARCH_LOOKAHEAD = 6
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
