@@ -10,7 +10,7 @@ import {interleaveBuyerResults} from './buyer-source-order.ts'
 import {collectBuyerEvidence} from './buyer-evidence-pool.ts'
 import {expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
 import {fetchPageDetailed} from '../scan/fetch-page.ts'
-import {researchBuyer} from './buyer-research-agent.ts'
+import {researchBuyer,earlyProof} from './buyer-research-agent.ts'
 import {candidateRejection,sameOrganisation,sameWebsite} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
@@ -250,6 +250,15 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     }
     const settled=(l:CheckedLead):CheckedLead=>{const site=l.domain?[...owners.keys()].find(h=>sameWebsite(h,l.domain)):undefined,o=site?owners.get(site):undefined;return o&&o.lead.company===l.company?o.lead:l}
     const resolver=new Resolver({timeout:2000,tries:1})
+    // Shown the moment a company is accepted, not when a research slot frees up: its proof page was read for the classification.
+    const shownEarly=new Map<CheckedLead,CheckedLead>()
+    const showEarly=async(lead:CheckedLead)=>{
+      if(!deps.onLeadWithdrawn)return
+      const page=await cache.get(lead.evidence_url)
+      const early=page?.text?await earlyProof(lead,page):null
+      if(early){shownEarly.set(lead,early);await publishOnce(early)}
+      else console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,early_lead:'not_shown',why:page?.text?'no_sentence_of_the_page_proved_it':'proof_page_not_readable'}))
+    }
     const schedule=async(lead:CheckedLead)=>{
       while(active.size>=RESEARCH_PARALLEL)await Promise.race(active)
       if(agentFailure)throw agentFailure
@@ -264,6 +273,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         publish:publishOnce,progress:pulse,signal:deps.signal,
         note:event=>console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,...event})),
         // Shown early only where the caller can take a lead back.
+        shownEarly:shownEarly.get(lead)??null,
         ...(deps.onLeadWithdrawn?{withdraw:async (lead:CheckedLead)=>{await deps.onLeadWithdrawn!(lead);console.info(JSON.stringify({type:'buyer_early_lead_withdrawn',job_id:deps.jobId}))}}:{})
       }).then(lead=>{if(merged.has(lead.company))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),pages_read:lead.contact_research?.pages_read??null}))}).catch(error=>{agentFailure??=error}).finally(()=>{active.delete(task)})
       active.add(task)
@@ -311,7 +321,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const ranked=await Promise.all(leads.map(async lead=>{const page=await cache.get(lead.evidence_url),source=byUrl.get(lead.evidence_url);return {lead,score:(page?.structured_contacts?.some(p=>p.role)?5:0)+(/linkedin\.com\/in\//i.test(lead.evidence_url)?5:0)+(/\b(owner|principal|manager|director|founder|broker|coordinator|hr)\b/i.test(source?.snippet??'')?2:0)+(/@[a-z0-9.-]+\.[a-z]{2,}/i.test(source?.snippet??'')?1:0)}}))
     leads.splice(0,leads.length,...ranked.sort((a,b)=>b.score-a.score).map(row=>row.lead))
     if(leads.length)deps.onVerification?.('start')
-    if(agentMode){for(const lead of leads)await schedule(lead);acceptedCount+=leads.length;continue}
+    if(agentMode){await Promise.all(leads.map(showEarly));for(const lead of leads)await schedule(lead);acceptedCount+=leads.length;continue}
     const group=await verifyDiscoveredBuyers(leads,plan.location,input.offer??null,{
       buyerRoles:plan.buyer_contacts,stopAfterRealCompanies:50,
       initialEvidence:lead=>{const row=indexedEvidence.get(lead.evidence_url);return row?[{url:row.url,title:row.title,search_title:row.title,search_snippet:row.snippet,page_age:null,text:null}]:[]},

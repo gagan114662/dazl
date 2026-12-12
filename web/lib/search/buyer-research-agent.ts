@@ -11,6 +11,8 @@ export interface ResearchDeps {
  publish:(lead:CheckedLead)=>void|Promise<void>
  // Takes back a lead that was shown early (before its research) and that the research then ruled out. Without it nothing is shown early.
  withdraw?:(lead:CheckedLead)=>void|Promise<void>
+ // The lead as it was already shown for this company, when the caller showed it before the research began.
+ shownEarly?:CheckedLead|null
  // Says why something expected did not happen (counts only, for the run's own log).
  note?:(event:Record<string,unknown>)=>void
  initialEvidence?:SeenPage[]
@@ -29,6 +31,19 @@ function webUrl(value:unknown):value is string {
  try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!/^(?:localhost|127\.|0\.|10\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[)/i.test(u.hostname)&&!u.hostname.endsWith('.local')}catch{return false}
 }
 export const MAX_SEARCHES=3,MAX_QUERIES=2
+// A company can be shown before its contact research when its own proof page, already read, proves it: one sentence of that page
+// that names it, checked the same way as any proof. Prose is tried before headings and menus, so the sentence shown reads as one.
+export async function earlyProof(lead:CheckedLead,page:SeenPage):Promise<CheckedLead|null>{
+ if(!page.text)return null
+ const fold=(t:string)=>' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' '
+ const prose=(s:string)=>/[.!?]$/.test(s)&&!/[|›»→]/.test(s)&&s.split(/\s+/).length<=45
+ const naming=page.text.split(/(?<=[.!?])\s+|\n+/u).map(s=>s.trim()).filter(s=>s.length<=600&&s.split(/\s+/).length>=5&&fold(s).includes(fold(lead.company)))
+ for(const sentence of [...naming.filter(prose),...naming.filter(s=>!prose(s))].slice(0,4)){
+  const shown=await verifyBuyerEvidence(lead,[{...page,url:lead.evidence_url}],{evidence_url:lead.evidence_url,evidence_quote:sentence,signal:sentence,competitive_relation:'end_buyer'})
+  if(shown.proof==='confirmed'&&isShown(shown)&&!shown.buyer_excluded&&shown.company===lead.company)return shown
+ }
+ return null
+}
 export async function researchBuyer(lead:CheckedLead,context:{location:string;offer:string|null;roles:string[];brief?:string},deps:ResearchDeps):Promise<CheckedLead>{
  const pages=new Map<string,SeenPage>((deps.initialEvidence??[]).map(p=>[p.url,{...p}]))
  const mx=new Map<string,boolean>(),done=new Map<string,string>(),finishes=new Map<string,number>(),unreadable=new Set<string>()
@@ -51,7 +66,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   }
   checked={...checked,contact_research:{reason,pages_read:reads,team_pages_read:teamReads,linkedin_match:!!checked.linkedin_url}}
   // The lead shown early is the same saved lead only when the research ends on the same company and proof page, still confirmed.
-  if(early&&!(checked.proof==='confirmed'&&isShown(checked)&&checked.company===early.company&&checked.evidence_url===early.evidence_url)){await deps.withdraw!(early);early=null}
+  if(early&&!(checked.proof==='confirmed'&&isShown(checked)&&checked.company===early.company&&checked.evidence_url===early.evidence_url)){await deps.withdraw?.(early);early=null}
   await deps.publish(checked);return checked
  }
  const open=async(url:string)=>{
@@ -63,19 +78,15 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   return page
  }
  if(webUrl(lead.evidence_url))await open(lead.evidence_url)
- // Show the company as soon as its own proof page is read: one sentence of that page that names it, checked the same way as any
- // proof. The contact is added to the same lead when the research ends; a company the research rules out is taken back.
- let early:CheckedLead|null=null
- const proofPage=pages.get(lead.evidence_url)?.text
- if(deps.withdraw&&proofPage){
-  const fold=(t:string)=>' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' '
-  const naming=proofPage.split(/(?<=[.!?])\s+|\n+/u).map(s=>s.trim()).filter(s=>s.length<=600&&s.split(/\s+/).length>=5&&fold(s).includes(fold(lead.company))).slice(0,4)
-  for(const sentence of naming){
-   const shown=await verifyBuyerEvidence(lead,[...pages.values()],{evidence_url:lead.evidence_url,evidence_quote:sentence,signal:sentence,competitive_relation:'end_buyer'})
-   if(shown.proof==='confirmed'&&isShown(shown)&&!shown.buyer_excluded&&shown.company===lead.company){early=shown;await deps.publish(shown);break}
-  }
-  if(!early)deps.note?.({early_lead:'not_shown',why:naming.length?'no_sentence_passed_the_proof_check':'page_does_not_name_the_company'})
- }else if(deps.withdraw)deps.note?.({early_lead:'not_shown',why:'proof_page_not_readable'})
+ // Shown before the research (by the caller, the moment the company was accepted, or here when the caller has not): the
+ // contact is added to the same lead when the research ends; a company the research rules out is taken back.
+ let early:CheckedLead|null=deps.shownEarly??null
+ if(!early&&deps.withdraw){
+  const proofPage=pages.get(lead.evidence_url)
+  early=proofPage?.text?await earlyProof(lead,proofPage):null
+  if(early)await deps.publish(early)
+  else deps.note?.({early_lead:'not_shown',why:proofPage?.text?'no_sentence_of_the_page_proved_it':'proof_page_not_readable'})
+ }
  for(;;){
   deps.signal?.throwIfAborted();await deps.progress?.()
   const ledger=[...pages.values()].map(p=>({url:p.url,title:p.title,search_title:p.search_title,search_snippet:p.search_snippet,text:p.text?evidenceExcerpt(p.text,1600):null,navigation_links:p.navigation_links,structured_contacts:p.structured_contacts}))
