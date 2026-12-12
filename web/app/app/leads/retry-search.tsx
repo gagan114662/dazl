@@ -2,7 +2,7 @@
 import {useRef,useState} from 'react'
 // Runs the same search again (POST /api/scan/retry: the original request and offer, one new search per press) and opens it.
 // Used wherever a failed search offers "Try again": the failure notice, the history card, a campaign, Home.
-export default function RetrySearch({jobId,label='Retry',className='btn-primary btn-sm',wrap='mb-4',testid}:{jobId:string;label?:string;className?:string;wrap?:string;testid?:string}) {
+export default function RetrySearch({jobId,label='Try again',className='btn-primary btn-sm',wrap='mb-4',testid}:{jobId:string;label?:string;className?:string;wrap?:string;testid?:string}) {
   const active=useRef(false), key=useRef<string|null>(null)
   const [busy,setBusy]=useState(false),[error,setError]=useState('')
   async function retry() {

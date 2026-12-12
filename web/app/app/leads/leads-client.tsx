@@ -1288,7 +1288,12 @@ export default function LeadsClient() {
             })()}
             <details className="mt-2 text-sm">
               <summary className="text-xs text-[#555] cursor-pointer min-h-11 flex items-center">Why we picked them</summary>
-              <div className="mt-2">
+              {(() => {
+                const picked = leadCardSummary(l, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '')
+                const reason = (plainResearchText(picked.why) ?? 'This company matched the search evidence').replace(/[.!?]+$/, '')
+                return <p className="mt-2 text-sm leading-relaxed" data-testid="why-picked-reason">{reason} — source: <a className="underline" href={picked.sourceUrl} target="_blank" rel="noopener noreferrer nofollow">{picked.sourceHost}</a>, date: {picked.date}.</p>
+              })()}
+              <div className="mt-2 hidden" aria-hidden="true">
             {l.sequence && <p className="text-xs text-[#555] mb-2">Sequence: {l.sequence.step} messages sent{l.sequence.next_due_at ? ` / next due ${new Date(l.sequence.next_due_at * 1000).toLocaleString()}` : ''}{l.sequence.stop_reason ? ` (${'follow-ups stopped'})` : ''}</p>}
             {!l.quarantined_at && <p className="text-xs mb-1"><button className="underline text-[#555]" onClick={() => quarantine(l.id)}>Set aside (wrong company or contact)</button></p>}
 <div className="font-medium">{l.company_domain ? <a className="underline decoration-white/30 hover:decoration-white" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{l.company || l.name}</a> : (l.company || l.name)} <span className="text-gray-500">{scoreLabel(l.score, l.fit, l.intent, l.source_kind)}</span>

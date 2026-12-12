@@ -37,10 +37,19 @@ test('lead details use customer words instead of internal sales jargon', () => {
   assert.doesNotMatch(enrich.match(/export function heldCostText[\s\S]*?\n\}/)?.[0] ?? '', /\bbilled\b/i)
 })
 
-test('a failed search is a plain red error with one working same-search Retry and no billing copy', () => {
+test('Why we picked them is one plain reason line with its source and date; old diagnostic details stay hidden', () => {
+  assert.match(leads, /data-testid="why-picked-reason"/)
+  assert.match(leads, /source: <a[\s\S]*date: \{picked\.date\}/)
+  assert.match(leads, /<div className="mt-2 hidden" aria-hidden="true">/)
+  const plain = leads.match(/data-testid="why-picked-reason"[\s\S]*?<\/p>/)?.[0] ?? ''
+  assert.doesNotMatch(plain, /scoreLabel|OpportunityCardView|WarmPath|LeadFacts|priority|fit|intent|action/i)
+})
+
+test('a failed search is a plain red error with one working same-search Try again and no billing copy', () => {
   assert.match(failed, /role="alert"/)
   assert.match(failed, /border-red-300 bg-red-50/)
-  assert.match(failed, /Retry runs the same search again/)
+  assert.match(failed, /Try again runs the same search/)
+  assert.match(retry, /label='Try again'/)
   assert.doesNotMatch(failed, /billing|billed|charge|cost|allowance|FAILED_NO_CHARGE/i)
   assert.match(retry, /fetch\('\/api\/scan\/retry'/)
   assert.match(retry, /body:JSON\.stringify\(\{job_id:jobId\}\)/)
