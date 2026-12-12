@@ -136,12 +136,21 @@ export function discoverRequestReply(lead:{source_kind?:string|null;source_url?:
 }
 // The label a worked-out address is stored under: the format the company's own pages show, applied to this person's name.
 export const LIKELY_EMAIL_LABEL = 'likely email, worked out from the address format on the company website - not verified'
+// A likely address is at the company's own domain, or at the domain the company's website is a part of (a school at
+// secondary.board.example whose staff are @board.example) when a page of that website is where the format was learned. Never at
+// any other domain, whatever page it was learned on.
+function likelyAtCompany(email: string, sourceUrl: string | null | undefined, companyDomain: string | null | undefined): boolean {
+  if (emailOnCompanySite(email, null, companyDomain)) return true
+  const site = bare((companyDomain ?? '').trim()), at = bare(email.trim().toLowerCase().split('@').pop() ?? '')
+  if (!site || !at || at.split('.').length < 2 || !site.endsWith('.' + at)) return false
+  try { const host = bare(new URL(sourceUrl ?? '').hostname); return host === site || host.endsWith('.' + site) } catch { return false }
+}
 /** An inferred address is display-only, never an email recipient or READY proof. */
 export function discoverLikelyEmail(lead:Parameters<typeof discoverContact>[0]&{quarantined_at?:number|null}):{address:string;label:string}|null{
  if(lead.quarantined_at||!isDiscoverLead(lead)||discoverContact(lead)?.email)return null
  const person=discoverContact(lead)?.person
  if(!person?.name)return null
- const row=lead.enrichments?.find(e=>e.connector==='discover'&&e.kind==='likely_email'&&e.value&&EMAIL.test(e.value.trim().toLowerCase())&&!isGenericInbox(e.value)&&emailOnCompanySite(e.value,e.source_url,lead.company_domain)&&nameBound(e.value.trim().toLowerCase().split('@')[0],person.name))
+ const row=lead.enrichments?.find(e=>e.connector==='discover'&&e.kind==='likely_email'&&e.value&&EMAIL.test(e.value.trim().toLowerCase())&&!isGenericInbox(e.value)&&likelyAtCompany(e.value,e.source_url,lead.company_domain)&&nameBound(e.value.trim().toLowerCase().split('@')[0],person.name))
  return row?.value?{address:row.value.trim(),label:'Likely email — not verified'}:null
 }
 // The address is PUBLISHED BY THE COMPANY: the page that prints it is on the lead's own website (the site or a subdomain of it).
