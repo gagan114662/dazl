@@ -1,7 +1,8 @@
 import {checkLead,quoteOnPage,isShown,type CheckedLead} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
 import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames} from '../discover/enrich.ts'
-import {discoverContact,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
+import {discoverContact,discoverEmailLabel,PAGE_BESIDE_NAME_EMAIL_LABEL,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
+import {addressBesideName} from '../discover/enrich.ts'
 import {hotSignalQueries} from './hot-signals.ts'
 import {buyerContactQueries} from './buyer-contact-queries.ts'
 // Keep the old prefix, then add literal contact/date/role windows from deeper
@@ -56,9 +57,12 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
   contact=verifyContact({...lead,person:contact.person},previous,seen)
  // Continue researching when the exact contact projection used by the card and
  // outreach gate refuses this mailbox. Publication alone does not bind it to a person.
+ // An address that does not spell the name keeps its person only when the page it was read on prints it right beside their name.
+ const besideText=contact.email&&contact.email_source_url?seen.get(contact.email_source_url)?.text:null
+ const emailLabel=contact.email&&contact.person&&discoverEmailLabel(contact.email,contact.person,contact.title)===PAGE_BESIDE_NAME_EMAIL_LABEL&&besideText&&addressBesideName(besideText,contact.person,contact.email.toLowerCase())?PAGE_BESIDE_NAME_EMAIL_LABEL:PAGE_PROVEN_EMAIL_LABEL
  const usable=discoverContact({source_kind:'discover',name:contact.person??lead.person,company_domain:contact.domain,enrichments:[
   ...(contact.person?[{connector:'discover',kind:'person',value:[contact.person,contact.title].filter(Boolean).join(', '),source_url:contact.person_source_url}]:[]),
-  ...(contact.email?[{connector:'discover',kind:'email',value:contact.email,source_url:contact.email_source_url,label:PAGE_PROVEN_EMAIL_LABEL}]:[]),
+  ...(contact.email?[{connector:'discover',kind:'email',value:contact.email,source_url:contact.email_source_url,label:emailLabel}]:[]),
  ]})?.email
  if(!usable){contact.email=null;contact.email_source_url=null}
  console.info(JSON.stringify({type:'buyer_contact_check',person_proposed:!!previous.person,title_proposed:!!previous.title,person_page_read:!!(previous.person_source_url&&seen.get(previous.person_source_url)?.text),domain_accepted:!!contact.domain,person_verified:!!contact.person,email_proposed:!!previous.email,email_verified:!!contact.email}))

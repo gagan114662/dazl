@@ -82,7 +82,7 @@ export default function HomeResultsPanel() {
       {t.replied === null && <p className="text-sm mt-3" role="status" data-testid="reading-off">Gmail reply reading is off, so replies to these emails are unknown, not zero. <Link className="underline" href="/app/settings#gmail">Turn it on in Settings</Link>.</p>}
       {unfinished.length > 0 && <div className="card p-4 mt-3" data-testid="unfinished-runs">
         <h3 className="text-sm font-semibold mb-2">{unfinished.length === 1 ? 'A search that did not finish' : 'Searches that did not finish'}</h3>
-        <ul className="space-y-1 text-sm">{unfinished.map(u => <li key={u.id} className="min-w-0"><span className="text-[var(--ink-3)]">{day(u.at)}</span> {u.text} <RetrySearch jobId={u.id} label="Try again" className="underline" wrap="inline-block ml-1" testid="unfinished-rerun" /></li>)}</ul>
+        <ul className="space-y-1 text-sm">{unfinished.map(u => <li key={u.id} className="min-w-0"><span className="text-[var(--ink-3)]">{day(u.at)}</span> {u.text} {u.retry ? <RetrySearch jobId={u.id} label="Try again" className="underline" wrap="inline-block ml-1" testid="unfinished-rerun" /> : <Link className="underline" href={u.href} data-testid="unfinished-raise-limit">Raise your limit</Link>}</li>)}</ul>
       </div>}
       {empty ? <p className="text-sm mt-3" data-testid="results-empty">Nothing yet in the last {r.window_days} days. Start a search with New search, above.</p> : <>
         <div className="grid sm:grid-cols-2 gap-3 mt-3">

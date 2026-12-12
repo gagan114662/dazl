@@ -68,6 +68,27 @@ export function discoverSources(l: { source_url?: string | null; name?: string |
 // email: the person's or company's own published address. A shared inbox (info@, sales@ ...) is never one (#1250); sharedInbox says one was published.
 export interface DiscoverContact { person: { name: string; title: string | null; linkedin: string | null; source: string | null } | null; email: { address: string; source: string } | null; sharedInbox: boolean; otherAddress: boolean }
 export const PAGE_PROVEN_EMAIL_LABEL = 'email verified on source page'
+// Owner decision 2026-12-12: an address that does not spell the person's name is still theirs when the page prints it right
+// beside their name (MoroM@ beside "Kathleen Moro, Principal"). It is stored under its own label, so the card can tell it from an
+// address that carries the name, and it is never a shared inbox.
+export const PAGE_BESIDE_NAME_EMAIL_LABEL = 'email printed beside their name on source page'
+const doctorBound = (local: string, name: string, title?: string | null) => (/^dr\.?\s/i.test(name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(title ?? '')) && nameBound(local.replace(/^dr[._-]?/, ''), name)
+/** The label a verified discovery email is stored under: name-carrying, or printed beside the name. */
+export function discoverEmailLabel(email: string, person: string | null | undefined, title?: string | null): string {
+  const local = email.trim().toLowerCase().split('@')[0]
+  if (!person || nameBound(local, person) || doctorBound(local, person, title)) return PAGE_PROVEN_EMAIL_LABEL
+  return tiedToName(local, person) ? PAGE_BESIDE_NAME_EMAIL_LABEL : PAGE_PROVEN_EMAIL_LABEL
+}
+// Beside the name is not enough for a department's mailbox (communications@ printed next to a director): the address must also
+// carry something of the person - their surname or first name (three letters or more), or their initials (dmr@ for Dana M. Ruiz).
+export function tiedToName(local: string, person: string): boolean {
+  const parts = person.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/[a-z]+/g) ?? []
+  const l = local.toLowerCase().split('+')[0].replace(/[^a-z]/g, '')
+  if (parts.length < 2 || !l) return false
+  const first = parts[0]!, last = parts[parts.length - 1]!
+  if ((last.length >= 3 && l.includes(last)) || (first.length >= 3 && l.includes(first))) return true
+  return l.length >= 2 && l.length <= 4 && l[0] === first[0] && l[l.length - 1] === last[0]
+}
 type Row = { kind: string; connector?: string; value?: string; source_url?: string | null; label?: string | null; retrieved_at?: number | null; suppressed?: number | null }
 const EMAIL = /^[a-z0-9._%+-]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/
 function hasValidDiscoveryEmailSource(row: Row): boolean {
@@ -82,13 +103,13 @@ function hasValidDiscoveryEmailSource(row: Row): boolean {
 }
 
 export function isPageProvenEmail(row: Row): boolean {
-  return row.label === PAGE_PROVEN_EMAIL_LABEL && hasValidDiscoveryEmailSource(row)
+  return (row.label === PAGE_PROVEN_EMAIL_LABEL || row.label === PAGE_BESIDE_NAME_EMAIL_LABEL) && hasValidDiscoveryEmailSource(row)
 }
 
 export function discoverContact(l: { source_kind?: string | null; name?: string | null; company_domain?: string | null; enrichments?: Row[] }): DiscoverContact | null {
   if (!isDiscoverLead(l)) return null
   const rows = (l.enrichments ?? []).filter(r => r.connector === 'discover')
-  const mails = rows.filter(r => (r.label === PAGE_PROVEN_EMAIL_LABEL || r.label === 'published on a public page') && hasValidDiscoveryEmailSource(r))
+  const mails = rows.filter(r => (r.label === PAGE_PROVEN_EMAIL_LABEL || r.label === PAGE_BESIDE_NAME_EMAIL_LABEL || r.label === 'published on a public page') && hasValidDiscoveryEmailSource(r))
   const p = rows.find(r => r.kind === 'person' && r.value)
   const li = rows.find(r => r.kind === 'linkedin' && r.value)
   let person: DiscoverContact['person'] = null
@@ -103,6 +124,7 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
   // employee's address stored beside it is not this person's (review of #1596); otherAddress says one was published.
   const own = (r: Row) => {
     if (!person || isGenericInbox(r.value)) return false
+    if (r.label === PAGE_BESIDE_NAME_EMAIL_LABEL) return tiedToName(r.value!.trim().split('@')[0], person.name)
     const local = r.value!.trim().toLowerCase().split('@')[0]
     const doctor = /^dr\.?\s/i.test(person.name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(person.title ?? '')
     return nameBound(local, person.name) || (doctor && nameBound(local.replace(/^dr[._-]?/, ''), person.name))

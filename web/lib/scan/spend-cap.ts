@@ -1,3 +1,4 @@
+import { searchCapByUser } from './search-cap.ts'
 import { qaClaudeOnlyTransport } from './qa-provider-policy.ts'
 import { scanSpendSchemaSql } from './spend-schema.ts'
 // Hard per-scan spend cap (#377 / #533 closure blocker 1). Every paid provider call a scan can make reserves its
@@ -248,7 +249,7 @@ const isModel = (kind: string) => kind === 'llm.anthropic' || kind === 'llm.anth
 // already counts it for an operator-named account, so it is never counted twice). Every OTHER priced step (TinyFish search / fetch past the
 // free allowance, render, the BYOK Apollo / PDL lookups): the same windows, or the named account's own entry when the runner guards its
 // models itself (the PooledGuard counts models only). A free step (US$0) moves no window.
-const subscriptionResearchAI=(ctx:ScanSpendCtx,kind:string):boolean=>kind==='llm.anthropic'&&ctx.nativeSearch===true&&process.env.DAZL_HERMES_SEARCH==='1'&&(process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS??'').split(',').some(id=>id.trim()===ctx.tenantId&&id.trim()!=='*')
+const subscriptionResearchAI=(ctx:ScanSpendCtx,kind:string):boolean=>kind==='llm.anthropic'&&ctx.nativeSearch===true&&process.env.DAZL_HERMES_SEARCH==='1'&&((process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS??'').split(',').some(id=>id.trim()===ctx.tenantId&&id.trim()!=='*')||searchCapByUser(ctx.tenantId)!==null)
 const windowsFor = (ctx: ScanSpendCtx, kind: string): PoolLimits | null => subscriptionResearchAI(ctx,kind)?null:(isModel(kind) ? ctx.accountLimits : ctx.accountLimits ?? tenantLimits(ctx.tenantId))
 // Runs fn with the scan's spend context: every gated paid call inside it (awaited or not) reserves on this scan.
 export function runWithScanSpend<T>(ctx: ScanSpendCtx, fn: () => Promise<T>): Promise<T> { return store.run(ctx, fn) }

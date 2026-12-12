@@ -194,7 +194,7 @@ function addressInPersonBlock(text: string, name: string, email: string): boolea
 }
 // Mailboxes anyone can open: an address there says nothing about where a person works.
 const CONSUMER_MAIL = /^(?:gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton|protonmail|pm|gmx|mail|zoho|yandex|rogers|bell|sympatico|shaw|telus|cogeco|comcast|verizon|att|btinternet)\.(?:[a-z]{2,}|co\.[a-z]{2})$/
-function addressBesideName(text: string, name: string, email: string): boolean {
+export function addressBesideName(text: string, name: string, email: string): boolean {
   // A compact directory can show multiple addresses within 200 characters. In
   // that case the address must also match this person's name, never a neighbour's.
   const addressPattern = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g
