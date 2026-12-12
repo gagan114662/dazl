@@ -1,4 +1,5 @@
 import {contactPurposeRestricted} from './contact-purpose-db.ts'
+import { subscriptionLink, subscriptionProvider } from '../llm/subscription-provider.ts'
 import { ownerGuarded } from '../llm/owner-guard.ts'
 import {currentnessHeld} from './currentness.ts'
 import { accountSendCount, ACCOUNT_SEND_CAP, anyUncertainSend } from './send-budget.ts'
@@ -159,15 +160,18 @@ ${step === 2
 Match the seller's tone when given. No invented facts or numbers. Reply with the email body only, no subject line. Close with just "Thanks,".`
 
 async function llmStepText(db: Database.Database, tenantId: string, step: 2 | 3, lead: { company: string; name: string; signal: string; source_url: string; lead_id?: string }, businessName: string, bookingUrl: string | null | undefined, d: Deps): Promise<string | null> {
-  const vendor = pickVendor(db, tenantId)
+  // The operator's subscription link, when configured, writes the step (lib/llm/subscription-provider.ts): no API key is read or sent.
+  const viaLink = subscriptionLink() !== null
+  const vendor = viaLink ? 'anthropic' as const : pickVendor(db, tenantId)
   if (!vendor) return null
-  const read = readKey(db, tenantId, vendor, d.master)
-  if (read.unreadable || !read.key) return null
+  const read = viaLink ? { unreadable: false, key: '' } : readKey(db, tenantId, vendor, d.master)
+  if (read.unreadable || (!viaLink && !read.key)) return null
   // The owner's spend pool (lib/llm/owner-guard.ts): a refused reservation makes no call and the template is used.
-  const provider = providers[vendor] && ownerGuarded(db, tenantId, providers[vendor])
+  const raw = viaLink ? subscriptionProvider : providers[vendor]
+  const provider = raw && ownerGuarded(db, tenantId, raw)
   if (!provider?.complete) return null
   try {
-    const text = (await provider.complete(read.key, seqPrompt(step, businessName, lead, bookingUrl, memoryPromptBlock(lead.lead_id ? memoryForLead(db, tenantId, lead.lead_id) : getMemory(db, tenantId))), d.fetchImpl, 400)).trim().slice(0, 3000)
+    const text = (await provider.complete(read.key ?? '', seqPrompt(step, businessName, lead, bookingUrl, memoryPromptBlock(lead.lead_id ? memoryForLead(db, tenantId, lead.lead_id) : getMemory(db, tenantId))), d.fetchImpl, 400)).trim().slice(0, 3000)
     if (text.length < 20 || /^\s*Subject:/im.test(text)) return null
     if (bookingUrl && !text.includes(bookingUrl)) return null
     return text
