@@ -260,6 +260,11 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
     }
   }
   if (j.status === 'done' && j.error === 'trial_budget_reached') return trialStopped(j, open)
+  // A search stopped after it had saved leads: finished, with what it found so far (owner rule 2026-12-12).
+  if (j.status === 'done' && j.error === 'stopped_early') {
+    const n = j.lead_count ?? 0, cause = 'this search was stopped before it finished - the result may be incomplete.'
+    return { kind: 'leads', label: `Stopped early - ${n} lead${n === 1 ? '' : 's'} kept`, detail: `Partial: ${cause}`, next: null, partial: cause }
+  }
   const enrich = enrichState(j)
   if (j.status === 'enriching' || enrich === 'running') return { kind: 'enriching', label: 'Finishing - finding contacts and checking fit', next: null }
   if (j.status !== 'done') return { kind: 'running', label: 'Still running', next: null }
