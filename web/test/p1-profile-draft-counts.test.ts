@@ -15,7 +15,7 @@ test('draft identity is canonical business profile and shared inboxes stay block
  const route=read('app/api/outreach/route.ts'), draft=read('lib/outreach/draft-copy.ts')
  assert.match(route,/readBusinessName\(db, user\.tenantId\)/)
  assert.ok(route.indexOf('readBusinessName(db, user.tenantId)') < route.indexOf('user.business_name'))
- assert.match(draft,/Thanks,\\n\$\{name\}/)
+ assert.match(draft,/Thanks,\$\{/)
  assert.match(route,/only a shared inbox such as info@ or sales@/)
  assert.doesNotMatch(route,/Dazl QA Test 123 Test St/)
 })

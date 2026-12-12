@@ -180,6 +180,6 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
         : `I saw that ${lowerFirstSafe(seen, company)}.`
   return {
     subject: `Quick question for ${company || contactName || 'you'}`.slice(0, 150),
-    body: `Hi ${who},\n\n${opener}\n\n${offerSentence(name, offer)}\n\nOpen to a quick chat?\n\nThanks,\n${name}`,
+    body: `Hi ${who},\n\n${opener}\n\n${offerSentence(name, offer)}\n\nOpen to a quick chat?\n\nThanks,${/^dazl$/i.test(name) ? '' : `\n${name}`}`,
   }
 }
