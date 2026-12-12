@@ -303,7 +303,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const cache=new Map<string,Promise<SeenPage|null>>()
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
     const checked:CheckedLead[]=[]
-    const active=new Set<Promise<void>>();let agentFailure:unknown=null
+    const active=new Set<Promise<void>>();let agentFailure:unknown=null,fitChecks=0
     // One search run asks each distinct question once: company agents share answers instead of repeating each other.
     const asked=new Map<string,Promise<HermesSearchResult[]>>()
     const searchOnce=async(queries:string[]):Promise<HermesSearchResponse>=>{
@@ -365,6 +365,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       void live.checking(found)
       task=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,brief:input.query},{
         ask:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn'),
+        fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn')},
         read:readOnce,
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
@@ -446,7 +447,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     await pulse();deps.signal?.throwIfAborted()
     if(sourceFailure&&!byUrl.size)throw sourceFailure
     if(!successfulBatches)return result(requestLeads,'end_turn',byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found',[...byUrl.keys()])
-    console.info(JSON.stringify({type:'buyer_discovery_complete',job_id:deps.jobId,parsed:parsedCount,accepted:acceptedCount,source_urls:byUrl.size,requests:usage.requests,usd:Math.round(usage.usd*100)/100,by_stage:stageUsage(usage)}))
+    console.info(JSON.stringify({type:'buyer_discovery_complete',job_id:deps.jobId,parsed:parsedCount,accepted:acceptedCount,source_urls:byUrl.size,requests:usage.requests,usd:Math.round(usage.usd*100)/100,fit_checks:fitChecks,by_stage:stageUsage(usage)}))
     // One organisation, one lead, also among those that end unconfirmed: a lead with a contact is kept over one without, a
     // confirmed one over an unconfirmed one, and an unconfirmed lead on a website that is another lead's own is dropped.
     const worth=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?2:0)+(hasContact(l)?1:0)
