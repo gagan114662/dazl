@@ -224,7 +224,8 @@ export function discoverApprove(l: ProofLead & { company_domain?: string | null;
 // Email approval remains separate and still requires the person's verified work address.
 // stored_intent: the grade as saved. GET /api/leads replaces `intent` with a display value and keeps the saved one here; the saved one
 // is what the draft check reads (lib/outreach/service.ts), so it is the one used when both are present.
-export type DiscoverState = 'rejected' | 'review' | 'research' | 'ready_email' | 'ready_linkedin' | 'no_contact'
+//   ready_request   a public request that says how to answer it: the person is reached on their own post
+export type DiscoverState = 'rejected' | 'review' | 'research' | 'ready_email' | 'ready_linkedin' | 'ready_request' | 'no_contact'
 export type DiscoverStateLead = Parameters<typeof discoverApprove>[0] & {
   stored_intent?: number | null
 }
@@ -236,6 +237,8 @@ export function discoverState(lead: DiscoverStateLead): DiscoverState {
   const held = discoverProofHold(l)
   // Would the hold go away, or change, if the user confirmed the proof page? Then it is theirs to check. Otherwise no check lifts it.
   if (held) return discoverProofHold({ ...l, review_reason: null }) !== held ? 'review' : 'research'
+  // A person who asked for the service in public is reached where they asked: the reply route the run recorded is the contact.
+  if (discoverRequestReply(l as never)) return 'ready_request'
   const address = discoverContact(l)?.email?.address
   if (!address || !(l.enrichments ?? []).some(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row))) return discoverContact(l)?.person?.title&&discoverLinkedIn(l)?'ready_linkedin':'no_contact'
   const storedEmailRefused = (l.enrichments ?? []).some(row => row.kind === 'email' && row.value?.trim().toLowerCase() === address && row.suppressed === 1)
@@ -255,10 +258,10 @@ function discoveryMailboxRefused(l: DiscoverStateLead, address: string): boolean
 }
 // The words for one lead's state, the same on every page that labels a lead.
 export const DISCOVER_STATE_LABEL: Record<DiscoverState, string> = { rejected: 'Rejected', review: 'Needs your review', research: 'Research only - checking the source cannot make it ready',
-  ready_email: 'Ready - approve it to draft an email', ready_linkedin: 'Ready - message them on LinkedIn', no_contact: 'No contact found yet' }
+  ready_email: 'Ready - approve it to draft an email', ready_linkedin: 'Ready - message them on LinkedIn', ready_request: 'Ready - reply to their request', no_contact: 'No contact found yet' }
 // READY includes verified email and manual LinkedIn channels. Never use this
 // business-readiness predicate as authorization to draft or send an email.
-export const discoverReady = (s: DiscoverState): boolean => s === 'ready_email' || s === 'ready_linkedin'
+export const discoverReady = (s: DiscoverState): boolean => s === 'ready_email' || s === 'ready_linkedin' || s === 'ready_request'
 /** A verified LinkedIn buyer is reachable manually, not a verified email recipient. */
 export function discoverContactChannel(lead: DiscoverStateLead): 'email' | 'linkedin' | null {
   if (lead.quarantined_at) return null
@@ -295,16 +298,16 @@ export function discoverNotReady(lead: DiscoverStateLead): string | null {
   return first.charAt(0).toLowerCase() + first.slice(1)
 }
 // The counts every page shows for a search's discovery leads, and the one sentence that says them.
-export interface DiscoverCounts { found: number; ready: number; ready_email: number; ready_linkedin: number; no_contact: number; review: number; research: number; rejected: number }
+export interface DiscoverCounts { found: number; ready: number; ready_email: number; ready_linkedin: number; ready_request: number; no_contact: number; review: number; research: number; rejected: number }
 export function discoverCounts(states: Iterable<DiscoverState>): DiscoverCounts {
-  const c: DiscoverCounts = { found: 0, ready: 0, ready_email: 0, ready_linkedin: 0, no_contact: 0, review: 0, research: 0, rejected: 0 }
+  const c: DiscoverCounts = { found: 0, ready: 0, ready_email: 0, ready_linkedin: 0, ready_request: 0, no_contact: 0, review: 0, research: 0, rejected: 0 }
   // The line's own total is the sum of its parts ("N ready (a by email, b on LinkedIn)"), so both ready
   // channels count here even though discoverReady (the acting surfaces' rule) is email only.
   for (const s of states) { c.found++; c[s]++; if (discoverReady(s)) c.ready++ }
   return c
 }
 export function discoverCountParts(c: DiscoverCounts): string[] {
-  return [c.ready_linkedin?`${c.ready} ready (${c.ready_email} by email, ${c.ready_linkedin} on LinkedIn)`:`${c.ready} ready by verified work email`, `${c.no_contact} with no contact yet`,
+  return [c.ready_request?`${c.ready} ready (${c.ready_email} by email, ${c.ready_linkedin} on LinkedIn, ${c.ready_request} by replying to their post)`:c.ready_linkedin?`${c.ready} ready (${c.ready_email} by email, ${c.ready_linkedin} on LinkedIn)`:`${c.ready} ready by verified work email`, `${c.no_contact} with no contact yet`,
     `${c.review} need${c.review === 1 ? 's' : ''} your review`, `${c.research} research only`, `${c.rejected} rejected`]
 }
 export const discoverCountsLine = (c: DiscoverCounts): string => `${c.found} lead${c.found === 1 ? '' : 's'} found: ${discoverCountParts(c).join(', ')}`

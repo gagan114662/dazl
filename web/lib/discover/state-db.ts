@@ -20,7 +20,7 @@ export const discoverStoredSql = (n: number) => `SELECT e.lead_id, e.kind, e.con
   JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ?
   LEFT JOIN suppressions s ON e.kind = 'email' AND s.tenant_id = e.tenant_id AND s.email = LOWER(TRIM(e.value))
   WHERE e.tenant_id = ? AND l.scan_job_id IN (${marks(n)}) AND l.source_kind = 'discover'
-  AND ((e.connector = 'discover' AND e.kind IN ('person', 'email', 'linkedin')) OR e.kind = 'deliverability')
+  AND ((e.connector = 'discover' AND e.kind IN ('person', 'email', 'linkedin', 'request_reply')) OR e.kind = 'deliverability')
   AND e.value != '' ORDER BY e.retrieved_at, e.id`
 // A store that predates the table simply has no stored rows.
 export const discoverNoTable = (e: unknown): DiscoverStoredRow[] => { if (/no such table|does not exist/i.test(String((e as Error)?.message))) return []; throw e }

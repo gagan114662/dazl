@@ -22,7 +22,7 @@ import { leadCardSummary } from '../lib/scan/lead-card.ts'
 
 const T = 'A', J = 'a'.repeat(24)
 // What every page must report for the search below.
-const WANT: DiscoverCounts = { found: 9, ready: 3, ready_email: 1, ready_linkedin: 2, no_contact: 2, review: 2, research: 1, rejected: 1 }
+const WANT: DiscoverCounts = { found: 9, ready: 3, ready_email: 1, ready_linkedin: 2, ready_request: 0, no_contact: 2, review: 2, research: 1, rejected: 1 }
 
 function build() {
   const db = new Database(':memory:')
