@@ -197,11 +197,34 @@ function addressBesideName(text: string, name: string, email: string): boolean {
   return false
 }
 
+// A company listed under initials ("CMB Weddings & Events") often has its spelled-out name as its website (creativemindbox.ca).
+// When the established website's own label is exactly a run of two to five words some observed text prints ("Creative Mind Box"),
+// that run is the company's name spelled out, and a word of the listed name that is those words' initials stands for it. Only for the
+// domain the checks already accepted as the company's own; a label under eight letters says too little to be used.
+function spelledOutNames(company:string,domain:string|null,seen:ReadonlyMap<string,SeenPage>):string[]{
+ if(!domain)return []
+ const labels=domain.toLowerCase().replace(/^www\./,'').split('.')
+ const label=((labels.length>=3&&labels.at(-1)!.length===2&&labels.at(-2)!.length<=3?labels.at(-3):labels.at(-2))??'').replace(/[^a-z0-9]/g,'')
+ if(label.length<8)return []
+ for(const page of seen.values())for(const text of [page.search_title,page.title,page.search_snippet]){
+  const tokens=fold(text).match(/[a-z0-9]+/g)??[]
+  for(let i=0;i<tokens.length;i++)for(let n=2;n<=5&&i+n<=tokens.length;n++){
+   const run=tokens.slice(i,i+n)
+   if(run.join('')!==label)continue
+   const initials=run.map(w=>w[0]).join(''),spelled=run.join(' ')
+   const listed=new RegExp('(^|[^\\p{L}\\p{N}])'+initials+'(?=$|[^\\p{L}\\p{N}])','iu')
+   return listed.test(company)?[spelled,company.replace(listed,(_m,before:string)=>before+spelled)]:[spelled]
+  }
+ }
+ return []
+}
+
 // Directory labels can append a place to a trading name. Accept a shorter name
 // only from a read homepage title, with every original label word on that homepage.
-export function verifiedCompanyNames(company:string,domain:string|null,seen:ReadonlyMap<string,SeenPage>):string[]{
- const names=[company],words=company.match(/[\p{L}\p{N}]+/gu)??[]
- if(!domain||words.length<3)return names
+export function verifiedCompanyNames(company:string,domain:string|null,seen:ReadonlyMap<string,SeenPage>,established=true):string[]{
+ // established=false: the caller is still deciding whether this domain is the company's own, so its label proves nothing yet.
+ const names=[company,...(established?spelledOutNames(company,domain,seen):[])],words=company.match(/[\p{L}\p{N}]+/gu)??[]
+ if(!domain||words.length<3)return [...new Set(names)]
  for(const page of seen.values()){
   let root=false
   try{root=new URL(page.url).pathname==='/'}catch{continue}
@@ -245,7 +268,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   const personPage = candidate.person_source_url ? seen.get(candidate.person_source_url)?.text : null
   const proposedDomain = candidate.domain
   const domain = lead.domain ?? (proposedDomain && [...seen.values()].some(page =>
-    host(page.url) === proposedDomain && page.text && (siteNamesCompany(lead.company, proposedDomain, page.text) || verifiedCompanyNames(lead.company,proposedDomain,seen).length>1)) ? proposedDomain : null)
+    host(page.url) === proposedDomain && page.text && (siteNamesCompany(lead.company, proposedDomain, page.text) || verifiedCompanyNames(lead.company,proposedDomain,seen,false).length>1)) ? proposedDomain : null)
   candidate = { ...candidate, domain }
   const ownPage = (url: string | null) => !!domain && !!url && host(url) === domain
   const person = candidate.person

@@ -56,3 +56,27 @@ test('a cut title is not completed from a snippet that says something else, anot
   ['Amanda Chatelain - Supervisor - Purchasing at Halton District ...',''],
  ]){const got=check(cut(title,snippet));assert.equal(got.person,null,snippet);assert.equal(got.linkedin_url,null)}
 })
+// A company listed under initials ("CMB Weddings & Events") whose own website is the spelled-out name (creativemindbox.example):
+// a profile that names the spelled-out company is the same employer, once that website is established as the company's own.
+const cmb={company:'CMB Weddings & Events',domain:null,person:null} as unknown as Parameters<typeof verifyContact>[0]
+const cmbSite:SeenPage={url:'https://creativemindbox.example/',title:'CMB Weddings & Events',text:'CMB Weddings & Events plans weddings in Oakville.',page_age:null}
+const planner:Enriched={domain:'creativemindbox.example',person:'Nina Santos',title:'Creative Director & Founder',person_source_url:null,linkedin_url:null,email:null,email_source_url:null}
+const nina=(snippet:string,title='Nina Santos - Creative Director & Founder at Creative Mind ...'):SeenPage=>({url:'https://ca.linkedin.com/in/nina-santos-09464212/fr',title,search_title:title,search_snippet:snippet,text:null,page_age:null} as SeenPage)
+const cmbCheck=(p:SeenPage,site=cmbSite,c=planner)=>verifyContact(cmb,c,new Map([site,p].map(x=>[x.url,x])))
+test('initials in a listed name are the spelled-out words of the company\'s own established website',()=>{
+ const got=cmbCheck(nina('Creative Director & Founder at Creative Mind Box Weddings & Events · At the helm of events production.'))
+ assert.equal(got.person,'Nina Santos');assert.equal(got.linkedin_url,'https://ca.linkedin.com/in/nina-santos-09464212/fr');assert.equal(got.domain,'creativemindbox.example')
+})
+test('the spelled-out name counts only for the established website, and only when the profile spells out exactly its words',()=>{
+ const refused=(got:Enriched,why:string)=>{assert.equal(got.person,null,why);assert.equal(got.linkedin_url,null,why)}
+ refused(cmbCheck(nina('Creative Director & Founder at Creative Minds Agency · Toronto',  'Nina Santos - Creative Director & Founder at Creative Minds ...')),'another employer')
+ refused(cmbCheck(nina('Creative Director & Founder at Creative Mind Box Studios · Toronto')),'the rest of the name differs')
+ refused(cmbCheck(nina('Creative Director & Founder at Creative Mind Box Weddings & Events · x'),{...cmbSite,text:null}),'the website was never read, so it is not established')
+ refused(cmbCheck(nina('Creative Director & Founder at Creative Mind Box Weddings & Events · x'),{...cmbSite,url:'https://weddingdirectory.example/cmb'},{...planner,domain:'weddingdirectory.example'}),'a directory is not the company\'s website')
+})
+test('spelled-out words seen somewhere never establish a website as the company\'s own',()=>{
+ const other={company:'Acme Planners',domain:null,person:null} as unknown as Parameters<typeof verifyContact>[0]
+ const site:SeenPage={url:'https://creativemindbox.example/',title:'Welcome',text:'We plan weddings in Oakville.',page_age:null}
+ const got=verifyContact(other,{...planner,person:null,title:null},new Map([site,nina('Creative Director & Founder at Creative Mind Box Weddings & Events · x')].map(x=>[x.url,x])))
+ assert.equal(got.domain,null)
+})
