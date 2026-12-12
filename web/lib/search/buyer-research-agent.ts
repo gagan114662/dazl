@@ -31,7 +31,8 @@ function webUrl(value:unknown):value is string {
  if(typeof value!=='string')return false
  try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!/^(?:localhost|127\.|0\.|10\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[)/i.test(u.hostname)&&!u.hostname.endsWith('.local')}catch{return false}
 }
-export const MAX_SEARCHES=3,MAX_QUERIES=2
+// Five once a decision-maker is named and verified: the extra searches go to finding that person's route, not to more browsing.
+export const MAX_SEARCHES=3,MAX_SEARCHES_NAMED=5,MAX_QUERIES=2
 // A company can be shown before its contact research when its own proof page, already read, proves it: one sentence of that page
 // that names it, checked the same way as any proof. Prose is tried before headings and menus, so the sentence shown reads as one.
 export async function earlyProof(lead:CheckedLead,page:SeenPage):Promise<CheckedLead|null>{
@@ -131,7 +132,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   if(step.action==='finish'){const f=JSON.stringify(step.record??null);finishes.set(f,(finishes.get(f)??0)+1);if(finishes.get(f)!>2)return finish(reads?'buyer_evidence_not_verified':'no_readable_source')}
   if(step.action==='search'){
    // Free search sources throttle under volume: a company gets a few well-aimed searches, then works from the pages it has.
-   if(searches>=MAX_SEARCHES){feedback={error:'Search limit reached for this company ('+MAX_SEARCHES+' searches). No more searches will run. Read a page already listed under SOURCES (team, about, contact), or finish with what the sources support.'};done.set(key!,'not run: search limit reached');continue}
+   const limit=lead.person||best.person||checked.person?MAX_SEARCHES_NAMED:MAX_SEARCHES
+   if(searches>=limit){feedback={error:'Search limit reached for this company ('+limit+' searches). No more searches will run. Read a page already listed under SOURCES (team, about, contact), or finish with what the sources support.'};done.set(key!,'not run: search limit reached');continue}
    const queries=(Array.isArray(step.queries)?step.queries.filter((q):q is string=>typeof q==='string'&&!!q.trim()):[]).slice(0,MAX_QUERIES)
    if(!queries.length){feedback={error:'Provide a useful business/person search query.'};continue}
    searches++

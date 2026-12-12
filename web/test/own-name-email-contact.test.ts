@@ -38,3 +38,22 @@ test('a printed title still wins: the blank-role route never erases a verified r
  const got=verifyContact(lead,candidate(),seen(page('Harbour HR. Samina Sial, Owner. samina.sial@harbourhr.example')))
  assert.equal(got.title,'Owner');assert.equal(got.email,'samina.sial@harbourhr.example')
 })
+
+// Owner decision 2026-12-12: a named person whose direct address the company's own page prints right beside their name is a
+// contact, even when the address does not spell their name. The role stays blank. A shared inbox, or an address that merely
+// stands elsewhere on the page, is not theirs.
+test('a direct address printed beside the person\'s name on the company\'s own page makes a contact, role left blank',()=>{
+ const text='Harbour HR. Contact Samina Sial: sunny@harbourhr.example. 407 Shore Rd, Oakville.'
+ const got=verifyContact(lead,candidate({email:'sunny@harbourhr.example'}),seen(page(text)))
+ assert.equal(got.person,'Samina Sial');assert.equal(got.email,'sunny@harbourhr.example');assert.equal(got.title,null)
+})
+test('beside the name still refuses a shared inbox, an address elsewhere on the page, a neighbour\'s address and another site',()=>{
+ const far='Harbour HR. Samina Sial leads the Oakville office. '+'We help employers hire well. '.repeat(20)+'Billing questions: sunny@harbourhr.example.'
+ const cases:Array<[string,Enriched,SeenPage[]]>=[
+  ['shared inbox',candidate({email:'info@harbourhr.example'}),[page('Contact Samina Sial: info@harbourhr.example.')]],
+  ['address far from the name',candidate({email:'sunny@harbourhr.example'}),[page(far)]],
+  ['two addresses beside the name',candidate({email:'sunny@harbourhr.example'}),[page('Samina Sial, Dana Ruiz: sunny@harbourhr.example, dr@harbourhr.example')]],
+  ['printed on a directory',candidate({email:'sunny@harbourhr.example',email_source_url:'https://directory.example/h',person_source_url:'https://directory.example/h'}),[page('Harbour HR.'),page('Harbour HR. Contact Samina Sial: sunny@harbourhr.example.','https://directory.example/h')]],
+ ]
+ for(const [why,c,pages] of cases){const got=verifyContact(lead,c,seen(...pages));assert.equal(got.email,null,why)}
+})

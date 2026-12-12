@@ -220,11 +220,38 @@ function spelledOutNames(company:string,domain:string|null,seen:ReadonlyMap<stri
  return []
 }
 
+// A company is often listed under one name ("Rock Star Brokerage") while its people write another on LinkedIn ("Rock Star Real
+// Estate Inc."). An employer written on a LinkedIn result this lookup saw is the same company when both names are the same once
+// legal forms and kind-of-business words are taken off (two words or more must remain: one word, often a place, says too little),
+// or when the company's own established website prints that employer name and it starts with the same word. A job that is over
+// never counts.
+const BUSINESS_KIND=['brokerage','realty','real','estate','group','holdings','enterprises','associates','partners','services','solutions','agency','team']
+const coreName=(s:string):string[]=>(fold(s).replace(/\([^)]*\)|\[[^\]]*\]/g,' ').match(/[a-z0-9]+/g)??[]).filter(w=>w!=='the'&&w!=='and'&&!LEGAL_FORM.includes(w)&&!BUSINESS_KIND.includes(w))
+function employerAliases(company:string,domain:string|null,seen:ReadonlyMap<string,SeenPage>,established:boolean):string[]{
+ const core=coreName(company),out:string[]=[]
+ if(!core.length)return out
+ for(const [url,page] of seen){
+  if(!profileKey(url))continue
+  const headline=(page.search_title??page.title??'').replace(/\s*[|\-–—]\s*linkedin\s*$/i,'')
+  // A title the search engine cut short ends in the middle of a name: its last part is never taken as an employer.
+  const parts=headline.replace(/\s*(?:\.{3}|…)\s*$/,'').split(/\s[-–—|]\s|\|/).slice(1).flatMap(x=>x.split(/\s+(?:at|with)\s+|\s*@\s*/i)).map(x=>x.trim())
+  if(/(?:\.{3}|…)\s*$/.test(headline))parts.pop()
+  for(const part of parts){
+   const c=coreName(part)
+   if((part.match(/[\p{L}\p{N}]+/gu)??[]).length<2||!c.length||OVER.test(fold(part)))continue
+   const sameCore=core.length>=2&&c.length===core.length&&c.every((w,i)=>w===core[i])
+   const printed=established&&!!domain&&c[0]===core[0]&&[...seen.values()].some(own=>host(own.url)===domain&&!!own.text&&containsPhrase(own.text,part))
+   if(sameCore||printed)out.push(part)
+  }
+ }
+ return out
+}
+
 // Directory labels can append a place to a trading name. Accept a shorter name
 // only from a read homepage title, with every original label word on that homepage.
 export function verifiedCompanyNames(company:string,domain:string|null,seen:ReadonlyMap<string,SeenPage>,established=true):string[]{
  // established=false: the caller is still deciding whether this domain is the company's own, so its label proves nothing yet.
- const names=[company,...(established?spelledOutNames(company,domain,seen):[])],words=company.match(/[\p{L}\p{N}]+/gu)??[]
+ const names=[company,...(established?spelledOutNames(company,domain,seen):[]),...employerAliases(company,domain,seen,established)],words=company.match(/[\p{L}\p{N}]+/gu)??[]
  if(!domain||words.length<3)return [...new Set(names)]
  for(const page of seen.values()){
   let root=false
@@ -314,7 +341,10 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     // A desk word anywhere in the address (harbour.team@, sales.oakville@) makes it a desk, whatever "name" it was given.
     if (local.split(/[._+-]/).some(token => isGenericInbox(token + '@' + addressDomain))) return null
-    if (isGenericInbox(address) || /^(?:support|billing|careers|hr|noreply|webmaster|helpdesk|patients?|manager|owner|doctor|dentist)$/.test(mailbox) || !nameBound(local, person)) return null
+    if (isGenericInbox(address) || /^(?:support|billing|careers|hr|noreply|webmaster|helpdesk|patients?|manager|owner|doctor|dentist)$/.test(mailbox)) return null
+    // Owner decision 2026-12-12: an address that does not spell the name is still this person's when the company's own page
+    // prints it right beside their name, and no other address stands there.
+    if (!nameBound(local, person)) return addressBesideName(source, person, address) ? address : null
     const parts = fold(person).match(/[a-z]+/g) ?? [], surname = parts[parts.length - 1] ?? ''
     const carriesSurname = parts.length >= 2 && surname.length >= 3 && mailbox.includes(surname)
     const namePrinted = [...seen.values()].some(p => ownPage(p.url) && !!p.text && containsPhrase(p.text, person))

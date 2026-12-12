@@ -285,3 +285,17 @@ test('team pages are not fetched from a directory or social page that merely men
   ask:async()=>({action:'finish',record:{...noRoute,person:null,title:null,person_source_url:null,evidence_url:'https://buyer.example/'}})})
  assert.equal(many.length,4,'the proof page and three more: '+JSON.stringify(many))
 })
+test('once a decision-maker is named and verified the company gets five searches to find their route; without one it stays three',async()=>{
+ const sent:string[][]=[];let turns=0,told=''
+ await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+  search:async q=>{sent.push(q);return []},read:async u=>u===url?page:null,mx:async()=>true,
+  ask:async prompt=>{
+   turns++
+   if(turns===1)return {action:'finish',record:{...record,email:null,email_source_url:null}}
+   if(turns<=7)return {action:'search',queries:['dana ruiz linkedin '+turns]}
+   told=prompt;return {action:'finish',record:{...record,email:null,email_source_url:null,status:'not_publicly_found'}}
+  },publish:()=>{}
+ })
+ assert.equal(sent.filter(q=>q[0].startsWith('dana ruiz linkedin')).length,5,'five of the agent\'s own searches ran: '+JSON.stringify(sent))
+ assert.match(told,/search limit reached for this company \(5 searches\)/i)
+})
