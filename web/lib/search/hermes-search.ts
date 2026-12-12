@@ -371,7 +371,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
         publish:publishOnce,progress:pulse,signal:deps.signal,
         note:event=>console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,...event})),
-      }).then(lead=>{void live.done(found,lead.proof==='confirmed'&&isShown(lead));if(merged.has(lead.company))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),pages_read:lead.contact_research?.pages_read??null}))}).catch(error=>{
+      }).then(lead=>{void live.done(found,lead.proof==='confirmed'&&isShown(lead));if(merged.has(lead.company))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),turns:lead.contact_research?.turns??null,pages_read:lead.contact_research?.pages_read??null}))}).catch(error=>{
         void live.done(found,false)
         if(error instanceof CompletionRejected){console.warn(JSON.stringify({type:'buyer_research_unavailable',job_id:deps.jobId,company:found,status:error.status}));return}
         agentFailure??=error

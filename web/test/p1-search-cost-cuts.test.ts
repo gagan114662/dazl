@@ -73,3 +73,40 @@ test('the sending identity takes its name from the business profile, never an ol
   assert.equal(getSettings(db, 't2')!.sender_name, 'Dazl QA Test', 'no business profile name: the saved name stands')
   assert.equal(getSettings(db, 'none'), undefined)
 })
+
+test('each turn re-sends short notes on old pages and the long excerpt only where the answer comes from', async () => {
+  const { promptLedger } = await import('../lib/search/buyer-research-agent.ts')
+  const long = 'Lorem ipsum dolor sit amet. '.repeat(200)
+  const read = (u: string, extra: object = {}) => ({ url: u, title: 't', page_age: null, text: long, navigation_links: Array.from({ length: 40 }, (_, i) => `${u}/l${i}`), ...extra })
+  const hit = (u: string) => ({ url: u, title: 'r', page_age: null, text: null, search_title: 'r', search_snippet: 's'.repeat(900) })
+  const pages = [read('https://b.example/'), read('https://b.example/news/old'), read('https://b.example/our-team'), read('https://b.example/blog/1'), read('https://b.example/last'),
+    ...Array.from({ length: 30 }, (_, i) => hit(`https://r.example/${i}`)), ...Array.from({ length: 12 }, (_, i) => hit(`https://ca.linkedin.com/in/p${i}`))]
+  const out = promptLedger(pages as never, 'https://b.example/', ['https://b.example/blog/1', 'https://b.example/last'], 'https://b.example/last')
+  const by = new Map(out.map(e => [e.url, e as { text: string | null; navigation_links?: string[]; search_snippet?: string }]))
+  const size = (u: string) => Buffer.byteLength(by.get(u)!.text!)
+  assert.ok(size('https://b.example/') >= 750, 'the proof page keeps its long excerpt')
+  assert.ok(size('https://b.example/our-team') >= 750, 'a team page keeps its long excerpt')
+  assert.ok(size('https://b.example/blog/1') >= 750, 'a page just read keeps its long excerpt')
+  assert.ok(size('https://b.example/news/old') <= 400, 'an older ordinary page is a short note')
+  assert.equal(by.get('https://b.example/news/old')!.navigation_links!.length, 8)
+  assert.ok(size('https://b.example/last') <= 300, 'the page printed in full under the last result is only listed')
+  assert.equal(out.filter(e => e.url.startsWith('https://r.example/')).length, 10, 'the ten newest unopened results')
+  assert.ok(by.has('https://r.example/29') && !by.has('https://r.example/0'))
+  assert.equal(out.filter(e => /linkedin/.test(e.url)).length, 8, 'profile results are kept apart, newest eight')
+  assert.equal(by.get('https://r.example/29')!.search_snippet!.length, 300)
+  const before = JSON.stringify(pages.map(p => ({ url: p.url, title: p.title, search_title: (p as { search_title?: string }).search_title, search_snippet: (p as { search_snippet?: string }).search_snippet, text: p.text ? p.text.slice(0, 1600) : null, navigation_links: (p as { navigation_links?: string[] }).navigation_links })))
+  assert.ok(JSON.stringify(out).length < before.length / 2, 'less than half of what was re-sent before')
+})
+
+test('a company gets a fixed number of turns, is told how many are left, and the checks still see every page', async () => {
+  const { researchBuyer: run, MAX_TURNS } = await import('../lib/search/buyer-research-agent.ts')
+  const prompts: string[] = []; let n = 0
+  const result = await run(seed, { location: 'Oakville', offer: 'Office bakery catering', roles: ['Office Manager'] }, {
+    search: async () => [], read: async u => ({ ...page, url: u }), mx: async () => true, publish: () => {},
+    ask: async prompt => { prompts.push(prompt); n++; return /FINISH NOW/.test(prompt) ? { action: 'finish', record } : { action: 'read', url: `https://buyer.example/p${n}` } },
+  })
+  assert.equal(prompts.length, MAX_TURNS + 1, 'the turn after the last allowed one is the forced finish')
+  assert.match(prompts[0], new RegExp(`\\nTURNS LEFT: ${MAX_TURNS}\\n`)); assert.match(prompts[MAX_TURNS - 1], /\nTURNS LEFT: 1\n/)
+  assert.equal(result.contact_research?.turns, MAX_TURNS + 1)
+  assert.equal(result.email, record.email, 'the contact on the first page read is still verified at the forced finish'); assert.equal(result.proof, 'confirmed')
+})
