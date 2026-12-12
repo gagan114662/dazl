@@ -40,17 +40,17 @@ test('emptyLeadsMessage: not done yet, and never shown over a non-empty list', (
   assert.equal(emptyLeadsMessage('done', 3, 2), null)
 })
 
-test('scoreLabel: fit-0 lead is labelled not a fit instead of showing a high score', () => {
-  assert.equal(scoreLabel(95, 0, 3), 'not a fit')
-  assert.equal(scoreLabel(95, 0), 'scoring failed')
-  assert.equal(scoreLabel(95, 0, null), 'scoring failed')
+test('scoreLabel: a zero-match lead is labelled plainly instead of showing a high score', () => {
+  assert.equal(scoreLabel(95, 0, 3), 'not a match')
+  assert.equal(scoreLabel(95, 0), 'match check failed')
+  assert.equal(scoreLabel(95, 0, null), 'match check failed')
 })
 
 test('scoreLabel (#198): a graded lead shows its grade, never the discovery score; ungraded shows relevance labelled as such', () => {
-  assert.equal(scoreLabel(85, 4, 0), 'fit 4/5, no live trigger confirmed') // the #198 case: displayed 85 with intent 0
-  assert.equal(scoreLabel(95, 1), 'fit 1/5')
-  assert.equal(scoreLabel(40, 5, 3), 'fit 5/5, timing 3/5')
-  assert.equal(scoreLabel(72, null), 'relevance 72 (not graded)')
+  assert.equal(scoreLabel(85, 4, 0), 'match 4/5, no reason to contact now confirmed') // the #198 case: displayed 85 with intent 0
+  assert.equal(scoreLabel(95, 1), 'match 1/5')
+  assert.equal(scoreLabel(40, 5, 3), 'match 5/5, reason to contact now 3/5')
+  assert.equal(scoreLabel(72, null), 'possible match 72 (not checked)')
 })
 
 test('emptyLeadsMessage: a running, loading or failed scan never says "No leads yet. Run a scan."', () => {
@@ -62,8 +62,8 @@ test('emptyLeadsMessage: a running, loading or failed scan never says "No leads 
 test('scoreLabel: hand-saved and job-feed leads are not graded, not given the column default', () => {
   assert.equal(scoreLabel(50, null, null, 'hiring_feed'), 'not graded')
   assert.equal(scoreLabel(50, null, null, 'manual_source'), 'not graded')
-  assert.equal(scoreLabel(50, null, null, null), 'relevance 50 (not graded)')
-  assert.equal(scoreLabel(80, 4, 3, 'hiring_feed'), 'fit 4/5, timing 3/5') // #198: a graded lead shows its grade
+  assert.equal(scoreLabel(50, null, null, null), 'possible match 50 (not checked)')
+  assert.equal(scoreLabel(80, 4, 3, 'hiring_feed'), 'match 4/5, reason to contact now 3/5') // #198: a graded lead shows its grade
 })
 
 test('quoteNote: a found literal check is not erased by blanket unverified wording', async () => {

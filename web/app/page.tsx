@@ -2,12 +2,16 @@ import { Suspense } from 'react'
 import { PublicTrialAllowance } from './trial-allowance'
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { cookies } from 'next/headers'
+import { connection } from 'next/server'
 import Banner from './banner'
 import LandingMenu from './landing-menu'
 import LandingDemo from './landing-demo'
 
 import { SITE_BASE, SITE_TITLE, SUPPORT_EMAIL, publicMeta } from '@/lib/site'
 import { FREE_BETA_TERMS } from '@/lib/legal/policy'
+import { checkSessionWithin } from '@/lib/auth-gate'
+import { getDb } from '@/lib/db/client'
 
 // Self-referencing canonical (Indexing audit finding: the homepage had none, so the
 // apex and www duplicates competed). Kept on the page, not the root layout, so child
@@ -46,7 +50,15 @@ const PROOF = [
   ['You approve every email', 'Every message is reviewed and sent by you, from your own Gmail. Autopilot is not available during the beta.'],
 ]
 
-export default function Home() {
+async function signedIn(): Promise<boolean> {
+  await connection()
+  const token = (await cookies()).get('dazl_session')?.value
+  try { return await checkSessionWithin(token, { getDb, stage: 'layout' }) }
+  catch { return false }
+}
+
+export default async function Home() {
+  const hasSession = await signedIn()
   return (
     <main id="main" className="app-ui lp min-h-screen flex flex-col">
       <Banner />
@@ -61,8 +73,9 @@ export default function Home() {
             client-side transitions, where a page-level inline script never runs. */}
         <LandingMenu />
         <div className="flex gap-2">
-          <Link href="/sign-in" className="btn-ghost">Sign in</Link>
-          <a href="/api/auth/google" className="btn-primary">Start free</a>
+          {hasSession
+            ? <Link href="/app" className="btn-primary" data-testid="nav-app-cta">Go to app</Link>
+            : <><Link href="/sign-in" className="btn-ghost">Sign in</Link><a href="/api/auth/google" className="btn-primary">Start free</a></>}
         </div>
       </nav>
 
@@ -71,7 +84,9 @@ export default function Home() {
         <h1 className="lp-h1">Say who you want to reach.</h1>
         <p className="text-lg md:text-xl text-[var(--ink-2)] mt-6 max-w-2xl mx-auto leading-relaxed">dazl finds buyers showing that intent right now, shows the dated public proof for each lead, and drafts the email from your Gmail.</p>
         <div className="flex flex-wrap gap-3 mt-8 justify-center">
-          <a href="/api/auth/google" className="btn-primary btn-lg" data-testid="hero-cta">Start free</a>
+          {hasSession
+            ? <Link href="/app" className="btn-primary btn-lg" data-testid="hero-cta">Go to app</Link>
+            : <a href="/api/auth/google" className="btn-primary btn-lg" data-testid="hero-cta">Start free</a>}
           <a href="#how" className="btn-ghost btn-lg">See how it works</a>
         </div>
       </section>
@@ -119,7 +134,9 @@ export default function Home() {
             <ul className="text-sm text-[var(--ink-2)] leading-relaxed mb-6 grid gap-2 list-disc pl-5">
               {FREE_BETA.map(x => <li key={x}>{x}</li>)}
             </ul>
-            <a href="/api/auth/google" className="btn-primary w-full text-center block">Start free</a>
+            {hasSession
+              ? <Link href="/app" className="btn-primary w-full text-center block">Go to app</Link>
+              : <a href="/api/auth/google" className="btn-primary w-full text-center block">Start free</a>}
           </div>
         </div>
       </section>
