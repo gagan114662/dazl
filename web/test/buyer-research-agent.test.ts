@@ -217,3 +217,39 @@ test('an organisation the research says is not an end buyer is never published, 
  assert.notEqual(result.proof,'confirmed');assert.equal(result.contact_research?.reason,'buyer_fit_not_established')
  assert.ok(emitted.every(l=>l.proof!=='confirmed'),'nothing saveable was published')
 })
+test('an organisation the research places outside the area the seller serves is not a lead, and the agent is told how to say so',async()=>{
+ const emitted:CheckedLead[]=[];let prompt=''
+ const result=await researchBuyer!(seed,{location:'Oakville, Ontario, Canada',offer:'Office bakery catering',roles:['Office Manager']},{
+  search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,
+  ask:async p=>{prompt=p;return {action:'finish',record:{...record,competitive_relation:'outside_area'}}},publish:lead=>{emitted.push(lead)}})
+ assert.equal(result.contact_research?.reason,'outside_service_area');assert.notEqual(result.proof,'confirmed')
+ assert.ok(emitted.every(l=>l.proof!=='confirmed'),'nothing saveable was published')
+ assert.match(prompt,/outside_area/);assert.match(prompt,/Oakville, Ontario, Canada/)
+ assert.match(prompt,/another region, province, state or country/i)
+})
+// A person verified on the company's own page with no published email often has a public LinkedIn profile the agent never
+// searched for. Before giving up, one search for that exact person at that exact company is made, and only a result that names
+// the person, their role and this employer is accepted (the same check as any LinkedIn result).
+const noRoute={...record,email:null,email_source_url:null,status:'not_publicly_found'}
+const noMailPage={...page,text:'Buyer Offices. Dana Ruiz, Office Manager. '+quote}
+const profile=(title:string)=>({url:'https://ca.linkedin.com/in/dana-ruiz-09464212',title,search_title:title,search_snippet:'Office Manager at Buyer Offices · Oakville',text:null,page_age:null})
+const routeRun=async(results:unknown[],rec:object=noRoute,shown:typeof page=noMailPage)=>{
+ const asked:string[][]=[]
+ const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+  search:async q=>{asked.push(q);return results as never},read:async u=>u===url?shown:null,mx:async()=>true,
+  ask:async()=>({action:'finish',record:rec}),publish:()=>{}})
+ return {result,asked}
+}
+test('a verified person with no route gets one search for their own LinkedIn profile, accepted only when it names them at this company',async()=>{
+ const hit=await routeRun([profile('Dana Ruiz - Office Manager - Buyer Offices | LinkedIn')])
+ assert.equal(hit.asked.length,1);assert.match(hit.asked[0][0],/Dana Ruiz/);assert.match(hit.asked[0][0],/Buyer Offices/);assert.match(hit.asked[0][0],/linkedin/i)
+ assert.equal(hit.result.linkedin_url,'https://ca.linkedin.com/in/dana-ruiz-09464212');assert.equal(hit.result.person,'Dana Ruiz')
+ assert.equal(hit.result.contact_research?.reason,'linkedin_only_no_verified_work_email')
+ const other=await routeRun([{...profile('Dana Ruiz - Office Manager - Other Company | LinkedIn'),search_snippet:'Office Manager at Other Company · Toronto'}])
+ assert.equal(other.result.linkedin_url,null);assert.equal(other.result.person,'Dana Ruiz');assert.equal(other.result.contact_research?.reason,'no_verified_email_or_linkedin')
+ const none=await routeRun([]);assert.equal(none.asked.length,1,'asked once, never again');assert.equal(none.result.linkedin_url,null)
+})
+test('no extra search when the contact already has a route, or when no person was verified',async()=>{
+ assert.equal((await routeRun([],record,page)).asked.length,0,'a verified email needs nothing more')
+ assert.equal((await routeRun([],{...noRoute,person:null,title:null,person_source_url:null})).asked.length,0,'nobody to look for')
+})
