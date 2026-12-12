@@ -28,9 +28,10 @@ test('small screens force lead cards and never render the wide table selection',
 test('signed-in pages use the homepage body font and requested layout tokens',()=>{
  const css=read('../app/signed-in-polish.css')
  assert.match(css,/font-family:\s*var\(--font-dazl-body\)/)
- assert.match(css,/background-color:\s*#fff/)
- assert.match(css,/--line:\s*#e6e8eb/)
- assert.match(css,/border:\s*1px solid var\(--line\)/)
+ // the look is the home page's own (2026-12-12): no signed-in canvas, line or heading-face override survives here
+ assert.doesNotMatch(css,/#fff\b|#e6e8eb|#cbd0d7|--canvas:|--color-dazl-canvas:|--line:/)
+ assert.match(css,/\.app-shell h1 \{ font-family: var\(--font-dazl-display\); font-weight: 700;/)
+ assert.match(css,/border:\s*1px solid var\(--color-dazl-line\)/)
  assert.match(css,/border-radius:\s*12px/)
  assert.match(css,/--space-grid:\s*8px/)
  assert.match(css,/max-width:\s*1100px/)

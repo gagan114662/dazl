@@ -48,10 +48,14 @@ export default function HomeResultsPanel() {
   // nothing at all in the window: no counts AND nothing to list (a stored reply is never hidden behind the empty state)
   const empty = t.leads === 0 && t.contacted === 0 && !t.replied && r.latest_leads.length === 0 && r.latest_replies.length === 0
   // null = unknown (reply reading is off): a dash read out as "unknown", never a 0 nobody observed
-  const tile = (label: string, n: number | null, href: string, id: string) => (
+  // A tile with nothing in it is not shown (owner decision 2026-12-12): a row of zeros says nothing. Unknown (null) is not zero.
+  const tile = (label: string, n: number | null, href: string, id: string) => n === 0 ? null : (
     <Link href={href} className="card p-4 block hover:border-black/30" data-testid={`tile-${id}`}>
       <div className="text-2xl font-semibold tabular-nums">{n === null ? <><span aria-hidden="true">-</span><span className="sr-only">unknown</span></> : n}</div><div className="text-xs text-[var(--ink-2)]">{label}</div>
     </Link>)
+  // Nothing found, sent or failed yet: Home is the search field alone, with no headings, tiles or small print.
+  if (empty && unfinished.length === 0) return null
+  const noneReady = !!ready && ready !== 'failed' && ready.ready === 0
   return (
     <section className="mb-6" aria-labelledby="h-results" data-testid="home-results">
       <h2 id="h-results" className="font-semibold mb-1">{homeWindowHeading(r.window_days)}</h2>
@@ -59,14 +63,14 @@ export default function HomeResultsPanel() {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {/* The tile opens where its number is: the one scan holding every ready lead, else the list of scans (never a scan that
             shows fewer rows than the tile says). */}
-        <Link href={readyHref} className="card p-4 block hover:border-black/30" data-testid="tile-ready">
+        {!noneReady && <Link href={readyHref} className="card p-4 block hover:border-black/30" data-testid="tile-ready">
           {/* Home's "Leads ready" rule, every hold clear (lib/outreach/home-ready.ts); a read that fails says so, never a 0 */}
           <div className="text-2xl font-semibold tabular-nums">{ready === null ? <><span aria-hidden="true">...</span><span className="sr-only">checking</span></> : ready === 'failed' ? <><span aria-hidden="true">-</span><span className="sr-only">could not be checked</span></> : <>{ready.ready}{/* ready only grows as more leads are checked, so under a limit it is a true "or more" */}{ready.capped && <span className="text-base font-normal"> or more</span>}</>}</div>
           <div className="text-xs text-[var(--ink-2)]">Ready leads</div>
           {ready === 'failed' && <div className="text-xs text-[var(--ink-3)] mt-1" data-testid="ready-unread">Could not check. Refresh to retry.</div>}
           {readyScans.length > 1 && <div className="text-xs text-[var(--ink-3)] mt-1" data-testid="ready-scans">In {readyScans.length} scans</div>}
           {ready && ready !== 'failed' && ready.capped && <div className="text-xs text-[var(--ink-3)] mt-1" data-testid="ready-partial">First {ready.leads_checked} of {ready.leads_in_window} leads checked, newest scans first</div>}
-        </Link>
+        </Link>}
         {tile('Contacted', t.contacted, '/app/outreach', 'contacted')}
         {tile('Replied', t.replied, `/app/inbox?status=all&sent_since=${r.since}`, 'replied')}
         {tile('Interested', t.interested, `/app/inbox?status=all&class=positive&sent_since=${r.since}`, 'interested')}
@@ -84,16 +88,16 @@ export default function HomeResultsPanel() {
         <h3 className="text-sm font-semibold mb-2">{unfinished.length === 1 ? 'A search that did not finish' : 'Searches that did not finish'}</h3>
         <ul className="space-y-1 text-sm">{unfinished.map(u => <li key={u.id} className="min-w-0"><span className="text-[var(--ink-3)]">{day(u.at)}</span> {u.text} {u.retry ? <RetrySearch jobId={u.id} label="Try again" className="underline" wrap="inline-block ml-1" testid="unfinished-rerun" /> : <a className="underline" href={u.href} data-testid="unfinished-raise-limit">Contact us</a>}</li>)}</ul>
       </div>}
-      {empty ? <p className="text-sm mt-3" data-testid="results-empty">Nothing yet in the last {r.window_days} days. Start a search with New search, above.</p> : <>
+      {!empty && <>
         <div className="grid sm:grid-cols-2 gap-3 mt-3">
           <div className="card p-4"><h3 className="text-sm font-semibold mb-2">Latest leads <span className="font-normal text-[var(--ink-3)]" data-testid="new-leads">{latestLeadsCount(t.leads, ready)}</span></h3>
             {r.latest_leads.length === 0 ? <p className="text-sm text-[var(--ink-3)]">No new leads in this period.</p>
               : <ul className="space-y-1 text-sm" data-testid="latest-leads">{r.latest_leads.map(l => <li key={l.id} className="min-w-0"><Link className="underline break-words" href={`/app/leads?job_id=${l.job_id}`}>{l.company}</Link> <span className="text-[var(--ink-3)]">{day(l.created_at)}</span></li>)}</ul>}
           </div>
-          <div className="card p-4"><h3 className="text-sm font-semibold mb-2">Latest replies</h3>
+          {r.latest_replies.length > 0 && <div className="card p-4"><h3 className="text-sm font-semibold mb-2">Latest replies</h3>
             {r.latest_replies.length === 0 ? <p className="text-sm text-[var(--ink-3)]">No replies in this period.</p>
               : <ul className="space-y-1 text-sm" data-testid="latest-replies">{r.latest_replies.map((x, i) => <li key={`${x.thread_id}-${i}`} className="min-w-0"><Link className="underline break-words" href="/app/inbox?status=all">{x.company}</Link> <span className="text-[var(--ink-3)]">{REPLY_WORD[x.classification] ?? 'Replied'}, {day(x.received_at)}</span></li>)}</ul>}
-          </div>
+          </div>}
         </div>
         {r.by_signal.length > 0 && <div className="card p-4 mt-3 overflow-x-auto"><h3 className="text-sm font-semibold mb-2">By signal or source</h3>
           <table className="w-full text-sm" data-testid="by-signal"><caption className="sr-only">Leads, contacted and replied in the last {r.window_days} days by signal type, or the source of leads with no graded type</caption><thead><tr className="text-left text-[var(--ink-3)]"><th scope="col" className="font-normal pr-3">Signal or source</th><th scope="col" className="font-normal pr-3 text-right">Leads</th><th scope="col" className="font-normal pr-3 text-right">Contacted</th><th scope="col" className="font-normal text-right">Replied</th></tr></thead>

@@ -1,34 +1,24 @@
-/* Signed-in presentation only. Public marketing typography stays unchanged. */
-html:has(.app-shell), body:has(.app-shell) {
-  background-color: #fff !important;
-}
+/* Signed-in layout only. The look (canvas, text, lines, heading face, buttons, cards) is the home page's own, from
+   design-tokens.css, with no signed-in overrides (owner decision 2026-12-12: in-app screens match the homepage exactly). */
 .app-shell {
-  --color-dazl-canvas: #fff;
-  --canvas: #fff;
-  --line: #e6e8eb;
-  --line-2: #cbd0d7;
-  --color-dazl-line: #e6e8eb;
-  --color-dazl-line-strong: #cbd0d7;
-  --radius-dazl-card: 12px;
   --space-grid: 8px;
   font-family: var(--font-dazl-body);
   -webkit-font-smoothing: antialiased;
 }
-.app-shell :is(h1, h2, h3, h4, h5, h6, .font-serif),
-.app-shell .infotip > button {
-  font-family: var(--font-dazl-body);
-  font-style: normal;
-}
+/* The home page's headings: the serif display face for a page's title, bold; section headings in the text face, bold. */
+.app-shell h1 { font-family: var(--font-dazl-display); font-weight: 700; font-style: normal; }
+.app-shell :is(h2, h3, h4, h5, h6) { font-family: var(--font-dazl-body); font-style: normal; }
+.app-shell .infotip > button { font-family: var(--font-dazl-body); font-style: normal; }
 .app-shell main {
   max-width: 1100px;
   width: 100%;
   margin-inline: auto;
-  background: #fff;
 }
+/* The home page's card: white, the hairline colour, 12px corners. */
 .app-shell :is(.card, .row-box) {
-  border: 1px solid var(--line);
+  border: 1px solid var(--color-dazl-line);
   border-radius: 12px;
-  background: #fff;
+  background: var(--color-dazl-surface);
 }
 .app-shell main :is(.gap-3, .gap-3\.5) { gap: 16px; }
 .app-shell main .gap-5 { gap: 24px; }
@@ -39,5 +29,5 @@ html:has(.app-shell), body:has(.app-shell) {
 @media (max-width: 639px) {
   html:has(.app-shell), body:has(.app-shell), .app-shell, .app-shell main { overflow-x: hidden; }
   .app-shell .card:has(> .lead-card-row) { border: 0; overflow: visible; background: transparent; }
-  .app-shell .lead-card-row { border: 1px solid var(--line); border-radius: 12px; margin-block-end: var(--space-grid); background: #fff; }
+  .app-shell .lead-card-row { border: 1px solid var(--line); border-radius: 12px; margin-block-end: var(--space-grid); background: var(--color-dazl-surface); }
 }

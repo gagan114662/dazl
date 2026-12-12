@@ -10,22 +10,23 @@ import PlanInterestBox from '../plan-interest-box'
 // you sell and one sentence, sent to the same POST /api/scan as the home page sends them (offer and query: a search
 // with no offer is refused for an account that has none saved), then the search's own page.
 // The field a refusal's next step points at.
-function focusField(field: 'offer' | 'query') { document.getElementById(field === 'offer' ? 'app-search-offer' : 'app-search-query')?.focus() }
+function focusField(field: 'offer' | 'query') { if (field === 'offer') open('/app/settings#account'); else document.getElementById('app-search-query')?.focus() }
 
 // Loading the search's own page is a page load, outside the component (as the sign-in forms do).
 function open(to: string) { window.location.assign(to) }
 
 // billing / planInterest / onPlanInterest: the page's own read of GET /api/usage, as every refusal on Leads uses. A
 // refused search says its reason and carries its control (lib/scan/start-refusal.ts), as the removed form did.
+// What you sell is not asked here (owner decision 2026-12-12): it is saved at sign-up and edited in Settings. The search
+// sends the saved line; an account with none saved is sent to Settings to add it, never searched without one.
+export const SELLS_SETTINGS_HREF = '/app/settings#account'
 export default function AppSearchStart({ billing, planInterest, onPlanInterest }: { billing: boolean; planInterest: PlanInterestState | null; onPlanInterest: (next: PlanInterestState) => void }) {
   const [offer, setOffer] = useState('')
-  const editedOffer = useRef(false)
   const [profileReady, setProfileReady] = useState(false)
-  const [savedMessage, setSavedMessage] = useState('')
   useEffect(() => {
     let live = true
     void fetch('/api/settings/profile', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(profile => {
-      if (live && !editedOffer.current && typeof profile?.sells === 'string') setOffer(profile.sells)
+      if (live && typeof profile?.sells === 'string') setOffer(profile.sells.trim())
     }).catch(() => {}).finally(() => { if (live) setProfileReady(true) })
     return () => { live = false }
   }, [])
@@ -34,32 +35,14 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest }
   const submitting = useRef(false)
   const [error, setError] = useState('')
   const [refused, setRefused] = useState<StartRefusal | null>(null)
-  async function persistOffer() {
-    const sells = offer.trim()
-    if (sells.length < 3 || sells.length > 150) throw new Error('Describe what you sell in 3 to 150 characters.')
-    const response = await fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sells }) })
-    if (!response.ok) throw new Error(response.status === 403 ? 'You need permission to edit this business profile.' : 'Could not save what you sell. Try again.')
-    const readback = await fetch('/api/settings/profile', { cache: 'no-store' })
-    const saved = readback.ok ? await readback.json().catch(() => null) : null
-    if (saved?.sells !== sells) throw new Error('Could not confirm your saved business profile. Refresh and try again.')
-    window.dispatchEvent(new Event('profile-updated'))
-    setSavedMessage('Saved to your business profile.')
-    return sells
-  }
-  async function saveOffer() {
-    if (submitting.current || !profileReady) return
-    submitting.current = true; setBusy(true); setError(''); setSavedMessage('')
-    try { await persistOffer() } catch (e) { setError(e instanceof Error && !(e instanceof TypeError) ? e.message : 'Could not save what you sell. Try again.') }
-    finally { submitting.current = false; setBusy(false) }
-  }
+  const needsOffer = profileReady && offer.length < 3
   async function start(e: React.FormEvent) {
     e.preventDefault()
-    if (submitting.current || !profileReady) return
+    if (submitting.current || !profileReady || needsOffer) return
     submitting.current = true
     setError(''); setRefused(null); setBusy(true)
     try {
-      const savedOffer = await persistOffer()
-      const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: savedOffer, query: query.trim() }) })
+      const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer, query: query.trim() }) })
       const j = await r.json().catch(() => ({}))
       if (r.ok && typeof j.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { open(`/app/leads?job_id=${j.job_id}`); return }
       setRefused(startRefusal(r.status, j, billing))
@@ -68,17 +51,11 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest }
   return (
     <div className="w-full">
       <form id="new-search" onSubmit={e => void start(e)} className="w-full" data-testid="app-search-start">
-        <p className="text-sm font-semibold mb-2">New search</p>
-        <label htmlFor="app-search-offer" className="block text-sm mb-1">What you sell</label>
-        <input id="app-search-offer" className="field w-full mb-3" required minLength={3} maxLength={150} disabled={busy} value={offer} onChange={e => { editedOffer.current = true; setOffer(e.target.value); setSavedMessage('') }} placeholder="Booking software for clinics" />
-        <div className="flex flex-wrap items-center gap-2 mb-3">
-          <button type="button" className="btn-ghost btn-sm" disabled={busy || !profileReady || offer.trim().length < 3} onClick={() => void saveOffer()}>Save what you sell</button>
-          {savedMessage && <span className="text-xs text-[var(--ink-2)]" role="status">{savedMessage}</span>}
-        </div>
-        <label htmlFor="app-search-query" className="block text-sm mb-1">Who you want to reach</label>
-        <div className="flex flex-wrap gap-2">
-          <textarea id="app-search-query" className="field flex-1 min-w-0" rows={2} required minLength={3} maxLength={600} value={query} onChange={e => setQuery(e.target.value)} placeholder="Who buys what you sell, and the sign they need it" />
-          <button className="btn-primary btn-sm self-start" disabled={busy || !profileReady}>{busy ? 'Starting...' : 'Start search'}</button>
+        <h1 id="app-search-heading" className="text-3xl sm:text-4xl font-bold tracking-tight mb-4"><label htmlFor="app-search-query">Who do you want to reach?</label></h1>
+        <textarea id="app-search-query" className="field w-full" rows={3} required minLength={3} maxLength={600} value={query} onChange={e => setQuery(e.target.value)} placeholder="Offices in Oakville with 20 or more staff" />
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button className="btn-primary" disabled={busy || !profileReady || needsOffer}>{busy ? 'Starting...' : 'Start search'}</button>
+          {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={SELLS_SETTINGS_HREF}>Add it in Settings</a></p>}
         </div>
         {error && <p role="alert" className="text-sm mt-2">{error}</p>}
       </form>

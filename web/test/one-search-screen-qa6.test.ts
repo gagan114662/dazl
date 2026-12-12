@@ -86,11 +86,11 @@ test('Google sign-in follows the same rule; a Google link returns to its page, o
   assert.match(landing, /catch \{ return '\/app' \}/)
 })
 
-test('/app owns the signed-in composer and one New search link', () => {
+test('/app owns the signed-in composer: one field, no second New search button', () => {
   assert.equal(existsSync(join(root, 'app/app/first-run.tsx')), false)
   const page = read('app/app/page.tsx')
   assert.doesNotMatch(page, /FirstRun|first-run/)
-  assert.equal(page.match(/<NewSearchLink\b/g)?.length, 1)
+  assert.equal(page.includes('NewSearchLink'), false, 'Home has the field itself, not a link to it')
   assert.match(page, /<HomeSearch\s*\/>/)
   const link = read('app/app/new-search-link.tsx')
   // a plain link to the form that exists here: the home page is not a route of this app, so it must load
@@ -102,14 +102,17 @@ test('/app owns the signed-in composer and one New search link', () => {
 test('/app/leads shows results; where it had a form it has the link, and its own box only where there is no home page form', () => {
   const leads = read('app/app/leads/leads-client.tsx')
   assert.match(leads, /\{homeForm\s*\? <><p[^\n]*<NewSearchLink \/><\/>\s*: <AppSearchStart [^\n]*\/>\}/)
-  for (const gone of ['Who do you want to reach?', 'Describe who you want to reach', 'Find people who...', 'Review profile first', "'/api/scan'", '/api/scan/icp', 'EstimateConfirm', 'play-suggestion'])
+  for (const gone of ['Describe who you want to reach', 'Find people who...', 'Review profile first', "'/api/scan'", '/api/scan/icp', 'EstimateConfirm', 'play-suggestion'])
     assert.equal(leads.includes(gone), false, gone)
   assert.doesNotMatch(leads, /<textarea id="play"/)
-  // the box sends what the home page's form sends: the offer with the sentence (a sentence alone is refused by POST
-  // /api/scan for an account with no saved offer, so a new account could never start a search from it)
+  // the box sends the saved offer with the sentence (a sentence alone is refused by POST /api/scan for an account with no
+  // saved offer); what you sell is not asked on Home, and an account with none saved is pointed at Settings instead of searched
   const box = read('app/app/leads/app-search-start.tsx')
-  assert.match(box, /fetch\('\/api\/scan', \{ method: 'POST'[^\n]*body: JSON\.stringify\(\{ offer: offer\.trim\(\), query: query\.trim\(\) \}\)/)
-  assert.match(box, /<input id="app-search-offer"[^>]*\brequired\b/)
+  assert.match(box, /fetch\('\/api\/scan', \{ method: 'POST'[^\n]*body: JSON\.stringify\(\{ offer, query: query\.trim\(\) \}\)/)
+  assert.equal(box.includes('app-search-offer'), false)
+  assert.match(box, /if \(submitting\.current \|\| !profileReady \|\| needsOffer\) return/)
+  assert.match(box, /data-testid="needs-offer"[^\n]*href=\{SELLS_SETTINGS_HREF\}/)
+  assert.match(box, /<label htmlFor="app-search-query">Who do you want to reach\?<\/label>/)
   assert.match(box, /<textarea id="app-search-query"[^>]*\brequired\b/)
   // "Change the search" reaches the form in one click, through the link that knows which form exists here
   assert.equal(journeyChange(), SEARCH_FORM_HREF)

@@ -59,6 +59,5 @@ test('a failed search is a plain red error with one working same-search Try agai
 test('signed-in homepage and main menu expose live destinations', () => {
   assert.match(home, /Go to app/)
   assert.match(home, /checkSessionWithin/)
-  assert.match(nav, /href: '\/app\/outreach', label: 'Outreach'/)
-  assert.match(nav, /href: '\/app\/campaigns', label: 'Campaigns'/)
+  assert.deepEqual([...nav.matchAll(/label: '([^']+)'/g)].map(m => m[1]), ['Search', 'Leads', 'Inbox', 'Settings'])
 })

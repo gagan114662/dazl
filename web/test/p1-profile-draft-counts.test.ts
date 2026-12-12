@@ -5,9 +5,12 @@ import fs from 'node:fs'
 const read=(p:string)=>fs.readFileSync(new URL('../'+p, import.meta.url),'utf8')
 
 test('What you sell saves canonically and refreshes What dazl understands',()=>{
- const start=read('app/app/leads/app-search-start.tsx'), journey=read('app/app/journey.tsx')
+ // What you sell is saved from Settings now (it left Home on 2026-12-12); the save, read-back and refresh signal are the same.
+ const start=read('app/app/settings/sells-panel.tsx'), journey=read('app/app/journey.tsx')
  assert.match(start,/POST[\s\S]*\/api\/settings\/profile/)
+ assert.match(start,/back\?\.sells !== value/)
  assert.match(start,/profile-updated/)
+ assert.match(read('app/app/settings/page.tsx'),/<SellsPanel \/>/)
  assert.match(journey,/addEventListener\('profile-updated',\s*loadProfile\)/)
 })
 

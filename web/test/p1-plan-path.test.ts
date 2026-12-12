@@ -18,11 +18,11 @@ test('public and signed-in plan pages plainly show the free beta without live pa
  assert.match(billing,/href="\/app"/)
 })
 
-test('signed-in menu directly reaches plans, Campaigns and Outreach',()=>{
+test('plans are reached from inside Settings, which stays the current menu item on the plan page',()=>{
  const nav=read('../app/app/nav.tsx')
- assert.match(nav,/href: '\/app\/billing', label: 'Plans and pricing'/)
- assert.match(nav,/href: '\/app\/campaigns', label: 'Campaigns'/)
- assert.match(nav,/href: '\/app\/outreach', label: 'Outreach'/)
+ assert.equal(/billing', label|Plans and pricing/.test(nav),false,'no separate plans item in the menu')
+ assert.match(nav,/label: 'Settings', icon: 'settings', match: p => p\.startsWith\('\/app\/settings'\) \|\| p === '\/app\/billing'/)
+ assert.match(read('../app/app/settings/page.tsx'),/href="\/app\/billing" data-testid="plans-link"/)
 })
 
 test('signed-in homepage presents Go to app in both navigation and hero',()=>{

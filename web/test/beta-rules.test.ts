@@ -252,7 +252,10 @@ test('A (#1620): Outreach offers no automatic sequences and Settings shows no Au
   assert.match(offer, /data\.auto_policy\.available!==false&&\(data\.auto_policy\.accepted/, 'the offer sits behind the availability the server reports')
   assert.match(seq, /scheduler==='configured_on'&&data\.sequences\.some\(s=>s\.status==='approved'\|\|s\.status==='active'\)/, 'the scheduler line shows only beside a sequence that is scheduled')
   const page = src('app/app/settings/page.tsx')
-  assert.match(page, /SECTIONS\.filter\(\(\[id\]\) => id !== 'autopilot' \|\| autopilotAvailable\(\)\)/)
+  // Settings has no row of section links any more (three sections, 2026-12-12): nothing on the page links to Autopilot, and the
+  // panel alone decides whether it shows.
+  assert.doesNotMatch(page, /href=["'{`]+#autopilot/)
+  assert.match(page, /<div id="autopilot" className="scroll-mt-6"><AutopilotPanel \/><\/div>/)
   const panel = src('app/app/settings/autopilot-panel.tsx')
   assert.ok(panel.indexOf('if (!i.available && !s.enabled) return null') > 0 && panel.indexOf('if (!i.available && !s.enabled) return null') < panel.indexOf('if (!i.available) return ('))
 })
