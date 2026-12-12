@@ -1,6 +1,6 @@
 // What may be researched as a buyer: one real organisation, backed by a sentence about it. A list of businesses, a public
 // dataset or a scrap of contact data is not a company, and the same organisation is researched once.
-export type Rejection='directory_or_list'|'dataset'|'junk_evidence'
+export type Rejection='directory_or_list'|'dataset'|'junk_evidence'|'weak_source'
 // One spelling per word, so the same name written the British or the American way is one name: centre/center, theatre/theater,
 // labour/labor, organisation/organization. "and" says no more than "&", which the split already drops.
 const spelling=(w:string)=>w.length<5?w:w.replace(/isation$/,'ization').replace(/([^aeiou])re$/,'$1er').replace(/our$/,'or')
@@ -8,12 +8,18 @@ const words=(s:string)=>s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036
 // "Event planners in Oakville", "venues and event planners", "Top 10 ... near Milton": a category of businesses, not one.
 const LIST_NAME=/^(?:[Tt]op|[Bb]est)\s+\d+\b|^\d+\s+[Bb]est\b|\b(?:[a-z]+(?:ers|ors|ies|ants|ages|ues|ms|ts))\s+(?:in|near|around)\s+[A-Z][\p{L}'.-]+(?:[ ,]+[A-Z][\p{L}'.-]+)*$|\b[a-z]+s\s+and\s+(?:[a-z]+\s+)?[a-z]+s$/u
 const DATASET=/\b(?:this dataset|open data|data catal|datasets?\b)/i
+const REFERENCE_HOST=/(?:^|\.)(?:wikipedia|wikimedia|wikidata|youtube|youtu|vimeo|blogspot|medium|substack)\.[a-z.]+$|\.wordpress\.com$/
 export function candidateRejection(name:string,signal:string,evidence:{url:string;title:string;snippet:string},entity?:unknown):Rejection|null {
  if(entity==='directory_or_list')return 'directory_or_list'
  if(entity==='government_dataset')return 'dataset'
  if(LIST_NAME.test(name.trim()))return 'directory_or_list'
  let path='';try{path=new URL(evidence.url).pathname}catch{/* not a URL */}
  if(DATASET.test(signal)||/\/datasets?\//i.test(path)||/\bdatasets?\b/i.test(evidence.title))return 'dataset'
+ // A page that is only about the organisation from outside (an encyclopaedia article, a video, a hosted blog) or a blog post
+ // on someone else's site whose title does not even name it is not proof that it is a buyer.
+ let host='';try{host=new URL(evidence.url).hostname.toLowerCase().replace(/^www\./,'')}catch{/* not a URL */}
+ if(REFERENCE_HOST.test(host))return 'weak_source'
+ if(/(?:^|\/)blogs?(?:\/|$)/i.test(path)&&!words(evidence.title).join(' ').includes(words(name).join(' ')))return 'weak_source'
  // Evidence must say something: a bare address, link or progress scrap is not a statement about the organisation.
  const said=signal.replace(/\S+@\S+|https?:\/\/\S+|\d+(?:\.\d+)?%\s*complete/gi,' ').split(/\s+/).filter(w=>/^[\p{L}'’-]{2,}$/u.test(w.replace(/[.,;:!?()"“”]/g,'')))
  if(said.length<2||/\d+(?:\.\d+)?%\s*complete/i.test(signal))return 'junk_evidence'

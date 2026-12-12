@@ -64,3 +64,11 @@ test('a one-word name with a kind-of-business word added is the same organisatio
  assert.equal(same('LandLord','LandLord Insurance'),false);assert.equal(same('Oakville','Oakville Realty'),true,'known limit: a bare place name is never a company name on its own')
  assert.equal(same('Royal','Royal Bank'),false)
 })
+test('an encyclopaedia article, a video, a hosted blog or someone else\'s blog post is not proof that an organisation is a buyer',()=>{
+ const refused=(url:string,title='Something',name='Columbia College')=>mod!.candidateRejection(name,'Columbia College has four hundred staff in Vancouver.',{url,title,snippet:'s'})
+ for(const url of ['https://en.wikipedia.org/wiki/David_Thompson_Secondary_School','https://www.youtube.com/watch?v=cjNQBcQkTUE','https://youtu.be/abc','https://cityhallwatch.wordpress.com/2025/04/x','https://someone.medium.com/post','https://name.blogspot.com/2026/x'])assert.equal(refused(url),'weak_source',url)
+ assert.equal(refused('https://www.lwleducation.com/blog/top-private-schools','Top private schools in Vancouver'),'weak_source','a list post on another site')
+ assert.equal(refused('https://columbiacollege.example/blog/new-campus','Columbia College opens a new campus'),null,'a post that names the organisation in its title stays')
+ assert.equal(refused('https://columbiacollege.example/about','About'),null)
+ assert.equal(refused('https://wordpress.example/about','About'),null,'only the hosted-blog service, not a site that merely has the word in its name')
+})
