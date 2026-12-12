@@ -291,7 +291,7 @@ test('team pages are not fetched from a directory or social page that merely men
   search:async()=>[],mx:async()=>true,publish:()=>{},
   read:async u=>{opened.push(u);return u===dir?{url:dir,title:'Top offices in Oakville',page_age:null,text:'Buyer Offices and forty other offices. '+quote,navigation_links:['https://directory.example/about','https://directory.example/contact','https://directory.example/team']}:null},
   ask:async()=>({action:'finish',record:{...noRoute,person:null,title:null,person_source_url:null,evidence_url:dir}})})
- assert.deepEqual(opened,[dir],'a page whose site is not the company\'s own leads nowhere')
+ assert.deepEqual(opened,[dir,'https://buyer.example/'],'the directory\'s own team, about and contact pages are never opened; only the front page of the website the record names for the company, once')
  const many:string[]=[]
  await researchBuyer!({...seed,evidence_url:'https://buyer.example/'},{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
   search:async()=>[],mx:async()=>true,publish:()=>{},

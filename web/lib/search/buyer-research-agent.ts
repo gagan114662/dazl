@@ -63,7 +63,7 @@ export async function earlyProof(lead:CheckedLead,page:SeenPage):Promise<Checked
 export async function researchBuyer(lead:CheckedLead,context:{location:string;offer:string|null;roles:string[];brief?:string},deps:ResearchDeps):Promise<CheckedLead>{
  const pages=new Map<string,SeenPage>((deps.initialEvidence??[]).map(p=>[p.url,{...p}]))
  const mx=new Map<string,boolean>(),done=new Map<string,string>(),finishes=new Map<string,number>(),unreadable=new Set<string>()
- let personRepairOffered=false,siteOpened=false
+ let personRepairOffered=false,siteOpened=false,siteSwept=false
  const readOrder:string[]=[]
  let feedback:unknown=null,checked=lead,searches=0,reads=0,teamReads=0,repeats=0,turns=0,refused=0,final=false
  // The best record the checks have accepted so far: a later, weaker answer never erases a verified contact.
@@ -115,6 +115,13 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   if(!page?.text)unreadable.add(url)
   return page
  }
+ // Up to three team / staff, contact and about pages a read page of a website links to, on that same website. Returns how many were newly read.
+ const openPeoplePages=async(from:SeenPage,here:URL):Promise<number>=>{
+  const kind=(path:string)=>/(?:^|[\/_-])(?:our-?)?(?:team|staff|people|leadership|management|directory)(?:$|[\/_.-])/i.test(path)?0:/(?:^|[\/_-])contact/i.test(path)?1:/(?:^|[\/_-])(?:about|who-we-are)/i.test(path)?2:-1
+  const own=[...new Set(from.navigation_links??[])].flatMap(link=>{try{const u=new URL(link,here);const k=kind(u.pathname);return k>=0&&u.hostname.replace(/^www\./,'')===here.hostname.replace(/^www\./,'')&&u.href!==here.href&&webUrl(u.href)&&!pages.get(u.href)?.text&&!unreadable.has(u.href)?[{url:u.href,k}]:[]}catch{return []}})
+  const got=await Promise.all(own.sort((x,y)=>x.k-y.k).slice(0,3).map(x=>open(x.url)))
+  return got.filter(p=>p?.text).length
+ }
  if(webUrl(lead.evidence_url))await open(lead.evidence_url)
  // The people who buy are named on the company's own team, staff, about or contact page far more often than on the page that
  // first mentioned it. When the proof page is the company's own site (its title names the company, and the host is not one
@@ -123,9 +130,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   const proof=pages.get(lead.evidence_url),fold=(t:string)=>' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' '
   let here:URL|null=null;try{here=new URL(lead.evidence_url)}catch{/* not a web address */}
   if(proof?.text&&here&&sameWebsite(here.hostname,here.hostname)&&fold(proof.title??'').includes(fold(lead.company))){
-   const kind=(path:string)=>/(?:^|[\/_-])(?:our-?)?(?:team|staff|people|leadership|management|directory)(?:$|[\/_.-])/i.test(path)?0:/(?:^|[\/_-])contact/i.test(path)?1:/(?:^|[\/_-])(?:about|who-we-are)/i.test(path)?2:-1
-   const own=[...new Set(proof.navigation_links??[])].flatMap(link=>{try{const u=new URL(link,here!);const k=kind(u.pathname);return k>=0&&u.hostname.replace(/^www\./,'')===here!.hostname.replace(/^www\./,'')&&u.href!==here!.href&&webUrl(u.href)?[{url:u.href,k}]:[]}catch{return []}})
-   await Promise.all(own.sort((x,y)=>x.k-y.k).slice(0,3).map(x=>open(x.url)))
+   await openPeoplePages(proof,here)
   }
  }
  // Shown before the research (by the caller, the moment the company was accepted, or here when the caller has not): the
@@ -199,6 +204,21 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     siteOpened=true
     const front=await open('https://'+mailSite+'/').catch(()=>null)
     if(front?.text)checked=await verifyBuyerEvidence(lead,[...pages.values()],{...record,domain:typeof record.domain==='string'&&record.domain?record.domain:mailSite},undefined,{narrowQuote:true})
+   }
+   // The proof page was someone else's (a venue directory, a listing), so the company's own team and contact pages were never
+   // opened. Once the checks have established its website and no person is verified, open that website's front page and the
+   // people pages it links to, once, and let the next turn name whoever those pages print.
+   const proposedSite=typeof record.domain==='string'&&/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(record.domain.trim())?record.domain.trim().toLowerCase().replace(/^www\./,''):null
+   const site=checked.domain??proposedSite
+   if(!siteSwept&&!final&&site&&!checked.person&&!checked.buyer_excluded&&record.competitive_relation==='end_buyer'&&record.area!=='elsewhere'&&sameWebsite(site,site)){
+    siteSwept=true
+    try{
+     const front=new URL('https://'+site+'/'),home=pages.get(front.href)?.text?pages.get(front.href)!:await open(front.href)
+     // The website counts only once the usual check establishes it as this company's own (a page of it names the company).
+     if(home?.text&&!checked.domain)checked=await verifyBuyerEvidence(lead,[...pages.values()],record,undefined,{narrowQuote:true})
+     const fresh=home?.text&&checked.domain?await openPeoplePages(home,front):0
+     if(fresh&&!checked.person){if(rank(checked)>rank(best)){best=checked;bestRecord=record};feedback={note:'The company\'s own team, contact and about pages were just read and are now listed with text under SOURCES. If one of them prints a named person in a buying role, finish again with that person: the name and the title copied exactly as printed, person_source_url set to that page, and their own email only if that page prints it beside their name. If none does, finish again exactly as before.'};continue}
+    }catch{/* the website could not be opened: the record stands as it was */}
    }
    // A record that says the organisation competes with the seller, or is not an end buyer, rules it out: an earlier accepted
    // record never brings it back.

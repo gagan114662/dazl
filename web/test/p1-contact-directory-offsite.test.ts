@@ -88,3 +88,22 @@ test('a company kept on its first proof still gets the LinkedIn search for its n
   const wrong = await run([{ ...profile, title: 'Dana Ruiz - Office Manager - Other Company | LinkedIn' }])
   assert.equal(wrong.lead.linkedin_url ?? null, null)
 })
+
+test('a company proven on a directory gets its own website\'s people pages read once, and the person they print', async () => {
+  const listing = 'https://venues.example/harbour-hall', front = 'https://harbourhall.example/', team = 'https://harbourhall.example/our-team', said = 'Harbour Hall hosts corporate events in Oakville.'
+  const first = { company: 'Harbour Hall', domain: null, person: null, title: null, email: null, signal: said, why: said, evidence_url: listing, proof: 'listed', confidence: 'medium' } as CheckedLead
+  const base = { company: 'Harbour Hall', domain: 'harbourhall.example', evidence_url: listing, evidence_quote: said, signal: said, why: said, competitive_relation: 'end_buyer' }
+  const nobody = { ...base, person: null, title: null, person_source_url: null, email: null, email_source_url: null, status: 'not_publicly_found' }
+  const named = { ...base, person: 'Robin Vale', title: 'Events Manager', person_source_url: team, email: 'robin.vale@harbourhall.example', email_source_url: team, status: 'complete' }
+  const run = (teamText: string | null) => { const opened: string[] = []; let asks = 0; return researchBuyer(first, { location: 'Oakville', offer: 'Office bakery catering', roles: ['Events Manager'] }, {
+    search: async () => [{ url: front, title: 'Harbour Hall', text: null, page_age: null }] as never, mx: async () => true, publish: () => {}, withdraw: () => {},
+    ask: async p => { asks++; return { action: 'finish', record: teamText && p.includes(team) ? named : nobody } },
+    read: async u => { opened.push(u); return u === listing ? { url: listing, title: 'Harbour Hall - venues', page_age: null, text: 'Harbour Hall. ' + said } : u === front ? { url: front, title: 'Harbour Hall', page_age: null, text: 'Welcome to Harbour Hall. ' + said, navigation_links: [team, 'https://harbourhall.example/menu', 'https://elsewhere.example/team'] } : u === team && teamText ? { url: team, title: 'Our team', page_age: null, text: teamText } : null },
+  }).then(lead => ({ lead, opened, asks })) }
+  const found = await run('Harbour Hall team. Robin Vale, Events Manager. robin.vale@harbourhall.example')
+  assert.deepEqual(found.opened.filter(u => u !== listing), [front, team], 'the front page and its own team page only, once each')
+  assert.equal(found.lead.person, 'Robin Vale'); assert.equal(found.lead.email, 'robin.vale@harbourhall.example')
+  // nothing readable there: the lead stands as it was, with no extra turn
+  const none = await run(null)
+  assert.equal(none.lead.person ?? null, null); assert.equal(none.asks, 1)
+})
