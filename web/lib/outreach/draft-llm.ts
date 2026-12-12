@@ -109,7 +109,7 @@ signal (the source's claim): ${JSON.stringify(lead.signal)}
 evidence quote (the source's words): ${JSON.stringify(lead.evidence_excerpt ?? '')}
 source: ${JSON.stringify(lead.source_url)}
 
-The signal and evidence are the source's claim, NOT a verified fact. Refer to it as something you saw reported ("I saw ... reported", "noticed the posting"), never as confirmed truth. Never congratulate them on funding, a raise, a round or any event the evidence does not itself state as certain.
+The signal and evidence are the source's claim, NOT a verified fact. Refer to it as something you saw reported ("I saw ... reported", "noticed the posting"), never as confirmed truth. Never congratulate them on anything - not a move, an opening, a hire, funding, a raise or a round - and do not use the word "congratulations" or "congrats": state what you saw reported, plainly.
 Use the seller context to say what the seller does. If the seller context does not describe what the seller sells, do not invent a product, service or offer - keep the email to the observation and a plain question.
 Write a concise, plain email (80-140 words) from the seller to this lead. Reference the evidence once, naturally. End with a soft ask for a short call. Match the seller's tone when one is given. No flattery, no hype, no invented facts or numbers, no claims about other vendors' pricing or typical response rates.
 Format: first line "Subject: <under 80 characters>", then a blank line, then the body. Close with just "Thanks," - the sender footer is added later.`

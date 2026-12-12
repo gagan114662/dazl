@@ -117,3 +117,12 @@ test('sequence follow-up steps are written through the subscription link too', (
     assert.deepEqual((db.prepare('SELECT body FROM sequence_steps WHERE sequence_id = ? AND step > 1 ORDER BY step').all(seq) as { body: string }[]).map(b => b.body), [nudge, nudge])
   }
 }))
+test('the drafting instructions forbid every congratulation, because the claim guard discards any draft that congratulates', () => withLink(async () => {
+  const db = setup(false), { calls, fetchImpl } = link(DRAFT)
+  await polishDraft(db, 'A', createDraft(db, 'A', 'l1', 'Dazl'), 'Dazl', { master, fetchImpl })
+  const prompt = String(calls.find(c => c.url === LINK)!.body!.prompt)
+  assert.match(prompt, /Never congratulate them on anything/)
+  const db2 = setup(false), guarded = link('Subject: Congrats on the move\n\nHi Pat,\n\nCongratulations on the new office. We help teams ramp new hires. Worth a short call?\n\nThanks,')
+  const r = await polishDraft(db2, 'A', createDraft(db2, 'A', 'l1', 'Dazl'), 'Dazl', { master, fetchImpl: guarded.fetchImpl })
+  assert.equal(r.rewritten, false); assert.equal('reason' in r && r.reason, 'blocked_claim', 'the guard still discards a draft that congratulates anyway')
+}))
