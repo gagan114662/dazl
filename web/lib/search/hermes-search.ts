@@ -156,7 +156,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     console.info(JSON.stringify({type:'buyer_search_plan',job_id:deps.jobId,location:plan.location,buyer_types:plan.buyer_types,queries:plan.search_queries}))
     const read=deps.readPage??(async (url:string)=>{const page=await fetchPageDetailed(url,async()=>null,AbortSignal.timeout(8000),{includeEmailLinks:true,includeNavigationLinks:true,allow:next=>new URL(next).hostname.replace(/^www\./,'')===new URL(url).hostname.replace(/^www\./,''),blocked:()=>{}});return 'text' in page?{url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts}:null})
     // People and households ask in public instead of publishing a buyer: the request boards are read first when the buyers are
-    // people only, and alongside the company research otherwise, so a slow board never delays the first company lead.
+    // people only; otherwise after the company search has answered and alongside the company research, so a slow board never delays the first company lead.
     const requestLeads:CheckedLead[]=[]
     // The first question of every search, as a person would ask it: where do THESE buyers post requests or show they are buying?
     const venues:Venue[]=plan.venues
@@ -182,7 +182,6 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // Private buyers have no organisation to research: the requests are the result.
     if(plan.buyer_kind==='individuals'){await requestLane();return result(requestLeads,'end_turn',requestLeads.length?null:'No public requests from people asking for this were found',requestLeads.map(l=>l.evidence_url))}
     let requestFailure:unknown=null
-    const requestsRunning=requestLane().catch(error=>{requestFailure=error})
     plan.search_queries=expandBuyerQueries(plan.search_queries,plan.buyer_types,plan.location,plan.buyer_contacts)
     const byUrl=new Map<string,HermesSearchResult>(),indexedEvidence=new Map<string,HermesSearchResult>()
     const pending:HermesSearchResult[]=[]
@@ -203,6 +202,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       if(lanes.every(lane=>lane.status==='rejected'))sourceFailure=new Error('search_sources_unavailable')
       sourceFinished=true;wake?.();wake=null
     })
+    // The boards are searched once the company search has answered: the free search sources drop a caller that asks for both at once.
+    const requestsRunning=sourcing.then(requestLane).catch(error=>{requestFailure=error})
     const cache=new Map<string,Promise<SeenPage|null>>()
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
     const checked:CheckedLead[]=[]
