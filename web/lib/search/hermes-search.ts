@@ -328,7 +328,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       // One real organisation, once: no list pages, datasets or scraps, and no second copy under a longer name.
       const refused=candidateRejection(name,c.signal,evidence,c.entity)
       if (refused) { rejected[refused]=(rejected[refused]??0)+1; continue }
-      if ([...seen].some(known=>sameOrganisation(known,name))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
+      if ([...seen].some(known=>sameOrganisation(known,name,plan.location))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
+      // A page of a website already established as another lead's own is a unit of that organisation, not a second lead.
+      if ([...owners.keys()].some(site=>sameWebsite(site,c.evidence_url))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
       if (!name || excluded.has(key) || seen.has(key) || (!agentMode&&!`${evidence.title} ${evidence.snippet}`.toLowerCase().includes(key))) continue
       seen.add(key)
       leads.push({ company: name, domain: null, signal: c.signal, signal_date: null, evidence_url: c.evidence_url, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: c.signal, proof: evidence.title.toLowerCase().includes(key) ? 'listed' : 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
@@ -358,7 +360,19 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     if(sourceFailure&&!byUrl.size)throw sourceFailure
     if(!successfulBatches)return result(requestLeads,'end_turn',byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found',[...byUrl.keys()])
     console.info(JSON.stringify({type:'buyer_discovery_complete',job_id:deps.jobId,parsed:parsedCount,accepted:acceptedCount,source_urls:byUrl.size}))
-    const out=checked.map(settled)
+    // One organisation, one lead, also among those that end unconfirmed: a lead with a contact is kept over one without, a
+    // confirmed one over an unconfirmed one, and an unconfirmed lead on a website that is another lead's own is dropped.
+    const worth=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?2:0)+(hasContact(l)?1:0)
+    // A public request is its own lead beside the organisation that posted it.
+    const all=checked.map(settled),kept:CheckedLead[]=[]
+    for(const l of [...all].sort((x,y)=>worth(y)-worth(x))){
+      if(l.request_reply){kept.push(l);continue}
+      const site=l.domain?[...owners.keys()].find(h=>sameWebsite(h,l.domain)):undefined
+      if(site&&owners.get(site)!.lead.company!==l.company)continue
+      if(kept.some(k=>!k.request_reply&&sameOrganisation(k.company,l.company,plan.location)))continue
+      kept.push(l)
+    }
+    const out=all.filter(l=>kept.includes(l))
     return {...result(out,'end_turn',out.length?'Buyer research and source verification completed':'No supported buyers found',[...byUrl.keys()]),enriched:out.filter(l=>l.proof_read_by!==null).length}
 
   } catch (error) {

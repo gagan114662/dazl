@@ -19,13 +19,23 @@ export function candidateRejection(name:string,signal:string,evidence:{url:strin
  if(said.length<2||/\d+(?:\.\d+)?%\s*complete/i.test(signal))return 'junk_evidence'
  return null
 }
-export function sameOrganisation(a:string,b:string):boolean {
- const x=words(a),y=words(b)
- if(!x.length||!y.length)return false
- if(x.join('')===y.join(''))return true
- const [short,long]=x.length<=y.length?[x,y]:[y,x]
- // One name continuing the other ("Town of Oakville" / "Town of Oakville Special Events Services") is a unit of the same body.
- return short.length>=2&&short.every((w,i)=>long[i]===w)
+// place: the searched location ("Milton, Ontario, Canada"). Its region and country words at the end of a name add nothing
+// ("FirstService Residential Canada" / "... Ontario"), as long as two words of the name remain.
+export function sameOrganisation(a:string,b:string,place?:string):boolean {
+ const region=new Set(place?words(place.split(',').slice(1).join(' ')):[])
+ const trim=(w:string[])=>{const out=[...w];while(out.length>2&&region.has(out.at(-1)!))out.pop();return out}
+ // A name can carry its other name in brackets: "Milton, Ontario (Town of Milton)".
+ const forms=(n:string)=>[n,...[...n.matchAll(/\(([^)]{3,})\)/g)].map(m=>m[1])].map(v=>trim(words(v))).filter(w=>w.length)
+ const one=(x:string[],y:string[])=>{
+  if(x.join('')===y.join(''))return true
+  // The same words in another order ("Halton Region" / "Region of Halton").
+  const bag=(w:string[])=>w.filter(v=>v!=='of'&&v!=='the').sort().join(' ')
+  if(x.length>=2&&y.length>=2&&bag(x)===bag(y))return true
+  const [short,long]=x.length<=y.length?[x,y]:[y,x]
+  // One name continuing the other ("Town of Oakville" / "Town of Oakville Special Events Services") is a unit of the same body.
+  return short.length>=2&&short.every((w,i)=>long[i]===w)
+ }
+ return forms(a).some(x=>forms(b).some(y=>one(x,y)))
 }
 
 // Hosts that carry many organisations' pages: two names found there are not thereby one organisation.

@@ -47,3 +47,14 @@ test('two names on one website are one organisation; a shared host or no website
  for(const host of ['linkedin.com','facebook.com','instagram.com','wixsite.com','business.site','google.com','yelp.ca','eventbrite.ca'])assert.equal(sameWebsite(host,host),false,host+' hosts many organisations')
  assert.equal(sameWebsite('acme.wixsite.com','other.wixsite.com'),false)
 })
+test('one organisation written in another word order, with its name in brackets, or with the searched region added is the same organisation',()=>{
+ const same=mod!.sameOrganisation as (a:string,b:string,place?:string)=>boolean
+ assert.ok(same('Halton Region','Region of Halton'))
+ assert.ok(same('Town of Milton','Milton, Ontario (Town of Milton)'))
+ assert.ok(same('FirstService Residential Canada','FirstService Residential Ontario','Milton, Ontario, Canada'))
+ assert.ok(same('FirstService Residential','FirstService Residential Ontario','Milton, Ontario, Canada'))
+ assert.equal(same('FirstService Residential Canada','FirstService Residential Ontario'),false,'only the searched place is known to add nothing')
+ assert.equal(same('Halton Region','Halton Hills'),false);assert.equal(same('Region of Peel','Region of Halton'),false)
+ assert.equal(same('Milton Mall','Milton Ontario','Milton, Ontario, Canada'),false,'a place word is never taken off a two-word name')
+ assert.equal(same('Royal Bank','Bank Royal Trust'),false)
+})
