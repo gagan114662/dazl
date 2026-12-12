@@ -250,15 +250,22 @@ const asSaved = (l: DiscoverStateLead): DiscoverStateLead => l.stored_intent !==
 // (discoverRoleUnconfirmed below), with the way that person can be reached.
 export function discoverState(lead: DiscoverStateLead): DiscoverState {
   const s = stateWith(lead)
-  return discoverReady(s) && s !== 'ready_request' && roleNotConfirmed(lead.enrichments) ? 'no_contact' : s
+  return discoverReady(s) && s !== 'ready_request' && notTheBuyer(lead) ? 'no_contact' : s
 }
 export const ROLE_UNCONFIRMED_LABEL = 'Contact found, role unconfirmed'
-/** The route to a contact whose role is not confirmed (its own bucket, never a ready lead), or null. */
+// Owner decision 2026-12-12: an assistant, executive or personal assistant, or receptionist is a way in, not the person who buys.
+export const GATEKEEPER_LABEL = 'Contact found, an assistant - not the buyer'
+export const gatekeeperTitle = (title: string | null | undefined): boolean =>
+  /\b(?:assistant to|executive assistant|personal assistant|administrative assistant|office assistant|receptionist|front desk)\b|^(?:ea|pa)(?:\s+to\b|$)/i.test((title ?? '').trim())
+const notTheBuyer = (lead: DiscoverStateLead): boolean => roleNotConfirmed(lead.enrichments) || gatekeeperTitle(discoverContact(lead)?.person?.title)
+/** The route to a contact who is not a confirmed buyer (role unconfirmed, or an assistant): its own bucket, never a ready lead. */
 export function discoverRoleUnconfirmed(lead: DiscoverStateLead): 'email' | 'linkedin' | null {
-  if (!roleNotConfirmed(lead.enrichments)) return null
+  if (!notTheBuyer(lead)) return null
   const s = stateWith(lead)
   return s === 'ready_email' ? 'email' : s === 'ready_linkedin' ? 'linkedin' : null
 }
+/** The words for that bucket on one lead: which of the two it is. */
+export const notBuyerLabel = (lead: DiscoverStateLead): string => gatekeeperTitle(discoverContact(lead)?.person?.title) ? GATEKEEPER_LABEL : ROLE_UNCONFIRMED_LABEL
 function stateWith(lead: DiscoverStateLead): DiscoverState {
   const l = asSaved(lead)
   if (l.quarantined_at) return 'rejected'

@@ -2,7 +2,7 @@
 // They are listed in their own bucket, "Contact found, role unconfirmed", with the route to them.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { discoverHeat, discoverRoleUnconfirmed, discoverState, ROLE_NOT_CONFIRMED, ROLE_UNCONFIRMED_LABEL, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
+import { discoverHeat, discoverRoleUnconfirmed, discoverState, gatekeeperTitle, notBuyerLabel, GATEKEEPER_LABEL, ROLE_NOT_CONFIRMED, ROLE_UNCONFIRMED_LABEL, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
 const lead=(label:string)=>({source_kind:'discover',name:'Neha Chopra',company_domain:'sawcplanners.example',fit:4,intent:3,
  signal:'SAWC Planners plans corporate events and weddings in Oakville.',why:'SAWC Planners plans corporate events and weddings in Oakville.',event_date:null,date_status:'undated',review_reason:null,
  enrichments:[{connector:'discover',kind:'person',value:'Neha Chopra',label,source_url:'https://ca.linkedin.com/in/neha-chopra-1'},{connector:'discover',kind:'linkedin',value:'https://ca.linkedin.com/in/neha-chopra-1',label:'linked from a public page',source_url:'https://ca.linkedin.com/in/neha-chopra-1'}]})
@@ -20,4 +20,17 @@ test('a person with a confirmed role is ready as before, and a roleless person w
  const noRoute={...lead(ROLE_NOT_CONFIRMED),enrichments:[lead(ROLE_NOT_CONFIRMED).enrichments[0]]}
  assert.equal(discoverRoleUnconfirmed(noRoute as never),null)
  assert.equal(discoverRoleUnconfirmed({...lead(ROLE_NOT_CONFIRMED),review_reason:'source_review_required'} as never),null,'held for review: in no bucket')
+})
+
+test('an assistant or receptionist is a route, not the buyer: never ready, in the same separate bucket under its own words',()=>{
+ const withTitle=(title:string)=>({...lead('named on a public page'),company_domain:'sawcplanners.example',enrichments:[{connector:'discover',kind:'person',value:'Neha Chopra, '+title,label:'named on a public page',source_url:'https://sawcplanners.example/team'},{connector:'discover',kind:'email',value:'neha.chopra@sawcplanners.example',label:PAGE_PROVEN_EMAIL_LABEL,source_url:'https://sawcplanners.example/team'}]})
+ for(const title of ['Assistant to Sam McDadi','Executive Assistant','Executive Assistant to the CEO','Personal Assistant','Administrative Assistant','Receptionist','Front Desk Coordinator','EA to the President']){
+  const l=withTitle(title)
+  assert.equal(discoverState(l as never),'no_contact',title);assert.equal(discoverHeat(l as never),null,title)
+  assert.equal(discoverRoleUnconfirmed(l as never),'email',title);assert.equal(notBuyerLabel(l as never),GATEKEEPER_LABEL,title)
+ }
+ for(const title of ['Office Manager','Administrator','Assistant Principal','Assistant General Manager','Events & Rentals Manager','Head of School','Broker of Record','Director of Administration']){
+  assert.equal(gatekeeperTitle(title),false,title);assert.equal(discoverState(withTitle(title) as never),'ready_email',title)
+ }
+ assert.equal(notBuyerLabel(lead(ROLE_NOT_CONFIRMED) as never),ROLE_UNCONFIRMED_LABEL)
 })
