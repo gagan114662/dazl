@@ -54,11 +54,10 @@ test('Settings is three sections: Plan, Account, Connect your email; every other
   assert.match(page, /<OpenOnHash \/>/)
 })
 
-test('the signed-in look is the home page\'s: no canvas, line or heading override of its own', () => {
+// The signed-in look is now its own (owner decision 2026-12-12, test/p1-linear-look.test.ts); the home page's tokens stay as they were.
+test('the layout file holds spacing only; the look lives in app-linear.css', () => {
   const css = code('app/signed-in-polish.css')
-  assert.doesNotMatch(css, /#fff\b|#ffffff|background-color|--canvas|--color-dazl-canvas\s*:|--line\s*:|--line-2\s*:|--color-dazl-line\s*:|--color-dazl-line-strong\s*:/)
-  assert.match(css, /\.app-shell h1 \{ font-family: var\(--font-dazl-display\); font-weight: 700;/)
-  assert.match(css, /\.app-shell :is\(\.card, \.row-box\) \{\s*border: 1px solid var\(--color-dazl-line\);\s*border-radius: 12px;\s*background: var\(--color-dazl-surface\);/)
+  assert.doesNotMatch(css, /#fff\b|#ffffff|background-color|--canvas|--line\s*:|font-dazl-display/)
   const tokens = read('app/design-tokens.css')
   for (const [name, value] of [['canvas', '#fdfcf4'], ['ink', '#221d1a'], ['line', '#ddd7cc'], ['surface', '#ffffff']])
     assert.match(tokens, new RegExp('--color-dazl-' + name + ':\\s*' + value))
