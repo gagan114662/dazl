@@ -1,13 +1,9 @@
-/* Signed-in layout only. The look (canvas, text, lines, heading face, buttons, cards) is the home page's own, from
-   design-tokens.css, with no signed-in overrides (owner decision 2026-12-12: in-app screens match the homepage exactly). */
+/* Signed-in layout only: spacing and the first-run screen. The look (type, colour, shape, nav) is app-linear.css. */
 .app-shell {
   --space-grid: 8px;
   font-family: var(--font-dazl-body);
   -webkit-font-smoothing: antialiased;
 }
-/* The home page's headings: the serif display face for a page's title, bold; section headings in the text face, bold. */
-.app-shell h1 { font-family: var(--font-dazl-display); font-weight: 700; font-style: normal; }
-.app-shell :is(h2, h3, h4, h5, h6) { font-family: var(--font-dazl-body); font-style: normal; }
 .app-shell .infotip > button { font-family: var(--font-dazl-body); font-style: normal; }
 /* First-run setup is the whole screen: no sidebar or menu until it is done. */
 .app-shell:has([data-onboarding]) > :is(aside, header) { display: none; }
@@ -15,12 +11,6 @@
   max-width: 1100px;
   width: 100%;
   margin-inline: auto;
-}
-/* The home page's card: white, the hairline colour, 12px corners. */
-.app-shell :is(.card, .row-box) {
-  border: 1px solid var(--color-dazl-line);
-  border-radius: 12px;
-  background: var(--color-dazl-surface);
 }
 .app-shell main :is(.gap-3, .gap-3\.5) { gap: 16px; }
 .app-shell main .gap-5 { gap: 24px; }

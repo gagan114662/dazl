@@ -17,12 +17,10 @@ test('draft uses the typed business, lead name and verified reason without produ
  assert.doesNotMatch(productNamed.body,/\bdazl\b/i,'the software name is never presented as the customer business')
 })
 
-test('small screens force lead cards and never render the wide table selection',()=>{
- const leads=read('../app/app/leads/leads-client.tsx')
- assert.match(leads,/matchMedia\('\(max-width: 639px\)'\)/)
- assert.match(leads,/const effectiveLeadsView = compactLeads \? 'cards' : leadsView/)
- assert.match(leads,/data-testid="leads-view-toggle"[^>]*hidden sm:flex|hidden sm:flex[^>]*data-testid="leads-view-toggle"/)
- assert.match(leads,/effectiveLeadsView === 'table'/)
+test('small screens keep the one-line list: the wide columns are hidden, not swapped for cards',()=>{
+ const table=read('../app/app/leads/leads-table.tsx')
+ assert.equal((table.match(/max-sm:hidden/g)??[]).length,8,'signal, fit, email and status: header and cell')
+ assert.doesNotMatch(read('../app/app/leads/leads-client.tsx'),/matchMedia\('\(max-width: 639px\)'\)/)
 })
 
 test('signed-in pages use the homepage body font and requested layout tokens',()=>{
@@ -30,9 +28,6 @@ test('signed-in pages use the homepage body font and requested layout tokens',()
  assert.match(css,/font-family:\s*var\(--font-dazl-body\)/)
  // the look is the home page's own (2026-12-12): no signed-in canvas, line or heading-face override survives here
  assert.doesNotMatch(css,/#fff\b|#e6e8eb|#cbd0d7|--canvas:|--color-dazl-canvas:|--line:/)
- assert.match(css,/\.app-shell h1 \{ font-family: var\(--font-dazl-display\); font-weight: 700;/)
- assert.match(css,/border:\s*1px solid var\(--color-dazl-line\)/)
- assert.match(css,/border-radius:\s*12px/)
  assert.match(css,/--space-grid:\s*8px/)
  assert.match(css,/max-width:\s*1100px/)
  assert.match(css,/@media \(max-width: 639px\)[\s\S]*overflow-x:\s*hidden/)

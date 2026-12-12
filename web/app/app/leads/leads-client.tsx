@@ -394,11 +394,13 @@ export default function LeadsClient() {
   // Rejected (it leaves the list), each with a one-line result above the list.
   const [leadTab, setLeadTab] = useState<'review' | 'approved' | 'rejected'>('review')
   // #1038: the list defaults to a dense table; the choice survives reloads like the sort does.
-  const [leadsView, setLeadsView] = useState<'table' | 'cards'>(() => { try { return typeof localStorage !== 'undefined' && localStorage.getItem('leads-view') === 'cards' ? 'cards' : 'table' } catch { return 'table' } })
-  const chooseLeadsView = (v: 'table' | 'cards') => { setLeadsView(v); try { localStorage.setItem('leads-view', v) } catch { /* the choice just will not persist */ } }
-  const [compactLeads, setCompactLeads] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 639px)').matches)
-  useEffect(() => { const m=window.matchMedia('(max-width: 639px)'), sync=()=>setCompactLeads(m.matches);sync();m.addEventListener('change',sync);return()=>m.removeEventListener('change',sync) }, [])
-  const effectiveLeadsView = compactLeads ? 'cards' : leadsView
+  // The lead opened beside the list (a link can carry it as ?lead=<id>); Escape closes it.
+  const [openLead, setOpenLead] = useState<string | null>(() => { try { return typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lead') : null } catch { return null } })
+  const openLeadPanel = (id: string | null) => {
+    setOpenLead(id)
+    try { const u = new URL(window.location.href); if (id) u.searchParams.set('lead', id); else u.searchParams.delete('lead'); window.history.replaceState(null, '', u) } catch { /* the address just does not follow */ }
+  }
+  useEffect(() => { const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpenLead(null) }; window.addEventListener('keydown', esc); return () => window.removeEventListener('keydown', esc) }, [])
   const [cardResult, setCardResult] = useState<{ kind: 'approved' | 'rejected'; id: string; company: string; reason?: string } | null>(null)
   const [otherActiveJobId, setOtherActiveJobId] = useState<string | null>(null)
   const [otherActiveReadFailed, setOtherActiveReadFailed] = useState(false)
@@ -774,6 +776,197 @@ export default function LeadsClient() {
   const researchLeads = [...reviewSplit.research, ...unconfirmedTiming]
   const repeats = readyRepeats(readyCandidates)
 
+  const panelLead = openLead ? visibleLeads.find(l => l.id === openLead) ?? null : null
+  // The whole of one lead (who, proof, contact, every action). The list shows one line per lead; this opens beside it.
+  const leadCard = (l: (typeof visibleLeads)[number]) => (
+          <div key={l.id} className="lead-card-row p-4 sm:p-5 text-sm bg-[var(--panel)] hover:bg-white transition-colors">
+            {(() => {
+              const c = leadCardSummary(l, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '')
+              const timing = l.timing === 'proof_backed' ? timingHeadline({ timing: l.timing }) : c.timing
+              // #1037: the person to contact, on the row itself (lib/people/lead-person.ts); null = "No buyer named yet".
+              const lp = leadPerson(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '', undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
+              const contactLine = lp ? c.contact : c.contactNoPerson
+              const email = emailsInText(contactLine ?? '')[0]
+              const discovered = discoverContact(l)?.email
+              const citedContact = !isDiscoverLead(l) && l.contact_context && publishedEmail(l) === email?.toLowerCase()
+                ? { ...l, evidence_excerpt: l.contact_context.excerpt, source_url: l.contact_context.source_url }
+                : null
+              const emailSource = email && (discovered?.address === email ? discovered.source
+                : displayedEmailSource(l, email.toLowerCase()) || (citedContact && displayedEmailSource(citedContact, email.toLowerCase())))
+              const visibleLine = email && !emailSource ? contactLine?.slice(0, contactLine.indexOf(email)).replace(/ - $/, '').trim() : contactLine
+              const recipient = isDiscoverLead(l) ? discovered?.address : publishedEmail(l)
+              const approval = c.approve.ok && (!emailSource || email.toLowerCase() !== recipient?.toLowerCase())
+                ? { ok: false as const, reason: 'The recipient needs a visible email source before you can approve.' }
+                : c.approve
+              return <div data-testid="lead-card">
+                <LeadHeatBadge lead={l} />
+                {/* Below sm the actions sit under the identity so the company, contact and any warning get the full width. */}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="flex items-start gap-3 min-w-0">
+                  <Avatar name={c.company} size={40} />
+                  <div className="min-w-0 break-words">
+                    <div className="font-semibold text-base leading-tight">{l.company_domain ? <a className="hover:underline" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{c.company}</a> : c.company}{!!l.watch_new && <>{' '}<span className="ml-1"><Pill tone="mint">new</Pill></span></>}{l.quarantined_at && <>{' '}<span className="ml-1"><Pill tone="pink">Rejected</Pill></span></>}{!l.quarantined_at && (draftedLeads?.has(l.id) || approved[l.id]) && <>{' '}<span className="ml-1"><Pill tone="mint">Approved</Pill></span></>}</div>
+                    {/* #1037: the person to contact, on the row itself (name, title, LinkedIn or source), or plainly none yet. */}
+                    {/* A public request post has no named buyer or work email to find: the row says how to answer the post instead. */}
+                    {discoverRequestReply(l) ? <RequestReply lead={l} /> : <>
+                    <PersonWithProvenance p={lp} signalSource={l.source_url} nameOnly={!lp && onlyNameOnlyRows(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '')}>{!l.quarantined_at && l.human_confirmed_at !== null && l.human_confirmed_at !== undefined && findContactOffered(l) && <> · <button type="button" className="underline text-[var(--ink)]" onClick={() => findContact(l.id)} data-testid="lead-person-find">Find contact</button></>}{contactMsg[l.id] ? <span className="text-[var(--ink-3)] text-xs ml-2">{contactMsg[l.id]}</span> : null}</PersonWithProvenance>
+                    <div className="text-[var(--ink-2)] text-xs mt-0.5">{!lp || visibleLine !== `${lp.name}, ${lp.title}` ? visibleLine || (stillResearching(l.enrichments) ? STILL_RESEARCHING_LINE : 'No contact found yet') : null}{emailSource ? <> · <EmailSourceLink url={emailSource} /></> : !l.quarantined_at && (l.company_first_published_email?.display_only ? <PublishedEmailProvenance lead={l} /> : <div>Published work email unavailable</div>)}<LikelyEmailProvenance lead={l}/></div>
+                    </>}
+                    {/* How far the contact is established (app/app/leads/contact-status.tsx). */}
+                    <ContactStatusLine status={c.contactStatus} />
+                    {/* #384: published where, deliverable or not, and whose route - three separate facts, never one "verified". */}
+                    {c.route && <ul data-testid="contact-route" className="text-xs text-[var(--ink-2)] mt-1 space-y-0.5">
+                      <li data-testid="contact-provenance">{c.route.provenance.text}</li>
+                      <li data-testid="contact-deliverability" className={c.route.emailReadiness === 'blocked' ? 'text-[#111] font-medium' : undefined}>{c.route.deliverability.text}</li>
+                      <li data-testid="contact-person-route">{c.route.personRoute.text}</li>
+                    </ul>}
+                  </div>
+                  </div>
+                  {!l.quarantined_at && <div className="flex flex-wrap gap-2 min-w-0 pl-[52px] sm:pl-0 sm:shrink-0" data-testid="card-actions">
+                    {c.approve.ok && <button onClick={() => approveLead(l.id)} disabled={!approval.ok || !!approving[l.id] || !!approved[l.id]} title={approval.ok ? 'Creates a draft for you to review in Outreach. Nothing is sent.' : approval.reason} className="btn-primary btn-sm"><Icon name="check" className="w-3.5 h-3.5" />{approving[l.id] ? 'Writing…' : 'Write a message'}</button>}
+                    {!approval.ok && c.linkedin && <a data-testid="reach-linkedin" className="btn-primary btn-sm" href={c.linkedin.profile} target="_blank" rel="noopener noreferrer nofollow" title={`Opens ${c.linkedin.name}'s LinkedIn profile in a new tab. You send the message yourself; dazl sends nothing.`}><Icon name="link" className="w-3.5 h-3.5" />Message on LinkedIn</a>}
+                    <button onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} aria-expanded={rejecting?.id === l.id} className="btn-ghost btn-sm"><Icon name="x" className="w-3.5 h-3.5" />Reject</button>
+                  </div>}
+                </div>
+                {rejecting?.id === l.id && !l.quarantined_at && <div className="mt-2 border-l-2 border-black pl-3 text-xs" data-testid="reject-reason">
+                  <p className="mb-1.5 font-semibold">Why reject? <span className="font-normal text-[var(--ink-3)]">(optional)</span><InfoTip>It leaves this list; nothing is drafted, sent or exported, and Undo brings it back.</InfoTip></p>
+                  <div className="flex flex-wrap gap-1.5 mb-1.5">{presetsFor(l).map(({ label: r }) => <button key={r} type="button" aria-pressed={rejecting.why === r} onClick={() => setRejecting({ id: l.id, why: rejecting.why === r ? '' : r })} className={`border rounded-full px-2 py-0.5 ${rejecting.why === r ? 'border-black bg-black/5' : 'border-black/20'}`}>{r}</button>)}</div>
+                  <form className="flex gap-2 items-center" onSubmit={e => { e.preventDefault(); void confirmReject() }}>
+                    <input className="field flex-1 text-xs" aria-label="Reason (optional)" placeholder="Reason (optional)" maxLength={120} value={rejecting.why} autoFocus onKeyDown={e => { if (e.key === 'Escape') setRejecting(null) }} onChange={e => setRejecting({ id: l.id, why: e.target.value })} />
+                    <button className="btn-primary text-xs px-3 py-1.5">Confirm reject</button>
+                    <button type="button" className="underline" onClick={() => setRejecting(null)}>Cancel</button>
+                  </form>
+                </div>}
+                <p className="mt-3 font-semibold text-[15px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>
+                {timing && <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="card-timing">{timing}</p>}
+                <p className="text-xs mt-2 flex flex-wrap gap-2 items-center"><a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={c.sourceUrl} target="_blank" rel="noopener noreferrer nofollow"><Icon name="link" className="w-3 h-3" />Proof: {c.sourceHost}</a><span className="sr-only"> · </span><span className="pill pill-plain"><Icon name="calendar" className="w-3 h-3" />{c.date}</span><WebsiteProvenance lead={l} /></p>
+                {l.quarantined_at
+                  ? <div className="text-xs mt-2 flex items-center gap-2"><span>{isRejection(l.quarantine_reason) ? l.quarantine_reason : 'Not suitable for this search'}<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button className="btn-ghost btn-sm" onClick={() => quarantine(l.id, true)}>Undo</button></div>
+                  : drafted[l.id] ? <div className="text-xs mt-2 flex items-center gap-2" role="status"><span>{drafted[l.id]}</span>{drafted[l.id].startsWith('Draft created') && <a className="btn-ghost btn-sm" href={`/app/outreach?job_id=${jobId}`}>Review draft</a>}</div>
+                  : !approval.ok && discoverLikelyReady(l) ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="likely-ready"><LikelyEmailProvenance lead={l}/><p className="mt-1">This address was worked out from the format {c.company}&apos;s website uses. Nobody has confirmed it, so the email may not arrive. dazl will only ever send to it when you press Send yourself.</p><button type="button" className="btn-ghost btn-sm mt-2" data-testid="draft-likely" disabled={!!approving[l.id]} onClick={() => void approveLead(l.id, true)}>Draft to likely email</button></div>
+                  : !approval.ok && c.linkedin ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="linkedin-ready">Open {c.linkedin.name}&apos;s profile and send the first message yourself. Email draft unavailable. <span>{approval.reason}</span></div>
+                  : !approval.ok ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="approve-hold">Can&apos;t approve yet. <span>{approval.reason}</span></div> : null}
+              </div>
+            })()}
+            <details className="mt-2 text-sm">
+              <summary className="text-xs text-[#555] cursor-pointer min-h-11 flex items-center">Why we picked them</summary>
+              {(() => {
+                const picked = leadCardSummary(l, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '')
+                const reason = (plainResearchText(picked.why) ?? 'This company matched the search evidence').replace(/[.!?]+$/, '')
+                return <p className="mt-2 text-sm leading-relaxed" data-testid="why-picked-reason">{reason} — source: <a className="underline" href={picked.sourceUrl} target="_blank" rel="noopener noreferrer nofollow">{picked.sourceHost}</a>, date: {picked.date}.</p>
+              })()}
+              <div className="mt-2 hidden" aria-hidden="true">
+            {l.sequence && <p className="text-xs text-[#555] mb-2">Sequence: {l.sequence.step} messages sent{l.sequence.next_due_at ? ` / next due ${new Date(l.sequence.next_due_at * 1000).toLocaleString()}` : ''}{l.sequence.stop_reason ? ` (${'follow-ups stopped'})` : ''}</p>}
+            {!l.quarantined_at && <p className="text-xs mb-1"><button className="underline text-[#555]" onClick={() => quarantine(l.id)}>Set aside (wrong company or contact)</button></p>}
+<div className="font-medium">{l.company_domain ? <a className="underline decoration-white/30 hover:decoration-white" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{l.company || l.name}</a> : (l.company || l.name)} <span className="text-gray-500">{scoreLabel(l.score, l.fit, l.intent, l.source_kind)}</span>
+              {!!l.watch_new && <>{' '}<span className="ml-1 text-[10px] uppercase tracking-wide text-green-300 border border-green-300/30 px-1 py-0.5">new</span></>}
+              {l.stage === 'booked_call' && <span className="ml-2 text-[10px] uppercase tracking-wide text-blue-300 border border-blue-300/30 px-1 py-0.5">booked call</span>}
+            </div>
+            <OpportunityCardView lead={l} buyerRoles={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} />
+            <div className="text-gray-400">{plainResearchText(l.signal) ?? 'The event details need checking.'}</div>{hiringTimingLine(l.signal, l.signal_kind) && <div className="text-gray-400 text-xs" data-testid="hiring-not-buying">{hiringTimingLine(l.signal, l.signal_kind)}</div>}
+            <ResearchRationale why={l.why} />
+            {parseSignals(l.signals).length > 0 && (
+              <div className="flex flex-wrap gap-1 mt-1">{parseSignals(l.signals).map(sg => <span key={sg} className="text-[10px] uppercase tracking-wide text-gray-500 border border-white/10 px-1 py-0.5">{sg.replace(/_/g, ' ')}</span>)}</div>
+            )}
+            {l.enrichments && l.enrichments.some(e => e.kind === 'contact' || e.kind === 'person') && (() => {
+              // #781: a crawled person is verified current only on the lead's established / user-confirmed website (identityOf)
+              const people = contactsFromEnrichments(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '', Date.now(), identityOf({ id: l.id, contact: l.contact }, l.enrichments))
+              // #383 criterion 4: two sections, each ordered by title match (lib/people/currency.ts has the owner's definition).
+              const { verified, searchOnly } = splitByCurrency(people)
+              const row = (p: RankedPerson) => (
+                <div key={p.name + (p.title ?? '')} className="text-gray-400">
+                  <span className="text-[#111]">{p.name}</span>{p.title ? ` - ${p.title}` : ''}{' '}
+                  <span className="text-gray-500">via {peopleSourceText(p)}{p.historical ? ', historical (past filing): not ranked, not a current contact' : p.tier === 'strong' ? `, title matches: ${p.matched.join(', ')}` : p.tier === 'weak' ? `, weak title match: ${p.matched.join(', ')}` : ', no title match'}{p.verified && (p.currency === 'verified_current' || p.verified.reason) ? `; ${currencyText(p.verified, p.connector)}` : ''}</span>{' '}
+                  {p.linkedin && <a className="underline text-[#111]" href={p.linkedin} target="_blank" rel="noopener noreferrer nofollow">profile</a>}
+                  {p.source && <a className="underline text-[#111]" href={p.source} target="_blank" rel="noopener noreferrer nofollow">source</a>}
+                </div>
+              )
+              return (
+                <div className="text-xs mt-1 space-y-0.5">
+                  <div className="text-gray-500 uppercase tracking-wide text-[10px]">Right people</div>
+                  <div className="text-gray-500 text-[10px]" data-people-section="verified">Verified current</div>
+                  {verified.length > 0 ? verified.map(row) : <div className="text-gray-500">None verified as current: no company-website reading in the last 180 days or provider record dated in the last 90 days names them.</div>}
+                  <div className="text-gray-500 text-[10px]" data-people-section="search-only">Search result only</div>
+                  {searchOnly.length > 0 ? searchOnly.map(row) : <div className="text-gray-500">None.</div>}
+                  <div className="text-gray-500">{icp && icp.icp.who.length > 0 ? 'Roles are matched to your search. Check their current role and whether they make buying decisions before contacting them.' : 'People found for this company - verify the person before reaching out.'}</div>
+                  {/* #1036: Find work email for the buyer-role people, only on a lead whose website is settled (lib/people/work-email-eligible.ts). */}
+                  {!l.quarantined_at && workEmailOffered(l) && (() => {
+                    const site = identityOf({ id: l.id, contact: l.contact }, l.enrichments)
+                    if (!siteSettled(site)) return null
+                    const who = icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''
+                    return <WorkEmail leadId={l.id} initial={workEmailInitial(l.id)} targets={workEmailTargets(l.enrichments, who, Date.now(), site).map(p => ({ key: targetKey(p), name: p.name, title: p.title }))} />
+                  })()}
+                </div>
+              )
+            })()}
+            <WarmPath leadId={l.id} company={l.company} signal={l.signal} />
+            {l.enrichments && <LeadFacts facts={l.enrichments} />}
+            {l.priority && <p className="text-xs mt-2 text-[var(--ink-2)]">{l.priority.graded && l.priority.fit != null ? `Match score: ${l.priority.fit} out of 5.` : 'Match not checked yet.'}</p>}
+            {l.events && l.events.length > 0 && (
+              <div className="text-xs mt-1 space-y-0.5">
+                <div className="text-gray-500 uppercase tracking-wide text-[10px]">Company history</div>
+                {l.events.map(ev => (
+                  <div key={ev.id} className="text-gray-400">
+                    <span className="text-gray-500">{/sec\.gov/.test(ev.source_url) ? 'SEC filing' : eventTypeLabel(ev.event_type)}:</span> <span className="text-[#111]">{ev.summary}</span>{' '}
+                    <span className="text-gray-500">{ev.source_published_at ? `dated ${ev.source_published_at}, ` : ''}seen {new Date(ev.last_seen_at * 1000).toISOString().slice(0, 10)}{ev.fresh ? ' (dated filing, not buying need)' : ' (event timing unconfirmed or older)'}{ev.entity_status === 'unconfirmed' ? ' - company match not confirmed' : ev.entity_status === 'heuristic' ? ' - company match not confirmed' : ''}</span>{' '}
+                    <a className="underline text-[#111]" href={ev.source_url} target="_blank" rel="noopener noreferrer nofollow">source</a>
+                  </div>
+                ))}
+              </div>
+            )}
+            {l.evidence_excerpt && <blockquote className="text-gray-500 text-xs border-l border-white/10 pl-3 my-1">{l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).prefix : ''}&ldquo;{l.evidence_excerpt}&rdquo;</blockquote>}
+            {l.window_held && !isDiscoverLead(l) && <p className="text-xs border-l-2 border-black pl-3 my-2">Outside the time window you asked for, or its date is unknown - research only. It cannot be drafted or sent, even after you review the source. Run a scan with a wider window to include it.</p>}
+            {l.gate_held && !isDiscoverLead(l) && <p className="text-xs border-l-2 border-black pl-3 my-2" data-testid="gate-held">A required check (the sales-hiring proof) has not passed. Research only: checking the source cannot change that; only a new scan where the check passes can.</p>}
+            {l.currentness_held && !l.window_held && !l.gate_held && !isDiscoverLead(l) && (l.timing === 'proof_backed'
+              ? <p className="text-xs border-l-2 border-black pl-3 my-2">Quote-backed research only - the event day is verified against the cited source, but no current buying need was verified. Drafting requires your source review.</p>
+              : <p className="text-xs border-l-2 border-black pl-3 my-2">Quote-backed research only - event timing unknown. Fit and contact research can be useful, but no current buying need was verified. Drafting requires your source review.</p>)}
+            {l.evidence_origin === 'tinyfish_copy' && <p className="text-xs border-l-2 border-black pl-3 my-2" data-testid="evidence-origin">{evidenceOriginLabel(l.evidence_origin, l.own_fetch_failure)}{l.evidence_purged_at ? purgedNote(l.evidence_purged_at) : l.evidence_copy_id ? <> <a className="underline" href={`/api/leads/evidence?lead_id=${l.id}`} target="_blank" rel="noreferrer">View the exact copied text</a></> : ''}</p>}
+            {l.timing_note && !isDiscoverLead(l) && <p className="text-xs border-l-2 border-black pl-3 my-2" data-testid="timing-note">Researched opportunity - {l.timing_note}</p>}
+            <span className="text-gray-500 text-xs mr-3">{l.confidence === null ? (l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).confirmed : 'not verified') : `confidence ${l.confidence}`}{`, ${leadCardDateLine(l)}`}</span>
+            {l.human_confirmed_at !== null && l.human_confirmed_at !== undefined && (
+              <button onClick={() => withdrawConfirm(l.id)} className="text-gray-600 hover:text-red-400 text-xs mr-3" title={l.human_confirmed_from ? `Was in review: ${reviewLabel(l.human_confirmed_from, l.source_kind) ?? 'previous source review'}` : undefined}>withdraw confirmation</button>
+            )}
+            <a className="underline text-[#111] text-xs" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">source</a>
+            <DiscoveredVia l={l} />
+            {(() => {
+              const pc = publishedContact(l)
+              const pcSource = pc && displayedEmailSource(l, pc.email)
+              const draftTo = pcSource && publishedEmail(l)
+              return <>
+                {pc && pcSource && pc.purpose !== 'non-sales' && <span className="text-gray-500 text-xs ml-3">{pc.email}{pc.purpose==='unknown'?' - published address; purpose and buyer relevance unknown':' - business inquiry context, not consent'} · <EmailSourceLink url={pcSource} /></span>}
+                {pc && (() => { const rv = domainReviewFor(l, l.enrichments)
+                  // A contact email that is also the address the crawl recorded is reviewed like a crawled address: equality does not show a cited-page origin.
+                  const lc = pc.source === 'lead' && rv.state !== 'not_required'
+                  if (pc.source !== 'sitecrawl' && !lc) return null
+                  const bpc = lc ? { ...pc, source: 'sitecrawl' as const, domainBasis: rv.basis ?? 'unrecorded' as const, domainBasisSourceUrl: rv.basisSourceUrl } : pc
+                  const note = domainBasisNote(bpc) ?? (rv.state === 'not_required' ? null : lc ? 'This address is also the one found by the website crawl.' : 'More than one website is recorded for this company.'); if (!note && rv.state !== 'confirmed') return null
+                  const cv = rv.covered
+                  return <span className="text-xs ml-3 block mt-1 border border-black px-2 py-1 text-[#111]">
+                    {note}{bpc.domainBasisSourceUrl && bpc.domainBasis !== 'unrecorded' ? <> <a className="underline" href={bpc.domainBasisSourceUrl} target="_blank" rel="noopener noreferrer nofollow">{bpc.domainBasis === 'name_probe' ? 'homepage read' : 'page with the link'}</a>.</> : null}
+                    {rv.binding && rv.multi && cv && rv.state !== 'not_required' && <span className="block mt-1">One check covers all of these, not only the first: {cv.domains.length} {cv.domains.length === 1 ? 'website' : 'websites'} ({cv.domains.map((d, i) => <span key={'d' + i}>{i ? ', ' : ''}{d.domain}{d.source_url ? <> (<a className="underline" href={d.source_url} target="_blank" rel="noopener noreferrer nofollow">page</a>)</> : null}</span>)}) and {cv.addresses.length} {cv.addresses.length === 1 ? 'address' : 'addresses'} ({cv.addresses.map((a, i) => <span key={'a' + i}>{i ? ', ' : ''}{a.email}{a.source_url && <> (<EmailSourceLink url={a.source_url} />)</>}</span>)}).</span>}
+                    {rv.state === 'required' && !rv.binding && <> A draft needs a visible email source first.</>}
+                    {rv.state === 'required' && rv.binding && <> A draft needs your check first. <button onClick={() => domainReview(l.id, 'confirm', rv.binding)} className="underline">{rv.multi ? 'These websites are the right company' : 'This website is the right company'}</button> <span className="text-gray-500">(not need, consent or a send approval)</span></>}
+                    {rv.state === 'confirmed' && <> You checked that {rv.multi && cv ? `these ${cv.domains.length} websites and ${cv.addresses.length} addresses are` : `${rv.domain} is`} the right company. <button onClick={() => domainReview(l.id, 'withdraw')} className="underline">withdraw</button></>}
+                    {reviewMsg[l.id] ? <span className="text-gray-500 ml-2">{reviewMsg[l.id]}</span> : null}
+                  </span> })()}
+                {pc && pcSource && pc.purpose === 'non-sales' && <span className="text-gray-500 text-xs ml-3">{pc.email} - published {pc.purposeHint} inbox, not a sales contact · <EmailSourceLink url={pcSource} /></span>}
+                {(() => { const n = companySearchEligible(l) ? contactSearchNote(l) : (publishedContact(l) || l.contact ? null : 'No contact stored. This row does not identify a verified company website for contact search.'); return n ? <span className="text-gray-500 text-xs ml-3 block mt-1">{n}</span> : null })()}
+                {!pc && !l.contact && l.human_confirmed_at !== null && l.human_confirmed_at !== undefined && findContactOffered(l) && (
+                  <span className="text-xs ml-3 block mt-1"><button onClick={() => findContact(l.id)} className="underline text-[#111]">Look for a published contact on the company website</button>{contactMsg[l.id] ? <span className="text-gray-500 ml-2">{contactMsg[l.id]}</span> : null}</span>
+                )}
+                {!pc && l.contact && emailsInText(l.contact).length === 0 && <span className="text-gray-500 text-xs ml-3">{l.contact}</span>}
+                {draftTo && domainReviewFor(l, l.enrichments).state !== 'required' && (l.confidence !== null || l.human_confirmed_at !== null) && !(l.fit === 0 && l.intent === null) && (
+                  drafted[l.id]
+                    ? <span className="text-gray-400 text-xs ml-3">{drafted[l.id]}</span>
+                    : l.currentness_held ? <button onClick={()=>confirmReview(l.id)} className="font-mono text-xs border border-black px-2 py-1">I reviewed the source - use for drafting (not consent)</button> : <button onClick={() => void approveLead(l.id)} className="font-mono text-xs uppercase border border-black px-2 py-1 ml-3 hover:bg-black hover:text-white">Write a message</button>)}
+              </>
+            })()}
+            {crmOn && <CrmPush leadId={l.id} />}
+              </div>
+            </details>
+          </div>
+  )
+
   return (
     <div className="p-4 sm:p-8 max-w-6xl mx-auto flex flex-col">
       {/* A scan's own page reads like a conversation: its progress and leads first, the next ask at the bottom. */}
@@ -1147,10 +1340,6 @@ export default function LeadsClient() {
           : <><Pill tone="pink">Rejected</Pill><span className="flex-1"><span className="font-semibold">{cardResult.company}</span>{cardResult.reason ? ` (${cardResult.reason})` : ''} left the list.<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button type="button" className="btn-ghost btn-sm" onClick={() => void quarantine(cardResult.id, true)}>Undo</button></>}
         <button type="button" aria-label="Dismiss" className="text-[var(--ink-3)] hover:text-[var(--ink)]" onClick={() => setCardResult(null)}><Icon name="x" className="w-4 h-4" /></button>
       </div>}
-      {visibleLeads.length > 0 && <div className="hidden sm:flex items-center justify-end gap-1 mb-2" data-testid="leads-view-toggle">
-        <button type="button" data-testid="view-table" aria-pressed={leadsView === 'table'} onClick={() => chooseLeadsView('table')} className={leadsView === 'table' ? 'btn-ghost btn-sm font-semibold' : 'btn-ghost btn-sm text-[var(--ink-3)]'}>Table</button>
-        <button type="button" data-testid="view-cards" aria-pressed={leadsView === 'cards'} onClick={() => chooseLeadsView('cards')} className={leadsView === 'cards' ? 'btn-ghost btn-sm font-semibold' : 'btn-ghost btn-sm text-[var(--ink-3)]'}>Cards</button>
-      </div>}
       <div className={visibleLeads.length ? 'card overflow-hidden divide-y divide-[var(--line)]' : ''}>
         {visibleLeads.length === 0 ? (
           // Loading, failed and status-error states have their own truthful copy above.
@@ -1164,197 +1353,15 @@ export default function LeadsClient() {
               : status === 'done' && currentView?.marked && !currentView.counts
               ? 'Lead results could not be checked. Refresh to try again.'
               : emptyLeadsMessage(status, 0, hiddenCount, currentView && !currentView.marked ? (currentView.discover ? quality?.needs_review : countLine?.needsReview) : 0, !showSeen && repeats.collapsible ? repeats.repeats : 0, !jobId && pastJobs ? pastJobs.filter(j => j.lead_count > 0).length : 0) ?? ''}</p>
-        ) : effectiveLeadsView === 'table' ? (
-          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} onWriteMessage={id => void approveLead(id)} writing={approving} />
-        ) : visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id])).map(l => (
-          <div key={l.id} className="lead-card-row p-4 sm:p-5 text-sm bg-[var(--panel)] hover:bg-white transition-colors">
-            {(() => {
-              const c = leadCardSummary(l, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '')
-              const timing = l.timing === 'proof_backed' ? timingHeadline({ timing: l.timing }) : c.timing
-              // #1037: the person to contact, on the row itself (lib/people/lead-person.ts); null = "No buyer named yet".
-              const lp = leadPerson(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '', undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
-              const contactLine = lp ? c.contact : c.contactNoPerson
-              const email = emailsInText(contactLine ?? '')[0]
-              const discovered = discoverContact(l)?.email
-              const citedContact = !isDiscoverLead(l) && l.contact_context && publishedEmail(l) === email?.toLowerCase()
-                ? { ...l, evidence_excerpt: l.contact_context.excerpt, source_url: l.contact_context.source_url }
-                : null
-              const emailSource = email && (discovered?.address === email ? discovered.source
-                : displayedEmailSource(l, email.toLowerCase()) || (citedContact && displayedEmailSource(citedContact, email.toLowerCase())))
-              const visibleLine = email && !emailSource ? contactLine?.slice(0, contactLine.indexOf(email)).replace(/ - $/, '').trim() : contactLine
-              const recipient = isDiscoverLead(l) ? discovered?.address : publishedEmail(l)
-              const approval = c.approve.ok && (!emailSource || email.toLowerCase() !== recipient?.toLowerCase())
-                ? { ok: false as const, reason: 'The recipient needs a visible email source before you can approve.' }
-                : c.approve
-              return <div data-testid="lead-card">
-                <LeadHeatBadge lead={l} />
-                {/* Below sm the actions sit under the identity so the company, contact and any warning get the full width. */}
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="flex items-start gap-3 min-w-0">
-                  <Avatar name={c.company} size={40} />
-                  <div className="min-w-0 break-words">
-                    <div className="font-semibold text-base leading-tight">{l.company_domain ? <a className="hover:underline" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{c.company}</a> : c.company}{!!l.watch_new && <>{' '}<span className="ml-1"><Pill tone="mint">new</Pill></span></>}{l.quarantined_at && <>{' '}<span className="ml-1"><Pill tone="pink">Rejected</Pill></span></>}{!l.quarantined_at && (draftedLeads?.has(l.id) || approved[l.id]) && <>{' '}<span className="ml-1"><Pill tone="mint">Approved</Pill></span></>}</div>
-                    {/* #1037: the person to contact, on the row itself (name, title, LinkedIn or source), or plainly none yet. */}
-                    {/* A public request post has no named buyer or work email to find: the row says how to answer the post instead. */}
-                    {discoverRequestReply(l) ? <RequestReply lead={l} /> : <>
-                    <PersonWithProvenance p={lp} signalSource={l.source_url} nameOnly={!lp && onlyNameOnlyRows(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '')}>{!l.quarantined_at && l.human_confirmed_at !== null && l.human_confirmed_at !== undefined && findContactOffered(l) && <> · <button type="button" className="underline text-[var(--ink)]" onClick={() => findContact(l.id)} data-testid="lead-person-find">Find contact</button></>}{contactMsg[l.id] ? <span className="text-[var(--ink-3)] text-xs ml-2">{contactMsg[l.id]}</span> : null}</PersonWithProvenance>
-                    <div className="text-[var(--ink-2)] text-xs mt-0.5">{!lp || visibleLine !== `${lp.name}, ${lp.title}` ? visibleLine || (stillResearching(l.enrichments) ? STILL_RESEARCHING_LINE : 'No contact found yet') : null}{emailSource ? <> · <EmailSourceLink url={emailSource} /></> : !l.quarantined_at && (l.company_first_published_email?.display_only ? <PublishedEmailProvenance lead={l} /> : <div>Published work email unavailable</div>)}<LikelyEmailProvenance lead={l}/></div>
-                    </>}
-                    {/* How far the contact is established (app/app/leads/contact-status.tsx). */}
-                    <ContactStatusLine status={c.contactStatus} />
-                    {/* #384: published where, deliverable or not, and whose route - three separate facts, never one "verified". */}
-                    {c.route && <ul data-testid="contact-route" className="text-xs text-[var(--ink-2)] mt-1 space-y-0.5">
-                      <li data-testid="contact-provenance">{c.route.provenance.text}</li>
-                      <li data-testid="contact-deliverability" className={c.route.emailReadiness === 'blocked' ? 'text-[#111] font-medium' : undefined}>{c.route.deliverability.text}</li>
-                      <li data-testid="contact-person-route">{c.route.personRoute.text}</li>
-                    </ul>}
-                  </div>
-                  </div>
-                  {!l.quarantined_at && <div className="flex flex-wrap gap-2 min-w-0 pl-[52px] sm:pl-0 sm:shrink-0" data-testid="card-actions">
-                    {c.approve.ok && <button onClick={() => approveLead(l.id)} disabled={!approval.ok || !!approving[l.id] || !!approved[l.id]} title={approval.ok ? 'Creates a draft for you to review in Outreach. Nothing is sent.' : approval.reason} className="btn-primary btn-sm"><Icon name="check" className="w-3.5 h-3.5" />{approving[l.id] ? 'Writing…' : 'Write a message'}</button>}
-                    {!approval.ok && c.linkedin && <a data-testid="reach-linkedin" className="btn-primary btn-sm" href={c.linkedin.profile} target="_blank" rel="noopener noreferrer nofollow" title={`Opens ${c.linkedin.name}'s LinkedIn profile in a new tab. You send the message yourself; dazl sends nothing.`}><Icon name="link" className="w-3.5 h-3.5" />Message on LinkedIn</a>}
-                    <button onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} aria-expanded={rejecting?.id === l.id} className="btn-ghost btn-sm"><Icon name="x" className="w-3.5 h-3.5" />Reject</button>
-                  </div>}
-                </div>
-                {rejecting?.id === l.id && !l.quarantined_at && <div className="mt-2 border-l-2 border-black pl-3 text-xs" data-testid="reject-reason">
-                  <p className="mb-1.5 font-semibold">Why reject? <span className="font-normal text-[var(--ink-3)]">(optional)</span><InfoTip>It leaves this list; nothing is drafted, sent or exported, and Undo brings it back.</InfoTip></p>
-                  <div className="flex flex-wrap gap-1.5 mb-1.5">{presetsFor(l).map(({ label: r }) => <button key={r} type="button" aria-pressed={rejecting.why === r} onClick={() => setRejecting({ id: l.id, why: rejecting.why === r ? '' : r })} className={`border rounded-full px-2 py-0.5 ${rejecting.why === r ? 'border-black bg-black/5' : 'border-black/20'}`}>{r}</button>)}</div>
-                  <form className="flex gap-2 items-center" onSubmit={e => { e.preventDefault(); void confirmReject() }}>
-                    <input className="field flex-1 text-xs" aria-label="Reason (optional)" placeholder="Reason (optional)" maxLength={120} value={rejecting.why} autoFocus onKeyDown={e => { if (e.key === 'Escape') setRejecting(null) }} onChange={e => setRejecting({ id: l.id, why: e.target.value })} />
-                    <button className="btn-primary text-xs px-3 py-1.5">Confirm reject</button>
-                    <button type="button" className="underline" onClick={() => setRejecting(null)}>Cancel</button>
-                  </form>
-                </div>}
-                <p className="mt-3 font-semibold text-[15px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>
-                {timing && <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="card-timing">{timing}</p>}
-                <p className="text-xs mt-2 flex flex-wrap gap-2 items-center"><a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={c.sourceUrl} target="_blank" rel="noopener noreferrer nofollow"><Icon name="link" className="w-3 h-3" />Proof: {c.sourceHost}</a><span className="sr-only"> · </span><span className="pill pill-plain"><Icon name="calendar" className="w-3 h-3" />{c.date}</span><WebsiteProvenance lead={l} /></p>
-                {l.quarantined_at
-                  ? <div className="text-xs mt-2 flex items-center gap-2"><span>{isRejection(l.quarantine_reason) ? l.quarantine_reason : 'Not suitable for this search'}<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button className="btn-ghost btn-sm" onClick={() => quarantine(l.id, true)}>Undo</button></div>
-                  : drafted[l.id] ? <div className="text-xs mt-2 flex items-center gap-2" role="status"><span>{drafted[l.id]}</span>{drafted[l.id].startsWith('Draft created') && <a className="btn-ghost btn-sm" href={`/app/outreach?job_id=${jobId}`}>Review draft</a>}</div>
-                  : !approval.ok && discoverLikelyReady(l) ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="likely-ready"><LikelyEmailProvenance lead={l}/><p className="mt-1">This address was worked out from the format {c.company}&apos;s website uses. Nobody has confirmed it, so the email may not arrive. dazl will only ever send to it when you press Send yourself.</p><button type="button" className="btn-ghost btn-sm mt-2" data-testid="draft-likely" disabled={!!approving[l.id]} onClick={() => void approveLead(l.id, true)}>Draft to likely email</button></div>
-                  : !approval.ok && c.linkedin ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="linkedin-ready">Open {c.linkedin.name}&apos;s profile and send the first message yourself. Email draft unavailable. <span>{approval.reason}</span></div>
-                  : !approval.ok ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="approve-hold">Can&apos;t approve yet. <span>{approval.reason}</span></div> : null}
-              </div>
-            })()}
-            <details className="mt-2 text-sm">
-              <summary className="text-xs text-[#555] cursor-pointer min-h-11 flex items-center">Why we picked them</summary>
-              {(() => {
-                const picked = leadCardSummary(l, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '')
-                const reason = (plainResearchText(picked.why) ?? 'This company matched the search evidence').replace(/[.!?]+$/, '')
-                return <p className="mt-2 text-sm leading-relaxed" data-testid="why-picked-reason">{reason} — source: <a className="underline" href={picked.sourceUrl} target="_blank" rel="noopener noreferrer nofollow">{picked.sourceHost}</a>, date: {picked.date}.</p>
-              })()}
-              <div className="mt-2 hidden" aria-hidden="true">
-            {l.sequence && <p className="text-xs text-[#555] mb-2">Sequence: {l.sequence.step} messages sent{l.sequence.next_due_at ? ` / next due ${new Date(l.sequence.next_due_at * 1000).toLocaleString()}` : ''}{l.sequence.stop_reason ? ` (${'follow-ups stopped'})` : ''}</p>}
-            {!l.quarantined_at && <p className="text-xs mb-1"><button className="underline text-[#555]" onClick={() => quarantine(l.id)}>Set aside (wrong company or contact)</button></p>}
-<div className="font-medium">{l.company_domain ? <a className="underline decoration-white/30 hover:decoration-white" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{l.company || l.name}</a> : (l.company || l.name)} <span className="text-gray-500">{scoreLabel(l.score, l.fit, l.intent, l.source_kind)}</span>
-              {!!l.watch_new && <>{' '}<span className="ml-1 text-[10px] uppercase tracking-wide text-green-300 border border-green-300/30 px-1 py-0.5">new</span></>}
-              {l.stage === 'booked_call' && <span className="ml-2 text-[10px] uppercase tracking-wide text-blue-300 border border-blue-300/30 px-1 py-0.5">booked call</span>}
-            </div>
-            <OpportunityCardView lead={l} buyerRoles={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} />
-            <div className="text-gray-400">{plainResearchText(l.signal) ?? 'The event details need checking.'}</div>{hiringTimingLine(l.signal, l.signal_kind) && <div className="text-gray-400 text-xs" data-testid="hiring-not-buying">{hiringTimingLine(l.signal, l.signal_kind)}</div>}
-            <ResearchRationale why={l.why} />
-            {parseSignals(l.signals).length > 0 && (
-              <div className="flex flex-wrap gap-1 mt-1">{parseSignals(l.signals).map(sg => <span key={sg} className="text-[10px] uppercase tracking-wide text-gray-500 border border-white/10 px-1 py-0.5">{sg.replace(/_/g, ' ')}</span>)}</div>
-            )}
-            {l.enrichments && l.enrichments.some(e => e.kind === 'contact' || e.kind === 'person') && (() => {
-              // #781: a crawled person is verified current only on the lead's established / user-confirmed website (identityOf)
-              const people = contactsFromEnrichments(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '', Date.now(), identityOf({ id: l.id, contact: l.contact }, l.enrichments))
-              // #383 criterion 4: two sections, each ordered by title match (lib/people/currency.ts has the owner's definition).
-              const { verified, searchOnly } = splitByCurrency(people)
-              const row = (p: RankedPerson) => (
-                <div key={p.name + (p.title ?? '')} className="text-gray-400">
-                  <span className="text-[#111]">{p.name}</span>{p.title ? ` - ${p.title}` : ''}{' '}
-                  <span className="text-gray-500">via {peopleSourceText(p)}{p.historical ? ', historical (past filing): not ranked, not a current contact' : p.tier === 'strong' ? `, title matches: ${p.matched.join(', ')}` : p.tier === 'weak' ? `, weak title match: ${p.matched.join(', ')}` : ', no title match'}{p.verified && (p.currency === 'verified_current' || p.verified.reason) ? `; ${currencyText(p.verified, p.connector)}` : ''}</span>{' '}
-                  {p.linkedin && <a className="underline text-[#111]" href={p.linkedin} target="_blank" rel="noopener noreferrer nofollow">profile</a>}
-                  {p.source && <a className="underline text-[#111]" href={p.source} target="_blank" rel="noopener noreferrer nofollow">source</a>}
-                </div>
-              )
-              return (
-                <div className="text-xs mt-1 space-y-0.5">
-                  <div className="text-gray-500 uppercase tracking-wide text-[10px]">Right people</div>
-                  <div className="text-gray-500 text-[10px]" data-people-section="verified">Verified current</div>
-                  {verified.length > 0 ? verified.map(row) : <div className="text-gray-500">None verified as current: no company-website reading in the last 180 days or provider record dated in the last 90 days names them.</div>}
-                  <div className="text-gray-500 text-[10px]" data-people-section="search-only">Search result only</div>
-                  {searchOnly.length > 0 ? searchOnly.map(row) : <div className="text-gray-500">None.</div>}
-                  <div className="text-gray-500">{icp && icp.icp.who.length > 0 ? 'Roles are matched to your search. Check their current role and whether they make buying decisions before contacting them.' : 'People found for this company - verify the person before reaching out.'}</div>
-                  {/* #1036: Find work email for the buyer-role people, only on a lead whose website is settled (lib/people/work-email-eligible.ts). */}
-                  {!l.quarantined_at && workEmailOffered(l) && (() => {
-                    const site = identityOf({ id: l.id, contact: l.contact }, l.enrichments)
-                    if (!siteSettled(site)) return null
-                    const who = icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''
-                    return <WorkEmail leadId={l.id} initial={workEmailInitial(l.id)} targets={workEmailTargets(l.enrichments, who, Date.now(), site).map(p => ({ key: targetKey(p), name: p.name, title: p.title }))} />
-                  })()}
-                </div>
-              )
-            })()}
-            <WarmPath leadId={l.id} company={l.company} signal={l.signal} />
-            {l.enrichments && <LeadFacts facts={l.enrichments} />}
-            {l.priority && <p className="text-xs mt-2 text-[var(--ink-2)]">{l.priority.graded && l.priority.fit != null ? `Match score: ${l.priority.fit} out of 5.` : 'Match not checked yet.'}</p>}
-            {l.events && l.events.length > 0 && (
-              <div className="text-xs mt-1 space-y-0.5">
-                <div className="text-gray-500 uppercase tracking-wide text-[10px]">Company history</div>
-                {l.events.map(ev => (
-                  <div key={ev.id} className="text-gray-400">
-                    <span className="text-gray-500">{/sec\.gov/.test(ev.source_url) ? 'SEC filing' : eventTypeLabel(ev.event_type)}:</span> <span className="text-[#111]">{ev.summary}</span>{' '}
-                    <span className="text-gray-500">{ev.source_published_at ? `dated ${ev.source_published_at}, ` : ''}seen {new Date(ev.last_seen_at * 1000).toISOString().slice(0, 10)}{ev.fresh ? ' (dated filing, not buying need)' : ' (event timing unconfirmed or older)'}{ev.entity_status === 'unconfirmed' ? ' - company match not confirmed' : ev.entity_status === 'heuristic' ? ' - company match not confirmed' : ''}</span>{' '}
-                    <a className="underline text-[#111]" href={ev.source_url} target="_blank" rel="noopener noreferrer nofollow">source</a>
-                  </div>
-                ))}
-              </div>
-            )}
-            {l.evidence_excerpt && <blockquote className="text-gray-500 text-xs border-l border-white/10 pl-3 my-1">{l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).prefix : ''}&ldquo;{l.evidence_excerpt}&rdquo;</blockquote>}
-            {l.window_held && !isDiscoverLead(l) && <p className="text-xs border-l-2 border-black pl-3 my-2">Outside the time window you asked for, or its date is unknown - research only. It cannot be drafted or sent, even after you review the source. Run a scan with a wider window to include it.</p>}
-            {l.gate_held && !isDiscoverLead(l) && <p className="text-xs border-l-2 border-black pl-3 my-2" data-testid="gate-held">A required check (the sales-hiring proof) has not passed. Research only: checking the source cannot change that; only a new scan where the check passes can.</p>}
-            {l.currentness_held && !l.window_held && !l.gate_held && !isDiscoverLead(l) && (l.timing === 'proof_backed'
-              ? <p className="text-xs border-l-2 border-black pl-3 my-2">Quote-backed research only - the event day is verified against the cited source, but no current buying need was verified. Drafting requires your source review.</p>
-              : <p className="text-xs border-l-2 border-black pl-3 my-2">Quote-backed research only - event timing unknown. Fit and contact research can be useful, but no current buying need was verified. Drafting requires your source review.</p>)}
-            {l.evidence_origin === 'tinyfish_copy' && <p className="text-xs border-l-2 border-black pl-3 my-2" data-testid="evidence-origin">{evidenceOriginLabel(l.evidence_origin, l.own_fetch_failure)}{l.evidence_purged_at ? purgedNote(l.evidence_purged_at) : l.evidence_copy_id ? <> <a className="underline" href={`/api/leads/evidence?lead_id=${l.id}`} target="_blank" rel="noreferrer">View the exact copied text</a></> : ''}</p>}
-            {l.timing_note && !isDiscoverLead(l) && <p className="text-xs border-l-2 border-black pl-3 my-2" data-testid="timing-note">Researched opportunity - {l.timing_note}</p>}
-            <span className="text-gray-500 text-xs mr-3">{l.confidence === null ? (l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).confirmed : 'not verified') : `confidence ${l.confidence}`}{`, ${leadCardDateLine(l)}`}</span>
-            {l.human_confirmed_at !== null && l.human_confirmed_at !== undefined && (
-              <button onClick={() => withdrawConfirm(l.id)} className="text-gray-600 hover:text-red-400 text-xs mr-3" title={l.human_confirmed_from ? `Was in review: ${reviewLabel(l.human_confirmed_from, l.source_kind) ?? 'previous source review'}` : undefined}>withdraw confirmation</button>
-            )}
-            <a className="underline text-[#111] text-xs" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">source</a>
-            <DiscoveredVia l={l} />
-            {(() => {
-              const pc = publishedContact(l)
-              const pcSource = pc && displayedEmailSource(l, pc.email)
-              const draftTo = pcSource && publishedEmail(l)
-              return <>
-                {pc && pcSource && pc.purpose !== 'non-sales' && <span className="text-gray-500 text-xs ml-3">{pc.email}{pc.purpose==='unknown'?' - published address; purpose and buyer relevance unknown':' - business inquiry context, not consent'} · <EmailSourceLink url={pcSource} /></span>}
-                {pc && (() => { const rv = domainReviewFor(l, l.enrichments)
-                  // A contact email that is also the address the crawl recorded is reviewed like a crawled address: equality does not show a cited-page origin.
-                  const lc = pc.source === 'lead' && rv.state !== 'not_required'
-                  if (pc.source !== 'sitecrawl' && !lc) return null
-                  const bpc = lc ? { ...pc, source: 'sitecrawl' as const, domainBasis: rv.basis ?? 'unrecorded' as const, domainBasisSourceUrl: rv.basisSourceUrl } : pc
-                  const note = domainBasisNote(bpc) ?? (rv.state === 'not_required' ? null : lc ? 'This address is also the one found by the website crawl.' : 'More than one website is recorded for this company.'); if (!note && rv.state !== 'confirmed') return null
-                  const cv = rv.covered
-                  return <span className="text-xs ml-3 block mt-1 border border-black px-2 py-1 text-[#111]">
-                    {note}{bpc.domainBasisSourceUrl && bpc.domainBasis !== 'unrecorded' ? <> <a className="underline" href={bpc.domainBasisSourceUrl} target="_blank" rel="noopener noreferrer nofollow">{bpc.domainBasis === 'name_probe' ? 'homepage read' : 'page with the link'}</a>.</> : null}
-                    {rv.binding && rv.multi && cv && rv.state !== 'not_required' && <span className="block mt-1">One check covers all of these, not only the first: {cv.domains.length} {cv.domains.length === 1 ? 'website' : 'websites'} ({cv.domains.map((d, i) => <span key={'d' + i}>{i ? ', ' : ''}{d.domain}{d.source_url ? <> (<a className="underline" href={d.source_url} target="_blank" rel="noopener noreferrer nofollow">page</a>)</> : null}</span>)}) and {cv.addresses.length} {cv.addresses.length === 1 ? 'address' : 'addresses'} ({cv.addresses.map((a, i) => <span key={'a' + i}>{i ? ', ' : ''}{a.email}{a.source_url && <> (<EmailSourceLink url={a.source_url} />)</>}</span>)}).</span>}
-                    {rv.state === 'required' && !rv.binding && <> A draft needs a visible email source first.</>}
-                    {rv.state === 'required' && rv.binding && <> A draft needs your check first. <button onClick={() => domainReview(l.id, 'confirm', rv.binding)} className="underline">{rv.multi ? 'These websites are the right company' : 'This website is the right company'}</button> <span className="text-gray-500">(not need, consent or a send approval)</span></>}
-                    {rv.state === 'confirmed' && <> You checked that {rv.multi && cv ? `these ${cv.domains.length} websites and ${cv.addresses.length} addresses are` : `${rv.domain} is`} the right company. <button onClick={() => domainReview(l.id, 'withdraw')} className="underline">withdraw</button></>}
-                    {reviewMsg[l.id] ? <span className="text-gray-500 ml-2">{reviewMsg[l.id]}</span> : null}
-                  </span> })()}
-                {pc && pcSource && pc.purpose === 'non-sales' && <span className="text-gray-500 text-xs ml-3">{pc.email} - published {pc.purposeHint} inbox, not a sales contact · <EmailSourceLink url={pcSource} /></span>}
-                {(() => { const n = companySearchEligible(l) ? contactSearchNote(l) : (publishedContact(l) || l.contact ? null : 'No contact stored. This row does not identify a verified company website for contact search.'); return n ? <span className="text-gray-500 text-xs ml-3 block mt-1">{n}</span> : null })()}
-                {!pc && !l.contact && l.human_confirmed_at !== null && l.human_confirmed_at !== undefined && findContactOffered(l) && (
-                  <span className="text-xs ml-3 block mt-1"><button onClick={() => findContact(l.id)} className="underline text-[#111]">Look for a published contact on the company website</button>{contactMsg[l.id] ? <span className="text-gray-500 ml-2">{contactMsg[l.id]}</span> : null}</span>
-                )}
-                {!pc && l.contact && emailsInText(l.contact).length === 0 && <span className="text-gray-500 text-xs ml-3">{l.contact}</span>}
-                {draftTo && domainReviewFor(l, l.enrichments).state !== 'required' && (l.confidence !== null || l.human_confirmed_at !== null) && !(l.fit === 0 && l.intent === null) && (
-                  drafted[l.id]
-                    ? <span className="text-gray-400 text-xs ml-3">{drafted[l.id]}</span>
-                    : l.currentness_held ? <button onClick={()=>confirmReview(l.id)} className="font-mono text-xs border border-black px-2 py-1">I reviewed the source - use for drafting (not consent)</button> : <button onClick={() => void approveLead(l.id)} className="font-mono text-xs uppercase border border-black px-2 py-1 ml-3 hover:bg-black hover:text-white">Write a message</button>)}
-              </>
-            })()}
-            {crmOn && <CrmPush leadId={l.id} />}
-              </div>
-            </details>
-          </div>
-        ))}
+        ) : (
+          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
+        )}
       </div>
+      {/* One lead, opened beside the list: everything about it and every action on it lives here, not on the row. */}
+      {panelLead && <aside data-testid="lead-panel" aria-label={`${panelLead.company}: details`} className="lead-panel">
+        <div className="lead-panel-bar"><span className="truncate font-semibold">{panelLead.company}</span><button type="button" className="btn-ghost btn-sm" data-testid="lead-panel-close" onClick={() => openLeadPanel(null)}>Close</button></div>
+        {leadCard(panelLead)}
+      </aside>}
       {status === 'done' && repeats.collapsible && (
         <button onClick={() => setShowSeen(v => !v)} className="text-gray-500 hover:text-white text-xs mt-2 block">
           {showSeen ? 'Hide leads from earlier scans' : `Show ${repeats.repeats} lead${repeats.repeats === 1 ? '' : 's'} seen in your earlier scans`}
