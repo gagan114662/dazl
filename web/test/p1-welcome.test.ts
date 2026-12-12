@@ -52,6 +52,8 @@ test('the page: one field first, one card at a time, saves the profile then star
   assert.ok(page.indexOf("'/api/settings/profile'") < page.indexOf("fetch('/api/scan', {"), 'the profile is saved before the search starts')
   assert.equal((page.match(/className="btn-primary/g) ?? []).length, 1, 'one primary button, whatever the step')
   for (const banned of ['95% fit', '% fit', 'console.log']) assert.equal(page.includes(banned), false, banned)
+  // a first search the free allowance refuses shows the allowance's own notice and control, never a dead end
+  assert.match(page, /refused\?\.notice === 'trial' && step === 'cards' && <div[^\n]*<TrialRefusalNotice reason=\{refused\.reason\}/)
   const box = code('app/app/leads/app-search-start.tsx')
   assert.match(box, /if \(needsOffer && !skippedWelcome\(\)\) open\(WELCOME_HREF\)/)
   assert.match(code('app/api/auth/email/route.ts'), /\{ \.\.\.status, name: await accountName\(db, user\.actorId\) \}/)

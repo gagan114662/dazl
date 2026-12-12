@@ -1,7 +1,9 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { firstName, readFailure, startingPicks, welcomeBuyer, welcomeCards, welcomeQuery, welcomeRead, WELCOME_SKIPPED_KEY, type CardId, type Picks, type WelcomeCard, type WelcomeRead } from '@/lib/welcome'
-import { startRefusal } from '@/lib/scan/start-refusal'
+import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
+import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
+import TrialRefusalNotice from '../trial-refusal-notice'
 
 // First-run setup (owner decision 2026-12-12): the website, then one card at a time with the site's own answers ticked,
 // then the first search. One field to type, one primary button on every step. Nothing is saved until the last card.
@@ -26,6 +28,12 @@ export default function WelcomeClient() {
   const [error, setError] = useState('')
   const [seconds, setSeconds] = useState(0)
   const [busy, setBusy] = useState(false)
+  // A first search the free allowance refuses (for one, an account that has not linked Google yet) shows the same notice,
+  // with the same control, as the search field does. The answers are already saved by then.
+  const [refused, setRefused] = useState<StartRefusal | null>(null)
+  const [billing, setBilling] = useState(false)
+  const [interest, setInterest] = useState<PlanInterestState | null>(null)
+  useEffect(() => { void fetch('/api/usage').then(r => r.ok ? r.json() : null).then(j => { if (j) { setBilling(j.billing_available === true); setInterest(planInterestState(j)) } }).catch(() => {}) }, [])
 
   useEffect(() => { void fetch('/api/auth/email').then(r => r.ok ? r.json() : null).then(j => setName(firstName(j?.name))).catch(() => {}) }, [])
   useEffect(() => {
@@ -72,7 +80,7 @@ export default function WelcomeClient() {
   async function finish() {
     const query = welcomeQuery(picks)
     if (busy || !read || !query) return
-    setBusy(true); setError(''); setSeconds(0); setStep('starting')
+    setBusy(true); setError(''); setRefused(null); setSeconds(0); setStep('starting')
     try {
       const website = read.source || site.trim()
       const save = await fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sells, ...(website ? { website } : {}), buyer: welcomeBuyer({ ...read, summary: read.summary || query }, picks) }) })
@@ -82,8 +90,8 @@ export default function WelcomeClient() {
       const j = await r.json().catch(() => ({}))
       if (r.ok && typeof j.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { go(`/app/leads?job_id=${j.job_id}`); return }
       // Your answers are saved; only the search did not start. Say why, and where it can be started from.
-      const refused = startRefusal(r.status, j, false)
-      setError((refused.notice === 'text' ? refused.text : 'The search could not start just now.') + ' Your answers are saved: start it from Search.'); setStep('cards')
+      const why = startRefusal(r.status, j, billing)
+      setRefused(why); setError(why.notice === 'text' ? why.text + ' Your answers are saved.' : ''); setStep('cards')
     } catch { setError('Could not reach the server. Check your connection and try again.'); setStep('cards') } finally { setBusy(false) }
   }
   function next() {
@@ -158,6 +166,7 @@ export default function WelcomeClient() {
       </section>}
 
       {error && <p role="alert" className="text-sm mt-4" data-testid="welcome-error">{error}</p>}
+      {refused?.notice === 'trial' && step === 'cards' && <div className="mt-4" data-testid="trial-refusal"><p className="text-sm mb-2">Your answers are saved. One more step before the first search:</p><TrialRefusalNotice reason={refused.reason} billing={billing} planInterest={interest} onPlanInterest={setInterest} /></div>}
       {primary && <div className="mt-8 flex items-center justify-end gap-5">
         {step === 'site' && <button type="button" className="mr-auto text-sm text-[var(--ink-2)] underline underline-offset-4" onClick={skip} data-testid="welcome-skip">Skip for now</button>}
         {step === 'company' && <button type="button" className="text-sm text-[var(--ink-2)]" onClick={() => setEditing(v => !v)}>{editing ? 'Done editing' : 'Edit'}</button>}
