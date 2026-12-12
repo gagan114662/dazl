@@ -134,6 +134,8 @@ export function discoverRequestReply(lead:{source_kind?:string|null;source_url?:
  const day=/^\d{4}-\d{2}-\d{2}/.exec(lead.event_date??'')?.[0]
  return {text:row.value!.trim(),post:post&&/^https?:\/\//i.test(post)?post:null,posted:day?'Posted '+day:'Posting date not shown on the post'}
 }
+// The label a worked-out address is stored under: the format the company's own pages show, applied to this person's name.
+export const LIKELY_EMAIL_LABEL = 'likely email, worked out from the address format on the company website - not verified'
 /** An inferred address is display-only, never an email recipient or READY proof. */
 export function discoverLikelyEmail(lead:Parameters<typeof discoverContact>[0]&{quarantined_at?:number|null}):{address:string;label:string}|null{
  if(lead.quarantined_at||!isDiscoverLead(lead)||discoverContact(lead)?.email)return null

@@ -7,7 +7,7 @@ import { searchCapByUser } from './search-cap.ts'
 import { applyCarriedExclusions } from './carry-exclusions.ts'
 import { reserveNativeSearch } from './native-search-reserve.ts'
 import { discoverLeads, discoverProfileCarried } from '../discover/agent.ts'
-import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, discoverEmailLabel, PAGE_PROVEN_EMAIL_LABEL, STILL_RESEARCHING, ROLE_NOT_CONFIRMED } from '../discover/card.ts'
+import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, discoverEmailLabel, LIKELY_EMAIL_LABEL, PAGE_PROVEN_EMAIL_LABEL, STILL_RESEARCHING, ROLE_NOT_CONFIRMED } from '../discover/card.ts'
 import { isShown, type CheckedLead } from '../discover/check.ts'
 import { enrichLeads, samePerson } from '../discover/enrich.ts'
 import { DATE_UNCERTAIN_NOTE, reasonDateCounts, reasonLimitDays, reasonStaleNote } from '../discover/reason-dates.ts'
@@ -1582,6 +1582,8 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
     if(lead.person) add('person',[lead.person,lead.title].filter(Boolean).join(', '),lead.person_source_url??lead.evidence_url,buyerPersonLabel(lead))
     if(lead.email&&lead.email_source_url) add('email',lead.email,lead.email_source_url,discoverEmailLabel(lead.email,lead.person,lead.title))
     if(lead.linkedin_url) add('linkedin',lead.linkedin_url,lead.person_source_url??lead.evidence_url,'linked from a public page')
+    // Worked out, not read: its own kind and label, so nothing that reads a verified email ever sees it.
+    if(lead.likely_email&&!lead.email) add('likely_email',lead.likely_email,lead.likely_email_source_url??lead.person_source_url??lead.evidence_url,LIKELY_EMAIL_LABEL)
   }).immediate()
 }
 
@@ -1848,6 +1850,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       source_url: l.email_source_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     if (l.linkedin_url) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'linkedin', value: l.linkedin_url.slice(0, 254), label: 'linked from a public page', confidence: null,
       source_url: l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
+    if (l.likely_email && !l.email) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'likely_email', value: l.likely_email.slice(0, 254), label: LIKELY_EMAIL_LABEL, confidence: null,
+      source_url: l.likely_email_source_url ?? l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
   }
   if (needsContactCrawl.length && sitecrawlEnabled()) {
     beginEnrichment(db, job.id, job.attempts)

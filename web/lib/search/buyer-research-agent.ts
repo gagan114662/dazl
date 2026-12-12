@@ -1,3 +1,4 @@
+import {likelyEmail} from './likely-email.ts'
 import {sameWebsite} from './buyer-candidate-filter.ts'
 import {seenUrl} from './seen-url.ts'
 import {isShown,type CheckedLead} from '../discover/check.ts'
@@ -101,6 +102,12 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    const contact={domain:checked.domain??early.domain,person:checked.person,title:checked.title,person_source_url:checked.person_source_url,email:checked.email,email_source_url:checked.email_source_url,linkedin_url:checked.linkedin_url}
    checked={...early,...contact}
    reason=checked.person?(checked.email?(checked.title?'verified_work_email':'own_name_email_role_unconfirmed'):checked.linkedin_url?'linkedin_only_no_verified_work_email':'no_verified_email_or_linkedin'):'no_verified_buying_role_person'
+  }
+  // A named person with no printed address of their own: work out the likely one from the format the company's own pages show,
+  // and keep it only when that domain takes mail. It is stored and shown as likely, never as a verified contact.
+  if(checked.person&&!checked.email&&checked.domain&&!checked.buyer_excluded){
+   const likely=likelyEmail(checked.person,checked.domain,[...pages.values()])
+   if(likely&&await deps.mx(checked.domain).catch(()=>false))checked={...checked,likely_email:likely.address,likely_email_source_url:likely.learned_from}
   }
   checked={...checked,contact_research:{reason,pages_read:reads,team_pages_read:teamReads,linkedin_match:!!checked.linkedin_url,turns}}
   // The lead shown early is the same saved lead only when the research ends on the same company and proof page, still confirmed.
