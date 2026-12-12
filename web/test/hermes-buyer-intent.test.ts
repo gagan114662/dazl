@@ -344,3 +344,21 @@ test('candidate selection sees an actual dated buying request beyond website nav
   assert.equal(result.leads[0].email,'morgan@rivergate.fixture.test')
  }finally{globalThis.fetch=real}
 })
+test('an occasion named in the brief (companies hiring, moving, opening) means the organisations living it, never the firms that sell services for it',async()=>{
+ const real=globalThis.fetch;const prompts:Record<string,string>={}
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json({...gatewayContract,structured_outputs:true,schema_max_bytes:4096})
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[evidence[1]]])))
+  prompts[b.response_kind]??=b.prompt
+  return Response.json({response:JSON.stringify(b.response_kind==='buyer_plan'?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['hotel buyers Oakville']}:{candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Serves guest breakfasts',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}]})})
+ }
+ try{
+  await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread for offices and companies hiring, moving or celebrating'},{apiKey:'fixture',readPage:async()=>null}))
+  for(const kind of ['buyer_plan','buyer_candidates']){
+   assert.match(prompts[kind],/the organisations going through that occasion/,kind)
+   assert.match(prompts[kind],/never the businesses that sell services for it/,kind)
+   assert.match(prompts[kind],/Apply this to any occasion and any industry/,kind+': a general rule, not a list of trades')
+  }
+ }finally{globalThis.fetch=real}
+})
