@@ -1,6 +1,8 @@
 import test from 'node:test'
 process.env.DAZL_BUYER_RESEARCH_AGENT='0'
 import assert from 'node:assert/strict'
+import {answerVenuesAside} from './helpers/venues-aside.ts'
+answerVenuesAside()
 
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
@@ -49,7 +51,8 @@ test('seller brief finds supported buyers and excludes a competitor without fall
     assert.equal(modelCalls, 2, 'planner plus bounded classification; no hidden model-driven search loop')
     assert.ok(result.leads.every(l => l.proof !== 'confirmed'), 'a search snippet is not checked page evidence')
     assert.ok('pages' in result && Array.isArray(result.pages), 'the real scan runner requires a page ledger, not just usage')
-    assert.ok('requests' in result && result.requests === 2)
+    // The plan is two questions asked at once (the company plan and the request sites), then one classification.
+    assert.ok('requests' in result && result.requests === 3)
     assert.ok('passes' in result && result.passes === 1)
     assert.ok(result.leads.every(l => ['listed', 'unseen'].includes(l.proof)), 'use the real checked-lead proof contract')
   } finally { globalThis.fetch = realFetch }
@@ -208,7 +211,7 @@ test('every paid buyer stage requests its bounded structured response kind',asyn
  }
  try{
   const got=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread'},{apiKey:'fixture',readPage:async()=>null}))
-  assert.deepEqual(kinds,['buyer_plan','buyer_candidates'])
+  assert.deepEqual(kinds,['buyer_company_plan','buyer_candidates'])
   assert.equal(got.leads[0]?.company,'Harbor Hotel')
  }finally{globalThis.fetch=real}
 })
@@ -257,7 +260,7 @@ test('broad buyer discovery covers late segments and classifies more than six ca
    qs.push(...b.queries)
    return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,Array.from({length:3},(_,rank)=>{const n=types.findIndex(v=>q.startsWith(v));const id=Math.max(n,0)*3+rank;return {title:'Example Buyer '+id,url:'https://buyer'+id+'.fixture.test/news',snippet:'Example Buyer '+id+' operates a corporate event space with staff catering needs.'}})])))
   }
-  if(b.response_kind==='buyer_plan')return Response.json({response:JSON.stringify({seller_category:'wholesale food supplier',buyer_types:types,buyer_contacts:['Office manager','Events manager'],location:'Oakville',search_queries:['Oakville businesses opening new offices']})})
+  if(b.response_kind==='buyer_company_plan')return Response.json({response:JSON.stringify({seller_category:'wholesale food supplier',buyer_types:types,buyer_contacts:['Office manager','Events manager'],location:'Oakville',search_queries:['Oakville businesses opening new offices']})})
   assert.equal(b.response_kind,'buyer_candidates');classifications++
   const docs=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);assert.ok(docs.length<=12,'one classifier never receives an unbounded evidence payload')
   return Response.json({response:JSON.stringify({candidates:docs.slice(0,6).map((r:{title:string,url:string},i:number)=>({company:r.title,evidence_url:r.url,signal:'Operates corporate event space',buyer_fit:i!==5,is_competitor:i===5,competitive_relation:i===5?'same_category':'end_buyer'}))})})
@@ -279,7 +282,7 @@ test('one settled malformed classification batch cannot erase independently clas
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
   const b=JSON.parse(String(init?.body))
   if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,Array.from({length:24},(_,i)=>({title:'Example Organisation '+i,url:'https://org'+i+'.fixture.test/news',snippet:'Example Organisation '+i+' operates an office with staff catering needs.'}))])))
-  if(b.response_kind==='buyer_plan')return Response.json({response:JSON.stringify({seller_category:'food supplier',buyer_types:['offices'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
+  if(b.response_kind==='buyer_company_plan')return Response.json({response:JSON.stringify({seller_category:'food supplier',buyer_types:['offices'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
   classifications++;const docs=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);classifiedUrls.push(...docs.map((d:{url:string})=>d.url))
   return Response.json({response:classifications===1?JSON.stringify({candidates:[{company:docs[0].title,evidence_url:docs[0].url,signal:'Operates an office',buyer_fit:true,is_competitor: false, competitive_relation:'end_buyer'}]}):'settled unreadable response'})
  }
@@ -294,7 +297,7 @@ test('same-category and close-substitute sellers cannot pass on contradictory bu
    const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
    const b=JSON.parse(String(init?.body))
    if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))
-   if(b.response_kind==='buyer_plan')return Response.json({response:JSON.stringify({seller_category:offer,buyer_types:['offices'],buyer_contacts:['Manager'],location:'Ontario',search_queries:['office customers Ontario']})})
+   if(b.response_kind==='buyer_company_plan')return Response.json({response:JSON.stringify({seller_category:offer,buyer_types:['offices'],buyer_contacts:['Manager'],location:'Ontario',search_queries:['office customers Ontario']})})
    return Response.json({response:JSON.stringify({candidates:docs.map(d=>({company:d.title,evidence_url:d.url,signal:'Operates documented business',buyer_fit:true,is_competitor:false,competitive_relation:d.relation}))})})
   }
   const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query,offer},{readPage:async()=>null,apiKey:'fixture'}))
@@ -311,7 +314,7 @@ test('specific dated-event queries survive planning instead of being replaced by
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(gatewayContract)
   const b=JSON.parse(String(init?.body))
   if(u.hostname==='search.fixture.test'){dispatched.push(...b.queries);return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,q===eventQuery?[fresh]:[evidence[0]]])))}
-  if(b.response_kind==='buyer_plan')return Response.json({response:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices with 20+ staff'],buyer_contacts:['Office manager'],location:'Oakville',search_queries:[eventQuery]})})
+  if(b.response_kind==='buyer_company_plan')return Response.json({response:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices with 20+ staff'],buyer_contacts:['Office manager'],location:'Oakville',search_queries:[eventQuery]})})
   return Response.json({response:JSON.stringify({candidates:b.prompt.includes(fresh.url)?[{company:fresh.title,evidence_url:fresh.url,signal:'Announced an Oakville headquarters opening',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}]:[]})})
  }
  try{const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread for offices with 20+ staff'},{readPage:async()=>null,apiKey:'fixture'}));assert.match(dispatched[0],/Office manager.*email/,'named buyers get retrieval priority');assert.ok(dispatched.includes(eventQuery),'the exact dated-event query is retained for optional HOT evidence');assert.ok(r.pages.includes(fresh.url));assert.equal(r.leads[0]?.company,fresh.title);assert.notEqual(r.leads[0]?.proof,'confirmed','an event-query result is not checked event-date proof')}finally{globalThis.fetch=real}
@@ -330,7 +333,7 @@ test('candidate selection sees an actual dated buying request beyond website nav
   if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[news]])))
   assert.equal(u.hostname,'hermes.fixture.test','no real provider calls')
   let response:unknown
-  if(b.response_kind==='buyer_plan')response={seller_category:'commercial cleaning',buyer_types:['office buildings'],buyer_contacts:['Facilities Manager'],location:'Toronto',search_queries:['Toronto offices cleaning proposals December 2026']}
+  if(b.response_kind==='buyer_company_plan')response={seller_category:'commercial cleaning',buyer_types:['office buildings'],buyer_contacts:['Facilities Manager'],location:'Toronto',search_queries:['Toronto offices cleaning proposals December 2026']}
   else if(b.response_kind==='buyer_candidates'){
    candidatePrompt=b.prompt
    response={candidates:b.prompt.includes(quote)?[{company:'Rivergate Offices',evidence_url:news.url,signal:quote,buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}]:[]}
@@ -351,18 +354,18 @@ test('an occasion named in the brief (companies hiring, moving, opening) means t
   const b=JSON.parse(String(init?.body))
   if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,[evidence[1]]])))
   prompts[b.response_kind]??=b.prompt
-  return Response.json({response:JSON.stringify(b.response_kind==='buyer_plan'?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['hotel buyers Oakville']}:{candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Serves guest breakfasts',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}]})})
+  return Response.json({response:JSON.stringify(b.response_kind==='buyer_company_plan'?{seller_category:'bread supplier',buyer_types:['hotels'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['hotel buyers Oakville']}:{candidates:[{company:'Harbor Hotel',evidence_url:evidence[1].url,signal:'Serves guest breakfasts',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}]})})
  }
  try{
   await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Bread for offices and companies hiring, moving or celebrating'},{apiKey:'fixture',readPage:async()=>null}))
-  for(const kind of ['buyer_plan','buyer_candidates']){
+  for(const kind of ['buyer_company_plan','buyer_candidates']){
    assert.match(prompts[kind],/the organisations going through that occasion/,kind)
    assert.match(prompts[kind],/never the businesses that sell services for it/,kind)
    assert.match(prompts[kind],/Apply this to any occasion and any industry/,kind+': a general rule, not a list of trades')
   }
-  for(const k of ['buyer_plan','buyer_candidates'])assert.match(prompts[k],/such a firm is not a buyer in this search/)
+  for(const k of ['buyer_company_plan','buyer_candidates'])assert.match(prompts[k],/such a firm is not a buyer in this search/)
   assert.match(prompts['buyer_candidates'],/the place is taken as typed/);assert.match(prompts['buyer_candidates'],/the whole organisation, not its local branch/)
-  assert.match(prompts['buyer_plan'],/Who benefits is not who buys/);assert.match(prompts['buyer_plan'],/serves people one at a time/)
+  assert.match(prompts['buyer_company_plan'],/Who benefits is not who buys/);assert.match(prompts['buyer_company_plan'],/serves people one at a time/)
   // The buyer is whoever chooses and pays: a tenant is not the buyer of services to the landlord's property, and stated limits count.
   {const kind='buyer_candidates'
    assert.match(prompts[kind],/the party that itself chooses and pays for this offer/)

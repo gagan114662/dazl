@@ -84,6 +84,15 @@ class BoundedCompletion(unittest.TestCase):
         for schema in SCHEMAS.values():
             self.assertLessEqual(len(json.dumps(schema).encode('utf-8')), SCHEMA_MAX_BYTES)
 
+    def test_the_plan_can_be_asked_as_two_questions_and_a_research_record_places_the_organisation(self):
+        SCHEMAS = gateway.SCHEMAS
+        self.assertEqual(set(SCHEMAS['buyer_company_plan']['required']), set(SCHEMAS['buyer_plan']['required']) - {'venues'})
+        self.assertEqual(SCHEMAS['buyer_venues']['required'], ['venues'])
+        self.assertEqual(SCHEMAS['buyer_venues']['properties']['venues'], SCHEMAS['buyer_plan']['properties']['venues'])
+        record = SCHEMAS['buyer_research_turn']['properties']['record']
+        self.assertIn('located_in', record['required'])
+        self.assertIn('area', record['required'])
+
     def test_native_gateway_refuses_api_key_auth_before_client_creation(self):
         import sys
         from unittest.mock import patch

@@ -17,6 +17,15 @@ SCHEMAS = {
         'buyer_kind': {'type': 'string', 'enum': ['organisations', 'individuals', 'both']}, 'request_queries': TEXTS,
         'venues': {'type': 'array', 'items': object_schema({'name': TEXT, 'domain': TEXT, 'kind': TEXT, 'search_query': TEXT, 'listing_url': NULLABLE_TEXT})},
     }),
+    # The same plan asked as two questions at once, so the company search does not wait for the list of request sites.
+    'buyer_company_plan': object_schema({
+        'seller_category': TEXT, 'buyer_types': TEXTS, 'buyer_contacts': TEXTS,
+        'location': TEXT, 'search_queries': TEXTS,
+        'buyer_kind': {'type': 'string', 'enum': ['organisations', 'individuals', 'both']}, 'request_queries': TEXTS,
+    }),
+    'buyer_venues': object_schema({
+        'venues': {'type': 'array', 'items': object_schema({'name': TEXT, 'domain': TEXT, 'kind': TEXT, 'search_query': TEXT, 'listing_url': NULLABLE_TEXT})},
+    }),
     'buyer_requests': object_schema({'posts': {'type': 'array', 'items': object_schema({
         'poster': NULLABLE_TEXT, 'quote': TEXT, 'post_url': NULLABLE_TEXT, 'date_printed': NULLABLE_TEXT,
         'place': NULLABLE_TEXT, 'needed_on_printed': NULLABLE_TEXT,
@@ -38,6 +47,8 @@ SCHEMAS = {
             'linkedin_url', 'evidence_url', 'evidence_quote', 'signal', 'signal_date', 'why',
             'canonical_company', 'primary_business_quote', 'primary_business_source_url',
             'competitive_relation', 'status',
+            # Where the sources place the organisation, and how that compares with the place the seller typed.
+            'located_in', 'area',
         )}), 'type': ['object', 'null']},
     }),
     'buyer_verification': object_schema({key: NULLABLE_TEXT for key in (

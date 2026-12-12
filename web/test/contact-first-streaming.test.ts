@@ -1,6 +1,8 @@
 import test from 'node:test'
 process.env.DAZL_BUYER_RESEARCH_AGENT='0'
 import assert from 'node:assert/strict'
+import {answerVenuesAside} from './helpers/venues-aside.ts'
+answerVenuesAside()
 process.env.HERMES_GATEWAY_URL='http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.HERMES_SEARCH_URL='http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN='fixture-service-token-only'
@@ -56,7 +58,7 @@ test('already published named work emails are used immediately, but unobserved g
    const body=JSON.parse(String(init?.body))
    if(u.hostname==='search.fixture.test'){if(body.queries.some((q:string)=>q.includes('Buyer Offices')))researchSearches++;return Response.json(Object.fromEntries(body.queries.map((q:string)=>[q,[{url,title:staff.title,snippet:staff.text}]])))}
    assert.equal(u.hostname,'hermes.fixture.test')
-   if(body.response_kind==='buyer_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
+   if(body.response_kind==='buyer_company_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
    if(body.response_kind==='buyer_candidates')return Response.json({text:JSON.stringify({candidates:[{company:'Buyer Offices',evidence_url:url,signal:quote,buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}]})})
    research++;return Response.json({text:JSON.stringify({...answer,signal:undated,evidence_quote:undated,why:undated,signal_date:null,email:guessed&&research===1?'dana.guessed@buyer.fixture.test':answer.email})})
   }
