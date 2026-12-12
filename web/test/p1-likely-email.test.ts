@@ -11,7 +11,7 @@ const staff = 'Our team. Jordan Carroll, Sales Director jordan.carroll@buyer.exa
 const pages = (text: string, url = team) => [{ url, text }]
 
 test('the format is learned only from addresses the company\'s own website prints beside its people\'s names', () => {
-  assert.deepEqual(learnedFormat('buyer.example', pages(staff)), { format: 'first.last', support: 2, learned_from: team })
+  assert.deepEqual(learnedFormat('buyer.example', pages(staff)), { format: 'first.last', support: 2, learned_from: team, mail_domain: 'buyer.example' })
   assert.equal(likelyEmail('Dana Ruiz', 'buyer.example', pages(staff))?.address, 'dana.ruiz@buyer.example')
   assert.equal(likelyEmail('Dana Ruiz', 'buyer.example', pages('Jordan Carroll jcarroll@buyer.example. Dana Ruiz, Office Manager.'))?.address, 'druiz@buyer.example')
 })
@@ -51,4 +51,17 @@ test('a likely email is shown as likely and is never a verified contact, a recip
   const runner = fs.readFileSync(new URL('../lib/scan/runner.ts', import.meta.url), 'utf8')
   assert.equal((runner.match(/kind: 'likely_email'|add\('likely_email'/g) ?? []).length, 2, 'stored under its own kind on both save paths')
   assert.doesNotMatch(runner, /add\('email',lead\.likely_email|kind: 'email', value: l\.likely_email/)
+})
+
+test('a staff directory that prints a title between the name and the address still teaches the format, at the organisation\'s mail domain', () => {
+  const dir = 'https://secondary.board.example/lakeside/contact-us/'
+  const text = 'Lakeside C.S.S. Main Office LAKE.school@board.example \n Dana Ruiz Principal RuizD@board.example \n Jordan Carroll Vice-Principal CarrollJ@board.example \n Sam Okafor Vice-Principal OkaforS@board.example \n Robin Vale Head of Guidance'
+  assert.deepEqual(learnedFormat('secondary.board.example', [{ url: dir, text }]), { format: 'lastf', support: 3, learned_from: dir, mail_domain: 'board.example' })
+  assert.equal(likelyEmail('Robin Vale', 'secondary.board.example', [{ url: dir, text }])?.address, 'valer@board.example')
+  // the card shows it: the page that taught the format is on the company's own website
+  const lead = { source_kind: 'discover', name: 'Robin Vale', company_domain: 'secondary.board.example', enrichments: [
+    { connector: 'discover', kind: 'person', value: 'Robin Vale, Head of Guidance', source_url: dir }, { connector: 'discover', kind: 'likely_email', value: 'valer@board.example', source_url: dir, label: LIKELY_EMAIL_LABEL }] }
+  assert.equal(discoverLikelyEmail(lead as never)?.address, 'valer@board.example')
+  assert.equal(discoverLikelyEmail({ ...lead, enrichments: [lead.enrichments[0], { ...lead.enrichments[1], source_url: 'https://directory.example/x' }] } as never), null, 'another site\'s page never vouches for another domain\'s address')
+  assert.equal(likelyEmail('Robin Vale', 'secondary.board.example', [{ url: dir, text: text.replaceAll('@board.example', '@unrelated.example') }]), null, 'an unrelated mail domain teaches nothing')
 })

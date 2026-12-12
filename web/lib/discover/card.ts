@@ -141,7 +141,7 @@ export function discoverLikelyEmail(lead:Parameters<typeof discoverContact>[0]&{
  if(lead.quarantined_at||!isDiscoverLead(lead)||discoverContact(lead)?.email)return null
  const person=discoverContact(lead)?.person
  if(!person?.name)return null
- const row=lead.enrichments?.find(e=>e.connector==='discover'&&e.kind==='likely_email'&&e.value&&EMAIL.test(e.value.trim().toLowerCase())&&!isGenericInbox(e.value)&&emailOnCompanySite(e.value,null,lead.company_domain)&&nameBound(e.value.trim().toLowerCase().split('@')[0],person.name))
+ const row=lead.enrichments?.find(e=>e.connector==='discover'&&e.kind==='likely_email'&&e.value&&EMAIL.test(e.value.trim().toLowerCase())&&!isGenericInbox(e.value)&&emailOnCompanySite(e.value,e.source_url,lead.company_domain)&&nameBound(e.value.trim().toLowerCase().split('@')[0],person.name))
  return row?.value?{address:row.value.trim(),label:'Likely email — not verified'}:null
 }
 // The address is PUBLISHED BY THE COMPANY: the page that prints it is on the lead's own website (the site or a subdomain of it).
