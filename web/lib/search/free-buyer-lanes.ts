@@ -1,8 +1,8 @@
 import type {HermesSearchResult} from './hermes-search.ts'
 let geoTail:Promise<unknown>=Promise.resolve(),lastGeo=0
 const geoCache=new Map<string,Promise<unknown>>()
-export function expandBuyerQueries(base:string[],types:string[],location:string,roles:string[]):string[]{
- const categories=types.slice(0,5),who=roles.slice(0,3).join(' OR ')||'owner OR office manager OR HR'
+export function expandBuyerQueries(base:string[],types:string[],location:string,roles:string[],max=52):string[]{
+ const categories=types.slice(0,10),who=roles.slice(0,3).join(' OR ')||'owner OR office manager OR HR'
  const lanes=categories.flatMap(type=>[
   `${type} ${location} site:google.com/maps`,
   `${type} ${location} site:linkedin.com/in (${who})`,
@@ -10,7 +10,7 @@ export function expandBuyerQueries(base:string[],types:string[],location:string,
   `${type} ${location} (news OR opening OR expansion)`,
   `${type} ${location} (team OR staff OR leadership) contact`,
  ])
- return [...new Set([...base,...lanes])].slice(0,52)
+ return [...new Set([...base,...lanes])].slice(0,max)
 }
 export async function osmBuyerListings(location:string,types:string[],signal?:AbortSignal,fetchImpl:typeof fetch=fetch):Promise<HermesSearchResult[]>{
  const headers={'User-Agent':'Dazl/1.0 (+https://dazl.ai)','Accept':'application/json'}
