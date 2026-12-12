@@ -14,8 +14,8 @@ test('an observed LinkedIn profile can verify a named buying-role person when th
  assert.equal(got.person,'Renee Martin');assert.equal(got.title,'Office Manager');assert.equal(got.person_source_url,profile);assert.equal(got.linkedin_url,profile)
  assert.equal(got.email,null,'a guessed company-pattern address is not source-verified');assert.equal(got.email_source_url,null)
 })
-test('LinkedIn identity refuses unseen, company-only, former, wrong-employer, wrong-role and ambiguous profiles',()=>{
- const invalid=[[],[result('Renee Martin - Office Manager - Other Properties | LinkedIn')],[result('Renee Martin - Lumen Properties | LinkedIn')],[result('Renee Martin - Former Office Manager - Lumen Properties | LinkedIn')],[result('Renee Martin - Assistant to Office Manager - Lumen Properties | LinkedIn')],[result('Renee Martin - Office Manager - Lumen Properties | LinkedIn','https://linkedin.com/company/lumen-properties')],[result('Renee Martin - Office Manager - Lumen Properties | LinkedIn'),result('Renee Martin - Office Manager - Lumen Properties | LinkedIn','https://linkedin.com/in/another-renee-martin')]]
+test('LinkedIn identity refuses unseen, former, wrong-employer, assistant and ambiguous profiles, and a company page',()=>{
+ const invalid=[[],[result('Renee Martin - Office Manager - Other Properties | LinkedIn')],[result('Dana Ruiz - Lumen Properties | LinkedIn')],[result('Renee Martin - formerly Lumen Properties | LinkedIn')],[result('Renee Martin - Lumen Properties | LinkedIn'),result('Renee Martin - Lumen Properties | LinkedIn','https://linkedin.com/in/another-renee-martin')],[result('Renee Martin - Former Office Manager - Lumen Properties | LinkedIn')],[result('Renee Martin - Assistant to Office Manager - Lumen Properties | LinkedIn')],[result('Renee Martin - Office Manager - Lumen Properties | LinkedIn','https://linkedin.com/company/lumen-properties')],[result('Renee Martin - Office Manager - Lumen Properties | LinkedIn'),result('Renee Martin - Office Manager - Lumen Properties | LinkedIn','https://linkedin.com/in/another-renee-martin')]]
  for(const profiles of invalid){const got=verifyContact(lead,candidate,seen(profiles));assert.equal(got.person,null);assert.equal(got.linkedin_url,null);assert.equal(got.email,null)}
 })
 test('LinkedIn contact fallback does not require guessing a company website domain',()=>{
@@ -89,9 +89,20 @@ test('the role may be read from the same LinkedIn result\'s description when it 
  const got=verifyContact(lead,c,seen([withSnippet('Renee Martin, CITP - Lumen Properties - LinkedIn','The great re-introduction! My name is Renee Martin, President of Lumen Properties. As I arrived in Morocco the WHO announced a pandemic.')]))
  assert.equal(got.person,'Renee Martin');assert.equal(got.title,'President');assert.equal(got.linkedin_url,profile)
  for(const [why,snippet] of [
-  ['another employer','Renee Martin, President of Other Properties, speaks about Lumen Properties.'],
   ['a job that is over','Formerly President of Lumen Properties, Renee now consults.'],
   ['someone else\'s assistant','Assistant to the President of Lumen Properties.'],
-  ['no role beside the employer','Renee Martin works with Lumen Properties and many presidents.'],
  ] as const){const no=verifyContact(lead,c,seen([withSnippet('Renee Martin - Lumen Properties - LinkedIn',snippet)]));assert.equal(no.person,null,why);assert.equal(no.linkedin_url,null,why)}
+ // A role the description ties to another employer is never taken: the person stays a contact with the role left blank.
+ for(const snippet of ['Renee Martin, President of Other Properties, speaks about Lumen Properties.','Renee Martin works with Lumen Properties and many presidents.']){
+  const blank=verifyContact(lead,c,seen([withSnippet('Renee Martin - Lumen Properties - LinkedIn',snippet)]));assert.equal(blank.person,'Renee Martin');assert.equal(blank.title,null,snippet)}
+})
+
+// Owner decision 2026-12-12: name and employer on a LinkedIn result, with no role in it, is a contact with the role left blank.
+test('a LinkedIn result that names the person and this employer, with no role, is a contact whose role is not confirmed',()=>{
+ const got=verifyContact(lead,candidate,seen([result('Renee Martin - Lumen Properties | LinkedIn')]))
+ assert.equal(got.person,'Renee Martin');assert.equal(got.title,null,'a role no source prints is never kept');assert.equal(got.linkedin_url,profile);assert.equal(got.person_source_url,profile);assert.equal(got.email,null)
+ const withLegal=verifyContact(lead,candidate,seen([result('Renee Martin, CITP - Lumen Properties Inc. - LinkedIn')]))
+ assert.equal(withLegal.person,'Renee Martin');assert.equal(withLegal.title,null)
+ for(const [why,title] of [['a headline that says more is judged by the role rule','Renee Martin - Office Manager - Lumen Properties | LinkedIn'],['helping is not employment','Renee Martin - Helping Lumen Properties | LinkedIn'],['another employer','Renee Martin - Other Properties | LinkedIn']] as const){
+  const no=verifyContact(lead,{...candidate,title:'Chief Executive'},seen([result(title)]));assert.equal(no.person,null,why)}
 })

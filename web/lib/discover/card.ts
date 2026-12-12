@@ -240,7 +240,7 @@ export function discoverState(lead: DiscoverStateLead): DiscoverState {
   // A person who asked for the service in public is reached where they asked: the reply route the run recorded is the contact.
   if (discoverRequestReply(l as never)) return 'ready_request'
   const address = discoverContact(l)?.email?.address
-  if (!address || !(l.enrichments ?? []).some(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row))) return discoverContact(l)?.person?.title&&discoverLinkedIn(l)?'ready_linkedin':'no_contact'
+  if (!address || !(l.enrichments ?? []).some(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row))) return (discoverContact(l)?.person?.title||roleNotConfirmed(l.enrichments))&&discoverLinkedIn(l)?'ready_linkedin':'no_contact'
   const storedEmailRefused = (l.enrichments ?? []).some(row => row.kind === 'email' && row.value?.trim().toLowerCase() === address && row.suppressed === 1)
   const mailboxRefused = discoveryMailboxRefused(l, address)
   if (discoverApprove(l).ok && !storedEmailRefused && !mailboxRefused && emailOnCompanySite(address, null, l.company_domain)) return 'ready_email'
@@ -256,6 +256,11 @@ function discoveryMailboxRefused(l: DiscoverStateLead, address: string): boolean
   const rows = l.enrichments ?? []
   return deliverabilityBlocked(address, rows.flatMap(row => row.value && row.kind === 'deliverability' ? [{ ...row, value: row.value, connector: row.connector ?? '' }] : []))
 }
+// A person accepted without a printed role (an own-name email on the company's site, or a LinkedIn result that names them and
+// the company as employer): a contact, said plainly to be one whose role is not confirmed.
+export const ROLE_NOT_CONFIRMED = 'contact found, role not confirmed'
+const roleNotConfirmed = (rows: ReadonlyArray<{ connector?: string | null; kind?: string | null; label?: string | null }> | null | undefined): boolean =>
+  !!rows?.some(r => r.connector === 'discover' && r.kind === 'person' && r.label === ROLE_NOT_CONFIRMED)
 // A company shown before its contact research (lib/scan/runner.ts streamDiscoveryLeadProgress): no contact has been looked for
 // yet, which is not the same as none found. The research result replaces the marker.
 export const STILL_RESEARCHING = 'Still researching this company'

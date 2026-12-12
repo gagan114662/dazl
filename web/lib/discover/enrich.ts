@@ -334,6 +334,26 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   }
   const profile=profiles.size===1?[...profiles.values()][0]:null
   const profilePerson=!!profile
+  // Owner decision 2026-12-12: a LinkedIn result that names this person and this company as the employer, with no role anywhere
+  // in it, is still a contact, shown as "contact found, role not confirmed". The same guards hold: exactly one such profile, the
+  // company as written (or a name verified as its own), never a job that is over, and never an assistant's line.
+  const roleless=(()=>{
+    if(verifiedPerson||profilePerson||!person||!isPersonName(person))return null
+    const found=new Map<string,string>()
+    for(const company of verifiedCompanyNames(lead.company,domain,seen)){
+      const url=pickSeenProfile(person,company,seen),key=url?profileKey(url):null,page=url?seen.get(url):undefined
+      if(!url||!key)continue
+      // Only LinkedIn's own "Name - Company" form: after the name stands the company and nothing else. A headline that says
+      // more (a role, another employer, "helping X") is judged by the role rule above, never here.
+      const headline=`${page?.search_title??page?.title??''}`.replace(/\s*[|\-–—]\s*linkedin\s*$/i,'')
+      const rest=headline.match(/^.*?\s[-–—|]\s([\s\S]*)$/)?.[1]??''
+      const plain=(v:string)=>{const w=fold(v).replace(/&/g,' and ').match(/[a-z0-9]+/g)??[];while(w.length&&LEGAL_FORM.includes(w.at(-1)!))w.pop();if(w[0]==='the')w.shift();return w.join(' ')}
+      if(!rest||plain(rest)!==plain(company))continue
+      if(/\b(?:former|formerly|previously|ex|past|retired|emeritus|assistant to)\b/i.test(`${headline} ${page?.search_snippet??''}`))continue
+      found.set(key,url)
+    }
+    return found.size===1?[...found.values()][0]:null
+  })()
   // Owner decision 2026-12-11: with no verified role and no LinkedIn match, a person is still a contact when the company's own
   // website prints an address that carries their own name. The role stays blank ("contact found, role not confirmed").
   // The address must be printed on a page that was read on the company's own domain, be on that domain, and not be a shared or
@@ -359,6 +379,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   if (ownNameEmail) return { ...candidate, title: null, person_source_url: candidate.email_source_url, linkedin_url: null, email: ownNameEmail }
   const contact = verifiedPerson ? candidate : profilePerson
     ? { ...candidate, person_source_url:profile, linkedin_url:profile }
+    : roleless ? { ...candidate, title: null, person_source_url: roleless, linkedin_url: roleless }
     : { ...candidate, person: null, title: null, person_source_url: null, linkedin_url: null }
   const buyer = lead.person ?? contact.person
   const email = contact.email?.toLowerCase()

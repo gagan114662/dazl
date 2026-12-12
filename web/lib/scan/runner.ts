@@ -4,7 +4,7 @@ import { hermesSearchEnabled, runHermesDiscovery } from '../search/hermes-search
 import { applyCarriedExclusions } from './carry-exclusions.ts'
 import { reserveNativeSearch } from './native-search-reserve.ts'
 import { discoverLeads, discoverProfileCarried } from '../discover/agent.ts'
-import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, PAGE_PROVEN_EMAIL_LABEL, STILL_RESEARCHING } from '../discover/card.ts'
+import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, PAGE_PROVEN_EMAIL_LABEL, STILL_RESEARCHING, ROLE_NOT_CONFIRMED } from '../discover/card.ts'
 import { isShown, type CheckedLead } from '../discover/check.ts'
 import { enrichLeads, samePerson } from '../discover/enrich.ts'
 import { DATE_UNCERTAIN_NOTE, reasonDateCounts, reasonLimitDays, reasonStaleNote } from '../discover/reason-dates.ts'
@@ -1534,7 +1534,8 @@ const publicContactResearchReasons:Record<string,string> = {
 const publicContactResearchReason = (reason:string):string => publicContactResearchReasons[reason]??'Contact research did not finish'
 const publicBuyerPersonLabel = (url:string|null|undefined):string => /^https?:\/\/(?:[a-z0-9-]+\.)?linkedin\.com\/in\//i.test(url??'') ? 'name, role and employer matched in an observed LinkedIn result' : 'named on a public page'
 // Owner decision 2026-12-11: a person accepted on an own-name email alone carries no role, and the record says so.
-const buyerPersonLabel = (l:CheckedLead):string => !l.title&&!!l.email&&!!l.email_source_url&&l.person_source_url===l.email_source_url ? 'contact found, role not confirmed' : publicBuyerPersonLabel(l.person_source_url)
+// Owner decision 2026-12-12: the same for a person matched by name and employer on a LinkedIn result that prints no role.
+const buyerPersonLabel = (l:CheckedLead):string => !l.title&&((!!l.email&&!!l.email_source_url&&l.person_source_url===l.email_source_url)||(!!l.linkedin_url&&l.person_source_url===l.linkedin_url)) ? ROLE_NOT_CONFIRMED : publicBuyerPersonLabel(l.person_source_url)
 
 const RULED_OUT=new Set(['competitor_excluded','outside_service_area','buyer_fit_not_established'])
 // What goes to the person's review when a search finishes: an unconfirmed lead they could confirm by reading the source. A
