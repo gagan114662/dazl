@@ -31,7 +31,7 @@ import { currencyText, splitByCurrency } from '@/lib/people/currency'
 import { ResearchRationale } from './research-rationale'
 import { undatedProofProspects } from '@/lib/scan/proof-undated'
 import { OpportunityCardView } from './opportunity-card'
-import { discoverHeat, discoverHeatRank, discoverLikelyReady } from '@/lib/discover/card'
+import { discoverHeat, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
 import { plainRun, SEARCH_PROBLEM_NEXT } from '@/lib/plain-problem'
 import { cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
@@ -767,6 +767,7 @@ export default function LeadsClient() {
   const visibleLeads = visibleReadyLeads(readyCandidates, showSeen).sort((a, b) => discoverHeatRank(a) - discoverHeatRank(b))
   // The one number the page leads with: a named person with a verified work email or LinkedIn profile (the same rule as the badge).
   const readyToContact = leads.filter(l => !l.quarantined_at && discoverHeat(l) !== null).length
+  const roleUnconfirmed = leads.filter(l => !l.quarantined_at && discoverRoleUnconfirmed(l) !== null).length   // a contact, but nothing confirms they buy
   const likelyReady = leads.filter(l => !l.quarantined_at && discoverLikelyReady(l)).length   // counted apart: never added to the verified number
   const zeroResultScan = zeroResultStatus?.jobId === jobId && zeroResultStatus?.scan.status === status ? zeroResultStatus.scan : null
   const reviewSplit = reviewListSplit(leads)
@@ -1043,7 +1044,9 @@ export default function LeadsClient() {
           {providerIssues.map((i, k) => <p key={`${i.connector}:${i.status}:${k}`}>{providerIssueText(i)}</p>)}
         </div>
       )}
-      {currentView && status === 'done' && <p className="text-sm font-semibold mb-3" data-testid="lead-total">{readyToContact} {readyToContact === 1 ? 'lead' : 'leads'} ready to contact{likelyReady > 0 && <span className="font-normal text-[var(--ink-2)]" data-testid="lead-likely-total"> · {likelyReady} more with a likely email (not verified)</span>}</p>}
+      {currentView && status === 'done' && <p className="text-sm font-semibold mb-3" data-testid="lead-total">{readyToContact} {readyToContact === 1 ? 'lead' : 'leads'} ready to contact</p>}
+      {/* Not ready leads: listed apart, under the one count, never added to it. */}
+      {currentView && status === 'done' && (roleUnconfirmed > 0 || likelyReady > 0) && <p className="text-xs text-[var(--ink-2)] -mt-2 mb-3" data-testid="lead-other-contacts">Not counted above: {roleUnconfirmed > 0 && <span data-testid="lead-role-unconfirmed-total">{roleUnconfirmed} with a contact whose role is unconfirmed</span>}{roleUnconfirmed > 0 && likelyReady > 0 && ' · '}{likelyReady > 0 && <span data-testid="lead-likely-total">{likelyReady} with a likely email (not verified)</span>}</p>}
       {process.env.NEXT_PUBLIC_DAZL_STAGING === '1' && <VerificationFixture />}
       {!jobId && pastJobs && pastJobs.length > 0 && (
         <section className="mb-6" aria-labelledby="your-plays">

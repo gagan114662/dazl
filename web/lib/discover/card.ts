@@ -245,7 +245,21 @@ export type DiscoverStateLead = Parameters<typeof discoverApprove>[0] & {
   stored_intent?: number | null
 }
 const asSaved = (l: DiscoverStateLead): DiscoverStateLead => l.stored_intent !== undefined ? { ...l, intent: l.stored_intent } : l
+// Owner decision 2026-12-12 (replaces the earlier one the same day): a contact whose buying role no source confirms does not
+// count as ready. The lead's state is no_contact and it is listed in its own bucket, "Contact found, role unconfirmed"
+// (discoverRoleUnconfirmed below), with the way that person can be reached.
 export function discoverState(lead: DiscoverStateLead): DiscoverState {
+  const s = stateWith(lead)
+  return discoverReady(s) && s !== 'ready_request' && roleNotConfirmed(lead.enrichments) ? 'no_contact' : s
+}
+export const ROLE_UNCONFIRMED_LABEL = 'Contact found, role unconfirmed'
+/** The route to a contact whose role is not confirmed (its own bucket, never a ready lead), or null. */
+export function discoverRoleUnconfirmed(lead: DiscoverStateLead): 'email' | 'linkedin' | null {
+  if (!roleNotConfirmed(lead.enrichments)) return null
+  const s = stateWith(lead)
+  return s === 'ready_email' ? 'email' : s === 'ready_linkedin' ? 'linkedin' : null
+}
+function stateWith(lead: DiscoverStateLead): DiscoverState {
   const l = asSaved(lead)
   if (l.quarantined_at) return 'rejected'
   if (l.review_reason === 'public_sector_non_buyer') return 'research'
@@ -290,7 +304,7 @@ export const stillResearching = (rows: ReadonlyArray<{ connector?: string | null
 // ready leads is unchanged, and this says only that a person may choose to draft to the likely address themselves.
 export const LIKELY_READY_LABEL = 'Ready, likely email (not verified)'
 export function discoverLikelyReady(lead: DiscoverStateLead): boolean {
-  return discoverState(lead) === 'no_contact' && !!discoverLikelyEmail(lead as Parameters<typeof discoverLikelyEmail>[0])
+  return discoverState(lead) === 'no_contact' && !discoverRoleUnconfirmed(lead) && !!discoverLikelyEmail(lead as Parameters<typeof discoverLikelyEmail>[0])
 }
 // The words for one lead's state, the same on every page that labels a lead.
 export const DISCOVER_STATE_LABEL: Record<DiscoverState, string> = { rejected: 'Rejected', review: 'Needs your review', research: 'Research only - checking the source cannot make it ready',
