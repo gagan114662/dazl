@@ -8,6 +8,7 @@ import { cleanText } from '@/lib/validate'
 import { clientIp, rateLimit } from '@/lib/rate-limit'
 import { searchStarted } from '@/lib/analytics/funnel'
 import { getScanDb, requireUser } from '@/lib/scan/service'
+import { saveTypedOffer } from '@/lib/scan/typed-offer'
 import { sameOriginJson } from '@/lib/same-origin'
 import { MAX_QUERY, budgetedIcp, icpLoss, normalizeIcp } from '@/lib/scan/icp'
 import { applyCarriedExclusions, carryAdmission } from '@/lib/scan/carry-exclusions'
@@ -388,6 +389,8 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
       throw new AdmissionRefused()
     }
     launched = admission.value
+    // What you sell, typed for this search, becomes the business profile's line (lib/scan/typed-offer.ts). After admission, and never failing the search.
+    if (offerSupplied && offer && !denied(user, 'configure')) await saveTypedOffer(await getDb(), user.tenantId, offer).catch(e => captureError(e, { source: 'route', where: '/api/scan', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) }))
     void searchStarted(getDb(), user.tenantId, jid, funded === 'trial') // #1616: never rejects, never awaited
     if (claudeOnly) return NextResponse.json({ job_id, provider_policy: QA_CLAUDE_ONLY, execution: QA_LOCAL_EXECUTION, ...(nativeSearch ? { web_search_policy: QA_NATIVE_WEB_SEARCH_POLICY } : {}), ...(manualTarget && sized?.ok ? { accepted_target: target(sized.icp) } : {}) }, { status: 202 })
     after(() => kickRunner(db))
