@@ -116,7 +116,8 @@ export function pickSeenProfile(person: string | null, company: string | null, s
     const title = fold(observedProfileHeadline(page,company!))
     const cut = title.search(/\s[-–—|]\s|\|/)
     if (cut < 0) continue
-    const owner = nameParts(title.slice(0, cut))
+    // Letters after the name (", CITP", ", MBA, PMP") are credentials, not part of it: the name is what stands before the first comma.
+    const owner = nameParts(title.slice(0, cut).split(',')[0])
     if (owner.length < 2 || owner[0] !== who[0] || owner[owner.length - 1] !== who[who.length - 1]) continue
     const rest = title.slice(cut), m = phrase.exec(rest)
     // a job that is over is not this company's person, whether it says so before the name ("ex Northwind") or after ("Northwind (former)")
