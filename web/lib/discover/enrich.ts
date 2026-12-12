@@ -4,7 +4,7 @@
 // its date or its proof, and never replaces a person the first pass already found.
 import Anthropic from '@anthropic-ai/sdk'
 import { classifyProviderFailure } from '../llm/provider-refusal.ts'
-import { isGenericInbox, nameBound } from '../outreach/generic-inbox.ts'
+import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
 import { isPersonName } from '../people/job-title-name.ts'
 import { configuredSearchAllowance, createSearchBudget, type SearchBudget } from './search-budget.ts'
 import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
@@ -201,7 +201,16 @@ export function addressBesideName(text: string, name: string, email: string): bo
   const otherNameLabel = /(?:^|[\n;|])\s*(?:[\p{Lu}][\p{L}'’-]+ +){1,3}[\p{Lu}][\p{L}'’-]+\s*:/u
   for (const { before, after } of aroundName(text, name, 200)) {
     const addresses = new Set(`${before} ${after}`.toLowerCase().match(addressPattern))
-    if (!addresses.has(email) || (addresses.size > 1 && !nameBound(email.split('@')[0], name))) continue
+    if (!addresses.has(email)) continue
+    const local = email.split('@')[0]
+    // In a staff directory (several addresses close together) an address that does not spell the name is this person's only when
+    // it is the first address after their name and carries their surname or initials (MoroM@ after "Kathleen Moro Principal").
+    if (addresses.size > 1 && !nameBound(local, name)) {
+      const surname = (name.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/[a-z]+/g) ?? []).at(-1) ?? ''
+      const carries = (surname.length >= 3 && local.replace(/[^a-z]/g, '').includes(surname)) || (local.replace(/[^a-z]/g, '').length <= 4 && tiedToName(local, name))
+      const next = after.toLowerCase().match(addressPattern)?.[0]
+      if (!carries || next !== email || after.toLowerCase().indexOf(email) > 120) continue
+    }
     for (const side of [before, after]) {
       for (const match of side.toLowerCase().matchAll(addressPattern)) {
         if (match[0] !== email) continue
@@ -321,6 +330,10 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   const proposedDomain = candidate.domain
   const domain = lead.domain ?? (proposedDomain && [...seen.values()].some(page =>
     host(page.url) === proposedDomain && page.text && (siteNamesCompany(lead.company, proposedDomain, page.text) || verifiedCompanyNames(lead.company,proposedDomain,seen,false).length>1)) ? proposedDomain : null)
+  // The model may name the organisation's parent website (hcdsb.org) when the pages read are on a part of it (secondary.hcdsb.org):
+  // the part that was read and names the company is the established website.
+  const part = domain || !proposedDomain ? null : [...seen.values()].map(page => ({ h: host(page.url), page })).find(({ h, page }) => !!h && h.endsWith('.' + proposedDomain) && !!page.text && siteNamesCompany(lead.company, h, page.text))?.h ?? null
+  if (part) return verifyContact(lead, { ...candidate, domain: part }, seen)
   candidate = { ...candidate, domain }
   const ownPage = (url: string | null) => !!domain && !!url && host(url) === domain
   const person = candidate.person
@@ -407,13 +420,17 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     : { ...candidate, person: null, title: null, person_source_url: null, linkedin_url: null }
   const buyer = lead.person ?? contact.person
   const email = contact.email?.toLowerCase()
-  if (buyer && isPersonName(buyer) && (!person || samePerson(buyer, contact.person)) && email && ownPage(contact.email_source_url)) {
+  // Owner decision 2026-11-23: a named person's address at the company's own domain counts wherever it is printed. On a page that
+  // is not the company's own it must stand right beside their name and carry it.
+  const elsewhere = !!email && !!domain && !ownPage(contact.email_source_url) && email.split('@')[1] === domain
+  if (buyer && isPersonName(buyer) && (!person || samePerson(buyer, contact.person)) && email && (ownPage(contact.email_source_url) || elsewhere)) {
     const [local, addressDomain] = email.split('@')
+    if (elsewhere && !(nameBound(local, buyer) || tiedToName(local, buyer))) return { ...contact, email: null, email_source_url: null }
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     const source = seen.get(contact.email_source_url!)?.text
     const structuredEmail=schemaPeople(contact.email_source_url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&schemaEmployer(record.employer,contact.email_source_url))
     if ((addressDomain === domain || !CONSUMER_MAIL.test(addressDomain ?? '')) && !isGenericInbox(mailbox) && !/^(?:support|billing|careers|hr|noreply|webmaster|helpdesk|patients?|manager|owner|doctor|dentist)$/.test(mailbox) &&
-      ((source && (addressBesideName(source, buyer, email) || (addressDomain === domain && addressInPersonBlock(source, buyer, email)))) || structuredEmail)) return { ...contact, email }
+      ((source && (addressBesideName(source, buyer, email) || (!elsewhere && addressDomain === domain && addressInPersonBlock(source, buyer, email)))) || structuredEmail)) return { ...contact, email }
   }
   return { ...contact, email: null, email_source_url: null }
 }

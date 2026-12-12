@@ -1,3 +1,4 @@
+import { isPersonName } from '../people/job-title-name.ts'
 // What may be researched as a buyer: one real organisation, backed by a sentence about it. A list of businesses, a public
 // dataset or a scrap of contact data is not a company, and the same organisation is researched once.
 export type Rejection='directory_or_list'|'dataset'|'junk_evidence'|'weak_source'
@@ -29,12 +30,18 @@ const KIND=new Set(['realty','real','estate','brokerage','group','holdings','ent
 const PREMISES=new Set(['hall','center','venue','facility','building','complex','place'])
 // place: the searched location ("Milton, Ontario, Canada"). Its region and country words at the end of a name add nothing
 // ("FirstService Residential Canada" / "... Ontario"), as long as two words of the name remain.
+// A listing can file an organisation under one of its people ("Nadia Maharaj, Royal LePage Real Estate Services Ltd., Brokerage"):
+// the organisation is what follows the person's name.
+export function organisationName(name:string):string {
+ const m=/^([^,]{3,60}),\s*(.{3,})$/.exec(name.trim())
+ return m&&isPersonName(m[1])&&!/^(?:inc|ltd|llc|corp|co|limited|incorporated|brokerage|llp|pllc)\b\.?$/i.test(m[2].trim())&&m[2].trim().split(/\s+/).length>=2?m[2].trim():name
+}
 export function sameOrganisation(a:string,b:string,place?:string):boolean {
  const region=new Set(place?words(place.split(',').slice(1).join(' ')):[])
  const town=new Set(place?words(place.split(',')[0]):[])
  const trim=(w:string[])=>{const out=[...w];while(out.length>2&&region.has(out.at(-1)!))out.pop();return out}
  // A name can carry its other name in brackets: "Milton, Ontario (Town of Milton)".
- const forms=(n:string)=>[n,...[...n.matchAll(/\(([^)]{3,})\)/g)].map(m=>m[1])].map(v=>trim(words(v))).filter(w=>w.length)
+ const forms=(n:string)=>[organisationName(n),...[...n.matchAll(/\(([^)]{3,})\)/g)].map(m=>m[1])].map(v=>trim(words(v))).filter(w=>w.length)
  const one=(x:string[],y:string[])=>{
   if(x.join('')===y.join(''))return true
   // The same words in another order ("Halton Region" / "Region of Halton").

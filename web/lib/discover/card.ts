@@ -1,4 +1,5 @@
-import { isGenericInbox, nameBound } from '../outreach/generic-inbox.ts'
+import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
+export { tiedToName }
 import { isPersonName } from '../people/job-title-name.ts'
 import { deliverabilityBlocked } from '../outreach/contact-route.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
@@ -78,16 +79,6 @@ export function discoverEmailLabel(email: string, person: string | null | undefi
   const local = email.trim().toLowerCase().split('@')[0]
   if (!person || nameBound(local, person) || doctorBound(local, person, title)) return PAGE_PROVEN_EMAIL_LABEL
   return tiedToName(local, person) ? PAGE_BESIDE_NAME_EMAIL_LABEL : PAGE_PROVEN_EMAIL_LABEL
-}
-// Beside the name is not enough for a department's mailbox (communications@ printed next to a director): the address must also
-// carry something of the person - their surname or first name (three letters or more), or their initials (dmr@ for Dana M. Ruiz).
-export function tiedToName(local: string, person: string): boolean {
-  const parts = person.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/[a-z]+/g) ?? []
-  const l = local.toLowerCase().split('+')[0].replace(/[^a-z]/g, '')
-  if (parts.length < 2 || !l) return false
-  const first = parts[0]!, last = parts[parts.length - 1]!
-  if ((last.length >= 3 && l.includes(last)) || (first.length >= 3 && l.includes(first))) return true
-  return l.length >= 2 && l.length <= 4 && l[0] === first[0] && l[l.length - 1] === last[0]
 }
 type Row = { kind: string; connector?: string; value?: string; source_url?: string | null; label?: string | null; retrieved_at?: number | null; suppressed?: number | null }
 const EMAIL = /^[a-z0-9._%+-]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/

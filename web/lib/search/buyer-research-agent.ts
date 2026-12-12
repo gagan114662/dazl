@@ -63,7 +63,7 @@ export async function earlyProof(lead:CheckedLead,page:SeenPage):Promise<Checked
 export async function researchBuyer(lead:CheckedLead,context:{location:string;offer:string|null;roles:string[];brief?:string},deps:ResearchDeps):Promise<CheckedLead>{
  const pages=new Map<string,SeenPage>((deps.initialEvidence??[]).map(p=>[p.url,{...p}]))
  const mx=new Map<string,boolean>(),done=new Map<string,string>(),finishes=new Map<string,number>(),unreadable=new Set<string>()
- let personRepairOffered=false
+ let personRepairOffered=false,siteOpened=false
  const readOrder:string[]=[]
  let feedback:unknown=null,checked=lead,searches=0,reads=0,teamReads=0,repeats=0,turns=0,refused=0,final=false
  // The best record the checks have accepted so far: a later, weaker answer never erases a verified contact.
@@ -148,7 +148,10 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   let prompt=render()
   while(Buffer.byteLength(prompt,'utf8')>30500&&ledger.length){ledger.shift();prompt=render()}
   if(Buffer.byteLength(prompt,'utf8')>31000)throw new Error('research_context_too_large')
-  const response=await deps.ask(prompt)
+  // A reply that cannot be read as an answer is one company's bad turn, never the whole search's: ask once more, then end this
+  // company's research with what it has. Anything else (a spending refusal, a cancelled search) still stops as before.
+  const unreadable=(e:unknown)=>e instanceof Error&&e.message==='model_response_invalid'
+  const response=await deps.ask(prompt).catch(async e=>{if(!unreadable(e))throw e;return deps.ask(prompt).catch(again=>{if(!unreadable(again))throw again;return null})})
   if(!response||typeof response!=='object'||Array.isArray(response))return finish('research_response_unreadable')
   const step=response as Record<string,unknown>
   if(final&&step.action!=='finish')return finish('no_new_public_evidence')
@@ -183,6 +186,15 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    // An address written another way (www, trailing slash, a LinkedIn country host or language suffix) is the observed page it names.
    for(const field of ['person_source_url','linkedin_url','email_source_url','evidence_url','primary_business_source_url'])if(field in record)record[field]=seenUrl(pages,record[field])
    checked=await verifyBuyerEvidence(lead,[...pages.values()],record,undefined,{narrowQuote:true})
+   // A person's address at a website nobody has read yet (printed in a press release, a directory): read that website's front page
+   // once, so the usual check can establish it as the company's own. Nothing is assumed: an unreadable site or one that does not
+   // name the company leaves the address refused.
+   const mailSite=typeof record.email==='string'&&!checked.email&&!siteOpened?/^[^@\s]+@((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})$/i.exec(record.email.trim())?.[1]?.toLowerCase():undefined
+   if(mailSite&&![...pages.values()].some(p=>p.text&&new URL(p.url).hostname.toLowerCase().replace(/^www\./,'')===mailSite)){
+    siteOpened=true
+    const front=await open('https://'+mailSite+'/').catch(()=>null)
+    if(front?.text)checked=await verifyBuyerEvidence(lead,[...pages.values()],{...record,domain:typeof record.domain==='string'&&record.domain?record.domain:mailSite},undefined,{narrowQuote:true})
+   }
    // A record that says the organisation competes with the seller, or is not an end buyer, rules it out: an earlier accepted
    // record never brings it back.
    if(checked.buyer_excluded){best=lead;return finish('competitor_excluded')}

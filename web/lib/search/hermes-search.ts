@@ -12,7 +12,7 @@ import {expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
 import {fetchPageDetailed} from '../scan/fetch-page.ts'
 import {researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
-import {candidateRejection,sameOrganisation,sameWebsite} from './buyer-candidate-filter.ts'
+import { organisationName,candidateRejection,sameOrganisation,sameWebsite} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
 import {Resolver} from 'node:dns/promises'
@@ -410,7 +410,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       if (!raw || typeof raw !== 'object') continue
       const c = raw as Candidate
       if (typeof c.company !== 'string' || typeof c.signal !== 'string' || c.buyer_fit !== true || c.is_competitor !== false || c.competitive_relation !== 'end_buyer' || !byUrl.has(c.evidence_url)) continue
-      const name = c.company.trim(), key = name.toLowerCase(), evidence = byUrl.get(c.evidence_url)!
+      const name = organisationName(c.company.trim()), key = name.toLowerCase(), evidence = byUrl.get(c.evidence_url)!
       // One real organisation, once: no list pages, datasets or scraps, and no second copy under a longer name.
       const refused=candidateRejection(name,c.signal,evidence,c.entity)
       if (refused) { rejected[refused]=(rejected[refused]??0)+1; continue }
