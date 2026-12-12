@@ -360,6 +360,7 @@ test('an occasion named in the brief (companies hiring, moving, opening) means t
    assert.match(prompts[kind],/never the businesses that sell services for it/,kind)
    assert.match(prompts[kind],/Apply this to any occasion and any industry/,kind+': a general rule, not a list of trades')
   }
+  for(const k of ['buyer_plan','buyer_candidates'])assert.match(prompts[k],/such a firm is not a buyer in this search/)
   assert.match(prompts['buyer_candidates'],/the place is taken as typed/);assert.match(prompts['buyer_candidates'],/the whole organisation, not its local branch/)
   assert.match(prompts['buyer_plan'],/Who benefits is not who buys/);assert.match(prompts['buyer_plan'],/serves people one at a time/)
   // The buyer is whoever chooses and pays: a tenant is not the buyer of services to the landlord's property, and stated limits count.

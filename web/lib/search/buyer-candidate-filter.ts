@@ -26,10 +26,12 @@ export function candidateRejection(name:string,signal:string,evidence:{url:strin
  return null
 }
 const KIND=new Set(['realty','real','estate','brokerage','group','holdings','enterprises','associates','partners','services','solutions','agency','team','company'])
+const PREMISES=new Set(['hall','center','venue','facility','building','complex','place'])
 // place: the searched location ("Milton, Ontario, Canada"). Its region and country words at the end of a name add nothing
 // ("FirstService Residential Canada" / "... Ontario"), as long as two words of the name remain.
 export function sameOrganisation(a:string,b:string,place?:string):boolean {
  const region=new Set(place?words(place.split(',').slice(1).join(' ')):[])
+ const town=new Set(place?words(place.split(',')[0]):[])
  const trim=(w:string[])=>{const out=[...w];while(out.length>2&&region.has(out.at(-1)!))out.pop();return out}
  // A name can carry its other name in brackets: "Milton, Ontario (Town of Milton)".
  const forms=(n:string)=>[n,...[...n.matchAll(/\(([^)]{3,})\)/g)].map(m=>m[1])].map(v=>trim(words(v))).filter(w=>w.length)
@@ -41,6 +43,11 @@ export function sameOrganisation(a:string,b:string,place?:string):boolean {
   // A kind-of-business word at the end adds nothing to a name ("LandLord" / "LandLord Realty", "Kipling Group" / "Kipling").
   const bare=(w:string[])=>{const out=[...w];while(out.length>1&&KIND.has(out.at(-1)!))out.pop();return out.join(' ')}
   if(bare(x)===bare(y))return true
+  // A venue is listed under many near-names ("Legacy Banquet & Convention Centre" / "Oakville Legacy Banquets and Convention" /
+  // "Oakville Legacy Banquet Hall & Convention Center"): without the searched town, the words for a kind of premises and a
+  // plural ending, the same two or more words are the same place.
+  const core=(w:string[])=>w.filter(v=>!town.has(v)&&!PREMISES.has(v)&&v!=='of'&&v!=='the').map(v=>v.length>4&&v.endsWith('s')&&!v.endsWith('ss')?v.slice(0,-1):v).sort().join(' ')
+  if(town.size&&core(x).split(' ').length>=2&&core(x)===core(y))return true
   const [short,long]=x.length<=y.length?[x,y]:[y,x]
   // One name continuing the other ("Town of Oakville" / "Town of Oakville Special Events Services") is a unit of the same body.
   return short.length>=2&&short.every((w,i)=>long[i]===w)

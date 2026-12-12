@@ -72,3 +72,12 @@ test('an encyclopaedia article, a video, a hosted blog or someone else\'s blog p
  assert.equal(refused('https://columbiacollege.example/about','About'),null)
  assert.equal(refused('https://wordpress.example/about','About'),null,'only the hosted-blog service, not a site that merely has the word in its name')
 })
+
+test('a venue listed under near-names is one place: the searched town, a word for a kind of premises and a plural ending add nothing',()=>{
+ const same=(a:string,b:string,place='Oakville, Ontario, Canada')=>mod!.sameOrganisation(a,b,place)
+ assert.equal(same('Legacy Banquet & Convention Centre','Oakville Legacy Banquets and Convention'),true)
+ assert.equal(same('Oakville Legacy Banquets and Convention','Oakville Legacy Banquet Hall & Convention Center'),true)
+ assert.equal(same('Legacy Banquet & Convention Centre','Oakville Legacy Banquet Hall & Convention Center'),true)
+ for(const [a,b] of [['Halton District School Board','Halton Catholic District School Board'],['OE Banquet & Conference Centre','Oakville Conference & Banquet Centre'],['Burlington Convention Centre','Oakville Convention Centre'],['Oakville Conference Centre','Oakville Soccer Centre'],['The Atrium Banquet & Conference Centre','ERA Event Venue']])assert.equal(same(a,b),false,a+' / '+b)
+ assert.equal(mod!.sameOrganisation('Legacy Banquet & Convention Centre','Oakville Legacy Banquets and Convention'),false,'only with the searched place given')
+})
