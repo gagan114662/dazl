@@ -52,21 +52,27 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  let personRepairOffered=false
  let feedback:unknown=null,checked=lead,searches=0,reads=0,teamReads=0,repeats=0,turns=0,refused=0,final=false
  // The best record the checks have accepted so far: a later, weaker answer never erases a verified contact.
- const rank=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?2:0)+(l.person&&(l.email||l.linkedin_url)?1:0)
+ // Proof first; then a person with a route to reach them; then a verified person alone (so the record that named them is the one kept).
+ const rank=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?4:0)+(l.person&&(l.email||l.linkedin_url)?2:l.person?1:0)
  let best=lead,bestRecord:Record<string,unknown>|null=null,routeSearched=false
+ // The last record whose proof passed and that named a person, verified or not: the one a LinkedIn search for that person re-checks.
+ let personRecord:Record<string,unknown>|null=null
  const finish=async(reason:string)=>{
-  if(rank(best)>rank(checked)){checked=best;if(rank(best)===3)reason=best.email?(best.title?'verified_work_email':'own_name_email_role_unconfirmed'):'linkedin_only_no_verified_work_email'}
+  if(rank(best)>rank(checked)){checked=best;if(rank(best)===6)reason=best.email?(best.title?'verified_work_email':'own_name_email_role_unconfirmed'):'linkedin_only_no_verified_work_email'}
   // A person verified on a page, with no published email: before giving up, search once for their own LinkedIn profile at this
   // company. Only a result that names the person, their role and this employer is accepted, by the same check as any other.
-  if(!routeSearched&&bestRecord&&checked.proof==='confirmed'&&isShown(checked)&&checked.person&&!checked.email&&!checked.linkedin_url){
+  const routeRecord=checked.person?(bestRecord&&bestRecord.person===checked.person?bestRecord:personRecord&&personRecord.person===checked.person?personRecord:bestRecord):personRecord
+  const named=checked.person??(typeof routeRecord?.person==='string'&&routeRecord.person.trim()?routeRecord.person.trim():null)
+  if(!routeSearched&&routeRecord&&named&&checked.proof==='confirmed'&&isShown(checked)&&!checked.buyer_excluded&&!checked.email&&!checked.linkedin_url){
    routeSearched=true
    try{
     // The company as written, and without its legal form: a profile seldom carries "Inc., Brokerage".
     const plain=checked.company.replace(/\b(?:inc|ltd|llc|corp|co|limited|incorporated|corporation|brokerage)\b\.?/gi,' ').replace(/[,()]+/g,' ').replace(/\s+/g,' ').trim()
-    const found=await deps.search([...new Set(['"'+checked.person+'" "'+checked.company+'" LinkedIn','"'+checked.person+'" '+plain+' LinkedIn'])]);searches++
+    const found=await deps.search([...new Set(['"'+named+'" "'+checked.company+'" LinkedIn','site:linkedin.com/in "'+named+'" '+plain])]);searches++
     for(const p of found)if(webUrl(p.url)&&!pages.get(p.url)?.text)pages.set(p.url,p)
-    const again=await verifyBuyerEvidence(lead,[...pages.values()],bestRecord,undefined,{narrowQuote:true})
-    if(again.proof==='confirmed'&&isShown(again)&&again.person===checked.person&&again.linkedin_url&&!again.buyer_excluded){checked={...again,why:checked.why};reason='linkedin_only_no_verified_work_email'}
+    // A person the pages did not verify is re-checked against the profile results alone: the same check decides, nothing is assumed.
+    const again=await verifyBuyerEvidence(lead,[...pages.values()],routeRecord,undefined,{narrowQuote:true})
+    if(again.proof==='confirmed'&&isShown(again)&&again.person&&(!checked.person||again.person===checked.person)&&again.linkedin_url&&!again.buyer_excluded){checked={...again,why:checked.why};reason='linkedin_only_no_verified_work_email'}
    }catch{/* the search source was unavailable: the lead stands as it was */}
   }
   // The company was shown early on a proof sentence that passed the check. Research that ends only without a proof sentence of
@@ -171,6 +177,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     best=lead;checked={...checked,proof:'unseen',signal_seen:false};return finish(record.competitive_relation==='outside_area'||elsewhere?'outside_service_area':'buyer_fit_not_established')
    }
    if(rank(checked)>rank(best)){best=checked;bestRecord=record}
+   if(checked.proof==='confirmed'&&isShown(checked)&&typeof record.person==='string'&&record.person.trim())personRecord=record
    let repairNow=false
    if(checked.proof==='confirmed'&&isShown(checked)){
     if(typeof record.why==='string'&&record.why.trim()&&record.why.length<=1000)checked={...checked,why:record.why.trim()}

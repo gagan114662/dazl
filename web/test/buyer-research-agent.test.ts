@@ -258,6 +258,16 @@ test('no extra search when the contact already has a route, or when no person wa
  assert.equal((await routeRun([],record,page)).asked.length,0,'a verified email needs nothing more')
  assert.equal((await routeRun([],{...noRoute,person:null,title:null,person_source_url:null})).asked.length,0,'nobody to look for')
 })
+test('a person the pages could not verify still gets the one LinkedIn search, and is accepted only on a profile naming them at this company',async()=>{
+ const bare={...page,text:'Buyer Offices. '+quote}
+ const hit=await routeRun([profile('Dana Ruiz - Office Manager - Buyer Offices | LinkedIn')],noRoute,bare)
+ assert.equal(hit.asked.length,1,'one search, for the named person');assert.match(hit.asked[0].join(' '),/site:linkedin\.com\/in "Dana Ruiz"/)
+ assert.equal(hit.result.person,'Dana Ruiz');assert.equal(hit.result.linkedin_url,'https://ca.linkedin.com/in/dana-ruiz-09464212')
+ assert.equal(hit.result.contact_research?.reason,'linkedin_only_no_verified_work_email')
+ const other=await routeRun([{...profile('Dana Ruiz - Office Manager - Other Company | LinkedIn'),search_snippet:'Office Manager at Other Company · Toronto'}],noRoute,bare)
+ assert.equal(other.result.person,null,'a profile at another employer verifies nobody');assert.equal(other.result.linkedin_url??null,null)
+ assert.equal(other.result.proof,'confirmed','the company itself stays shown')
+})
 // The people who buy are named on a company's own team, staff, about or contact page far more often than on the page that
 // first mentioned the company. Those pages of the company's own site are opened before the first research turn.
 test('the company\'s own team and contact pages are opened before the first turn, so the agent starts with the people on them',async()=>{
