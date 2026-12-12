@@ -1,3 +1,6 @@
+// These tests count and script the model requests of the search itself. The fit-and-area question asked before each company's
+// research (test/p1-fit-precheck.test.ts) is one more request per company, so it is switched off here and tested on its own.
+process.env.DAZL_BUYER_FIT_CHECK='0'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {answerVenuesAside} from './helpers/venues-aside.ts'

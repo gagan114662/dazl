@@ -11,6 +11,8 @@ process.env.DAZL_HERMES_GATEWAY_TOKEN='fixture-service-token-only'
 process.env.DAZL_BUYER_RESEARCH_AGENT='1'
 process.env.DAZL_HERMES_SEARCH='1'
 process.env.HERMES_COMPLETION_BACKOFF_MS='1'
+// This test scripts every model request by its prompt; the fit-and-area question (test/p1-fit-precheck.test.ts) is tested on its own.
+process.env.DAZL_BUYER_FIT_CHECK='0'
 const A='a'.repeat(32)
 process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS=A
 const { runHermesDiscovery }=await import('../lib/search/hermes-search.ts')
