@@ -63,7 +63,7 @@ export async function earlyProof(lead:CheckedLead,page:SeenPage):Promise<Checked
 export async function researchBuyer(lead:CheckedLead,context:{location:string;offer:string|null;roles:string[];brief?:string},deps:ResearchDeps):Promise<CheckedLead>{
  const pages=new Map<string,SeenPage>((deps.initialEvidence??[]).map(p=>[p.url,{...p}]))
  const mx=new Map<string,boolean>(),done=new Map<string,string>(),finishes=new Map<string,number>(),unreadable=new Set<string>()
- let personRepairOffered=false,siteOpened=false,siteSwept=false
+ let personRepairOffered=false,siteOpened=false,siteSwept=false,sweptHost:string|null=null
  const readOrder:string[]=[]
  let feedback:unknown=null,checked=lead,searches=0,reads=0,teamReads=0,repeats=0,turns=0,refused=0,final=false
  // The best record the checks have accepted so far: a later, weaker answer never erases a verified contact.
@@ -130,7 +130,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   const proof=pages.get(lead.evidence_url),fold=(t:string)=>' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' '
   let here:URL|null=null;try{here=new URL(lead.evidence_url)}catch{/* not a web address */}
   if(proof?.text&&here&&sameWebsite(here.hostname,here.hostname)&&fold(proof.title??'').includes(fold(lead.company))){
-   await openPeoplePages(proof,here);siteSwept=true   // this website's people pages are opened once, here or after a finish, never both
+   await openPeoplePages(proof,here);sweptHost=here.hostname.toLowerCase().replace(/^www\./,'')   // a website's people pages are opened once, here or after a finish, never both
   }
  }
  // Shown before the research (by the caller, the moment the company was accepted, or here when the caller has not): the
@@ -210,7 +210,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    // people pages it links to, once, and let the next turn name whoever those pages print.
    const proposedSite=typeof record.domain==='string'&&/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(record.domain.trim())?record.domain.trim().toLowerCase().replace(/^www\./,''):null
    const site=checked.domain??proposedSite
-   if(!siteSwept&&!final&&site&&!checked.person&&!checked.buyer_excluded&&record.competitive_relation==='end_buyer'&&record.area!=='elsewhere'&&sameWebsite(site,site)){
+   if(!siteSwept&&!final&&site&&site!==sweptHost&&!checked.person&&!checked.buyer_excluded&&record.competitive_relation==='end_buyer'&&record.area!=='elsewhere'&&sameWebsite(site,site)){
     siteSwept=true
     try{
      const front=new URL('https://'+site+'/'),home=pages.get(front.href)?.text?pages.get(front.href)!:await open(front.href)
