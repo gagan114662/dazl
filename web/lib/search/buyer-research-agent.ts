@@ -11,6 +11,8 @@ export interface ResearchDeps {
  publish:(lead:CheckedLead)=>void|Promise<void>
  // Takes back a lead that was shown early (before its research) and that the research then ruled out. Without it nothing is shown early.
  withdraw?:(lead:CheckedLead)=>void|Promise<void>
+ // Says why something expected did not happen (counts only, for the run's own log).
+ note?:(event:Record<string,unknown>)=>void
  initialEvidence?:SeenPage[]
  progress?:()=>void|Promise<void>
  signal?:AbortSignal
@@ -72,7 +74,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    const shown=await verifyBuyerEvidence(lead,[...pages.values()],{evidence_url:lead.evidence_url,evidence_quote:sentence,signal:sentence,competitive_relation:'end_buyer'})
    if(shown.proof==='confirmed'&&isShown(shown)&&!shown.buyer_excluded&&shown.company===lead.company){early=shown;await deps.publish(shown);break}
   }
- }
+  if(!early)deps.note?.({early_lead:'not_shown',why:naming.length?'no_sentence_passed_the_proof_check':'page_does_not_name_the_company'})
+ }else if(deps.withdraw)deps.note?.({early_lead:'not_shown',why:'proof_page_not_readable'})
  for(;;){
   deps.signal?.throwIfAborted();await deps.progress?.()
   const ledger=[...pages.values()].map(p=>({url:p.url,title:p.title,search_title:p.search_title,search_snippet:p.search_snippet,text:p.text?evidenceExcerpt(p.text,1600):null,navigation_links:p.navigation_links,structured_contacts:p.structured_contacts}))

@@ -237,6 +237,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
         publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:deps.signal,
+        note:event=>console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,...event})),
         // Shown early only where the caller can take a lead back.
         ...(deps.onLeadWithdrawn?{withdraw:async (lead:CheckedLead)=>{await deps.onLeadWithdrawn!(lead);console.info(JSON.stringify({type:'buyer_early_lead_withdrawn',job_id:deps.jobId}))}}:{})
       }).then(lead=>{checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),pages_read:lead.contact_research?.pages_read??null}))}).catch(error=>{agentFailure??=error}).finally(()=>{active.delete(task)})
