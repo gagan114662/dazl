@@ -96,11 +96,11 @@ test('a refused finish says exactly what to fix: an unread person page, an unrea
  assert.match(fb,/email.*(printed|null)/i,'a guessed email must be dropped, not retried')
 })
 
-test('four refused finishes end the research with the best accepted record instead of twenty more attempts',async()=>{
+test('two refused finishes end the research with the best accepted record instead of twenty more attempts',async()=>{
  let turns=0,sawFinal=false
  const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office catering',roles:['Office Manager']},{search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:()=>{},
   ask:async prompt=>{turns++;sawFinal ||= /FINISH NOW/.test(prompt);return {action:'finish',record:{...record,title:'Invented Title '+turns,email:null,email_source_url:null}}}})
- assert.ok(sawFinal);assert.ok(turns<=6,'got '+turns);assert.equal(result.person,null,'an invented title is never accepted')
+ assert.ok(sawFinal);assert.ok(turns<=4,'got '+turns);assert.equal(result.person,null,'an invented title is never accepted')
 })
 test('a LinkedIn result that does not match is quoted back so the role can be copied from it',async()=>{
  const profile='https://www.linkedin.com/in/dana-ruiz';let turns=0;const prompts:string[]=[]

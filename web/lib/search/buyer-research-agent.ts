@@ -33,7 +33,7 @@ function webUrl(value:unknown):value is string {
  try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!/^(?:localhost|127\.|0\.|10\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[)/i.test(u.hostname)&&!u.hostname.endsWith('.local')}catch{return false}
 }
 // Five once a decision-maker is named and verified: the extra searches go to finding that person's route, not to more browsing.
-export const MAX_SEARCHES=3,MAX_SEARCHES_NAMED=5,MAX_QUERIES=2,MAX_TURNS=14
+export const MAX_SEARCHES=3,MAX_SEARCHES_NAMED=5,MAX_QUERIES=2,MAX_TURNS=10,MAX_REFUSALS=2
 // What each turn re-sends about the pages seen so far. Every page stays available to the checks (they read the full pages);
 // the prompt carries the long excerpt only where the answer is drawn from: the proof page, the last pages read, and team,
 // staff, about and contact pages. Search results that were never opened are listed newest-last, profiles kept apart.
@@ -264,7 +264,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    if(checked.proof!=='confirmed'||!isShown(checked))fix.push('evidence_quote must be ONE sentence copied exactly from a page you read that names the company; signal must equal it.')
    // The forced last turn was already given: a record still refused ends the research with the best accepted one.
    if(final)return finish(reads?'buyer_evidence_not_verified':'no_readable_source')
-   if(++refused>=4)final=true
+   // Two refused records, then the forced finish: the last bakery run spent 73 of 252 turns on companies whose record never passed.
+   if(++refused>=MAX_REFUSALS)final=true
    feedback={error:'Not accepted yet. Fix only these points, then finish again; if a point cannot be fixed from public pages, drop that field (null) and finish with what remains, or with status not_publicly_found.',fix,person_verified:!!checked.person,email_verified:!!checked.email,linkedin_verified:!!checked.linkedin_url}
   }else feedback={error:'Choose search, read, mx or finish; no other tools or external writes exist.'}
  }
