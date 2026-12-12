@@ -226,7 +226,10 @@ test('an organisation the research places outside the area the seller serves is 
  assert.equal(result.contact_research?.reason,'outside_service_area');assert.notEqual(result.proof,'confirmed')
  assert.ok(emitted.every(l=>l.proof!=='confirmed'),'nothing saveable was published')
  assert.match(prompt,/outside_area/);assert.match(prompt,/Oakville, Ontario, Canada/)
- assert.match(prompt,/another region, province, state or country/i)
+ // Owner decision 2026-12-12: the place is taken as typed. A town is the town, not its neighbours or a similarly named region.
+ assert.match(prompt,/taken as typed/);assert.match(prompt,/a neighbouring town, in another town of the same county or region, in a region with a similar name, in another province, state or country/);assert.match(prompt,/When the place typed is a region, county, province or state, every town inside it is inside/)
+ // A staff-size range in the offer is judged on the whole organisation.
+ assert.match(prompt,/judge the whole organisation, not its local branch/)
  assert.match(prompt,/same country is not enough/i);assert.match(prompt,/whole country, anywhere in that country is inside/i);assert.match(prompt,/not a place at all[^.]*nothing is outside/i)
 })
 // A person verified on the company's own page with no published email often has a public LinkedIn profile the agent never
@@ -330,4 +333,15 @@ test('a proposed person who does not pass is explained once before the research 
   search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:()=>{},
   ask:async()=>{again++;return {action:'finish',record:{...record,title:'Chief Catering Officer',email:null,email_source_url:null,status:'not_publicly_found'}}}})
  assert.equal(again,2,'only once: the second identical answer ends it');assert.equal(none.person,null)
+})
+test('a record that places the organisation elsewhere than the place typed is out of area even when it calls it an end buyer',async()=>{
+ const publish:string[]=[]
+ const result=await researchBuyer!(seed,{location:'Hamilton, Ontario, Canada',offer:'Managed IT',roles:['Office Manager']},{
+  search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:l=>{publish.push(l.company)},
+  ask:async()=>({action:'finish',record:{...record,located_in:'Burlington',area:'elsewhere',competitive_relation:'end_buyer',status:'complete'}})})
+ assert.equal(result.contact_research?.reason,'outside_service_area');assert.notEqual(result.proof,'confirmed')
+ const inside=await researchBuyer!(seed,{location:'Hamilton, Ontario, Canada',offer:'Managed IT',roles:['Office Manager']},{
+  search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:()=>{},
+  ask:async()=>({action:'finish',record:{...record,located_in:'Hamilton',area:'in_named_place',competitive_relation:'end_buyer',status:'complete'}})})
+ assert.notEqual(inside.contact_research?.reason,'outside_service_area')
 })
