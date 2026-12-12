@@ -178,3 +178,34 @@ test('lists, datasets and junk lines are never researched, and one organisation 
   assert.deepEqual([...new Set(researched)].sort(),['Mosaic Events','Town of Oakville'])
  }finally{globalThis.fetch=real}
 })
+test('one organisation found under two names on the same website is one lead; a contact found under the second name goes on the first',async()=>{
+ const real=globalThis.fetch
+ const docs=[{url:'https://rockstar.fixture.test/contact',title:'Rock Star Brokerage',person:false},{url:'https://rockstar.fixture.test/about',title:'Rock Star Real Estate',person:true},{url:'https://other.fixture.test/team',title:'Other Offices',person:true}]
+  .map(d=>({...d,snippet:d.title+' operates an Oakville office for forty staff.'}))
+ const published:Array<{company:string;person:string|null;url:string}>=[];const withdrawn:string[]=[]
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs.map(({url,title,snippet})=>({url,title,snippet}))])))
+  if(b.response_kind==='buyer_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
+  if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:p.title+' operates an Oakville office for forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}
+  const buyer=JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]);const d=docs.find(x=>x.url===buyer.evidence_url)!,domain=new URL(d.url).hostname
+  // the page without a person is answered slowly, so the lead with the contact is the second to finish for that website
+  if(!d.person)await new Promise(r=>setTimeout(r,5));else if(domain.startsWith('rockstar'))await new Promise(r=>setTimeout(r,40))
+  const quote=d.title+' operates an Oakville office for forty staff.'
+  return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:null,domain,person:d.person?'Dana Ruiz':null,title:d.person?'Office Manager':null,person_source_url:d.person?d.url:null,email:d.person?'dana.ruiz@'+domain:null,email_source_url:d.person?d.url:null,linkedin_url:null,evidence_url:d.url,evidence_quote:quote,signal:quote,signal_date:null,why:'Workplace breakfast supplies for its forty staff.',primary_business_quote:null,primary_business_source_url:null,competitive_relation:'end_buyer',status:d.person?'complete':'not_publicly_found'}})})
+ }
+ try{
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',
+   readPage:async url=>{const p=docs.find(d=>d.url===url);return p?{url,title:p.title,text:p.title+'. '+(p.person?'Dana Ruiz, Office Manager. dana.ruiz@'+new URL(url).hostname+'. ':'')+p.snippet,page_age:null}:null},
+   onLeadVerified:l=>{if(l.proof==='confirmed')published.push({company:l.company,person:l.person,url:l.evidence_url})},onLeadWithdrawn:l=>{withdrawn.push(l.company)}}))
+  assert.equal(r.stop,'end_turn',r.note??'')
+  const last=new Map(published.map(p=>[p.company,p]))
+  for(const gone of withdrawn)if(!published.some(p=>p.company===gone&&p.person))last.delete(gone)
+  const rock=[...last.values()].filter(p=>p.url.includes('rockstar'))
+  assert.equal(rock.length,1,'one lead for the one website: '+JSON.stringify([...last.values()]))
+  assert.equal(rock[0].person,'Dana Ruiz','the contact found under the other name is on the lead that stayed')
+  assert.ok(last.has('Other Offices'),'a different organisation is untouched')
+  assert.equal(r.leads.filter(l=>l.evidence_url.includes('rockstar')&&l.proof==='confirmed').length,1,'and the finished run lists it once')
+ }finally{globalThis.fetch=real}
+})

@@ -1,7 +1,10 @@
 // What may be researched as a buyer: one real organisation, backed by a sentence about it. A list of businesses, a public
 // dataset or a scrap of contact data is not a company, and the same organisation is researched once.
 export type Rejection='directory_or_list'|'dataset'|'junk_evidence'
-const words=(s:string)=>s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/\([^)]*\)/g,' ').replace(/\b(?:inc|ltd|llc|corp|co|limited|incorporated|corporation)\b\.?/g,' ').replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ').filter(Boolean)
+// One spelling per word, so the same name written the British or the American way is one name: centre/center, theatre/theater,
+// labour/labor, organisation/organization. "and" says no more than "&", which the split already drops.
+const spelling=(w:string)=>w.length<5?w:w.replace(/isation$/,'ization').replace(/([^aeiou])re$/,'$1er').replace(/our$/,'or')
+const words=(s:string)=>s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/\([^)]*\)/g,' ').replace(/\b(?:inc|ltd|llc|corp|co|limited|incorporated|corporation)\b\.?/g,' ').replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ').filter(w=>w&&w!=='and').map(spelling)
 // "Event planners in Oakville", "venues and event planners", "Top 10 ... near Milton": a category of businesses, not one.
 const LIST_NAME=/^(?:[Tt]op|[Bb]est)\s+\d+\b|^\d+\s+[Bb]est\b|\b(?:[a-z]+(?:ers|ors|ies|ants|ages|ues|ms|ts))\s+(?:in|near|around)\s+[A-Z][\p{L}'.-]+(?:[ ,]+[A-Z][\p{L}'.-]+)*$|\b[a-z]+s\s+and\s+(?:[a-z]+\s+)?[a-z]+s$/u
 const DATASET=/\b(?:this dataset|open data|data catal|datasets?\b)/i
@@ -23,4 +26,18 @@ export function sameOrganisation(a:string,b:string):boolean {
  const [short,long]=x.length<=y.length?[x,y]:[y,x]
  // One name continuing the other ("Town of Oakville" / "Town of Oakville Special Events Services") is a unit of the same body.
  return short.length>=2&&short.every((w,i)=>long[i]===w)
+}
+
+// Hosts that carry many organisations' pages: two names found there are not thereby one organisation.
+const SHARED_HOSTS=new Set(['linkedin','facebook','instagram','twitter','x','youtube','tiktok','google','yelp','eventbrite','wixsite','wix','squarespace','weebly','wordpress','blogspot','business','godaddysites','webflow','myshopify','carrd','notion','medium','substack','github','yellowpages','canada411','zoominfo','glassdoor','indeed','kijiji','tripadvisor','opentable','weddingwire','theknot','booking','expedia'])
+const host=(v:string|null|undefined):string|null=>{
+ if(!v||!v.trim())return null
+ try{return new URL(/^[a-z]+:\/\//i.test(v)?v:'https://'+v).hostname.toLowerCase().replace(/^www\./,'')||null}catch{return null}
+}
+/** Two names whose own website is the same site are one organisation. A host shared by many organisations proves nothing. */
+export function sameWebsite(a:string|null|undefined,b:string|null|undefined):boolean {
+ const x=host(a),y=host(b)
+ if(!x||!y||x!==y)return false
+ const labels=x.split('.')
+ return !labels.some(l=>SHARED_HOSTS.has(l))
 }

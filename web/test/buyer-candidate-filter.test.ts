@@ -29,3 +29,21 @@ test('the same organisation under a longer or bracketed name is one company; dif
  assert.equal(same('Halton Region','Halton District School Board'),false);assert.equal(same('Oakville Realty','Oakville Chamber of Commerce'),false)
  assert.equal(same('Bell','Bell Media Studios'),false,'one shared word is not enough to merge')
 })
+test('a name spelled the regional way, with a legal suffix or with "and" for "&" is the same organisation',()=>{
+ const same=mod!.sameOrganisation
+ assert.ok(same('Oakville Conference Centre','Oakville Conference Center'));assert.ok(same('Meridian Theatre Group','Meridian Theater Group'))
+ assert.ok(same('Halton Labour Organisation','Halton Labor Organization'));assert.ok(same('Smith & Jones Events','Smith and Jones Events'))
+ assert.ok(same('Oakville Realty Ltd. Brokerage','Oakville Realty'),'a trailing kind-of-firm word after the legal suffix adds nothing')
+ assert.equal(same('Oakville Conference Centre','Burlington Conference Centre'),false,'another city is another organisation')
+ assert.equal(same('Oakville Centre for the Performing Arts','Oakville Conference Centre'),false)
+ assert.equal(same('Centre Street Deli','Center Point Mall'),false)
+})
+test('two names on one website are one organisation; a shared host or no website is never a reason to merge',async()=>{
+ const {sameWebsite}=mod as unknown as {sameWebsite:(a:string|null|undefined,b:string|null|undefined)=>boolean}
+ assert.equal(typeof sameWebsite,'function')
+ assert.ok(sameWebsite('rockstarbrokerage.com','www.RockStarBrokerage.com'));assert.ok(sameWebsite('https://oakvilleconference.com/events','oakvilleconference.com'))
+ assert.equal(sameWebsite('oakvilleconference.com','oakvillelegacy.com'),false)
+ assert.equal(sameWebsite(null,null),false);assert.equal(sameWebsite('','x.com'),false)
+ for(const host of ['linkedin.com','facebook.com','instagram.com','wixsite.com','business.site','google.com','yelp.ca','eventbrite.ca'])assert.equal(sameWebsite(host,host),false,host+' hosts many organisations')
+ assert.equal(sameWebsite('acme.wixsite.com','other.wixsite.com'),false)
+})

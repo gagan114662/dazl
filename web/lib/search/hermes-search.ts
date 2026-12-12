@@ -11,7 +11,7 @@ import {collectBuyerEvidence} from './buyer-evidence-pool.ts'
 import {expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
 import {fetchPageDetailed} from '../scan/fetch-page.ts'
 import {researchBuyer} from './buyer-research-agent.ts'
-import {candidateRejection,sameOrganisation} from './buyer-candidate-filter.ts'
+import {candidateRejection,sameOrganisation,sameWebsite} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
 import {Resolver} from 'node:dns/promises'
@@ -224,6 +224,31 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       for(const q of queries)out[q]=await asked.get(norm(q))!
       return out
     }
+    // One organisation, one lead: a company researched under a second name turns out to have the same own website. The first
+    // lead for that website stays; the second is not saved (its early row is taken back), and a contact found only under the
+    // second name is put on the lead that stayed.
+    const owners=new Map<string,{lead:CheckedLead;contact:boolean}>(),merged=new Set<string>()
+    const hasContact=(l:CheckedLead)=>!!l.person&&!!(l.email||l.linkedin_url)
+    const publishOnce=async(l:CheckedLead)=>{
+      await pulse()
+      const shown=l.proof==='confirmed'&&isShown(l)
+      const site=shown&&l.domain?[...owners.keys()].find(h=>sameWebsite(h,l.domain)):undefined
+      const owner=site?owners.get(site)!:null
+      if(owner&&owner.lead.company!==l.company){
+        merged.add(l.company)
+        await deps.onLeadWithdrawn?.(l)
+        if(hasContact(l)&&!owner.contact){
+          owner.contact=true
+          owner.lead={...l,company:owner.lead.company,evidence_url:owner.lead.evidence_url,evidence_quote:owner.lead.evidence_quote,signal:owner.lead.signal,why:owner.lead.why}
+          await deps.onLeadVerified?.(owner.lead)
+        }
+        console.info(JSON.stringify({type:'buyer_same_website_merged',job_id:deps.jobId}))
+        return
+      }
+      if(shown&&l.domain){if(owner){owner.lead=l;owner.contact=hasContact(l)}else if(sameWebsite(l.domain,l.domain))owners.set(l.domain,{lead:l,contact:hasContact(l)})}
+      await deps.onLeadVerified?.(l)
+    }
+    const settled=(l:CheckedLead):CheckedLead=>{const site=l.domain?[...owners.keys()].find(h=>sameWebsite(h,l.domain)):undefined,o=site?owners.get(site):undefined;return o&&o.lead.company===l.company?o.lead:l}
     const resolver=new Resolver({timeout:2000,tries:1})
     const schedule=async(lead:CheckedLead)=>{
       while(active.size>=RESEARCH_PARALLEL)await Promise.race(active)
@@ -236,11 +261,11 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
-        publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:deps.signal,
+        publish:publishOnce,progress:pulse,signal:deps.signal,
         note:event=>console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,...event})),
         // Shown early only where the caller can take a lead back.
         ...(deps.onLeadWithdrawn?{withdraw:async (lead:CheckedLead)=>{await deps.onLeadWithdrawn!(lead);console.info(JSON.stringify({type:'buyer_early_lead_withdrawn',job_id:deps.jobId}))}}:{})
-      }).then(lead=>{checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),pages_read:lead.contact_research?.pages_read??null}))}).catch(error=>{agentFailure??=error}).finally(()=>{active.delete(task)})
+      }).then(lead=>{if(merged.has(lead.company))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),pages_read:lead.contact_research?.pages_read??null}))}).catch(error=>{agentFailure??=error}).finally(()=>{active.delete(task)})
       active.add(task)
     }
     let successfulBatches=0,parsedCount=0,acceptedCount=0
@@ -307,7 +332,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     if(sourceFailure&&!byUrl.size)throw sourceFailure
     if(!successfulBatches)return result(requestLeads,'end_turn',byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found',[...byUrl.keys()])
     console.info(JSON.stringify({type:'buyer_discovery_complete',job_id:deps.jobId,parsed:parsedCount,accepted:acceptedCount,source_urls:byUrl.size}))
-    return {...result(checked,'end_turn',checked.length?'Buyer research and source verification completed':'No supported buyers found',[...byUrl.keys()]),enriched:checked.filter(l=>l.proof_read_by!==null).length}
+    const out=checked.map(settled)
+    return {...result(out,'end_turn',out.length?'Buyer research and source verification completed':'No supported buyers found',[...byUrl.keys()]),enriched:out.filter(l=>l.proof_read_by!==null).length}
 
   } catch (error) {
     return result([], 'error', error instanceof Error ? error.message : 'buyer_search_failed', [], error instanceof Error ? error : new Error('buyer_search_failed'))
