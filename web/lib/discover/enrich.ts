@@ -328,7 +328,14 @@ export function siteNamesCompany(company: string, domain: string, text: string):
   const labels = domain.toLowerCase().replace(/^www\./, '').split('.')
   const label = (labels.length >= 3 && labels.at(-1)!.length === 2 && labels.at(-2)!.length <= 3 ? labels.at(-3) : labels.at(-2)) ?? ''
   const compact = label.replace(/[^a-z0-9]/g, '')
-  return compact.length >= 6 && [words.join(''), words[0] === 'the' ? words.slice(1).join('') : 'the' + words.join('')].includes(compact)
+  if (compact.length >= 6 && [words.join(''), words[0] === 'the' ? words.slice(1).join('') : 'the' + words.join('')].includes(compact)) return true
+  // A branch of a brand on the brand's own website ("Intelligent Office Oakville" on intelligentoffice.com): the website's name is
+  // the leading words of the company's name, the page prints those words as one phrase, and it prints each left-out word too.
+  for (const drop of [1, 2]) {
+    const head = words.slice(0, -drop), tail = words.slice(-drop)
+    if (head.length >= 2 && compact.length >= 8 && head.join('') === compact && containsPhrase(text, head.join(' ')) && tail.every(word => word.length >= 4 && containsPhrase(text, word))) return true
+  }
+  return false
 }
 
 export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: ReadonlyMap<string, SeenPage>): Enriched {

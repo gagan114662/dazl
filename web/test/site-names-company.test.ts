@@ -11,3 +11,12 @@ test('a name given with a branch or description at its end is named by its own s
  assert.equal(siteNamesCompany('Royal LePage Realty Plus Oakville, Brokerage','other.example','Royal homes. LePage street. Realty news. Plus more. Oakville. Brokerage.'),false,'scattered words prove nothing')
  assert.equal(siteNamesCompany('Harbour HR','harbourhr.example','Harbour HR helps Oakville employers.'),true)
 })
+
+test('a branch of a brand on the brand\'s own website is named by it; another website or a missing branch word is not',()=>{
+ const page='Intelligent Office. Virtual offices and meeting rooms in Oakville, Ontario. Meet the Team Bibi Raghubar Office Manager'
+ assert.equal(siteNamesCompany('Intelligent Office Oakville','intelligentoffice.com',page),true)
+ assert.equal(siteNamesCompany('Intelligent Office Oakville','intelligentoffice.com',page.replace('in Oakville, Ontario','in Ontario')),false,'the branch word must be printed')
+ assert.equal(siteNamesCompany('Intelligent Office Oakville','officelistings.example',page),false,'not the brand\'s website')
+ assert.equal(siteNamesCompany('Intelligent Office Oakville','intelligentoffice.com','Smart, intelligent design. Office space in Oakville.'),false,'the brand must be printed as one phrase')
+ assert.equal(siteNamesCompany('Bay Inn Oakville','bayinn.example','Bay Inn hotel. Rooms in Oakville.'),false,'a short website name says too little')
+})
