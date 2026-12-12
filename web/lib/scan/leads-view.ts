@@ -48,9 +48,9 @@ export function visibleReadyLeads<T extends ReadyRow>(leads: T[], showSeen: bool
 // live trigger was confirmed - and the raw relevance score is only shown, labelled as such, for ungraded leads.
 export function scoreLabel(score: number, fit: number | null, intent?: number | null, sourceKind?: string | null): string {
   if (fit == null && (sourceKind === 'hiring_feed' || sourceKind === 'manual_source' || sourceKind === 'first_party')) return 'not graded'
-  if (fit === 0) return intent == null ? 'scoring failed' : 'not a fit'
-  if (fit == null) return `relevance ${score} (not graded)`
-  return `fit ${fit}/5${intent == null ? '' : intent === 0 ? ', no live trigger confirmed' : `, timing ${intent}/5`}`
+  if (fit === 0) return intent == null ? 'match check failed' : 'not a match'
+  if (fit == null) return `possible match ${score} (not checked)`
+  return `match ${fit}/5${intent == null ? '' : intent === 0 ? ', no reason to contact now confirmed' : `, reason to contact now ${intent}/5`}`
 }
 
 // A literal page check that found the quote is a real stored fact; only its meaning, date and need stay unverified.
@@ -83,9 +83,9 @@ export function reviewTimingCopy(reason: string, note?: string | null): string {
 // Read-time copy for the saved rationale (leads API). "No saved grade" must not be shown next to a saved fit/intent/action
 // grade: a grade can exist without a written rationale (#198 live acceptance finding).
 export function savedGradeWhy(l: { why?: string | null; fit?: number | null; intent?: number | null; action?: number | null }, t?: { timing: 'proof_backed' | 'unconfirmed'; reason?: import('./scoreboard.ts').TimingUnconfirmedReason | null }): string {
-  if (l.why) return `${timingHeadline(t)} Saved grades are historical, not a currentness verdict.`
-  const parts = [['fit', l.fit], ['intent', l.intent], ['action', l.action]].filter(([, v]) => v != null).map(([k, v]) => `${k} ${v}`)
-  return parts.length ? `A saved grade exists (${parts.join(', ')}) but no written rationale was saved. ${timingHeadline(t)}` : `This lead has no saved grade. ${timingHeadline(t)}`
+  if (l.why) return `${timingHeadline(t)} Earlier ratings are not proof of a current need.`
+  const parts = [['company match', l.fit], ['reason to contact now', l.intent], ['contact readiness', l.action]].filter(([, v]) => v != null).map(([k, v]) => `${k} ${v}`)
+  return parts.length ? `Earlier ratings exist (${parts.join(', ')}) but no written explanation was saved. ${timingHeadline(t)}` : `This lead has not been rated. ${timingHeadline(t)}`
 }
 
 // The watch list on the Leads page (#1579). It is the whole account's list and is the same on every search's page, where it sits
