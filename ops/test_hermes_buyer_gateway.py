@@ -78,6 +78,8 @@ class BoundedCompletion(unittest.TestCase):
         self.assertEqual(post['properties']['role']['enum'], ['person_requesting', 'different_need', 'seller_advertising', 'business_hiring_staff', 'other'])
         self.assertEqual(set(post['required']), {'poster', 'quote', 'post_url', 'date_printed', 'role', 'reply_contact'})
         self.assertFalse(post['additionalProperties'])
+        venue = SCHEMAS['buyer_plan']['properties']['venues']['items']
+        self.assertEqual(set(venue['required']), {'name', 'domain', 'kind', 'search_query', 'listing_url'})
         for schema in SCHEMAS.values():
             self.assertLessEqual(len(json.dumps(schema).encode('utf-8')), SCHEMA_MAX_BYTES)
 

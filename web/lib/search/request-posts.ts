@@ -14,7 +14,26 @@ export interface RequestDeps {
  today?:Date
  note?:(event:Record<string,unknown>)=>void
 }
-export const MAX_REQUEST_QUERIES=6,MAX_REQUEST_PAGES=16,MAX_FOLLOWED=4
+export const MAX_REQUEST_QUERIES=12,MAX_REQUEST_PAGES=20,MAX_FOLLOWED=6,MAX_VENUES=10
+// A place the planner names for THESE buyers: a niche marketplace, classifieds section, community group, tender portal...
+export interface Venue { name:string; domain:string; search_query:string; listing_url:string|null }
+const DOMAIN=/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/
+export function cleanVenues(raw:unknown):Venue[] {
+ const list=raw&&typeof raw==='object'&&!Array.isArray(raw)&&Array.isArray((raw as {venues?:unknown}).venues)?(raw as {venues:unknown[]}).venues:[]
+ const out:Venue[]=[],seen=new Set<string>()
+ for(const item of list){
+  if(!item||typeof item!=='object'||Array.isArray(item))continue
+  const v=item as Record<string,unknown>
+  const domain=typeof v.domain==='string'?v.domain.trim().toLowerCase().replace(/^https?:\/\//,'').replace(/^www\./,'').replace(/\/.*$/,''):''
+  if(!DOMAIN.test(domain)||seen.has(domain))continue
+  let listing:string|null=null
+  // A listing address is only ever opened on the named site itself; a wrong guess is a page that is not there, nothing more.
+  if(typeof v.listing_url==='string'){try{const u=new URL(v.listing_url),h=u.hostname.toLowerCase().replace(/^www\./,'');if(u.protocol==='https:'&&!u.username&&!u.password&&(h===domain||h.endsWith('.'+domain))&&v.listing_url.length<=300)listing=u.href}catch{/* not a URL */}}
+  seen.add(domain);out.push({name:typeof v.name==='string'?v.name.trim().slice(0,80):domain,domain,search_query:typeof v.search_query==='string'?v.search_query.trim().slice(0,200):'',listing_url:listing})
+  if(out.length===MAX_VENUES)break
+ }
+ return out
+}
 const fold=(s:string)=>s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^\p{L}\p{N}@]+/gu,' ').trim()
 const host=(url:string)=>new URL(url).hostname.replace(/^www\./,'')
 // The poster is selling, or is a business recruiting staff: never a buyer, whatever label the reading gave it.
@@ -97,12 +116,16 @@ function parts(text:string,bytes=18000,max=3):string[] {
  if(part&&out.length<max)out.push(part)
  return out
 }
-export async function findRequestPosts(ctx:{offer:string|null;brief:string;location:string;queries:string[]},deps:RequestDeps):Promise<CheckedLead[]> {
- const queries=[...new Set(ctx.queries.map(q=>q.trim()).filter(Boolean))].slice(0,MAX_REQUEST_QUERIES)
- if(!queries.length)return []
- const found=await deps.search(queries)
- const hits=[...new Map(found.filter(p=>{try{return ['http:','https:'].includes(new URL(p.url).protocol)}catch{return false}}).map(p=>[p.url,p])).values()].map((p,i)=>{const words=[p.search_title??p.title,p.search_snippet].filter(Boolean).join(' ');return {p,i,score:(ASKING.test(words)?2:0)-(SELLING.test(words)?2:0)-(/\b(?:best|top \d+)\b/i.test(words)?1:0)}}).sort((a,b)=>b.score-a.score||a.i-b.i).map(r=>r.p).slice(0,MAX_REQUEST_PAGES)
- deps.note?.({queries,results:found.length,pages:hits.length})
+export async function findRequestPosts(ctx:{offer:string|null;brief:string;location:string;queries:string[];venues?:Venue[]},deps:RequestDeps):Promise<CheckedLead[]> {
+ const venues=cleanVenues({venues:ctx.venues??[]})
+ const queries=[...new Set([...ctx.queries,...venues.map(v=>v.search_query)].map(q=>q.trim()).filter(Boolean))].slice(0,MAX_REQUEST_QUERIES)
+ const direct:SeenPage[]=venues.flatMap(v=>v.listing_url?[{url:v.listing_url,title:v.name,page_age:null,text:null}]:[])
+ if(!queries.length&&!direct.length)return []
+ const found=queries.length?await deps.search(queries):[]
+ const city=ctx.location.split(',')[0].trim().toLowerCase()
+ const hits:SeenPage[]=[...new Map(found.filter(p=>{try{return ['http:','https:'].includes(new URL(p.url).protocol)}catch{return false}}).map(p=>[p.url,p])).values()].map((p,i)=>{const words=[p.search_title??p.title,p.search_snippet].filter(Boolean).join(' ');return {p,i,score:(ASKING.test(words)?2:0)-(SELLING.test(words)?2:0)-(/\b(?:best|top \d+)\b/i.test(words)?1:0)}}).sort((a,b)=>b.score-a.score||a.i-b.i).map(r=>r.p)
+ hits.unshift(...direct.filter(d=>!hits.some(h=>h.url===d.url)));hits.splice(MAX_REQUEST_PAGES)
+ deps.note?.({queries,venues:venues.map(v=>v.domain),direct:direct.length,results:found.length,pages:hits.length})
  const leads:CheckedLead[]=[],seen=new Set<string>(),known=new Set(hits.map(h=>h.url));let next=0,followed=0
  await Promise.all(Array.from({length:Math.min(3,hits.length)},async()=>{
   for(let i=next++;i<hits.length;i=next++){
@@ -126,7 +149,7 @@ export async function findRequestPosts(ctx:{offer:string|null;brief:string;locat
     // A provider directory often sits beside the same site's requests page for the same service and place: follow that one link.
     if(!accepted.length&&read?.text&&followed<MAX_FOLLOWED){
      const here=new URL(hit.url),own=new Set(here.pathname.toLowerCase().split('/').filter(x=>x.length>2))
-     const next=(read.navigation_links??[]).flatMap(link=>{try{const u=new URL(link),segs=u.pathname.toLowerCase().split('/').filter(x=>x.length>2);return u.hostname===here.hostname&&segs.some(x=>/^(?:jobs?|wanted|requests?|gigs|tasks)$/.test(x))&&!known.has(link)?[{link,shared:segs.filter(x=>own.has(x)).length}]:[]}catch{return []}}).sort((a,b)=>b.shared-a.shared)[0]
+     const next=(read.navigation_links??[]).flatMap(link=>{try{const u=new URL(link),segs=u.pathname.toLowerCase().split('/').filter(x=>x.length>2);return u.hostname===here.hostname&&segs.some(x=>/(?:^|[-_])(?:jobs?|wanted|requests?|gigs|tasks|tenders?|rfps?)(?:$|[-_])/.test(x))&&!known.has(link)?[{link,shared:segs.filter(x=>own.has(x)).length+(city&&[city.replace(/\s+/g,'-'),city.replace(/\s+/g,'')].some(c=>decodeURIComponent(u.pathname).toLowerCase().includes(c))?2:0)}]:[]}catch{return []}}).sort((a,b)=>b.shared-a.shared)[0]
      if(next&&next.shared>=2){followed++;known.add(next.link);hits.push({url:next.link,title:null,page_age:null,text:null})}
     }
     for(const post of accepted){

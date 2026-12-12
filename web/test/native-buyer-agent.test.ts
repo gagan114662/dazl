@@ -87,3 +87,27 @@ test('when the buyers are people, public request boards are searched first and e
   assert.equal(r.leads.length,1)
  }finally{globalThis.fetch=real}
 })
+test('every search first asks where these buyers post, then reads those places alongside the normal company search',async()=>{
+ const real=globalThis.fetch;const kinds:string[]=[];const saved:string[]=[];let venuePrompt=''
+ const tender='https://tenders.fixture.test/open/oakville',quote='The school board invites quotations for daily bread and pastry supply to its cafeterias for the 2027 school year.'
+ const doc={url:'https://buyer0.fixture.test/team',title:'Buyer 0 Offices',snippet:'Buyer 0 Offices operates an Oakville office for forty staff.'}
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,q.includes('tenders')?[]:[doc]])))
+  kinds.push(b.response_kind)
+  if(b.response_kind==='buyer_plan'){venuePrompt=b.prompt;}
+  if(b.response_kind==='buyer_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville'],buyer_kind:'organisations',request_queries:[],venues:[{name:'Tenders',domain:'tenders.fixture.test',kind:'tender portal',search_query:'tenders.fixture.test bread supply Oakville',listing_url:tender}]})})
+  if(b.response_kind==='buyer_requests')return Response.json({text:JSON.stringify({posts:b.prompt.includes(quote)?[{poster:null,quote,post_url:null,date_printed:null,role:'person_requesting',reply_contact:null}]:[]})})
+  if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:p.title+' operates an Oakville office for forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}
+  const q=doc.title+' operates an Oakville office for forty staff.'
+  return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:doc.title,domain:'buyer0.fixture.test',person:'Dana Ruiz',title:'Office Manager',person_source_url:doc.url,email:'dana.ruiz@buyer0.fixture.test',email_source_url:doc.url,evidence_url:doc.url,evidence_quote:q,signal:q,why:'Workplace breakfasts.',competitive_relation:'end_buyer',status:'complete'}})})
+ }
+ try{
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Wholesale bread'},{apiKey:'fixture',readPage:async url=>url===tender?{url,title:'Open tenders',page_age:null,text:'Open tenders\n'+quote}:url===doc.url?{url,title:doc.title,text:doc.title+'. Dana Ruiz, Office Manager. dana.ruiz@buyer0.fixture.test. '+doc.snippet,page_age:null}:null,onLeadVerified:l=>{saved.push(l.contact_research?.reason??'')}}))
+  assert.equal(r.stop,'end_turn',r.note??'')
+  assert.equal(kinds[0],'buyer_plan');assert.match(venuePrompt,/FIRST answer, as venues: Where do THESE buyers post requests or show buying intent\?/);assert.match(venuePrompt,/Wholesale bread/)
+  assert.deepEqual(saved.sort(),['public_request_post','verified_work_email'],'the request found on the named site and the researched company are both saved')
+  assert.equal(r.leads.length,2)
+ }finally{globalThis.fetch=real}
+})

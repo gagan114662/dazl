@@ -164,3 +164,27 @@ test('one person quoted twice from the same post is one lead',()=>{
  const again={...family,quote:'Starts: Shortly. Message through your account.'}
  assert.equal(mod!.acceptRequestPosts(page,{posts:[family,again]},today).length,1)
 })
+test('the places the AI names for these buyers are read directly and searched, alongside the request searches',async()=>{
+ const searched:string[][]=[],read:string[]=[]
+ const niche='https://chefboard.example/chef-jobs/burlington',guess='https://classifieds.example/wanted/cooks/burlington'
+ const post={poster:'Josh H',quote:'My wife and I are looking for an in home chef minimum 3 days a week to prepare dinner for us.',post_url:null,date_printed:null,role:'person_requesting',reply_contact:null}
+ const leads=await mod!.findRequestPosts({offer:'In-home cooking',brief:'personal cook Burlington',location:'Burlington, Ontario',queries:['looking for a home cook Burlington'],
+  venues:[{name:'Chef Board',domain:'chefboard.example',search_query:'chefboard.example chef jobs Burlington',listing_url:niche},{name:'Classifieds',domain:'classifieds.example',search_query:'classifieds.example cook wanted Burlington',listing_url:guess},{name:'Bad',domain:'bad.example',search_query:'',listing_url:'ftp://bad.example/x'}]},{
+  today,search:async q=>{searched.push(q);return []},
+  read:async u=>{read.push(u);return u===niche?{url:u,title:'Chef jobs',page_age:null,text:'Josh H\nSave me from takeout\n'+post.quote}:null},
+  ask:async()=>({posts:[post]}),publish:()=>{},
+ })
+ assert.deepEqual(searched.flat().sort(),['chefboard.example chef jobs Burlington','classifieds.example cook wanted Burlington','looking for a home cook Burlington'].sort())
+ assert.deepEqual(read.sort(),[guess,niche].sort(),'a named listing page is opened even when no search result points at it; a guessed page that is not there costs nothing')
+ assert.equal(leads.length,1);assert.match(leads[0].company,/Josh H · request on chefboard\.example/)
+})
+test('a named board\'s front page is followed to its own jobs page for the seller\'s city',async()=>{
+ const home='https://chefboard.example/',jobs='https://chefboard.example/chef-jobs/burlington,ontario',read:string[]=[]
+ const post={poster:null,quote:'Looking for a chef for our family, preferably three or four nights a week to make dinner.',post_url:null,date_printed:null,role:'person_requesting',reply_contact:null}
+ const leads=await mod!.findRequestPosts({offer:'In-home cooking',brief:'personal cook Burlington',location:'Burlington, Ontario, Canada',queries:[],venues:[{name:'Chef Board',domain:'chefboard.example',search_query:'',listing_url:home}]},{
+  today,search:async()=>[],
+  read:async u=>{read.push(u);return u===home?{url:u,title:'Hire a chef',page_age:null,text:'The best way to hire a chef.',navigation_links:['https://chefboard.example/chef-jobs/toronto,ontario',jobs,'https://chefboard.example/chefs/burlington,ontario']}:u===jobs?{url:u,title:'Jobs',page_age:null,text:post.quote}:null},
+  ask:async prompt=>prompt.includes(post.quote)?{posts:[post]}:{posts:[]},publish:()=>{},
+ })
+ assert.deepEqual(read,[home,jobs]);assert.equal(leads.length,1)
+})
