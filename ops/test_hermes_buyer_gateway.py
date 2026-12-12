@@ -76,8 +76,9 @@ class BoundedCompletion(unittest.TestCase):
         self.assertIn('request_queries', plan['required'])
         post = SCHEMAS['buyer_requests']['properties']['posts']['items']
         self.assertEqual(post['properties']['role']['enum'], ['person_requesting', 'different_need', 'seller_advertising', 'business_hiring_staff', 'other'])
-        self.assertEqual(set(post['required']), {'poster', 'quote', 'post_url', 'date_printed', 'role', 'reply_contact'})
+        self.assertEqual(set(post['required']), {'poster', 'quote', 'post_url', 'date_printed', 'place', 'needed_on_printed', 'role', 'reply_contact'})
         self.assertFalse(post['additionalProperties'])
+        self.assertIn('directory_or_list', SCHEMAS['buyer_candidates']['properties']['candidates']['items']['properties']['entity']['enum'])
         venue = SCHEMAS['buyer_plan']['properties']['venues']['items']
         self.assertEqual(set(venue['required']), {'name', 'domain', 'kind', 'search_query', 'listing_url'})
         for schema in SCHEMAS.values():

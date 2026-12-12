@@ -19,6 +19,7 @@ SCHEMAS = {
     }),
     'buyer_requests': object_schema({'posts': {'type': 'array', 'items': object_schema({
         'poster': NULLABLE_TEXT, 'quote': TEXT, 'post_url': NULLABLE_TEXT, 'date_printed': NULLABLE_TEXT,
+        'place': NULLABLE_TEXT, 'needed_on_printed': NULLABLE_TEXT,
         'role': {'type': 'string', 'enum': ['person_requesting', 'different_need', 'seller_advertising', 'business_hiring_staff', 'other']},
         'reply_contact': NULLABLE_TEXT,
     })}}),
@@ -26,6 +27,7 @@ SCHEMAS = {
         'company': TEXT, 'evidence_url': TEXT, 'signal': TEXT,
         'buyer_fit': {'type': 'boolean'}, 'is_competitor': {'type': 'boolean'},
         'competitive_relation': {'type': 'string', 'enum': ['end_buyer', 'same_category', 'close_substitute', 'unknown']},
+        'entity': {'type': 'string', 'enum': ['single_organisation', 'directory_or_list', 'government_dataset', 'other']},
     })}}),
     'buyer_research_turn': object_schema({
         'action': {'type': 'string', 'enum': ['search', 'read', 'mx', 'finish']},

@@ -111,3 +111,21 @@ test('every search first asks where these buyers post, then reads those places a
   assert.equal(r.leads.length,2)
  }finally{globalThis.fetch=real}
 })
+test('lists, datasets and junk lines are never researched, and one organisation under two names is researched once',async()=>{
+ const real=globalThis.fetch;const researched:string[]=[]
+ const rows=[['Town of Oakville','https://town.fixture.test/hall','Town of Oakville runs community centres with staff kitchens across the town.'],['Town of Oakville (Special Events)','https://town.fixture.test/events','Town of Oakville special events staff book catering for civic receptions.'],['Event planners in Oakville','https://list.fixture.test/planners','A directory listing many event planners with their phone numbers.'],['Ministry Staff','https://data.fixture.test/dataset/staff','This dataset includes a list of ministry staff and contact information.'],['Ikea Partnership','https://ikea.fixture.test/x','Ikea Partnership 33.33% Complete 2'],['Mosaic Events','https://mosaic.fixture.test/about','Mosaic Events plans corporate events for Oakville companies every month.']]
+ const docs=rows.map(([title,url,snippet])=>({title,url,snippet}))
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))
+  if(b.response_kind==='buyer_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville']})})
+  if(b.response_kind==='buyer_candidates'){assert.match(b.prompt,/directory_or_list/);const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:docs.find(d=>d.url===p.url)!.snippet,buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer',entity:'single_organisation'}))})})}
+  const buyer=JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]);researched.push(buyer.company)
+  return Response.json({text:JSON.stringify({action:'finish',record:{status:'not_publicly_found',competitive_relation:'end_buyer',canonical_company:null,domain:null,person:null,title:null,person_source_url:null,email:null,email_source_url:null,linkedin_url:null,evidence_url:null,evidence_quote:null,signal:null,signal_date:null,why:null,primary_business_quote:null,primary_business_source_url:null}})})
+ }
+ try{
+  await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Wholesale bread'},{apiKey:'fixture',readPage:async url=>{const d=docs.find(x=>x.url===url);return d?{url,title:d.title,page_age:null,text:d.title+'. '+d.snippet}:null}}))
+  assert.deepEqual([...new Set(researched)].sort(),['Mosaic Events','Town of Oakville'])
+ }finally{globalThis.fetch=real}
+})

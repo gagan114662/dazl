@@ -101,7 +101,7 @@ function EmailProvenance({ email, displayOnly }: { email: NonNullable<ReturnType
 /** A person who asked for the service in a public post: say how to answer them, and link the post itself. */
 export function RequestReply({lead}:{lead:Parameters<typeof discoverRequestReply>[0]}){
  const reply=discoverRequestReply(lead)
- return reply?<div className="text-xs text-[var(--ink-2)] break-words" data-testid="request-reply"><span className="text-[var(--ink)]">Asked for this in a public post.</span> How to reply: {reply.text}{reply.post?<>{' '}<a className="underline text-[var(--ink)]" href={reply.post} target="_blank" rel="noopener noreferrer nofollow">Open the post</a></>:null}</div>:null
+ return reply?<div className="text-xs text-[var(--ink-2)] break-words" data-testid="request-reply"><span className="text-[var(--ink)]">Asked for this in a public post.</span> <span data-testid="request-posted">{reply.posted}.</span> How to reply: {reply.text}{reply.post?<>{' '}<a className="underline text-[var(--ink)]" href={reply.post} target="_blank" rel="noopener noreferrer nofollow">Open the post</a></>:null}</div>:null
 }
 export function LikelyEmailProvenance({lead}:{lead:EmailLead}){
  const email=discoverLikelyEmail(lead)

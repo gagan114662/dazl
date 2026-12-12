@@ -136,7 +136,7 @@ test('a post known only from a search snippet needs a recent printed date; witho
 test('pages where people ask are read before pages where sellers advertise, and a long board is read to its end',async()=>{
  const read:string[]=[];let asks=0
  const sellers=Array.from({length:12},(_,i)=>({url:`https://maids${i}.example/`,title:'Best house cleaning services',search_snippet:'We offer professional cleaning. Free estimates.',text:null,page_age:null}))
- const tail='Looking for a weekly cleaner for our townhouse near Kerr Street, starting in January.'
+ const tail='Looking for a weekly cleaner for our Oakville townhouse near Kerr Street, starting in January.'
  const long='Board\n'+Array.from({length:700},(_,i)=>'Listing '+i+' is closed and archived for reference only.').join('\n')+'\n'+tail
  const leads=await mod!.findRequestPosts({offer:'House cleaning',brief:'house cleaner Oakville',location:'Oakville',queries:['q']},{
   today,search:async()=>[...sellers,{url:board,title:'Housekeeping jobs',search_snippet:'Families looking for a housekeeper',text:null,page_age:null},{url:'https://long.example/wanted',title:'Wanted: cleaner needed',search_snippet:'Looking for a cleaner',text:null,page_age:null}],
@@ -187,4 +187,29 @@ test('a named board\'s front page is followed to its own jobs page for the selle
   ask:async prompt=>prompt.includes(post.quote)?{posts:[post]}:{posts:[]},publish:()=>{},
  })
  assert.deepEqual(read,[home,jobs]);assert.equal(leads.length,1)
+})
+test('only requests in the searched city are kept: a post the board places in another town is dropped',()=>{
+ const t=text+'\nJoseph K. • Mississauga\nWe live in Mississauga L5L and are searching for an efficient housekeeper to help us with cleaning.'
+ const p={...page,text:t},other={poster:'Joseph K.',quote:'We live in Mississauga L5L and are searching for an efficient housekeeper to help us with cleaning.',post_url:null,date_printed:null,role:'person_requesting',reply_contact:null,place:'Mississauga',needed_on_printed:null}
+ assert.deepEqual(mod!.acceptRequestPosts(p,{posts:[other]},today,{city:'Oakville'}),[])
+ assert.equal(mod!.acceptRequestPosts(p,{posts:[{...family,place:null}]},today,{city:'Oakville'}).length,1,'the board page is the city\'s own listing')
+ const elsewhere={url:'https://board.example/jobs/housekeepers/ontario',title:'Housekeeping jobs',page_age:null,text}
+ assert.deepEqual(mod!.acceptRequestPosts(elsewhere,{posts:[{...family,place:null}]},today,{city:'Oakville'}),[],'nothing ties this post to the city')
+ const placed={...elsewhere,text:text.replace('Carolina B. Posted','Carolina B. • Oakville, ON Posted')}
+ assert.equal(mod!.acceptRequestPosts(placed,{posts:[{...family,place:'Oakville, ON'}]},today,{city:'Oakville'}).length,1)
+ assert.deepEqual(mod!.acceptRequestPosts(placed,{posts:[{...family,place:'Burlington'}]},today,{city:'Oakville'}),[],'a place the page does not print is no proof')
+})
+test('a request for an occasion that has already passed is dropped; one still ahead is kept',()=>{
+ const q='Looking for 3-4 course meal for my wife on her birthday on 29th October.',q2='We need a cook for our family reunion dinner on December 20, 2026.'
+ const p={url:'https://board.example/jobs/chefs/oakville',title:'Chef jobs',page_age:null,text:'Nirjhar V\n'+q+'\nDana R\n'+q2}
+ const post=(quote:string,needed:string)=>({poster:null,quote,post_url:null,date_printed:null,role:'person_requesting',reply_contact:null,place:null,needed_on_printed:needed})
+ assert.deepEqual(mod!.acceptRequestPosts(p,{posts:[post(q,'29th October')]},today),[],'29 October is six weeks gone on 11 December')
+ assert.equal(mod!.acceptRequestPosts(p,{posts:[post(q2,'December 20, 2026')]},today).length,1)
+ assert.equal(mod!.acceptRequestPosts(p,{posts:[post(q2,'January 5')]},today).length,1,'a day the page does not print decides nothing')
+})
+test('the card always says when the request was posted, or plainly that the post shows no date',async()=>{
+ const {discoverRequestReply}=await import('../lib/discover/card.ts') as unknown as Record<string,Function>
+ const rows=[{connector:'discover',kind:'request_reply',value:'Reply through the post on board.example.',source_url:board}]
+ assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,event_date:'2026-12-03',enrichments:rows}).posted,'Posted 2026-12-03')
+ assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,event_date:null,enrichments:rows}).posted,'Posting date not shown on the post')
 })

@@ -1,0 +1,31 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+const mod=await import('../lib/search/buyer-candidate-filter.ts').catch(()=>null)
+const ev=(url:string,title:string,snippet='')=>({url,title,snippet})
+const ok=(name:string,signal:string,e=ev('https://buyer.example/about','About'),entity?:string)=>mod!.candidateRejection(name,signal,e,entity)
+test('a single real organisation with a sentence of evidence is kept',()=>{
+ assert.ok(mod,'the candidate filter must exist')
+ assert.equal(ok('Mosaic Events','Stephanie Barkley founded Mosaic Events, a corporate event management company.'),null)
+ assert.equal(ok('Town of Oakville','The CAO oversees four commissions including Community Services.',ev('https://www.oakville.ca/town-hall/','Town hall'),'single_organisation'),null)
+ assert.equal(ok('Best Western Oakville','Best Western Oakville hosts meetings for up to sixty guests.'),null,'a company whose name starts with a common word is still a company')
+})
+test('directory and list pages are not companies',()=>{
+ assert.equal(ok('Event planners in Oakville','TEC\'s Creative Director, Temi Apara, is a distinctive planner.'),'directory_or_list')
+ assert.equal(ok('EventSource.ca venues and event planners','Wendy T is the office manager of a venue.'),'directory_or_list')
+ assert.equal(ok('Top 10 Property Managers near Milton','A ranked list of property management firms.'),'directory_or_list')
+ assert.equal(ok('Acme Events','Acme Events plans corporate events in Oakville.',undefined,'directory_or_list'),'directory_or_list','the classifier\'s own judgement is respected')
+})
+test('government datasets and junk lines are dropped',()=>{
+ assert.equal(ok('Government of Ontario (Ministry of Public Service)','This dataset includes a list of Government of Ontario staff and ministry contact information.',ev('https://data.ontario.ca/dataset/staff-directory','Staff directory - Datasets')),'dataset')
+ assert.equal(ok('IKEA Canada Ltd. Partnership','IKEA Canada Ltd. Partnership 33.33% Complete 2'),'junk_evidence')
+ assert.equal(ok('Iroquois Ridge High School','careyj@hdsb.ca'),'junk_evidence','an address alone says nothing about the organisation')
+ assert.equal(ok('Acme','Acme Ltd. serves 400 staff lunches daily at its Oakville head office.',undefined,'government_dataset'),'dataset')
+})
+test('the same organisation under a longer or bracketed name is one company; different organisations are not merged',()=>{
+ const same=mod!.sameOrganisation
+ assert.ok(same('Town of Oakville','Town of Oakville Special Events Services'));assert.ok(same('Town of Oakville (Special Events)','Town of Oakville'))
+ assert.ok(same('OEC','O.E.C.'));assert.ok(same('Royal LePage','Royal LePage Inc.'))
+ assert.equal(same('RE/MAX Realty Enterprises','RE/MAX President Realty'),false);assert.equal(same('Garth Webb Secondary School','Iroquois Ridge High School'),false)
+ assert.equal(same('Halton Region','Halton District School Board'),false);assert.equal(same('Oakville Realty','Oakville Chamber of Commerce'),false)
+ assert.equal(same('Bell','Bell Media Studios'),false,'one shared word is not enough to merge')
+})
