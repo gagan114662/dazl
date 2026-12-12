@@ -36,3 +36,8 @@ html:has(.app-shell), body:has(.app-shell) {
 .app-shell main .p-3 { padding: 16px; }
 .app-shell main .p-5 { padding: 24px; }
 .app-shell main .space-y-3 > :not(:last-child) { margin-block-end: 16px; }
+@media (max-width: 639px) {
+  html:has(.app-shell), body:has(.app-shell), .app-shell, .app-shell main { overflow-x: hidden; }
+  .app-shell .card:has(> .lead-card-row) { border: 0; overflow: visible; background: transparent; }
+  .app-shell .lead-card-row { border: 1px solid var(--line); border-radius: 12px; margin-block-end: var(--space-grid); background: #fff; }
+}
