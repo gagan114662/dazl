@@ -130,7 +130,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   const proof=pages.get(lead.evidence_url),fold=(t:string)=>' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' '
   let here:URL|null=null;try{here=new URL(lead.evidence_url)}catch{/* not a web address */}
   if(proof?.text&&here&&sameWebsite(here.hostname,here.hostname)&&fold(proof.title??'').includes(fold(lead.company))){
-   await openPeoplePages(proof,here)
+   await openPeoplePages(proof,here);siteSwept=true   // this website's people pages are opened once, here or after a finish, never both
   }
  }
  // Shown before the research (by the caller, the moment the company was accepted, or here when the caller has not): the
