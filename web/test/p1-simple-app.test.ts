@@ -63,3 +63,13 @@ test('the signed-in look is the home page\'s: no canvas, line or heading overrid
   for (const [name, value] of [['canvas', '#fdfcf4'], ['ink', '#221d1a'], ['line', '#ddd7cc'], ['surface', '#ffffff']])
     assert.match(tokens, new RegExp('--color-dazl-' + name + ':\\s*' + value))
 })
+
+test('Leads has no Campaign page button, no repeating-searches box and no line about where searches start; Home has no held line or by-source table', () => {
+  const leads = code('app/app/leads/leads-client.tsx')
+  for (const gone of ['Campaign page', 'campaign-page-link', 'Manage in Plays', 'manage-plays', 'repeating-heading', 'watch-query', 'Searches start on', 'say what you sell'])
+    assert.equal(leads.includes(gone), false, gone)
+  assert.match(leads, /Download CSV/)
+  const home = code('app/app/home-results.tsx')
+  for (const gone of ['ready-held', 'held-line', 'Not ready', 'by-signal', 'by_signal', 'By signal or source'])
+    assert.equal(home.includes(gone), false, gone)
+})

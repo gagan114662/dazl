@@ -6,8 +6,7 @@ import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
-import { holdWords, homeWindowHeading, homeWindowScope, latestLeadsCount } from '@/lib/outreach/hold-words'
-import { signalLabel } from '@/lib/outreach/signal-label'
+import { homeWindowHeading, homeWindowScope, latestLeadsCount } from '@/lib/outreach/hold-words'
 import RetrySearch from './leads/retry-search'
 import { unfinishedRuns, type UnfinishedRun } from '@/lib/scan/unfinished-runs'
 
@@ -41,10 +40,6 @@ export default function HomeResultsPanel() {
   // The tile and every line open the list of checked leads (/app/leads/checked), which shows exactly the rows the number
   // counts, one company each, whether they sit in one scan or several. Each row there opens its own scan.
   const readyHref = readyScans.length > 0 ? '/app/leads/checked?why=ready' : '/app/leads/checked'
-  // why the other leads the tile looked at are not ready, in the words the Leads page uses for the same holds
-  const heldRows = ready && ready !== 'failed' ? ready.held ?? [] : []
-  const cut = ready && ready !== 'failed' && ready.capped ? ready : null   // a limit stopped the check early
-  const heldText = (h: { reason: string; count: number }) => `${h.count} ${holdWords(h.reason, h.count)}`
   // nothing at all in the window: no counts AND nothing to list (a stored reply is never hidden behind the empty state)
   const empty = t.leads === 0 && t.contacted === 0 && !t.replied && r.latest_leads.length === 0 && r.latest_replies.length === 0
   // null = unknown (reply reading is off): a dash read out as "unknown", never a 0 nobody observed
@@ -75,14 +70,6 @@ export default function HomeResultsPanel() {
         {tile('Replied', t.replied, `/app/inbox?status=all&sent_since=${r.since}`, 'replied')}
         {tile('Interested', t.interested, `/app/inbox?status=all&class=positive&sent_since=${r.since}`, 'interested')}
       </div>
-      {/* Under the tiles: the leads that are not ready, by the hold. Each opens where they are: the one scan holding them, else
-          the list of scans (said in the link). The numbers add up: ready + these = the leads the tile looked at. */}
-      {heldRows.length > 0 && ready && ready !== 'failed' && <p className="text-sm mt-3" data-testid="ready-held">
-        {/* Under a limit the held counts are what the leads checked SO FAR say: a company held here may still turn out ready in
-            a scan not reached, so they are never called "or more". */}
-        <span className="text-[var(--ink-2)]">{cut ? `Not ready so far (${ready.judged - ready.ready} of the ${ready.judged} companies in the first ${cut.leads_checked} of ${cut.leads_in_window} leads checked): ` : `Not ready yet (${ready.judged - ready.ready} of ${ready.judged} companies checked): `}</span>
-        {heldRows.map((h, i) => <span key={h.reason}>{i > 0 && ', '}<Link className="underline" data-testid="held-line" href={`/app/leads/checked?why=${encodeURIComponent(h.reason)}`}>{heldText(h)}{h.scans > 1 ? ` (in ${h.scans} scans)` : ''}</Link></span>)}
-      </p>}
       {t.replied === null && <p className="text-sm mt-3" role="status" data-testid="reading-off">Gmail reply reading is off, so replies to these emails are unknown, not zero. <Link className="underline" href="/app/settings#gmail">Turn it on in Settings</Link>.</p>}
       {unfinished.length > 0 && <div className="card p-4 mt-3" data-testid="unfinished-runs">
         <h3 className="text-sm font-semibold mb-2">{unfinished.length === 1 ? 'A search that did not finish' : 'Searches that did not finish'}</h3>
@@ -99,13 +86,6 @@ export default function HomeResultsPanel() {
               : <ul className="space-y-1 text-sm" data-testid="latest-replies">{r.latest_replies.map((x, i) => <li key={`${x.thread_id}-${i}`} className="min-w-0"><Link className="underline break-words" href="/app/inbox?status=all">{x.company}</Link> <span className="text-[var(--ink-3)]">{REPLY_WORD[x.classification] ?? 'Replied'}, {day(x.received_at)}</span></li>)}</ul>}
           </div>}
         </div>
-        {r.by_signal.length > 0 && <div className="card p-4 mt-3 overflow-x-auto"><h3 className="text-sm font-semibold mb-2">By signal or source</h3>
-          <table className="w-full text-sm" data-testid="by-signal"><caption className="sr-only">Leads, contacted and replied in the last {r.window_days} days by signal type, or the source of leads with no graded type</caption><thead><tr className="text-left text-[var(--ink-3)]"><th scope="col" className="font-normal pr-3">Signal or source</th><th scope="col" className="font-normal pr-3 text-right">Leads</th><th scope="col" className="font-normal pr-3 text-right">Contacted</th><th scope="col" className="font-normal text-right">Replied</th></tr></thead>
-            <tbody>{r.by_signal.map(s => <tr key={s.signal} className="border-t border-black/5"><th scope="row" className="pr-3 py-1 text-left font-normal">{signalLabel(s.signal)}</th><td className="pr-3 text-right tabular-nums">{s.leads}</td><td className="pr-3 text-right tabular-nums">{s.contacted}</td><td className="text-right tabular-nums">{s.replied === null ? <><span aria-hidden="true">-</span><span className="sr-only">unknown</span></> : s.replied}</td></tr>)}</tbody>
-          </table>
-          <p className="text-xs text-[var(--ink-3)] mt-2" data-testid="by-signal-companies">{`${r.tiles.leads} ${r.tiles.leads === 1 ? 'lead' : 'leads'} from ${r.companies} ${r.companies === 1 ? 'company' : 'companies'}`}
-            {r.unnamed_leads > 0 && `; ${r.unnamed_leads} without a company name`}
-            {ready && ready !== 'failed' && `. ${ready.judged} ${ready.judged === 1 ? 'company' : 'companies'} checked${ready.capped ? ' so far' : ''}.`}</p></div>}
       </>}
     </section>)
 }

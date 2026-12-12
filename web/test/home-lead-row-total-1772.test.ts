@@ -29,18 +29,14 @@ bothEngines('#1772: Home signal rows and the Leads row total use the same count'
   const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
   const home = read('../app/app/home-results.tsx')
   assert.match(home, /fetch\('\/api\/home\/results'\)/)
-  const footer = home.match(/<p[^>]+data-testid="by-signal-companies"[^>]*>[\s\S]+?<\/p>/)?.[0]
-  assert.ok(footer, 'Home renders the lead total in the signal table footer')
+  // Home no longer prints the by-source table or its footer (owner decision 2026-12-12): the totals above still agree in the data
+  assert.equal(/by-signal|by_signal/.test(home), false)
   const leads = read('../app/app/leads/leads-client.tsx')
   const load = leads.match(/void (fetch\('\/api\/home\/results'[\s\S]+?)\n    return \(\) => request.abort\(\)/)?.[1]
   assert.ok(load, 'Leads reads the same result as Home')
   // Leads leads with one number (leads ready to contact); the lead-row total stays on Home only.
   assert.doesNotMatch(leads, /leads-overall-row-total|lead rows? found/)
   const options = { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
-  const homeOutput = ts.transpileModule(`export default (${footer})`, {
-    fileName: 'home-signal-footer.tsx',
-    compilerOptions: options,
-  }).outputText
   // The readiness endpoint groups both names by their shared domain.
   const readiness = { ready: 0, judged: 1, window_days: 30, capped: false, scans: [] }
   const checkedSummary = leads.match(/<p[^>]+data-testid="leads-overall-total"[^>]*>[\s\S]+?<\/p>/)?.[0]
@@ -55,10 +51,5 @@ bothEngines('#1772: Home signal rows and the Leads row total use the same count'
     assert.ok(exports.default)
     return renderToStaticMarkup(exports.default).replaceAll('<!-- -->', '')
   }
-  const footerHtml = renderSnippet(homeOutput, readiness)
-  assert.equal(footerHtml.match(/>(\d+) leads?\b/)?.[1], '3', 'Home shows the lead-row count')
   assert.match(renderSnippet(checkedOutput, readiness), /0 leads ready to contact/)
-  assert.equal(footerHtml.match(/(\d+) compan(?:y|ies) checked/)?.[1], '1')
-  assert.match(renderSnippet(homeOutput, { ...readiness, capped: true }), /1 company checked so far/)
-  assert.doesNotMatch(renderSnippet(homeOutput, 'failed'), /compan(?:y|ies) checked/)
 })

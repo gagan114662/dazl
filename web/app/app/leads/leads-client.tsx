@@ -19,7 +19,7 @@ import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-c
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
-import { emptyLeadsMessage, lastRunNewLabel, readyRepeats, repeatingSearchesCopy, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
+import { emptyLeadsMessage, readyRepeats, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
 import { eventTypeLabel } from '@/lib/events/labels'
 import { companySearchEligible, findContactOffered } from '@/lib/scan/find-contact-eligible'
 import { contactsFromEnrichments, onlyNameOnly, peopleSourceText, type RankedPerson } from '@/lib/people/rank'
@@ -783,8 +783,6 @@ export default function LeadsClient() {
           <p className="text-[var(--ink-2)] text-sm mt-1">{jobId ? 'Approve the leads worth an email.' : 'Your searches and their leads.'}<InfoTip>Companies matching your search, with the signal and source for each. Match is a heuristic - review fit yourself.</InfoTip></p>
         </div>
         {showResultActions && <div className="flex gap-2 items-center">
-          {/* The scan being viewed as one campaign: its play, every lead's status, drafts and sends. */}
-          {jobId && <a className="btn-ghost btn-sm" href={`/app/campaigns/${jobId}`} data-testid="campaign-page-link"><Icon name="campaigns" className="w-4 h-4" />Campaign page</a>}
           <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>
         </div>}
       </div>
@@ -807,7 +805,7 @@ export default function LeadsClient() {
           results; where it had its own search box it offers the one link to that form. */}
       <div className={jobId ? 'card p-5 mb-4 order-last mt-6 flex flex-wrap items-center justify-between gap-3' : 'card px-5 py-8 mb-5 flex flex-wrap items-center justify-between gap-3'} data-testid="new-search-box">
         {homeForm
-          ? <><p className="text-sm text-[var(--ink-2)]">Searches start on the dazl home page: say what you sell and who buys it there. The results come back to this page.</p><NewSearchLink /></>
+          ? <NewSearchLink />
           : <AppSearchStart billing={billing} planInterest={planInterest} onPlanInterest={setPlanInterest} />}
       </div>
       {/* #1038: the results list owns the top of a finished scan (the dense table needs 15 rows on a
@@ -1014,27 +1012,6 @@ export default function LeadsClient() {
         <p className="text-gray-400 text-sm mb-4">{statusError === 'not_found'
           ? <>That scan was not found in this account. <a className="underline text-[#111]" href="/app/leads">View your past scans</a>.</>
           : <>Could not load the scan status - this may be a connection problem, and the scan itself may still be running. <button className="underline text-[#111]" onClick={() => { statusFails.current = 0; setStatusError(null) }}>Retry</button></>}</p>
-      )}
-      {watches.length > 0 && (
-        <div className="card p-4 mb-4 text-sm">
-          <h2 className="text-sm font-semibold mb-1" data-testid="repeating-heading">{repeatingSearchesCopy(!!jobId).heading} <a className="underline font-normal text-xs ml-1" href="/app/plays" data-testid="manage-plays">Manage in Plays</a></h2>
-          <p className="text-gray-500 text-xs mb-2">These searches re-run on their own (your first play every day, a search you chose to watch once a week) and only show leads you have not seen.{repeatingSearchesCopy(!!jobId).scope && <span data-testid="repeating-scope"> {repeatingSearchesCopy(!!jobId).scope}</span>}</p>
-          {watches.map(w => (
-            <div key={w.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 border-t border-white/5 first:border-t-0">
-              <span className="text-[#111] min-w-0 flex-1 truncate" title={w.query} data-testid="watch-query">{w.query}</span>
-              {!w.active && <span className="text-yellow-500 text-xs">{w.paused_reason === 'no_key' ? 'Paused - the scan service key is missing' : w.paused_reason === 'quota' ? 'Paused - monthly scans are used up' : 'Paused'}</span>}
-              {w.active && <span className="text-gray-500 text-xs" data-testid="watch-cadence">{w.auto ? 'every day' : 'weekly'}</span>}
-              {w.active && w.next_run_at && <span className="text-gray-500 text-xs">next run {new Date(w.next_run_at * 1000).toLocaleDateString()}</span>}
-              {w.last_status === 'running' || w.last_status === 'pending' ? <span className="text-gray-500 text-xs">running now</span> : null}
-              {w.last_job_id && w.new_leads > 0 && <a className="underline text-[#111] text-xs" href={`/app/leads?job_id=${w.last_job_id}`} data-testid="watch-new">{lastRunNewLabel(w.new_leads)}</a>}
-              {w.last_job_id && w.new_leads === 0 && w.last_status === 'done' && <a className="underline text-gray-500 text-xs" href={`/app/leads?job_id=${w.last_job_id}`}>{lastRunNewLabel(0)}</a>}
-              {w.active
-                ? <button className="text-gray-500 hover:text-white text-xs" onClick={() => void watchReq({ action: 'pause', id: w.id })}>Pause</button>
-                : <button className="text-gray-500 hover:text-white text-xs" onClick={() => void watchReq({ action: 'resume', id: w.id })}>Resume</button>}
-              <button className="text-gray-500 hover:text-white text-xs" onClick={() => void watchReq({ action: 'delete', id: w.id })}>Delete</button>
-            </div>
-          ))}
-        </div>
       )}
       {providerIssuesUnknown && status === 'done' && (
         <p className="text-xs text-[var(--ink-2)] mb-3" data-testid="scan-provider-issues-unknown">Provider failures can&apos;t be shown for this scan: the record of provider calls isn&apos;t available. This is not an all-clear.</p>

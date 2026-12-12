@@ -20,10 +20,11 @@ test('the result approval hold includes the reason in visible text', () => {
   assert.match(leads, /data-testid="linkedin-ready"[^>]*>[\s\S]*?<span[^>]*>\{approval\.reason\}<\/span>/)
 })
 
-test('campaign and CSV links wait for results or a resolved scan', () => {
+test('the CSV link waits for results or a resolved scan; there is no Campaign page button', () => {
   const gate = leads.match(/^\s*const showResultActions = (.+)$/m)?.[1]
   assert.ok(gate)
-  assert.match(leads, /\{showResultActions && <div[^>]*>[\s\S]*?Campaign page[\s\S]*?Download CSV[\s\S]*?<\/div>\}/)
+  assert.match(leads, /\{showResultActions && <div[^>]*>[\s\S]*?Download CSV[\s\S]*?<\/div>\}/)
+  assert.equal(/Campaign page|campaign-page-link/.test(leads), false)
   const visible = (status: string, overrides = {}) => runInNewContext(gate, {
     jobId: 'scan', currentView: null, statusError: null, leads: [], status, ...overrides,
   })

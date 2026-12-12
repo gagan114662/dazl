@@ -65,6 +65,7 @@ async function SettingsBody() {
           <summary>What dazl knows and other tools</summary>
           <div className="px-5 pb-5 pt-4 border-t border-[var(--line)]">
             <p className="text-sm mb-4" data-testid="business-link"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/business">See and edit everything dazl knows about your business</a></p>
+            <p className="text-sm mb-4" data-testid="plays-link"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/plays">Searches that repeat on their own: pause, resume or delete them</a></p>
             <div id="memory" className="scroll-mt-6"><MemoryPanel /></div>
             <CompetitorsPanel />
             <UsagePanel />

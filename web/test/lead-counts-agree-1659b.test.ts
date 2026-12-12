@@ -86,13 +86,6 @@ test('finding 2: the count beside Latest leads on Home is the companies the read
   assert.doesNotMatch(homePanel, /\(\{t\.leads\} new\)/)
 })
 
-test('finding 3: the repeating-searches box says its count is the last run, beside the Plays pill that counts every run', () => {
-  assert.equal(lastRunNewLabel(4), 'last run: 4 new')
-  assert.equal(lastRunNewLabel(0), 'last run: nothing new')
-  assert.equal(newLabel(8, false), '8 new leads so far', 'the Plays pill (every finished run) is unchanged')
-  assert.match(leadsPage, /data-testid="watch-new">\{lastRunNewLabel\(w\.new_leads\)\}<\/a>/)
-  assert.doesNotMatch(leadsPage, /\{w\.new_leads\} new</, 'never a bare "N new" with no run named')
-})
 
 test('finding 4: a badge after a company name is separated from it by a space in the text', () => {
   // the decision card: new, Rejected and Approved badges each follow the name with a text space
@@ -105,6 +98,8 @@ test('finding 4: a badge after a company name is separated from it by a space in
   assert.doesNotMatch(leadsPage, /\{!!l\.watch_new && <span /)
 })
 
-test('finding 5: a repeating search\'s name is in the page\'s ink colour, not the near-white of the old dark theme', () => {
-  assert.match(leadsPage, /<span className="text-\[#111\] min-w-0 flex-1 truncate" title=\{w\.query\} data-testid="watch-query">\{w\.query\}<\/span>/)
+test('findings 3 and 5: the repeating-searches box is off the Leads page (2026-12-12); those searches are managed from Settings', () => {
+  for (const gone of ['watch-query', 'watch-new', 'repeating-heading', 'Manage in Plays'])
+    assert.equal(leadsPage.includes(gone), false, gone)
+  assert.match(readFileSync(new URL('../app/app/settings/page.tsx', import.meta.url), 'utf8'), /data-testid="plays-link"><a [^>]*href="\/app\/plays"/)
 })

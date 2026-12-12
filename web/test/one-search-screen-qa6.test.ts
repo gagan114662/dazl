@@ -101,7 +101,8 @@ test('/app owns the signed-in composer: one field, no second New search button',
 
 test('/app/leads shows results; where it had a form it has the link, and its own box only where there is no home page form', () => {
   const leads = read('app/app/leads/leads-client.tsx')
-  assert.match(leads, /\{homeForm\s*\? <><p[^\n]*<NewSearchLink \/><\/>\s*: <AppSearchStart [^\n]*\/>\}/)
+  assert.match(leads, /\{homeForm\s*\? <NewSearchLink \/>\s*: <AppSearchStart [^\n]*\/>\}/)
+  assert.equal(leads.includes('Searches start on'), false)
   for (const gone of ['Describe who you want to reach', 'Find people who...', 'Review profile first', "'/api/scan'", '/api/scan/icp', 'EstimateConfirm', 'play-suggestion'])
     assert.equal(leads.includes(gone), false, gone)
   assert.doesNotMatch(leads, /<textarea id="play"/)
