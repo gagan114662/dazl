@@ -265,14 +265,17 @@ export function verifiedCompanyNames(company:string,domain:string|null,seen:Read
  return [...new Set(names)]
 }
 
-function profileRoleAtEmployer(headline:string, role:string, company:string):boolean {
+function profileRoleAtEmployer(headline:string, role:string, company:string, prose=false):boolean {
   const words=(s:string)=>fold(s).replace(/&/g,' and ').match(/[a-z0-9]+/g)??[]
   const firm=words(company), position=words(role)
   while(firm.length&&LEGAL_FORM.includes(firm.at(-1)!))firm.pop()
   if(firm[0]==='the')firm.shift()
-  if(!firm.length||!position.length||/\b(?:former|retired|emeritus|assistant to)\b/i.test(headline))return false
+  if(!firm.length||!position.length||/\b(?:former|formerly|previously|ex|past|retired|emeritus|assistant to)\b/i.test(headline))return false
   const r=position.join('[^a-z0-9]+'),c=firm.join('[^a-z0-9]+')
-  const join='(?:\\s+(?:at|with)\\s+|\\s*[-–—|,@]\\s*)'
+  // In a sentence of prose the role must be tied to the employer by a word ("President of X", "Manager at X"): a comma or a dash
+  // between them, enough in a headline, could join two unrelated things there.
+  const join=prose?'\\s+(?:of|at|with|for)\\s+(?:the\\s+)?':'(?:\\s+(?:at|with)\\s+|\\s*[-–—|,@]\\s*)'
+  if(prose)return new RegExp(`\\b${r}${join}${c}\\b`,'i').test(fold(headline).replace(/&/g,' and '))
   return new RegExp(`\\b(?:${r}${join}${c}|${c}${join}${r})\\b`,'i').test(fold(headline).replace(/&/g,' and '))
 }
 
@@ -323,7 +326,10 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   if(!verifiedPerson && person && isPersonName(person) && title){
     for(const company of verifiedCompanyNames(lead.company,domain,seen)){
       const url=pickSeenProfile(person,company,seen),key=url?profileKey(url):null
-      if(url&&key&&profileRoleAtEmployer(observedProfileHeadline(seen.get(url),company),title,company))profiles.set(key,url)
+      // The title may read only "Name - Company": the role then stands in the same result's own description, joined to this
+      // employer in one sentence ("President of DCM Event Management").
+      const described=(seen.get(url??'')?.search_snippet??'').split(/(?<=[.!?])\s+|\s[·•]\s/).some(sentence=>profileRoleAtEmployer(sentence,title,company,true))
+      if(url&&key&&(profileRoleAtEmployer(observedProfileHeadline(seen.get(url),company),title,company)||described))profiles.set(key,url)
     }
   }
   const profile=profiles.size===1?[...profiles.values()][0]:null

@@ -80,3 +80,18 @@ test('spelled-out words seen somewhere never establish a website as the company\
  const got=verifyContact(other,{...planner,person:null,title:null},new Map([site,nina('Creative Director & Founder at Creative Mind Box Weddings & Events · x')].map(x=>[x.url,x])))
  assert.equal(got.domain,null)
 })
+// A LinkedIn result's title often reads only "Name - Company"; the role then stands in the same result's own description
+// ("My name is Diane Mihalek, President of DCM Event Management"). That sentence is the profile's own text: a role joined to
+// this employer there verifies the person. A role at another employer, a job that is over, or an assistant's line does not.
+test('the role may be read from the same LinkedIn result\'s description when it is joined to this employer there',()=>{
+ const withSnippet=(title:string,snippet:string):SeenPage=>({url:profile,title,search_title:title,search_snippet:snippet,text:null,page_age:null} as SeenPage)
+ const c={...candidate,title:'President'}
+ const got=verifyContact(lead,c,seen([withSnippet('Renee Martin, CITP - Lumen Properties - LinkedIn','The great re-introduction! My name is Renee Martin, President of Lumen Properties. As I arrived in Morocco the WHO announced a pandemic.')]))
+ assert.equal(got.person,'Renee Martin');assert.equal(got.title,'President');assert.equal(got.linkedin_url,profile)
+ for(const [why,snippet] of [
+  ['another employer','Renee Martin, President of Other Properties, speaks about Lumen Properties.'],
+  ['a job that is over','Formerly President of Lumen Properties, Renee now consults.'],
+  ['someone else\'s assistant','Assistant to the President of Lumen Properties.'],
+  ['no role beside the employer','Renee Martin works with Lumen Properties and many presidents.'],
+ ] as const){const no=verifyContact(lead,c,seen([withSnippet('Renee Martin - Lumen Properties - LinkedIn',snippet)]));assert.equal(no.person,null,why);assert.equal(no.linkedin_url,null,why)}
+})

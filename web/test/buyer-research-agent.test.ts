@@ -316,3 +316,18 @@ test('research that ends without a proof sentence of its own keeps the early pro
  const out=await run({...record,competitive_relation:'same_category'})
  assert.equal(out.proof==='confirmed'&&isShown(out),false);assert.deepEqual(withdrawn,['Buyer Offices'])
 })
+test('a proposed person who does not pass is explained once before the research ends with nobody; the corrected record is then accepted',async()=>{
+ let turns=0,told=''
+ const result=await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+  search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:()=>{},
+  ask:async prompt=>{turns++
+   if(turns===1)return {action:'finish',record:{...record,title:'Chief Catering Officer',email:null,email_source_url:null,status:'not_publicly_found'}}
+   told=prompt;return {action:'finish',record:{...record,status:'complete'}}}})
+ assert.equal(turns,2,'one more turn was given');assert.match(told,/title must be printed within a few words of the name|Copy the title exactly/)
+ assert.equal(result.person,'Dana Ruiz');assert.equal(result.title,'Office Manager')
+ let again=0
+ const none=await researchBuyer!(seed,{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+  search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:()=>{},
+  ask:async()=>{again++;return {action:'finish',record:{...record,title:'Chief Catering Officer',email:null,email_source_url:null,status:'not_publicly_found'}}}})
+ assert.equal(again,2,'only once: the second identical answer ends it');assert.equal(none.person,null)
+})
