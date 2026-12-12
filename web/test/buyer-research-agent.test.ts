@@ -226,6 +226,7 @@ test('an organisation the research places outside the area the seller serves is 
  assert.ok(emitted.every(l=>l.proof!=='confirmed'),'nothing saveable was published')
  assert.match(prompt,/outside_area/);assert.match(prompt,/Oakville, Ontario, Canada/)
  assert.match(prompt,/another region, province, state or country/i)
+ assert.match(prompt,/same country is not enough/i);assert.match(prompt,/whole country, anywhere in that country is inside/i);assert.match(prompt,/not a place at all[^.]*nothing is outside/i)
 })
 // A person verified on the company's own page with no published email often has a public LinkedIn profile the agent never
 // searched for. Before giving up, one search for that exact person at that exact company is made, and only a result that names
