@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { businessSections, profilePayload, type BrainMemory, type BrainProfile, type BrainSection, type Source } from '@/lib/business-brain'
 import type { Icp } from '@/lib/scan/icp'
+import { siteReadAddress, siteReadFill } from '@/lib/business-site-read'
 import MemoryPanel from '../settings/memory-panel'
 import CompetitorsPanel from '../settings/competitors-panel'
 
@@ -26,6 +27,22 @@ function ProfileEditor({ profile, onSaved }: { profile: BrainProfile | null; onS
   const b: Icp = profile?.buyer ?? { summary: '', who: [], industries: [], sizes: [], where: [], signals: [], exclude: [] }
   const [f, setF] = useState({ business_name: profile?.business_name ?? '', sells: profile?.sells ?? '', website: profile?.website ?? '', summary: b.summary, who: b.who.join('\n'), industries: b.industries.join('\n'), sizes: b.sizes.join('\n'), where: b.where.join('\n'), signals: b.signals.join('\n'), exclude: b.exclude.join('\n') })
   const [msg, setMsg] = useState(''); const [busy, setBusy] = useState(false); const [ok, setOk] = useState(false)
+  const [reading, setReading] = useState(false); const [readMsg, setReadMsg] = useState(''); const [readOk, setReadOk] = useState(false)
+  // Read from my website: fills this form from the site in the Website field. Nothing is saved until Save is pressed.
+  async function readSite() {
+    setReadMsg(''); setMsg('')
+    const address = siteReadAddress(f.website)
+    if ('error' in address) { setReadOk(false); setReadMsg(address.error); return }
+    setReading(true)
+    const r = await fetch('/api/scan/icp-from-url', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: address.url }) }).catch(() => null)
+    const j = await r?.json().catch(() => null)
+    setReading(false)
+    // filled into the form as it is now, so anything typed while the site was being read is kept where the site says nothing
+    const status = r?.status ?? 0
+    setF(now => siteReadFill(now, status, j).form)
+    const done = siteReadFill(f, status, j)
+    setReadOk(done.ok); setReadMsg(done.message)
+  }
   const input = 'w-full border border-black/15 rounded-lg px-3 py-2 text-sm bg-white'
   async function save() {
     setMsg('')
@@ -49,10 +66,16 @@ function ProfileEditor({ profile, onSaved }: { profile: BrainProfile | null; onS
     </label>)
   return (
     <div className="mt-3 border-t border-black/10 pt-3" data-testid="profile-editor">
-      {row('business_name', 'Company')}{row('sells', 'What you sell')}{row('website', 'Website (https://...)')}{row('summary', 'Who you sell to')}
+      {row('business_name', 'Company')}{row('website', 'Website (https://...)')}
+      <div className="mb-3">
+        <button type="button" className="btn-ghost btn-sm" disabled={reading || busy} onClick={() => void readSite()} data-testid="read-site">{reading ? 'Reading your site...' : 'Read from my website'}</button>
+        <span className="text-xs text-[#555] ml-2">Fills the fields below from your site. You can change anything before you save.</span>
+        {readMsg && <p className="text-sm mt-2" role={readOk ? 'status' : 'alert'} data-testid="read-site-result">{readMsg}</p>}
+      </div>
+      {row('sells', 'What you sell')}{row('summary', 'Who you sell to')}
       {row('who', 'Buyer roles', true)}{row('industries', 'Industries', true)}{row('sizes', 'Company sizes', true)}{row('where', 'Where', true)}
       {row('signals', 'Buying signals', true)}{row('exclude', 'Not a fit', true)}
-      <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={() => void save()}>{busy ? 'Saving...' : 'Save'}</button>
+      <button type="button" className="btn-primary btn-sm" disabled={busy || reading} onClick={() => void save()}>{busy ? 'Saving...' : 'Save'}</button>
       {msg && <p className="text-sm mt-2" role={ok ? 'status' : 'alert'}>{msg}</p>}
     </div>)
 }
