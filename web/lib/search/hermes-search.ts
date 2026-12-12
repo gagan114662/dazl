@@ -12,6 +12,7 @@ import {expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
 import {fetchPageDetailed} from '../scan/fetch-page.ts'
 import {researchBuyer} from './buyer-research-agent.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
+import {readThroughPublicReader} from './public-reader.ts'
 import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
 import type {SearchMarket} from '../scan/search-market.ts'
@@ -162,7 +163,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       try{
         requestLeads.push(...await findRequestPosts({offer:input.offer??null,brief:input.query,location:plan.location,queries:plan.request_queries,venues},{
           search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
-          read:async url=>{await pulse();return read(url)},
+          // A board that answers a server with a browser challenge is read through the keyless public reader instead.
+          read:async url=>{await pulse();return await read(url).catch(()=>null)??await readThroughPublicReader(url)},
           ask:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_requests'),
           publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:deps.signal,
           note:event=>console.info(JSON.stringify({type:'buyer_request_board',job_id:deps.jobId,...event}))
