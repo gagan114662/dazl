@@ -72,3 +72,19 @@ test('an address on another business domain counts when the company\'s own page 
  ]
  for(const [why,c,t] of refused)assert.equal(verifyContact(lead,c,seen(page(t))).email,null,why)
 })
+
+// A team page puts a biography between a person's name and their address. Inside that person's own block the address is theirs
+// when it is the first address after the name and spells their name.
+test('a verified person\'s address after their biography counts; another card\'s address, a far one, or one that does not spell the name does not',()=>{
+ const sentence='She has advised Oakville employers on hiring and workplace policy for many years. '
+ const card=(bio:string,address:string)=>'Harbour HR. Samina Sial, Owner. '+bio+'TEL (289) 555-0100 MAIL '+address+' View profile. Dana Ruiz, Office Manager. MAIL dana@harbourhr.example'
+ const got=verifyContact(lead,candidate({email:'samina@harbourhr.example'}),seen(page(card(sentence.repeat(4),'samina@harbourhr.example'))))
+ assert.equal(got.person,'Samina Sial');assert.equal(got.title,'Owner');assert.equal(got.email,'samina@harbourhr.example')
+ const refused:Array<[string,Enriched,string]>=[
+  ['the next card\'s address',candidate({email:'dana@harbourhr.example'}),card(sentence.repeat(4),'samina@harbourhr.example')],
+  ['an address that does not spell her name',candidate({email:'office7@harbourhr.example'}),card(sentence.repeat(4),'office7@harbourhr.example')],
+  ['further than a card is long',candidate({email:'samina@harbourhr.example'}),card(sentence.repeat(20),'samina@harbourhr.example')],
+  ['another address stands in between',candidate({email:'samina@harbourhr.example'}),card(sentence.repeat(3)+'Assistant: alex@harbourhr.example. ','samina@harbourhr.example')],
+ ]
+ for(const [why,c,t] of refused)assert.equal(verifyContact(lead,c,seen(page(t))).email,null,why)
+})

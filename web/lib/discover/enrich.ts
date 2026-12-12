@@ -179,6 +179,19 @@ function* aroundName(text: string, name: string, radius: number) {
   }
 }
 
+// A profile card puts a biography between a person's name and their address. Within one person's block the address is theirs
+// when it is the first address after the name (or the last one before it), no further than a card is long, and its local part
+// spells their name. Another address in between means another person's card began; far away is another part of the page.
+const PERSON_BLOCK = 1200
+function addressInPersonBlock(text: string, name: string, email: string): boolean {
+  if (!nameBound(email.split('@')[0], name)) return false
+  const addressPattern = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g
+  for (const { before, after } of aroundName(text, name, PERSON_BLOCK)) {
+    if (after.toLowerCase().match(addressPattern)?.[0] === email) return true
+    if (before.toLowerCase().match(addressPattern)?.at(-1) === email) return true
+  }
+  return false
+}
 // Mailboxes anyone can open: an address there says nothing about where a person works.
 const CONSUMER_MAIL = /^(?:gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton|protonmail|pm|gmx|mail|zoho|yandex|rogers|bell|sympatico|shaw|telus|cogeco|comcast|verizon|att|btinternet)\.(?:[a-z]{2,}|co\.[a-z]{2})$/
 function addressBesideName(text: string, name: string, email: string): boolean {
@@ -400,7 +413,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const source = seen.get(contact.email_source_url!)?.text
     const structuredEmail=schemaPeople(contact.email_source_url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&schemaEmployer(record.employer,contact.email_source_url))
     if ((addressDomain === domain || !CONSUMER_MAIL.test(addressDomain ?? '')) && !isGenericInbox(mailbox) && !/^(?:support|billing|careers|hr|noreply|webmaster|helpdesk|patients?|manager|owner|doctor|dentist)$/.test(mailbox) &&
-      ((source && addressBesideName(source, buyer, email)) || structuredEmail)) return { ...contact, email }
+      ((source && (addressBesideName(source, buyer, email) || (addressDomain === domain && addressInPersonBlock(source, buyer, email)))) || structuredEmail)) return { ...contact, email }
   }
   return { ...contact, email: null, email_source_url: null }
 }
