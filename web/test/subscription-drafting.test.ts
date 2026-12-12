@@ -1,0 +1,99 @@
+// When the operator's subscription link is configured, message drafting and follow-ups are written through it and never through a
+// direct Anthropic API call: no API key leaves the box, nothing falls back to a paid call when the link is down, and the
+// account's spend limits still apply. Without the link the direct path is unchanged (test/llm-usage.test.ts).
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import Database from 'better-sqlite3'
+import { migrateKeys, saveKey } from '../lib/llm/key-store.ts'
+import { migrateScan } from '../lib/scan/store.ts'
+import { migrateConnectors } from '../lib/connectors/store.ts'
+import { migratePlans } from '../lib/plans.ts'
+import { migrateOutreach } from '../lib/outreach/store.ts'
+import { saveSettings, createDraft } from '../lib/outreach/service.ts'
+import { polishDraft, llmFollowupText } from '../lib/outreach/draft-llm.ts'
+import { migrateMemory, saveMemory } from '../lib/memory.ts'
+import { subscriptionLink, subscriptionProvider } from '../lib/llm/subscription-provider.ts'
+import { SpendRefused } from '../lib/llm/spend-guard.ts'
+
+const master = randomBytes(32)
+const KEY = 'sk-ant-' + 'k'.repeat(90) + 'AAAA'
+const LINK = 'http://127.0.0.1:48911/api/hermes/analyze'
+const CONTRACT = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, subscription_auth: true }
+const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status })
+function setup(withKey: boolean) {
+  const db = new Database(':memory:')
+  migrateScan(db); migrateKeys(db); migratePlans(db); migrateConnectors(db); migrateOutreach(db); migrateMemory(db)
+  if (withKey) saveKey(db, 'A', 'anthropic', KEY, master)
+  saveSettings(db, 'A', { sender_name: 'G', postal_address: '1 King St W, Toronto ON, Canada', booking_url: null })
+  saveMemory(db, 'A', { positioning: 'software that ramps new sales hires' })
+  db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES ('j1', 'A', 'b', 'i', 'l', 'running')").run()
+  db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence) VALUES ('l1', 'j1', 'Pat', 'Acme', 'pat@acme.com', 'hiring AEs', 'https://n.com/a', 'quote', 80)").run()
+  db.prepare("UPDATE leads SET human_confirmed_at=1800000000, human_confirmed_from='test_review'").run()
+  db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'j1'").run()
+  return db
+}
+interface Call { url: string; headers: Record<string, string>; body: Record<string, unknown> | null }
+function link(reply: string, opts: { health?: unknown; status?: number } = {}) {
+  const calls: Call[] = []
+  const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    calls.push({ url, headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v])), body: init?.body ? JSON.parse(String(init.body)) : null })
+    if (url.endsWith('/health')) return json(opts.health ?? CONTRACT)
+    if (opts.status) return json({ error: 'completion_unavailable' }, opts.status)
+    return json({ response: reply, model: 'claude-sonnet-4-6', usage: { input_tokens: 120, output_tokens: 60 }, stop_reason: 'end_turn' })
+  }) as unknown as typeof fetch
+  return { calls, fetchImpl }
+}
+const withLink = async <T>(fn: () => Promise<T>): Promise<T> => {
+  const names = ['HERMES_GATEWAY_URL', 'DAZL_HERMES_GATEWAY_TOKEN', 'DAZL_HERMES_SEARCH', 'DAZL_TRIAL_ANTHROPIC_KEY'] as const
+  const before = names.map(n => process.env[n])
+  Object.assign(process.env, { HERMES_GATEWAY_URL: LINK, DAZL_HERMES_GATEWAY_TOKEN: 'link-token', DAZL_HERMES_SEARCH: '1', DAZL_TRIAL_ANTHROPIC_KEY: KEY })
+  try { return await fn() } finally { names.forEach((n, i) => { if (before[i] === undefined) delete process.env[n]; else process.env[n] = before[i] }) }
+}
+const DRAFT = 'Subject: Saw the hiring\n\nHi Pat,\n\nSaw the AE hiring reported. We help teams ramp new hires. Worth a short call?\n\nThanks,'
+const noKeyLeft = (calls: Call[]) => { for (const c of calls) { assert.ok(!c.url.includes('api.anthropic.com'), 'no direct Anthropic call: ' + c.url); assert.equal(c.headers['x-api-key'], undefined); assert.ok(!JSON.stringify(c).includes(KEY), 'no API key leaves the box') } }
+
+test('the link is in use only when its address, its token and the subscription switch are all set', () => {
+  assert.equal(subscriptionLink({}), null)
+  assert.equal(subscriptionLink({ HERMES_GATEWAY_URL: LINK, DAZL_HERMES_GATEWAY_TOKEN: 't' }), null)
+  assert.equal(subscriptionLink({ HERMES_GATEWAY_URL: LINK, DAZL_HERMES_SEARCH: '1' }), null)
+  assert.deepEqual(subscriptionLink({ HERMES_GATEWAY_URL: LINK, DAZL_HERMES_GATEWAY_TOKEN: 't', DAZL_HERMES_SEARCH: '1' }), { url: LINK, token: 't' })
+})
+for (const withKey of [false, true]) test(`a draft is written through the subscription link (${withKey ? 'the account has its own key saved' : 'no key saved'})`, () => withLink(async () => {
+  const db = setup(withKey), { calls, fetchImpl } = link(DRAFT)
+  const id = createDraft(db, 'A', 'l1', 'Dazl')
+  const r = await polishDraft(db, 'A', id, 'Dazl', { master, fetchImpl })
+  assert.equal(r.rewritten, true, JSON.stringify(r))
+  noKeyLeft(calls)
+  const post = calls.filter(c => c.url === LINK)
+  assert.equal(post.length, 1, 'one completion, no retry')
+  assert.equal(post[0].headers.authorization, 'Bearer link-token')
+  assert.deepEqual(Object.keys(post[0].body!).sort(), ['max_tokens', 'model', 'prompt'])
+  assert.equal(post[0].body!.model, 'claude-sonnet-4-6'); assert.equal(post[0].body!.max_tokens, 600)
+  assert.equal((db.prepare('SELECT subject FROM outreach_messages WHERE id = ?').get(id) as { subject: string }).subject, 'Saw the hiring')
+  const row = db.prepare('SELECT vendor, model, outcome, purpose, input_tokens, output_tokens FROM outreach_llm_usage').get()
+  assert.deepEqual({ ...(row as object) }, { vendor: 'anthropic', model: 'claude-sonnet-4-6', outcome: 'rewritten', purpose: 'polish_platform', input_tokens: 120, output_tokens: 60 })
+}))
+test('a follow-up is written through the subscription link, for an account with no key of its own', () => withLink(async () => {
+  const db = setup(false), body = 'Hi Pat, just checking in on the AE hiring note. Would a short call next week make sense? https://cal.com/g/15'
+  const { calls, fetchImpl } = link(body)
+  const t = await llmFollowupText(db, 'A', 0, { company: 'Acme', name: 'Pat', signal: 'hiring AEs', source_url: 'https://n.com/a' }, 'Dazl', 'https://cal.com/g/15', { master, fetchImpl })
+  assert.equal(t, body); noKeyLeft(calls)
+  assert.equal(calls.filter(c => c.url === LINK)[0].body!.max_tokens, 400)
+}))
+test('when the link is down or refuses, the template stays and nothing falls back to a paid call', () => withLink(async () => {
+  for (const opts of [{ status: 502 }, { status: 429 }, { health: { ...CONTRACT, subscription_auth: false } }, { health: { ...CONTRACT, tool_calls: true } }, { health: { ...CONTRACT, model: 'claude-opus-4' } }]) {
+    const db = setup(true), { calls, fetchImpl } = link(DRAFT, opts)
+    const id = createDraft(db, 'A', 'l1', 'Dazl')
+    assert.deepEqual(await polishDraft(db, 'A', id, 'Dazl', { master, fetchImpl }), { rewritten: false, reason: 'error' }, JSON.stringify(opts))
+    noKeyLeft(calls)
+    if (opts.health) assert.equal(calls.filter(c => c.url === LINK).length, 0, 'an unbounded or non-subscription link is never sent a prompt')
+  }
+}))
+test('a prompt or answer size the link does not accept is refused before anything is sent', () => withLink(async () => {
+  const { calls, fetchImpl } = link(DRAFT)
+  await assert.rejects(subscriptionProvider.completeDetailed!('', 'x'.repeat(32001), fetchImpl, 600), SpendRefused)
+  await assert.rejects(subscriptionProvider.completeDetailed!('', 'short', fetchImpl, 4097), SpendRefused)
+  assert.equal(calls.length, 0)
+}))
