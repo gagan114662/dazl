@@ -7,6 +7,7 @@ import { ownerGuarded, spendRefused } from '../llm/owner-guard.ts'
 import { defaultVendor, getKey } from '../llm/key-store.ts'
 import type { Vendor } from '../llm/vendors.ts'
 import { providers, type Provider, type DetailedCompletion } from '../llm/provider.ts'
+import { subscriptionLink, subscriptionProvider } from '../llm/subscription-provider.ts'
 import { operatorKey } from '../scan/trial.ts'
 import { credentialStore, setModelKeyOwner, withModelKeyOwner } from '../ops/model-credential.ts'
 import { getMasterKey } from '../secrets.ts'
@@ -62,6 +63,12 @@ function recordRefusal(db: Database.Database, tenantId: string, messageId: strin
 }
 
 function pickProvider(db: Database.Database, tenantId: string, deps: LlmDeps, allowPlatform = false): { provider: Provider; key: string; vendor: Vendor; purpose: PolishPurpose } | null {
+  // The operator's subscription link, when configured, writes every draft and follow-up (lib/llm/subscription-provider.ts): no API
+  // key is read or sent, for an account with a saved key as much as for one without. Test doubles (deps.providers) are left alone.
+  if (!deps.providers && subscriptionLink()) {
+    setModelKeyOwner('platform')
+    return { provider: ownerGuarded(db, tenantId, subscriptionProvider), key: '', vendor: 'anthropic', purpose: 'polish_platform' }
+  }
   let vendor: ReturnType<typeof defaultVendor> = null
   try { vendor = defaultVendor(db, tenantId) } catch { return null } // key table may predate this deploy
   let key = vendor ? getKey(db, tenantId, vendor, deps.master ?? getMasterKey()) : null
