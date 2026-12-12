@@ -42,6 +42,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest }
     const readback = await fetch('/api/settings/profile', { cache: 'no-store' })
     const saved = readback.ok ? await readback.json().catch(() => null) : null
     if (saved?.sells !== sells) throw new Error('Could not confirm your saved business profile. Refresh and try again.')
+    window.dispatchEvent(new Event('profile-updated'))
     setSavedMessage('Saved to your business profile.')
     return sells
   }

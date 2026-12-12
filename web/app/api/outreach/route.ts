@@ -53,10 +53,10 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null)
   if (typeof body?.lead_id !== 'string' || !/^[a-f0-9]{24}$/.test(body.lead_id)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
   try {
-    let businessName = user.business_name.trim()
+    const db = await getDb()
+    let businessName = (await readBusinessName(db, user.tenantId)).trim()
     if (!businessName) {
-      const db = await getDb()
-      businessName = (await readBusinessName(db, user.tenantId)).trim()
+      businessName = user.business_name.trim()
       // A personal workspace can introduce the solo seller by name. A team
       // member's account name cannot stand in for the workspace's identity.
       if (!businessName && user.actorId === user.tenantId) {

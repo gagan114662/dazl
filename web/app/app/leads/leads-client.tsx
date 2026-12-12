@@ -1,7 +1,6 @@
 'use client'
 import { liveProgressLine, type LiveProgress } from '@/lib/scan/live-progress'
-import { discoverContact, discoverCountParts, isDiscoverLead, type DiscoverCounts } from '@/lib/discover/card'
-import { CompanyFirstResultSummary } from '../company-first-result-summary'
+import { discoverContact, isDiscoverLead, type DiscoverCounts } from '@/lib/discover/card'
 import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
 import type { CompanyFirstResultCounts } from '@/lib/scan/company-first-results'
@@ -154,13 +153,7 @@ function parseSignals(v: string | null): string[] {
   try { const p = JSON.parse(v); return Array.isArray(p) ? p.filter(x => typeof x === 'string') : [] } catch { return [] }
 }
 
-const REASON: Record<string, string> = {
-  excerpt_not_on_page: 'quote not on the page', no_excerpt: 'no usable quote', entity_mismatch: 'company not named in the quote', no_company: 'no company name',
-  stale: 'older than 12 months', date_conflict: 'page shows an older date', future_date: 'date in the future', bad_date: 'unreadable date', low_confidence: 'low confidence',
-  contradicted: 'page contradicts the claim', claim_unclear: 'page does not clearly support the claim', page_unreachable: 'page could not be loaded', page_not_found: 'page no longer exists',
-  source_cap: 'over the 3-per-page cap',
-  url_refused: 'unsafe or unsupported address', duplicate: 'duplicate company',
-}
+
 const REVIEW: Record<string, string> = { condition_contradicted: 'The evidence appears to contradict a condition in your request. Read the source, and accept the lead if it does fit', public_sector_non_buyer: 'Not a fit for this offer. The organization is a public-sector body', posting_not_specific: 'The source is a report, search or listing page, not one job posting, so it proves no opening and no posting date', job_role_mismatch: 'The posting is for a different role than the one you asked for', research_unverified: 'The event is quoted on the source page, but its day or a named decision-maker is not proven there - read the source before you use it', legacy_currentness_review: 'Legacy research reviewed by you for drafting, not verified current need or consent', event_timing_unconfirmed: 'The quote was found, but its event timing and current need are unconfirmed', event_date_bad_date: 'The claimed event date is invalid - review the source', event_date_stale: 'The claimed event date is outside the freshness window - check the date on the source before you use it', event_date_future_date: 'The claimed event date is in the future - current need unconfirmed',  source_review_required: 'Review the source. We haven’t confirmed what happened, when it happened, whether the company is looking to buy, or whether you have permission to contact them', self_description: 'Text its owner wrote about their own project. This evidence does not establish fit, date or need',  counterparty_signal: 'Names this company as someone else\'s customer - not evidence of its own buying intent', job_closed: 'Source says applications are closed - historical hiring evidence, not an active opening', quote_unconfirmed: 'The saved quote could not be confirmed on the source', location_unconfirmed: 'The source page does not name the place you asked for, so it cannot be tied to a company there - not verified', location_mismatch: 'The source page names a different place than you asked for - possibly a same-name business elsewhere. Not verified', login_required: 'Source requires sign-in - evidence unknown', blocked_by_site: 'The site blocked our check', needs_javascript: 'The page needs JavaScript to show its content', outside_window: 'The event date is older than the time window you asked for - not a current lead', no_event_evidence: 'The request asks for a funding or other event as well as hiring, and the saved quote shows only hiring (a job ad alone does not show that) - check the source for the event before you use it', no_sales_hiring_evidence: 'The request asks for a hiring posting, and no dated posting for the requested role was found on a public job board tied to this company - the other evidence alone is not enough', sales_hiring_check_failed: 'The sales-hiring check could not run, so the lead is not verified. Run the scan again', outside_window_undated: 'No event date was found, so it cannot be placed inside the time window you asked for - research only', trial_budget_reached: 'Found before this free scan reached its spending limit - some checks did not run, so it is not verified', first_party_signal: 'From your own site or form (signed, consent recorded) - an account-level visit does not identify a person; buying need and outreach consent are not verified' }
 // Own keys only: a stored reason such as 'constructor' or 'toString' is an unknown reason, never an Object.prototype member rendered as text.
 function reviewLabel(reason: string | null | undefined, sourceKind?: string | null): string | undefined {
@@ -1066,16 +1059,7 @@ export default function LeadsClient() {
           {providerIssues.map((i, k) => <p key={`${i.connector}:${i.status}:${k}`}>{providerIssueText(i)}</p>)}
         </div>
       )}
-      {currentView?.counts && status === 'done' && <CompanyFirstResultSummary counts={currentView.counts} />}
-      {quality && currentView && !currentView.marked && status === 'done' && (
-        <p className="text-xs text-[var(--ink-2)] mb-3 flex flex-wrap items-center gap-1.5" data-testid="scan-quality">
-          {/* #1238: a new-engine search is counted from its leads as they are now, each by its one state (lib/discover/card.ts), the same numbers as Home and Campaigns */}
-          {currentView.discover
-            ? <><span className="tag">{currentView.discover.found} found</span>{discoverCountParts(currentView.discover).map(part => <span key={part} className="tag" data-testid="discover-count">{part}</span>)}</>
-            : countLine && <>{countLine.tags.map(t => <span key={t} className="tag" data-testid="scan-count">{t}</span>)}{!countLine.current && currentSplit?.jobId === jobId && <span className="text-[var(--ink-3)]" data-testid="scan-count-recorded">as recorded when the scan finished</span>}</>}{currentView.discover && <span className="tag">{quality.dropped ?? 0} dropped</span>}
-          {Object.keys(quality.drop_reasons).length > 0 && <InfoTip label="Why leads were dropped">Dropped: {Object.entries(quality.drop_reasons).map(([k, n]) => `${n} ${REASON[k] ?? k}`).join(', ')}.</InfoTip>}
-        </p>
-      )}
+      {currentView && status === 'done' && <p className="text-sm font-semibold mb-3" data-testid="lead-total">{leads.length} {leads.length === 1 ? 'lead' : 'leads'}</p>}
       {process.env.NEXT_PUBLIC_DAZL_STAGING === '1' && <VerificationFixture />}
       {!jobId && pastJobs && pastJobs.length > 0 && (
         <section className="mb-6" aria-labelledby="your-plays">

@@ -55,8 +55,9 @@ export default function Journey() {
     const readSettings = () => void get('/api/outreach/settings').then(o => { setCapped(capNotice(o)); setGmailDown(gmailReconnectNotice(o?.gmail?.status)) })
     readSettings()
     window.addEventListener('focus', readSettings)
+    window.addEventListener('profile-updated', loadProfile)
     void get('/api/watch').then(w => setWatches(Array.isArray(w?.watches) ? w.watches : null))
-    return () => window.removeEventListener('focus', readSettings)
+    return () => { window.removeEventListener('focus', readSettings); window.removeEventListener('profile-updated', loadProfile) }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // #1579: the plays are part of choosing the run shown (a repeating play shows its own last run, as on Plays), so nothing is chosen

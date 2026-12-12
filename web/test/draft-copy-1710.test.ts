@@ -29,7 +29,7 @@ test('it is a short personal note: first name, the signal in words, the offer as
   assert.doesNotMatch(d.body, /"/, 'the source sentence is not quoted word for word in quotation marks')
   assert.match(d.body, /we offer a B2B sales-automation SaaS/, 'the profile line becomes a sentence, not a paste')
   assert.match(d.body, /Open to a quick chat\?/, 'one short ask')
-  assert.ok(d.body.trimEnd().endsWith('Thanks,'), 'signs off like the template contract (the footer adds the sender name)')
+  assert.ok(d.body.trimEnd().endsWith('Thanks,\nNorthstar Bookkeeping'), 'signs with the customer business name')
   assert.match(d.subject, /MadeThis/)
   const words = d.body.split(/\s+/).filter(Boolean).length
   assert.ok(words <= 120, `body is ${words} words, over the 120 cap`)

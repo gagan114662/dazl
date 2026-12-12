@@ -1,0 +1,28 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+
+const read=(p:string)=>fs.readFileSync(new URL('../'+p, import.meta.url),'utf8')
+
+test('What you sell saves canonically and refreshes What dazl understands',()=>{
+ const start=read('app/app/leads/app-search-start.tsx'), journey=read('app/app/journey.tsx')
+ assert.match(start,/POST[\s\S]*\/api\/settings\/profile/)
+ assert.match(start,/profile-updated/)
+ assert.match(journey,/addEventListener\('profile-updated',\s*loadProfile\)/)
+})
+
+test('draft identity is canonical business profile and shared inboxes stay blocked',()=>{
+ const route=read('app/api/outreach/route.ts'), draft=read('lib/outreach/draft-copy.ts')
+ assert.match(route,/readBusinessName\(db, user\.tenantId\)/)
+ assert.ok(route.indexOf('readBusinessName(db, user.tenantId)') < route.indexOf('user.business_name'))
+ assert.match(draft,/Thanks,\\n\$\{name\}/)
+ assert.match(route,/only a shared inbox such as info@ or sales@/)
+ assert.doesNotMatch(route,/Dazl QA Test 123 Test St/)
+})
+
+test('lead results and usage each show one authoritative count',()=>{
+ const leads=read('app/app/leads/leads-client.tsx'), plan=read('app/app/settings/plan-panel.tsx')
+ assert.match(leads,/data-testid="lead-total"/)
+ assert.doesNotMatch(leads,/data-testid="scan-quality"/)
+ assert.doesNotMatch(plan,/data-testid="finished-searches"/)
+})
