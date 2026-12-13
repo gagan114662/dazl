@@ -179,7 +179,7 @@ jobs:
       - name: Replacement-host restore drill (off-host copy, secrets/config, sign-in/decrypt/scan/read)
         if: env.FULL_CI == 'true' && (success() || failure())
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q age
+          bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" -q age
           npm run test:smoke:replacement
       - uses: actions/upload-artifact@v4
         if: env.FULL_CI == 'true' && (success())
