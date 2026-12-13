@@ -141,7 +141,7 @@ test('every search first asks where these buyers post, then reads those places a
  }finally{globalThis.fetch=real}
 })
 test('company research does not wait for the request boards: a slow board never delays the first company lead',async()=>{
- const real=globalThis.fetch;const searched:string[]=[];const kinds:string[]=[];const saved:string[]=[];let venuePrompt=''
+ const real=globalThis.fetch;const searched:string[]=[];const kinds:string[]=[];const saved:string[]=[]
  const tender='https://tenders.fixture.test/open/oakville',quote='The school board invites quotations for daily bread and pastry supply to its cafeterias for the 2027 school year.'
  const doc={url:'https://buyer0.fixture.test/team',title:'Buyer 0 Offices',snippet:'Buyer 0 Offices operates an Oakville office for forty staff.'}
  globalThis.fetch=async(input,init)=>{
@@ -149,7 +149,7 @@ test('company research does not wait for the request boards: a slow board never 
   const b=JSON.parse(String(init?.body))
   if(u.hostname==='search.fixture.test'){for(const q of b.queries as string[])searched.push(q.includes('tenders')?'board':'company');return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,q.includes('tenders')?[]:[doc]])))}
   kinds.push(b.response_kind)
-  if(b.response_kind==='buyer_venues'){venuePrompt=b.prompt;return Response.json({text:JSON.stringify({venues:[{name:'Tenders',domain:'tenders.fixture.test',kind:'tender portal',search_query:'tenders.fixture.test bread supply Oakville',listing_url:tender}]})})}
+  if(b.response_kind==='buyer_venues'){return Response.json({text:JSON.stringify({venues:[{name:'Tenders',domain:'tenders.fixture.test',kind:'tender portal',search_query:'tenders.fixture.test bread supply Oakville',listing_url:tender}]})})}
   if(b.response_kind==='buyer_company_plan')return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville'],buyer_kind:'organisations',request_queries:[]})})
   if(b.response_kind==='buyer_requests')return Response.json({text:JSON.stringify({posts:b.prompt.includes(quote)?[{poster:null,quote,post_url:null,date_printed:null,role:'person_requesting',reply_contact:null}]:[]})})
   if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:p.title+' operates an Oakville office for forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}

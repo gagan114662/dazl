@@ -15,7 +15,7 @@ function run(company: string, pageText: string, fit: Record<string, unknown> | '
   const record = { company, domain: null, person: null, title: null, person_source_url: null, email: null, email_source_url: null, evidence_url: url, evidence_quote: said, signal: said, why: said, competitive_relation: 'end_buyer', status: 'not_publicly_found' }
   return researchBuyer(seedFor(company, said), { location, offer: 'Wholesale bread and pastries', roles: ['Office Manager'] }, {
     search: async () => [], mx: async () => true, read: async u => u === url ? { url, title: company, page_age: null, text: pageText } : null,
-    publish: l => { log.push('publish') }, withdraw: () => { log.push('withdraw') },
+    publish: () => { log.push('publish') }, withdraw: () => { log.push('withdraw') },
     ask: async () => { turns++; return { action: 'finish', record } },
     ...(fit === null ? {} : { fitCheck: async (p: string) => { fitPrompt = p; if (fit === 'throw') throw new Error('spend_refused:scan_spend_cap'); if (fit === 'unreadable') throw new Error('model_response_invalid'); if (fit === 'rejected') { const e = new Error('buyer_completion_unavailable'); e.name = 'CompletionRejected'; throw e } return { action: 'finish', record: { ...none, ...fit } } } }),
   }).then(lead => ({ lead, turns, fitPrompt }))

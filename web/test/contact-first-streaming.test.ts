@@ -75,7 +75,7 @@ test('empty sources finish even when they drain during a slow ownership heartbea
  const real=globalThis.fetch;let pulses=0
  globalThis.fetch=async(input,init)=>{
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
-  const body=JSON.parse(String(init?.body))
+  JSON.parse(String(init?.body))
   if(u.hostname==='search.fixture.test')return Response.json({})
   return Response.json({text:JSON.stringify({seller_category:'bread supplier',buyer_types:['offices','schools'],buyer_contacts:['Manager'],location:'Oakville',search_queries:['office teams Oakville','schools Oakville']})})
  }

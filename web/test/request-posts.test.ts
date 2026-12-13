@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type {CheckedLead} from '../lib/discover/check.ts'
 import {isShown} from '../lib/discover/check.ts'
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- private module internals reached by name in a test
+type Internal = (...args: any[]) => any
 const mod=await import('../lib/search/request-posts.ts').catch(()=>null)
 const today=new Date('2026-12-11T12:00:00Z')
 const board='https://board.example/jobs/housekeepers/oakville'
@@ -98,8 +100,8 @@ test('a board that fails or a model answer that is unreadable costs that page on
 test('a saved request keeps how to reply beside the lead, and the lead row reads it back; other leads have none',async()=>{
  const Database=(await import('better-sqlite3')).default
  const {migrateAllSqlite}=await import('../lib/db/sqlite-migrations.ts')
- const runner=await import('../lib/scan/runner.ts') as unknown as Record<string,Function>
- const {discoverRequestReply}=await import('../lib/discover/card.ts') as unknown as Record<string,Function>
+ const runner=await import('../lib/scan/runner.ts') as unknown as Record<string, Internal>
+ const {discoverRequestReply}=await import('../lib/discover/card.ts') as unknown as Record<string, Internal>
  assert.equal(typeof discoverRequestReply,'function')
  const db=new Database(':memory:');migrateAllSqlite(db)
  db.prepare("INSERT INTO scan_jobs(id,user_id,business_name,industry,location,status,attempts,query) VALUES('job-a','owner-a','Buyer search','homes','Oakville','running',1,'house cleaner Oakville')").run()
@@ -214,13 +216,13 @@ test('a request for an occasion that has already passed is dropped; one still ah
  assert.equal(mod!.acceptRequestPosts(p,{posts:[post(q2,'January 5')]},today).length,1,'a day the page does not print decides nothing')
 })
 test('the card always says when the request was posted, or plainly that the post shows no date',async()=>{
- const {discoverRequestReply}=await import('../lib/discover/card.ts') as unknown as Record<string,Function>
+ const {discoverRequestReply}=await import('../lib/discover/card.ts') as unknown as Record<string, Internal>
  const rows=[{connector:'discover',kind:'request_reply',value:'Reply through the post on board.example.',source_url:board}]
  assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,event_date:'2026-12-03',enrichments:rows}).posted,'Posted 2026-12-03')
  assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,event_date:null,enrichments:rows}).posted,'Posting date not shown on the post')
 })
 test('a request card leads with the person\'s own words, sorts ahead of companies with no contact, and never says an email is missing',async()=>{
- const card=await import('../lib/discover/card.ts') as unknown as Record<string,Function>
+ const card=await import('../lib/discover/card.ts') as unknown as Record<string, Internal>
  const lead=mod!.requestLead(mod!.acceptRequestPosts(page,{posts:[family]},today)[0])
  assert.match(lead.why,/“We are a family of four looking for someone to clean our house every two weeks\.”/)
  const rows=[{connector:'discover',kind:'request_reply',value:lead.request_reply,source_url:board}]

@@ -8,7 +8,6 @@ import { isGenericInbox } from '../outreach/generic-inbox.ts'
 
 const bare = (h: string) => h.toLowerCase().replace(/^www\./, '')
 const hostOf = (url: string): string | null => { try { return bare(new URL(url).hostname) } catch { return null } }
-const NAME = /(?:^|[^\p{L}])((?:\p{Lu}[\p{L}'’-]+\s+){1,2}\p{Lu}[\p{L}'’-]+)(?=[^\p{L}]|$)/gu
 
 export interface LikelyEmail { address: string; format: Format; support: number; learned_from: string }
 

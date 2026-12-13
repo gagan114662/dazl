@@ -89,10 +89,6 @@ function jsonReply(text: unknown): unknown {
   try { return JSON.parse(wrapped?wrapped[1]:formatted) } catch { throw new Error('model_response_invalid') }
 }
 const strings = (v: unknown): string[] => Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && !!s.trim()).map(s => s.trim()) : []
-const publicUrl = (v: unknown): v is string => {
-  if (typeof v !== 'string') return false
-  try { const u = new URL(v); return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password } catch { return false }
-}
 
 class CompletionRejected extends Error {
   readonly status:number
@@ -401,9 +397,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     }
     const startResearch=(lead:CheckedLead)=>{
       const indexed=indexedEvidence.get(lead.evidence_url),found=lead.company
-      let task:Promise<void>
       void live.checking(found)
-      task=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,brief:input.query,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
+      const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,brief:input.query,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
         ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable),
         fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn')},
         read:readOnce,

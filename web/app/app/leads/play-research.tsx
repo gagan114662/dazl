@@ -4,7 +4,8 @@ import type {PlayResearchCard} from '@/lib/scan/play-research'
 const EMPTY={company:'',signal:'',source_url:'',excerpt:'',event_date:'',contact:'',person_name:'',person_role:'',professional_url:'',person_excerpt:''}
 export default function PlayResearch({jobId}:{jobId:string}){
  const [value,setValue]=useState(EMPTY),[cards,setCards]=useState<PlayResearchCard[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false),[loadedFor,setLoadedFor]=useState('')
- useEffect(()=>{let active=true;setCards([]);setLoadedFor('');setError('');setValue(EMPTY)
+ // The parent mounts this with key={jobId}, so a new search starts from fresh state; nothing to reset here.
+ useEffect(()=>{let active=true
  void fetch(`/api/leads/play-research?job_id=${jobId}`).then(async r=>{if(!r.ok)throw Error('Could not read saved research.');return r.json()}).then(j=>{if(active){setCards(j.research);setLoadedFor(jobId)}}).catch(()=>{if(active)setError('Could not read saved research. Reload to try again.')})
  return()=>{active=false}
  },[jobId])
