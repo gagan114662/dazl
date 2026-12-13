@@ -441,3 +441,14 @@ test('a reachable contact whose role no page and no profile printed gets one loo
  const others=await run({title:'Director',person_source_url:news})
  assert.equal(others.title??null,null,'another person\'s role on the same page is not taken')
 })
+
+test('research that cannot say what an organisation mainly does keeps it when the first look at its page already settled it as a buyer',async()=>{
+ const run=(first:string|null,last:string)=>researchBuyer!(seed,{location:'Oakville',offer:'Managed IT',roles:['Office Manager']},{
+  search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:()=>{},initialEvidence:[page],
+  ...(first?{fitCheck:async()=>({action:'finish',record:{competitive_relation:first,located_in:null,area:'not_stated',primary_business_quote:null}})}:{}),
+  ask:async()=>({action:'finish',record:{...record,competitive_relation:last}})})
+ assert.notEqual((await run('end_buyer','unknown')).contact_research?.reason,'buyer_fit_not_established','settled as a buyer on the first look')
+ assert.equal((await run('unknown','unknown')).contact_research?.reason,'buyer_fit_not_established','never settled')
+ assert.equal((await run(null,'unknown')).contact_research?.reason,'buyer_fit_not_established','no first look was had')
+ assert.equal((await run('end_buyer','same_category')).contact_research?.reason,'buyer_fit_not_established','a rival found by the research is still refused')
+})
