@@ -353,7 +353,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    const step=reply as Record<string,unknown>
    if(step.action==='finish'){
     const r=step.record&&typeof step.record==='object'&&!Array.isArray(step.record)?step.record as Record<string,unknown>:{}
-    const text=str(r.reason??r.signal),quote=str(r.reason_quote??r.evidence_quote),cited=seenUrl(pages,r.reason_source_url??r.evidence_url),day=str(r.reason_date??r.signal_date)
+    const text=str(r.signal),quote=str(r.evidence_quote),cited=seenUrl(pages,r.evidence_url),day=str(r.signal_date)
     if(!text||!quote||typeof cited!=='string'||!cited)break
     const same=JSON.stringify(r)===lastFinish;lastFinish=JSON.stringify(r)
     if(same)break

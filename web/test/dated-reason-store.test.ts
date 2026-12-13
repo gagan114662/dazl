@@ -36,9 +36,15 @@ test('an item whose day the page does not establish is kept as the signal with n
   assert.deepEqual([undated.signal, undated.source_url, undated.excerpt, undated.event_date, undated.date_status, undated.event_date_proof], [REASON.text, REASON.source_url, REASON.quote, null, 'undated', null])
   const own = runner.discoveredLead({ ...LEAD, date: day(5), date_source: 'page', date_on_page: true, dated_reason: item }, 1)
   assert.deepEqual([own.source_url, own.event_date, own.date_status, own.event_date_proof], [LEAD.evidence_url, day(5), 'verified', 'page_bound'])
-  // a dated reason is the newer, checked item: it stands in place of the lead's own day
+  // a dated reason that is newer than the day the lead's own proof page proved stands in its place
   const both = runner.discoveredLead({ ...LEAD, date: day(200), date_source: 'page', date_on_page: true, dated_reason: REASON }, 1)
   assert.deepEqual([both.source_url, both.event_date], [REASON.source_url, REASON.date])
+  // ...and one that is older does not: the stored lead keeps the most recent day that is proved, with its own page and words
+  const newer = runner.discoveredLead({ ...LEAD, date: day(5), date_source: 'page', date_on_page: true, dated_reason: REASON }, 1)
+  assert.deepEqual([newer.signal, newer.source_url, newer.event_date, newer.date_status, newer.event_date_proof], [LEAD.signal, LEAD.evidence_url, day(5), 'verified', 'page_bound'])
+  // a day the lead only claims (not found on its page) is no rival to a checked reason
+  const claimed = runner.discoveredLead({ ...LEAD, date: day(5), date_source: 'index', date_on_page: false, dated_reason: REASON }, 1)
+  assert.deepEqual([claimed.source_url, claimed.event_date, claimed.date_status], [REASON.source_url, REASON.date, 'verified'])
 })
 
 test('a lead whose proof is not confirmed stores no reason at all', () => {

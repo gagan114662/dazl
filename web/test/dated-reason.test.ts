@@ -183,6 +183,30 @@ test('a post written a few days before it was published (a scheduled post) is da
   assert.deepEqual((r => r.state === 'dated' && [r.reason.date, r.reason.proof])(checkDatedReason(lead, names, claim(), stamped, opts)), ['2026-11-26', 'page_bound'])
 })
 
+test('a page of several items is not one item\'s page: its one typed post, its stamp with that day at its top, or a "Posted" line at its top date no other item on it', () => {
+  const other = 'Northfield Supply is looking for a second dispatcher to join the yard team.'
+  const filler = 'Our services cover the whole region and more. '.repeat(8)
+  const typedPost = [JSON.stringify({ '@type': 'BlogPosting', headline: 'Harvest fair', datePublished: '2026-12-09T09:00:00+00:00' })]
+  const pageStamp = [JSON.stringify({ '@type': 'WebPage', datePublished: '2026-12-09T09:00:00+00:00' })]
+  const shapes: Array<[string, Omit<ReasonPage, 'url'>, string]> = [
+    ['one typed post that does not name the page', { title: 'News | Northfield Supply', published: '2026-12-09', structured: typedPost, text: `News Northfield Supply sponsors the harvest fair. Read more. ${filler}${other}` }, 'page_structured'],
+    ['the page\'s stamp and the same day printed at its top', { title: 'News | Northfield Supply', published: '2026-12-09', structured: pageStamp, text: `News December 9, 2026 Northfield Supply sponsors the harvest fair. Read more. ${filler}${other}` }, 'page_bound'],
+    ['a "Posted" line at its top', { title: 'News | Northfield Supply', published: null, structured: [], text: `News Posted December 9, 2026 Northfield Supply sponsors the harvest fair. Read more. ${filler}${other}` }, 'page_bound'],
+  ]
+  for (const [what, page, proof] of shapes) {
+    // a section of the website, its front page, and an item filed under a single word: none is told apart from a page of several items
+    for (const url of ['https://northfield.example/news/', 'https://northfield.example/', 'https://northfield.example/news/hiring']) {
+      const v = checkDatedReason(lead, names, claim({ quote: other, url, day: '2026-12-09' }), { ...page, url }, opts)
+      assert.equal(v.state, 'undated', `${what} on ${url}`)
+      assert.equal(v.state === 'undated' ? v.reason.date : 'x', null)
+    }
+    // the same page shape at one item's own address is that item's page, and its day
+    const item = 'https://northfield.example/news/a-second-dispatcher/'
+    const v = checkDatedReason(lead, names, claim({ quote: other, url: item, day: null }), { ...page, url: item }, opts)
+    assert.deepEqual(v.state === 'dated' && [v.reason.date, v.reason.proof], ['2026-12-09', proof], what)
+  }
+})
+
 test('a site-wide publication stamp on the front page or on a listing dates no item', () => {
   const stamp = [JSON.stringify({ '@type': 'WebPage', datePublished: '2026-11-20T09:00:00+00:00' })]
   for (const url of ['https://northfield.example/', 'https://northfield.example/en/', 'https://northfield.example/category/news/']) {

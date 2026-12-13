@@ -27,7 +27,8 @@ export interface LeadCardSummary {
   route: ContactRoute | null
   why: string
   // The dated reason to contact the lead now, in one sentence: a discovery lead's stored signal when its day is verified on its
-  // source page (the leads API's day_verified). null otherwise. Its day and its link are `date` and `sourceUrl` below.
+  // source page (the leads API's day_verified). null otherwise, and when `why` above or `timing` below already says that
+  // sentence. Its day and its link are `date` and `sourceUrl` below.
   reason: string | null
   // The timing status shown under a fit rationale (#377): the rationale says why the company fits, this says whether
   // NOW is proven. null when the card has no separate fit rationale (why is then the stored line itself).
@@ -111,17 +112,20 @@ export function leadCardSummary(l: CardLead & { name?: string; published_at?: st
   const route = r.channel === 'none' ? null : r
   let sourceHost = l.source_url
   try { sourceHost = new URL(l.source_url).hostname.replace(/^www\./, '') } catch { /* keep the raw value */ }
+  // The research rationale when there is one, else the saved signal claim itself. One line, never invented.
+  // #377: the fit rationale (timing kept apart) when the leads API separated one, else as before.
+  const why = firstSentence(l.fit_rationale?.trim() || l.why?.trim() || l.signal)
+  const timing = l.fit_rationale?.trim() && l.why?.trim() ? firstSentence(l.why) : null
+  const signal = l.signal?.trim() ? firstSentence(l.signal) : null
   return {
     company: l.company || l.name || 'Unnamed company',
     contact,
     contactNoPerson: email ?? (l.contact?.trim() || null),
     contactStatus,
     route,
-    // The research rationale when there is one, else the saved signal claim itself. One line, never invented.
-    // #377: the fit rationale (timing kept apart) when the leads API separated one, else as before.
-    why: firstSentence(l.fit_rationale?.trim() || l.why?.trim() || l.signal),
-    reason: isDiscoverLead(l as { source_kind?: string | null }) && l.day_verified === true && !!l.event_date && !!l.signal?.trim() ? firstSentence(l.signal) : null,
-    timing: l.fit_rationale?.trim() && l.why?.trim() ? firstSentence(l.why) : null,
+    why,
+    reason: signal && signal !== why && signal !== timing && isDiscoverLead(l as { source_kind?: string | null }) && l.day_verified === true && !!l.event_date ? signal : null,
+    timing,
     sourceUrl: l.source_url,
     sourceHost,
     date: cardDate(l.event_date, l.published_at, { dayVerified: l.day_verified === true, windowMissed: l.window_missed === true }),

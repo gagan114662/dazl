@@ -40,6 +40,16 @@ test('the reason line is the discovery lead\'s; a lead of another lane keeps its
   assert.equal(other.date, `Date seen on the source page: ${shown(day(12))}`)
 })
 
+test('the reason is never printed twice: a card whose main line is already the stored signal has no second line', () => {
+  const card = leadCardSummary(fromApi(stored({ fit_rationale: null, why: null })) as never)
+  assert.equal(card.why, 'Opened a second warehouse to shorten delivery times.')
+  assert.equal(card.reason, null)
+  assert.equal(card.date, `Date seen on the source page: ${shown(day(12))}`)
+  // the same when a stored line says the same sentence as the signal, as the main line or as the timing line under a fit rationale
+  assert.equal(leadCardSummary(fromApi(stored({ fit_rationale: null, why: 'Opened a second warehouse to shorten delivery times.' })) as never).reason, null)
+  assert.equal(leadCardSummary(fromApi(stored({ why: 'Opened a second warehouse to shorten delivery times.' })) as never).reason, null)
+})
+
 test('a long reason is one sentence on the card', () => {
   const card = leadCardSummary(fromApi(stored({ signal: 'Opened a second warehouse to shorten delivery times. It also hired four drivers and bought two vans for the new routes.' })) as never)
   assert.equal(card.reason, 'Opened a second warehouse to shorten delivery times.')

@@ -1505,8 +1505,10 @@ export function discoveredLead(l: CheckedLead, now: number): VerifiedLead {
   const record = l.date_proof === 'ats_structured' && !!l.date_record_url && l.proof === 'confirmed'
   // The dated reason its research found and the code check kept (lib/search/dated-reason.ts) is what the stored lead says: the
   // reason in words, the page that shows it, that page's words and the item's day with the proof that established it. An item with
-  // no day established is the signal too, with no date - unless the lead's own proof page already dates it, which stands.
-  const reason = l.proof === 'confirmed' && l.dated_reason && (l.dated_reason.date || !(dated && (record || l.date_on_page))) ? l.dated_reason : null
+  // no day established is the signal too, with no date. A day the lead's own proof page already proves stands against both: it
+  // gives way only to a dated reason that is more recent, so the stored lead keeps the most recent day that is proved.
+  const own = dated && (record || l.date_on_page) ? l.date : null
+  const reason = l.proof === 'confirmed' && l.dated_reason && (!own || (!!l.dated_reason.date && l.dated_reason.date > own)) ? l.dated_reason : null
   if (reason) return {
     name: (l.person ?? '').slice(0, 150), company: l.company.slice(0, 150), contact: null, signal: reason.text.slice(0, 500), source_url: reason.source_url,
     score: DISCOVER_SCORE[l.confidence], confidence: DISCOVER_SCORE[l.confidence], excerpt: reason.quote.slice(0, 400),

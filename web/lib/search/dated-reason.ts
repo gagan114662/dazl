@@ -4,19 +4,25 @@
 //   kept at all   the quote stands on the page that was fetched, and the page is about this organisation: a page of its own website,
 //                 or a page elsewhere whose statement holding the quote, or whose title, names it.
 //   dated         the day comes from that same page, by the date rules the product already has, in this order:
-//                   1. the page's own typed markup: the article node that names this page, or the page's only publication day
-//                      (lib/discover/check.ts structuredDayIn); a job posting's own datePosted (datesThisPosting);
-//                   2. the page's publication stamp together with a visible byline that states the same day (lib/scan/own-post-date.ts);
-//                   3. a "Posted / Published" line printed at the top or by the quote (lib/scan/page-timing.ts resolveTiming);
+//                   1. the page's own typed markup: the article node that names this page (lib/discover/check.ts structuredDayIn),
+//                      or, at one item's own address, the article node whose day is the page's only publication day; a job
+//                      posting's own datePosted (datesThisPosting);
+//                   2. at one item's own address, the page's publication stamp together with a visible byline that states the
+//                      same day (lib/scan/own-post-date.ts);
+//                   3. at one item's own address, a "Posted / Published" line printed at the top or by the quote
+//                      (lib/scan/page-timing.ts resolveTiming);
 //                   4. a day printed beside the quote. On the organisation's own website: unless two or more other dates stand
 //                      there too (lib/discover/reason-dates.ts). On anyone else's page, where a neighbouring sentence may be
 //                      about another organisation: only a day the page's own statement ties to this organisation
 //                      (lib/scan/event-date-binding.ts eventDateBound).
-//                 Markup counts only on one item's own page, never on a front page or a listing. An update, review or copyright
-//                 stamp is never the item's day, and a quote that names an earlier year keeps none. A piece whose markup carries
-//                 a stamp earlier than its publication day is dated by that day when the earlier stamp is inside the window too
-//                 (a post written ahead and scheduled); when that stamp is older than the window the piece was republished or
-//                 backdated, and it keeps no day.
+//                 One item's own address is the existing rule (own-post-date.ts isArticleAddress): a slug of three words or
+//                 more that is not a listing. Anywhere else the page may hold several items (a front page, a section, a list),
+//                 so a day that speaks for the whole page - its stamp, its top line, its one typed post - dates no item on it:
+//                 there only a node that names the page, or a day beside the quote, counts. Markup never counts on a front
+//                 page or a listing. An update, review or copyright stamp is never the item's day, and a quote that names an
+//                 earlier year keeps none. A piece whose markup carries a stamp earlier than its publication day is dated by
+//                 that day when the earlier stamp is inside the window too (a post written ahead and scheduled); when that
+//                 stamp is older than the window the piece was republished or backdated, and it keeps no day.
 //   in the window not in the future, and not older than the window the caller passes (reason-dates.ts datedReasonWindowDays).
 // An item whose day the page does not establish is kept without a date. An item older than the window is refused: it is history,
 // and saying so lets the research look for a newer one. So is an item on a page whose own publication stamp is older than the window.
@@ -24,7 +30,7 @@ import { companyOnPage, datesThisPosting, quoteStatements, structuredDayIn, type
 import { DATE_UNCERTAIN_NOTE, dateRivals, daysBesideQuote, reasonAgeDays } from '../discover/reason-dates.ts'
 import { eventYears } from '../scan/date-in-text.ts'
 import { eventDateBound } from '../scan/event-date-binding.ts'
-import { BYLINE_CHARS, earliestStamp, isFrontOrListingAddress, statesDay } from '../scan/own-post-date.ts'
+import { BYLINE_CHARS, earliestStamp, isArticleAddress, isFrontOrListingAddress, statesDay } from '../scan/own-post-date.ts'
 import { NOT_EVENT, resolveTiming } from '../scan/page-timing.ts'
 import { sameWebsite } from './buyer-candidate-filter.ts'
 
@@ -52,17 +58,19 @@ function establishedDay(page: { url: string; text: string; published?: string | 
   const published = page.published && ISO_DAY.test(page.published) ? page.published : null
   // stamp: "dateModified 2026-11-23", a stamp of the piece that is earlier than its publication day
   const olderThanWindow = (stamp: string | null | undefined): boolean => { if (!stamp) return false; const age = reasonAgeDays(stamp.slice(-10), now); return age === null || age > windowDays }
+  // One item's own page by its address. Anywhere else a day that speaks for the whole page may be another item's.
+  const single = isArticleAddress(page.url)
   let held: string | null = null
   if (!isFrontOrListingAddress(page.url)) {
     const article = structuredDayIn(blocks, now, false, address)
-    if (article && (article.names_page || published === article.day)) {
+    if (article && (article.names_page || (single && published === article.day))) {
       if (!olderThanWindow(article.earlier)) return { day: article.day, proof: 'page_structured', note: `the page's own typed ${article.field} states the day` }
       held = `the page's own markup carries an earlier ${article.earlier}, so the piece was republished or backdated`
     }
     const posting = structuredDayIn(blocks, now, true, address)
     if (posting && datesThisPosting(posting, text, address)) return { day: posting.day, proof: 'page_structured', note: `the page's own typed ${posting.field} states the day` }
     const at = text.toLowerCase().indexOf(quote.replace(/\s+/g, ' ').toLowerCase().slice(0, 60))
-    const byline = published !== null && (statesDay(text.slice(0, BYLINE_CHARS), published) || (at >= 0 && statesDay(text.slice(Math.max(0, at - 300), at + 300), published)))
+    const byline = single && published !== null && (statesDay(text.slice(0, BYLINE_CHARS), published) || (at >= 0 && statesDay(text.slice(Math.max(0, at - 300), at + 300), published)))
     if (byline && published !== null) {
       const earlier = earliestStamp(blocks, published)
       if (!olderThanWindow(earlier)) return { day: published, proof: 'page_bound', note: 'the page\'s publication stamp and its visible byline state the same day' }
@@ -75,7 +83,7 @@ function establishedDay(page: { url: string; text: string; published?: string | 
     if (stamped !== null && stamped > windowDays) return { day: null, stale: true, why: `the page's own markup is stamped ${published}, ${stamped} days ago, which is older than the last ${windowDays} days; when the page lists several items, open the item's own page` }
   }
   if (held) return { day: null, why: held }
-  const cued = resolveTiming(text, quote, null, now.getUTCFullYear()).published
+  const cued = single ? resolveTiming(text, quote, null, now.getUTCFullYear()).published : null
   if (cued) return { day: cued, proof: 'page_bound', note: 'a "Posted" or "Published" line on the page states the day' }
   // Beside the quote: the day the model named when the page prints it there, else the only day printed there. A day after an edit
   // or copyright label is the page's own, and a day still to come is an event the item announces, not the day of the item.
