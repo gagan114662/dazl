@@ -188,13 +188,18 @@ function* aroundName(text: string, name: string, radius: number) {
 // A profile card puts a biography between a person's name and their address. Within one person's block the address is theirs
 // when it is the first address after the name (or the last one before it), no further than a card is long, and its local part
 // spells their name. Another address in between means another person's card began; far away is another part of the page.
+// So does another person's name label ("Another Person: ...") standing between the name and the address.
 const PERSON_BLOCK = 1200
+// A line that starts with another person's name and a colon: their entry in a list, not this person's.
+const OTHER_NAME_LABEL = /(?:^|[\n;|])\s*(?:[\p{Lu}][\p{L}'’-]+ +){1,3}[\p{Lu}][\p{L}'’-]+\s*:/u
 function addressInPersonBlock(text: string, name: string, email: string): boolean {
   if (!nameBound(email.split('@')[0], name)) return false
   const addressPattern = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g
   for (const { before, after } of aroundName(text, name, PERSON_BLOCK)) {
-    if (after.toLowerCase().match(addressPattern)?.[0] === email) return true
-    if (before.toLowerCase().match(addressPattern)?.at(-1) === email) return true
+    const next = [...after.toLowerCase().matchAll(addressPattern)][0]
+    if (next?.[0] === email && !OTHER_NAME_LABEL.test(after.slice(0, next.index))) return true
+    const previous = [...before.toLowerCase().matchAll(addressPattern)].at(-1)
+    if (previous?.[0] === email && !OTHER_NAME_LABEL.test(before.slice(previous.index + email.length))) return true
   }
   return false
 }
@@ -204,7 +209,6 @@ export function addressBesideName(text: string, name: string, email: string): bo
   // A compact directory can show multiple addresses within 200 characters. In
   // that case the address must also match this person's name, never a neighbour's.
   const addressPattern = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g
-  const otherNameLabel = /(?:^|[\n;|])\s*(?:[\p{Lu}][\p{L}'’-]+ +){1,3}[\p{Lu}][\p{L}'’-]+\s*:/u
   for (const { before, after } of aroundName(text, name, 200)) {
     const addresses = new Set(`${before} ${after}`.toLowerCase().match(addressPattern))
     if (!addresses.has(email)) continue
@@ -221,7 +225,7 @@ export function addressBesideName(text: string, name: string, email: string): bo
       for (const match of side.toLowerCase().matchAll(addressPattern)) {
         if (match[0] !== email) continue
         const between = side === after ? side.slice(0, match.index) : side.slice(match.index + email.length)
-        if (!otherNameLabel.test(between)) return true
+        if (!OTHER_NAME_LABEL.test(between)) return true
       }
     }
   }
