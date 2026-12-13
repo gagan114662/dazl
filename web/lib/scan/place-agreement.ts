@@ -192,6 +192,14 @@ export function geoTerms(where: string[]): string[] {
   }
   return [...out]
 }
+// Every place word of the request, the regions and countries written beside a city included ("austin, texas", "austin", "texas"). NOT what
+// agrees with a page (geoTerms decides that, at city level): what tells readers which state / country the request is in, so a page in
+// that same state is not called "another state".
+export function geoScopeTerms(where: string[]): string[] {
+  const out = new Set<string>(geoTerms(where))
+  for (const w of where) for (const part of entryParts(w)) { const p = clean(part).replace(SUFFIX, ''); if (p.length >= 3) out.add(p) }
+  return [...out]
+}
 export const namesPlace = (text: string, terms: string[]) => { const t = clean(text); return terms.some(x => has(t, x)) }
 // A funding / event quote that is JOINED to another candidate's hiring evidence must itself sit in the requested place. The page-level verdict above leaves a bare other-city mention
 // ("a Manchester startup") unconfirmed, which is fine for a page; for the quote that carries the event it is a conflict. Only capitalized city names, and not the words that are also common
@@ -489,13 +497,14 @@ export function placeAgreement(text: string, where: string[], company?: string):
   if (where.some(w => NYC_ASK.test(w))) verdicts.push(nycVerdict(text, company))
   if (where.some(ukLondonAsk)) verdicts.push(londonVerdict(text, where, company))
   if (verdicts.length) return verdicts.includes('agrees') ? 'agrees' : verdicts.includes('mismatch') ? 'mismatch' : 'unconfirmed'
-  if (boundOtherListedCity(text, terms, company)) return 'mismatch'
-  if (boundOtherUsPlace(text, terms, company)) return 'mismatch'
+  const scope = geoScopeTerms(where)   // with the request's own region / country words: which state or country is "ours"
+  if (boundOtherListedCity(text, scope, company)) return 'mismatch'
+  if (boundOtherUsPlace(text, scope, company)) return 'mismatch'
   if (otherPlace(text, where)?.kind === 'same_name') return 'mismatch' // "Paris, Texas" for "Paris, France": the bare name would agree below
   if (namesPlace(text, cityLevelTerms(terms))) return 'agrees'
-  if (askedMetroAlias(text, terms)) return 'agrees'
-  if (otherListedCity(text, terms)) return 'mismatch'
-  const ours = Object.entries(US_STATES).filter(([ab, name]) => terms.some(x => x === name || x === ab.toLowerCase() || x.endsWith(`, ${ab.toLowerCase()}`))).map(([ab]) => ab)
+  if (askedMetroAlias(text, scope)) return 'agrees'
+  if (otherListedCity(text, scope)) return 'mismatch'
+  const ours = Object.entries(US_STATES).filter(([ab, name]) => scope.some(x => x === name || x === ab.toLowerCase() || x.endsWith(`, ${ab.toLowerCase()}`))).map(([ab]) => ab)
   return otherUsState(text, ours) || otherPlace(text, where) ? 'mismatch' : 'unconfirmed'
 }
 // kept for callers that only need the "another US state" signal
@@ -504,6 +513,12 @@ export { otherState as otherUsStateName }
 
 // True when the request names a city (any city): the country / state beside it is context, never enough to attach a company.
 export const cityScoped = (where: string[]): boolean => asksCity(where)
+// NOT YET GENERAL (an owner decision, see the lane PLACES report): the crawl refuses a domain it only GUESSED from the company name when
+// the homepage does not state the requested place, but only for the two requests that have an address shape here (New York City, the
+// UK's London). Every other city keeps a guessed domain whose homepage names the company (#1036). Making the two agree means either
+// refusing guessed domains for every city (fewer contacts everywhere) or keeping them for these two (the same-name risk they were
+// refused for); neither is a place-reading change, so the predicate is kept as it was, under its own name.
+export const guessedDomainNeedsPlace = (where: string[]): boolean => where.some(w => NYC_ASK.test(w) || ukLondonAsk(w))
 
 
 // Bind an approved narrow place to the company. An owned office-address block

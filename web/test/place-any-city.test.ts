@@ -19,7 +19,7 @@ test('a city request is judged at city level for every city: its region or count
     [['Tallinn', 'Estonia'], 'Synthetic Co is an Estonia-wide provider.'],
     [['London', 'UK'], 'Synthetic Co is a UK company.'],                    // the control: what London always did
   ] as [string[], string][]) {
-    assert.notEqual(placeAgreement(text, where, 'Synthetic Co'), 'agrees', `${where.join(' + ')}: ${text}`)
+    assert.equal(placeAgreement(text, where, 'Synthetic Co'), 'unconfirmed', `${where.join(' + ')}: ${text}`)   // not agreement, and not "another place" either: the page is in the request's own region
     assert.equal(cityScoped(where), true, where.join(' + '))
   }
   // the city itself still agrees, and a region-only request still accepts its region
