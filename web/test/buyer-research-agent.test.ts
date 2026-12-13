@@ -261,11 +261,9 @@ test('a verified person with no route gets one search for their own LinkedIn pro
  assert.equal(other.result.linkedin_url,null);assert.equal(other.result.person,'Dana Ruiz');assert.equal(other.result.contact_research?.reason,'no_verified_email_or_linkedin')
  const none=await routeRun([]);assert.equal(none.asked.length,1,'asked once, never again');assert.equal(none.result.linkedin_url,null)
 })
-test('no extra search when the contact already has a route; with nobody named, one search for the people in the buying roles and no more',async()=>{
+test('no extra search when the contact already has a route, or when no person was verified',async()=>{
  assert.equal((await routeRun([],record,page)).asked.length,0,'a verified email needs nothing more')
- const nobody=await routeRun([],{...noRoute,person:null,title:null,person_source_url:null})
- assert.equal(nobody.asked.length,1,'one search for who holds the buying roles there');assert.match(nobody.asked[0].join(' '),/site:linkedin\.com\/in "Buyer Offices" \("/)
- assert.equal(nobody.result.person??null,null,'nothing found: nobody is named')
+ assert.equal((await routeRun([],{...noRoute,person:null,title:null,person_source_url:null})).asked.length,0,'nobody to look for')
 })
 test('a person the pages could not verify still gets the one LinkedIn search, and is accepted only on a profile naming them at this company',async()=>{
  const bare={...page,text:'Buyer Offices. '+quote}
@@ -516,29 +514,4 @@ test('a buyer whose proposed website is its chain\'s gets one search, and the lo
  assert.equal(siteSearches,1,'one search for its own page')
  assert.ok(notes.some(n=>(n.site_search as {local_page?:boolean})?.local_page===true),'the local page was found')
  assert.equal(got.person,'Dana Ruiz')
-})
-
-test('a shown buyer with nobody named gets one search for the people in the buying roles, and only a profile whose own headline names the person, a role looked for and this employer is taken',async()=>{
- const noOne={url,title:'Buyer Offices',page_age:null,text:'Buyer Offices. '+quote}
- const base={...record,person:null,title:null,person_source_url:null,email:null,email_source_url:null}
- const profile=(slug:string,headline:string,snippet='Oakville · Buyer Offices')=>({url:'https://www.linkedin.com/in/'+slug,title:headline,search_title:headline,search_snippet:snippet,text:null,page_age:null})
- let peopleSearches=0
- const run=(results:ReturnType<typeof profile>[],roles=['Office Manager','Facilities Manager'])=>researchBuyer!(seed,{location:'Oakville',offer:'Managed IT',roles},{
-  search:async qs=>{if(qs.some(q=>q.startsWith('site:linkedin.com/in "Buyer Offices"'))){peopleSearches++;return results}return []},
-  read:async u=>u===url?noOne:null,mx:async()=>true,publish:()=>{},
-  ask:async()=>({action:'finish',record:base})})
- const got=await run([profile('sam-other','Sam Other - Office Manager - Another Firm | LinkedIn','Another Firm'),profile('dana-ruiz','Dana Ruiz - Office Manager - Buyer Offices | LinkedIn')])
- assert.equal(peopleSearches,1,'one search')
- assert.equal(got.person,'Dana Ruiz');assert.equal(got.title,'Office Manager');assert.equal(got.linkedin_url,'https://www.linkedin.com/in/dana-ruiz')
- assert.equal(got.contact_research?.reason,'linkedin_only_no_verified_work_email')
- const elsewhere=await run([profile('sam-other','Sam Other - Office Manager - Another Firm | LinkedIn','Another Firm')])
- assert.equal(elsewhere.person??null,null,'another employer\'s manager is not this buyer\'s')
- const wrongRole=await run([profile('lee-park','Lee Park - Summer Intern - Buyer Offices | LinkedIn')])
- assert.equal(wrongRole.person??null,null,'a role that was not looked for is not taken')
- const noRole=await run([profile('lee-park','Lee Park - Buyer Offices | LinkedIn')])
- assert.equal(noRole.person??null,null,'a headline with no role is not taken')
- const former=await run([profile('lee-park','Lee Park - Office Manager - Buyer Offices | LinkedIn','Former office manager at Buyer Offices.')])
- assert.equal(former.person??null,null,'a job that is over is not taken')
- const before=peopleSearches
- await run([],[]);assert.equal(peopleSearches,before,'no roles to look for: no search')
 })

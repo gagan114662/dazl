@@ -125,7 +125,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  // The best record the checks have accepted so far: a later, weaker answer never erases a verified contact.
  // Proof first; then a person with a route to reach them; then a verified person alone (so the record that named them is the one kept).
  const rank=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?4:0)+(l.person&&(l.email||l.linkedin_url)?2:l.person?1:0)
- let best=lead,bestRecord:Record<string,unknown>|null=null,routeSearched=false,roleSearched=false,peopleSearched=false
+ let best=lead,bestRecord:Record<string,unknown>|null=null,routeSearched=false,roleSearched=false
  // The last record whose proof passed and that named a person, verified or not: the one a LinkedIn search for that person re-checks.
  let personRecord:Record<string,unknown>|null=null
  const finish=async(reason:string)=>{
@@ -151,39 +151,6 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     if(again.proof==='confirmed'&&isShown(again)&&again.person&&(!checked.person||again.person===checked.person)&&again.linkedin_url&&!again.buyer_excluded){checked={...again,why:checked.why};reason='linkedin_only_no_verified_work_email'}
     // On the early proof only the verified person and their profile are taken; the proof stays the one already shown.
     else if((onEarlyProof||standsOnEarly)&&again.person&&(!checked.person||again.person===checked.person)&&again.linkedin_url&&!again.buyer_excluded){checked={...checked,person:again.person,title:again.title,person_source_url:again.person_source_url,linkedin_url:again.linkedin_url};if(standsOnEarly)reason='linkedin_only_no_verified_work_email'}
-   }catch{/* the search source was unavailable: the lead stands as it was */}
-  }
-  // Nobody is named for a buyer that is otherwise shown: one search for the people in the buying roles at this organisation,
-  // as the public web lists them. Only a personal-profile result whose own headline prints a name, a role that shares a word
-  // with one of the roles looked for, and this organisation as the employer is taken, and only if the usual check accepts it:
-  // the same check that decides on a person the pages named. Nothing is taken from a result's body text or on a guess.
-  if(!peopleSearched&&!named&&!checked.person&&context.roles.length&&((checked.proof==='confirmed'&&isShown(checked))||onEarlyProof)&&!checked.buyer_excluded){
-   peopleSearched=true
-   try{
-    const plain=checked.company.replace(/\b(?:inc|ltd|llc|corp|co|limited|incorporated|corporation|brokerage)\b\.?/gi,' ').replace(/[,()]+/g,' ').replace(/\s+/g,' ').trim()
-    const wanted=context.roles.slice(0,3).map(r=>r.replace(/["()]/g,' ').trim()).filter(Boolean)
-    const found=await deps.search([...new Set(['site:linkedin.com/in "'+plain+'" ('+wanted.map(r=>'"'+r+'"').join(' OR ')+')','"'+plain+'" '+wanted[0]+' LinkedIn'])]);searches++
-    for(const p of found)if(webUrl(p.url)&&!pages.get(p.url)?.text)pages.set(p.url,p)
-    const roleWords=new Set(context.roles.flatMap(r=>foldPlace(r).trim().split(' ')).filter(w=>w.length>=4))
-    const firms=verifiedCompanyNames(checked.company,checked.domain??null,pages)
-    let tried=0
-    for(const p of found){
-     if(tried>=3)break
-     if(!/^https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/in\//i.test(p.url))continue
-     const person=/^([\p{L}][\p{L}.'’-]*(?:\s+[\p{L}][\p{L}.'’-]*){1,3})\s+[-–—|]\s/u.exec(String(p.search_title??p.title??'').trim())?.[1]
-     if(!person)continue
-     const role=profileRole(person,firms,new Map([[p.url,pages.get(p.url)??p]]))
-     if(!role||role.url!==p.url||!foldPlace(role.title).trim().split(' ').some(w=>roleWords.has(w)))continue
-     tried++
-     const again=await verifyBuyerEvidence(lead,[...pages.values()],{...(bestRecord??{}),domain:checked.domain,person,title:role.title,person_source_url:p.url,linkedin_url:p.url,email:null,email_source_url:null},undefined,{narrowQuote:true})
-     if(again.person===person&&again.title&&again.linkedin_url&&!again.buyer_excluded){
-      checked={...checked,person:again.person,title:again.title,person_source_url:again.person_source_url,linkedin_url:again.linkedin_url}
-      reason='linkedin_only_no_verified_work_email'
-      deps.note?.({person_from_search:true})
-      break
-     }
-    }
-    if(!checked.person)deps.note?.({person_from_search:false})
    }catch{/* the search source was unavailable: the lead stands as it was */}
   }
   // A contact that can already be reached (their own address, or a profile) whose role no page printed: before leaving the
