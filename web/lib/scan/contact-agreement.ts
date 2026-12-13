@@ -6,6 +6,7 @@ import { placeAgreement, cityScoped, US_STATES } from './place-agreement.ts'
 import { countriesIn, regionsIn, countryOfRegion, regionOf, resolveSegment } from './countries.ts'
 import { knownPlace, countryOfName, isAmbiguous, isLocality } from '../geo/place-registry.ts'
 import { placePhrasesIn, beginningsOf } from '../geo/place-phrases.ts'
+import { POSTAL_SHAPE } from '../geo/postal-shapes.ts'
 import { addEnrichment } from '../connectors/store.ts'
 import { domainConfirmed } from '../signals/domain-basis.ts'
 import { WHY_MAX } from './score.ts'
@@ -91,7 +92,7 @@ function sameCityAsEvidence(stated: string, evidence: string | null | undefined,
   return !!city && !foreign && stated.toLowerCase().replace(/\s+/g, ' ').startsWith(city)
 }
 // Postal-code shapes that belong to one country only (data: shape -> ISO code).
-const POSTAL_SHAPES: { re: RegExp; country: string }[] = [{ re: /\b[a-z]\d[a-z]\s?\d[a-z]\d\b/i, country: 'CA' }]
+const POSTAL_SHAPES: { re: RegExp; country: string }[] = [{ re: POSTAL_SHAPE.CA, country: 'CA' }]   // the one shape of the table no other country's code can be mistaken for
 // Every country a stated place puts itself in, by one rule for every country: a country it names, the country of a region it names (a
 // state, a province, a constituent nation: the region tables, as a comma segment or as the capital code that ends one, "Toronto ON"),
 // and the country of a postal code it writes.
