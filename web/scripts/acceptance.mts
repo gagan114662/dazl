@@ -10,7 +10,9 @@
 //                        The product runs one search per account at a time, so the number of accounts is the parallelism.
 //   ACCEPT_ONLY          comma-separated case numbers to run (default: all)
 //   ACCEPT_RANDOM        how many new random seller/place pairs to add (default 2)
-//   ACCEPT_JOBS          "3=<job id>,7=<job id>": score searches that already ran instead of starting them
+//   ACCEPT_JOBS          "3=<job id>,7=<job id>": score searches that already ran instead of starting them (each is read by
+//                        the account that ran it; the id of every search is printed as it ends, to take a stopped run up again)
+//   ACCEPT_NOTE          one line added under the table's heading (for example which cases ran on an earlier build)
 //   ACCEPT_GRADER        a shell command that reads a prompt on stdin and prints JSON (the AI grader for "is this a competitor",
 //                        "does this title decide this purchase"). Unset: those bars are reported as not graded, never as passed.
 //   ACCEPT_OUT           directory for the JSON (default bench/acceptance under the repository root)
@@ -214,17 +216,32 @@ async function main() {
   const only = new Set((process.env.ACCEPT_ONLY ?? '').split(',').map(s => Number(s.trim())).filter(Boolean))
   const known = new Map((process.env.ACCEPT_JOBS ?? '').split(',').map(s => s.trim().split('=')).filter(p => p.length === 2).map(p => [Number(p[0]), p[1]] as const))
   const cases = [...SPEC_CASES, ...randomCases(Number(process.env.ACCEPT_RANDOM ?? 2))].filter(c => !only.size || only.has(c.n))
-  const queue = [...cases], results: Awaited<ReturnType<typeof runCase>>[] = []
-  await Promise.all(accounts.map(async a => {
-    for (let c = queue.shift(); c; c = queue.shift()) {
-      const r = await runCase(base, a, c, known.get(c.n), Number(process.env.ACCEPT_MAX_MINUTES ?? 60), process.env.ACCEPT_GRADER).catch(e => ({ c: c!, job: null, s: null, note: 'ERROR ' + String(e).slice(0, 60), leads: [] as Lead[] }))
-      results.push(r); console.error(`case ${c.n} done: ${r.s ? `${r.s.companies} companies, ${r.s.passed ? 'PASS' : 'FAIL'}` : r.note}`)
+  const results: Awaited<ReturnType<typeof runCase>>[] = [], maxMinutes = Number(process.env.ACCEPT_MAX_MINUTES ?? 60)
+  const done = (r: Awaited<ReturnType<typeof runCase>>) => {
+    // The search's id is printed with each result, so a run that was stopped can be taken up again with ACCEPT_JOBS.
+    results.push(r); console.error(`case ${r.c.n} done (search ${r.job ?? 'none'}): ${r.s ? `${r.s.companies} companies, ${r.s.passed ? 'PASS' : 'FAIL'}` : r.note}`)
+  }
+  const failed = (c: Case, job: string | null) => (e: unknown) => ({ c, job, s: null, note: 'ERROR ' + String(e).slice(0, 60), leads: [] as Lead[] })
+  // A search that already ran is read back by the account that ran it: to any other account it does not exist, and a runner
+  // that pulled it would wait out the whole time limit and score nothing.
+  for (const c of cases.filter(c => known.has(c.n))) {
+    const job = known.get(c.n)!
+    let owner: Account | undefined
+    for (const a of accounts) {
+      const st = (await api(base, a, '/api/scan/status?job_id=' + job).catch(() => ({ json: null as any }))).json
+      if (st && typeof st.status === 'string') { owner = a; break }
     }
+    done(owner ? await runCase(base, owner, c, job, maxMinutes, process.env.ACCEPT_GRADER).catch(failed(c, job)) : { c, job, s: null, note: 'NOT FOUND (no test account owns this search)', leads: [] as Lead[] })
+  }
+  const queue = cases.filter(c => !known.has(c.n))
+  await Promise.all(accounts.map(async a => {
+    for (let c = queue.shift(); c; c = queue.shift()) done(await runCase(base, a, c, undefined, maxMinutes, process.env.ACCEPT_GRADER).catch(failed(c, null)))
   }))
   results.sort((x, y) => x.c.n - y.c.n)
   const out = table(results.map(r => ({ c: r.c, s: r.s, note: r.note })))
   const passed = results.filter(r => r.s?.passed).length
   const summary = `dazl acceptance ${day} on ${commit.slice(0, 8)} (${base})\n${passed} of ${results.length} searches pass. Bar: >=${BAR.companies} companies, 0 rivals, >=60% named with a fitting title, >=60% verified contact, >=80% dated reason with a working link, under ${BAR.minutes} min. n/g = not graded (counts as not passed). * = random pair.\nSend flow: not run by this script yet. Draft check: not run by this script yet.`
+    + (process.env.ACCEPT_NOTE ? '\n' + process.env.ACCEPT_NOTE : '')
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..'), dir = process.env.ACCEPT_OUT ?? join(root, 'bench', 'acceptance')
   mkdirSync(dir, { recursive: true })
   const file = join(dir, `${day}-${commit.slice(0, 8)}.json`)
