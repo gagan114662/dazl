@@ -1,4 +1,5 @@
 'use client'
+import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import { GMAIL_EXPLAINER_PATH } from '@/lib/auth-google-explainer'
 
@@ -36,6 +37,7 @@ export default function GmailGate({ intro }: { intro: string }) {
   return (
     <div className="card p-6 text-sm text-[#555]" data-testid="gmail-send-only">
       <p>dazl connects to Gmail send-only, so it does not read replies. Replies and delivery-failure notices for the emails you send arrive in your own Gmail inbox.</p>
+      <p className="mt-3" data-testid="gmail-gate-next"><Link className="btn-ghost btn-sm" href="/app/outreach">Review your drafts</Link> <Link className="btn-ghost btn-sm" href="/app/leads?latest=1">Go to your leads</Link></p>
       {!verified && <p className="mt-2" data-testid="gmail-gate-verification-note">{'Connecting or reconnecting? dazl is waiting on Google\'s review of its app, so Google shows a warning that it has not verified this app. That is expected.'} <a className="underline underline-offset-2" href={GMAIL_EXPLAINER_PATH}>The connect page explains what to click</a> {'before you reach Google.'}</p>}
     </div>
   )

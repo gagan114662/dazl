@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { EmailSourceLink } from './contact-status'
 import { emailSourceUrl } from '@/lib/outreach/published-email'
 import { clicksFor, recordClick, shownWorkEmails, workEmailCopy, type PanelClicks } from '@/lib/people/work-email-eligible'
+import { plainError } from '@/lib/ui/plain-error'
 
 // #1036 / #1250: "Find work email" for the buyer-role people on one lead gives the address the company prints for that person on its
 // own website, with the page (lib/people/work-email.ts). Nothing else is an answer: no guess, no broker lookup, no mailbox check.
@@ -33,7 +34,7 @@ function WorkEmailFor({ leadId, targets, initial }: { leadId: string; targets: W
       const r = await fetch(`/api/leads/${leadId}/work-email`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ target: key }) })
       const j = await r.json().catch(() => ({})) as { lookup?: Parameters<typeof recordClick>[3]; error?: string }
       if (r.ok && j.lookup) { const l = j.lookup; setOwn(o => recordClick(o, startedOn, current.current, l)); text = '' }
-      else if (j.error) text = String(j.error)
+      else if (j.error) text = plainError(j.error, text)
     } catch { /* keep the generic message */ }
     setMsg(m => ({ ...m, [key]: text })); setBusy(b => ({ ...b, [key]: false }))
   }, [busy, leadId])

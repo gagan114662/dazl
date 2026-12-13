@@ -58,9 +58,9 @@ export default function LandingDemo() {
               <div className="flex items-start gap-3">
                 <span className="lp-avatar" aria-hidden>{initials(l.name)}</span>
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                     <div className="min-w-0"><span className="font-semibold">{l.name}</span> <span className="text-[var(--ink-2)] text-sm">{l.title} · {l.company}</span></div>
-                    <span className="pill pill-mint shrink-0">{l.fit >= 5 ? 'Strong fit' : 'Good fit'}</span>
+                    <span className="flex items-center gap-1.5 shrink-0">{!EXAMPLES.real && <span className="pill pill-plain" data-testid="demo-lead-example">Example</span>}<span className="pill pill-mint">{l.fit >= 5 ? 'Strong fit' : 'Good fit'}</span></span>
                   </div>
                   <blockquote className="lp-quote mt-2">“{l.quote}”</blockquote>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-2 text-xs" data-testid="demo-evidence">

@@ -92,12 +92,12 @@
 .app-ui.app-shell [data-testid="settings-page"] :is(.btn-primary, .btn-accent) { background: var(--canvas); color: var(--ink); border: 1px solid var(--line); }
 .app-ui.app-shell [data-testid="settings-page"] :is(.btn-primary, .btn-accent):hover { background: var(--soft); }
 .app-ui.app-shell [data-testid="settings-page"] details.drawer > summary { min-height: 36px; display: flex; align-items: center; font-weight: 500; cursor: pointer; }
+/* What you sell / Don't approach: each row is its label and help on the left, its field on the right. The row is a class on
+   the panel's own wrappers, so a second field cannot land on top of the first (the old rule placed every label in one cell). */
 @media (min-width: 768px) {
-  .app-ui.app-shell [data-testid="sells-panel"] { display: grid; grid-template-columns: 240px minmax(0, 1fr); column-gap: 24px; align-items: start; }
-  .app-ui.app-shell [data-testid="sells-panel"] > label { grid-column: 1; grid-row: 1; margin: 0; }
-  .app-ui.app-shell [data-testid="sells-panel"] > p { grid-column: 1; grid-row: 2; margin: 0; }
-  .app-ui.app-shell [data-testid="sells-panel"] > input { grid-column: 2; grid-row: 1; }
-  .app-ui.app-shell [data-testid="sells-panel"] > div { grid-column: 2; grid-row: 2; margin-top: 8px; }
+  .app-ui.app-shell [data-testid="sells-panel"] .sells-row { display: grid; grid-template-columns: 240px minmax(0, 1fr); column-gap: 24px; align-items: start; }
+  .app-ui.app-shell [data-testid="sells-panel"] .sells-row :is(label, p) { margin-bottom: 0; }
+  .app-ui.app-shell [data-testid="sells-panel"] > div:last-child { margin-left: 264px; }
 }
 
 /* Quiet chrome on a list screen: small tabs, one-line notices without a box. */

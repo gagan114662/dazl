@@ -33,13 +33,24 @@ export default function SellsPanel() {
   }
   return (
     <form className="card p-6 mb-4" onSubmit={e => void save(e)} data-testid="sells-panel">
-      <label htmlFor="settings-sells" className="block font-semibold mb-1">What you sell</label>
-      <p className="text-sm text-[var(--ink-2)] mb-3">Every search looks for businesses that need this.</p>
-      <input id="settings-sells" className="field w-full" required minLength={3} maxLength={150} disabled={busy || !ready} value={sells} onChange={e => { setSells(e.target.value); setMsg('') }} placeholder="Booking software for clinics" />
-      <label htmlFor="settings-skip" className="block font-semibold mt-5 mb-1">Don&apos;t approach</label>
-      <p className="text-sm text-[var(--ink-2)] mb-3">Kinds of business that are not your buyers, separated by commas. Every search leaves them out.</p>
-      <textarea id="settings-skip" className="field w-full" rows={2} maxLength={600} disabled={busy || !ready} value={skip} onChange={e => { setSkip(e.target.value); setMsg('') }} placeholder="Restaurants, caterers" data-testid="settings-skip" />
-      <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="settings-skip-count">{skip.length} / 600</p>
+      {/* Two rows, each a label with its help on the left and its field on the right (app-linear.css .sells-row). */}
+      <div className="sells-row">
+        <div>
+          <label htmlFor="settings-sells" className="block font-semibold mb-1">What you sell</label>
+          <p className="text-sm text-[var(--ink-2)] mb-3">Every search looks for businesses that need this.</p>
+        </div>
+        <input id="settings-sells" className="field w-full" required minLength={3} maxLength={150} disabled={busy || !ready} value={sells} onChange={e => { setSells(e.target.value); setMsg('') }} placeholder="What you sell, in one line" />
+      </div>
+      <div className="sells-row mt-5">
+        <div>
+          <label htmlFor="settings-skip" className="block font-semibold mb-1">Don&apos;t approach</label>
+          <p className="text-sm text-[var(--ink-2)] mb-3">Kinds of business that are not your buyers, separated by commas. Every search leaves them out.</p>
+        </div>
+        <div>
+          <textarea id="settings-skip" className="field w-full" rows={2} maxLength={600} disabled={busy || !ready} value={skip} onChange={e => { setSkip(e.target.value); setMsg('') }} placeholder="Kinds of business to leave out, separated by commas" data-testid="settings-skip" />
+          <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="settings-skip-count">{skip.length} / 600</p>
+        </div>
+      </div>
       <div className="flex flex-wrap items-center gap-3 mt-3">
         <button className="btn-ghost" disabled={busy || !ready}>{busy ? 'Saving...' : 'Save'}</button>
         {msg && <span className="text-sm" role="status">{msg}</span>}
