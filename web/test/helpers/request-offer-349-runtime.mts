@@ -5,6 +5,7 @@
 // block; playOfferUnresolved: the hold) and what Home / campaign / drafting read (readPlayOffer). Then the next run of
 // the same play: again through POST /api/scan, and as a weekly watch and a monitor run. Synthetic tenants only;
 // in-memory SQLite, every migration; no network, no model or paid call.
+import './geo-seed.ts'   // lane PLACES: the offer grammar lists no cities any more; a city in a request is verified by the place resolver's answer, which this seeds as a live scan has it
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'

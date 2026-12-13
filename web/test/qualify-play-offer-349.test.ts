@@ -1,4 +1,5 @@
 // Original349 full records, synthetic leads and fenced providers only. No live eligibility changes.
+import './helpers/geo-seed.ts'   // lane PLACES: the offer grammar lists no cities any more; a city in a request is verified by the place resolver's answer, which this seeds as a live scan has it
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
