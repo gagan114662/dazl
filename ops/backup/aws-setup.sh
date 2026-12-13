@@ -9,7 +9,7 @@
 # What it makes (each step is skipped when it is already exactly so; run it again any time):
 #   1. the age key pair for the backups, in --out (default ~/dazl-backup-keys, mode 700): dazl-offhost-identity.txt is
 #      the PRIVATE key (mode 600) and never leaves this machine except to the offline places the README names
-#   2. the S3 bucket in --region (default ca-central-1): Block Public Access all on, default encryption (SSE-S3),
+#   2. the S3 bucket in --region (default us-east-2): Block Public Access all on, default encryption (SSE-S3),
 #      versioning on, one lifecycle rule: objects expire after 30 days, old versions are deleted after 30 days
 #   3. the IAM user --user (default dazl-backup-writer) with ONE inline policy: s3:PutObject on <bucket>/<prefix>/* and
 #      s3:ListBucket on that prefix. No read, no delete, nothing else in the account
@@ -27,7 +27,7 @@
 set -euo pipefail
 die() { echo "aws-setup: $1" >&2; exit "${2:-1}"; }
 say() { echo "aws-setup: $1"; }
-BUCKET=; REGION=ca-central-1; PREFIX=prod; IAM_USER=dazl-backup-writer; OUT=${HOME:?}/dazl-backup-keys
+BUCKET=; REGION=us-east-2; PREFIX=prod; IAM_USER=dazl-backup-writer; OUT=${HOME:?}/dazl-backup-keys
 YES=0; DRY=0; ADOPT_EMPTY=0; NEW_KEY=0
 POLICY_NAME=dazl-backup-put-only; EXPIRE_DAYS=30
 while [ $# -gt 0 ]; do

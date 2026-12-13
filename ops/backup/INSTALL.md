@@ -1,6 +1,6 @@
 # Installing the production backup (issue #1080)
 
-> **The owner-approved plan (2026-11-23) is in [`README.md`](README.md): an S3 bucket in `ca-central-1` with an
+> **The owner-approved plan (2026-11-23) is in [`README.md`](README.md): an S3 bucket in `us-east-2` with an
 > upload-only key, set up by `aws-setup.sh` (on the owner's machine) and `install-prod-offhost.sh` (on the box), and
 > restored with `restore-s3.sh`. Use that page.** What follows are the earlier variants (rclone with the instance role,
 > and the pull over ssh) and the details they share with the approved plan: retention, the deletion ledger, the alert.

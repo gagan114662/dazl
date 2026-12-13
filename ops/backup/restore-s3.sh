@@ -19,13 +19,13 @@
 # and verified; 1 = a step failed (named; no plaintext is left behind); 2 = usage. No key and no row data is printed.
 # The restored file is a full copy of production: it is written mode 600 in a mode-700 directory; delete it after a drill.
 # Options:
-#   --bucket NAME     the bucket (required unless --from-dir)        --prefix P   (prod)      --region R (ca-central-1)
+#   --bucket NAME     the bucket (required unless --from-dir)        --prefix P   (prod)      --region R (us-east-2)
 #   --identity FILE   the age private key, mode 600 (required)       --out DIR    a directory that does not exist yet (required)
 #   --from-dir DIR    no AWS at all: restore from copies already downloaded into DIR (also what the tests use)
 #   --dry-run         print the AWS calls and steps; download and write nothing
 set -euo pipefail
 die() { echo "restore-s3: $1" >&2; exit "${2:-1}"; }
-BUCKET=; PREFIX=prod; REGION=ca-central-1; ID=; OUT=; FROM=; DRY=0
+BUCKET=; PREFIX=prod; REGION=us-east-2; ID=; OUT=; FROM=; DRY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --bucket|--prefix|--region|--identity|--out|--from-dir) [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value" 2
