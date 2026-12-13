@@ -260,8 +260,9 @@ test('#1095 verify-and-link is safe: a cross-site link start is refused; a link 
 })
 
 // GetFoolish/dazl-qa#6: production sets HOME_SEARCH_FORM=on (the home page site, with the one search form, is in front
-// of the app). The landing then depends on where the visitor came from and whether the account has a search yet.
-test('HOME_SEARCH_FORM=on: Google sign-in lands on the home page form for a new account or a visitor it sent over, on the app for an account with searches; a link with no return page goes back to the form', async () => {
+// of the app). Since 1b84be2f the landing no longer depends on where the visitor came from or whether the account has a
+// search yet: signed-in search lives in the app.
+test('HOME_SEARCH_FORM=on: Google sign-in lands on the app (its Home is the search box) for every account, the from=home marker is used once and never trusted; a link with no return page goes back to the search form', async () => {
   setEnv(STAGING)
   const { migrateScan } = await import('../../lib/scan/store.ts')
   const db = getAuthDb(); migrateScan(db)
@@ -283,12 +284,15 @@ test('HOME_SEARCH_FORM=on: Google sign-in lands on the home page form for a new 
   const search = (email: string) => db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location) VALUES (?, ?, 'x', 'x', 'x')").run(`job-${email}`, tenantOf(email))
   try {
     process.env.HOME_SEARCH_FORM = 'on'
-    assert.equal(await signIn('new-home@example.test', 'g-h1'), 'https://staging.dazl.ai/#app', 'no search yet: the form')
+    // 1b84be2f (signed-in search): signed-in customers always search inside the app, whose Home holds the search box
+    // (lib/search-entry.ts signInLanding is '/app' in every case), so Google sign-in lands on /app with or without a search
+    // and whether or not the home page sent the visitor; the from=home marker is still set only from there and used once.
+    assert.equal(await signIn('new-home@example.test', 'g-h1'), 'https://staging.dazl.ai/app', 'no search yet: the app, whose Home is the search box')
     search('new-home@example.test')
     assert.equal(await signIn('new-home@example.test', 'g-h1'), 'https://staging.dazl.ai/app', 'an account with a search: the app, whatever the home page site does')
-    assert.equal(await signIn('new-home@example.test', 'g-h1', true), 'https://staging.dazl.ai/#app', 'sent over by the home page: back to its form, searches or not')
+    assert.equal(await signIn('new-home@example.test', 'g-h1', true), 'https://staging.dazl.ai/app', 'sent over by the home page: the app as well')
     // another workspace's search is not this account's
-    assert.equal(await signIn('other-home@example.test', 'g-h2'), 'https://staging.dazl.ai/#app')
+    assert.equal(await signIn('other-home@example.test', 'g-h2'), 'https://staging.dazl.ai/app')
     // a spoofed marker value is not the fixed word
     idEmail = 'new-home@example.test'; idSub = 'g-h1'
     const s = await start.GET(req('https://staging.dazl.ai/api/auth/google?from=https%3A%2F%2Fevil.example'))
@@ -299,7 +303,8 @@ test('HOME_SEARCH_FORM=on: Google sign-in lands on the home page form for a new 
     assert.equal(forged.headers.get('location'), 'https://staging.dazl.ai/app', 'only the fixed word counts; the landing is never taken from the cookie')
     // Link Google with no return page (the home page's own Link Google): back to the form, with the result where that page can read it
     const noNext = await callback.GET(req('https://staging.dazl.ai/api/auth/callback/google?error=access_denied', 'dazl_return=link; dazl_link_next=https%3A%2F%2Fevil.example'))
-    assert.equal(noNext.headers.get('location'), 'https://staging.dazl.ai/#app'); assert.equal(linkResultHome(noNext), 'failed'); assert.equal(linkResult(noNext), '', 'not scoped to /app: the home page reads it')
+    // 1b84be2f: the search form is the app's own (SEARCH_FORM_HREF '/app#new-search'); the result cookie keeps path '/', which that page receives too
+    assert.equal(noNext.headers.get('location'), 'https://staging.dazl.ai/app#new-search'); assert.equal(linkResultHome(noNext), 'failed'); assert.equal(linkResult(noNext), '', 'not scoped to /app: path / covers the form')
     // ...and one that names an app page still goes there, with the app-scoped cookie
     const withNext = await callback.GET(req('https://staging.dazl.ai/api/auth/callback/google?error=access_denied', 'dazl_return=link; dazl_link_next=%2Fapp%2Fsettings'))
     assert.equal(withNext.headers.get('location'), 'https://staging.dazl.ai/app/settings#account'); assert.equal(linkResult(withNext), 'failed')
