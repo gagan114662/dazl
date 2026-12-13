@@ -85,7 +85,9 @@ test('#836 two worker processes on one store: every scan is claimed and run once
       // the journals agree with the store: one claim and one applied settle for the scan, both on the worker named
       const claimed = [a, b].flatMap(x => w.lines(x, new RegExp(`\\[shared-queue\\] claimed scan=${id} `)))
       assert.equal(claimed.length, 1, 'one claim line across both journals')
-      assert.match(claimed[0], new RegExp(`attempt=1 token=${entries[0].token} instance=${q.claimed_by}$`))
+      // da0abe25: the claim line also names the build that ran the scan and whether it is the live release; only the live
+      // release runs an ordinary search
+      assert.match(claimed[0], new RegExp(`attempt=1 token=${entries[0].token} instance=${q.claimed_by} build=(?:[0-9a-f]{1,8}|unknown) live=true$`))
       const settled = [a, b].flatMap(x => w.lines(x, new RegExp(`\\[shared-queue\\] settled scan=${id} `)))
       assert.equal(settled.length, 1)
       assert.match(settled[0], new RegExp(`outcome=done applied=true instance=${q.claimed_by}$`))
