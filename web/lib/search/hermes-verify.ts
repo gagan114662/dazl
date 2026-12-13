@@ -65,7 +65,17 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
   ...(contact.email?[{connector:'discover',kind:'email',value:contact.email,source_url:contact.email_source_url,label:emailLabel}]:[]),
  ]})?.email
  if(!usable){contact.email=null;contact.email_source_url=null}
- console.info(JSON.stringify({type:'buyer_contact_check',person_proposed:!!previous.person,title_proposed:!!previous.title,person_page_read:!!(previous.person_source_url&&seen.get(previous.person_source_url)?.text),domain_accepted:!!contact.domain,person_verified:!!contact.person,email_proposed:!!previous.email,email_verified:!!contact.email}))
+ // Why a proposed person was not accepted, in a word, so a search's log shows where contacts are lost. Read by the operator only.
+ const personRefusal=():string=>{
+  const page=previous.person_source_url?seen.get(previous.person_source_url):undefined
+  if(!previous.title)return 'no_title_proposed'
+  if(!page)return 'page_not_among_sources'
+  if(!page.text)return /linkedin\.com\/in\//i.test(page.url)?'profile_result_did_not_match':'page_not_read'
+  if(!names(page.text,previous.person!))return 'name_not_on_page'
+  if(!names(page.text,previous.title))return 'title_not_on_page'
+  return contact.domain&&new URL(page.url).hostname.replace(/^www\./,'')===contact.domain?'title_not_beside_name':'company_not_beside_name_on_other_site'
+ }
+ console.info(JSON.stringify({type:'buyer_contact_check',person_proposed:!!previous.person,title_proposed:!!previous.title,person_page_read:!!(previous.person_source_url&&seen.get(previous.person_source_url)?.text),domain_accepted:!!contact.domain,person_verified:!!contact.person,email_proposed:!!previous.email,email_verified:!!contact.email,...(previous.person&&!contact.person?{person_refused:personRefusal()}:{})}))
  contact.linkedin_url=verifiedCompanyNames(lead.company,contact.domain,seen).map(name=>pickSeenProfile(contact.person,name,seen)).find(Boolean)??null
  const url=typeof a.evidence_url==='string'&&seen.get(a.evidence_url)?.text?a.evidence_url:lead.evidence_url
  const proposedQuote=typeof a.evidence_quote==='string'&&a.evidence_quote.length<=1000?a.evidence_quote:null

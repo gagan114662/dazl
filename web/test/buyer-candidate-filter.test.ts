@@ -81,3 +81,15 @@ test('a venue listed under near-names is one place: the searched town, a word fo
  for(const [a,b] of [['Halton District School Board','Halton Catholic District School Board'],['OE Banquet & Conference Centre','Oakville Conference & Banquet Centre'],['Burlington Convention Centre','Oakville Convention Centre'],['Oakville Conference Centre','Oakville Soccer Centre'],['The Atrium Banquet & Conference Centre','ERA Event Venue']])assert.equal(same(a,b),false,a+' / '+b)
  assert.equal(mod!.sameOrganisation('Legacy Banquet & Convention Centre','Oakville Legacy Banquets and Convention'),false,'only with the searched place given')
 })
+
+test('a company and its arm in the searched country, or a part of its own website, is one organisation',()=>{
+ const same=(a:string,b:string)=>mod!.sameOrganisation(a,b,'Fixtureville, Ontario, Canada')
+ assert.equal(same('Brightwell','Brightwell Canada'),true)
+ assert.equal(same('Brightwell Canada','Brightwell'),true)
+ // any other added word names a different body; a region word alone is not a company
+ for(const [a,b] of [['Brightwell','Brightwell Insurance'],['Brightwell','Brightwell Urban Ministries'],['Ontario','Ontario Canada'],['Brightwell Dental','Brightwell Legal']])assert.equal(same(a,b),false,a+' / '+b)
+ assert.equal(mod!.sameOrganisation('Brightwell','Brightwell Canada'),false,'only with the searched place given')
+ assert.equal(mod!.sameWebsite('conferences.example-college.org','example-college.org'),true)
+ assert.equal(mod!.sameWebsite('https://www.example-college.org/visit','conferences.example-college.org'),true)
+ for(const [a,b] of [['clinic.on.ca','on.ca'],['firm.co.uk','co.uk'],['one.wixsite.com','wixsite.com'],['a.example.org','b.example.org'],['notexample.org','example.org']])assert.equal(mod!.sameWebsite(a,b),false,a+' / '+b)
+})
