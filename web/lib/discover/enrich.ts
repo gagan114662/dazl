@@ -385,7 +385,18 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   const personTitle = candidate.person_source_url ? seen.get(candidate.person_source_url)?.title ?? '' : ''
   const opens = (text: string, name: string) => { const n = (v: string) => v.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/^the /, ''); return !!n(name) && (n(text) + ' ').startsWith(n(name) + ' ') }
   const aboutCompany = !!personTitle && !/(?:^|\.)(?:linkedin|facebook|instagram|twitter|x|youtube|tiktok|reddit)\.com$/i.test(host(candidate.person_source_url ?? '') ?? '') && verifiedCompanyNames(lead.company, domain, seen).some(name => name.trim().split(/\s+/).length >= 2 && opens(personTitle, name))
-  const verifiedPerson = schemaPerson || (person && isPersonName(person) && title && entries.some(entry => {
+  // A page of the company's own website that is about this one person (their own profile page: the page's title or its address
+  // carries their name) may print the role anywhere on it, not only within a few words of the name: a profile opens with the
+  // name and gives the role further down. The role must still be printed on that page, and a past role is still refused.
+  const personUrl = candidate.person_source_url ?? ''
+  const slug = (() => { try { return decodeURIComponent(new URL(personUrl).pathname).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ') } catch { return '' } })()
+  const nameWords = person ? fold(person).match(/[a-z]+/g) ?? [] : []
+  const ownProfile = !!person && !!title && isPersonName(person) && ownPage(personUrl) && !!personPage && nameWords.length >= 2
+    && (containsPhrase(personTitle, person) || nameWords.every(w => w.length >= 2 && (' ' + fold(slug) + ' ').includes(' ' + w + ' ')))
+    && containsPhrase(personPage.replace(/&/g, ' and '), title.replace(/&/g, ' and '))
+    && [...aroundName(personPage, person, 60)].length > 0
+    && !new RegExp(`\\b(?:former|formerly|retired|emeritus|assistant to)\\b[^.]{0,40}${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i').test(personPage)
+  const verifiedPerson = schemaPerson || ownProfile || (person && isPersonName(person) && title && entries.some(entry => {
     for (const { before, after } of aroundName(entry, person, 300)) {
       const nearby = `${before} ${person} ${after}`
       if (!containsPhrase(nearby.replace(/&/g, ' and '), title.replace(/&/g, ' and ')) || (!ownPage(candidate.person_source_url) && !containsPhrase(nearby, lead.company) && !aboutCompany)) continue

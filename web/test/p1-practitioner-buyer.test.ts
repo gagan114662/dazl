@@ -84,3 +84,24 @@ test('a role worded differently from the person\'s own LinkedIn result is replac
   const other = await verifyBuyerEvidence(first as never, [site, { ...result, title: 'Jordan Fixture - Owner - Another Firm | LinkedIn', search_title: 'Jordan Fixture - Owner - Another Firm | LinkedIn' }] as never, record('Owner'), undefined, { narrowQuote: true })
   assert.equal(other.person ?? null, null)
 })
+
+// The person's own profile page on the company's website gives the role further down than the name.
+test('on a person\'s own profile page of the company website the role may stand anywhere on the page', () => {
+  const bio = 'Jordan Fixture\n' + 'Jordan grew up in Fixtureville and studied nearby before returning home to practise. '.repeat(6) + '\nToday Jordan is the Managing Partner of the firm and leads its work with local families.'
+  const pageOf = (url: string, title: string, text = bio) => new Map([[url, { url, title, text }], ['https://fixturepractice.example/', { url: 'https://fixturepractice.example/', title: 'Fixture Practice', text: 'Fixture Practice has cared for families since 2004.' }]]) as never
+  const ask = (url: string, title: string, role = 'Managing Partner', text = bio) => verifyContact(lead, { ...proposed(role), person_source_url: url } as never, pageOf(url, title, text))
+  assert.equal(ask('https://fixturepractice.example/team/jordan-fixture/', 'Our team').person, 'Jordan Fixture', 'the address carries the name')
+  assert.equal(ask('https://fixturepractice.example/people/7', 'Jordan Fixture | Fixture Practice').person, 'Jordan Fixture', 'the page title carries the name')
+  assert.equal(ask('https://fixturepractice.example/about', 'About us').person, null, 'a general page still needs the role beside the name')
+  assert.equal(ask('https://fixturepractice.example/team/jordan-fixture/', 'Our team', 'Chief Executive').person, null, 'a role the page does not print')
+  assert.equal(ask('https://elsewhere.example/team/jordan-fixture/', 'Jordan Fixture').person, null, 'not the company\'s own website')
+  assert.equal(ask('https://fixturepractice.example/team/jordan-fixture/', 'Our team', 'Managing Partner', bio.replace('Today Jordan is the Managing Partner', 'Jordan is the former Managing Partner')).person, null, 'a past role')
+})
+
+test('the fit question judges the main business whatever page it was found on, naming no kind of business', () => {
+  const src = readFileSync(new URL('../lib/search/buyer-research-agent.ts', import.meta.url), 'utf8')
+  const rule = /Decide by what the organisation mainly sells to its own customers[^`]*?only as a small part of it, is not\./.exec(src)?.[0] ?? ''
+  assert.ok(rule.length > 100)
+  assert.match(rule, /a listing of places for hire describes every organisation as a place for hire/)
+  assert.doesNotMatch(rule, /restaurant|pub\b|bar\b|caf|bakery|caterer|hotel/i)
+})
