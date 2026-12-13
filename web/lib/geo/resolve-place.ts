@@ -90,6 +90,9 @@ const KIND: Record<string, PlaceKind> = {
 }
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
 const ALIAS_KEYS = ['name', 'name:en', 'alt_name', 'alt_name:en', 'old_name', 'old_name:en', 'short_name', 'short_name:en', 'int_name', 'official_name', 'official_name:en', 'loc_name']
+// The address levels of an answer below its state or province, smallest first: the map's own vocabulary for the parts of a place, the same
+// for every country. The state or province is kept apart (`region`): a city can carry its state's name, and only the level says which is meant.
+const LEVEL_KEYS = ['neighbourhood', 'quarter', 'suburb', 'borough', 'city_district', 'district', 'hamlet', 'village', 'town', 'city', 'municipality', 'county', 'state_district']
 function placeOfRow(row: unknown): ResolvedPlace | null {
   if (!row || typeof row !== 'object') return null
   const r = row as Record<string, unknown>
@@ -106,24 +109,40 @@ function placeOfRow(row: unknown): ResolvedPlace | null {
   const code = kind === 'country' ? null : str(a['ISO3166-2-lvl4']) ?? str(a['ISO3166-2-lvl3']) ?? str(a['ISO3166-2-lvl5']) ?? str(a['ISO3166-2-lvl6'])
   const cc = str(a.country_code)
   const residents = Number(str((r.extratags && typeof r.extratags === 'object' ? r.extratags as Record<string, unknown> : {}).population)?.replace(/[\s,]/g, ''))
+  // every level the map lists above the place itself and below its region, whatever the country calls them
+  const within = [...new Set(LEVEL_KEYS.map(k => foldPlace(str(a[k]) ?? '')).filter(x => x && x !== foldPlace(name)))]
   return {
     name, city, region, region_code: code ? code.toUpperCase() : null, country: str(a.country), country_code: cc && /^[a-z]{2}$/i.test(cc) ? cc.toUpperCase() : null,
     lat, lon, bbox, display: str(r.display_name) ?? name, importance: Number.isFinite(Number(r.importance)) ? Math.max(0, Math.min(1, Number(r.importance))) : 0,
-    population: Number.isFinite(residents) && residents > 0 ? Math.round(residents) : null, kind, aliases,
+    population: Number.isFinite(residents) && residents > 0 ? Math.round(residents) : null, kind, aliases, within,
   }
 }
 const spot = (p: ResolvedPlace): string => `${foldPlace(p.name)}|${p.region_code ?? foldPlace(p.region ?? '')}|${p.country_code ?? ''}`
 const RANK: Record<PlaceKind, number> = { city: 0, region: 1, country: 1, area: 2, district: 3, other: 4 }
+// Two rows cover the same ground when each edge of their boxes differs by less than a twentieth of the box.
+const SAME_GROUND = 0.05
+function sameGround(a: ResolvedPlace, b: ResolvedPlace): boolean {
+  if (!a.bbox || !b.bbox) return false
+  const h = Math.max(a.bbox[1] - a.bbox[0], b.bbox[1] - b.bbox[0]), w = Math.max(a.bbox[3] - a.bbox[2], b.bbox[3] - b.bbox[2])
+  return Math.abs(a.bbox[0] - b.bbox[0]) <= h * SAME_GROUND && Math.abs(a.bbox[1] - b.bbox[1]) <= h * SAME_GROUND && Math.abs(a.bbox[2] - b.bbox[2]) <= w * SAME_GROUND && Math.abs(a.bbox[3] - b.bbox[3]) <= w * SAME_GROUND
+}
+const centreIn = (outer: ResolvedPlace, inner: ResolvedPlace): boolean => !!outer.bbox && inner.lat >= outer.bbox[0] && inner.lat <= outer.bbox[1] && inner.lon >= outer.bbox[2] && inner.lon <= outer.bbox[3]
 function resolutionOf(query: string, rows: unknown[]): PlaceResolution | null {
   // The map lists one place several times (the city, its boundary, its central district): one entry per name + region + country,
-  // read as the most city-like of them.
+  // read as the most city-like of them. A state or province that shares a city's name and code is the same entry only when the two
+  // cover the same ground (a city that is its own region); otherwise it is another place of another level and stays a candidate.
   const groups = new Map<string, ResolvedPlace>()
   for (const row of rows) {
     const p = placeOfRow(row); if (!p) continue
-    const k = spot(p), had = groups.get(k)
-    if (!had) groups.set(k, p)
-    else if (RANK[p.kind] < RANK[had.kind]) groups.set(k, { ...p, importance: Math.max(p.importance, had.importance), population: p.population ?? had.population, aliases: [...new Set([...p.aliases, ...had.aliases])] })
-    else { had.aliases = [...new Set([...had.aliases, ...p.aliases])]; had.population ??= p.population }
+    let k = spot(p), had = groups.get(k)
+    const cityAndRegion = !!had && (p.kind === 'region') !== (had.kind === 'region')
+    if (had && cityAndRegion && !sameGround(p, had)) { k = `${k}|${p.kind === 'region' ? 'region' : 'place'}`; had = groups.get(k) }
+    if (!had) { groups.set(k, p); continue }
+    // the levels listed above one row are those of the other only when the two are one place (one lies in the other)
+    const within = centreIn(had, p) || centreIn(p, had) ? [...new Set([...(p.within ?? []), ...(had.within ?? [])])] : undefined
+    const alsoRegion = had.alsoRegion || p.alsoRegion || cityAndRegion || undefined
+    if (RANK[p.kind] < RANK[had.kind]) groups.set(k, { ...p, importance: Math.max(p.importance, had.importance), population: p.population ?? had.population, aliases: [...new Set([...p.aliases, ...had.aliases])], within: within ?? p.within, ...(alsoRegion ? { alsoRegion } : {}) })
+    else { had.aliases = [...new Set([...had.aliases, ...p.aliases])]; had.population ??= p.population; if (within) had.within = within; if (alsoRegion) had.alsoRegion = true }
   }
   const [first, ...rest] = [...groups.values()]   // the service orders by importance: the first is the best reading
   if (!first) return null

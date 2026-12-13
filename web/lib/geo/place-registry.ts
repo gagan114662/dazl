@@ -20,6 +20,8 @@ export interface ResolvedPlace {
   population: number | null    // residents, when the map records them
   kind: PlaceKind
   aliases: string[]            // other names the map records for the same place (an older or a local spelling), folded
+  within?: string[]            // the names of the levels the map lists above the place and below its region (its district, city, county), folded; absent on an answer saved before these were kept
+  alsoRegion?: boolean         // the map lists the same spot, with the same extent, as a state or province too: a city that is its own region
 }
 // `place` is the best reading of the text; `candidates` are the OTHER places the map offered for the same text. When some of them carry
 // the same name in another region or country (`namesakes`), the name alone does not say which place is meant.

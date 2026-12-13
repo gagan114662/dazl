@@ -242,7 +242,7 @@ UG|UGA|Uganda|
 UA|UKR|Ukraine|
 AE|ARE|United Arab Emirates|UAE;Emirates
 GB|GBR|United Kingdom|UK;U.K.;GB;Great Britain;Britain;England;Scotland;Wales;Northern Ireland;United Kingdom of Great Britain and Northern Ireland
-US|USA|United States|US;U.S.;U.S.A.;United States of America;America;America (USA)
+US|USA|United States|US;USA;U.S.;U.S.A.;United States of America;America;America (USA)
 UM|UMI|United States Minor Outlying Islands|
 UY|URY|Uruguay|
 UZ|UZB|Uzbekistan|
@@ -340,5 +340,11 @@ export function regionOf(segment: string): string | null {
   return null
 }
 export const regionsIn = (text: string): string[] => [...new Set(text.split(',').map(regionOf).filter((x): x is string => !!x))]
+// Every region the tables carry, by its full name (lower case) -> its id: what a reader needs to find a region written out in running text.
+export const REGION_NAMES: ReadonlyMap<string, string> = new Map<string, string>([
+  ...Object.entries(US_STATES).map(([ab, name]) => [name, `US-${ab.toLowerCase()}`] as [string, string]), ['district of columbia', 'US-dc'],
+  ...Object.entries(CA_PROV).filter(([name]) => name.length > 3).map(([name, id]) => [name, `CA-${id}`] as [string, string]),
+  ...Object.entries(UK_REGION).map(([name, id]) => [name, `GB-${id}`] as [string, string]),
+])
 // A region implies its country: Ontario is Canada, New York is the United States, Scotland is the United Kingdom.
 export const countryOfRegion = (r: string): string => (r.startsWith('CA-') ? 'CA' : r.startsWith('GB-') ? 'GB' : 'US')
