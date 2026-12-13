@@ -333,23 +333,36 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // second name is put on the lead that stayed.
     const owners=new Map<string,{lead:CheckedLead;contact:boolean}>(),merged=new Set<string>()
     const hasContact=(l:CheckedLead)=>!!l.person&&!!(l.email||l.linkedin_url)
+    // One organisation, one lead, among everything published: confirmed leads and those held for review alike. A second name
+    // is the same organisation when its own website is the first one's, when the page it was found on is a page of the first
+    // one's website (or the other way round), or when the two names are one name (sameOrganisation). The confirmed lead is
+    // kept over a held one, and a contact found under the second name goes on the first.
+    const published:Array<{lead:CheckedLead;contact:boolean}>=[]
     const publishOnce=async(l:CheckedLead)=>{
       await pulse()
       const shown=l.proof==='confirmed'&&isShown(l)
-      const site=shown&&l.domain?[...owners.keys()].find(h=>sameWebsite(h,l.domain)):undefined
-      const owner=site?owners.get(site)!:null
-      if(owner&&owner.lead.company!==l.company){
+      const prior=published.find(e=>e.lead.company!==l.company&&(sameWebsite(e.lead.domain,l.domain??l.evidence_url)||sameWebsite(l.domain,e.lead.domain??e.lead.evidence_url)||sameOrganisation(e.lead.company,l.company,plan.location)))
+      if(prior){
+        console.info(JSON.stringify({type:'buyer_same_website_merged',job_id:deps.jobId}))
+        if(shown&&!(prior.lead.proof==='confirmed'&&isShown(prior.lead))){
+          merged.add(prior.lead.company);await deps.onLeadWithdrawn?.(prior.lead)
+          prior.lead=l;prior.contact=hasContact(l)
+          if(l.domain&&sameWebsite(l.domain,l.domain))owners.set(l.domain,prior)
+          await deps.onLeadVerified?.(l)
+          return
+        }
         merged.add(l.company)
         await deps.onLeadWithdrawn?.(l)
-        if(hasContact(l)&&!owner.contact){
-          owner.contact=true
-          owner.lead={...l,company:owner.lead.company,evidence_url:owner.lead.evidence_url,evidence_quote:owner.lead.evidence_quote,signal:owner.lead.signal,why:owner.lead.why}
-          await deps.onLeadVerified?.(owner.lead)
+        if(shown&&hasContact(l)&&!prior.contact){
+          prior.contact=true
+          prior.lead={...l,company:prior.lead.company,evidence_url:prior.lead.evidence_url,evidence_quote:prior.lead.evidence_quote,signal:prior.lead.signal,why:prior.lead.why}
+          await deps.onLeadVerified?.(prior.lead)
         }
-        console.info(JSON.stringify({type:'buyer_same_website_merged',job_id:deps.jobId}))
         return
       }
-      if(shown&&l.domain){if(owner){owner.lead=l;owner.contact=hasContact(l)}else if(sameWebsite(l.domain,l.domain))owners.set(l.domain,{lead:l,contact:hasContact(l)})}
+      const own=published.find(e=>e.lead.company===l.company)
+      if(own){own.lead=l;own.contact=hasContact(l)}
+      else{const entry={lead:l,contact:hasContact(l)};published.push(entry);if(l.domain&&sameWebsite(l.domain,l.domain))owners.set(l.domain,entry)}
       await deps.onLeadVerified?.(l)
     }
     const settled=(l:CheckedLead):CheckedLead=>{const site=l.domain?[...owners.keys()].find(h=>sameWebsite(h,l.domain)):undefined,o=site?owners.get(site):undefined;return o&&o.lead.company===l.company?o.lead:l}
@@ -474,6 +487,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const all=checked.map(settled),kept:CheckedLead[]=[]
     for(const l of [...all].sort((x,y)=>worth(y)-worth(x))){
       if(l.request_reply){kept.push(l);continue}
+      if(merged.has(l.company))continue
       const site=l.domain?[...owners.keys()].find(h=>sameWebsite(h,l.domain)):undefined
       if(site&&owners.get(site)!.lead.company!==l.company)continue
       if(kept.some(k=>!k.request_reply&&sameOrganisation(k.company,l.company,plan.location)))continue

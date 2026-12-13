@@ -121,3 +121,28 @@ test('buyers planned as private people whose public requests turn up nothing are
   assert.equal(r.stop,'end_turn',r.note??'');assert.equal(new Set(saved).size,6,'the organisations the plan named are researched')
  }finally{globalThis.fetch=real}
 })
+
+// One organisation, one lead: a second name found on a page of the first one's own website is that organisation, whether
+// the first is confirmed or held for review.
+test('a second name whose page is on the first lead\'s own website is not listed again', async () => {
+  const real = globalThis.fetch
+  const site = 'https://hallco.fixture.test', saved: string[] = [], withdrawn: string[] = []
+  const pages = [{ url: site + '/about', title: 'Hallco Conference Centre', snippet: 'Hallco Conference Centre hosts forty staff in Oakville.' }, { url: site + '/weddings', title: 'Hallco Conference & Banquet Centre', snippet: 'Hallco Conference & Banquet Centre hosts events in Oakville.' }]
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input)); if (u.pathname === '/health') return Response.json(contract)
+    const b = JSON.parse(String(init?.body))
+    if (u.hostname === 'search.fixture.test') return Response.json(Object.fromEntries(b.queries.map((q: string) => [q, pages])))
+    if (b.response_kind === 'buyer_company_plan') return Response.json({ text: JSON.stringify({ seller_category: 'bread supplier', buyer_types: ['venues'], buyer_contacts: ['Manager'], location: 'Oakville', search_queries: ['venues Oakville'] }) })
+    if (b.response_kind === 'buyer_candidates') { const batch = JSON.parse(b.prompt.split('EVIDENCE: ')[1]); return Response.json({ text: JSON.stringify({ candidates: batch.map((p: { title: string; url: string }) => ({ company: p.title, evidence_url: p.url, signal: p.title + ' hosts forty staff in Oakville.', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' })) }) }) }
+    const buyer = JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]), page = pages.find(p => p.url === buyer.evidence_url)!
+    return Response.json({ text: JSON.stringify({ action: 'finish', record: { canonical_company: page.title, domain: page.url.endsWith('/weddings') ? null : 'hallco.fixture.test', person: null, title: null, person_source_url: null, email: null, email_source_url: null, evidence_url: page.url, evidence_quote: page.snippet, signal: page.snippet, why: 'Hosts staff and events.', competitive_relation: 'end_buyer', status: 'complete' } }) })
+  }
+  try {
+    const r = await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'bakery Oakville', offer: 'Office bakery catering' }, {
+      apiKey: 'fixture', readPage: async url => { const p = pages.find(d => d.url === url); return p ? { url, title: p.title, text: p.title + '. ' + p.snippet, page_age: null } : null },
+      onLeadVerified: l => { saved.push(l.company) }, onLeadWithdrawn: l => { withdrawn.push(l.company) } }))
+    assert.equal(r.stop, 'end_turn', r.note ?? '')
+    assert.equal(new Set(saved).size, 1, 'one organisation, one lead: ' + saved.join(' | '))
+    assert.equal(r.leads.length, 1)
+  } finally { globalThis.fetch = real }
+})
