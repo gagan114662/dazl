@@ -22,12 +22,21 @@ export function isStreetName(name:string):boolean {
  if(w.length<=4&&STREET.has(w.at(-1)!))return true
  return w.length<=5&&STREET_FIRST.has(w[0])
 }
-/** A name that is only the place searched ("Milton, Ontario" in a search of "Milton, Ontario, Canada"), not an organisation in it. */
+// Words for a part of a larger organisation, in several languages (a table of words): with the place and nothing else they
+// label one of somebody's premises ("Fixtureville Campus", "Fixtureville Office") and leave out whose it is.
+const PART=new Set(['campus','branch','location','office','offices','site','division','department','unit','outlet','headquarters','hq','sucursal','filiale','niederlassung','standort','sede','agence','oficina'])
+/** A name that is only the place searched, or a label for a part of it or of some unnamed organisation there, not an organisation:
+ *  "Milton, Ontario"; "Oakville Campus"; "Oakville - Glen Abbey" (the place, a dash, a district). */
 export function isPlaceSearched(name:string,place?:string|null):boolean {
  if(!place)return false
  const fold=(t:string)=>t.toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ').filter(Boolean)
- const n=fold(name),where=new Set(fold(place))
- return n.length>0&&n.length<=6&&n.every(w=>where.has(w))
+ const n=fold(name),where=new Set(fold(place)),town=fold(place.split(',')[0])
+ if(!n.length||n.length>6)return false
+ if(n.every(w=>where.has(w)))return true
+ if(n.some(w=>where.has(w))&&n.every(w=>where.has(w)||PART.has(w)))return true
+ // The place, then a dash, then more: a label for one of several premises, with the organisation's own name left out.
+ const head=name.split(/\s+[-–—]\s+/)[0]
+ return head!==name&&town.length>0&&fold(head).join(' ')===town.join(' ')
 }
 export function candidateRejection(name:string,signal:string,evidence:{url:string;title:string;snippet:string},entity?:unknown,place?:string|null):Rejection|null {
  if(entity==='directory_or_list')return 'directory_or_list'

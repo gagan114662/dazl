@@ -115,3 +115,9 @@ test('the place searched is not an organisation in it',()=>{
  assert.equal(mod!.isPlaceSearched('Fixtureville',null),false)
  assert.equal(mod!.candidateRejection('Fixtureville, Ontario','Fixtureville, Ontario has forty offices.',{url:'https://offices.example/x',title:'Offices',snippet:'s'},undefined,place),'junk_evidence')
 })
+
+test('a label for a part of the place, or of an unnamed organisation there, is not an organisation',()=>{
+ const place='Fixtureville, Ontario, Canada'
+ for(const n of ['Fixtureville Campus','Fixtureville Office','Fixtureville - Glen Harbour','Fixtureville – Winston Park','Fixtureville Branch'])assert.equal(mod!.isPlaceSearched(n,place),true,n)
+ for(const n of ['Fixtureville Place','Fixtureville Centre','Harbour College - Fixtureville Campus','Fixtureville-Trafalgar Lions Club','Brightwell - Fixtureville','Campus Dental','Fixtureville Soccer Club','Office Depot'])assert.equal(mod!.isPlaceSearched(n,place),false,n)
+})
