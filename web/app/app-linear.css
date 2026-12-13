@@ -74,6 +74,8 @@
 .app-ui.app-shell .lead-rows tbody tr.is-open { background: var(--soft); }
 .app-ui.app-shell .lead-rows td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-block: 0; }
 .app-ui.app-shell .lead-rows .lead-open { font: inherit; color: inherit; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* The status pill never runs past its cell: it shortens with an ellipsis (the cell's tooltip keeps the full words). */
+.app-ui.app-shell .lead-rows .lead-status > * { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 .app-ui.app-shell .lead-rows .pill { margin: 0; border: 0; border-radius: 999px; background: var(--soft); color: var(--ink-2); font-size: 12px; line-height: 16px; font-weight: 500; padding: 2px 8px; text-decoration: none; }
 /* One lead, opened beside the list. */
 .app-ui.app-shell .lead-panel { position: fixed; inset-block: 0; right: 0; width: min(520px, 100vw); z-index: 30; overflow-y: auto; background: var(--canvas); border-left: 1px solid var(--line); }
