@@ -41,7 +41,8 @@ test('research records a likely email for a named person with no printed address
 })
 
 test('a likely email is shown as likely and is never a verified contact, a recipient or a reason a lead is ready', () => {
-  const lead = { source_kind: 'discover', name: 'Dana Ruiz', company_domain: 'buyer.example', fit: 4, intent: 3, signal: quote, why: quote, event_date: null, date_status: 'undated', review_reason: null, enrichments: [
+  // #2198 (owner decision): Ready needs a dated reason, so a fixture meant to be ready carries a recent page date
+  const lead = { source_kind: 'discover', name: 'Dana Ruiz', company_domain: 'buyer.example', fit: 4, intent: 3, signal: quote, why: quote, event_date: new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10), date_status: 'verified', review_reason: null, enrichments: [
     { connector: 'discover', kind: 'person', value: 'Dana Ruiz, Office Manager', source_url: team },
     { connector: 'discover', kind: 'likely_email', value: 'dana.ruiz@buyer.example', source_url: team, label: LIKELY_EMAIL_LABEL }] }
   assert.deepEqual(discoverLikelyEmail(lead as never), { address: 'dana.ruiz@buyer.example', label: 'Likely email — not verified' })

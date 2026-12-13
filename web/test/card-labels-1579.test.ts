@@ -52,15 +52,14 @@ test('#1579 the row and Details say the same thing about a person the new engine
 })
 
 test('#1579 the next step in Details follows the same rule as the "Message on LinkedIn" button', () => {
-  // no date on the signal: a date is no longer needed to be ready (owner policy, #2197: a dated signal makes a lead HOT, it is not
-  // required), so nothing holds the lead, the button is there and the next step says the same thing
+  // no date on the signal: no button, and the next step is the reason it is held, not "Message ... on LinkedIn"
+  // (#2198, owner decision: Ready needs a date, so dea8308e's undated-ready expectation is reversed)
   const undated = lead()
-  assert.equal(discoverProofHold(undated), null)
-  assert.deepEqual(leadCardSummary(undated as never).linkedin, { name: 'Dana Ruiz', profile: PROFILE })
-  assert.match(opportunityCard(undated as never).next, /^Message Dana Ruiz on LinkedIn yourself/)
-  assert.doesNotMatch(opportunityCard(undated as never).next, /no date/)
-  // no specific reason to contact them: held, no button, and the next step is that reason
-  const noReason = lead({ why: '', signal: '' })
+  assert.equal(leadCardSummary(undated as never).linkedin, null)
+  assert.equal(opportunityCard(undated as never).next, 'The signal has no date, so its timing is unknown. Open the proof to check it.')
+  assert.equal(opportunityCard(undated as never).next, discoverProofHold(undated))
+  // no specific reason to contact them (4fb339bc): held, no button, and the next step is that reason
+  const noReason = lead({ event_date: recent, why: '', signal: '' })
   assert.equal(leadCardSummary(noReason as never).linkedin, null)
   assert.equal(opportunityCard(noReason as never).next, 'A specific reason to contact this buyer is still needed.')
   assert.equal(opportunityCard(noReason as never).next, discoverProofHold(noReason))

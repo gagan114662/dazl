@@ -39,16 +39,18 @@ try {
   }
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(job)
 
-  // 4fb339bc (#2197): READY needs a verified work email (PAGE_PROVEN_EMAIL_LABEL, set above), a grade and a reason, not a
-  // date; a verified current event date makes a READY lead HOT. So the date's provenance now decides HOT, not READY: the
-  // source-dated lead is HOT and sorts first, the index-dated lead is READY and is no longer held for its date.
+  // READY needs a verified work email (PAGE_PROVEN_EMAIL_LABEL, set above), a grade and a reason (4fb339bc), and a dated reason
+  // (#2198, owner decision): a date only the search index gives is not one, so the index-dated lead is held for its date again.
+  // The source-dated lead is READY, and HOT for its machine-proven event day.
   const results = await homeReady(tenant, now)
   assert.equal(results.judged, 2)
-  assert.equal(results.ready, 2)
-  assert.deepEqual(results.scans, [{ job_id: job, ready: 2 }])
-  assert.deepEqual(results.companies.map(company => [company.lead_id, company.ready, company.heat]),
-    [['source-dated', true, 'HOT'], ['index-dated', true, 'READY']])
-  assert.deepEqual(results.held, [])
+  assert.equal(results.ready, 1)
+  assert.deepEqual(results.scans, [{ job_id: job, ready: 1 }])
+  assert.deepEqual(results.companies.map(company => [company.lead_id, company.ready, company.heat ?? null]),
+    [['source-dated', true, 'HOT'], ['index-dated', false, null]])
+  assert.deepEqual(results.held.map(({ count, reason }) => ({ count, reason })), [
+    { count: 1, reason: 'the event date is unconfirmed' },
+  ])
 } finally {
   db.close()
 }

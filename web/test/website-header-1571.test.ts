@@ -64,8 +64,8 @@ test('#1571 the website line does not move Approve: every hold is the one it was
   assert.match(why({ company_domain: null }), /only on another site/, 'no stored website: the address cannot be on the company\'s own site')
   assert.match(why({ company_domain: 'not a domain' }), /only on another site/)
   // (the branch this test was written on also had holds for a refused recipient and a signal more than a year old; main has neither rule, so they are not asserted here)
-  // a signal with no date no longer holds Approve (owner policy, #2197: a date makes a lead HOT, it is not required to be ready)
-  assert.equal(why({ event_date: null }), 'ok')
+  // #2198 (owner decision): Ready needs a date, so a signal with no date holds Approve whatever the website
+  assert.match(why({ event_date: null }), /no date/)
   // what does hold it whatever the website: no specific reason to contact, or not graded a fit
   assert.match(why({ why: '', signal: '' }), /specific reason to contact/)
   assert.match(why({ fit: 0 }), /not a fit/)

@@ -3,8 +3,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { discoverHeat, discoverRoleUnconfirmed, discoverState, gatekeeperTitle, notBuyerLabel, GATEKEEPER_LABEL, ROLE_NOT_CONFIRMED, ROLE_UNCONFIRMED_LABEL, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
+// #2198 (owner decision): Ready needs a dated reason, so a fixture meant to be ready carries a recent page date
 const lead=(label:string)=>({source_kind:'discover',name:'Neha Chopra',company_domain:'sawcplanners.example',fit:4,intent:3,
- signal:'SAWC Planners plans corporate events and weddings in Oakville.',why:'SAWC Planners plans corporate events and weddings in Oakville.',event_date:null,date_status:'undated',review_reason:null,
+ signal:'SAWC Planners plans corporate events and weddings in Oakville.',why:'SAWC Planners plans corporate events and weddings in Oakville.',event_date:new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10),date_status:'verified',review_reason:null,
  enrichments:[{connector:'discover',kind:'person',value:'Neha Chopra',label,source_url:'https://ca.linkedin.com/in/neha-chopra-1'},{connector:'discover',kind:'linkedin',value:'https://ca.linkedin.com/in/neha-chopra-1',label:'linked from a public page',source_url:'https://ca.linkedin.com/in/neha-chopra-1'}]})
 test('a contact whose role is not confirmed is not ready; it is its own bucket with the route to them',()=>{
  const l=lead(ROLE_NOT_CONFIRMED)

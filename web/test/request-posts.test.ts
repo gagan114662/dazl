@@ -226,7 +226,8 @@ test('a request card leads with the person\'s own words, sorts ahead of companie
  const lead=mod!.requestLead(mod!.acceptRequestPosts(page,{posts:[family]},today)[0])
  assert.match(lead.why,/“We are a family of four looking for someone to clean our house every two weeks\.”/)
  const rows=[{connector:'discover',kind:'request_reply',value:lead.request_reply,source_url:board}]
- const request={source_kind:'discover',source_url:board,name:'',company_domain:null,confidence:70,event_date:null,fit:3,intent:3,why:lead.why,signal:lead.signal,enrichments:rows}
+ // #2198 (owner decision): Ready needs a dated reason, so the request carries the day it was posted
+ const request={source_kind:'discover',source_url:board,name:'',company_domain:null,confidence:70,event_date:new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10),fit:3,intent:3,why:lead.why,signal:lead.signal,enrichments:rows}
  const company={...request,enrichments:[]}
  assert.ok(card.discoverHeatRank(request)<card.discoverHeatRank(company),'an explicit request comes before a company nobody can be reached at')
  assert.match(card.discoverApprove(request).reason,/reply on the post/i);assert.doesNotMatch(card.discoverApprove(request).reason,/email/i)

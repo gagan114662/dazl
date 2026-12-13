@@ -45,8 +45,9 @@ test('the same address somewhere else on the page, or beside another person, is 
 
 test('a person\'s address at another domain is ready by email when the company\'s own website prints it, and not when another site does', () => {
   const said = 'Runs weekly catered breakfasts for its forty office employees.'
+  // #2198 (owner decision): Ready needs a dated reason, so a fixture meant to be ready carries a recent page date
   const lead = (page: string, address = 'dana.ruiz@parentgroup.example') => ({ source_kind: 'discover', name: 'Dana Ruiz', company_domain: 'buyeroffices.example', fit: 4, intent: 3, signal: said, why: said,
-    event_date: null, date_status: 'undated', review_reason: null, enrichments: [
+    event_date: new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10), date_status: 'verified', review_reason: null, enrichments: [
       { connector: 'discover', kind: 'person', value: 'Dana Ruiz, Office Manager', source_url: 'https://buyeroffices.example/team' },
       { connector: 'discover', kind: 'email', value: address, source_url: page, label: PAGE_PROVEN_EMAIL_LABEL }] })
   assert.equal(discoverState(lead('https://buyeroffices.example/team', 'dana.ruiz@buyeroffices.example') as never), 'ready_email')

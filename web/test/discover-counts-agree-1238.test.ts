@@ -22,7 +22,8 @@ import { leadCardSummary } from '../lib/scan/lead-card.ts'
 
 const T = 'A', J = 'a'.repeat(24)
 // What every page must report for the search below.
-const WANT: DiscoverCounts = { found: 9, ready: 3, ready_email: 1, ready_linkedin: 2, ready_request: 0, no_contact: 2, review: 2, research: 1, rejected: 1 }
+// #2198 (owner decision): Ready needs a date, so the undated LinkedIn lead is research again (08e04d2b had counted it ready_linkedin)
+const WANT: DiscoverCounts = { found: 9, ready: 2, ready_email: 1, ready_linkedin: 1, ready_request: 0, no_contact: 2, review: 2, research: 2, rejected: 1 }
 
 function build() {
   const db = new Database(':memory:')
@@ -79,7 +80,7 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
   assert.equal(tally('needs your review'), WANT.review, 'Home tile: review')
   assert.equal(tally('no contact found yet'), WANT.no_contact, 'Home tile: no contact')
   assert.equal(tally('rejected'), WANT.rejected, 'Home tile: rejected')
-  assert.equal(why.get('undated'), null)
+  assert.equal(why.get('undated'), 'the signal has no date, so its timing is unknown')
   assert.equal(why.get('unfit'), 'graded as not a fit for your profile')
 
   // The Campaigns list (GET /api/campaigns).
@@ -91,7 +92,7 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
     [WANT.ready, WANT.review, WANT.research, WANT.no_contact, WANT.rejected, 0, 0], 'Campaigns list: the same leads in the funnel\'s own columns')
   assert.equal(card.contact.withContact, WANT.ready, '"with a contact" means ready by email')
   assert.equal(card.contact.readyWithContact, WANT.ready)
-  assert.deepEqual(qualificationLines(card.qualification, card.discovery.leads), ['3 ready (1 by email, 2 on LinkedIn)', '2 with no contact yet, 2 need your review, 1 research only, 1 rejected'])
+  assert.deepEqual(qualificationLines(card.qualification, card.discovery.leads), ['2 ready (1 by email, 1 on LinkedIn)', '2 with no contact yet, 2 need your review, 2 research only, 1 rejected'])
 
   // Leads > Past scans (GET /api/campaigns/history).
   const past = campaignStatus((await historyCampaigns(db, sqliteDb(db), T, [J]))[0], recorded as never)
@@ -105,7 +106,7 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
   const page = currentRun(runStatusOf(recorded as never), q)
 
   // One sentence for the search, the same on all three.
-  const line = '9 leads found: 3 ready (1 by email, 2 on LinkedIn), 2 with no contact yet, 2 need your review, 1 research only, 1 rejected'
+  const line = '9 leads found: 2 ready (1 by email, 1 on LinkedIn), 2 with no contact yet, 2 need your review, 2 research only, 1 rejected'
   assert.equal(discoverCountsLine(WANT), line)
   assert.deepEqual([card.run?.label, past.run?.label, page.label], [line, line, line])
   assert.deepEqual([card.run?.tag, past.run?.tag, page.tag], ['Leads found', 'Leads found', 'Leads found'])
@@ -114,12 +115,12 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
   const status = new Map(detail.leads.map(l => [l.id, leadStatus(l, []).text]))
   assert.deepEqual(Object.fromEntries(status), {
     email: 'Ready - approve it to draft an email', linkedin: 'Ready - message them on LinkedIn', nobody: 'No contact found yet', inbox: 'No contact found yet',
-    unsure: 'Needs your review', unsure2: 'Needs your review', undated: 'Ready - message them on LinkedIn', unfit: 'Research only - checking the source cannot make it ready', gone: 'Rejected' })
+    unsure: 'Needs your review', unsure2: 'Needs your review', undated: 'Research only - checking the source cannot make it ready', unfit: 'Research only - checking the source cannot make it ready', gone: 'Rejected' })
   for (const l of leads) {
     const s = discoverState(l as never), c = leadCardSummary(l as never)
     assert.equal(s, detail.leads.find(x => x.id === l.id)!.discover_state, `${l.id}: the server's state is the browser's state`)
     assert.equal(c.approve.ok, s === 'ready_email', `${l.id}: Approve is on exactly when it is ready by email`)
-    assert.equal(!!c.linkedin && !c.approve.ok, ['linkedin','undated'].includes(l.id), `${l.id}: the manual LinkedIn action never becomes an email approval`)
+    assert.equal(!!c.linkedin && !c.approve.ok, l.id === 'linkedin', `${l.id}: the manual LinkedIn action never becomes an email approval`)
   }
 })
 

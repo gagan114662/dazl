@@ -39,9 +39,9 @@ test('the card shows the person and the email, and Approve is on when a public p
   assert.equal(leadCardSummary(lead([person, email], { quarantined_at: 1 }) as never).approve.ok, false)
   // the safety rules stay: an address off the company's site, a support inbox, a failed required check
   const why = (e: unknown[], o: Record<string, unknown> = {}) => { const a = leadCardSummary(lead(e, o) as never).approve; return a.ok ? 'ok' : a.reason }
-  // 4fb339bc (#2197): a date is not required for READY; a verified current date only makes a READY lead HOT
-  assert.equal(why([person, email], { event_date: null }), 'ok', 'an undated signal no longer holds Approve (4fb339bc)')
-  assert.equal(discoverHeat(lead([person, email], { event_date: null }) as never), 'READY', 'undated: READY, never HOT')
+  // #2198 (owner decision, reverses that part of 4fb339bc): Ready needs a date, so an undated signal holds Approve and is not READY
+  assert.match(why([person, email], { event_date: null }), /no date/)
+  assert.equal(discoverHeat(lead([person, email], { event_date: null }) as never), null, 'undated: not READY')
   assert.match(why([person, { ...email, value: 'dana@other-company.example', source_url: 'https://directory.example/northwind' }]), /only on another site/)
   // owner decision 2026-11-23 (replaces the review-of-#1574 rule): the person's own address at the company's own domain counts wherever it was found
   assert.equal(why([person, { ...email, source_url: 'https://directory.example/northwind' }]), 'ok')
@@ -58,9 +58,9 @@ test('the card shows the person and the email, and Approve is on when a public p
   assert.match(why([person, email], { recipient_refused: 'suppressed' }), /do-not-contact/)
   // review of #1578: a recipient check that could not be read is its own reason, never the do-not-contact wording and never approvable
   assert.match(why([person, email], { recipient_refused: 'unreadable' }), /could not check this address just now/)
-  // 4fb339bc: a signal more than a year old no longer holds Approve either; it only keeps the lead from being HOT
-  assert.equal(why([person, email], { event_date: '2022-05-11' }), 'ok', 'a stale signal no longer holds Approve (4fb339bc)')
-  assert.equal(discoverHeat(lead([person, email], { event_date: '2022-05-11', event_date_proof: 'page_bound' }) as never), 'READY', 'stale: READY, never HOT')
+  // #2198: a signal more than a year old is not a dated reason to write now: it holds Approve and is not READY
+  assert.match(why([person, email], { event_date: '2022-05-11' }), /more than a year old/)
+  assert.equal(discoverHeat(lead([person, email], { event_date: '2022-05-11', event_date_proof: 'page_bound' }) as never), null, 'stale: not READY')
   assert.equal(discoverHeat(lead([person, email], { event_date: new Date().toISOString().slice(0, 10), event_date_proof: 'page_bound' }) as never), 'HOT', 'a verified current date: HOT')
   assert.equal(why([person, email], { event_date: new Date(Date.now() - 300 * 86_400_000).toISOString().slice(0, 10) }), 'ok', 'a signal within the last year')
   // the cutoff is whole calendar days: at midday, a signal dated exactly 365 days ago is not stale and one dated 366 days ago is
@@ -97,11 +97,11 @@ test('Approve creates a draft for the published address; autopilot and calibrati
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'j2'").run()
   const drafts = (lid: string) => (db.prepare("SELECT COUNT(*) AS n FROM outreach_messages WHERE tenant_id = 'T' AND lead_id = ?").get(lid) as { n: number }).n
   const [stale, freeMail, undated, offSite, privacy, directoryOnly, ownSite] = cases.map(c => { addEnrichment(db, 'T', c.lid, { ...email, value: c.to, source_url: c.src, confidence: null, source_date: '2026-11-22', retrieved_at: now }); return code(() => createDraft(db, 'T', c.lid, 'Fit-out Co', { manual: true })) })
-  // 4fb339bc (#2197): the server's draft check no longer requires a current date ("READY no longer requires a date"), so an
-  // undated or a 2022 signal is drafted like any other READY lead; the address and domain checks are unchanged.
-  assert.deepEqual([undated, offSite, privacy], ['created', 'domain_unconfirmed', 'not_sales_contact'])
-  // Quest on 4aa5d0d4: a free-webmail address printed on the company's own site is refused, no draft; and the card's flag says the same
-  assert.deepEqual([stale, freeMail, drafts(cases[0].lid), drafts(cases[1].lid)], ['created', 'personal_email', 1, 0])
+  // #2198 (owner decision): Ready needs a date, and the server's draft check reads the same date rule, so an undated or a 2022 signal
+  // is refused as unconfirmed timing; the address and domain checks are unchanged.
+  assert.deepEqual([undated, offSite, privacy], ['lead_currentness_unconfirmed', 'domain_unconfirmed', 'not_sales_contact'])
+  // Quest on 4aa5d0d4: a 2022 signal and a free-webmail address printed on the company's own site are refused, no draft; and the card's flag says the same
+  assert.deepEqual([stale, freeMail, drafts(cases[0].lid), drafts(cases[1].lid)], ['lead_currentness_unconfirmed', 'personal_email', 0, 0])
   assert.equal(discoverRecipientRefusal(db, 'T', cases[1].lid), 'personal_email')
   assert.equal(discoverRecipientRefusal(db, 'T', id), null)
   assert.equal(discoverRecipientRefusal(db, 'OTHER', cases[1].lid), null, 'another workspace reads nothing of this lead')
@@ -217,8 +217,8 @@ test('a lead with a named person and their LinkedIn profile can be reached manua
   // every proof rule still applies, and it must be a person's profile
   const li = (e: unknown[], o: Record<string, unknown> = {}) => discoverLinkedIn(lead(e, o) as never)
   assert.equal(li([person, linkedin], { review_reason: 'source_review_required' }), null, 'an unconfirmed proof page is reviewed first')
-  // 4fb339bc (#2197): a date is not required for READY, so an undated signal no longer withholds the profile
-  assert.deepEqual(li([person, linkedin], { event_date: null }), { name: 'Dana Ruiz', profile: 'https://www.linkedin.com/in/dana-ruiz/' }, 'an undated signal is no longer a hold (4fb339bc)')
+  // #2198: a LinkedIn-ready buyer needs the dated reason too
+  assert.equal(li([person, linkedin], { event_date: null }), null, 'an undated signal is not ready')
   assert.equal(li([person, linkedin], { quarantined_at: 1 }), null)
   assert.equal(li([person, linkedin], { gate_held: true }), null)
   assert.equal(li([person, { ...linkedin, value: 'https://www.linkedin.com/company/northwind-dental/' }]), null, 'a company page is not the person\'s profile')

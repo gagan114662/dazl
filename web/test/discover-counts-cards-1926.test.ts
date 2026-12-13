@@ -203,18 +203,17 @@ test('boundary (shapes 1+2): a checker-confirmed structured/relative-age date is
   assert.equal(b.research.has('b2'), false)
 })
 
-// 4fb339bc (#2197): a date is not required for READY, so an index date no longer holds the lead; its note still keeps
-// it from being HOT (a verified current event date). The counts and the card still agree.
-test('control: an index-dated lead is READY (never HOT) in the counts, as its card is — its note only withholds HOT', async () => {
+// #2198 (owner decision, reverses that part of 4fb339bc): Ready needs a date, and a date only the search index gives is not one.
+test('control: an index-dated lead is research in the counts, as its card is — held by its note, not by date_status', async () => {
   const db = buildDb()
   const J = job(db)
   lead(db, J, 'ix', { proof: null, note: INDEX_NOTE }); person(db, 'ix'); ownEmail(db, 'ix'); finish(db, J)
   const counts = await discoverJobCounts(sqliteDb(db), T, J)
   const b = buckets(db, J)
-  assert.equal(b.research.has('ix'), false, 'the card is not under Research only')
-  assert.equal(counts?.research, 0, 'the summary does not count it research, like the card')
-  assert.equal(counts?.ready_email, 1)
-  assert.equal(discoverHeat(b.byId.get('ix') as never), 'READY', 'an index date is not a verified event date: READY, not HOT')
+  assert.equal(b.research.has('ix'), true, 'the card sits under Research only')
+  assert.equal(counts?.research, 1, 'the summary counts it research, like the card')
+  assert.equal(counts?.ready_email, 0)
+  assert.equal(discoverHeat(b.byId.get('ix') as never), null, 'an index date is not a dated reason: not READY')
 })
 
 test('control: a genuinely Ready lead counts ready_email and renders a Ready card', async () => {

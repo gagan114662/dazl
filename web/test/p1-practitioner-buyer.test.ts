@@ -21,7 +21,8 @@ test('a title the page does not print beside the name is still refused', () => {
 })
 
 test('such a person with a LinkedIn profile is ready to contact; without a route they are not', () => {
-  const base = { id: 'a'.repeat(24), source_kind: 'discover', name: 'Jordan Fixture', company: 'Fixture Practice', company_domain: 'fixturepractice.example', signal: 'Fixture Practice has cared for families since 2004.', source_url: page.url, fit: 4, quarantined_at: null, review_reason: null }
+  // #2198 (owner decision): Ready needs a dated reason, so a fixture meant to be ready carries a recent page date
+  const base = { event_date: new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10), id: 'a'.repeat(24), source_kind: 'discover', name: 'Jordan Fixture', company: 'Fixture Practice', company_domain: 'fixturepractice.example', signal: 'Fixture Practice has cared for families since 2004.', source_url: page.url, fit: 4, quarantined_at: null, review_reason: null }
   const person = { connector: 'discover', kind: 'person', value: 'Jordan Fixture, Principal Practitioner', label: 'named on a public page', source_url: page.url }
   const profile = { connector: 'discover', kind: 'linkedin', value: 'https://www.linkedin.com/in/jordan-fixture', label: 'linked from a public page', source_url: 'https://www.linkedin.com/in/jordan-fixture' }
   assert.equal(discoverState({ ...base, enrichments: [person, profile] } as never), 'ready_linkedin')
