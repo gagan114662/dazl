@@ -833,8 +833,9 @@ export default function LeadsClient() {
                 {rejecting?.id === l.id && !l.quarantined_at && <div className="mt-2 border-l-2 border-black pl-3 text-xs" data-testid="reject-reason">
                   <p className="mb-1.5 font-semibold">Why reject? <span className="font-normal text-[var(--ink-3)]">(optional)</span><InfoTip>It leaves this list; nothing is drafted, sent or exported, and Undo brings it back.</InfoTip></p>
                   <div className="flex flex-wrap gap-1.5 mb-1.5">{presetsFor(l).map(({ label: r }) => <button key={r} type="button" aria-pressed={rejecting.why === r} onClick={() => setRejecting({ id: l.id, why: rejecting.why === r ? '' : r })} className={`border rounded-full px-2 py-0.5 ${rejecting.why === r ? 'border-black bg-black/5' : 'border-black/20'}`}>{r}</button>)}</div>
+                  {/* Escape in the reason box cancels the reject step only; it does not also close the lead panel around it. */}
                   <form className="flex gap-2 items-center" onSubmit={e => { e.preventDefault(); void confirmReject() }}>
-                    <input className="field flex-1 text-xs" aria-label="Reason (optional)" placeholder="Reason (optional)" maxLength={120} value={rejecting.why} autoFocus onKeyDown={e => { if (e.key === 'Escape') setRejecting(null) }} onChange={e => setRejecting({ id: l.id, why: e.target.value })} />
+                    <input className="field flex-1 text-xs" aria-label="Reason (optional)" placeholder="Reason (optional)" maxLength={120} value={rejecting.why} autoFocus onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setRejecting(null) } }} onChange={e => setRejecting({ id: l.id, why: e.target.value })} />
                     <button className="btn-primary text-xs px-3 py-1.5">Confirm reject</button>
                     <button type="button" className="underline" onClick={() => setRejecting(null)}>Cancel</button>
                   </form>

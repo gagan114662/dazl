@@ -133,6 +133,8 @@ export default function WelcomeClient() {
     : null
   return (
     <div className="welcome mx-auto w-full max-w-md px-4 py-10 sm:py-16" data-onboarding data-testid="welcome" data-step={step}>
+      {/* Nothing takes focus on load: a keyboard user's first Tab reaches the skip link (#673). A field mounted later by a
+          press (Describe instead, Edit) takes focus, because the person asked for it. */}
       {step === 'site' && <form onSubmit={e => void readSite(e)} id="welcome-form">
         <h1 className="text-3xl font-bold tracking-tight mb-2">{name ? `Hey ${name}.` : 'Welcome.'} Let&apos;s learn about your business</h1>
         <p className="text-sm text-[var(--ink-2)] mb-8">{describe ? 'One line is enough. You confirm everything before dazl searches.' : 'Give dazl your website. You confirm what it learns before it searches.'}</p>
@@ -140,8 +142,8 @@ export default function WelcomeClient() {
           ? <><label htmlFor="welcome-sells" className="block text-sm font-semibold mb-1.5">What you sell</label>
             <input id="welcome-sells" className="field w-full" value={sells} maxLength={150} onChange={e => setSells(e.target.value)} placeholder="Booking software for clinics" autoFocus /></>
           : <><label htmlFor="welcome-site" className="block text-sm font-semibold mb-1.5">Your website</label>
-            <input id="welcome-site" className="field w-full" inputMode="url" autoComplete="url" value={site} onChange={e => setSite(e.target.value)} placeholder="example.com" autoFocus /></>}
-        <p className="text-sm mt-4"><button type="button" className="underline underline-offset-4 text-[var(--ink-2)]" data-testid="welcome-describe" onClick={() => { setDescribe(d => !d); setError('') }}>{describe ? 'Use my website instead' : 'No website yet? Describe what you sell.'}</button></p>
+            <input id="welcome-site" className="field w-full" inputMode="url" autoComplete="url" value={site} onChange={e => setSite(e.target.value)} placeholder="example.com" /></>}
+        <p className="text-sm mt-2"><button type="button" className="min-h-11 inline-flex items-center underline underline-offset-4 text-[var(--ink-2)]" data-testid="welcome-describe" onClick={() => { setDescribe(d => !d); setError('') }}>{describe ? 'Use my website instead' : 'No website yet? Describe what you sell.'}</button></p>
       </form>}
 
       {working && <div role="status" data-testid="welcome-working">
@@ -192,9 +194,9 @@ export default function WelcomeClient() {
       {error && <p role="alert" className="text-sm mt-4" data-testid="welcome-error">{error}</p>}
       {refused?.notice === 'trial' && step === 'cards' && <div className="mt-4" data-testid="trial-refusal"><p className="text-sm mb-2">Your answers are saved. One more step before the first search:</p><TrialRefusalNotice reason={refused.reason} billing={billing} planInterest={interest} onPlanInterest={setInterest} /></div>}
       {primary && <div className="mt-8 flex items-center justify-end gap-5">
-        {step === 'site' && <button type="button" className="mr-auto text-sm text-[var(--ink-2)] underline underline-offset-4" onClick={skip} data-testid="welcome-skip">Skip for now</button>}
-        {step === 'company' && <button type="button" className="text-sm text-[var(--ink-2)]" onClick={() => setEditing(v => !v)}>{editing ? 'Done editing' : 'Edit'}</button>}
-        {step === 'cards' && !(searching && at === searchStartsAfter(cards) + 1) && <button type="button" className="text-sm text-[var(--ink-2)]" onClick={() => { setError(''); setOwn(''); if (at > 0) setAt(at - 1); else setStep('company') }}>Back</button>}
+        {step === 'site' && <button type="button" className="mr-auto min-h-11 inline-flex items-center text-sm text-[var(--ink-2)] underline underline-offset-4" onClick={skip} data-testid="welcome-skip">Skip for now</button>}
+        {step === 'company' && <button type="button" className="min-h-11 inline-flex items-center text-sm text-[var(--ink-2)]" onClick={() => setEditing(v => !v)}>{editing ? 'Done editing' : 'Edit'}</button>}
+        {step === 'cards' && !(searching && at === searchStartsAfter(cards) + 1) && <button type="button" className="min-h-11 inline-flex items-center text-sm text-[var(--ink-2)]" onClick={() => { setError(''); setOwn(''); if (at > 0) setAt(at - 1); else setStep('company') }}>Back</button>}
         <button className="btn-primary" type={primary.submit ? 'submit' : 'button'} form={primary.submit ? 'welcome-form' : undefined} onClick={primary.onClick} data-testid="welcome-next">{primary.label}</button>
       </div>}
     </div>
