@@ -36,7 +36,7 @@ jobs:
       - name: Ops tests (ops/test_*.py)
         if: env.FULL_CI == 'true'
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends python3-aiohttp
+          bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" -qq --no-install-recommends python3-aiohttp
           /usr/bin/python3 -c 'import aiohttp'
           /usr/bin/python3 -m unittest discover -s ops -p 'test_*.py'
       # ops/staging has no __init__.py, so discovery over ops never reaches it (#907/#908 tests): its own step.
@@ -74,6 +74,6 @@ jobs:
       - name: Inbound mail receiver tests (ops/inbound-mail/test_*.py)
         if: env.FULL_CI == 'true'
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends python3-aiosmtpd
+          bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" -qq --no-install-recommends python3-aiosmtpd
           /usr/bin/python3 -c 'import aiosmtpd'
           /usr/bin/python3 -m unittest discover -s ops/inbound-mail -p 'test_*.py' -v
