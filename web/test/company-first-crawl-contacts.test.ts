@@ -52,6 +52,12 @@ async function fixture(markup:string,opt:{strict?:boolean;own?:boolean;internati
   if(opt.sharedHost&&!opt.fullOrdinary) delete pages[origin+'/about']
   if(opt.fullOrdinary) pages[origin+'/leadership']=wrap(prose+markup)
   if(opt.fullOrdinary) delete pages[origin+'/about']
+  // fullOrdinary: the ordinary read of the host uses up the whole page budget (15 successful pages) before the hint arrives
+  if(opt.fullOrdinary){
+   const more=['/offices','/management','/meet-the-team','/providers','/reach-us']
+   pages[origin+'/']=pages[origin+'/'].replace('</body>',more.map(p=>'<a href="'+p+'">x</a>').join('')+'</body>')
+   for(const p of [...more,'/our-team','/staff','/people','/locations','/careers']) pages[origin+p]=wrap(prose)
+  }
   if(opt.aboutRedirect){
    pages[origin+'/']=pages[origin+'/'].replace('</body>','<a href="/about">About us</a></body>')
    pages[team]=wrap(prose)
@@ -250,7 +256,7 @@ test('hint-free cached results survive the read deadline without leaking cited b
  assert.equal(state.requests.filter(r=>r.url===origin+'/').length,1)
 })
 
-test('a late authorized hint cannot exceed the five successful pages already read on the shared host',async()=>{
+test('a late authorized hint cannot exceed the page budget already read on the shared host',async()=>{
  const state=await fixture(card(),{marker:true,citedBuyerPage:true,sharedHost:'unauthorized-first',fullOrdinary:true})
  assert.ok(state.requests.some(r=>r.url===origin+'/leadership'))
  assert.ok(!state.requests.some(r=>r.url===origin+'/company/our-story'))
