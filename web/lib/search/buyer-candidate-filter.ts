@@ -78,6 +78,24 @@ export function sharedNameWords(a:string,b:string,place?:string):number {
  const same=(v:string,w:string)=>v===w||(Math.min(v.length,w.length)>=4&&(v.startsWith(w)||w.startsWith(v)))
  return [...x].filter(v=>y.some(w=>same(v,w))).length
 }
+// Telephone numbers printed in a text, each as its last ten digits (so a number written with and without its country code is
+// one number). A run of digits counts only at nine to thirteen digits with nothing but spaces, dots, dashes and brackets inside:
+// that leaves out years, dates written with dashes (their groups are too few digits), suite numbers and references.
+export function phonesIn(text:string):string[] {
+ const out:string[]=[]
+ for(const m of text.matchAll(/(?<![\p{L}\p{N}])\+?\(?\d[\d\s().\-]{7,18}\d(?![\p{L}\p{N}])/gu)){
+  const raw=m[0],digits=raw.replace(/\D/g,'')
+  if(digits.length<9||digits.length>13||/^\d{4}-\d{1,2}-\d{1,2}$/.test(raw.trim())||/\s{2,}|\n/.test(raw))continue
+  const key=digits.slice(-10)
+  if(!out.includes(key))out.push(key)
+ }
+ return out
+}
+// The numbers a page prints just after it names an organisation: on a listing of several, the one that belongs to this entry.
+export function phonesBeside(text:string,company:string):string[] {
+ const at=text.toLowerCase().indexOf(company.trim().toLowerCase())
+ return at<0||!company.trim()?[]:phonesIn(text.slice(at,at+company.length+220)).slice(0,1)
+}
 export function sameOrganisation(a:string,b:string,place?:string):boolean {
  const region=new Set(place?words(place.split(',').slice(1).join(' ')):[])
  const town=new Set(place?words(place.split(',')[0]):[])

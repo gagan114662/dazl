@@ -121,3 +121,13 @@ test('a label for a part of the place, or of an unnamed organisation there, is n
  for(const n of ['Fixtureville Campus','Fixtureville Office','Fixtureville - Glen Harbour','Fixtureville – Winston Park','Fixtureville Branch'])assert.equal(mod!.isPlaceSearched(n,place),true,n)
  for(const n of ['Fixtureville Place','Fixtureville Centre','Harbour College - Fixtureville Campus','Fixtureville-Trafalgar Lions Club','Brightwell - Fixtureville','Campus Dental','Fixtureville Soccer Club','Office Depot'])assert.equal(mod!.isPlaceSearched(n,place),false,n)
 })
+
+test('telephone numbers a page prints are read in one form, whatever the punctuation; dates, years and short numbers are not telephones', async () => {
+  const { phonesIn, phonesBeside } = await import('../lib/search/buyer-candidate-filter.ts')
+  assert.deepEqual(phonesIn('Call (905) 555-0142 or +1 905.555.0142. Fax 905 555 0199. Est. 1987. Suite 200, 2020-11-07. Ref 12345.'), ['9055550142', '9055550199'])
+  assert.deepEqual(phonesIn('Tel +351 21 555 0142'), ['351215550142'.slice(-10)])
+  assert.deepEqual(phonesIn(''), [])
+  const listing = 'Venues. Fixture Hall. 12 Fixture Road. 905-555-0142. Book now. ' + 'x '.repeat(200) + 'Other Hall. 905-555-0177.'
+  assert.deepEqual(phonesBeside(listing, 'Fixture Hall'), ['9055550142'], 'only the number printed just after the name')
+  assert.deepEqual(phonesBeside(listing, 'Absent Hall'), [])
+})

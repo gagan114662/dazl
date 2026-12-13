@@ -211,3 +211,47 @@ for (const mode of ['answers', 'cannot be asked'] as const) test(`one place unde
     } else assert.equal(listed.length, 3, 'nothing is merged when the question cannot be asked: ' + listed.join(' | '))
   } finally { globalThis.fetch = real }
 })
+
+test('names that print the same telephone number are marked with the same letter in the same-place question, and the number is not sent', async () => {
+  const mode = 'answers' as string
+  const real = globalThis.fetch
+  const names = ['Brightwell Inn Oakville At Harbour', 'Brightwell Inn & Suites Oakville @ Harbour by Northgroup', 'Maple Hall Events']
+  const pages = names.map((n, i) => ({ url: `https://site${i}.fixture.test/about`, title: n, snippet: `${n} hosts forty staff in Oakville.`, text: `${n} hosts forty staff in Oakville. Call ${i < 2 ? '(905) 555-0142' : '905-555-0177'} to book.` }))
+  let question = ''; const turned = new Set<string>()
+  const withdrawn: string[] = []; let asked = 0
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input)); if (u.pathname === '/health') return Response.json(contract)
+    const b = JSON.parse(String(init?.body))
+    if (u.hostname === 'search.fixture.test') return Response.json(Object.fromEntries(b.queries.map((q: string) => [q, pages])))
+    if (b.response_kind === 'buyer_company_plan') return Response.json({ text: JSON.stringify({ seller_category: 'bread supplier', buyer_types: ['venues'], buyer_contacts: ['Manager'], location: 'Oakville', search_queries: ['venues Oakville'] }) })
+    if (b.response_kind === 'buyer_candidates') { const batch = JSON.parse(b.prompt.split('EVIDENCE: ')[1]); return Response.json({ text: JSON.stringify({ candidates: batch.map((p: { title: string; url: string }) => ({ company: p.title, evidence_url: p.url, signal: p.title + ' hosts forty staff in Oakville.', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' })) }) }) }
+    if (b.response_kind === 'buyer_same_places') {
+      asked++; question = b.prompt
+      if (mode === 'cannot be asked') return Response.json({ text: 'not json' })
+      const listed = [...b.prompt.split('NAMES:\n')[1].matchAll(/^(\d+)\. (.+)$/gm)].map(m => ({ n: Number(m[1]), name: m[2] }))
+      const inn = listed.filter(l => l.name.startsWith('Brightwell Inn')).map(l => l.n)
+      assert.equal(listed.some(l => l.name.startsWith('Maple')), false, 'a name that shares no words with another is not asked about')
+      // numbers that are not on the list are ignored
+      return Response.json({ text: JSON.stringify({ groups: [inn, [inn[0], 99], [98, 'x']] }) })
+    }
+    const buyer = JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]), page = pages.find(p => p.url === buyer.evidence_url)!
+    if (!turned.has(page.url)) { turned.add(page.url); return Response.json({ text: JSON.stringify({ action: 'read', queries: null, url: page.url, domain: null, record: null }) }) }
+    return Response.json({ text: JSON.stringify({ action: 'finish', record: { canonical_company: page.title, domain: null, person: null, title: null, person_source_url: null, email: null, email_source_url: null, evidence_url: page.url, evidence_quote: page.snippet, signal: page.snippet, why: 'Hosts staff and events.', competitive_relation: 'end_buyer', status: 'not_publicly_found' } }) })
+  }
+  try {
+    const r = await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'bakery Oakville', offer: 'Office bakery catering' }, {
+      apiKey: 'fixture', readPage: async url => { const p = pages.find(d => d.url === url); return p ? { url, title: p.title, text: p.title + '. ' + p.text, page_age: null } : null },
+      onLeadWithdrawn: l => { withdrawn.push(l.company) } }))
+    assert.equal(r.stop, 'end_turn', r.note ?? '')
+    assert.equal(asked >= 1, true, 'the question was put')
+    const lines = question.split('NAMES:\n')[1].split('\n').filter(l => l.includes('Brightwell Inn'))
+    assert.equal(lines.length, 2); for (const l of lines) assert.match(l, / \[telephone A\]$/, l)
+    assert.doesNotMatch(question, /555/, 'the number itself is not sent')
+    const listed = r.leads.map(l => l.company).sort()
+    if (mode === 'answers') {
+      assert.equal(listed.length, 2, listed.join(' | ')); assert.ok(listed.includes('Maple Hall Events'))
+      assert.equal(listed.filter(n => n.startsWith('Brightwell Inn')).length, 1)
+      assert.equal(withdrawn.filter(n => n.startsWith('Brightwell Inn')).length, 1, 'the other name is taken back')
+    } else assert.equal(listed.length, 3, 'nothing is merged when the question cannot be asked: ' + listed.join(' | '))
+  } finally { globalThis.fetch = real }
+})

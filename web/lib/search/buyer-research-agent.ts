@@ -1,5 +1,5 @@
 import {likelyEmail} from './likely-email.ts'
-import {sameWebsite} from './buyer-candidate-filter.ts'
+import {sameWebsite,phonesIn,phonesBeside} from './buyer-candidate-filter.ts'
 import {seenUrl} from './seen-url.ts'
 import {isShown,quoteOnPage,type CheckedLead} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
@@ -186,6 +186,13 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    if(likely&&await deps.mx(checked.domain).catch(()=>false))checked={...checked,likely_email:likely.address,likely_email_source_url:likely.learned_from}
   }
   checked={...checked,contact_research:{reason,pages_read:reads,team_pages_read:teamReads,linkedin_match:!!checked.linkedin_url,turns}}
+  // The telephone numbers this organisation prints: on the pages of its own website that were read, or, with no website known,
+  // just after its name on the page it was found on. Used only to tell the same-place question which names share a number.
+  {
+   const own=checked.domain?[...pages.values()].filter(p=>{try{return !!p.text&&sameWebsite(new URL(p.url).hostname,checked.domain)}catch{return false}}):[]
+   const phones=own.length?[...new Set(own.flatMap(p=>phonesIn(p.text!)))].slice(0,6):phonesBeside(pages.get(checked.evidence_url)?.text??'',checked.company)
+   if(phones.length)checked={...checked,phones}
+  }
   // The lead shown early is the same saved lead only when the research ends on the same company and proof page, still confirmed.
   if(early&&!(checked.proof==='confirmed'&&isShown(checked)&&checked.company===early.company&&checked.evidence_url===early.evidence_url)){await deps.withdraw?.(early);early=null}
   await deps.publish(checked);return checked
