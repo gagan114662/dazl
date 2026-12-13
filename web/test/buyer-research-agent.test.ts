@@ -382,11 +382,11 @@ test('an organisation the record places elsewhere is kept when its own page name
  const asked:string[]=[]
  const run=(location:string,site:unknown,relation='end_buyer')=>researchBuyer!(seed,{location,offer:'Managed IT',roles:['Office Manager']},{
   search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:()=>{},
-  fitCheck:async(p:string)=>{ if(!/Does ORGANISATION itself own, manage or operate a site inside PLACE/.test(p))return {action:'finish',record:{competitive_relation:'end_buyer',located_in:null,area:'not_stated',primary_business_quote:null}}; asked.push(p);return {action:'finish',record:site} },
+  fitCheck:async(p:string)=>{ if(!/Does ORGANISATION itself work inside PLACE/.test(p))return {action:'finish',record:{competitive_relation:'end_buyer',located_in:null,area:'not_stated',primary_business_quote:null}}; asked.push(p);return {action:'finish',record:site} },
   ask:async()=>({action:'finish',record:{...record,located_in:'Burlington',area:'elsewhere',competitive_relation:relation,status:'complete'}})})
  const kept=await run('Oakville, Ontario, Canada',{area:'in_named_place',primary_business_quote:quote})
  assert.notEqual(kept.contact_research?.reason,'outside_service_area','its page prints a site of its own in the place')
- assert.equal(asked.length>=1,true);assert.match(asked[0],/"PASSAGES|PASSAGES: \[/);assert.match(asked[0],/Serving, delivering to or having customers in PLACE is not a site there/)
+ assert.equal(asked.length>=1,true);assert.match(asked[0],/"PASSAGES|PASSAGES: \[/);assert.match(asked[0],/a whole province, state or country never counts/)
  const alsoKept=await run('Oakville, Ontario, Canada',{area:'in_named_place',primary_business_quote:quote},'outside_area')
  assert.notEqual(alsoKept.contact_research?.reason,'outside_service_area')
  const invented=await run('Oakville, Ontario, Canada',{area:'in_named_place',primary_business_quote:'Buyer Offices owns the Oakville tower at 9 Fixture Road.'})
@@ -397,5 +397,47 @@ test('an organisation the record places elsewhere is kept when its own page name
  assert.equal(said.contact_research?.reason,'outside_service_area')
  asked.length=0
  const other=await run('Hamilton, Ontario, Canada',{area:'in_named_place',primary_business_quote:quote})
- assert.equal(other.contact_research?.reason,'outside_service_area');assert.equal(asked.length,0,'no page names the place: nothing is asked')
+ assert.equal(other.contact_research?.reason,'outside_service_area','a sentence about another town says nothing of the place searched')
+})
+
+test('an organisation that says it covers the area around the place searched is in the area; a province or a country is not an area',async()=>{
+ const text='Buyer Offices. Dana Ruiz, Office Manager. Buyer Offices manages commercial buildings across Fixture Region and Greater Fixtureton. We serve clients throughout Ontario.'
+ const served={url,title:'Buyer Offices',page_age:null,text}
+ const run=(site:unknown)=>researchBuyer!(seed,{location:'Smalltown, Ontario, Canada',offer:'Managed IT',roles:['Office Manager']},{
+  search:async()=>[],read:async u=>u===url?served:null,mx:async()=>true,publish:()=>{},
+  fitCheck:async(p:string)=>/Does ORGANISATION itself work inside PLACE/.test(p)?{action:'finish',record:site}:{action:'finish',record:{competitive_relation:'end_buyer',located_in:null,area:'not_stated',primary_business_quote:null}},
+  ask:async()=>({action:'finish',record:{...record,located_in:'Burlington',area:'elsewhere',competitive_relation:'end_buyer',status:'complete'}})})
+ const sentence='Buyer Offices manages commercial buildings across Fixture Region and Greater Fixtureton.'
+ const covers=await run({area:'in_named_place',located_in:'Fixture Region',primary_business_quote:sentence})
+ assert.notEqual(covers.contact_research?.reason,'outside_service_area','its own page says it works across the region around the place')
+ const unnamed=await run({area:'in_named_place',located_in:null,primary_business_quote:sentence})
+ assert.equal(unnamed.contact_research?.reason,'outside_service_area','no area is given: the sentence would have to name the place')
+ const absent=await run({area:'in_named_place',located_in:'Halfway County',primary_business_quote:sentence})
+ assert.equal(absent.contact_research?.reason,'outside_service_area','the area must be printed in the sentence')
+ const province=await run({area:'in_named_place',located_in:'Ontario',primary_business_quote:'We serve clients throughout Ontario.'})
+ assert.equal(province.contact_research?.reason,'outside_service_area','the province of the search is not an area around the place')
+ const invented=await run({area:'in_named_place',located_in:'Fixture Region',primary_business_quote:'Buyer Offices maintains every property in Fixture Region.'})
+ assert.equal(invented.contact_research?.reason,'outside_service_area','a sentence the page does not print proves nothing')
+})
+
+test('a reachable contact whose role no page and no profile printed gets one look at what the public web prints beside their name',async()=>{
+ const own={url,title:'Buyer Offices team',page_age:null,text:'Buyer Offices. Dana Ruiz. dana.ruiz@buyer.example. '+quote}
+ const news='https://news.example/buyer-offices-award'
+ const article={url:news,title:'Buyer Offices wins award',page_age:null as string|null,text:'Local news. Buyer Offices won the service award on Friday. Dana Ruiz, Office Manager at Buyer Offices, accepted it. Sam Other, Director at Another Firm, presented it.'}
+ const asked:string[]=[];let roleSearches=0
+ const run=(answer:unknown,found=true)=>researchBuyer!(seed,{location:'Oakville',offer:'Managed IT',roles:['Office Manager']},{
+  search:async qs=>{if(qs.some(q=>q==='"Dana Ruiz" "Buyer Offices"')){roleSearches++;return found?[{url:news,title:'Buyer Offices wins award',text:null,page_age:null,search_title:'Buyer Offices wins award',search_snippet:'Dana Ruiz, Office Manager at Buyer Offices, accepted it.'}]:[]}return []},
+  read:async u=>u===url?own:u===news?article:null,mx:async()=>true,publish:()=>{},
+  fitCheck:async(p:string)=>{if(/current job title/.test(p)){asked.push(p);return {action:'finish',record:answer}}return {action:'finish',record:{competitive_relation:'end_buyer',located_in:null,area:'not_stated',primary_business_quote:null}}},
+  ask:async()=>({action:'finish',record:{...record,title:null,status:'complete'}})})
+ const before=await run(null,false)
+ assert.equal(before.person,'Dana Ruiz');assert.equal(before.title??null,null,'nothing found: the role stays unconfirmed')
+ assert.equal(roleSearches,1,'one search, once')
+ const got=await run({title:'Office Manager',person_source_url:news})
+ assert.equal(got.title,'Office Manager','the page prints the role beside the name and the company')
+ assert.match(asked[0],/Dana Ruiz/);assert.doesNotMatch(asked[0],/Local news\./,'only the sentences around the name are sent')
+ const guessed=await run({title:'Chief Executive Officer',person_source_url:news})
+ assert.equal(guessed.title??null,null,'a role the page does not print beside the name is not taken')
+ const others=await run({title:'Director',person_source_url:news})
+ assert.equal(others.title??null,null,'another person\'s role on the same page is not taken')
 })
