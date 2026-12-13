@@ -15,7 +15,7 @@ import {researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
 import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesNear} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
-import {readThroughPublicReader} from './public-reader.ts'
+import {readHardPage} from './chrome-reader.ts'
 import {directSearch,directSearchEnabled} from './direct-search.ts'
 import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
@@ -287,8 +287,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       try{
         requestLeads.push(...await findRequestPosts({offer:input.offer??null,brief:input.query,location:plan.location,queries:plan.request_queries,venues},{
           search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
-          // A board that answers a server with a browser challenge is read through the keyless public reader instead.
-          read:async url=>{await pulse();return await read(url).catch(()=>null)??await readThroughPublicReader(url)},
+          // A board that answers a server with a browser challenge is read through the keyless public reader instead, and failing that through the Chrome reader when one is named.
+          read:async url=>{await pulse();return await read(url).catch(()=>null)??await readHardPage(url)},
           ask:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_requests'),
           publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:deps.signal,
           note:event=>console.info(JSON.stringify({type:'buyer_request_board',job_id:deps.jobId,...event}))
@@ -414,7 +414,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable),
         fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn')},
         read:readOnce,
-        readHard:deps.readPage?undefined:readThroughPublicReader,
+        readHard:deps.readPage?undefined:readHardPage,
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],

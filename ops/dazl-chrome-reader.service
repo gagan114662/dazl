@@ -1,0 +1,25 @@
+# Dazl headless-Chrome page reader (ops/chrome_reader.mjs). A systemd USER unit, like dazl-buyer-gateway.service.
+# Not installed by the repository: see ops/CHROME_READER.md for the commands.
+[Unit]
+Description=Dazl page reader for websites that refuse plain HTTP readers (headless Chrome, public pages only)
+After=network-online.target
+
+[Service]
+Environment=DAZL_CHROME_READER_PORT=48904
+Environment=DAZL_CHROME_READER_TABS=2
+Environment=DAZL_CHROME_PATH=/opt/google/chrome/chrome
+Environment=DAZL_PLAYWRIGHT_CORE=/home/ubuntu/dazl-chrome-reader/node_modules/playwright-core
+# Optional: a file with DAZL_CHROME_READER_TOKEN=<random>, mode 0600. Without it only loopback callers can reach the
+# service (it listens on 127.0.0.1), which is how the search bridge on port 48903 is guarded too.
+EnvironmentFile=-/home/ubuntu/.config/dazl-chrome-reader/env
+ExecStart=/usr/bin/node /home/ubuntu/dazl-chrome-reader/chrome_reader.mjs
+Restart=on-failure
+RestartSec=5
+# Two tabs of Chrome stay well under this; a page that tries to take more is killed with the service, which restarts.
+MemoryMax=2G
+TasksMax=400
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

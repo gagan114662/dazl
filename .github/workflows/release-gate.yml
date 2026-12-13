@@ -351,6 +351,10 @@ jobs:
         if: env.FULL_CI == 'true'
         working-directory: .
         run: node --test ops/staging-variant-check.test.mjs
+      - name: Chrome page reader self-test (no network; the real-Chrome case skips where Chrome or playwright-core is absent)
+        if: env.FULL_CI == 'true'
+        working-directory: .
+        run: node --test ops/chrome_reader.test.mjs
       - name: Staging build (DAZL_ENV=staging, PUBLIC_BASE_URL at build time)
         if: env.FULL_CI == 'true'
         run: npm run build
