@@ -67,11 +67,16 @@ import { accountLimits, ownerLimits, OWNER_POOL_LIMIT_REASON, poolWindowsFull, r
 
 type Env = Record<string, string | undefined>
 
-export const HARD_CAP_CAD = 5
+// The ceiling no setting can pass: one search may spend up to US$12.50 (CAD 18.75 at the 1.50 floor); a search is given 80% of
+// its cap, which is the US$10 a request may use. DAZL_SCAN_CAP_CAD sets the cap under that ceiling; unset, it is CAD 5.
+export const HARD_CAP_CAD = 18.75
+export const DEFAULT_CAP_CAD = 5
 export const MIN_FX_CAD_PER_USD = 1.5
 export const HARD_CAP_USD = HARD_CAP_CAD / MIN_FX_CAD_PER_USD
-// The bound the store's CHECK holds spend_cap_usd to (HARD_CAP_USD rounded up in the 4th decimal).
-export const STORE_CAP_BOUND_USD = 3.3334
+// The bound the store's CHECK holds spend_cap_usd to (HARD_CAP_USD).
+export const STORE_CAP_BOUND_USD = 12.5
+// The bound older databases were created with; migrateScanSpendCap widens it in place.
+const OLD_STORE_CAP_BOUNDS_USD = ['3.3334']
 // Rounding guard: amounts are doubles; a reservation that fits to within a nano-dollar fits.
 const EPS = 1e-9
 // A plain decimal: digits, an optional fraction. No sign, exponent, hex, spaces, commas or unicode digits.
@@ -85,7 +90,7 @@ export function scanCapConfig(env: Env = process.env): CapConfig {
     const v = Number(raw)
     return Number.isFinite(v) && v > 0 ? v : null
   }
-  const cad = num(env.DAZL_SCAN_CAP_CAD, HARD_CAP_CAD)
+  const cad = num(env.DAZL_SCAN_CAP_CAD, DEFAULT_CAP_CAD)
   const fx = num(env.DAZL_SCAN_CAP_FX_CAD_PER_USD, MIN_FX_CAD_PER_USD)
   if (cad === null || fx === null) return { ok: false, reason: 'cap_config_invalid' }
   const capCad = Math.min(cad, HARD_CAP_CAD), fxCadPerUsd = Math.max(fx, MIN_FX_CAD_PER_USD)
@@ -564,11 +569,39 @@ export async function scanSpendCalls(d: DbLike, jobId: string, tenantId: string)
   return rows.map(r => ({ id: String(r.id), scan_job_id: String(r.scan_job_id), attempt: Number(r.attempt), kind: String(r.kind), reserve_usd: Number(r.reserve_usd), actual_usd: r.actual_usd === null ? null : Number(r.actual_usd), status: String(r.status), reason: r.reason === null ? null : String(r.reason), created_at: Number(r.created_at) }))
 }
 
+// A database made when the cap was lower carries that number inside the column's CHECK, and SQLite has no ALTER for a CHECK.
+// Widening a CHECK changes no stored row, so the table's definition text is edited in place (the procedure SQLite documents for
+// this case), inside one transaction, and only when the old bound is found exactly once. The schema is re-read and checked after.
+function widenStoredCapBound(db: Database.Database): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'scan_jobs'").get() as { sql: string } | undefined
+  if (!row) return
+  for (const old of OLD_STORE_CAP_BOUNDS_USD) {
+    const before = `spend_cap_usd <= ${old})`, after = `spend_cap_usd <= ${STORE_CAP_BOUND_USD})`
+    if (row.sql.split(before).length !== 2) continue
+    const version = Number(db.pragma('schema_version', { simple: true }))
+    db.unsafeMode(true)
+    try {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        db.pragma('writable_schema = ON')
+        db.prepare("UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE type = 'table' AND name = 'scan_jobs'").run(before, after)
+        db.pragma(`schema_version = ${version + 1}`)
+        db.pragma('writable_schema = OFF')
+        db.exec('COMMIT')
+      } catch (e) { db.pragma('writable_schema = OFF'); db.exec('ROLLBACK'); throw e }
+    } finally { db.unsafeMode(false) }
+    const check = db.pragma('integrity_check', { simple: true })
+    if (check !== 'ok') throw new Error('scan_jobs cap bound: integrity check failed after widening: ' + String(check))
+    return
+  }
+}
+
 // SQLite side; Postgres uses the checked-in migrations.
 export function migrateScanSpendCap(db: Database.Database): void {
   const has = (c: string) => (db.prepare('PRAGMA table_info(scan_jobs)').all() as { name: string }[]).some(r => r.name === c)
   if (!has('spend_cap_usd')) db.exec(`ALTER TABLE scan_jobs ADD COLUMN spend_cap_usd REAL CHECK (spend_cap_usd IS NULL OR (spend_cap_usd > 0 AND spend_cap_usd <= ${STORE_CAP_BOUND_USD}))`)
   if (!has('spend_cap_reserved_usd')) db.exec('ALTER TABLE scan_jobs ADD COLUMN spend_cap_reserved_usd REAL NOT NULL DEFAULT 0 CHECK (spend_cap_reserved_usd >= 0)')
   if (!has('spend_cap_refusals')) db.exec('ALTER TABLE scan_jobs ADD COLUMN spend_cap_refusals INTEGER NOT NULL DEFAULT 0')
+  widenStoredCapBound(db)
   db.exec(scanSpendSchemaSql())
 }
