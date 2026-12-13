@@ -2,7 +2,7 @@ import { runClaudeWebSearch, ClaudeSearchError, CLAUDE_SEARCH_MODEL, CLAUDE_COMP
 import { skipKinds } from '../search/skip-kinds.ts'
 import type { LiveProgress } from './live-progress.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
-import { hermesSearchEnabled, runHermesDiscovery } from '../search/hermes-search.ts'
+import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
 import { saveSearchBuyers } from './typed-offer.ts'
 import { searchCapByUser } from './search-cap.ts'
 import { applyCarriedExclusions } from './carry-exclusions.ts'
@@ -1630,7 +1630,7 @@ export function withdrawDiscoveryLead(db: Database.Database, job: Job, lead: Che
   }).immediate()
 }
 
-async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, crawlGet, freeSiteFetch, onApolloEvidence, leadEngine, leadEngineSleep }: Pick<RunDeps, 'fetchImpl' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'leadEngine' | 'leadEngineSleep'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
+async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence, leadEngine, leadEngineSleep }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'leadEngine' | 'leadEngineSleep'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
   const sells = db.prepare('SELECT offer, seller, icp_inferred FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { offer: string | null; seller: string | null; icp_inferred: number | null } | undefined
   let profile = job.icp ? normalizeIcp(safeJson(job.icp)) : null
   const savedSource = sells?.icp_inferred
@@ -1729,7 +1729,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const hermesRun = async (): Promise<DiscoveryRun> => {
     const result = await runHermesDiscovery(
       { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, market, skip: sellerSkipKinds(db, job.user_id) },
-      { apiKey: key, signal: undefined, jobId: job.id, onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead), onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8) }
+      { apiKey: key, signal: undefined, jobId: job.id, onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead), onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
+        // A test hands in its own page reader (fetchPage), as every other step of a scan takes it; without one the search reads the web itself.
+        ...(fetchPage ? { readPage: async (url: string) => { const page = await fetchPage(url); return page && 'text' in page ? seenPage(url, page) : null } } : {}) }
     )
     if (result.stop === 'error') {
       const message = result.failure?.message ?? 'buyer_discovery_failed'
@@ -1826,6 +1828,10 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const contradicted = unconfirmed.filter(l => l.contradicted_conditions?.length).map(l => discoveredLead(l, now))
   if (contradicted.length) ledger.report({ audit: contradicted.map(l => ({ key: `${dedupKey(l)}|${l.source_url}`, company: l.company, url: l.source_url, outcome: 'review' as const, reason: CONDITION_CONTRADICTED })) })
   ledger.report({ discover: { stop: run.stop, note: run.note, budget: small ? (room < DISCOVER_SMALL_MIN_USD ? 'smallest' : 'small') : 'full', ...(usedEngine ? { via: 'lead_engine' as const } : {}), ...(engineRefused !== null ? { engine_refused: engineRefused } : {}), searches: run.searches, source_urls: new Set(run.pages.map(url => canonicalUrl(url) ?? url)).size, requests: run.requests, passes: run.passes, returned: run.leads.length, shown: shown.length, ...(run.cut_short?.length ? { cut_short: run.cut_short } : {}), ...(run.conditions?.length ? { conditions: run.conditions } : {}), ...(run.parse_counts ? { parse_counts: run.parse_counts } : {}), contact_research:run.leads.map(l=>({company:l.company,...(l.contact_research??{reason:'research_not_completed',pages_read:0,team_pages_read:0,linkedin_match:false})})), usd: run.accountingUncertain ? null : run.usd, ...(run.emailDropped ? { email_dropped: 'not_on_source', emails_dropped: run.emailDropped } : {}), reason_dates: reasonDateCounts(live, reasonLimitDays()) } })
+  // The search ended at its own spending limit with companies already checked (lib/search/hermes-search.ts): that is where it ends, not
+  // a failure. The job finishes done with those leads, and the report's stop block names the limit that ended it, as it does for a
+  // search a limit stopped before it had anything to keep.
+  if (run.budget_stop) ledger.report({ stop: { code: 'budget_stopped', spend_refusal_reason: run.budget_stop.reason } })
   ledger.record(source, 'ok')
   // #1579 (production, 2026-11-23): a request accepted as company-first and answered here is the lane's scan. Left marked, every page, the
   // leads API and the spreadsheet hold its leads for the older rollout's final checks, which this lane never runs: 7 and 5 paid leads, none shown.

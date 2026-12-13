@@ -28,6 +28,10 @@ export interface ResearchDeps {
  readHard?:(url:string)=>Promise<SeenPage|null>
  progress?:()=>void|Promise<void>
  signal?:AbortSignal
+ // Whether an error from ask or fitCheck is the search's own spending limit refusing the question (nothing was sent). A turn
+ // refused that way ends the research with what it has already proven, as its turn limit does, instead of throwing that away;
+ // with nothing proven yet the error is passed on, and the caller counts the company as not checked. Not given: every refusal is passed on.
+ outOfBudget?:(error:unknown)=>boolean
 }
 export async function runResearchPool<T>(items:Iterable<T>,concurrency:number,work:(item:T)=>Promise<void>):Promise<void>{
  const iterator=items[Symbol.iterator]();let failure:unknown=null
@@ -202,7 +206,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    if(peopleLookupResting())deps.note?.({people_lookup:'resting'})
    else try{
     const plain=checked.company.replace(/\b(?:inc|ltd|llc|corp|co|limited|incorporated|corporation|brokerage)\b\.?/gi,' ').replace(/[,()"]+/g,' ').replace(/\s+/g,' ').trim()
-    const timed=async<T>(work:()=>Promise<T>):Promise<T>=>{const t=Date.now();try{const out=await work();if(Date.now()-t>PEOPLE_LOOKUP_SLOW_MS)restPeopleLookup();return out}catch(e){restPeopleLookup();throw e}}
+    // A question the search's own spending limit refused says nothing about the search service: the lookup does not rest for it.
+    const timed=async<T>(work:()=>Promise<T>):Promise<T>=>{const t=Date.now();try{const out=await work();if(Date.now()-t>PEOPLE_LOOKUP_SLOW_MS)restPeopleLookup();return out}catch(e){if(!deps.outOfBudget?.(e))restPeopleLookup();throw e}}
     const found=await timed(()=>deps.search(['site:linkedin.com/in "'+plain+'" '+context.roles[0].replace(/["()]/g,' ').trim()]));searches++
     for(const p of found)if(webUrl(p.url)&&!pages.get(p.url)?.text&&!pages.has(p.url))pages.set(p.url,p)
     const roleWords=new Set(context.roles.flatMap(r=>foldPlace(r).trim().split(' ')).filter(w=>w.length>=4))
@@ -413,7 +418,14 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   // company's research with what it has. Anything else (a spending refusal, a cancelled search) still stops as before.
   const unreadable=(e:unknown)=>e instanceof Error&&e.message==='model_response_invalid'
   const stable=prompt.indexOf('\nBUYER: ')+1
-  const response=await deps.ask(prompt,stable).catch(async e=>{if(!unreadable(e))throw e;return deps.ask(prompt,stable).catch(again=>{if(!unreadable(again))throw again;return null})})
+  let response:unknown
+  try{response=await deps.ask(prompt,stable).catch(async e=>{if(!unreadable(e))throw e;return deps.ask(prompt,stable).catch(again=>{if(!unreadable(again))throw again;return null})})}
+  catch(e){
+   // The search's spending limit refused this turn. A company already proven (a record passed the checks) ends here with that
+   // record and the contact verified so far: nothing about it is lost. An unproven one is passed on as not checked.
+   if(deps.outOfBudget?.(e)&&best.proof==='confirmed'&&isShown(best))return finish('research_budget_stopped')
+   throw e
+  }
   if(!response||typeof response!=='object'||Array.isArray(response))return finish('research_response_unreadable')
   const step=response as Record<string,unknown>
   if(final&&step.action!=='finish')return finish('no_new_public_evidence')
