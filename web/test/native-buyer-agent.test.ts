@@ -1,6 +1,9 @@
 // These tests count and script the model requests of the search itself. The fit-and-area question asked before each company's
 // research (test/p1-fit-precheck.test.ts) is one more request per company, so it is switched off here and tested on its own.
 process.env.DAZL_BUYER_FIT_CHECK='0'
+// The dated reason of a kept company (test/dated-reason-search.test.ts) is asked after its lead is saved: more requests per company,
+// switched off here for the same reason.
+process.env.DAZL_DATED_REASON='0'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {answerVenuesAside} from './helpers/venues-aside.ts'

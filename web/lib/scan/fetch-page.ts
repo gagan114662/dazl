@@ -13,7 +13,7 @@ import { withAtsReadSlot } from './ats-read-slots.ts' // #1127: at most ATS_RECO
 // page is a public ATS board's own API record for exactly this posting URL (lib/sources/ats-posting.ts): the board's
 // first-published day for it, the posting's own structured publish date (#460).
 // board: set only for a posting read through its board's API record (#1126); the identity the verifier matches instead of the title
-export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
+export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; item_links?: { url: string; text: string }[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 
 // True only for addresses on the public internet. Everything private, loopback,
 // link-local, cloud-metadata, CGNAT, multicast or reserved is refused.
@@ -213,6 +213,29 @@ export function buyerNavigationLinks(html:string,base:string):string[]{
  return [...out]
 }
 
+// The single items a page links to on its own website (a news list's headlines, a blog roll's titles), with the words the page
+// shows for each: the first ITEM_LINKS_MAX links of three words or more, in page order. Only what the page itself prints: never a
+// guessed address, another website, the page itself, its front page, or a file.
+export const ITEM_LINKS_MAX=40
+export function itemLinks(html:string,base:string):{url:string;text:string}[]{
+ const origin=new URL(base),out=new Map<string,string>()
+ const clean=html.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi,' ').replace(/<!--[\s\S]*?-->/g,' ')
+ for(const a of clean.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)){
+  const href=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(' '+a[1])
+  const text=decode(a[2].replace(/<[^>]+>/g,' ')).replace(/\s+/g,' ').trim()
+  if(!href||text.split(' ').length<3)continue
+  try{
+   const u=new URL(decode(href[1]??href[2]??href[3]),origin)
+   u.hash=''
+   if(u.protocol!=='https:'||u.username||u.password||u.port&&u.port!=='443'||u.hostname.replace(/^www\./,'')!==origin.hostname.replace(/^www\./,''))continue
+   if(u.pathname==='/'||u.href===origin.href.split('#')[0]||/\.(?:pdf|docx?|xlsx?|pptx?|zip|jpe?g|png|gif|webp|svg|mp[34])$/i.test(u.pathname))continue
+   if(!out.has(u.href))out.set(u.href,text.slice(0,160))
+   if(out.size>=ITEM_LINKS_MAX)break
+  }catch{ /* a malformed link target is not a request */ }
+ }
+ return [...out].map(([url,text])=>({url,text}))
+}
+
 export function htmlToText(html: string, includeEmailLinks = false): { text: string; title: string; published: string | null; structured: string[] } {
   const title = decode(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
   const body = html
@@ -355,7 +378,7 @@ async function fetchPageRead(
       } else {
         const t = htmlToText(html, hopPolicy?.includeEmailLinks)
         thin = classifyThin(html, t.text)
-        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(html,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
+        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(html,url.href),item_links:itemLinks(html,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
       }
       if (thin === 'blocked') hopPolicy?.blocked(url)
       // a board API that refused the record is a refusal: never sent to the rendering service
@@ -364,7 +387,7 @@ async function fetchPageRead(
       const rendered = await render(url.toString())
       if (rendered) {
         const t = htmlToText(rendered, hopPolicy?.includeEmailLinks)
-        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(rendered,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) }
+        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(rendered,url.href),item_links:itemLinks(rendered,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) }
       }
       return { fail: thin }
     }

@@ -22,7 +22,9 @@ import type {SearchMarket} from '../scan/search-market.ts'
 import {countriesIn} from '../scan/countries.ts'
 import {placeIn} from '../sources/jobboards.ts'
 
-async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>,onBatch?:(data:HermesSearchResponse)=>void):Promise<HermesSearchResponse>{
+// maxAgeDays: ask the search service for results from the last that many days only (sent as max_age_days; only a caller that knows
+// the service takes it passes one).
+async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>,onBatch?:(data:HermesSearchResponse)=>void,maxAgeDays?:number):Promise<HermesSearchResponse>{
  const data:HermesSearchResponse={};let answered=0,next=0
  const batches:Array<string[]>=[];for(let i=0;i<queries.length;i+=3)batches.push(queries.slice(i,i+3))
  // A batch the search service did not answer in time loses its pages: say so, so a thin search is never a silent one.
@@ -31,7 +33,7 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
   for(let i=next++;i<batches.length;i=next++){
    signal?.throwIfAborted();const batch=batches[i];usage.searches+=batch.length;await onProgress?.()
    try{
-    const ask=()=>fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({queries:batch}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)})
+    const ask=()=>fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({queries:batch,...(maxAgeDays?{max_age_days:maxAgeDays}:{})}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)})
     // One attempt: an answer, or why there was none (the service did not answer in time, or could not be reached).
     const once=async():Promise<Response|'timeout'|'unreachable'>=>{try{return await ask()}catch(error){if(signal?.aborted)throw error;return error instanceof Error&&error.name==='TimeoutError'?'timeout':'unreachable'}}
     const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
@@ -268,7 +270,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const tally=(k:string)=>{readTally[k]=(readTally[k]??0)+1}
     // A page that failed for no stated reason (a dropped connection, a slow answer) is asked once more; why pages stay unread is counted.
     const fetchOnce=(url:string)=>fetchPageDetailed(url,async()=>null,AbortSignal.timeout(8000),{includeEmailLinks:true,includeNavigationLinks:true,allow:next=>new URL(next).hostname.replace(/^www\./,'')===new URL(url).hostname.replace(/^www\./,''),blocked:()=>{}})
-    const read=deps.readPage??(async (url:string)=>{let page=await fetchOnce(url);if(!('text' in page)&&page.fail==='error'&&!deps.signal?.aborted){tally('retried');page=await fetchOnce(url)}tally('text' in page?'read':page.fail);return 'text' in page?{url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts}:null})
+    const read=deps.readPage??(async (url:string)=>{let page=await fetchOnce(url);if(!('text' in page)&&page.fail==='error'&&!deps.signal?.aborted){tally('retried');page=await fetchOnce(url)}tally('text' in page?'read':page.fail);return 'text' in page?{url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts,published:page.published??null,structured:page.structured,item_links:page.item_links}:null})
     // People and households ask in public instead of publishing a buyer: the request boards are read first when the buyers are
     // people only; otherwise after the company search has answered and alongside the company research, so a slow board never delays the first company lead.
     const requestLeads:CheckedLead[]=[]
@@ -326,7 +328,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const cache=new Map<string,Promise<SeenPage|null>>()
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
     const checked:CheckedLead[]=[]
-    const active=new Set<Promise<void>>();let agentFailure:unknown=null,fitChecks=0
+    const active=new Set<Promise<void>>();let agentFailure:unknown=null,fitChecks=0,reasonTurns=0
     // One company whose research breaks (a page or an answer that never came) is skipped and the search goes on with the
     // others. The whole search stops only when it was stopped, reached its spending limit, or every company so far broke.
     let researchBroke=0,researchDone=0
@@ -405,10 +407,15 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       void live.checking(found)
       task=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,brief:input.query,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
         ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable),
+        // The dated reason of a company that is kept (buyer-research-agent.ts datedReason): the same model, asked after the lead
+        // is published. DAZL_DATED_REASON=0 turns it off.
+        reasonAsk:process.env.DAZL_DATED_REASON==='0'?undefined:(prompt,stable)=>{reasonTurns++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable)},
+        // A search service that takes max_age_days (DAZL_SEARCH_MAX_AGE=1) is asked for recent results only when the reason is looked for.
+        ...(process.env.DAZL_SEARCH_MAX_AGE==='1'?{searchRecent:async(queries:string[],days:number)=>{const hits=await freeQueries(queries,usage,deps.signal,pulse,undefined,days);return interleaveBuyerResults(queries,hits,12).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:r.date??null}))}}:{}),
         fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn')},
         read:readOnce,
         readHard:deps.readPage?undefined:readThroughPublicReader,
-        search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
+        search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:r.date??null}))},
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
         publish:publishOnce,progress:pulse,signal:deps.signal,
@@ -496,7 +503,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     await pulse();deps.signal?.throwIfAborted()
     if(sourceFailure&&!byUrl.size)throw sourceFailure
     if(!successfulBatches)return result(requestLeads,'end_turn',byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found',[...byUrl.keys()])
-    console.info(JSON.stringify({type:'buyer_discovery_complete',job_id:deps.jobId,parsed:parsedCount,accepted:acceptedCount,source_urls:byUrl.size,requests:usage.requests,usd:Math.round(usage.usd*100)/100,fit_checks:fitChecks,by_stage:stageUsage(usage)}))
+    console.info(JSON.stringify({type:'buyer_discovery_complete',job_id:deps.jobId,parsed:parsedCount,accepted:acceptedCount,source_urls:byUrl.size,requests:usage.requests,usd:Math.round(usage.usd*100)/100,fit_checks:fitChecks,reason_turns:reasonTurns,by_stage:stageUsage(usage)}))
     // One organisation, one lead, also among those that end unconfirmed: a lead with a contact is kept over one without, a
     // confirmed one over an unconfirmed one, and an unconfirmed lead on a website that is another lead's own is dropped.
     const worth=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?2:0)+(hasContact(l)?1:0)

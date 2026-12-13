@@ -10,6 +10,9 @@ process.env.HERMES_SEARCH_URL='http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN='fixture-service-token-only'
 process.env.DAZL_BUYER_RESEARCH_AGENT='1'
 process.env.DAZL_HERMES_SEARCH='1'
+// These tests script each model request of a company's research. The dated reason of a kept company is asked after its lead is
+// saved (test/dated-reason-search.test.ts): more requests per company, so it is switched off here and tested on its own.
+process.env.DAZL_DATED_REASON='0'
 process.env.HERMES_COMPLETION_BACKOFF_MS='1'
 // This test scripts every model request by its prompt; the fit-and-area question (test/p1-fit-precheck.test.ts) is tested on its own.
 process.env.DAZL_BUYER_FIT_CHECK='0'
