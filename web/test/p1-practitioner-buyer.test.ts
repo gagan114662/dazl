@@ -120,3 +120,25 @@ test('what an organisation calls itself decides its main business, in both the f
   const src = readFileSync(new URL('../lib/search/buyer-research-agent.ts', import.meta.url), 'utf8')
   assert.equal((src.match(/What an organisation calls itself decides its main business: one that describes itself as a place where the public comes to be served the kind of thing the (?:offer supplies|SELLER offers) is same_category or close_substitute, even when it also offers entertainment, games, activities or rooms for hire\./g) ?? []).length, 2)
 })
+
+test('a search carries the seller\'s rival kinds, and the fit question is decided by that list', async () => {
+  const { researchBuyer } = await import('../lib/search/buyer-research-agent.ts')
+  const url = 'https://venues.example/harbour-lounge'
+  const text = 'Harbour Lounge is a licensed lounge and sports bar in Fixtureville with pool tables and private party bookings.'
+  const seen: string[] = []
+  const run = (rival_kinds?: string[]) => researchBuyer({ company: 'Harbour Lounge', domain: null, person: null, title: null, email: null, signal: text, why: text, evidence_url: url, proof: 'listed', confidence: 'medium' } as never,
+    { location: 'Fixtureville', offer: 'Custom cakes for offices and events', roles: ['Office Manager'], ...(rival_kinds ? { rival_kinds } : {}) },
+    { search: async () => [], read: async (u: string) => u === url ? { url, title: 'Harbour Lounge | Venues', page_age: null, text } : null, mx: async () => true, publish: () => {},
+      fitCheck: async (p: string) => { seen.push(p); return { action: 'finish', record: { competitive_relation: 'same_category', located_in: 'Fixtureville', area: 'in_named_place', primary_business_quote: text } } },
+      ask: async () => ({ action: 'finish', record: null }) } as never)
+  const refused = await run(['restaurants', 'pubs and lounges', 'caterers'])
+  assert.equal(refused.contact_research?.reason, 'competitor_excluded')
+  assert.match(seen[0], /when SELLER gives rival_kinds, is decided by them alone/)
+  assert.match(seen[0], /"rival_kinds":\["restaurants","pubs and lounges","caterers"\]/)
+  seen.length = 0; await run()
+  assert.doesNotMatch(seen[0], /rival_kinds/, 'no list, no list rule')
+  const search = readFileSync(new URL('../lib/search/hermes-search.ts', import.meta.url), 'utf8')
+  assert.match(search, /Return them as rival_types:[^`]*every kind of organisation the brief or offer says is not a buyer or is not to be approached/)
+  assert.match(search, /rival_kinds:plan\.rival_types/)
+  assert.doesNotMatch(search + readFileSync(new URL('../lib/search/buyer-research-agent.ts', import.meta.url), 'utf8'), /rival_kinds:\s*\[['"]/, 'no kinds are written into the code')
+})
