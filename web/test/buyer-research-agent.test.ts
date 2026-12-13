@@ -362,3 +362,19 @@ test('a record that places the organisation elsewhere than the place typed is ou
   ask:async()=>({action:'finish',record:{...record,located_in:'Hamilton',area:'in_named_place',competitive_relation:'end_buyer',status:'complete'}})})
  assert.notEqual(inside.contact_research?.reason,'outside_service_area')
 })
+test('an organisation with its office elsewhere is in the area only when its proof sentence names a site in the place searched',async()=>{
+ const run=(quote:string,located:string)=>researchBuyer!(seed,{location:'Hamilton, Ontario, Canada',offer:'Managed IT',roles:['Office Manager']},{
+  search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:()=>{},
+  ask:async()=>({action:'finish',record:{...record,evidence_quote:quote,located_in:located,area:'in_named_place',competitive_relation:'end_buyer',status:'complete'}})})
+ const noSite=await run(record.evidence_quote,'Burlington')
+ assert.equal(noSite.contact_research?.reason,'outside_service_area','an out-of-town office and a proof that names no site in the place')
+ const mod=await import('../lib/search/buyer-research-agent.ts')
+ assert.equal(mod.officeElsewhere('Burlington, Ontario','Hamilton, Ontario, Canada'),true)
+ assert.equal(mod.officeElsewhere('Hamilton','Hamilton, Ontario, Canada'),false)
+ assert.equal(mod.officeElsewhere(null,'Hamilton, Ontario, Canada'),false)
+ assert.equal(mod.namesPlace('We manage the towers at 20 Fixture Street, Hamilton.','Hamilton, Ontario, Canada'),true)
+ assert.equal(mod.namesPlace('We manage towers across the region.','Hamilton, Ontario, Canada'),false)
+ assert.equal(mod.namesPlace('Offices in New Hamiltonia.','Hamilton, Ontario, Canada'),false)
+ const src=(await import('node:fs')).readFileSync(new URL('../lib/search/buyer-research-agent.ts',import.meta.url),'utf8')
+ assert.match(src,/names a site inside the SELLER location that it owns, manages or operates[^`]*A head office elsewhere with no such named site stays outside_area/)
+})
