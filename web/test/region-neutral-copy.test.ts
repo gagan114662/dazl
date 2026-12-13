@@ -13,7 +13,7 @@ test('the shared daily limit line names UTC, the clock it is counted on', () => 
 })
 test('the send-count line names the account\'s own time zone', () => {
   const panel = readFileSync(new URL('../app/app/settings/gmail-panel.tsx', import.meta.url), 'utf8')
-  assert.match(panel, /The count starts again at midnight in the time zone of your account\./)
+  assert.match(panel, /The count starts again at midnight in your account&apos;s time zone \(set under Account\)\./)
 })
 test('none of the touched copy sources names a city time', () => {
   for (const f of ['../lib/trial-copy.ts', '../app/app/settings/gmail-panel.tsx', '../lib/scan/progress.ts', '../lib/zero-result-reason.ts'])
