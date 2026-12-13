@@ -40,6 +40,8 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { readScanStatus } from '../lib/scan/status-read-service.ts'
 import * as runner from '../lib/scan/runner.ts'
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- private module internals reached by name in a test
+type Internal = (...args: any[]) => any
 const JOB = 'a'.repeat(24)
 const seed = () => {
   const db = new Database(':memory:'); migrateAllSqlite(db)
@@ -48,7 +50,7 @@ const seed = () => {
 }
 const progress: LiveProgress = { found: 14, checking: 6, confirmed: 0, companies: [{ name: 'A Offices', state: 'checking' }, { name: 'B Offices', state: 'waiting' }] }
 test('the running attempt saves its progress and the status read serves it; a stale attempt or another tenant cannot write it', async () => {
-  const save = (runner as unknown as Record<string, Function>).saveLiveProgress
+  const save = (runner as unknown as Record<string, Internal>).saveLiveProgress
   assert.equal(typeof save, 'function')
   const { db, job } = seed()
   for (const change of [{ attempts: 2 }, { user_id: 'owner-b' }]) save(db, { ...job, ...change }, progress)

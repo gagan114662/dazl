@@ -25,6 +25,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+/* eslint-disable @typescript-eslint/no-explicit-any -- untyped JSON read back from the live site's API, always through optional chaining */
 
 export type Case = { n: number; seller: string; place: string; random?: boolean }
 export const SPEC_CASES: Case[] = [

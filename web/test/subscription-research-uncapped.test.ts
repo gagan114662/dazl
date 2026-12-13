@@ -1,4 +1,3 @@
-import test from 'node:test'
 import assert from 'node:assert/strict'
 import {bothEngines} from './helpers/engines.ts'
 import {runWithScanSpend,reserveScanSpend,scanCapConfig,scanSpendCalls,scanSpendRow} from '../lib/scan/spend-cap.ts'
