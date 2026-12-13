@@ -56,7 +56,11 @@ test('the page: one field first, one card at a time, saves the profile then star
   // a first search the free allowance refuses shows the allowance's own notice and control, never a dead end
   assert.match(page, /refused\?\.notice === 'trial' && step === 'cards' && <div[^\n]*<TrialRefusalNotice reason=\{refused\.reason\}/)
   const box = code('app/app/leads/app-search-start.tsx')
-  assert.match(box, /if \(needsOffer && !skippedWelcome\(\)\) open\(WELCOME_HREF\)/)
+  assert.match(box, /if \(needsOffer && sendToSetup && !skippedWelcome\(\)\) open\(WELCOME_HREF\)/)
+  // Home sends a new account to the setup; Leads (results, and its box where the home page site is not in front) never
+  // bounces away from itself (the release-gate auth smoke caught /app/leads landing on /app/welcome).
+  assert.match(code('app/app/home-search.tsx'), /<AppSearchStart [^\n]*\bsendToSetup \/>/)
+  assert.doesNotMatch(code('app/app/leads/leads-client.tsx'), /sendToSetup/)
   assert.match(code('app/api/auth/email/route.ts'), /\{ \.\.\.status, name: await accountName\(db, user\.actorId\) \}/)
 })
 
