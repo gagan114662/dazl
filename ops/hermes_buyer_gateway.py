@@ -132,7 +132,14 @@ def create_app(token, complete=None):
         raise ValueError('gateway_auth_missing')
     subscription_auth = bool(complete is None and native_subscription_auth())
     complete = complete or native_complete
-    semaphore = asyncio.Semaphore(8)
+    # Eight completions may run at once. They run on a pool of their own of the same size: the loop's default pool
+    # holds only cpu_count + 4 threads and is shared with everything else that uses asyncio.to_thread, so on a small
+    # machine it would quietly hold the gateway below eight.
+    concurrency = 8
+    semaphore = asyncio.Semaphore(concurrency)
+    import concurrent.futures
+    import contextvars
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='hermes-complete')
     @web.middleware
     async def authenticated(request, handler):
         if not hmac.compare_digest(request.headers.get('Authorization', ''), 'Bearer ' + token):
@@ -147,7 +154,7 @@ def create_app(token, complete=None):
             return web.json_response({'error': 'invalid_request'}, status=400)
         async with semaphore:
             try:
-                result = await asyncio.to_thread(complete, payload)
+                result = await asyncio.get_running_loop().run_in_executor(pool, contextvars.copy_context().run, complete, payload)
                 return web.json_response(result)
             except ValueError:
                 return web.json_response({'error': 'invalid_completion'}, status=400)
@@ -156,7 +163,10 @@ def create_app(token, complete=None):
                 if status not in (400, 401, 403, 404, 413, 429):
                     status = 502
                 return web.json_response({'error': 'completion_unavailable'}, status=status)
+    async def close_pool(_app):
+        pool.shutdown(wait=False, cancel_futures=True)
     app = web.Application(client_max_size=262144, middlewares=[authenticated])
+    app.on_cleanup.append(close_pool)
     app.router.add_get('/health', health)
     app.router.add_post('/api/hermes/analyze', analyze)
     return app
