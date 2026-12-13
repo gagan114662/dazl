@@ -189,3 +189,35 @@ Definition of done: `docs/SPEC.md`. Nothing else counts. Update this file at eve
   from AWS to OVH (model gateway 127.0.0.1:48911, search bridge), services (dazl-prod@3181 enabled; @3180 the rollback is
   disabled and will not start by itself), then prepare the candidate.
 - An old background ssh (`matrix-94bc2f43` worker) ended with the stop; it was not running a search.
+
+## 2026-12-13 16:55 UTC: PROD DOWN (AWS box stopped and cannot be started). Standby on OVH
+- What happened: Quest stopped the box in the console to resize it. AWS refuses ec2:StartInstances: a service control
+  policy of the organisation's management account 966132822874 denies it for the Hold My Coffee login. The box is back on
+  t4g.small, Elastic IP attached, state stopped. dazl.ai is down since ~16:20 UTC. Nothing Ziggy did; Ziggy has no AWS access.
+- 966132822874 is Gagan's own "Dazl" AWS account (own sign-in page 966132822874.signin.aws.amazon.com/console, the Dazl
+  login, not the Google sign-in that opens Hold My Coffee): session notes of 2026-12-02. The policy is seen and detached
+  there: Organizations > AWS accounts > Hold My Coffee > Policies > Service control policies. AWS console work is Quest's.
+- Data: the live database /home/ubuntu/dazl-data/dazl-pr16.db, the hourly local backups (/var/backups/dazl, last run 16:00)
+  and the pre-deploy backups exist ONLY on that box's disk. No off-host copy was ever installed (ops/backup/README.md is
+  the plan, never run). The env file (master key, Google sign-in secret, Stripe keys) is on the same disk. A stopped
+  instance keeps its disk: nothing is lost, it is unreachable. OVH holds no copy (dazl-backup-20261201 is the old app).
+- Standby on OVH (51.38.235.130), all under /home/ubuntu/dazl-standby:
+  - release/ = the exact f9d57e25 production build (cand-source.tgz + cand-next.tgz, node_modules linked from
+    dazl-buyer-home-source). bootcheck.sh proved it: starts in 2 s on an empty throwaway database with the network fence,
+    /api/health 200 with commit f9d57e25, /api/ready 200, front page 200.
+  - nginx site `dazl-standby` (port 80; names dazl.ai, www, staging): every address answers 503 + Retry-After with the
+    "dazl is briefly offline" page (so Stripe/Google/uptime see "down, retry", nothing is swallowed); the certificate
+    check path is served from /var/www/dazl-acme. Firewall: 80/tcp opened for it (ufw comment "dazl standby").
+  - go-live-tls.sh --wait runs in the background (proc_b8417f1ea785): the moment dazl.ai points at OVH it gets the
+    Let's Encrypt certificate and turns on https with the same holding page. It never touches DNS (owner only).
+  - NOT done and not possible yet: real prod on OVH. Needs the database + env file from the AWS disk. With them:
+    put the DB under dazl-standby/data, env beside it (paths, port, model gateway and search bridge are local on OVH),
+    start `next start` on loopback, switch the nginx site from the holding page to the app, health, one read as QA.
+- DNS today: dazl.ai, www, staging A -> 3.137.125.161 (DNS only, TTL 60 s), MX = Cloudflare Email Routing. Owner decides.
+- When the box is back: health x3, instance type, the tunnels from OVH, services (dazl-prod@3181 enabled; @3180 rollback
+  is disabled at boot), no search left `running`; then ASK Quest for an off-host copy (repo has the pull-over-ssh variant,
+  ops/backup/dazl-offhost-pull.service) so one stopped box can never take the data with it again.
+- Everything on AWS stays paused: baseline, candidate for the US$25 budget, proof search. Lanes (dated, core, cost) run on.
+- Test batch on linear-pass (86 files): 986 pass, 11 fail in 7 files (discover-lane 1, hermes-spend-ledger 3,
+  icp-from-site 1, icp-lossy-admission 1, legal-policy 1, scan-spend-cap-paths 3 inventory, scan-spend-cap-runner 1); tsc
+  clean. To do before any candidate: run the same 7 files on f9d57e25 and fix every failure that is new.
