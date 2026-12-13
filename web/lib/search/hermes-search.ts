@@ -3,7 +3,7 @@
 import {isShown,type CheckedLead} from '../discover/check.ts'
 import type { DiscoverUsage } from '../discover/agent.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
-import { modelCostUsd, reserveScanSpend, servedCostUsd } from '../scan/spend-cap.ts'
+import { modelCostUsd, reserveScanSpend, servedCostUsd, scanModelPrice } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
 import { searchLimits } from './search-limits.ts'
 import { evidenceExcerpt, verifyDiscoveredBuyers } from './hermes-verify.ts'
@@ -136,10 +136,16 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     const contract = await health.json()
     if(process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'&&contract.subscription_auth!==true)throw new Error('subscription_auth_required')
     if (contract.completion_contract !== 'single-anthropic-v1' || contract.model !== MODEL || contract.max_tokens !== MAX_TOKENS || contract.tool_calls !== false || contract.retries !== 0 || contract.structured_outputs !== true || contract.schema_max_bytes !== 4096 || contract.competitive_scope !== 'end-buyer-v1') throw new Error('gateway_unbounded')
+    // Trial switch (off unless the operator names a model): research turns may run on another model the gateway offers and
+    // dazl has a price for. Its answers are held to a shorter length, so a reply that runs away costs little and reads as
+    // one bad turn. Every other step stays on MODEL.
+    const trial=responseKind==='buyer_research_turn'?process.env.DAZL_RESEARCH_MODEL:undefined
+    const useModel=trial&&Array.isArray(contract.models)&&contract.models.includes(trial)&&scanModelPrice(trial)?trial:MODEL
+    const useTokens=useModel===MODEL?MAX_TOKENS:1500
     dispatched = true
     let response:Response|null=null
     for(let attempt=0;attempt<2;attempt++){
-      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: MODEL, max_tokens: MAX_TOKENS, response_kind: responseKind, ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal })
+      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal })
       if(response.ok)break
       const gatewayError=await completionRefusal(response)
       if(gatewayError){

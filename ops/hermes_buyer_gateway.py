@@ -1,5 +1,7 @@
 """Bounded Dazl completion transport: one native Claude call, no agent or tools."""
 MODEL = 'claude-sonnet-4-6'
+# A caller may name one of these instead for a call; anything else is refused. The first is what a call gets by default.
+MODELS = (MODEL, 'claude-haiku-4-5')
 MAX_TOKENS = 4096
 CONTRACT = 'single-anthropic-v1'
 SCHEMA_MAX_BYTES = 4096
@@ -65,7 +67,7 @@ def complete_once(payload, *, resolve, build, kwargs_for):
     prompt, tokens = payload.get('prompt'), payload.get('max_tokens', MAX_TOKENS)
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode('utf-8')) > 32000:
         raise ValueError('invalid_prompt')
-    if type(tokens) is not int or not 1 <= tokens <= MAX_TOKENS or payload.get('model', MODEL) != MODEL:
+    if type(tokens) is not int or not 1 <= tokens <= MAX_TOKENS or payload.get('model', MODEL) not in MODELS:
         raise ValueError('invalid_completion_limit')
     # The opening of a prompt that is the same on every call of a search (its standing instructions) may be marked for the
     # provider's prompt cache: later calls then pay a tenth for that part. The split never changes the text that is sent.
@@ -73,15 +75,16 @@ def complete_once(payload, *, resolve, build, kwargs_for):
     if stable is not None and (type(stable) is not int or not 0 < stable < len(prompt)):
         raise ValueError('invalid_cache_prefix')
     content = prompt if stable is None else [{'type': 'text', 'text': prompt[:stable], 'cache_control': {'type': 'ephemeral'}}, {'type': 'text', 'text': prompt[stable:]}]
+    model = payload.get('model', MODEL)
     kind = payload.get('response_kind')
     if kind is not None and (not isinstance(kind, str) or kind not in SCHEMAS):
         raise ValueError('unsupported_response_kind')
-    runtime = resolve(requested='anthropic', target_model=MODEL)
+    runtime = resolve(requested='anthropic', target_model=model)
     if runtime.get('provider') != 'anthropic' or runtime.get('api_mode') != 'anthropic_messages' or not runtime.get('api_key'):
         raise ValueError('anthropic_auth_unavailable')
     client = build(runtime['api_key'], runtime.get('base_url'), timeout=90, drop_context_1m_beta=True, provider='anthropic', requested_provider='anthropic')
     try:
-        kwargs = kwargs_for(model=MODEL, messages=[{'role': 'user', 'content': content}], tools=None, max_tokens=tokens, reasoning_config=None, tool_choice='none', is_oauth=runtime.get('is_oauth', False), base_url=runtime.get('base_url'), drop_context_1m_beta=True)
+        kwargs = kwargs_for(model=model, messages=[{'role': 'user', 'content': content}], tools=None, max_tokens=tokens, reasoning_config=None, tool_choice='none', is_oauth=runtime.get('is_oauth', False), base_url=runtime.get('base_url'), drop_context_1m_beta=True)
         # Enforce the transport boundary even if the native compatibility adapter changes.
         if kwargs.get('max_tokens') != tokens or kwargs.get('tools') or kwargs.get('thinking'):
             raise ValueError('unbounded_completion')
@@ -135,7 +138,7 @@ def create_app(token, complete=None):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'subscription_auth': subscription_auth, 'prompt_cache': True})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS)})
     async def analyze(request):
         try:
             payload = await request.json()
