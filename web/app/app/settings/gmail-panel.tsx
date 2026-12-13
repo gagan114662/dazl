@@ -106,7 +106,7 @@ export default function GmailPanel() {
         <input className={field} type="url" placeholder="Booking link, optional (https://cal.com/you or https://calendly.com/you) - included in automatic follow-ups" value={booking} maxLength={300} onChange={e => setBooking(e.target.value)} />
         <button className="btn-ghost px-5 py-2 text-sm w-fit">Save sender details</button>
       </form>
-      {s && <p className="text-[#666] text-xs mt-3">Sent today: {s.sent_today ?? s.sent_24h} of {s.daily_cap}. The count starts again at midnight Toronto time.</p>}
+      {s && <p className="text-[#666] text-xs mt-3">Sent today: {s.sent_today ?? s.sent_24h} of {s.daily_cap}. The count starts again at midnight in the time zone of your account.</p>}
       {msg && <p className="text-sm text-[#555] mt-2" role="status">{msg}{justConnected && <> <a className="underline text-[#111]" href="/app/outreach">Back to Outreach to send your approved emails</a></>}</p>}
     </div>
   )

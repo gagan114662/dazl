@@ -9,23 +9,17 @@ export interface ZeroResultInput {
 }
 
 export interface ZeroResultReason {
-  code: 'unsupported_region' | 'non_saas_offer' | 'signal_too_narrow' | 'budget_spent' | 'unknown'
+  code: 'non_saas_offer' | 'signal_too_narrow' | 'budget_spent' | 'unknown'
   reason: string
   nextStep: string
   action?: { label: string; href: string }
 }
 
+// No answer is a region limit: dazl searches any country, so where the buyers are never explains an empty result.
 // Precedence: recognized stop (including a limit stop), then any other supplied stop is unknown;
 // otherwise exhausted allowance, explicit non-commercial wording, all candidates filtered, then unknown.
 export function zeroResultReason(input: ZeroResultInput): ZeroResultReason {
   const stop = input.stop?.trim().toLowerCase() ?? null
-  if (stop && /unsupported.?region|out.?of.?region|outside.?supported.?region/.test(stop)) {
-    return {
-      code: 'unsupported_region',
-      reason: 'dazl covers the US and Canada for now.',
-      nextStep: 'Search for companies in the US or Canada.',
-    }
-  }
   if (stop && /provider.?rate.?limited|rate.?limited|\b429\b|http.?429/.test(stop)) {
     return {
       code: 'unknown',
@@ -65,7 +59,7 @@ export function zeroResultReason(input: ZeroResultInput): ZeroResultReason {
     return {
       code: 'non_saas_offer',
       reason: "We couldn't find companies showing that signal for this kind of offer.",
-      nextStep: "Name the buyer and a clear sign they need you, like 'dentists in Ohio opening a second office'.",
+      nextStep: 'Name the buyer, where they are, and a clear sign they need you, like opening a second office.',
       action: { label: 'Edit search', href: '/app/leads' },
     }
   }

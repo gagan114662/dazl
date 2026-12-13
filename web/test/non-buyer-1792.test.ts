@@ -15,7 +15,12 @@ test('recognizes public-sector bodies and preserves commercial buyers', () => {
     { name: 'multiword town without domain', input: { company: 'Town of Halton Hills' }, expected: true },
     { name: 'official city council', input: { company: 'City of Toronto Council' }, expected: true },
     { name: 'multiword civic name', input: { company: 'City of New Westminster', domain: 'newwestminster.ca' }, expected: true },
-    { name: 'provincial government domain', input: { company: 'Ministry of Education', domain: 'edu.ontario.ca' }, expected: true },
+    // Lane PLACES (order J): a government host is read by general pattern (a gov / gouv / gob ... label, a .gov or .mil ending), never by a named
+    // province. "ontario.ca" was on a two-entry list no other province, state or country was on; it now reads like every other region's own-name
+    // host (alberta.ca, bayern.de): not a government marker by itself. The same ministry on a patterned host is still held.
+    { name: 'a ministry on a host that only carries a region name', input: { company: 'Ministry of Education', domain: 'edu.ontario.ca' }, expected: false },
+    { name: 'provincial government host by pattern', input: { company: 'Ministry of Education', domain: 'www2.gov.bc.ca' }, expected: true },
+    { name: 'provincial government host by pattern (gouv)', input: { company: 'Ministry of Education', domain: 'education.gouv.qc.ca' }, expected: true },
     { name: 'federal government domain', input: { company: 'Government of Canada', domain: 'canada.ca' }, expected: true },
     { name: 'borough', input: { company: 'Borough of Queens' }, expected: true },
     { name: 'school board', input: { company: 'Toronto District School Board' }, expected: true },
@@ -115,3 +120,24 @@ test('#1993: explicit institutional forms and government health domains stay hel
     assert.equal(isPublicSectorBody({ company: 'Westfield Hospital', domain }).nonBuyer, true, domain);
   }
 });
+
+// Lane PLACES (order J): government hosts by general pattern, in any country.
+test('government hosts are read by general pattern in any country, never by a named province or country', () => {
+  const held = ['service.gov.uk', 'ato.gov.au', 'saude.gov.br', 'education.gouv.fr', 'sat.gob.mx', 'mof.go.jp', 'kra.go.ke', 'ird.govt.nz', 'bmf.gv.at', 'dgi.gub.uy',
+    'health.gov.on.ca', 'www2.gov.bc.ca', 'education.gouv.qc.ca', 'tax.ny.gov', 'army.mil', 'army.mil.br', 'department.gc.ca', 'india.gov.in', 'GOV.UK', 'https://www.service.gov.uk/path']
+  for (const domain of held) assert.equal(isPublicSectorBody({ company: 'Office of Revenue Services', domain }).nonBuyer, true, domain)
+  // a government-looking word that is not in the registry position is an ordinary company host
+  const free = ['go.com', 'espn.go.com', 'mygov.com', 'gov.example.com', 'example.gov.com', 'governor.io', 'gouv.example.fr', 'gob.agency', 'thegov.co.uk', 'govt-forms.com', 'mil.example.org', 'ontario.ca', 'alberta.ca', 'bayern.de', 'acme.co.uk']
+  for (const domain of free) assert.equal(isPublicSectorBody({ company: 'Office of Revenue Services', domain }).nonBuyer, false, domain)
+})
+test('"Government of <place>" on the host that carries that place name is the government, for any place', () => {
+  for (const [company, domain] of [['Government of Canada', 'canada.ca'], ['Government of Alberta', 'www.alberta.ca'], ['Government of Bermuda', 'bermuda.bm'], ['Government of New Brunswick', 'new-brunswick.example']] as const)
+    assert.equal(isPublicSectorBody({ company, domain }).nonBuyer, true, company)
+  assert.equal(isPublicSectorBody({ company: 'Government of Canada', domain: 'acme.example' }).nonBuyer, false)
+  assert.equal(isPublicSectorBody({ company: 'Government of Canada' }).nonBuyer, false)   // unchanged: the name alone still needs a host
+})
+test('a hospital on a regional registry host is public in any country, not only one province', () => {
+  for (const domain of ['hospital.on.ca', 'hospital.qc.ca', 'hospital.nsw.au', 'hospital.tx.us']) assert.equal(isPublicSectorBody({ company: 'Westfield Hospital', domain }).nonBuyer, true, domain)
+  // a commercial or academic registry label is not a region
+  for (const domain of ['hospital.co.uk', 'hospital.com.au', 'hospital.co.nz', 'hospital.ac.uk', 'hospital.example']) assert.equal(isPublicSectorBody({ company: 'Westfield Hospital', domain }).nonBuyer, false, domain)
+})

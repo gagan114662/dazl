@@ -40,7 +40,7 @@ function renderPlan(trial: trialCopy.TrialBlock | null) {
 test('#1780 Settings Plan shows the shared daily limit while QA searches are unlimited', () => {
   const html = renderPlan(qa)
   assert.match(html, /unlimited free searches \(29 used\)/)
-  assert.match(html, /data-testid="trial-daily-cap"[^>]*>A shared daily limit still applies\. It resets at midnight Toronto time\./)
+  assert.match(html, /data-testid="trial-daily-cap"[^>]*>A shared daily limit still applies\. It resets at midnight UTC\./)   // lane PLACES (order L): the shared limit is counted on the platform's UTC day (lib/billing/trial-budget.ts), and the copy now says so
 })
 
 test('#1780 the QA explanation does not appear for regular accounts or duplicate the daily refusal', () => {

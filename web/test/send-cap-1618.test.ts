@@ -114,6 +114,6 @@ test('#1618 the send itself checks the same cap, and the page says how many were
   // Settings shows the same cap and the same day's count, not a fixed 20 over 24 hours
   assert.match(src('app/api/outreach/settings/route.ts'), /daily_cap: today\.cap, sent_today: today\.sent_today,/)
   const panel = src('app/app/settings/gmail-panel.tsx')
-  assert.match(panel, /Sent today: \{s\.sent_today \?\? s\.sent_24h\} of \{s\.daily_cap\}\. The count starts again at midnight Toronto time\./)
+  assert.match(panel, /Sent today: \{s\.sent_today \?\? s\.sent_24h\} of \{s\.daily_cap\}\. The count starts again at midnight in the time zone of your account\./)   // lane PLACES (order L): the count restarts at the account's own midnight (#2054), not one city's
   assert.doesNotMatch(panel, /Sent in the last 24 hours/)
 })

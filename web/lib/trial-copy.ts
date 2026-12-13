@@ -96,7 +96,7 @@ export function trialCopy(t: TrialBlock, billing = false): TrialCopy {
 
 export function unlimitedTrialDailyCap(t: TrialBlock): string | null {
   return t.exempt && t.blocked !== 'global_daily_cap'
-    ? 'A shared daily limit still applies. It resets at midnight Toronto time.'
+    ? 'A shared daily limit still applies. It resets at midnight UTC.'
     : null
 }
 

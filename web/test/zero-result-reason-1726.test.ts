@@ -2,25 +2,35 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { zeroResultReason, type ZeroResultInput, type ZeroResultReason } from '../lib/zero-result-reason.ts'
 
-const validCodes = ['unsupported_region', 'non_saas_offer', 'signal_too_narrow', 'budget_spent', 'unknown'] as const
+const validCodes = ['non_saas_offer', 'signal_too_narrow', 'budget_spent', 'unknown'] as const
 const base: ZeroResultInput = {
   stop: null, query: 'find software for appointment scheduling', searchesUsed: 1,
   searchAllowance: 5, candidates: 0, rejected: 0,
 }
 const result = (overrides: Partial<ZeroResultInput> = {}): ZeroResultReason => zeroResultReason({ ...base, ...overrides })
 
-test('unsupported region copy', () => {
-  assert.deepEqual(result({ stop: 'unsupported_region' }), {
-    code: 'unsupported_region',
-    reason: 'dazl covers the US and Canada for now.',
-    nextStep: 'Search for companies in the US or Canada.',
-  })
+// Lane PLACES (order J): dazl searches any country, so no result is ever explained by where the buyers are. The old "dazl covers the US and
+// Canada for now" answer is gone; a stop that still carries the retired word gets the plain generic answer, never a region limit.
+test('no region limit: a retired region stop reads as the generic answer and no copy names a country', () => {
+  for (const stop of ['unsupported_region', 'out_of_region', 'outside_supported_region']) assert.deepEqual(result({ stop }), {
+    code: 'unknown',
+    reason: "We couldn't find leads for this search.",
+    nextStep: 'Try rewording it with a clear buyer and signal.',
+  }, stop)
+})
+test('no answer names a city, a region, a country or a trade as its example', () => {
+  const all: ZeroResultInput[] = [base, { ...base, stop: 'unsupported_region' }, { ...base, stop: 'search_limit_reached' }, { ...base, stop: 'budget_spent' }, { ...base, candidates: 1, rejected: 1 },
+    { ...base, offer: 'I need a poem for personal use, not a business.' }, { ...base, stop: 'provider_rate_limited' }, { ...base, searchesUsed: 5 }]
+  for (const input of all) {
+    const got = zeroResultReason(input)
+    assert.doesNotMatch(`${got.reason} ${got.nextStep}`, /\b(?:US|USA|Canada|United States|Ohio|Toronto|Ontario|dentists?)\b/, JSON.stringify(got))
+  }
 })
 test('non-commercial offer copy and action', () => {
   assert.deepEqual(result({ offer: 'I need a poem for personal use, not a business.' }), {
     code: 'non_saas_offer',
     reason: "We couldn't find companies showing that signal for this kind of offer.",
-    nextStep: "Name the buyer and a clear sign they need you, like 'dentists in Ohio opening a second office'.",
+    nextStep: 'Name the buyer, where they are, and a clear sign they need you, like opening a second office.',
     action: { label: 'Edit search', href: '/app/leads' },
   })
 })

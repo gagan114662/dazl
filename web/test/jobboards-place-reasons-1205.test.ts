@@ -79,12 +79,15 @@ test('#1205 the progress row words the reason (names the place and what to chang
   for (const [raw, words] of [
     ['skipped_no_place:region:Europe', /'Europe' is a region.*city/],
     ['skipped_no_place:country:Canada', /'Canada' is a whole country.*city/],
-    ['skipped_no_place:province:Ontario', /'Ontario' is a province.*'Toronto, Ontario'/],
-    ['skipped_no_place:ambiguous:Springfield', /'Springfield' could be more than one place.*state or country/],
-    ['skipped_no_place:city:Kitchener', /'Kitchener'.*state or country/],
+    ['skipped_no_place:province:Ontario', /'Ontario' is a province.*city.*'Ontario'/],   // lane PLACES (order L): the hint repeats the user's own place, it names no example city
+    ['skipped_no_place:ambiguous:Springfield', /'Springfield' could be more than one place.*state, province or country/],
+    ['skipped_no_place:city:Kitchener', /'Kitchener'.*state, province or country/],
     ['skipped_no_place:several:Dubai, Lagos', /more than one place \(Dubai, Lagos\)/],
     ['skipped_no_place', /No place in the search or your profile/],
   ] as const) assert.match(skipNote(raw)!, words, raw)
+  // lane PLACES (order L): no note carries a place the user did not write (no example city, state or country)
+  for (const raw of ['skipped_no_place:region:Zzregion', 'skipped_no_place:country:Zzland', 'skipped_no_place:province:Zzprov', 'skipped_no_place:ambiguous:Zztown', 'skipped_no_place:city:Zztown', 'skipped_no_place:several:Zza, Zzb', 'skipped_no_place', 'skipped_request_plan:schema', 'skipped_request_plan'])
+    assert.doesNotMatch(skipNote(raw)!.replace(/Zz\w+/g, ''), /\b(?:Toronto|Berlin|Germany|Canada|Austin|TX|IL|UK)\b/, raw)
   assert.equal(skipNote('skipped_no_hiring_signal'), null)
   const [row] = progressOf([{ collector: 'adapter:jobboards', status: 'skipped_no_place:region:Europe' }], 'done')
   assert.equal(row.status, 'skipped')
