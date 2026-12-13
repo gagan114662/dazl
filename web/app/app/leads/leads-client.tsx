@@ -132,7 +132,8 @@ function PersonWithProvenance({ signalSource, ...props }: PersonLineProps & { si
   // Older discover rows used the signal URL when no contact citation was recorded.
   const { p } = props
   const source = p && !p.current && p.source === signalSource ? null : p?.source
-  return <PersonLine {...props} sourceLink={<> · <FieldSource field="Contact" source={source} testId="lead-person-source" /></>} />
+  // No citation of its own: say nothing, rather than "source unavailable" beside a contact whose email carries its own source.
+  return <PersonLine {...props} sourceLink={source ? <> · <FieldSource field="Contact" source={source} testId="lead-person-source" /></> : <></>} />
 }
 
 function ReviewCompanyWebsite({ lead }: { lead: Lead }) {
