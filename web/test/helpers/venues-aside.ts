@@ -6,6 +6,8 @@ export function answerVenuesAside():void{
  let inner=globalThis.fetch
  const wrap=(fn:typeof fetch):typeof fetch=>fn.toString().includes('buyer_venues')?fn:(async(input,init)=>{
   if(typeof init?.body==='string'&&init.body.includes('"response_kind":"buyer_venues"'))return Response.json({text:JSON.stringify({venues:[]})})
+  // Which map tags mark the plan's buyers ('buyer_map_tags') is likewise beside the point of such a test: no tags, so the map is not asked.
+  if(typeof init?.body==='string'&&init.body.includes('"response_kind":"buyer_map_tags"')&&!fn.toString().includes('buyer_map_tags'))return Response.json({text:JSON.stringify({tags:[]})})
   return fn(input,init)
  }) as typeof fetch
  let current=inner

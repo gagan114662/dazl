@@ -51,8 +51,9 @@ test('seller brief finds supported buyers and excludes a competitor without fall
     assert.equal(modelCalls, 2, 'planner plus bounded classification; no hidden model-driven search loop')
     assert.ok(result.leads.every(l => l.proof !== 'confirmed'), 'a search snippet is not checked page evidence')
     assert.ok('pages' in result && Array.isArray(result.pages), 'the real scan runner requires a page ledger, not just usage')
-    // The plan is two questions asked at once (the company plan and the request sites), then one classification.
-    assert.ok('requests' in result && result.requests === 3)
+    // The plan is two questions asked at once (the company plan and the request sites), one question for the map tags of the
+    // plan's buyer types (this file runs the listing mode, where the map is a source), then one classification.
+    assert.ok('requests' in result && result.requests === 4)
     assert.ok('passes' in result && result.passes === 1)
     assert.ok(result.leads.every(l => ['listed', 'unseen'].includes(l.proof)), 'use the real checked-lead proof contract')
   } finally { globalThis.fetch = realFetch }

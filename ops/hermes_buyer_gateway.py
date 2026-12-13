@@ -56,6 +56,10 @@ SCHEMAS = {
     }),
     # Which names in a numbered list are one organisation at one premises: groups of the list's numbers.
     'buyer_same_places': object_schema({'groups': {'type': 'array', 'items': {'type': 'array', 'items': {'type': 'integer'}}}}),
+    # Who signs for this purchase at these buyers: job titles only, worked out for the search (never a stock list).
+    'buyer_roles': object_schema({'roles': TEXTS}),
+    # The OpenStreetMap tags (key=value) for each kind of buyer in a list, one list a kind, in the list's order.
+    'buyer_map_tags': object_schema({'tags': {'type': 'array', 'items': TEXTS}}),
     'buyer_verification': object_schema({key: NULLABLE_TEXT for key in (
         'domain', 'signal', 'signal_date', 'evidence_url', 'evidence_quote',
         'person', 'title', 'person_source_url', 'email', 'email_source_url', 'linkedin_url',
