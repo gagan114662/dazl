@@ -16,9 +16,9 @@ test('recognizes public-sector bodies and preserves commercial buyers', () => {
     { name: 'official city council', input: { company: 'City of Toronto Council' }, expected: true },
     { name: 'multiword civic name', input: { company: 'City of New Westminster', domain: 'newwestminster.ca' }, expected: true },
     // Lane PLACES (order J): a government host is read by general pattern (a gov / gouv / gob ... label, a .gov or .mil ending), never by a named
-    // province. "ontario.ca" was on a two-entry list no other province, state or country was on; it now reads like every other region's own-name
-    // host (alberta.ca, bayern.de): not a government marker by itself. The same ministry on a patterned host is still held.
-    { name: 'a ministry on a host that only carries a region name', input: { company: 'Ministry of Education', domain: 'edu.ontario.ca' }, expected: false },
+    // province. "ontario.ca" was on a two-entry list no other province, state or country was on. A ministry on "<region>.<country ending>" is now
+    // held for EVERY region the place resolver has answered for (the test below); with nothing resolved the host label is an unknown word.
+    { name: 'a ministry on a region-named host, nothing resolved', input: { company: 'Ministry of Education', domain: 'edu.ontario.ca' }, expected: false },
     { name: 'provincial government host by pattern', input: { company: 'Ministry of Education', domain: 'www2.gov.bc.ca' }, expected: true },
     { name: 'provincial government host by pattern (gouv)', input: { company: 'Ministry of Education', domain: 'education.gouv.qc.ca' }, expected: true },
     { name: 'federal government domain', input: { company: 'Government of Canada', domain: 'canada.ca' }, expected: true },
@@ -140,4 +140,21 @@ test('a hospital on a regional registry host is public in any country, not only 
   for (const domain of ['hospital.on.ca', 'hospital.qc.ca', 'hospital.nsw.au', 'hospital.tx.us']) assert.equal(isPublicSectorBody({ company: 'Westfield Hospital', domain }).nonBuyer, true, domain)
   // a commercial or academic registry label is not a region
   for (const domain of ['hospital.co.uk', 'hospital.com.au', 'hospital.co.nz', 'hospital.ac.uk', 'hospital.example']) assert.equal(isPublicSectorBody({ company: 'Westfield Hospital', domain }).nonBuyer, false, domain)
+})
+
+test('a ministry or department on "<region>.<country ending>" is a public body for any region the resolver knows, not for one named province', async () => {
+  const { seedRecorded, resetGeo } = await import('./helpers/geo-fixture.ts')
+  resetGeo()
+  try {
+    const held = (company: string, domain: string) => isPublicSectorBody({ company, domain }).nonBuyer
+    assert.equal(held('Ministry of Education', 'edu.ontario.ca'), false, 'nothing resolved: an unknown word')
+    seedRecorded(['Ontario', 'Victoria', 'Toronto'])
+    assert.equal(held('Ministry of Education', 'edu.ontario.ca'), true)
+    assert.equal(held('Department of Transport', 'transport.victoria.au'), true, 'another country, the same rule')
+    assert.equal(held('Ministry of Education', 'edu.ontario.com'), false, 'not the country ending')
+    assert.equal(held('Ministry of Education', 'edu.ontario.de'), false, 'another country\'s ending')
+    assert.equal(held('Ministry of Education', 'edu.toronto.ca'), false, 'a city, not a region or a country')
+    assert.equal(held('Ontario Tile Company', 'shop.ontario.ca'), false, 'only a ministry, department or government name reads the host this way')
+    assert.equal(held('Ministry of Supply', 'ministryofsupply.com'), false)
+  } finally { resetGeo() }
 })

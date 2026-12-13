@@ -3,6 +3,7 @@
 // scan of 5 public bodies (town, school board, hospital, provincial ministry, library) plus 2 private buyers, then reads each
 // lead the way Home does (discoverState / discoverApprove) and tries createDraft. Synthetic records, no network, nothing sent.
 // If a public body is still Ready or gets a draft, this fails and the bug belongs on #1792 (no lead-fit code is edited here).
+import './helpers/geo-seed.ts'   // lane PLACES (order J): which host labels are regions ("ontario") is the place resolver's answer, no longer a list in the code; this seeds the recorded map answers the fit gate resolves first
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'

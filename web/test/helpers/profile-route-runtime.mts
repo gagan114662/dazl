@@ -1,5 +1,6 @@
 // Runs the REAL /api/settings/profile GET and POST handlers against a real (temporary) SQLite auth database.
 // Only the session lookup is replaced (tenant-route-db.ts). No network: fetch throws.
+import './geo-seed.ts'   // lane PLACES: the offer grammar lists no cities any more; a city in a request is verified by the place resolver's answer, which this seeds as a live scan has it
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
