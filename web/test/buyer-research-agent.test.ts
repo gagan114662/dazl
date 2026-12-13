@@ -452,3 +452,35 @@ test('research that cannot say what an organisation mainly does keeps it when th
  assert.equal((await run(null,'unknown')).contact_research?.reason,'buyer_fit_not_established','no first look was had')
  assert.equal((await run('end_buyer','same_category')).contact_research?.reason,'buyer_fit_not_established','a rival found by the research is still refused')
 })
+
+test('the website of an organisation found on a directory is picked from search results only when its address is made of the organisation\'s own name words',async()=>{
+ const {ownWebsiteAmong}=await import('../lib/search/buyer-research-agent.ts')
+ const pick=(company:string,urls:string[])=>ownWebsiteAmong(company,'Smalltown',urls)
+ assert.equal(pick('Smalltown Conference Center',['https://directory.example/smalltown-conference-center','https://www.smalltownconference.com/about']),'smalltownconference.com')
+ assert.equal(pick('Fixture Legacy Banquet & Convention Centre',['https://fixturelegacy.com/index.php/about-us/']),'fixturelegacy.com')
+ assert.equal(pick('Century 21 Dreams Inc.',['https://www.century21dreams.ca/']),'century21dreams.ca')
+ assert.equal(pick('Fixture Hall',['https://www.fixturehallrentalsdirect.com/']),null,'an address with other words in it is someone else')
+ assert.equal(pick('Smalltown Hall',['https://smalltown.example/hall']),null,'the town alone is not the organisation')
+ assert.equal(pick('Fixture Banquet Hall',['https://fixture.venues.example/']),null,'a name on someone else\'s website')
+ assert.equal(pick('Fixture Banquet Hall',[]),null)
+})
+
+test('a directory-found buyer with nobody named has its own website searched for once, opened (through the slower reader when the direct read is refused) and its people page read',async()=>{
+ const listing='https://directory.example/venues',site='https://brightwellhalls.com/',team='https://brightwellhalls.com/team'
+ const q='Brightwell Halls hosts forty staff in Oakville.'
+ const listed={url:listing,title:'Venues',page_age:null,text:'Venues in Oakville. '+q}
+ const home={url:site,title:'Brightwell Halls',page_age:null,text:'Brightwell Halls. '+q,navigation_links:[team]}
+ const people={url:team,title:'Team | Brightwell Halls',page_age:null,text:'Brightwell Halls team. Dana Ruiz, Office Manager. dana.ruiz@brightwellhalls.com'}
+ const bare={company:'Brightwell Halls',domain:null,person:null,title:null,email:null,signal:q,why:q,evidence_url:listing,proof:'listed',confidence:'medium'} as CheckedLead
+ const base={company:'Brightwell Halls',domain:null,person:null,title:null,person_source_url:null,email:null,email_source_url:null,evidence_url:listing,evidence_quote:q,signal:q,why:q,competitive_relation:'end_buyer',status:'complete'}
+ let siteSearches=0,hard=0,turns=0
+ const got=await researchBuyer!(bare,{location:'Oakville, Ontario',offer:'Managed IT',roles:['Office Manager']},{
+  search:async qs=>{if(qs.includes('"Brightwell Halls" Oakville')){siteSearches++;return [{url:'https://directory.example/brightwell',title:'Brightwell Halls',text:null,page_age:null},{url:site,title:'Brightwell Halls',text:null,page_age:null}]}return []},
+  read:async u=>u===listing?listed:u===team?people:null,
+  readHard:async u=>{hard++;return u===site?home:null},
+  mx:async()=>true,publish:()=>{},
+  ask:async()=>{turns++;return {action:'finish',record:turns===1?base:{...base,domain:'brightwellhalls.com',person:'Dana Ruiz',title:'Office Manager',person_source_url:team,email:'dana.ruiz@brightwellhalls.com',email_source_url:team}}}})
+ assert.equal(siteSearches,1,'one search for its website')
+ assert.equal(hard>=1,true,'the front page the direct read refused is read the slower way')
+ assert.equal(got.person,'Dana Ruiz');assert.equal(got.email,'dana.ruiz@brightwellhalls.com')
+})

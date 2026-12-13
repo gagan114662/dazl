@@ -23,6 +23,9 @@ export interface ResearchDeps {
  // Says why something expected did not happen (counts only, for the run's own log).
  note?:(event:Record<string,unknown>)=>void
  initialEvidence?:SeenPage[]
+ // A second, slower way to read a public page the direct read could not open (a website that answers a server with a
+ // browser challenge). Used only for the pages of the one website being opened as the company's own.
+ readHard?:(url:string)=>Promise<SeenPage|null>
  progress?:()=>void|Promise<void>
  signal?:AbortSignal
 }
@@ -44,6 +47,25 @@ export const MAX_SEARCHES=3,MAX_SEARCHES_NAMED=5,MAX_QUERIES=2,MAX_TURNS=10,MAX_
 // staff, about and contact pages. Search results that were never opened are listed newest-last, profiles kept apart.
 const PEOPLE_PAGE=/\/(?:our-?)?(?:team|staff|people|leadership|management|directory|about|who-we-are|contact)/i
 const foldPlace=(t:string)=>' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' '
+/** Among search results, the website whose address is made of the organisation's own name words: the address's own label is
+ *  spelt entirely from words of the name (the town may be among them) and holds at least one word that is the organisation's own.
+ *  The town alone never makes a match. Null when none is; the caller still has the usual check establish the website. */
+export function ownWebsiteAmong(company:string,town:string,urls:string[]):string|null {
+ const fold=(t:string)=>t.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
+ const drop=new Set(['the','and','of','at','by','for','in','inc','ltd','llc','corp','co','limited','incorporated','corporation',...fold(town).split(/[^a-z0-9]+/).filter(Boolean)])
+ const all=fold(company).replace(/\([^)]*\)/g,' ').split(/[^a-z0-9]+/).filter(Boolean)
+ const own=all.filter(w=>!drop.has(w)&&w.length>=3)
+ if(!own.length)return null
+ for(const url of urls){
+  let host='';try{host=new URL(url).hostname.toLowerCase().replace(/^www\./,'')}catch{continue}
+  const labels=host.split('.');if(labels.length!==2&&!(labels.length===3&&labels[1].length<=3))continue
+  let rest=labels[0].replace(/[^a-z0-9]/g,''),hit=0
+  for(const w of [...own].sort((x,y)=>y.length-x.length))if(rest.includes(w)){rest=rest.replace(w,'');hit++}
+  for(const w of all)if(drop.has(w)||w.length<3)rest=rest.replace(w,'')
+  if(hit>=1&&rest.length<=2)return host
+ }
+ return null
+}
 /** The organisation's own office is given, and it is not in the place searched. */
 export function officeElsewhere(locatedIn:unknown,location:string):boolean {
  const town=typeof locatedIn==='string'?locatedIn.split(',')[0].trim():''
@@ -81,6 +103,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  const pages=new Map<string,SeenPage>((deps.initialEvidence??[]).map(p=>[p.url,{...p}]))
  const mx=new Map<string,boolean>(),done=new Map<string,string>(),finishes=new Map<string,number>(),unreadable=new Set<string>()
  let personRepairOffered=false,siteOpened=false,siteSwept=false,sweptHost:string|null=null
+ let hardHost:string|null=null,hardReads=0,siteSearched=false
  const readOrder:string[]=[]
  let feedback:unknown=null,checked=lead,searches=0,reads=0,teamReads=0,repeats=0,turns=0,refused=0,final=false
  // The best record the checks have accepted so far: a later, weaker answer never erases a verified contact.
@@ -200,7 +223,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  const open=async(url:string)=>{
   if(pages.get(url)?.text)return pages.get(url)!
   if(unreadable.has(url))return null
-  const page=await deps.read(url).catch(()=>null)
+  let page=await deps.read(url).catch(()=>null)
+  if(!page?.text&&deps.readHard&&hardHost){let host='';try{host=new URL(url).hostname}catch{/* not a web address */}if(host&&sameWebsite(host,hardHost)&&hardReads<4){hardReads++;page=await deps.readHard(url).catch(()=>null);if(page?.text)deps.note?.({read_hard:true})}}
   if(page?.text){readOrder.push(url);const old=pages.get(url);pages.set(url,{...page,search_title:old?.search_title??old?.title??undefined,search_snippet:old?.search_snippet});reads++;if(/\/(?:team|staff|about|people|leadership|contact)/i.test(url))teamReads++}
   if(!page?.text)unreadable.add(url)
   return page
@@ -381,9 +405,21 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    // opened. Once the checks have established its website and no person is verified, open that website's front page and the
    // people pages it links to, once, and let the next turn name whoever those pages print.
    const proposedSite=typeof record.domain==='string'&&/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(record.domain.trim())?record.domain.trim().toLowerCase().replace(/^www\./,''):null
-   const site=checked.domain??proposedSite
+   let site=checked.domain??proposedSite
+   // No website is known for it (it was found on a directory or a listing) and nobody is named: one search for the organisation
+   // by name in the place, and the first result whose address is made of the organisation's own name words is tried as its
+   // website. It counts only if the usual check then establishes it (a page of it names the organisation), as for any website.
+   if(!site&&!siteSearched&&!siteSwept&&!final&&!checked.person&&!checked.buyer_excluded&&record.competitive_relation==='end_buyer'&&record.area!=='elsewhere'){
+    siteSearched=true
+    try{
+     const town=context.location.split(',')[0].trim()
+     const found=await deps.search(['"'+checked.company+'" '+town]);searches++
+     site=ownWebsiteAmong(checked.company,town,found.map(f=>f.url))
+     if(site){deps.note?.({site_searched:true});if(typeof record.domain!=='string'||!record.domain)record.domain=site}
+    }catch{/* the search source was unavailable: the record stands as it was */}
+   }
    if(!siteSwept&&!final&&site&&site!==sweptHost&&!checked.person&&!checked.buyer_excluded&&record.competitive_relation==='end_buyer'&&record.area!=='elsewhere'&&sameWebsite(site,site)){
-    siteSwept=true
+    siteSwept=true;hardHost=site
     try{
      const front=new URL('https://'+site+'/'),home=pages.get(front.href)?.text?pages.get(front.href)!:await open(front.href)
      // The website counts only once the usual check establishes it as this company's own (a page of it names the company).
