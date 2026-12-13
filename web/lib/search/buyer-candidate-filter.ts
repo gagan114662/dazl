@@ -64,7 +64,10 @@ export function sameOrganisation(a:string,b:string,place?:string):boolean {
   const plainX=x.filter(w=>!LEGAL.has(w)),plainY=y.filter(w=>!LEGAL.has(w))
   const [short,long]=plainX.length<=plainY.length?[plainX,plainY]:[plainY,plainX]
   // One name continuing the other ("Town of Oakville" / "Town of Oakville Special Events Services") is a unit of the same body.
-  return short.length>=2&&short.every((w,i)=>long[i]===w)
+  if(short.length>=2&&short.every((w,i)=>long[i]===w))return true
+  // A one-word name and the same name with only the searched region or country after it ("Brightwell" / "Brightwell Canada"):
+  // a company and its arm in that country. Any other added word names a different body ("LandLord" / "LandLord Insurance").
+  return short.length===1&&long.length>1&&long[0]===short[0]&&!town.has(short[0])&&!region.has(short[0])&&long.slice(1).every(w=>region.has(w))
  }
  return forms(a).some(x=>forms(b).some(y=>one(x,y)))
 }
@@ -78,7 +81,11 @@ const host=(v:string|null|undefined):string|null=>{
 /** Two names whose own website is the same site are one organisation. A host shared by many organisations proves nothing. */
 export function sameWebsite(a:string|null|undefined,b:string|null|undefined):boolean {
  const x=host(a),y=host(b)
- if(!x||!y||x!==y)return false
- const labels=x.split('.')
- return !labels.some(l=>SHARED_HOSTS.has(l))
+ if(!x||!y)return false
+ // A part of a website (conferences.example.org) is that website (example.org). The shorter address must be a website's own
+ // name, never a public ending many organisations sit under ("on.ca", "co.uk": a short label before a two-letter one).
+ const [short,long]=x.length<=y.length?[x,y]:[y,x],parts=short.split('.')
+ const own=parts.length>=2&&!(parts.at(-1)!.length===2&&parts.at(-2)!.length<=3)
+ if(x!==y&&!(own&&long.endsWith('.'+short)))return false
+ return !long.split('.').some(l=>SHARED_HOSTS.has(l))
 }
