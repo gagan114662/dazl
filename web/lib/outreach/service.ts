@@ -665,8 +665,8 @@ export function resolveUncertain(db: Database.Database, tenantId: string, id: st
   const m = getMsg(db, tenantId, id)
   if (!m) throw new OutreachError('not_found')
   if (m.status !== 'uncertain') throw new OutreachError('not_uncertain')
-  if (as === 'sent') db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, error = NULL WHERE id = ? AND status = 'uncertain'").run(nowS(d), id)
-  else db.prepare("UPDATE outreach_messages SET status = 'approved', error = NULL WHERE id = ? AND status = 'uncertain'").run(id) // approved_hash is still checked at send
+  if (as === 'sent') db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, error = NULL WHERE id = ? AND tenant_id = ? AND status = 'uncertain'").run(nowS(d), id, tenantId)
+  else db.prepare("UPDATE outreach_messages SET status = 'approved', error = NULL WHERE id = ? AND tenant_id = ? AND status = 'uncertain'").run(id, tenantId) // approved_hash is still checked at send
 }
 
 export function composeBody(body: string, s: Settings, unsubUrl: string): string {
@@ -757,7 +757,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   const hadLaunch = tableExists(db, 'autopilot_launch_policy') && !!db.prepare('SELECT 1 FROM autopilot_launch_policy WHERE tenant_id = ?').get(tenantId)
   const hadSettings = tableExists(db, 'autopilot_settings') && !!db.prepare('SELECT 1 FROM autopilot_settings WHERE tenant_id = ?').get(tenantId)
   const release = (code: string): never => {
-    db.prepare("UPDATE outreach_messages SET status = 'approved', claimed_at = NULL, error = ? WHERE id = ? AND status = 'sending'").run(code, id)
+    db.prepare("UPDATE outreach_messages SET status = 'approved', claimed_at = NULL, error = ? WHERE id = ? AND tenant_id = ? AND status = 'sending'").run(code, id, tenantId)
     throw new OutreachError(code)
   }
   const m = getMsg(db, tenantId, id)!
@@ -766,10 +766,15 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
     throw new OutreachError('suppressed')
   }
   if (m.approved_hash !== hash(m.to_email, m.subject, m.body)) release('changed_since_approval')
+  let governed = false // whether a live sequence set governs this first email (read at the claim, re-proved at the handoff)
   if (tableExists(db, 'sequences')) {
-    const seq = db.prepare("SELECT id,status FROM sequences WHERE tenant_id = ? AND message_id = ?").get(tenantId,id) as { id: string; status: string } | undefined
+    // A set the user stopped (or one that already ran out) no longer governs its first email: approve() lets that email be
+    // approved on its own (approveChecks), so the send must not refuse it for good. Nothing follows it - a stopped set never restarts.
+    // Any other state (draft, approved, active, replied) still binds the email to its set.
+    const seq = db.prepare("SELECT id,status FROM sequences WHERE tenant_id = ? AND message_id = ? AND status NOT IN ('stopped','done')").get(tenantId,id) as { id: string; status: string } | undefined
     if (seq && (seq.status !== 'approved' || db.prepare("SELECT 1 FROM sequence_steps WHERE tenant_id = ? AND sequence_id = ? AND (status <> 'approved' OR approved_hash IS NULL)").get(tenantId,seq.id))) release('approve_sequence_set')
     if (seq) {
+      governed = true
       const steps = db.prepare('SELECT step,subject,body,approved_hash FROM sequence_steps WHERE tenant_id = ? AND sequence_id = ?').all(tenantId,seq.id) as {step:number;subject:string;body:string;approved_hash:string}[]
       // Production sets are always exactly 3 steps. A shorter set passes only for the
       // test-only fixture on the designated test tenant (exact inbox, allowlisted, test = 1);
@@ -826,8 +831,10 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   const final = getMsg(db,tenantId,id)!
   if (final.approved_hash !== hash(final.to_email,final.subject,final.body) || final.body !== m.body || final.subject !== m.subject || final.to_email !== m.to_email) release('changed_since_approval')
   if (tableExists(db,'sequences')) {
+    // The set as it is NOW must be the set this send was claimed under: still approved, or still set aside (stopped / done). A set that
+    // was stopped, edited or re-drafted while the token was fetched refuses the send - the user sees the new state and decides again.
     const set = db.prepare('SELECT status FROM sequences WHERE tenant_id = ? AND message_id = ?').get(tenantId,id) as {status:string} | undefined
-    if (set && set.status !== 'approved') release('approve_sequence_set')
+    if (set && (governed ? set.status !== 'approved' : !['stopped','done'].includes(set.status))) release('approve_sequence_set')
   }
   if (hadSettings && !tableExists(db,'autopilot_settings')) release('stop_check_unavailable')
   if (tableExists(db,'autopilot_settings') && (db.prepare('SELECT paused FROM autopilot_settings WHERE tenant_id = ?').get(tenantId) as {paused:number}|undefined)?.paused) release('paused')

@@ -399,7 +399,7 @@ export async function syncReplies(db: Database.Database, tenantId: string, d: Sy
     if (!m.due) { if (background >= maxThreads) { skipBackground(); continue } background++ }
     try {
       let thread = m.thread_id
-      if (!thread) { thread = ((await get(`messages/${m.gmail_id}?format=minimal`)) as GMsg).threadId; db.prepare('UPDATE outreach_messages SET thread_id = ? WHERE id = ?').run(thread, m.id) }
+      if (!thread) { thread = ((await get(`messages/${m.gmail_id}?format=minimal`)) as GMsg).threadId; db.prepare('UPDATE outreach_messages SET thread_id = ? WHERE id = ? AND tenant_id = ?').run(thread, m.id, tenantId) }
       const t = (await get(`threads/${thread}?format=full`)) as { messages?: GMsg[] }
       out.threads++
       const root = `dazl.${m.id}@${acct.email.split('@')[1]}`
