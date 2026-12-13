@@ -378,3 +378,24 @@ test('an organisation with its office elsewhere is in the area only when its pro
  const src=(await import('node:fs')).readFileSync(new URL('../lib/search/buyer-research-agent.ts',import.meta.url),'utf8')
  assert.match(src,/names a site inside the SELLER location that it owns, manages or operates[^`]*A head office elsewhere with no such named site stays outside_area/)
 })
+test('an organisation the record places elsewhere is kept when its own page names a site of its own in the place searched, and only then',async()=>{
+ const asked:string[]=[]
+ const run=(location:string,site:unknown,relation='end_buyer')=>researchBuyer!(seed,{location,offer:'Managed IT',roles:['Office Manager']},{
+  search:async()=>[],read:async u=>u===url?page:null,mx:async()=>true,publish:()=>{},
+  fitCheck:async(p:string)=>{ if(!/Does ORGANISATION itself own, manage or operate a site inside PLACE/.test(p))return {action:'finish',record:{competitive_relation:'end_buyer',located_in:null,area:'not_stated',primary_business_quote:null}}; asked.push(p);return {action:'finish',record:site} },
+  ask:async()=>({action:'finish',record:{...record,located_in:'Burlington',area:'elsewhere',competitive_relation:relation,status:'complete'}})})
+ const kept=await run('Oakville, Ontario, Canada',{area:'in_named_place',primary_business_quote:quote})
+ assert.notEqual(kept.contact_research?.reason,'outside_service_area','its page prints a site of its own in the place')
+ assert.equal(asked.length>=1,true);assert.match(asked[0],/"PASSAGES|PASSAGES: \[/);assert.match(asked[0],/Serving, delivering to or having customers in PLACE is not a site there/)
+ const alsoKept=await run('Oakville, Ontario, Canada',{area:'in_named_place',primary_business_quote:quote},'outside_area')
+ assert.notEqual(alsoKept.contact_research?.reason,'outside_service_area')
+ const invented=await run('Oakville, Ontario, Canada',{area:'in_named_place',primary_business_quote:'Buyer Offices owns the Oakville tower at 9 Fixture Road.'})
+ assert.equal(invented.contact_research?.reason,'outside_service_area','a sentence the page does not print proves nothing')
+ const noPlace=await run('Oakville, Ontario, Canada',{area:'in_named_place',primary_business_quote:'Buyer Offices. Dana Ruiz, Office Manager.'})
+ assert.equal(noPlace.contact_research?.reason,'outside_service_area','the sentence must name the place')
+ const said=await run('Oakville, Ontario, Canada',{area:'elsewhere',primary_business_quote:null})
+ assert.equal(said.contact_research?.reason,'outside_service_area')
+ asked.length=0
+ const other=await run('Hamilton, Ontario, Canada',{area:'in_named_place',primary_business_quote:quote})
+ assert.equal(other.contact_research?.reason,'outside_service_area');assert.equal(asked.length,0,'no page names the place: nothing is asked')
+})

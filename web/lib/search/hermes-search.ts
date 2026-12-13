@@ -459,7 +459,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       if (c.buyer_fit !== true) { rejected.not_a_fit=(rejected.not_a_fit??0)+1; continue }
       const name = organisationName(c.company.trim()), key = name.toLowerCase(), evidence = byUrl.get(c.evidence_url)!
       // One real organisation, once: no list pages, datasets or scraps, and no second copy under a longer name.
-      const refused=candidateRejection(name,c.signal,evidence,c.entity)
+      const refused=candidateRejection(name,c.signal,evidence,c.entity,plan.location)
       if (refused) { rejected[refused]=(rejected[refused]??0)+1; continue }
       if ([...seen].some(known=>sameOrganisation(known,name,plan.location))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
       // A page of a website already established as another lead's own is a unit of that organisation, not a second lead.

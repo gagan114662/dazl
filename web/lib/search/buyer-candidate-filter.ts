@@ -22,9 +22,16 @@ export function isStreetName(name:string):boolean {
  if(w.length<=4&&STREET.has(w.at(-1)!))return true
  return w.length<=5&&STREET_FIRST.has(w[0])
 }
-export function candidateRejection(name:string,signal:string,evidence:{url:string;title:string;snippet:string},entity?:unknown):Rejection|null {
+/** A name that is only the place searched ("Milton, Ontario" in a search of "Milton, Ontario, Canada"), not an organisation in it. */
+export function isPlaceSearched(name:string,place?:string|null):boolean {
+ if(!place)return false
+ const fold=(t:string)=>t.toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ').filter(Boolean)
+ const n=fold(name),where=new Set(fold(place))
+ return n.length>0&&n.length<=6&&n.every(w=>where.has(w))
+}
+export function candidateRejection(name:string,signal:string,evidence:{url:string;title:string;snippet:string},entity?:unknown,place?:string|null):Rejection|null {
  if(entity==='directory_or_list')return 'directory_or_list'
- if(isStreetName(name))return 'junk_evidence'
+ if(isStreetName(name)||isPlaceSearched(name,place))return 'junk_evidence'
  if(entity==='government_dataset')return 'dataset'
  if(LIST_NAME.test(name.trim()))return 'directory_or_list'
  let path='';try{path=new URL(evidence.url).pathname}catch{/* not a URL */}

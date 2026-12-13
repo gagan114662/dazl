@@ -107,3 +107,11 @@ test('two names share a word when one writes it shorter',()=>{
  assert.equal(n('Harbour Hall','Maple Hall'),1)
  assert.equal(n('Art House','Arthur Lane'),0,'a short word is not a shorter form of a longer one')
 })
+
+test('the place searched is not an organisation in it',()=>{
+ const place='Fixtureville, Ontario, Canada'
+ for(const n of ['Fixtureville, Ontario','Fixtureville','Fixtureville Ontario Canada','ontario'])assert.equal(mod!.isPlaceSearched(n,place),true,n)
+ for(const n of ['Town of Fixtureville','Fixtureville Fairgrounds','City of Fixtureville','Ontario Realty Group','Fixtureville Ontario Dental'])assert.equal(mod!.isPlaceSearched(n,place),false,n)
+ assert.equal(mod!.isPlaceSearched('Fixtureville',null),false)
+ assert.equal(mod!.candidateRejection('Fixtureville, Ontario','Fixtureville, Ontario has forty offices.',{url:'https://offices.example/x',title:'Offices',snippet:'s'},undefined,place),'junk_evidence')
+})
