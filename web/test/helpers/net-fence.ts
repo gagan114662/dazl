@@ -18,6 +18,9 @@ for (const name of Object.keys(process.env)) {
 for (const name of ['DAZL_PG_ADMIN', 'DATABASE_URL']) delete process.env[name]
 // #1122: the free site finder (Wikidata / OpenStreetMap) stays off in fenced tests; a test that exercises it passes its own env and fetch.
 process.env.DAZL_FREE_SITE_FINDER = '0'
+// The place resolver (lib/geo/resolve-place.ts, OpenStreetMap) sends nothing in fenced tests; a test that exercises it passes its own fetch
+// with recorded answers (test/helpers/geo-fixture.ts), and answers already in its caches are still read.
+process.env.DAZL_PLACE_RESOLVER = '0'
 // The keyless public reader (lib/search/public-reader.ts) stays off in fenced tests; its own test switches it on with a stubbed fetch.
 process.env.DAZL_PUBLIC_READER = '0'
 // The Claude discovery lane (lib/scan/runner.ts runDiscoverLane) stays off in fenced tests, so a scan run with stubbed providers keeps the
