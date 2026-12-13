@@ -99,14 +99,34 @@ test('each turn re-sends short notes on old pages and the long excerpt only wher
 })
 
 test('a company gets a fixed number of turns, is told how many are left, and the checks still see every page', async () => {
-  const { researchBuyer: run, MAX_TURNS } = await import('../lib/search/buyer-research-agent.ts')
+  const { researchBuyer: run, MAX_TURNS, PROOF_TURNS } = await import('../lib/search/buyer-research-agent.ts')
+  // a company with nothing proven yet (not shown early, no record accepted) gets the shorter count, and is told that count
+  { const seen: string[] = []; let k = 0
+    await run(seed, { location: 'Oakville', offer: 'Office bakery catering', roles: ['Office Manager'] }, { search: async () => [], read: async u => ({ ...page, url: u }), mx: async () => true, publish: () => {},
+      ask: async prompt => { seen.push(prompt); k++; return /FINISH NOW/.test(prompt) ? { action: 'finish', record } : { action: 'read', url: `https://buyer.example/q${k}` } } })
+    assert.equal(seen.length, PROOF_TURNS + 1); assert.match(seen[0], new RegExp(`\\nTURNS LEFT: ${PROOF_TURNS}\\n`)); assert.ok(PROOF_TURNS < MAX_TURNS) }
   const prompts: string[] = []; let n = 0
   const result = await run(seed, { location: 'Oakville', offer: 'Office bakery catering', roles: ['Office Manager'] }, {
-    search: async () => [], read: async u => ({ ...page, url: u }), mx: async () => true, publish: () => {},
+    search: async () => [], read: async u => ({ ...page, url: u }), mx: async () => true, publish: () => {}, shownEarly: { ...seed, proof: 'confirmed' } as never,
     ask: async prompt => { prompts.push(prompt); n++; return /FINISH NOW/.test(prompt) ? { action: 'finish', record } : { action: 'read', url: `https://buyer.example/p${n}` } },
   })
   assert.equal(prompts.length, MAX_TURNS + 1, 'the turn after the last allowed one is the forced finish')
   assert.match(prompts[0], new RegExp(`\\nTURNS LEFT: ${MAX_TURNS}\\n`)); assert.match(prompts[MAX_TURNS - 1], /\nTURNS LEFT: 1\n/)
   assert.equal(result.contact_research?.turns, MAX_TURNS + 1)
   assert.equal(result.email, record.email, 'the contact on the first page read is still verified at the forced finish'); assert.equal(result.proof, 'confirmed')
+})
+
+// The company is already shown on a proof sentence that passed. A record whose own proof sentence fails is not sent back for
+// repair: the proof shown stays, and the research ends as soon as the contact question is answered.
+test('a company already shown on its proof does not spend turns repairing a proof sentence', async () => {
+  const weak = { ...record, email: null, email_source_url: null, evidence_quote: 'A sentence the page does not print.', signal: 'A sentence the page does not print.', status: 'complete' }
+  let asks = 0; const published: CheckedLead[] = []
+  const lead = await researchBuyer(seed, { location: 'Oakville', offer: 'Office bakery catering', roles: ['Office Manager'] }, {
+    search: async () => [], read: async u => ({ ...page, url: u, text: 'Buyer Offices. Dana Ruiz, Office Manager. ' + quote }), mx: async () => true, publish: l => { published.push(l) }, withdraw: () => {},
+    ask: async () => { asks++; return { action: 'finish', record: weak } },
+  })
+  assert.equal(asks, 1, 'one turn, no repair turns')
+  assert.equal(lead.proof, 'confirmed'); assert.equal(lead.company, 'Buyer Offices')
+  assert.equal(lead.person, 'Dana Ruiz'); assert.equal(lead.contact_research?.reason, 'no_verified_email_or_linkedin', 'said plainly: a person with no route, not "proof weak"')
+  assert.equal(published.at(-1)?.evidence_url, url)
 })
