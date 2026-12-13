@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { DeleteControls, retainedSentence, confirmMatches, type LifecycleStatus } from './lifecycle-delete-controls'
+import { plainError } from '@/lib/ui/plain-error'
 
 type Status = LifecycleStatus
 
@@ -70,7 +71,7 @@ export default function LifecyclePanel() {
       {rows.length > 0 && <p className="text-xs text-[#666] mt-2">{rows.length} kinds of records, {rows.reduce((a, [, n]) => a + n, 0).toLocaleString()} records in all.</p>}
       <div className="flex flex-wrap gap-3 mt-3 text-sm">
         <button className="btn-primary" onClick={() => { setMsg(''); void fetch('/api/tenant/lifecycle/export', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then(async r => {
-          if (!r.ok) { const j = await r.json().catch(() => ({})); setMsg(j.error === 'reauth_required' ? 'Confirm it is you first (top of this page).' : j.error || 'Export failed'); return }
+          if (!r.ok) { const j = await r.json().catch(() => ({})); setMsg(j.error === 'reauth_required' ? 'Confirm it is you first (top of this page).' : plainError(j.error, 'The export did not finish. Try again.')); return }
           const blob = await r.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'dazl-export.json'; a.click(); URL.revokeObjectURL(a.href)
         }) }}>Download my data</button>
       </div>

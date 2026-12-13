@@ -1,4 +1,5 @@
 'use client'
+import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import type { PlayOffer } from '@/lib/scan/play-offer-text'
 import { PlayOfferCard } from '../play-offer'
@@ -10,6 +11,7 @@ import { gmailReconnectNotice } from '@/lib/gmail/notice'
 import { forScan, isJobId } from '@/lib/outreach/scan-drafts'
 import { dailyCapMessage } from '@/lib/outreach/send-cap-copy'
 import Caveat from '@/app/app/caveat'
+import { plainError } from '@/lib/ui/plain-error'
 
 interface Msg { lead_id: string; send_footer?: string | null; currentness_held?: boolean; provenance?: OutreachProvenance | null; id: string; to_email: string; subject: string; body: string; status: string; error: string | null; sent_at: number | null; test?: number; evidence_state?: 'machine' | 'human' | 'unverified' }
 
@@ -94,7 +96,7 @@ export default function OutreachClient() {
     const r = await fetch('/api/outreach/polish', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message_id: id }) })
     const j = await r.json()
     if (r.ok && j.rewritten) setNote(`Draft rewritten with AI${j.usage?.model ? ` (${j.usage.model}${j.usage.input_tokens != null ? `, ${j.usage.input_tokens} in / ${j.usage.output_tokens} out tokens` : ''})` : ''}. Review the new text below before anything is approved.`)
-    else setNote(j.note || j.error || 'The rewrite did not work - the original draft is unchanged.')
+    else setNote(plainError(j.note, plainError(j.error, 'The rewrite did not work - the original draft is unchanged.')))
     void load()
   }
 
@@ -145,7 +147,7 @@ export default function OutreachClient() {
         : <>Showing the {shown.length} email{shown.length === 1 ? '' : 's'} from one scan. </>}
         <a className="underline" href="/app/outreach">{scan.leadIds === null ? 'show all emails' : 'Show all emails'}</a>{scan.leadIds === null ? '.' : ''} <a className="underline" href={`/app/leads?job_id=${scan.id}`}>Back to its leads</a></p>}
       {scan && playOffer !== undefined && <div className="mb-4" data-testid="outreach-play-offer"><PlayOfferCard jobId={scan.id} offer={playOffer} onChange={setPlayOffer} /></div>}
-      {loaded && !loadFailed && msgs.length === 0 && <p className="text-[#666] text-sm">No emails yet. Open Leads and choose Draft email on a lead with a published address.</p>}
+      {loaded && !loadFailed && msgs.length === 0 && <div className="text-sm" data-testid="outreach-empty"><p className="text-[var(--ink-2)] mb-3">No drafts yet. Open a lead and choose Write a message; the draft appears here for you to review before anything is sent.</p><Link className="btn-primary btn-sm" href="/app/leads?latest=1">Go to your leads</Link></div>}
       {loaded && !loadFailed && skippedCount > 0 && <label className="flex items-center gap-2 text-xs text-[#555] mb-4 cursor-pointer"><input type="checkbox" checked={showSkipped} onChange={x => setShowSkipped(x.target.checked)} /> Show skipped ({skippedCount})</label>}
       <div className="flex flex-col gap-3">
         {shown.map(m => {

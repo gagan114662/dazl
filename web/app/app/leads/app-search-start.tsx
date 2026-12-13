@@ -57,7 +57,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest }
     <div className="w-full">
       <form id="new-search" onSubmit={e => void start(e)} className="w-full" data-testid="app-search-start">
         <h1 id="app-search-heading" className="text-3xl sm:text-4xl font-bold tracking-tight mb-4"><label htmlFor="app-search-query">Who do you want to reach?</label></h1>
-        <textarea id="app-search-query" className="field w-full" rows={3} required minLength={3} maxLength={600} value={query} onChange={e => setQuery(e.target.value)} placeholder="Offices in Oakville with 20 or more staff" />
+        <textarea id="app-search-query" className="field w-full" rows={3} required minLength={3} maxLength={600} value={query} onChange={e => setQuery(e.target.value)} placeholder="Businesses that just opened a second location" />
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <button className="btn-primary" disabled={busy || !profileReady || needsOffer}>{busy ? 'Starting...' : 'Start search'}</button>
           {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={WELCOME_HREF}>Set it up</a></p>}

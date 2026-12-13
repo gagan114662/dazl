@@ -26,6 +26,7 @@ import { contactsFromEnrichments, onlyNameOnly, peopleSourceText, type RankedPer
 import { identityOf } from '@/lib/scan/opportunity'
 import { leadPerson, personBasis, NO_BUYER, type LeadPerson } from '@/lib/people/lead-person'
 import { peopleSearchable } from '@/lib/people/searchable-holds'
+import { heldReasonWords } from '@/lib/leads/held-reason-words'
 import { NAME_ONLY_REASON } from '@/lib/people/company-tie'
 import { currencyText, splitByCurrency } from '@/lib/people/currency'
 import { ResearchRationale } from './research-rationale'
@@ -57,6 +58,7 @@ import EvidenceRecheck from './evidence-recheck'
 import PageSignals from './page-signals'
 import SourceMetrics from './source-metrics'
 import { WarmConnections, WarmPath } from './warm-path'
+import { plainError } from '@/lib/ui/plain-error'
 import WorkEmail, { type WorkEmailInitial } from './work-email'
 import { siteSettled, targetKey, workEmailOffered, workEmailTargets } from '@/lib/people/work-email-eligible'
 import VerificationFixture from './verification-fixture'
@@ -318,7 +320,7 @@ export default function LeadsClient() {
     setMonError('')
     try {
       const r = await fetch(`/api/monitors/${id}`, init)
-      if (!r.ok) { const j = await r.json().catch(() => ({})); setMonError(`Could not ${what} the monitor: ${j.error || `error ${r.status}`}. Try again.`) }
+      if (!r.ok) { const j = await r.json().catch(() => ({})); setMonError(plainError(j.error, `Could not ${what} the monitor. Try again.`)) }
     } catch { setMonError(`Could not reach dazl, so the monitor may not have been ${what === 'delete' ? 'deleted' : 'changed'}. The list shows the confirmed state.`) }
     void loadMonitors()
   }
@@ -359,7 +361,7 @@ export default function LeadsClient() {
     const j = await r.json().catch(() => ({}))
     setCmtBusy(false)
     if (!r.ok) {
-      setCmtNote(j.error === 'pro_only' ? `Commenter import is a Pro feature. ${proNote(billing)}` : j.error || 'Could not import')
+      setCmtNote(j.error === 'pro_only' ? `Commenter import is a Pro feature. ${proNote(billing)}` : plainError(j.error, 'Could not import. Check the file and try again.'))
       if (Array.isArray(j.invalid)) setCmtInvalid(j.invalid)
       return
     }
@@ -453,7 +455,7 @@ export default function LeadsClient() {
       const r = await fetch(`/api/leads/${leadId}/find-contact`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
       const j = await r.json().catch(() => ({}))
       if (r.ok) { msg = j.found > 0 ? `Found ${j.found} published contact${j.found === 1 ? '' : 's'} on the company's own pages.` : 'No published contact found on the pages checked. This does not prove none exists.'; await loadLeads() }
-      else if (j?.error) msg = String(j.error)
+      else if (j?.error) msg = plainError(j.error, msg)
     } catch { /* keep the generic message */ }
     setContactMsg(m => ({ ...m, [leadId]: msg }))
   }
@@ -463,7 +465,7 @@ export default function LeadsClient() {
     try {
       const r = await fetch(`/api/leads/${leadId}/domain-review`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, binding }) })
       const j = await r.json().catch(() => ({}))
-      if (r.ok) { msg = ''; await loadLeads() } else { if (j?.stale) await loadLeads(); if (j?.error) msg = String(j.error) }
+      if (r.ok) { msg = ''; await loadLeads() } else { if (j?.stale) await loadLeads(); if (j?.error) msg = plainError(j.error, msg) }
     } catch { /* keep the generic message */ }
     setReviewMsg(m => ({ ...m, [leadId]: msg }))
   }
@@ -495,7 +497,7 @@ export default function LeadsClient() {
         const saved = existing?.messages?.find((m: { lead_id: string; id: string; status: string }) => m.lead_id === leadId && ['draft','approved'].includes(m.status))
         if (saved && /^[a-f0-9]{24}$/.test(saved.id)) { messageId = saved.id; ok = true }
       }
-      if (!ok && typeof j?.error === 'string' && j.error) message = j.error
+      if (!ok && typeof j?.error === 'string' && j.error) message = plainError(j.error, message)
     } catch { /* offline or aborted: keep the fixed message */ }
     setDrafted(d => ({ ...d, [leadId]: ok ? 'Draft created from the free template. Review it in Outreach. You can also choose Rewrite with AI there.' : message }))
     return ok ? messageId : null
@@ -642,8 +644,8 @@ export default function LeadsClient() {
     setWatchNote('')
     const r = await fetch('/api/watch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null)
     const j = r ? await r.json().catch(() => null) : null
-    if (!r?.ok) { setWatchNote(j?.error ?? 'Could not update the watch.'); return }
-    if (j?.error) setWatchNote(j.error)
+    if (!r?.ok) { setWatchNote(plainError(j?.error, 'Could not update the watch. Try again.')); return }
+    if (j?.error) setWatchNote(plainError(j.error, 'Could not update the watch. Try again.'))
     await loadWatches()
   }
   const [ready, setReady] = useState<HomeReady | 'failed' | null>(null)
@@ -1284,16 +1286,16 @@ export default function LeadsClient() {
         </div>
       )}
       {heldCandidates.length > 0 && (
-        <section className="card p-4 mb-4 text-sm" aria-label="Held by checks" data-testid="held-candidates">
-          <h2 className="font-medium mb-2">Held by checks ({heldCandidates.length})</h2>
-          <p className="text-[var(--ink-2)] mb-2">Found but not shown as leads, and not counted as needing your review. Each is held for the reason given. Read-only.</p>
+        <section className="card p-4 mb-4 text-sm" aria-label="Set aside by dazl's checks" data-testid="held-candidates">
+          <h2 className="font-medium mb-2">Set aside by dazl&apos;s checks</h2>
+          <p className="text-[var(--ink-2)] mb-2">dazl found these companies but is not showing them as leads. Each line says why. There is nothing for you to do here.</p>
           <ul className="space-y-1">
             {heldCandidates.map(h => (
               <li key={h.id} data-testid="held-candidate">
                 <span className="font-medium">{h.company}</span>
                 {h.signal ? <span className="text-[var(--ink-2)]"> · {h.signal}</span> : null}
                 {h.event_date ? <span className="text-[var(--ink-2)]"> · {h.event_date}</span> : null}
-                <span className="ml-1 rounded bg-[var(--bg-2,#f3f3f3)] px-1" data-testid="held-reason">{h.hold_reason.replace(/_/g, ' ')}</span>
+                <span className="text-[var(--ink-2)]" data-testid="held-reason"> · {heldReasonWords(h.hold_reason)}.</span>
                 {/^https:\/\//.test(h.source_url) ? <a className="ml-1 underline" href={h.source_url} target="_blank" rel="noopener noreferrer nofollow">source</a> : null}
               </li>
             ))}

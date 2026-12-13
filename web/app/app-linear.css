@@ -74,6 +74,8 @@
 .app-ui.app-shell .lead-rows tbody tr.is-open { background: var(--soft); }
 .app-ui.app-shell .lead-rows td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-block: 0; }
 .app-ui.app-shell .lead-rows .lead-open { font: inherit; color: inherit; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* The status pill never runs past its cell: it shortens with an ellipsis (the cell's tooltip keeps the full words). */
+.app-ui.app-shell .lead-rows .lead-status > * { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 .app-ui.app-shell .lead-rows .pill { margin: 0; border: 0; border-radius: 999px; background: var(--soft); color: var(--ink-2); font-size: 12px; line-height: 16px; font-weight: 500; padding: 2px 8px; text-decoration: none; }
 /* One lead, opened beside the list. */
 .app-ui.app-shell .lead-panel { position: fixed; inset-block: 0; right: 0; width: min(520px, 100vw); z-index: 30; overflow-y: auto; background: var(--canvas); border-left: 1px solid var(--line); }
@@ -90,12 +92,12 @@
 .app-ui.app-shell [data-testid="settings-page"] :is(.btn-primary, .btn-accent) { background: var(--canvas); color: var(--ink); border: 1px solid var(--line); }
 .app-ui.app-shell [data-testid="settings-page"] :is(.btn-primary, .btn-accent):hover { background: var(--soft); }
 .app-ui.app-shell [data-testid="settings-page"] details.drawer > summary { min-height: 36px; display: flex; align-items: center; font-weight: 500; cursor: pointer; }
+/* What you sell / Don't approach: each row is its label and help on the left, its field on the right. The row is a class on
+   the panel's own wrappers, so a second field cannot land on top of the first (the old rule placed every label in one cell). */
 @media (min-width: 768px) {
-  .app-ui.app-shell [data-testid="sells-panel"] { display: grid; grid-template-columns: 240px minmax(0, 1fr); column-gap: 24px; align-items: start; }
-  .app-ui.app-shell [data-testid="sells-panel"] > label { grid-column: 1; grid-row: 1; margin: 0; }
-  .app-ui.app-shell [data-testid="sells-panel"] > p { grid-column: 1; grid-row: 2; margin: 0; }
-  .app-ui.app-shell [data-testid="sells-panel"] > input { grid-column: 2; grid-row: 1; }
-  .app-ui.app-shell [data-testid="sells-panel"] > div { grid-column: 2; grid-row: 2; margin-top: 8px; }
+  .app-ui.app-shell [data-testid="sells-panel"] .sells-row { display: grid; grid-template-columns: 240px minmax(0, 1fr); column-gap: 24px; align-items: start; }
+  .app-ui.app-shell [data-testid="sells-panel"] .sells-row :is(label, p) { margin-bottom: 0; }
+  .app-ui.app-shell [data-testid="sells-panel"] > div:last-child { margin-left: 264px; }
 }
 
 /* Quiet chrome on a list screen: small tabs, one-line notices without a box. */

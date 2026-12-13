@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { takeGoogleLinkResult } from '../trial-refusal-notice'
 import { linkGoogleHref } from '@/lib/google-link'
+import { plainError } from '@/lib/ui/plain-error'
 
 type Status = { email: string; verified: boolean; google: boolean }
 const fetchStatus = (): Promise<Status | null> => fetch('/api/auth/email').then(r => r.ok ? r.json() : null).catch(() => null)
@@ -45,7 +46,7 @@ export default function AccountPanel() {
   async function post(path: string, body: unknown, done: (j: { sent?: boolean; message?: string }) => string) {
     const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
     const j = await r.json().catch(() => ({}))
-    setMsg(r.ok ? done(j) : j.error === 'reauth_required' ? 'Confirm it is you first (top of this page).' : j.error || 'Something went wrong')
+    setMsg(r.ok ? done(j) : j.error === 'reauth_required' ? 'Confirm it is you first (top of this page).' : plainError(j.error, 'Something went wrong. Try again.'))
   }
   if (!s) return null
   return (

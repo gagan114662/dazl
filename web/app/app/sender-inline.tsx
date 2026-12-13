@@ -1,5 +1,6 @@
 'use client'
 import { useState } from 'react'
+import { plainError } from '@/lib/ui/plain-error'
 
 // Sender name and mailing address, asked where sending needs them instead of sending the user to Settings.
 // Same PUT /api/outreach/settings and the same server checks as Settings; the existing booking link is kept.
@@ -20,7 +21,7 @@ export default function SenderInline({ initial, onSaved }: { initial?: { sender_
     try {
       const r = await fetch('/api/outreach/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sender_name: name, postal_address: address, booking_url: initial?.booking_url ?? '' }) })
       const j = await r.json().catch(() => ({}))
-      if (!r.ok) return setMsg(j.error || 'Could not save')
+      if (!r.ok) return setMsg(plainError(j.error, 'Could not save. Try again.'))
       window.dispatchEvent(new Event('sender-updated'))
       setMsg('Saved.')
       onSaved({ sender_name: name.trim(), postal_address: address.trim() })
@@ -30,7 +31,7 @@ export default function SenderInline({ initial, onSaved }: { initial?: { sender_
     <form onSubmit={save} className="flex flex-col gap-2 text-sm" aria-label="Sender details">
       <p className="text-xs text-[#555]">Every email ends with your name, mailing address and an unsubscribe link (anti-spam law). Add them once.</p>
       <input className="field" required maxLength={100} placeholder="Your name, as recipients will see it" value={name} onChange={e => { setName(e.target.value); if (msg) setMsg('') }} />
-      <input className="field" required minLength={10} maxLength={300} placeholder="Mailing address, e.g. 1 Main St, Columbus, OH 43004, USA" value={address} onChange={e => { setAddress(e.target.value); if (msg) setMsg('') }} />
+      <input className="field" required minLength={10} maxLength={300} placeholder="Mailing address: street, city, postal code, country" value={address} onChange={e => { setAddress(e.target.value); if (msg) setMsg('') }} />
       <div className="flex items-center gap-3">
         <button className="btn-primary text-xs px-3 py-1.5 w-fit" disabled={busy || !name.trim() || address.trim().length < 10}>{busy ? 'Saving...' : 'Save sender details'}</button>
         {msg && <span className="text-xs text-[#111]" role="status">{msg}</span>}

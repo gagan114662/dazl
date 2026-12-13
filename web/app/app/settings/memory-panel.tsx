@@ -1,6 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import Caveat from '@/app/app/caveat'
+import { plainError } from '@/lib/ui/plain-error'
 
 interface Memory { icp: string; positioning: string; tone: string; exclusions: string[]; objections: { q: string; a: string }[] }
 
@@ -27,7 +28,7 @@ export default function MemoryPanel() {
     const r = await fetch('/api/settings/memory', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(m) })
     const j = await r.json().catch(() => ({}))
     setBusy(false)
-    if (!r.ok) { setMsg(j.error || 'Could not save'); return }
+    if (!r.ok) { setMsg(plainError(j.error, 'Could not save. Try again.')); return }
     setM(j.memory)
     setMsg('Saved.')
   }

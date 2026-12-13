@@ -138,7 +138,7 @@ export default function WelcomeClient() {
         <p className="text-sm text-[var(--ink-2)] mb-8">{describe ? 'One line is enough. You confirm everything before dazl searches.' : 'Give dazl your website. You confirm what it learns before it searches.'}</p>
         {describe
           ? <><label htmlFor="welcome-sells" className="block text-sm font-semibold mb-1.5">What you sell</label>
-            <input id="welcome-sells" className="field w-full" value={sells} maxLength={150} onChange={e => setSells(e.target.value)} placeholder="Booking software for clinics" autoFocus /></>
+            <input id="welcome-sells" className="field w-full" value={sells} maxLength={150} onChange={e => setSells(e.target.value)} placeholder="What you sell, in one line" autoFocus /></>
           : <><label htmlFor="welcome-site" className="block text-sm font-semibold mb-1.5">Your website</label>
             <input id="welcome-site" className="field w-full" inputMode="url" autoComplete="url" value={site} onChange={e => setSite(e.target.value)} placeholder="example.com" autoFocus /></>}
         <p className="text-sm mt-4"><button type="button" className="underline underline-offset-4 text-[var(--ink-2)]" data-testid="welcome-describe" onClick={() => { setDescribe(d => !d); setError('') }}>{describe ? 'Use my website instead' : 'No website yet? Describe what you sell.'}</button></p>

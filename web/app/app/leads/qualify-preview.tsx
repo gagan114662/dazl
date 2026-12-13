@@ -1,5 +1,6 @@
 'use client'
 import {useState} from 'react'
+import { plainError } from '@/lib/ui/plain-error'
 type Page={url:string;role:'posting'|'company_home';status:'fetched'|'failed';chars:number;fail?:string;used:boolean;not_used_reason?:string}
 type Sent={url:string;chars_sent:number;chars_available:number;truncated:boolean}
 type Judg={assessment_conflict?:{kind:string;premise?:string;note:string};verdict:string;quote:string|null;quote_url:string|null;note:string}
@@ -17,7 +18,7 @@ export default function QualifyPreview({leadId,allowRun=false,sourceBlocked=fals
  async function go(){if(sourceBlocked)return;setBusy(true);setErr('')
  try{const r=await fetch(`/api/leads/qualify-preview?lead_id=${leadId}`);const b=await r.json();if(!r.ok){setErr(b.error||'Could not check.');return}setP(b)}catch{setErr('Could not check.')}finally{setBusy(false)}}
  async function run(){if(sourceBlocked||!allowRun||!p||!p.cost||!p.prompt_sha256||!p.vendor||!p.model||p.cost.usd_estimate_max===null)return;setBusy(true);setErr('')
- try{const r=await fetch('/api/leads/qualify',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({lead_id:leadId,approval:{approved_by_user:true,vendor:p.vendor,model:p.model,max_usd_estimate:p.cost.usd_estimate_max,prompt_sha256:p.prompt_sha256,request_context_sha256:p.packing?.context_sha256,limits:{max_input_chars:12000,max_page_chars:4000,max_output_tokens:p.cost.output_tokens_max}}})});const b=await r.json();if(!r.ok&&r.status!==409){setErr(b.error||'The check did not run.');return}if(r.status===409){setErr('The check did not run: '+(b.reason||'blocked'));return}await go()}catch{setErr('The check did not run.')}finally{setBusy(false)}}
+ try{const r=await fetch('/api/leads/qualify',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({lead_id:leadId,approval:{approved_by_user:true,vendor:p.vendor,model:p.model,max_usd_estimate:p.cost.usd_estimate_max,prompt_sha256:p.prompt_sha256,request_context_sha256:p.packing?.context_sha256,limits:{max_input_chars:12000,max_page_chars:4000,max_output_tokens:p.cost.output_tokens_max}}})});const b=await r.json();if(!r.ok&&r.status!==409){setErr(b.error||'The check did not run.');return}if(r.status===409){setErr(plainError(b.reason, 'The check did not run. Nothing was charged.'));return}await go()}catch{setErr('The check did not run.')}finally{setBusy(false)}}
  const sent=(u:string)=>p?.scope?.pages_included.find(x=>x.url===u)
  const shown=p?.notes.filter(n=>!/^No verified price|^No AI key/.test(n))??[]
  return <div className="text-xs text-[#333] mt-2 mb-3">
@@ -42,7 +43,7 @@ export default function QualifyPreview({leadId,allowRun=false,sourceBlocked=fals
  <p className="font-mono">Earlier request{s.vendor?` on ${s.vendor}${s.model?' '+s.model:''}`:''}, {new Date(s.created_at*1000).toISOString().slice(0,16).replace('T',' ')} UTC, content id {s.prompt_sha256.slice(0,8)}{s.prompt_sha256!==p.prompt_sha256?' - the prompt content has changed since; the current preview is not a replay of what it read':''}.</p>
  {s.evidence?.scope?s.evidence.scope.pages_included.map(e=><p key={e.url}>It was given {e.chars_sent} of {e.chars_available} characters of {e.url}{e.truncated?' (the rest was cut off)':''}. The page text itself was not saved.</p>):<p>The evidence given to it was not recorded.</p>}
  {s.evidence?.cost?.usd_estimate_max!=null&&<p>Estimated cost when requested: about ${s.evidence.cost.usd_estimate_max.toFixed(4)}. The provider's final usage is not confirmed.</p>}
- {s.status==='failed'&&<p>Failed ({s.error}). It will not run again by itself because the provider may have counted the request.</p>}{s.status==='running'&&<p>Still running or interrupted. It will not be started again by itself.</p>}
+ {s.status==='failed'&&<p>{plainError(s.error, 'The check failed')}. It will not run again by itself because the provider may have counted the request.</p>}{s.status==='running'&&<p>Still running or interrupted. It will not be started again by itself.</p>}
  {s.qualification&&(Object.keys(NAME) as (keyof typeof NAME)[]).map(k=>{const j=s.qualification![k];return <p key={k}>{NAME[k]}: {WORD[j.verdict]??j.verdict}{j.assessment_conflict&&<strong className="block">{j.assessment_conflict.note}{j.assessment_conflict.premise&&<> Flagged comparison: "{j.assessment_conflict.premise}".</>}</strong>}{j.quote&&<> - model-cited quote "{j.quote}" (found on {j.quote_url}; the model's reading of it is not verified)</>}{j.note?` ${j.note}`:''}</p>})}
  {s.qualification&&<p>{s.qualification.caveat}{s.qualification.evidence_scope.any_truncated?' Some page text was cut off or left out, so "none seen" only covers the text that was sent.':''}</p>}
  </div>)}

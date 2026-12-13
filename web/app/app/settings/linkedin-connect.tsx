@@ -4,6 +4,7 @@
 // no LinkedIn session and nothing is pasted. Without the extension installed, the page says how to get it.
 import { useState } from 'react'
 import { CONNECT_EXTENSION_IDS, CONNECT_EXTENSION_URL } from '@/lib/advanced/connect-extension'
+import { plainError } from '@/lib/ui/plain-error'
 
 export interface ConnectState { connected: boolean; name: string | null; synced_at: number | null; pairing_pending: boolean }
 type Runtime = { sendMessage: (id: string, msg: unknown, cb: (r: unknown) => void) => void; lastError?: { message?: string } }
@@ -37,7 +38,7 @@ export default function LinkedinConnect({ state, onChange }: { state: ConnectSta
       if (!(await ask({ type: 'ping' }, 3000))) { setMissing(true); return }
       const r = await fetch('/api/settings/advanced', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'pair', platform: 'linkedin', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }) })
       const j = await r.json() as { code?: string; error?: string }
-      if (!r.ok || !j.code) { setMsg(j.error || 'Could not start the connection'); return }
+      if (!r.ok || !j.code) { setMsg(plainError(j.error, 'Could not start the connection. Try again.')); return }
       const reply = await ask({ type: 'pair', code: j.code, origin: location.origin })
       if (!reply) setMsg('The dazl Connect extension did not answer. Open it once, then try again.')
       else if (reply.ok !== true) setMsg(typeof reply.error === 'string' ? reply.error : 'The extension could not connect')

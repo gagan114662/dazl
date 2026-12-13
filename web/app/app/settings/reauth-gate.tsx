@@ -1,6 +1,7 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
 import { watchReauth, type ReauthMethod } from './reauth-prompt'
+import { plainError } from '@/lib/ui/plain-error'
 
 // Changing keys, connectors, billing or members needs a sign-in within the last hour on this device. When any request
 // on this page answers 403 reauth_required, this asks the person to confirm it is them (password, or Google again).
@@ -27,7 +28,7 @@ export default function ReauthGate() {
     const r = await fetch('/api/auth/reauth', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }) })
     const j = await r.json().catch(() => ({}))
     setPassword('')
-    if (r.ok) { setMethod(null); setMsg('Confirmed for the next hour. Try that again.') } else setMsg(j.error || 'Could not confirm')
+    if (r.ok) { setMethod(null); setMsg('Confirmed for the next hour. Try that again.') } else setMsg(plainError(j.error, 'Could not confirm. Check your password and try again.'))
   }
 
   if (!method) return msg ? <p className="text-sm text-[#555] mb-4">{msg}</p> : null
