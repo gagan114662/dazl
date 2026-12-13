@@ -5,7 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
-import { widenStoredCheck } from '../lib/db/widen-check.ts'
+import { widenStoredCheck } from '../lib/scan/spend-cap.ts'
 import * as runner from '../lib/scan/runner.ts'
 import type { CheckedLead, DatedReason } from '../lib/discover/check.ts'
 

@@ -1,7 +1,6 @@
 import { searchCapByUser } from './search-cap.ts'
 import { qaClaudeOnlyTransport } from './qa-provider-policy.ts'
 import { scanSpendSchemaSql } from './spend-schema.ts'
-import { widenStoredCheck } from '../db/widen-check.ts'
 // Hard per-scan spend cap (#377 / #533 closure blocker 1). Every paid provider call a scan can make reserves its
 // worst-case cost against the scan's own durable ledger row BEFORE the request is sent, and is refused (nothing is
 // sent) when the reservation would pass the scan's cap. The cap is the owner's CAD 5 per paid scan.
@@ -570,8 +569,33 @@ export async function scanSpendCalls(d: DbLike, jobId: string, tenantId: string)
   return rows.map(r => ({ id: String(r.id), scan_job_id: String(r.scan_job_id), attempt: Number(r.attempt), kind: String(r.kind), reserve_usd: Number(r.reserve_usd), actual_usd: r.actual_usd === null ? null : Number(r.actual_usd), status: String(r.status), reason: r.reason === null ? null : String(r.reason), created_at: Number(r.created_at) }))
 }
 
-// A database made when the cap was lower carries that number inside the column's CHECK, and SQLite has no ALTER for a CHECK:
-// the stored definition is widened in place (lib/db/widen-check.ts), only when the old bound is found exactly once.
+// A CHECK written into a table's definition cannot be altered in SQLite. Widening one changes no stored row, so the definition text
+// is edited in place (the procedure SQLite documents for this case), inside one transaction, and only when the old text is found
+// exactly once. The schema is re-read and checked after. Returns whether the table was changed: false means the table does not
+// exist, already carries the new text, or carries neither, and nothing was touched. (Kept in this module, which is already on the
+// raw SQLite handle; lib/scan/store.ts widens the leads table's event_date_proof CHECK with it.)
+export function widenStoredCheck(db: Database.Database, table: string, before: string, after: string): boolean {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined
+  if (!row || row.sql.split(before).length !== 2) return false
+  const version = Number(db.pragma('schema_version', { simple: true }))
+  db.unsafeMode(true)
+  try {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.pragma('writable_schema = ON')
+      db.prepare("UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE type = 'table' AND name = ?").run(before, after, table)
+      db.pragma(`schema_version = ${version + 1}`)
+      db.pragma('writable_schema = OFF')
+      db.exec('COMMIT')
+    } catch (e) { db.pragma('writable_schema = OFF'); db.exec('ROLLBACK'); throw e }
+  } finally { db.unsafeMode(false) }
+  const check = db.pragma('integrity_check', { simple: true })
+  if (check !== 'ok') throw new Error(`${table}: integrity check failed after widening a stored CHECK: ${String(check)}`)
+  return true
+}
+
+// A database made when the cap was lower carries that number inside the column's CHECK: it is widened in place, only when the
+// old bound is found exactly once.
 function widenStoredCapBound(db: Database.Database): void {
   for (const old of OLD_STORE_CAP_BOUNDS_USD) if (widenStoredCheck(db, 'scan_jobs', `spend_cap_usd <= ${old})`, `spend_cap_usd <= ${STORE_CAP_BOUND_USD})`)) return
 }
