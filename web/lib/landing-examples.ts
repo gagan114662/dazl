@@ -24,10 +24,10 @@ export const EXAMPLES: { real: boolean; scenarios: Scenario[] } = {
       L('Aisha Rahman', 'Founder', 'Glow Botanics', 4, 'Glow Botanics launches in 120 Shoppers Drug Mart stores.', 'retail-insider.example', '12 Oct 2026', 'National retail launch, small in-house team.'),
       L('Marc Gagnon', 'VP Growth', 'Tidewater Payments', 4, 'Tidewater Payments unveils new brand ahead of US expansion.', 'betakit.example', '6 Oct 2026', 'A rebrand before expansion is agency work.'),
     ] },
-    { id: 'cre-gurugram', chip: 'Commercial real estate · Gurugram', ask: 'Companies expanding offices in Gurugram and Delhi NCR', play: 'Companies expanding offices in Gurugram and Delhi NCR', where: 'Gurugram · expansion and funding news', leads: [
-      L('Rohan Mehta', 'Head of Admin', 'Zentro Logistics', 5, 'Zentro to double its Gurugram headcount to 400 by March.', 'economictimes.example', '20 Oct 2026', 'Doubling headcount means a bigger office.'),
-      L('Ananya Iyer', 'CFO', 'Finvest Labs', 4, 'Finvest Labs raises ₹120 crore Series B.', 'inc42.example', '11 Oct 2026', 'Series B teams move to larger offices.'),
-      L('Vikram Sethi', 'Facilities Manager', 'Kairo Health', 4, 'Kairo Health opens its NCR operations centre.', 'livemint.example', '4 Oct 2026', 'A new operations centre needs space now.'),
+    { id: 'cleaning-austin', chip: 'Commercial cleaning · Austin', ask: 'Austin businesses opening a new office, clinic or store', play: 'Austin businesses opening a new office, clinic or store', where: 'Austin · openings and expansion news', leads: [
+      L('Jenna Morales', 'Office Manager', 'Bluebonnet Analytics', 5, 'Bluebonnet Analytics moves into a 30,000 sq ft office on East 6th in January.', 'austininno.example', '20 Oct 2026', 'A bigger office needs a cleaning contract before move-in.'),
+      L('Chris Nguyen', 'Owner', 'Pecan Street Pediatrics', 4, 'Pecan Street Pediatrics opens its second clinic in Round Rock.', 'communityimpact.example', '11 Oct 2026', 'A new clinic needs cleaning that meets health standards.'),
+      L('Dana Whitfield', 'Operations Lead', 'Lone Oak Fitness', 4, 'Lone Oak Fitness adds two 24-hour gyms in South Austin.', 'kxan.example', '4 Oct 2026', 'Round-the-clock gyms need nightly cleaning crews.'),
     ] },
     { id: 'logistics-dubai', chip: 'Logistics · Dubai', ask: 'UAE retailers and e-commerce brands scaling deliveries', play: 'UAE retailers and e-commerce brands scaling deliveries', where: 'Dubai · launches and expansion news', leads: [
       L('Sara Al Mansoori', 'Operations Director', 'Desert Bloom Home', 5, 'Desert Bloom Home launches next-day delivery across the UAE.', 'gulfnews.example', '18 Oct 2026', 'Next-day delivery needs a freight partner.'),
