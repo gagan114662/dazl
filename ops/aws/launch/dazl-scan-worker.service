@@ -1,0 +1,41 @@
+# dazl.ai production scan worker (#2198). Runs the worker the code already has (web/scripts/scan-worker.mts, #836) as
+# its own process on the same instance, beside dazl-prod@<port>: same release, same env, same SQLite file, no port.
+# Cheapest option: no second instance. It changes nothing by being installed. It runs only when the LIVE release's env
+# has DAZL_SCAN_SHARED_QUEUE=1 (for the app too: every process then claims through the shared work queue) and no
+# DATABASE_URL; otherwise ExecCondition skips it and scans run inside the app as today. ops/aws/launch/README.md
+# "The scan worker" says what switching the flag on changes (first-play Claude Web Search requests are refused while
+# it is on) before anyone does it.
+# Install once, as root:
+#   install -o root -g root -m 755 ops/aws/launch/run-scan-worker.sh /usr/local/lib/dazl-prod/
+#   install -o root -g root -m 644 ops/aws/launch/dazl-scan-worker.service /etc/systemd/system/ && systemctl daemon-reload
+# It follows the live release only when started: deploy-prod.sh does not restart it, so after every deploy or rollback
+#   systemctl restart dazl-scan-worker
+# (SIGTERM hands its running scan back to the queue; a scan with a paid call in flight ends accounting_uncertain, as
+# for any restart of the app.)
+[Unit]
+Description=dazl production scan worker (shared work queue)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# the app user, never root: deploy-prod.sh's PROD_APP_USER (it owns the release directories and the database)
+User=ubuntu
+# + = as root: find the live release (the port conf is root-only) and decide whether there is anything to run
+ExecCondition=+/usr/local/lib/dazl-prod/run-scan-worker.sh --resolve
+ExecStart=/usr/local/lib/dazl-prod/run-scan-worker.sh
+Restart=on-failure
+RestartSec=5
+# One scan at a time (SCAN_WORKER_CONCURRENCY, default 1). Staging measured 150 MB idle with the stub provider; a real
+# production scan's peak is NOT measured. The t4g.medium has 4 GB beside two app releases capped at 1536M each. Read
+# `systemctl show -p MemoryPeak dazl-scan-worker` after the first real scans and adjust from that. A worker killed at
+# the cap fails its scan closed (the lease returns it).
+MemoryHigh=896M
+MemoryMax=1024M
+NoNewPrivileges=yes
+# SIGTERM: the worker hands its running scan back and exits 143, its normal stop
+SuccessExitStatus=143
+TimeoutStopSec=20
+# journalctl -u dazl-scan-worker
+
+[Install]
+WantedBy=multi-user.target

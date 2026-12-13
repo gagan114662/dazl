@@ -1,0 +1,563 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  dazl launch infrastructure (#2198), approved by Quest on 2026-12-13 for about US$60-100 a month from credits, in
+  us-east-2 only: a small encrypted RDS PostgreSQL 16 (optional, see CreateDatabase), read access for the production
+  instance to /dazl/prod/* in SSM and to the database's RDS-managed secret, CloudWatch alarms, and an optional monthly
+  AWS Budget. It changes nothing on the instance and holds no secret value. See ops/aws/launch/README.md.
+
+# The account is locked to us-east-2 by an organisation policy; this rule makes the template refuse any other region
+# before it creates anything, so a mistyped --region fails at once instead of half-way.
+Rules:
+  OnlyUsEast2:
+    Assertions:
+      - Assert: !Equals [!Ref 'AWS::Region', us-east-2]
+        AssertDescription: dazl runs in us-east-2 only (approved scope; the organisation policy allows no other region)
+  SnsEmailNeedsAnAddress:
+    RuleCondition: !Equals [!Ref AlarmDestination, sns-email]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref AlarmEmail, '']]
+        AssertDescription: AlarmDestination sns-email needs AlarmEmail
+
+Parameters:
+  CreateDatabase:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Description: >-
+      Quest decides (no default on purpose). 'true' creates the RDS instance (about US$26 a month for db.t4g.small).
+      Production cannot move to it yet: web/lib/db/pg-port-status.ts still lists the modules that use the SQLite file
+      directly, and scripts/pg-cutover.mts refuses a real copy until that list is empty. With 'true' it serves a
+      rehearsal copy only. 'false' creates everything else and no database.
+  AlarmDestination:
+    Type: String
+    AllowedValues: [offhost-telegram, sns-email, none]
+    Description: >-
+      Where alarms go (no default on purpose). offhost-telegram: a small relay function sends them to the alert
+      function of the dazl-offhost-uptime stack (ops/offhost-aws), so they arrive in the production Telegram chat.
+      Needs that stack. sns-email: an SNS topic with an email subscription. ops/offhost-aws/README.md records that the
+      organisation refused SNS topics, so this may fail. none: alarms are created without actions.
+  AlarmEmail:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    Description: Email address for AlarmDestination sns-email (AWS sends a confirmation link first)
+  OffhostAlertFunctionName:
+    Type: String
+    Default: dazl-offhost-uptime-alert
+    AllowedPattern: '^[A-Za-z0-9_-]{1,64}$'
+    Description: The alert function of the off-server uptime stack, for AlarmDestination offhost-telegram
+  BudgetEmail:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    Description: >-
+      Email for the monthly AWS Budget's warnings. Empty = no budget. The README adds it in a separate update so a
+      refusal (Budgets calls go to the us-east-1 endpoint) cannot roll back the database.
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 100
+    MinValue: 10
+    MaxValue: 100
+    Description: The monthly ceiling Quest approved (US$100); warnings at 60% and 100% actual, 100% forecast
+  InstanceId:
+    Type: AWS::EC2::Instance::Id
+    Description: The production instance (t4g.medium), for its alarms
+  AppSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: The security group of the production instance; the only source allowed to reach the database
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: The VPC of the production instance
+  DbSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: >-
+      At least two subnets of that VPC in different availability zones (RDS requires two even for one instance);
+      one should be the instance's own zone
+  DbAvailabilityZone:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^us-east-2[a-c]$'
+    Description: >-
+      The instance's availability zone (e.g. us-east-2c), so app-to-database traffic stays in one zone (cross-zone
+      traffic is charged). Empty = RDS picks.
+  DbInstanceClass:
+    Type: String
+    Default: db.t4g.small
+    AllowedValues: [db.t4g.micro, db.t4g.small, db.t4g.medium]
+    Description: db.t4g.small (2 GB) by default; db.t4g.micro (1 GB) is about US$12 a month cheaper
+  DbEngineMajorVersion:
+    Type: String
+    Default: '16'
+    AllowedValues: ['16']
+    Description: PostgreSQL major version; RDS picks the current minor and applies minor upgrades in the window
+  DbMasterUsername:
+    Type: String
+    Default: dazl_admin
+    AllowedPattern: '^[a-z][a-z0-9_]{0,15}$'
+    Description: The admin user name (not secret). Its password is made and kept by RDS in Secrets Manager.
+  DbConnectionsAlarm:
+    Type: Number
+    Default: 120
+    MinValue: 10
+    Description: DatabaseConnections above this raises an alarm (db.t4g.small allows roughly 180)
+  ExistingInstanceRoleName:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9+=,.@_-]{1,64}$'
+    Description: >-
+      The IAM role of the instance's current instance profile, if it has one: the read policy is attached to it.
+      Empty = this stack makes a role and instance profile, which the README associates with the instance.
+
+Conditions:
+  CreateDb: !Equals [!Ref CreateDatabase, 'true']
+  CreateRole: !Equals [!Ref ExistingInstanceRoleName, '']
+  AlarmsBySns: !Equals [!Ref AlarmDestination, sns-email]
+  AlarmsByTelegram: !Equals [!Ref AlarmDestination, offhost-telegram]
+  AlarmsOn: !Not [!Equals [!Ref AlarmDestination, none]]
+  PinAz: !Not [!Equals [!Ref DbAvailabilityZone, '']]
+  BudgetOn: !Not [!Equals [!Ref BudgetEmail, '']]
+
+Resources:
+  # ---- the database (only with CreateDatabase=true) ----
+
+  # Inbound 5432 from the production instance's group only; nothing else, and no outbound (the database starts no
+  # connection; the rule below replaces the default allow-all).
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: CreateDb
+    Properties:
+      GroupDescription: dazl RDS PostgreSQL - 5432 from the production instance only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref AppSecurityGroupId
+          Description: production instance
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+          Description: no outbound
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: launch }
+
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Condition: CreateDb
+    Properties:
+      DBSubnetGroupDescription: dazl RDS PostgreSQL, subnets of the production VPC
+      SubnetIds: !Ref DbSubnetIds
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: launch }
+
+  # TLS required for every connection. PostgreSQL 15+ on RDS already defaults to this; it is written down so a
+  # parameter-group change cannot drop it quietly. Clients use sslmode=verify-full with the RDS CA bundle (README).
+  DbParameters:
+    Type: AWS::RDS::DBParameterGroup
+    Condition: CreateDb
+    Properties:
+      Description: dazl PostgreSQL - TLS required
+      Family: !Sub 'postgres${DbEngineMajorVersion}'
+      Parameters:
+        rds.force_ssl: '1'
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: launch }
+
+  # Single-AZ, gp3 20 GB (grows on its own up to 50 GB), encrypted with the AWS-managed key aws/rds, 7 days of
+  # automated backups, deletion protection on, no public address. Deleting or replacing it through CloudFormation
+  # takes a final snapshot first. The admin password is made, kept and rotated by RDS in Secrets Manager
+  # (ManageMasterUserPassword): it never passes through this template, a parameter or a terminal.
+  Database:
+    Type: AWS::RDS::DBInstance
+    Condition: CreateDb
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: !Sub '${AWS::StackName}-pg'
+      Engine: postgres
+      EngineVersion: !Ref DbEngineMajorVersion
+      AutoMinorVersionUpgrade: true
+      DBInstanceClass: !Ref DbInstanceClass
+      AllocatedStorage: '20'
+      MaxAllocatedStorage: 50
+      StorageType: gp3
+      StorageEncrypted: true
+      MultiAZ: false
+      AvailabilityZone: !If [PinAz, !Ref DbAvailabilityZone, !Ref 'AWS::NoValue']
+      PubliclyAccessible: false
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups: [!GetAtt DbSecurityGroup.GroupId]
+      DBParameterGroupName: !Ref DbParameters
+      Port: '5432'
+      DBName: dazl
+      MasterUsername: !Ref DbMasterUsername
+      ManageMasterUserPassword: true
+      BackupRetentionPeriod: 7
+      PreferredBackupWindow: '07:00-07:30'
+      PreferredMaintenanceWindow: 'sun:08:00-sun:08:30'
+      DeletionProtection: true
+      CopyTagsToSnapshot: true
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: launch }
+
+  # ---- what the production instance may read ----
+
+  # Read only: the SSM parameters under /dazl/prod (SecureString, decrypted only through SSM with aws/ssm) and, when
+  # the database exists, its RDS-managed secret. No write, no list of other paths, nothing else in the account.
+  ReadProdSecrets:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${AWS::StackName}-read-prod-secrets'
+      Description: dazl production instance - read /dazl/prod/* in SSM and the RDS-managed database secret
+      Roles: [!If [CreateRole, !Ref InstanceRole, !Ref ExistingInstanceRoleName]]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ReadProdParameters
+            Effect: Allow
+            Action:
+              - ssm:GetParameter
+              - ssm:GetParameters
+              - ssm:GetParametersByPath
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/dazl/prod'
+              - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/dazl/prod/*'
+          - Sid: DecryptProdParametersThroughSsm
+            Effect: Allow
+            Action: kms:Decrypt
+            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+              ForAnyValue:StringEquals:
+                kms:ResourceAliases: alias/aws/ssm
+          - !If
+            - CreateDb
+            - Sid: ReadDatabaseSecret
+              Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+                - secretsmanager:DescribeSecret
+              Resource: !GetAtt Database.MasterUserSecret.SecretArn
+            - !Ref 'AWS::NoValue'
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Condition: CreateRole
+    Properties:
+      Description: dazl production instance (attach through the instance profile of this stack)
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: launch }
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Condition: CreateRole
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  # ---- where alarms go ----
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Condition: AlarmsBySns
+    Properties:
+      TopicName: !Sub '${AWS::StackName}-alarms'
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlarmEmail
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: launch }
+
+  AlarmRelayLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: AlarmsByTelegram
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-alarm-relay'
+      RetentionInDays: 30
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: launch }
+
+  # The relay: write its own log group and invoke the off-server alert function, nothing else. It never sees the
+  # Telegram address; the alert function reads that from its own SecureString.
+  AlarmRelayRole:
+    Type: AWS::IAM::Role
+    Condition: AlarmsByTelegram
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: relay
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub '${AlarmRelayLogs.Arn}'
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${OffhostAlertFunctionName}'
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: launch }
+
+  # CloudWatch calls this with the alarm's change of state; it turns it into the {"text": ...} the off-server alert
+  # function sends (ops/offhost-aws/alert.js), and fails when that function reports it did not send.
+  AlarmRelay:
+    Type: AWS::Lambda::Function
+    Condition: AlarmsByTelegram
+    DependsOn: AlarmRelayLogs
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-alarm-relay'
+      Description: dazl launch alarms to the off-server alert function (Telegram)
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 20
+      Role: !GetAtt AlarmRelayRole.Arn
+      Environment:
+        Variables:
+          ALERT: !Ref OffhostAlertFunctionName
+      Tags:
+        - { Key: project, Value: dazl }
+        - { Key: component, Value: launch }
+      Code:
+        ZipFile: |
+          const lambda = require('@aws-sdk/client-lambda')
+          const line = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, 400)
+          function text(e) {
+            const d = (e && e.alarmData) || {}, now = d.state || {}, was = d.previousState || {}
+            const word = now.value === 'ALARM' ? 'ALARM' : now.value === 'OK' ? 'OK again' : line(now.value) || 'changed'
+            return `dazl AWS ${word}: ${line(d.alarmName) || 'an alarm'} (${line(was.value) || '?'} -> ${line(now.value) || '?'})\n` +
+              `${line(now.reason)}\nChecked by CloudWatch in ${line(e && e.region) || 'AWS'}.`
+          }
+          exports.text = text
+          exports.handler = async e => {
+            const r = await new lambda.LambdaClient().send(new lambda.InvokeCommand({ FunctionName: process.env.ALERT, Payload: JSON.stringify({ text: text(e) }) }))
+            if (r.FunctionError) throw new Error('the alert was not sent')
+            console.log(JSON.stringify({ alarm: line(e && e.alarmData && e.alarmData.alarmName), sent: true }))
+            return { sent: true }
+          }
+
+  AlarmRelayMayRun:
+    Type: AWS::Lambda::Permission
+    Condition: AlarmsByTelegram
+    Properties:
+      FunctionName: !Ref AlarmRelay
+      Action: lambda:InvokeFunction
+      Principal: lambda.alarms.cloudwatch.amazonaws.com
+      SourceAccount: !Ref 'AWS::AccountId'
+      SourceArn: !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AWS::StackName}-*'
+
+  # ---- alarms (each named <stack>-..., which is what the relay's permission allows) ----
+
+  # A stopped or unreachable instance sends no metric: missing data counts as failing, so a stopped box alarms.
+  Ec2StatusCheck:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-ec2-status-check'
+      AlarmDescription: The production instance fails its status checks, or sends no data (stopped)
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed
+      Dimensions: [{ Name: InstanceId, Value: !Ref InstanceId }]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: breaching
+      AlarmActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+      OKActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+
+  Ec2Cpu:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-ec2-cpu'
+      AlarmDescription: The production instance's CPU is above 85% for 15 minutes
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions: [{ Name: InstanceId, Value: !Ref InstanceId }]
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 85
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+      OKActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+
+  # t4g instances run in "unlimited" mode by default: with no credits left the CPU keeps going and the surplus is
+  # billed. A low balance is the early warning for that charge.
+  Ec2CpuCredits:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-ec2-cpu-credits'
+      AlarmDescription: The production instance has fewer than 50 CPU credits left (surplus CPU is billed after zero)
+      Namespace: AWS/EC2
+      MetricName: CPUCreditBalance
+      Dimensions: [{ Name: InstanceId, Value: !Ref InstanceId }]
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 50
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+      OKActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+
+  DbCpu:
+    Type: AWS::CloudWatch::Alarm
+    Condition: CreateDb
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-rds-cpu'
+      AlarmDescription: The database's CPU is above 80% for 15 minutes
+      Namespace: AWS/RDS
+      MetricName: CPUUtilization
+      Dimensions: [{ Name: DBInstanceIdentifier, Value: !Ref Database }]
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+      OKActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+
+  DbFreeStorage:
+    Type: AWS::CloudWatch::Alarm
+    Condition: CreateDb
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-rds-free-storage'
+      AlarmDescription: The database has less than 2 GiB of free storage (it grows on its own up to 50 GB)
+      Namespace: AWS/RDS
+      MetricName: FreeStorageSpace
+      Dimensions: [{ Name: DBInstanceIdentifier, Value: !Ref Database }]
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 2147483648
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+      OKActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+
+  DbConnections:
+    Type: AWS::CloudWatch::Alarm
+    Condition: CreateDb
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-rds-connections'
+      AlarmDescription: !Sub 'More than ${DbConnectionsAlarm} connections to the database for 10 minutes'
+      Namespace: AWS/RDS
+      MetricName: DatabaseConnections
+      Dimensions: [{ Name: DBInstanceIdentifier, Value: !Ref Database }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: !Ref DbConnectionsAlarm
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+      OKActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+
+  DbFreeMemory:
+    Type: AWS::CloudWatch::Alarm
+    Condition: CreateDb
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-rds-free-memory'
+      AlarmDescription: The database has less than 128 MiB of freeable memory for 15 minutes
+      Namespace: AWS/RDS
+      MetricName: FreeableMemory
+      Dimensions: [{ Name: DBInstanceIdentifier, Value: !Ref Database }]
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 134217728
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+      OKActions: !If [AlarmsOn, [!If [AlarmsBySns, !Ref AlarmTopic, !GetAtt AlarmRelay.Arn]], !Ref 'AWS::NoValue']
+
+  # ---- the monthly budget (only with BudgetEmail) ----
+
+  # Gross cost, credits NOT subtracted: with credits included the spend would read about US$0 and nothing would ever
+  # warn. The budget covers the whole account (the lead engine's off-server check runs here too), not only this stack.
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Condition: BudgetOn
+    Properties:
+      Budget:
+        BudgetName: !Sub '${AWS::StackName}-monthly'
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUsd
+          Unit: USD
+        CostTypes:
+          IncludeCredit: false
+          IncludeRefund: false
+          IncludeTax: true
+          IncludeSupport: true
+          IncludeSubscription: true
+          IncludeRecurring: true
+          IncludeOtherSubscription: true
+          IncludeUpfront: true
+          IncludeDiscount: true
+          UseBlended: false
+          UseAmortized: false
+      NotificationsWithSubscribers:
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 60, ThresholdType: PERCENTAGE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref BudgetEmail }]
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref BudgetEmail }]
+        - Notification: { NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref BudgetEmail }]
+
+Outputs:
+  DatabaseEndpoint:
+    Condition: CreateDb
+    Description: Host name of the database (port 5432, database dazl, TLS required)
+    Value: !GetAtt Database.Endpoint.Address
+  DatabaseSecretArn:
+    Condition: CreateDb
+    Description: The RDS-managed secret holding the admin user name and password (rotated by RDS every 7 days)
+    Value: !GetAtt Database.MasterUserSecret.SecretArn
+  DatabaseSecurityGroupId:
+    Condition: CreateDb
+    Description: The database's security group
+    Value: !GetAtt DbSecurityGroup.GroupId
+  InstanceProfileName:
+    Condition: CreateRole
+    Description: Associate this with the production instance (README step 4)
+    Value: !Ref InstanceProfile
+  ReadPolicyArn:
+    Description: The read policy, attached to the instance's role
+    Value: !Ref ReadProdSecrets
+  AlarmTopicArn:
+    Condition: AlarmsBySns
+    Description: Alarms go here
+    Value: !Ref AlarmTopic
+  AlarmRelayFunctionName:
+    Condition: AlarmsByTelegram
+    Description: Alarms go through this function to the off-server alert function
+    Value: !Ref AlarmRelay
