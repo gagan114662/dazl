@@ -51,7 +51,8 @@ test('new stated offer and saved dental buyer: confirm the offer before showing 
   const accepted = await scan({ ...chosen, estimate_ack: quote.estimate.ack }); assert.equal(accepted.status, 202)
   const persisted = db.prepare('SELECT offer, icp FROM scan_jobs WHERE user_id=?').get(tenant)
   assert.deepEqual(persisted, { offer, icp: null })
-  assert.deepEqual(db.prepare('SELECT sells, buyer_profile FROM users WHERE id=?').get(tenant), { sells: saved, buyer_profile: JSON.stringify(buyer) })
+  // The offer typed for an admitted search becomes the profile's line; the saved buyer is untouched (076a8e16).
+  assert.deepEqual(db.prepare('SELECT sells, buyer_profile FROM users WHERE id=?').get(tenant), { sells: offer, buyer_profile: JSON.stringify(buyer) })
 })
 
 // Quest design 7146891498 supersedes the old repeated workspace-name chooser.
