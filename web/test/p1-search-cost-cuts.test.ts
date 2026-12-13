@@ -123,9 +123,9 @@ test('a company already shown on its proof does not spend turns repairing a proo
   let asks = 0; const published: CheckedLead[] = []
   const lead = await researchBuyer(seed, { location: 'Oakville', offer: 'Office bakery catering', roles: ['Office Manager'] }, {
     search: async () => [], read: async u => ({ ...page, url: u, text: 'Buyer Offices. Dana Ruiz, Office Manager. ' + quote }), mx: async () => true, publish: l => { published.push(l) }, withdraw: () => {},
-    ask: async () => { asks++; return { action: 'finish', record: weak } },
+    ask: async prompt => { asks++; if (asks === 2) assert.match(prompt, /What is missing is a way to reach them/); return { action: 'finish', record: weak } },
   })
-  assert.equal(asks, 1, 'one turn, no repair turns')
+  assert.equal(asks, 2, 'told once what is missing; the same record again ends it (three turns before)')
   assert.equal(lead.proof, 'confirmed'); assert.equal(lead.company, 'Buyer Offices')
   assert.equal(lead.person, 'Dana Ruiz'); assert.equal(lead.contact_research?.reason, 'no_verified_email_or_linkedin', 'said plainly: a person with no route, not "proof weak"')
   assert.equal(published.at(-1)?.evidence_url, url)

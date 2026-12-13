@@ -328,9 +328,13 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    if(proposedDomain&&!checked.domain)fix.push('The company website '+proposedDomain+' is not established: read a page on the company\'s own website ('+proposedDomain+') that names the company.')
    if(typeof record.email==='string'&&record.email&&!checked.email)fix.push('The email is not accepted: it must be printed on a page you read (email_source_url), on the company\'s own domain, and be this person\'s own address. If you only saw it in a search snippet, read that page. If no page prints it, set email and email_source_url to null; never guess.')
    if(checked.proof!=='confirmed'||!isShown(checked))fix.push('evidence_quote must be ONE sentence copied exactly from a page you read that names the company; signal must equal it.')
-   // Nothing in the record was refused and its proof stands: there is nothing to send back. The research ends here, and the
-   // finish looks once for the named person's profile, as for any person without a route.
-   if(!fix.length&&checked.proof==='confirmed'&&isShown(checked))return finish(checked.person?'no_verified_email_or_linkedin':'no_verified_buying_role_person')
+   // Nothing in the record was refused and its proof stands; only a route to the person is missing. Say that once, so the next
+   // turns look for the route. The same record sent a second time has nothing new: the research ends, and the finish looks once
+   // for the named person's profile, as for any person without a route.
+   if(!fix.length&&checked.proof==='confirmed'&&isShown(checked)){
+    if((finishes.get(JSON.stringify(step.record??null))??0)>=2)return finish(checked.person?'no_verified_email_or_linkedin':'no_verified_buying_role_person')
+    if(!final){feedback={note:checked.person?'The company and the person are verified. What is missing is a way to reach them: search for their own LinkedIn profile or a page that prints their own work email, then finish again; if neither can be found, finish with status not_publicly_found.':'The company is verified. No person is: read its team, about or contact page for a named owner, partner, principal or manager, then finish again; if none is named, finish with status not_publicly_found.',person_verified:!!checked.person};continue}
+   }
    // The forced last turn was already given: a record still refused ends the research with the best accepted one.
    if(final)return finish(reads?'buyer_evidence_not_verified':'no_readable_source')
    // Two refused records, then the forced finish: the last bakery run spent 73 of 252 turns on companies whose record never passed.
