@@ -119,7 +119,7 @@ export function addStageUse(usage:DiscoverUsage,stage:string,usd:number,input:nu
   const s=all[stage]??={requests:0,usd:0,input_tokens:0,output_tokens:0}
   s.requests++;s.usd=Math.round((s.usd+usd)*1e4)/1e4;s.input_tokens+=input;s.output_tokens+=output
 }
-async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_roles'|'buyer_map_tags'='buyer_verification', stableChars=0): Promise<unknown> {
+async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_roles'|'buyer_map_tags'|'buyer_page_people'|'buyer_people_links'='buyer_verification', stableChars=0): Promise<unknown> {
   if (Buffer.byteLength(prompt, 'utf8') > 32000) throw new Error('model_input_too_large')
   const url = endpoint()
   // The per-search ceiling holds whether or not a ledger context exists; only the operator-named owner account passes Infinity.
@@ -260,6 +260,20 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   const contactQueries=categories.map((q,i)=>[q.trim(),plan.buyer_contacts[i%Math.max(1,plan.buyer_contacts.length)],'(email OR "staff directory" OR contact)'].filter(Boolean).join(' '))
   plan.search_queries=[...new Set([...contactQueries,...categories,...fallbackQueries,...eventQueries,...dated])].slice(0,searchLimits().planQueries)
   return plan
+}
+
+// The site reader's two questions (which of a home page's links lead to its people; who a team page names: lib/connectors/sitecrawl.ts),
+// asked through the same bounded transport, spend holds and ceiling as every step of a search. At most SITE_PAGE_QUESTIONS a search,
+// and none after one was refused for the money: what is left of the search's ceiling is all they may spend.
+export const SITE_PAGE_QUESTIONS=12
+export function sitePageModel(maxUsd:number,max=SITE_PAGE_QUESTIONS):(kind:'buyer_page_people'|'buyer_people_links',prompt:string,signal?:AbortSignal)=>Promise<unknown>{
+  const usage:DiscoverUsage={input_tokens:0,output_tokens:0,cache_read_tokens:0,cache_write_tokens:0,searches:0,requests:0,usd:0}
+  let asked=0
+  return async(kind,prompt,signal)=>{
+    if(asked>=max)return null
+    asked++
+    try{return await analyze(prompt,signal,usage,maxUsd,kind)}catch(error){if(error instanceof SpendRefused)asked=max;throw error}
+  }
 }
 
 export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; market?:Partial<SearchMarket>; skip?: string[] }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {

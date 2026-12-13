@@ -2,7 +2,7 @@ import { runClaudeWebSearch, ClaudeSearchError, CLAUDE_SEARCH_MODEL, CLAUDE_COMP
 import { skipKinds } from '../search/skip-kinds.ts'
 import type { LiveProgress } from './live-progress.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
-import { hermesSearchEnabled, runHermesDiscovery } from '../search/hermes-search.ts'
+import { hermesSearchEnabled, runHermesDiscovery, sitePageModel } from '../search/hermes-search.ts'
 import { saveSearchBuyers } from './typed-offer.ts'
 import { searchCapByUser } from './search-cap.ts'
 import { applyCarriedExclusions } from './carry-exclusions.ts'
@@ -1726,10 +1726,12 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // HERMES-SEARCH: Alternative discovery path using hermes-search + Claude analysis
   // Each completion retains the scan and account spending gates.
   let verificationStarted:number|null=null, verificationFinished:number|null=null
+  // What one search may spend on its model requests: the search itself, and the site reader's questions after it (sitePageModel below).
+  const hermesMaxUsd = hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8)
   const hermesRun = async (): Promise<DiscoveryRun> => {
     const result = await runHermesDiscovery(
       { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, market, skip: sellerSkipKinds(db, job.user_id) },
-      { apiKey: key, signal: undefined, jobId: job.id, onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead), onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8) }
+      { apiKey: key, signal: undefined, jobId: job.id, onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead), onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesMaxUsd }
     )
     if (result.stop === 'error') {
       const message = result.failure?.message ?? 'buyer_discovery_failed'
@@ -1891,6 +1893,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         textSites: siteHints,
         companyFirstContacts: true,
         signal,
+        // A team page the title patterns read nobody from is read by the search's own model, within what the search left of its ceiling.
+        ...(hermesSearchEnabled() && !usedEngine ? { pageModel: sitePageModel(Math.max(0, hermesMaxUsd - run.usd)) } : {}),
         ...(onApolloEvidence ? { onContactReadComplete: (id: string) => completedCrawlIds.push(id) } : {}),
         ...(findSite ? {
           findSites: async (company, where, id) => {

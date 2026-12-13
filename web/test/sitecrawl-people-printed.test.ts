@@ -72,14 +72,14 @@ test('what the model is sent is what its answer is checked against: the shown pa
   const prompt = peoplePagePrompt(text, 'Yard foreman; Bosun')
   assert.ok(prompt.includes('Yard foreman; Bosun') && prompt.includes('Mara Quill'))
   assert.doesNotMatch(peoplePagePrompt(text), /wants to reach/, 'a search with no roles names none')
-  assert.doesNotMatch(peoplePagePrompt('TEXT').replace(/TEXT.*$/s, ''), /founder|owner|ceo|director|manager|dentist|doctor|clinic/i, 'the instructions name no title and no trade')
+  assert.doesNotMatch(peoplePagePrompt('TEXT').replace(/TEXT[\s\S]*$/, ''), /founder|owner|ceo|director|manager|dentist|doctor|clinic/i, 'the instructions name no title and no trade')
 })
 test('the people paths lead the list, the linked spelling once; the links offered to the model are the site\'s own plain pages', () => {
   const home = new URL('https://keelrope.example/')
   const html = '<a href="/staff/">Staff</a><a href="/careers">Jobs</a><a href="/about">About <b>us</b></a><a href="/about">again</a><a href="https://keelrope.example/yard?tab=2">Yard</a><a href="http://keelrope.example/old">Old</a><a href="https://other.example/team">Other</a><a href="/files/price-list.pdf">Prices</a><a href="/sign-in">Sign in</a><a href="/empty"> </a><a href="/">Home</a>'
   assert.deepEqual(contactPaths(html, home).slice(0, 8), ['/about', '/staff/', '/team', '/our-team', '/leadership', '/contact', '/people', '/contact-us'])
   assert.deepEqual(contactPaths('', home).slice(0, 7), PEOPLE_FIRST, 'with nothing linked, the seven are tried in order')
-  assert.ok(contactPaths(html, home).length <= 20)
+  assert.ok(contactPaths(html + PEOPLE_FIRST.map(p => `<a href="/about${p}">x</a><a href="/company${p}">x</a>`).join(''), home).length === 16, 'two more paths than can be pages beside home, however many are linked')
   assert.deepEqual(homeLinks(html, home), [{ text: 'Staff', path: '/staff/' }, { text: 'Jobs', path: '/careers' }, { text: 'About us', path: '/about' }])
   const links = homeLinks(html, home)
   assert.deepEqual(pickedPeopleLinks({ links: [3, 3, 1, 2, 4, -1, 1.5, '2'] }, links), ['/about', '/staff/', '/careers'], 'existing links only, each once, three at most')
