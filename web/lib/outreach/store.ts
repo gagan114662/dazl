@@ -131,6 +131,7 @@ export function migrateOutreach(db: Database.Database): void {
     BEGIN SELECT RAISE(ABORT, 'words_rev not bumped'); END;`)
   addCol('outreach_messages', 'offer_hash', 'TEXT') // hash of the offer inputs the draft's words were created under
   addCol('outreach_settings', 'booking_url', 'TEXT')
+  addCol('outreach_messages', 'smtp_message_id', 'TEXT') // #2122: the Message-ID of a send that went out over the tenant's own SMTP mailbox; NULL for Gmail sends (gmail_id) and unsent rows
   // Idempotent upgrades for usage tables created before these columns existed.
   // Column presence is checked against the live schema; a genuinely failing
   // ALTER throws here at startup instead of being hidden by a broad catch.

@@ -24,7 +24,9 @@ export function migrateSmtpMailboxes(db: Database.Database): void {
   }
 }
 
-const context = (workspaceId: string, id: string) => `smtp-mailbox:${workspaceId}:${id}`
+// The encryption context binds a stored app password to its workspace and connection: it never decrypts under another.
+export const smtpCredentialContext = (workspaceId: string, id: string) => `smtp-mailbox:${workspaceId}:${id}`
+const context = smtpCredentialContext
 
 export async function saveSmtpMailbox(db: Db, workspaceId: string, mailbox: Mailbox, master?: Buffer): Promise<string> {
   const id = randomUUID()

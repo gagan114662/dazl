@@ -25,7 +25,7 @@ export async function smtpEndpoint(rawHost: string, port: number, lookup: Lookup
 }
 
 type SmtpMailbox = { host: string; port: number; username: string; password: string }
-type SmtpOptions = Awaited<ReturnType<typeof smtpEndpoint>> & {
+export type SmtpOptions = Awaited<ReturnType<typeof smtpEndpoint>> & {
   auth: { user: string; pass: string }
   connectionTimeout: number
   greetingTimeout: number
@@ -61,8 +61,32 @@ export async function verifySmtpMailbox(input: SmtpMailbox, deps: {
   throw new Error('Could not verify the SMTP mailbox')
 }
 
-type SmtpMessage = { envelope: { from: string; to: string }; raw: Buffer }
-type SendingTransport = {
+// Why a send was not confirmed. 'unreachable': the saved host no longer resolves to public addresses, so no connection
+// was opened. 'sign_in': the relay refused the saved sign-in, nothing left. 'not_sent': the relay refused the sender or
+// the recipient before taking the message, nothing left. 'unknown': the message may have been accepted (the connection
+// failed during or after the transfer); it must not be resent blindly.
+export type SmtpOutcome = 'unreachable' | 'sign_in' | 'not_sent' | 'unknown'
+export class SmtpDeliveryError extends Error {
+  readonly outcome: SmtpOutcome
+  constructor(outcome: SmtpOutcome) {
+    super(outcome === 'unknown' ? 'SMTP delivery could not be confirmed' : outcome === 'sign_in' ? 'The SMTP relay refused the sign-in'
+      : outcome === 'unreachable' ? 'The SMTP host could not be reached' : 'The SMTP relay refused the message before it was sent')
+    this.outcome = outcome
+  }
+}
+
+// Nodemailer names the kind of failure (error.code). Only a refusal that provably came before the message was handed over
+// is known not sent: the sign-in (EAUTH) or the envelope (EENVELOPE, sender or recipient refused) was refused. A socket
+// error, timeout or closed connection can happen during or after the transfer, so it, and any unrecognised error, is 'unknown'.
+function smtpOutcome(error: unknown): SmtpOutcome {
+  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+  if (code === 'EAUTH') return 'sign_in'
+  if (code === 'EENVELOPE') return 'not_sent'
+  return 'unknown'
+}
+
+export type SmtpMessage = { envelope: { from: string; to: string }; raw: Buffer }
+export type SendingTransport = {
   sendMail(message: SmtpMessage): Promise<{ accepted: string[]; messageId: string }>
   close(): void
 }
@@ -72,18 +96,27 @@ export async function sendSmtpMessage(input: SmtpMailbox, message: SmtpMessage, 
   connect?: (options: SmtpOptions) => SendingTransport
   assertAuthorized: () => void
 }): Promise<{ id: string }> {
-  const options = await smtpOptions(input, deps.lookup)
+  let options: SmtpOptions
+  try {
+    options = await smtpOptions(input, deps.lookup)
+  } catch {
+    // The saved host no longer resolves to public addresses: no connection was opened.
+    throw new SmtpDeliveryError('unreachable')
+  }
   deps.assertAuthorized()
   let transport: SendingTransport | undefined
+  let outcome: SmtpOutcome = 'unknown'
   try {
     transport = (deps.connect ?? (configuration => nodemailer.createTransport(configuration)))(options)
     const result = await transport.sendMail(message)
     if (result.accepted.length === 1 && result.accepted[0].toLowerCase() === message.envelope.to.toLowerCase()
       && result.messageId.trim()) return { id: result.messageId }
-  } catch {
-    // The relay may have accepted the message before the connection failed.
+  } catch (error) {
+    // The relay may have accepted the message before the connection failed. The error itself is never surfaced:
+    // server replies can echo authentication data.
+    outcome = smtpOutcome(error)
   } finally {
     transport?.close()
   }
-  throw new Error('SMTP delivery could not be confirmed')
+  throw new SmtpDeliveryError(outcome)
 }

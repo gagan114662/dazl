@@ -70,6 +70,7 @@ export const RAW_SQLITE_MODULES: Record<string, number> = {
   'lib/outreach/launch-policy.ts': 0,
   'lib/outreach/ledger.ts': 0,
   'lib/outreach/lifecycle.ts': 0,
+  'lib/outreach/mailbox.ts': 0,
   'lib/outreach/onboarding-policy.ts': 0,
   'lib/outreach/play-memory.ts': 0,
   'lib/outreach/provenance.ts': 0,
