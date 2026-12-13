@@ -32,7 +32,11 @@ export default function LeadsTable({ leads, icpWho, drafted, approved, openId, o
   const quiet = 'text-xs text-[var(--ink-3)]'
   return (
     <div className="overflow-x-auto">
-      <table data-testid="leads-table" className="lead-rows w-full text-sm">
+      {/* Fixed column widths: the long cells (signal, email) shorten with an ellipsis and the status is never pushed off the edge. */}
+      <table data-testid="leads-table" className="lead-rows w-full text-sm table-fixed">
+        <colgroup>
+          <col className="w-[20%]" /><col className="w-[20%]" /><col className="max-sm:hidden" /><col className="w-12 max-sm:hidden" /><col className="w-[17%] max-sm:hidden" /><col className="w-40 max-sm:hidden" />
+        </colgroup>
         <thead>
           <tr className="text-left text-xs text-[var(--ink-3)] border-b border-[var(--line)]">
             <th className="px-3 font-medium">Company</th>
@@ -50,16 +54,16 @@ export default function LeadsTable({ leads, icpWho, drafted, approved, openId, o
             const open = openId === l.id
             return (
               <tr key={l.id} data-testid="leads-row" data-lead-id={l.id} aria-selected={open} onClick={() => onOpen?.(l.id)} className={open ? 'is-open' : undefined}>
-                <td className="px-3 font-medium max-w-64 truncate"><button type="button" data-testid="open-lead" className="lead-open" onClick={e => { e.stopPropagation(); onOpen?.(l.id) }}>{c.company}</button></td>
-                <td className="px-3 max-w-56 truncate">
+                <td className="px-3 font-medium truncate"><button type="button" data-testid="open-lead" className="lead-open" onClick={e => { e.stopPropagation(); onOpen?.(l.id) }}>{c.company}</button></td>
+                <td className="px-3 truncate">
                   {person
                     ? <>{person.name}{person.title ? <span className={quiet}>{' · '}{person.title}</span> : null}</>
                     : discoverRequestReply(l) ? <span className="text-[var(--ink-2)]" data-testid="request-reply-cell">Asked publicly · reply on the post</span>
                     : <span className="text-[var(--ink-3)]">No buyer named yet</span>}
                 </td>
-                <td className="px-3 max-w-72 truncate max-sm:hidden">{l.signal}{c.date ? <span className={quiet}>{' · '}{c.date}</span> : null}</td>
+                <td className="px-3 truncate max-sm:hidden">{l.signal}{c.date ? <span className={quiet}>{' · '}{c.date}</span> : null}</td>
                 <td className="px-3 max-sm:hidden">{l.fit ?? '—'}</td>
-                <td className="px-3 max-w-48 truncate max-sm:hidden">{c.contactStatus ? <span className={quiet} data-testid="contact-status" title={c.contactStatus.text}>{c.contactStatus.text}</span> : <span className="text-[var(--ink-3)]">—</span>}</td>
+                <td className="px-3 truncate max-sm:hidden">{c.contactStatus ? <span className={quiet} data-testid="contact-status" title={c.contactStatus.text}>{c.contactStatus.text}</span> : <span className="text-[var(--ink-3)]">—</span>}</td>
                 {/* the row's one pill: ready to contact (or why not yet); a decision already made is plain grey words */}
                 <td className="px-3 whitespace-nowrap max-sm:hidden">
                   {l.quarantined_at ? <span className={quiet}>Rejected</span>
