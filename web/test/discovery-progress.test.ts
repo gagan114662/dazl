@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import * as runner from '../lib/scan/runner.ts'
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- private module internals reached by name in a test
-type Internal = (...args: any[]) => any
+// Module functions reached by name in a test: called with fixture rows, and what they return is not read.
+type Internal = (...args: unknown[]) => unknown
 const seed=()=>{
  const db=new Database(':memory:');migrateAllSqlite(db)
  db.prepare("INSERT INTO scan_jobs(id,user_id,business_name,industry,location,status,attempts,query) VALUES('job-a','owner-a','Buyer search','offices','Oakville','running',1,'offices Oakville')").run()

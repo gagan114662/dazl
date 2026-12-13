@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type {CheckedLead} from '../lib/discover/check.ts'
 import {isShown} from '../lib/discover/check.ts'
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- private module internals reached by name in a test
-type Internal = (...args: any[]) => any
+// The runner's progress writer, called with a fixture job that carries only the fields it reads (not a full Job row).
+type ShowLead = { streamDiscoveryLeadProgress: (db: unknown, job: object, lead: object) => void }
 const mod=await import('../lib/search/request-posts.ts').catch(()=>null)
 const today=new Date('2026-12-11T12:00:00Z')
 const board='https://board.example/jobs/housekeepers/oakville'
@@ -100,8 +100,8 @@ test('a board that fails or a model answer that is unreadable costs that page on
 test('a saved request keeps how to reply beside the lead, and the lead row reads it back; other leads have none',async()=>{
  const Database=(await import('better-sqlite3')).default
  const {migrateAllSqlite}=await import('../lib/db/sqlite-migrations.ts')
- const runner=await import('../lib/scan/runner.ts') as unknown as Record<string, Internal>
- const {discoverRequestReply}=await import('../lib/discover/card.ts') as unknown as Record<string, Internal>
+ const runner=await import('../lib/scan/runner.ts') as unknown as ShowLead
+ const {discoverRequestReply}=await import('../lib/discover/card.ts')
  assert.equal(typeof discoverRequestReply,'function')
  const db=new Database(':memory:');migrateAllSqlite(db)
  db.prepare("INSERT INTO scan_jobs(id,user_id,business_name,industry,location,status,attempts,query) VALUES('job-a','owner-a','Buyer search','homes','Oakville','running',1,'house cleaner Oakville')").run()
@@ -110,10 +110,10 @@ test('a saved request keeps how to reply beside the lead, and the lead row reads
  runner.streamDiscoveryLeadProgress(db,job,lead);runner.streamDiscoveryLeadProgress(db,job,lead)
  const row=db.prepare('SELECT id,company,signal,source_url,event_date,source_kind FROM leads').get() as Record<string,string>
  assert.equal(row.signal,irene.quote);assert.equal(row.source_url,board);assert.equal(row.event_date,'2026-12-08');assert.equal(row.source_kind,'discover')
- const rows=db.prepare("SELECT connector,kind,value,label,source_url FROM lead_enrichments WHERE lead_id=? ORDER BY kind").all(row.id) as Array<Record<string,string>>
+ const rows=db.prepare("SELECT connector,kind,value,label,source_url FROM lead_enrichments WHERE lead_id=? ORDER BY kind").all(row.id) as Array<{connector:string;kind:string;value:string;label:string|null;source_url:string|null}>
  assert.deepEqual(rows.map(r=>r.kind),['contact_research','request_reply'],'no person, email or LinkedIn is claimed; saved once')
  assert.match(rows[0].value,/public request/i);assert.match(rows[1].value,/905-555-0142/)
- assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,enrichments:rows}).text,rows[1].value)
+ assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,enrichments:rows})!.text,rows[1].value)
  assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,enrichments:rows.slice(0,1)}),null)
  assert.equal(discoverRequestReply({source_kind:'csv',source_url:board,enrichments:rows}),null)
  assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,quarantined_at:5,enrichments:rows}),null)
@@ -142,14 +142,14 @@ test('a post known only from a search snippet needs a recent printed date; witho
  assert.equal(mod!.acceptRequestPosts(snippet('Cleaner?\n'+q),{posts:[post]},today).length,1,'a page that was read lists what is open now')
 })
 test('pages where people ask are read before pages where sellers advertise, and a long board is read to its end',async()=>{
- const read:string[]=[];let asks=0
+ const read:string[]=[]
  const sellers=Array.from({length:12},(_,i)=>({url:`https://maids${i}.example/`,title:'Best house cleaning services',search_snippet:'We offer professional cleaning. Free estimates.',text:null,page_age:null}))
  const tail='Looking for a weekly cleaner for our Oakville townhouse near Kerr Street, starting in January.'
  const long='Board\n'+Array.from({length:700},(_,i)=>'Listing '+i+' is closed and archived for reference only.').join('\n')+'\n'+tail
  const leads=await mod!.findRequestPosts({offer:'House cleaning',brief:'house cleaner Oakville',location:'Oakville',queries:['q']},{
   today,search:async()=>[...sellers,{url:board,title:'Housekeeping jobs',search_snippet:'Families looking for a housekeeper',text:null,page_age:null},{url:'https://long.example/wanted',title:'Wanted: cleaner needed',search_snippet:'Looking for a cleaner',text:null,page_age:null}],
   read:async u=>{read.push(u);return u===board?page:u==='https://long.example/wanted'?{url:u,title:'Wanted',page_age:null,text:long}:null},
-  ask:async prompt=>{asks++;return prompt.includes(tail)?{posts:[{poster:null,quote:tail,post_url:null,date_printed:null,role:'person_requesting',reply_contact:null}]}:prompt.includes(family.quote)?{posts:[family]}:{posts:[]}},publish:()=>{},
+  ask:async prompt=>{return prompt.includes(tail)?{posts:[{poster:null,quote:tail,post_url:null,date_printed:null,role:'person_requesting',reply_contact:null}]}:prompt.includes(family.quote)?{posts:[family]}:{posts:[]}},publish:()=>{},
  })
  assert.ok(read.includes(board)&&read.includes('https://long.example/wanted'),'the two request pages are within the pages read')
  assert.ok(read.length<=mod!.MAX_REQUEST_PAGES)
@@ -216,13 +216,13 @@ test('a request for an occasion that has already passed is dropped; one still ah
  assert.equal(mod!.acceptRequestPosts(p,{posts:[post(q2,'January 5')]},today).length,1,'a day the page does not print decides nothing')
 })
 test('the card always says when the request was posted, or plainly that the post shows no date',async()=>{
- const {discoverRequestReply}=await import('../lib/discover/card.ts') as unknown as Record<string, Internal>
+ const {discoverRequestReply}=await import('../lib/discover/card.ts')
  const rows=[{connector:'discover',kind:'request_reply',value:'Reply through the post on board.example.',source_url:board}]
- assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,event_date:'2026-12-03',enrichments:rows}).posted,'Posted 2026-12-03')
- assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,event_date:null,enrichments:rows}).posted,'Posting date not shown on the post')
+ assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,event_date:'2026-12-03',enrichments:rows})!.posted,'Posted 2026-12-03')
+ assert.equal(discoverRequestReply({source_kind:'discover',source_url:board,event_date:null,enrichments:rows})!.posted,'Posting date not shown on the post')
 })
 test('a request card leads with the person\'s own words, sorts ahead of companies with no contact, and never says an email is missing',async()=>{
- const card=await import('../lib/discover/card.ts') as unknown as Record<string, Internal>
+ const card=await import('../lib/discover/card.ts')
  const lead=mod!.requestLead(mod!.acceptRequestPosts(page,{posts:[family]},today)[0])
  assert.match(lead.why,/“We are a family of four looking for someone to clean our house every two weeks\.”/)
  const rows=[{connector:'discover',kind:'request_reply',value:lead.request_reply,source_url:board}]
@@ -230,7 +230,9 @@ test('a request card leads with the person\'s own words, sorts ahead of companie
  const request={source_kind:'discover',source_url:board,name:'',company_domain:null,confidence:70,event_date:new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10),fit:3,intent:3,why:lead.why,signal:lead.signal,enrichments:rows}
  const company={...request,enrichments:[]}
  assert.ok(card.discoverHeatRank(request)<card.discoverHeatRank(company),'an explicit request comes before a company nobody can be reached at')
- assert.match(card.discoverApprove(request).reason,/reply on the post/i);assert.doesNotMatch(card.discoverApprove(request).reason,/email/i)
+ const approve=card.discoverApprove(request)
+ assert.ok(!approve.ok,'the request card says why it is held')
+ assert.match(approve.reason,/reply on the post/i);assert.doesNotMatch(approve.reason,/email/i)
 })
 // One request is often listed on several boards (a town's tender on its own portal and on two tender aggregators).
 test('the same request listed on several boards is one lead; a different request by the same organisation is another',()=>{

@@ -40,8 +40,8 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { readScanStatus } from '../lib/scan/status-read-service.ts'
 import * as runner from '../lib/scan/runner.ts'
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- private module internals reached by name in a test
-type Internal = (...args: any[]) => any
+// Module functions reached by name in a test: called with fixture rows, and what they return is not read.
+type Internal = (...args: unknown[]) => unknown
 const JOB = 'a'.repeat(24)
 const seed = () => {
   const db = new Database(':memory:'); migrateAllSqlite(db)

@@ -71,9 +71,6 @@ await ctx.route('**/*', async route => {
 })
 const page = await ctx.newPage()
 const shot = async name => { if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`) }) }
-const cards = () => page.getByTestId('lead-card')
-const card = name => cards().filter({ hasText: name })
-const tab = t => page.getByTestId(`tab-${t}`)
 try {
  await page.goto(`${base}/app/leads?job_id=${JOB}&passive=1`,{waitUntil:'networkidle'})
  const failure=page.getByTestId('scan-failure');await failure.waitFor({timeout:3000})

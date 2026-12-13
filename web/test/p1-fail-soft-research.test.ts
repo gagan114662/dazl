@@ -58,7 +58,6 @@ test('a search with no company breaking carries no such note',async()=>{
   const legacy=docs.find(d=>b.prompt.includes('"company":"'+d.title+'"'))??docs[0]
   const buyer=agent?JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]):{company:legacy.title,evidence_url:legacy.url};const domain=new URL(buyer.evidence_url).hostname
   active++;peak=Math.max(peak,active);await new Promise(r=>setTimeout(r,5));active--
-  if(false)throw new TypeError('fetch failed')
   const official=docs.find(d=>d.url===buyer.evidence_url)!.title
   const record={canonical_company:official,domain,person:'Dana Ruiz',title:'Office Manager',person_source_url:buyer.evidence_url,email:'dana.ruiz@'+domain,email_source_url:buyer.evidence_url,evidence_url:buyer.evidence_url,evidence_quote:official+' operates an Oakville office for forty staff.',signal:official+' operates an Oakville office for forty staff.',why:'Workplace breakfast supplies for its forty staff.',competitive_relation:'end_buyer',status:'complete'}
   return Response.json({text:JSON.stringify(agent?{action:'finish',record}:record)})
@@ -111,7 +110,6 @@ test('buyers planned as private people whose public requests turn up nothing are
   const legacy=docs.find(d=>b.prompt.includes('"company":"'+d.title+'"'))??docs[0]
   const buyer=agent?JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]):{company:legacy.title,evidence_url:legacy.url};const domain=new URL(buyer.evidence_url).hostname
   active++;peak=Math.max(peak,active);await new Promise(r=>setTimeout(r,5));active--
-  if(false)throw new TypeError('fetch failed')
   const official=docs.find(d=>d.url===buyer.evidence_url)!.title
   const record={canonical_company:official,domain,person:'Dana Ruiz',title:'Office Manager',person_source_url:buyer.evidence_url,email:'dana.ruiz@'+domain,email_source_url:buyer.evidence_url,evidence_url:buyer.evidence_url,evidence_quote:official+' operates an Oakville office for forty staff.',signal:official+' operates an Oakville office for forty staff.',why:'Workplace breakfast supplies for its forty staff.',competitive_relation:'end_buyer',status:'complete'}
   return Response.json({text:JSON.stringify(agent?{action:'finish',record}:record)})

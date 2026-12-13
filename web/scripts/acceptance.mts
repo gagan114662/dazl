@@ -25,7 +25,6 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-/* eslint-disable @typescript-eslint/no-explicit-any -- untyped JSON read back from the live site's API, always through optional chaining */
 
 export type Case = { n: number; seller: string; place: string; random?: boolean }
 export const SPEC_CASES: Case[] = [
@@ -124,11 +123,21 @@ export function table(rows: { c: Case; s: Score | null; note?: string }[]): stri
 
 // ---------- the run (network) ----------
 type Account = { cookie: string; label: string }
+// What the live site's API answers, as far as this script reads it. Every field is optional and read through optional chaining:
+// the body is whatever the server sent, so a field may be missing or carry another type.
+type ScanStarted = { job_id?: string; error?: unknown }
+type Enrichment = { state?: unknown; started_at?: unknown; finished_at?: unknown }
+type ScanStatus = { status?: unknown; created_at?: unknown; last_progress_at?: unknown; stop_refusal_reason?: string | null; cost?: { actual?: unknown } | null; enrichment?: Enrichment | null }
+type LeadsPage = Lead[] | { leads?: Lead[] }
+type Profile = { skip_kinds?: unknown }
+type Health = { commit?: unknown }
+type GradeRow = { id?: unknown; competitor?: unknown; title_fits?: unknown }
+type Grades = { rows?: GradeRow[] }
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
-async function api(base: string, a: Account, path: string, body?: unknown): Promise<{ status: number; json: any }> {
+async function api<T>(base: string, a: Account, path: string, body?: unknown): Promise<{ status: number; json: T | null }> {
   const res = await fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers: { Cookie: a.cookie, Origin: base, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(90_000) })
-  let json: any = null; try { json = await res.json() } catch { /* not JSON */ }
+  let json: T | null = null; try { json = await res.json() as T } catch { /* not JSON */ }
   return { status: res.status, json }
 }
 async function linkWorks(url: string): Promise<boolean> {
@@ -147,18 +156,18 @@ async function pool<T, R>(items: T[], size: number, work: (x: T) => Promise<R>):
   await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => { while (next < items.length) { const i = next++; out[i] = await work(items[i]) } }))
   return out
 }
-function grade(cmd: string, prompt: string): Promise<any | null> {
-  return new Promise(done => {
+function grade(cmd: string, prompt: string): Promise<Grades | null> {
+  return new Promise<Grades | null>(done => {
     const p = spawn('/bin/sh', ['-c', cmd], { stdio: ['pipe', 'pipe', 'ignore'] }); let out = ''
     const timer = setTimeout(() => { p.kill('SIGKILL'); done(null) }, 10 * 60_000)
     p.stdout.on('data', d => { out += d }); p.on('error', () => { clearTimeout(timer); done(null) })
-    p.on('close', () => { clearTimeout(timer); const m = /\{[\s\S]*\}/.exec(out); try { done(m ? JSON.parse(m[0]) : null) } catch { done(null) } })
+    p.on('close', () => { clearTimeout(timer); const m = /\{[\s\S]*\}/.exec(out); try { done(m ? JSON.parse(m[0]) as Grades : null) } catch { done(null) } })
     p.stdin.end(prompt)
   })
 }
-const usdOf = (status: any): number | null => {
+const usdOf = (status: ScanStatus | null): number | null => {
   const a = status?.cost?.actual; if (!a || typeof a !== 'object') return null
-  for (const k of ['final_usd', 'total_usd', 'usd', 'total']) { const v = (a as any)[k]; if (typeof v === 'number') return v; if (v && typeof v === 'object' && typeof v.usd === 'number') return v.usd }
+  for (const k of ['final_usd', 'total_usd', 'usd', 'total']) { const v = (a as Record<string, unknown>)[k]; if (typeof v === 'number') return v; if (v && typeof v === 'object') { const usd = (v as { usd?: unknown }).usd; if (typeof usd === 'number') return usd } }
   return null
 }
 
@@ -166,34 +175,35 @@ async function runCase(base: string, a: Account, c: Case, known: string | undefi
   let job = known
   if (!job) {
     for (let attempt = 0; attempt < 120 && !job; attempt++) {   // up to an hour for the account's previous search to end
-      const r = await api(base, a, '/api/scan', { query: `${c.seller} in ${c.place}`, offer: c.seller, budget: { paid_fallback: false, credit_enrichment: false, judge: false } })
+      const r = await api<ScanStarted>(base, a, '/api/scan', { query: `${c.seller} in ${c.place}`, offer: c.seller, budget: { paid_fallback: false, credit_enrichment: false, judge: false } })
       if (r.json?.job_id) { job = r.json.job_id; break }
       if (r.status === 409 && String(r.json?.error) === 'scan_active') { await sleep(30_000); continue }
       return { c, job: null, s: null, note: `REFUSED ${r.status} ${String(r.json?.error ?? '')}`.trim(), leads: [] as Lead[] }
     }
     if (!job) return { c, job: null, s: null, note: 'REFUSED (account busy)', leads: [] as Lead[] }
   }
-  const started = Date.now(); let status: any = null
+  const started = Date.now(); let status: ScanStatus | null = null
   for (let first = true; ; first = false) {
     if (!(known && first)) await sleep(20_000)   // a search that already ran is read at once; one still running is waited for like any other
-    status = (await api(base, a, '/api/scan/status?job_id=' + job).catch(() => ({ json: null }))).json
-    const active = ['pending', 'queued', 'running', 'enriching'].includes(String(status?.status)), enriching = status?.enrichment && status.enrichment.state !== 'finished' && status.enrichment.state !== 'none' && status.enrichment.started_at
-    if (status && !active && !(enriching && !status.enrichment.finished_at)) break
+    status = (await api<ScanStatus>(base, a, '/api/scan/status?job_id=' + job).catch(() => ({ json: null }))).json
+    const enrichment = status?.enrichment
+    const active = ['pending', 'queued', 'running', 'enriching'].includes(String(status?.status)), enriching = enrichment && enrichment.state !== 'finished' && enrichment.state !== 'none' && enrichment.started_at
+    if (status && !active && !(enriching && !enrichment.finished_at)) break
     if (Date.now() - started > maxMinutes * 60_000) break
   }
-  const got = (await api(base, a, '/api/leads?job_id=' + job)).json, leads: Lead[] = Array.isArray(got) ? got : got?.leads ?? []
-  const end = status?.enrichment?.finished_at ?? status?.last_progress_at ?? null
-  const seconds = typeof end === 'number' && typeof status?.created_at === 'number' ? end - status.created_at : null
+  const got = (await api<LeadsPage>(base, a, '/api/leads?job_id=' + job)).json, leads: Lead[] = Array.isArray(got) ? got : got?.leads ?? []
+  const end = status?.enrichment?.finished_at ?? status?.last_progress_at ?? null, createdAt = status?.created_at
+  const seconds = typeof end === 'number' && typeof createdAt === 'number' ? end - createdAt : null
   const nowS = Math.floor(Date.now() / 1000)
   const dated = leads.filter(l => { const d = reasonDate(l); return d !== null && nowS - d <= BAR.reasonDays * 86400 })
   const urls = [...new Set(dated.map(l => text(l.source_url)).filter(Boolean))]
   const linkOk = new Map<string, boolean>((await pool(urls, 8, async u => [u, await linkWorks(u)] as const)))
-  let graded: { competitors: number | null; titleFits: Set<string> | null } = { competitors: null, titleFits: null }, grades: any = null
+  let graded: { competitors: number | null; titleFits: Set<string> | null } = { competitors: null, titleFits: null }, grades: Grades | null = null
   if (grader && leads.length) {
     const rows = leads.map(l => ({ id: text(l.id), company: text(l.company), person: isNamed(l) ? text(l.name) : null, title: titleOf(l) || null }))
     grades = await grade(grader, `You are grading leads for a seller. SELLER: ${JSON.stringify(c.seller)} in ${JSON.stringify(c.place)}.\nFor each row decide two things.\n"competitor": true only when the company is in the SAME business as the seller (it sells what the seller sells), false when it could buy from the seller.\n"title_fits": true only when a person and a title are given and that title is one that decides or strongly influences buying what the seller sells at that company; false when the title is missing, unrelated or junior.\nReturn ONLY JSON: {"rows":[{"id":"...","competitor":true|false,"title_fits":true|false}]} with one entry per row, same ids.\nROWS: ${JSON.stringify(rows)}`)
     if (grades && Array.isArray(grades.rows) && grades.rows.length >= Math.floor(rows.length * 0.9))
-      graded = { competitors: grades.rows.filter((r: any) => r.competitor === true).length, titleFits: new Set(grades.rows.filter((r: any) => r.title_fits === true).map((r: any) => String(r.id))) }
+      graded = { competitors: grades.rows.filter(r => r.competitor === true).length, titleFits: new Set(grades.rows.filter(r => r.title_fits === true).map(r => String(r.id))) }
   }
   const s = score(leads, { status: String(status?.status ?? 'unknown'), error: status?.stop_refusal_reason ?? null, seconds, usd: usdOf(status), nowS }, linkOk, graded)
   return { c, job, s, note: undefined as string | undefined, leads, grades }
@@ -209,15 +219,15 @@ async function main() {
   // Each test account starts as a new person's would: no saved "do not approach" list left over from another test (one such
   // list, left on an account, told every later search on it to leave those kinds of company out).
   for (const a of accounts) {
-    const r = await api(base, a, '/api/settings/profile', { skip_kinds: '' })
+    const r = await api<Profile>(base, a, '/api/settings/profile', { skip_kinds: '' })
     if (r.status !== 200 || text(r.json?.skip_kinds)) throw new Error(`${a.label}: the saved "do not approach" list could not be cleared (${r.status})`)
   }
-  const health = await (await fetch(base + '/api/health', { signal: AbortSignal.timeout(20_000) })).json().catch(() => null)
+  const health = await (await fetch(base + '/api/health', { signal: AbortSignal.timeout(20_000) })).json().catch(() => null) as Health | null
   const commit = String(health?.commit ?? 'unknown'), day = new Date().toISOString().slice(0, 10)
   const only = new Set((process.env.ACCEPT_ONLY ?? '').split(',').map(s => Number(s.trim())).filter(Boolean))
   const known = new Map((process.env.ACCEPT_JOBS ?? '').split(',').map(s => s.trim().split('=')).filter(p => p.length === 2).map(p => [Number(p[0]), p[1]] as const))
   const cases = [...SPEC_CASES, ...randomCases(Number(process.env.ACCEPT_RANDOM ?? 2))].filter(c => !only.size || only.has(c.n))
-  type Result = { c: Case; job: string | null; s: Score | null; note?: string; leads: Lead[]; grades?: any }
+  type Result = { c: Case; job: string | null; s: Score | null; note?: string; leads: Lead[]; grades?: Grades | null }
   const results: Result[] = [], maxMinutes = Number(process.env.ACCEPT_MAX_MINUTES ?? 60)
   const done = (r: Result) => {
     // The search's id is printed with each result, so a run that was stopped can be taken up again with ACCEPT_JOBS.
@@ -230,7 +240,7 @@ async function main() {
     const job = known.get(c.n)!
     let owner: Account | undefined
     for (const a of accounts) {
-      const st = (await api(base, a, '/api/scan/status?job_id=' + job).catch(() => ({ json: null as any }))).json
+      const st = (await api<ScanStatus>(base, a, '/api/scan/status?job_id=' + job).catch(() => ({ json: null }))).json
       if (st && typeof st.status === 'string') { owner = a; break }
     }
     done(owner ? await runCase(base, owner, c, job, maxMinutes, process.env.ACCEPT_GRADER).catch(failed(c, job)) : { c, job, s: null, note: 'NOT FOUND (no test account owns this search)', leads: [] as Lead[] })

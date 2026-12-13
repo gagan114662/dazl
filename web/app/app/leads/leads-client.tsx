@@ -16,7 +16,7 @@ import LeadFacts from './lead-facts'
 import { plainResearchText } from './plain-research-text'
 import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notice'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
@@ -475,11 +475,12 @@ export default function LeadsClient() {
   const [approving, setApproving] = useState<Record<string, boolean>>({})
   const [approved, setApproved] = useState<Record<string, boolean>>({})
   const approvingRef = useRef<Set<string>>(new Set())
+  // Opening the draft is a full page load on purpose (Outreach reads message_id when it loads), so the address is made absolute.
   // likely: the person pressed "Draft to likely email": the draft is addressed to the worked-out address and waits for their review.
   async function approveLead(leadId: string, likely = false) {
     if (approvingRef.current.has(leadId)) return
     approvingRef.current.add(leadId); setApproving(a => ({ ...a, [leadId]: true }))
-    try { const id = await makeDraft(leadId, likely); if (id) { setApproved(a => ({ ...a, [leadId]: true })); window.location.assign(`/app/outreach?${jobId ? `job_id=${encodeURIComponent(jobId)}&` : ''}message_id=${encodeURIComponent(id)}`) } }
+    try { const id = await makeDraft(leadId, likely); if (id) { setApproved(a => ({ ...a, [leadId]: true })); window.location.assign(new URL(`/app/outreach?${jobId ? `job_id=${encodeURIComponent(jobId)}&` : ''}message_id=${encodeURIComponent(id)}`, window.location.origin).href) } }
     finally { approvingRef.current.delete(leadId); setApproving(a => ({ ...a, [leadId]: false })) }
   }
   async function makeDraft(leadId: string, likely = false): Promise<string | null> {
@@ -554,7 +555,8 @@ export default function LeadsClient() {
     return () => { stop = true; clearInterval(t) }
   }, [jobId, status, statusError])
 
-  const loadLeads = async (signal?: AbortSignal) => {
+  // Memoised on what the request reads, so the refresh effect below re-runs exactly when the scan or the hidden filter changes.
+  const loadLeads = useCallback(async (signal?: AbortSignal) => {
     if (!jobId) return
     const l = await fetch(`/api/leads?job_id=${jobId}${showHidden ? '&all=1' : ''}`, { signal })
     if (l.ok && !signal?.aborted) {
@@ -564,7 +566,7 @@ export default function LeadsClient() {
       setLeads(j.leads); setHeldView({ jobId: j.job_id, items: Array.isArray(j.held) ? j.held : [] }); setHiddenCount(j.hidden_count ?? 0); setWorkEmailPage(j.work_email ?? null)
       setResultView({ jobId, counts: j.company_first_counts ?? null, marked: j.company_first === true || j.company_first_counts != null, discover: j.discover_counts ?? null })
     }
-  }
+  }, [jobId, showHidden])
   useEffect(() => {
     if (!jobId) return
     const controller = new AbortController()
@@ -578,7 +580,7 @@ export default function LeadsClient() {
     void tick()
     const timer = status !== 'done' && status !== 'failed' ? setInterval(tick, 5000) : null
     return () => { controller.abort(); if (timer !== null) clearInterval(timer) }
-  }, [jobId, status, showHidden])
+  }, [jobId, status, loadLeads])
   // Interrupted enrichment lookups (a rate limit or crash left the outcome unknown): nothing retried itself, so a
   // lookup that may have been charged is never re-billed on its own. The owner retries each one explicitly, with
   // the cost and limits stated next to the button (GET /api/enrich/held -> costText).
