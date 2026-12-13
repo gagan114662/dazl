@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { CheckedLead } from '../lib/discover/check.ts'
@@ -162,4 +163,11 @@ test('every research turn of a search opens with the same text, and says how muc
   assert.equal(new Set(opening).size, 1, 'one opening for every turn and every company')
   assert.match(opening[0], /SELLER: \{[^\n]*\}\n$/)
   assert.ok(sent.every(s => s.prompt.slice(s.stable!).startsWith('BUYER: ')))
+})
+
+test('the standing instructions ask for the proof the checker accepts: one copied sentence that names the organisation', () => {
+  const src = readFileSync(new URL('../lib/search/buyer-research-agent.ts', import.meta.url), 'utf8')
+  assert.match(src, /evidence_quote MUST be exactly ONE sentence, copied character for character from a page you actually read, that names this organisation and says what it is or does\./)
+  assert.match(src, /anything else is refused: two or more sentences, an address or phone line, a page title or heading, stitched quotations, ellipses, or your own summary or paraphrase\. signal must be that same sentence, unchanged;/)
+  assert.doesNotMatch(src, /one exact continuous verbatim passage/)
 })

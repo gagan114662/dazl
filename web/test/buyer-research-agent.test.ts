@@ -19,7 +19,7 @@ test('agent follows a discovered team link and repairs invalid evidence before p
    if(turns===1)return {action:'search',queries:['Buyer Offices Oakville office manager email']}
    if(turns===2)return {action:'read',url}
    if(turns===3)return {action:'finish',record:{...record,evidence_quote:'Invented words not on the page'}}
-   assert.match(prompt,/verbatim|literal|quoted/i,'a failed proof check must feed back to the agent')
+   assert.match(prompt,/copied (?:exactly|character for character)|word for word/i,'a failed proof check must feed back to the agent')
    return {action:'finish',record}
   },publish:lead=>{emitted.push(lead)}
  })
