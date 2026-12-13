@@ -162,3 +162,30 @@ Definition of done: `docs/SPEC.md`. Nothing else counts. Update this file at eve
 - Owner link 16:00 (Anthropic, "Building always-on agents"): inbox with one worker, timers, memory files, permissions,
   outbox. Applied: the setting above; lane core keeps each company's research state behind one work-list interface so a
   durable version can resume after a restart. Later: durable work list + resume; outbox pacing for product emails.
+
+## 2026-12-13 16:25 UTC: US$25 (not US$10), cheaper research lane, AWS box resize by Quest
+- Quest 16:10: the normal-account budget is US$25 a search, in the current build; also make research cheaper where it does
+  not cut quality (cache repeat lookups, skip companies already ruled out, cheaper model only for simple steps).
+- Build = linear-pass: merge of lane-budget (b1b6bae0: a search that reaches its own budget, the per-search cap, the
+  request's own limit or the account's day/month AI limit ends done with its companies; only those four refusals) + the
+  US$25 change: a self-paid search is set aside the whole of its per-search cap and may spend 80% of it, so ONE setting
+  decides it: DAZL_SCAN_CAP_CAD=46.875 (US$31.25 -> US$25). Code ceiling CAD 187.50 / US$125 (HARD_CAP_CAD), stored bound
+  125 widened in place from 3.3334 or 12.5, pg migration 0084. Trial: unchanged (reserve ceiling 1.5; prod reserve 0.75
+  -> US$0.60). Candidate env: live env + DAZL_SCAN_CAP_CAD=46.875 + DAZL_OWNER_DAY_MAX_USD=100 +
+  DAZL_OWNER_MONTH_MAX_USD=1000 (both are the code ceilings: at US$25 that is 4 searches a day, 40 a month per account).
+- Rehearse the stored-bound widening on a copy of the newest backup ON the AWS box before the candidate starts (the
+  candidate's first start edits the live database's table definition).
+- Where the money goes (three live searches today, claude-sonnet-4-6): research turns 86-92% (about 9 turns a company;
+  input tokens re-sent every turn are four fifths of the cost), classifying result batches 8-13%. By outcome in one
+  search: verified email 3.5 turns a company; LinkedIn only 8; no named person 9 (48 companies); evidence not verified 9.5
+  (41); ruled-out companies 82 turns in total. Lane cost `sa-0-c5004c0e` (worktree dazl-lane-cost, from b1b6bae0):
+  cache the growing turn text (several cache breakpoints, field `cache_breakpoints` in the gateway), share lookups across
+  a search, stop a fruitless hunt only if nothing is lost, cheaper model for simple steps only where decisions match.
+  Lane core was told to price the top model in the ledger and to build append-only turns with the same field.
+- AWS: Ziggy has NO AWS access (no keys, CLI, instance role or console login). Box i-01f66c9c119a2114f, us-east-2c,
+  account 048715026912, address 3.137.125.161 (kept across a stop/start on 12-10, so treated as fixed). Quest is resizing
+  it t4g.small -> t4g.medium in the console (credits confirmed by Quest). Box went down ~16:20 UTC. Baseline and every
+  AWS step are PAUSED until Quest says resume. After it is back: check instance type, public health x3, the two links
+  from AWS to OVH (model gateway 127.0.0.1:48911, search bridge), services (dazl-prod@3181 enabled; @3180 the rollback is
+  disabled and will not start by itself), then prepare the candidate.
+- An old background ssh (`matrix-94bc2f43` worker) ended with the stop; it was not running a search.

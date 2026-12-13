@@ -30,13 +30,16 @@ async function spentBy(w: World, settings: Record<string, string>, account = 'ac
     })
   } finally { globalThis.fetch = real }
 }
-// What the search may spend of what is set aside for it, as lib/scan/runner.ts runDiscoverLane works it out (the owner's US$10 at most).
-const budgetOf = (reserveUsd: number) => Math.round(Math.min(10, reserveUsd * 0.8) * 1e6) / 1e6
+// What the search may spend of what is set aside for it, as lib/scan/runner.ts runDiscoverLane works it out: 80% of it (US$100 at the very most).
+const budgetOf = (reserveUsd: number) => Math.round(Math.min(100, reserveUsd * 0.8) * 1e6) / 1e6
 
-test('what is set aside and what may be spent: 12.5 / 10 for a search the account pays for, 1.5 / 1.2 at most for a free trial, as before', () => {
+test('what is set aside and what may be spent: the whole per-search cap and 80% of it for a search the account pays for (31.25 / 25, 12.5 / 10), 1.5 / 1.2 at most for a free trial, as before', () => {
   const user = { funded_by: 'user' }, trial = { funded_by: 'trial' }
-  // a search the account pays for itself, with the per-search ledger at its ceiling
+  // a search the account pays for itself is set aside whatever its per-search cap is set to: US$31.25 gives the owner's US$25, US$12.50 gives US$10
+  assert.equal(searchReserveUsd(user, 31.25, false, true), 31.25); assert.equal(budgetOf(31.25), 25)
   assert.equal(searchReserveUsd(user, 12.5, false, true), 12.5); assert.equal(budgetOf(12.5), 10)
+  // and never more than the ledger's own ceiling
+  assert.equal(searchReserveUsd(user, 500, false, true), 125); assert.equal(budgetOf(125), 100)
   // with less room it is set aside the room it has: the ledger at its default (US$3.33), a request that set its own limit of US$2
   assert.equal(searchReserveUsd(user, 3.3333, false, true), 3.33); assert.equal(searchReserveUsd(user, 2, false, true), 2)
   // a free trial: US$1.50 at most, whatever its reserve is set to; with a smaller reserve, that reserve. The numbers it had before.
@@ -54,7 +57,7 @@ test('what is set aside and what may be spent: 12.5 / 10 for a search the accoun
 // The search ended because the next question no longer fitted: it had spent no more than its budget, and less than one question short of it.
 const endedAt = (settled: number, budget: number) => { assert.ok(settled <= budget + 1e-9, `spent ${settled}, over its budget of ${budget}`); assert.ok(settled > budget - WORST_CASE_USD - TURN_USD, `spent ${settled}, well short of its budget of ${budget}`) }
 
-test('an ordinary account, with the per-search ledger at its ceiling: the search is given US$10 (12.5 * 0.8)', async () => {
+test('an ordinary account, with the per-search ledger set to US$12.50: the search is given US$10 (12.5 * 0.8)', async () => {
   // DAZL_SCAN_CAP_CAD 18.75 is US$12.50 a search on the ledger. The account's day limit is set above one search, so it is not what stops this one.
   const r = await spentBy(research(110), { DAZL_SCAN_CAP_CAD: '18.75', DAZL_OWNER_DAY_MAX_USD: '50' })
   assert.equal(r.result, 'done')
@@ -63,6 +66,16 @@ test('an ordinary account, with the per-search ledger at its ceiling: the search
   assert.deepEqual(r.report.stop, { code: 'budget_stopped', spend_refusal_reason: 'scan_spend_cap' })
   assert.equal(r.report.discover?.budget, 'full')
   assert.ok(r.row.spent <= 12.5 && r.row.refusals === 0, 'inside the ledger\'s ceiling, which refused nothing')
+})
+
+test('an ordinary account, with the per-search ledger set to US$31.25 (CAD 46.875): the search is given the owner\'s US$25', async () => {
+  // The account's day limit is set above one search, so it is not what stops this one.
+  const r = await spentBy(research(290), { DAZL_SCAN_CAP_CAD: '46.875', DAZL_OWNER_DAY_MAX_USD: '100' })
+  assert.equal(r.result, 'done')
+  endedAt(r.settled, 25)
+  assert.deepEqual([r.row.status, r.row.error, r.row.verified], ['done', null, r.researched], 'every company it paid to check is a stored lead')
+  assert.deepEqual(r.report.stop, { code: 'budget_stopped', spend_refusal_reason: 'scan_spend_cap' })
+  assert.ok(r.row.spent <= 31.25 && r.row.refusals === 0, 'inside the ledger\'s cap, which refused nothing')
 })
 
 test('an ordinary account on a ledger left at its default (CAD 5, US$3.33): the search is given 80% of that room, US$2.66', async () => {

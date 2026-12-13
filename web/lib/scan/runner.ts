@@ -83,7 +83,7 @@ import { reportScanFailure } from './failure-report.ts'
 import { anthropicCountTokens, callCostUsd, guardProvider, PooledGuard, reserveAllUsd, SpendAccountingFailed, SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
 import { accountLimits, OWNER_POOL_LIMIT_REASON, ownerLimits, ownerSetting, PENDING_STALE_S, sharedPool } from '../llm/spend-pool.ts'
 import { settlePinnedTrialReservation, settleTrialReservation, trialCaps, trialTinyfishPrices, TRIAL_BUDGET_REASON } from '../billing/trial-budget.ts'
-import { outsideScanSpend, runWithScanSpend, scanCapConfig } from './spend-cap.ts'
+import { HARD_CAP_USD, outsideScanSpend, runWithScanSpend, scanCapConfig } from './spend-cap.ts'
 import { recordingFetcher, summarizeProvenance, type FetchOutcome } from './verify-provenance.ts'
 import { applyEvidenceQualityGate, applyIcpGate, GRADING_FAILED_WHY, holdUngraded, icpTextFor, nativeQueryIcpTextFor, NOT_GRADED_WHY, OFFER_UNRESOLVED_WHY, scoreLeads, sellerOfferBlock } from './score.ts'
 import { getMemory, isExcluded, memoryPromptBlock, type Memory } from '../memory.ts'
@@ -1466,13 +1466,14 @@ async function runJobUntraced(db: Database.Database, job: Job, deps: RunDeps): P
 export const DISCOVER_SOURCE_KIND = 'discover'
 const DISCOVER_RESERVE_USD = 1.5   // the worst case reserved before the call; the settled cost is what the run really used
 // A search the account pays for itself (funded_by 'user'), asked of the model question by question (each question holds its own worst
-// case on the ledger; nothing is reserved for the whole run), is set aside US$12.50 and may spend 80% of it: the owner's US$10 a search
-// (DISCOVER_MAX_USD). US$12.50 is the most the per-search ledger allows (lib/scan/spend-cap.ts HARD_CAP_USD). A free-trial search
+// case on the ledger; nothing is reserved for the whole run), is set aside the whole of its per-search cap and may spend 80% of it.
+// The cap is the operator's setting (DAZL_SCAN_CAP_CAD, lib/scan/spend-cap.ts): CAD 46.875 is US$31.25, which is US$25 a search.
+// No number of its own is kept here, so changing what such a search may spend is a setting, not a release. A free-trial search
 // keeps DISCOVER_RESERVE_USD whatever its own reserve is set to, and so does the built-in finder, whose whole run is one reservation.
-const DISCOVER_SELF_PAID_RESERVE_USD = 12.5
+const DISCOVER_SELF_PAID_RESERVE_USD = HARD_CAP_USD
 export const DISCOVER_TRIAL_MIN_USD = 0.3   // the least a run can do anything useful with (measured: US$0.08 to US$0.20 at the smallest budget)
 const DISCOVER_SMALL_MIN_USD = 0.75
-const DISCOVER_MAX_USD = 10   // the owner's ceiling for one request (launch brief)
+const DISCOVER_MAX_USD = HARD_CAP_USD * 0.8   // the most any setting can give one search; a search gets 80% of what was set aside for it
 const DISCOVER_TRIAL_BUDGET = { maxSearches: 10, maxFetches: 8, enrichLeads: 6 } as const   // measured at US$0.34 to US$0.46 a run
 const DISCOVER_TINY_BUDGET = { maxSearches: 5, maxFetches: 4, enrichLeads: 2 } as const     // measured at US$0.08 to US$0.20 a run; fits a US$0.30 trial scan
 // What is set aside for one search of this lane (US$): the most its kind may have, or the room it has when that is less.

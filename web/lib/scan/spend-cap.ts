@@ -27,11 +27,11 @@ import { scanSpendSchemaSql } from './spend-schema.ts'
 //     settle changes nothing. A call that failed, or reported no usable cost, keeps its full worst case ('kept').
 //     A crash between reserve and settle leaves the row 'reserved' at its worst case, forever: never released.
 //
-// The cap: DAZL_SCAN_CAP_CAD (default and hard ceiling CAD 5; a higher value is clamped to 5, so no setting can raise
-// it) divided by DAZL_SCAN_CAP_FX_CAD_PER_USD (default and floor 1.50 CAD per USD, an all-in rate that includes card
-// FX fees, chosen above every Bank of Canada daily rate since 2000; a lower value is clamped up, so no setting can
-// raise the USD cap either). Hard ceiling: CAD 5 / 1.50 = USD 3.3333; the column's CHECK holds the same bound in the
-// store. A request's own run_budget.max_usd can only lower it. A malformed setting refuses every paid call of the
+// The cap: DAZL_SCAN_CAP_CAD (default CAD 5; hard ceiling CAD 187.50, a higher value is clamped to it, so no setting
+// can pass the ceiling) divided by DAZL_SCAN_CAP_FX_CAD_PER_USD (default and floor 1.50 CAD per USD, an all-in rate that
+// includes card FX fees, chosen above every Bank of Canada daily rate since 2000; a lower value is clamped up, so no
+// setting can raise the USD cap that way either). Hard ceiling: CAD 187.50 / 1.50 = USD 125; the column's CHECK holds the
+// same bound in the store. A request's own run_budget.max_usd can only lower it. A malformed setting refuses every paid call of the
 // scan (recorded). Prices are in USD because every vendor bills in USD.
 //
 // Prices (worst case per call, before the call). Defaults are public list prices; each is env-overridable:
@@ -67,16 +67,17 @@ import { accountLimits, ownerLimits, OWNER_POOL_LIMIT_REASON, poolWindowsFull, r
 
 type Env = Record<string, string | undefined>
 
-// The ceiling no setting can pass: one search may spend up to US$12.50 (CAD 18.75 at the 1.50 floor); a search is given 80% of
-// its cap, which is the US$10 a request may use. DAZL_SCAN_CAP_CAD sets the cap under that ceiling; unset, it is CAD 5.
-export const HARD_CAP_CAD = 18.75
+// The ceiling no setting can pass: one search may be held to at most US$125 (CAD 187.50 at the 1.50 floor). A search the
+// account pays for may spend 80% of its cap (lib/scan/runner.ts), so the ceiling allows at most US$100 a search.
+// DAZL_SCAN_CAP_CAD sets the cap under that ceiling (CAD 46.875 is US$31.25, which is US$25 a search); unset, it is CAD 5.
+export const HARD_CAP_CAD = 187.5
 export const DEFAULT_CAP_CAD = 5
 export const MIN_FX_CAD_PER_USD = 1.5
 export const HARD_CAP_USD = HARD_CAP_CAD / MIN_FX_CAD_PER_USD
 // The bound the store's CHECK holds spend_cap_usd to (HARD_CAP_USD).
-export const STORE_CAP_BOUND_USD = 12.5
-// The bound older databases were created with; migrateScanSpendCap widens it in place.
-const OLD_STORE_CAP_BOUNDS_USD = ['3.3334']
+export const STORE_CAP_BOUND_USD = 125
+// The bounds older databases were created with; migrateScanSpendCap widens either in place.
+const OLD_STORE_CAP_BOUNDS_USD = ['3.3334', '12.5']
 // Rounding guard: amounts are doubles; a reservation that fits to within a nano-dollar fits.
 const EPS = 1e-9
 // A plain decimal: digits, an optional fraction. No sign, exponent, hex, spaces, commas or unicode digits.

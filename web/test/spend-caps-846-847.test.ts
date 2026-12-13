@@ -64,7 +64,7 @@ test('#846 the per-scan cap: missing -> CAD 5 default; 0 or malformed -> every p
   assert.ok(c.ok && Math.abs(c.capUsd - 5 / 1.5) < 1e-9)
   for (const bad of ['0', '-1', 'Infinity', 'abc']) assert.deepEqual(scanCapConfig({ DAZL_SCAN_CAP_CAD: bad }), { ok: false, reason: 'cap_config_invalid' }, bad)
   const hi = scanCapConfig({ DAZL_SCAN_CAP_CAD: '500' })
-  assert.ok(hi.ok && hi.capCad === 18.75, 'held to the ceiling')
+  assert.ok(hi.ok && hi.capCad === 187.5, 'held to the ceiling')
 })
 
 async function job(db: Db, id: string, tenant: string) {
