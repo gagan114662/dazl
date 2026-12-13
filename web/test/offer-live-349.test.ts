@@ -4,6 +4,7 @@
 // seller = the saved dental sentence with no website suffix (website is ""), offer NULL, offer_set_at NULL; users.sells
 // is that sentence; no tenant_memory row. Nothing is shortened and no offer is forced, so the failing path is the one
 // under test. Synthetic ids and contacts; no network, no model, no send.
+import './helpers/geo-seed.ts'   // lane PLACES: the offer grammar lists no cities any more; a city in a request is verified by the place resolver's answer, which this seeds as a live scan has it
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'

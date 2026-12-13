@@ -1,3 +1,4 @@
+import './helpers/geo-seed.ts'   // lane PLACES: product code lists no cities any more; this seeds the recorded map answers a live scan resolves before it reads anything
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { mergeIntoRunReport } from '../lib/scan/enrichment-trace.ts'

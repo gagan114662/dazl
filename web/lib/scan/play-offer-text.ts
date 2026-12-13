@@ -13,6 +13,8 @@
 // A conflict: the play's own request states an offer ("selling CRM setup to ...") that differs from (2). Then the play
 // has no effective offer until the tenant chooses one, and drafting for it is refused. A play's recorded context is
 // never rewritten except by that explicit choice for that play: an old play keeps the offer it was created with.
+import { US_STATES } from './us-states.ts'
+import { knownPlace } from '../geo/place-registry.ts'
 import { hasSellerDescription } from './seller-description.ts'
 export const MAX_OFFER = 150
 
@@ -231,7 +233,7 @@ function buyerGroup(words: string[], excl = false, wide = true): number[] {
 //   a short who/that clause: "who are hiring", "that are growing" (who/that, is/are, one -ing word)
 const PLACE_PREP = /^(?:in|at|from|near|across|within|around|outside|inside|based in)$/i
 // A place is verified, never inferred from capitalisation: a country or region name (from Intl.DisplayNames over the
-// two-letter region codes), a US state, or a listed city or abbreviation, matched whole and ignoring case. An unknown
+// two-letter region codes), a US state, a listed abbreviation, or a place the resolver answered for, matched whole and ignoring case. An unknown
 // place phrase is not provably targeting, so the sentence stays material.
 const PLACES: Set<string> = (() => {
   const out = new Set<string>()
@@ -241,29 +243,27 @@ const PLACES: Set<string> = (() => {
     for (const x of A) for (const y of A) {
       try { const n = names.of(x + y); if (n && n !== x + y && !/unknown/i.test(n)) out.add(n.toLowerCase()) } catch { /* not a region code */ }
     }
-  } catch { /* no Intl.DisplayNames: only the lists below */ }
-  for (const p of ('alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|' +
-    'kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|' +
-    'new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|' +
-    'tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming|' +
-    'new york city|nyc|los angeles|san francisco|bay area|silicon valley|chicago|boston|seattle|austin|denver|miami|atlanta|dallas|houston|' +
-    'philadelphia|phoenix|san diego|portland|toronto|vancouver|montreal|london|manchester|leeds|birmingham|bristol|edinburgh|glasgow|' +
-    'liverpool|dublin|paris|berlin|munich|amsterdam|madrid|barcelona|lisbon|stockholm|copenhagen|zurich|sydney|melbourne|auckland|' +
-    'brooklyn|manhattan|queens|the bronx|bronx|staten island|long island|jersey city|newark|westchester|stamford|white plains|' +
-    'san jose|columbus|charlotte|indianapolis|jacksonville|fort worth|nashville|detroit|oklahoma city|las vegas|memphis|louisville|' +
-    'baltimore|milwaukee|albuquerque|tucson|fresno|sacramento|kansas city|mesa|omaha|raleigh|durham|minneapolis|st paul|tampa|orlando|' +
-    'pittsburgh|cincinnati|cleveland|st louis|salt lake city|richmond|new orleans|buffalo|rochester|hartford|providence|boise|anchorage|' +
-    'honolulu|scottsdale|san antonio|el paso|arlington|plano|irvine|oakland|berkeley|palo alto|mountain view|santa monica|pasadena|' +
-    'sheffield|nottingham|leicester|cardiff|belfast|newcastle|brighton|oxford|cambridge|york|bath|coventry|southampton|reading|milton keynes|' +
-    'ottawa|calgary|edmonton|mississauga|oakville|burlington|hamilton|waterloo|kitchener|victoria|winnipeg|quebec city|halifax|markham|brampton|' +
-    'brisbane|perth|adelaide|canberra|wellington|christchurch|' +
-    'singapore|dubai|bangalore|mumbai|delhi|tel aviv|' +
-    'us|usa|uk|eu|uae|emea|apac|latam|north america|europe|asia|africa|south america|oceania|the midwest|the bay area').split('|')) out.add(p)
+  } catch { /* no Intl.DisplayNames: only the tables below */ }
+  // data tables only: the US states, and the abbreviations and names of countries and parts of the world. No city is listed: a city is
+  // verified by the place resolver's answer (knownPlace below).
+  for (const p of Object.values(US_STATES)) out.add(p)
+  for (const p of 'us|usa|uk|eu|uae|emea|apac|latam|north america|europe|asia|africa|south america|oceania'.split('|')) out.add(p)
   return out
 })()
 // how many words from the start of `words` name a known place (longest first), 0 if none
+// A city, a district or any other place below a country is verified by the place resolver (lib/geo/place-registry.ts): the answer it gave
+// for that name, for any place on earth. The scan resolves the places its request names before it reads the request for an offer
+// (primeRequestPlaces); a name it has no answer for is not a verified place, whichever city it is, and the sentence stays material.
+// (Prominent places only: an obscure hamlet that shares a product's or a common word's name is never taken for a place.)
+const VERIFIED_MIN_PROMINENCE = 0.4
+const verifiedPlace = (phrase: string): boolean => {
+  if (PLACES.has(phrase.toLowerCase())) return true
+  if (!phrase.split(' ').every(w => /^\p{L}[\p{L}\p{N}'’.-]*$/u.test(w))) return false   // every token is a word: a comma or a full stop is never part of a name
+  const r = knownPlace(phrase)
+  return !!r && r.place.importance >= VERIFIED_MIN_PROMINENCE
+}
 function placeLength(words: string[]): number {
-  for (let n = Math.min(words.length, 5); n >= 1; n--) if (PLACES.has(words.slice(0, n).join(' ').toLowerCase())) return n
+  for (let n = Math.min(words.length, 5); n >= 1; n--) if (verifiedPlace(words.slice(0, n).join(' '))) return n
   return 0
 }
 // A role being hired: an optional a/an/the, at most three role modifiers (a known one, a singular role noun as in "office

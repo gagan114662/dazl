@@ -1,6 +1,7 @@
 // A contact / company record found by NAME attaches only when it agrees with the lead on at least one of: domain, city/state, or street address taken from the lead's OWN
 // evidence. When they conflict it is not attached: it stays unresolved with the reason recorded. Two same-name businesses in different cities: the NYC lead gets the New York
 // one and never the Pico Rivera, CA one. Stubbed Apollo / PDL responses, invented companies: no network, no credits.
+import './helpers/geo-seed.ts'   // lane PLACES: New York City and London are no longer built into the country and evidence readers; this seeds the recorded map answers a live scan resolves before it reads anything
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'

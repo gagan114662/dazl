@@ -37,8 +37,9 @@ export { OWN_POSTING_PERSON_LABEL }
 import { atsGtmBoard } from '../signals/ats-gtm.ts'
 import { roleContradicted, roleEndedByDate, titleMatches } from '../people/rank.ts'
 import { findJobBankEmployerSite } from '../discover/jobbank-employer-site.ts'
-import { placeAgreement, cityScoped, geoTerms, ownProbePlace, US_STATES } from '../scan/place-agreement.ts'
+import { placeAgreement, guessedDomainNeedsPlace, geoTerms, geoScopeTerms, ownProbePlace, US_STATES } from '../scan/place-agreement.ts'
 import { isCountryOrRegion, resolveSegment, regionOf, trimCanadianPostalTail } from '../scan/countries.ts'
+import { POSTAL_SHAPE, postalShape } from '../geo/postal-shapes.ts'
 import { candidateDomainSuffixes, countryDomainHints } from './country-domain-hints.ts'
 import { addressAgreement, streetKeys, firstPlaceLabel, leadPlaceLabel, recordContactRejection } from '../scan/contact-agreement.ts'
 
@@ -1324,31 +1325,28 @@ const FOREIGN_SUBJECT = /\b(?:customer|client|partner|testimonial|service area)\
 const FOREIGN_FOOTER_SECTION = /\b(?:customers|clients|partners|testimonials|service areas)\b/i
 const POSTAL_ADDRESS = /\b(?:[A-Z]\d[A-Z]\s?\d[A-Z]\d|[A-Z]{2}\s+\d{5}(?:-\d{4})?)\b/i
 
-const UK_POSTCODE = /\b(?:GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})\b/i
+const UK_POSTCODE = POSTAL_SHAPE.GB
 
 // Display-only named email needs the issuer's own matching postal office, not a service-area mention
 // or a job-vacancy market. Keep this gate separate from the ordinary domain-identity discovery.
-function publishedDisplayOffice(pages: LocationPage[], where: string[], company: string, country: 'CA' | 'GB'): boolean {
-  const ca = /\b[A-Z]\d[A-Z]\s?\d[A-Z]\d\b/i
-  const postal = country === 'CA' ? ca : UK_POSTCODE
+// `country` is any ISO code: the postal shape comes from the shape table (lib/geo/postal-shapes.ts) and the regions from the region table
+// (lib/scan/countries.ts regionOf), so no country is written here. WHICH countries show a published named address at all is decided by
+// publishedDisplayCountry (lib/people/published-display.ts), not by this check.
+export function publishedDisplayOffice(pages: LocationPage[], where: string[], company: string, country: string): boolean {
+  const postal = postalShape(country)
   const key = norm(company)
   const placeNames = new Set(geoTerms(where).map(norm))
-  const regionGroups = country === 'CA' ? [
-    ['AB', 'Alberta'], ['BC', 'British Columbia'], ['MB', 'Manitoba'], ['NB', 'New Brunswick'],
-    ['NL', 'Newfoundland and Labrador'], ['NS', 'Nova Scotia'], ['NT', 'Northwest Territories'], ['NU', 'Nunavut'],
-    ['ON', 'Ontario'], ['PE', 'Prince Edward Island'], ['QC', 'Quebec', 'Québec'], ['SK', 'Saskatchewan'], ['YT', 'Yukon'],
-  ] : [['England'], ['Northern Ireland'], ['Scotland'], ['Wales']]
-  const regionOf = (value: string) => regionGroups.findIndex(names => names.some(name => norm(name) === norm(value)))
-  const preciseRegions = (value: string) => new Set(value.split(',').map(part => regionOf(part.trim())).filter(i => i >= 0))
+  const regionId = (value: string): string | null => { const r = regionOf(value); return r && r.startsWith(`${country.toUpperCase()}-`) ? r : null }
+  const preciseRegions = (value: string) => new Set(value.split(',').map(part => regionId(part.trim())).filter((r): r is string => !!r))
   const requestedRegions = preciseRegions(where.join(','))
   const officeHeading = (heading: string, address: string) => {
     const qualified = /^([^,]+),\s*([^,]+)$/.exec(heading)
     if (!qualified) return placeNames.has(norm(heading))
     if (!placeNames.has(norm(qualified[1])) || placeAgreement(heading, where, company) !== 'agrees') return false
-    const region = regionOf(qualified[2])
+    const region = regionId(qualified[2])
     // Postal shape establishes country, not province or nation. Require an unambiguous region in the
     // postal address itself rather than treating the heading as a second standalone place match.
-    if (region < 0) return placeNames.has(norm(heading))
+    if (!region) return placeNames.has(norm(heading))
     const addressRegions = preciseRegions(address.replace(postal, ','))
     return addressRegions.size === 1 && addressRegions.has(region) &&
       (requestedRegions.size === 0 || (requestedRegions.size === 1 && requestedRegions.has(region)))
@@ -1762,7 +1760,7 @@ export function placeTerms(where: string[], evidenceText: string, company = ''):
 // and the asked place does not appear in one, the page belongs to a business somewhere else - however many times it also names the asked city as an area it serves.
 const ZIP_ADDRESS = /([A-Z][\p{L}'.-]+(?: [A-Z][\p{L}'.-]+){0,2}),\s*([A-Z]{2})\s+\d{5}(?:-\d{4})?\b/gu
 export function ownAddressElsewhere(home: string, where: string[]): boolean {
-  const terms = geoTerms(where)
+  const terms = geoScopeTerms(where)
   const ours = new Set(Object.entries(US_STATES).filter(([ab, name]) => terms.some(x => x === name || x === ab.toLowerCase() || x.endsWith(`, ${ab.toLowerCase()}`))).map(([ab]) => ab))
   let elsewhere = false, here = false
   for (const m of home.matchAll(ZIP_ADDRESS)) { if (!(m[2] in US_STATES)) continue; if (ours.has(m[2])) here = true; else elsewhere = true }
@@ -2483,7 +2481,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         }
         if (!unread(r) && where.length > 0 && basisOf.get(cand) !== 'evidence_own_domain') {
           const v = locationProof ? 'agrees' : vHome
-          if (v === 'mismatch' || (!locationProof && homeElsewhere) || (v !== 'agrees' && v !== 'no_geography' && cityScoped(where) && basisOf.get(cand) === 'name_probe')) {
+          if (v === 'mismatch' || (!locationProof && homeElsewhere) || (v !== 'agrees' && v !== 'no_geography' && guessedDomainNeedsPlace(where) && basisOf.get(cand) === 'name_probe')) {
             // Reason in plain words, e.g. "contact rejected: location mismatch Pico Rivera, CA vs New York, NY".
             audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: `contact rejected: location ${v === 'mismatch' ? 'mismatch' : 'unconfirmed'} ${firstPlaceLabel(r.homeText ?? '') ?? 'another place'} vs ${leadPlaceLabel(where)}`.slice(0, 180), results: 0 })
             if (r.homeText) recordContactRejection(db, tenantId, l.id, { connector: 'sitecrawl', reason: (`contact rejected: location ${v === 'mismatch' ? 'mismatch' : 'unconfirmed'} ${firstPlaceLabel(r.homeText ?? '') ?? 'another place'} vs ${leadPlaceLabel(where)}`.slice(0, 180)).slice(0, 180), sourceUrl: `https://${cand}/` })

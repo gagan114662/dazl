@@ -12,7 +12,8 @@ import { fetchPageDetailed, isFail, type FetchFail, type Page } from './fetch-pa
 import { norm } from './evidence.ts'
 import { ICP_JSON_BUDGET, MAX_QUERY, type Icp } from './icp.ts'
 import { OFFER_MAX, WHY_MAX } from './score.ts'
-import { isPublicSectorBody } from '../non-buyer.ts'
+import { isPublicSectorBody, governmentHostLabelToResolve } from '../non-buyer.ts'
+import { resolvePlace } from '../geo/resolve-place.ts'
 import { HIRING } from '../search/direct-queries.ts'
 
 export const MAX_LEADS = 5
@@ -103,13 +104,16 @@ export function confirmsFit(a: FitAnswer | undefined, homepage: string): boolean
 }
 
 type LeadRow = { id: string; company: string; signal: string; source_url: string; fit: number | null; why: string | null; company_domain: string | null }
-export interface BuyerFitDeps { fetchPage?: (url: string) => Promise<Page | FetchFail | null>; fetchImpl?: typeof fetch }
+export interface BuyerFitDeps { fetchPage?: (url: string) => Promise<Page | FetchFail | null>; fetchImpl?: typeof fetch; placeFetch?: typeof fetch }
 
 // Returns how many leads were capped. Never throws: a failure caps (fail closed) and is reported in why.
 export async function applyBuyerFitGate(db: Database.Database, jobId: string, provider: Provider, apiKey: string, icpText: BuyerFitTarget, deps: BuyerFitDeps = {}): Promise<{ checked: number; confirmed: number; capped: number; noAnswer: number; noAnswerCause?: string }> {
   const rows = db.prepare('SELECT id, company, signal, source_url, fit, why, company_domain FROM leads WHERE scan_job_id = ? AND review_reason IS NULL').all(jobId) as LeadRow[]
   const hold = db.prepare("UPDATE leads SET fit = CASE WHEN COALESCE(fit, 0) > ? THEN ? ELSE COALESCE(fit, 0) END, review_reason = 'public_sector_non_buyer', why = ? WHERE id = ? AND review_reason IS NULL")
   const offer = typeof icpText === 'string' ? icpText : icpText.offer
+  // A ministry / department on "<region>.<country ending>" is read as a public body when the host's label is a region or a country: the
+  // place resolver is asked about those few labels first (free map lookup, cached, null on failure; at most three a scan).
+  for (const label of [...new Set(rows.map(l => governmentHostLabelToResolve(l.company, l.company_domain)).filter((x): x is string => !!x))].slice(0, 3)) await resolvePlace(label, { fetchImpl: deps.placeFetch })
   let publicSectorCapped = 0
   const hiring = rows.filter(l => {
     const verdict = isPublicSectorBody({ company: l.company, domain: l.company_domain, offer })

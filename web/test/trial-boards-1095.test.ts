@@ -10,6 +10,7 @@
 // moved: each posting keeps its age as of 2026-11-13, so the 30-day window reads the same on any day the test runs.
 // SYNTHETIC: the model's replies. Its candidate for the board posting quotes the sentence the source itself handed it (company boilerplate,
 // as on every real posting read: the vacancy is proven by the record's title, never by that sentence).
+import './helpers/geo-seed.ts'   // lane PLACES: product code lists no cities any more; this seeds the recorded map answers a live scan resolves before it reads anything
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -204,7 +205,9 @@ test('#1095 live check: a bare US city of a US profile resolves to its most popu
   assert.equal(profilePlaceText('Austin', 'US'), 'Austin, TX', 'Austin TX 974,447 against Austin MN 26,208')
   for (const [w, want] of [['Portland', 'Portland, OR'], ['Columbus', 'Columbus, OH'], ['Cambridge', 'Cambridge, MA'], ['Boise', 'Boise, ID'], ['Nashville', 'Nashville, TN'], ['Louisville', 'Louisville, KY'], ['St. Louis', 'St. Louis, MO'], ['San Jose', 'San Jose, CA']] as const) assert.equal(profilePlaceText(w, 'US'), want, w)
   assert.equal(profilePlaceText('Springfield', 'US'), null, 'Springfield is MO 170,067 / MA 154,064 / IL 113,273: ambiguous, so no place rather than the wrong one')
-  assert.equal(profilePlaceText('Austin', undefined), null, 'a profile that does not say it is US is not guessed')
+  // Lane PLACES (order C2): a bare city is read by ONE rule for every city: the place that plainly carries the name on the map. "Toronto" with no
+  // profile country always resolved (it was on the hand list); "Austin" did not, only because no US city was on that list. Both resolve now.
+  assert.equal(profilePlaceText('Austin', undefined), 'Austin, TX', 'a bare city one place plainly carries is that place, as for every other city')
   assert.equal(profilePlaceText('Austin', 'GB'), null)
   for (const w of ['Fintech', 'Greater Austin', 'San Francisco Bay Area', 'Remote', 'Austin and Dallas', 'austin']) assert.equal(profilePlaceText(w, 'US'), null, w)
   // entries that already resolve are unchanged, with or without a country
@@ -305,7 +308,34 @@ test('#1205 review F2: "in Europe": runner -> SourceRunLedger.write -> readRunRe
   const skip = saved?.at(-1)?.source_skips?.find(s => s.source === 'adapter:jobboards')
   assert.ok(skip, `the saved run report has the board skip: ${JSON.stringify(saved?.at(-1)?.source_skips)}`)
   assert.equal(skip!.status, 'skipped_no_place:region:Europe')
-  assert.match(skip!.reason, /Europe/); assert.match(skip!.reason, /is a region/); assert.match(skip!.reason, /need a city, e\.g\. 'Berlin, Germany'/)
+  assert.match(skip!.reason, /Europe/); assert.match(skip!.reason, /is a region/); assert.match(skip!.reason, /need a city: write one city and its country/)   // lane PLACES (order L): the hint names no example city
   const st = await readScanStatus(sqliteDb(x.db), 'A', jobId) as { run_report: { source_skips?: { source: string; reason: string }[] }[] }
   assert.match(st.run_report.at(-1)?.source_skips?.find(s => s.source === 'adapter:jobboards')?.reason ?? '', /'Europe' is a region\. Job postings need a city/)
+})
+
+// Lane PLACES (order C2): the runner resolves the request's places ONCE, before any source reads them (primeRequestPlaces), through the free
+// map lookup. A profile city that was on no list ("Tallinn") then places the job boards exactly as a listed one always did; with the lookup
+// unavailable the run is unchanged from before (the board source names the city it could not place), and nothing else fails.
+test('lane PLACES: the runner resolves the request places before the sources read them; a failed lookup leaves the run as it was', async () => {
+  const { fixtureFetch, resetGeo, seedAllRecorded } = await import('./helpers/geo-fixture.ts')
+  const boardStatus = async (placeFetch: typeof fetch | undefined) => {
+    resetGeo()
+    const { http } = boards()
+    const f = fx(http, GENERIC, []); f.modelIcp = { ...ICP, summary: 'B2B SaaS companies hiring their first account executive', where: ['Tallinn'], country: '' }
+    f.deps = { ...f.deps, ...(placeFetch ? { placeFetch } : {}) }
+    const x = await runFixture(f)
+    const { id: jobId } = x.db.prepare('SELECT id FROM scan_jobs').get() as { id: string }
+    const { readRunReport } = await import('../lib/scan/run-report.ts')
+    const { sqliteDb } = await import('../lib/db/client.ts')
+    const saved = (await readRunReport(sqliteDb(x.db), 'A', jobId)) as { source_skips?: { source: string; status: string }[] }[] | null
+    return saved?.at(-1)?.source_skips?.find(s => s.source === 'adapter:jobboards')?.status ?? 'not skipped'
+  }
+  try {
+    assert.equal(await boardStatus(undefined), 'skipped_no_place:city:Tallinn', 'no lookup: an unknown city, as before')
+    const down = (async () => { throw new Error('map service down') }) as typeof fetch
+    assert.equal(await boardStatus(down), 'skipped_no_place:city:Tallinn', 'a failed lookup: the same, and the run completes')
+    const f = fixtureFetch()
+    assert.doesNotMatch(await boardStatus(f.fetchImpl), /^skipped_no_place/, 'resolved: the board source has its place')
+    assert.deepEqual(f.calls.map(c => new URL(c.url).searchParams.get('q')), ['Tallinn'], 'one lookup, for the one place the request names')
+  } finally { resetGeo(); seedAllRecorded() }
 })

@@ -4,6 +4,7 @@
 // campaign page reads it back, and only the play's owner can change it (another tenant's attempt is a 404 and changes
 // nothing). In-memory SQLite, every migration; the runner never starts; no network.
 // Two-tenant coverage cited by tenant-isolation-manifest.ts: 'POST /api/campaigns/[id]' (and 'GET /api/campaigns/[id]').
+import './geo-seed.ts'   // lane PLACES: the offer grammar lists no cities any more; a city in a request is verified by the place resolver's answer, which this seeds as a live scan has it
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'

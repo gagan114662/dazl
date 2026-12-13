@@ -3,6 +3,7 @@
 // profile sold dental software. The stated offer must be read, the play must be contested, and no drafting path
 // (template, AI rewrite, follow-ups) nor scoring may use the dental offer for it until the tenant chooses. A tenant that
 // only completed onboarding (offer in users.sells, no Memory) gets that offer in every path, template and rewrite alike.
+import './helpers/geo-seed.ts'   // lane PLACES: the offer grammar lists no cities any more; a city in a request is verified by the place resolver's answer, which this seeds as a live scan has it
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'

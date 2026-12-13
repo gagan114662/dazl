@@ -1,6 +1,8 @@
 // A contact / company record found by enrichment attaches to a lead only when it AGREES with the lead on the company domain or on the
 // place (city level for New York City / London, reusing placeAgreement). The same-name Pico Rivera, CA practice must not attach to a New
 // York lead. Stubbed Apollo / PDL responses and invented companies; no network, no credits, no keys beyond test fixtures.
+// Lane PLACES (order C2): a refusal names the lead's place as the request wrote it ("New York City"), for every place alike; the old label rewrote
+// two cities only ("New York, NY", "London, UK") and left every other place as written.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
@@ -35,14 +37,14 @@ test('contactAgreement: domain agrees / disagrees; place agrees / mismatches / u
   assert.deepEqual(contactAgreement({ company_domain: 'acme.com', where: W }, { domain: 'https://www.acme.com/about' }), { ok: true, via: 'domain' })
   assert.deepEqual(contactAgreement({ company_domain: 'acme.com', where: W }, { domain: 'acme.io' }), { ok: false, reason: 'contact rejected: domain mismatch acme.io vs acme.com' })
   assert.deepEqual(contactAgreement({ where: W }, { place: 'New York, NY' }), { ok: true, via: 'location' })
-  assert.deepEqual(contactAgreement({ where: W }, { place: 'Pico Rivera, CA' }), { ok: false, reason: 'contact rejected: location mismatch Pico Rivera, CA vs New York, NY' })
-  assert.deepEqual(contactAgreement({ where: W }, { place: 'Rome, NY' }), { ok: false, reason: 'contact rejected: location mismatch Rome, NY vs New York, NY' })
+  assert.deepEqual(contactAgreement({ where: W }, { place: 'Pico Rivera, CA' }), { ok: false, reason: 'contact rejected: location mismatch Pico Rivera, CA vs New York City' })
+  assert.deepEqual(contactAgreement({ where: W }, { place: 'Rome, NY' }), { ok: false, reason: 'contact rejected: location mismatch Rome, NY vs New York City' })
   assert.equal(contactAgreement({ where: W }, { place: 'United States' }).ok, false)
   assert.equal(contactAgreement({ where: W }, {}).ok, false, 'no domain and no place: nothing confirms the company')
   assert.equal(contactAgreement({ where: [] }, {}).ok, true, 'a request with no place makes no place demand')
   assert.equal(contactAgreement({ company_domain: 'acme.com', where: W }, { keyedOnLeadDomain: true }).ok, true, 'the lookup was made by the lead’s own domain')
   assert.equal(formatPlace('Pico Rivera', 'California', 'United States'), 'Pico Rivera, CA'); assert.equal(formatPlace('Brooklyn', 'New York', null), 'Brooklyn, NY')
-  assert.equal(leadPlaceLabel(['New York City']), 'New York, NY'); assert.equal(leadPlaceLabel(['London UK']), 'London, UK')
+  assert.equal(leadPlaceLabel(['New York City']), 'New York City'); assert.equal(leadPlaceLabel(['London UK']), 'London UK')
   assert.equal(firstPlaceLabel('Smile Avenue Dental Group - Dentist in Pico Rivera, CA 90660'), 'Pico Rivera, CA')
 })
 
@@ -51,7 +53,7 @@ test('Apollo: the same-name practice in Pico Rivera, CA is NOT attached to the N
   saveCredential(db, 'u1', 'enrich:apollo', 'test-apollo-key-1234', master)
   await enrichLeadContacts(db, 'u1', jobId, [lead], { fetchImpl: apollo({ name: 'Smile Avenue Dental Group', estimated_num_employees: 12, industry: 'Dental', website_url: 'https://smileavenuedental.com', city: 'Pico Rivera', state: 'California', country: 'United States' }), master })
   assert.deepEqual(rows(db), [], 'no firmographic and no contact')
-  assert.ok(audits(db).includes('contact rejected: location mismatch Pico Rivera, CA vs New York, NY'), JSON.stringify(audits(db)))
+  assert.ok(audits(db).includes('contact rejected: location mismatch Pico Rivera, CA vs New York City'), JSON.stringify(audits(db)))
 })
 
 test('Apollo control: the same-name practice in New York, NY still attaches (firmographic + contact)', async () => {
@@ -91,7 +93,7 @@ test('PDL (matches on company NAME only): only the person whose company is in Ne
   ] })) as never
   await enrichLeadContacts(db, 'u1', jobId, [lead], { fetchImpl, master })
   assert.deepEqual(rows(db), ['contact:Maya Chen - Practice Manager'])
-  assert.ok(audits(db).includes('contact rejected: location mismatch pico rivera, CA vs New York, NY') || audits(db).some(a => /^contact rejected: location mismatch .*Pico Rivera.*vs New York, NY$/i.test(a)), JSON.stringify(audits(db)))
+  assert.ok(audits(db).includes('contact rejected: location mismatch pico rivera, CA vs New York City') || audits(db).some(a => /^contact rejected: location mismatch .*Pico Rivera.*vs New York City$/i.test(a)), JSON.stringify(audits(db)))
   assert.ok(audits(db).some(a => /no domain or location/.test(a)), 'a person with neither a place nor a domain is not attached')
 })
 
@@ -109,11 +111,11 @@ test('Pico Rivera / NYC regression: the refusal is recorded on the lead as a rea
   saveCredential(db, 'u1', 'enrich:apollo', 'test-apollo-key-1234', master)
   await enrichLeadContacts(db, 'u1', jobId, [lead], { fetchImpl: apollo({ name: 'Smile Avenue Dental Group', estimated_num_employees: 12, industry: 'Dental', website_url: 'https://smileavenuedental.com', city: 'Pico Rivera', state: 'California', country: 'United States' }), master })
   const e = enrichmentsForLeads(db, 'u1', ['lead1']).lead1
-  assert.deepEqual(e.map(x => [x.kind, x.value]), [['contact_rejected', 'contact rejected: location mismatch Pico Rivera, CA vs New York, NY']], 'only the reason is stored: no firmographic, no contact')
+  assert.deepEqual(e.map(x => [x.kind, x.value]), [['contact_rejected', 'contact rejected: location mismatch Pico Rivera, CA vs New York City']], 'only the reason is stored: no firmographic, no contact')
   assert.equal(leadRow(db).action, 4, 'not regraded yet')
   assert.equal(regradeFromKeptContacts(db, 'u1', jobId), 1)
   const l = leadRow(db); assert.equal(l.action, 2, 'reachability unconfirmed: action capped'); assert.equal(l.fit, 4); assert.equal(l.intent, 3)
-  assert.match(l.why, /^Contact unconfirmed: location mismatch Pico Rivera, CA vs New York, NY\. New dental practice in Sunnyside\./)
+  assert.match(l.why, /^Contact unconfirmed: location mismatch Pico Rivera, CA vs New York City\. New dental practice in Sunnyside\./)
   assert.equal(regradeFromKeptContacts(db, 'u1', jobId), 0, 'idempotent'); assert.equal(leadRow(db).why.match(/Contact unconfirmed/g)!.length, 1)
 })
 
@@ -122,13 +124,13 @@ test('regrade control: the New York practice keeps its action grade; a refused r
   await enrichLeadContacts(ny.db, 'u1', ny.jobId, [ny.lead], { fetchImpl: apollo({ name: 'Smile Avenue Dental', estimated_num_employees: 12, website_url: 'https://smileavenuedental.com', city: 'New York', state: 'New York' }), master })
   assert.equal(regradeFromKeptContacts(ny.db, 'u1', ny.jobId), 0); assert.equal(leadRow(ny.db).action, 4)
   const mixed = seed({ domain: null })
-  recordContactRejection(mixed.db, 'u1', 'lead1', { connector: 'enrich:pdl', reason: 'contact rejected: location mismatch Pico Rivera, CA vs New York, NY', sourceUrl: 'https://x.example/' })
+  recordContactRejection(mixed.db, 'u1', 'lead1', { connector: 'enrich:pdl', reason: 'contact rejected: location mismatch Pico Rivera, CA vs New York City', sourceUrl: 'https://x.example/' })
   mixed.db.prepare("INSERT INTO lead_enrichments (id, lead_id, tenant_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at) VALUES ('E1', 'lead1', 'u1', 'enrich:pdl', 'contact', 'Maya Chen - Practice Manager', 'PDL', 70, 'https://x.example/', '2026-10-28', 1)").run()
   assert.equal(regradeFromKeptContacts(mixed.db, 'u1', mixed.jobId), 0, 'a contact that agreed was kept'); assert.equal(leadRow(mixed.db).action, 4)
   const low = seed({ domain: null }); low.db.prepare("UPDATE leads SET action = 1 WHERE id = 'lead1'").run()
-  recordContactRejection(low.db, 'u1', 'lead1', { connector: 'sitecrawl', reason: 'contact rejected: location mismatch Rome, NY vs New York, NY', sourceUrl: 'https://x.example/' })
+  recordContactRejection(low.db, 'u1', 'lead1', { connector: 'sitecrawl', reason: 'contact rejected: location mismatch Rome, NY vs New York City', sourceUrl: 'https://x.example/' })
   assert.equal(regradeFromKeptContacts(low.db, 'u1', low.jobId), 0); assert.equal(leadRow(low.db).action, 1, 'never raised')
-  const other = seed({ domain: null }); recordContactRejection(other.db, 'u1', 'lead1', { connector: 'sitecrawl', reason: 'contact rejected: location mismatch Rome, NY vs New York, NY', sourceUrl: 'https://x.example/' })
+  const other = seed({ domain: null }); recordContactRejection(other.db, 'u1', 'lead1', { connector: 'sitecrawl', reason: 'contact rejected: location mismatch Rome, NY vs New York City', sourceUrl: 'https://x.example/' })
   assert.equal(regradeFromKeptContacts(other.db, 'other-tenant', other.jobId), 0, 'tenant-scoped'); assert.equal(leadRow(other.db).action, 4)
 })
 
@@ -146,7 +148,7 @@ test('PDL: a person’s own NYC residence is NOT the company’s location: no em
   await enrichLeadContacts(db, 'u1', jobId, [lead], { fetchImpl, master })
   assert.deepEqual(rows(db), ['contact:Maya Chen - Practice Manager'], 'only the person whose EMPLOYER is in New York')
   const a = audits(db)
-  assert.ok(a.some(x => /no domain or location/.test(x)), JSON.stringify(a)); assert.ok(a.some(x => /location mismatch Pico Rivera, CA vs New York, NY/.test(x)), JSON.stringify(a))
+  assert.ok(a.some(x => /no domain or location/.test(x)), JSON.stringify(a)); assert.ok(a.some(x => /location mismatch Pico Rivera, CA vs New York City/.test(x)), JSON.stringify(a))
   assert.equal(await pdlPlaceOf({ full_name: 'x', location_locality: 'new york', location_region: 'new york' }), null, 'residence alone yields no place')
 })
 // the mapper's own view, exercised through the real pdlPeopleSearch

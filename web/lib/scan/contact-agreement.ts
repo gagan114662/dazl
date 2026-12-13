@@ -1,9 +1,12 @@
 // Before a contact or company record from an enrichment source (Apollo, People Data Labs, a crawled site) is attached to a lead, it must AGREE
-// with the lead: on the company's domain, or on the city/state the scan is about (city-level for New York City and London, see place-agreement.ts).
+// with the lead: on the company's domain, or on the city/state the scan is about (city-level for every city, see place-agreement.ts).
 // A same-name practice in Pico Rivera, CA must never be attached to a New York lead. A refusal carries a plain reason for the audit trail.
 import type Database from 'better-sqlite3'
 import { placeAgreement, cityScoped, US_STATES } from './place-agreement.ts'
-import { countriesIn } from './countries.ts'
+import { countriesIn, regionsIn, countryOfRegion, regionOf, resolveSegment } from './countries.ts'
+import { knownPlace, countryOfName, isAmbiguous, isLocality } from '../geo/place-registry.ts'
+import { placePhrasesIn, beginningsOf } from '../geo/place-phrases.ts'
+import { POSTAL_SHAPE } from '../geo/postal-shapes.ts'
 import { addEnrichment } from '../connectors/store.ts'
 import { domainConfirmed } from '../signals/domain-basis.ts'
 import { WHY_MAX } from './score.ts'
@@ -27,12 +30,9 @@ export function formatPlace(city?: string | null, state?: string | null, country
   const out = [c, st, !c && !st ? co : (us || !co ? '' : co)].filter(Boolean).join(', ')
   return out || null
 }
-// How the lead's side is named in a reason.
+// How the lead's side is named in a reason: the place as the request wrote it, for every place alike.
 export function leadPlaceLabel(where: string[]): string {
-  const w = where.find(x => x.trim()) ?? 'the requested place'
-  if (/\b(?:new york city|nyc|manhattan|brooklyn|queens|bronx|staten island)\b|new york,\s*(?:ny|new york)/i.test(w)) return 'New York, NY'
-  if (/\blondon\b/i.test(w)) return 'London, UK'
-  return w.trim()
+  return (where.find(x => x.trim()) ?? 'the requested place').trim()
 }
 
 // ---- street addresses: "57 W 57th St" == "57 West 57th Street" ----
@@ -56,10 +56,23 @@ export function addressAgreement(candidateAddress: string | null | undefined, le
   return a.some(x => b.includes(x)) ? 'agrees' : 'conflict'
 }
 
-// The place the lead's OWN evidence states: "City, ST" / "City, State", else New York City / London named outright. Used when the search location is empty.
+// The place the lead's OWN evidence states: "City, ST" / "City, State", else a city it names outright where a place is written ("in <City>")
+// that the place resolver knows as one prominent place (any city; a name two places share about equally is not taken). Used when the
+// search location is empty.
+const OUTRIGHT_MIN_PROMINENCE = 0.4
 export function evidencedPlace(text: string | null | undefined): string | null {
   const t = text ?? ''
-  return firstPlaceLabel(t) ?? (/\b(?:New York(?: City)?|NYC|Manhattan|Brooklyn)\b/.test(t) ? 'New York City' : /\bLondon\b/.test(t) ? 'London' : null)
+  const label = firstPlaceLabel(t); if (label) return label
+  // the city an address writes right after its street ("57 W 57th St, <City>"): any city, read from the address's own shape
+  const after = new RegExp(`${STREET.source}\\s*,\\s*(\\p{Lu}[\\p{L}'.-]*(?: \\p{Lu}[\\p{L}'.-]*){0,2})`, 'u').exec(t)
+  const city = after ? after[after.length - 1].replace(/\.$/, '') : ''
+  if (city.length >= 3 && !/^(?:suite|ste|floor|fl|unit|apt|apartment|building|bldg|level|room|po|box)\b/i.test(city)) return city
+  for (const ph of placePhrasesIn(t)) for (const name of beginningsOf(ph.text)) {
+    const r = knownPlace(name); if (!r) continue
+    if (isLocality(r.place) && r.place.importance >= OUTRIGHT_MIN_PROMINENCE && !isAmbiguous(r)) return name
+    break
+  }
+  return null
 }
 // The request's places; when the search location is empty, the lead's own evidenced city/state stands in (the check is never skipped just because the ask named no place).
 function effectiveWhere(lead: LeadSide): string[] {
@@ -73,36 +86,54 @@ export function addressGeography(address: string | null | undefined): string {
   return (address ?? '').replace(STREET, ' ').split(',').map(x => x.trim()).filter(Boolean).join(', ')
 }
 // "57 W 57th St, New York" in the lead's evidence names the city; a stated geography that STARTS with that same city (and carries no foreign marker) is the same city.
-function sameCityAsEvidence(stated: string, evidence: string | null | undefined): boolean {
+function sameCityAsEvidence(stated: string, evidence: string | null | undefined, foreign: boolean): boolean {
   const m = new RegExp(`${STREET.source}\\s*,\\s*([\\p{L}][\\p{L} .'-]{1,40})`, 'iu').exec(evidence ?? '')
   const city = m ? m[m.length - 1].trim().toLowerCase().replace(/\s+/g, ' ') : ''
-  return !!city && !foreignMarker(stated) && stated.toLowerCase().replace(/\s+/g, ' ').startsWith(city)
+  return !!city && !foreign && stated.toLowerCase().replace(/\s+/g, ' ').startsWith(city)
 }
-const CA_PROVINCES = new Set(['on', 'qc', 'bc', 'ab', 'mb', 'sk', 'ns', 'nb', 'nl', 'pe', 'yt', 'nt', 'nu', 'ontario', 'quebec', 'british columbia', 'alberta', 'manitoba', 'saskatchewan', 'nova scotia', 'new brunswick', 'newfoundland and labrador', 'prince edward island'])
-const CA_POSTAL = /\b[a-z]\d[a-z]\s?\d[a-z]\d\b/i
+// Postal-code shapes that belong to one country only (data: shape -> ISO code).
+const POSTAL_SHAPES: { re: RegExp; country: string }[] = [{ re: POSTAL_SHAPE.CA, country: 'CA' }]   // the one shape of the table no other country's code can be mistaken for
+// Every country a stated place puts itself in, by one rule for every country: a country it names, the country of a region it names (a
+// state, a province, a constituent nation: the region tables, as a comma segment or as the capital code that ends one, "Toronto ON"),
+// and the country of a postal code it writes.
+function statedCountries(stated: string): Set<string> {
+  const out = new Set<string>(countriesIn(stated))
+  for (const r of regionsIn(stated)) out.add(countryOfRegion(r))
+  for (const seg of stated.split(',')) {
+    const words = seg.trim().replace(/\s+[a-z]\d[a-z].*$/i, '').split(/\s+/)
+    const last = words[words.length - 1] ?? ''
+    if (words.length > 1 && /^[A-Z]{2}$/.test(last)) { const r = regionOf(last); if (r) out.add(countryOfRegion(r)) }
+  }
+  for (const p of POSTAL_SHAPES) if (p.re.test(stated)) out.add(p.country)
+  return out
+}
 // ---- explicit country contradictions: a stated country that is not the lead's country refuses even when street / city / region all match ("New York, NY, Canada" for a New York lead, "London, France" for a London UK lead) ----
 export const countriesNamed = (text: string): string[] => countriesIn(text)   // the complete ISO 3166 table (lib/scan/countries.ts), not a short list
-// The lead's country from its place: New York City / a US state / a ", ST" code = US; London = GB; an explicitly named country = that country. Unknown = null (no country demand).
+// The lead's country from its place, by one rule for every place: a country the request names; else the country of a region it names
+// (a state, a province: the region tables); else the country the place resolver gave for the place (lib/geo/place-registry.ts: any city on
+// earth, when the scan resolved it; a bare name two countries share about equally gives none). Unknown = null (no country demand).
 function leadCountry(where: string[]): string | null {
-  const w = where.join(' | ')
   const named = [...new Set(where.flatMap(x => countriesIn(x)))]
   if (named.length === 1) return named[0]
-  if (cityScoped(where) && /\bnew york|\bnyc\b|\bmanhattan\b|\bbrooklyn\b/i.test(w)) return 'US'
-  if (/\blondon\b/i.test(w)) return 'GB'
-  if (Object.entries(US_STATES).some(([ab, name]) => new RegExp(`\\b${name}\\b|,\\s*${ab}\\b`, 'i').test(w))) return 'US'
-  return null
+  if (named.length > 1) return null
+  const byRegion = [...new Set(where.flatMap(x => regionsIn(x)).map(countryOfRegion))]
+  if (byRegion.length === 1) return byRegion[0]
+  if (byRegion.length > 1) return null
+  const resolved = [...new Set(where.filter(x => x.trim()).map(x => { const r = knownPlace(x); return r ? (x.includes(',') ? r.place.country_code : countryOfName(r)) : null }))]
+  return resolved.length === 1 ? resolved[0] : null
 }
-// A country the record states that differs from the lead's. Province codes / Canadian postal codes count as Canada.
+// A country the record states that differs from the lead's (a region or a postal code of another country counts as that country).
 export function countryConflict(stated: string, where: string[]): string | null {
   const ours = leadCountry(where); if (!ours) return null
-  const theirs = new Set(countriesIn(stated))
-  if (CA_POSTAL.test(stated) || stated.split(',').some(seg => CA_PROVINCES.has(seg.trim().toLowerCase().replace(/\s+[a-z]\d[a-z].*$/i, '')))) theirs.add('CA')
+  const theirs = statedCountries(stated)
   const other = [...theirs].find(c => c !== ours)
   return other && !(theirs.has(ours) && theirs.size === 1) ? other : null
 }
-// A province, a Canadian postal code or a non-US/non-UK country name written in a stated place: the record is not in the lead's US city unless placeAgreement positively says otherwise.
-function foreignMarker(stated: string): boolean {
-  return CA_POSTAL.test(stated) || countriesIn(stated).some(c => c !== 'US') || stated.split(/[,\s]+/).some((w, i, all) => i > 0 && CA_PROVINCES.has(w.toLowerCase()) && !(w.toLowerCase() === 'on' && all.length > 4)) || stated.split(',').some(seg => CA_PROVINCES.has(seg.trim().toLowerCase().replace(/\s+[a-z]\d[a-z].*$/i, '')))
+// The stated place puts itself in a country other than the lead's: the record is not in the lead's city unless placeAgreement positively says
+// otherwise. The lead's country is read as leadCountry reads it; a lead whose country is not known makes no such demand.
+function foreignMarker(stated: string, where: string[]): boolean {
+  const ours = leadCountry(where)
+  return !!ours && [...statedCountries(stated)].some(c => c !== ours)
 }
 export function contactAgreement(lead: LeadSide, c: Candidate): Agreement {
   const ld = registrable(lead.company_domain), cd = registrable(c.domain)
@@ -117,7 +148,7 @@ export function contactAgreement(lead: LeadSide, c: Candidate): Agreement {
       const cc = countryConflict(stated, wh)
       if (cc) return { ok: false, reason: `contact rejected: location mismatch ${stated.slice(0, 60)} vs ${leadPlaceLabel(wh).slice(0, 60)} (country ${cc} is not the lead's; the domain matches, the place does not)` }
       const v = placeAgreement(stated, wh)
-      if (v === 'mismatch' || (v !== 'agrees' && foreignMarker(stated))) return { ok: false, reason: `contact rejected: location mismatch ${stated.slice(0, 60)} vs ${leadPlaceLabel(wh).slice(0, 60)} (the domain matches, the place does not)` }
+      if (v === 'mismatch' || (v !== 'agrees' && foreignMarker(stated, wh))) return { ok: false, reason: `contact rejected: location mismatch ${stated.slice(0, 60)} vs ${leadPlaceLabel(wh).slice(0, 60)} (the domain matches, the place does not)` }
     }
   }
   if (ld && cd) return ld === cd ? { ok: true, via: 'domain' } : { ok: false, reason: `contact rejected: domain mismatch ${cd} vs ${ld}` }
@@ -134,9 +165,9 @@ export function contactAgreement(lead: LeadSide, c: Candidate): Agreement {
       const cc = countryConflict(stated, wh)
       if (cc) return { ok: false, reason: `contact rejected: location mismatch ${stated.slice(0, 60)} vs ${leadPlaceLabel(wh).slice(0, 60)} (country ${cc} is not the lead's)` }
       let v: 'agrees' | 'mismatch' | 'unconfirmed' | 'no_geography' = placeAgreement(stated, wh)
-      if (v !== 'agrees' && foreignMarker(stated)) v = 'mismatch'
+      if (v !== 'agrees' && foreignMarker(stated, wh)) v = 'mismatch'
       // The same city the lead's own evidence writes after the same street ("57 W 57th St, New York"): a city agreement from the lead's evidence, when nothing contradicts it.
-      else if (v === 'unconfirmed' && sameCityAsEvidence(stated, lead.evidence)) v = 'agrees'
+      else if (v === 'unconfirmed' && sameCityAsEvidence(stated, lead.evidence, foreignMarker(stated, wh))) v = 'agrees'
       if (v !== 'agrees') return { ok: false, reason: `contact rejected: location ${v === 'mismatch' ? 'mismatch' : 'unconfirmed'} ${stated.slice(0, 60)} vs ${leadPlaceLabel(wh).slice(0, 60)} (the street text matches, the city / region / country does not)` }
     }
     return { ok: true, via: 'address' }
@@ -174,8 +205,12 @@ export function firstPlaceLabel(rawText: string, opts: { structured?: boolean } 
   const lc = text.toLowerCase()
   const l = new RegExp(`(?<![\\p{L}])([\\p{L}'.-]+(?: [\\p{L}'.-]+){0,2}),\\s*(${STATE_FULL}|(?:${STATE_CODE_LC})(?=${opts.structured ? '\\s*(?:\\d{5}(?:-\\d{4})?\\s*)?(?:,\\s*(?:usa?|united states)\\s*)?$|\\s+\\d{5}\\b' : '\\s+\\d{5}\\b'}))(?![\\p{L}])`, 'u').exec(lc)
   if (l) { const w = l[1].split(' '); while (w.length > 1 && LEAD_NOISE.test(w[0])) w.shift(); const st = l[2].length === 2 ? l[2].toUpperCase() : titleCase(l[2]); return `${titleCase(w.join(' '))}, ${st}` }
-  const u = /\b([A-Z][\p{L}'.-]+(?: [A-Z][\p{L}'.-]+){0,2}),\s*(England|Scotland|Wales|Northern Ireland|UK|United Kingdom|South Africa|Canada|Ontario)\b/u.exec(text)
-  return u ? `${u[1]}, ${u[2]}` : null
+  // any other "City, Region" / "City, Country" the region and country tables read (a province, a constituent nation, any country)
+  for (const u of text.matchAll(/\b([A-Z][\p{L}'.-]+(?: [A-Z][\p{L}'.-]+){0,2}),\s*([A-Z][\p{L}.]*(?: [A-Z][\p{L}.]*){0,2})/gu)) {
+    const words = u[2].split(' ')
+    for (let n = words.length; n >= 1; n--) { const tail = words.slice(0, n).join(' ').replace(/\.$/, ''); if (regionOf(tail) || resolveSegment(tail, true)) return `${u[1]}, ${tail}` }
+  }
+  return null
 }
 
 // ---- the refusal is recorded on the lead, and the lead is regraded from the evidence actually kept ----

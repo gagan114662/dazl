@@ -8,11 +8,11 @@
 // agrees. Nothing here is trusted on its own and nothing here is ever an email address.
 // Politeness: an identifying User-Agent on every request, Nominatim at most 1 request per second (its usage policy), a hard per-request
 // timeout, and the caller's abort signal. A failure of either source never stops the crawl; it is reported as failed or cancelled per source (1289-F3).
+import { admitNominatim, resetNominatimGate } from '../geo/nominatim-gate.ts'
 
 export const FREE_SITE_UA = 'dazl-site-finder/1.0 (+https://dazl.ai/bot)'
 const TIMEOUT_MS = 8_000
 const MAX_BODY = 1_000_000
-const NOMINATIM_GAP_MS = 1_100
 
 export type SourceOutcome = 'ok' | 'empty' | 'failed' | 'cancelled'
 export type SourceAnswer = { hits: FreeSiteHit[]; outcome: SourceOutcome }
@@ -107,26 +107,8 @@ export async function wikidataAnswer(company: string, deps: FreeSiteDeps = {}): 
   return { hits: out, outcome: out.length > 0 ? 'ok' : malformed ? 'failed' : 'empty' }   // valid partial results survive a malformed neighbour
 }
 
-let lastNominatim = 0
-// 1289-F1: every Nominatim request in this process (any scan, any finder) is admitted through ONE queue: a caller waits for the one
-// before it to be admitted, re-reads the shared clock, sleeps out the gap, and checks its abort at its turn. Two callers can never
-// compute the same wait and start together.
-let nominatimTurn: Promise<void> = Promise.resolve()
-async function admitNominatim(deps: FreeSiteDeps): Promise<boolean> {
-  const before = nominatimTurn
-  let done!: () => void
-  nominatimTurn = new Promise<void>(r => { done = r })
-  try {
-    await before
-    if (deps.signal?.aborted) return false
-    const now = deps.now ?? Date.now
-    const wait = lastNominatim + NOMINATIM_GAP_MS - now()
-    if (wait > 0) await (deps.sleep ?? (ms => new Promise<void>(r => setTimeout(r, ms))))(wait)
-    if (deps.signal?.aborted) return false
-    lastNominatim = now()
-    return true
-  } finally { done() }
-}
+// 1289-F1: every Nominatim request in this process (any scan, any finder, the place resolver) is admitted through ONE queue
+// (lib/geo/nominatim-gate.ts): two callers can never compute the same wait and start together.
 // OpenStreetMap via Nominatim: "<company>, <place>", with the place's own tags; keep results named like the company that carry a website.
 export async function osmSites(company: string, where: string[], deps: FreeSiteDeps = {}): Promise<FreeSiteHit[]> {
   return (await osmAnswer(company, where, deps)).hits
@@ -213,4 +195,4 @@ export async function freeCompanySitesDetailed(company: string, where: string[],
 }
 
 // test-only: forget the Nominatim pacing clock
-export const resetFreeSiteFinderPacing = () => { lastNominatim = 0; nominatimTurn = Promise.resolve() }
+export const resetFreeSiteFinderPacing = () => resetNominatimGate()

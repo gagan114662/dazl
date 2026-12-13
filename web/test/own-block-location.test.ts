@@ -1,4 +1,6 @@
 // Location is judged on the candidate's OWN block of a page, and contacts attach only on domain or location agreement. Stubbed, invented data, no network.
+// Lane PLACES (order C2): a refusal names the lead's place as the request wrote it ("New York City"), for every place alike; the old label rewrote
+// two cities only ("New York, NY", "London, UK") and left every other place as written.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ownBlock, ownPlaceAgreement } from '../lib/scan/own-block.ts'
@@ -40,7 +42,7 @@ test('multi-company page: a company whose own sentence names no place is unconfi
 test('contact: a same-name practice in another city is refused; a matching domain or place attaches', () => {
   const lead = { company_domain: 'dentblanche.com', where: ['New York City'] }
   const wrong = contactAgreement({ company_domain: null, where: ['New York City'] }, { place: 'Pico Rivera, CA' })
-  assert.equal(wrong.ok, false); assert.match((wrong as { reason: string }).reason, /location mismatch Pico Rivera, CA vs New York, NY/)
+  assert.equal(wrong.ok, false); assert.match((wrong as { reason: string }).reason, /location mismatch Pico Rivera, CA vs New York City/)
   assert.deepEqual(contactAgreement({ ...lead, domainEstablished: true }, { domain: 'www.dentblanche.com', place: 'Pico Rivera, CA' }), { ok: true, via: 'domain' }, 'an established agreeing domain is the identity')
   assert.equal(contactAgreement(lead, { domain: 'www.dentblanche.com', place: 'Pico Rivera, CA' }).ok, false, 'a guessed domain does not excuse an explicit other-state place')
   assert.deepEqual(contactAgreement(lead, { domain: 'www.dentblanche.com', place: 'New York, NY' }), { ok: true, via: 'domain' }, 'the agreeing domain and a consistent place')
@@ -73,7 +75,7 @@ test('Pico Rivera regression: a same-name Dent Blanche practice in Pico Rivera, 
   const pico = await verifyLeads([{ ...c, excerpt: 'Dent Blanche Dental, 8500 Whittier Blvd, Pico Rivera, CA 90660 offers family dentistry' }], async () => page, new Date(), undefined, null, undefined, undefined, NYC)
   assert.equal(pico.leads.length, 0); assert.equal(pico.review[0].review_reason, 'location_mismatch')
   const contact = contactAgreement({ company_domain: null, where: NYC }, { place: 'Pico Rivera, CA' })
-  assert.equal(contact.ok, false); assert.match((contact as { reason: string }).reason, /location mismatch Pico Rivera, CA vs New York, NY/)
+  assert.equal(contact.ok, false); assert.match((contact as { reason: string }).reason, /location mismatch Pico Rivera, CA vs New York City/)
 })
 
 test('#277 review: a roundup title naming both companies, a lowercase company name, and "Its competitor Acme is headquartered in Manchester" do not hold the London company', async () => {

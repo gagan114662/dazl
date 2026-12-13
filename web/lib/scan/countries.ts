@@ -259,7 +259,7 @@ ZW|ZWE|Zimbabwe|
 `
 // US territories are not "foreign" to a US lead only by spelling; they resolve to their own codes (Puerto Rico, Guam ...) and therefore refuse a New York / US-state lead like any other country.
 
-import { US_STATES } from './place-agreement.ts'
+import { US_STATES } from './us-states.ts'
 
 const strip = (s: string) => s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim()
 const BY_NAME = new Map<string, string>()   // normalised name / alias -> alpha-2
@@ -327,7 +327,7 @@ export function countryFromField(v: unknown): string | null {
   if (/^[A-Za-z]{3}$/.test(t) && ALPHA3.has(t.toUpperCase())) return ALPHA3.get(t.toUpperCase())!
   return resolveSegment(t, true)
 }
-const CA_PROV: Record<string, string> = { on: 'on', ont: 'on', ontario: 'on', qc: 'qc', quebec: 'qc', bc: 'bc', 'british columbia': 'bc', ab: 'ab', alberta: 'ab', mb: 'mb', manitoba: 'mb', sk: 'sk', saskatchewan: 'sk', ns: 'ns', 'nova scotia': 'ns', nb: 'nb', 'new brunswick': 'nb', nl: 'nl', 'newfoundland and labrador': 'nl', pe: 'pe', 'prince edward island': 'pe', yt: 'yt', nt: 'nt', nu: 'nu' }
+const CA_PROV: Record<string, string> = { on: 'on', ont: 'on', ontario: 'on', qc: 'qc', quebec: 'qc', bc: 'bc', 'british columbia': 'bc', ab: 'ab', alberta: 'ab', mb: 'mb', manitoba: 'mb', sk: 'sk', saskatchewan: 'sk', ns: 'ns', 'nova scotia': 'ns', nb: 'nb', 'new brunswick': 'nb', nl: 'nl', 'newfoundland and labrador': 'nl', pe: 'pe', 'prince edward island': 'pe', yt: 'yt', yukon: 'yt', nt: 'nt', 'northwest territories': 'nt', nu: 'nu', nunavut: 'nu' }
 const UK_REGION: Record<string, string> = { england: 'eng', scotland: 'sct', wales: 'wls', 'northern ireland': 'nir' }
 // A region a comma segment names: a US state (name or code), a Canadian province (name or code), or a UK constituent country -> a canonical id ("US-ny", "CA-on", "GB-eng"), else null.
 export function regionOf(segment: string): string | null {

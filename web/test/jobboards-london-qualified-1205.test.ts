@@ -2,6 +2,7 @@
 // non-UK country) is not the UK's London. Main handled only six spelled-out qualifiers (Ontario, Canada, Kentucky, Ohio, Arkansas, Texas),
 // so "London, Indiana" / "London, IN" / "London, West Virginia" / "London, Alberta" were answered with UK postings. The first test runs the
 // REAL runJob (stubbed only at the edges: search, board JSON, pages, model) on the real store. Postings and practices are INVENTED.
+import './helpers/geo-seed.ts'   // lane PLACES: product code lists no cities any more; this seeds the recorded map answers a live scan resolves before it reads anything
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { runFixture, daysAgo, type Fixture, type Cand } from './helpers/acceptance-harness.ts'

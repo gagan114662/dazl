@@ -1,6 +1,7 @@
 // #1205: the job-board source either runs on the intended place (a posting for another place of the same name is refused), or says in plain
 // words why it did not and what to change. The coverage table below is the issue's own table; the strings are the issue's exact strings.
 // Pure functions only: no HTTP, no key, no DB.
+import './helpers/geo-seed.ts'   // lane PLACES: product code lists no cities any more; this seeds the recorded map answers a live scan resolves before it reads anything
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { placeIn, placeSkipReason, profilePlaceText } from '../lib/sources/jobboards.ts'
@@ -52,7 +53,11 @@ test('#1205 coverage table: every shape resolves to the intended place or names 
     ['in Europe', /^skipped_no_place:region:Europe$/], ['in EMEA', /^skipped_no_place:region:EMEA$/], ['in the Greater Toronto Area', /^skipped_no_place:region:/], ['in the Bay Area', /^skipped_no_place:region:/],
     ['in Ontario', /^skipped_no_place:province:Ontario$/],
     ['in Mumbai or Pune', /^skipped_no_place:several:Mumbai, Pune$/], ['in Dubai or Lagos', /^skipped_no_place:several:Dubai, Lagos$/],
-    ['in Springfield', /^skipped_no_place:ambiguous:Springfield$/], ['in Portland', /^skipped_no_place:ambiguous:Portland$/], ['in Cambridge', /^skipped_no_place:ambiguous:Cambridge$/],
+    ['in Springfield', /^skipped_no_place:ambiguous:Springfield$/], ['in Cambridge', /^skipped_no_place:ambiguous:Cambridge$/],
+    // Lane PLACES (order C2): "ambiguous" is no longer a hand list of names. One rule for every name: a bare name is ambiguous when a namesake has
+    // more than a third of the best reading's residents (the 3x rule the US census reading already used). Oregon's Portland has about ten times
+    // the residents of Maine's, so the bare name is Oregon's; Springfield and Cambridge stay ambiguous by the same rule.
+    ['in Portland', 'Portland, OR'],
     ['B2B SaaS companies hiring sales reps', /^skipped_no_place$/],
   ]
   for (const [q, want] of table) {
@@ -79,12 +84,15 @@ test('#1205 the progress row words the reason (names the place and what to chang
   for (const [raw, words] of [
     ['skipped_no_place:region:Europe', /'Europe' is a region.*city/],
     ['skipped_no_place:country:Canada', /'Canada' is a whole country.*city/],
-    ['skipped_no_place:province:Ontario', /'Ontario' is a province.*'Toronto, Ontario'/],
-    ['skipped_no_place:ambiguous:Springfield', /'Springfield' could be more than one place.*state or country/],
-    ['skipped_no_place:city:Kitchener', /'Kitchener'.*state or country/],
+    ['skipped_no_place:province:Ontario', /'Ontario' is a province.*city.*'Ontario'/],   // lane PLACES (order L): the hint repeats the user's own place, it names no example city
+    ['skipped_no_place:ambiguous:Springfield', /'Springfield' could be more than one place.*state, province or country/],
+    ['skipped_no_place:city:Kitchener', /'Kitchener'.*state, province or country/],
     ['skipped_no_place:several:Dubai, Lagos', /more than one place \(Dubai, Lagos\)/],
     ['skipped_no_place', /No place in the search or your profile/],
   ] as const) assert.match(skipNote(raw)!, words, raw)
+  // lane PLACES (order L): no note carries a place the user did not write (no example city, state or country)
+  for (const raw of ['skipped_no_place:region:Zzregion', 'skipped_no_place:country:Zzland', 'skipped_no_place:province:Zzprov', 'skipped_no_place:ambiguous:Zztown', 'skipped_no_place:city:Zztown', 'skipped_no_place:several:Zza, Zzb', 'skipped_no_place', 'skipped_request_plan:schema', 'skipped_request_plan'])
+    assert.doesNotMatch(skipNote(raw)!.replace(/Zz\w+/g, ''), /\b(?:Toronto|Berlin|Germany|Canada|Austin|TX|IL|UK)\b/, raw)
   assert.equal(skipNote('skipped_no_hiring_signal'), null)
   const [row] = progressOf([{ collector: 'adapter:jobboards', status: 'skipped_no_place:region:Europe' }], 'done')
   assert.equal(row.status, 'skipped')
