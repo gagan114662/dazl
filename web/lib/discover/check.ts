@@ -19,7 +19,11 @@ import { dateRivals, reasonAgeDays, reasonLimitDays, reasonStale } from './reaso
 export type ProofState = 'confirmed' | 'listed' | 'company_not_on_page' | 'unseen' | 'gone'
 // date_source distinguishes a date taken from an opened source from the search index's day for the page itself.
 // date_on_page records whether the exact calendar day was found in the proof page's text.
-export interface CheckedLead extends DiscoveredLead { phones?: string[]; likely_email?: string | null; likely_email_source_url?: string | null; buyer_excluded?: 'competitor'; request_reply?: string; contact_research?: {reason:string; pages_read:number; team_pages_read:number; linkedin_match:boolean; turns?:number}; proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[] }
+// The dated reason to contact this organisation now (lib/search/dated-reason.ts): a public item about it, in plain words, with the
+// words of the page that state it, that page's address and the item's day. date is null, and proof with it, when the page establishes
+// no day; a day is only ever one the page prints by the item (page_bound) or declares in its own typed markup (page_structured).
+export interface DatedReason { text: string; quote: string; source_url: string; date: string | null; proof: 'page_bound' | 'page_structured' | null; note: string | null }
+export interface CheckedLead extends DiscoveredLead { dated_reason?: DatedReason; phones?: string[]; likely_email?: string | null; likely_email_source_url?: string | null; buyer_excluded?: 'competitor'; request_reply?: string; contact_research?: {reason:string; pages_read:number; team_pages_read:number; linkedin_match:boolean; turns?:number}; proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[] }
 // A lead is shown when its proof is confirmed or listed (launch brief, Step 3). Everything else about it only changes its label.
 // ...and something the run actually saw speaks of the SIGNAL, not just of the company (signal_seen, set by the checks below):
 //   - a page whose text was read: the words the run quoted as evidence are in that text, and in one place where they stand the page's
@@ -366,8 +370,15 @@ const schemaRoot = (type: string): string => {
   for (let i = 0; i < 8 && SCHEMA_PARENT[t]; i++) t = SCHEMA_PARENT[t]
   return t
 }
-export interface StructuredDay { day: string; field: string; title: string | null; url: string | null; postings: number; names_page?: boolean }
+// earlier: a dateCreated or dateModified on that same node that is before its day (the piece existed before it was "published": a
+// republication or a backdated post). Present only when there is one.
+export interface StructuredDay { day: string; field: string; title: string | null; url: string | null; postings: number; names_page?: boolean; earlier?: string }
 export function structuredDay(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null = null): StructuredDay | null {
+  return structuredDayIn([...html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].map(block => block[1]), now, hiringOnly, pageUrl)
+}
+// The same reading from a page's JSON-LD blocks as the fetcher kept them (lib/scan/fetch-page.ts ldJsonBlocks), for a page that was
+// read once and whose markup is not fetched again.
+export function structuredDayIn(blocks: readonly string[], now: Date, hiringOnly: boolean, pageUrl: URL | null = null): StructuredDay | null {
   let found: StructuredDay | null = null, postings = 0
   const visit = (value: unknown): void => {
     if (Array.isArray(value)) { for (const item of value) visit(item); return }
@@ -386,12 +397,13 @@ export function structuredDay(html: string, now: Date, hiringOnly: boolean, page
       // A careers page carries a related-jobs rail of other postings' nodes, and the rail can come first. The node that names THIS page is
       // the page's own posting and outranks any other; with no node naming it, the first node still wins and is checked later.
       const own = day ? namesThisPage(names, pageUrl) : false
-      if (day && (found === null || (own && !found.names_page))) found = { day, field: `${type}.${field}`, title: typeof o.title === 'string' ? o.title : null, url: names, postings: 0, names_page: own }
+      const stamp = ['dateCreated', 'dateModified'].find(k => typeof o[k] === 'string' && /^\d{4}-\d{2}-\d{2}/.test(o[k] as string) && (o[k] as string).slice(0, 10) < raw.slice(0, 10))
+      if (day && (found === null || (own && !found.names_page))) found = { day, field: `${type}.${field}`, title: typeof o.title === 'string' ? o.title : null, url: names, postings: 0, names_page: own, ...(stamp ? { earlier: `${stamp} ${(o[stamp] as string).slice(0, 10)}` } : {}) }
     }
     if (o['@graph']) visit(o['@graph'])
   }
-  for (const block of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
-    try { visit(JSON.parse(block[1])) } catch { /* malformed structured data is not date evidence */ }
+  for (const block of blocks) {
+    try { visit(JSON.parse(block)) } catch { /* malformed structured data is not date evidence */ }
   }
   return found === null ? null : { ...(found as StructuredDay), postings }
 }

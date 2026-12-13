@@ -7,6 +7,9 @@
 import { MON, dateMentions, monthNo } from '../scan/date-in-text.ts'
 
 export const REASON_MAX_AGE_DAYS_DEFAULT = 365
+// How recent a public item about an organisation must be to stand as its dated reason to contact it now (docs/SPEC.md: a dated
+// reason under 90 days old). One setting, DAZL_DATED_REASON_DAYS; it is never wider than the reason-age limit above.
+export const DATED_REASON_WINDOW_DAYS_DEFAULT = 90
 const REASON_FUTURE_SLACK_DAYS = 1
 export const DATE_RIVAL_WINDOW = 200
 const DAY_MS = 86_400_000
@@ -16,6 +19,13 @@ export function reasonMaxAgeDays(env: Record<string, string | undefined>): numbe
   const raw = (env.DAZL_REASON_MAX_AGE_DAYS ?? '').trim()
   const days = /^\d{1,5}$/.test(raw) ? Number(raw) : 0
   return days > 0 ? days : REASON_MAX_AGE_DAYS_DEFAULT
+}
+
+// The dated-reason window in force: a positive whole number of days in DAZL_DATED_REASON_DAYS, else the default; capped by the limit.
+export function datedReasonWindowDays(env: Record<string, string | undefined> = typeof process === 'undefined' ? {} : process.env): number {
+  const raw = (env.DAZL_DATED_REASON_DAYS ?? '').trim()
+  const days = /^\d{1,5}$/.test(raw) ? Number(raw) : 0
+  return Math.min(days > 0 ? days : DATED_REASON_WINDOW_DAYS_DEFAULT, reasonMaxAgeDays(env))
 }
 
 // "October 2026", "Oct. 2026": a month and a year with no day. Whole tokens only.
@@ -102,6 +112,21 @@ export function dateRivals(page: string, quote: string | null | undefined, ownDa
     if (best === null || near.size < best.length) best = [...near]
   }
   return { found: best !== null, rivals: best ?? [], conflict: (best?.length ?? 0) >= 2 }
+}
+
+// The calendar days the page prints beside the quote, for each place the quote stands: every full date that reads one way and stands
+// wholly within DATE_RIVAL_WINDOW characters either side of it, with the few characters before it (a caller leaves out a day that
+// follows an edit or copyright label: that day is the page's, not the item's). No place: the quote is not on the page.
+export function daysBesideQuote(page: string, quote: string | null | undefined): { day: string; before: string }[][] {
+  const fragments = (quote ?? '').split(/…|\.{3}/).map(words).filter(w => w.length > 0)
+  if (fragments.flat().join(' ').length < 12) return []
+  const text = plain(page)
+  const place = new RegExp(fragments.map(w => w.join('[^\\p{L}\\p{N}]+')).join('[\\s\\S]{0,400}?'), 'gu')
+  const dates = dateMentions(text).filter(m => m.day !== null)
+  return [...text.matchAll(place)].map(m => {
+    const from = m.index - DATE_RIVAL_WINDOW, to = m.index + m[0].length + DATE_RIVAL_WINDOW
+    return dates.filter(d => d.index >= from && d.end <= to).map(d => ({ day: d.day!, before: text.slice(Math.max(0, d.index - 40), d.index) }))
+  })
 }
 
 // What a run's report says about these rules: the limit in force, and how many leads each rule touched.

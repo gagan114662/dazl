@@ -58,6 +58,13 @@ export function isOwnSite(url: string, company: string): boolean {
 }
 
 const LISTING = /\/(?:tags?|categor(?:y|ies)|authors?|archives?|search|page|feed|topics?)(?:\/|$)/i
+// A website's front page (its root, or a language root such as /en/) or one of its listings: a page of many items, never one item's own.
+export function isFrontOrListingAddress(url: string): boolean {
+  let path: string
+  try { path = new URL(url).pathname } catch { return true }
+  const parts = path.split('/').filter(Boolean)
+  return parts.length === 0 || (parts.length === 1 && /^[a-z]{2}(?:[-_][a-z]{2})?$/i.test(parts[0])) || LISTING.test(path)
+}
 export function isArticleAddress(url: string): boolean {
   let path: string
   try { path = new URL(url).pathname } catch { return false }
@@ -93,7 +100,7 @@ export function statesDay(text: string, day: string): boolean {
   return res.some(re => re.test(text))
 }
 
-const BYLINE_CHARS = 1500
+export const BYLINE_CHARS = 1500
 const nearQuote = (text: string, quote: string): string => { const at = text.toLowerCase().indexOf(quote.replace(/\s+/g, ' ').toLowerCase().slice(0, 60)); return at < 0 ? '' : text.slice(Math.max(0, at - 300), at + 300) }
 // any time expression of the quote's own: a month name (not the modal "may"), a season, a quarter, a relative period, an ISO or numeric day
 const OWN_TIME = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?(?:\s+\d|\s+(?:19|20)\d\d|,)|\bmay\s+(?:\d|(?:19|20)\d\d)|\b(?:spring|summer|autumn|fall|winter|q[1-4]|quarter|last (?:week|month|year)|this (?:week|month|year)|years? ago|months? ago|weeks? ago|since|recently|previously|originally|back in|earlier this)\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?\b/i
