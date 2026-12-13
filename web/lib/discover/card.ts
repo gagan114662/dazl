@@ -5,7 +5,7 @@ import { deliverabilityBlocked } from '../outreach/contact-route.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
 import { hasDiscoveryEventDate } from './timing.ts'
-import { reasonLimitDays } from './reason-dates.ts'
+import { REASON_MAX_AGE_DAYS_DEFAULT, reasonLimitDays, reasonStale, reasonStaleHold } from './reason-dates.ts'
 import { hotSignalKind, hotSignalWithinWindow, HOT_SIGNAL_LABEL } from '../search/hot-signals.ts'
 // What a lead from the Claude discovery lane says about itself on its card: how sure dazl is, and plainly what is missing
 // (launch brief, Step 3: a missing date, person or website lowers confidence and is said; it never hides the lead).
@@ -182,8 +182,25 @@ export const signalStale = (eventDate: string | null | undefined, now: Date = ne
   // whole calendar days (UTC), so a signal dated exactly the limit ago is still usable all through that day
   return Number.isFinite(t) && Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - t > maxAgeDays * 86_400_000
 }
-// What holds a discovery lead whatever its contact: rejected, a required check, an unconfirmed proof page, no date, a signal more than
-// a year old, not graded a fit.
+// Owner decision 2026-12-13 (#2198), per docs/SPEC.md (an email is "based on a real, dated reason"): Ready needs a date. A buyer stays
+// in Research until a dated reason is found: no date, a date only the search index gives, a date older than the reason-age limit, or a
+// date in the future each hold the lead. This is THE date rule: the card and every count read it through discoverProofHold, and the
+// draft and approve gates read it through currentnessHeld (lib/outreach/currentness.ts), so Ready, draftable and approvable agree.
+// A date the proof check found and dropped as too old or as a future date is said as that, never as a page with no date.
+const DAY_MS = 86_400_000
+export function discoverDateHold(l: { event_date?: string | null; timing_note?: string | null; reason_max_age_days?: number | null }, now: Date = new Date()): string | null {
+  if (!l.event_date) return reasonStaleHold(l.timing_note) ?? 'The signal has no date, so its timing is unknown. Open the proof to check it.'
+  if (!hasDiscoveryEventDate(l)) return 'The event date is unconfirmed. Research only.'
+  const limit = reasonLimitDays(l.reason_max_age_days)
+  const day = l.event_date.slice(0, 10), t = Date.parse(`${day}T00:00:00Z`)
+  const age = Number.isFinite(t) ? Math.round((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - t) / DAY_MS) : null
+  if (age === null) return 'The event date is unconfirmed. Research only.'
+  if (age < 0 && reasonStale(age, limit)) return `The signal is dated ${day}, which is in the future, so the date is not trusted. Open the proof to check it.`
+  if (signalStale(l.event_date, now, limit)) return `The signal is more than ${limit === REASON_MAX_AGE_DAYS_DEFAULT ? 'a year' : `${limit} days`} old. It stays here as background; it is not a reason to write now.`
+  return null
+}
+// What holds a discovery lead whatever its contact: rejected, a required check, an unconfirmed proof page, no dated reason (above),
+// not graded a fit, no specific reason.
 // One list, read by Approve (email) and by the LinkedIn route below.
 type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
 export function discoverProofHold(l: ProofLead, now: Date = new Date()): string | null {
@@ -196,9 +213,11 @@ export function discoverProofHold(l: ProofLead, now: Date = new Date()): string 
     return 'The signal date is verified, but the rest of the proof still needs checking. Open the cited source under Needs your review.'
   }
   if (l.review_reason === CONDITION_CONTRADICTED) return 'The evidence appears to contradict a condition in your request. Check the source under Needs your review first.'
-  const dateOnly = new Set(['event_timing_unconfirmed', 'event_date_bad_date', 'event_date_future_date', 'event_date_stale', 'outside_window', 'outside_window_undated'])
-  if (l.review_reason && !dateOnly.has(l.review_reason)) return 'dazl could not confirm this lead\'s proof page. Check the source under Needs your review first.'
-  // Owner policy: a dated public signal upgrades a qualified buyer to HOT; it is not required for READY.
+  if (l.review_reason) return 'dazl could not confirm this lead\'s proof page. Check the source under Needs your review first.'
+  // Ready needs a date (owner decision 2026-12-13, #2198; reverses that part of 4fb339bc). The fit grade and the specific reason
+  // below are kept from 4fb339bc.
+  const dateHold = discoverDateHold(l, now)
+  if (dateHold) return dateHold
   if (l.fit == null || l.fit < 2) return 'Graded as not a fit for your profile.'
   const reason = [l.fit_rationale, l.why, l.icp_match, l.signal].find(s => typeof s === 'string' && s.trim().length >= 20 && !/[{}\[\]]/.test(s))
   if (!reason) return 'A specific reason to contact this buyer is still needed.'
@@ -334,7 +353,9 @@ export function discoverContactChannel(lead: DiscoverStateLead): 'email' | 'link
   if (discoverState(lead)==='ready_email') return 'email'
   return discoverLinkedIn(lead) ? 'linkedin' : null
 }
-// HOT is a READY buyer with a verified current public event date, never a substitute for buyer/contact checks.
+// HOT is a READY buyer whose event day is also machine-proven (event_date_proof: a typed posting or page-bound date, never in the
+// future) and, for a new decision-maker, under 90 days old; never a substitute for buyer/contact checks. READY needs a dated reason
+// too (#2198), so the date checks here repeat READY's; what still sets HOT apart is that proof and the shorter new-role window.
 export function discoverHeat(lead: DiscoverStateLead, now: Date = new Date()): 'HOT' | 'READY' | null {
   if (!discoverReady(discoverState(lead))) return null
   return hasDiscoveryEventDate(lead) && eventDayVerified(lead, { now }) && hotSignalWithinWindow(hotSignalKind(lead.signal ?? ''),lead.event_date,now) && !signalStale(lead.event_date, now, reasonLimitDays(lead.reason_max_age_days)) ? 'HOT' : 'READY'

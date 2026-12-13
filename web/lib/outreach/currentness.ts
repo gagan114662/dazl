@@ -1,7 +1,6 @@
 import type { Db } from '../db/client.ts'
 import type Database from 'better-sqlite3'
-import { signalStale } from '../discover/card.ts'
-import { hasDiscoveryEventDate } from '../discover/timing.ts'
+import { discoverDateHold } from '../discover/card.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { companyFirstJobWindow, parseWindowDays, windowStatus } from '../scan/window.ts'
 import { requiredGateHeld } from '../scan/held-state.ts'
@@ -37,8 +36,9 @@ export function currentnessHeldFromRow(
  if (!row) return false
  // Someone else's customer, a different place, a closed opening: research only, and confirming it does not change that (#352).
  if (uncheckableCause(row.review_reason) || uncheckableCause(row.human_confirmed_from)) return true
- // Discovery dates from the search index cannot authorize email, even on an existing draft.
- if (row.source_kind === 'discover') return !hasDiscoveryEventDate(row) || signalStale(row.event_date, now)
+ // A discovery lead needs a dated reason (#2198): the card's own date rule (lib/discover/card.ts discoverDateHold), so no date, an
+ // index-only date, a stale or a future date hold drafting and approval exactly where they hold Ready, even on an existing draft.
+ if (row.source_kind === 'discover') return discoverDateHold(row, now) !== null
  if (windowHeld(row, now)) return true
  if (gateHeld()) return true   // a failed REQUIRED gate survives lead / domain confirmation
  // Marked jobs can use only their durable machine proof. Even a review

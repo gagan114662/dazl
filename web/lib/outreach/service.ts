@@ -438,8 +438,11 @@ export function discoverRecipientRefusalsForJob(
 function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null }, leadId: string, likely = false) {
   if (requiredGateHeld(db, tenantId, leadId)) throw new OutreachError('sales_hiring_check_failed')
   const state = db.prepare('SELECT review_reason, company_domain FROM leads WHERE id = ?').get(leadId) as { review_reason: string | null; company_domain: string | null } | undefined
-  if (discoverProofHold({ ...lead, review_reason: state?.review_reason }) || evidenceStateOf(lead) === 'unverified') throw new OutreachError('lead_not_verified')
-  // READY no longer requires a date. Actual send authorization and suppression checks remain separate.
+  if (state?.review_reason || evidenceStateOf(lead) === 'unverified') throw new OutreachError('lead_not_verified')
+  // Ready needs a date (#2198): the same date rule the card reads, said as the timing hold it is.
+  if (currentnessHeld(db, tenantId, leadId)) throw new OutreachError('lead_currentness_unconfirmed')
+  // The rest of the card's proof rule (4fb339bc: a fit grade and a specific reason), read here too so draftable agrees with Ready.
+  if (discoverProofHold({ ...lead, review_reason: state?.review_reason })) throw new OutreachError('lead_not_verified')
   if (lead.fit === 0 && lead.intent === null) throw new OutreachError('lead_ungraded')
   // #1250: a shared inbox (info@, sales@, reception@ ...) is not a contact and is never drafted to; the first address that is not one is used
   // and the address must be the named person's own, as the card decides it (lib/discover/card.ts discoverContact): one rule, read here too
