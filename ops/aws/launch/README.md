@@ -53,8 +53,8 @@ other region (`Rules: OnlyUsEast2`).
 
 ### 0. Before you start
 
-- The production instance must be running and serving (it was stopped on 2026-12-13 and could not be started because
-  of an organisation policy; see docs/PROGRESS.md).
+- The production instance must be running and serving. It was stopped on 2026-12-13 for a resize and is serving again
+  (dazl.ai/api/health answered ok on commit f9d57e25 later that day); check `/api/health` before step 1.
 - AWS CLI v2, signed in as an administrator of the production account:
 
 ```bash
