@@ -22,6 +22,7 @@ import type {SeenPage} from '../discover/agent.ts'
 import type {SearchMarket} from '../scan/search-market.ts'
 import {countriesIn} from '../scan/countries.ts'
 import {placeIn} from '../sources/jobboards.ts'
+import {regionName,storedPlace} from '../scan/stored-placeholders.ts'
 
 async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>,onBatch?:(data:HermesSearchResponse)=>void):Promise<HermesSearchResponse>{
  const data:HermesSearchResponse={};let answered=0,next=0
@@ -210,8 +211,8 @@ export function rivalKinds(skip:string[],planned:string[]):string[]{
  return out.slice(0,Math.max(skip.length,24))
 }
 async function planBuyers(query: string, offer: string | null, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number,location?:string|null,market?:Partial<SearchMarket>,skip:string[]=[]): Promise<BuyerPlan> {
-  const country=market?.country&&/^[A-Z]{2}$/.test(market.country)?new Intl.DisplayNames(['en'],{type:'region'}).of(market.country):null
-  const explicitLocation=location?.trim()&&!/^(?:-|test only|from request)$/i.test(location.trim())?location.trim():''
+  const country=regionName(market?.country)
+  const explicitLocation=storedPlace(location)
   const brief = `\nBRIEF: ${JSON.stringify(query)}\nOFFER: ${JSON.stringify(offer)}\nLOCATION: ${JSON.stringify(explicitLocation||null)}\nSEARCH MARKET: ${JSON.stringify(market??null)}${skip.length?'\\nNOT BUYERS, DO NOT APPROACH (the seller says so): '+JSON.stringify(skip):''}\nTODAY UTC: ${new Date().toISOString().slice(0,10)}`
   // The plan is asked as two questions at once. Listing the sites where these buyers post requests is the longer answer and only
   // the request boards need it, so the company search starts on the plan alone and never waits for that list.

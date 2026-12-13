@@ -2,15 +2,18 @@ type Fact = { kind: string; value: string; source_url?: string | null; source_da
 const LABELS: Record<string, string> = {
   domain: 'Website', website: 'Website', email: 'Work email', phone: 'Phone', linkedin: 'LinkedIn',
   tech: 'Technology', tech_change: 'Website change', hiring: 'Hiring', 'hiring-role': 'Hiring',
-  funding: 'Funding', industry: 'Industry', employees: 'Team size', address: 'Address',
+  funding: 'Funding', employees: 'Team size', address: 'Address',
 }
+// Kinds shown under their own name, capitalised.
+const PLAIN_KINDS = new Set(['industry'])
+const plainLabel = (kind: string) => kind.charAt(0).toUpperCase() + kind.slice(1)
 function sourceLink(value: string | null | undefined): string | null {
   try { const u = new URL(value ?? ''); return ['https:','http:'].includes(u.protocol) && !u.username && !u.password ? u.href : null } catch { return null }
 }
 // Presentation only: internal research payloads remain in storage, never in the customer detail panel.
 export default function LeadFacts({ facts }: { facts: Fact[] }) {
   const visible = facts.flatMap(fact => {
-    const label = Object.hasOwn(LABELS, fact.kind) ? LABELS[fact.kind] : null
+    const label = Object.hasOwn(LABELS, fact.kind) ? LABELS[fact.kind] : PLAIN_KINDS.has(fact.kind) ? plainLabel(fact.kind) : null
     if (typeof fact.value !== 'string') return []
     const value = (fact.kind === 'domain' ? fact.value.split('|')[0] : fact.value).trim()
     if (!label || !value || /^[{[]/.test(value) || /\b[a-z]+_[a-z]+_v\d+\b/i.test(value)) return []
