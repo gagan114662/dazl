@@ -5,3 +5,14 @@ export async function lookup(hostname, options) {
   if (options && options.all) return [{ address: addr, family: 4 }]
   return { address: addr, family: 4 }
 }
+// The module the loader replaces also exports Resolver (lib/search/hermes-search.ts imports it, since f86d1d78). The harness
+// never resolves through it; any query is refused as no answer, so nothing reaches the network.
+export class Resolver {
+  constructor() {}
+  setServers() {}
+  async resolve() { throw Object.assign(new Error('queryNone (test stub)'), { code: 'ENODATA' }) }
+  async resolveMx() { throw Object.assign(new Error('queryMx (test stub)'), { code: 'ENODATA' }) }
+  async resolve4() { throw Object.assign(new Error('queryA (test stub)'), { code: 'ENODATA' }) }
+  async resolve6() { throw Object.assign(new Error('queryAaaa (test stub)'), { code: 'ENODATA' }) }
+  async resolveTxt() { throw Object.assign(new Error('queryTxt (test stub)'), { code: 'ENODATA' }) }
+}
