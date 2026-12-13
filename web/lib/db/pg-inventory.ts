@@ -54,6 +54,7 @@ export const STATE_NOTES: Record<string, { share: 'must share' | 'safe to lose' 
   'lib/geo/resolve-place.ts:loaded': { share: 'safe to lose', note: 'which saved-answers files this process already read; re-reading is harmless' },
   'lib/connectors/sitecrawl.ts:lastHit': { share: 'safe to lose', note: 'per-host crawl politeness delay; each instance waits on its own' },
   'lib/scan/place-agreement.ts:REGION_BY_ALIAS': { share: 'constant', note: 'region alias lookup, filled once at load from the fixed country / state / province lists in the file, then only read' },
+  'lib/scan/place-agreement.ts:KEY_BY_CODE': { share: 'constant', note: 'ISO country code -> the alias table\'s own name for that country, filled once at load from the fixed country list in the file, then only read' },
   'lib/scan/place-agreement.ts:NEEDS_CAPITALS': { share: 'constant', note: 'which of those aliases must be written in capitals (ON, NY, NSW), filled once at load beside REGION_BY_ALIAS, then only read' },
   'lib/evals/contract.ts:BY_VERSION': { share: 'safe to lose', note: 'evaluation contracts frozen in this process, for the same-version-same-content check; the contract hash is persisted with each result, so another instance re-freezes and compares' },
   'lib/analytics/track-client.ts:seen': { share: 'safe to lose', note: 'browser-only (#1616): which funnel events this page load already sent, so each is sent once per page' },
