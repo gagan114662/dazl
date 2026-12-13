@@ -839,6 +839,8 @@ export default function LeadsClient() {
                   </form>
                 </div>}
                 <p className="mt-3 font-semibold text-[15px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>
+                {/* the dated reason to write now, in a sentence; its link and its day are the two pills below */}
+                {plainResearchText(c.reason) && <p className="text-sm mt-1 break-words" data-testid="card-reason">{plainResearchText(c.reason)}</p>}
                 {timing && <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="card-timing">{timing}</p>}
                 <p className="text-xs mt-2 flex flex-wrap gap-2 items-center"><a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={c.sourceUrl} target="_blank" rel="noopener noreferrer nofollow"><Icon name="link" className="w-3 h-3" />Proof: {c.sourceHost}</a><span className="sr-only"> · </span><span className="pill pill-plain"><Icon name="calendar" className="w-3 h-3" />{c.date}</span><WebsiteProvenance lead={l} /></p>
                 {l.quarantined_at
