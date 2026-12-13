@@ -171,11 +171,11 @@ test('polish under a bound record: the model is told what is not shipped, and an
   saveSettings(db, 'A', { sender_name: 'G', postal_address: '1 King St W, Toronto ON, Canada', booking_url: null })
   saveMemory(db, 'A', { positioning: 'lead research with the evidence for each lead' })
   db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES ('j1', 'A', 'b', 'i', 'l', 'running')").run()
-  for (const id of ['l1', 'l2', 'l3']) db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence, human_confirmed_at, human_confirmed_from) VALUES (?, 'j1', 'Pat', 'Acme', 'pat@acme.example', 'hiring AEs', 'https://n.example/a', 'quote', 80, 1800000000, 'test_review')").run(id)
+  for (const id of ['l1', 'l2', 'l3']) db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence, human_confirmed_at, human_confirmed_from) VALUES (?, 'j1', 'Pat', 'Acme', 'pat@acme.example', 'hiring AEs', 'https://n.example/a', 'Acme is hiring AEs', 80, 1800000000, 'test_review')").run(id)
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'j1'").run()
   const prompts: string[] = []
   const stub = (text: string): Record<string, Provider> => ({ anthropic: { research: async () => ({ text: '', citedUrls: [] }), completeDetailed: async (_k: string, p: string) => { prompts.push(p); return { text, model: 'claude-sonnet-4-5', request_id: 'msg_x', usage: { input_tokens: 10, output_tokens: 5 } } } } })
-  const outlook = 'Subject: Saw the hiring\n\nHi Pat,\n\nSaw the AE hiring reported. dazl sends your outreach from Outlook and LinkedIn. Worth a short call?\n\nThanks,'
+  const outlook = 'Subject: Saw the hiring\n\nHi Pat,\n\nSaw the AE hiring reported. We research leads with the evidence attached, and dazl sends your outreach from Outlook and LinkedIn. Worth a short call?\n\nThanks,'
   // unbound tenant: unchanged behaviour (the record is not applied to another product)
   const id1 = createDraft(db, 'A', 'l1', 'Dazl')
   assert.equal((await polishDraft(db, 'A', id1, 'Dazl', { master, providers: stub(outlook) as never })).rewritten, true)

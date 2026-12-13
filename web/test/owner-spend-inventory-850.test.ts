@@ -384,7 +384,7 @@ test('#850: sequence follow-up steps past the owner limit make no model call and
   const f = (async () => { modelCalls++; return new Response(JSON.stringify({ content: [{ type: 'text', text: 'Hi Pat, a quick nudge about the AE hiring. Worth a short call?\n\nThanks,' }], usage: { input_tokens: 10, output_tokens: 10 } }), { status: 200 }) }) as unknown as typeof fetch
   await withEnv(LIMIT, () => draftSequenceSteps(db, 'A', seq, 'Acme', { fetchImpl: f, master }))
   assert.equal(modelCalls, 0)
-  const lead = { company: 'Acme', name: 'Pat', signal: 'hiring AEs', source_url: 'https://n.example/a' }
+  const lead = { company: 'Acme', name: 'Pat', signal: 'hiring AEs', source_url: 'https://n.example/a', evidence_excerpt: 'quote', confidence: 80 }
   const bodies = db.prepare('SELECT step, body FROM sequence_steps WHERE sequence_id = ? AND step > 1 ORDER BY step').all(seq) as { step: 2 | 3; body: string }[]
-  assert.deepEqual(bodies.map(b => b.body), bodies.map(b => sequenceStepText(b.step, lead, 'Acme', null)))
+  assert.deepEqual(bodies.map(b => b.body), bodies.map(b => sequenceStepText(b.step, lead, 'Acme', null, 'software that ramps new sales hires')))
 })

@@ -16,6 +16,7 @@
 //
 import { eventDayVerified, isHiringTrigger } from '../scan/scoreboard.ts'
 import { evidenceStateOf } from './evidence-state.ts'
+import type { GroundingContext } from './draft-grounding.ts'
 
 export interface DraftCopyLead {
   name?: string | null
@@ -116,7 +117,7 @@ function offerSentence(name: string, offer: string): string {
   const o = cutProse(offer, 35).replace(/\.+$/, '')
   // Dazl is the software the customer used, not the customer's business. Old workspaces may still carry
   // it as their account name; in that case lead with the business description they actually typed.
-  if (/^dazl$/i.test(name)) {
+  if (!name || /^dazl$/i.test(name)) {
     if (/^we\b/i.test(o)) return `${o}.`
     if (/^(a|an|the)\b/i.test(o)) return `We offer ${lowerFirst(o)}.`
     const [firstRaw, ...rest] = o.split(' ')
@@ -131,29 +132,47 @@ function offerSentence(name: string, offer: string): string {
   return `At ${name}, we offer ${lowerFirst(o)}.`
 }
 
-export function composeDraftCopy(lead: DraftCopyLead, businessName: string, positioning = ''): { subject: string; body: string } {
-  const name = clean(businessName, 150)
-  if (!name) throw new DraftCopyError('seller_context_required')
-  // A legacy profile may label the seller's own offer. Strip that heading only from
-  // the offer input, then apply the same diagnostic filter to the remaining text.
-  const heading = `about ${name.toLowerCase()}:`
-  const profile = positioning.trimStart()
-  const offer = clean(profile.toLowerCase().startsWith(heading) ? profile.slice(heading.length) : profile, 600, true)
-  if (!offer) throw new DraftCopyError('seller_offer_required')
-  const contactName = clean(lead.name ?? '', 150)
-  const who = contactName.split(' ')[0] || 'there'
-  const company = lead.company ? clean(lead.company, 150) : ''
-  // Only the machine-checked source excerpt supports a factual opener.
+// The evidence a draft may state about a lead: the excerpt dazl found on the cited page (machine-checked), and only while
+// the lead is not held for review. A lead the person confirmed themselves, a lead under review and a lead with no stored
+// excerpt have none: their drafts state nothing about the lead. One rule for the first draft, the AI rewrite and every
+// follow-up (and for the grounding check, lib/outreach/draft-grounding.ts), so none of them can state more than another.
+export function supportedEvidence(lead: DraftCopyLead): string {
   const evidence = {
     evidence_excerpt: lead.evidence_excerpt ?? null,
     confidence: lead.confidence ?? null,
     human_confirmed_at: lead.human_confirmed_at ?? null,
   }
   const excerpt = !lead.review_reason && evidenceStateOf(evidence) === 'machine' ? evidence.evidence_excerpt ?? '' : ''
-  const seen = cutProse(clean(excerpt, 400, true), 40).replace(/\.+$/, '')
-  const signalDay = seen && lead.event_date && eventDayVerified(lead)
-    ? new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(lead.event_date))
-    : null
+  return clean(excerpt, 400, true)
+}
+// The seller's offer as a draft may state it: the stored line with any legacy heading, link and diagnostic line removed.
+export function supportedOffer(businessName: string, positioning = ''): string {
+  const heading = `about ${clean(businessName, 150).toLowerCase()}:`
+  const profile = positioning.trimStart()
+  return clean(profile.toLowerCase().startsWith(heading) ? profile.slice(heading.length) : profile, 600, true)
+}
+const signalDayOf = (lead: DraftCopyLead): string | null => lead.event_date && eventDayVerified(lead)
+  ? new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(lead.event_date))
+  : null
+// What a machine-written draft for this lead is checked against (groundingIssues): the same evidence and offer the
+// composer below writes from, plus the stored words a figure may come from.
+export function draftGroundingContext(lead: DraftCopyLead, businessName: string, positioning = '', extra: { allowedUrls?: (string | null | undefined)[]; support?: (string | null | undefined)[] } = {}): GroundingContext {
+  const evidence = supportedEvidence(lead)
+  return {
+    evidence, offer: supportedOffer(businessName, positioning),
+    sellerName: clean(businessName, 150), company: lead.company ?? '', contactName: lead.name ?? '',
+    allowedUrls: extra.allowedUrls ?? [],
+    support: [evidence ? signalDayOf(lead) : null, ...(extra.support ?? [])],
+  }
+}
+
+// The one sentence that refers to the lead's evidence, in plain words; '' when there is none to cite.
+function evidenceSentence(lead: DraftCopyLead): string {
+  const company = lead.company ? clean(lead.company, 150) : ''
+  // Only the machine-checked source excerpt supports a factual opener.
+  const seen = cutProse(supportedEvidence(lead), 40).replace(/\.+$/, '')
+  if (!seen) return ''
+  const signalDay = signalDayOf(lead)
   // A company name's first word is not proof of a sentence: "Staff Partners"
   // and a "Staff Accountant" title share it. Require a real predicate after the
   // full company name (or its abbreviated first-word subject) before clause copy.
@@ -163,23 +182,59 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
     ? seen.slice(company.length).trim()
     : seen.replace(/^[\p{L}\p{N}]+[\s,]*/u, '')
   const companyStatement = !!company && firstWord(seen) === firstWord(company) && statementVerb.test(afterSubject)
-  const postingLine = !!seen && !companyStatement && isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null)
+  const postingLine = !companyStatement && isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null)
   // Role fragments can be named after "posting for". Recruitment prose cannot:
   // "for Join our team..." is another broken sentence. Fall back to the verified
   // posting itself rather than inventing a title or claiming it is still open.
   const roleFragment = seen.split(/\s+/).length <= 20 && !/[.!?]/.test(seen)
     && !/\b(?:is|are|was|were|has|have|we|you|our|your|join|looking|seeking)\b/i.test(seen)
-  const opener = !seen
-    ? `I came across ${company || 'your company'} and thought it was worth writing directly.`
-    : postingLine
-      ? `I saw your job posting${roleFragment ? ` for ${seen}` : ''}${signalDay ? `, dated ${signalDay}` : ''}.`
+  return postingLine
+    ? `I saw your job posting${roleFragment ? ` for ${seen}` : ''}${signalDay ? `, dated ${signalDay}` : ''}.`
     : signalDay
       ? `I saw that on ${signalDay}, ${company && seen.startsWith(company) ? seen : lowerFirstSafe(seen, company)}.`
       : company && seen.startsWith(company)
         ? `I saw ${seen}.`
         : `I saw that ${lowerFirstSafe(seen, company)}.`
+}
+
+export function composeDraftCopy(lead: DraftCopyLead, businessName: string, positioning = ''): { subject: string; body: string } {
+  const name = clean(businessName, 150)
+  if (!name) throw new DraftCopyError('seller_context_required')
+  // A legacy profile may label the seller's own offer. Strip that heading only from
+  // the offer input, then apply the same diagnostic filter to the remaining text.
+  const offer = supportedOffer(name, positioning)
+  if (!offer) throw new DraftCopyError('seller_offer_required')
+  const contactName = clean(lead.name ?? '', 150)
+  const who = contactName.split(' ')[0] || 'there'
+  const company = lead.company ? clean(lead.company, 150) : ''
+  const opener = evidenceSentence(lead) || `I came across ${company || 'your company'} and thought it was worth writing directly.`
   return {
     subject: `Quick question for ${company || contactName || 'you'}`.slice(0, 150),
     body: `Hi ${who},\n\n${opener}\n\n${offerSentence(name, offer)}\n\nOpen to a quick chat?\n\nThanks,${/^dazl$/i.test(name) ? '' : `\n${name}`}`,
   }
+}
+
+// A follow-up, written from the same two stored things as the first draft: the lead's checked evidence, in plain words,
+// and the seller's own offer as a sentence. Nothing else is said about the lead and nothing is promised (no examples,
+// results or material the seller never wrote down). With no evidence it names no signal; with no offer it states none.
+// No link except the seller's own booking link. The sender footer is added at send time.
+//   cold:    nobody answered the first email (sequence steps)      reply: they answered with interest, then went quiet
+//   nudge:   the first follow-up                                    last:  the final one, and it says so
+export type FollowupKind = 'cold_nudge' | 'cold_last' | 'reply_nudge' | 'reply_last'
+export function composeFollowupCopy(kind: FollowupKind, lead: DraftCopyLead, businessName: string, positioning = '', bookingUrl?: string | null): string {
+  const name = clean(businessName, 150)
+  const offer = supportedOffer(name, positioning)
+  const who = clean(lead.name ?? '', 150).split(' ')[0] || 'there'
+  const saw = evidenceSentence(lead)
+  const lead_in = {
+    cold_nudge: 'A quick follow-up on my earlier note.',
+    cold_last: 'Last note from me on this.',
+    reply_nudge: 'Thanks for getting back to me. Following up in case my reply got buried.',
+    reply_last: 'Last note from me on this.',
+  }[kind]
+  const ask = kind === 'cold_nudge' || kind === 'reply_nudge'
+    ? 'Would a short call make sense?'
+    : "If it isn't a priority right now, no problem, and I won't follow up again."
+  const book = bookingUrl ? `\n\nYou can grab a time here: ${bookingUrl}` : ''
+  return `Hi ${who},\n\n${lead_in}${saw ? ` ${saw}` : ''}${offer ? `\n\n${offerSentence(name, offer)}` : ''}\n\n${ask}${book}\n\nThanks,`
 }

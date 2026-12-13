@@ -52,8 +52,9 @@ const audits = (db: Database.Database) => recentAutopilotAudit(db, 'A') as { act
 
 const KEY = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 const OWNER = { subject: 'Owner changed subject', body: 'Owner edited body should stay for review' }
-const STALE = 'Subject: Stale model subject\n\nThis stale model rewrite followed an owner edit.\n\nThanks,'
-const FRESH = 'Subject: Polished subject\n\nThis polished body replaces the template when nobody edits.\n\nThanks,'
+// Both model answers are grounded (they cite the lead's hiring evidence and the fixture offer), so only the edit race decides the outcome.
+const STALE = 'Subject: Stale model subject\n\nSaw the hiring. This stale model rewrite followed an owner edit; we sell software that tracks public sales signals.\n\nThanks,'
+const FRESH = 'Subject: Polished subject\n\nSaw the hiring. This polished body replaces the template when nobody edits; we sell software that tracks public sales signals.\n\nThanks,'
 async function run(model: string, edit: boolean | 'aba') {
   const db = await setup(); ok(db); warmed(db); migrateKeys(db); saveKey(db, 'A', 'anthropic', KEY, master); lead(db, 'a@one.example')
   const s = sendStub(NOW)

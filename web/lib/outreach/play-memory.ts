@@ -31,3 +31,9 @@ export function readTenantOffer(db: Database.Database, tenantId: string): string
   try { positioning = getMemory(db, tenantId)?.positioning ?? '' } catch (e) { if (!isMissingSchema(e)) throw e /* else: no Memory table yet */ }
   return tenantOffer(positioning, positioning.trim() ? '' : readProfileSells(db, tenantId)) // Memory wins: the profile is read only without it
 }
+
+// What a follow-up for this lead may say the seller offers: the same effective offer as memoryForLead. '' when there is none,
+// the play is contested or it could not be read: the follow-up then states no offer rather than a guessed one.
+export function offerForLead(db: Database.Database, tenantId: string, leadId: string): string {
+  try { return memoryForLead(db, tenantId, leadId)?.positioning ?? '' } catch { return '' }
+}
