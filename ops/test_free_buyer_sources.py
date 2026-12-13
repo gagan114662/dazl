@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+import free_buyer_sources
 from free_buyer_sources import search_queries
 
 class FreeSourceFallback(unittest.IsolatedAsyncioTestCase):
@@ -68,6 +69,39 @@ class SplitFeedFallback(unittest.IsolatedAsyncioTestCase):
                 # The feed reader is kept (and still must read a split body whole) although the feed is no longer a default source.
                 rows=await fetch_source(LocalOnly(),'bing-rss','hotel buyers','http://fixture.invalid')
                 self.assertEqual([r['url'] for r in rows],['https://hotel.example/'],'a split feed body is read completely before parsing')
+
+
+class WebsiteAskedAbout(unittest.IsolatedAsyncioTestCase):
+    """An engine that returns nothing from the website the query asks about has not answered it."""
+    def rows(self, host, n=3):
+        return [{'title': 'Jordan Fixture Brightwell Halls', 'url': 'https://%s/p/%d' % (host, i), 'snippet': 'Jordan Fixture at Brightwell Halls'} for i in range(n)]
+
+    async def test_a_profile_query_goes_on_to_a_source_that_has_profiles(self):
+        asked = []
+        async def fetch(source, query):
+            asked.append(source)
+            return self.rows('www.linkedin.com') if source == free_buyer_sources.SOURCES[2] else self.rows('directory.example')
+        out = await free_buyer_sources.search_queries(['"Jordan Fixture" "Brightwell Halls" LinkedIn'], fetch)
+        self.assertEqual(out['sources']['"Jordan Fixture" "Brightwell Halls" LinkedIn'], free_buyer_sources.SOURCES[2])
+        self.assertTrue(all('linkedin.com' in r['url'] for r in out['results']['"Jordan Fixture" "Brightwell Halls" LinkedIn']))
+        self.assertEqual(asked, list(free_buyer_sources.SOURCES[:3]), 'stops at the first source that has them')
+
+    async def test_when_no_source_has_the_website_the_first_real_answer_is_kept(self):
+        async def fetch(source, query): return self.rows('directory.example')
+        out = await free_buyer_sources.search_queries(['site:linkedin.com/in "Jordan Fixture" Brightwell'], fetch)
+        q = 'site:linkedin.com/in "Jordan Fixture" Brightwell'
+        self.assertEqual(out['sources'][q], free_buyer_sources.SOURCES[0]); self.assertEqual(len(out['results'][q]), 3); self.assertFalse(out['all_unavailable'])
+
+    async def test_an_ordinary_query_is_answered_by_the_first_source_as_before(self):
+        asked = []
+        async def fetch(source, query): asked.append(source); return self.rows('directory.example')
+        await free_buyer_sources.search_queries(['Jordan Fixture Brightwell Halls'], fetch)
+        self.assertEqual(asked, [free_buyer_sources.SOURCES[0]])
+
+    def test_the_website_a_query_names(self):
+        w = free_buyer_sources.wanted_host
+        self.assertEqual(w('site:linkedin.com/in "A B" Co'), 'linkedin.com'); self.assertEqual(w('site:www.example.org team'), 'example.org')
+        self.assertEqual(w('"A B" "Co" LinkedIn'), 'linkedin.com'); self.assertIsNone(w('venues Oakville')); self.assertIsNone(w('linkedinsights report'))
 
 if __name__ == '__main__': unittest.main()
 

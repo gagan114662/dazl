@@ -42,6 +42,22 @@ def related(query, rows):
     return sum(1 for row in rows if holds(row)) * 3 >= len(rows)
 
 
+def wanted_host(query):
+    """The website a query asks about, when it names one: `site:host`, or the name of a network of personal profiles written
+    as a word of the query. Engines differ in which websites they index; one that returns nothing from the website asked
+    about has not answered that question, though it is not refusing."""
+    m = re.search(r'\bsite:([a-z0-9.-]+\.[a-z]{2,})', query.lower())
+    if m: return m.group(1).removeprefix('www.')
+    return 'linkedin.com' if re.search(r'\blinkedin\b', query.lower()) else None
+
+
+def on_host(rows, host):
+    def of(row):
+        try: return (urlsplit(str(row.get('url', ''))).hostname or '').lower()
+        except ValueError: return ''
+    return any(of(r) == host or of(r).endswith('.' + host) for r in rows)
+
+
 class SearchState:
     """Shared between requests: remembers answers and leaves a refusing source alone for a while."""
     TTL = 1800.0
@@ -138,6 +154,7 @@ async def search_queries(queries, fetcher, state=None):
         hit = state.cached(query)
         if hit is not None: return hit, 'cache', False
         answered = False
+        host, spare = wanted_host(query), None
         candidates = [s for s in state.order() if not state.resting(s)]
         if not candidates:
             probe = state.probe()
@@ -157,6 +174,11 @@ async def search_queries(queries, fetcher, state=None):
                     unrelated[source] = unrelated.get(source, 0) + 1
                     state.useless(source)
                     continue
+                if valid and host and not on_host(valid, host):
+                    # A real answer, with nothing from the website asked about: kept in case no other source has it either.
+                    state.useful(source)
+                    if spare is None: spare = (valid, source)
+                    continue
                 if valid:
                     state.useful(source)
                     state.remember(query, valid)
@@ -167,6 +189,9 @@ async def search_queries(queries, fetcher, state=None):
                 refusal = str(error) == 'source_unavailable' or (isinstance(error, OSError) and not isinstance(error, TimeoutError))
                 if refusal: state.refused(source)
                 continue
+        if spare is not None:
+            state.remember(query, spare[0])
+            return spare[0], spare[1], False
         return [], None, not answered
     unique = {}
     for q in queries: unique.setdefault(state.key(q), q)
