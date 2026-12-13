@@ -6,6 +6,7 @@
 // Settings (environment):
 //   ACCEPT_BASE          the site to test (default https://dazl.ai)
 //   ACCEPT_COOKIES       comma-separated cookie files, one per test account ([{name,value}] as saved by a browser session).
+//                        TEST ACCOUNTS ONLY: the run clears each account's saved "do not approach" list before it starts.
 //                        The product runs one search per account at a time, so the number of accounts is the parallelism.
 //   ACCEPT_ONLY          comma-separated case numbers to run (default: all)
 //   ACCEPT_RANDOM        how many new random seller/place pairs to add (default 2)
@@ -202,6 +203,12 @@ async function main() {
     return { cookie: jar.map(k => `${k.name}=${k.value}`).join('; '), label: 'account ' + (i + 1) }
   })
   if (!accounts.length) throw new Error('ACCEPT_COOKIES names no cookie file')
+  // Each test account starts as a new person's would: no saved "do not approach" list left over from another test (one such
+  // list, left on an account, told every later search on it to leave those kinds of company out).
+  for (const a of accounts) {
+    const r = await api(base, a, '/api/settings/profile', { skip_kinds: '' })
+    if (r.status !== 200 || text(r.json?.skip_kinds)) throw new Error(`${a.label}: the saved "do not approach" list could not be cleared (${r.status})`)
+  }
   const health = await (await fetch(base + '/api/health', { signal: AbortSignal.timeout(20_000) })).json().catch(() => null)
   const commit = String(health?.commit ?? 'unknown'), day = new Date().toISOString().slice(0, 10)
   const only = new Set((process.env.ACCEPT_ONLY ?? '').split(',').map(s => Number(s.trim())).filter(Boolean))
