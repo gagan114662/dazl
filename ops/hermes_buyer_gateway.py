@@ -3,6 +3,12 @@ MODEL = 'claude-sonnet-4-6'
 # A caller may name one of these instead for a call; anything else is refused. The first is what a call gets by default.
 MODELS = (MODEL, 'claude-haiku-4-5')
 MAX_TOKENS = 4096
+# A prompt that grows turn by turn (a record of what was done so far) may mark where earlier turns ended (cache_breakpoints):
+# the provider then reads back what it was already sent for a tenth of the price and reads afresh only what is new. It keeps
+# at most four marked parts of one request (the standing opening counts as one). Such a prompt may be longer than any other,
+# because most of it is read back.
+CACHE_MARKS_MAX = 4
+MARKED_PROMPT_MAX_BYTES = 64000
 CONTRACT = 'single-anthropic-v1'
 SCHEMA_MAX_BYTES = 4096
 
@@ -63,10 +69,10 @@ SCHEMAS = {
 }
 
 def complete_once(payload, *, resolve, build, kwargs_for):
-    if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind', 'cache_prefix_chars'}:
+    if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind', 'cache_prefix_chars', 'cache_breakpoints'}:
         raise ValueError('unsupported_request')
     prompt, tokens = payload.get('prompt'), payload.get('max_tokens', MAX_TOKENS)
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode('utf-8')) > 32000:
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode('utf-8')) > (32000 if payload.get('cache_breakpoints') is None else MARKED_PROMPT_MAX_BYTES):
         raise ValueError('invalid_prompt')
     if type(tokens) is not int or not 1 <= tokens <= MAX_TOKENS or payload.get('model', MODEL) not in MODELS:
         raise ValueError('invalid_completion_limit')
@@ -80,6 +86,16 @@ def complete_once(payload, *, resolve, build, kwargs_for):
     kind = payload.get('response_kind')
     if kind is not None and (not isinstance(kind, str) or kind not in SCHEMAS):
         raise ValueError('unsupported_response_kind')
+    # Where earlier turns of a growing prompt ended: character offsets, each further on than the one before and than the
+    # standing opening. Every part up to a mark is kept by the provider; what follows the last mark is read afresh each time.
+    marks = payload.get('cache_breakpoints')
+    if marks is not None:
+        if not isinstance(marks, list) or not marks or any(type(m) is not int for m in marks):
+            raise ValueError('invalid_cache_breakpoints')
+        cuts = ([] if stable is None else [stable]) + marks
+        if len(cuts) > CACHE_MARKS_MAX or any(not a < b for a, b in zip([0] + cuts, cuts + [len(prompt)])):
+            raise ValueError('invalid_cache_breakpoints')
+        content = [{'type': 'text', 'text': prompt[a:b], 'cache_control': {'type': 'ephemeral'}} for a, b in zip([0] + cuts, cuts)] + [{'type': 'text', 'text': prompt[cuts[-1]:]}]
     runtime = resolve(requested='anthropic', target_model=model)
     if runtime.get('provider') != 'anthropic' or runtime.get('api_mode') != 'anthropic_messages' or not runtime.get('api_key'):
         raise ValueError('anthropic_auth_unavailable')
@@ -139,7 +155,7 @@ def create_app(token, complete=None):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS)})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'cache_breakpoints': {'max': CACHE_MARKS_MAX, 'prompt_max_bytes': MARKED_PROMPT_MAX_BYTES}})
     async def analyze(request):
         try:
             payload = await request.json()

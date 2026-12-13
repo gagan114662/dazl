@@ -42,6 +42,57 @@ class BoundedCompletion(unittest.TestCase):
         gateway.complete_once({'prompt': prompt}, **deps)
         self.assertEqual([kw for name, kw in calls if name == 'create'][0]['messages'][0]['content'], prompt)
 
+    def test_a_prompt_that_grows_turn_by_turn_is_marked_where_earlier_turns_ended_and_the_text_sent_is_unchanged(self):
+        calls, deps = self.fixture()
+        opening, first, second, rest = 'Standing instructions. ' * 20, 'BUYER: fixture\nSTEP 1: read a page. ', 'STEP 2: searched. ', 'TURNS LEFT: 3'
+        prompt = opening + first + second + rest
+        a, b, c = len(opening), len(opening + first), len(opening + first + second)
+        sent = lambda: [kw for name, kw in calls if name == 'create'][-1]['messages'][0]['content']
+        # the standing opening and two places where a turn ended: three marked parts, then the part that changes every turn
+        gateway.complete_once({'prompt': prompt, 'cache_prefix_chars': a, 'cache_breakpoints': [b, c]}, **deps)
+        self.assertEqual([block['text'] for block in sent()], [opening, first, second, rest])
+        self.assertEqual([block.get('cache_control') for block in sent()], [{'type': 'ephemeral'}] * 3 + [None])
+        self.assertEqual(''.join(block['text'] for block in sent()), prompt)
+        # without a standing opening the marks alone are used, and four of them is the most the provider takes
+        gateway.complete_once({'prompt': prompt, 'cache_breakpoints': [a, b]}, **deps)
+        self.assertEqual([block['text'] for block in sent()], [opening, first, second + rest])
+        self.assertEqual([block.get('cache_control') for block in sent()], [{'type': 'ephemeral'}] * 2 + [None])
+        gateway.complete_once({'prompt': prompt, 'cache_breakpoints': [5, a, b, c]}, **deps)
+        self.assertEqual(len([block for block in sent() if block.get('cache_control')]), gateway.CACHE_MARKS_MAX)
+        gateway.complete_once({'prompt': prompt, 'cache_prefix_chars': 5, 'cache_breakpoints': [a, b, c]}, **deps)
+        self.assertEqual(len([block for block in sent() if block.get('cache_control')]), 4)
+        self.assertEqual(''.join(block['text'] for block in sent()), prompt)
+        dispatched = len(calls)
+        for bad in ([], [0], [-1], [len(prompt)], [b, a], [a, a], [True], ['5'], [a, None], 'x', 7, {'a': 1}, [1.5], [1, 2, 3, 4, 5]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                gateway.complete_once({'prompt': prompt, 'cache_breakpoints': bad}, **deps)
+        # together with the standing opening: every mark lies after it, and the two together are four at most
+        for bad in ([a], [a - 1], [5, b], [b, c, c + 1, c + 2]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                gateway.complete_once({'prompt': prompt, 'cache_prefix_chars': a, 'cache_breakpoints': bad}, **deps)
+        self.assertEqual(len(calls), dispatched, 'a refused request reaches nobody')
+        # the standing opening alone is sent exactly as it always was
+        gateway.complete_once({'prompt': prompt, 'cache_prefix_chars': a}, **deps)
+        self.assertEqual(sent(), [{'type': 'text', 'text': opening, 'cache_control': {'type': 'ephemeral'}}, {'type': 'text', 'text': first + second + rest}])
+
+    def test_a_marked_prompt_may_be_longer_because_most_of_it_is_read_from_the_cache_and_any_other_prompt_keeps_its_bound(self):
+        calls, deps = self.fixture()
+        long = 'x' * 40000
+        with self.assertRaises(ValueError):
+            gateway.complete_once({'prompt': long}, **deps)
+        with self.assertRaises(ValueError):
+            gateway.complete_once({'prompt': long, 'cache_prefix_chars': 9000}, **deps)
+        self.assertEqual(calls, [])
+        gateway.complete_once({'prompt': long, 'cache_prefix_chars': 9000, 'cache_breakpoints': [30000]}, **deps)
+        self.assertEqual(len([x for x in calls if x[0] == 'create']), 1)
+        calls.clear()
+        with self.assertRaises(ValueError):
+            gateway.complete_once({'prompt': 'x' * (gateway.MARKED_PROMPT_MAX_BYTES + 1), 'cache_breakpoints': [30000]}, **deps)
+        # bytes, not characters: a prompt of two-byte letters is twice as long as it looks
+        with self.assertRaises(ValueError):
+            gateway.complete_once({'prompt': 'é' * (gateway.MARKED_PROMPT_MAX_BYTES // 2 + 1), 'cache_breakpoints': [30000]}, **deps)
+        self.assertEqual(calls, [])
+
     def test_exactly_one_bounded_native_call_returns_real_receipt(self):
         calls, deps = self.fixture()
         out = gateway.complete_once({'prompt': 'Fixture research only', 'max_tokens': 1024, 'model': 'claude-sonnet-4-6'}, **deps)
@@ -145,6 +196,9 @@ class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(contract.get('tool_calls'), False)
             self.assertEqual(contract.get('retries'), 0)
             self.assertIs(contract.get('subscription_auth'), False)
+            # a caller learns from here whether it may mark where earlier turns ended, how many marks and how long a prompt
+            self.assertEqual(contract.get('cache_breakpoints'), {'max': 4, 'prompt_max_bytes': gateway.MARKED_PROMPT_MAX_BYTES})
+            self.assertIs(contract.get('prompt_cache'), True)
             result = await client.post('/api/hermes/analyze', headers=headers, json={'prompt': 'fixture', 'model': gateway.MODEL, 'max_tokens': 1024})
             self.assertEqual(result.status, 200)
             self.assertEqual((await result.json()).get('model'), gateway.MODEL)

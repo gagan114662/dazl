@@ -4,7 +4,7 @@ import type { DetailedCompletion, Provider } from './provider.ts'
 import type { SharedPool } from './spend-pool.ts'
 import { completionCost, INPUT_MARGIN_TOKENS, PRICES_USD_PER_M } from './spend-pricing.ts'
 
-export { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, completionCost, INPUT_MARGIN_TOKENS, priceOf, PRICES_USD_PER_M } from './spend-pricing.ts'
+export { cacheWriteUnits, CACHE_READ_FACTOR, CACHE_WRITE_5M_FACTOR, CACHE_WRITE_FACTOR, completionCost, INPUT_MARGIN_TOKENS, priceOf, PRICES_USD_PER_M } from './spend-pricing.ts'
 export type { CompletionCost } from './spend-pricing.ts'
 
 // A run-scoped spend guard. It RESERVES the worst case of every paid call before the call is made and refuses a call

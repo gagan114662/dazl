@@ -9,7 +9,14 @@ import {profileRole,verifiedCompanyNames,pickSeenProfile} from '../discover/enri
 export interface ResearchDeps {
  // stable: how many opening characters of the prompt are the same on every turn of this search (the standing instructions and
  // the seller), so the model service can keep them and charge a tenth for them from the second turn on.
- ask:(prompt:string,stable?:number)=>Promise<unknown>
+ // marks: further places in the prompt, each after the one before and after stable, up to which this company's turns send the
+ // same characters: where the turn before ended, then where this one does (given only with transcriptBytes).
+ ask:(prompt:string,stable?:number,marks?:number[])=>Promise<unknown>
+ // How many bytes a turn's prompt may grow to when the model service keeps what earlier turns sent (it takes several marks in
+ // one request). Given (32,000 or more): a turn's prompt is the prompt of the turn before with what happened since added at its
+ // end, so only the addition is charged in full; when it would pass this length it starts again from the summary of the state
+ // that the old prompt gives. Not given: every turn re-sends that summary, as it always did.
+ transcriptBytes?:number
  // The one small fit-and-area question asked before the research turns (absent: not asked).
  fitCheck?:(prompt:string)=>Promise<unknown>
  search:(queries:string[])=>Promise<SeenPage[]>
@@ -114,6 +121,14 @@ export function promptLedger(pages:SeenPage[],proofUrl:string,recent:string[],in
   return {url:p.url,title:p.title,search_title:p.search_title,search_snippet:typeof p.search_snippet==='string'?p.search_snippet.slice(0,300):p.search_snippet,text:p.text?evidenceExcerpt(p.text,long?1600:600):null,navigation_links:p.text?p.navigation_links?.slice(0,long?25:8):undefined,structured_contacts:p.structured_contacts}
  })
 }
+// What separates the parts of a note of a page (lib/search/hermes-verify.ts evidenceExcerpt).
+const SEPARATE='\n[separate source excerpt]\n'
+// A page's notes are cut by one rule at several lengths, and a shorter note can hold a part that a longer one leaves out. These
+// are the parts of the two notes the list above can print of a page (long and short) that `shown`, the text already printed of
+// that page, does not hold.
+const notesLacking=(shown:string,text:string):string[]=>[...new Set([1600,600].flatMap(n=>evidenceExcerpt(text,n).split(SEPARATE)))].filter(part=>part&&!shown.includes(part))
+// Said once in a record of turns that grows, after the summary it starts from (researchBuyer, deps.transcriptBytes).
+const GROWS='\nWHAT FOLLOWS WAS ADDED AFTER EACH LATER STEP, oldest first: every ALREADY DONE list adds to the one above, every page or search result printed below is listed under SOURCES too (with text when its text is printed), and the last TOOL/VALIDATION RESULT is the result of your latest step.'
 // A company can be shown before its contact research when its own proof page, already read, proves it: one sentence of that page
 // that names it, checked the same way as any proof. Prose is tried before headings and menus, so the sentence shown reads as one.
 export async function earlyProof(lead:CheckedLead,page:SeenPage):Promise<CheckedLead|null>{
@@ -398,6 +413,11 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  // gets PROOF_TURNS: the last bakery run spent 181 turns, a quarter of its research, on 22 companies that never passed and
  // were never listed. The count the model is told (TURNS LEFT) is this same limit.
  const turnLimit=()=>early||(best.proof==='confirmed'&&isShown(best))?MAX_TURNS:PROOF_TURNS
+ // The record of this company's turns that grows (deps.transcriptBytes): its text after the standing opening, how much of that
+ // the turn before sent, how many finished requests it lists, and the pages whose text it prints.
+ const room=typeof deps.transcriptBytes==='number'&&deps.transcriptBytes>=32000?Math.floor(deps.transcriptBytes):0
+ let record='',sentChars=0,doneListed=0
+ const printed=new Set<string>()
  for(;;){
   deps.signal?.throwIfAborted();await deps.progress?.()
   const ledger=promptLedger([...pages.values()],lead.evidence_url,readOrder.slice(-3),feedback&&typeof feedback==='object'&&typeof (feedback as {url?:unknown}).url==='string'&&typeof (feedback as {text?:unknown}).text==='string'?(feedback as {url:string}).url:null)
@@ -412,14 +432,48 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    }
   }
   let prompt=render()
-  while(Buffer.byteLength(prompt,'utf8')>30500&&ledger.length){ledger.shift();prompt=render()}
-  if(Buffer.byteLength(prompt,'utf8')>31000)throw new Error('research_context_too_large')
+  while(Buffer.byteLength(prompt,'utf8')>(room?room-1500:30500)&&ledger.length){ledger.shift();prompt=render()}
+  if(Buffer.byteLength(prompt,'utf8')>(room?room-1000:31000))throw new Error('research_context_too_large')
   // A reply that cannot be read as an answer is one company's bad turn, never the whole search's: ask once more, then end this
   // company's research with what it has. Anything else (a spending refusal, a cancelled search) still stops as before.
   const unreadable=(e:unknown)=>e instanceof Error&&e.message==='model_response_invalid'
   const stable=prompt.indexOf('\nBUYER: ')+1
+  // With room to grow, the prompt above is not sent as it is. Its own parts are put in another order: what this company's
+  // turns have in common comes first and only ever gains text at its end (the buyer and the sources as they were when the
+  // record began, then each step's finished request, its result whole, and any page read since), and the two counts that
+  // change every turn come last. The two places named to the model service are where the turn before ended and where this
+  // one does: up to the first it reads back what it kept, up to the second it keeps for the next turn.
+  let marks:number[]|undefined
+  if(room){
+   const counts=prompt.indexOf('\nTURNS LEFT: ',stable),doneAt=prompt.indexOf('\nALREADY DONE: ',counts),resultAt=prompt.indexOf('\nLAST TOOL/VALIDATION RESULT: ',doneAt),endAt=final?prompt.lastIndexOf('\nFINISH NOW: '):prompt.length
+   const head=prompt.slice(0,stable),tail=prompt.slice(counts,doneAt)+prompt.slice(endAt),result=feedback===null?'':'\n'+prompt.slice(resultAt+6,endAt)
+   const read=feedback&&typeof feedback==='object'&&typeof (feedback as {url?:unknown}).url==='string'&&typeof (feedback as {text?:unknown}).text==='string'?feedback as {url:string;text:string}:null
+   // The pages whose text the record does not hold yet (read by the checks since the last turn), each as the summary's long
+   // note; and, of a page it does hold, any part of the summary's notes that what is printed of it leaves out.
+   const listed=(shown:(p:SeenPage)=>string|null|undefined)=>{
+    const rows=[...pages.values()].flatMap(p=>{
+     if(!p.text)return []
+     const has=shown(p)
+     if(has===undefined)return []
+     const lacking=notesLacking(has??evidenceExcerpt(p.text,1600),p.text)
+     return has===null?[{url:p.url,title:p.title,text:[evidenceExcerpt(p.text,1600),...lacking].join(SEPARATE),navigation_links:p.navigation_links?.slice(0,25),structured_contacts:p.structured_contacts}]:lacking.length?[{url:p.url,title:p.title,text:lacking.join(SEPARATE)}]:[]
+    })
+    return rows.length?'\nSOURCES READ OR OBSERVED: '+JSON.stringify(rows):''
+   }
+   if(record)record+=(done.size>doneListed?'\nALREADY DONE: '+JSON.stringify([...done].slice(doneListed).map(([k,v])=>k+' -> '+v)):'')+result+listed(p=>printed.has(p.url)?undefined:p.url===read?.url?read.text:null)
+   // The first turn, or no room left: the record starts (again) from the state as the summary gives it now.
+   if(!record||Buffer.byteLength(head+record+tail,'utf8')>room){
+    record=prompt.slice(stable,counts)+prompt.slice(doneAt,resultAt)+GROWS+result+listed(p=>{const row=ledger.find(e=>e.url===p.url);return typeof row?.text==='string'?row.text+(p.url===read?.url?read.text:''):undefined})
+    sentChars=0
+   }
+   doneListed=done.size;for(const p of pages.values())if(p.text)printed.add(p.url)
+   // A forced last turn names no place of its own: no turn follows it to read back what it would keep.
+   marks=[...(sentChars?[stable+sentChars]:[]),...(final?[]:[stable+record.length])]
+   sentChars=record.length
+   prompt=head+record+tail
+  }
   let response:unknown
-  try{response=await deps.ask(prompt,stable).catch(async e=>{if(!unreadable(e))throw e;return deps.ask(prompt,stable).catch(again=>{if(!unreadable(again))throw again;return null})})}
+  try{response=await deps.ask(prompt,stable,marks).catch(async e=>{if(!unreadable(e))throw e;return deps.ask(prompt,stable,marks).catch(again=>{if(!unreadable(again))throw again;return null})})}
   catch(e){
    // The search's spending limit refused this turn. A company already proven (a record passed the checks) ends here with that
    // record and the contact verified so far: nothing about it is lost. An unproven one is passed on as not checked.

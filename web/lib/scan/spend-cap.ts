@@ -60,7 +60,7 @@ import type Database from 'better-sqlite3'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import { asDb, type DbLike, type Tx, type TxBody } from '../db/client.ts'
-import { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, INPUT_MARGIN_TOKENS, PRICES_USD_PER_M, releaseFailure, SpendRefused } from '../llm/spend-guard.ts'
+import { cacheWriteUnits, CACHE_READ_FACTOR, CACHE_WRITE_5M_FACTOR, INPUT_MARGIN_TOKENS, PRICES_USD_PER_M, releaseFailure, SpendRefused } from '../llm/spend-guard.ts'
 import type { CompletionUsage } from '../llm/provider.ts'
 import { captureError } from '../ops/errors.ts'
 import { accountLimits, ownerLimits, OWNER_POOL_LIMIT_REASON, poolWindowsFull, releasePoolWindows, reservePoolWindows, settlePoolWindows, type PoolLimits } from '../llm/spend-pool.ts'
@@ -159,22 +159,28 @@ export function unitCostUsd(kind: keyof typeof UNIT_PRICE_ENV, units: number, en
   throw new SpendRefused('price_unknown')
 }
 // A model completion's worst case (see the header): the requested model's listed price, prompt bytes as input.
-export function modelCostUsd(model: string | undefined, prompt: string, maxTokens: number): number {
+// markedBytes: how many of the prompt's bytes the request marks for the provider's five-minute cache. They may all be written
+// (a first turn, or a cache that has lapsed), which the provider bills at CACHE_WRITE_5M_FACTOR, so they are reserved at it.
+export function modelCostUsd(model: string | undefined, prompt: string, maxTokens: number, markedBytes = 0): number {
   if (typeof prompt !== 'string') throw new SpendRefused('cost_invalid')
   if (!(Number.isInteger(maxTokens) && maxTokens >= 1 && maxTokens <= 200_000)) throw new SpendRefused('cost_invalid')
+  if (!(Number.isInteger(markedBytes) && markedBytes >= 0)) throw new SpendRefused('cost_invalid')
   const p = scanModelPrice(model)
   if (!p) throw new SpendRefused('model_unpriced')
-  return ((Buffer.byteLength(prompt, 'utf8') + INPUT_MARGIN_TOKENS) * p.in + maxTokens * p.out) / 1e6
+  const bytes = Buffer.byteLength(prompt, 'utf8')
+  return ((bytes + INPUT_MARGIN_TOKENS + Math.min(markedBytes, bytes) * (CACHE_WRITE_5M_FACTOR - 1)) * p.in + maxTokens * p.out) / 1e6
 }
 // What a finished completion cost, from what the vendor reported for the SERVED model (input, output, cache reads at
-// CACHE_READ_FACTOR and cache writes at CACHE_WRITE_FACTOR, as lib/llm/spend-guard.ts completionCost). null when it
-// cannot be stated (no usage, an unpriced or missing served model, a missing or invalid count): the worst case stands.
+// CACHE_READ_FACTOR and cache writes as lib/llm/spend-pricing.ts cacheWriteUnits prices them, as completionCost does). null
+// when it cannot be stated (no usage, an unpriced or missing served model, a missing or invalid count): the worst case stands.
 export function servedCostUsd(servedModel: string | null | undefined, usage: CompletionUsage | undefined): number | null {
   const p = scanModelPrice(servedModel)
   if (!p || !usage || typeof usage !== 'object') return null
   const ok = (v: unknown, required: boolean) => (v === undefined ? !required : typeof v === 'number' && Number.isFinite(v) && v >= 0)
   if (!ok(usage.input_tokens, true) || !ok(usage.output_tokens, true) || !ok(usage.cache_creation_input_tokens, false) || !ok(usage.cache_read_input_tokens, false)) return null
-  return (usage.input_tokens! * p.in + usage.output_tokens! * p.out + (usage.cache_creation_input_tokens ?? 0) * p.in * CACHE_WRITE_FACTOR + (usage.cache_read_input_tokens ?? 0) * p.in * CACHE_READ_FACTOR) / 1e6
+  const written = cacheWriteUnits(usage)
+  if (written === null) return null
+  return (usage.input_tokens! * p.in + usage.output_tokens! * p.out + written * p.in + (usage.cache_read_input_tokens ?? 0) * p.in * CACHE_READ_FACTOR) / 1e6
 }
 
 export interface ScanSpendCtx {

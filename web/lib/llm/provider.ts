@@ -34,7 +34,8 @@ export class ProviderError extends Error {
   }
 }
 
-export interface CompletionUsage { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
+// cache_creation: how the vendor says the cache writes divide between its five-minute and its one-hour cache (Anthropic), when it says.
+export interface CompletionUsage { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number; cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number } | null }
 // What a paid completion cost in provider terms. No secrets, no prompt or response
 // content - just the accounting fields a tenant needs to see what a call used.
 // model is the SERVED model from the response, or null when the response omits it -
