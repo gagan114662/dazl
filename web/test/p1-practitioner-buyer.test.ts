@@ -138,7 +138,7 @@ test('a search carries the seller\'s rival kinds, and the fit question is decide
   seen.length = 0; await run()
   assert.doesNotMatch(seen[0], /rival_kinds/, 'no list, no list rule')
   const search = readFileSync(new URL('../lib/search/hermes-search.ts', import.meta.url), 'utf8')
-  assert.match(search, /Return them as rival_types:[^`]*every kind of organisation the brief or offer says is not a buyer or is not to be approached/)
+  assert.match(search, /Return them as rival_types, in this order: FIRST, one entry for every kind of organisation the brief or offer itself says is not a buyer or is not to be approached/)
   assert.match(search, /rival_kinds:plan\.rival_types/)
   assert.doesNotMatch(search + readFileSync(new URL('../lib/search/buyer-research-agent.ts', import.meta.url), 'utf8'), /rival_kinds:\s*\[['"]/, 'no kinds are written into the code')
 })
