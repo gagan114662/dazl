@@ -515,3 +515,49 @@ test('a buyer whose proposed website is its chain\'s gets one search, and the lo
  assert.ok(notes.some(n=>(n.site_search as {local_page?:boolean})?.local_page===true),'the local page was found')
  assert.equal(got.person,'Dana Ruiz')
 })
+
+test('a shown buyer with nobody named: employees are found by their profile headline, and one is taken only when a page prints a buying role right after their name',async()=>{
+ const {restPeopleLookup,peopleLookupResting}=await import('../lib/search/buyer-research-agent.ts')
+ restPeopleLookup(Date.now(),0)
+ const noOne={url,title:'Buyer Offices',page_age:null as string|null,text:'Buyer Offices. '+quote}
+ const base={...record,person:null,title:null,person_source_url:null,email:null,email_source_url:null}
+ const li=(slug:string,headline:string,snippet='Oakville · Buyer Offices')=>({url:'https://www.linkedin.com/in/'+slug,title:headline,search_title:headline,search_snippet:snippet,text:null,page_age:null})
+ const news='https://news.example/buyer-offices-award'
+ const article={url:news,title:'Buyer Offices wins award',page_age:null as string|null,text:'Buyer Offices won the service award on Friday. Dana Ruiz, Office Manager at Buyer Offices, accepted it. Lee Park, Summer Intern at Buyer Offices, clapped.'}
+ const asked:string[][]=[];let roleAsked=0
+ const run=(profiles:ReturnType<typeof li>[],answer:(prompt:string)=>unknown,slowMs=0)=>researchBuyer!(seed,{location:'Oakville',offer:'Managed IT',roles:['Office Manager','Facilities Manager']},{
+  search:async qs=>{asked.push(qs);if(qs[0].startsWith('site:linkedin.com/in "Buyer Offices" Office Manager')){if(slowMs)await new Promise(r=>setTimeout(r,slowMs));return profiles}
+   const who=/^"([^"]+)" "Buyer Offices"$/.exec(qs[0])?.[1];return who?[{url:news,title:'Buyer Offices wins award',search_title:'Buyer Offices wins award',search_snippet:who+' of Buyer Offices',text:null,page_age:null}]:[]},
+  read:async u=>u===url?noOne:u===news?article:null,mx:async()=>true,publish:()=>{},
+  fitCheck:async(p:string)=>{if(/current job title/.test(p)){roleAsked++;return {action:'finish',record:answer(p)}}return {action:'finish',record:{competitive_relation:'end_buyer',located_in:null,area:'not_stated',primary_business_quote:null}}},
+  ask:async()=>({action:'finish',record:base})})
+ const pick=(p:string)=>/PERSON: "Dana Ruiz"/.test(p)?{title:'Office Manager',person_source_url:news}:{title:null,person_source_url:null}
+ const got=await run([li('sam-other','Sam Other - Another Firm | LinkedIn','Another Firm'),li('lee-park','Lee Park - Buyer Offices | LinkedIn'),li('dana-ruiz','Dana Ruiz - Buyer Offices | LinkedIn','Office manager · Buyer Offices')],pick)
+ assert.equal(got.person,'Dana Ruiz');assert.equal(got.title,'Office Manager','the role a page prints right after the name')
+ assert.equal(got.linkedin_url,'https://www.linkedin.com/in/dana-ruiz');assert.equal(got.contact_research?.reason,'linkedin_only_no_verified_work_email')
+ assert.ok(!asked.flat().some(q=>q.includes('Sam Other')),'another employer\'s person is never looked up')
+ assert.match(String(asked.flat().find(q=>q.startsWith('site:linkedin.com/in'))),/^site:linkedin\.com\/in "Buyer Offices" Office Manager$/,'one role, no bracketed alternatives: the free engines answer nothing to those')
+ // the model names a role the page does not print after that person: not taken
+ const guessed=await run([li('lee-park','Lee Park - Buyer Offices | LinkedIn')],()=>({title:'Office Manager',person_source_url:news}))
+ assert.equal(guessed.person??null,null,'Lee Park is printed as an intern; a buying role is not theirs')
+ // at most two people are checked
+ roleAsked=0
+ await run([li('a-one','Avery One - Buyer Offices | LinkedIn'),li('b-two','Blake Two - Buyer Offices | LinkedIn'),li('c-three','Casey Three - Buyer Offices | LinkedIn')],()=>({title:null,person_source_url:null}))
+ assert.equal(roleAsked<=2,true,'the top two, no more')
+ // a slow search service: the lookup rests, and the next buyer's lookup is skipped
+ restPeopleLookup(Date.now(),0)
+ const realNow=Date.now;let shift=0;Date.now=()=>realNow()+shift
+ try{
+  const slowRun=researchBuyer!(seed,{location:'Oakville',offer:'Managed IT',roles:['Office Manager']},{
+   search:async qs=>{if(qs[0].startsWith('site:linkedin.com/in')){shift+=20_000;return [li('dana-ruiz','Dana Ruiz - Buyer Offices | LinkedIn')]}return []},
+   read:async u=>u===url?noOne:null,mx:async()=>true,publish:()=>{},fitCheck:async()=>({action:'finish',record:{competitive_relation:'end_buyer',located_in:null,area:'not_stated',primary_business_quote:null,title:null,person_source_url:null}}),ask:async()=>({action:'finish',record:base})})
+  await slowRun
+  assert.equal(peopleLookupResting(),true,'a search that took twenty seconds rests the lookup')
+  const before=asked.length
+  const skipped=await run([li('dana-ruiz','Dana Ruiz - Buyer Offices | LinkedIn')],pick)
+  assert.equal(asked.slice(before).flat().some(q=>q.startsWith('site:linkedin.com/in "Buyer Offices"')),false,'while resting, no lookup search is made')
+  assert.equal(skipped.person??null,null)
+  shift+=200_000
+  assert.equal(peopleLookupResting(),false,'and it resumes after the rest')
+ }finally{Date.now=realNow;restPeopleLookup(Date.now(),0)}
+})
