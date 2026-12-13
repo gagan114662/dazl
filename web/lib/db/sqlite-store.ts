@@ -67,6 +67,9 @@ export function migrateAuth(d: Database.Database): void {
   // it for the account's own day). Nullable, no default: rows that existed before it read NULL, which every reader
   // treats as no saved zone (UTC fallback), the same shape as buyer_profile. PG: 0077_users_timezone.sql.
   try { d.exec('ALTER TABLE users ADD COLUMN timezone TEXT') } catch { /* exists */ }
+  // The seller's own list of kinds of organisation not to approach (lib/search/skip-kinds.ts). Nullable, no default: rows
+  // that existed before it read NULL, which is an empty list. PG: 0082_users_skip_kinds.sql.
+  try { d.exec('ALTER TABLE users ADD COLUMN skip_kinds TEXT') } catch { /* exists */ }
   d.exec(EMAIL_TOKENS_DDL)
   d.exec(OUTBOX_DDL)
   // Durable audit trail (lib/audit.ts). PG: 0041_audit_events.sql.

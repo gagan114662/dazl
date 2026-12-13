@@ -1,4 +1,5 @@
 import { runClaudeWebSearch, ClaudeSearchError, CLAUDE_SEARCH_MODEL, CLAUDE_COMPANY_FIRST_MAX_CALLS, COMPANY_FIRST_MAX_PUBLISHER_READS, type ClaudeSearchEstimate, type ClaudeSearchUsage } from '../llm/claude-web-search.ts'
+import { skipKinds } from '../search/skip-kinds.ts'
 import type { LiveProgress } from './live-progress.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
 import { hermesSearchEnabled, runHermesDiscovery } from '../search/hermes-search.ts'
@@ -1413,6 +1414,10 @@ export function companyFirstTargetStep(distinct: number, target: number, isFundi
   return fundingPassAhead ? 'skip' : 'stop'
 }
 
+// The seller's own "don't approach" kinds (Settings), read when the search runs. A database without the column yet has none.
+function sellerSkipKinds(db: { prepare: (sql: string) => unknown }, userId: string): string[] {
+  try { return skipKinds(((db.prepare('SELECT skip_kinds FROM users WHERE id = ?') as { get: (id: string) => unknown }).get(userId) as { skip_kinds: string | null } | undefined)?.skip_kinds) } catch { return [] }
+}
 export async function runJob(db: Database.Database, job: Job, deps: RunDeps = {}): Promise<'done' | 'failed' | 'retry'> {
   const capture = beginScanTrace(job, deps)
   if (!capture) return runJobUntraced(db, job, deps)
@@ -1703,7 +1708,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   let verificationStarted:number|null=null, verificationFinished:number|null=null
   const hermesRun = async (): Promise<DiscoveryRun> => {
     const result = await runHermesDiscovery(
-      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, market },
+      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, market, skip: sellerSkipKinds(db, job.user_id) },
       { apiKey: key, signal: undefined, jobId: job.id, onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead), onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8) }
     )
     if (result.stop === 'error') {
