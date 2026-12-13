@@ -137,3 +137,13 @@ test('words a name carries in brackets count toward the words two names share, s
   assert.equal(sharedNameWords('Parcelco FIXTURE (Smalltown, Ontario healthcare warehouse)', 'FIXTURE (Parcelco Company) Smalltown Warehouse', 'Smalltown, Ontario, Canada') >= 2, true)
   assert.equal(sharedNameWords('Fixture Hall (Smalltown)', 'Other Rooms (Smalltown)', 'Smalltown, Ontario, Canada'), 0, 'the town in brackets is still not a word of their own')
 })
+
+test('a one-name organisation and a longer name that contains it are near enough to ask about; unrelated names are not', async () => {
+  const { namesNear } = await import('../lib/search/buyer-candidate-filter.ts')
+  const near = (a: string, b: string) => namesNear(a, b, 'Smalltown, Ontario, Canada')
+  assert.equal(near('FIXTURECO', 'Parcelco FIXTURECO (Smalltown, Ontario healthcare warehouse)'), true)
+  assert.equal(near('Fixture Banquet Hall', 'Fixture Banquet & Conference Centre'), true, 'two words in common, as before')
+  assert.equal(near('Fixtureco', 'Otherco Logistics'), false)
+  assert.equal(near('Smalltown', 'Smalltown Mall'), false, 'the town alone is no name')
+  assert.equal(near('Abc', 'Abc Logistics'), false, 'a very short word is too little to go on')
+})

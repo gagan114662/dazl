@@ -13,7 +13,7 @@ import {expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
 import {fetchPageDetailed} from '../scan/fetch-page.ts'
 import {researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
-import { organisationName,candidateRejection,sameOrganisation,sameWebsite,sharedNameWords} from './buyer-candidate-filter.ts'
+import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesNear} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
 import {Resolver} from 'node:dns/promises'
@@ -518,7 +518,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     {
       // Only names that share two or more words of their own with another name are asked about: most searches have none, and ask nothing.
       const eligible=kept.filter(l=>!l.request_reply&&!l.buyer_excluded&&l.proof!=='unseen')
-      const listed=eligible.filter(l=>eligible.some(o=>o!==l&&sharedNameWords(l.company,o.company,plan.location)>=2)).map(lead=>({lead,contact:hasContact(lead)})).slice(0,200)
+      const listed=eligible.filter(l=>eligible.some(o=>o!==l&&namesNear(l.company,o.company,plan.location))).map(lead=>({lead,contact:hasContact(lead)})).slice(0,200)
       // A telephone number two or more of these names print is shown beside them as a letter (never the number itself): the same
       // letter is a sign of one organisation, for the model to weigh with the names. It joins nothing by itself.
       const shared=new Map<string,string>()
@@ -537,7 +537,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
             for(const other of members){
               if(other===keep)continue
               const twoSites=!!keep.lead.domain&&!!other.lead.domain&&!sameWebsite(keep.lead.domain,other.lead.domain)
-              if(twoSites||sharedNameWords(keep.lead.company,other.lead.company,plan.location)<2)continue
+              if(twoSites||!namesNear(keep.lead.company,other.lead.company,plan.location))continue
               merged.add(other.lead.company);joined++;kept.splice(kept.indexOf(other.lead),1)
               await deps.onLeadWithdrawn?.(other.lead)
             }

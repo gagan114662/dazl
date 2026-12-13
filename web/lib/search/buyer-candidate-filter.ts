@@ -98,6 +98,16 @@ export function phonesBeside(text:string,company:string):string[] {
  const at=text.toLowerCase().indexOf(company.trim().toLowerCase())
  return at<0||!company.trim()?[]:phonesIn(text.slice(at,at+company.length+220)).slice(0,1)
 }
+// Whether two names are near enough to ask whether they are one organisation at one premises: two words of their own in common,
+// or one name's own words all found in the other ("Fixture" and "Parcelco Fixture (Smalltown warehouse)"). This only decides what
+// is asked; the answer, and the two-websites rule, decide what is joined.
+export function namesNear(a:string,b:string,place?:string):boolean {
+ if(sharedNameWords(a,b,place)>=2)return true
+ const town=new Set(place?words(place.split(',')[0]):[])
+ const own=(n:string)=>[...new Set(words(n.replace(/[()]/g,' ')).filter(w=>!town.has(w)&&!['of','the','at','by','for','in'].includes(w)))]
+ const x=own(a),y=own(b),[small,big]=x.length<=y.length?[x,y]:[y,x]
+ return small.length>=1&&small.every(w=>w.length>=4&&big.includes(w))
+}
 export function sameOrganisation(a:string,b:string,place?:string):boolean {
  const region=new Set(place?words(place.split(',').slice(1).join(' ')):[])
  const town=new Set(place?words(place.split(',')[0]):[])
