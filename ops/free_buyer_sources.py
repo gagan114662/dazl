@@ -7,7 +7,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit, parse_qs
 # The Bing feed is no longer asked: from these servers it answers with unrelated foreign-language pages, which is worse than no answer.
 # More than one engine must be able to answer: when only one does, every query lands on it and it starts refusing too.
-SOURCES = ('searxng', 'searxng-google-cse', 'searxng-yandex', 'duckduckgo', 'searxng-mojeek', 'searxng-startpage', 'searxng-seznam')
+SOURCES = ('searxng', 'searxng-google-cse', 'searxng-yandex', 'duckduckgo', 'searxng-duckduckgo', 'searxng-seznam')
 # How many answers each source gave that had nothing to do with the question (see related): read by the operator, never by a search.
 unrelated = {}
 
@@ -193,7 +193,7 @@ class ResultLinks(HTMLParser):
 
 async def fetch_source(client, source, query, upstream):
     # Yahoo is no longer asked: from these servers it answers with unrelated pages (as the Bing feed did).
-    engines={'searxng':('brave',),'searxng-google-cse':('google cse',),'searxng-yandex':('yandex',),'searxng-mojeek':('mojeek',),'searxng-startpage':('startpage',),'searxng-seznam':('seznam',)}.get(source)
+    engines={'searxng':('brave',),'searxng-google-cse':('google cse',),'searxng-yandex':('yandex',),'searxng-duckduckgo':('duckduckgo',),'searxng-seznam':('seznam',)}.get(source)
     if engines: url=upstream+'/search';params={'q':query,'format':'json','engines':','.join(engines),'language':'en'}
     elif source=='bing-rss': url='https://www.bing.com/search';params={'q':query,'format':'rss'}
     else: url='https://html.duckduckgo.com/html/';params={'q':query}
