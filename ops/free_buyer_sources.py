@@ -6,7 +6,8 @@ import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, parse_qs
 # The Bing feed is no longer asked: from these servers it answers with unrelated foreign-language pages, which is worse than no answer.
-SOURCES = ('searxng', 'searxng-google-cse', 'searxng-yandex', 'duckduckgo')
+# More than one engine must be able to answer: when only one does, every query lands on it and it starts refusing too.
+SOURCES = ('searxng', 'searxng-google-cse', 'searxng-yandex', 'duckduckgo', 'searxng-mojeek', 'searxng-startpage', 'searxng-seznam')
 # How many answers each source gave that had nothing to do with the question (see related): read by the operator, never by a search.
 unrelated = {}
 
@@ -55,6 +56,7 @@ class SearchState:
         self.cache = {}
         self.cooling = {}
         self.failures = {}
+        self.barren = {}
         self.gate = asyncio.Semaphore(parallel)
         self.sleep = sleep or asyncio.sleep
         self.last = None
@@ -105,6 +107,19 @@ class SearchState:
     def answered(self, source):
         self.failures.pop(source, None); self.cooling.pop(source, None)
 
+    USELESS_LIMIT = 3
+
+    def useless(self, source):
+        # An answer with no results, or with results that have nothing to do with the question. Three in a row and the source
+        # rests like one that refused: asking it for every query costs a request and a pause each time and gains nothing.
+        n = self.barren.get(source, 0) + 1
+        self.barren[source] = n
+        if n >= self.USELESS_LIMIT:
+            self.barren.pop(source, None); self.refused(source)
+
+    def useful(self, source):
+        self.barren.pop(source, None)
+
     PROBE_GAP = 15.0
 
     def probe(self):
@@ -140,10 +155,13 @@ async def search_queries(queries, fetcher, state=None):
                 valid = clean(rows)
                 if valid and not related(query, valid):
                     unrelated[source] = unrelated.get(source, 0) + 1
+                    state.useless(source)
                     continue
                 if valid:
+                    state.useful(source)
                     state.remember(query, valid)
                     return valid, source, False
+                state.useless(source)
             except Exception as error:
                 # Only a refusal (429/denied) or a dead connection rests the source; one slow or odd query does not.
                 refusal = str(error) == 'source_unavailable' or (isinstance(error, OSError) and not isinstance(error, TimeoutError))
@@ -175,7 +193,7 @@ class ResultLinks(HTMLParser):
 
 async def fetch_source(client, source, query, upstream):
     # Yahoo is no longer asked: from these servers it answers with unrelated pages (as the Bing feed did).
-    engines={'searxng':('brave',),'searxng-google-cse':('google cse',),'searxng-yandex':('yandex',)}.get(source)
+    engines={'searxng':('brave',),'searxng-google-cse':('google cse',),'searxng-yandex':('yandex',),'searxng-mojeek':('mojeek',),'searxng-startpage':('startpage',),'searxng-seznam':('seznam',)}.get(source)
     if engines: url=upstream+'/search';params={'q':query,'format':'json','engines':','.join(engines),'language':'en'}
     elif source=='bing-rss': url='https://www.bing.com/search';params={'q':query,'format':'rss'}
     else: url='https://html.duckduckgo.com/html/';params={'q':query}

@@ -152,11 +152,12 @@ class SearchVolume(unittest.IsolatedAsyncioTestCase):
             return [{'title': 'A', 'url': 'https://a.example/', 'snippet': 's'}]
         state = SearchState(clock=lambda: now[0], gap=0)
         await search_queries(['q1'], fetch, state)
-        self.assertEqual(len(calls), 4, 'all four refused and now rest')
+        from free_buyer_sources import SOURCES
+        self.assertEqual(len(calls), len(SOURCES), 'every source refused and now rests')
         up[0] = True; now[0] = 20.0
         got = await search_queries(['q2'], fetch, state)
         self.assertFalse(got['all_unavailable']); self.assertEqual(len(got['results']['q2']), 1)
-        self.assertEqual(len(calls), 5, 'one source was asked, not all four')
+        self.assertEqual(len(calls), len(SOURCES) + 1, 'one source was asked, not all of them')
 
     async def test_resting_sources_are_probed_at_most_once_in_a_while(self):
         from free_buyer_sources import SearchState
@@ -168,9 +169,10 @@ class SearchVolume(unittest.IsolatedAsyncioTestCase):
         now[0] = 20.0
         got = await search_queries(['q2', 'q3', 'q4'], fetch, state)
         self.assertTrue(got['all_unavailable'])
-        self.assertEqual(len(calls), 5, 'three queries cost one probe')
+        from free_buyer_sources import SOURCES
+        self.assertEqual(len(calls), len(SOURCES) + 1, 'three queries cost one probe')
         now[0] = 30.0; await search_queries(['q5'], fetch, state)
-        self.assertEqual(len(calls), 5, 'and not another one ten seconds later')
+        self.assertEqual(len(calls), len(SOURCES) + 1, 'and not another one ten seconds later')
 
     async def test_the_keyless_google_engine_is_requested_by_name(self):
         from free_buyer_sources import fetch_source
@@ -279,3 +281,19 @@ class UnrelatedAnswers(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(related('event venues Fixtureville', row('The Event', 'a television series')), 'one shared word of three is not enough')
         mixed = row('Harbour Hall event venue Fixtureville') + row('Unrelated') + row('Also unrelated')
         self.assertTrue(related('event venues Fixtureville', mixed), 'a third of the rows is enough')
+
+
+class UselessSources(unittest.IsolatedAsyncioTestCase):
+    async def test_a_source_that_keeps_answering_with_nothing_rests_like_one_that_refuses(self):
+        from free_buyer_sources import SearchState, SOURCES
+        calls = []
+        async def fetch(source, query):
+            calls.append(source)
+            if source == SOURCES[0]: return []
+            return [{'title': 'Harbour offices ' + query, 'url': 'https://offices.example/' + query, 'snippet': 'offices ' + query}]
+        state = SearchState(clock=lambda: 0.0, gap=0)
+        # each query starts one source further along; ask until the empty source has been tried three times
+        for i in range(len(SOURCES) * 3): await search_queries(['offices fixtureville %d' % i], fetch, state)
+        self.assertEqual(calls.count(SOURCES[0]), 3, 'three empty answers, then it rests')
+        self.assertTrue(state.resting(SOURCES[0]))
+        self.assertFalse(state.resting(SOURCES[1]))
