@@ -7,6 +7,8 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit, parse_qs
 # The Bing feed is no longer asked: from these servers it answers with unrelated foreign-language pages, which is worse than no answer.
 SOURCES = ('searxng', 'searxng-google-cse', 'searxng-yandex', 'duckduckgo')
+# How many answers each source gave that had nothing to do with the question (see related): read by the operator, never by a search.
+unrelated = {}
 
 
 def clean(rows):
@@ -20,6 +22,23 @@ def clean(rows):
         out.append({'title': title[:300], 'url': url, 'snippet': snippet[:1000]})
         if len(out) == 12: break
     return out
+
+
+def related(query, rows):
+    """Whether a result set answers the query at all. A free engine that is being throttled sometimes answers with pages
+    that have nothing to do with the question; such a set is not an answer, and the next source is asked instead.
+    A row counts when it holds two of the query's own words (one, for a one-word query), compared by their first five
+    letters so an ending does not matter; the set counts when a third of its rows do. Operators (site:, OR groups in
+    brackets) are not words of the query. A query written without spaces between words is not judged."""
+    if re.search('[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0e00-\u0e7f]', query): return True
+    plain = re.sub(r'\([^)]*\)|\b\w+:\S+', ' ', query.lower())
+    words = {w[:5] for w in re.findall(r'[^\W\d_]{4,}', plain) if w not in ('and', 'or')}
+    if not words: return True
+    need = min(2, len(words))
+    def holds(row):
+        text = ' '.join(str(row.get(k, '')) for k in ('title', 'url', 'snippet')).lower()
+        return sum(1 for w in words if w in text) >= need
+    return sum(1 for row in rows if holds(row)) * 3 >= len(rows)
 
 
 class SearchState:
@@ -119,6 +138,9 @@ async def search_queries(queries, fetcher, state=None):
                 answered = True
                 state.answered(source)
                 valid = clean(rows)
+                if valid and not related(query, valid):
+                    unrelated[source] = unrelated.get(source, 0) + 1
+                    continue
                 if valid:
                     state.remember(query, valid)
                     return valid, source, False
@@ -152,7 +174,8 @@ class ResultLinks(HTMLParser):
 
 
 async def fetch_source(client, source, query, upstream):
-    engines={'searxng':('brave','yahoo'),'searxng-google-cse':('google cse',),'searxng-yandex':('yandex',)}.get(source)
+    # Yahoo is no longer asked: from these servers it answers with unrelated pages (as the Bing feed did).
+    engines={'searxng':('brave',),'searxng-google-cse':('google cse',),'searxng-yandex':('yandex',)}.get(source)
     if engines: url=upstream+'/search';params={'q':query,'format':'json','engines':','.join(engines),'language':'en'}
     elif source=='bing-rss': url='https://www.bing.com/search';params={'q':query,'format':'rss'}
     else: url='https://html.duckduckgo.com/html/';params={'q':query}
