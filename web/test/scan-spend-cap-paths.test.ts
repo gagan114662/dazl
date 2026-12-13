@@ -114,6 +114,7 @@ const FREE: Record<string, string> = {
   'env:NEXT_PUBLIC_DAZL_CONNECT_EXTENSION_URL': 'a link the user opens to install the dazl Connect extension (#1037): dazl requests nothing there',
   'env:HERMES_GATEWAY_URL': 'operator-run Hermes gateway: proxies to local Hermes instance, no per-call charge',
   'env:HERMES_SEARCH_URL': 'operator-run hermes-search container: free web search via local Hermes',
+  'env:DAZL_CHROME_READER_URL': 'operator-run headless-Chrome page reader (ops/chrome_reader.mjs): reads a public page, no key, no per-call charge',
 }
 
 function files(dir: string): string[] {
