@@ -45,13 +45,13 @@ import { addressAgreement, streetKeys, firstPlaceLabel, leadPlaceLabel, recordCo
 // Contact-page crawl. No key. For a verified lead it finds the company's own website, reads a handful of
 // contact/about pages and keeps only business contacts the company itself published there.
 // Rules: https only; robots.txt is obeyed (unreachable robots = do not crawl); one request per 2 s per host;
-// at most 5 pages per site; the site is linked from the page that evidenced the lead, or probed from the
+// at most 15 pages per site, the pages that name its people first; the site is linked from the page that evidenced the lead, or probed from the
 // company name and accepted only when the homepage itself names the company (never trusted by guess alone);
 // no guessed or pattern-built addresses; only role mailboxes (info@, sales@...) on the company's own domain;
 // every contact stores the exact page URL it came from and the retrieval date, so the basis is auditable.
 export const UA = 'dazl-contact-check/1.0 (+https://dazl.ai/bot)'
 const TOKENS = ['dazl-contact-check', 'dazl']
-const MAX_PAGES = 5
+const MAX_PAGES = 15
 const MAX_BYTES = 800_000
 const TIMEOUT_MS = 10_000
 // #1037: 20 (was 8). With the leads read a few at a time (crawlConcurrency), 20 sites fit the same post-finish window that 8 used to fill
@@ -66,8 +66,13 @@ export function crawlConcurrency(explicit?: number, fallback?: number, env: Reco
   return Number.isFinite(raw) && raw >= 1 ? Math.min(6, Math.floor(raw)) : CRAWL_CONCURRENCY_DEFAULT
 }
 const GAP_MS = Number(process.env.SITECRAWL_GAP_MS ?? 2000)
-// Intrinsic per-site crawl bound (#871): robots + home + up to MAX_PAGES pages under the polite gap must fit.
-const CRAWL_BUDGET_MS = (() => { const n = Number(process.env.SITECRAWL_CRAWL_BUDGET_MS ?? 45_000); return Number.isFinite(n) && n > 0 ? n : 45_000 })()
+// Intrinsic per-site crawl bound (#871): robots + home + up to MAX_PAGES pages under the polite gap must fit. A crawl this bound stops
+// records nothing for its site (a partial read never looks complete), so the bound has to hold an ordinary site whole: with MAX_PAGES 15
+// a site is asked for at most 18 things (robots, home, MAX_PATHS paths), which is 17 polite gaps of 2 s (34 s), about a second
+// a fetch, and the few questions a model may be asked about its pages. 60 s (was 45 s for 5 pages) holds that; a slower site is cut.
+// Every site of a scan still shares one post-finish window (lib/scan/runner.ts postFinishBudgetMs), so a longer read of each site means
+// fewer sites read in that window: the pages that name people are read first (contactPaths) for that reason.
+const CRAWL_BUDGET_MS = (() => { const n = Number(process.env.SITECRAWL_CRAWL_BUDGET_MS ?? 60_000); return Number.isFinite(n) && n > 0 ? n : 60_000 })()
 // The crawl budget is ALWAYS a finite positive bound (#871): an invalid or non-positive value is the default, never a disable.
 export const crawlBudgetBound = (ms: number): number => Number.isFinite(ms) && ms > 0 ? ms : CRAWL_BUDGET_MS
 
@@ -528,8 +533,11 @@ export function ldJsonBlocks(html: string): string[] {
 }
 // Only a node that IS an organisation (or is given as one: a bare hiringOrganization object) names a company's site. A JobPosting / Article /
 // WebPage node's own url is the posting or the story, not the employer, whatever its title says.
-const ORG_TYPE = /(organization|business|corporation|company|dentist|physician|clinic|hospital|pharmacy|restaurant|bakery|cafe|bar|hotel|store|shop|dealer|salon|spa|gym|contractor|plumber|electrician|roofer|locksmith|attorney|notary|agency|service|ngo|brand|school|studio)$/i
-const NOT_ORG_TYPE = /^(jobposting|article|newsarticle|blogposting|webpage|website|event|product|offer|person|breadcrumblist|listitem|imageobject|videoobject|place|postaladdress)$/i
+// Which node is an organisation is decided by what it is NOT, never by a list of trades: schema.org gives every kind of business its own
+// type (and sites invent more), so a list of them only ever knew some businesses. A typed node is refused when its type is a document,
+// a page or a part of one, a person, a bare place or address, a thing for sale, an event, or a rating; any other type naming this
+// company is taken, and the crawl's homepage name check still decides whether the site is the company's.
+const NOT_ORG_TYPE = /^(?:\w*(?:posting|article|page|event|offer|object|action|rating|review|specification)|website|product\w*|person|breadcrumblist|itemlist|listitem|place|postaladdress|contactpoint|creativework|question|answer)$/i
 const NOT_A_COMPANY_TLD = /\.(gov|edu|mil)(\.[a-z]{2})?$|(^|\.)gc\.ca$|(^|\.)gov\.[a-z]{2,3}(\.[a-z]{2})?$/i
 export function jsonLdCompanySites(company: string, html: string, pageHost = ''): string[] {
   const want = norm(company); if (want.length < 4) return []
@@ -544,7 +552,7 @@ export function jsonLdCompanySites(company: string, html: string, pageHost = '')
       const rec = node as Record<string, unknown>
       for (const v of Object.values(rec)) if (v && typeof v === 'object' && stack.length < 5000) stack.push(v)
       const types = [rec['@type']].flat().filter((x): x is string => typeof x === 'string')
-      if (types.some(t => NOT_ORG_TYPE.test(t)) || (types.length > 0 && !types.some(t => ORG_TYPE.test(t)))) continue
+      if (types.some(t => NOT_ORG_TYPE.test(t))) continue
       const name = typeof rec.name === 'string' ? norm(rec.name) : ''
       if (!name || !(name === want || (name.includes(want) && want.length >= 5))) continue   // the node is this company (or names it in full); a shorter name inside ours ("Canada" for "Canada Goose") is someone else
       for (const u of [rec.url, rec.sameAs].flat().filter((x): x is string => typeof x === 'string')) {
@@ -1097,6 +1105,14 @@ export function buyerSourceCitation(raw: string): URL | null {
       ? u : null
   } catch { return null }
 }
+// The pages that name an organisation's people are read first: one of these the homepage links, then the same paths tried unlinked (a
+// path that does not answer costs no page). These seven are the only paths named here. A site that calls such a page something else
+// (another language, another word) has its own homepage links read by their text instead (crawlSite, peopleLinksPrompt): there is no
+// word list per language.
+export const PEOPLE_FIRST = ['/team', '/about', '/our-team', '/leadership', '/staff', '/contact', '/people']
+// A path that does not answer costs no page but still costs its polite gap, so only two more are asked for than can be pages beside home.
+const MAX_PATHS = MAX_PAGES + 1
+const barePath = (p: string) => p.replace(/\/+$/, '').toLowerCase()
 export function contactPaths(homeHtml: string, home: URL, preferBuyers = false): string[] {
   const set = new Set<string>(['/contact', '/contact-us', '/about', '/team', '/leadership'])
   const linkedLocations = new Set<string>(), linkedBuyers = new Set<string>(), linkedPaths = new Set<string>()
@@ -1113,7 +1129,77 @@ export function contactPaths(homeHtml: string, home: URL, preferBuyers = false):
   // the page cap counts every page that answers, so guesses first left the page naming the buyer unread (#1122, 2026-11-22).
   const linkedAbout = [...set].filter(p => /^\/(?:[^/]+\/){0,1}(?:about(?:-us)?|company|who-we-are|our-story)\/?$/i.test(p) && linkedPaths.has(p))
   const first = preferBuyers ? [...[...linkedBuyers].slice(0, 1), ...linkedAbout.slice(0, 1)] : []
-  return [...new Set([...first, '/contact', '/contact-us', ...linkedLocations, ...set])].slice(0, 8)
+  const linkedFirst = PEOPLE_FIRST.flatMap(want => [...linkedPaths].filter(p => barePath(p) === want).slice(0, 1))
+  const tried = PEOPLE_FIRST.filter(want => !linkedFirst.some(p => barePath(p) === want))   // the linked spelling (/team/) is not asked for twice
+  return [...new Set([...first, ...linkedFirst, ...tried, '/contact-us', ...linkedLocations, ...set])].filter(p => !PEOPLE_FIRST.includes(p) || tried.includes(p) || linkedPaths.has(p)).slice(0, MAX_PATHS)
+}
+// The homepage's own links to its own pages, with the text each one shows: what the model is asked about when none of PEOPLE_FIRST is linked.
+export function homeLinks(homeHtml: string, home: URL): { text: string; path: string }[] {
+  const out = new Map<string, { text: string; path: string }>()
+  // the link text is read within 300 characters of its tag: an anchor that never closes cannot make this scan the page again and again
+  for (const m of homeHtml.matchAll(/<a\b[^>]{0,400}?\bhref\s*=\s*["']([^"'#]+)["'][^>]{0,400}>([\s\S]{0,300}?)<\/a>/gi)) {
+    let u: URL; try { u = new URL(m[1].replace(/&amp;/g, '&'), home) } catch { continue }
+    const text = plainText(m[2], 200).slice(0, 60)
+    if (!text || !sameCompanyPage(u, home) || u.search || u.pathname === '/' || u.pathname.length >= 60 || /\.(pdf|jpg|png|zip)$/i.test(u.pathname) || LOGIN_PATH.test(u.pathname) || out.has(u.pathname)) continue
+    out.set(u.pathname, { text, path: u.pathname })
+    if (out.size >= 40) break
+  }
+  return [...out.values()]
+}
+export const peopleLinksPrompt = (links: { text: string; path: string }[]): string =>
+  `LINKS are the links on the home page of an organisation's own website, numbered, each with the text it shows and its path, in whatever language the site is written. Which of them lead to a page that lists the organisation's own people or says how to reach them: its team, staff, leadership, about or contact page? Give the numbers of up to three such links, the page most likely to name people with their roles first. Give none when no link is such a page. Return ONLY JSON: {"links":[...]}\nLINKS: ${JSON.stringify(links.map((l, i) => `${i + 1}. ${l.text} (${l.path})`))}`
+// Only a number of a link that is on the page is taken: the model chooses among the site's own links and can add none.
+export function pickedPeopleLinks(answer: unknown, links: { text: string; path: string }[]): string[] {
+  const picked = (answer as { links?: unknown } | null)?.links
+  return [...new Set((Array.isArray(picked) ? picked : []).filter((n): n is number => Number.isInteger(n) && n >= 1 && n <= links.length).map(n => links[n - 1].path))].slice(0, 3)
+}
+
+// Order D: a team page the title patterns read nobody from (people named in running prose, a title the patterns do not know, another
+// language) is read by a model instead. The model only points: a person is kept when the code finds the name and the title printed on
+// the page as given, character for character, within PRINTED_NEAR characters of each other with no other named person between them.
+// Nothing rests on the model's word; a name or title it altered, translated or made up is not on the page and is dropped.
+export type PageModel = (kind: 'buyer_page_people' | 'buyer_people_links', prompt: string, signal?: AbortSignal) => Promise<unknown>
+const PRINTED_NEAR = 80
+const MODEL_TEXT = 6000
+const MODEL_PAGES_PER_SITE = 2
+// How long one question may hold the crawl. An answer that has not come by then is no answer, and the crawl goes on with its pages.
+const MODEL_WAIT_MS = 12_000
+// What the model is sent and what its answer is checked against are the same text: the page as shown, without quoted third parties
+// (testimonials, client lists) and former-staff sections. A page whose such section never closes is not sent at all.
+export function peoplePageText(html: string): string {
+  const clean = cutBlocks(cutFormerSections(html))
+  return clean ? plainText(clean, MODEL_TEXT) : ''
+}
+export const peoplePagePrompt = (text: string, buyerRoles?: string): string =>
+  `TEXT is copied from one page of an organisation's own website. List the people the page names as working at this organisation now, each with the job title or role the page itself prints for that person. Copy each name and each title exactly as the page prints it, character for character: do not translate, shorten, correct or complete it. Leave out anyone the page prints no role for, anyone quoted as a customer or partner, and anyone it says has left.${buyerRoles?.trim() ? ` The seller wants to reach people in these roles, so put people who hold them, or the nearest roles, first: ${JSON.stringify(buyerRoles)}.` : ''} At most ${PAGE_PEOPLE} people. If the page names nobody with a role, return an empty list. Return ONLY JSON: {"people":[{"name":"...","title":"..."}]}\nTEXT: ${JSON.stringify(text)}`
+// A person's name as any language prints it: two to five words of letters, the first and the last opening with a capital (or written
+// in a script without case). The title patterns' own name shape is narrower (unaccented Latin); here the page text itself is the check.
+const printedName = (s: string): boolean => { const words = s.split(' '); return words.length >= 2 && words.length <= 5 && words.every(w => /^\p{L}[\p{L}\p{M}'\u2019.-]{0,24}$/u.test(w)) && [words[0], words[words.length - 1]].every(w => /^[\p{Lu}\p{Lo}]/u.test(w)) }
+function printedAt(text: string, phrase: string): number[] {
+  const at: number[] = [], inWord = (c: string | undefined) => !!c && /[\p{L}\p{M}\p{N}]/u.test(c)
+  for (let i = text.indexOf(phrase); i >= 0 && at.length < 40; i = text.indexOf(phrase, i + 1)) if (!inWord(text[i - 1]) && !inWord(text[i + phrase.length])) at.push(i)
+  return at
+}
+export function printedPeople(answer: unknown, text: string, pageUrl: string, buyerRoles?: string): Found[] {
+  const listed = (answer as { people?: unknown } | null)?.people
+  const pairs = (Array.isArray(listed) ? listed : []).slice(0, 20).flatMap(p => {
+    const name = typeof p?.name === 'string' ? p.name.replace(/\s+/g, ' ').trim() : '', title = typeof p?.title === 'string' ? p.title.replace(/\s+/g, ' ').trim() : ''
+    return name && title ? [{ name, title }] : []
+  })
+  const found = new Map<string, Found>()
+  for (const { name, title } of pairs) {
+    if (!printedName(name) || !isPersonName(name) || looksLikeJobTitle(name)) continue
+    if (title.length < 2 || title.length > 60 || title.includes(name) || name.includes(title) || roleEndedByDate(title) || roleContradicted(title, buyerRoles)) continue
+    // a "title" shaped like a person's name is taken only when it reads as a role: by its words, or by a word of the search's own roles
+    if (printedName(title) && !looksLikeJobTitle(title) && !isLeadershipTitle(title) && !(buyerRoles && titleMatches(title, buyerRoles).length)) continue
+    const others = pairs.map(p => p.name).filter(other => other !== name)
+    const near = printedAt(text, name).some(a => printedAt(text, title).some(b => {
+      const [from, to] = b >= a + name.length ? [a + name.length, b] : a >= b + title.length ? [b + title.length, a] : [0, -1]
+      return to >= from && to - from <= PRINTED_NEAR && !others.some(other => text.slice(from, to).includes(other))
+    }))
+    if (near && !found.has(name.toLowerCase())) found.set(name.toLowerCase(), { kind: 'person', value: `${name}, ${title}`.slice(0, 120), label: 'listed with this title on this company page, not verified as current staff', url: pageUrl })
+  }
+  return [...found.values()].sort(bySeniority).slice(0, PAGE_PEOPLE)
 }
 
 // Follow one named person's exact first-party bio link, from a directory that the company
@@ -1362,7 +1448,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
 // always finite and positive (crawlBudgetBound): invalid or non-positive inputs become CRAWL_BUDGET_MS, never an unbounded crawl.
 // The return names which bound stopped the crawl (stoppedBy); a budget stop before the homepage reads reason 'time_budget', a caller
 // abort reads reason 'aborted', and both are treated as unread.
-export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; withoutHint?: { url: string; found: Found[]; reason: string } }> {
+export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null, model: PageModel | null = null): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; withoutHint?: { url: string; found: Found[]; reason: string } }> {
   const origin = `https://${site}`
   const stopped = () => signal?.aborted ?? false
   const deadline = Date.now() + crawlBudgetBound(budgetMs)
@@ -1411,6 +1497,15 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
         if (signal && onAbort) signal.removeEventListener('abort', onAbort)
       }
     }
+    // A question to the model lives inside the same bound as a fetch: it is not asked once the crawl is stopped or out of time, it is
+    // handed the crawl's cancel signal, and an answer that has not come within MODEL_WAIT_MS or by the deadline is no answer. A failed
+    // call is no answer too.
+    const askModel = async (kind: Parameters<PageModel>[0], prompt: string): Promise<unknown> => {
+      if (!model || stopped() || Date.now() >= deadline) return null
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try { return await Promise.race([model(kind, prompt, fetchSignal()), new Promise<null>(res => { timer = setTimeout(() => res(null), Math.max(1, Math.min(MODEL_WAIT_MS, deadline - Date.now()))) })]) }
+      catch { return null } finally { clearTimeout(timer) }
+    }
     const rob = await polite(`${origin}/robots.txt`, 0)
     if (!rob) return timeStop ? { found: [], reason: 'time_budget', pages: 0, stoppedBy: 'time' } : (abortStop || stopped()) ? { found: [], reason: 'aborted', pages: 0, stoppedBy: 'aborted' } : { found: [], reason: 'robots_unreachable', pages: 0 }
     if (rob.status >= 500) return { found: [], reason: 'robots_error', pages: 0 }
@@ -1443,6 +1538,15 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
     for (const f of [...extractContacts(home.body, home.finalUrl, site), ...extractPeople(home.body, home.finalUrl, buyerRoles)]) found.set(f.kind + f.value, f)
     const homePage = new URL(home.finalUrl)
     const paths: ({ path: string } & Partial<Pick<BuyerBio, 'name' | 'expectedValue'>>)[] = contactPaths(home.body, homePage, !!buyerRoles).map(path => ({ path }))
+    // A homepage that links none of PEOPLE_FIRST may still link its people page under its own word for it: the model is shown the
+    // homepage's links and picks among them by number. Those pages are read first, as people pages.
+    const peoplePaths = new Set<string>()
+    if (model) {
+      const links = homeLinks(home.body, homePage)
+      if (links.length && !links.some(l => PEOPLE_FIRST.includes(barePath(l.path)) || BUYER_DIRECTORY_PATH.test(l.path))) {
+        for (const p of pickedPeopleLinks(await askModel('buyer_people_links', peopleLinksPrompt(links)), links)) peoplePaths.add(p)
+      }
+    }
     // The public robots response only authorizes this exact origin. A home
     // redirect to a www alias (or redirected robots response) is not authority
     // for direct exact buyer reads there. Ordinary crawl paths are unchanged.
@@ -1462,6 +1566,8 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       // extra read beyond the existing site page and time bounds.
       paths.splice(paths[0] && BUYER_DIRECTORY_PATH.test(paths[0].path) ? 1 : 0, 0, ...buyerPaths.map(path => ({ path })))
     }
+    if (peoplePaths.size) paths.splice(0, paths.length, ...[...peoplePaths].map(path => ({ path })), ...paths.filter(x => !peoplePaths.has(x.path)))
+    let modelPages = 0
     let linkedBuyerProved = false
     let parsedLinkedTarget: string | undefined
     let citedOnlyUrl: string | undefined
@@ -1496,7 +1602,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       if (exactBuyerRead && (r.status !== 200 || r.finalUrl !== requested)) continue
       let page: URL
       try { page = new URL(r.finalUrl) } catch { continue }
-      const buyerPage = sameCompanyPage(page, homePage) && PEOPLE_PAGE.test(page.pathname)
+      const buyerPage = sameCompanyPage(page, homePage) && (PEOPLE_PAGE.test(page.pathname) || (peoplePaths.has(p) && page.pathname === p))
       // A redirected bio provides no contact, location or person evidence.
       if (name && (!buyerPage || page.pathname.replace(/\/+$/, '') !== p.replace(/\/+$/, ''))) continue
       const citedOnly = p === citedAbout && p !== linkedAbout
@@ -1505,7 +1611,13 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       if (!citedOnly && r.finalUrl.length <= 500 && (page.hostname.replace(/^www\./, '') === site.replace(/^www\./, '') || page.origin === crawlOrigin)) locationPages.push(subpageLocationFacts(r.finalUrl, r.body))
       if (buyerPage) buyerPages++
       // Require the exact directory name, and preserve extractPeople's role/anti-quote rules.
-      const people = extractPeople(r.body, r.finalUrl, buyerRoles)
+      let people = extractPeople(r.body, r.finalUrl, buyerRoles)
+      // The patterns read nobody from a people page: the model reads it (at most MODEL_PAGES_PER_SITE a site), and printedPeople keeps
+      // only what the page itself prints. A bio page bound to one directory name is not read this way.
+      if (!people.length && model && buyerPage && !name && modelPages < MODEL_PAGES_PER_SITE) {
+        const text = peoplePageText(r.body)
+        if (text.length >= 80) { modelPages++; people = printedPeople(await askModel('buyer_page_people', peoplePagePrompt(text, buyerRoles)), text, r.finalUrl, buyerRoles) }
+      }
       if (followedLinkedRedirect && buyerPage && r.body.trim()) parsedLinkedTarget = requested
       const boundPeople = people.filter(f => !name || f.value.split(', ')[0] === name)
       if (p === linkedAbout && buyerRoles) {
@@ -1836,7 +1948,7 @@ export function crawlEligibleHolds(): string[] {
   return [...new Set(['outside_window_undated', ...SEARCHABLE_HOLDS])].filter(r => !EVENT_OVER_HOLDS.has(r))
 }
 
-export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string }[]; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
+export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string }[]; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; pageModel?: PageModel; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
   try {
     if (!sitecrawlEnabled(deps.env)) return
     // Caller-supplied jobs and lead subsets are not an ownership boundary. Fail closed before any network or write.
@@ -2003,7 +2115,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         }
         const remaining = shared ? Math.max(1, shared.deadline - Date.now()) : crawlBudgetMs
         const r = await crawlSite(cand, boundedGet, deps.gapMs, company, !nativeOnly && (deps.env ?? process.env).SITECRAWL_SOCIAL === '1', deps.signal, onPage, buyerRoles, remaining,
-          companyFirstContacts ? { ownAbout: true, authorizedHints } : null)
+          companyFirstContacts ? { ownAbout: true, authorizedHints } : null, deps.pageModel ?? null)
         if (companyFirstContacts) strictSeenForRead.set(r, strictSeen)
         if (hintKey) {
           hintedRead.set(cand, { key: hintKey, crawl: r })

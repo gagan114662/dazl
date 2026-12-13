@@ -9,7 +9,7 @@ import { searchLimits } from './search-limits.ts'
 import { evidenceExcerpt, verifyDiscoveredBuyers } from './hermes-verify.ts'
 import {interleaveBuyerResults} from './buyer-source-order.ts'
 import {collectBuyerEvidence} from './buyer-evidence-pool.ts'
-import {expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
+import {expandBuyerQueries,osmBuyerListings,osmTagMapper} from './free-buyer-lanes.ts'
 import {fetchPageDetailed} from '../scan/fetch-page.ts'
 import {researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
@@ -126,7 +126,7 @@ export function addStageUse(usage:DiscoverUsage,stage:string,usd:number,input:nu
   const s=all[stage]??={requests:0,usd:0,input_tokens:0,output_tokens:0}
   s.requests++;s.usd=Math.round((s.usd+usd)*1e4)/1e4;s.input_tokens+=input;s.output_tokens+=output
 }
-async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'='buyer_verification', stableChars=0): Promise<unknown> {
+async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_roles'|'buyer_map_tags'|'buyer_page_people'|'buyer_people_links'='buyer_verification', stableChars=0): Promise<unknown> {
   if (Buffer.byteLength(prompt, 'utf8') > 32000) throw new Error('model_input_too_large')
   const url = endpoint()
   // The per-search ceiling holds whether or not a ledger context exists; only the operator-named owner account passes Infinity.
@@ -202,6 +202,19 @@ export function rivalKinds(skip:string[],planned:string[]):string[]{
  for(const kind of [...skip,...planned.map(t=>t.trim()).filter(t=>t&&t.length<=80).slice(0,16)]){const key=kind.trim().toLowerCase();if(!key||seen.has(key))continue;seen.add(key);out.push(kind.trim())}
  return out.slice(0,Math.max(skip.length,24))
 }
+// Who signs for THIS purchase, for this seller and these kinds of buyer, is the model's answer; nothing here supplies a job title.
+// No usable answer (a refusal, an unreadable reply, an empty list) means the search names no role.
+async function askBuyerRoles(brief:string,buyerTypes:string[],ask:(prompt:string)=>Promise<unknown>,signal?:AbortSignal):Promise<string[]>{
+  try{
+    const value=await ask(`Answer one question about this business brief: at the organisations that buy this offer, who decides on or signs for THIS purchase? Give the job titles such an organisation itself uses for that person, the most likely first: up to six, each a few words, roles and never names of people. Judge it for this seller, this offer and these kinds of buyer; do not use a stock list. If the brief does not let you tell, return an empty list. Return ONLY JSON: {"roles":[...]}.${brief}\nBUYER TYPES: ${JSON.stringify(buyerTypes)}`)
+    const seen=new Set<string>()
+    return strings((value as {roles?:unknown}|null)?.roles).filter(role=>role.length<=80&&!seen.has(role.toLowerCase())&&!!seen.add(role.toLowerCase())).slice(0,6)
+  }catch(error){
+    if(signal?.aborted)throw error
+    console.warn(JSON.stringify({type:'buyer_roles_unavailable',reason:error instanceof Error?error.message.slice(0,80):'unknown'}))
+    return []
+  }
+}
 async function planBuyers(query: string, offer: string | null, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number,location?:string|null,market?:Partial<SearchMarket>,skip:string[]=[]): Promise<BuyerPlan> {
   const country=market?.country&&/^[A-Z]{2}$/.test(market.country)?new Intl.DisplayNames(['en'],{type:'region'}).of(market.country):null
   const explicitLocation=location?.trim()&&!/^(?:-|test only|from request)$/i.test(location.trim())?location.trim():''
@@ -223,9 +236,9 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
       request_queries:[`"looking for" ${need} ${scope}`,`"need" ${need} ${scope}`,`"recommend" ${need} ${scope}`],
       buyer_types:['organisations that directly buy the stated offer'],
       rival_types:[],
-      buyer_contacts:['Owner','Operations Manager','Office Manager','Purchasing Manager'],
+      buyer_contacts:[],
       location:where,
-      search_queries:[`${scope} business directory`,`${scope} companies "our team"`,`${scope} local employers`,`${scope} organisations office manager`]
+      search_queries:[`${scope} business directory`,`${scope} companies "our team"`,`${scope} local employers`]
     }
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('buyer_intent_unresolved')
@@ -235,6 +248,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   // People who buy for themselves are found through their own public requests: such a plan needs no organisation list.
   const peopleOnly = plan.buyer_kind === 'individuals'
   if (!plan.seller_category || (!peopleOnly && (!plan.buyer_types.length || !plan.search_queries.length)) || plan.search_queries.some(q => q.length > 500 || q.toLowerCase() === query.trim().toLowerCase())) throw new Error('buyer_intent_unresolved')
+  if(!plan.buyer_contacts.length&&!peopleOnly)plan.buyer_contacts=await askBuyerRoles(brief,plan.buyer_types,prompt=>analyze(prompt,signal,usage,maxUsd,'buyer_roles'),signal)
   if(country){
     if(countriesIn(plan.location).some(c=>c!==market?.country))throw new Error('buyer_market_mismatch')
     if(!plan.location.toLowerCase().includes(country.toLowerCase()))plan.location+=', '+country
@@ -250,9 +264,23 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   const eventQueries=plan.search_queries.filter(q=>/\b(?:open(?:ing|ed|s)?|mov(?:ing|ed|e)|relocat(?:ion|ing|ed)|hir(?:ing|ed)|anniversary|expan(?:sion|ding|ded)|launch(?:ing|ed)?|raised|funding|tender|rfp|engage(?:ment|d))\b/i.test(q))
   // READY needs a reachable person, not a dated announcement. Cover every buyer
   // category with contact-first and organization searches before optional HOT hints.
-  const contactQueries=categories.map((q,i)=>q+' '+(plan.buyer_contacts[i%Math.max(1,plan.buyer_contacts.length)]??'purchasing contact')+' (email OR "staff directory" OR contact)')
+  const contactQueries=categories.map((q,i)=>[q.trim(),plan.buyer_contacts[i%Math.max(1,plan.buyer_contacts.length)],'(email OR "staff directory" OR contact)'].filter(Boolean).join(' '))
   plan.search_queries=[...new Set([...contactQueries,...categories,...fallbackQueries,...eventQueries,...dated])].slice(0,searchLimits().planQueries)
   return plan
+}
+
+// The site reader's two questions (which of a home page's links lead to its people; who a team page names: lib/connectors/sitecrawl.ts),
+// asked through the same bounded transport, spend holds and ceiling as every step of a search. At most SITE_PAGE_QUESTIONS a search,
+// and none after one was refused for the money: what is left of the search's ceiling is all they may spend.
+export const SITE_PAGE_QUESTIONS=12
+export function sitePageModel(maxUsd:number,max=SITE_PAGE_QUESTIONS):(kind:'buyer_page_people'|'buyer_people_links',prompt:string,signal?:AbortSignal)=>Promise<unknown>{
+  const usage:DiscoverUsage={input_tokens:0,output_tokens:0,cache_read_tokens:0,cache_write_tokens:0,searches:0,requests:0,usd:0}
+  let asked=0
+  return async(kind,prompt,signal)=>{
+    if(asked>=max)return null
+    asked++
+    try{return await analyze(prompt,signal,usage,maxUsd,kind)}catch(error){if(error instanceof SpendRefused)asked=max;throw error}
+  }
 }
 
 export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; market?:Partial<SearchMarket>; skip?: string[] }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
@@ -322,7 +350,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       wake?.();wake=null
     }
     const sources:Array<Promise<unknown>>=[freeQueries(plan.search_queries,usage,sourceSignal,pulse,receive)]
-    if(!agentMode&&process.env.DAZL_OSM_SOURCES!=='0')sources.push(osmBuyerListings(plan.location,plan.buyer_types,sourceSignal).then(rows=>receive({['OpenStreetMap named buyer listings '+plan.location]:rows})))
+    if(!agentMode&&process.env.DAZL_OSM_SOURCES!=='0')sources.push(osmBuyerListings(plan.location,plan.buyer_types,sourceSignal,fetch,osmTagMapper(prompt=>analyze(prompt,sourceSignal,usage,deps.maxUsd??1,'buyer_map_tags'))).then(rows=>receive({['OpenStreetMap named buyer listings '+plan.location]:rows})))
     const sourcing=Promise.allSettled(sources).then(lanes=>{
       for(let i=0;i<lanes.length;i++)if(lanes[i].status==='rejected')console.warn(JSON.stringify({type:'buyer_source_unavailable',source:i===0?'web_search':'openstreetmap'}))
       if(lanes.every(lane=>lane.status==='rejected'))sourceFailure=new Error('search_sources_unavailable')

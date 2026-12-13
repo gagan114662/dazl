@@ -100,6 +100,22 @@ class BoundedCompletion(unittest.TestCase):
         for schema in SCHEMAS.values():
             self.assertLessEqual(len(json.dumps(schema).encode('utf-8')), SCHEMA_MAX_BYTES)
 
+    def test_roles_and_map_tags_are_small_closed_answers(self):
+        SCHEMAS = gateway.SCHEMAS
+        self.assertEqual(SCHEMAS['buyer_roles'], {'type': 'object', 'properties': {'roles': {'type': 'array', 'items': {'type': 'string'}}}, 'required': ['roles'], 'additionalProperties': False})
+        tags = SCHEMAS['buyer_map_tags']
+        self.assertEqual(tags['required'], ['tags'])
+        self.assertFalse(tags['additionalProperties'])
+        self.assertEqual(tags['properties']['tags'], {'type': 'array', 'items': {'type': 'array', 'items': {'type': 'string'}}})
+        person = SCHEMAS['buyer_page_people']['properties']['people']['items']
+        self.assertEqual(person['required'], ['name', 'title'])
+        self.assertFalse(person['additionalProperties'])
+        self.assertEqual(SCHEMAS['buyer_people_links']['properties']['links'], {'type': 'array', 'items': {'type': 'integer'}})
+        calls, deps = self.fixture()
+        for kind in ('buyer_roles', 'buyer_map_tags', 'buyer_page_people', 'buyer_people_links'):
+            gateway.complete_once({'prompt': 'Fixture only', 'response_kind': kind}, **deps)
+            self.assertEqual([kw for name, kw in calls if name == 'create'][-1]['output_config']['format'], {'type': 'json_schema', 'schema': SCHEMAS[kind]})
+
     def test_the_plan_can_be_asked_as_two_questions_and_a_research_record_places_the_organisation(self):
         SCHEMAS = gateway.SCHEMAS
         self.assertEqual(set(SCHEMAS['buyer_company_plan']['required']), (set(SCHEMAS['buyer_plan']['required']) - {'venues'}) | {'rival_types'})
