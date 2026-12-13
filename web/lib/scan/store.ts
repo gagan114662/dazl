@@ -582,19 +582,19 @@ export type CancelResult = { ok: true; was_running: boolean; kept_leads?: number
 // already-awaited provider call is NOT interrupted and may still be billed.
 // Quota: a cancelled job keeps its monthly/trial charge (plans.ts and trial.ts only refund genuine failures),
 // because provider work may already have been billed. No schema change: pending jobs take the legal pending->running->failed path in one transaction.
-export function cancelJob(db: Database.Database, userId: string, id: string): CancelResult {
+export function cancelJob(db: Database.Database, userId: string, id: string, now = Math.floor(Date.now() / 1000)): CancelResult {
   return db.transaction((): CancelResult => {
     const j = db.prepare('SELECT status, csv_domain FROM scan_jobs WHERE id = ? AND user_id = ?').get(id, userId) as { status: string; csv_domain: string | null } | undefined
     if (!j) return { ok: false, reason: 'not_found' }
     if (j.status === 'done' || j.status === 'failed') return { ok: false, reason: 'already_finished' }
     if (j.csv_domain !== null) return { ok: false, reason: 'not_cancellable' }
     const wasRunning = j.status === 'running'
-    if (!wasRunning) db.prepare("UPDATE scan_jobs SET status='running', attempts = attempts + 1, claimed_at = CAST(strftime('%s','now') AS INTEGER) WHERE id = ? AND status='pending'").run(id)
+    if (!wasRunning) db.prepare("UPDATE scan_jobs SET status='running', attempts = attempts + 1, claimed_at = ? WHERE id = ? AND status='pending'").run(now, id)
     // Owner rule 2026-12-12: a search stopped after it saved leads is a finished search with a partial result, never a failed one.
     const kept = (db.prepare('SELECT count(*) AS n FROM leads WHERE scan_job_id = ?').get(id) as { n: number }).n
     const r = kept > 0
-      ? db.prepare("UPDATE scan_jobs SET status='done', error='stopped_early', claimed_at=NULL, finished_at=CAST(strftime('%s','now') AS INTEGER), enrich_finished_at = CASE WHEN enrich_started_at IS NOT NULL AND enrich_finished_at IS NULL THEN CAST(strftime('%s','now') AS INTEGER) ELSE enrich_finished_at END WHERE id = ? AND user_id = ? AND status='running'").run(id, userId)
-      : db.prepare("UPDATE scan_jobs SET status='failed', error='cancelled', claimed_at=NULL, finished_at=CAST(strftime('%s','now') AS INTEGER) WHERE id = ? AND user_id = ? AND status='running'").run(id, userId)
+      ? db.prepare("UPDATE scan_jobs SET status='done', error='stopped_early', claimed_at=NULL, finished_at=?, enrich_finished_at = CASE WHEN enrich_started_at IS NOT NULL AND enrich_finished_at IS NULL THEN ? ELSE enrich_finished_at END WHERE id = ? AND user_id = ? AND status='running'").run(now, now, id, userId)
+      : db.prepare("UPDATE scan_jobs SET status='failed', error='cancelled', claimed_at=NULL, finished_at=? WHERE id = ? AND user_id = ? AND status='running'").run(now, id, userId)
     return r.changes === 1 ? { ok: true, was_running: wasRunning, ...(kept > 0 ? { kept_leads: kept } : {}) } : { ok: false, reason: 'already_finished' }
   }).immediate()
 }
