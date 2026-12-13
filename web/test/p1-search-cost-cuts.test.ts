@@ -171,3 +171,14 @@ test('the standing instructions ask for the proof the checker accepts: one copie
   assert.match(src, /anything else is refused: two or more sentences, an address or phone line, a page title or heading, stitched quotations, ellipses, or your own summary or paraphrase\. signal must be that same sentence, unchanged;/)
   assert.doesNotMatch(src, /one exact continuous verbatim passage/)
 })
+
+test('an organisation name is the same name in either spelling of a word', async () => {
+  const { companyOnPage, oneSpelling } = await import('../lib/discover/check.ts')
+  assert.equal(companyOnPage('Harbour Conference Center', 'For two decades, Harbour Conference Centre has brought people together.'), true)
+  assert.equal(companyOnPage('Fixture Theatre Organisation', 'The Fixture Theater Organization opened in 1990.'), true)
+  assert.equal(companyOnPage('Harbour Conference Center', 'Maple Conference Centre has brought people together.'), false)
+  for (const w of ['there', 'where', 'store', 'square', 'your', 'tour', 'hour', 'flour', 'rise', 'vogue', 'more', 'timbre', 'metre']) assert.equal(oneSpelling(w), w, w)
+  assert.notEqual(oneSpelling('timbre'), oneSpelling('timber'), 'two different words stay two')
+  assert.equal(oneSpelling('centre'), oneSpelling('center')); assert.equal(oneSpelling('harbour'), oneSpelling('harbor')); assert.equal(oneSpelling('catalogue'), oneSpelling('catalog'))
+  assert.notEqual(oneSpelling('centre'), oneSpelling('central'))
+})

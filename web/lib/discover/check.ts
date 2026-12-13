@@ -53,9 +53,18 @@ const text = (html: string) => entities(html.replace(/<script[\s\S]*?<\/script>|
   .replace(/[^\S\n]+/g, ' ').replace(/ ?\n[ \n]*/g, '\n')
 const fold = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
+// One word, two spellings: a name written "Centre" is the name written "Center" (also theatre/theater, harbour/harbor,
+// organisation/organization, catalogue/catalog). Each word of already-folded text is brought to one spelling; both sides of a
+// comparison go through it, so it can only join two spellings of the same word. Used for an organisation's NAME only.
+export const oneSpelling = (folded: string) => folded.split(' ').map(w =>
+  w.length >= 6 && w.endsWith('tre') ? w.slice(0, -2) + 'er'
+  : w.length >= 6 && w.endsWith('our') ? w.slice(0, -3) + 'or'
+  : w.length >= 7 && /is(?:e|ed|es|ing|ation|ations)$/.test(w) ? w.replace(/is(e|ed|es|ing|ation|ations)$/, 'iz$1')
+  : w.length >= 7 && w.endsWith('ogue') ? w.slice(0, -2)
+  : w).join(' ')
 // The company is on the page when its name appears, or when the words of its name (ignoring very short ones) all do.
 export function companyOnPage(company: string, page: string): boolean {
-  const c = fold(company), p = ` ${fold(page)} `
+  const c = oneSpelling(fold(company)), p = ` ${oneSpelling(fold(page))} `
   if (!c) return false
   if (p.includes(` ${c} `)) return true
   const words = c.split(' ').filter(w => w.length > 2)

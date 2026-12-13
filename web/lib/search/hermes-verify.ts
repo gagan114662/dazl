@@ -1,4 +1,4 @@
-import {checkLead,quoteOnPage,isShown,type CheckedLead} from '../discover/check.ts'
+import {checkLead,quoteOnPage,isShown,oneSpelling,type CheckedLead} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
 import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames,profileRole} from '../discover/enrich.ts'
 import {discoverContact,discoverEmailLabel,PAGE_BESIDE_NAME_EMAIL_LABEL,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
@@ -32,7 +32,7 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
  const a=answer as Record<string,unknown>,seen=new Map<string,SeenPage>()
  for(const page of pages)if(!seen.get(page.url)?.text||page.text)seen.set(page.url,page)
  const normalize=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()
- const names=(text:string,name:string)=>(' '+normalize(text)+' ').includes(' '+normalize(name)+' ')
+ const names=(text:string,name:string)=>(' '+oneSpelling(normalize(text))+' ').includes(' '+oneSpelling(normalize(name))+' ')
  const identityPage=seen.get(lead.evidence_url)
  const canonical=typeof a.canonical_company==='string'?a.canonical_company.trim():null
  if(canonical&&canonical.length<=150&&identityPage?.text&&identityPage.title&&
