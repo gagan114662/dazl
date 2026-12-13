@@ -1503,6 +1503,17 @@ export function discoveredLead(l: CheckedLead, now: number): VerifiedLead {
   // structured date for that posting (ats_structured, hiring only), cited by the record's URL - never page_bound, because the page text
   // does not carry it.
   const record = l.date_proof === 'ats_structured' && !!l.date_record_url && l.proof === 'confirmed'
+  // The dated reason its research found and the code check kept (lib/search/dated-reason.ts) is what the stored lead says: the
+  // reason in words, the page that shows it, that page's words and the item's day with the proof that established it. An item with
+  // no day established is the signal too, with no date - unless the lead's own proof page already dates it, which stands.
+  const reason = l.proof === 'confirmed' && l.dated_reason && (l.dated_reason.date || !(dated && (record || l.date_on_page))) ? l.dated_reason : null
+  if (reason) return {
+    name: (l.person ?? '').slice(0, 150), company: l.company.slice(0, 150), contact: null, signal: reason.text.slice(0, 500), source_url: reason.source_url,
+    score: DISCOVER_SCORE[l.confidence], confidence: DISCOVER_SCORE[l.confidence], excerpt: reason.quote.slice(0, 400),
+    event_date: reason.date, event_date_proof: reason.date ? reason.proof : null, event_date_proof_note: reason.date ? (reason.note ?? '').slice(0, 200) || null : null, timing_note: null,
+    date_status: reason.date && reason.proof ? 'verified' : 'undated', retrieved_at: now,
+    fit: l.confidence === 'low' ? 3 : 4, intent: reason.date ? 4 : 3, why: l.why.slice(0, 600) || undefined,
+  }
   return {
     name: (l.person ?? '').slice(0, 150), company: l.company.slice(0, 150), contact: null, signal: l.signal.slice(0, 500), source_url: l.evidence_url,
     score: DISCOVER_SCORE[l.confidence], confidence: DISCOVER_SCORE[l.confidence], excerpt: (l.evidence_quote ?? l.signal).slice(0, 400),
@@ -1567,13 +1578,15 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
     // One company, one lead in a search. The same company found again on another page (a second pass after an interrupted
     // search, or a second source) joins the lead already stored: the copy with a named person stays; a bare stored copy gives
     // way to a fuller one, and only when nobody has acted on it.
-    const twin=db.prepare("SELECT id, COALESCE(name,'') AS name FROM leads WHERE scan_job_id=? AND lower(company)=lower(?) AND source_url<>? LIMIT 1").get(job.id,lead.company.slice(0,150),lead.evidence_url) as {id:string;name:string}|undefined
+    // The stored lead's source link is the page it was found on until its research ends with a dated reason, and that reason's
+    // page from then on (discoveredLead): the lead's own row is the one stored under either address, and never its own twin.
+    const saved=discoveredLead(lead,now)
+    const twin=db.prepare("SELECT id, COALESCE(name,'') AS name FROM leads WHERE scan_job_id=? AND lower(company)=lower(?) AND source_url NOT IN (?,?) LIMIT 1").get(job.id,lead.company.slice(0,150),lead.evidence_url,saved.source_url) as {id:string;name:string}|undefined
     if (twin) {
       if (twin.name || !lead.person || !removeBareLead(db,job,twin.id)) return
     }
-    const saved=discoveredLead(lead,now)
     if (!finish(db,job,'done',null,weak?{leads:[],review:[{...saved,review_reason:'source_review_required'}],dropped:{}}:{leads:[saved],review:[],dropped:{}},null,undefined,true)) throw new ScanStopped()
-    const row=db.prepare('SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url=?').get(job.id,lead.company.slice(0,150),lead.evidence_url) as {id:string}|undefined
+    const row=db.prepare('SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url IN (?,?)').get(job.id,lead.company.slice(0,150),lead.evidence_url,saved.source_url) as {id:string}|undefined
     if (!row) return
     db.prepare("UPDATE leads SET source_kind='discover',company_domain=COALESCE(?,company_domain) WHERE id=?").run(lead.domain,row.id)
     // A company shown as soon as its proof page was read is the same lead when its research ends: the person found is put on it,
@@ -1581,6 +1594,9 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
     const final=discoveredLead(lead,now)
     if (final.name) db.prepare("UPDATE leads SET name=? WHERE id=? AND COALESCE(name,'')=''").run(final.name,row.id)
     if (lead.contact_research) db.prepare('UPDATE leads SET signal=?, evidence_excerpt=?, why=COALESCE(?,why) WHERE id=?').run(final.signal,final.excerpt,final.why??null,row.id)
+    // The lead was stored before its research (no reason yet): when the research ends with one, its link and its day go on the
+    // same row with the words above. Without one the source link and the date fields stay as they were first stored.
+    if (lead.contact_research && lead.dated_reason) db.prepare('UPDATE leads SET source_url=?, event_date=?, date_status=?, event_date_proof=?, event_date_proof_note=?, timing_note=?, intent=COALESCE(?,intent) WHERE id=?').run(final.source_url,final.event_date,final.date_status,final.event_date_proof??null,final.event_date_proof_note??null,final.timing_note??null,final.intent??null,row.id)
     if (hasCompanyFirstBudget(job.run_budget)) db.prepare("UPDATE scan_jobs SET run_budget=? WHERE id=? AND user_id=? AND attempts=? AND status='running'").run(unmarkCompanyFirstBudget(job.run_budget??null),job.id,job.user_id,job.attempts)
     const add=(kind:string,value:string,source:string,label:string)=>{
       const existing=db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind=? AND value=? AND source_url=?").get(job.user_id,row.id,kind,value.slice(0,254),source)

@@ -14,6 +14,7 @@ import { migrateSellerDecisions } from './intelligence-schema.ts'
 import { randomBytes } from 'node:crypto'
 import { migrateSpendPools } from '../llm/spend-pool.ts'
 import { migrateInsertionOrder } from '../db/insertion-order.ts'
+import { widenStoredCheck } from '../db/widen-check.ts'
 import type Database from 'better-sqlite3'
 import { primarySignalKind } from './score.ts'
 import { migrateSourceRuns } from './source-runs.ts'
@@ -239,7 +240,10 @@ function addColumns(db: Database.Database): void {
   // #460 how a surviving event_date was established: page_bound (the fetched page or its held copy ties the day to this
   // company and event) or ats_structured (a job board's structured publish date for exactly this posting URL - a hiring
   // posting day only, never funding or a general company event). NULL: unproven; consumers fail closed. No backfill.
-  add('leads', 'event_date_proof', "TEXT CHECK (event_date_proof IS NULL OR event_date_proof IN ('page_bound','ats_structured'))")
+  // #2004 added page_structured (the proof page's own typed markup states the day) to the code and not to this CHECK, so a lead
+  // dated that way was refused by the INSERT OR IGNORE and never saved. Databases made with the two-kind CHECK are widened in place.
+  add('leads', 'event_date_proof', "TEXT CHECK (event_date_proof IS NULL OR event_date_proof IN ('page_bound','ats_structured','page_structured'))")
+  widenStoredCheck(db, 'leads', "event_date_proof IN ('page_bound','ats_structured'))", "event_date_proof IN ('page_bound','ats_structured','page_structured'))")
   add('leads', 'event_date_proof_note', 'TEXT CHECK (event_date_proof_note IS NULL OR length(event_date_proof_note) <= 200)')
   widenWhyCap(db)
   backfillKindTags(db)
