@@ -10,9 +10,9 @@
 //   ambiguity   the other places the map offered come back as `candidates`; namesakes() / sameNameRule() (lib/geo/place-registry.ts)
 //               apply the one shared-name rule: same name, different region is a mismatch unless the stated region / country agrees.
 // Every answer is also put in the in-process registry, where synchronous code reads it (knownPlace).
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { placePhrasesIn, beginningsOf } from './place-phrases.ts'
+import { placePhrasesIn, beginningsOf, openingNamesIn } from './place-phrases.ts'
 import { admitNominatim, nominatimQueueDepth, resetNominatimGate } from './nominatim-gate.ts'
 import { foldPlace, rememberPlace, setSavedPlaceLoader, type PlaceKind, type PlaceResolution, type ResolvedPlace } from './place-registry.ts'
 
@@ -29,7 +29,7 @@ const NOT_FOUND_TTL_MS = 7 * 86_400_000   // the map may learn the place later
 const RETRY_FAILED_AFTER_MS = 60_000
 
 type Saved = { at: number; r: PlaceResolution | null }
-export interface PlaceStore { read(): Record<string, Saved>; write(key: string, value: Saved): void }
+export interface PlaceStore { read(): Record<string, Saved>; write(key: string, value: Saved): void; version?(): number }   // version: changes when another worker wrote (the file's modification time)
 export interface ResolveDeps {
   fetchImpl?: typeof fetch
   signal?: AbortSignal
@@ -56,6 +56,7 @@ export function filePlaceStore(path: string): PlaceStore {
   }
   return {
     read,
+    version() { try { return statSync(path).mtimeMs } catch { return 0 } },
     write(key, value) {
       try {
         const all = read()   // another worker may have written since: merge, never clobber
@@ -158,8 +159,20 @@ export function loadSavedPlaces(deps: Pick<ResolveDeps, 'store' | 'now'> = {}): 
   loadSaved(deps.store === undefined ? defaultStore() : deps.store, (deps.now ?? Date.now)())
 }
 
-// Synchronous readers (knownPlace) get the saved answers on their first read in any process that loaded this module.
-setSavedPlaceLoader(() => loadSavedPlaces())
+// Synchronous readers (knownPlace) get the saved answers in any process that loaded this module: on a name they do not know, the default
+// file is read again when another worker has written to it since (checked at most every few seconds; a file that did not change is not read).
+const SAVED_CHECK_EVERY_MS = 5_000
+let savedChecked = 0, savedVersion = -1
+setSavedPlaceLoader(() => {
+  const now = Date.now()
+  if (now - savedChecked < SAVED_CHECK_EVERY_MS) return
+  savedChecked = now
+  const store = defaultStore(); if (!store) return
+  const v = store.version?.() ?? 0
+  if (v === savedVersion) return
+  savedVersion = v
+  for (const [k, s] of Object.entries(store.read())) if (fresh(s, now) && !memory.has(k)) keep(k, s)
+})
 
 // The text must look like a place name: some letters, one line, not a URL, not longer than a place name gets.
 function queryOf(text: unknown): string | null {
@@ -232,15 +245,16 @@ export async function resolvePlaces(texts: readonly unknown[], deps: ResolveDeps
 // ---- before a scan reads anything: resolve the places its request names (lib/geo/place-phrases.ts says which words may be one) ----
 const MAX_PRIMED = 8
 const PRIME_BUDGET_MS = 9_000
-// Resolve the request's places (its profile's "where" entries first, then the places its free text names) so every synchronous place
+// Resolve the request's places (its profile's "where" entries first, then the places its free text names, after a place preposition or as the
+// words a sentence opens with) so every synchronous place
 // check of the scan reads the same answers. Bounded in count and in time; never throws; a scan runs the same without it, only knowing less.
-export async function primeRequestPlaces(query: string | null | undefined, where: readonly unknown[] | null | undefined, deps: ResolveDeps = {}): Promise<void> {
+export async function primeRequestPlaces(query: string | null | undefined, where: readonly unknown[] | null | undefined, deps: ResolveDeps & { budgetMs?: number } = {}): Promise<void> {
   try {
     const fields = [...new Set((where ?? []).filter((w): w is string => typeof w === 'string' && !!w.trim()).map(w => w.trim()))]
-    const phrases = placePhrasesIn(query ?? '').map(p => p.text).filter(t => !fields.includes(t))
+    const phrases = [...placePhrasesIn(query ?? '').map(p => p.text), ...openingNamesIn(query ?? '')].filter(t => !fields.includes(t))
     if (fields.length + phrases.length === 0) return
     const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), PRIME_BUDGET_MS)
+    const timer = setTimeout(() => ctrl.abort(), deps.budgetMs ?? PRIME_BUDGET_MS)
     const onAbort = () => ctrl.abort()
     deps.signal?.addEventListener('abort', onAbort, { once: true })
     const d = { ...deps, signal: ctrl.signal }
@@ -260,4 +274,4 @@ export function rememberRows(query: string, rows: unknown[]): PlaceResolution | 
   return r
 }
 // test-only: forget everything this process learned (the registry is cleared separately: forgetPlaces)
-export function resetPlaceResolver(): void { memory.clear(); pending.clear(); failedAt.clear(); loaded.clear(); stores.clear(); resetNominatimGate() }
+export function resetPlaceResolver(): void { savedChecked = 0; savedVersion = -1; memory.clear(); pending.clear(); failedAt.clear(); loaded.clear(); stores.clear(); resetNominatimGate() }

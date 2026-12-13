@@ -2,6 +2,7 @@
 // that on both stores an existing workspace keeps its data, password material and encrypted AI key across a migration
 // rerun, that every read path of the change writes nothing, and that resolving one play's offer changes only that play's
 // offer columns. Rollback is code-only (no schema change): the schema is byte-identical before and after the rerun.
+import './helpers/geo-seed.ts'   // lane PLACES: the offer grammar lists no cities any more; a city in a request is verified by the place resolver's answer, which this seeds as a live scan has it
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'

@@ -21,6 +21,7 @@ import { cleanText } from '@/lib/validate'
 import { completeOffer, confirmedPlayOffer, effectiveOffer } from '@/lib/scan/play-offer'
 import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
+import { primeRequestPlaces } from '@/lib/geo/resolve-place'
 
 // Price estimate for a scan request, before anything paid runs. Read-only: it queues nothing, counts nothing against the
 // quota or the trial, reserves nothing and calls no provider. POST body = the body POST /api/scan would take.
@@ -49,6 +50,7 @@ export async function POST(req: NextRequest) {
     // Resolve the same recorded or explicit request offer as POST /api/scan,
     // but before presenting a cost panel for the wrong saved buyer context.
     try {
+      await primeRequestPlaces(query, [], { budgetMs: 1_500 })   // lane PLACES: as POST /api/scan does, so the two read a named city alike
       const seller = await readSellerLine(db, user.tenantId)
       // the same stores POST /api/scan reads (scan store for confirmations and the tenant offer), so the cost panel
       // and scan admission can never disagree on a deploy where the two handles differ

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { placePhrasesIn, beginningsOf } from '../lib/geo/place-phrases.ts'
+import { placePhrasesIn, beginningsOf, openingNamesIn } from '../lib/geo/place-phrases.ts'
 import { resolvePlace, resolvePlaces, filePlaceStore, primeRequestPlaces, PLACE_RESOLVER_UA } from '../lib/geo/resolve-place.ts'
 import { knownPlace, namesakes, isAmbiguous, countryOfName, sameNameRule } from '../lib/geo/place-registry.ts'
 import { statedPlaceOf } from '../lib/geo/stated-place.ts'
@@ -78,11 +78,11 @@ test('the words a request may name as places, and priming them before a scan rea
   const f = fixtureFetch()
   assert.equal(knownPlace('Pune'), null)
   await primeRequestPlaces('Find agencies in Pune hiring', ['Oakville, Ontario', '', 7, 'Oakville, Ontario'], fastDeps(f))
-  assert.deepEqual(f.calls.map(c => new URL(c.url).searchParams.get('q')), ['Oakville, Ontario', 'Pune'])   // the field as written, then each name in the request
+  assert.deepEqual(f.calls.map(c => new URL(c.url).searchParams.get('q')), ['Oakville, Ontario', 'Pune', 'Find'])   // the field as written, each name after a preposition, then the word the request opens with (asked once, remembered)
   assert.equal(knownPlace('Oakville')?.place.region_code, 'CA-ON')   // the place's own name reads the same answer
   // a run with a word too many falls back to its beginning, and stops there
   await primeRequestPlaces('agencies in Mumbai Zzunknownword', [], fastDeps(f))
-  assert.deepEqual(f.calls.slice(2).map(c => new URL(c.url).searchParams.get('q')), ['Mumbai Zzunknownword', 'Mumbai'])
+  assert.deepEqual(f.calls.slice(3).map(c => new URL(c.url).searchParams.get('q')), ['Mumbai Zzunknownword', 'Mumbai'])   // 'agencies' opens the request in lower case: not a name
   assert.equal(knownPlace('pune')?.place.country_code, 'IN'); assert.equal(knownPlace('Oakville, Ontario')?.place.region_code, 'CA-ON')
   // a dead service never fails the caller
   resetGeo()
@@ -212,4 +212,30 @@ test('resolvePlaces: several places, each once, a failure of one never loses the
   const got = await resolvePlaces(['Pune', 'Mumbai', 'Pune', '', 'Paris'], { fetchImpl: flaky, sleep: async () => {}, store: null })
   assert.deepEqual(got.map(r => r?.place.city ?? null), ['Pune', null, 'Pune', null, 'Paris'])
   assert.equal(base.calls.length, 2)
+})
+test('the words a request opens with are asked too ("<City> dental practices ..."), longest run first', async () => {
+  assert.deepEqual(openingNamesIn('Tallinn dental practices hiring a receptionist. We sell software.'), ['Tallinn', 'We'].filter(x => x.length >= 3))
+  assert.deepEqual(openingNamesIn('Austin B2B SaaS companies hiring'), ['Austin'])
+  assert.deepEqual(openingNamesIn('find clinics in Leeds'), [])
+  const f = fixtureFetch()
+  await primeRequestPlaces('Tallinn dental practices hiring a receptionist', [], fastDeps(f))
+  assert.deepEqual(f.calls.map(c => new URL(c.url).searchParams.get('q')), ['Tallinn'])
+  assert.equal(knownPlace('Tallinn')?.place.country_code, 'EE')
+})
+test('a short time budget ends the priming without failing the caller', async () => {
+  const slow = ((_: unknown, init?: RequestInit) => new Promise<Response>((_, rej) => init?.signal?.addEventListener('abort', () => rej(new Error('aborted'))))) as typeof fetch
+  const t0 = Date.now()
+  await primeRequestPlaces('clinics in Tallinn or Accra', ['Pune'], { fetchImpl: slow, sleep: async () => {}, store: null, budgetMs: 60 })
+  assert.ok(Date.now() - t0 < 1_500); assert.equal(knownPlace('Pune'), null)
+})
+test('a synchronous reader sees what another worker saved, without a request', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'geo-cache-')); const path = join(dir, 'places.json'); const before = process.env.DAZL_GEO_CACHE_PATH
+  try {
+    process.env.DAZL_GEO_CACHE_PATH = path
+    const f = fixtureFetch()
+    await resolvePlace('Accra', { fetchImpl: f.fetchImpl, sleep: async () => {} })   // "another worker": writes the default file
+    resetGeo()                                                                      // this process knows nothing
+    assert.equal(knownPlace('Accra')?.place.country_code, 'GH')                     // read from the file on the miss
+    assert.equal(f.calls.length, 1)
+  } finally { if (before === undefined) delete process.env.DAZL_GEO_CACHE_PATH; else process.env.DAZL_GEO_CACHE_PATH = before; rmSync(dir, { recursive: true, force: true }); resetGeo() }
 })

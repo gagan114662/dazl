@@ -43,6 +43,7 @@ import { readTenantOffer } from '@/lib/outreach/play-memory'
 import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
 import { bindOperationKey, briefHash, OPERATION_KEY_HEADER, requestOperationKey, startedOperation, startedOperationTx, type StartedOperation } from '@/lib/scan/operation-key'
+import { primeRequestPlaces } from '@/lib/geo/resolve-place'
 
 export async function POST(req: NextRequest) {
   const user = await requireUser()
@@ -158,6 +159,9 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
   if (offerSupplied && offer.length < 3) return NextResponse.json({ error: 'Say in a few words what you sell for this play' }, { status: 400 })
   // The next run of the same play (#349): the offer this tenant already confirmed for this exact request, while the
   // profile says what it says now, is this run's offer too. Nothing confirmed: the checks below, unchanged.
+  // Lane PLACES: the places the request names are resolved before its words are read for an offer ("clinics in <City>" only targets when
+  // <City> is a verified place). Free map lookup, cached, bounded to a short wait, null on failure: the checks below then run as for any unknown word.
+  if (query.length >= 3) await primeRequestPlaces(query, [], { budgetMs: 2_500 })
   if (!offerSupplied && query.length >= 3) {
     try {
       const confirmed = await confirmedPlayOffer(getScanDb(), user.tenantId, query, seller)

@@ -41,14 +41,18 @@ export function rememberPlace(r: PlaceResolution): void {
   put(byQuery, q, r)
   for (const n of namesOf(r.place)) if (n === q || !byName.has(n)) put(byName, n, r)
 }
-// Server processes hand in a loader for the answers saved by earlier runs (lib/geo/resolve-place.ts); it runs once, on the first read.
+// Server processes hand in a loader for the answers saved by earlier runs and by other workers (lib/geo/resolve-place.ts). It is called
+// when a name is not known here; the loader itself decides whether there is anything new to read (it is cheap when there is not).
 let loader: (() => void) | null = null
 export function setSavedPlaceLoader(fn: (() => void) | null): void { loader = fn }
 // The resolution of this text, when the resolver has already answered it in this process (or its saved answers were loaded). Never a lookup.
 export function knownPlace(text: string): PlaceResolution | null {
-  if (loader) { const run = loader; loader = null; try { run() } catch { /* a cache that cannot be read is only empty */ } }
   const k = foldPlace(text)
-  return k ? byQuery.get(k) ?? byName.get(k) ?? null : null
+  if (!k) return null
+  const hit = byQuery.get(k) ?? byName.get(k)
+  if (hit || !loader) return hit ?? null
+  try { loader() } catch { /* a cache that cannot be read is only empty */ }
+  return byQuery.get(k) ?? byName.get(k) ?? null
 }
 export const knownPlaceCount = (): number => byQuery.size
 // test-only

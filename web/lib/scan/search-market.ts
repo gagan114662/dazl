@@ -1,3 +1,5 @@
+import { knownPlace, countryOfName } from '../geo/place-registry.ts'
+import { placePhrasesIn, beginningsOf } from '../geo/place-phrases.ts'
 import { marketLanguage, profileMarket } from '../discover/profile-market.ts'
 import { placeIn } from '../sources/jobboards.ts'
 import { countriesIn, countryOfRegion, regionsIn, resolveSegment } from './countries.ts'
@@ -28,7 +30,18 @@ function countriesForPlace(query: string): string[] {
   if (countries.length > 1) return countries
   if (place?.country && !resolveSegment(place.name, true)) return [place.country]
   const regions = place ? regionsIn(place.name).map(countryOfRegion) : []
-  return countries.length ? countries : regions
+  if (countries.length || regions.length) return countries.length ? countries : regions
+  // Any other place the request names where a place is written ("near <City>", "in <Prefecture>"): its country, from the place resolver's
+  // answer (lib/geo/place-registry.ts). A market needs only the country, so a city, a district or a region all count; a name two
+  // countries share about equally names none.
+  const resolved = new Set<string>()
+  for (const ph of placePhrasesIn(query)) for (const name of beginningsOf(ph.text)) {
+    const r = knownPlace(name); if (!r) continue
+    const c = r.place.importance >= 0.4 ? countryOfName(r) : null
+    if (c) resolved.add(c)
+    break
+  }
+  return [...resolved]
 }
 
 export function resolveSearchMarket(query: string, profile?: Partial<SearchMarket> | null, account?: Partial<SearchMarket> | null): SearchMarket {
