@@ -58,6 +58,7 @@ test('an open phone menu is the whole page body with ONE scroll, and the page be
 
 test('Inbox: the explanatory note under the reply-rate heading is readable size (text-sm) on a phone and keeps its small size from sm up', () => {
   const panel = src('app/app/inbox/conversion-panel.tsx'), cls = panel.match(/<p className="([^"]*)">Sent emails only\./)?.[1] ?? ''
+  assert.match(panel, /<details className="mb-3"><summary[^>]*>How these are counted<\/summary>/, 'the note is out of the way until asked for')
   assert.ok(cls.split(' ').includes('text-sm') && cls.split(' ').includes('sm:text-xs'), cls)
 })
 
