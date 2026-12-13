@@ -1,6 +1,7 @@
 // #1205: the job-board source either runs on the intended place (a posting for another place of the same name is refused), or says in plain
 // words why it did not and what to change. The coverage table below is the issue's own table; the strings are the issue's exact strings.
 // Pure functions only: no HTTP, no key, no DB.
+import './helpers/geo-seed.ts'   // lane PLACES: product code lists no cities any more; this seeds the recorded map answers a live scan resolves before it reads anything
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { placeIn, placeSkipReason, profilePlaceText } from '../lib/sources/jobboards.ts'
@@ -52,7 +53,11 @@ test('#1205 coverage table: every shape resolves to the intended place or names 
     ['in Europe', /^skipped_no_place:region:Europe$/], ['in EMEA', /^skipped_no_place:region:EMEA$/], ['in the Greater Toronto Area', /^skipped_no_place:region:/], ['in the Bay Area', /^skipped_no_place:region:/],
     ['in Ontario', /^skipped_no_place:province:Ontario$/],
     ['in Mumbai or Pune', /^skipped_no_place:several:Mumbai, Pune$/], ['in Dubai or Lagos', /^skipped_no_place:several:Dubai, Lagos$/],
-    ['in Springfield', /^skipped_no_place:ambiguous:Springfield$/], ['in Portland', /^skipped_no_place:ambiguous:Portland$/], ['in Cambridge', /^skipped_no_place:ambiguous:Cambridge$/],
+    ['in Springfield', /^skipped_no_place:ambiguous:Springfield$/], ['in Cambridge', /^skipped_no_place:ambiguous:Cambridge$/],
+    // Lane PLACES (order C2): "ambiguous" is no longer a hand list of names. One rule for every name: a bare name is ambiguous when a namesake has
+    // more than a third of the best reading's residents (the 3x rule the US census reading already used). Oregon's Portland has about ten times
+    // the residents of Maine's, so the bare name is Oregon's; Springfield and Cambridge stay ambiguous by the same rule.
+    ['in Portland', 'Portland, OR'],
     ['B2B SaaS companies hiring sales reps', /^skipped_no_place$/],
   ]
   for (const [q, want] of table) {

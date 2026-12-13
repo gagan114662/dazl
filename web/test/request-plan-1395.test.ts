@@ -1,6 +1,7 @@
 // #1395: the request plan's own rules, unit by unit: the strict schema, grounding of places in the request, the per-play cache, a refused spend
 // reservation never swallowed, and the board place built from plan places (the posting side is the existing one; nothing widens).
 // The runner-path tests are in request-plan-board-place-1395.test.ts. SYNTHETIC requests and replies, except REAL (a prod matrix request).
+import './helpers/geo-seed.ts'   // lane PLACES: product code lists no cities any more; this seeds the recorded map answers a live scan resolves before it reads anything
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parsePlan, groundedIn, readRequestPlan, cachedRequestPlan, clearRequestPlanCache, type RequestPlan } from '../lib/scan/request-plan.ts'

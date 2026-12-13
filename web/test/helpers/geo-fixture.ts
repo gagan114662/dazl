@@ -2,7 +2,7 @@
 // resolver reads. Tests never reach the network (test/helpers/net-fence.ts): they hand the resolver this fetch, or seed the in-process
 // place registry from the same recordings. Cities live HERE, as test data; product code names none.
 import { readFileSync } from 'node:fs'
-import { resolvePlace, resetPlaceResolver, type ResolveDeps } from '../../lib/geo/resolve-place.ts'
+import { resolvePlace, resetPlaceResolver, rememberRows, type ResolveDeps } from '../../lib/geo/resolve-place.ts'
 import { forgetPlaces } from '../../lib/geo/place-registry.ts'
 
 export const NOMINATIM_FIXTURE: Record<string, unknown[]> = JSON.parse(readFileSync(new URL('../fixtures/geo/nominatim-search.json', import.meta.url), 'utf8'))
@@ -32,3 +32,13 @@ export async function seedPlaces(places: string[], extra: Record<string, unknown
   for (const p of places) await resolvePlace(p, fastDeps(f))
 }
 export function resetGeo(): void { resetPlaceResolver(); forgetPlaces() }
+// Synchronous seeding from the recordings, for tests of synchronous place code: the registry then holds exactly what a live scan holds
+// after it resolved these places (primeRequestPlaces). `seedAllRecorded` seeds every recorded place.
+export function seedRecorded(places: string[]): void {
+  for (const p of places) {
+    const rows = byQuery.get(p.toLowerCase())
+    if (!rows) throw new Error(`geo fixture: no recording for ${p}`)
+    rememberRows(p, rows)
+  }
+}
+export const seedAllRecorded = (): void => seedRecorded(Object.keys(NOMINATIM_FIXTURE))

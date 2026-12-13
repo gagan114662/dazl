@@ -1,4 +1,6 @@
 import { US_CITY_RANKS, US_COUNTY_SHORT_NAMES } from './us-city-ranks.ts'
+import { knownPlace, countryOfName, isAmbiguous, sameName, type PlaceResolution } from '../geo/place-registry.ts'
+import { placePhrasesIn, beginningsOf, type PlacePhrase } from '../geo/place-phrases.ts'
 import { STATES } from './us-states.ts'
 import type { Evidence, SourceAdapter, SafeGet } from './types.ts'
 import { decodeText } from './rss.ts'
@@ -231,9 +233,9 @@ export function bareUsCity(name: string): { city: string; abbr: string } | null 
 const countryCode = (c: string): string | null => countryFromField(c)
 export function profilePlace(where: string, country?: string | null): { text: string; name: string } | null {
   const isUs = /^(?:u\.?s\.?(?:a\.?)?|united states(?: of america)?)$/i.test((country ?? '').trim())
-  const listed = Object.prototype.hasOwnProperty.call(WORLD_CITIES, where.trim()) ? WORLD_CITIES[where.trim()] : null
+  const listed = CITY_PLACES.some(c => c.ask.test(`in ${where}`)) ? null : bareCityCountry(where)   // a built-in place keeps its own reading below
   const own = country && country.trim() ? countryCode(country) : null
-  const foreign = !!listed && !!own && countryCode(listed) !== own
+  const foreign = !!listed && !!own && listed !== own
   const direct = foreign ? null : placeIn(`in ${where}`)
   // #1205: a profile in another country never reads a BARE shared city name as the built-in city: a Canadian or US profile's "London" is not the
   // UK's London (no place: the job boards name why). Only the bare name of a city other places share (`shared`): "London, UK" or "New York City"
@@ -249,7 +251,8 @@ export function profilePlace(where: string, country?: string | null): { text: st
   // (or the built-in place reads "<name>, <part>" as its own location: "Greater London, UK", "London, UK" as a profile's country)
   const home = !!builtIn && parts.length > 0 && parts.every(part => builtIn.ok(`${builtIn.name}, ${part}`) || ukMarker(countryFromField(part) ?? '-'))
   if (builtIn?.shared && country?.trim() && !home && norm(where) === norm(builtIn.name)) return null // its own country's code is one of its locations ("London, GB")
-  if (direct) return { text: where.trim(), name: direct.name }
+  // a bare city read with its region ("Austin" -> the place "Austin, TX") is written that way, so the next reader needs no lookup
+  if (direct) return { text: direct.name.toLowerCase().startsWith(`${where.trim().toLowerCase()},`) ? direct.name : where.trim(), name: direct.name }
   if (!isUs) return null
   const b = bareUsCity(where); if (!b) return null
   const text = `${b.city}, ${b.abbr}`, p = placeIn(`in ${text}`)
@@ -351,33 +354,69 @@ function boardPlaceOne(p: PlanPlaceIn, ctx: BoardContext): Resolved {
   const place: Place = region ? { name: resolved.name, ok: (...l) => l.some(x => !!x && resolved.ok(x) && regionsIn(x).every(r => r === region)) } : resolved
   return { place, input: read.text }
 }
-// #1205: a bounded list of large non-US cities that name one place on their own ("in Toronto", a profile place "Mumbai"): each resolves as "<City>, <Country>"
-// would. A data list, no network call. Cities sharing their name with a sizeable US / UK place (Paris, Dublin, Melbourne, Manchester, Birmingham,
-// Cambridge, London) are deliberately absent: they need their country written.
-export const WORLD_CITIES: Record<string, string> = {
-  Toronto: 'Canada', Vancouver: 'Canada', Montreal: 'Canada', 'Montréal': 'Canada', Calgary: 'Canada', Ottawa: 'Canada', Edmonton: 'Canada', Mississauga: 'Canada', Oakville: 'Canada', Winnipeg: 'Canada',
-  Berlin: 'Germany', Munich: 'Germany', Hamburg: 'Germany', Frankfurt: 'Germany', Amsterdam: 'Netherlands', Madrid: 'Spain', Barcelona: 'Spain', Stockholm: 'Sweden', Lisbon: 'Portugal', Copenhagen: 'Denmark', Zurich: 'Switzerland', Warsaw: 'Poland',
-  Mumbai: 'India', Bangalore: 'India', Bengaluru: 'India', Delhi: 'India', 'New Delhi': 'India', Gurugram: 'India', Gurgaon: 'India', Noida: 'India', Pune: 'India', Hyderabad: 'India', Chennai: 'India', Kolkata: 'India', Ahmedabad: 'India',
-  Dubai: 'United Arab Emirates', 'Abu Dhabi': 'United Arab Emirates', Riyadh: 'Saudi Arabia', Doha: 'Qatar', 'Tel Aviv': 'Israel',
-  Lagos: 'Nigeria', Nairobi: 'Kenya', Johannesburg: 'South Africa', 'Cape Town': 'South Africa', Cairo: 'Egypt',
-  Sydney: 'Australia', Brisbane: 'Australia', Auckland: 'New Zealand', Singapore: 'Singapore', Tokyo: 'Japan', Seoul: 'South Korea', Jakarta: 'Indonesia', Manila: 'Philippines',
-  'São Paulo': 'Brazil', 'Sao Paulo': 'Brazil', 'Mexico City': 'Mexico', 'Buenos Aires': 'Argentina', 'Bogotá': 'Colombia', Bogota: 'Colombia', Santiago: 'Chile',
+// A bare city ("in Tallinn", a profile place "Mumbai") is read from what the place resolver answered for it (lib/geo/place-registry.ts:
+// a free map lookup the scan makes for the places its request names, before it reads anything). No city is listed here, so every city
+// on earth is handled alike, and a name the resolver has not answered for is an unknown word, whichever city it is.
+//   - the name must be a place below a country and a state;
+//   - in running text it must be a prominent place of that name (a small place needs its region or country written); a place FIELD
+//     (the whole text is the name) is taken as written;
+//   - a name two places share about equally names no place: it needs its region or country written (placeSkipReason says so).
+const BARE_TEXT_MIN_PROMINENCE = 0.4
+type BareCity = { text: string; r: PlaceResolution }
+function bareCity(ph: PlacePhrase): BareCity | null {
+  for (const text of ph.field ? [ph.text] : beginningsOf(ph.text)) {
+    const r = knownPlace(text); if (!r) continue
+    const p = r.place
+    if (p.kind === 'country' || p.kind === 'other' || !p.country_code) return null
+    if (p.kind === 'region') return null   // a state, a province or a named area is never a city
+    if (!ph.field && p.importance < BARE_TEXT_MIN_PROMINENCE) return null
+    return { text, r }
+  }
+  return null
 }
-const WORLD_RE = new RegExp(`\\b(?:in|near|around|across|from)\\s+(${Object.keys(WORLD_CITIES).sort((a, b) => b.length - a.length).map(c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}'-])(?!\\s*,\\s*\\p{L})`, 'gu')
-const WORLD_ANY = new RegExp(`(?<![\\p{L}'-])(${Object.keys(WORLD_CITIES).sort((a, b) => b.length - a.length).map(c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}'-])`, 'gu')
-// the distinct listed cities a text names anywhere ("Dubai or Lagos" names two)
-export const worldCitiesIn = (text: string): string[] => [...new Set([...text.matchAll(WORLD_ANY)].map(m => WORLD_CITIES[m[1]] + '|' + m[1]))].map(x => x.split('|')[1])
+const samePlace = (a: BareCity, b: BareCity) => a.r.place.country_code === b.r.place.country_code && sameName(a.r.place, b.r.place)
+function bareCitiesIn(text: string): (BareCity & { qualified: boolean })[] {
+  const out: (BareCity & { qualified: boolean })[] = []
+  const phrases = placePhrasesIn(text)
+  phrases.forEach((ph, i) => {
+    const c = bareCity(ph); if (!c || out.some(o => samePlace(o, c))) return
+    // qualified: a comma follows, or the next name is a region or a country ("<City>/<Province>", "<City> or <Country>"): the name is not on its own
+    const next = phrases[i + 1]?.text
+    out.push({ ...c, qualified: ph.qualified || (!!next && (!!regionOf(next) || !!resolveSegment(next, true))) })
+  })
+  return out
+}
+// A region the tables can write after the city ("Ontario", "Texas", "England"): the city is then read with it, by the same code that reads
+// "<City>, <Region>" in a request. Elsewhere the city is read in its country.
+function placeOfBare(c: BareCity): Place | null {
+  const p = c.r.place
+  const region = p.region && regionOf(p.region) ? p.region : null
+  if (region) return isAmbiguous(c.r) ? null : placeIn(`in ${c.text}, ${region}`)
+  return countryOfName(c.r) ? cityCountryPlace(c.text, p.country_code!) : null
+}
+// The country a bare city stands in (ISO code), or null: not a known city, or a name two countries share about equally.
+const bareCityCountry = (name: string): string | null => {
+  if (name.includes(',')) return null
+  const c = bareCity({ text: name.trim(), qualified: false, field: true })
+  return c ? countryOfName(c.r) : null
+}
+// the distinct cities a text names where a place is written ("in Dubai or Lagos" names two; an older name of the same city is not a second one)
+export const worldCitiesIn = (text: string): string[] => bareCitiesIn(text).map(c => c.text)
 export function worldCityPlace(query: string): Place | null {
-  if (worldCitiesIn(query).length > 1) return null   // two cities are never narrowed to the first one
-  const found = new Map<string, Place>()
-  for (const m of query.matchAll(WORLD_RE)) { const p = genericPlace(`in ${m[1]}, ${WORLD_CITIES[m[1]]}`); if (p) found.set(p.name, p) }
-  return found.size === 1 ? [...found.values()][0] : null   // two cities are never narrowed to the first one
+  const cities = bareCitiesIn(query)
+  if (cities.length !== 1 || cities[0].qualified) return null   // two cities are never narrowed to the first one; "<City>, <Region>" is read by the qualified readers
+  return placeOfBare(cities[0])
+}
+// A bare name that names no single place: two places share it about equally.
+function ambiguousCity(text: string): string | null {
+  for (const c of bareCitiesIn(text)) if (!c.qualified && !placeOfBare(c)) return c.text
+  return null
 }
 
 // #1205: WHY the job-board source could not use a place, as a status suffix the progress row and the run report read ("skipped_no_place:<kind>:<text>"),
 // never only "Not used for this search". <text> is the place as the user wrote it (letters, spaces and , . ' - only; at most 40 characters).
-const REGION_WORDS = /\b(europe|emea|apac|asia(?:[-\s]pacific)?|latam|latin america|africa|middle east|mena|north america|south america|nordics|dach|benelux|scandinavia|bay area|silicon valley|greater toronto area|gta|tri-state area)\b/i
-const AMBIGUOUS = /\b(springfield|portland|cambridge|columbus|richmond|birmingham|manchester|paris|dublin|melbourne|perth|hamilton|london|kingston|victoria)\b(?!\s*,)/i
+// Words for a part of the world larger than a country, and the general shape "<Name> Area" ("the Greater <City> Area", "the Bay Area"): a region, never a city.
+const REGION_WORDS = /\b(europe|emea|apac|asia(?:[-\s]pacific)?|latam|latin america|africa|middle east|mena|north america|south america|nordics|dach|benelux|scandinavia|(?:(?:greater\s+)?[\p{L}'-]+(?:\s+[\p{L}'-]+)?|tri-state)\s+area)\b/iu
 const clean = (t: string) => t.replace(/[^\p{L}\p{M} ,.'-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 40)
 export function placeSkipReason(query: string, where: readonly unknown[] = []): string {
   const places = where.filter((w): w is string => typeof w === 'string' && !!w.trim())
@@ -385,7 +424,7 @@ export function placeSkipReason(query: string, where: readonly unknown[] = []): 
   for (const t of [query, ...places]) {
     const many = worldCitiesIn(t); if (many.length > 1) return `skipped_no_place:several:${clean(many.slice(0, 3).join(', '))}`
     const r = REGION_WORDS.exec(t); if (r) return `skipped_no_place:region:${clean(r[1])}`
-    const a = AMBIGUOUS.exec(t); if (a) return `skipped_no_place:ambiguous:${clean(a[1])}`
+    const a = ambiguousCity(t); if (a) return `skipped_no_place:ambiguous:${clean(a)}`
     const us = /\b(?:the\s+)?(?:US|USA|U\.S\.(?:A\.)?|United States(?: of America)?)\b/.exec(t); if (us) return `skipped_no_place:country:${clean(us[0].replace(/^the\s+/i, ''))}`
     // a country or a Canadian province written on its own (capitalised words: "Canada", "United Arab Emirates", "Ontario")
     const toks = t.match(/[\p{L}\p{M}.'-]+/gu) ?? []
@@ -397,6 +436,9 @@ export function placeSkipReason(query: string, where: readonly unknown[] = []): 
     }
     const city = /\b(?:in|near|around|based in)\s+((?:\p{Lu}[\p{L}'-]+)(?:\s+\p{Lu}[\p{L}'-]+){0,2})/u.exec(t); if (city) return `skipped_no_place:city:${clean(city[1])}`
     if (t !== query && /^\p{Lu}/u.test(t.trim())) return `skipped_no_place:city:${clean(t)}`
+    // the text opens with a name and a qualifier this reader could not use ("<Name> (<XX>)", "<Name> / <Region>", "<Name> <XX>"): it names the place it could not read
+    const head = /^\s*((?:\p{Lu}[\p{L}'-]+)(?:\s+\p{Lu}[\p{L}'-]*){0,2})\s*(?:[(|/]|$)/u.exec(t)
+    if (head && (head[1].includes(' ') || !/^\s*\S+\s*$/.test(t))) return `skipped_no_place:city:${clean(head[1])}`
   }
   return 'skipped_no_place'
 }

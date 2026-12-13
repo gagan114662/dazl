@@ -3,7 +3,8 @@
 // and a capital city are handled by exactly the same code. No city, region or country is named in this file.
 // Pure (no node:, no network): the page bundle may import it; there the registry is simply empty.
 
-export type PlaceKind = 'city' | 'district' | 'region' | 'country' | 'other'
+// city: a city, town or village; district: a part of one; area: a county or district around towns; region: a state or province
+export type PlaceKind = 'city' | 'district' | 'area' | 'region' | 'country' | 'other'
 export interface ResolvedPlace {
   name: string                 // the place itself as the map names it ("Dubai Marina", "Oakville", "Ontario")
   city: string | null          // the city it is, or lies in (null for a region or a country)
@@ -15,6 +16,8 @@ export interface ResolvedPlace {
   lon: number
   bbox: [number, number, number, number] | null   // south, north, west, east
   display: string
+  importance: number           // the map's own 0..1 prominence of the place (a capital city near 0.9, a hamlet near 0.2); 0 when not given
+  population: number | null    // residents, when the map records them
   kind: PlaceKind
   aliases: string[]            // other names the map records for the same place (an older or a local spelling), folded
 }
@@ -38,8 +41,12 @@ export function rememberPlace(r: PlaceResolution): void {
   put(byQuery, q, r)
   for (const n of namesOf(r.place)) if (n === q || !byName.has(n)) put(byName, n, r)
 }
+// Server processes hand in a loader for the answers saved by earlier runs (lib/geo/resolve-place.ts); it runs once, on the first read.
+let loader: (() => void) | null = null
+export function setSavedPlaceLoader(fn: (() => void) | null): void { loader = fn }
 // The resolution of this text, when the resolver has already answered it in this process (or its saved answers were loaded). Never a lookup.
 export function knownPlace(text: string): PlaceResolution | null {
+  if (loader) { const run = loader; loader = null; try { run() } catch { /* a cache that cannot be read is only empty */ } }
   const k = foldPlace(text)
   return k ? byQuery.get(k) ?? byName.get(k) ?? null : null
 }
@@ -50,10 +57,29 @@ export const forgetPlaces = (): void => { byQuery.clear(); byName.clear() }
 export const namesOf = (p: ResolvedPlace): string[] => [...new Set([foldPlace(p.name), ...p.aliases.map(foldPlace)].filter(Boolean))]
 export const sameName = (a: ResolvedPlace, b: ResolvedPlace): boolean => { const n = new Set(namesOf(a)); return namesOf(b).some(x => n.has(x)) }
 const sameSpot = (a: ResolvedPlace, b: ResolvedPlace): boolean =>
-  (!!a.country_code && a.country_code === b.country_code) && foldPlace(a.region ?? '') === foldPlace(b.region ?? '')
-// The other places that carry the resolved place's name in a different region or country.
-export const namesakes = (r: PlaceResolution): ResolvedPlace[] => r.candidates.filter(c => sameName(c, r.place) && !sameSpot(c, r.place))
-export const isAmbiguous = (r: PlaceResolution): boolean => namesakes(r).length > 0
+  (!!a.country_code && a.country_code === b.country_code) && (a.region_code && b.region_code ? a.region_code === b.region_code : foldPlace(a.region ?? '') === foldPlace(b.region ?? ''))
+// A place below the level of a country or a state: what a request means by "a city".
+export const isLocality = (p: ResolvedPlace): boolean => p.kind === 'city' || p.kind === 'district' || p.kind === 'area'
+const level = (p: ResolvedPlace): string => (isLocality(p) ? 'locality' : p.kind)
+// The other places of the SAME LEVEL that carry the resolved place's name in a different region or country. A state or country that
+// shares a city's name is another level, not a namesake; a county counts only by its own name, never by a short form of it.
+export const namesakes = (r: PlaceResolution): ResolvedPlace[] => {
+  const names = new Set(namesOf(r.place))
+  return r.candidates.filter(c => level(c) === level(r.place) && !sameSpot(c, r.place) && (names.has(foldPlace(c.name)) || (c.kind !== 'area' && sameName(c, r.place))))
+}
+// A bare name is AMBIGUOUS when a namesake is about as big as the best reading; it is not when one place plainly dominates the name.
+// When the map records the residents of both, residents decide (the best reading has several times the namesake's); otherwise the map's own
+// prominence does (well above the namesake's). Two numbers, the same for every name on earth.
+export const DOMINANCE_RESIDENTS = 3
+export const DOMINANCE_MARGIN = 0.15
+const rivals = (r: PlaceResolution, c: ResolvedPlace): boolean => r.place.population !== null && c.population !== null
+  ? r.place.population < DOMINANCE_RESIDENTS * c.population
+  : r.place.importance - c.importance < DOMINANCE_MARGIN
+export const isAmbiguous = (r: PlaceResolution): boolean => namesakes(r).some(c => rivals(r, c))
+// The country a bare name stands for: the best reading's, unless a namesake in ANOTHER country is about as prominent (then: null, the
+// name needs its country written). Namesakes inside the same country do not make the country uncertain.
+export const countryOfName = (r: PlaceResolution): string | null =>
+  r.place.country_code && !namesakes(r).some(c => c.country_code !== r.place.country_code && rivals(r, c)) ? r.place.country_code : null
 
 // ---- the ONE rule for a shared name ----
 // A place written somewhere else (a page, a contact record, a job posting) with the SAME NAME as the requested place is the requested

@@ -12,8 +12,9 @@
 // Every answer is also put in the in-process registry, where synchronous code reads it (knownPlace).
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { placePhrasesIn, beginningsOf } from './place-phrases.ts'
 import { admitNominatim, nominatimQueueDepth, resetNominatimGate } from './nominatim-gate.ts'
-import { foldPlace, rememberPlace, type PlaceKind, type PlaceResolution, type ResolvedPlace } from './place-registry.ts'
+import { foldPlace, rememberPlace, setSavedPlaceLoader, type PlaceKind, type PlaceResolution, type ResolvedPlace } from './place-registry.ts'
 
 export const PLACE_RESOLVER_UA = 'dazl-place-resolver/1.0 (+https://dazl.ai/bot)'
 const ENDPOINT = 'https://nominatim.openstreetmap.org/search'
@@ -81,7 +82,7 @@ function defaultStore(): PlaceStore | null {
 // ---- reading the service's answer ----
 const KIND: Record<string, PlaceKind> = {
   country: 'country',
-  state: 'region', province: 'region', region: 'region', state_district: 'region', county: 'region',
+  state: 'region', province: 'region', region: 'region', state_district: 'area', county: 'area',
   city: 'city', town: 'city', village: 'city', municipality: 'city', hamlet: 'city',
   city_district: 'district', district: 'district', borough: 'district', suburb: 'district', quarter: 'district', neighbourhood: 'district',
   island: 'other', archipelago: 'other',
@@ -100,16 +101,18 @@ function placeOfRow(row: unknown): ResolvedPlace | null {
   const nd = (r.namedetails && typeof r.namedetails === 'object' ? r.namedetails : {}) as Record<string, unknown>
   const aliases = [...new Set(ALIAS_KEYS.flatMap(k => (str(nd[k]) ?? '').split(';')).map(foldPlace).filter(x => x && x !== foldPlace(name)))].slice(0, 12)
   const city = kind === 'city' ? str(a[type]) ?? name : kind === 'district' ? str(a.city) ?? str(a.town) ?? str(a.village) ?? str(a.municipality) : null
-  const region = kind === 'country' ? null : str(a.state) ?? str(a.province) ?? str(a.region) ?? str(a.state_district) ?? (kind === 'region' ? name : null)
+  const region = kind === 'country' ? null : str(a.state) ?? str(a.province) ?? str(a.region) ?? (kind === 'area' ? null : str(a.state_district)) ?? (kind === 'region' ? name : null)
   const code = kind === 'country' ? null : str(a['ISO3166-2-lvl4']) ?? str(a['ISO3166-2-lvl3']) ?? str(a['ISO3166-2-lvl5']) ?? str(a['ISO3166-2-lvl6'])
   const cc = str(a.country_code)
+  const residents = Number(str((r.extratags && typeof r.extratags === 'object' ? r.extratags as Record<string, unknown> : {}).population)?.replace(/[\s,]/g, ''))
   return {
     name, city, region, region_code: code ? code.toUpperCase() : null, country: str(a.country), country_code: cc && /^[a-z]{2}$/i.test(cc) ? cc.toUpperCase() : null,
-    lat, lon, bbox, display: str(r.display_name) ?? name, kind, aliases,
+    lat, lon, bbox, display: str(r.display_name) ?? name, importance: Number.isFinite(Number(r.importance)) ? Math.max(0, Math.min(1, Number(r.importance))) : 0,
+    population: Number.isFinite(residents) && residents > 0 ? Math.round(residents) : null, kind, aliases,
   }
 }
 const spot = (p: ResolvedPlace): string => `${foldPlace(p.name)}|${p.region_code ?? foldPlace(p.region ?? '')}|${p.country_code ?? ''}`
-const RANK: Record<PlaceKind, number> = { city: 0, region: 1, country: 1, district: 2, other: 3 }
+const RANK: Record<PlaceKind, number> = { city: 0, region: 1, country: 1, area: 2, district: 3, other: 4 }
 function resolutionOf(query: string, rows: unknown[]): PlaceResolution | null {
   // The map lists one place several times (the city, its boundary, its central district): one entry per name + region + country,
   // read as the most city-like of them.
@@ -118,8 +121,8 @@ function resolutionOf(query: string, rows: unknown[]): PlaceResolution | null {
     const p = placeOfRow(row); if (!p) continue
     const k = spot(p), had = groups.get(k)
     if (!had) groups.set(k, p)
-    else if (RANK[p.kind] < RANK[had.kind]) groups.set(k, { ...p, aliases: [...new Set([...p.aliases, ...had.aliases])] })
-    else had.aliases = [...new Set([...had.aliases, ...p.aliases])]
+    else if (RANK[p.kind] < RANK[had.kind]) groups.set(k, { ...p, importance: Math.max(p.importance, had.importance), population: p.population ?? had.population, aliases: [...new Set([...p.aliases, ...had.aliases])] })
+    else { had.aliases = [...new Set([...had.aliases, ...p.aliases])]; had.population ??= p.population }
   }
   const [first, ...rest] = [...groups.values()]   // the service orders by importance: the first is the best reading
   if (!first) return null
@@ -129,7 +132,7 @@ function resolutionOf(query: string, rows: unknown[]): PlaceResolution | null {
   return { query, place, candidates: rest }
 }
 const isPlace = (p: unknown): p is ResolvedPlace => !!p && typeof p === 'object' && typeof (p as ResolvedPlace).name === 'string' && typeof (p as ResolvedPlace).lat === 'number' &&
-  typeof (p as ResolvedPlace).lon === 'number' && typeof (p as ResolvedPlace).kind === 'string' && Array.isArray((p as ResolvedPlace).aliases)
+  typeof (p as ResolvedPlace).lon === 'number' && typeof (p as ResolvedPlace).importance === 'number' && (typeof (p as ResolvedPlace).population === 'number' || (p as ResolvedPlace).population === null) && typeof (p as ResolvedPlace).kind === 'string' && Array.isArray((p as ResolvedPlace).aliases)
 const isResolution = (r: unknown): r is PlaceResolution => !!r && typeof r === 'object' && typeof (r as PlaceResolution).query === 'string' && isPlace((r as PlaceResolution).place) &&
   Array.isArray((r as PlaceResolution).candidates) && (r as PlaceResolution).candidates.every(isPlace)
 
@@ -155,6 +158,9 @@ export function loadSavedPlaces(deps: Pick<ResolveDeps, 'store' | 'now'> = {}): 
   loadSaved(deps.store === undefined ? defaultStore() : deps.store, (deps.now ?? Date.now)())
 }
 
+// Synchronous readers (knownPlace) get the saved answers on their first read in any process that loaded this module.
+setSavedPlaceLoader(() => loadSavedPlaces())
+
 // The text must look like a place name: some letters, one line, not a URL, not longer than a place name gets.
 function queryOf(text: unknown): string | null {
   if (typeof text !== 'string') return null
@@ -174,7 +180,7 @@ async function ask(q: string, deps: ResolveDeps): Promise<{ ok: true; r: PlaceRe
   const onAbort = () => ctrl.abort()
   deps.signal?.addEventListener('abort', onAbort, { once: true })
   try {
-    const url = `${ENDPOINT}?format=jsonv2&addressdetails=1&namedetails=1&limit=8&accept-language=en&q=${encodeURIComponent(q)}`
+    const url = `${ENDPOINT}?format=jsonv2&addressdetails=1&namedetails=1&extratags=1&limit=8&accept-language=en&q=${encodeURIComponent(q)}`
     const res = await (deps.fetchImpl ?? fetch)(url, { headers: { 'user-agent': PLACE_RESOLVER_UA, accept: 'application/json' }, signal: ctrl.signal })
     if (!res.ok) return { ok: false }
     const text = await res.text()
@@ -222,6 +228,36 @@ export async function resolvePlaces(texts: readonly unknown[], deps: ResolveDeps
   const out: (PlaceResolution | null)[] = []
   for (const t of texts) out.push(typeof t === 'string' ? await resolvePlace(t, deps) : null)
   return out
+}
+// ---- before a scan reads anything: resolve the places its request names (lib/geo/place-phrases.ts says which words may be one) ----
+const MAX_PRIMED = 8
+const PRIME_BUDGET_MS = 9_000
+// Resolve the request's places (its profile's "where" entries first, then the places its free text names) so every synchronous place
+// check of the scan reads the same answers. Bounded in count and in time; never throws; a scan runs the same without it, only knowing less.
+export async function primeRequestPlaces(query: string | null | undefined, where: readonly unknown[] | null | undefined, deps: ResolveDeps = {}): Promise<void> {
+  try {
+    const fields = [...new Set((where ?? []).filter((w): w is string => typeof w === 'string' && !!w.trim()).map(w => w.trim()))]
+    const phrases = placePhrasesIn(query ?? '').map(p => p.text).filter(t => !fields.includes(t))
+    if (fields.length + phrases.length === 0) return
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), PRIME_BUDGET_MS)
+    const onAbort = () => ctrl.abort()
+    deps.signal?.addEventListener('abort', onAbort, { once: true })
+    const d = { ...deps, signal: ctrl.signal }
+    let asked = 0
+    const one = async (t: string) => { if (asked++ >= MAX_PRIMED) return null; return resolvePlace(t, d) }
+    try {
+      for (const w of fields) await one(w)                                          // a place field is asked as written
+      // a capitalised run may carry a word too many: the whole run first, then its shorter beginnings, stopping at the first that is a place
+      for (const ph of [...new Set(phrases)]) for (const t of beginningsOf(ph)) if (await one(t)) break
+    } finally { clearTimeout(timer); deps.signal?.removeEventListener('abort', onAbort) }
+  } catch { /* fail soft */ }
+}
+// The same answers built without a request, from rows the service already gave (a recording): what tests seed the registry with.
+export function rememberRows(query: string, rows: unknown[]): PlaceResolution | null {
+  const r = resolutionOf(query, rows)
+  if (r) rememberPlace(r)
+  return r
 }
 // test-only: forget everything this process learned (the registry is cleared separately: forgetPlaces)
 export function resetPlaceResolver(): void { memory.clear(); pending.clear(); failedAt.clear(); loaded.clear(); stores.clear(); resetNominatimGate() }

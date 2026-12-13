@@ -5,8 +5,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { resolvePlace, resolvePlaces, filePlaceStore, PLACE_RESOLVER_UA } from '../lib/geo/resolve-place.ts'
-import { knownPlace, namesakes, isAmbiguous, sameNameRule } from '../lib/geo/place-registry.ts'
+import { placePhrasesIn, beginningsOf } from '../lib/geo/place-phrases.ts'
+import { resolvePlace, resolvePlaces, filePlaceStore, primeRequestPlaces, PLACE_RESOLVER_UA } from '../lib/geo/resolve-place.ts'
+import { knownPlace, namesakes, isAmbiguous, countryOfName, sameNameRule } from '../lib/geo/place-registry.ts'
 import { statedPlaceOf } from '../lib/geo/stated-place.ts'
 import { fixtureFetch, fastDeps, resetGeo } from './helpers/geo-fixture.ts'
 
@@ -29,7 +30,7 @@ test('the request goes to the free search endpoint with an identifying User-Agen
   assert.equal(f.calls.length, 1)
   const u = new URL(f.calls[0].url)
   assert.equal(u.origin + u.pathname, 'https://nominatim.openstreetmap.org/search')
-  assert.equal(u.searchParams.get('format'), 'jsonv2'); assert.equal(u.searchParams.get('addressdetails'), '1'); assert.equal(u.searchParams.get('q'), 'Oakville, Ontario')
+  assert.equal(u.searchParams.get('format'), 'jsonv2'); assert.equal(u.searchParams.get('addressdetails'), '1'); assert.equal(u.searchParams.get('extratags'), '1'); assert.equal(u.searchParams.get('q'), 'Oakville, Ontario')
   assert.equal(f.calls[0].userAgent, PLACE_RESOLVER_UA); assert.match(PLACE_RESOLVER_UA, /dazl.*https?:\/\//i)
 })
 test('a town written with its province, and a district of a city', async () => {
@@ -47,9 +48,46 @@ test('an ambiguous name returns the best reading AND the same-named places elsew
   assert.equal(r.place.country_code, 'GB'); assert.equal(r.place.region, 'England')
   const others = namesakes(r)
   assert.deepEqual(others.map(c => [c.region, c.country_code]), [['Ontario', 'CA']])   // the City of London is the same place, not a namesake
-  assert.equal(isAmbiguous(r), true)
   const p = await resolvePlace('Paris', fastDeps(f))
   assert.deepEqual(namesakes(p!).map(c => [c.region, c.country_code]), [['Texas', 'US']])
+})
+test('a bare name is ambiguous only when a namesake is about as big as the best reading: the same two numbers for every name', async () => {
+  const f = fixtureFetch()
+  const amb = async (q: string) => isAmbiguous((await resolvePlace(q, fastDeps(f)))!)
+  // one place plainly dominates the name: the bare name means it (the namesakes are still returned, for the shared-name rule)
+  for (const q of ['London', 'Paris', 'Toronto', 'Pune', 'Sydney', 'Cairo', 'Lagos', 'Portland', 'Birmingham', 'Perth', 'Manchester', 'Austin', 'Vancouver']) assert.equal(await amb(q), false, q)
+  // two places of about the same size: the name alone does not say which
+  for (const q of ['Springfield', 'Cambridge', 'Richmond', 'Pasadena', 'Arlington', 'Valencia', 'Santiago', 'Newcastle']) assert.equal(await amb(q), true, q)
+  // a county or a state that shares a city's name is another level, not a second city of that name
+  assert.equal(await amb('Oakland'), false); assert.equal(await amb('Dubai'), false); assert.equal(await amb('New York City'), false)
+  // the COUNTRY of a bare name: uncertain only when the rival is in another country
+  const country = async (q: string) => countryOfName((await resolvePlace(q, fastDeps(f)))!)
+  assert.equal(await country('Toronto'), 'CA'); assert.equal(await country('Springfield'), 'US'); assert.equal(await country('Lagos'), 'NG'); assert.equal(await country('Arlington'), 'US')
+  assert.equal(await country('Cambridge'), null); assert.equal(await country('Valencia'), null); assert.equal(await country('Santiago'), null)
+})
+test('the words a request may name as places, and priming them before a scan reads anything', async () => {
+  const names = (t: string) => placePhrasesIn(t).map(p => p.text)
+  assert.deepEqual(names('Find agencies in New Delhi hiring SDRs, or near Pune.'), ['New Delhi', 'Pune'])
+  assert.deepEqual(names('Find agencies in London, Leeds and Manchester. We sell software.'), ['London', 'Leeds', 'Manchester'])
+  assert.deepEqual(names('clinics from St. Louis or Cape Town'), ['St. Louis', 'Cape Town'])
+  assert.deepEqual(names('marketing agencies hiring account executives'), [])
+  assert.deepEqual(names('companies in fintech with offices in the north'), [])   // lower case after the preposition: not a name
+  assert.deepEqual(placePhrasesIn('startups in Paris, Texas'), [{ text: 'Paris', qualified: true, field: false }, { text: 'Texas', qualified: false, field: false }])
+  assert.deepEqual(placePhrasesIn('Dubai Marina'), [{ text: 'Dubai Marina', qualified: false, field: true }])   // a place field: the whole text is the name
+  assert.deepEqual(beginningsOf('New Delhi Hiring'), ['New Delhi Hiring', 'New Delhi', 'New'])
+  const f = fixtureFetch()
+  assert.equal(knownPlace('Pune'), null)
+  await primeRequestPlaces('Find agencies in Pune hiring', ['Oakville, Ontario', '', 7, 'Oakville, Ontario'], fastDeps(f))
+  assert.deepEqual(f.calls.map(c => new URL(c.url).searchParams.get('q')), ['Oakville, Ontario', 'Pune'])   // the field as written, then each name in the request
+  assert.equal(knownPlace('Oakville')?.place.region_code, 'CA-ON')   // the place's own name reads the same answer
+  // a run with a word too many falls back to its beginning, and stops there
+  await primeRequestPlaces('agencies in Mumbai Zzunknownword', [], fastDeps(f))
+  assert.deepEqual(f.calls.slice(2).map(c => new URL(c.url).searchParams.get('q')), ['Mumbai Zzunknownword', 'Mumbai'])
+  assert.equal(knownPlace('pune')?.place.country_code, 'IN'); assert.equal(knownPlace('Oakville, Ontario')?.place.region_code, 'CA-ON')
+  // a dead service never fails the caller
+  resetGeo()
+  await primeRequestPlaces('in Pune', ['Mumbai'], { fetchImpl: (async () => { throw new Error('down') }) as typeof fetch, sleep: async () => {}, store: null })
+  assert.equal(knownPlace('Pune'), null)
 })
 test('the one shared-name rule: same name, different region is a mismatch unless the stated region / country agrees', async () => {
   const f = fixtureFetch()
@@ -147,7 +185,7 @@ test('persistent cache: a second process reads the saved answer and sends nothin
     const b = await resolvePlace('london', { fetchImpl: f2.fetchImpl, sleep: async () => {}, store: filePlaceStore(path) })
     assert.equal(await resolvePlace('Qwzxv Nowhereville', { fetchImpl: f2.fetchImpl, sleep: async () => {}, store: filePlaceStore(path) }), null)
     assert.equal(f2.calls.length, 0); assert.deepEqual(b, a)
-    assert.equal(isAmbiguous(knownPlace('London')!), true)        // the candidates survive the round trip
+    assert.equal(namesakes(knownPlace('London')!).length, 1)      // the candidates survive the round trip
     resetGeo(); writeFileSync(path, '{not json')
     const f3 = fixtureFetch()
     assert.equal((await resolvePlace('Pune', { fetchImpl: f3.fetchImpl, sleep: async () => {}, store: filePlaceStore(path) }))?.place.city, 'Pune')

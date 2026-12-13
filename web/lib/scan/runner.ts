@@ -95,6 +95,7 @@ import { applySalesHiringGate, requestedGateRoles, failClosedSalesHiring, persis
 import { beginEnrichment, endEnrichment, recordInlineVerification, ENRICH_STALE_S } from './enrichment.ts'
 import { snapshotLeads, completeLeads } from './completion.ts'
 import { regradeFromKeptContacts, enforceContactSource } from './contact-agreement.ts'
+import { primeRequestPlaces } from '../geo/resolve-place.ts'
 import { primarySignalKind } from './score.ts'
 import { HIRING_KINDS } from '../play-alerts.ts'
 import { isHiringTrigger } from './scoreboard.ts'
@@ -1378,7 +1379,7 @@ export interface RunDeps {
   // trace: records this run's model calls and verifier page fetches (lib/evals/capture.ts, DAZL_TRACE_CAPTURE); absent = no recording.
   trace?: import('../evals/trace.ts').TraceRecorder
   linkedinTransport?: import('../signals/linkedin-people.ts').LinkedInTransport   // a reviewed LinkedIn transport (#192); none by default, so nothing is requested
-  first5?: boolean; autopilot?: typeof runAutopilot; sourceHttp?: import('../sources/types.ts').SafeGet; newsHttp?: import('../sources/types.ts').SafeGet; score?: boolean; ground?: boolean; providers?: Record<Vendor, Provider>; fetchImpl?: typeof fetch; freeSiteFetch?: typeof fetch; master?: Buffer; fetchPage?: PageFetcher; now?: Date; judge?: Judge | null; advancedWorker?: import('../advanced/index.ts').WorkerFetch; crawlGet?: import('../connectors/sitecrawl.ts').Get; memory?: import('../memory.ts').Memory | null; paidFallback?: boolean; creditEnrichment?: boolean; salesHiringGate?: typeof applySalesHiringGate; jobBudgetMs?: number; clock?: () => number }
+  first5?: boolean; autopilot?: typeof runAutopilot; sourceHttp?: import('../sources/types.ts').SafeGet; newsHttp?: import('../sources/types.ts').SafeGet; score?: boolean; ground?: boolean; providers?: Record<Vendor, Provider>; fetchImpl?: typeof fetch; freeSiteFetch?: typeof fetch; placeFetch?: typeof fetch; master?: Buffer; fetchPage?: PageFetcher; now?: Date; judge?: Judge | null; advancedWorker?: import('../advanced/index.ts').WorkerFetch; crawlGet?: import('../connectors/sitecrawl.ts').Get; memory?: import('../memory.ts').Memory | null; paidFallback?: boolean; creditEnrichment?: boolean; salesHiringGate?: typeof applySalesHiringGate; jobBudgetMs?: number; clock?: () => number }
 
 // A free-trial scan's charge for each TinyFish call on dazl's key (lib/billing/trial-budget.ts), set while that scan runs.
 const trialCharges = new WeakMap<Job, (kind: 'search' | 'fetch', units: number) => Promise<void>>()
@@ -2076,6 +2077,11 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
         db.prepare("UPDATE scan_jobs SET icp = ? WHERE id = ? AND status = 'running' AND attempts = ?").run(JSON.stringify(icp), job.id, job.attempts)
       }
       icpForSources = companyFirstWindow?.days != null ? { ...icp, window_days: companyFirstWindow.days } : icp
+      // Lane PLACES: the places this request names (its profile's places, the names its own words write after "in / near / ...") are resolved
+      // ONCE here, by the free map lookup (lib/geo/resolve-place.ts: cached, one request a second, bounded in time, null on failure). Every
+      // place check below reads those answers synchronously, so a city nobody listed is handled like any other. A failed lookup changes
+      // nothing: the checks then know only what the request's own words say.
+      await primeRequestPlaces(job.query, icpForSources.where, { fetchImpl: deps.placeFetch })
       prompt = buildIcpPrompt(job.query, icpForSources)
     }
     const complete = providers_[vendor].complete
@@ -3287,6 +3293,8 @@ function paidSiteFinderFor(db: Database.Database, job: Job, deps: { fetchImpl?: 
 
 export async function runPostFinishBounded(db: Database.Database, job: Job, deps: RunDeps, trace: EnrichmentTrace = new EnrichmentTrace(), companyFirst = false): Promise<void> {
   const nativeOnly = companyFirst || qaClaudeOnlyJob(job.run_budget)
+  // The after-run steps may run in another process than the scan: the request's places are read again (from the saved answers, no request when cached).
+  await primeRequestPlaces(job.query, (() => { try { const w = (JSON.parse(job.icp ?? '{}') as { where?: unknown }).where; return Array.isArray(w) ? w : [] } catch { return [] } })(), { fetchImpl: deps.placeFetch })
   const postCtrl = new AbortController()
   const postTimer = setTimeout(() => postCtrl.abort(), postFinishBudgetMs())
   try {
