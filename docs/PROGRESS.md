@@ -64,3 +64,31 @@ Definition of done: `docs/SPEC.md`. Nothing else counts. Update this file at eve
 - First plumbing check on an old bakery search: dated reason with a working link = 1% (bar 80%). Leads carry no event date.
 - After the cap raises, case 1 ran past 30 min and US$18 with 96 companies, 57 named. Depth up, speed down (bar: 15 min).
 - Send-flow inboxes: from testdazl681@gmail.com to instinct114114@gmail.com and back. No real prospects.
+
+## 2026-12-13 14:45 UTC — baseline restarted clean, two runners
+- Quest's answers: second runner = gagan+dazlqa1932 (yes); public trial sign-ups stay on the small per-search reserve until the
+  suite is green twice; Ziggy's OpenAI fallback removed (done with `hermes config unset fallback_providers`; on a 429 Ziggy now
+  waits); dated reasons are a main lane alongside named contacts. Quest sends no status pokes: post tables only.
+- Baseline run restarted 14:37 on live `f9d57e25` with TWO test accounts in parallel (cookie files `qa-cookies.json` and
+  `qa2-cookies.json` in `dazl-buyer-home-20261211/`; the second account's session was made on the server and its id added to
+  `DAZL_SEARCH_CAP_USD_BY_USER` in the live release env, live restarted with nothing in flight). All 12 cases run fresh.
+  Log `~/.hermes/cache/scratch/acceptance-baseline.log`; a background waiter (`proc_ccb0c1acba31`) reports when it ends.
+  ETA about 19:30-20:00 UTC (searches now take ~45 min each on the raised allowances).
+- HARNESS ERROR FOUND: the QA account still carried the bakery test's saved "do not approach" list (restaurants, pubs, lounges,
+  bars, cafes, caterers). Every search on that account since ~06:30 UTC today (Milton, Hamilton, the first Mississauga run) was
+  told to leave those kinds out. Cleared; `acceptance.mts` now clears it on each test account before a run (106f9bc3).
+- REGRESSION FOUND on live `f9d57e25`: an ordinary account's search fails with `spend_refused` and keeps nothing once its
+  US$1.20 budget is used up (budget = 0.8 x DISCOVER_RESERVE_USD 1.5; the deeper per-company research now exhausts it; reaching
+  the budget throws and fails the whole search). One such failure seen at 14:15 (account ...@fldubai.com). The named test
+  accounts never hit it. Fix in lane `budget` (end normally at the limit and keep the leads; budget US$10). Not deployed.
+- All product model calls in the buyer search go through the Hermes gateway on OVH (Gagan's subscription); the dollar figures
+  are metered estimates, not card charges. Ziggy, the sub-agents and the product share one account rate limit.
+- Lanes: drafts, sending, ui, transport finished (commits on their branches, reports pending delivery); roles, places running;
+  new lanes started 14:40: `dated` (dated reason per company, verified on the fetched page) and `budget` (above).
+  Worktrees `~/.hermes/cache/scratch/dazl-lane-<name>`; branches `lane-<name>`.
+- To add to the search service after the transport lane merges: optional `time_range` per request and each result's published
+  date (the dated lane needs it).
+- To add to `acceptance.mts`: draft check; send flow (testdazl681's connected Gmail -> instinct114114@gmail.com and back);
+  an independent check that a lead's date really is on its source page.
+- Next build (after the baseline table): merge lanes after review, budget fix, product agents on claude-fable-5-2, env
+  `DAZL_SCAN_CAP_CAD=18.75`. Gate: health + one real search on the candidate before the switch.
