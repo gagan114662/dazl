@@ -11,8 +11,8 @@ import { migrateConnectors, recordCrawlPage } from '../lib/connectors/store.ts'
 const html = (s: string) => `<html><body>${s}</body></html>`
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
 
-// More own-site links than MAX_PAGES (5), so neither bound is reached for lack of candidates.
-const LINKED = ['/about', '/contact-us', '/team', '/careers', '/locations', '/pricing', '/faq', '/blog']
+// More own-site links than MAX_PAGES (15), so neither bound is reached for lack of candidates.
+const LINKED = ['/about', '/contact-us', '/team', '/careers', '/locations', '/pricing', '/faq', '/blog', '/contact', '/our-team', '/leadership', '/staff', '/people', '/offices', '/management', '/meet-the-team', '/providers', '/reach-us', '/our-practice']
 const homeBody = html(`Stabyl home ${LINKED.map(p => `<a href="${p}">x</a>`).join(' ')}`)
 
 function sitePages(): Record<string, { body: string }> {
@@ -36,7 +36,7 @@ test('crawlSite stops at the intrinsic time budget and names it', async () => {
 test('crawlSite still stops at the page budget when time is not the binding constraint', async () => {
   const r = await crawlSite('stabyl-pages.example', serve(sitePages()), 0, undefined, false, undefined, undefined, undefined, 60_000)
   assert.equal(r.stoppedBy, 'pages')
-  assert.equal(r.pages, 5)
+  assert.equal(r.pages, 15)
 })
 
 test('the budget bounds robots and the homepage: a fetch never starts after it, an in-flight fetch is cut at it', async () => {

@@ -240,6 +240,12 @@ test('#1122 council: a page with a character whose lower-case form is longer ("Ä
   for (const t of ['Plumber', 'Hotel', 'Bakery', 'Attorney']) assert.deepEqual(sc.jsonLdCompanySites('Acme Works', ld({ '@type': t, name: 'Acme Works', url: 'https://acmeworks.example/' })), ['acmeworks.example'], t)
 })
 
+test('structured data names the company site for ANY kind of organisation, not a list of trades; a document, page, person, place, item for sale, event or rating named like the company is still not its site', () => {
+  const site = (type: unknown) => sc.jsonLdCompanySites('Acme Works', ld({ '@type': type, name: 'Acme Works', url: 'https://acmeworks.example/' }))
+  for (const t of ['Winery', 'AutoRepair', 'VeterinaryCare', 'Museum', 'ChildCare', 'Florist', 'RealEstateAgent', 'Optician', 'SportsTeam', 'Chandlery', ['Thing', 'Winery']]) assert.deepEqual(site(t), ['acmeworks.example'], String(t))
+  for (const t of ['JobPosting', 'NewsArticle', 'Article', 'BlogPosting', 'WebPage', 'AboutPage', 'ContactPage', 'WebSite', 'Event', 'BusinessEvent', 'Product', 'ProductGroup', 'Offer', 'AggregateOffer', 'Person', 'BreadcrumbList', 'ItemList', 'ListItem', 'ImageObject', 'VideoObject', 'Place', 'PostalAddress', 'SearchAction', 'AggregateRating', 'Review', 'ContactPoint', 'CreativeWork', ['Winery', 'Product']]) assert.deepEqual(site(t), [], String(t))
+})
+
 test('#1122 council (reasons true in every path): a JavaScript-only own site is not a refusal; a lead beyond the scan\'s checked leads is not "held"; robots rules that could not be fetched are not a refusal', async () => {
   const js = await run({ company: 'HD Roofing & Repairs', where: ['Austin, Texas'], evidenceUrl: 'https://hdroofingandrepairs.com/careers', evidence: 'never read', reviewReason: 'needs_javascript', findSites: async () => [], sites: {} })
   assert.deepEqual(why(js), ['own_site_needs_javascript']); assert.deepEqual(js.searched, [])
