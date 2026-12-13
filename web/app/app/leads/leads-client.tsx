@@ -1317,11 +1317,11 @@ export default function LeadsClient() {
       )}
       {jobId && (() => {
         const rows=undatedProofProspects([...researchLeads,...reviewSplit.review]).filter(l=>peopleSearchable(l.review_reason))
-        return rows.length>0 ? <section className="card p-4 mb-4" data-testid="proof-undated-prospects">
-          <h2 className="font-semibold">Date not shown on source</h2>
+        return rows.length>0 ? <details className="mb-4 text-xs text-[var(--ink-2)]" data-testid="proof-undated-prospects">
+          <summary className="cursor-pointer">{rows.length} more kept for research, with no date on the source</summary>
           <p className="text-xs my-2">Kept for research, not counted as ready to contact. The source does not show a date for this. No date has been invented; these prospects will not be emailed automatically.</p>
           {rows.map(l=><div key={l.id} className="py-2 border-t"><strong>{l.company}</strong> — {l.name || 'Contact not found'}<span className="ml-2 text-xs">Date not shown on source</span><ResearchPublishedEmail lead={l}/><a className="text-xs underline" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open proof</a></div>)}
-        </section>:null
+        </details>:null
       })()}
       {jobId && visibleLeads.length > 0 && (() => {
         const n = cardCounts(visibleLeads, draftedLeads, approved)

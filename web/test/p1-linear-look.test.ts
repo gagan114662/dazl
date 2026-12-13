@@ -13,7 +13,7 @@ test('type: one sans face and exactly three sizes (12, 13, 15)', () => {
   const sizes = [...new Set([...rules.matchAll(/font-size:\s*([^;]+);/g)].map(m => m[1].trim()))].sort()
   assert.deepEqual(sizes, ['12px', '13px', '15px'])
   assert.doesNotMatch(rules, /font-dazl-display|serif/i, 'no serif title face in the app')
-  assert.match(rules, /\.app-shell :is\(h1, \.text-lg, \.text-xl, \.text-2xl, \.text-3xl, \.text-4xl\) \{\s*font-family: var\(--font-dazl-body\); font-size: 15px; line-height: 22px; font-weight: 600;/)
+  assert.match(rules, /\.app-ui\.app-shell :is\(h1, \.text-lg, \.text-xl, \.text-2xl, \.text-3xl, \.text-4xl\) \{\s*font-family: var\(--font-dazl-body\); font-size: 15px; line-height: 22px; font-weight: 600;/)
   // every size class the screens use is mapped, so none keeps a fourth size
   for (const cls of ['.text-xs', '.text-sm', '.text-base', '.text-lg', '.text-xl', '.text-2xl', '.text-3xl', '.text-4xl', '.text-\\[10px\\]', '.text-\\[11px\\]', '.text-\\[15px\\]']) assert.ok(rules.includes(cls), cls)
   assert.doesNotMatch(read('app/signed-in-polish.css'), /font-dazl-display/)
@@ -31,11 +31,11 @@ test('colour: white, two greys, one hairline, one accent, no tints', () => {
 })
 
 test('shape and nav: small corners, no shadows, a 220px sidebar with 30px rows and a subtle grey current row', () => {
-  assert.match(rules, /\.app-shell :is\(\.card, \.row-box\) \{ border: 1px solid var\(--line\); border-radius: 6px; background: var\(--canvas\); box-shadow: none; \}/)
-  assert.match(rules, /\.app-shell \.card \.card \{ border: 0; border-top: 1px solid var\(--line\); border-radius: 0; \}/, 'no box inside a box')
-  assert.match(rules, /\.app-shell > aside \{ width: 220px;/)
-  assert.match(rules, /\.app-shell > aside nav a \{ height: 30px;/)
-  assert.match(rules, /\.app-shell > aside nav a\[aria-current="page"\] \{ background: var\(--soft\); color: var\(--ink\); font-weight: 500; \}/)
+  assert.match(rules, /\.app-ui\.app-shell :is\(\.card, \.row-box\) \{ border: 1px solid var\(--line\); border-radius: 6px; background: var\(--canvas\); box-shadow: none; \}/)
+  assert.match(rules, /\.app-ui\.app-shell \.card \.card \{ border: 0; border-top: 1px solid var\(--line\); border-radius: 0; \}/, 'no box inside a box')
+  assert.match(rules, /\.app-ui\.app-shell > aside \{ width: 220px;/)
+  assert.match(rules, /\.app-ui\.app-shell > aside nav a \{ height: 30px;/)
+  assert.match(rules, /\.app-ui\.app-shell > aside nav a\[aria-current="page"\] \{ background: var\(--soft\); color: var\(--ink\); font-weight: 500; \}/)
   assert.match(read('app/globals.css'), /@import "\.\/signed-in-polish\.css";\n@import "\.\/app-linear\.css";/)
 })
 

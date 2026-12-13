@@ -18,7 +18,8 @@ test('#1038 the table component renders the promised structure', () => {
   for (const col of ['Company', 'Person', 'Signal', 'Fit', 'Email', 'Status']) {
     assert.ok(table.includes(col), `column header: ${col}`)
   }
-  assert.match(table, /ContactStatusLine/, 'email status reuses the card status line')
+  assert.match(table, /data-testid="contact-status" title=\{c\.contactStatus\.text\}>\{c\.contactStatus\.text\}/, 'the email status is the card\'s own sentence on one line, whole on hover')
+  assert.doesNotMatch(table, /ContactStatusLine/, 'no boxed or barred status on a row')
   assert.match(table, /leadPerson/, 'person comes from the same buyer logic as the cards')
   assert.match(table, /from '\.\/leads-table-sort\.ts'/, 'the ordering lives in a dependency-free helper the table imports')
 })
@@ -63,8 +64,8 @@ test('a row has no buttons of its own beyond opening it, at most one pill, and n
   assert.match(table, /import \{ identityOf \} from '@\/lib\/scan\/opportunity'/)
   assert.match(table, /leadPerson\(l\.enrichments, icpWho, undefined, identityOf\(\{ id: l\.id, contact: l\.contact \}, l\.enrichments \?\? \[\]\)\)/)
   const css = readFileSync(new URL('../app/app-linear.css', import.meta.url), 'utf8')
-  assert.match(css, /\.app-shell \.lead-rows tbody tr \{ height: 34px;/)
-  assert.match(css, /\.app-shell \.lead-rows td \{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis;/)
+  assert.match(css, /\.app-ui\.app-shell \.lead-rows tbody tr \{ height: 34px;/)
+  assert.match(css, /\.app-ui\.app-shell \.lead-rows td \{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis;/)
 })
 
 test("#1038 review fixes: unreadable drafts never read as a decision, and the approval states hold", () => {

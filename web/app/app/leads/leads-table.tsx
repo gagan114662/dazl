@@ -9,7 +9,6 @@ import { LeadHeatBadge } from './lead-heat-badge'
 import { leadCardSummary } from '@/lib/scan/lead-card'
 import { leadPerson } from '@/lib/people/lead-person'
 import { identityOf } from '@/lib/scan/opportunity'
-import { ContactStatusLine } from './contact-status'
 import { readLeadsSort, writeLeadsSort, sortLeads, type LeadsSort, type LeadsSortKey } from './leads-table-sort.ts'
 
 type TableLead = Parameters<typeof leadCardSummary>[0] & { id: string }
@@ -60,7 +59,7 @@ export default function LeadsTable({ leads, icpWho, drafted, approved, openId, o
                 </td>
                 <td className="px-3 max-w-72 truncate max-sm:hidden">{l.signal}{c.date ? <span className={quiet}>{' · '}{c.date}</span> : null}</td>
                 <td className="px-3 max-sm:hidden">{l.fit ?? '—'}</td>
-                <td className="px-3 max-w-48 truncate max-sm:hidden">{c.contactStatus ? <ContactStatusLine status={c.contactStatus} /> : <span className="text-[var(--ink-3)]">—</span>}</td>
+                <td className="px-3 max-w-48 truncate max-sm:hidden">{c.contactStatus ? <span className={quiet} data-testid="contact-status" title={c.contactStatus.text}>{c.contactStatus.text}</span> : <span className="text-[var(--ink-3)]">—</span>}</td>
                 {/* the row's one pill: ready to contact (or why not yet); a decision already made is plain grey words */}
                 <td className="px-3 whitespace-nowrap max-sm:hidden">
                   {l.quarantined_at ? <span className={quiet}>Rejected</span>
