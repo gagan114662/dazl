@@ -61,7 +61,9 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
 
 // Companies researched at once. Free search sources suspend a caller that sends more.
 const SOURCE_RETRIES = 8, SOURCE_RETRY_MS = 20000
-const BATCH_RETRIES = 2, BATCH_BACKOFF_MS = 2000
+// Four asks more, 2, 6, 18 and 54 seconds apart: the search service rests a source that refused for a minute, and a batch
+// that only waited eight seconds was dropped while every source was resting (five batches on one bakery run).
+const BATCH_RETRIES = 4, BATCH_BACKOFF_MS = 2000
 // This many companies in a row breaking, with none researched, is the search itself failing, not one bad company.
 const RESEARCH_BROKE_STOP=5
 const RESEARCH_LOOKAHEAD = 6

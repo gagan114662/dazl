@@ -99,3 +99,11 @@ test('a street or a street address is not an organisation',()=>{
  for(const n of ['Abbey Lane Public School','Bay Street Capital Partners','Park Place','Safe Way Movers','Road Runner Couriers','Drive Clean','Harbour Hall','Wall Street Journal','Lane'])assert.equal(mod!.isStreetName(n),false,n)
  assert.equal(mod!.candidateRejection('Upper Middle Road','An office at Upper Middle Road serves forty staff.',{url:'https://offices.example/oakville',title:'Offices in Oakville',snippet:'s'}),'junk_evidence')
 })
+
+test('two names share a word when one writes it shorter',()=>{
+ const n=(a:string,b:string)=>mod!.sharedNameWords(a,b,'Oakville, Ontario, Canada')
+ assert.equal(n('ACE Cowork','ACE Coworking Oakville'),2)
+ assert.equal(n('Brightwell Inn Oakville At Harbour','Brightwell Inn & Suites Oakville @ Harbour by Northgroup'),3)
+ assert.equal(n('Harbour Hall','Maple Hall'),1)
+ assert.equal(n('Art House','Arthur Lane'),0,'a short word is not a shorter form of a longer one')
+})

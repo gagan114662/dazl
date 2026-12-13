@@ -57,8 +57,10 @@ export function organisationName(name:string):string {
 export function sharedNameWords(a:string,b:string,place?:string):number {
  const town=new Set(place?words(place.split(',')[0]):[])
  const own=(n:string)=>new Set(words(n).filter(w=>!town.has(w)&&!['of','the','at','by','for','in'].includes(w)).map(w=>w.length>4&&w.endsWith('s')&&!w.endsWith('ss')?w.slice(0,-1):w))
- const x=own(a),y=own(b)
- return [...x].filter(w=>y.has(w)).length
+ const x=own(a),y=[...own(b)]
+ // A word also counts when one name writes it shorter ("Cowork" / "Coworking"): the shorter form, four letters or more, opens the longer.
+ const same=(v:string,w:string)=>v===w||(Math.min(v.length,w.length)>=4&&(v.startsWith(w)||w.startsWith(v)))
+ return [...x].filter(v=>y.some(w=>same(v,w))).length
 }
 export function sameOrganisation(a:string,b:string,place?:string):boolean {
  const region=new Set(place?words(place.split(',').slice(1).join(' ')):[])
