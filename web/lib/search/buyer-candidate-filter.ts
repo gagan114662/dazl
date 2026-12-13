@@ -10,8 +10,21 @@ const words=(s:string)=>s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036
 const LIST_NAME=/^(?:[Tt]op|[Bb]est)\s+\d+\b|^\d+\s+[Bb]est\b|\b(?:[a-z]+(?:ers|ors|ies|ants|ages|ues|ms|ts))\s+(?:in|near|around)\s+[A-Z][\p{L}'.-]+(?:[ ,]+[A-Z][\p{L}'.-]+)*$|\b[a-z]+s\s+and\s+(?:[a-z]+\s+)?[a-z]+s$/u
 const DATASET=/\b(?:this dataset|open data|data catal|datasets?\b)/i
 const REFERENCE_HOST=/(?:^|\.)(?:wikipedia|wikimedia|wikidata|youtube|youtu|vimeo|blogspot|medium|substack)\.[a-z.]+$|\.wordpress\.com$/
+// Words for a street, in several languages (a table of words, not a rule about any place). Words that are as often part of a
+// business's name (way, place, square, court) are left out on purpose.
+const STREET=new Set(['road','rd','street','avenue','ave','boulevard','blvd','drive','lane','crescent','highway','hwy','parkway','rue','chemin','strasse','straße','calle','avenida','rua','viale','straat','ulica','jalan'])
+const STREET_FIRST=new Set(['rue','chemin','calle','avenida','rua','viale','ulica','jalan'])
+/** A name that is a street or a street address, not an organisation: "Upper Middle Road", "123 Main Street", "Rue de la Paix". */
+export function isStreetName(name:string):boolean {
+ const w=name.toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ').filter(Boolean)
+ if(w.length<2||w.length>6)return false
+ if(/^\d+[a-z]?$/.test(w[0])&&w.some(v=>STREET.has(v)))return true
+ if(w.length<=4&&STREET.has(w.at(-1)!))return true
+ return w.length<=5&&STREET_FIRST.has(w[0])
+}
 export function candidateRejection(name:string,signal:string,evidence:{url:string;title:string;snippet:string},entity?:unknown):Rejection|null {
  if(entity==='directory_or_list')return 'directory_or_list'
+ if(isStreetName(name))return 'junk_evidence'
  if(entity==='government_dataset')return 'dataset'
  if(LIST_NAME.test(name.trim()))return 'directory_or_list'
  let path='';try{path=new URL(evidence.url).pathname}catch{/* not a URL */}

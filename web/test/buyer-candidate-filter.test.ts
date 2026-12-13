@@ -93,3 +93,9 @@ test('a company and its arm in the searched country, or a part of its own websit
  assert.equal(mod!.sameWebsite('https://www.example-college.org/visit','conferences.example-college.org'),true)
  for(const [a,b] of [['clinic.on.ca','on.ca'],['firm.co.uk','co.uk'],['one.wixsite.com','wixsite.com'],['a.example.org','b.example.org'],['notexample.org','example.org']])assert.equal(mod!.sameWebsite(a,b),false,a+' / '+b)
 })
+
+test('a street or a street address is not an organisation',()=>{
+ for(const n of ['Upper Middle Road','123 Main Street','3540 Wyecroft Road Unit 4','Rue de la Paix','Calle Mayor','Lakeshore Blvd'])assert.equal(mod!.isStreetName(n),true,n)
+ for(const n of ['Abbey Lane Public School','Bay Street Capital Partners','Park Place','Safe Way Movers','Road Runner Couriers','Drive Clean','Harbour Hall','Wall Street Journal','Lane'])assert.equal(mod!.isStreetName(n),false,n)
+ assert.equal(mod!.candidateRejection('Upper Middle Road','An office at Upper Middle Road serves forty staff.',{url:'https://offices.example/oakville',title:'Offices in Oakville',snippet:'s'}),'junk_evidence')
+})

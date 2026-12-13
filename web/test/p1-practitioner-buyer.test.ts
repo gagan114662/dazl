@@ -105,3 +105,13 @@ test('the fit question judges the main business whatever page it was found on, n
   assert.match(rule, /a listing of places for hire describes every organisation as a place for hire/)
   assert.doesNotMatch(rule, /restaurant|pub\b|bar\b|caf|bakery|caterer|hotel/i)
 })
+
+test('the research brief judges the main business the same way on every page: one that provides the offer\'s kind of thing as part of another business is a buyer', () => {
+  const src = readFileSync(new URL('../lib/search/buyer-research-agent.ts', import.meta.url), 'utf8')
+  const rule = /Judge every organisation by its MAIN business[^`]*?Apply this to any offer and any industry\./.exec(src)?.[0] ?? ''
+  assert.ok(rule.length > 300)
+  assert.match(rule, /judge it the same way whatever page it was found on/)
+  assert.match(rule, /is an end_buyer, and it stays one when it has its own kitchen, staff or equipment for it/)
+  assert.match(rule, /whose main business is making, preparing or serving the kind of thing the offer supplies, and selling that to the public, is same_category or close_substitute/)
+  assert.match(src, /an outlet that orders the offer's kind of thing locally for its own guests, events or staff is the buyer, chain or not/)
+})
