@@ -38,7 +38,8 @@ function fixture(t: { after(fn: () => void): void }) {
       .run(id, scan, company, `${company.toLowerCase()}.example`, `https://${company.toLowerCase()}.example/news`,
         day, proof, 'unverified', proof ? null : 'The page prints no date. This is the day the search index dates the page.')
     const enrich = (kind: string, value: string) => addEnrichment(db, tenant, id, {
-      connector: 'discover', kind, value, label: kind === 'email' && proof ? 'published on a public page' : null, confidence: null,
+      // 4fb339bc: Ready by email needs the address verified on its source page
+      connector: 'discover', kind, value, label: kind === 'email' && proof ? 'email verified on source page' : null, confidence: null,
       source_url: `https://${company.toLowerCase()}.example/team`, source_date: day, retrieved_at: 1,
     })
     enrich('person', 'Lee Rivera, Owner')
@@ -63,7 +64,8 @@ test('index-only date is research on the card', t => {
 
 test('the scan and past scans count the index-only lead as research and the dated lead as Ready', async t => {
   const db = fixture(t)
-  const expected = { found: 2, ready: 1, ready_email: 1, ready_linkedin: 0, no_contact: 0, research: 1, rejected: 0, review: 0 }
+  // ready_request: the public-request bucket (2f09b552)
+  const expected = { found: 2, ready: 1, ready_email: 1, ready_linkedin: 0, ready_request: 0, no_contact: 0, research: 1, rejected: 0, review: 0 }
   assert.deepEqual(await discoverJobCounts(sqliteDb(db), tenant, scan), expected)
   assert.deepEqual((await historyCampaigns(db, sqliteDb(db), tenant, [scan]))[0].qualification.discover, expected)
 })

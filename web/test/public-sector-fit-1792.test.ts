@@ -39,7 +39,8 @@ function build() {
       .run(id, r.company, `https://${r.domain}/news`, `${r.company} is replacing its finance system`, r.domain)
     for (const e of [
       { connector: 'discover', kind: 'person', value: 'Dana Ruiz, Finance Lead', label: 'named on a public page', source_url: `https://${r.domain}/team` },
-      { connector: 'discover', kind: 'email', value: `dana@${r.mailDomain}`, label: 'published on a public page', source_url: `https://${r.domain}/contact` },
+      // 4fb339bc: Ready by email needs the address verified on its source page
+      { connector: 'discover', kind: 'email', value: `dana@${r.mailDomain}`, label: 'email verified on source page', source_url: `https://${r.domain}/contact` },
     ]) addEnrichment(db, 'T', id, { ...e, confidence: null, source_date: '2026-11-22', retrieved_at: Math.floor(Date.now() / 1000) })
   }
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'J'").run()
