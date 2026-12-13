@@ -1,0 +1,18 @@
+[Unit]
+Description=Dazl API Server
+After=network.target postgresql.service redis.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/dazl
+Environment="DATABASE_URL=postgresql://localhost/dazl"
+Environment="REDIS_URL=redis://localhost:6379"
+# API_SECRET provided outside this example (value omitted)
+ExecStart=/home/ubuntu/.local/bin/uvicorn app:app --host 127.0.0.1 --port 8000 --workers 4
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
