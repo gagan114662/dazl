@@ -51,3 +51,16 @@ Definition of done: `docs/SPEC.md`. Nothing else counts. Update this file at eve
 - Full searches for public trial sign-ups on Dazl's key: yes or no?
 - Ziggy's own fallback model in Hermes config is an OpenAI model; Gagan's rule is Claude only. Remove it (then a 429 means
   silence until the limit resets) or keep it?
+
+## 2026-12-13 14:20 UTC
+- `web/scripts/acceptance.mts` built and pushed (7e452c24), pure scoring covered by `web/test/acceptance-score.test.ts`.
+  Run: `ACCEPT_COOKIES=<cookie file>[,<second account>] ACCEPT_GRADER=<grader cmd> node --experimental-strip-types web/scripts/acceptance.mts`.
+  The grader on OVH is `dazl-buyer-home-20261211/grader.sh` (a one-shot Hermes call). Not built into it yet: draft check, send flow.
+- Baseline run started 14:18 on live `f9d57e25`, QA account, one search at a time (the product allows one search per account,
+  so parallel needs a second test account: asked Quest). Log `~/.hermes/cache/scratch/acceptance-baseline.log`; JSON lands in
+  `bench/acceptance/`. Case 1 reuses the search already running (job af48d222...).
+- The earlier ten-search harness was stopped: six of its ten cases described a seller different from the spec's.
+- Ziggy's reasoning effort set to `max` in Hermes config (was medium).
+- First plumbing check on an old bakery search: dated reason with a working link = 1% (bar 80%). Leads carry no event date.
+- After the cap raises, case 1 ran past 30 min and US$18 with 96 companies, 57 named. Depth up, speed down (bar: 15 min).
+- Send-flow inboxes: from testdazl681@gmail.com to instinct114114@gmail.com and back. No real prospects.
