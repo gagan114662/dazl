@@ -72,7 +72,9 @@ export function organisationName(name:string):string {
  *  answer that two names are one place: names with fewer than two such words in common are never merged on that answer. */
 export function sharedNameWords(a:string,b:string,place?:string):number {
  const town=new Set(place?words(place.split(',')[0]):[])
- const own=(n:string)=>new Set(words(n).filter(w=>!town.has(w)&&!['of','the','at','by','for','in'].includes(w)).map(w=>w.length>4&&w.endsWith('s')&&!w.endsWith('ss')?w.slice(0,-1):w))
+ // Words inside brackets count here: a name often carries its other name, its owner or its premises in them
+ // ("Brand (Owner Company) Warehouse"), and this only decides which names are asked about, never what is joined.
+ const own=(n:string)=>new Set(words(n.replace(/[()]/g,' ')).filter(w=>!town.has(w)&&!['of','the','at','by','for','in'].includes(w)).map(w=>w.length>4&&w.endsWith('s')&&!w.endsWith('ss')?w.slice(0,-1):w))
  const x=own(a),y=[...own(b)]
  // A word also counts when one name writes it shorter ("Cowork" / "Coworking"): the shorter form, four letters or more, opens the longer.
  const same=(v:string,w:string)=>v===w||(Math.min(v.length,w.length)>=4&&(v.startsWith(w)||w.startsWith(v)))

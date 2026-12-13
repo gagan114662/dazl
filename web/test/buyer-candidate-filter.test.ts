@@ -131,3 +131,9 @@ test('telephone numbers a page prints are read in one form, whatever the punctua
   assert.deepEqual(phonesBeside(listing, 'Fixture Hall'), ['9055550142'], 'only the number printed just after the name')
   assert.deepEqual(phonesBeside(listing, 'Absent Hall'), [])
 })
+
+test('words a name carries in brackets count toward the words two names share, so such a pair reaches the same-place question', async () => {
+  const { sharedNameWords } = await import('../lib/search/buyer-candidate-filter.ts')
+  assert.equal(sharedNameWords('Parcelco FIXTURE (Smalltown, Ontario healthcare warehouse)', 'FIXTURE (Parcelco Company) Smalltown Warehouse', 'Smalltown, Ontario, Canada') >= 2, true)
+  assert.equal(sharedNameWords('Fixture Hall (Smalltown)', 'Other Rooms (Smalltown)', 'Smalltown, Ontario, Canada'), 0, 'the town in brackets is still not a word of their own')
+})
