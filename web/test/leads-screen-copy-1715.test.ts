@@ -19,10 +19,12 @@ test('#1715 Ready cards render one plain timing message from the saved timing st
   assert.doesNotMatch(page, /data-testid="timing-proof"|\(timing proof-backed\)/)
 })
 
-test('#1715 Leads renders customer-facing labels for source review, reported events and a saved profile', () => {
+test('#1715 Leads renders customer-facing labels for source review and a saved profile, and no "Reported event" label', () => {
   assert.doesNotMatch(page, /Manually supplied claim|Saved signal claim|carried from a saved profile/i)
   assert.match(page, /source_review_required: 'Review the source\./)
-  assert.match(page, /Reported event:/)
+  // #2197: the "Reported event:" prefix was dropped on purpose; the event reads as its own plain sentence, with a plain fallback
+  assert.doesNotMatch(page, /Reported event:/)
+  assert.match(page, /\{plainResearchText\(l\.signal\) \?\? 'The event details need checking\.'\}/)
   assert.match(page, /from your saved profile\. Approval for this search isn’t recorded/)
 })
 

@@ -67,8 +67,9 @@ test('the published email cites its own page even on a lead with no other people
 
 
 test('a cited discovery email without page proof leaves Approve disabled', () => {
+  // fit and a specific reason to contact: a lead needs both to be ready at all (#2197), so the only thing left to decide is the email
   const lead = { source_kind: 'discover', name: 'Sample Buyer', company_domain: website,
-    event_date: new Date().toISOString().slice(0, 10), fit: 80, intent: 80 }
+    event_date: new Date().toISOString().slice(0, 10), fit: 80, intent: 80, signal: 'Opening a second site this quarter.' }
   const disabled = client.match(/<button onClick=\{\(\) => approveLead\(l\.id\)\} disabled=\{([^}]+)\}/)?.[1]
   assert.ok(disabled)
   const isDisabled = (label: string | null) => {
@@ -77,4 +78,6 @@ test('a cited discovery email without page proof leaves Approve disabled', () =>
   }
   assert.equal(isDisabled(null), true)
   assert.equal(isDisabled(PAGE_PROVEN_EMAIL_LABEL), false)
+  // the hold is the missing page proof, not something else about the fixture
+  assert.match((discoverApprove({ ...lead, enrichments: [enrichment('discover', 'email', email, emailSource, null)] }) as { reason: string }).reason, /^No email address is published/)
 })
