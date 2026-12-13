@@ -403,6 +403,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    const elsewhere=away&&(rival||!(await siteInPlace(checked.domain??(typeof record.domain==='string'&&record.domain?record.domain.toLowerCase().replace(/^www\./,''):null))))
    if(away&&!elsewhere&&!rival){record.competitive_relation='end_buyer';record.area='in_named_place'}
    if(record.competitive_relation!=='end_buyer'||elsewhere){
+    // Which answer refused it, for the operator's log: a rival kind, an unsettled main trade, or the area.
+    deps.note?.({refused_as:elsewhere?'elsewhere':String(record.competitive_relation??'none').slice(0,24)})
     best=lead;checked={...checked,proof:'unseen',signal_seen:false};return finish(record.competitive_relation==='outside_area'||elsewhere?'outside_service_area':'buyer_fit_not_established')
    }
    if(rank(checked)>rank(best)){best=checked;bestRecord=record}
