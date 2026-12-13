@@ -559,7 +559,7 @@ export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string |
   const seen = new Map<string, SeenPage>()
   const searchBudget = deps.searchBudget ?? createSearchBudget()
   const out = [...leads]
-  const todo = leads.map((l, i) => ({ l, i })).filter(x => needsEnrichment(x.l)).slice(0, o.maxLeads ?? 12)
+  const todo = leads.map((l, i) => ({ l, i })).filter(x => needsEnrichment(x.l)).slice(0, o.maxLeads ?? leads.length)   // the caller's limit; with none, every lead that needs it (docs/SPEC.md rule 3)
   await Promise.all(Array.from({ length: Math.min(concurrency, todo.length) }, async () => {
     for (let k = next++; k < todo.length; k = next++) {
       if (accountingUncertain || refused) break
