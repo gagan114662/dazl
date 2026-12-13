@@ -272,7 +272,9 @@ export function enrollColdSequence(db: Database.Database, tenantId: string, mess
 export async function draftSequenceSteps(db: Database.Database, tenantId: string, sequenceId: string, businessName: string, d: Deps = {}): Promise<void> {
   const s = getSeq(db, tenantId, sequenceId)
   if (!s || s.status !== 'draft') throw new SequenceError(s ? 'not_a_draft' : 'not_found')
-  const lead = db.prepare('SELECT l.company, l.name, l.signal, l.source_url FROM leads l WHERE l.id = ?').get(s.lead_id) as { company: string; name: string; signal: string; source_url: string }
+  // The lead is read through the workspace's own scans, like createSequence: a sequence can only be worded from its own workspace's lead.
+  const lead = db.prepare('SELECT l.company, l.name, l.signal, l.source_url FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(s.lead_id, tenantId) as { company: string; name: string; signal: string; source_url: string } | undefined
+  if (!lead) throw new SequenceError('lead_missing')
   const settings = getSettings(db, tenantId)
   for (const step of [2, 3] as const) {
     const before = db.prepare('SELECT body FROM sequence_steps WHERE tenant_id = ? AND sequence_id = ? AND step = ?').get(tenantId,sequenceId,step) as { body: string }
@@ -462,7 +464,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
       // Revocation is proven per tick, not only at enrollment: once the tenant turns the policy off, no
       // auto-enrolled step sends again (a re-acceptance does not revive a stopped set; a new send enrolls anew).
       if (!autoSequencePolicyAccepted(db, tenantId)) { stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', 'policy_revoked', now); out.skipped++; continue }
-      const basis = db.prepare('SELECT company, name, signal, source_url FROM leads WHERE id = ?').get(s.lead_id) as { company: string; name: string; signal: string; source_url: string } | undefined
+      const basis = db.prepare('SELECT l.company, l.name, l.signal, l.source_url FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(s.lead_id, tenantId) as { company: string; name: string; signal: string; source_url: string } | undefined
       if (s.policy !== AUTO_SEQUENCE_POLICY || !basis || claimsHash(basis, businessName, settings?.booking_url) !== s.claims_hash) {
         stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', s.policy !== AUTO_SEQUENCE_POLICY ? 'policy_changed' : 'claims_changed', now)
         out.skipped++; continue

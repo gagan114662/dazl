@@ -12,6 +12,7 @@
 import { asDb, type Db, type DbLike, type Param } from '../db/client.ts'
 import { NEEDS_OWNER_CLASSES, NOT_A_PERSON, PERSON_REPLY, SETTLED_STOPS, sqlList } from './needs-owner.ts'
 import { displayStopReason } from './lifecycle.ts'
+import { isMissingSchema } from '../scan/play-offer-text.ts'
 
 // Owner-facing states. needs_owner is the one rule in lib/outreach/needs-owner.ts, shared with lib/outcomes.ts.
 const MACHINE = sqlList(NOT_A_PERSON)
@@ -149,10 +150,21 @@ export async function threadMessages(db: Db, tenantId: string, threadId: string)
   if (!root) return []
   const followups = await db.all<{ step: number; created_at: number }>(
     "SELECT step, created_at FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND status = 'sent'", params)
+  // The follow-ups of a cold sequence (steps 2 and 3) are part of the same conversation: the thread's lead has at most one
+  // sequence, and both joins stay inside the tenant. A store without the sequence tables has none.
+  let steps: { step: number; body: string; sent_at: number | null }[] = []
+  try {
+    steps = await db.all<{ step: number; body: string; sent_at: number | null }>(
+      `SELECT st.step, st.body, st.sent_at FROM followup_threads t
+       JOIN sequences s ON s.tenant_id = t.tenant_id AND s.lead_id = t.lead_id
+       JOIN sequence_steps st ON st.tenant_id = s.tenant_id AND st.sequence_id = s.id
+       WHERE t.tenant_id = ? AND t.thread_id = ? AND st.step > 1 AND st.status = 'sent' AND st.sent_at IS NOT NULL`, params)
+  } catch (e) { if (!isMissingSchema(e)) throw e }
   const replies = await db.all<{ excerpt: string; classification: string; received_at: number }>(
     'SELECT excerpt, classification, received_at FROM inbound_messages WHERE tenant_id = ? AND thread_id = ?', params)
   const out: ThreadMsg[] = [{ dir: 'out', kind: 'original', subject: root.subject, body: root.body, at: Number(root.at), classification: null }]
   for (const row of followups) out.push({ dir: 'out', kind: 'followup', subject: `Follow-up ${Number(row.step) + 1}`, body: '', at: Number(row.created_at), classification: null })
+  for (const row of steps) out.push({ dir: 'out', kind: 'followup', subject: `Follow-up ${Number(row.step) - 1}`, body: row.body, at: Number(row.sent_at), classification: null })
   for (const row of replies) out.push({ dir: 'in', kind: 'reply', subject: null, body: row.excerpt, at: Number(row.received_at), classification: row.classification })
   return out.sort((a, b) => a.at - b.at)
 }
