@@ -140,6 +140,136 @@ class BoundedCompletion(unittest.TestCase):
             gateway.complete_once({'prompt': 'fixture', 'max_tokens': 1024, 'model': 'claude-sonnet-4-6'}, **deps)
         self.assertEqual(len([x for x in calls if x[0] == 'create']), 1)
 
+class ResearchModel(unittest.TestCase):
+    """The research model thinks before it answers: the transport turns thinking on at the effort asked, and sizes the answer,
+    the wait and the prompt for that model only."""
+    def fixture(self, adapter_thinks=None):
+        calls = []
+        def resolve(**kw):
+            calls.append(('resolve', kw))
+            return {'provider': 'anthropic', 'api_mode': 'anthropic_messages', 'api_key': 'fixture-only', 'base_url': 'https://api.anthropic.com'}
+        def create(**kw):
+            calls.append(('create', kw))
+            return SimpleNamespace(model=kw['model'], content=[SimpleNamespace(type='thinking', thinking='fixture'), SimpleNamespace(type='text', text='{}')], usage=SimpleNamespace(model_dump=lambda: {'input_tokens': 100, 'output_tokens': 20}), stop_reason='end_turn')
+        def build(*args, **kw):
+            calls.append(('build', kw))
+            return SimpleNamespace(messages=SimpleNamespace(create=create), close=lambda: None)
+        def kwargs_for(**kw):
+            calls.append(('kwargs_for', kw))
+            out = {k: kw[k] for k in ('model', 'messages', 'max_tokens')}
+            # What the native adapter does for a model that thinks: adaptive thinking, with the effort beside the answer format.
+            thinks = bool(kw.get('reasoning_config')) if adapter_thinks is None else adapter_thinks
+            if thinks:
+                out['thinking'] = {'type': 'adaptive', 'display': 'summarized'}
+                out['output_config'] = {'effort': (kw.get('reasoning_config') or {}).get('effort', 'high')}
+            return out
+        return calls, {'resolve': resolve, 'build': build, 'kwargs_for': kwargs_for}
+
+    def named(self, calls, name):
+        return [kw for n, kw in calls if n == name]
+
+    def test_the_research_model_thinks_at_the_effort_asked_with_an_answer_and_a_wait_sized_for_it(self):
+        calls, deps = self.fixture()
+        out = gateway.complete_once({'prompt': 'Fixture research only', 'model': gateway.RESEARCH_MODEL, 'effort': 'medium', 'max_tokens': 12000}, **deps)
+        self.assertEqual(self.named(calls, 'kwargs_for')[0]['reasoning_config'], {'enabled': True, 'effort': 'medium'})
+        sent = self.named(calls, 'create')
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]['thinking']['type'], 'adaptive')
+        self.assertEqual(sent[0]['output_config']['effort'], 'medium')
+        self.assertEqual(sent[0]['max_tokens'], 12000)
+        self.assertNotIn('tools', sent[0])
+        # Only the words of the answer come back: what the model thought is not part of it.
+        self.assertEqual(out['response'], '{}')
+        self.assertGreater(self.named(calls, 'build')[0]['timeout'], 90)
+        self.assertEqual(self.named(calls, 'build')[0]['timeout'], gateway.timeout_for(gateway.RESEARCH_MODEL, 12000))
+
+    def test_the_research_model_with_no_effort_named_thinks_at_the_default_effort_and_its_default_answer_length(self):
+        calls, deps = self.fixture()
+        gateway.complete_once({'prompt': 'Fixture research only', 'model': gateway.RESEARCH_MODEL}, **deps)
+        self.assertEqual(self.named(calls, 'kwargs_for')[0]['reasoning_config'], {'enabled': True, 'effort': gateway.DEFAULT_EFFORT})
+        self.assertIn(gateway.DEFAULT_EFFORT, gateway.EFFORTS)
+        self.assertEqual(self.named(calls, 'create')[0]['max_tokens'], gateway.LIMITS[gateway.RESEARCH_MODEL]['default_tokens'])
+
+    def test_an_effort_off_the_list_or_for_a_model_that_does_not_think_is_refused_before_anything_is_resolved(self):
+        for payload in ({'model': gateway.RESEARCH_MODEL, 'effort': 'extreme'}, {'model': gateway.RESEARCH_MODEL, 'effort': 3}, {'model': gateway.RESEARCH_MODEL, 'effort': ''},
+                        {'model': gateway.MODEL, 'effort': 'high'}, {'effort': 'low'}, {'model': 'claude-haiku-4-5', 'effort': 'high'}):
+            calls, deps = self.fixture()
+            with self.assertRaises(ValueError):
+                gateway.complete_once({'prompt': 'fixture', **payload}, **deps)
+            self.assertEqual(calls, [])
+
+    def test_the_answer_length_and_the_prompt_length_follow_the_model(self):
+        research = gateway.LIMITS[gateway.RESEARCH_MODEL]
+        self.assertGreater(research['max_tokens'], gateway.MAX_TOKENS)
+        self.assertGreater(research['prompt_bytes'], 32000)
+        calls, deps = self.fixture()
+        gateway.complete_once({'prompt': 'x' * 32001, 'model': gateway.RESEARCH_MODEL, 'effort': 'high', 'max_tokens': research['max_tokens']}, **deps)
+        self.assertEqual(len(self.named(calls, 'create')), 1)
+        for bad in ({'model': gateway.RESEARCH_MODEL, 'max_tokens': research['max_tokens'] + 1}, {'model': gateway.RESEARCH_MODEL, 'prompt': 'x' * (research['prompt_bytes'] + 1)},
+                    {'model': gateway.MODEL, 'max_tokens': gateway.MAX_TOKENS + 1}, {'model': gateway.MODEL, 'prompt': 'x' * 32001}, {'model': 'claude-haiku-4-5', 'max_tokens': 12000}):
+            calls, deps = self.fixture()
+            with self.assertRaises(ValueError):
+                gateway.complete_once({'prompt': 'fixture', **bad}, **deps)
+            self.assertEqual(calls, [])
+        # The wait grows with the answer asked for, and a call that does not think keeps the wait it always had.
+        self.assertEqual(gateway.timeout_for(gateway.MODEL, gateway.MAX_TOKENS), 90)
+        self.assertLess(gateway.timeout_for(gateway.RESEARCH_MODEL, 2000), gateway.timeout_for(gateway.RESEARCH_MODEL, research['max_tokens']))
+        self.assertLessEqual(gateway.timeout_for(gateway.RESEARCH_MODEL, research['max_tokens']), 600)
+
+    def test_thinking_is_sent_exactly_when_the_model_asked_for_is_one_that_thinks(self):
+        # The adapter adds thinking to a call that did not ask for it: refused, as before.
+        calls, deps = self.fixture(adapter_thinks=True)
+        with self.assertRaisesRegex(ValueError, 'unbounded_completion'):
+            gateway.complete_once({'prompt': 'fixture', 'model': gateway.MODEL}, **deps)
+        self.assertEqual(self.named(calls, 'create'), [])
+        # ...and a research call the adapter would send without thinking is refused too: the effort asked for would not be the effort used.
+        calls, deps = self.fixture(adapter_thinks=False)
+        with self.assertRaisesRegex(ValueError, 'unbounded_completion'):
+            gateway.complete_once({'prompt': 'fixture', 'model': gateway.RESEARCH_MODEL, 'effort': 'high'}, **deps)
+        self.assertEqual(self.named(calls, 'create'), [])
+
+    def test_a_structured_answer_and_thinking_are_asked_for_together(self):
+        import json
+        calls, deps = self.fixture()
+        gateway.complete_once({'prompt': 'Fixture agent turn', 'model': gateway.RESEARCH_MODEL, 'effort': 'high', 'response_kind': 'company_agent_turn'}, **deps)
+        sent = self.named(calls, 'create')[0]
+        self.assertEqual(sent['output_config']['effort'], 'high')
+        schema = sent['output_config']['format']['schema']
+        self.assertEqual(sent['output_config']['format']['type'], 'json_schema')
+        self.assertEqual(schema['properties']['action']['enum'], ['search', 'read', 'finish'])
+        self.assertEqual(set(schema['required']), {'note', 'action', 'queries', 'time_range', 'urls', 'part', 'record'})
+        record = schema['properties']['record']
+        self.assertEqual(record['type'], ['object', 'null'])
+        for key in ('competitive_relation', 'area', 'located_in', 'domain', 'evidence_url', 'evidence_quote', 'person', 'title', 'person_source_url', 'email', 'email_source_url', 'linkedin_url', 'reason', 'reason_quote', 'reason_source_url', 'reason_date'):
+            self.assertIn(key, record['required'])
+        self.assertFalse(record['additionalProperties'])
+        self.assertLessEqual(len(json.dumps(schema).encode()), gateway.SCHEMA_MAX_BYTES)
+
+    def test_a_growing_prompt_is_cut_at_the_same_places_every_turn_so_the_part_already_sent_is_kept_by_the_provider(self):
+        calls, deps = self.fixture()
+        prompt = 'Standing instructions. ' * 10 + 'TURN ONE. ' * 5 + 'TURN TWO. ' * 5 + 'What now?'
+        first, second = prompt.index('TURN ONE'), prompt.index('TURN TWO')
+        last = prompt.index('What now?')
+        gateway.complete_once({'prompt': prompt, 'model': gateway.RESEARCH_MODEL, 'cache_breaks': [first, second, last]}, **deps)
+        content = self.named(calls, 'create')[0]['messages'][0]['content']
+        self.assertEqual([b['text'] for b in content], [prompt[:first], prompt[first:second], prompt[second:last], prompt[last:]])
+        self.assertEqual(''.join(b['text'] for b in content), prompt)
+        # Marked: the standing opening (the same for every agent of a search) and everything up to the newest cut (what the next turn repeats).
+        self.assertEqual([i for i, b in enumerate(content) if b.get('cache_control') == {'type': 'ephemeral'}], [0, 2])
+        calls.clear()
+        gateway.complete_once({'prompt': prompt, 'model': gateway.RESEARCH_MODEL, 'cache_breaks': [first]}, **deps)
+        content = self.named(calls, 'create')[0]['messages'][0]['content']
+        self.assertEqual([i for i, b in enumerate(content) if 'cache_control' in b], [0])
+        for bad in ([], [0], [first, first], [second, first], [len(prompt)], [first, len(prompt) + 5], [1.5], ['7'], [True], 'x', list(range(1, 70))):
+            calls, deps = self.fixture()
+            with self.assertRaises(ValueError):
+                gateway.complete_once({'prompt': prompt, 'model': gateway.RESEARCH_MODEL, 'cache_breaks': bad}, **deps)
+            self.assertEqual(calls, [])
+        calls, deps = self.fixture()
+        with self.assertRaises(ValueError):
+            gateway.complete_once({'prompt': prompt, 'model': gateway.RESEARCH_MODEL, 'cache_breaks': [first], 'cache_prefix_chars': first}, **deps)
+        self.assertEqual(calls, [])
+
 class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
     async def test_real_http_auth_precedes_dispatch_and_reports_bounded_contract(self):
         from aiohttp.test_utils import TestClient, TestServer
@@ -167,6 +297,65 @@ class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(calls), 1)
         finally:
             await client.close()
+
+class ProviderLimits(unittest.IsolatedAsyncioTestCase):
+    async def answer(self, error):
+        from aiohttp.test_utils import TestClient, TestServer
+        def complete(payload):
+            raise error
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', complete)))
+        await client.start_server()
+        try:
+            response = await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'}, json={'prompt': 'fixture'})
+            return response.status, await response.json()
+        finally:
+            await client.close()
+
+    async def test_a_rate_limit_or_an_overloaded_provider_is_passed_back_as_what_it_is_with_the_wait_the_provider_named(self):
+        class Limited(Exception):
+            status_code = 429
+            response = SimpleNamespace(headers={'retry-after': '17'})
+        status, body = await self.answer(Limited())
+        self.assertEqual((status, body), (429, {'error': 'completion_unavailable', 'provider_status': 429, 'retry_after_s': 17.0}))
+        class Overloaded(Exception):
+            status_code = 529
+        status, body = await self.answer(Overloaded())
+        self.assertEqual((status, body), (529, {'error': 'completion_unavailable', 'provider_status': 529, 'retry_after_s': None}))
+
+    async def test_any_other_failure_stays_an_unavailable_completion_and_a_wait_that_is_not_a_number_is_not_passed_on(self):
+        class Broken(Exception):
+            status_code = 500
+            response = SimpleNamespace(headers={'retry-after': 'Wed, 21 Oct 2026 07:28:00 GMT'})
+        status, body = await self.answer(Broken())
+        self.assertEqual((status, body), (502, {'error': 'completion_unavailable', 'provider_status': 500, 'retry_after_s': None}))
+        status, body = await self.answer(TimeoutError('fixture timeout'))
+        self.assertEqual((status, body), (502, {'error': 'completion_unavailable', 'provider_status': None, 'retry_after_s': None}))
+        class Absurd(Exception):
+            status_code = 429
+            response = SimpleNamespace(headers={'retry-after': '-4'})
+        self.assertEqual((await self.answer(Absurd()))[1]['retry_after_s'], None)
+        status, body = await self.answer(ValueError('invalid_prompt'))
+        self.assertEqual((status, body), (400, {'error': 'invalid_completion'}))
+
+    async def test_the_contract_names_the_research_model_its_efforts_and_its_limits(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', lambda payload: {'response': '{}'})))
+        await client.start_server()
+        try:
+            contract = await (await client.get('/health', headers={'Authorization': 'Bearer fixture-service-token'})).json()
+        finally:
+            await client.close()
+        # What the search's other steps check is unchanged.
+        self.assertEqual((contract['model'], contract['max_tokens'], contract['tool_calls'], contract['retries'], contract['structured_outputs'], contract['schema_max_bytes']), (gateway.MODEL, 4096, False, 0, True, 4096))
+        self.assertIn(gateway.RESEARCH_MODEL, contract['models'])
+        research = contract['research']
+        self.assertEqual(research['model'], gateway.RESEARCH_MODEL)
+        self.assertEqual(research['efforts'], list(gateway.EFFORTS))
+        self.assertEqual(research['max_tokens'], gateway.LIMITS[gateway.RESEARCH_MODEL]['max_tokens'])
+        self.assertEqual(research['prompt_max_bytes'], gateway.LIMITS[gateway.RESEARCH_MODEL]['prompt_bytes'])
+        self.assertIs(research['structured_outputs'], True)
+        self.assertEqual(contract['concurrency'], 8)
+
 
 class ConcurrentResearch(unittest.IsolatedAsyncioTestCase):
     async def test_eight_authenticated_research_agents_are_not_rejected_as_busy(self):
@@ -198,6 +387,60 @@ class ConcurrentResearch(unittest.IsolatedAsyncioTestCase):
             responses = await asyncio.gather(*tasks)
             await client.close()
         self.assertEqual([r.status for r in responses], [200] * 9)
+
+class ConfiguredConcurrency(unittest.IsolatedAsyncioTestCase):
+    async def held(self, limit, senders, env=None):
+        """Starts `senders` calls against a gateway whose limit is `limit` (None: from the environment) and returns how many
+        reached the provider at once."""
+        import asyncio, os, threading
+        from unittest.mock import patch
+        from aiohttp.test_utils import TestClient, TestServer
+        inside = 0
+        peak = 0
+        lock, release = threading.Lock(), threading.Event()
+        def complete(payload):
+            nonlocal inside, peak
+            with lock:
+                inside += 1
+                peak = max(peak, inside)
+            release.wait(2)
+            with lock:
+                inside -= 1
+            return {'response': '{}', 'model': gateway.MODEL, 'usage': {'input_tokens': 1, 'output_tokens': 1}}
+        with patch.dict(os.environ, env or {}, clear=False):
+            app = gateway.create_app('fixture-service-token', complete) if limit is None else gateway.create_app('fixture-service-token', complete, concurrency=limit)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        async def send():
+            return await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'}, json={'prompt': 'Fixture research only'})
+        tasks = [asyncio.create_task(send()) for _ in range(senders)]
+        try:
+            await asyncio.sleep(0.25)
+            with lock:
+                seen = peak
+        finally:
+            release.set()
+            responses = await asyncio.gather(*tasks)
+            await client.close()
+        self.assertEqual([r.status for r in responses], [200] * senders, 'a call over the limit waits its turn; it is never refused')
+        return seen
+
+    async def test_the_number_of_calls_at_the_provider_at_once_is_the_configured_one(self):
+        self.assertEqual(await self.held(2, 5), 2)
+        self.assertEqual(await self.held(14, 14), 14, 'a limit above the default worker count is really reached')
+        self.assertEqual(await self.held(None, 6, {'DAZL_GATEWAY_CONCURRENCY': '3'}), 3)
+
+    async def test_a_limit_that_is_not_a_sensible_whole_number_stops_the_service_from_starting(self):
+        import os
+        from unittest.mock import patch
+        for bad in (0, -1, 65, 2.5, True, '4'):
+            with self.assertRaisesRegex(ValueError, 'gateway_concurrency_invalid'):
+                gateway.create_app('fixture-service-token', lambda payload: {}, concurrency=bad)
+        for bad in ('0', 'many', '3.5', '65', ' '):
+            with patch.dict(os.environ, {'DAZL_GATEWAY_CONCURRENCY': bad}, clear=False):
+                with self.assertRaisesRegex(ValueError, 'gateway_concurrency_invalid'):
+                    gateway.create_app('fixture-service-token', lambda payload: {})
+
 
 if __name__ == '__main__':
     unittest.main()
