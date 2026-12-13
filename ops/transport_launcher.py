@@ -9,9 +9,9 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from free_buyer_sources import search_queries, fetch_source, SearchState
 
 
-def search_app(upstream='http://127.0.0.1:48902'):
+def search_app(upstream='http://127.0.0.1:48902', state=None):
     semaphore = asyncio.Semaphore(3)
-    state = SearchState()
+    state = state or SearchState.live()
     async def search(request):
         try:
             data = await request.json()
@@ -29,6 +29,10 @@ def search_app(upstream='http://127.0.0.1:48902'):
 
     app = web.Application(client_max_size=16384)
     app.router.add_post('/search', search)
+    # For the operator: which sources are resting and why, and how much the cache saves. No query text; asks no engine.
+    async def stats(request):
+        return web.json_response(state.snapshot())
+    app.router.add_get('/stats', stats)
     return app
 
 

@@ -1,0 +1,24 @@
+use_default_settings: true
+server:
+  secret_key: "KEEP-THE-KEY-ALREADY-IN-THE-LIVE-FILE"
+  limiter: false
+search:
+  formats:
+    - html
+    - json
+engines:
+  - name: seznam
+    disabled: false
+  # Answers general questions from this server (probed 2026-12-13). Already loaded by default, only switched off:
+  # the bridge can ask it by name even before this file is applied. Nothing for site: queries.
+  - name: naver
+    disabled: false
+  # Not loaded at all by default (it sets a proof-of-work captcha). Answered the first probe and refused the second:
+  # worth one slow turn in the rotation, asked only when DAZL_SEARCH_EXTRA_SOURCES names searxng-mojeek.
+  - name: mojeek
+    inactive: false
+    disabled: false
+outgoing:
+  # The default is 3 seconds; Naver and Seznam answered in 2-3 seconds and were being cut off as timeouts.
+  request_timeout: 6.0
+  max_request_timeout: 10.0
