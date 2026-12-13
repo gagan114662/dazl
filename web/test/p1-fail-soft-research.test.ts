@@ -189,9 +189,10 @@ for (const mode of ['answers', 'cannot be asked'] as const) test(`one place unde
       asked++
       if (mode === 'cannot be asked') return Response.json({ text: 'not json' })
       const listed = [...b.prompt.split('NAMES:\n')[1].matchAll(/^(\d+)\. (.+)$/gm)].map(m => ({ n: Number(m[1]), name: m[2] }))
-      const inn = listed.filter(l => l.name.startsWith('Brightwell Inn')).map(l => l.n), hall = listed.find(l => l.name.startsWith('Maple'))!.n
-      // the second group is wrong on purpose: the names share no words, so it must be ignored
-      return Response.json({ text: JSON.stringify({ groups: [inn, [inn[0], hall], [99, 'x']] }) })
+      const inn = listed.filter(l => l.name.startsWith('Brightwell Inn')).map(l => l.n)
+      assert.equal(listed.some(l => l.name.startsWith('Maple')), false, 'a name that shares no words with another is not asked about')
+      // numbers that are not on the list are ignored
+      return Response.json({ text: JSON.stringify({ groups: [inn, [inn[0], 99], [98, 'x']] }) })
     }
     const buyer = JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]), page = pages.find(p => p.url === buyer.evidence_url)!
     return Response.json({ text: JSON.stringify({ action: 'finish', record: { canonical_company: page.title, domain: null, person: null, title: null, person_source_url: null, email: null, email_source_url: null, evidence_url: page.url, evidence_quote: page.snippet, signal: page.snippet, why: 'Hosts staff and events.', competitive_relation: 'end_buyer', status: 'not_publicly_found' } }) })
@@ -204,7 +205,7 @@ for (const mode of ['answers', 'cannot be asked'] as const) test(`one place unde
     assert.equal(asked >= 1, true, 'the question was put')
     const listed = r.leads.map(l => l.company).sort()
     if (mode === 'answers') {
-      assert.equal(listed.length, 2, listed.join(' | ')); assert.ok(listed.includes('Maple Hall Events'), 'a group whose names share no words is ignored')
+      assert.equal(listed.length, 2, listed.join(' | ')); assert.ok(listed.includes('Maple Hall Events'))
       assert.equal(listed.filter(n => n.startsWith('Brightwell Inn')).length, 1)
       assert.equal(withdrawn.filter(n => n.startsWith('Brightwell Inn')).length, 1, 'the other name is taken back')
     } else assert.equal(listed.length, 3, 'nothing is merged when the question cannot be asked: ' + listed.join(' | '))
