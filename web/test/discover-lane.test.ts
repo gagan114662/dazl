@@ -323,7 +323,9 @@ test('#1726 exhausted judge budget saves the held lead and its reason', async ()
       discoverImpl: async () => ({
         leads: [candidate],
         seen: [{ url: candidate.evidence_url, title: candidate.company, page_age: null, text: candidate.evidence_quote! }],
-        usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.999 },
+        // the run's budget is 80% of its US$1.50 reserve, US$1.20, since 6e2beccc lifted the old US$1 ceiling: this leaves less
+        // than one judgement's reserve
+        usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 1.199 },
         stop: 'end_turn', model: 'claude-opus-5-5', note: null,
       }),
     }), 'done')

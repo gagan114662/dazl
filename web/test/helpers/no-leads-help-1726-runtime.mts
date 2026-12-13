@@ -29,9 +29,10 @@ test('the outcome next step is the action; no rerun link to a search box the app
   assert.deepEqual(noLeadsHelp(zeroMatch).actions, [{ text: 'Widen the search', href: '/app/leads' }])
 })
 
-test('no next step still leaves one honest action, never zero: the home page search form', () => {
+// Signed-in customers search inside the app, so the search form is the app's own (1b84be2f: SEARCH_FORM_HREF is /app#new-search).
+test('no next step still leaves one honest action, never zero: the search form', () => {
   const out = noLeadsHelp({ kind: 'failed', label: 'Failed', detail: undefined, next: null })
-  assert.deepEqual(out.actions, [{ text: 'New search', href: '/#app' }])
+  assert.deepEqual(out.actions, [{ text: 'New search', href: '/app#new-search' }])
 })
 
 test('the rendered block shows the reason and the actions (the component the page mounts)', () => {
