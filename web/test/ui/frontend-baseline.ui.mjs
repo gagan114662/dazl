@@ -14,7 +14,8 @@
 //   3. no horizontal page overflow at any viewport.
 // And on the public routes (server HTML, i.e. what a crawler fetches): title, description, self canonical, og:* and
 // twitter:* tags, og:url == canonical, the og:image is a 1200x630 PNG, robots.txt and sitemap.xml list them, and
-// /pricing and /plans redirect to /#pricing. Live social-network previews are NOT checked here (no network).
+// /plans redirects to /#pricing while /pricing is its own plain beta pricing page (06caf3e3, d1a9939f). Live
+// social-network previews are NOT checked here (no network).
 // Exit 1 on a failed check. Missing playwright/axe-core/build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes that exit 0).
 import { readFileSync, mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -193,7 +194,10 @@ async function metadataCheck(base) {
   const locs = [...sitemap.matchAll(/<loc>([^<]*)<\/loc>/g)].map(m => m[1])
   for (const route of PUBLIC.filter(r => !NOINDEX.has(r))) if (!locs.includes(selfUrl(route))) fail('sitemap.xml', `does not list ${route}`)
   for (const loc of locs) { const r = await fetch(local(loc), { redirect: 'manual' }); if (r.status !== 200) fail('sitemap.xml', `${loc} answers ${r.status}`) }
-  for (const r of ['/pricing', '/plans']) { const res = await fetch(base + r, { redirect: 'manual' }); const loc = res.headers.get('location'); if (res.status !== 307 || !/\/#pricing$/.test(loc ?? '')) fail(r, `answers ${res.status} -> ${loc}, expected 307 -> /#pricing`) }
+  // /plans sends the visitor to the homepage's pricing block. /pricing has been its own page (linked from Billing) since
+  // 06caf3e3 / d1a9939f (test/pricing-anchor-1814.test.ts holds the source side): it answers 200 with its own heading.
+  { const res = await fetch(base + '/plans', { redirect: 'manual' }); const loc = res.headers.get('location'); if (res.status !== 307 || !/\/#pricing$/.test(loc ?? '')) fail('/plans', `answers ${res.status} -> ${loc}, expected 307 -> /#pricing`) }
+  { const res = await fetch(base + '/pricing', { redirect: 'manual' }); const html = res.status === 200 ? await res.text() : ''; if (res.status !== 200) fail('/pricing', `answers ${res.status} -> ${res.headers.get('location')}, expected 200 (its own page)`); else if (!/<h1[^>]*>Plans and pricing<\/h1>/.test(html)) fail('/pricing', 'answers 200 without its "Plans and pricing" heading') }
   console.log(`     sitemap lists ${locs.length} URL(s), each answers 200; robots.txt points at it and disallows /app, /api`)
 }
 

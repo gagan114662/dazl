@@ -8,7 +8,11 @@
 // Missing playwright/build: NOT RUN, exit 2.
 import { loadPlaywright, startServer } from '../smoke/harness.mjs'
 
-const PAGES = ['/app', '/app/inbox', '/app/settings']
+// A new account's Home sends it to the first-run setup (77016a45), so that page is checked as a new account sees it, and
+// Home as a returning account sees it (/app?known=1: the browser is answered a known business for the saved profile,
+// as test/ui/touch-targets.ui.mjs does).
+const PAGES = ['/app/welcome', '/app?known=1', '/app/inbox', '/app/settings']
+const KNOWN_PROFILE = { website: 'https://harborledger.example', sells: 'Payment tooling for clinics', business_name: 'Harbor Ledger', buyer: null }
 const VIEWPORTS = [{ width: 1280, height: 800 }, { width: 390, height: 844 }]
 const { chromium } = loadPlaywright()
 const srv = await startServer()
@@ -20,6 +24,7 @@ try {
     const c = await browser.newContext({ viewport })
     await c.addCookies([{ name: 'dazl_session', value: srv.token, url: srv.base }])
     await c.route('**/*', r => new URL(r.request().url()).origin === srv.base ? r.continue() : r.abort())
+    if (route.endsWith('?known=1')) await c.route('**/api/settings/profile', r => r.request().method() === 'GET' ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(KNOWN_PROFILE) }) : r.continue())
     const page = await c.newPage()
     const errs = []
     // Aborted off-host requests surface as "Failed to load resource": not an app error.
@@ -27,7 +32,7 @@ try {
     page.on('pageerror', e => errs.push(`pageerror: ${String(e).slice(0, 300)}`))
     await page.goto(srv.base + route, { waitUntil: 'networkidle' })
     await page.waitForTimeout(1000)
-    if (new URL(page.url()).pathname !== route) errs.push(`redirected to ${page.url()}`)
+    if (new URL(page.url()).pathname !== route.split('?')[0]) errs.push(`redirected to ${page.url()}`)
     if (await page.locator('#main').count() === 0) errs.push('#main never rendered')
     for (const e of errs) failures.push(`${route} @${viewport.width}: ${e}`)
     console.log(`${errs.length ? 'FAIL' : 'ok  '} ${route} @${viewport.width}`)
