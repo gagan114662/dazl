@@ -383,3 +383,10 @@ test('the candidate question rules out the seller\'s own trade bodies and a whol
   assert.match(src, /A whole level of government named as such[^.]*is not one organisation anyone can approach: entity is other for it/)
   assert.match(src, /a named ministry, agency, municipality, board or facility is an organisation like any other/)
 })
+
+test('the candidate question asks for the organisation behind a described building or project, never the description as a name', async () => {
+  const { readFileSync } = await import('node:fs')
+  const src = readFileSync(new URL('../lib/search/hermes-search.ts', import.meta.url), 'utf8')
+  assert.match(src, /A description of a building, a project or a kind of premises[^.]*is not an organisation's name/)
+  assert.match(src, /give that organisation under its own name; when it does not, entity is other/)
+})
