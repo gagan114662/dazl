@@ -4,6 +4,7 @@ import {seenUrl} from './seen-url.ts'
 import {isShown,quoteOnPage,type CheckedLead} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
 import {evidenceExcerpt,verifyBuyerEvidence} from './hermes-verify.ts'
+import {profileRole,verifiedCompanyNames} from '../discover/enrich.ts'
 
 export interface ResearchDeps {
  ask:(prompt:string)=>Promise<unknown>
@@ -72,7 +73,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  // The best record the checks have accepted so far: a later, weaker answer never erases a verified contact.
  // Proof first; then a person with a route to reach them; then a verified person alone (so the record that named them is the one kept).
  const rank=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?4:0)+(l.person&&(l.email||l.linkedin_url)?2:l.person?1:0)
- let best=lead,bestRecord:Record<string,unknown>|null=null,routeSearched=false
+ let best=lead,bestRecord:Record<string,unknown>|null=null,routeSearched=false,roleSearched=false
  // The last record whose proof passed and that named a person, verified or not: the one a LinkedIn search for that person re-checks.
  let personRecord:Record<string,unknown>|null=null
  const finish=async(reason:string)=>{
@@ -97,6 +98,28 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     // On the early proof only the verified person and their profile are taken; the proof stays the one already shown.
     else if(onEarlyProof&&again.person&&(!checked.person||again.person===checked.person)&&again.linkedin_url&&!again.buyer_excluded)checked={...checked,person:again.person,title:again.title,person_source_url:again.person_source_url,linkedin_url:again.linkedin_url}
    }catch{/* the search source was unavailable: the lead stands as it was */}
+  }
+  // A contact that can already be reached (their own address, or a profile) whose role no page printed: before leaving the
+  // role unconfirmed, look at what their own LinkedIn result says. A person with an address and no profile is searched for once;
+  // the role is taken only from the one result that names this person and this company, and only if the usual check accepts it.
+  if(!roleSearched&&checked.person&&!checked.title&&(checked.email||checked.linkedin_url)&&!checked.buyer_excluded){
+   roleSearched=true
+   try{
+    if(!checked.linkedin_url){
+     const plain=checked.company.replace(/\b(?:inc|ltd|llc|corp|co|limited|incorporated|corporation|brokerage)\b\.?/gi,' ').replace(/[,()]+/g,' ').replace(/\s+/g,' ').trim()
+     const found=await deps.search([...new Set(['"'+checked.person+'" "'+checked.company+'" LinkedIn','site:linkedin.com/in "'+checked.person+'" '+plain])]);searches++
+     for(const p of found)if(webUrl(p.url)&&!pages.get(p.url)?.text)pages.set(p.url,p)
+    }
+    const role=profileRole(checked.person,verifiedCompanyNames(checked.company,checked.domain??null,pages),pages)
+    if(role){
+     const again=await verifyBuyerEvidence(lead,[...pages.values()],{...(routeRecord??bestRecord??{}),domain:checked.domain,person:checked.person,title:role.title,person_source_url:role.url,linkedin_url:role.url,email:checked.email,email_source_url:checked.email_source_url},undefined,{narrowQuote:true})
+     if(again.person===checked.person&&again.title&&!again.buyer_excluded){
+      checked={...checked,title:again.title,person_source_url:again.person_source_url,linkedin_url:checked.linkedin_url??again.linkedin_url}
+      if(reason==='own_name_email_role_unconfirmed')reason='verified_work_email'
+      deps.note?.({role_from_profile:true})
+     }
+    }
+   }catch{/* the search source was unavailable: the contact stands as it was, role unconfirmed */}
   }
   // The company was shown early on a proof sentence that passed the check. Research that ends only without a proof sentence of
   // its own (not ruled out as a competitor, out of area or not a fit) keeps that proof and gains the contact it verified.

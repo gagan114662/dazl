@@ -279,6 +279,27 @@ function employerAliases(company:string,domain:string|null,seen:ReadonlyMap<stri
 
 // Directory labels can append a place to a trading name. Accept a shorter name
 // only from a read homepage title, with every original label word on that homepage.
+// The role a person's own LinkedIn search result states for them at this company, read from the result's title in LinkedIn's
+// own forms ("Name - Role - Company", "Name - Role at Company"). Nothing is inferred: the result must be the one profile that
+// names this person and this company (pickSeenProfile), the role must be the words between the name and the company, and the
+// caller still passes it through the usual check. null when there is no such role, more than one profile, or a job that is over.
+export function profileRole(person:string,companies:string[],seen:ReadonlyMap<string,SeenPage>):{title:string;url:string}|null{
+ const found=new Map<string,{title:string;url:string}>()
+ const plain=(v:string)=>{const w=fold(v).replace(/&/g,' and ').match(/[a-z0-9]+/g)??[];while(w.length&&LEGAL_FORM.includes(w.at(-1)!))w.pop();if(w[0]==='the')w.shift();return w.join(' ')}
+ for(const company of companies){
+  const url=pickSeenProfile(person,company,seen),key=url?profileKey(url):null,page=url?seen.get(url):undefined
+  if(!url||!key||!page)continue
+  const headline=observedProfileHeadline(page,company).replace(/\s*[|\-–—]\s*linkedin\s*$/i,'')
+  if(/\b(?:former|formerly|previously|ex|past|retired|emeritus|assistant to)\b/i.test(`${headline} ${page.search_snippet??''}`))continue
+  const rest=headline.match(/^.*?\s[-–—|]\s([\s\S]*)$/)?.[1]?.trim()??''
+  const split=/^(.{2,80}?)(?:\s+(?:at|@)\s+|\s*@\s*|\s+[-–—|]\s+)(.+)$/i.exec(rest)
+  if(!split||plain(split[2])!==plain(company))continue
+  const title=split[1].trim().replace(/[\s,;:]+$/,'')
+  if(!title||title.split(/\s+/).length>8||plain(title)===plain(company)||!/\p{L}{3}/u.test(title))continue
+  found.set(key,{title,url})
+ }
+ return found.size===1?[...found.values()][0]:null
+}
 export function verifiedCompanyNames(company:string,domain:string|null,seen:ReadonlyMap<string,SeenPage>,established=true):string[]{
  // established=false: the caller is still deciding whether this domain is the company's own, so its label proves nothing yet.
  const names=[company,...(established?spelledOutNames(company,domain,seen):[]),...employerAliases(company,domain,seen,established)],words=company.match(/[\p{L}\p{N}]+/gu)??[]
@@ -358,10 +379,16 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     ? verifiedCompanyNames(lead.company,domain,seen).some(name=>fold(name).replace(/[^a-z0-9]/g,'')===fold(employer).replace(/[^a-z0-9]/g,''))
     : ownPage(url)&&/\/(?:team|our-team|meet-the-team|staff|people|leadership|contact(?:-us)?|about(?:-us)?)(?:\/|$)/i.test(url??'')
   const schemaPerson=person&&isPersonName(person)&&title&&schemaPeople(candidate.person_source_url).some(record=>samePerson(person,record.name)&&record.role&&containsPhrase(record.role.replace(/&/g,' and '),title.replace(/&/g,' and '))&&!/\b(?:former|retired|emeritus|assistant to)\b/i.test(record.role)&&schemaEmployer(record.employer,candidate.person_source_url))
+  // A page on someone else's website whose own title opens with the company's name (its profile in a directory, an association's
+  // member page, a news item about it) is a page about this company: the people it names with a title are the company's, without
+  // the company's name having to stand beside each of them again. A host that carries many organisations' own posts is never such a page.
+  const personTitle = candidate.person_source_url ? seen.get(candidate.person_source_url)?.title ?? '' : ''
+  const opens = (text: string, name: string) => { const n = (v: string) => v.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/^the /, ''); return !!n(name) && (n(text) + ' ').startsWith(n(name) + ' ') }
+  const aboutCompany = !!personTitle && !/(?:^|\.)(?:linkedin|facebook|instagram|twitter|x|youtube|tiktok|reddit)\.com$/i.test(host(candidate.person_source_url ?? '') ?? '') && verifiedCompanyNames(lead.company, domain, seen).some(name => name.trim().split(/\s+/).length >= 2 && opens(personTitle, name))
   const verifiedPerson = schemaPerson || (person && isPersonName(person) && title && entries.some(entry => {
     for (const { before, after } of aroundName(entry, person, 300)) {
       const nearby = `${before} ${person} ${after}`
-      if (!containsPhrase(nearby.replace(/&/g, ' and '), title.replace(/&/g, ' and ')) || (!ownPage(candidate.person_source_url) && !containsPhrase(nearby, lead.company))) continue
+      if (!containsPhrase(nearby.replace(/&/g, ' and '), title.replace(/&/g, ' and ')) || (!ownPage(candidate.person_source_url) && !containsPhrase(nearby, lead.company) && !aboutCompany)) continue
       if (!/\b(?:former|retired|emeritus|assistant to)\b/i.test(`${before.slice(-30)} ${person} ${after.slice(0, 50)}`)) return true
     }
     return false

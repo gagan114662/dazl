@@ -146,3 +146,29 @@ test('a second name whose page is on the first lead\'s own website is not listed
     assert.equal(r.leads.length, 1)
   } finally { globalThis.fetch = real }
 })
+
+// A contact found by their own address on the company's site, with no role printed there: their own LinkedIn result is looked up
+// once, and the role it states is kept only because the usual check accepts it.
+test('a reachable contact with no printed role gets the role their own LinkedIn result states', async () => {
+  const real = globalThis.fetch
+  const site = 'https://brightwellhalls.fixture.test', profile = 'https://www.linkedin.com/in/jordan-fixture', saved: Array<{ person: string | null; title: string | null; email: string | null }> = [], asked: string[] = []
+  const about = { url: site + '/contact', title: 'Brightwell Halls | Contact', snippet: 'Brightwell Halls hosts forty staff in Oakville.', text: 'Brightwell Halls hosts forty staff in Oakville. Contact Jordan Fixture: jordan.fixture@brightwellhalls.fixture.test' }
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input)); if (u.pathname === '/health') return Response.json(contract)
+    const b = JSON.parse(String(init?.body))
+    if (u.hostname === 'search.fixture.test') { asked.push(...b.queries); return Response.json(Object.fromEntries(b.queries.map((q: string) => [q, /linkedin/i.test(q) ? [{ url: profile, title: 'Jordan Fixture - Managing Partner - Brightwell Halls | LinkedIn', snippet: 'Oakville · Brightwell Halls' }] : [about]]))) }
+    if (b.response_kind === 'buyer_company_plan') return Response.json({ text: JSON.stringify({ seller_category: 'bread supplier', buyer_types: ['venues'], buyer_contacts: ['Manager'], location: 'Oakville', search_queries: ['venues Oakville'] }) })
+    if (b.response_kind === 'buyer_candidates') return Response.json({ text: JSON.stringify({ candidates: [{ company: 'Brightwell Halls', evidence_url: about.url, signal: about.snippet, buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' }] }) })
+    return Response.json({ text: JSON.stringify({ action: 'finish', record: { canonical_company: 'Brightwell Halls', domain: 'brightwellhalls.fixture.test', person: 'Jordan Fixture', title: null, person_source_url: about.url, email: 'jordan.fixture@brightwellhalls.fixture.test', email_source_url: about.url, evidence_url: about.url, evidence_quote: about.snippet, signal: about.snippet, why: 'Hosts staff and events.', competitive_relation: 'end_buyer', status: 'complete' } }) })
+  }
+  try {
+    const r = await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'bakery Oakville', offer: 'Office bakery catering' }, {
+      apiKey: 'fixture', readPage: async url => url === about.url ? { url, title: about.title, text: about.text, page_age: null } : null,
+      onLeadVerified: l => { saved.push({ person: l.person ?? null, title: l.title ?? null, email: l.email ?? null }) } }))
+    assert.equal(r.stop, 'end_turn', r.note ?? '')
+    const last = saved.at(-1)!
+    assert.equal(last.person, 'Jordan Fixture'); assert.equal(last.email, 'jordan.fixture@brightwellhalls.fixture.test')
+    assert.equal(last.title, 'Managing Partner', 'the role their own profile states')
+    assert.ok(asked.some(q => /"Jordan Fixture" "Brightwell Halls" LinkedIn/.test(q)), 'looked up once')
+  } finally { globalThis.fetch = real }
+})

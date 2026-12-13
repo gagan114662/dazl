@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { verifyContact } from '../lib/discover/enrich.ts'
+import { verifyContact, profileRole } from '../lib/discover/enrich.ts'
 import { discoverState } from '../lib/discover/card.ts'
 
 // Owner decision 2026-12-13: at a small practice or firm the practitioner who owns it (owner, partner, principal, or the person
@@ -35,4 +35,37 @@ test('the research brief states the rule for any business, naming no profession,
   assert.match(rule, /owner, founder, partner or principal, or whose own name is the name of the business/)
   assert.match(rule, /an employed practitioner who is none of these is not the decision-maker/)
   assert.doesNotMatch(rule, /dentist|dental|doctor|physician|accountant|\bcpa\b|lawyer|veterinar/i)
+})
+
+// A person named with a title on a page ABOUT the company (a directory profile, a member page) is the company's person, though
+// the company's name is not printed beside the name again. A page about something else still needs the name beside them.
+test('a page on another website whose title opens with the company is a page about that company', () => {
+  const filler = 'Members of the chamber enjoy many benefits throughout the year. '.repeat(8)
+  const profile = { url: 'https://chamber.example/members/fixture-practice', title: 'Fixture Practice | Fixtureville Chamber member directory', text: 'Member profile.\n' + filler + '\nKey contact: Jordan Fixture, Managing Partner. Phone 555 0100.' }
+  const got = verifyContact(lead, { ...proposed('Managing Partner'), domain: null, person_source_url: profile.url } as never, new Map([[profile.url, profile]]) as never)
+  assert.equal(got.person, 'Jordan Fixture'); assert.equal(got.title, 'Managing Partner')
+  const list = { ...profile, url: 'https://chamber.example/members', title: 'Member directory | Fixtureville Chamber' }
+  assert.equal(verifyContact(lead, { ...proposed('Managing Partner'), domain: null, person_source_url: list.url } as never, new Map([[list.url, list]]) as never).person, null, 'a list of many organisations is not a page about this one')
+  const social = { ...profile, url: 'https://www.facebook.com/fixturepractice' }
+  assert.equal(verifyContact(lead, { ...proposed('Managing Partner'), domain: null, person_source_url: social.url } as never, new Map([[social.url, social]]) as never).person, null, 'a social page is never such a page')
+  const oneWord = { ...profile, url: 'https://chamber.example/members/brightwell', title: 'Brightwell | member directory' }
+  assert.equal(verifyContact({ ...lead, company: 'Brightwell' } as never, { ...proposed('Managing Partner'), domain: null, person_source_url: oneWord.url } as never, new Map([[oneWord.url, oneWord]]) as never).person, null, 'a one-word name opening a title proves too little')
+})
+
+// A contact we can already reach, whose role no page printed: the role their own LinkedIn result states is read, never guessed.
+test('the role is read from the one LinkedIn result that names the person and the company', () => {
+  const result = (url: string, search_title: string, search_snippet = '') => [url, { url, title: search_title, search_title, search_snippet }] as const
+  const seen = (...rows: ReturnType<typeof result>[]) => new Map(rows) as never
+  const one = 'https://www.linkedin.com/in/jordan-fixture'
+  assert.deepEqual(profileRole('Jordan Fixture', ['Fixture Practice'], seen(result(one, 'Jordan Fixture - Managing Partner - Fixture Practice | LinkedIn'))), { title: 'Managing Partner', url: one })
+  assert.deepEqual(profileRole('Jordan Fixture', ['Fixture Practice'], seen(result(one, 'Jordan Fixture - Owner at Fixture Practice | LinkedIn'))), { title: 'Owner', url: one })
+  assert.equal(profileRole('Jordan Fixture', ['Fixture Practice'], seen(result(one, 'Jordan Fixture - Fixture Practice | LinkedIn'))), null, 'no role stated')
+  assert.equal(profileRole('Jordan Fixture', ['Fixture Practice'], seen(result(one, 'Jordan Fixture - Owner - Another Firm | LinkedIn'))), null, 'another employer')
+  assert.equal(profileRole('Jordan Fixture', ['Fixture Practice'], seen(result(one, 'Jordan Fixture - Owner - Fixture Practice | LinkedIn', 'Former owner of Fixture Practice.'))), null, 'a job that is over')
+  assert.equal(profileRole('Jordan Fixture', ['Fixture Practice'], seen(result(one, 'Sam Other - Owner - Fixture Practice | LinkedIn'))), null, 'another person')
+  const two = 'https://www.linkedin.com/in/jordan-fixture-2'
+  assert.equal(profileRole('Jordan Fixture', ['Fixture Practice'], seen(result(one, 'Jordan Fixture - Owner - Fixture Practice | LinkedIn'), result(two, 'Jordan Fixture - Manager - Fixture Practice | LinkedIn'))), null, 'two profiles: no way to tell which')
+  // and the usual check accepts exactly that role from that result
+  const got = verifyContact(lead, { ...proposed('Managing Partner'), domain: null, person_source_url: one, linkedin_url: one } as never, seen(result(one, 'Jordan Fixture - Managing Partner - Fixture Practice | LinkedIn')))
+  assert.equal(got.person, 'Jordan Fixture'); assert.equal(got.title, 'Managing Partner')
 })
