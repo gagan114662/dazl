@@ -166,7 +166,8 @@ test('an unconfirmed account reaches no app route or page; confirming opens the 
   assert.equal(await opened(newest), 410, 'replay')
   const inn = await signIn(address, PW)
   assert.equal(inn.status, 200); assert.ok(inn.token)
-  assert.deepEqual(await (await app(inn.token, () => email.GET())).json(), { email: address, verified: true, google: false })
+  // 77016a45: the status also names the account (the name it signed up with), for the first-run greeting
+  assert.deepEqual(await (await app(inn.token, () => email.GET())).json(), { email: address, verified: true, google: false, name: 'N' })
   assert.equal((await app(inn.token, () => usage.GET(new NextRequest('http://localhost/api/usage')))).status, 200)
   assert.equal(await page('/app', inn.token!), null, 'the page gate lets a confirmed session through')
   console.log('SIGNUP CONFIRMATION GATE ok')
