@@ -177,8 +177,12 @@ async def search_queries(queries, fetcher, state=None):
                 if valid and host and not on_host(valid, host):
                     # A real answer, with nothing from the website asked about: kept in case no other source has it either.
                     state.useful(source)
-                    if spare is None: spare = (valid, source)
-                    continue
+                    if spare is None:
+                        spare = (valid, source)
+                        continue
+                    # One more source was asked and it has nothing from that website either: enough. Asking every source for
+                    # every such query multiplies the load on engines that refuse quickly, and slows every other search.
+                    break
                 if valid:
                     state.useful(source)
                     state.remember(query, valid)

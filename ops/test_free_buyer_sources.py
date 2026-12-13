@@ -80,17 +80,19 @@ class WebsiteAskedAbout(unittest.IsolatedAsyncioTestCase):
         asked = []
         async def fetch(source, query):
             asked.append(source)
-            return self.rows('www.linkedin.com') if source == free_buyer_sources.SOURCES[2] else self.rows('directory.example')
+            return self.rows('www.linkedin.com') if source == free_buyer_sources.SOURCES[1] else self.rows('directory.example')
         out = await free_buyer_sources.search_queries(['"Jordan Fixture" "Brightwell Halls" LinkedIn'], fetch)
-        self.assertEqual(out['sources']['"Jordan Fixture" "Brightwell Halls" LinkedIn'], free_buyer_sources.SOURCES[2])
+        self.assertEqual(out['sources']['"Jordan Fixture" "Brightwell Halls" LinkedIn'], free_buyer_sources.SOURCES[1])
         self.assertTrue(all('linkedin.com' in r['url'] for r in out['results']['"Jordan Fixture" "Brightwell Halls" LinkedIn']))
-        self.assertEqual(asked, list(free_buyer_sources.SOURCES[:3]), 'stops at the first source that has them')
+        self.assertEqual(asked, list(free_buyer_sources.SOURCES[:2]), 'stops at the first source that has them')
 
     async def test_when_no_source_has_the_website_the_first_real_answer_is_kept(self):
-        async def fetch(source, query): return self.rows('directory.example')
+        asked = []
+        async def fetch(source, query): asked.append(source); return self.rows('directory.example')
         out = await free_buyer_sources.search_queries(['site:linkedin.com/in "Jordan Fixture" Brightwell'], fetch)
         q = 'site:linkedin.com/in "Jordan Fixture" Brightwell'
         self.assertEqual(out['sources'][q], free_buyer_sources.SOURCES[0]); self.assertEqual(len(out['results'][q]), 3); self.assertFalse(out['all_unavailable'])
+        self.assertEqual(asked, list(free_buyer_sources.SOURCES[:2]), 'one more source is asked, never all of them')
 
     async def test_an_ordinary_query_is_answered_by_the_first_source_as_before(self):
         asked = []
