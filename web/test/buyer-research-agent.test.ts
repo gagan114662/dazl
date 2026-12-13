@@ -102,12 +102,19 @@ test('two refused finishes end the research with the best accepted record instea
   ask:async prompt=>{turns++;sawFinal ||= /FINISH NOW/.test(prompt);return {action:'finish',record:{...record,title:'Invented Title '+turns,email:null,email_source_url:null}}}})
  assert.ok(sawFinal);assert.ok(turns<=4,'got '+turns);assert.equal(result.person,null,'an invented title is never accepted')
 })
-test('a LinkedIn result that does not match is quoted back so the role can be copied from it',async()=>{
- const profile='https://www.linkedin.com/in/dana-ruiz';let turns=0;const prompts:string[]=[]
- await researchBuyer!(seed,{location:'Oakville',offer:'Office catering',roles:['Office Manager']},{search:async()=>[{url:profile,title:'Dana Ruiz - Office Manager - Buyer Offices | LinkedIn',search_title:'Dana Ruiz - Office Manager - Buyer Offices | LinkedIn',text:null,page_age:null}],read:async u=>u===url?{...page,text:'Buyer Offices. '+quote}:null,mx:async()=>true,publish:()=>{},
-  ask:async prompt=>{prompts.push(prompt);turns++;return turns===1?{action:'search',queries:['Dana Ruiz Buyer Offices']}:turns===2?{action:'finish',record:{...record,title:'Office Manager / Owner',email:null,email_source_url:null,person_source_url:profile,linkedin_url:profile}}:{action:'finish',record:{...record,person:null,title:null,email:null,status:'not_publicly_found'}}}})
- const fb=prompts[2].split('LAST TOOL/VALIDATION RESULT: ')[1]
- assert.ok(fb.includes('Dana Ruiz - Office Manager - Buyer Offices | LinkedIn'));assert.match(fb,/word for word/)
+test('a LinkedIn result that does not match is quoted back so the role can be copied from it; a role only worded differently is read from the result',async()=>{
+ const profile='https://www.linkedin.com/in/dana-ruiz'
+ const run=async(headline:string)=>{let turns=0;const prompts:string[]=[]
+  const lead=await researchBuyer!(seed,{location:'Oakville',offer:'Office catering',roles:['Office Manager']},{search:async()=>[{url:profile,title:headline,search_title:headline,text:null,page_age:null}],read:async u=>u===url?{...page,text:'Buyer Offices. '+quote}:null,mx:async()=>true,publish:()=>{},
+   ask:async prompt=>{prompts.push(prompt);turns++;return turns===1?{action:'search',queries:['Dana Ruiz Buyer Offices']}:turns===2?{action:'finish',record:{...record,title:'Office Manager / Owner',email:null,email_source_url:null,person_source_url:profile,linkedin_url:profile}}:{action:'finish',record:{...record,person:null,title:null,email:null,status:'not_publicly_found'}}}})
+  return {lead,prompts}}
+ // another employer in the result: refused, and the result is quoted back
+ const other=await run('Dana Ruiz - Office Manager - Other Firm | LinkedIn')
+ const fb=other.prompts[2].split('LAST TOOL/VALIDATION RESULT: ')[1]
+ assert.ok(fb.includes('Dana Ruiz - Office Manager - Other Firm | LinkedIn'));assert.match(fb,/word for word/)
+ // this employer, the role worded with an addition: the role the result prints is the one kept, with no further turn
+ const same=await run('Dana Ruiz - Office Manager - Buyer Offices | LinkedIn')
+ assert.equal(same.prompts.length,2);assert.equal(same.lead.person,'Dana Ruiz');assert.equal(same.lead.title,'Office Manager');assert.equal(same.lead.linkedin_url,profile)
 })
 
 test('an own-name email on the company site with no printed role finishes as contact found, role not confirmed',async()=>{

@@ -1,6 +1,6 @@
 import {checkLead,quoteOnPage,isShown,type CheckedLead} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
-import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames} from '../discover/enrich.ts'
+import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames,profileRole} from '../discover/enrich.ts'
 import {discoverContact,discoverEmailLabel,PAGE_BESIDE_NAME_EMAIL_LABEL,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
 import {addressBesideName} from '../discover/enrich.ts'
 import {hotSignalQueries} from './hot-signals.ts'
@@ -55,6 +55,15 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
  // The strict card projection below still refuses colleagues' and shared addresses.
  if(contact.person&&contact.person!==lead.person&&!contact.email&&previous.email)
   contact=verifyContact({...lead,person:contact.person},previous,seen)
+ // The person was proposed from their LinkedIn result with a role worded differently from the result ("Owner" for "Founder & CEO"):
+ // the role is read from that one result as it is printed, and the same check is run on it. Nothing is taken on trust.
+ if(!contact.person&&previous.person&&previous.person_source_url&&/linkedin\.com\/in\//i.test(previous.person_source_url)){
+  const printed=profileRole(previous.person,verifiedCompanyNames(lead.company,contact.domain,seen),seen)
+  if(printed&&printed.title!==previous.title){
+   const again=verifyContact(lead,{...previous,title:printed.title,person_source_url:printed.url},seen)
+   if(again.person)contact=again
+  }
+ }
  // Continue researching when the exact contact projection used by the card and
  // outreach gate refuses this mailbox. Publication alone does not bind it to a person.
  // An address that does not spell the name keeps its person only when the page it was read on prints it right beside their name.

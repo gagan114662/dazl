@@ -69,3 +69,18 @@ test('the role is read from the one LinkedIn result that names the person and th
   const got = verifyContact(lead, { ...proposed('Managing Partner'), domain: null, person_source_url: one, linkedin_url: one } as never, seen(result(one, 'Jordan Fixture - Managing Partner - Fixture Practice | LinkedIn')))
   assert.equal(got.person, 'Jordan Fixture'); assert.equal(got.title, 'Managing Partner')
 })
+
+// The model words a role its own way; the person's LinkedIn result prints it another way. The printed role is the one kept.
+test('a role worded differently from the person\'s own LinkedIn result is replaced by the role that result prints', async () => {
+  const { verifyBuyerEvidence } = await import('../lib/search/hermes-verify.ts')
+  const site = { url: 'https://fixturepractice.example/', title: 'Fixture Practice', text: 'Fixture Practice has cared for families in Fixtureville since 2004.' }
+  const one = 'https://www.linkedin.com/in/jordan-fixture'
+  const result = { url: one, title: 'Jordan Fixture - Founder & Principal - Fixture Practice | LinkedIn', search_title: 'Jordan Fixture - Founder & Principal - Fixture Practice | LinkedIn', search_snippet: 'Fixtureville' }
+  const first = { company: 'Fixture Practice', domain: null, person: null, title: null, email: null, signal: site.text, why: site.text, evidence_url: site.url, proof: 'listed', confidence: 'medium' }
+  const record = (title: string) => ({ domain: 'fixturepractice.example', person: 'Jordan Fixture', title, person_source_url: one, linkedin_url: one, email: null, email_source_url: null, evidence_url: site.url, evidence_quote: site.text, signal: site.text, why: 'x', competitive_relation: 'end_buyer', status: 'complete' })
+  const got = await verifyBuyerEvidence(first as never, [site, result] as never, record('Owner'), undefined, { narrowQuote: true })
+  assert.equal(got.person, 'Jordan Fixture'); assert.equal(got.title, 'Founder & Principal'); assert.equal(got.linkedin_url, one)
+  // a result at another employer still proves nothing
+  const other = await verifyBuyerEvidence(first as never, [site, { ...result, title: 'Jordan Fixture - Owner - Another Firm | LinkedIn', search_title: 'Jordan Fixture - Owner - Another Firm | LinkedIn' }] as never, record('Owner'), undefined, { narrowQuote: true })
+  assert.equal(other.person ?? null, null)
+})

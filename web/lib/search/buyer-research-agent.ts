@@ -260,6 +260,12 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    const record={...(step.record as Record<string,unknown>)}
    // An address written another way (www, trailing slash, a LinkedIn country host or language suffix) is the observed page it names.
    for(const field of ['person_source_url','linkedin_url','email_source_url','evidence_url','primary_business_source_url'])if(field in record)record[field]=seenUrl(pages,record[field])
+   // A page the record cites that was seen in search results and never opened: open it now, so the check reads the page instead of
+   // refusing the record and spending a turn to be told to read it. A LinkedIn profile cannot be opened and is judged as a result.
+   for(const field of ['person_source_url','email_source_url','evidence_url']){
+    const cited=record[field]
+    if(typeof cited==='string'&&webUrl(cited)&&pages.has(cited)&&!pages.get(cited)?.text&&!/linkedin\.com\/in\//i.test(cited))await open(cited)
+   }
    checked=await verifyBuyerEvidence(lead,[...pages.values()],record,undefined,{narrowQuote:true})
    // A person's address at a website nobody has read yet (printed in a press release, a directory): read that website's front page
    // once, so the usual check can establish it as the company's own. Nothing is assumed: an unreadable site or one that does not

@@ -130,3 +130,18 @@ test('a company already shown on its proof does not spend turns repairing a proo
   assert.equal(lead.person, 'Dana Ruiz'); assert.equal(lead.contact_research?.reason, 'no_verified_email_or_linkedin', 'said plainly: a person with no route, not "proof weak"')
   assert.equal(published.at(-1)?.evidence_url, url)
 })
+
+// A record that cites a page seen in search results but never opened: the page is opened there and then, so the person on it
+// is checked in the same turn instead of the record being refused and a turn spent on being told to read it.
+test('a cited page that was only seen in search results is opened before the record is judged', async () => {
+  const team = 'https://buyer.example/our-people', opened: string[] = []; let asks = 0
+  const lead = await researchBuyer(seed, { location: 'Oakville', offer: 'Office bakery catering', roles: ['Office Manager'] }, {
+    search: async () => [{ url: team, title: 'Our people | Buyer Offices', page_age: null, text: null }] as never,
+    read: async u => { opened.push(u); return u === team ? { url: team, title: 'Our people | Buyer Offices', page_age: null, text: 'Buyer Offices. Dana Ruiz, Office Manager. dana.ruiz@buyer.example' } : u === url ? { ...page, text: 'Buyer Offices. ' + quote } : null },
+    mx: async () => true, publish: () => {},
+    ask: async () => { asks++; return asks === 1 ? { action: 'search', queries: ['Buyer Offices team'] } : { action: 'finish', record: { ...record, person_source_url: team, email_source_url: team } } },
+  })
+  assert.ok(opened.includes(team), 'the cited page was opened')
+  assert.equal(asks, 2, 'no extra turn to be told to read it')
+  assert.equal(lead.person, 'Dana Ruiz'); assert.equal(lead.email, 'dana.ruiz@buyer.example')
+})
