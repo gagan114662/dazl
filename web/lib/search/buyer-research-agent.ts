@@ -63,6 +63,17 @@ export async function earlyProof(lead:CheckedLead,page:SeenPage):Promise<Checked
  }
  return null
 }
+// A LinkedIn result title that states who the person is and that they run the place: "Name - Role - Company | LinkedIn" (also with
+// "at" or a bar). Returns the name and the role exactly as the title prints it; null for any other title, and for assistants.
+const RUNS=/\b(?:owner|co-?owner|founder|co-?founder|president|principal|proprietor|managing (?:director|partner|broker)|general manager|office manager|operations manager|director|broker of record|head of school|executive director|ceo|chief executive)\b/i
+export function runsThePlace(title:string):{name:string;role:string}|null{
+ const parts=title.replace(/\s*[|\-–—]\s*LinkedIn\s*$/i,'').split(/\s+[-–—|]\s+/).map(x=>x.trim()).filter(Boolean)
+ if(parts.length<2)return null
+ const name=parts[0].split(',')[0].trim(),role=(parts[1].split(/\s+(?:at|@)\s+/i)[0]??'').trim()
+ if(!/^\p{Lu}[\p{L}'’.-]*(?:\s+\p{Lu}[\p{L}'’.-]*){1,3}$/u.test(name)||!role||role.length>80||!RUNS.test(role))return null
+ if(/\b(?:assistant|receptionist|former|ex|retired|intern|student)\b/i.test(role))return null
+ return {name,role}
+}
 export async function researchBuyer(lead:CheckedLead,context:{location:string;offer:string|null;roles:string[];brief?:string},deps:ResearchDeps):Promise<CheckedLead>{
  const pages=new Map<string,SeenPage>((deps.initialEvidence??[]).map(p=>[p.url,{...p}]))
  const mx=new Map<string,boolean>(),done=new Map<string,string>(),finishes=new Map<string,number>(),unreadable=new Set<string>()
@@ -72,7 +83,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  // The best record the checks have accepted so far: a later, weaker answer never erases a verified contact.
  // Proof first; then a person with a route to reach them; then a verified person alone (so the record that named them is the one kept).
  const rank=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?4:0)+(l.person&&(l.email||l.linkedin_url)?2:l.person?1:0)
- let best=lead,bestRecord:Record<string,unknown>|null=null,routeSearched=false
+ let best=lead,bestRecord:Record<string,unknown>|null=null,routeSearched=false,ownerSearched=false
  // The last record whose proof passed and that named a person, verified or not: the one a LinkedIn search for that person re-checks.
  let personRecord:Record<string,unknown>|null=null
  const finish=async(reason:string)=>{
@@ -84,6 +95,25 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   // A company kept on the proof it was first shown with (below) gets the same search: its person is no less real because the
   // research's own proof sentence failed.
   const onEarlyProof=!!early&&(reason==='buyer_evidence_not_verified'||reason==='no_readable_source')&&!(checked.proof==='confirmed'&&isShown(checked))&&!checked.buyer_excluded&&checked.company===early.company
+  // Nobody named at all (the company's pages print no team, or were never found): one free search for the people who run it, read
+  // from LinkedIn result titles ("Name - Owner - Company"). Only a result that itself states a running-the-place role is proposed,
+  // an assistant never is, and the usual check still decides whether that person, role and employer are this company's.
+  if(!ownerSearched&&!named&&((checked.proof==='confirmed'&&isShown(checked))||onEarlyProof)&&!checked.buyer_excluded){
+   ownerSearched=true
+   try{
+    const plain=checked.company.replace(/\b(?:inc|ltd|llc|corp|co|limited|incorporated|corporation|brokerage)\b\.?/gi,' ').replace(/[,()]+/g,' ').replace(/\s+/g,' ').trim()
+    const found=await deps.search(['site:linkedin.com/in "'+plain+'" owner OR founder OR president OR "general manager" OR "office manager" OR director'])
+    for(const p of found)if(webUrl(p.url)&&!pages.get(p.url)?.text)pages.set(p.url,p)
+    const proposed=found.flatMap(p=>{const person=runsThePlace(p.search_title??p.title??'');return person&&/linkedin\.com\/in\//i.test(p.url)?[{...person,url:p.url}]:[]}).slice(0,3)
+    deps.note?.({owner_search:{results:found.length,proposed:proposed.length}})
+    for(const person of proposed){
+     const again=await verifyBuyerEvidence(lead,[...pages.values()],{...(bestRecord??{}),person:person.name,title:person.role,person_source_url:person.url,linkedin_url:person.url,email:null,email_source_url:null},undefined,{narrowQuote:true})
+     if(!again.person||!again.title||!again.linkedin_url||again.buyer_excluded)continue
+     if(again.proof==='confirmed'&&isShown(again)){checked={...again,why:checked.why};reason='linkedin_only_no_verified_work_email';break}
+     if(onEarlyProof){checked={...checked,person:again.person,title:again.title,person_source_url:again.person_source_url,linkedin_url:again.linkedin_url};break}
+    }
+   }catch{/* the search source was unavailable: the lead stands as it was */}
+  }
   if(!routeSearched&&routeRecord&&named&&((checked.proof==='confirmed'&&isShown(checked))||onEarlyProof)&&!checked.buyer_excluded&&!checked.email&&!checked.linkedin_url){
    routeSearched=true
    try{
