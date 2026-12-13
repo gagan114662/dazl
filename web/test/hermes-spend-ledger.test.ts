@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { bothEngines } from './helpers/engines.ts'
-import { runWithScanSpend, scanCapConfig, scanSpendCalls } from '../lib/scan/spend-cap.ts'
+import { modelCostUsd, runWithScanSpend, scanCapConfig, scanSpendCalls } from '../lib/scan/spend-cap.ts'
 
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
@@ -8,48 +8,83 @@ process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
 const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true }
 const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
 const tenant = 'f'.repeat(32)
-const plan = { seller_category: 'bread seller', buyer_types: ['offices'], buyer_contacts: ['Office manager'], location: 'Toronto', search_queries: ['office catering buyers in Toronto'] }
+const plan = { seller_category: 'bread seller', buyer_types: ['offices'], buyer_contacts: ['Office manager'], location: 'Toronto', search_queries: ['office catering buyers in Toronto'], buyer_kind: 'organisations', request_queries: [] }
+const evidence = 'https://offices.fixture.test/catering', quote = 'Northstar Offices orders breakfast catering for its Toronto office.'
+const record = { canonical_company: 'Northstar Offices', domain: 'offices.fixture.test', person: 'Dana Ruiz', title: 'Office Manager', person_source_url: evidence, email: 'dana.ruiz@offices.fixture.test', email_source_url: evidence, evidence_url: evidence, evidence_quote: quote, signal: quote, why: 'Breakfast catering for its office.', located_in: 'Toronto', area: 'in_named_place', competitive_relation: 'end_buyer', status: 'complete' }
+// The gateway's answer for each kind of question the search asks (response_kind, as test/native-buyer-agent.test.ts scripts it).
+const answer = (body: { response_kind: string; prompt: string }): unknown => {
+  switch (body.response_kind) {
+    case 'buyer_company_plan': return plan
+    case 'buyer_venues': return { venues: [] }
+    case 'buyer_candidates': return { candidates: [{ company: 'Northstar Offices', evidence_url: evidence, signal: quote, buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' }] }
+    case 'buyer_research_turn': return body.prompt.includes("action:'search'") ? { action: 'finish', record } : record
+    default: throw new Error('unexpected model question ' + body.response_kind)
+  }
+}
 for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', 'transport-uncertain'] as const) {
   bothEngines(`Hermes model ledger: ${mode}`, async ({ db }) => {
     await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, tenant, 'Seller', 'food', 'Toronto'])
     const realFetch = globalThis.fetch
+    // 16a2b0b6: the plan is asked as two questions at once (buyer_company_plan and buyer_venues), and later steps may ask
+    // several questions in parallel, so more than one reservation can be open at a dispatch. The invariant still holds per
+    // dispatch: each one finds its OWN reserved row, still open and not claimed by another dispatch, whose amount is this
+    // request's worst case (lib/search/hermes-search.ts analyze reserves modelCostUsd(MODEL, prompt + 4096 chars, 4096)).
     let modelCalls = 0, searchCalls = 0
+    const claimed = new Set<string>(), kinds: string[] = [], problems: string[] = []
     globalThis.fetch = async (input, init) => {
-    if (new URL(String(input)).pathname === '/health') return Response.json(gatewayContract)
-      const url = new URL(String(input)), body = JSON.parse(String(init?.body))
-      if (url.hostname === 'search.fixture.test') { searchCalls++; return Response.json(Object.fromEntries(body.queries.map((q: string) => [q, [{ title: 'Northstar Offices', url: 'https://offices.fixture.test/catering', snippet: 'Northstar Offices orders breakfast catering.' }]]))) }
-      assert.equal(url.hostname, 'hermes.fixture.test')
+      const url = new URL(String(input))
+      if (url.pathname === '/health') return Response.json(gatewayContract)
+      const body = JSON.parse(String(init?.body))
+      if (url.hostname === 'search.fixture.test') { searchCalls++; return Response.json(Object.fromEntries(body.queries.map((q: string) => [q, [{ title: 'Northstar Offices', url: evidence, snippet: quote }]]))) }
+      assert.equal(url.hostname, 'hermes.fixture.test', 'no other host is asked')
       const rows = await scanSpendCalls(db, mode, tenant)
-      assert.equal(rows.filter(r => r.status === 'reserved').length, 1, 'one durable reservation precedes this dispatch')
-      assert.equal(rows.length, modelCalls + 1, 'each dispatch has its own ledger row, independent of equal-timestamp ordering')
+      const worst = modelCostUsd('claude-sonnet-4-6', body.prompt + 'x'.repeat(4096), 4096)
+      const own = rows.find(r => r.status === 'reserved' && !claimed.has(r.id) && Math.abs(r.reserve_usd - worst) < 1e-12)
+      // Recorded, not thrown: a throw here would reach the search as a lost connection and could hide the breach.
+      if (!own) problems.push(`${body.response_kind}: sent without its own durable reservation`)
+      else claimed.add(own.id)
+      if (rows.filter(r => r.status === 'kept').length) problems.push(`${body.response_kind}: unknown billing must stop before another call, but this was sent after a call was held as uncertain`)
       modelCalls++
+      kinds.push(body.response_kind)
       if(mode==='transport-uncertain')throw new TypeError('connection lost')
-      return Response.json({ model: 'claude-sonnet-4-6', ...(mode === 'unknown-usage' ? {} : { usage: { prompt_tokens: 100, completion_tokens: 20 } }), response: JSON.stringify(modelCalls === 1 ? plan : [{ company: 'Northstar Offices', evidence_url: 'https://offices.fixture.test/catering', signal: 'Orders office catering', buyer_fit: true, is_competitor: false, competitive_relation:'end_buyer' }]) })
+      const usage = mode === 'unknown-usage' ? {} : { usage: { prompt_tokens: 100, completion_tokens: 20 } }
+      return Response.json({ model: 'claude-sonnet-4-6', ...usage, response: JSON.stringify(answer(body)) })
     }
     try {
-      const result = await runWithScanSpend({ db, jobId: mode, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: mode === 'no-room' ? 0.000001 : 1 }, () => runHermesDiscovery({ query: 'bread seller Toronto' }, { readPage:async()=>null, apiKey: 'HERMES_FIXTURE', maxUsd: mode === 'discovery-ceiling' ? 0.000001 : 1 }))
+      const result = await runWithScanSpend({ db, jobId: mode, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: mode === 'no-room' ? 0.000001 : 1 }, () => runHermesDiscovery({ query: 'bread seller Toronto' }, { readPage:async url=>url===evidence?{url,title:'Northstar Offices',text:'Northstar Offices. Dana Ruiz, Office Manager. dana.ruiz@offices.fixture.test. '+quote,page_age:null}:null, apiKey: 'HERMES_FIXTURE', maxUsd: mode === 'discovery-ceiling' ? 0.000001 : 1 }))
       const rows = await scanSpendCalls(db, mode, tenant)
+      assert.deepEqual(problems, [], 'every model dispatch is preceded by its own durable reservation')
+      assert.equal(claimed.size, modelCalls, 'each dispatch has its own ledger row, independent of equal-timestamp ordering')
       if (mode === 'funded') {
         assert.equal(result.stop, 'end_turn', result.note ?? '')
-        assert.equal(modelCalls, 2)
-        assert.equal(searchCalls, 2, 'discovery and the bounded source-verification lookup both run')
+        // The questions one funded search asks today: the plan as two questions at once (16a2b0b6), the classification of the
+        // evidence, then the company's research (the agent is on unless DAZL_BUYER_RESEARCH_AGENT=0): its fit-and-area question
+        // (facb3cb6) and one research turn that finishes with the record.
+        assert.deepEqual([...kinds].sort(), ['buyer_candidates', 'buyer_company_plan', 'buyer_research_turn', 'buyer_research_turn', 'buyer_venues'])
+        assert.equal(modelCalls, 5)
+        // the plan's three queries plus the lanes expandBuyerQueries adds (3ec03397), asked in batches of three
+        assert.equal(searchCalls, 3, 'the planned and expanded discovery queries all run')
         assert.deepEqual(result.leads.map(l => l.company), ['Northstar Offices'])
-        assert.equal(rows.length, 2)
+        assert.equal(rows.length, modelCalls, 'one ledger row per dispatch, and no row without a dispatch')
         assert.ok(rows.every(r => r.status === 'settled' && r.actual_usd !== null && r.actual_usd > 0))
-        assert.equal(result.usage.requests, 2)
+        assert.equal(result.usage.requests, modelCalls)
         assert.equal(result.usage.usd, rows.reduce((sum, r) => sum + (r.actual_usd ?? 0), 0))
       } else if ((mode === 'no-room' || mode === 'discovery-ceiling')) {
         assert.equal(modelCalls, 0)
         assert.equal(searchCalls, 0)
         assert.equal(result.stop, 'error')
       } else {
-        assert.equal(modelCalls, 1, 'unknown billing must stop before another call')
+        // The plan's two questions are sent at once (16a2b0b6), both before either answer is known; nothing follows them
+        // (the dispatch check above refuses any send after a call is held as uncertain).
+        assert.deepEqual([...kinds].sort(), ['buyer_company_plan', 'buyer_venues'], 'unknown billing must stop before another call')
         assert.equal(searchCalls, 0)
         assert.equal(result.stop, 'error')
-        assert.equal(rows.length, 1)
-        assert.equal(rows[0].status, 'kept')
-        assert.ok(rows[0].reserve_usd > 0)
-        assert.equal(rows[0].actual_usd, null)
+        assert.equal(rows.length, 2)
+        for (const row of rows) {
+          assert.equal(row.status, 'kept')
+          assert.ok(row.reserve_usd > 0)
+          assert.equal(row.actual_usd, null)
+        }
         if(mode==='transport-uncertain')assert.equal(result.failure?.message,'accounting_uncertain')
       }
     } finally { globalThis.fetch = realFetch }

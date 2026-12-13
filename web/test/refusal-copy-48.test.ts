@@ -68,7 +68,7 @@ const failedNotice = readFileSync(new URL('../app/app/leads/failed-search.tsx', 
 // the same search on the server (app/app/leads/failed-search.tsx, POST /api/scan/retry). The per-cause sentences the page used to
 // write are gone on purpose. A search that may have used something is still never run again on its own: the retry refuses it and
 // says why in one plain sentence (lib/scan/retry-same-search.ts).
-test('#48 review: a search that truly may have used something says so in one plain sentence', () => {
+test('#48 review: a search that truly may have used something says so in one plain sentence', async () => {
   assert.match(client, /status === 'failed' && <FailedSearch key=\{jobId\} jobId=\{jobId\} spendLimit=\{spendLimit\} \/>/)
   assert.match(failedNotice, /This search did not finish/)
   assert.match(failedNotice, /<RetrySearch jobId=\{jobId\} \/>/)
@@ -78,9 +78,9 @@ test('#48 review: a search that truly may have used something says so in one pla
   const add = db.prepare("INSERT INTO scan_jobs VALUES (?, 'tenant', 'failed', ?, 'owners opening a second site', 'booking software', NULL)")
   const UNSURE = 'a'.repeat(24), REFUSED = 'b'.repeat(24)
   add.run(UNSURE, 'accounting_uncertain'); add.run(REFUSED, 'provider_rejected')
-  assert.throws(() => retrySearchBody(db, 'tenant', UNSURE), /uncertain_cost/)
-  assert.deepEqual(retrySearchBody(db, 'tenant', REFUSED), { query: 'owners opening a second site', offer: 'booking software' })
-  assert.equal(retrySearchBody(db, 'someone-else', REFUSED), null, 'another workspace cannot rerun this search')
+  await assert.rejects(() => retrySearchBody(db, 'tenant', UNSURE), /uncertain_cost/)
+  assert.deepEqual(await retrySearchBody(db, 'tenant', REFUSED), { query: 'owners opening a second site', offer: 'booking software' })
+  assert.equal(await retrySearchBody(db, 'someone-else', REFUSED), null, 'another workspace cannot rerun this search')
   db.close()
   const route = readFileSync(new URL('../app/api/scan/retry/route.ts', import.meta.url), 'utf8')
   const said = /reason==='uncertain_cost'\?'([^']*)'/.exec(route)?.[1] ?? ''
