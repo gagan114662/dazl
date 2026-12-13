@@ -92,3 +92,40 @@ Definition of done: `docs/SPEC.md`. Nothing else counts. Update this file at eve
   an independent check that a lead's date really is on its source page.
 - Next build (after the baseline table): merge lanes after review, budget fix, product agents on claude-fable-5-2, env
   `DAZL_SCAN_CAP_CAD=18.75`. Gate: health + one real search on the candidate before the switch.
+
+## 2026-12-13 15:50 UTC: owner order: US$10 for normal accounts NOW; rebuild lanes started
+- Order (Gagan via Quest, 15:38): (1) every non-trial account gets US$10 per search now: config/DB change + migration, deploy
+  with health + one real search from a NON-exempt account, post that account's company/named counts; (2) start the rebuild
+  lanes with sub-agents (hardcoding removal + per-company research agent on the top model). Do not wait for the baseline.
+- Baseline run HELD at 15:48 to open a deploy slot (prepare/switch never share the box with a running search; AWS had
+  ~500 MB free with three app processes). Done on live f9d57e25 before the hold: case 1 `a7e1053cbd18d037a7821584`
+  (account 1), case 2 `2fd85666aafc7a83528520ab` and case 3 `12864d2ef3320c0afcade283` (account 2). Case 4
+  `bb054e15a966709b26261152` was cancelled one minute in (1 lead) and must be run again. RESUME after the switch with
+  ACCEPT_JOBS=1=<id>,2=<id>,3=<id> (they are re-read and re-graded) and cases 4-12 fresh. Before resuming, fix
+  acceptance.mts so a known job is read with the account that owns it (today a runner may pull the other account's job),
+  and say in the table that cases 1-3 ran on f9d57e25. Measured: a search now takes 45-65 min end to end.
+- What an account gets per search on live f9d57e25 (web/lib/scan/runner.ts runDiscoverLane): budget =
+  min(DISCOVER_MAX_USD 10, 0.8 x reserve); reserve = min(DISCOVER_RESERVE_USD 1.5, room). Self-paid account (own AI key,
+  funded_by 'user'): US$1.20, then the search FAILS with nothing kept. Free trial (no key): reserve
+  DAZL_TRIAL_SCAN_RESERVE_USD 0.75 -> US$0.60. The two test accounts: named in DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS /
+  DAZL_SEARCH_CAP_USD_BY_USER (:100), so no limit. Both test accounts are keyless, so "non-trial" = an account with its own key.
+- Build for order (1) = linear-pass + lane-budget (search ends normally at its limit and keeps its leads; self-paid
+  reserve 12.5 -> budget 10; trial unchanged) with env DAZL_SCAN_CAP_CAD=18.75. 165a7ea9 (ceiling 12.50 + stored bound
+  widened in place + pg migration 0083) is already on linear-pass. Gate = one real search on the candidate from a new
+  normal test account (own key, on no exemption list), then switch, then resume the baseline.
+- Sub-agents running now (worktrees ~/.hermes/cache/scratch/dazl-lane-<name>, branches lane-<name>):
+  budget `sa-0-f85bde48` (above); dated `sa-0-03101e14` (dated reason per company, proven on the fetched page);
+  core `sa-0-53cb58b8` (new search core: one research agent per company on claude-fable-5-2 with search/fetch/Chrome tools,
+  governor for rate limits, switch DAZL_COMPANY_AGENT=2, from c717e0ea); hard2 `sa-0-bf2e0d7a` (remaining place tables,
+  NYC/London rules, trade words in title patterns and prompts, from c717e0ea).
+- First-wave lanes (ui, drafts, sending, transport, roles, places) are merged on branch `integ` (worktree dazl-integ, head
+  c717e0ea, tsc clean; focused tests were running at 15:38). NOT deployed. Needs before deploy: gateway redeploy for the new
+  answer kinds (roles lane), post-finish window vs longer site reads (roles lane), bridge deploy (transport lane), Chrome
+  reader install, review of each lane's diff.
+- Owner decisions still open from the lanes: reply reading (Gmail connect asks send-only since #1603, so follow-ups and the
+  inbox cannot work for new connections; needs gmail.readonly + policy change + Google verification); landing chips;
+  published-address display limited to CA/GB.
+- To check under "no paid data credits EVER": the live env still lists DAZL_PAID_VENDORS=zerobounce and keys for Apollo,
+  TinyFish, ZeroBounce. Find out whether any is called on the live search path and switch it off.
+- Queued lane: aidraft (worktree dazl-lane-aidraft exists): the first draft is a template that does not use the dated
+  reason, its source or the title; make it AI-written and cited, under 120 words.
