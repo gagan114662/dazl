@@ -8,7 +8,10 @@
 //                      (lib/discover/check.ts structuredDayIn); a job posting's own datePosted (datesThisPosting);
 //                   2. the page's publication stamp together with a visible byline that states the same day (lib/scan/own-post-date.ts);
 //                   3. a "Posted / Published" line printed at the top or by the quote (lib/scan/page-timing.ts resolveTiming);
-//                   4. a day printed beside the quote, unless two or more other dates stand there too (lib/discover/reason-dates.ts).
+//                   4. a day printed beside the quote. On the organisation's own website: unless two or more other dates stand
+//                      there too (lib/discover/reason-dates.ts). On anyone else's page, where a neighbouring sentence may be
+//                      about another organisation: only a day the page's own statement ties to this organisation
+//                      (lib/scan/event-date-binding.ts eventDateBound).
 //                 Markup counts only on one item's own page, never on a front page or a listing. An update, review or copyright
 //                 stamp is never the item's day, and a quote that names an earlier year keeps none. A piece whose markup carries
 //                 a stamp earlier than its publication day is dated by that day when the earlier stamp is inside the window too
@@ -20,6 +23,7 @@
 import { companyOnPage, datesThisPosting, quoteStatements, structuredDayIn, type DatedReason } from '../discover/check.ts'
 import { DATE_UNCERTAIN_NOTE, dateRivals, daysBesideQuote, reasonAgeDays } from '../discover/reason-dates.ts'
 import { eventYears } from '../scan/date-in-text.ts'
+import { eventDateBound } from '../scan/event-date-binding.ts'
 import { BYLINE_CHARS, earliestStamp, isFrontOrListingAddress, statesDay } from '../scan/own-post-date.ts'
 import { NOT_EVENT, resolveTiming } from '../scan/page-timing.ts'
 import { sameWebsite } from './buyer-candidate-filter.ts'
@@ -43,7 +47,7 @@ function oneLine(text: string): string {
   return end >= 60 ? head.slice(0, end + 1) : head
 }
 
-function establishedDay(page: { url: string; text: string; published?: string | null; structured?: string[] }, quote: string, claimed: string | null, now: Date, windowDays: number): Established {
+function establishedDay(page: { url: string; text: string; published?: string | null; structured?: string[] }, quote: string, claimed: string | null, now: Date, windowDays: number, own: boolean, names: readonly string[]): Established {
   const address = URL.parse(page.url), blocks = page.structured ?? [], text = page.text.replace(/\s+/g, ' ')
   const published = page.published && ISO_DAY.test(page.published) ? page.published : null
   // stamp: "dateModified 2026-11-23", a stamp of the piece that is earlier than its publication day
@@ -77,8 +81,16 @@ function establishedDay(page: { url: string; text: string; published?: string | 
   // or copyright label is the page's own, and a day still to come is an event the item announces, not the day of the item.
   const today = now.toISOString().slice(0, 10)
   const places = daysBesideQuote(text, quote).map(place => [...new Set(place.filter(d => !NOT_EVENT.test(d.before.slice(-30)) && d.day <= today).map(d => d.day))])
+  const none = claimed ? `the page does not print ${claimed} by the quote and its own markup does not declare it` : 'the page prints no day by the quote and declares none in its own markup'
+  if (!own) {
+    // Someone else's page speaks of many organisations: the day beside the quote may be a neighbour's. It counts only when the
+    // page's own statement ties it to this organisation - in the quote's sentence, or in one that names it and tells the same thing.
+    const stated = [...new Set([...(claimed && claimed <= today ? [claimed] : []), ...places.flat()])].filter(day => names.some(name => eventDateBound(day, text, quote, name).bound))
+    const tied = claimed && stated.includes(claimed) ? claimed : stated.length === 1 ? stated[0] : null
+    return tied ? { day: tied, proof: 'page_bound', note: 'the page states the day in its statement about this organisation' } : { day: null, why: stated.length > 1 ? `the page states more than one day for this organisation by the quote (${stated.join(', ')}); name the item's own day` : places.flat().length ? 'the page prints a day by the quote, but not in a statement about this organisation' : none }
+  }
   const beside = claimed && places.some(days => days.includes(claimed)) ? claimed : places.find(days => days.length === 1)?.[0] ?? null
-  if (!beside) return { day: null, why: claimed ? `the page does not print ${claimed} by the quote and its own markup does not declare it` : 'the page prints no day by the quote and declares none in its own markup' }
+  if (!beside) return { day: null, why: none }
   if (dateRivals(text, quote, beside).conflict) return { day: null, why: DATE_UNCERTAIN_NOTE }
   return { day: beside, proof: 'page_bound', note: 'the date is printed on the page beside the quote' }
 }
@@ -99,7 +111,7 @@ export function checkDatedReason(lead: { company: string; domain: string | null 
     return refused('the page is not on the organisation\'s own website, and neither the statement that holds the quote nor the page\'s title names this organisation')
   const kept = (date: string | null, proof: DatedReason['proof'], note: string | null): DatedReason => ({ text, quote, source_url: page.url, date, proof, note })
   const claimed = claim.day && ISO_DAY.test(claim.day) ? claim.day : null
-  const found = establishedDay({ ...page, text: page.text }, quote, claimed, opts.now, opts.windowDays)
+  const found = establishedDay({ ...page, text: page.text }, quote, claimed, opts.now, opts.windowDays, own, everyName)
   if (found.day === null) return found.stale ? refused(found.why) : { state: 'undated', reason: kept(null, null, null), why: found.why }
   const older = eventYears(quote).filter(year => year <= Number(found.day.slice(0, 4)) - 2)
   if (older.length) return { state: 'undated', reason: kept(null, null, null), why: `the quote itself names ${Math.min(...older)}, an earlier year than the page's day ${found.day}` }

@@ -150,10 +150,25 @@ test('without the reason dependency nothing changes: one publish, the same turns
   assert.deepEqual([r.published.length, r.mainTurns(), lead.dated_reason, lead.email], [1, 2, undefined, 'dana.ruiz@buyer.example'])
 })
 
-test('a search limited to recent results is used when the caller provides one, with the window in days', async () => {
+test('a search limited to recent results is used when the caller provides one, with the window in days; a result\'s own date is shown as a hint', async () => {
   const recent: Array<[string[], number]> = []
-  const r = run((_, turn) => turn === 1 ? { action: 'search', queries: ['"Buyer Offices" news'] } : NOTHING, { deps: { searchRecent: async (q, days) => { recent.push([q, days]); return [] } } })
-  await r.result
+  const r = run((prompt, turn) => {
+    if (turn === 1) return { action: 'search', queries: ['"Buyer Offices" news'] }
+    if (turn === 2) assert.ok(prompt.includes(`"result_date":"${day(9)}"`), 'the day the search result carries is passed on')
+    return found({ evidence_url: PRESS, evidence_quote: 'Elsewhere, Buyer Offices was mentioned in passing.', signal_date: day(9) })
+  }, { deps: { searchRecent: async (q, days) => { recent.push([q, days]); return [{ url: PRESS, title: 'Two firms expand', search_title: 'Two firms expand', search_snippet: 'Buyer Offices was mentioned', search_date: day(9), text: null, page_age: null }] } } })
+  const lead = await r.result
   assert.deepEqual(recent, [[['"Buyer Offices" news'], 90]])
   assert.deepEqual(r.searched, [])
+  // the result's date is a hint only, and the page decides: it prints that day in another organisation's statement, so the
+  // mention of this one is kept with no date
+  assert.deepEqual([lead.dated_reason?.source_url, lead.dated_reason?.date, lead.dated_reason?.proof], [PRESS, null, null])
+})
+
+test('a date that only the search result carries is never stored: the page must show it', async () => {
+  const bare: SeenPage = { ...pressPage, text: 'Daily Ledger. Rival Towers signed a lease for a second site, its owner said. Elsewhere, Buyer Offices was mentioned in passing.' }
+  const r = run((_, turn) => turn === 1 ? { action: 'search', queries: ['"Buyer Offices" news'] } : found({ evidence_url: PRESS, evidence_quote: 'Elsewhere, Buyer Offices was mentioned in passing.', signal_date: day(9) }),
+    { pages: { [PRESS]: bare }, deps: { searchRecent: async () => [{ url: PRESS, title: 'Two firms expand', search_title: 'Two firms expand', search_snippet: 'Buyer Offices was mentioned', search_date: day(9), text: null, page_age: null }] } })
+  const lead = await r.result
+  assert.deepEqual([lead.dated_reason?.source_url, lead.dated_reason?.date, lead.dated_reason?.proof], [PRESS, null, null])
 })

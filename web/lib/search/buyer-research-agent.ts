@@ -384,7 +384,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
      const hits=await (deps.searchRecent?deps.searchRecent(queries,windowDays):deps.search(queries))
      for(const p of hits)if(webUrl(p.url)&&!pages.has(p.url))pages.set(p.url,p)
      tried.set('search '+JSON.stringify(queries),hits.length+' results')
-     last={search_results:hits.slice(0,12).map(p=>({url:p.url,title:p.search_title??p.title,snippet:typeof p.search_snippet==='string'?p.search_snippet.slice(0,300):undefined,indexed:p.page_age??undefined}))}
+     last={search_results:hits.slice(0,12).map(p=>({url:p.url,title:p.search_title??p.title,snippet:typeof p.search_snippet==='string'?p.search_snippet.slice(0,300):undefined,result_date:p.search_date}))}
     }catch(error){if(deps.signal?.aborted)throw error;tried.set('search '+JSON.stringify(queries),'search unavailable');last={error:'The search source was unavailable. Read a page of the organisation\'s own website, or finish.'}}
    }else last={error:'Choose read, search or finish; no other tools exist for this task.'}
   }

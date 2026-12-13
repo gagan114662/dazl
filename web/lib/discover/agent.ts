@@ -56,8 +56,9 @@ export interface DiscoverUsage { input_tokens: number; output_tokens: number; ca
 // opened (its text). check.ts uses these to tell a proof URL the run really saw from one the model made up.
 // published, structured: what the fetcher read in a page's own markup (lib/scan/fetch-page.ts: its one publication day, its JSON-LD
 // blocks), kept so a day the page declares can be checked without fetching it again. item_links: the single items the page links to
-// on its own website, with the words it shows for each.
-export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; published?: string | null; structured?: string[]; item_links?: { url: string; text: string }[] }
+// on its own website, with the words it shows for each. search_date: the day a search result gives for the page, when the search
+// service sends one; a hint for where to look, never a date of anything (page_age is the checks' own field and is left alone).
+export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; search_title?:string; search_snippet?: string; search_date?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; published?: string | null; structured?: string[]; item_links?: { url: string; text: string }[] }
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
 const SYSTEM = `You find sales leads for a seller. You are given what the seller sells and who they want to find.

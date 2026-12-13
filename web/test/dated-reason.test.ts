@@ -98,12 +98,37 @@ test('press about the organisation: the day printed beside the quote dates it, o
   const quote = 'Northfield Supply opened a second warehouse on November 20, 2026, the company said.'
   const v = checkDatedReason(lead, names, claim({ quote, url: press.url }), press, opts)
   assert.deepEqual(v.state === 'dated' && [v.reason.date, v.reason.proof, v.reason.source_url], ['2026-11-20', 'page_bound', press.url])
+  // two days in the one statement: the page ties both to the organisation, so the item's own day must be named, and is then checked
+  const two = { ...press, text: 'Daily Ledger Business November 20, 2026 - Northfield Supply today reported results for the quarter ended September 30, 2026. Subscribe.' }
+  const twoQuote = 'Northfield Supply today reported results for the quarter ended September 30, 2026.'
+  const unnamed = checkDatedReason(lead, names, claim({ quote: twoQuote, url: press.url, day: null }), two, opts)
+  assert.match(unnamed.state === 'undated' ? unnamed.why : '', /more than one day.*2026-11-20/)
+  assert.equal((r => r.state === 'dated' && r.reason.date)(checkDatedReason(lead, names, claim({ quote: twoQuote, url: press.url, day: '2026-11-20' }), two, opts)), '2026-11-20')
   // the only day printed there is the item's whether the model named it, named another, or named none
   for (const day of [null, '2026-11-02']) assert.equal((r => r.state === 'dated' && r.reason.date)(checkDatedReason(lead, names, claim({ quote, url: press.url, day }), press, opts)), '2026-11-20')
   // the same page says nothing about another organisation
   const other = checkDatedReason({ company: 'Harbour Lane Dental', domain: 'harbourlane.example' }, ['Harbour Lane Dental'], claim({ quote, url: press.url }), press, opts)
   assert.equal(other.state, 'refused')
   assert.match(other.state === 'refused' ? other.why : '', /organisation/)
+})
+
+test('on someone else\'s page a day printed beside the quote counts only when the page ties it to this organisation', () => {
+  const url = 'https://dailyledger.example/business/two-firms-expand'
+  const text = 'Daily Ledger Business. Rival Towers signed a lease for a second site on November 20, 2026, its owner said. Elsewhere, Northfield Supply was mentioned in passing. Subscribe to our newsletter.'
+  const page: ReasonPage = { url, title: 'Two firms expand - Daily Ledger', text, published: null, structured: [] }
+  const quote = 'Elsewhere, Northfield Supply was mentioned in passing.'
+  for (const day of ['2026-11-20', null]) {
+    const v = checkDatedReason(lead, names, claim({ quote, url, day }), page, opts)
+    assert.equal(v.state, 'undated', 'the neighbour\'s day is not this organisation\'s')
+    assert.equal(v.state === 'undated' ? v.reason.date : 'x', null)
+  }
+  // the same words on the organisation's own website are its own item, and the day beside them is that item's
+  const own = { ...page, url: 'https://northfield.example/news/in-the-press/' }
+  assert.equal(checkDatedReason(lead, names, claim({ quote, url: own.url }), own, opts).state, 'dated')
+  // a day the page states for this organisation in another sentence about the same thing still counts, wherever it stands
+  const far = { ...page, text: `Northfield Supply opened a second warehouse this week. ${'The council met again to discuss parking. '.repeat(8)}Northfield Supply opened the second warehouse on November 20, 2026.` }
+  const v = checkDatedReason(lead, names, claim({ quote: 'Northfield Supply opened a second warehouse this week.', url }), far, opts)
+  assert.deepEqual(v.state === 'dated' && [v.reason.date, v.reason.proof], ['2026-11-20', 'page_bound'])
 })
 
 test('a statement that does not name the organisation counts on its own website only', () => {

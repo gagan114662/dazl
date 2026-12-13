@@ -411,11 +411,11 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         // is published. DAZL_DATED_REASON=0 turns it off.
         reasonAsk:process.env.DAZL_DATED_REASON==='0'?undefined:(prompt,stable)=>{reasonTurns++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable)},
         // A search service that takes max_age_days (DAZL_SEARCH_MAX_AGE=1) is asked for recent results only when the reason is looked for.
-        ...(process.env.DAZL_SEARCH_MAX_AGE==='1'?{searchRecent:async(queries:string[],days:number)=>{const hits=await freeQueries(queries,usage,deps.signal,pulse,undefined,days);return interleaveBuyerResults(queries,hits,12).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:r.date??null}))}}:{}),
+        ...(process.env.DAZL_SEARCH_MAX_AGE==='1'?{searchRecent:async(queries:string[],days:number)=>{const hits=await freeQueries(queries,usage,deps.signal,pulse,undefined,days);return interleaveBuyerResults(queries,hits,12).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null,...(typeof r.date==='string'&&r.date?{search_date:r.date.slice(0,40)}:{})}))}}:{}),
         fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn')},
         read:readOnce,
         readHard:deps.readPage?undefined:readThroughPublicReader,
-        search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:r.date??null}))},
+        search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null,...(typeof r.date==='string'&&r.date?{search_date:r.date.slice(0,40)}:{})}))},
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
         publish:publishOnce,progress:pulse,signal:deps.signal,
