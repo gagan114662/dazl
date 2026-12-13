@@ -5,6 +5,7 @@ import type { DiscoverUsage } from '../discover/agent.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd, scanModelPrice } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
+import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
 import { searchLimits } from './search-limits.ts'
 import { evidenceExcerpt, verifyDiscoveredBuyers } from './hermes-verify.ts'
 import {interleaveBuyerResults} from './buyer-source-order.ts'
@@ -70,9 +71,16 @@ const RESEARCH_BROKE_STOP=5
 // ('scan_spend_cap', analyze below), or its own cap in the ledger ('over_cap', lib/scan/spend-cap.ts). That is where a search
 // ends, not a failure. Every other refusal (the account's day or month limit, a lost claim, unsettled accounting, a provider
 // that rejected a request) is not the search's budget and still fails it.
-export const budgetRefusal=(error:unknown):error is SpendRefused=>error instanceof SpendRefused&&(error.reason==='scan_spend_cap'||error.reason==='over_cap')
+// The limits that end a search this way: its own budget (scan_spend_cap), the scan's cap on the ledger (over_cap), the limit the
+// request set for itself (over_limit) and the account's day or month limit (owner_pool_limit). Nothing else: a refusal for any
+// other reason (a lost claim, a cost that is not known, a provider's rejection) stops the search as a failure.
+const LIMIT_REFUSALS=new Set(['scan_spend_cap','over_cap','over_limit',OWNER_POOL_LIMIT_REASON])
+export const budgetRefusal=(error:unknown):error is SpendRefused=>error instanceof SpendRefused&&LIMIT_REFUSALS.has(error.reason)
+// Which limit it was, in the words a person reads, and as the reason a result is partial (lib/discover/run.ts CUT_SHORT).
+const limitName=(reason:string):string=>reason===OWNER_POOL_LIMIT_REASON?"the account's day or month spending limit":'its spending limit'
+const limitCut=(reason:string)=>reason===OWNER_POOL_LIMIT_REASON?'account_spend_limit' as const:'spend_limit' as const
 /** What a search that ended at its spending limit says, in plain words. */
-export const stoppedAtBudgetNote=(checked:number,unchecked:number):string=>`The search stopped at its spending limit after checking ${checked} ${checked===1?'company':'companies'}.${unchecked?` ${unchecked} more it had found ${unchecked===1?'was':'were'} not checked.`:''}`
+export const stoppedAtBudgetNote=(checked:number,unchecked:number,reason='scan_spend_cap',pagesUnread=0):string=>`The search stopped at ${limitName(reason)} after checking ${checked} ${checked===1?'company':'companies'}.${unchecked?` ${unchecked} more it had found ${unchecked===1?'was':'were'} not checked.`:''}${pagesUnread?` ${pagesUnread} ${pagesUnread===1?'page':'pages'} it had found ${pagesUnread===1?'was':'were'} not read.`:''}`
 const RESEARCH_LOOKAHEAD = 6
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
@@ -322,7 +330,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       // The budget ran out while the request pages were being read: the requests already found are the result; with none, it is the budget stop.
       const stopped=budget.stop
       if(stopped&&!requestLeads.length)throw stopped
-      return {...result(requestLeads,'end_turn',stopped?'The search stopped at its spending limit before every page of public requests was read.':requestLeads.length?null:'No public requests from people asking for this were found',requestLeads.map(l=>l.evidence_url)),...(stopped?{cut_short:['spend_limit' as const],budget_stop:{reason:stopped.reason,checked:0,unchecked:0}}:{})}
+      return {...result(requestLeads,'end_turn',stopped?`The search stopped at ${limitName(stopped.reason)} before every page of public requests was read.`:requestLeads.length?null:'No public requests from people asking for this were found',requestLeads.map(l=>l.evidence_url)),...(stopped?{cut_short:[limitCut(stopped.reason)],budget_stop:{reason:stopped.reason,checked:0,unchecked:0}}:{})}
     }
     let requestFailure:unknown=null
     const limits=searchLimits()
@@ -535,9 +543,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // had checked. With nothing confirmed there is nothing to keep, and it ends as the budget stop it always was.
     const stopped=budget.stop
     if(stopped&&!checked.some(l=>l.proof==='confirmed'&&!l.buyer_excluded))throw stopped
-    const atBudget=stopped?{note:stoppedAtBudgetNote(researched,budget.unchecked),budget_stop:{reason:stopped.reason,checked:researched,unchecked:budget.unchecked}}:null
+    const atBudget=stopped?{note:stoppedAtBudgetNote(researched,budget.unchecked,stopped.reason,pending.length),cut:limitCut(stopped.reason),budget_stop:{reason:stopped.reason,checked:researched,unchecked:budget.unchecked}}:null
     if(atBudget)console.info(JSON.stringify({type:'buyer_search_stopped_at_budget',job_id:deps.jobId,...atBudget.budget_stop,pages_unread:pending.length,requests:usage.requests,usd:Math.round(usage.usd*100)/100,by_stage:stageUsage(usage)}))
-    if(!successfulBatches)return {...result(requestLeads,'end_turn',atBudget?.note??(byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found'),[...byUrl.keys()]),...(atBudget?{cut_short:['spend_limit' as const],budget_stop:atBudget.budget_stop}:{})}
+    if(!successfulBatches)return {...result(requestLeads,'end_turn',atBudget?.note??(byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found'),[...byUrl.keys()]),...(atBudget?{cut_short:[atBudget.cut],budget_stop:atBudget.budget_stop}:{})}
     console.info(JSON.stringify({type:'buyer_discovery_complete',job_id:deps.jobId,parsed:parsedCount,accepted:acceptedCount,source_urls:byUrl.size,requests:usage.requests,usd:Math.round(usage.usd*100)/100,fit_checks:fitChecks,by_stage:stageUsage(usage)}))
     // One organisation, one lead, also among those that end unconfirmed: a lead with a contact is kept over one without, a
     // confirmed one over an unconfirmed one, and an unconfirmed lead on a website that is another lead's own is dropped.
@@ -593,7 +601,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       }
     }
     const out=all.filter(l=>kept.includes(l))
-    const cut=[...(researchBroke||requestsBroke?['companies_unchecked' as const]:[]),...(atBudget?['spend_limit' as const]:[])]
+    const cut=[...(researchBroke||requestsBroke?['companies_unchecked' as const]:[]),...(atBudget?[atBudget.cut]:[])]
     return {...result(out,'end_turn',atBudget?.note??(out.length?'Buyer research and source verification completed':'No supported buyers found'),[...byUrl.keys()]),enriched:out.filter(l=>l.proof_read_by!==null).length,...(cut.length?{cut_short:cut}:{}),...(atBudget?{budget_stop:atBudget.budget_stop}:{})}
 
   } catch (error) {

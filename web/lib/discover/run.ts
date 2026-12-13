@@ -35,7 +35,8 @@ export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: numb
 //     ended that way on its own account. engine_deadline / engine_spend_limit: this app stopped it, out of time or at what it may spend.
 //   companies_unchecked: some companies' research broke and they were skipped (lib/search/hermes-search.ts).
 //   spend_limit: the search reached its own spending limit and ended with the companies it had checked by then (same file).
-export const CUT_SHORT = ['second_pass_no_room', 'second_pass_refused', 'second_pass_max_tokens', 'second_pass_pause_turn', 'second_pass_refusal', 'second_pass_unknown', 'search_cap_short', 'people_pass_no_room', 'people_pass_partial_room', 'people_pass_refused', 'engine_incomplete', 'engine_stopped', 'engine_deadline', 'engine_spend_limit', 'companies_unchecked', 'spend_limit'] as const
+//   account_spend_limit: the same end, reached at the account's day or month spending limit instead of the search's own.
+export const CUT_SHORT = ['second_pass_no_room', 'second_pass_refused', 'second_pass_max_tokens', 'second_pass_pause_turn', 'second_pass_refusal', 'second_pass_unknown', 'search_cap_short', 'people_pass_no_room', 'people_pass_partial_room', 'people_pass_refused', 'engine_incomplete', 'engine_stopped', 'engine_deadline', 'engine_spend_limit', 'companies_unchecked', 'spend_limit', 'account_spend_limit'] as const
 export type CutShort = typeof CUT_SHORT[number]
 export interface DiscoveryDeps {
   apiKey: string

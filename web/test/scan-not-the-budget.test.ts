@@ -1,7 +1,7 @@
-// What is NOT the search's own budget still ends a scan the way it always did, with companies already confirmed or not: the
-// person stopping it, another worker taking the job over, a paid step whose cost is not known, a credential the provider
-// rejects, and the account's own day or month limit. Each happens here while the third company is being researched, with two
-// companies already stored, so a search that kept its leads and finished done would show.
+// What is NOT a spending limit still ends a scan the way it always did, with companies already confirmed or not: the person
+// stopping it, another worker taking the job over, a paid step whose cost is not known, and a credential the provider rejects.
+// Each happens here while the third company is being researched, with two companies already stored, so a search that kept its
+// leads and finished done would show. (The account's day or month limit is a spending limit: test/scan-ends-at-budget.test.ts.)
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costing, gatewayEnv, scanOf, withEnv, world, type ModelCall, type Scan } from './helpers/search-budget-world.ts'
@@ -81,26 +81,4 @@ test('a rejected credential: the provider refuses the request, and the scan fail
   assert.deepEqual([row.status, row.error, row.verified, row.candidates], ['failed', 'provider_rejected', null, null])
   assert.equal(scan.report().stop?.code, 'provider_rejected')
   assert.deepEqual(researched(w.calls), ['Buyer 0 Offices', 'Buyer 1 Offices', 'Buyer 2 Offices'], 'nothing was sent after the refusal')
-})
-
-test('owner_pool_limit: the account\'s day limit refuses the next question, and the scan fails as a stop by that limit', async () => {
-  // The account may spend US$0.20 today. Two companies at five cents each leave no room for the worst case of the third's first question.
-  const real = globalThis.fetch
-  const w = world({ companies: 6, usage: call => call.kind === 'buyer_research_turn' ? costing(0.05) : costing(0.003) })
-  globalThis.fetch = w.fetch
-  try {
-    await withEnv({ ...SETTINGS, DAZL_OWNER_DAY_MAX_USD: '0.2' }, async () => {
-      const scan = await scanOf(w)
-      assert.equal(await runJob(scan.db, scan.job, scan.deps), 'failed')
-      const row = scan.row()
-      assert.deepEqual([row.status, row.error, row.verified, row.candidates], ['failed', 'budget_stopped', null, null])
-      assert.deepEqual(scan.report().stop, { code: 'budget_stopped', spend_refusal_reason: 'owner_pool_limit' })
-      assert.deepEqual(scan.calls().filter(c => c.status === 'refused').map(c => c.reason), ['owner_pool_limit'])
-      assert.deepEqual(researched(w.calls), ['Buyer 0 Offices', 'Buyer 1 Offices'], 'two companies were researched and confirmed before the limit; the third was never asked about')
-      assert.deepEqual(scan.leads().map(l => l.company), ['Buyer 0 Offices', 'Buyer 1 Offices'])
-      const shown = await scan.shown()
-      assert.equal(shown.outcome.label, 'Stopped by the shared account spending limit - not an empty search')
-      assert.equal(shown.outcome.spend_limit, undefined, 'not this search\'s own limit')
-    })
-  } finally { globalThis.fetch = real }
 })

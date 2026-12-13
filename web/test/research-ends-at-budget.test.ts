@@ -28,11 +28,13 @@ test('a proven company whose next turn the budget refuses ends with what was pro
   assert.deepEqual(published.map(l => [l.company, l.proof]), [['Buyer Offices', 'confirmed']])
 })
 
-test('the same for the ledger\'s refusal of this search\'s own cap', async () => {
-  let turns = 0
-  const lead = await researchBuyer(seed, context, { ...base, outOfBudget: budgetRefusal, publish: () => {},
-    ask: async () => { if (++turns === 1) return { action: 'finish', record: proven }; throw new SpendRefused('over_cap') } })
-  assert.equal(lead.contact_research?.reason, 'research_budget_stopped'); assert.equal(lead.proof, 'confirmed')
+test('the same for every other spending limit that can refuse the turn: the scan\'s cap, the request\'s own limit, the account\'s day or month limit', async () => {
+  for (const reason of ['over_cap', 'over_limit', 'owner_pool_limit']) {
+    let turns = 0
+    const lead = await researchBuyer(seed, context, { ...base, outOfBudget: budgetRefusal, publish: () => {},
+      ask: async () => { if (++turns === 1) return { action: 'finish', record: proven }; throw new SpendRefused(reason) } })
+    assert.equal(lead.contact_research?.reason, 'research_budget_stopped', reason); assert.equal(lead.proof, 'confirmed', reason)
+  }
 })
 
 test('a company with nothing proven yet is passed on as it was: the refusal reaches the search, nothing is published', async () => {
@@ -42,8 +44,8 @@ test('a company with nothing proven yet is passed on as it was: the refusal reac
   assert.deepEqual(published, [])
 })
 
-test('a refusal that is not the search\'s budget stops a proven company\'s research exactly as before', async () => {
-  for (const reason of ['owner_pool_limit', 'ownership_lost', 'accounting_uncertain', 'provider_rejected']) {
+test('a refusal that is not a spending limit of the search or the account stops a proven company\'s research exactly as before', async () => {
+  for (const reason of ['ownership_lost', 'accounting_uncertain', 'accounting_unsettled', 'provider_rejected', 'trial_budget_reached']) {
     let turns = 0; const published: CheckedLead[] = []
     await assert.rejects(researchBuyer(seed, context, { ...base, outOfBudget: budgetRefusal, publish: l => { published.push(l) },
       ask: async () => { if (++turns === 1) return { action: 'finish', record: proven }; throw new SpendRefused(reason) } }), (e: unknown) => e instanceof SpendRefused && e.reason === reason, reason)

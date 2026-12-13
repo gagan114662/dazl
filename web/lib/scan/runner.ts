@@ -1465,11 +1465,21 @@ async function runJobUntraced(db: Database.Database, job: Job, deps: RunDeps): P
 // DISCOVER_TRIAL_MIN_USD, and then with a smaller search budget so a run fits that reserve. Below that the scan ends as not available.
 export const DISCOVER_SOURCE_KIND = 'discover'
 const DISCOVER_RESERVE_USD = 1.5   // the worst case reserved before the call; the settled cost is what the run really used
+// A search the account pays for itself (funded_by 'user'), asked of the model question by question (each question holds its own worst
+// case on the ledger; nothing is reserved for the whole run), is set aside US$12.50 and may spend 80% of it: the owner's US$10 a search
+// (DISCOVER_MAX_USD). US$12.50 is the most the per-search ledger allows (lib/scan/spend-cap.ts HARD_CAP_USD). A free-trial search
+// keeps DISCOVER_RESERVE_USD whatever its own reserve is set to, and so does the built-in finder, whose whole run is one reservation.
+const DISCOVER_SELF_PAID_RESERVE_USD = 12.5
 export const DISCOVER_TRIAL_MIN_USD = 0.3   // the least a run can do anything useful with (measured: US$0.08 to US$0.20 at the smallest budget)
 const DISCOVER_SMALL_MIN_USD = 0.75
 const DISCOVER_MAX_USD = 10   // the owner's ceiling for one request (launch brief)
 const DISCOVER_TRIAL_BUDGET = { maxSearches: 10, maxFetches: 8, enrichLeads: 6 } as const   // measured at US$0.34 to US$0.46 a run
 const DISCOVER_TINY_BUDGET = { maxSearches: 5, maxFetches: 4, enrichLeads: 2 } as const     // measured at US$0.08 to US$0.20 a run; fits a US$0.30 trial scan
+// What is set aside for one search of this lane (US$): the most its kind may have, or the room it has when that is less.
+export function searchReserveUsd(job: Pick<Job, 'funded_by'>, room: number, viaEngine: boolean, byQuestion: boolean = hermesSearchEnabled()): number {
+  const most = viaEngine ? ENGINE_RESERVE_USD : byQuestion && job.funded_by === 'user' ? DISCOVER_SELF_PAID_RESERVE_USD : DISCOVER_RESERVE_USD
+  return Math.min(most, Math.floor(room * 100) / 100)
+}
 export function discoverLaneEnabled(job: Pick<Job, 'query' | 'csv_domain' | 'watch_id' | 'funded_by'>, vendor: string | null, env: Record<string, string | undefined> = process.env, trialReserveUsd: number | null = null): boolean {
   if (job.funded_by === 'trial' && !(trialReserveUsd !== null && trialReserveUsd >= DISCOVER_TRIAL_MIN_USD)) return false
   return env.DAZL_DISCOVER_LANE !== '0' && vendor === 'anthropic' && !!job.query && job.query.trim().length >= 3 && !job.csv_domain
@@ -1693,7 +1703,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     viaEngine = engineSearchId !== null || (room >= ENGINE_MIN_ROOM_USD && engineDeadlineAt - at >= ENGINE_POLL_MS)
   } else await stopSavedSearch()
   const small = !viaEngine && room < DISCOVER_RESERVE_USD
-  const reserveUsd = Math.min(viaEngine ? ENGINE_RESERVE_USD : DISCOVER_RESERVE_USD, Math.floor(room * 100) / 100)
+  const reserveUsd = searchReserveUsd(job, room, viaEngine)
   const source = 'search:claude_discover'
   ledger.record(source, 'started')
   assertOwned(db, job)
