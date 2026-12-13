@@ -51,6 +51,8 @@ test('a kept company is published with its contact first, then with the dated it
   assert.equal(r.prompts.length, 3)
   const first = r.prompts[0]
   assert.match(first, /announced, posted, published, advertised or was reported doing/)
+  assert.match(first, /Only finish with an item that bears on what the SELLER offers/)
+  assert.doesNotMatch(first, /when none bears/i, 'an unrelated item is not a reason to contact this buyer about this offer')
   assert.ok(first.includes('"offer":"Office bakery catering"') && first.includes('"company":"Buyer Offices"') && first.includes('"website":"buyer.example"'))
   assert.ok(first.includes(`TODAY: ${day(0)}`) && first.includes('WINDOW_DAYS: 90') && first.includes(`SEARCHES LEFT: ${MAX_REASON_SEARCHES}`) && first.includes(`TURNS LEFT: ${MAX_REASON_TURNS}`))
   assert.ok(first.includes(NEWS) && !first.includes('https://buyer.example/contact'), 'the website\'s publishing pages are offered; its contact pages are not')
