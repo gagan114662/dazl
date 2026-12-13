@@ -16,7 +16,7 @@ real, dated reason, lets the owner review, sends, follows up, and handles replie
 5. A lead marked "proof confirmed" must have a quote that was actually found on the fetched page.
 
 ## User journey (each step is a test)
-1. Sign up with Google, land on a search box. No setup wall.
+1. Sign up with Google, then a short setup like Pancake: enter your website first, dazl drafts your business profile, you confirm or edit it, then search. No search box before setup (decided by Gagan, Dec 13 2026).
 2. Type "what I sell + where" in plain words. dazl shows "We'll look for: <buyer types>" and the user can edit it.
 3. Results: companies that BUY, never competitors. Each shows: company, website, named person + title, verified work email or LinkedIn, the reason with source link and date.
 4. Draft: one click. Mentions the user's business (not dazl), the lead's real reason, the person's name. Signed by the user.

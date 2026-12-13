@@ -65,7 +65,7 @@ try {
     assert.match(await page.locator('main').innerText(), /Autopilot is not available during the beta\./)
     await demo.scrollIntoViewIfNeeded(); await page.waitForTimeout(600)
     // Any business, any country: five very different businesses to pick from; picking one replays the run for it.
-    assert.deepEqual(await page.getByTestId('demo-chips').getByRole('button').allTextContents(), ['Dental · New York', 'B2B SaaS · London', 'Marketing agency · Toronto', 'Commercial real estate · Gurugram', 'Logistics · Dubai'])
+    assert.deepEqual(await page.getByTestId('demo-chips').getByRole('button').allTextContents(), ['Dental · New York', 'B2B SaaS · London', 'Marketing agency · Toronto', 'Commercial cleaning · Austin', 'Logistics · Dubai'])
     await page.getByTestId('demo-chips').getByRole('button', { name: 'Logistics · Dubai' }).click()
     assert.equal(await page.getByTestId('demo-scenario').getAttribute('data-scenario'), 'logistics-dubai')
     assert.equal(await page.getByTestId('demo-chips').getByRole('button', { name: 'Logistics · Dubai' }).getAttribute('aria-pressed'), 'true')
