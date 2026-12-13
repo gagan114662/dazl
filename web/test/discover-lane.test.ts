@@ -12,7 +12,7 @@ import { claimKeyedJob, discoverLaneEnabled, runJob } from '../lib/scan/runner.t
 import { enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { leadHoldReason, timingOptsFor } from '../lib/outreach/lead-hold.ts'
 import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
-import { discoverApprove, discoverContact } from '../lib/discover/card.ts'
+import { discoverApprove, discoverContact, discoverEmailLabel } from '../lib/discover/card.ts'
 
 const lead = (o: Partial<DiscoveredLead>): DiscoveredLead => ({ company: 'Northwind Dental', domain: 'northwind-dental.example', signal: 'Opening a second clinic', signal_date: '2026-10-14', evidence_url: 'https://news.example/northwind', evidence_quote: 'Northwind Dental will open its second clinic', person: 'Dana Ruiz', title: 'Practice Owner', person_source_url: 'https://northwind-dental.example/team', linkedin_url: null, email: null, email_source_url: null, confidence: 'high', why: 'expanding', ...o })
 
@@ -300,7 +300,9 @@ for (const [alreadyNamed, mailbox] of [[false, 'office'], [false, 'dana.ruiz'], 
   assert.deepEqual(contacts.filter(row => row.connector === 'discover' && row.kind === 'person').map(row => row.value), ['Dana Ruiz, ' + title])
   const adoptedEmail = contacts.find(row => row.connector === 'discover' && row.kind === 'email')
   assert.deepEqual(adoptedEmail && [adoptedEmail.label, adoptedEmail.source_url],
-    hasPersonalAddress ? ['published on a public page', origin + '/team'] : undefined)
+    // 3d617b0c: an address read beside the buyer on their own page is stored under the verified-on-source-page label
+    // (discoverEmailLabel), the only label READY accepts since 4fb339bc; the approval check below still has to pass with it
+    hasPersonalAddress ? [discoverEmailLabel(address, 'Dana Ruiz', title), origin + '/team'] : undefined)
   assert.equal(discoverApprove(contactLead, new Date(Date.now())).ok, hasPersonalAddress)
 })
 
