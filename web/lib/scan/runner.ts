@@ -1564,6 +1564,13 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
     // verified. Never as a verified lead; a company the research ruled out, or one not yet researched, is not kept this way.
     const weak=!isShown(lead)
     if (weak && (!lead.contact_research || lead.buyer_excluded || lead.contradicted_conditions?.length || RULED_OUT.has(lead.contact_research.reason))) return
+    // One company, one lead in a search. The same company found again on another page (a second pass after an interrupted
+    // search, or a second source) joins the lead already stored: the copy with a named person stays; a bare stored copy gives
+    // way to a fuller one, and only when nobody has acted on it.
+    const twin=db.prepare("SELECT id, COALESCE(name,'') AS name FROM leads WHERE scan_job_id=? AND lower(company)=lower(?) AND source_url<>? LIMIT 1").get(job.id,lead.company.slice(0,150),lead.evidence_url) as {id:string;name:string}|undefined
+    if (twin) {
+      if (twin.name || !lead.person || !removeBareLead(db,job,twin.id)) return
+    }
     const saved=discoveredLead(lead,now)
     if (!finish(db,job,'done',null,weak?{leads:[],review:[{...saved,review_reason:'source_review_required'}],dropped:{}}:{leads:[saved],review:[],dropped:{}},null,undefined,true)) throw new ScanStopped()
     const row=db.prepare('SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url=?').get(job.id,lead.company.slice(0,150),lead.evidence_url) as {id:string}|undefined
@@ -1595,6 +1602,19 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
 // Takes back a lead that was shown early, before its research, and that the research then ruled out (a competitor, not an end
 // buyer, or a proof that did not hold). Only a lead that is still exactly that early lead is removed: one that carries a
 // person, or that the user confirmed, rejected or wrote to, stays. Same ownership rule as streamDiscoveryLeadProgress.
+// Removes a stored lead of this search that nobody has acted on and that names no one: no person, no contact, not confirmed by
+// a person, not quarantined, no message written to it. True when it was removed.
+function removeBareLead(db: Database.Database, job: Job, id: string): boolean {
+  const row=db.prepare("SELECT id FROM leads WHERE id=? AND scan_job_id=? AND COALESCE(name,'')='' AND human_confirmed_at IS NULL AND quarantined_at IS NULL").get(id,job.id) as {id:string}|undefined
+  if (!row) return false
+  if (db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind IN ('person','email','linkedin','request_reply') LIMIT 1").get(job.user_id,row.id)) return false
+  const tables=new Set((db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as {name:string}[]).map(t=>t.name))
+  if (tables.has('outreach_messages') && db.prepare('SELECT 1 FROM outreach_messages WHERE lead_id=? LIMIT 1').get(row.id)) return false
+  for (const t of ['work_email_lookups','email_candidates','email_patterns','lead_enrichments']) if (tables.has(t)) db.prepare(`DELETE FROM ${t} WHERE tenant_id = ? AND lead_id = ?`).run(job.user_id,row.id)
+  if (tables.has('lead_sources')) db.prepare('DELETE FROM lead_sources WHERE lead_id = ?').run(row.id)
+  db.prepare('DELETE FROM leads WHERE id = ? AND scan_job_id = ?').run(row.id,job.id)
+  return true
+}
 export function withdrawDiscoveryLead(db: Database.Database, job: Job, lead: CheckedLead): void {
   db.transaction(() => {
     const owned = db.prepare("SELECT 1 FROM scan_jobs WHERE id=? AND user_id=? AND status='running' AND attempts=?").get(job.id,job.user_id,job.attempts)

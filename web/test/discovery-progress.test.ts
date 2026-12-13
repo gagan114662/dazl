@@ -120,3 +120,26 @@ test('a finished search never puts a ruled-out company or one with no readable s
  for(const reason of ['competitor_excluded','outside_service_area','buyer_fit_not_established','no_readable_source'])assert.equal(reviewable({...weak,proof:'unseen',contact_research:r(reason)}),false,reason)
  assert.equal(reviewable({...weak,buyer_excluded:'competitor'}),false)
 })
+
+test('a company found again on another page of the same search is one lead: the fuller record stays, the bare one goes',()=>{
+ const fn=(runner as unknown as Record<string,Function>).streamDiscoveryLeadProgress
+ const count=(db:Database.Database)=>db.prepare('SELECT count(*) n FROM leads').pluck().get()
+ // a bare first copy (no person), then the same company with its person on another page: the second replaces the first
+ { const {db,job,lead}=seed()
+   fn(db,job,{...lead,person:null,title:null,email:null,email_source_url:null,person_source_url:null,evidence_url:'https://buyer.example/news/old'})
+   assert.equal(count(db),1)
+   fn(db,job,{...lead,company:'BUYER OFFICES'})
+   assert.equal(count(db),1,'one lead for one company')
+   assert.equal(db.prepare('SELECT name FROM leads').pluck().get(),'Dana Ruiz','the copy with the person is the one kept')
+   db.close() }
+ // a full first copy, then a bare second: the first stays and nothing is added
+ { const {db,job,lead}=seed()
+   fn(db,job,lead)
+   fn(db,job,{...lead,person:null,title:null,email:null,email_source_url:null,person_source_url:null,evidence_url:'https://buyer.example/news/old'})
+   assert.equal(count(db),1);assert.equal(db.prepare('SELECT name FROM leads').pluck().get(),'Dana Ruiz')
+   db.close() }
+ // a different company is untouched
+ { const {db,job,lead}=seed()
+   fn(db,job,lead);fn(db,job,{...lead,company:'Harbour Hall',domain:'harbour.example',evidence_url:'https://harbour.example/about'})
+   assert.equal(count(db),2);db.close() }
+})
