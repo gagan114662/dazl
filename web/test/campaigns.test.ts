@@ -240,8 +240,10 @@ test('a discovery lead with a published address counts as a lead with a contact;
   // With no date and no website its Approve is off, so the card counted "1 with a contact" beside a lead no action was offered for.
   assert.equal(c.contact.withContact, 0, 'an address stored on a lead its proof still holds is not a contact yet')
   assert.equal(c.contact.readyWithContact, 0, 'with no confirmed date it is timing-held, as a lead with a stored contact is: a contact, not a ready one')
-  // dated, and the address is printed on the company's own website: now it is one, and only that lead
-  db.prepare("UPDATE leads SET event_date = '2026-11-10', company_domain = 'co.example' WHERE scan_job_id = 'jd'").run()
+  // dated, graded, with a specific reason, and the address is printed on the company's own website: now it is one, and only that
+  // lead. 4fb339bc (#2197): READY needs the fit grade and a reason of 20+ characters (the date only makes it HOT), so the
+  // proof that held it above is the missing grade and reason as much as the date.
+  db.prepare("UPDATE leads SET event_date = '2026-11-10', company_domain = 'co.example', fit = 4, why = 'Co opened a second office downtown this month.' WHERE scan_job_id = 'jd'").run()
   const ready = listCampaigns(db, 'A').find(x => x.id === 'jd')!
   assert.equal(ready.contact.withContact, 1, 'only the discovery lead with its own published address')
   assert.equal(ready.contact.readyWithContact, 1)

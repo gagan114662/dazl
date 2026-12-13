@@ -20,9 +20,11 @@ test('#1910 Apollo evidence comes only from owned, dated Discovery rows with com
       addEnrichment(db, id === 'foreign' ? 'other' : 'tenant', id, {
         connector, kind, value, label: '', confidence: null, source_url: source, source_date: '2026-11-20', retrieved_at: 1795132800,
       })
+    // 4fb339bc (#2197): a lead with no specific reason (a signal or why of 20+ characters) is held by discoverProofHold, so the
+    // signal states one; the date-proof, review, domain and address cases below are what this test separates.
     for (const id of ['eligible', 'unread', 'undated', 'held', 'unconfirmed', 'published', 'foreign']) {
       db.prepare(`INSERT INTO leads (id,scan_job_id,company,company_domain,source_kind,source_url,signal,
-        event_date,event_date_proof,fit,intent,confidence,review_reason) VALUES (?,?,?,?,'discover',?,'Expansion',?,?,4,4,90,?)`)
+        event_date,event_date_proof,fit,intent,confidence,review_reason) VALUES (?,?,?,?,'discover',?,'Expansion into a second regional office',?,?,4,4,90,?)`)
         .run(id, id === 'foreign' ? otherJob : job, 'Example', host, source, '2026-11-20',
           id === 'undated' ? null : 'page_bound', id === 'held' ? 'quote_unconfirmed' : null)
       add(id, 'person', 'Casey Olsen, Owner')

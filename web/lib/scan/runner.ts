@@ -1933,7 +1933,11 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
           if (!person) addEnrichment(db, job.user_id, id, { ...buyer, connector: 'discover' })
           const addresses = siteRows.filter(row => row.kind === 'email' && row.source_url === buyer.source_url)
           if (addresses.length === 1) {
-            addEnrichment(db, job.user_id, id, { ...addresses[0], connector: 'discover', label: 'published on a public page' })
+            // Read on the buyer's own page beside them: stored under the same verified-on-source-page label the discovery writer
+            // gives such an address (discoverEmailLabel), the only label that makes it a usable work email (4fb339bc).
+            const comma = buyer.value.indexOf(', ')
+            const label = discoverEmailLabel(addresses[0].value, comma < 0 ? buyer.value : buyer.value.slice(0, comma), comma < 0 ? null : buyer.value.slice(comma + 2))
+            addEnrichment(db, job.user_id, id, { ...addresses[0], connector: 'discover', label })
           }
         }
         if (onApolloEvidence) {

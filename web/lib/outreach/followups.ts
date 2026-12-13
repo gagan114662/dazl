@@ -10,7 +10,7 @@ import { confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplac
 import { auditAt, autopilotAvailable, CONSENT_VERSION, DEFAULT_DAILY, getState, pause } from './autopilot.ts'
 import { hasConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, likelyRecipient, LIKELY_NEEDS_CLICK, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, recipientAllowed, testFixtureSend, unsubToken, type Deps, type DomainReviewStatus } from './service.ts'
+import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, recipientAllowed, testFixtureSend, unsubToken, type Deps, type DomainReviewStatus } from './service.ts'
 import { llmFollowupText } from './draft-llm.ts'
 import { getMasterKey } from '../secrets.ts'
 import { displayStopReason } from './lifecycle.ts'
@@ -62,6 +62,7 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
     if (tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND lead_id = ?").get(tenantId,t.lead_id)) continue // sequence enrollment owns this thread; never layer warm automation on it
     const skip = (why: string) => { out.skipped++; auditAt(db, tenantId, 'followup_skipped', why, t.lead_id, undefined, now) }
     // A likely email is only ever sent to by a person's own click: no automatic follow-up, even after a reply.
+    if (likelyRecipientState(db,tenantId,t.lead_id,t.to_email) === 'unreadable') { skip('review_unreadable'); continue }   // a retryable fault: skip this round, no stop
     if (likelyRecipient(db,tenantId,t.lead_id,t.to_email)) { skip(LIKELY_NEEDS_CLICK); continue }
     if (leadHeld(db,tenantId,t.lead_id) || !recipientAllowed(db,tenantId,t.to_email)) { skip(leadHeld(db,tenantId,t.lead_id) ? leadHoldCode(db,tenantId,t.lead_id) : 'personal_email'); continue }
     // A withdrawn lead confirmation stops the thread for good before any warm follow-up

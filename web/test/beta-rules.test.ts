@@ -150,10 +150,10 @@ function discoverDb() {
   return db
 }
 let seq = 0
-function discoverLead(db: Database.Database, jobId: string, rows: (typeof person)[], o: { date?: string | null } = {}) {
+function discoverLead(db: Database.Database, jobId: string, rows: (typeof person)[], o: { date?: string | null; fit?: number | null } = {}) {
   if (!db.prepare('SELECT 1 FROM scan_jobs WHERE id = ?').get(jobId)) db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, query, seller, created_at) VALUES (?, 'T', 'b', 'i', 'l', 'running', 'Dental clinics opening a new location', 'Clinic fit-out contractor', ?)").run(jobId, 1000 + ++seq)
   const id = randomBytes(12).toString('hex')
-  db.prepare("INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, score, evidence_excerpt, event_date, date_status, confidence, fit, intent, why, source_kind, company_domain) VALUES (?, ?, 'Dana Ruiz', 'Northwind Dental', 'Opening a second clinic', 'https://news.example/northwind', 85, 'Northwind Dental will open its second clinic', ?, 'verified', 85, 4, 4, 'expanding', 'discover', 'northwind-dental.example')").run(id, jobId, o.date === undefined ? '2026-10-14' : o.date)
+  db.prepare("INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, score, evidence_excerpt, event_date, date_status, confidence, fit, intent, why, source_kind, company_domain) VALUES (?, ?, 'Dana Ruiz', 'Northwind Dental', 'Opening a second clinic', 'https://news.example/northwind', 85, 'Northwind Dental will open its second clinic', ?, 'verified', 85, ?, 4, 'expanding', 'discover', 'northwind-dental.example')").run(id, jobId, o.date === undefined ? '2026-10-14' : o.date, o.fit === undefined ? 4 : o.fit)
   for (const r of rows) addEnrichment(db, 'T', id, { ...r, confidence: null, source_date: '2026-11-22', retrieved_at: Math.floor(Date.now() / 1000) })
   return id
 }
@@ -208,7 +208,8 @@ test('C: only the person\'s LinkedIn profile is known: Campaigns and Home both n
 
 test('C: LinkedIn is not offered when the proof does not hold or the link is a company page; Approve comes first when both exist', () => {
   const db = discoverDb()
-  discoverLead(db, 'jn', [person, linkedin], { date: null })                                               // undated: the card offers no LinkedIn button
+  // 4fb339bc (#2197): a date is no longer part of the proof READY needs, so the proof that fails here is the fit grade
+  discoverLead(db, 'jn', [person, linkedin], { fit: null })                                                // ungraded: the card offers no LinkedIn button
   discoverLead(db, 'jn', [person, { ...linkedin, value: 'https://www.linkedin.com/company/northwind/' }])  // a company page is not a person
   finish(db, 'jn')
   const n = listCampaigns(db, 'T').find(x => x.id === 'jn')!

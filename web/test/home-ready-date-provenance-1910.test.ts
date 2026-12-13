@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-test('#1910 Home counts the source-dated lead and holds the index-dated lead', () => {
+test('#1910 Home counts both leads ready and makes only the source-dated lead HOT', () => {
   const env = { ...process.env }
   delete env.NODE_TEST_CONTEXT
   const run = spawnSync(process.execPath, [

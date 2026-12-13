@@ -13,6 +13,7 @@ import { GET as readyGET } from '../../app/api/home/ready/route.ts'
 import { homeReady, READY_LEADS_MAX } from '../../lib/outreach/home-ready.ts'
 import { addEnrichment } from '../../lib/connectors/store.ts'
 import { ownSiteBuyerRows } from './own-site-buyer.ts'
+import { PAGE_PROVEN_EMAIL_LABEL } from '../../lib/discover/card.ts'
 const READY_SCANS_MAX = 10   // the old scan bound: the whole window is judged now, so more scans than this must all count
 
 globalThis.fetch = (async () => { throw new Error('Unexpected network call') }) as typeof fetch
@@ -207,7 +208,8 @@ test('#1040 Ready tile: a lead held by a required check is counted under that re
   const r = await homeReady('A', NOW)
   assert.deepEqual([r.ready, r.judged], [1, 2], 'the fixture lead is not judged')
   assert.deepEqual(r.held, [{ reason: 'a required check has not passed', count: 1, job_id: L, scans: 1 }])
-  assert.deepEqual(r.companies.map(c => [c.lead_id, c.ready, c.reason]), [['gated', false, 'a required check has not passed'], ['real', true, '']])
+  // 4fb339bc (#2197): Home lists HOT, then READY, then held companies
+  assert.deepEqual(r.companies.map(c => [c.lead_id, c.ready, c.reason]), [['real', true, ''], ['gated', false, 'a required check has not passed']])
   assert.ok(!r.companies.some(c => c.company === 'Fixture Co'))
 })
 
@@ -232,7 +234,8 @@ test('#1620 one new-engine search: the Leads header, Home\'s play card and Home\
   // The Leads header: GET /api/leads discover_counts (the numbers Campaigns and the checklist also read).
   type Counts = { found: number; ready: number; review: number; research: number; no_contact: number; rejected: number }
   const header = (await (await leadsGET(new NextRequest(`http://test/api/leads?job_id=${J}`))).json() as { discover_counts: Counts }).discover_counts
-  assert.deepEqual(header, { found: 5, ready: 0, ready_email: 0, ready_linkedin: 0, no_contact: 1, review: 2, research: 1, rejected: 1 })
+  // 2f09b552: the counts carry a ready_request channel (a public request answered on its post)
+  assert.deepEqual(header, { found: 5, ready: 0, ready_email: 0, ready_linkedin: 0, ready_request: 0, no_contact: 1, review: 2, research: 1, rejected: 1 })
 
   // Home's play card: the read app/app/journey.tsx makes, split by previewSplit.
   const rows = (await (await leadsGET(new NextRequest(`http://test${playLeadsUrl(J)}`))).json() as { leads: PreviewLead[] }).leads
@@ -260,10 +263,11 @@ test('#1831 Home and header do not count the unconfirmed-timing row in Leads Res
     const domain = `${key}.example`
     lead(key, id, { machine: true, date: recent, domain, source: 'discover', buyer: false })
     for (const [kind, value] of [['person', 'Dana Ruiz, Owner'], ['email', `dana.ruiz@${domain}`]]) {
-      addEnrichment(db, 'A', key, { connector: 'discover', kind, value, label: 'published on a public page', source_url: `https://${domain}/team`, confidence: null, source_date: recent, retrieved_at: NOW })
+      addEnrichment(db, 'A', key, { connector: 'discover', kind, value, label: kind === 'email' ? PAGE_PROVEN_EMAIL_LABEL : 'published on a public page', source_url: `https://${domain}/team`, confidence: null, source_date: recent, retrieved_at: NOW })
     }
   }
-  db.prepare("UPDATE leads SET intent = 4 WHERE id = 'graded'").run()
+  // 4fb339bc (#2197): READY needs the fit grade too and an address verified on its source page (the label above)
+  db.prepare("UPDATE leads SET fit = 4, intent = 4 WHERE id = 'graded'").run()
   done(id)
 
   const res = await leadsGET(new NextRequest(`http://test/api/leads?job_id=${id}`))
@@ -278,7 +282,10 @@ test('#1831 Home and header do not count the unconfirmed-timing row in Leads Res
   db.close()
 })
 
-test('#2012 a LinkedIn-only buyer is held on Home, Leads, the header and the scan count', async t => {
+// 08e04d2b: a named buyer with a confirmed role and their own LinkedIn profile is READY on LinkedIn (SPEC.md step 3: "verified
+// work email or LinkedIn"), so Home, Leads, the header and the scan now all count it; a refused address with no profile is still
+// no contact. 4fb339bc: READY needs the fit grade and an address verified on its source page (PAGE_PROVEN_EMAIL_LABEL).
+test('#2012 a LinkedIn-only buyer counts ready on LinkedIn the same on Home, Leads, the header and the scan count', async t => {
   const { db, job, lead, done } = seed()
   t.after(() => db.close())
   const id = 'e'.repeat(24)
@@ -286,13 +293,13 @@ test('#2012 a LinkedIn-only buyer is held on Home, Leads, the header and the sca
   for (const key of ['profile-only', 'refused-email', 'verified-email']) {
     const domain = `${key}.example`
     lead(key, id, { machine: true, date: recent, domain, source: 'discover', buyer: false })
-    db.prepare('UPDATE leads SET intent = 4 WHERE id = ?').run(key)
+    db.prepare('UPDATE leads SET fit = 4, intent = 4 WHERE id = ?').run(key)
     const rows = [
       ['person', key === 'profile-only' ? 'Dana Ruiz, Owner' : 'Rosa Chen, Operations Director'],
       key === 'profile-only' ? ['linkedin', 'https://www.linkedin.com/in/dana-ruiz/'] : ['email', `rosa.chen@${domain}`],
     ]
     for (const [kind, value] of rows) {
-      addEnrichment(db, 'A', key, { connector: 'discover', kind, value, label: 'published on a public page', source_url: `https://${domain}/team`, confidence: null, source_date: recent, retrieved_at: NOW })
+      addEnrichment(db, 'A', key, { connector: 'discover', kind, value, label: kind === 'email' ? PAGE_PROVEN_EMAIL_LABEL : 'published on a public page', source_url: `https://${domain}/team`, confidence: null, source_date: recent, retrieved_at: NOW })
     }
     if (key !== 'profile-only') {
       const verdict = key === 'verified-email' ? 'accepted' : 'rejected'
@@ -318,11 +325,11 @@ test('#2012 a LinkedIn-only buyer is held on Home, Leads, the header and the sca
     leads: Object.fromEntries(payload.leads.map(row => [row.id, row.discover_state])),
     reason: heldReason(payload.leads.find(row => row.id === 'profile-only')!),
   }, {
-    home: 1,
-    header: 1,
-    scan: 1,
-    leads: { 'profile-only': 'no_contact', 'refused-email': 'no_contact', 'verified-email': 'ready_email' },
-    reason: 'no contact found yet',
+    home: 2,
+    header: 2,
+    scan: 2,
+    leads: { 'profile-only': 'ready_linkedin', 'refused-email': 'no_contact', 'verified-email': 'ready_email' },
+    reason: null,
   })
 
   suppress.run('A', verifiedAddress)
@@ -336,7 +343,7 @@ test('#2012 a LinkedIn-only buyer is held on Home, Leads, the header and the sca
     header: suppressed.discover_counts.ready,
     scan: (await discoverJobCounts(sqliteDb(db), 'A', id))?.ready,
     lead: suppressed.leads.find(row => row.id === 'verified-email')?.discover_state,
-  }, { home: 0, header: 0, scan: 0, lead: 'no_contact' })
+  }, { home: 1, header: 1, scan: 1, lead: 'no_contact' }, 'the suppressed address leaves only the LinkedIn-ready buyer')
 })
 
 test('#2012 Home and the company-first Leads route count the same email-ready leads', async t => {
@@ -348,11 +355,12 @@ test('#2012 Home and the company-first Leads route count the same email-ready le
   for (const key of ['missing-email', 'confirmed-email']) {
     const domain = `${key}.example`
     lead(key, id, { machine: true, date: recent, domain, source: 'discover', buyer: false })
-    db.prepare('UPDATE leads SET intent = 4 WHERE id = ?').run(key)
+    // 4fb339bc (#2197): READY needs the fit grade and an address verified on its source page
+    db.prepare('UPDATE leads SET fit = 4, intent = 4 WHERE id = ?').run(key)
     const proof = { connector: 'discover', label: 'published on a public page',
       source_url: `https://${domain}/team`, confidence: null, source_date: recent, retrieved_at: NOW }
     addEnrichment(db, 'A', key, { ...proof, kind: 'person', value: 'Lee Rivera, Owner' })
-    if (key === 'confirmed-email') addEnrichment(db, 'A', key, { ...proof, kind: 'email', value: `lee.rivera@${domain}` })
+    if (key === 'confirmed-email') addEnrichment(db, 'A', key, { ...proof, label: PAGE_PROVEN_EMAIL_LABEL, kind: 'email', value: `lee.rivera@${domain}` })
   }
   db.prepare("UPDATE scan_jobs SET status = 'done', enrich_finished_at = ?, run_budget = ? WHERE id = ?")
     .run(NOW - DAY, markCompanyFirstBudget(null), id)

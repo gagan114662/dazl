@@ -12,7 +12,7 @@ import { confirmedSendResult, getAccessTokenBound, gmailSend, GmailSendError, is
 import { auditAt, getState, pause } from './autopilot.ts'
 import { grantConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, likelyRecipient, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, recipientAllowed, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
+import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, recipientAllowed, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
 import { getMasterKey } from '../secrets.ts'
 import { readKey } from '../llm/key-store.ts'
 import { providers } from '../llm/provider.ts'
@@ -439,6 +439,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
   for (const r of toStart) {
     if (db.prepare("SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND lead_id = ? AND classification NOT IN ('auto','soft_bounce','bounce','bounce_review','bounce_unmatched')").get(tenantId,r.lead_id)) { stopSequenceForThread(db,tenantId,r.lead_id,'replied','existing_reply',now); continue }
     if (contactPurposeRestricted(db,tenantId,r.lead_id,r.to_email)) { out.skipped++; continue }
+    if (likelyRecipientState(db,tenantId,r.lead_id,r.to_email) === 'unreadable') { out.skipped++; continue }   // a retryable fault: no stop, retried next tick
     if (likelyRecipient(db,tenantId,r.lead_id,r.to_email)) { stopSequenceForThread(db,tenantId,r.lead_id,'stopped',LIKELY_NEEDS_CLICK,now); out.skipped++; continue }
     if (!testFixtureSend(db,tenantId,{to_email:r.to_email,test:r.msg_test}) && currentnessHeld(db,tenantId,r.lead_id)) { out.skipped++; continue }
     if (!testFixtureSend(db,tenantId,{ to_email: r.to_email, test: r.msg_test }) && !leadEvidenceEligible(db,tenantId,r.lead_id)) { stopSequenceForThread(db,tenantId,r.lead_id,'stopped','evidence_withdrawn',now); out.skipped++; continue }
@@ -468,6 +469,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
         out.skipped++; continue
       }
     }
+    if (likelyRecipientState(db,tenantId,s.lead_id,s.to_email) === 'unreadable') { out.skipped++; continue }   // a retryable fault: no stop, retried next tick
     if (likelyRecipient(db,tenantId,s.lead_id,s.to_email)) { stopSequenceForThread(db,tenantId,s.lead_id,'stopped',LIKELY_NEEDS_CLICK,now); out.skipped++; continue }
     if (leadHeld(db,tenantId,s.lead_id) || !recipientAllowed(db,tenantId,s.to_email)) { stopSequenceForThread(db,tenantId,s.lead_id,'stopped',leadHeld(db,tenantId,s.lead_id) ? leadHoldCode(db,tenantId,s.lead_id) : 'personal_email',now); out.skipped++; continue }
     // Evidence re-checked at execution: a withdrawn confirmation stops the sequence

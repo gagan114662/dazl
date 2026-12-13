@@ -11,7 +11,7 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { addEnrichment } from '../lib/connectors/store.ts'
 import { leadPerson } from '../lib/people/lead-person.ts'
 import { leadCardSummary } from '../lib/scan/lead-card.ts'
-import { signalStale } from '../lib/discover/card.ts'
+import { discoverHeat, signalStale } from '../lib/discover/card.ts'
 import { contactSearchNote } from '../lib/outreach/published-email.ts'
 import { createDraft, discoverRecipientRefusal, OutreachError } from '../lib/outreach/service.ts'
 import { setErrorSinks, type ErrorRecord } from '../lib/ops/errors.ts'
@@ -37,9 +37,11 @@ test('the card shows the person and the email, and Approve is on when a public p
   assert.deepEqual(noEmail.approve, { ok: false, reason: 'No email address is published for this lead. Reach them through their LinkedIn profile.' })
   assert.equal(leadCardSummary(lead([person, email], { review_reason: 'source_review_required' }) as never).approve.ok, false, 'an unconfirmed proof page is reviewed first')
   assert.equal(leadCardSummary(lead([person, email], { quarantined_at: 1 }) as never).approve.ok, false)
-  // the safety rules stay: an undated signal, an address off the company's site, a support inbox, a failed required check
+  // the safety rules stay: an address off the company's site, a support inbox, a failed required check
   const why = (e: unknown[], o: Record<string, unknown> = {}) => { const a = leadCardSummary(lead(e, o) as never).approve; return a.ok ? 'ok' : a.reason }
-  assert.match(why([person, email], { event_date: null }), /no date/)
+  // 4fb339bc (#2197): a date is not required for READY; a verified current date only makes a READY lead HOT
+  assert.equal(why([person, email], { event_date: null }), 'ok', 'an undated signal no longer holds Approve (4fb339bc)')
+  assert.equal(discoverHeat(lead([person, email], { event_date: null }) as never), 'READY', 'undated: READY, never HOT')
   assert.match(why([person, { ...email, value: 'dana@other-company.example', source_url: 'https://directory.example/northwind' }]), /only on another site/)
   // owner decision 2026-11-23 (replaces the review-of-#1574 rule): the person's own address at the company's own domain counts wherever it was found
   assert.equal(why([person, { ...email, source_url: 'https://directory.example/northwind' }]), 'ok')
@@ -56,7 +58,10 @@ test('the card shows the person and the email, and Approve is on when a public p
   assert.match(why([person, email], { recipient_refused: 'suppressed' }), /do-not-contact/)
   // review of #1578: a recipient check that could not be read is its own reason, never the do-not-contact wording and never approvable
   assert.match(why([person, email], { recipient_refused: 'unreadable' }), /could not check this address just now/)
-  assert.match(why([person, email], { event_date: '2022-05-11' }), /more than a year old/)
+  // 4fb339bc: a signal more than a year old no longer holds Approve either; it only keeps the lead from being HOT
+  assert.equal(why([person, email], { event_date: '2022-05-11' }), 'ok', 'a stale signal no longer holds Approve (4fb339bc)')
+  assert.equal(discoverHeat(lead([person, email], { event_date: '2022-05-11', event_date_proof: 'page_bound' }) as never), 'READY', 'stale: READY, never HOT')
+  assert.equal(discoverHeat(lead([person, email], { event_date: new Date().toISOString().slice(0, 10), event_date_proof: 'page_bound' }) as never), 'HOT', 'a verified current date: HOT')
   assert.equal(why([person, email], { event_date: new Date(Date.now() - 300 * 86_400_000).toISOString().slice(0, 10) }), 'ok', 'a signal within the last year')
   // the cutoff is whole calendar days: at midday, a signal dated exactly 365 days ago is not stale and one dated 366 days ago is
   const noon = new Date('2026-11-23T12:00:00Z')
@@ -92,9 +97,11 @@ test('Approve creates a draft for the published address; autopilot and calibrati
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'j2'").run()
   const drafts = (lid: string) => (db.prepare("SELECT COUNT(*) AS n FROM outreach_messages WHERE tenant_id = 'T' AND lead_id = ?").get(lid) as { n: number }).n
   const [stale, freeMail, undated, offSite, privacy, directoryOnly, ownSite] = cases.map(c => { addEnrichment(db, 'T', c.lid, { ...email, value: c.to, source_url: c.src, confidence: null, source_date: '2026-11-22', retrieved_at: now }); return code(() => createDraft(db, 'T', c.lid, 'Fit-out Co', { manual: true })) })
-  assert.deepEqual([undated, offSite, privacy], ['lead_currentness_unconfirmed', 'domain_unconfirmed', 'not_sales_contact'])
-  // Quest on 4aa5d0d4: a 2022 signal and a free-webmail address printed on the company's own site are refused, no draft; and the card's flag says the same
-  assert.deepEqual([stale, freeMail, drafts(cases[0].lid), drafts(cases[1].lid)], ['lead_currentness_unconfirmed', 'personal_email', 0, 0])
+  // 4fb339bc (#2197): the server's draft check no longer requires a current date ("READY no longer requires a date"), so an
+  // undated or a 2022 signal is drafted like any other READY lead; the address and domain checks are unchanged.
+  assert.deepEqual([undated, offSite, privacy], ['created', 'domain_unconfirmed', 'not_sales_contact'])
+  // Quest on 4aa5d0d4: a free-webmail address printed on the company's own site is refused, no draft; and the card's flag says the same
+  assert.deepEqual([stale, freeMail, drafts(cases[0].lid), drafts(cases[1].lid)], ['created', 'personal_email', 1, 0])
   assert.equal(discoverRecipientRefusal(db, 'T', cases[1].lid), 'personal_email')
   assert.equal(discoverRecipientRefusal(db, 'T', id), null)
   assert.equal(discoverRecipientRefusal(db, 'OTHER', cases[1].lid), null, 'another workspace reads nothing of this lead')
@@ -201,7 +208,7 @@ test('#1250: an address that does not carry the named person\'s name is not thei
 })
 
 // A proof-backed profile remains a manual contact option when there is no published email.
-test('a lead with a named person and their LinkedIn profile can be reached manually on LinkedIn while outside Ready', async () => {
+test('a lead with a named person and their LinkedIn profile can be reached manually on LinkedIn, never by an email draft', async () => {
   const { discoverLinkedIn } = await import('../lib/discover/card.ts')
   const { previewSplit } = await import('../lib/journey.ts')
   const c = leadCardSummary(lead([person, linkedin]) as never)
@@ -210,7 +217,8 @@ test('a lead with a named person and their LinkedIn profile can be reached manua
   // every proof rule still applies, and it must be a person's profile
   const li = (e: unknown[], o: Record<string, unknown> = {}) => discoverLinkedIn(lead(e, o) as never)
   assert.equal(li([person, linkedin], { review_reason: 'source_review_required' }), null, 'an unconfirmed proof page is reviewed first')
-  assert.equal(li([person, linkedin], { event_date: null }), null, 'an undated signal is not ready')
+  // 4fb339bc (#2197): a date is not required for READY, so an undated signal no longer withholds the profile
+  assert.deepEqual(li([person, linkedin], { event_date: null }), { name: 'Dana Ruiz', profile: 'https://www.linkedin.com/in/dana-ruiz/' }, 'an undated signal is no longer a hold (4fb339bc)')
   assert.equal(li([person, linkedin], { quarantined_at: 1 }), null)
   assert.equal(li([person, linkedin], { gate_held: true }), null)
   assert.equal(li([person, { ...linkedin, value: 'https://www.linkedin.com/company/northwind-dental/' }]), null, 'a company page is not the person\'s profile')
@@ -218,11 +226,12 @@ test('a lead with a named person and their LinkedIn profile can be reached manua
   assert.equal(li([person]), null)
   // with the person's own address too, email stays the route and the card does not offer both as the first step
   assert.equal(leadCardSummary(lead([person, linkedin, email]) as never).approve.ok, true)
-  // Home still requires an email for Ready.
+  // 08e04d2b: Home counts a confirmed-role buyer's own LinkedIn profile as a ready contact (lib/journey.ts previewSplit: "ready by
+  // email or on LinkedIn"); a name alone is still no contact.
   const split = previewSplit([lead([person, linkedin]) as never, lead([person]) as never])
-  // #1238: a lead with a name alone has no action, so Home no longer lists it among the ready leads at all (it was listed, marked "no contact")
-  assert.deepEqual(split.opportunities.map(o => o.contactReady), [], 'a profile does not count as a Ready email contact')
-  assert.equal(split.noContact.length, 2, 'both leads are missing email')
+  // #1238: a lead with a name alone has no action, so Home does not list it among the ready leads at all
+  assert.deepEqual(split.opportunities.map(o => o.contactReady), [true], 'the profile is a ready LinkedIn contact (08e04d2b)')
+  assert.equal(split.noContact.length, 1, 'the lead with a name alone has no contact')
 })
 
 // #1250 rule 1 (and #1183): the contact gate needs a NAMED person. A job title stored as the name ("Managing Partner") or a bare first
@@ -243,12 +252,13 @@ test('#1250: a job title stored as a name, or a bare first name, is not a named 
   }
   // the lead's own name column is held to the same rule when no person row is stored
   assert.equal(discoverState(lead([linkedin, partnerMail], { name: 'Managing Partner' }) as never), 'no_contact')
-  // real people keep their route: a role-like surname, an accented name, a name written without spaces
-  assert.equal(discoverState(lead([{ ...person, value: 'Joy Manager, Owner' }, linkedin], { name: 'Joy Manager' }) as never), 'no_contact')
+  // real people keep their route: a role-like surname, an accented name, a name written without spaces. 08e04d2b: a named buyer
+  // with a confirmed role and their own LinkedIn profile is READY on LinkedIn (it was no_contact when only email counted)
+  assert.equal(discoverState(lead([{ ...person, value: 'Joy Manager, Owner' }, linkedin], { name: 'Joy Manager' }) as never), 'ready_linkedin')
   assert.ok(discoverContact(lead([{ ...person, value: 'Joy Manager, Owner' }, linkedin], { name: 'Joy Manager' }) as never)?.person?.linkedin)
-  assert.equal(discoverState(lead([{ ...person, value: 'Zoë D\'Mello-Núñez, Owner' }, linkedin], { name: 'Zoë D\'Mello-Núñez' }) as never), 'no_contact')
+  assert.equal(discoverState(lead([{ ...person, value: 'Zoë D\'Mello-Núñez, Owner' }, linkedin], { name: 'Zoë D\'Mello-Núñez' }) as never), 'ready_linkedin')
   assert.ok(discoverContact(lead([{ ...person, value: 'Zoë D\'Mello-Núñez, Owner' }, linkedin], { name: 'Zoë D\'Mello-Núñez' }) as never)?.person?.linkedin)
-  assert.equal(discoverState(lead([{ ...person, value: '山田太郎, Owner' }, linkedin], { name: '山田太郎' }) as never), 'no_contact')
+  assert.equal(discoverState(lead([{ ...person, value: '山田太郎, Owner' }, linkedin], { name: '山田太郎' }) as never), 'ready_linkedin')
   assert.ok(discoverContact(lead([{ ...person, value: '山田太郎, Owner' }, linkedin], { name: '山田太郎' }) as never)?.person?.linkedin)
   assert.equal(discoverState(lead([person, linkedin, email]) as never), 'ready_email')
   // and the server refuses the draft whatever the page shows

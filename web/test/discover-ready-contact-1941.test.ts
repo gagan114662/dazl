@@ -7,11 +7,14 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { discoverExportFields } from '../lib/discover/export.ts'
 import { discoverJobCounts } from '../lib/discover/state-db.ts'
 import { createDraft } from '../lib/outreach/service.ts'
-import { discoverApprove, discoverContact, discoverState } from '../lib/discover/card.ts'
+import { discoverApprove, discoverContact, discoverState, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
 
+// 4fb339bc (#2197): only an address verified on its source page (PAGE_PROVEN_EMAIL_LABEL) is a usable work email, and READY
+// needs a fit grade and a specific reason; the stored lead below already carries fit 4 and its signal.
 function published(address: string, source: string) {
-  return { kind: 'email', connector: 'discover', value: address, source_url: source, label: 'published on a public page' }
+  return { kind: 'email', connector: 'discover', value: address, source_url: source, label: PAGE_PROVEN_EMAIL_LABEL }
 }
+const graded = { fit: 4, why: 'Orchard is hiring a coordinator to run its client scheduling.' }
 
 test('a dated hiring lead selects the valid named work mailbox after an ineligible address', () => {
   const address = 'maya.chen@orchard.example'
@@ -20,6 +23,7 @@ test('a dated hiring lead selects the valid named work mailbox after an ineligib
     source_kind: 'discover',
     event_date: new Date().toISOString().slice(0, 10),
     event_date_proof: 'page_bound' as const,
+    ...graded,
     company_domain: 'orchard.example',
     name: 'Maya Chen',
     enrichments: [
@@ -37,6 +41,7 @@ test('a dated hiring lead with only a directory mailbox remains held', () => {
     source_kind: 'discover',
     event_date: new Date().toISOString().slice(0, 10),
     event_date_proof: 'page_bound' as const,
+    ...graded,
     company_domain: 'harbor.example',
     name: 'Ari Flores',
     enrichments: [published('ari.flores@elsewhere.example', 'https://directory.example/harbor')],
