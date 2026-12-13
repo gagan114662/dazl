@@ -76,7 +76,7 @@ export default function LandingDemo() {
         </div>
       </div>
       <div className={`lp-card mt-3 p-4 flex items-center justify-between gap-3 lp-fade ${t >= PLAY_AT ? 'lp-in' : ''}`} data-testid="demo-play">
-        <div className="min-w-0"><div className="font-semibold">{S.play}</div><div className="text-sm text-[var(--ink-2)]">{S.where}</div></div>
+        <div className="min-w-0"><div className="font-semibold">{S.play}</div>{S.where ? <div className="text-sm text-[var(--ink-2)]">{S.where}</div> : null}</div>
         <span className="live-dot shrink-0">Saved as a Play</span>
       </div>
     </div>
