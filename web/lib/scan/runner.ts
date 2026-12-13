@@ -1722,8 +1722,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const market = resolveSearchMarket(job.query!, profile, await readAccountMarket(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id))
   // A reservation that is refused ends this attempt before the engine branch: a search an earlier attempt saved is stopped first.
   const reserve = async () => (spendGuards.length ? await reserveNativeSearch(spendGuards, reserveUsd, () => assertOwned(db, job)) : await reserveScanSpend('llm.anthropic.web_search', () => reserveUsd))
-  // Hermes completions reserve individually at their bounded transport; no native web-search call is made.
-  const hold = hermesSearchEnabled() ? null : await reserve().catch(async (e: unknown) => { if (viaEngine) await stopSavedSearch(); throw e })
+  // Hermes completions reserve individually at their bounded transport, so a Hermes run takes no hold here. The lead engine is a
+  // paid web search with no per-call gate of its own: whenever it is asked, the hold is taken first, Hermes or not.
+  const hold = hermesSearchEnabled() && !viaEngine ? null : await reserve().catch(async (e: unknown) => { if (viaEngine) await stopSavedSearch(); throw e })
   let run: DiscoveryRun
   // Why this attempt no longer holds the scan, when the engine's polling found that out (see `owned` below).
   let lost: unknown = null
