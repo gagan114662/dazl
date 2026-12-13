@@ -65,7 +65,9 @@
 }
 
 /* LISTS, NOT CARDS: one 34px line per lead, truncated, a hairline between rows, no buttons on a row. */
-.app-ui.app-shell .lead-rows { border-collapse: collapse; table-layout: auto; }
+/* Fixed layout: the columns keep the widths the table gives them and long cells shorten with an ellipsis. With an automatic
+   layout a long signal made the table several screens wide and pushed email and status out of sight. */
+.app-ui.app-shell .lead-rows { border-collapse: collapse; table-layout: fixed; width: 100%; }
 .app-ui.app-shell .lead-rows th { height: 32px; white-space: nowrap; font-size: 12px; line-height: 16px; }
 .app-ui.app-shell .lead-rows tbody tr { height: 34px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .app-ui.app-shell .lead-rows tbody tr:hover { background: #f7f7f7; }

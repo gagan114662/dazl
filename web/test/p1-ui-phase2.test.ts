@@ -21,6 +21,8 @@ test('small screens keep the one-line list: the wide columns are hidden, not swa
  const table=read('../app/app/leads/leads-table.tsx')
  assert.equal((table.match(/max-sm:hidden/g)??[]).length,12,'signal, fit, email and status: column, header and cell')
  assert.match(table,/table-fixed/,'fixed columns, so the status is never pushed off the edge')
+ assert.match(read('../app/app-linear.css'),/\.lead-rows \{[^}]*table-layout: fixed; width: 100%;/,'the stylesheet must not undo it with an automatic layout')
+ assert.doesNotMatch(read('../app/app-linear.css'),/\.lead-rows[^{]*\{[^}]*table-layout: auto/)
  assert.doesNotMatch(read('../app/app/leads/leads-client.tsx'),/matchMedia\('\(max-width: 639px\)'\)/)
 })
 
