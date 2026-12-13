@@ -77,7 +77,8 @@ const RESEARCH_BROKE_STOP=5
 const LIMIT_REFUSALS=new Set(['scan_spend_cap','over_cap','over_limit',OWNER_POOL_LIMIT_REASON])
 export const budgetRefusal=(error:unknown):error is SpendRefused=>error instanceof SpendRefused&&LIMIT_REFUSALS.has(error.reason)
 // Which limit it was, in the words a person reads, and as the reason a result is partial (lib/discover/run.ts CUT_SHORT).
-const limitName=(reason:string):string=>reason===OWNER_POOL_LIMIT_REASON?"the account's day or month spending limit":'its spending limit'
+// The account's limit has one reason for both of its windows (lib/scan/spend-cap.ts reserveScanSpend), so the words name both.
+const limitName=(reason:string):string=>reason===OWNER_POOL_LIMIT_REASON?"the account's daily or monthly AI limit":'its spending limit'
 const limitCut=(reason:string)=>reason===OWNER_POOL_LIMIT_REASON?'account_spend_limit' as const:'spend_limit' as const
 /** What a search that ended at its spending limit says, in plain words. */
 export const stoppedAtBudgetNote=(checked:number,unchecked:number,reason='scan_spend_cap',pagesUnread=0):string=>`The search stopped at ${limitName(reason)} after checking ${checked} ${checked===1?'company':'companies'}.${unchecked?` ${unchecked} more it had found ${unchecked===1?'was':'were'} not checked.`:''}${pagesUnread?` ${pagesUnread} ${pagesUnread===1?'page':'pages'} it had found ${pagesUnread===1?'was':'were'} not read.`:''}`

@@ -71,31 +71,52 @@ test('a scan whose search reaches its budget before any company is confirmed end
   } finally { globalThis.fetch = real }
 })
 
-test('the account\'s day limit refusing the next question ends the scan the same way: done, with its leads, and that limit named', async () => {
-  // The account may spend US$0.20 today. Two companies at five cents each leave no room for the worst case of the third's first question.
-  const real = globalThis.fetch
-  const w = world({ companies: 6, usage: call => call.kind === 'buyer_research_turn' ? costing(0.05) : costing(0.003) })
-  globalThis.fetch = w.fetch
-  try {
-    await withEnv({ ...SETTINGS, DAZL_OWNER_DAY_MAX_USD: '0.2' }, async () => {
-      const scan = await scanOf(w)
-      assert.equal(await runJob(scan.db, scan.job, scan.deps), 'done')
-      const row = scan.row()
-      assert.deepEqual([row.status, row.error, row.verified, row.needs_review], ['done', null, 2, 0])
-      assert.deepEqual(scan.leads().map(l => l.company), ['Buyer 0 Offices', 'Buyer 1 Offices'])
-      assert.deepEqual(scan.report().stop, { code: 'budget_stopped', spend_refusal_reason: 'owner_pool_limit' }, 'the report names the account\'s limit, not the search\'s')
-      assert.equal(scan.report().discover?.note, 'The search stopped at the account\'s day or month spending limit after checking 2 companies. 4 more it had found were not checked.')
-      assert.deepEqual(scan.report().discover?.cut_short, ['account_spend_limit'])
-      assert.deepEqual(scan.calls().filter(c => c.status === 'refused').map(c => c.reason), ['owner_pool_limit'], 'one question was refused, and nothing was asked after it')
-      assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_research_turn').map(c => c.company), ['Buyer 0 Offices', 'Buyer 1 Offices'])
-      assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_same_places'), [])
-      const shown = await scan.shown()
-      assert.equal(shown.outcome.kind, 'leads')
-      assert.match(shown.outcome.partial ?? '', /the account reached its day or month spending limit/)
-      assert.deepEqual(doneNotice(shown), { kind: 'partial', label: 'This result is partial', detail: shown.outcome.partial })
-    })
-  } finally { globalThis.fetch = real }
-})
+// The account's own windows (lib/llm/spend-pool.ts: a day and a month, DAZL_OWNER_DAY_MAX_USD and DAZL_OWNER_MONTH_MAX_USD) count every
+// question's worst case. One of them refusing a question in the middle of a search ends it as its budget does, and the note says so.
+for (const [window, limits] of [['day', { DAZL_OWNER_DAY_MAX_USD: '0.2', DAZL_OWNER_MONTH_MAX_USD: '50' }], ['month', { DAZL_OWNER_DAY_MAX_USD: '50', DAZL_OWNER_MONTH_MAX_USD: '0.2' }]] as const) {
+  test(`the account's ${window} window refusing the next question ends the scan the same way: done, with its leads, and that limit named`, async () => {
+    // The account may spend US$0.20 in that window. Two companies at five cents each leave no room for the worst case of the third's first question.
+    const real = globalThis.fetch
+    const w = world({ companies: 6, usage: call => call.kind === 'buyer_research_turn' ? costing(0.05) : costing(0.003) })
+    globalThis.fetch = w.fetch
+    try {
+      await withEnv({ ...SETTINGS, ...limits }, async () => {
+        const scan = await scanOf(w)
+        assert.equal(await runJob(scan.db, scan.job, scan.deps), 'done')
+        const row = scan.row()
+        assert.deepEqual([row.status, row.error, row.verified, row.needs_review], ['done', null, 2, 0])
+        assert.deepEqual(scan.leads().map(l => l.company), ['Buyer 0 Offices', 'Buyer 1 Offices'])
+        assert.deepEqual(scan.report().stop, { code: 'budget_stopped', spend_refusal_reason: 'owner_pool_limit' }, 'the report names the account\'s limit, not the search\'s')
+        assert.equal(scan.report().discover?.note, 'The search stopped at the account\'s daily or monthly AI limit after checking 2 companies. 4 more it had found were not checked.')
+        assert.deepEqual(scan.report().discover?.cut_short, ['account_spend_limit'])
+        assert.deepEqual(scan.calls().filter(c => c.status === 'refused').map(c => c.reason), ['owner_pool_limit'], 'one question was refused, and nothing was asked after it')
+        assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_research_turn').map(c => c.company), ['Buyer 0 Offices', 'Buyer 1 Offices'])
+        assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_same_places'), [])
+        const shown = await scan.shown()
+        assert.equal(shown.outcome.kind, 'leads')
+        assert.match(shown.outcome.partial ?? '', /the account reached its daily or monthly AI limit/)
+        assert.deepEqual(doneNotice(shown), { kind: 'partial', label: 'This result is partial', detail: shown.outcome.partial })
+      })
+    } finally { globalThis.fetch = real }
+  })
+  test(`the account's ${window} window refusing the first question, with nothing confirmed, fails the scan as the limit stop it was`, async () => {
+    const real = globalThis.fetch
+    const w = world({ companies: 6 })
+    globalThis.fetch = w.fetch
+    try {
+      // one cent in that window is less than the worst case of any question
+      await withEnv({ ...SETTINGS, ...limits, [window === 'day' ? 'DAZL_OWNER_DAY_MAX_USD' : 'DAZL_OWNER_MONTH_MAX_USD']: '0.01' }, async () => {
+        const scan = await scanOf(w)
+        assert.equal(await runJob(scan.db, scan.job, scan.deps), 'failed')
+        const row = scan.row()
+        assert.deepEqual([row.status, row.error], ['failed', 'budget_stopped'])
+        assert.deepEqual(scan.report().stop, { code: 'budget_stopped', spend_refusal_reason: 'owner_pool_limit' })
+        assert.deepEqual(scan.leads(), [])
+        assert.equal((await scan.shown()).outcome.label, 'Stopped by the shared account spending limit - not an empty search')
+      })
+    } finally { globalThis.fetch = real }
+  })
+}
 
 test('several questions in flight at once: the ledger refusing one at the edge of its cap ends the scan done with its leads, never failed', async () => {
   // Six companies are researched at once, and each question holds its worst case (about eleven cents) on the ledger while it is out. So the
