@@ -289,9 +289,7 @@ function stateWith(lead: DiscoverStateLead): DiscoverState {
   // read on is part of the question (the draft check in lib/outreach/service.ts asks it the same way).
   const printedOn = discoverContact(l)?.email?.source ?? null
   if (!address || !(l.enrichments ?? []).some(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row))) return (discoverContact(l)?.person?.title||roleNotConfirmed(l.enrichments))&&discoverLinkedIn(l)?'ready_linkedin':'no_contact'
-  // The do-not-contact list, as each reader sees it: the stored-row counters read it as `suppressed` on the row, the page's
-  // leads carry the server's verdict as recipient_refused 'suppressed'. Either one refuses the address, so both readers agree.
-  const storedEmailRefused = l.recipient_refused === 'suppressed' || (l.enrichments ?? []).some(row => row.kind === 'email' && row.value?.trim().toLowerCase() === address && row.suppressed === 1)
+  const storedEmailRefused = (l.enrichments ?? []).some(row => row.kind === 'email' && row.value?.trim().toLowerCase() === address && row.suppressed === 1)
   const mailboxRefused = discoveryMailboxRefused(l, address)
   if (discoverApprove(l).ok && !storedEmailRefused && !mailboxRefused && emailOnCompanySite(address, printedOn, l.company_domain)) return 'ready_email'
   // #1926: the person's own address is published but cannot be used — on the do-not-contact list, undeliverable,

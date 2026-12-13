@@ -125,8 +125,12 @@ test('shape 3: an own address that cannot be used (do-not-contact) with the pers
   assert.equal(counts?.ready_linkedin, 1, 'the summary counts it ready on LinkedIn, like the card')
   assert.equal(counts?.ready, 1)
   assert.equal(discoverCountsLine(counts!), '1 lead found: 1 ready (0 by email, 1 on LinkedIn), 0 with no contact yet, 0 need your review, 0 research only, 0 rejected')
-  // 08e04d2b: Home moves with the counts now: a ready_linkedin lead is READY there too, so nothing holds it.
-  assert.equal(discoverNotReady(b.byId.get('s3') as never), null, 'Home counts it ready on LinkedIn (08e04d2b)')
+  // Home's surface does not move with the counts for THIS lead, even after 08e04d2b made ready_linkedin ready on Home: the
+  // page and Home read the do-not-contact verdict as recipient_refused, which holds the lead with the no-contact words, and
+  // lead-results-1707 (#2007) pins that a suppressed address keeps the company out of Ready even with a profile. The counts
+  // (stored rows, `suppressed`) still name ready_linkedin: that disagreement needs an owner decision on whether the
+  // do-not-contact list covers the person or only the address.
+  assert.equal(discoverNotReady(b.byId.get('s3') as never), 'no contact found yet', 'Home still holds it: the address is on the do-not-contact list (#2007)')
 })
 
 test('shape 3: an own address published off the company\'s site, with the person\'s profile, counts ready on LinkedIn', async () => {
