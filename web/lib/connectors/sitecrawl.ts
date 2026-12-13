@@ -64,12 +64,13 @@ export function crawlConcurrency(explicit?: number, fallback?: number, env: Reco
   return Number.isFinite(raw) && raw >= 1 ? Math.min(6, Math.floor(raw)) : CRAWL_CONCURRENCY_DEFAULT
 }
 const GAP_MS = Number(process.env.SITECRAWL_GAP_MS ?? 2000)
-// Intrinsic per-site crawl bound (#871): robots + home + up to MAX_PAGES pages under the polite gap must fit. With MAX_PAGES 15 that is
-// 16 requests, so 15 polite gaps of 2 s (30 s) and about a second a fetch: 45 s still holds a site that answers promptly. A slow site, or
-// one where many tried paths do not answer, is cut by time before the page budget; the pages that name people are read first
-// (contactPaths), so a time stop costs the pages that matter least. A longer bound here would not read more: every site of a scan shares
-// one post-finish window (lib/scan/runner.ts postFinishBudgetMs), so a second spent on one site is taken from the next.
-const CRAWL_BUDGET_MS = (() => { const n = Number(process.env.SITECRAWL_CRAWL_BUDGET_MS ?? 45_000); return Number.isFinite(n) && n > 0 ? n : 45_000 })()
+// Intrinsic per-site crawl bound (#871): robots + home + up to MAX_PAGES pages under the polite gap must fit. A crawl this bound stops
+// records nothing for its site (a partial read never looks complete), so the bound has to hold an ordinary site whole: with MAX_PAGES 15
+// a site is asked for at most 18 things (robots, home, MAX_PATHS paths), which is 17 polite gaps of 2 s (34 s), about a second
+// a fetch, and the few questions a model may be asked about its pages. 60 s (was 45 s for 5 pages) holds that; a slower site is cut.
+// Every site of a scan still shares one post-finish window (lib/scan/runner.ts postFinishBudgetMs), so a longer read of each site means
+// fewer sites read in that window: the pages that name people are read first (contactPaths) for that reason.
+const CRAWL_BUDGET_MS = (() => { const n = Number(process.env.SITECRAWL_CRAWL_BUDGET_MS ?? 60_000); return Number.isFinite(n) && n > 0 ? n : 60_000 })()
 // The crawl budget is ALWAYS a finite positive bound (#871): an invalid or non-positive value is the default, never a disable.
 export const crawlBudgetBound = (ms: number): number => Number.isFinite(ms) && ms > 0 ? ms : CRAWL_BUDGET_MS
 
@@ -534,7 +535,7 @@ export function ldJsonBlocks(html: string): string[] {
 // type (and sites invent more), so a list of them only ever knew some businesses. A typed node is refused when its type is a document,
 // a page or a part of one, a person, a bare place or address, a thing for sale, an event, or a rating; any other type naming this
 // company is taken, and the crawl's homepage name check still decides whether the site is the company's.
-const NOT_ORG_TYPE = /^(?:\w*(?:posting|article|page|event|offer|object|action|rating|review|list|specification)|website|product\w*|person|listitem|place|postaladdress|contactpoint|creativework|question|answer)$/i
+const NOT_ORG_TYPE = /^(?:\w*(?:posting|article|page|event|offer|object|action|rating|review|specification)|website|product\w*|person|breadcrumblist|itemlist|listitem|place|postaladdress|contactpoint|creativework|question|answer)$/i
 const NOT_A_COMPANY_TLD = /\.(gov|edu|mil)(\.[a-z]{2})?$|(^|\.)gc\.ca$|(^|\.)gov\.[a-z]{2,3}(\.[a-z]{2})?$/i
 export function jsonLdCompanySites(company: string, html: string, pageHost = ''): string[] {
   const want = norm(company); if (want.length < 4) return []
@@ -1107,7 +1108,8 @@ export function buyerSourceCitation(raw: string): URL | null {
 // (another language, another word) has its own homepage links read by their text instead (crawlSite, peopleLinksPrompt): there is no
 // word list per language.
 export const PEOPLE_FIRST = ['/team', '/about', '/our-team', '/leadership', '/staff', '/contact', '/people']
-const MAX_PATHS = 20
+// A path that does not answer costs no page but still costs its polite gap, so only two more are asked for than can be pages beside home.
+const MAX_PATHS = MAX_PAGES + 1
 const barePath = (p: string) => p.replace(/\/+$/, '').toLowerCase()
 export function contactPaths(homeHtml: string, home: URL, preferBuyers = false): string[] {
   const set = new Set<string>(['/contact', '/contact-us', '/about', '/team', '/leadership'])
@@ -1158,6 +1160,8 @@ export type PageModel = (kind: 'buyer_page_people' | 'buyer_people_links', promp
 const PRINTED_NEAR = 80
 const MODEL_TEXT = 6000
 const MODEL_PAGES_PER_SITE = 2
+// How long one question may hold the crawl. An answer that has not come by then is no answer, and the crawl goes on with its pages.
+const MODEL_WAIT_MS = 12_000
 // What the model is sent and what its answer is checked against are the same text: the page as shown, without quoted third parties
 // (testimonials, client lists) and former-staff sections. A page whose such section never closes is not sent at all.
 export function peoplePageText(html: string): string {
@@ -1492,11 +1496,12 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       }
     }
     // A question to the model lives inside the same bound as a fetch: it is not asked once the crawl is stopped or out of time, it is
-    // handed the crawl's cancel signal, and an answer that has not come by the deadline is no answer. A failed call is no answer too.
+    // handed the crawl's cancel signal, and an answer that has not come within MODEL_WAIT_MS or by the deadline is no answer. A failed
+    // call is no answer too.
     const askModel = async (kind: Parameters<PageModel>[0], prompt: string): Promise<unknown> => {
       if (!model || stopped() || Date.now() >= deadline) return null
       let timer: ReturnType<typeof setTimeout> | undefined
-      try { return await Promise.race([model(kind, prompt, fetchSignal()), new Promise<null>(res => { timer = setTimeout(() => res(null), Math.max(1, deadline - Date.now())) })]) }
+      try { return await Promise.race([model(kind, prompt, fetchSignal()), new Promise<null>(res => { timer = setTimeout(() => res(null), Math.max(1, Math.min(MODEL_WAIT_MS, deadline - Date.now()))) })]) }
       catch { return null } finally { clearTimeout(timer) }
     }
     const rob = await polite(`${origin}/robots.txt`, 0)
