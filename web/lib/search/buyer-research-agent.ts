@@ -47,6 +47,22 @@ export const MAX_SEARCHES=3,MAX_SEARCHES_NAMED=5,MAX_QUERIES=2,MAX_TURNS=10,MAX_
 // staff, about and contact pages. Search results that were never opened are listed newest-last, profiles kept apart.
 const PEOPLE_PAGE=/\/(?:our-?)?(?:team|staff|people|leadership|management|directory|about|who-we-are|contact)/i
 const foldPlace=(t:string)=>' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' '
+/** Among search results, a page of the given website, other than its front page, that the result itself says is this
+ *  organisation's: its title or snippet carries every word of the name that is the organisation's own (the town and legal
+ *  forms aside). On a chain's website this is the local office's own page. Null when there is none. */
+export function localPageAmong(company:string,town:string,site:string,results:{url:string;title?:string|null;search_title?:string|null;search_snippet?:string|null}[]):string|null {
+ const fold=(t:string)=>' '+t.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()+' '
+ const drop=new Set(['the','and','of','at','by','for','in','inc','ltd','llc','corp','co','limited','incorporated','corporation','brokerage',...fold(town).trim().split(' ').filter(Boolean)])
+ const own=fold(company.replace(/\([^)]*\)/g,' ')).trim().split(' ').filter(w=>w&&!drop.has(w))
+ if(own.length<2)return null
+ for(const r of results){
+  let u:URL;try{u=new URL(r.url)}catch{continue}
+  if(!/^https?:$/.test(u.protocol)||!sameWebsite(u.hostname,site)||u.pathname.replace(/\/+$/,'')==='')continue
+  const said=fold(`${r.search_title??r.title??''} ${r.search_snippet??''}`)
+  if(own.every(w=>said.includes(' '+w+' '))&&said.includes(fold(town)))return u.href
+ }
+ return null
+}
 /** Among search results, the website whose address is made of the organisation's own name words: the address's own label is
  *  spelt entirely from words of the name (the town may be among them) and holds at least one word that is the organisation's own.
  *  The town alone never makes a match. Null when none is; the caller still has the usual check establish the website. */
@@ -424,7 +440,26 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
      const front=new URL('https://'+site+'/'),home=pages.get(front.href)?.text?pages.get(front.href)!:await open(front.href)
      // The website counts only once the usual check establishes it as this company's own (a page of it names the company).
      if(home?.text&&!checked.domain)checked=await verifyBuyerEvidence(lead,[...pages.values()],record,undefined,{narrowQuote:true})
-     const fresh=home?.text&&checked.domain?await openPeoplePages(home,front):0
+     let fresh=home?.text&&checked.domain?await openPeoplePages(home,front):0
+     // The front page did not establish the website as this organisation's (a chain's or a franchise's front page names the
+     // brand, not the local office), or could not be read. One search for the organisation by name in the place, then either
+     // its own page on that same website (the local office's page) or a website whose address is made of its own name.
+     // Whichever is opened counts only if the usual check then establishes it, and its people pages are opened like any other.
+     if(!checked.domain&&!siteSearched){
+      siteSearched=true
+      const town=context.location.split(',')[0].trim()
+      const found=await deps.search(['"'+checked.company+'" '+town]).catch(()=>[]);searches++
+      const local=localPageAmong(checked.company,town,site,found)
+      const other=local?null:ownWebsiteAmong(checked.company,town,found.map(f=>f.url))
+      let from:SeenPage|null=null,here:URL|null=null
+      if(local){here=new URL(local);from=await open(local)}
+      else if(other&&!sameWebsite(other,site)){hardHost=other;record.domain=other;here=new URL('https://'+other+'/');from=await open(here.href)}
+      if(from?.text&&here){
+       checked=await verifyBuyerEvidence(lead,[...pages.values()],record,undefined,{narrowQuote:true})
+       if(checked.domain)fresh=1+await openPeoplePages(from,here)
+      }
+      deps.note?.({site_search:{local_page:!!local,own_site:!!other,read:!!from?.text,established:!!checked.domain}})
+     }
      // Logged so the yield of this step can be read per search: was the front page readable, the website established, and how many people pages it opened.
      deps.note?.({people_pages:{front_read:!!home?.text,site_established:!!checked.domain,opened:fresh}})
      if(fresh&&!checked.person){if(rank(checked)>rank(best)){best=checked;bestRecord=record};feedback={note:'The company\'s own team, contact and about pages were just read and are now listed with text under SOURCES. If one of them prints a named person in a buying role, finish again with that person: the name and the title copied exactly as printed, person_source_url set to that page, and their own email only if that page prints it beside their name. If none does, finish again exactly as before.'};continue}

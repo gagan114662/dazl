@@ -484,3 +484,34 @@ test('a directory-found buyer with nobody named has its own website searched for
  assert.equal(hard>=1,true,'the front page the direct read refused is read the slower way')
  assert.equal(got.person,'Dana Ruiz');assert.equal(got.email,'dana.ruiz@brightwellhalls.com')
 })
+
+test('on a chain\'s website the local office\'s own page is the search result of that website whose title names the office and the town',async()=>{
+ const {localPageAmong}=await import('../lib/search/buyer-research-agent.ts')
+ const r=(url:string,search_title:string,search_snippet='')=>({url,search_title,search_snippet})
+ const pick=(results:ReturnType<typeof r>[])=>localPageAmong('Brandstay Inn & Suites Smalltown','Smalltown','brandstay.example',results)
+ assert.equal(pick([r('https://directory.example/brandstay','Brandstay Inn & Suites Smalltown'),r('https://www.brandstay.example/hotels/smalltown-inn-suites','Brandstay Inn & Suites Smalltown | Official site')]),'https://www.brandstay.example/hotels/smalltown-inn-suites')
+ assert.equal(pick([r('https://www.brandstay.example/','Brandstay Inn & Suites Smalltown')]),null,'the front page is the one that already failed')
+ assert.equal(pick([r('https://www.brandstay.example/hotels/othertown','Brandstay Inn & Suites Othertown')]),null,'another town\'s office')
+ assert.equal(pick([r('https://www.brandstay.example/hotels/smalltown-lodge','Brandstay Lodge Smalltown')]),null,'another office of the brand in the same town')
+ assert.equal(localPageAmong('Brandstay','Smalltown','brandstay.example',[r('https://www.brandstay.example/about','Brandstay Smalltown')]),null,'one word of its own is too little to tell an office from the brand')
+})
+
+test('a buyer whose proposed website is its chain\'s gets one search, and the local office page found on that website is opened and its people page read',async()=>{
+ const listing='https://directory.example/hotels',root='https://brandstay.com/',office='https://brandstay.com/hotels/oakville-inn-suites',team='https://brandstay.com/hotels/oakville-inn-suites/team'
+ const q='Brandstay Inn & Suites Oakville hosts forty staff in Oakville.'
+ const listed={url:listing,title:'Hotels',page_age:null,text:'Hotels in Oakville. '+q}
+ const front={url:root,title:'Brandstay',page_age:null,text:'Brandstay. Book a room at any of our four hundred hotels worldwide.',navigation_links:[]}
+ const local={url:office,title:'Brandstay Inn & Suites Oakville',page_age:null,text:'Brandstay Inn & Suites Oakville. '+q,navigation_links:[team]}
+ const people={url:team,title:'Team',page_age:null,text:'Brandstay Inn & Suites Oakville team. Dana Ruiz, General Manager. dana.ruiz@brandstay.com'}
+ const bare={company:'Brandstay Inn & Suites Oakville',domain:null,person:null,title:null,email:null,signal:q,why:q,evidence_url:listing,proof:'listed',confidence:'medium'} as CheckedLead
+ const base={company:'Brandstay Inn & Suites Oakville',domain:'brandstay.com',person:null,title:null,person_source_url:null,email:null,email_source_url:null,evidence_url:listing,evidence_quote:q,signal:q,why:q,competitive_relation:'end_buyer',status:'complete'}
+ let siteSearches=0,turns=0;const notes:Record<string,unknown>[]=[]
+ const got=await researchBuyer!(bare,{location:'Oakville, Ontario',offer:'Managed IT',roles:['General Manager']},{
+  search:async qs=>{if(qs.includes('"Brandstay Inn & Suites Oakville" Oakville')){siteSearches++;return [{url:office,title:'Brandstay Inn & Suites Oakville',search_title:'Brandstay Inn & Suites Oakville | Official site',search_snippet:'Stay in Oakville.',text:null,page_age:null}]}return []},
+  read:async u=>u===listing?listed:u===root?front:u===office?local:u===team?people:null,
+  mx:async()=>true,publish:()=>{},note:e=>{notes.push(e)},
+  ask:async()=>{turns++;return {action:'finish',record:turns===1?base:{...base,person:'Dana Ruiz',title:'General Manager',person_source_url:team,email:'dana.ruiz@brandstay.com',email_source_url:team}}}})
+ assert.equal(siteSearches,1,'one search for its own page')
+ assert.ok(notes.some(n=>(n.site_search as {local_page?:boolean})?.local_page===true),'the local page was found')
+ assert.equal(got.person,'Dana Ruiz')
+})
