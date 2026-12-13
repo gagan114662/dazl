@@ -38,6 +38,7 @@ import { GET as playRunsGET } from '../../app/api/plays/[kind]/[id]/runs/route.t
 import { GET as playNewGET } from '../../app/api/plays/[kind]/[id]/new/route.ts'
 import { POST as playRunPOST } from '../../app/api/plays/[kind]/[id]/run/route.ts'
 import { POST as cancelPOST } from '../../app/api/scan/cancel/route.ts'
+import { POST as retryPOST } from '../../app/api/scan/retry/route.ts'
 
 // Local synthetic fixture: two tenants, the real route handlers, session identity switched per call.
 // Any outbound fetch fails the test. Nothing here is live data or a real send.
@@ -47,6 +48,8 @@ const A = { id: 'A', business_name: 'Acme' }, B = { id: 'B', business_name: 'Bet
 const req = (path: string, method: string, body?: unknown) => new NextRequest(`http://localhost${path}`, {
   method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
 const ctx = <T extends object>(p: T) => ({ params: Promise.resolve(p) })
+const retryReq = (job_id: string) => new NextRequest('http://localhost/api/scan/retry', {
+  method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': 'retry-fixture' }, body: JSON.stringify({ job_id }) })
 const hex = () => randomBytes(12).toString('hex')
 
 function snapshot(db: Database.Database): string {
@@ -123,6 +126,8 @@ test('tenant B cannot read or change tenant A rows through the real route handle
   await hit('POST /api/plays/[kind]/[id]/run', () => playRunPOST(req(`/api/plays/monitor/${mon}/run`, 'POST', {}), ctx({ kind: 'monitor', id: mon })), 404, 'not_found') // #1042
   await hit('POST /api/plays/[kind]/[id]/run (watch)', () => playRunPOST(req(`/api/plays/watch/${watch}/run`, 'POST', {}), ctx({ kind: 'watch', id: watch })), 404, 'not_found') // #1042
   await hit('POST /api/scan/cancel', () => cancelPOST(req('/api/scan/cancel', 'POST', { job_id: pending })), 404, undefined)
+  // POST /api/scan/retry (976a3694) reads the stored search by the job id in the body; B naming A's job is told it does not exist.
+  await hit('POST /api/scan/retry', () => retryPOST(retryReq(pending)), 404, 'Search not found')
   assert.equal(snapshot(db), before)
   // Positive controls for the two negative-only actions run on their own valid fixtures before the final checks below.
   // Unauthenticated is refused too.
@@ -169,6 +174,8 @@ test('tenant B cannot read or change tenant A rows through the real route handle
   assert.equal((db.prepare('SELECT enabled FROM monitors WHERE id=?').get(mon) as { enabled: number }).enabled, 0)
   assert.equal((await monitorDELETE(req(`/api/monitors/${mon}`, 'DELETE'), ctx({ id: mon }))).status, 200)
   assert.equal(db.prepare('SELECT 1 FROM monitors WHERE id=?').get(mon), undefined)
+  // Retry control first, while A's job is still pending: A reaches its own stored search (still running, so nothing starts).
+  assert.equal((await retryPOST(retryReq(pending))).status, 409)
   assert.equal((await cancelPOST(req('/api/scan/cancel', 'POST', { job_id: pending }))).status, 200)
   assert.equal((db.prepare('SELECT status FROM scan_jobs WHERE id=?').get(pending) as { status: string }).status, 'failed')
   assert.equal(fetchCalls.length, 0, 'no network call')

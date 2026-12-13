@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3'
+import { asDb, type DbLike } from '../db/client.ts'
 
 // "Try again" runs the same search: the original request and offer, and with them the buyer profile and the spending controls
 // the original was started with. Those two were once left behind, so a retried search could look for other buyers than the
@@ -22,11 +22,14 @@ function controls(stored: Record<string, unknown> | null): Controls | null {
   return Object.keys(out).length ? out : null
 }
 
-export function retrySearchBody(db: Database.Database, tenant: string, id: string): RetryBody | null {
+// On the Db layer (lib/db/client.ts), so it reads the same on SQLite and Postgres; a store without the icp and run_budget
+// columns is read without them.
+export async function retrySearchBody(d: DbLike, tenant: string, id: string): Promise<RetryBody | null> {
   if (!/^[a-f0-9]{24}$/.test(id)) return null
+  const db = asDb(d)
   let row: Row | undefined
-  try { row = db.prepare('SELECT status,error,query,offer,seller,icp,run_budget FROM scan_jobs WHERE id=? AND user_id=?').get(id, tenant) as Row | undefined }
-  catch { row = db.prepare('SELECT status,error,query,offer,seller FROM scan_jobs WHERE id=? AND user_id=?').get(id, tenant) as Row | undefined }
+  try { row = await db.get<Row>('SELECT status,error,query,offer,seller,icp,run_budget FROM scan_jobs WHERE id=? AND user_id=?', [id, tenant]) }
+  catch { row = await db.get<Row>('SELECT status,error,query,offer,seller FROM scan_jobs WHERE id=? AND user_id=?', [id, tenant]) }
   if (!row) return null
   if (!['done', 'failed'].includes(row.status)) throw new Error('still_running')
   if (['accounting_uncertain', 'accounting_failed'].includes(row.error ?? '')) throw new Error('uncertain_cost')
