@@ -14,7 +14,7 @@ import { asDb } from '../db/client.ts'
 import robotsParser from 'robots-parser'
 import { getDomain, getDomainWithoutSuffix } from 'tldts'
 import { parse, type DefaultTreeAdapterMap } from 'parse5'
-import { social } from '@crawlee/utils'
+import { emailsInHtml } from '../scan/emails-in-html.ts'
 import { scanLookupAll } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import { isIP } from 'node:net'
 import { guardedLookup, isPublicIp } from '../scan/fetch-page.ts'
@@ -742,9 +742,9 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   const out = new Map<string, Found>()
   const body = html.replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ')
   const add = (f: Found) => { if (!out.has(f.kind + f.value)) out.set(f.kind + f.value, f) }
-  // Crawlee's parser finds mailto: links and addresses in visible text; JSON-LD and
-  // deobfuscation cover the two forms it misses. The filters below decide what is kept.
-  const emails: string[] = [...social.parseHandlesFromHtml(mailtoTargetsPlain(body)).emails, ...jsonLdEmails(html), ...deobfuscatedEmails(body)]
+  // mailto: links and addresses in visible text (lib/scan/emails-in-html.ts, one bounded pass); JSON-LD and
+  // deobfuscation cover the two forms that misses. The filters below decide what is kept.
+  const emails: string[] = [...emailsInHtml(mailtoTargetsPlain(body)), ...jsonLdEmails(html), ...deobfuscatedEmails(body)]
   for (const e of emails) {
     const m = /^([^@\s]+)@([^@\s]+)$/.exec(e.trim().toLowerCase()); if (!m) continue
     if (!sameSite(m[2], site) || !ROLE.test(m[1].replace(/[._-]/g, '')) ) continue

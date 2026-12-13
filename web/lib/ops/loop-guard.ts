@@ -21,10 +21,13 @@ function where(blocked) {
   let s, got = false
   try {
     s = new inspector.Session(); s.connectToMainThread()
+    // A frame carries the id of its script, not always its address: the addresses are announced once, when the debugger is enabled.
+    const files = new Map()
+    s.on('Debugger.scriptParsed', m => { if (m.params.url) files.set(m.params.scriptId, m.params.url) })
     s.on('Debugger.paused', m => {
       if (got) return
       got = true
-      const stack = (m.params.callFrames || []).slice(0, 14).map(f => (f.functionName || '(anonymous)') + ' ' + String(f.url || '').split('/').slice(-2).join('/') + ':' + (f.location.lineNumber + 1) + ':' + (f.location.columnNumber + 1))
+      const stack = (m.params.callFrames || []).slice(0, 14).map(f => (f.functionName || '(anonymous)') + ' ' + String(f.url || files.get(f.location.scriptId) || '').split('/').slice(-3).join('/') + ':' + (f.location.lineNumber + 1) + ':' + (f.location.columnNumber + 1))
       say({ level: 'error', type: 'event_loop_blocked', blocked_ms: blocked, stack })
       s.post('Debugger.resume', () => { try { s.disconnect() } catch {} })
     })

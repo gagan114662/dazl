@@ -2,7 +2,7 @@ import { publicPeople } from '../contacts/public-schema.ts'
 import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
 import { scanLookupAll, scanLookupCb } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import https from 'node:https'
-import { social } from '@crawlee/utils'
+import { emailsInHtml } from './emails-in-html.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { isIP } from 'node:net'
 import { brregRecordRef, renderBrregRecord } from '../sources/brreg-record.ts'
@@ -231,7 +231,7 @@ export function htmlToText(html: string, includeEmailLinks = false): { text: str
     }catch{return whole}
   }) : body
   const readable = decode(content.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
-  const text = includeEmailLinks ? [readable, ...social.parseHandlesFromHtml(content).emails].join(' ') : readable
+  const text = includeEmailLinks ? [readable, ...emailsInHtml(content)].join(' ') : readable
   return { text, title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html) }
 }
 
