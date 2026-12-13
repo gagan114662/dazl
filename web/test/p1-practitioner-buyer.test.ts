@@ -115,3 +115,8 @@ test('the research brief judges the main business the same way on every page: on
   assert.match(rule, /whose main business is making, preparing or serving the kind of thing the offer supplies, and selling that to the public, is same_category or close_substitute/)
   assert.match(src, /an outlet that orders the offer's kind of thing locally for its own guests, events or staff is the buyer, chain or not/)
 })
+
+test('what an organisation calls itself decides its main business, in both the fit question and the research brief', () => {
+  const src = readFileSync(new URL('../lib/search/buyer-research-agent.ts', import.meta.url), 'utf8')
+  assert.equal((src.match(/What an organisation calls itself decides its main business: one that describes itself as a place where the public comes to be served the kind of thing the (?:offer supplies|SELLER offers) is same_category or close_substitute, even when it also offers entertainment, games, activities or rooms for hire\./g) ?? []).length, 2)
+})
