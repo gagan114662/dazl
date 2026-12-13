@@ -74,6 +74,13 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
   ...(contact.email?[{connector:'discover',kind:'email',value:contact.email,source_url:contact.email_source_url,label:emailLabel}]:[]),
  ]})?.email
  if(!usable){contact.email=null;contact.email_source_url=null}
+ // For a LinkedIn result that did not match: what the result said and what was looked for, so the cause can be read (another
+ // employer, a namesake, a headline cut short). Operator log only.
+ const profileSeen=()=>{
+  const page=previous.person_source_url?seen.get(previous.person_source_url):undefined
+  if(!page||page.text||!/linkedin\.com\/in\//i.test(page.url))return {}
+  return {profile_result:{title:String(page.search_title??page.title??'').slice(0,160),snippet:String(page.search_snippet??'').slice(0,160)},looked_for:{company:lead.company.slice(0,80),title:String(previous.title??'').slice(0,60)}}
+ }
  // Why a proposed person was not accepted, in a word, so a search's log shows where contacts are lost. Read by the operator only.
  const personRefusal=():string=>{
   const page=previous.person_source_url?seen.get(previous.person_source_url):undefined
@@ -84,7 +91,7 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
   if(!names(page.text,previous.title))return 'title_not_on_page'
   return contact.domain&&new URL(page.url).hostname.replace(/^www\./,'')===contact.domain?'title_not_beside_name':'company_not_beside_name_on_other_site'
  }
- console.info(JSON.stringify({type:'buyer_contact_check',person_proposed:!!previous.person,title_proposed:!!previous.title,person_page_read:!!(previous.person_source_url&&seen.get(previous.person_source_url)?.text),domain_accepted:!!contact.domain,person_verified:!!contact.person,email_proposed:!!previous.email,email_verified:!!contact.email,...(previous.person&&!contact.person?{person_refused:personRefusal()}:{})}))
+ console.info(JSON.stringify({type:'buyer_contact_check',person_proposed:!!previous.person,title_proposed:!!previous.title,person_page_read:!!(previous.person_source_url&&seen.get(previous.person_source_url)?.text),domain_accepted:!!contact.domain,person_verified:!!contact.person,email_proposed:!!previous.email,email_verified:!!contact.email,...(previous.person&&!contact.person?{person_refused:personRefusal(),...profileSeen()}:{})}))
  contact.linkedin_url=verifiedCompanyNames(lead.company,contact.domain,seen).map(name=>pickSeenProfile(contact.person,name,seen)).find(Boolean)??null
  const url=typeof a.evidence_url==='string'&&seen.get(a.evidence_url)?.text?a.evidence_url:lead.evidence_url
  const proposedQuote=typeof a.evidence_quote==='string'&&a.evidence_quote.length<=1000?a.evidence_quote:null
