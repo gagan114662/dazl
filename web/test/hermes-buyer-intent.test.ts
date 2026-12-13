@@ -374,3 +374,12 @@ test('an occasion named in the brief (companies hiring, moving, opening) means t
   }
  }finally{globalThis.fetch=real}
 })
+
+test('the candidate question rules out the seller\'s own trade bodies and a whole government named as such, for any trade', async () => {
+  const { readFileSync } = await import('node:fs')
+  const src = readFileSync(new URL('../lib/search/hermes-search.ts', import.meta.url), 'utf8')
+  assert.match(src, /membership organisation whose members are businesses in the SELLER's own trade is not a buyer/)
+  assert.match(src, /competitive_relation is same_category for it/)
+  assert.match(src, /A whole level of government named as such[^.]*is not one organisation anyone can approach: entity is other for it/)
+  assert.match(src, /a named ministry, agency, municipality, board or facility is an organisation like any other/)
+})
