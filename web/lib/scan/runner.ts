@@ -74,7 +74,7 @@ import { evidenceCopyRoom, storeEvidenceCopy } from './evidence-copies.ts'
 import { isJobPage, needsEventBeyondHiring } from '../search/page-class.ts'
 import { extractionNote } from './extraction-note.ts'
 import { canonicalUrl, limits as tfLimits, migrateTinyfish, pickFetchUrls, isLoginWalled, queryPlan, queryPrompt, windowAfter, tfFetch, tfFetchMany, tfSearch, tinyfishEnabled, sanitizeQueries, toEvidence, focusTerms, withGeography } from '../search/tinyfish.ts'
-import { buyerSourceCitation, companyHostsFromSearch, crawlJob, defaultGet, hostNamesFor, ownSiteHost, sitecrawlEnabled, TECH_AUDIT } from '../connectors/sitecrawl.ts'
+import { buyerSourceCitation, companyHostsFromSearch, crawlJob, defaultGet, hostNamesFor, MAX_SITES_PER_SCAN, ownSiteHost, sitecrawlEnabled, TECH_AUDIT } from '../connectors/sitecrawl.ts'
 import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-site-finder.ts'
 import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
@@ -1467,7 +1467,7 @@ export const DISCOVER_SOURCE_KIND = 'discover'
 const DISCOVER_RESERVE_USD = 1.5   // the worst case reserved before the call; the settled cost is what the run really used
 export const DISCOVER_TRIAL_MIN_USD = 0.3   // the least a run can do anything useful with (measured: US$0.08 to US$0.20 at the smallest budget)
 const DISCOVER_SMALL_MIN_USD = 0.75
-const DISCOVER_MAX_USD = 1   // the owner's ceiling for one request (launch brief)
+const DISCOVER_MAX_USD = 10   // the owner's ceiling for one request (launch brief)
 const DISCOVER_TRIAL_BUDGET = { maxSearches: 10, maxFetches: 8, enrichLeads: 6 } as const   // measured at US$0.34 to US$0.46 a run
 const DISCOVER_TINY_BUDGET = { maxSearches: 5, maxFetches: 4, enrichLeads: 2 } as const     // measured at US$0.08 to US$0.20 a run; fits a US$0.30 trial scan
 export function discoverLaneEnabled(job: Pick<Job, 'query' | 'csv_domain' | 'watch_id' | 'funded_by'>, vendor: string | null, env: Record<string, string | undefined> = process.env, trialReserveUsd: number | null = null): boolean {
@@ -3204,7 +3204,7 @@ export function siteFinderFor(db: Database.Database, job: Job, deps: { fetchImpl
 // FREE_SITE_LOOKUPS_PER_SCAN; every lookup leaves an audit row (site_free_<outcome>). DAZL_FREE_SITE_FINDER=0 turns it off.
 // #1122/#1037: after the two public records, a free web search (DuckDuckGo HTML) for a company neither placed; DAZL_FREE_WEB_SEARCH=0 turns
 // that step off (an injected test fetch reaches it only with DAZL_FREE_WEB_SEARCH=1).
-export const FREE_SITE_LOOKUPS_PER_SCAN = 20
+export const FREE_SITE_LOOKUPS_PER_SCAN = MAX_SITES_PER_SCAN   // as many lookups as sites read (SITECRAWL_MAX_SITES)
 export type SiteFinder = ((company: string, where: string[]) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean }
 export function freeSiteFinderFor(db: Database.Database, job: Job, deps: { freeSiteFetch?: typeof fetch; freeSiteClock?: { sleep: (ms: number) => Promise<void>; now: () => number }; crawlGet?: unknown; env?: Record<string, string | undefined> }, signal?: AbortSignal): SiteFinder | undefined {
   if ((deps.env ?? process.env).DAZL_FREE_SITE_FINDER === '0') return undefined

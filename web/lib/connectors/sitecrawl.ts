@@ -56,6 +56,8 @@ const MAX_BYTES = 800_000
 const TIMEOUT_MS = 10_000
 // #1037: 20 (was 8). With the leads read a few at a time (crawlConcurrency), 20 sites fit the same post-finish window that 8 used to fill
 // one after another; the 9th-and-later leads of a scan used to get no website check, so no named person, at all.
+// SITECRAWL_MAX_SITES sets how many companies of a search have their site read (production sets it above any search's size, so
+// the bound that matters there is time: the post-finish window). Site lookups by name follow the same number.
 export const MAX_SITES_PER_SCAN = Number(process.env.SITECRAWL_MAX_SITES || 20)
 // #1037: how many leads' sites are read at once. Bounded 1..6; an unparseable value is the default. 1 is the old one-after-another order.
 export const CRAWL_CONCURRENCY_DEFAULT = 4
@@ -693,7 +695,7 @@ export function probeDomains(company: string, where: string[] = []): string[] {
 }
 
 // Most leads per scan that get domain probes, so a big scan cannot turn into hundreds of fetches.
-export const MAX_PROBES_PER_SCAN = 20   // #1037: matches MAX_SITES_PER_SCAN, so every lead the crawl picks may have its site found by name
+export const MAX_PROBES_PER_SCAN = MAX_SITES_PER_SCAN   // #1037: matches MAX_SITES_PER_SCAN, so every lead the crawl picks may have its site found by name
 
 // ---- extraction ----
 export const ROLE = /^(info|hello|hi|contact|contactus|enquiries|enquiry|inquiries|inquiry|sales|business|office|admin|general|mail|team|support|help|press|media|partnerships|partners|bookings|booking|reservations|hola|contacto|kontakt|bonjour|ciao|ola|connect)$/i

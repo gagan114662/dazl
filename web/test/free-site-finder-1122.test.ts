@@ -132,7 +132,7 @@ test(`freeSiteFinderFor: at most ${FREE_SITE_LOOKUPS_PER_SCAN} companies per sca
   resetFreeSiteFinderPacing(); const { db, job } = scan(); let n = 0
   const f = (async () => { n++; return json({ search: [] }) }) as typeof fetch
   const find = freeSiteFinderFor(db, job, { env: {}, freeSiteFetch: f, freeSiteClock: fast })!
-  for (let i = 0; i < FREE_SITE_LOOKUPS_PER_SCAN + 3; i++) await find(`Company Number ${String.fromCharCode(97 + i)}${String.fromCharCode(97 + i)}`, [])
+  for (let i = 0; i < FREE_SITE_LOOKUPS_PER_SCAN + 3; i++) await find(`Company Number ${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + (Math.floor(i / 26) % 26))}`, [])   // distinct letter pairs, whatever the cap
   assert.equal(audits(db).length, FREE_SITE_LOOKUPS_PER_SCAN, 'the cap holds')
   assert.ok(n > 0)
 })

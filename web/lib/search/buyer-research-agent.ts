@@ -41,7 +41,7 @@ function webUrl(value:unknown):value is string {
  try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!/^(?:localhost|127\.|0\.|10\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[)/i.test(u.hostname)&&!u.hostname.endsWith('.local')}catch{return false}
 }
 // Five once a decision-maker is named and verified: the extra searches go to finding that person's route, not to more browsing.
-export const MAX_SEARCHES=3,MAX_SEARCHES_NAMED=5,MAX_QUERIES=2,MAX_TURNS=10,MAX_REFUSALS=2,PROOF_TURNS=5
+export const MAX_SEARCHES=8,MAX_SEARCHES_NAMED=10,MAX_QUERIES=2,MAX_TURNS=20,MAX_REFUSALS=2,PROOF_TURNS=10
 // What each turn re-sends about the pages seen so far. Every page stays available to the checks (they read the full pages);
 // the prompt carries the long excerpt only where the answer is drawn from: the proof page, the last pages read, and team,
 // staff, about and contact pages. Search results that were never opened are listed newest-last, profiles kept apart.

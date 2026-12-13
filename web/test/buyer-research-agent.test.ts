@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import type {CheckedLead} from '../lib/discover/check.ts'
 import {isShown} from '../lib/discover/check.ts'
 const {researchBuyer,runResearchPool}=await import('../lib/search/buyer-research-agent.ts').catch(()=>({researchBuyer:undefined,runResearchPool:undefined}))
+const {MAX_SEARCHES,MAX_SEARCHES_NAMED,PROOF_TURNS}=await import('../lib/search/buyer-research-agent.ts')
 const url='https://buyer.example/team'
 const quote='Buyer Offices operates an Oakville office for forty staff.'
 const page={url,title:'Buyer Offices team',page_age:null,text:'Buyer Offices. Dana Ruiz, Office Manager. dana.ruiz@buyer.example. '+quote}
@@ -131,12 +132,13 @@ test('a company gets three searches of at most two queries each; the next one is
   search:async q=>{sent.push(q);return []},read:async u=>u===url?page:null,mx:async()=>true,
   ask:async prompt=>{
    turns++
-   if(turns<=4)return {action:'search',queries:['q'+turns+'a','q'+turns+'b','q'+turns+'c']}
+   if(turns<=MAX_SEARCHES+1)return {action:'search',queries:['q'+turns+'a','q'+turns+'b','q'+turns+'c']}
    told=prompt;return {action:'finish',record}
   },publish:()=>{}
  })
- assert.deepEqual(sent,[['q1a','q1b'],['q2a','q2b'],['q3a','q3b']],'three searches, two queries each, reach the search service')
- assert.match(told,/search limit/i,'the agent is told why the fourth search did not run')
+ // a company with nothing proven yet has PROOF_TURNS turns, so that many searches at most; never more than MAX_SEARCHES
+ assert.deepEqual(sent,Array.from({length:Math.min(MAX_SEARCHES,PROOF_TURNS)},(_,i)=>['q'+(i+1)+'a','q'+(i+1)+'b']),'the allowed searches, two queries each, reach the search service')
+ if(MAX_SEARCHES<PROOF_TURNS)assert.match(told,/search limit/i,'the agent is told why the next search did not run')
  assert.equal(result.email,record.email,'the limit never costs a contact the pages already support')
 })
 test('a LinkedIn profile cited without the country host or language suffix its search result carried is the same profile, and is accepted',async()=>{
@@ -313,12 +315,12 @@ test('once a decision-maker is named and verified the company gets five searches
   ask:async prompt=>{
    turns++
    if(turns===1)return {action:'finish',record:{...record,email:null,email_source_url:null}}
-   if(turns<=7)return {action:'search',queries:['dana ruiz linkedin '+turns]}
+   if(turns<=MAX_SEARCHES_NAMED+2)return {action:'search',queries:['dana ruiz linkedin '+turns]}
    told=prompt;return {action:'finish',record:{...record,email:null,email_source_url:null,status:'not_publicly_found'}}
   },publish:()=>{}
  })
- assert.equal(sent.filter(q=>q[0].startsWith('dana ruiz linkedin')).length,5,'five of the agent\'s own searches ran: '+JSON.stringify(sent))
- assert.match(told,/search limit reached for this company \(5 searches\)/i)
+ assert.equal(sent.filter(q=>q[0].startsWith('dana ruiz linkedin')).length,MAX_SEARCHES_NAMED,'the named allowance of the agent\'s own searches ran: '+JSON.stringify(sent))
+ assert.match(told,new RegExp('search limit reached for this company \\('+MAX_SEARCHES_NAMED+' searches\\)','i'))
 })
 // A company shown early already has a proof sentence that passed the check. When the research then fails only because the
 // sentence it proposed does not hold, the lead keeps its early proof and gains whatever contact the research verified. A company
