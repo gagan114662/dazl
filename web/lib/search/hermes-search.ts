@@ -119,7 +119,7 @@ export function addStageUse(usage:DiscoverUsage,stage:string,usd:number,input:nu
   const s=all[stage]??={requests:0,usd:0,input_tokens:0,output_tokens:0}
   s.requests++;s.usd=Math.round((s.usd+usd)*1e4)/1e4;s.input_tokens+=input;s.output_tokens+=output
 }
-async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'='buyer_verification'): Promise<unknown> {
+async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'='buyer_verification', stableChars=0): Promise<unknown> {
   if (Buffer.byteLength(prompt, 'utf8') > 32000) throw new Error('model_input_too_large')
   const url = endpoint()
   // The per-search ceiling holds whether or not a ledger context exists; only the operator-named owner account passes Infinity.
@@ -139,7 +139,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     dispatched = true
     let response:Response|null=null
     for(let attempt=0;attempt<2;attempt++){
-      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: MODEL, max_tokens: MAX_TOKENS, response_kind: responseKind }), signal })
+      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: MODEL, max_tokens: MAX_TOKENS, response_kind: responseKind, ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal })
       if(response.ok)break
       const gatewayError=await completionRefusal(response)
       if(gatewayError){
@@ -390,7 +390,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       let task:Promise<void>
       void live.checking(found)
       task=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,brief:input.query},{
-        ask:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn'),
+        ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable),
         fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn')},
         read:readOnce,
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},

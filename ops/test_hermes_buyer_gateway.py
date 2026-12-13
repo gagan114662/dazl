@@ -26,6 +26,22 @@ class BoundedCompletion(unittest.TestCase):
             return {k: kw[k] for k in ('model', 'messages', 'max_tokens')}
         return calls, {'resolve': resolve, 'build': build, 'kwargs_for': kwargs_for}
 
+    def test_the_standing_opening_of_a_prompt_is_marked_for_the_cache_and_the_text_sent_is_unchanged(self):
+        calls, deps = self.fixture()
+        prompt = 'Standing instructions. ' * 20 + 'BUYER: fixture'
+        cut = prompt.index('BUYER: ')
+        gateway.complete_once({'prompt': prompt, 'cache_prefix_chars': cut}, **deps)
+        content = [kw for name, kw in calls if name == 'create'][0]['messages'][0]['content']
+        self.assertEqual(''.join(b['text'] for b in content), prompt)
+        self.assertEqual(content[0]['cache_control'], {'type': 'ephemeral'})
+        self.assertNotIn('cache_control', content[1])
+        for bad in (0, -1, len(prompt), True, '5'):
+            with self.assertRaises(ValueError):
+                gateway.complete_once({'prompt': prompt, 'cache_prefix_chars': bad}, **deps)
+        calls.clear()
+        gateway.complete_once({'prompt': prompt}, **deps)
+        self.assertEqual([kw for name, kw in calls if name == 'create'][0]['messages'][0]['content'], prompt)
+
     def test_exactly_one_bounded_native_call_returns_real_receipt(self):
         calls, deps = self.fixture()
         out = gateway.complete_once({'prompt': 'Fixture research only', 'max_tokens': 1024, 'model': 'claude-sonnet-4-6'}, **deps)

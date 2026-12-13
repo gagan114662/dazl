@@ -145,3 +145,21 @@ test('a cited page that was only seen in search results is opened before the rec
   assert.equal(asks, 2, 'no extra turn to be told to read it')
   assert.equal(lead.person, 'Dana Ruiz'); assert.equal(lead.email, 'dana.ruiz@buyer.example')
 })
+
+test('every research turn of a search opens with the same text, and says how much of it, so it is charged once', async () => {
+  const sent: { prompt: string; stable: number | undefined }[] = []
+  const run = async (company: string) => {
+    let turns = 0
+    await researchBuyer({ ...seed, company }, { location: 'Oakville', offer: 'Office bakery catering', roles: ['Office Manager'] }, {
+      search: async () => [{ url, title: 'Buyer Offices team', text: null, page_age: null }], read: async u => u === url ? page : null, mx: async () => true, publish: () => {},
+      ask: async (prompt, stable) => { sent.push({ prompt, stable }); return ++turns === 1 ? { action: 'read', url } : { action: 'finish', record } },
+    })
+  }
+  await run('Buyer Offices'); await run('Harbour Hall')
+  assert.ok(sent.length >= 4)
+  const opening = sent.map(s => s.prompt.slice(0, s.stable))
+  assert.ok(sent.every(s => typeof s.stable === 'number' && s.stable > 4000), 'the standing instructions are long enough to keep')
+  assert.equal(new Set(opening).size, 1, 'one opening for every turn and every company')
+  assert.match(opening[0], /SELLER: \{[^\n]*\}\n$/)
+  assert.ok(sent.every(s => s.prompt.slice(s.stable!).startsWith('BUYER: ')))
+})

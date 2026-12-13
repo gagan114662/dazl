@@ -7,7 +7,9 @@ import {evidenceExcerpt,verifyBuyerEvidence} from './hermes-verify.ts'
 import {profileRole,verifiedCompanyNames} from '../discover/enrich.ts'
 
 export interface ResearchDeps {
- ask:(prompt:string)=>Promise<unknown>
+ // stable: how many opening characters of the prompt are the same on every turn of this search (the standing instructions and
+ // the seller), so the model service can keep them and charge a tenth for them from the second turn on.
+ ask:(prompt:string,stable?:number)=>Promise<unknown>
  // The one small fit-and-area question asked before the research turns (absent: not asked).
  fitCheck?:(prompt:string)=>Promise<unknown>
  search:(queries:string[])=>Promise<SeenPage[]>
@@ -226,7 +228,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   // A reply that cannot be read as an answer is one company's bad turn, never the whole search's: ask once more, then end this
   // company's research with what it has. Anything else (a spending refusal, a cancelled search) still stops as before.
   const unreadable=(e:unknown)=>e instanceof Error&&e.message==='model_response_invalid'
-  const response=await deps.ask(prompt).catch(async e=>{if(!unreadable(e))throw e;return deps.ask(prompt).catch(again=>{if(!unreadable(again))throw again;return null})})
+  const stable=prompt.indexOf('\nBUYER: ')+1
+  const response=await deps.ask(prompt,stable).catch(async e=>{if(!unreadable(e))throw e;return deps.ask(prompt,stable).catch(again=>{if(!unreadable(again))throw again;return null})})
   if(!response||typeof response!=='object'||Array.isArray(response))return finish('research_response_unreadable')
   const step=response as Record<string,unknown>
   if(final&&step.action!=='finish')return finish('no_new_public_evidence')
