@@ -75,9 +75,10 @@ test('#1116 the same address posted again natively gets the same "check your ema
 })
 
 // GetFoolish/dazl-qa#6: a native post that signs the person in lands where the scripted path lands, as a relative
-// Location: the app, or the home page's search form where that site is in front of the app (HOME_SEARCH_FORM=on: a new
-// account has no search yet). A browser carrying a preview claim still goes on to claim it.
-test('qa#6 a native post that signs in lands on the app, or on the home page search form where there is one; a preview claim still wins', () => {
+// Location: the app. 1b84be2f (#2197) put the signed-in search in /app and made signInLanding the app in every case, so
+// HOME_SEARCH_FORM=on no longer sends a new account to the home page site's form. A browser carrying a preview claim
+// still goes on to claim it.
+test('qa#6 a native post that signs in lands on the app, with or without the home page site (1b84be2f); a preview claim still wins', () => {
   const req = formReq(FIELDS)
   const signedIn = signUpFormRedirect(req, 'signed_in')
   assert.equal(signedIn.status, 303); assert.equal(signedIn.headers.get('location'), '/app')
@@ -85,7 +86,7 @@ test('qa#6 a native post that signs in lands on the app, or on the home page sea
   try {
     process.env.HOME_SEARCH_FORM = 'on'
     const home = signUpFormRedirect(req, 'signed_in')
-    assert.equal(home.status, 303); assert.equal(home.headers.get('location'), '/#app')
+    assert.equal(home.status, 303); assert.equal(home.headers.get('location'), '/app', 'on: the signed-in search is in the app (1b84be2f)')
     assert.equal(signUpFormRedirect(req, 'signed_in_claim').headers.get('location'), '/preview/claim')
     assert.equal(signUpFormRedirect(req, 'sent').headers.get('location'), '/sign-up?sent=1')
     process.env.HOME_SEARCH_FORM = 'true'

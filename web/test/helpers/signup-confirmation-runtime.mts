@@ -267,10 +267,11 @@ test('without mail delivery sign-up is exactly main\'s: the new account is signe
 })
 
 
-// GetFoolish/dazl-qa#6: where signing in lands. Without the home page site in front of the app (the default: staging,
-// previews, tests) it is the app. With it (HOME_SEARCH_FORM=on, production): the home page's search form for a visitor
-// that page sent over (from: 'home') or an account with no search yet; the app for an account that has searches.
-test('qa#6 the password sign-in and sign-up answers name the landing: /app, or with HOME_SEARCH_FORM=on the home page form by the rule', async () => {
+// GetFoolish/dazl-qa#6: where signing in lands. 1b84be2f (signed-in search, #2197) moved the search composer into /app
+// (HomeSearch on app/app/page.tsx) and made lib/search-entry.ts signInLanding the app in every case: signed-in customers
+// always search inside the app, and the separate home page site is not a signed-in composer even with HOME_SEARCH_FORM=on.
+// So every password sign-in and sign-up answer names /app, whatever the setting, the from marker or the searches.
+test('qa#6 the password sign-in and sign-up answers name the landing: /app, the signed-in search, with or without HOME_SEARCH_FORM (1b84be2f)', async () => {
   const smtp = process.env.SYSTEM_MAIL_SMTP_URL; delete process.env.SYSTEM_MAIL_SMTP_URL
   const post = async (route: typeof signin | typeof signup, path: string, body: unknown) => { const r = await withJar(new Map(), () => route.POST(req(path, body))); return { status: r.status, body: await r.json() as Record<string, unknown> } }
   const inn = (extra: Record<string, unknown> = {}, address = 'landing@example.test') => post(signin, '/api/auth/signin', { email: address, password: PW, ...extra })
@@ -279,14 +280,14 @@ test('qa#6 the password sign-in and sign-up answers name the landing: /app, or w
     assert.deepEqual(await inn(), { status: 200, body: { ok: true, redirect: '/app' } }, 'off: the app')
     assert.deepEqual(await inn({ from: 'home' }), { status: 200, body: { ok: true, redirect: '/app' } }, 'off: the marker changes nothing, there is no such form here')
     process.env.HOME_SEARCH_FORM = 'on'
-    assert.deepEqual(await post(signup, '/api/auth/signup', { email: 'landing-new@example.test', password: PW, name: 'N', business_name: 'N Co' }), { status: 200, body: { ok: true, redirect: '/#app' } }, 'on: a new account has no search yet')
-    assert.deepEqual(await inn(), { status: 200, body: { ok: true, redirect: '/#app' } }, 'on, no search yet: the form')
+    assert.deepEqual(await post(signup, '/api/auth/signup', { email: 'landing-new@example.test', password: PW, name: 'N', business_name: 'N Co' }), { status: 200, body: { ok: true, redirect: '/app' } }, 'on: a new account has no search yet, and searches in the app')
+    assert.deepEqual(await inn(), { status: 200, body: { ok: true, redirect: '/app' } }, 'on, no search yet: the app\'s own search')
     const id = userRow('landing@example.test')!.id as string
     raw.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location) VALUES ('landing-job', ?, 'x', 'x', 'x')").run(id)
     assert.deepEqual(await inn(), { status: 200, body: { ok: true, redirect: '/app' } }, 'on, with a search: the app')
-    assert.deepEqual(await inn({ from: 'home' }), { status: 200, body: { ok: true, redirect: '/#app' } }, 'on, sent over by the home page: its form')
+    assert.deepEqual(await inn({ from: 'home' }), { status: 200, body: { ok: true, redirect: '/app' } }, 'on, sent over by the home page: still the app')
     for (const from of ['https://evil.example', { a: 1 }]) assert.deepEqual(await inn({ from }), { status: 200, body: { ok: true, redirect: '/app' } }, `only the fixed word counts (${JSON.stringify(from)})`)
-    assert.deepEqual(await inn({}, 'landing-new@example.test'), { status: 200, body: { ok: true, redirect: '/#app' } }, "another workspace's search is not this account's")
+    assert.deepEqual(await inn({}, 'landing-new@example.test'), { status: 200, body: { ok: true, redirect: '/app' } }, "an account with no search of its own: the app")
     assert.equal((await inn({ from: 'home', password: 'not the password' }, 'landing-new@example.test')).status, 401, 'the marker signs nobody in')
     process.env.HOME_SEARCH_FORM = 'yes'
     assert.deepEqual(await inn({ from: 'home' }, 'landing-new@example.test'), { status: 200, body: { ok: true, redirect: '/app' } }, 'any value but "on" is off')
