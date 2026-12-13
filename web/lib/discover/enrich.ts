@@ -18,7 +18,7 @@ const MAX_FETCHES = Number(process.env.DAZL_DISCOVER_ENRICH_FETCHES || 2)
 
 const SYSTEM = `You are given one company and what a seller wants to sell to it. Find these on the open web:
 1. the company's own website domain;
-2. the person at that company the seller should contact: the owner, founder or the leader of the team that would buy this. For clinics, prefer the owner, a dentist or the practice manager. Read the business's team or about page first. A public registry can establish the person's name and current role at this exact business. Give a name and title only when a page prints them, with that page's URL. If the request says "Person already found", keep that person and do not look for another.
+2. the person at that company the seller should contact: when the request lists "Buyer roles in this search", a person who holds one of those roles at this company, or the role nearest to them; otherwise the owner, founder or the leader of the team that would buy this. Read the business's team or about page first. A public registry can establish the person's name and current role at this exact business. Give a name and title only when a page prints them, with that page's URL. If the request says "Person already found", keep that person and do not look for another.
 
 3. that person's own LinkedIn profile. Search for the person's full name with the company name and the word LinkedIn. Give the profile address (it contains /in/) only when a search result or a page shows it with this same name and this company. A company page (/company/) is not a profile. Never build or guess a profile address.
 4. that person's own work email address, only if a page you opened on the business's own website prints that exact address next to their name. The address must use that same business domain. Prioritize reading that page before looking for LinkedIn. A shared inbox (info@, sales@, hello@, contact@, reception@ and the like) is not a contact: leave email null rather than give one. Never build an address from a name.
@@ -164,8 +164,14 @@ export function mergeEnriched(l: DiscoveredLead, e: Enriched): DiscoveredLead {
 
 const usdOf = (u: Omit<DiscoverUsage, 'usd'>) => Math.round(((u.input_tokens * PRICE.input + u.output_tokens * PRICE.output + u.cache_read_tokens * PRICE.cacheRead + u.cache_write_tokens * PRICE.cacheWrite) / 1e6 + u.searches * PRICE.search) * 10000) / 10000
 
-export const enrichRequest = (lead: DiscoveredLead, offer: string | null): string => [`Company: ${lead.company}`, lead.domain ? `Website: ${lead.domain}` : '', `What we know: ${lead.signal}`, `Where we read it: ${lead.evidence_url}`,
-  lead.person ? `Person already found: ${[lead.person, lead.title].filter(Boolean).join(', ')}` : '', offer ? `The seller sells: ${str(offer, 400)}` : ''].filter(Boolean).join('\n')
+// The roles that buy in this search, as its own profile gave them: short plain text, each once, at most eight. No roles, no line.
+const roleLine = (roles: unknown): string => {
+  const seen = new Set<string>()
+  const kept = (Array.isArray(roles) ? roles : []).map(r => str(r, 80)).filter(r => r && !seen.has(r.toLowerCase()) && !!seen.add(r.toLowerCase())).slice(0, 8)
+  return kept.length ? `Buyer roles in this search: ${kept.join('; ')}` : ''
+}
+export const enrichRequest = (lead: DiscoveredLead, offer: string | null, roles?: string[]): string => [`Company: ${lead.company}`, lead.domain ? `Website: ${lead.domain}` : '', `What we know: ${lead.signal}`, `Where we read it: ${lead.evidence_url}`,
+  lead.person ? `Person already found: ${[lead.person, lead.title].filter(Boolean).join(', ')}` : '', roleLine(roles), offer ? `The seller sells: ${str(offer, 400)}` : ''].filter(Boolean).join('\n')
 
 function containsPhrase(text: string, phrase: string): boolean {
   const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
@@ -486,8 +492,8 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   return { ...contact, email: null, email_source_url: null }
 }
 
-async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string | null, allSeen: Map<string, SeenPage>, usage: Omit<DiscoverUsage, 'usd'>, searchBudget: SearchBudget, safe: () => boolean, signal?: AbortSignal): Promise<Enriched> {
-  const user = enrichRequest(lead, offer)
+async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string | null, roles: string[] | undefined, allSeen: Map<string, SeenPage>, usage: Omit<DiscoverUsage, 'usd'>, searchBudget: SearchBudget, safe: () => boolean, signal?: AbortSignal): Promise<Enriched> {
+  const user = enrichRequest(lead, offer, roles)
   const seen = new Map<string, SeenPage>()   // this lookup's own results: the profile check reads these only
   const messages: Anthropic.MessageParam[] = [{ role: 'user', content: user }]
   let text = ''
@@ -545,7 +551,7 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
 }
 
 // Fills the empty person and website fields of the leads that need it. A lead whose call fails is returned unchanged.
-export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string | null; maxLeads?: number }, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget; retry?: ProviderRetryOptions }, concurrency = 4): Promise<{ leads: DiscoveredLead[]; usage: DiscoverUsage; seen: SeenPage[]; enriched: number; accountingUncertain?: boolean }> {
+export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string | null; maxLeads?: number; roles?: string[] }, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget; retry?: ProviderRetryOptions }, concurrency = 4): Promise<{ leads: DiscoveredLead[]; usage: DiscoverUsage; seen: SeenPage[]; enriched: number; accountingUncertain?: boolean }> {
   if (ENRICH_MODEL !== 'claude-haiku-5-5') throw new Error('Enrichment requires the supported small-model cost policy')
   let next = 0, enriched = 0, accountingUncertain = false, refused = false
   // GetFoolish/dazl-qa#36: a rate-limit 429 the provider did not process is waited out and sent again (lib/llm/provider-retry.ts). Nothing is
@@ -561,7 +567,7 @@ export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string |
       if (accountingUncertain || refused) break
       const { l, i } = todo[k]
       try {
-        const merged = mergeEnriched(l, await enrichOne(client, l, o.offer ?? null, seen, usage, searchBudget, () => !accountingUncertain, deps.signal))
+        const merged = mergeEnriched(l, await enrichOne(client, l, o.offer ?? null, o.roles, seen, usage, searchBudget, () => !accountingUncertain, deps.signal))
         if (merged.person !== l.person || merged.domain !== l.domain || merged.linkedin_url !== l.linkedin_url || merged.email !== l.email) enriched++
         out[i] = merged
       } catch (e) {

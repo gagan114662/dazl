@@ -217,7 +217,9 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   if (!accountingUncertain && enrich && maxLeads > 0 && affordable < planned) cutShort.add('people_pass_partial_room')
   if (!accountingUncertain && enrich && todo.length && maxLeads > 0) {
     try {
-      const e = await enrich(todo, { offer: input.offer ?? null, maxLeads }, api)
+      // The contact finder is told the roles reviewed for THIS search; a profile carried over unreviewed is background and names none.
+      const roles = input.profileCarried ? undefined : input.profile?.who
+      const e = await enrich(todo, { offer: input.offer ?? null, maxLeads, ...(roles?.length ? { roles } : {}) }, api)
       add(e.usage)
       enriched = e.enriched
       accountingUncertain = e.accountingUncertain === true
