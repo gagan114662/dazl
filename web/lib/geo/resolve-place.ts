@@ -12,7 +12,7 @@
 // Every answer is also put in the in-process registry, where synchronous code reads it (knownPlace).
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { placePhrasesIn, beginningsOf, openingNamesIn } from './place-phrases.ts'
+import { placePhrasesIn, beginningsOf } from './place-phrases.ts'
 import { admitNominatim, nominatimQueueDepth, resetNominatimGate } from './nominatim-gate.ts'
 import { foldPlace, rememberPlace, setSavedPlaceLoader, type PlaceKind, type PlaceResolution, type ResolvedPlace } from './place-registry.ts'
 
@@ -245,13 +245,13 @@ export async function resolvePlaces(texts: readonly unknown[], deps: ResolveDeps
 // ---- before a scan reads anything: resolve the places its request names (lib/geo/place-phrases.ts says which words may be one) ----
 const MAX_PRIMED = 8
 const PRIME_BUDGET_MS = 9_000
-// Resolve the request's places (its profile's "where" entries first, then the places its free text names, after a place preposition or as the
-// words a sentence opens with) so every synchronous place
+// Resolve the request's places (its profile's "where" entries first, then the names its free text writes after a place preposition; a
+// capitalised word anywhere else is never asked about, so an ordinary word that happens to be some village's name is never learnt as a place) so every synchronous place
 // check of the scan reads the same answers. Bounded in count and in time; never throws; a scan runs the same without it, only knowing less.
 export async function primeRequestPlaces(query: string | null | undefined, where: readonly unknown[] | null | undefined, deps: ResolveDeps & { budgetMs?: number } = {}): Promise<void> {
   try {
     const fields = [...new Set((where ?? []).filter((w): w is string => typeof w === 'string' && !!w.trim()).map(w => w.trim()))]
-    const phrases = [...placePhrasesIn(query ?? '').map(p => p.text), ...openingNamesIn(query ?? '')].filter(t => !fields.includes(t))
+    const phrases = placePhrasesIn(query ?? '').map(p => p.text).filter(t => !fields.includes(t))
     if (fields.length + phrases.length === 0) return
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), deps.budgetMs ?? PRIME_BUDGET_MS)

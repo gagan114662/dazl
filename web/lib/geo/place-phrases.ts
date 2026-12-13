@@ -32,11 +32,3 @@ export function placePhrasesIn(text: string): PlacePhrase[] {
 // A phrase and its shorter beginnings, longest first ("New Delhi Hiring" -> "New Delhi Hiring", "New Delhi", "New"): the capitalised run
 // may carry a word too many, so readers try the whole run first and stop at the first one that is a place.
 export const beginningsOf = (phrase: string): string[] => { const w = phrase.split(' '); return w.map((_, i) => w.slice(0, w.length - i).join(' ')).filter(x => x.length >= 3) }
-// The capitalised words a sentence OPENS with ("Tallinn dental practices hiring ...", "Austin B2B SaaS companies"): a request often names
-// its place there, as an adjective. Only a candidate for the resolver to answer; readers of place phrases above never use it.
-const OPENING = new RegExp(String.raw`^\s*(${NAME})(?=\s+[\p{L}\p{N}])`, 'u')
-export function openingNamesIn(text: string): string[] {
-  const out: string[] = []
-  for (const s of sentences(text)) { const m = OPENING.exec(s); if (m) { const name = m[1].replace(/\.$/, '').replace(/\s+/g, ' ').trim(); if (name.length >= 3 && !out.includes(name)) out.push(name) } }
-  return out
-}

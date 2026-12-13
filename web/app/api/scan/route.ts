@@ -161,7 +161,7 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
   // profile says what it says now, is this run's offer too. Nothing confirmed: the checks below, unchanged.
   // Lane PLACES: the places the request names are resolved before its words are read for an offer ("clinics in <City>" only targets when
   // <City> is a verified place). Free map lookup, cached, bounded to a short wait, null on failure: the checks below then run as for any unknown word.
-  if (query.length >= 3) await primeRequestPlaces(query, [], { budgetMs: 2_500 })
+  if (query.length >= 3) await primeRequestPlaces(query, icp?.where ?? [], { budgetMs: 2_500 })
   if (!offerSupplied && query.length >= 3) {
     try {
       const confirmed = await confirmedPlayOffer(getScanDb(), user.tenantId, query, seller)
