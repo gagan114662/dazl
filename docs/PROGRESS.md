@@ -129,3 +129,36 @@ Definition of done: `docs/SPEC.md`. Nothing else counts. Update this file at eve
   TinyFish, ZeroBounce. Find out whether any is called on the live search path and switch it off.
 - Queued lane: aidraft (worktree dazl-lane-aidraft exists): the first draft is a template that does not use the dated
   reason, its source or the title; make it AI-written and cited, under 120 words.
+
+## 2026-12-13 16:05 UTC: facts found while preparing the US$10 deploy
+- "Non-trial account" in the code = an account with a stored AI key (scan route: funded = hasKey ? 'user' : 'trial').
+  Saving a key was switched off (PUT /api/settings/llm-key answers 410), so only the 26 accounts that already had one are
+  self-paid; every other account is free-trial: 3 searches (TRIAL_SCANS_PER_ACCOUNT), US$0.75 reserve -> US$0.60 budget
+  each, US$11.25 in total. Quest's decision (2) keeps trial sign-ups there until the suite is green twice. Paid plans
+  (tenant_plans) do not change how a search is funded.
+- With hermes search on, a search never reads the account's key (runner.ts ~1965), so the stored key is only the mark of
+  a self-paid account.
+- PROOF ACCOUNT for ordinary-account gates: test account `37a37b86...` (a testdazl681 alias, cookie on AWS
+  /var/tmp/ziggy-normal-cookies.json, session ends ~21:40 UTC 12-13). Marked self-paid with a placeholder key row
+  (last four "TEST", not a real key; remove with DELETE /api/settings/llm-key?vendor=anthropic). On no exemption list.
+  Gate case added on AWS: `bookkeeping-austin-selfpaid` (same search as baseline case 3, which the exempt test account
+  ran today: 105 companies, US$12.92).
+- Every ordinary account also has its own AI windows: US$10 a day and US$100 a month by default
+  (lib/llm/spend-pool.ts OWNER_DAY_DEFAULT_USD / OWNER_MONTH_DEFAULT_USD; env DAZL_OWNER_DAY_MAX_USD /
+  DAZL_OWNER_MONTH_MAX_USD, ceilings 100 / 1000). A US$10 search uses the whole day. The candidate env must set
+  DAZL_OWNER_DAY_MAX_USD=100 and DAZL_OWNER_MONTH_MAX_USD=1000 (covered by the owner's "at least 5x" approval), and a
+  window refusal in mid-search must end the search with its leads (asked of lane budget).
+- Cost per company on the raised research allowances (test account, live today): 136 companies US$24.35, 64 for
+  US$12.19, 105 for US$12.92 -> US$0.12-0.19 a company. So US$10 buys about 50-80 companies, not 90-130. Matching the
+  test account's counts needs about US$15-25 a search, or cheaper research. Raising past US$10 needs one more build
+  (ceiling is US$12.50; DISCOVER_MAX_USD and the reserve are constants).
+- Candidate env for the US$10 build = live env + DAZL_SCAN_CAP_CAD=18.75 + the two window settings; keep BOTH test
+  accounts in DAZL_SEARCH_CAP_USD_BY_USER (patch-ship.py writes only the first) and compare every exemption list with
+  the live .release.env before starting the candidate.
+- Prod has the follow-up clock: a crontab line posts /api/internal/tick every 5 minutes; SEQUENCES_ENABLED=1,
+  AUTOPILOT_ENABLED=1 (the sending lane could not check this).
+- Ziggy's own setting: display.busy_input_mode interrupt -> steer (a message that arrives mid-task is folded in after the
+  current step instead of cutting the task). Applies from the next gateway start; `/busy steer` in the chat applies at once.
+- Owner link 16:00 (Anthropic, "Building always-on agents"): inbox with one worker, timers, memory files, permissions,
+  outbox. Applied: the setting above; lane core keeps each company's research state behind one work-list interface so a
+  durable version can resume after a restart. Later: durable work list + resume; outbox pacing for product emails.
