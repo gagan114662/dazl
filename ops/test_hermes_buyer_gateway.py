@@ -245,30 +245,14 @@ class ResearchModel(unittest.TestCase):
         self.assertFalse(record['additionalProperties'])
         self.assertLessEqual(len(json.dumps(schema).encode()), gateway.SCHEMA_MAX_BYTES)
 
-    def test_a_growing_prompt_is_cut_at_the_same_places_every_turn_so_the_part_already_sent_is_kept_by_the_provider(self):
+    def test_the_standing_opening_of_a_research_prompt_is_kept_by_the_provider_while_the_model_thinks(self):
         calls, deps = self.fixture()
-        prompt = 'Standing instructions. ' * 10 + 'TURN ONE. ' * 5 + 'TURN TWO. ' * 5 + 'What now?'
-        first, second = prompt.index('TURN ONE'), prompt.index('TURN TWO')
-        last = prompt.index('What now?')
-        gateway.complete_once({'prompt': prompt, 'model': gateway.RESEARCH_MODEL, 'cache_breaks': [first, second, last]}, **deps)
-        content = self.named(calls, 'create')[0]['messages'][0]['content']
-        self.assertEqual([b['text'] for b in content], [prompt[:first], prompt[first:second], prompt[second:last], prompt[last:]])
-        self.assertEqual(''.join(b['text'] for b in content), prompt)
-        # Marked: the standing opening (the same for every agent of a search) and everything up to the newest cut (what the next turn repeats).
-        self.assertEqual([i for i, b in enumerate(content) if b.get('cache_control') == {'type': 'ephemeral'}], [0, 2])
-        calls.clear()
-        gateway.complete_once({'prompt': prompt, 'model': gateway.RESEARCH_MODEL, 'cache_breaks': [first]}, **deps)
-        content = self.named(calls, 'create')[0]['messages'][0]['content']
-        self.assertEqual([i for i, b in enumerate(content) if 'cache_control' in b], [0])
-        for bad in ([], [0], [first, first], [second, first], [len(prompt)], [first, len(prompt) + 5], [1.5], ['7'], [True], 'x', list(range(1, 70))):
-            calls, deps = self.fixture()
-            with self.assertRaises(ValueError):
-                gateway.complete_once({'prompt': prompt, 'model': gateway.RESEARCH_MODEL, 'cache_breaks': bad}, **deps)
-            self.assertEqual(calls, [])
-        calls, deps = self.fixture()
-        with self.assertRaises(ValueError):
-            gateway.complete_once({'prompt': prompt, 'model': gateway.RESEARCH_MODEL, 'cache_breaks': [first], 'cache_prefix_chars': first}, **deps)
-        self.assertEqual(calls, [])
+        prompt = 'Standing instructions. ' * 10 + 'This company only.'
+        stable = prompt.index('This company')
+        gateway.complete_once({'prompt': prompt, 'model': gateway.RESEARCH_MODEL, 'effort': 'high', 'cache_prefix_chars': stable}, **deps)
+        sent = self.named(calls, 'create')[0]
+        self.assertEqual(sent['thinking']['type'], 'adaptive')
+        self.assertEqual(sent['messages'][0]['content'], [{'type': 'text', 'text': prompt[:stable], 'cache_control': {'type': 'ephemeral'}}, {'type': 'text', 'text': prompt[stable:]}])
 
 class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
     async def test_real_http_auth_precedes_dispatch_and_reports_bounded_contract(self):

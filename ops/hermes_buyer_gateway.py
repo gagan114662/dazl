@@ -17,7 +17,6 @@ LIMITS = {RESEARCH_MODEL: {'max_tokens': 32000, 'default_tokens': 16000, 'prompt
 STANDARD_LIMITS = {'max_tokens': MAX_TOKENS, 'default_tokens': MAX_TOKENS, 'prompt_bytes': 32000}
 CONCURRENCY = 8
 CONCURRENCY_MAX = 64
-CACHE_BREAKS_MAX = 64
 CONTRACT = 'single-anthropic-v1'
 SCHEMA_MAX_BYTES = 4096
 
@@ -106,23 +105,8 @@ def timeout_for(model, tokens):
     grows with the answer asked for (a minute, plus a second for every sixty tokens, ten minutes at most)."""
     return min(600, 60 + tokens // 60) if model in THINKING_MODELS else 90
 
-def content_for(prompt, stable, breaks):
-    """The prompt as it is sent: whole, or cut where the caller says so that the provider keeps what it has already been
-    sent. The cuts never change the text."""
-    if stable is not None:
-        return [{'type': 'text', 'text': prompt[:stable], 'cache_control': {'type': 'ephemeral'}}, {'type': 'text', 'text': prompt[stable:]}]
-    if breaks is None:
-        return prompt
-    edges = [0, *breaks, len(prompt)]
-    content = [{'type': 'text', 'text': prompt[a:b]} for a, b in zip(edges, edges[1:])]
-    # Kept by the provider: the standing opening (the same for every agent of a search), and everything up to the newest cut,
-    # which is what the next turn of this agent sends again.
-    content[0]['cache_control'] = {'type': 'ephemeral'}
-    content[len(breaks) - 1]['cache_control'] = {'type': 'ephemeral'}
-    return content
-
 def complete_once(payload, *, resolve, build, kwargs_for):
-    if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind', 'cache_prefix_chars', 'cache_breaks', 'effort'}:
+    if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind', 'cache_prefix_chars', 'effort'}:
         raise ValueError('unsupported_request')
     model = payload.get('model', MODEL)
     if not isinstance(model, str) or model not in MODELS:
@@ -143,13 +127,7 @@ def complete_once(payload, *, resolve, build, kwargs_for):
     stable = payload.get('cache_prefix_chars')
     if stable is not None and (type(stable) is not int or not 0 < stable < len(prompt)):
         raise ValueError('invalid_cache_prefix')
-    # A prompt that grows turn by turn (an agent's own record of what it did) names every place a turn ended. Cut at the same
-    # places each time, the part sent before is recognised by the provider and only the new turn is read afresh.
-    breaks = payload.get('cache_breaks')
-    if breaks is not None and (stable is not None or not isinstance(breaks, list) or not 1 <= len(breaks) <= CACHE_BREAKS_MAX
-                               or any(type(b) is not int for b in breaks) or any(b <= a for a, b in zip([0, *breaks], breaks)) or breaks[-1] >= len(prompt)):
-        raise ValueError('invalid_cache_prefix')
-    content = content_for(prompt, stable, breaks)
+    content = prompt if stable is None else [{'type': 'text', 'text': prompt[:stable], 'cache_control': {'type': 'ephemeral'}}, {'type': 'text', 'text': prompt[stable:]}]
     kind = payload.get('response_kind')
     if kind is not None and (not isinstance(kind, str) or kind not in SCHEMAS):
         raise ValueError('unsupported_response_kind')
@@ -246,7 +224,7 @@ def create_app(token, complete=None, concurrency=None):
         research = LIMITS[RESEARCH_MODEL]
         return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS),
                                   'concurrency': limit,
-                                  'research': {'model': RESEARCH_MODEL, 'efforts': list(EFFORTS), 'default_effort': DEFAULT_EFFORT, 'max_tokens': research['max_tokens'], 'default_tokens': research['default_tokens'], 'prompt_max_bytes': research['prompt_bytes'], 'timeout_s': timeout_for(RESEARCH_MODEL, research['max_tokens']), 'structured_outputs': True, 'cache_breaks': CACHE_BREAKS_MAX}})
+                                  'research': {'model': RESEARCH_MODEL, 'efforts': list(EFFORTS), 'default_effort': DEFAULT_EFFORT, 'max_tokens': research['max_tokens'], 'default_tokens': research['default_tokens'], 'prompt_max_bytes': research['prompt_bytes'], 'timeout_s': timeout_for(RESEARCH_MODEL, research['max_tokens']), 'structured_outputs': True}})
     async def analyze(request):
         try:
             payload = await request.json()

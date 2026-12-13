@@ -22,6 +22,7 @@ import type {SeenPage} from '../discover/agent.ts'
 import type {SearchMarket} from '../scan/search-market.ts'
 import {countriesIn} from '../scan/countries.ts'
 import {placeIn} from '../sources/jobboards.ts'
+import {companyAgentEnabled,startCompanyAgents} from './company-agent/index.ts'
 
 export async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>,onBatch?:(data:HermesSearchResponse)=>void):Promise<HermesSearchResponse>{
  const data:HermesSearchResponse={};let answered=0,next=0
@@ -458,12 +459,32 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       }).finally(()=>{active.delete(task)})
       active.add(task)
     }
+    // DAZL_COMPANY_AGENT=2: every accepted company is researched by its own agent (lib/search/company-agent) instead of by
+    // startResearch above, on the research model, as many at once as its governor allows, inside the search's time. The same
+    // leads go to the same storage. A company the stage did not reach comes back too, marked as found and not researched,
+    // and counts as one that could not be checked.
+    const companyAgents=agentMode&&companyAgentEnabled()?startCompanyAgents({
+      jobId:deps.jobId,signal:deps.signal,startedAt:pickedUp,usage,maxUsd:deps.maxUsd??1,
+      search:{offer:input.offer??null,brief:input.query,place:plan.location,buyerTypes:plan.buyer_types,buyingRoles:plan.buyer_contacts,rivalKinds:plan.rival_types},
+      searchWeb:queries=>searchOnce(queries),readPage:deps.readPage,
+      mx:async domain=>(await resolver.resolveMx(domain)).length>0,
+      publish:publishOnce,pulse,meter:(usd,tokensIn,tokensOut)=>addStageUse(usage,'company_agent_turn',usd,tokensIn,tokensOut),
+      started:company=>{void live.checking(company)},
+      done:(lead,how)=>{
+        researchDone++;void live.done(how.found,lead.proof==='confirmed'&&isShown(lead))
+        if(!how.researched)researchBroke++
+        if(!merged.has(lead.company))checked.push(lead)
+      },
+    }):null
+    // When the search's time is up nothing more is looked for: what was found is researched, or handed back as not researched.
+    if(companyAgents)setTimeout(()=>sourceController.abort(),Math.max(0,companyAgents.deadline-Date.now())).unref()
     let successfulBatches=0,parsedCount=0,acceptedCount=0
     const excluded = new Set((input.exclude ?? []).map(s => s.trim().toLowerCase()))
     const seen = new Set<string>()
     try {
     while(pending.length||!sourceFinished){
       await pulse();deps.signal?.throwIfAborted()
+      if(companyAgents?.timeUp())break
       if(!pending.length){if(sourceFinished)break;await new Promise<void>(resolve=>{wake=resolve});continue}
       // Do not crawl/classify the entire search before looking for a contact.
       // Each bounded group flows through real verification and durable publication.
@@ -509,6 +530,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     leads.splice(0,leads.length,...ranked.sort((a,b)=>b.score-a.score).map(row=>row.lead))
     if(leads.length)deps.onVerification?.('start')
     // Owner decision 2026-12-12: a company is shown only once its research has confirmed it, so no lead is ever taken back.
+    if(companyAgents){await live.found(leads.map(l=>l.company));await companyAgents.add(leads,lead=>{const row=indexedEvidence.get(lead.evidence_url);return row?{title:row.title,snippet:row.snippet}:null});acceptedCount+=leads.length;continue}
     if(agentMode){await live.found(leads.map(l=>l.company));for(const lead of leads)await schedule(lead);acceptedCount+=leads.length;continue}
     const group=await verifyDiscoveredBuyers(leads,plan.location,input.offer??null,{
       buyerRoles:plan.buyer_contacts,stopAfterRealCompanies:50,
@@ -522,7 +544,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const realCompanies=new Set(checked.filter(l=>l.proof==='confirmed'&&!l.buyer_excluded&&isShown(l)).map(l=>l.domain?.toLowerCase().replace(/^www\./,'')??l.company.toLowerCase()))
     if(realCompanies.size>=limits.confirmed||acceptedCount>=limits.accepted)break
     }
-    } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning}
+    } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);if(companyAgents)await companyAgents.finish().catch(error=>{agentFailure??=error});await requestsRunning}
     if(agentFailure)throw agentFailure
     // Public requests are one source beside company research: when they break and company research has leads, the search keeps those.
     let requestsBroke=false

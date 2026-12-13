@@ -127,6 +127,10 @@ export const DEFAULT_UNIT_USD: Partial<Record<keyof typeof UNIT_PRICE_ENV, numbe
 export const SCAN_MODEL_PRICES_USD_PER_M: Readonly<Record<string, { in: number; out: number }>> = Object.freeze({
   ...PRICES_USD_PER_M,
   'gpt-4.1': { in: 3.5, out: 14 },
+  // The model a company's research agent runs on (lib/search/company-agent): USD 8 in / 40 out per 1M, the provider's
+  // published price (platform.claude.com/docs/en/about-claude/pricing, read 2026-12-13). Listed here for the scan path only:
+  // the shared table stays as it is, so no other guard can run on this model.
+  'claude-fable-5-2': { in: 8, out: 40 },
 })
 // A served model id with a release date (claude-sonnet-4-5-20250929, gpt-4.1-2025-04-14) is priced as its listed alias.
 export function scanModelPrice(model: string | null | undefined): { in: number; out: number } | null {
