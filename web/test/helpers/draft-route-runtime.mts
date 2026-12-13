@@ -7,6 +7,7 @@ import { NextRequest } from 'next/server'
 import { setScanDb } from './sequence-route-db.ts'
 import { migrateScan, createJob } from '../../lib/scan/store.ts'
 import { migrateOutreach } from '../../lib/outreach/store.ts'
+import { migrateConnectors } from '../../lib/connectors/store.ts'
 import { migrateSequences } from '../../lib/outreach/sequences.ts'
 import { migrateMemory, saveMemory } from '../../lib/memory.ts'
 import { migrateKeys, saveKey } from '../../lib/llm/key-store.ts'
@@ -30,7 +31,9 @@ const request = (path: string, body: unknown) => new NextRequest(`http://localho
 test('review refusal -> explicit synthetic confirmation -> route draft -> route sequence -> withdrawal', async () => {
   const db = new Database(':memory:')
   try {
-    migrateScan(db); migrateOutreach(db); migrateSequences(db); migrateMemory(db); migrateKeys(db)
+    // lead_enrichments (migrateConnectors) is part of the app's store: since 8cc49528 a sequence reads it to refuse a likely
+    // email, and an unreadable record refuses as one (likelyRecipientState), so the fixture store carries the table as the app's does
+    migrateScan(db); migrateOutreach(db); migrateSequences(db); migrateMemory(db); migrateKeys(db); migrateConnectors(db)
     saveKey(db, 'A', 'anthropic', 'sk-ant-synthetic-test-key')
     setScanDb(db)
     saveMemory(db, 'A', { positioning: 'Software to find leads with linked public evidence.' })
