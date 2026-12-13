@@ -216,12 +216,13 @@ async function main() {
   const only = new Set((process.env.ACCEPT_ONLY ?? '').split(',').map(s => Number(s.trim())).filter(Boolean))
   const known = new Map((process.env.ACCEPT_JOBS ?? '').split(',').map(s => s.trim().split('=')).filter(p => p.length === 2).map(p => [Number(p[0]), p[1]] as const))
   const cases = [...SPEC_CASES, ...randomCases(Number(process.env.ACCEPT_RANDOM ?? 2))].filter(c => !only.size || only.has(c.n))
-  const results: Awaited<ReturnType<typeof runCase>>[] = [], maxMinutes = Number(process.env.ACCEPT_MAX_MINUTES ?? 60)
-  const done = (r: Awaited<ReturnType<typeof runCase>>) => {
+  type Result = { c: Case; job: string | null; s: Score | null; note?: string; leads: Lead[]; grades?: any }
+  const results: Result[] = [], maxMinutes = Number(process.env.ACCEPT_MAX_MINUTES ?? 60)
+  const done = (r: Result) => {
     // The search's id is printed with each result, so a run that was stopped can be taken up again with ACCEPT_JOBS.
     results.push(r); console.error(`case ${r.c.n} done (search ${r.job ?? 'none'}): ${r.s ? `${r.s.companies} companies, ${r.s.passed ? 'PASS' : 'FAIL'}` : r.note}`)
   }
-  const failed = (c: Case, job: string | null) => (e: unknown) => ({ c, job, s: null, note: 'ERROR ' + String(e).slice(0, 60), leads: [] as Lead[] })
+  const failed = (c: Case, job: string | null) => (e: unknown): Result => ({ c, job, s: null, note: 'ERROR ' + String(e).slice(0, 60), leads: [] })
   // A search that already ran is read back by the account that ran it: to any other account it does not exist, and a runner
   // that pulled it would wait out the whole time limit and score nothing.
   for (const c of cases.filter(c => known.has(c.n))) {
