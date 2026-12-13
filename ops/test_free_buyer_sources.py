@@ -17,7 +17,7 @@ class FreeSourceFallback(unittest.IsolatedAsyncioTestCase):
     async def test_one_failed_query_cannot_discard_a_successful_sibling(self):
         async def fetch(source, query):
             if query == 'unavailable': raise TimeoutError('offline fixture')
-            return [{'title': 'Fixture Hotel', 'url': 'https://hotel.example/suppliers', 'snippet': 'Hotel suppliers'}]
+            return [{'title': 'Fixture Hotel', 'url': 'https://hotel.example/suppliers', 'snippet': 'Hotel suppliers available'}]
         got = await search_queries(['unavailable', 'available'], fetch)
         self.assertEqual(len(got['results'].get('available', [])), 1)
         self.assertEqual(got['results'].get('unavailable'), [])
@@ -42,7 +42,7 @@ class SplitFeedFallback(unittest.IsolatedAsyncioTestCase):
             async def iter_chunked(self,size): yield b'{"results":[]}'
         class Client:
             def get(self,url,**kwargs):
-                testcase.assertEqual(kwargs['params'].get('engines'),'brave,yahoo','the blocked default engine pool must not be used')
+                testcase.assertEqual(kwargs['params'].get('engines'),'brave','the blocked default engine pool must not be used, nor the engine that answers with unrelated pages')
                 return Response()
         self.assertEqual(await fetch_source(Client(),'searxng','fixture hotels','http://fixture.invalid'),[])
 
@@ -94,7 +94,7 @@ class SearchVolume(unittest.IsolatedAsyncioTestCase):
         calls = []
         async def fetch(source, query):
             calls.append((source, query))
-            return [{'title': 'Fixture Offices', 'url': 'https://offices.example/', 'snippet': 'Offices'}]
+            return [{'title': 'Fixture Offices', 'url': 'https://offices.example/', 'snippet': 'Offices in Oakville'}]
         state = SearchState(clock=lambda: 100.0)
         first = await search_queries(['offices Oakville'], fetch, state)
         again = await search_queries(['offices Oakville', '  Offices   OAKVILLE '], fetch, state)
@@ -242,6 +242,40 @@ class SpreadAcrossFreeSources(unittest.IsolatedAsyncioTestCase):
         from free_buyer_sources import SOURCES
         calls = []
         async def fetch(source, query):
-            calls.append(source); return [{'title': 'F', 'url': 'https://buyer.example/a', 'snippet': 'x'}]
+            calls.append(source); return [{'title': 'F', 'url': 'https://buyer.example/a', 'snippet': 'the only one'}]
         await search_queries(['only'], fetch)
         self.assertEqual(calls, [SOURCES[0]])
+
+
+class UnrelatedAnswers(unittest.IsolatedAsyncioTestCase):
+    async def test_an_answer_that_has_nothing_to_do_with_the_question_is_not_an_answer(self):
+        calls = []
+        async def fetch(source, query):
+            calls.append(source)
+            if len(calls) == 1: return [{'title': 'Plot summary', 'url': 'https://films.example/title/1', 'snippet': 'A film about an event.'}, {'title': 'Cast', 'url': 'https://films.example/title/2', 'snippet': 'Full cast and crew'}]
+            return [{'title': 'Harbour Hall | event venue', 'url': 'https://harbourhall.example/', 'snippet': 'Event venues and banquet rooms in Fixtureville'}]
+        got = await search_queries(['event venues Fixtureville'], fetch)
+        self.assertEqual(len(calls), 2, 'the next source is asked')
+        self.assertEqual([r['url'] for r in got['results']['event venues Fixtureville']], ['https://harbourhall.example/'])
+        self.assertFalse(got['all_unavailable'])
+
+    async def test_only_unrelated_answers_leave_the_query_empty_and_are_not_remembered(self):
+        from free_buyer_sources import SearchState
+        async def junk(source, query): return [{'title': 'Something else', 'url': 'https://elsewhere.example/', 'snippet': 'Nothing in common'}]
+        state = SearchState(gap=0)
+        got = await search_queries(['office managers Fixtureville'], junk, state)
+        self.assertEqual(got['results']['office managers Fixtureville'], [])
+        self.assertFalse(got['all_unavailable'], 'the sources answered: this is an empty search, not an outage')
+        self.assertIsNone(state.cached('office managers Fixtureville'))
+
+    def test_what_counts_as_related(self):
+        from free_buyer_sources import related
+        row = lambda title, snippet='': [{'title': title, 'url': 'https://x.example/', 'snippet': snippet}]
+        self.assertTrue(related('dentistas Lisboa', row('Dentista em Lisboa')), 'an ending does not matter')
+        self.assertTrue(related('venues Fixtureville site:linkedin.com/in (owner OR manager)', row('Jo Doe - Fixtureville venues')), 'operators are not words of the query')
+        self.assertFalse(related('venues Fixtureville site:linkedin.com/in (owner OR manager)', row('Owner and manager wanted')))
+        self.assertTrue(related('\u6771\u4eac \u6b6f\u79d1', row('anything')), 'a query written without spaces is not judged')
+        self.assertTrue(related('plumbers', row('Plumbers near you')))
+        self.assertFalse(related('event venues Fixtureville', row('The Event', 'a television series')), 'one shared word of three is not enough')
+        mixed = row('Harbour Hall event venue Fixtureville') + row('Unrelated') + row('Also unrelated')
+        self.assertTrue(related('event venues Fixtureville', mixed), 'a third of the rows is enough')
