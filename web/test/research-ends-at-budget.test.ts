@@ -17,6 +17,17 @@ const seed = { company: 'Buyer Offices', domain: null, person: null, title: null
 const proven = { company: 'Buyer Offices', domain: 'buyer.example', person: null, title: null, person_source_url: null, email: null, email_source_url: null, evidence_url: url, evidence_quote: quote, signal: quote, why: quote, competitive_relation: 'end_buyer', status: 'complete' }
 const context = { location: 'Oakville', offer: 'Office bakery catering', roles: ['Office Manager'] }
 const base = { search: async () => [], read: async (u: string) => u === url ? page : null, mx: async () => true }
+// Every refusal that is not a spending limit of the search or the account, by the reason codes lib/scan/spend-cap.ts, lib/llm/spend-pool.ts and
+// lib/llm/spend-guard.ts throw: a lost claim, accounting that is uncertain or unsettled, a price that is unknown or invalid, a provider's rejection.
+const NOT_A_LIMIT = ['ownership_lost', 'scan_not_found', 'accounting_uncertain', 'accounting_unsettled', 'reservation_not_saved', 'reservation_invalid', 'ledger_unavailable',
+  'price_unknown', 'price_invalid', 'units_invalid', 'cost_invalid', 'model_unpriced', 'count_failed', 'provider_rejected', 'vendor_rejected', 'account_limits_missing', 'no_spend_context', 'trial_budget_reached']
+
+test('only four reason codes are a spending limit: the search\'s budget, the scan\'s cap, the request\'s own limit, the account\'s day or month window', () => {
+  for (const reason of ['scan_spend_cap', 'over_cap', 'over_limit', 'owner_pool_limit']) assert.equal(budgetRefusal(new SpendRefused(reason)), true, reason)
+  for (const reason of NOT_A_LIMIT) assert.equal(budgetRefusal(new SpendRefused(reason)), false, reason)
+  assert.equal(budgetRefusal(new Error('spend_refused:scan_spend_cap')), false, 'only a refusal the spend layer threw')
+  assert.equal(budgetRefusal(Object.assign(new Error('aborted'), { name: 'AbortError' })), false)
+})
 
 test('a proven company whose next turn the budget refuses ends with what was proven, published once', async () => {
   let turns = 0; const published: CheckedLead[] = []
@@ -45,7 +56,7 @@ test('a company with nothing proven yet is passed on as it was: the refusal reac
 })
 
 test('a refusal that is not a spending limit of the search or the account stops a proven company\'s research exactly as before', async () => {
-  for (const reason of ['ownership_lost', 'accounting_uncertain', 'accounting_unsettled', 'provider_rejected', 'trial_budget_reached']) {
+  for (const reason of NOT_A_LIMIT) {
     let turns = 0; const published: CheckedLead[] = []
     await assert.rejects(researchBuyer(seed, context, { ...base, outOfBudget: budgetRefusal, publish: l => { published.push(l) },
       ask: async () => { if (++turns === 1) return { action: 'finish', record: proven }; throw new SpendRefused(reason) } }), (e: unknown) => e instanceof SpendRefused && e.reason === reason, reason)
