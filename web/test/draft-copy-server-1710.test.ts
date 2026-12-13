@@ -63,7 +63,9 @@ test('MadeThis production draft profile yields a short personal draft without th
 
   assert.match(draft.body, /^Hi Alex,/)
   assert.match(draft.body, /November 24, 2026.*MadeThis is hiring two SDRs/)
-  assert.match(draft.body, /we offer a B2B sales-automation SaaS to small marketing agencies/)
+  // 8a556f49: a workspace still named "dazl" leads with the business it described ("We offer ..."), never "At dazl, we offer"
+  assert.match(draft.body, /\nWe offer a B2B sales-automation SaaS to small marketing agencies\./)
+  assert.doesNotMatch(draft.body, /\bdazl\b/i)
   assert.doesNotMatch(draft.body, /About dazl:|Saved excerpt|contact address published|https?:\/\//i)
   assert.ok(draft.body.split(/\s+/).length <= 120)
 })

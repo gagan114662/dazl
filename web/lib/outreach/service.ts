@@ -325,11 +325,22 @@ export function createDraft(db: Database.Database, tenantId: string, leadId: str
 // Owner decision 2026-12-12: a likely email may be drafted to when a person asks, and is sent only by that person's own click.
 // Whether a message's recipient is a likely address is read from the lead's own record every time (never a flag an edit could
 // lose): the address is stored as the lead's likely email and no page-verified email row carries it. Every automatic sender asks.
-export function likelyRecipient(db: Database.Database, tenantId: string, leadId: string, toEmail: string): boolean {
+// A record that cannot be read is 'unreadable', never "not likely": the scheduled rounds skip the step and retry next round
+// (no stop, no send), and every other caller refuses as for a likely address (likelyRecipient below fails closed).
+export function likelyRecipientState(db: Database.Database, tenantId: string, leadId: string, toEmail: string): 'likely' | 'not' | 'unreadable' {
   const to = norm(toEmail)
-  if (!to) return false
-  const rows = db.prepare("SELECT kind, value FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('likely_email', 'email')").all(tenantId, leadId) as { kind: string; value: string | null }[]
-  return rows.some(r => r.kind === 'likely_email' && norm(r.value ?? '') === to) && !rows.some(r => r.kind === 'email' && norm(r.value ?? '') === to)
+  if (!to) return 'not'
+  let rows: { kind: string; value: string | null }[]
+  try {
+    rows = db.prepare("SELECT kind, value FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('likely_email', 'email')").all(tenantId, leadId) as { kind: string; value: string | null }[]
+  } catch (e) {
+    captureError(e, { source: 'worker', where: 'likelyRecipient', tenantId })
+    return 'unreadable'
+  }
+  return rows.some(r => r.kind === 'likely_email' && norm(r.value ?? '') === to) && !rows.some(r => r.kind === 'email' && norm(r.value ?? '') === to) ? 'likely' : 'not'
+}
+export function likelyRecipient(db: Database.Database, tenantId: string, leadId: string, toEmail: string): boolean {
+  return likelyRecipientState(db, tenantId, leadId, toEmail) !== 'not'
 }
 export const LIKELY_NEEDS_CLICK = 'likely_recipient_needs_click'
 // The same, also returning the exact words it inserted, read inside the creating transaction (#929): autopilot binds
