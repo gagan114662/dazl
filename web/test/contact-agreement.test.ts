@@ -1,3 +1,5 @@
+// Lane PLACES (order C2): a refusal names the lead's place as the request wrote it ("New York City"), for every place alike; the old label rewrote
+// two cities only ("New York, NY", "London, UK") and left every other place as written.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
@@ -75,11 +77,11 @@ test('a request with no place makes no place demand beyond the existing evidence
   assert.ok(r.domain === 'smileavenuedental.com' || r.audit.some(a => /^contact rejected: location unconfirmed/.test(a.status) || /^contact rejected: location mismatch/.test(a.status)))
 })
 
-test('the crawl refusal reads like the others: "contact rejected: location mismatch Pico Rivera, CA vs New York, NY"', async () => {
+test('the crawl refusal reads like the others: "contact rejected: location mismatch Pico Rivera, CA vs New York City"', async () => {
   const home = html(`Smile Avenue Dental Group - Dentist in Pico Rivera, CA 90660. ${PROSE}<a href="/contact">Contact</a>`)
   const r = await run({ 'smileavenuedental.com': { '/': home, '/contact': CONTACT } }, ['New York City'])
   assert.equal(attached(r), false)
-  assert.ok(r.audit.some(a => a.status === 'contact rejected: location mismatch Pico Rivera, CA vs New York, NY'), JSON.stringify(r.audit))
+  assert.ok(r.audit.some(a => a.status === 'contact rejected: location mismatch Pico Rivera, CA vs New York City'), JSON.stringify(r.audit))
 })
 
 test('the crawl refusal is recorded on the lead too (card reason), and the lead is regraded', async () => {
@@ -93,8 +95,8 @@ test('the crawl refusal is recorded on the lead too (card reason), and the lead 
   const get: Get = async url => { const u = new URL(url); if (u.hostname === 'qns.example') return { status: 200, body: ARTICLE, finalUrl: url }; if (u.hostname.replace(/^www\./, '') !== 'smileavenuedental.com') return null; if (u.pathname === '/robots.txt') return { status: 200, body: 'User-agent: *\nAllow: /', finalUrl: url }; return u.pathname === '/' ? { status: 200, body: home, finalUrl: url } : { status: 404, body: '', finalUrl: url } }
   await crawlJob(db, 'A', job, { get, gapMs: 0, env: {}, now: Date.parse('2026-10-26T12:00:00Z') })
   const rows = db.prepare("SELECT kind, value FROM lead_enrichments WHERE lead_id = 'L1'").all() as { kind: string; value: string }[]
-  assert.deepEqual(rows, [{ kind: 'contact_rejected', value: 'contact rejected: location mismatch Pico Rivera, CA vs New York, NY' }, { kind: 'domain_unresolved', value: 'No company website confirmed' }])   // #1122: and the lead says no website was confirmed
+  assert.deepEqual(rows, [{ kind: 'contact_rejected', value: 'contact rejected: location mismatch Pico Rivera, CA vs New York City' }, { kind: 'domain_unresolved', value: 'No company website confirmed' }])   // #1122: and the lead says no website was confirmed
   assert.equal(regradeFromKeptContacts(db, 'A', job), 1)
   const l = db.prepare("SELECT action, why FROM leads WHERE id = 'L1'").get() as { action: number; why: string }
-  assert.equal(l.action, 2); assert.match(l.why, /^Contact unconfirmed: location mismatch Pico Rivera, CA vs New York, NY\./)
+  assert.equal(l.action, 2); assert.match(l.why, /^Contact unconfirmed: location mismatch Pico Rivera, CA vs New York City\./)
 })

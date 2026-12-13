@@ -5,8 +5,16 @@
 //   mismatch    - the text names a DIFFERENT place (another state, another New York town, another UK city, London Ontario ...) and the requested
 //                 place is only incidental (a footer, a "we also serve", an unrelated news mention)
 //   unconfirmed - the text names no place at all (a page naming only a different place, in any country, is a mismatch: otherPlace below)
-// City-scoped requests (New York City, London) are judged at city level: the country or state in the request is context, never enough.
-export const US_STATES: Record<string, string> = { AL: 'alabama', AK: 'alaska', AZ: 'arizona', AR: 'arkansas', CA: 'california', CO: 'colorado', CT: 'connecticut', DE: 'delaware', FL: 'florida', GA: 'georgia', HI: 'hawaii', ID: 'idaho', IL: 'illinois', IN: 'indiana', IA: 'iowa', KS: 'kansas', KY: 'kentucky', LA: 'louisiana', ME: 'maine', MD: 'maryland', MA: 'massachusetts', MI: 'michigan', MN: 'minnesota', MS: 'mississippi', MO: 'missouri', MT: 'montana', NE: 'nebraska', NV: 'nevada', NH: 'new hampshire', NJ: 'new jersey', NM: 'new mexico', NY: 'new york', NC: 'north carolina', ND: 'north dakota', OH: 'ohio', OK: 'oklahoma', OR: 'oregon', PA: 'pennsylvania', RI: 'rhode island', SC: 'south carolina', SD: 'south dakota', TN: 'tennessee', TX: 'texas', UT: 'utah', VT: 'vermont', VA: 'virginia', WA: 'washington', WV: 'west virginia', WI: 'wisconsin', WY: 'wyoming', DC: 'district of columbia' }
+// A request that names a city (ANY city) is judged at city level: the country or state in the request is context, never enough.
+// What the request did not write about its city (its region, its country, its other names) comes from the place resolver's answer
+// when the scan has one (lib/geo/place-registry.ts); "same name, different region" is a mismatch for every name alike.
+// Still city-specific below, and to be replaced by resolver answers (a district lies inside the asked city: its bounding box): the list of
+// New York City districts with its street-address shape, the UK postcode shape used for London, the UK / India / Gulf city lists and the
+// short list of major cities read as bare names in a page's text.
+import { US_STATES } from './us-states.ts'
+import { resolveSegment } from './countries.ts'
+import { knownPlace, isAmbiguous } from '../geo/place-registry.ts'
+export { US_STATES }
 const clean = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ,.]+/g, ' ').replace(/\s+/g, ' ').trim()
 const SUFFIX = /\s+(city|metro|metropolitan area|area|region|county|state|province|district)$/i
 const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -76,7 +84,15 @@ const UK_CITIES = ['manchester', 'birmingham', 'leeds', 'glasgow', 'edinburgh', 
 const LONDON_ADDRESS = /\blondon\s+(?:(?:EC|WC|SE|SW|NW|N|E|W)\d{1,2}[A-Z]?(?:\s*\d[A-Z]{2})?|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b/i
 // With its street part when there is one, so the words in front of the street number (not the street name) are what is judged.
 const LONDON_STREET = new RegExp(`(?:\\b\\d{1,4}[A-Za-z]?\\s+[\\p{L}'\\- ]{2,40}?,\\s*)?${LONDON_ADDRESS.source}`, 'iu')
-const NOT_UK_LONDON = /\blondon,?\s*(?:ontario|on|canada|kentucky|ky|ohio|oh|ct|connecticut|south africa|eastern cape|za)\b|\blondon\s*\(\s*(?:ontario|canada|kentucky|ohio|south africa)/i
+// "London, Ontario" / "London (Ontario)" / "East London, South Africa" for a UK London request is NOT a London rule: it is the one
+// shared-name rule every city gets (sameNameElsewhere below). A request that itself writes another region ("London, Ontario") is that
+// other London, read by the same generic code as any city, and never enters the UK-address checks here.
+const ukLondonAsk = (w: string): boolean => {
+  if (!/\blondon\b/i.test(w)) return false
+  const parts = entryParts(w)
+  const tail = parts.length > 1 ? regionOf(parts[parts.length - 1]) : null
+  return !tail || tail.country === WORLD_CITIES.london.country
+}
 // Unknown UK towns still count when a real street address is explicitly this company's,
 // not a customer list, byline or supplier address. Keep the city grammar independent
 // of a town allowlist and never let an incidental London mention cancel that address.
@@ -93,7 +109,7 @@ function ownOtherUkStreet(text: string, company?: string): boolean {
         /^(?:headquarters|hq|registered office|registered address|office address|company address|address)\s*:\s*$/i.test(sn.slice(0, m.index).trim())))
   })
 }
-function londonVerdict(text: string, company?: string): PlaceVerdict {
+function londonVerdict(text: string, where: string[], company?: string): PlaceVerdict {
   const t = clean(text)
   // Another UK city named as a place ("Manchester, England", "Leeds, UK") or a UK city on an address line.
   const other = UK_CITIES.find(c => new RegExp(`(?<![a-z0-9])${esc(c)},?\\s*(?:england|scotland|wales|northern ireland|uk|u\\.k\\.|united kingdom)(?![a-z0-9])`).test(t)) ?? null
@@ -101,7 +117,7 @@ function londonVerdict(text: string, company?: string): PlaceVerdict {
   // bylines, country lists and customer names have this shape too. Unknown cities
   // bound to this company are handled by boundElsewhere before this function.
   // Known UK cities retain the existing conservative competing-address check.
-  if (NOT_UK_LONDON.test(text) && !ownAddress(text, LONDON_STREET, company)) return 'mismatch' // London, Ontario / East London, South Africa is not London, UK; an unrelated "London, UK" or UK news line does not bind the company, only a London postcode address does
+  if (sameNameElsewhere(text, where) && !ownAddress(text, LONDON_STREET, company)) return 'mismatch' // London, Ontario / East London, South Africa is not London, UK; an unrelated "London, UK" or UK news line does not bind the company, only a London postcode address does
   if ((other || ownOtherUkStreet(text, company)) && !ownAddress(text, LONDON_STREET, company)) return 'mismatch'
   if (LONDON_TERMS.some(x => has(t, x))) return 'agrees'
   return otherPlace(text, ['London, United Kingdom']) ? 'mismatch' : 'unconfirmed' // Paris, Berlin, Toronto ... and no London at all
@@ -155,17 +171,24 @@ function cityLevelTerms(terms: string[]): string[] {
   return terms.some(isMetro) ? terms.filter(isMetro) : terms
 }
 
-const GENERIC_ALIAS: Record<string, string[]> = {}
+// A where entry that names only a region or a country ("Texas", "Germany"): beside a city entry it is that city's context.
+const regionEntry = (w: string): boolean => { const parts = entryParts(w); return parts.length === 1 && !!regionOf(parts[0]) }
+// The request names at least one city (any entry that is not only a region or a country): it is judged at city level.
+const asksCity = (where: string[]): boolean => where.some(w => w.trim() && !regionEntry(w))
 export function geoTerms(where: string[]): string[] {
   const out = new Set<string>()
-  const cityScoped = where.some(w => NYC_ASK.test(w) || /\blondon\b/i.test(w))
+  const cityLevel = asksCity(where)
   for (const w of where) {
     if (NYC_ASK.test(w)) { for (const t of NYC_TERMS) out.add(t); continue }
-    if (/\blondon\b/i.test(w)) { for (const t of LONDON_TERMS) out.add(t); continue }
-    if (cityScoped) continue // a country / state beside a city entry (London + UK, New York City + New York) is context, never a match on its own
+    if (ukLondonAsk(w)) { for (const t of LONDON_TERMS) out.add(t); continue }
     const c = clean(w).replace(SUFFIX, ''); if (c.length < 3) continue
-    out.add(c); for (const part of c.split(',')) { const p = part.trim().replace(SUFFIX, ''); if (p.length >= 3) out.add(p) }
-    for (const t of GENERIC_ALIAS[c] ?? []) out.add(t)
+    if (!cityLevel) { out.add(c); for (const part of c.split(',')) { const p = part.trim().replace(SUFFIX, ''); if (p.length >= 3) out.add(p) }; continue }
+    // A city request, whichever city: the country / state written beside it ("<City>, <Region>", or its own entry "<Region>") is context,
+    // never a match on its own. The terms are the city as written, its own name, and the other names the map records for it.
+    if (regionEntry(w)) continue
+    out.add(c)
+    for (const part of entryParts(w)) { const p = clean(part).replace(SUFFIX, ''); if (p.length >= 3 && !regionOf(part)) out.add(p) }
+    for (const t of resolvedAliases(w)) out.add(t)
   }
   return [...out]
 }
@@ -188,7 +211,7 @@ export const namesOtherUkCity = (text: string): string | null => {
 export function eventPlaceOk(text: string, where: string[], company?: string): boolean {
   if (where.length === 0) return true
   if (placeAgreement(text, where, company) === 'mismatch') return false
-  if (where.some(w => /\blondon\b/i.test(w)) && !/\blondon\b/i.test(text) && namesOtherUkCity(text)) return false
+  if (where.some(ukLondonAsk) && !/\blondon\b/i.test(text) && namesOtherUkCity(text)) return false
   return true
 }
 // ---- Any other city, any country ----
@@ -230,13 +253,35 @@ for (const [country, as] of Object.entries(COUNTRY_ALIASES)) for (const a of as)
 for (const [ab, name] of Object.entries(US_STATES)) { addRegion(ab, { country: 'united states', state: name }); addRegion(name, { country: 'united states', state: name }) }
 for (const [name, as] of Object.entries(CA_PROVINCES)) for (const a of as) addRegion(a, { country: 'canada', state: name })
 for (const [name, as] of Object.entries(AU_STATES)) for (const a of as) if (a !== 'WA') addRegion(a, { country: 'australia', state: name }) // WA is Washington
+// A country the alias table above does not carry is read from the complete country table (lib/scan/countries.ts), so "Tallinn, Finland"
+// and "Accra, Ghana" are read like "Paris, France". Its key is the table's own name for it when it has one, else its ISO code.
+const KEY_BY_CODE = new Map<string, string>()
+for (const country of Object.keys(COUNTRY_ALIASES)) { const code = resolveSegment(country, true); if (code) KEY_BY_CODE.set(code, country) }
+const countryKey = (code: string): string => KEY_BY_CODE.get(code) ?? `iso:${code}`
 const regionWritten = (written: string): Region | null => {
   for (const w of [written, written.replace(/\.$/, '')]) { // "Illinois." ends a sentence; "U.K." keeps its dots
     const key = w.toLowerCase().replace(/\s+/g, ' ')
     const r = REGION_BY_ALIAS.get(key)
     if (r && !(NEEDS_CAPITALS.has(key) && w !== w.toUpperCase())) return r
   }
+  const full = written.replace(/\.$/, '')
+  if (full.length > 3 && /^\p{Lu}/u.test(full) && !REGION_BY_ALIAS.has(full.toLowerCase())) { const code = resolveSegment(full, true); if (code) return { country: countryKey(code) } }
   return null
+}
+// What the request did NOT write about its city (its region and country), from the place resolver's answer when it has one
+// (lib/geo/place-registry.ts). A bare name two places share about equally is given no region: the request did not say which.
+function resolvedRegion(w: string): Region | null {
+  const r = knownPlace(w)
+  if (!r || r.place.kind === 'country' || !r.place.country_code || (!w.includes(',') && isAmbiguous(r))) return null
+  const country = countryKey(r.place.country_code)
+  const st = r.place.region ? REGION_BY_ALIAS.get(r.place.region.toLowerCase()) ?? null : null
+  return { country, ...(st?.state && st.country === country ? { state: st.state } : {}) }
+}
+// The other names the map records for the asked city (an older or a local spelling): the same place.
+function resolvedAliases(w: string): string[] {
+  const r = knownPlace(w)
+  if (!r || r.place.kind === 'country' || r.place.kind === 'region' || (!w.includes(',') && isAmbiguous(r))) return []
+  return r.place.aliases.map(a => clean(a)).filter(a => a.length >= 4)
 }
 // "<words>, <words>": the place is the longest region at the start of the words after the comma, and the city the words
 // right before it. The after-comma words are read in a lookahead so "Paris, France and Berlin, Germany" yields both.
@@ -268,19 +313,34 @@ const plain = (s: string) => clean(s).replace(/[,.]+/g, ' ').replace(/ +/g, ' ')
 
 interface Ask { cities: Map<string, Region | null>; regions: Region[] } // a city's region is null when the request does not say and the city is not listed
 function regionOf(name: string): Region | null {
-  return REGION_BY_ALIAS.get(plain(name)) ?? REGION_BY_ALIAS.get(name.trim().toLowerCase()) ?? null
+  const listed = REGION_BY_ALIAS.get(plain(name)) ?? REGION_BY_ALIAS.get(name.trim().toLowerCase())
+  if (listed) return listed
+  const code = name.trim().length > 3 ? resolveSegment(name, true) : null   // any country of the complete table ("Estonia", "Ghana")
+  return code ? { country: countryKey(code) } : null
+}
+// The comma parts of a where entry. An entry with no comma that ends in a region or a country ("Toronto Canada", "Austin TX", "London UK")
+// is read as "<City>, <Region>": the same place however the user punctuated it.
+function entryParts(w: string): string[] {
+  const parts = w.split(',').map(x => x.trim()).filter(Boolean)
+  if (parts.length !== 1) return parts
+  const words = parts[0].split(/\s+/)
+  for (let n = Math.min(3, words.length - 1); n >= 1; n--) {
+    const tail = words.slice(-n).join(' ')
+    if (regionWritten(tail)) return [words.slice(0, -n).join(' '), tail]
+  }
+  return parts
 }
 function askOf(where: string[]): Ask {
   const ask: Ask = { cities: new Map(), regions: [] }
   for (const w of where) {
-    const parts = w.split(',').map(x => x.trim()).filter(Boolean)
+    const parts = entryParts(w)
     if (parts.length === 0) continue
     const tail = parts.length > 1 ? regionOf(parts[parts.length - 1]) : null
     const head = regionOf(parts[0])
     if (head && parts.length === 1) { ask.regions.push(head); continue }        // "Germany", "Texas"
     const city = plain(parts[0]).replace(SUFFIX, '')
     if (NYC_ASK.test(w)) { for (const c of NYC_PLACES) ask.cities.set(c, { country: 'united states', state: 'new york' }); continue }
-    ask.cities.set(city, tail ?? WORLD_CITIES[city] ?? null)
+    ask.cities.set(city, tail ?? resolvedRegion(w) ?? WORLD_CITIES[city] ?? null)
   }
   // A region beside a city ("London" + "UK") is that city's context, not a second, wider ask (as in geoTerms).
   if (ask.cities.size && ask.regions.length) {
@@ -322,13 +382,35 @@ function placesElsewhere(text: string, ask: Ask, keepSameName = false): PlaceHit
     if (!cityWords) { const caps: string[] = []; for (let n = before.length - 1; n >= 0 && caps.length < 3 && /^\p{Lu}/u.test(before[n]); n--) caps.unshift(before[n]); if (caps.length) cityWords = caps }
     if (!cityWords) continue
     const city = plain(cityWords.join(' '))
-    if (METRO_NAMES.has(city)) continue // the India / Gulf metros, their aliases and the NCR rule are owned by METROS above
+    if (METRO_NAMES.has(city) && !ask.cities.has(city)) continue // ANOTHER India / Gulf metro, its aliases and the NCR rule are owned by METROS above; the asked city itself gets the shared-name rule like any city
     if (!city || NOT_A_CITY.test(city.split(' ').pop() ?? '') || NOT_A_CITY.test(city.split(' ')[0]) || regionOf(cityWords.join(' '))) continue // "57th St, New York", "Today, France", "England, UK"
     const at = m.index + m[1].length - cityWords.join(' ').length
     masked.push([at, m.index + m[0].length])
     const kind = differs(city, region)
     if (!kind && ask.cities.has(city)) sameNameHere.add(city)
     if (kind) hits.push({ kind, place: `${cityWords.join(' ')}, ${after.join(' ')}`.slice(0, 80), at })
+  }
+  // The asked city written with a region in the other ways a page writes one: "<City> (<Region>)" and "<City> <Region>" with no comma. The
+  // same rule as the comma form above, for every city. With no comma the region must be a full capitalised name that ends the phrase
+  // ("in Paris Texas."), so "in London on Monday" or "Paris in March" never read a region.
+  for (const city of ask.cities.keys()) {
+    if (city.length < 3) continue
+    const re = new RegExp(`(?<![\\p{L}])(${esc(city).replace(/ /g, '\\s+')})(\\s*\\(\\s*|\\s+)((?:[\\p{L}][\\p{L}.]*)(?:\\s+[\\p{L}][\\p{L}.]*){0,2})`, 'giu')
+    for (const m of text.matchAll(re)) {
+      if (masked.some(([a, b]) => m.index >= a && m.index < b)) continue
+      const bracket = m[2].includes('('), words = m[3].split(/\s+/)
+      for (let n = words.length; n >= 1; n--) {
+        const written = words.slice(0, n).join(' '), region = regionWritten(written)
+        if (!region) continue
+        const end = m.index + m[1].length + m[2].length + written.length
+        if (!bracket && !(written.replace(/\./g, '').length > 3 && /^\p{Lu}/u.test(written) && !/^\s*[\p{L}\p{N}]/u.test(text.slice(end)))) continue
+        masked.push([m.index, end])
+        const kind = differs(city, region)
+        if (!kind) sameNameHere.add(city)
+        else hits.push({ kind, place: `${m[1]} ${bracket ? '(' : ''}${written}${bracket ? ')' : ''}`.slice(0, 80), at: m.index })
+        break
+      }
+    }
   }
   // The US has a namesake of most world cities (Rome NY, Paris TX, Athens GA), so for a US request a bare foreign name is
   // not clearly elsewhere; only its "City, Region" form above counts.
@@ -343,6 +425,8 @@ function placesElsewhere(text: string, ask: Ask, keepSameName = false): PlaceHit
   }
   return hits.filter(h => keepSameName || h.kind !== 'same_name' || sameNameHere.size === 0).sort((a, b) => a.at - b.at)
 }
+// The ONE shared-name rule, for every city: the text writes the requested city's name in another region or country.
+const sameNameElsewhere = (text: string, where: string[]): boolean => placesElsewhere(text, askOf(where), true).some(h => h.kind === 'same_name')
 // The first place clearly not the requested one ('other' before 'same_name'), or null.
 export function otherPlace(text: string, where: string[]): { kind: 'other' | 'same_name'; place: string } | null {
   const hits = placesElsewhere(text, askOf(where))
@@ -371,7 +455,7 @@ function boundElsewhere(text: string, where: string[], company?: string): string
   const names = [...ask.cities.keys()].filter(c => c.length >= 3)
   const ours = names.length ? new RegExp(`(?<![\\p{L}])(?:${names.map(c => esc(c).replace(/ /g, '\\s+')).join('|')})(?![\\p{L}])`, 'giu') : null
   if (ours) for (const m of text.matchAll(ours)) if (!elsewhereAt.has(m.index) && boundAt(text, m.index, company)) return null
-  if (where.some(w => /\blondon\b/i.test(w)) && ownAddress(text, LONDON_STREET, company)) return null
+  if (where.some(ukLondonAsk) && ownAddress(text, LONDON_STREET, company)) return null
   if (where.some(w => NYC_ASK.test(w)) && ownAddress(text, NYC_STREET, company)) return null
   return bound.place
 }
@@ -403,7 +487,7 @@ export function placeAgreement(text: string, where: string[], company?: string):
   if (boundElsewhere(text, where, company)) return 'mismatch' // the company itself is placed elsewhere: outranks any mention of the requested place
   const verdicts: PlaceVerdict[] = []
   if (where.some(w => NYC_ASK.test(w))) verdicts.push(nycVerdict(text, company))
-  if (where.some(w => /\blondon\b/i.test(w))) verdicts.push(londonVerdict(text, company))
+  if (where.some(ukLondonAsk)) verdicts.push(londonVerdict(text, where, company))
   if (verdicts.length) return verdicts.includes('agrees') ? 'agrees' : verdicts.includes('mismatch') ? 'mismatch' : 'unconfirmed'
   if (boundOtherListedCity(text, terms, company)) return 'mismatch'
   if (boundOtherUsPlace(text, terms, company)) return 'mismatch'
@@ -418,8 +502,8 @@ export function placeAgreement(text: string, where: string[], company?: string):
 export const otherState = (text: string, terms: string[]) => otherUsState(text, Object.entries(US_STATES).filter(([ab, name]) => terms.some(x => x === name || x === ab.toLowerCase())).map(([ab]) => ab))
 export { otherState as otherUsStateName }
 
-// True when the request names New York City or London: the country / state beside it is context, never enough to attach a company.
-export const cityScoped = (where: string[]): boolean => where.some(w => NYC_ASK.test(w) || /\blondon\b/i.test(w))
+// True when the request names a city (any city): the country / state beside it is context, never enough to attach a company.
+export const cityScoped = (where: string[]): boolean => asksCity(where)
 
 
 // Bind an approved narrow place to the company. An owned office-address block

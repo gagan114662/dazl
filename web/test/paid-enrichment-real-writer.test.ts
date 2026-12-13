@@ -3,6 +3,8 @@
 // them as three lookups with two "results" made an org-only success look like a contact success. These tests drive the
 // actual enrichLeadContacts writer with injected synthetic provider calls (invented companies, .example domains, no
 // network, no credits, no live data) and then the actual notePaidEnrichment + mergeIntoRunReport path, for both providers.
+// Lane PLACES (order C2): a refusal names the lead's place as the request wrote it ("New York City"), for every place alike; the old label rewrote
+// two cities only ("New York, NY", "London, UK") and left every other place as written.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
@@ -205,8 +207,8 @@ test('identity binding (record-shape check): a PDL claim never consumes another 
 const hashedKey = (step: string) => `${step} ${'Very Long Company Name '.repeat(8).slice(0, 150)}#h:${'a'.repeat(32)}`
 for (const [kind, reason] of [
   ['domain', 'contact rejected: domain mismatch elsewhere.example vs harbordental.example'],
-  ['location mismatch', 'contact rejected: location mismatch Pico Rivera, CA vs New York, NY'],
-  ['location unconfirmed', 'contact rejected: location unconfirmed Austin, TX vs New York, NY'],
+  ['location mismatch', 'contact rejected: location mismatch Pico Rivera, CA vs New York City'],
+  ['location unconfirmed', 'contact rejected: location unconfirmed Austin, TX vs New York City'],
   ['address', 'contact rejected: address mismatch 12 main st vs 99 elm ave'],
   ['organization', 'contact rejected: organization mismatch acme vs harbor dental'],
   ['an unforeseen future wording', 'contact rejected: some verdict nobody wrote yet'],
@@ -227,7 +229,7 @@ for (const [kind, reason] of [
 }
 test('unhashed identity still binds: the unsent people step is not a lookup and is not marked uncertain', async () => {
   const { db, jobId } = seed([L1], ['apollo'])
-  const reason = 'contact rejected: location mismatch Pico Rivera, CA vs New York, NY'
+  const reason = 'contact rejected: location mismatch Pico Rivera, CA vs New York City'
   const ins = (lookup: string, status: string, memo: string | null, auditStatus: string, results = 0) => {
     db.prepare("INSERT INTO connector_claims (tenant_id, connector, scan_job_id, lookup, status, claimed_at, settled_at, memo) VALUES ('u1', 'enrich:apollo', ?, ?, ?, 1, 1, ?)").run(jobId, lookup, status, memo)
     db.prepare("INSERT INTO connector_audit (id, tenant_id, connector, scan_job_id, lookup, status, results) VALUES (?, 'u1', 'enrich:apollo', ?, ?, ?, ?)").run(crypto.randomUUID(), jobId, lookup, auditStatus, results)

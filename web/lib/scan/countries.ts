@@ -259,7 +259,7 @@ ZW|ZWE|Zimbabwe|
 `
 // US territories are not "foreign" to a US lead only by spelling; they resolve to their own codes (Puerto Rico, Guam ...) and therefore refuse a New York / US-state lead like any other country.
 
-import { US_STATES } from './place-agreement.ts'
+import { US_STATES } from './us-states.ts'
 
 const strip = (s: string) => s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim()
 const BY_NAME = new Map<string, string>()   // normalised name / alias -> alpha-2

@@ -1,6 +1,8 @@
 // Before ANY contact or company record is attached to a lead it must agree with the lead on the company domain or on the city / state; on disagreement it is not
 // attached, a `contact_*` marker is recorded on the lead with the reason, and the other sources are still looked at. A same-name business in another state is the
 // case that failed live (a Pico Rivera, CA practice attached to a New York lead). Stubbed Apollo / PDL responses and invented companies: no network, no credits.
+// Lane PLACES (order C2): a refusal names the lead's place as the request wrote it ("New York City"), for every place alike; the old label rewrote
+// two cities only ("New York, NY", "London, UK") and left every other place as written.
 import './paid-vendors-on.ts'   // first: runs as an operator who named the paid vendors (Refs #1099; the default-off proof is paid-vendors-*-1099)
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -15,17 +17,17 @@ const master = randomBytes(32)
 const ok = (b: unknown) => new Response(JSON.stringify(b), { status: 200 })
 
 test('markers: every refusal carries a structured contact_* code beside its reason', () => {
-  assert.equal(contactRejectionCode('contact rejected: location mismatch Pico Rivera, CA vs New York, NY'), 'contact_location_mismatch')
-  assert.equal(contactRejectionCode('contact rejected: location unconfirmed United States vs New York, NY'), 'contact_location_unconfirmed')
+  assert.equal(contactRejectionCode('contact rejected: location mismatch Pico Rivera, CA vs New York City'), 'contact_location_mismatch')
+  assert.equal(contactRejectionCode('contact rejected: location unconfirmed United States vs New York City'), 'contact_location_unconfirmed')
   assert.equal(contactRejectionCode('contact rejected: domain mismatch acme.io vs acme.com'), 'contact_domain_mismatch')
   assert.equal(contactRejectionCode('contact rejected: organization mismatch other.com vs acme.com'), 'contact_org_mismatch') // the per-person consequence, distinct from the company-level refusal
   assert.equal(contactRejectionCode('contact rejected: no domain or location to confirm the company'), 'contact_unconfirmed')
   const db = new Database(':memory:'); migrateScan(db); migrateConnectors(db)
   const job = createJob(db, 'u1', { business_name: 'B', industry: 'I', location: 'L' }); db.prepare("UPDATE scan_jobs SET status = 'running' WHERE id = ?").run(job)
   db.prepare("INSERT INTO leads (id, scan_job_id, name, company, signal, source_url) VALUES ('l1', ?, '', 'Smile Avenue Dental', 's', 'https://x.example/1')").run(job)
-  recordContactRejection(db, 'u1', 'l1', { connector: 'sitecrawl', reason: 'contact rejected: location mismatch Pico Rivera, CA vs New York, NY', sourceUrl: 'https://smileavenue.example/' })
+  recordContactRejection(db, 'u1', 'l1', { connector: 'sitecrawl', reason: 'contact rejected: location mismatch Pico Rivera, CA vs New York City', sourceUrl: 'https://smileavenue.example/' })
   const r = (enrichmentsForLeads(db, 'u1', ['l1']).l1 ?? [])[0]
-  assert.deepEqual([r.kind, r.label, r.value], ['contact_rejected', 'contact_location_mismatch', 'contact rejected: location mismatch Pico Rivera, CA vs New York, NY'])
+  assert.deepEqual([r.kind, r.label, r.value], ['contact_rejected', 'contact_location_mismatch', 'contact rejected: location mismatch Pico Rivera, CA vs New York City'])
 })
 
 test('agreement: same-name business in another state rejected; the lead’s domain or the same city accepted', () => {
