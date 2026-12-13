@@ -138,7 +138,24 @@ test('typed nodes of other items never date this page: several days and none nam
 
 test('a republished or backdated piece is not dated by its markup', () => {
   const page = ownPost('2026-11-20', { structured: [posting('2026-11-20', { dateModified: '2026-03-02T10:00:00+00:00' })] })
-  assert.equal(checkDatedReason(lead, names, claim(), page, opts).state, 'undated')
+  const v = checkDatedReason(lead, names, claim(), page, opts)
+  assert.equal(v.state, 'undated')
+  assert.match(v.state === 'undated' ? v.why : '', /dateModified 2026-03-02.*republished or backdated/)
+  // the same for an untyped stamp with a byline that agrees, when another node on the page is older than the window
+  const stamped = ownPost('2026-11-20', { text: `A second warehouse November 20, 2026 ${QUOTE}`, structured: [JSON.stringify({ '@type': 'WebPage', datePublished: '2026-11-20', dateCreated: '2025-01-15' })] })
+  assert.equal(checkDatedReason(lead, names, claim(), stamped, opts).state, 'undated')
+})
+
+test('a post written a few days before it was published (a scheduled post) is dated by its publication day', () => {
+  // seen on a real site in the lane's probe: datePublished 26 Nov, dateModified 23 Nov. The piece is new either way.
+  const page = ownPost('2026-11-26', { structured: [posting('2026-11-26', { dateModified: '2026-11-23T14:00:00+00:00' })] })
+  const v = checkDatedReason(lead, names, claim({ day: '2026-11-26' }), page, opts)
+  assert.deepEqual(v.state === 'dated' && [v.reason.date, v.reason.proof], ['2026-11-26', 'page_structured'])
+  // an earlier stamp that is itself outside the window still holds the piece, at the window's edge exactly
+  const edge = (modified: string) => checkDatedReason(lead, names, claim(), ownPost('2026-11-26', { structured: [posting('2026-11-26', { dateModified: modified })] }), opts).state
+  assert.deepEqual([edge('2026-09-14'), edge('2026-09-13')], ['dated', 'undated'])
+  const stamped = ownPost('2026-11-26', { text: `A second warehouse November 26, 2026 ${QUOTE}`, structured: [JSON.stringify({ '@type': 'WebPage', datePublished: '2026-11-26', dateModified: '2026-11-23' })] })
+  assert.deepEqual((r => r.state === 'dated' && [r.reason.date, r.reason.proof])(checkDatedReason(lead, names, claim(), stamped, opts)), ['2026-11-26', 'page_bound'])
 })
 
 test('a site-wide publication stamp on the front page or on a listing dates no item', () => {
@@ -147,6 +164,24 @@ test('a site-wide publication stamp on the front page or on a listing dates no i
     const page = ownPost('2026-11-20', { url, structured: stamp, text: `Northfield Supply November 20, 2026 welcome. ${'Our services cover the whole region and more. '.repeat(8)}${QUOTE}` })
     assert.equal(checkDatedReason(lead, names, claim({ url }), page, opts).state, 'undated', url)
   }
+})
+
+test('a page whose own markup says it is older than the window is not where a new item is dated, and is never kept as an undated item', () => {
+  // seen in the lane's probe: a press piece stamped fourteen months back, its byline far from the quote
+  const quote = 'Northfield Supply is proud to announce a partnership with a regional carrier.'
+  const old: ReasonPage = { url: 'https://wire.example/news/northfield-partners-with-carrier-153900127.html', title: 'Northfield Supply partners with a regional carrier', published: '2025-10-02', structured: [JSON.stringify({ '@type': 'NewsArticle', headline: 'Northfield Supply partners', datePublished: '2025-10-02T15:39:00Z' })], text: `${'Markets. Latest. Watchlist. Videos. '.repeat(60)}${quote}` }
+  const v = checkDatedReason(lead, names, claim({ quote, url: old.url, day: null }), old, opts)
+  assert.equal(v.state, 'refused')
+  assert.match(v.state === 'refused' ? v.why : '', /2025-10-02.*days ago/)
+  // a section page stamped years ago that prints a new item's day beside its teaser: the item's own page is where its day is
+  const teaser = 'Northfield Supply wins a utility refund for its tenants after a long review'
+  const section: ReasonPage = { url: 'https://northfield.example/blog/', title: 'Blog | Northfield Supply', published: '2021-01-31', structured: [], text: `Blog December 7, 2026 ${teaser} Read more` }
+  const s = checkDatedReason(lead, names, claim({ quote: teaser, url: section.url, day: '2026-12-07' }), section, opts)
+  assert.equal(s.state, 'refused')
+  assert.match(s.state === 'refused' ? s.why : '', /item's own page/)
+  // a front page's stamp is the website's, so the day printed beside the teaser there still counts
+  const front = { ...section, url: 'https://northfield.example/' }
+  assert.deepEqual((r => r.state === 'dated' && [r.reason.date, r.reason.proof])(checkDatedReason(lead, names, claim({ quote: teaser, url: front.url, day: '2026-12-07' }), front, opts)), ['2026-12-07', 'page_bound'])
 })
 
 test('one item\'s own page with an untyped publication stamp is dated when its visible byline states the same day', () => {

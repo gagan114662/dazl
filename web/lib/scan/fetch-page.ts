@@ -214,9 +214,10 @@ export function buyerNavigationLinks(html:string,base:string):string[]{
 }
 
 // The single items a page links to on its own website (a news list's headlines, a blog roll's titles), with the words the page
-// shows for each: the first ITEM_LINKS_MAX links of three words or more, in page order. Only what the page itself prints: never a
-// guessed address, another website, the page itself, its front page, or a file.
-export const ITEM_LINKS_MAX=40
+// shows for each: the first ITEM_LINKS_MAX links of three words or more, in page order (a page prints its menu first, so the
+// limit leaves room for the items after it). Only what the page itself prints: never a guessed address, another website, the
+// page itself, its front page, or a file.
+export const ITEM_LINKS_MAX=120
 export function itemLinks(html:string,base:string):{url:string;text:string}[]{
  const origin=new URL(base),out=new Map<string,string>()
  const clean=html.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi,' ').replace(/<!--[\s\S]*?-->/g,' ')

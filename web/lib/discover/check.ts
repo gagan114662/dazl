@@ -370,8 +370,8 @@ const schemaRoot = (type: string): string => {
   for (let i = 0; i < 8 && SCHEMA_PARENT[t]; i++) t = SCHEMA_PARENT[t]
   return t
 }
-// earlier: a dateCreated or dateModified on that same node that is before its day (the piece existed before it was "published": a
-// republication or a backdated post). Present only when there is one.
+// earlier: the earliest dateCreated or dateModified on that same node that is before its day (the piece existed before it was
+// "published": written ahead and scheduled, republished, or backdated; the caller judges by how much). Present only when there is one.
 export interface StructuredDay { day: string; field: string; title: string | null; url: string | null; postings: number; names_page?: boolean; earlier?: string }
 export function structuredDay(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null = null): StructuredDay | null {
   return structuredDayIn([...html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].map(block => block[1]), now, hiringOnly, pageUrl)
@@ -397,7 +397,7 @@ export function structuredDayIn(blocks: readonly string[], now: Date, hiringOnly
       // A careers page carries a related-jobs rail of other postings' nodes, and the rail can come first. The node that names THIS page is
       // the page's own posting and outranks any other; with no node naming it, the first node still wins and is checked later.
       const own = day ? namesThisPage(names, pageUrl) : false
-      const stamp = ['dateCreated', 'dateModified'].find(k => typeof o[k] === 'string' && /^\d{4}-\d{2}-\d{2}/.test(o[k] as string) && (o[k] as string).slice(0, 10) < raw.slice(0, 10))
+      const stamp = ['dateCreated', 'dateModified'].filter(k => typeof o[k] === 'string' && /^\d{4}-\d{2}-\d{2}/.test(o[k] as string) && (o[k] as string).slice(0, 10) < raw.slice(0, 10)).sort((a, b) => (o[a] as string).slice(0, 10) < (o[b] as string).slice(0, 10) ? -1 : 1)[0]
       if (day && (found === null || (own && !found.names_page))) found = { day, field: `${type}.${field}`, title: typeof o.title === 'string' ? o.title : null, url: names, postings: 0, names_page: own, ...(stamp ? { earlier: `${stamp} ${(o[stamp] as string).slice(0, 10)}` } : {}) }
     }
     if (o['@graph']) visit(o['@graph'])

@@ -10,14 +10,17 @@
 //                   3. a "Posted / Published" line printed at the top or by the quote (lib/scan/page-timing.ts resolveTiming);
 //                   4. a day printed beside the quote, unless two or more other dates stand there too (lib/discover/reason-dates.ts).
 //                 Markup counts only on one item's own page, never on a front page or a listing. An update, review or copyright
-//                 stamp is never the item's day; a republished or backdated piece, and a quote that names an earlier year, keep none.
+//                 stamp is never the item's day, and a quote that names an earlier year keeps none. A piece whose markup carries
+//                 a stamp earlier than its publication day is dated by that day when the earlier stamp is inside the window too
+//                 (a post written ahead and scheduled); when that stamp is older than the window the piece was republished or
+//                 backdated, and it keeps no day.
 //   in the window not in the future, and not older than the window the caller passes (reason-dates.ts datedReasonWindowDays).
 // An item whose day the page does not establish is kept without a date. An item older than the window is refused: it is history,
-// and saying so lets the research look for a newer one.
+// and saying so lets the research look for a newer one. So is an item on a page whose own publication stamp is older than the window.
 import { companyOnPage, datesThisPosting, quoteStatements, structuredDayIn, type DatedReason } from '../discover/check.ts'
 import { DATE_UNCERTAIN_NOTE, dateRivals, daysBesideQuote, reasonAgeDays } from '../discover/reason-dates.ts'
 import { eventYears } from '../scan/date-in-text.ts'
-import { BYLINE_CHARS, earlierStamp, isFrontOrListingAddress, statesDay } from '../scan/own-post-date.ts'
+import { BYLINE_CHARS, earliestStamp, isFrontOrListingAddress, statesDay } from '../scan/own-post-date.ts'
 import { NOT_EVENT, resolveTiming } from '../scan/page-timing.ts'
 import { sameWebsite } from './buyer-candidate-filter.ts'
 
@@ -29,7 +32,7 @@ export type ReasonVerdict =
   | { state: 'undated'; reason: DatedReason; why: string }
   | { state: 'refused'; why: string }
 
-type Established = { day: string; proof: 'page_bound' | 'page_structured'; note: string } | { day: null; why: string }
+type Established = { day: string; proof: 'page_bound' | 'page_structured'; note: string } | { day: null; why: string; stale?: true }
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/
 
 // One stored line: whitespace flattened, cut at the last sentence end inside the limit when there is one.
@@ -40,14 +43,16 @@ function oneLine(text: string): string {
   return end >= 60 ? head.slice(0, end + 1) : head
 }
 
-function establishedDay(page: { url: string; text: string; published?: string | null; structured?: string[] }, quote: string, claimed: string | null, now: Date): Established {
+function establishedDay(page: { url: string; text: string; published?: string | null; structured?: string[] }, quote: string, claimed: string | null, now: Date, windowDays: number): Established {
   const address = URL.parse(page.url), blocks = page.structured ?? [], text = page.text.replace(/\s+/g, ' ')
   const published = page.published && ISO_DAY.test(page.published) ? page.published : null
+  // stamp: "dateModified 2026-11-23", a stamp of the piece that is earlier than its publication day
+  const olderThanWindow = (stamp: string | null | undefined): boolean => { if (!stamp) return false; const age = reasonAgeDays(stamp.slice(-10), now); return age === null || age > windowDays }
   let held: string | null = null
   if (!isFrontOrListingAddress(page.url)) {
     const article = structuredDayIn(blocks, now, false, address)
     if (article && (article.names_page || published === article.day)) {
-      if (!article.earlier) return { day: article.day, proof: 'page_structured', note: `the page's own typed ${article.field} states the day` }
+      if (!olderThanWindow(article.earlier)) return { day: article.day, proof: 'page_structured', note: `the page's own typed ${article.field} states the day` }
       held = `the page's own markup carries an earlier ${article.earlier}, so the piece was republished or backdated`
     }
     const posting = structuredDayIn(blocks, now, true, address)
@@ -55,10 +60,15 @@ function establishedDay(page: { url: string; text: string; published?: string | 
     const at = text.toLowerCase().indexOf(quote.replace(/\s+/g, ' ').toLowerCase().slice(0, 60))
     const byline = published !== null && (statesDay(text.slice(0, BYLINE_CHARS), published) || (at >= 0 && statesDay(text.slice(Math.max(0, at - 300), at + 300), published)))
     if (byline && published !== null) {
-      const earlier = earlierStamp(blocks, published)
-      if (!earlier) return { day: published, proof: 'page_bound', note: 'the page\'s publication stamp and its visible byline state the same day' }
+      const earlier = earliestStamp(blocks, published)
+      if (!olderThanWindow(earlier)) return { day: published, proof: 'page_bound', note: 'the page\'s publication stamp and its visible byline state the same day' }
       held = `the page's own markup carries an earlier ${earlier}, so the piece was republished or backdated`
     }
+    // A publication stamp with no byline that agrees never dates an item (it is a label of the page, lib/scan/page-timing.ts), but
+    // it does say how old the page is: a page stamped older than the window is not where a new item is dated. (A front page's or a
+    // listing's stamp is the website's own and says nothing about the items it lists.)
+    const stamped = held === null && published !== null ? reasonAgeDays(published, now) : null
+    if (stamped !== null && stamped > windowDays) return { day: null, stale: true, why: `the page's own markup is stamped ${published}, ${stamped} days ago, which is older than the last ${windowDays} days; when the page lists several items, open the item's own page` }
   }
   if (held) return { day: null, why: held }
   const cued = resolveTiming(text, quote, null, now.getUTCFullYear()).published
@@ -89,8 +99,8 @@ export function checkDatedReason(lead: { company: string; domain: string | null 
     return refused('the page is not on the organisation\'s own website, and neither the statement that holds the quote nor the page\'s title names this organisation')
   const kept = (date: string | null, proof: DatedReason['proof'], note: string | null): DatedReason => ({ text, quote, source_url: page.url, date, proof, note })
   const claimed = claim.day && ISO_DAY.test(claim.day) ? claim.day : null
-  const found = establishedDay({ ...page, text: page.text }, quote, claimed, opts.now)
-  if (found.day === null) return { state: 'undated', reason: kept(null, null, null), why: found.why }
+  const found = establishedDay({ ...page, text: page.text }, quote, claimed, opts.now, opts.windowDays)
+  if (found.day === null) return found.stale ? refused(found.why) : { state: 'undated', reason: kept(null, null, null), why: found.why }
   const older = eventYears(quote).filter(year => year <= Number(found.day.slice(0, 4)) - 2)
   if (older.length) return { state: 'undated', reason: kept(null, null, null), why: `the quote itself names ${Math.min(...older)}, an earlier year than the page's day ${found.day}` }
   const age = reasonAgeDays(found.day, opts.now)

@@ -20,17 +20,19 @@ const record = { company: 'Buyer Offices', domain: 'buyer.example', person: 'Dan
 const found = (over: Record<string, unknown> = {}) => ({ action: 'finish', record: { signal: 'Opened a new floor for its support team.', evidence_quote: itemQuote, evidence_url: ITEM, signal_date: day(12), ...over } })
 const NOTHING = { action: 'finish', record: { signal: null, evidence_quote: null, evidence_url: null, signal_date: null } }
 
-function run(reasonSteps: ((prompt: string, turn: number) => unknown) | null, opts: { item?: SeenPage; main?: Record<string, unknown>; deps?: Partial<ResearchDeps> } = {}) {
-  const published: CheckedLead[] = [], prompts: string[] = [], searched: string[][] = [], reads: string[] = []
-  const pages = new Map([[TEAM, teamPage], [NEWS, newsPage], [ITEM, opts.item ?? itemPage(day(12))], [PRESS, pressPage]])
+function run(reasonSteps: ((prompt: string, turn: number) => unknown) | null, opts: { item?: SeenPage; main?: Record<string, unknown>; deps?: Partial<ResearchDeps>; pages?: Record<string, SeenPage> } = {}) {
+  const published: CheckedLead[] = [], prompts: string[] = [], searched: string[][] = [], reads: string[] = [], failed: assert.AssertionError[] = []
+  const pages = new Map([[TEAM, teamPage], [NEWS, newsPage], [ITEM, opts.item ?? itemPage(day(12))], [PRESS, pressPage], ...Object.entries(opts.pages ?? {})])
   let main = 0
   const result = researchBuyer(seed, { location: 'Oakville', offer: 'Office bakery catering', roles: ['Office Manager'] }, {
     search: async q => { searched.push(q); return [{ url: PRESS, title: 'Two firms expand - Daily Ledger', search_title: 'Two firms expand - Daily Ledger', search_snippet: 'Buyer Offices was mentioned', text: null, page_age: null }] },
     read: async u => { reads.push(u); return pages.get(u) ?? null }, mx: async () => true,
     ask: async () => { main++; return main === 1 ? { action: 'read', url: TEAM } : { action: 'finish', record: { ...record, ...opts.main } } },
-    ...(reasonSteps ? { reasonAsk: async (prompt: string) => { prompts.push(prompt); return reasonSteps(prompt, prompts.length) } } : {}),
+    // The research swallows a failure of this task so the lead is never lost; an assertion made inside the scripted model must
+    // still fail the test, so it is kept and thrown when the research ends.
+    ...(reasonSteps ? { reasonAsk: async (prompt: string) => { prompts.push(prompt); try { return reasonSteps(prompt, prompts.length) } catch (e) { if (e instanceof assert.AssertionError) failed.push(e); throw e } } } : {}),
     publish: lead => { published.push(lead) }, ...opts.deps,
-  })
+  }).then(lead => { if (failed.length) throw failed[0]; return lead })
   return { result, published, prompts, searched, reads, mainTurns: () => main }
 }
 
@@ -53,6 +55,19 @@ test('a kept company is published with its contact first, then with the dated it
   assert.ok(first.includes(`TODAY: ${day(0)}`) && first.includes('WINDOW_DAYS: 90') && first.includes(`SEARCHES LEFT: ${MAX_REASON_SEARCHES}`) && first.includes(`TURNS LEFT: ${MAX_REASON_TURNS}`))
   assert.ok(first.includes(NEWS) && !first.includes('https://buyer.example/contact'), 'the website\'s publishing pages are offered; its contact pages are not')
   assert.deepEqual(r.searched, [], 'no search is spent when the website has the item')
+})
+
+test('a website\'s menu is not offered as items: a link printed on two of its pages is its navigation, a link on one page is that page\'s own', async () => {
+  const menu = [{ url: 'https://buyer.example/services/meeting-rooms', text: 'Meeting rooms for hire' }, { url: 'https://buyer.example/services/virtual-office', text: 'Virtual office plans' }]
+  const r = run((prompt, turn) => {
+    if (turn === 1) { assert.ok(prompt.includes(menu[0].url), 'with one page read, nothing tells its menu from its items'); return { action: 'read', url: NEWS } }
+    const lastResult = prompt.split('\nLAST RESULT: ')[1], links = prompt.split('\nOWN WEBSITE LINKS: ')[1].split('\nSOURCES: ')[0]
+    assert.ok(lastResult.includes(ITEM) && !lastResult.includes(menu[0].url) && !lastResult.includes(menu[1].url), 'the page just read offers its own items only')
+    assert.ok(links.includes(ITEM) && !links.includes(menu[0].url), 'and so does the list of the website\'s links')
+    return NOTHING
+  }, { pages: { [TEAM]: { ...teamPage, item_links: menu }, [NEWS]: { ...newsPage, item_links: [...menu, ...newsPage.item_links!] } } })
+  await r.result
+  assert.equal(r.prompts.length, 2)
 })
 
 test('the extra work is bounded: at most MAX_REASON_SEARCHES searches of MAX_QUERIES queries, MAX_REASON_READS new pages and MAX_REASON_TURNS turns', async () => {

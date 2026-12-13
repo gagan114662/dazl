@@ -122,6 +122,17 @@ export function earlierStamp(blocks: string[] | undefined, published: string): s
   return null
 }
 
+// The EARLIEST such stamp on the page, for a caller that judges how much earlier it is (lib/search/dated-reason.ts).
+export function earliestStamp(blocks: string[] | undefined, published: string): string | null {
+  let first: { key: string; day: string } | null = null
+  for (const raw of blocks ?? []) {
+    let j: unknown
+    try { j = JSON.parse(raw) } catch { continue }
+    for (const o of allNodes(j)) for (const key of ['dateCreated', 'dateModified', 'datePublished']) { const day = isoDay(o[key]); if (day && day < published && (!first || day < first.day)) first = { key, day } }
+  }
+  return first ? `${first.key} ${first.day}` : null
+}
+
 export interface OwnPostInput { request: string | null | undefined; company: string; url: string; excerpt: string; page: { text: string; published?: string | null; structured?: string[] } }
 export type OwnPostResult = { date: string; why: string } | { date: null; why: string }
 export function ownPostDate(i: OwnPostInput): OwnPostResult {
