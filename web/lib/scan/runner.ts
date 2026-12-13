@@ -1,6 +1,7 @@
 import { runClaudeWebSearch, ClaudeSearchError, CLAUDE_SEARCH_MODEL, CLAUDE_COMPANY_FIRST_MAX_CALLS, COMPANY_FIRST_MAX_PUBLISHER_READS, type ClaudeSearchEstimate, type ClaudeSearchUsage } from '../llm/claude-web-search.ts'
 import { skipKinds } from '../search/skip-kinds.ts'
 import type { LiveProgress } from './live-progress.ts'
+import { tableExists } from '../outreach/send-budget.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
 import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
 import { saveSearchBuyers } from './typed-offer.ts'
@@ -1619,10 +1620,9 @@ function removeBareLead(db: Database.Database, job: Job, id: string): boolean {
   const row=db.prepare("SELECT id FROM leads WHERE id=? AND scan_job_id=? AND COALESCE(name,'')='' AND human_confirmed_at IS NULL AND quarantined_at IS NULL").get(id,job.id) as {id:string}|undefined
   if (!row) return false
   if (db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind IN ('person','email','linkedin','request_reply') LIMIT 1").get(job.user_id,row.id)) return false
-  const tables=new Set((db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as {name:string}[]).map(t=>t.name))
-  if (tables.has('outreach_messages') && db.prepare('SELECT 1 FROM outreach_messages WHERE lead_id=? LIMIT 1').get(row.id)) return false
-  for (const t of ['work_email_lookups','email_candidates','email_patterns','lead_enrichments']) if (tables.has(t)) db.prepare(`DELETE FROM ${t} WHERE tenant_id = ? AND lead_id = ?`).run(job.user_id,row.id)
-  if (tables.has('lead_sources')) db.prepare('DELETE FROM lead_sources WHERE lead_id = ?').run(row.id)
+  if (tableExists(db,'outreach_messages') && db.prepare('SELECT 1 FROM outreach_messages WHERE lead_id=? LIMIT 1').get(row.id)) return false
+  for (const t of ['work_email_lookups','email_candidates','email_patterns','lead_enrichments']) if (tableExists(db,t)) db.prepare(`DELETE FROM ${t} WHERE tenant_id = ? AND lead_id = ?`).run(job.user_id,row.id)
+  if (tableExists(db,'lead_sources')) db.prepare('DELETE FROM lead_sources WHERE lead_id = ?').run(row.id)
   db.prepare('DELETE FROM leads WHERE id = ? AND scan_job_id = ?').run(row.id,job.id)
   return true
 }
@@ -1633,10 +1633,9 @@ export function withdrawDiscoveryLead(db: Database.Database, job: Job, lead: Che
     const row=db.prepare("SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url=? AND source_kind='discover' AND COALESCE(name,'')='' AND human_confirmed_at IS NULL AND quarantined_at IS NULL").get(job.id,lead.company.slice(0,150),lead.evidence_url) as {id:string}|undefined
     if (!row) return
     if (db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind IN ('person','email','linkedin','request_reply') LIMIT 1").get(job.user_id,row.id)) return
-    const tables=new Set((db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as {name:string}[]).map(t=>t.name))
-    if (tables.has('outreach_messages') && db.prepare('SELECT 1 FROM outreach_messages WHERE lead_id=? LIMIT 1').get(row.id)) return
-    for (const t of ['work_email_lookups','email_candidates','email_patterns','lead_enrichments']) if (tables.has(t)) db.prepare(`DELETE FROM ${t} WHERE tenant_id = ? AND lead_id = ?`).run(job.user_id,row.id)
-    if (tables.has('lead_sources')) db.prepare('DELETE FROM lead_sources WHERE lead_id = ?').run(row.id)
+      if (tableExists(db,'outreach_messages') && db.prepare('SELECT 1 FROM outreach_messages WHERE lead_id=? LIMIT 1').get(row.id)) return
+    for (const t of ['work_email_lookups','email_candidates','email_patterns','lead_enrichments']) if (tableExists(db,t)) db.prepare(`DELETE FROM ${t} WHERE tenant_id = ? AND lead_id = ?`).run(job.user_id,row.id)
+    if (tableExists(db,'lead_sources')) db.prepare('DELETE FROM lead_sources WHERE lead_id = ?').run(row.id)
     db.prepare('DELETE FROM leads WHERE id = ? AND scan_job_id = ?').run(row.id,job.id)
   }).immediate()
 }

@@ -268,7 +268,8 @@ bothEngines('trial attempts: three admitted attempts per account; a failed searc
 bothEngines('trial attempts: concurrent admissions on separate Postgres pools never pass three', async ({ db, kind, url, schema }) => {
   if (kind !== 'pg') return // SQLite runs one transaction at a time in-process; the race is between Postgres connections
   const a = await user(db, 'a'.repeat(32), 'a@gmail.com')
-  for (let i = 0; i < 2; i++) await fail(db, await scan(db, a.id, reservation(await admit(db, a))), 'provider_error', 0.02)
+  // two used places: searches the person stopped keep theirs (a paid failure gives its place back since edd8ed62)
+  for (let i = 0; i < 2; i++) await fail(db, await scan(db, a.id, reservation(await admit(db, a))), 'cancelled', 0.02)
   const pools = Array.from({ length: 5 }, () => pgDb({ connectionString: url!, searchPath: schema, max: 1 }))
   try {
     const rs = await Promise.all(pools.map(p => admit(p, a)))
