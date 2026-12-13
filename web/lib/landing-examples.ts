@@ -4,7 +4,7 @@
 // working source URL, the quoted line exactly as on that page, its date, and why the signal matters). While `real`
 // is false the demo is labelled on screen and for screen readers as an illustrative example, and no source is linked.
 export interface ExampleLead { name: string; title: string; company: string; fit: number; quote: string; source: string; url: string | null; date: string; why: string }
-export interface Scenario { id: string; chip: string; ask: string; play: string; where: string; leads: ExampleLead[] }
+export interface Scenario { id: string; chip: string; ask: string; play: string; where?: string; leads: ExampleLead[] }
 const L = (name: string, title: string, company: string, fit: number, quote: string, source: string, date: string, why: string): ExampleLead => ({ name, title, company, fit, quote, source, url: null, date, why })
 export const EXAMPLES: { real: boolean; scenarios: Scenario[] } = {
   real: false,
@@ -24,7 +24,7 @@ export const EXAMPLES: { real: boolean; scenarios: Scenario[] } = {
       L('Aisha Rahman', 'Founder', 'Glow Botanics', 4, 'Glow Botanics launches in 120 Shoppers Drug Mart stores.', 'retail-insider.example', '12 Oct 2026', 'National retail launch, small in-house team.'),
       L('Marc Gagnon', 'VP Growth', 'Tidewater Payments', 4, 'Tidewater Payments unveils new brand ahead of US expansion.', 'betakit.example', '6 Oct 2026', 'A rebrand before expansion is agency work.'),
     ] },
-    { id: 'cleaning-austin', chip: 'Commercial cleaning · Austin', ask: 'Austin businesses opening a new office, clinic or store', play: 'Austin businesses opening a new office, clinic or store', where: 'Openings and expansion news', leads: [
+    { id: 'cleaning-austin', chip: 'Commercial cleaning · Austin', ask: 'Austin businesses opening a new office, clinic or store', play: 'Austin businesses opening a new office, clinic or store', leads: [
       L('Jenna Morales', 'Office Manager', 'Bluebonnet Analytics', 5, 'Bluebonnet Analytics moves into a 30,000 sq ft office on East 6th in January.', 'austininno.example', '20 Oct 2026', 'A bigger office needs a cleaning contract before move-in.'),
       L('Chris Nguyen', 'Owner', 'Pecan Street Pediatrics', 4, 'Pecan Street Pediatrics opens its second clinic in Round Rock.', 'communityimpact.example', '11 Oct 2026', 'A new clinic needs cleaning that meets health standards.'),
       L('Dana Whitfield', 'Operations Lead', 'Lone Oak Fitness', 4, 'Lone Oak Fitness adds two 24-hour gyms in South Austin.', 'kxan.example', '4 Oct 2026', 'Round-the-clock gyms need nightly cleaning crews.'),
