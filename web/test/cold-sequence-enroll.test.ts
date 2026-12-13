@@ -71,7 +71,7 @@ test('a sent first touch enrolls: active set, step 1 = the sent snapshot, steps 
   const steps = db.prepare('SELECT step, subject, body, status, sent_at FROM sequence_steps WHERE sequence_id = ? ORDER BY step').all(id) as { step: number; subject: string; body: string; status: string; sent_at: number | null }[]
   assert.equal(steps.length, 3)
   assert.equal(steps[0].status, 'sent'); assert.equal(steps[0].sent_at, NOW); assert.equal(steps[0].body, 'This is the sent first touch.')
-  assert.equal(steps[1].status, 'approved'); assert.match(steps[1].subject, /^Re: /); assert.match(steps[1].body, /Hiring roofers \(https:\/\/acme\.example\/jobs\)/)
+  assert.equal(steps[1].status, 'approved'); assert.match(steps[1].subject, /^Re: /); assert.match(steps[1].body, /I saw your job posting for Hiring roofers\./); assert.doesNotMatch(steps[1].body, /https?:/) // the checked quote in plain words, no pasted source link
   assert.equal(steps[2].status, 'approved'); assert.match(steps[2].body, /Last note/)
   assert.ok(db.prepare("SELECT 1 FROM consent_ledger WHERE tenant_id = 'A' AND scope = 'sequence' AND basis = 'auto_policy'").get(), 'auto-policy consent recorded')
 })

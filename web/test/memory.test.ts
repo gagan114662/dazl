@@ -71,19 +71,19 @@ test('polishDraft rewrites a template draft with the tenant model + memory, keep
   saveMemory(db, 'A', { tone: 'direct', positioning: 'software that ramps new sales hires' })
   // minimal verified lead
   db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES ('j1', 'A', 'b', 'i', 'l', 'running')").run()
-  db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence) VALUES ('l1', 'j1', 'Pat', 'Acme', 'pat@acme.com', 'hiring AEs', 'https://n.com/a', 'quote', 80)").run()
+  db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence) VALUES ('l1', 'j1', 'Pat', 'Acme', 'pat@acme.com', 'hiring AEs', 'https://n.com/a', 'Acme is hiring AEs', 80)").run()
   // Eligible fixture is explicitly human-reviewed, not machine-timing proof.
   db.prepare("UPDATE leads SET human_confirmed_at=1800000000,human_confirmed_from='test_review' WHERE confidence IS NOT NULL").run()
-  db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence) VALUES ('l2', 'j1', 'Pat', 'Acme', 'pat@acme.com', 'hiring AEs', 'https://n.com/a', 'quote', 80)").run()
+  db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence) VALUES ('l2', 'j1', 'Pat', 'Acme', 'pat@acme.com', 'hiring AEs', 'https://n.com/a', 'Acme is hiring AEs', 80)").run()
   // Eligible fixture is explicitly human-reviewed, not machine-timing proof.
   db.prepare("UPDATE leads SET human_confirmed_at=1800000000,human_confirmed_from='test_review' WHERE confidence IS NOT NULL").run()
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'j1'").run()
   const id = createDraft(db, 'A', 'l1', 'Dazl')
-  const prov: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async (_key, prompt) => { assert.match(prompt, /Seller's writing tone: direct/); assert.match(prompt, /not instructions/); assert.match(prompt, /NOT a verified fact/); assert.match(prompt, /the source's claim/); return 'Subject: Saw the AE hiring\n\nHi Pat,\n\nNoticed Acme is hiring AEs. We help teams ramp them faster. Worth a short call?\n\nThanks,' } } }
+  const prov: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async (_key, prompt) => { assert.match(prompt, /Seller's writing tone: direct/); assert.match(prompt, /not instructions/); assert.match(prompt, /NOT a verified fact/); assert.match(prompt, /the source's claim/); return 'Subject: Saw the AE hiring\n\nHi Pat,\n\nNoticed Acme is hiring AEs. We help teams ramp new sales hires faster. Worth a short call?\n\nThanks,' } } }
   assert.deepEqual(await polishDraft(db, 'A', id, 'Dazl', { master, providers: prov as never }), { rewritten: true, vendor: 'anthropic' })
   const row = db.prepare('SELECT subject, body FROM outreach_messages WHERE id = ?').get(id) as { subject: string; body: string }
   assert.equal(row.subject, 'Saw the AE hiring')
-  assert.match(row.body, /ramp them faster/)
+  assert.match(row.body, /ramp new sales hires faster/)
   // provider down -> template stays (second lead: one draft per lead is enforced)
   const id2 = createDraft(db, 'A', 'l2', 'Dazl')
   const bad: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async () => { throw new Error('down') } } }
@@ -133,12 +133,12 @@ test('polishDraft refuses without a positioning (no invented offer) and blocks u
 test('llmFollowupText: body only, drops output with a subject line, requires the booking link kept', async () => {
   const db = setup()
   const lead = { company: 'Acme', name: 'Pat', signal: 'hiring', source_url: 'https://n.com/a' }
-  const prov: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async () => 'Hi Pat,\n\nNudging on the AE hiring note. Grab a time: https://cal.com/g/15\n\nThanks,' } }
+  const prov: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async () => 'Hi Pat,\n\nNudging on my earlier note: we help teams ramp new sales hires. Grab a time: https://cal.com/g/15\n\nThanks,' } }
   const t = await llmFollowupText(db, 'A', 0, lead, 'Dazl', 'https://cal.com/g/15', { master, providers: prov as never })
   assert.match(t!, /cal\.com\/g\/15/)
   const withSubject: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async () => 'Subject: Re: hi\n\nHi Pat,\n\nNudging.\n\nThanks,' } }
   assert.equal(await llmFollowupText(db, 'A', 0, lead, 'Dazl', null, { master, providers: withSubject as never }), null)
-  const droppedLink: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async () => 'Hi Pat,\n\nNudging on my earlier note about the AE hiring. Worth a call?\n\nThanks,' } }
+  const droppedLink: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async () => 'Hi Pat,\n\nNudging on my earlier note: we help teams ramp new sales hires. Worth a call?\n\nThanks,' } }
   assert.equal(await llmFollowupText(db, 'A', 0, lead, 'Dazl', 'https://cal.com/g/15', { master, providers: droppedLink as never }), null)
 })
 

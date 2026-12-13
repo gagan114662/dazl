@@ -7,6 +7,8 @@ const OUTCOME: Record<string, string> = {
   rewritten: 'rewrite kept',
   unusable: 'rewrite discarded (unusable output)',
   blocked_claim: 'rewrite discarded (asserted an unverified claim)',
+  ungrounded: 'rewrite discarded (did not stick to the lead\'s evidence and your offer)',
+  no_evidence: 'not run: no checked quote to cite for this lead',
   error: 'failed',
   no_key: 'not run: the AI was not set up for this account',
   no_profile: 'refused - no positioning in Memory',

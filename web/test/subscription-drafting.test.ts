@@ -28,7 +28,7 @@ function setup(withKey: boolean) {
   saveSettings(db, 'A', { sender_name: 'G', postal_address: '1 King St W, Toronto ON, Canada', booking_url: null })
   saveMemory(db, 'A', { positioning: 'software that ramps new sales hires' })
   db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES ('j1', 'A', 'b', 'i', 'l', 'running')").run()
-  db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence) VALUES ('l1', 'j1', 'Pat', 'Acme', 'pat@acme.com', 'hiring AEs', 'https://n.com/a', 'quote', 80)").run()
+  db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence) VALUES ('l1', 'j1', 'Pat', 'Acme', 'pat@acme.com', 'hiring AEs', 'https://n.com/a', 'Acme is hiring AEs', 80)").run()
   db.prepare("UPDATE leads SET human_confirmed_at=1800000000, human_confirmed_from='test_review'").run()
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'j1'").run()
   return db
@@ -76,7 +76,7 @@ for (const withKey of [false, true]) test(`a draft is written through the subscr
   assert.deepEqual({ ...(row as object) }, { vendor: 'anthropic', model: 'claude-sonnet-4-6', outcome: 'rewritten', purpose: 'polish_platform', input_tokens: 120, output_tokens: 60 })
 }))
 test('a follow-up is written through the subscription link, for an account with no key of its own', () => withLink(async () => {
-  const db = setup(false), body = 'Hi Pat, just checking in on the AE hiring note. Would a short call next week make sense? https://cal.com/g/15'
+  const db = setup(false), body = 'Hi Pat, just checking in on my note: we help teams ramp new sales hires. Would a short call next week make sense? https://cal.com/g/15'
   const { calls, fetchImpl } = link(body)
   const t = await llmFollowupText(db, 'A', 0, { company: 'Acme', name: 'Pat', signal: 'hiring AEs', source_url: 'https://n.com/a' }, 'Dazl', 'https://cal.com/g/15', { master, fetchImpl })
   assert.equal(t, body); noKeyLeft(calls)
@@ -106,10 +106,10 @@ test('sequence follow-up steps are written through the subscription link too', (
     saveSettings(db, 'A', { sender_name: 'G', postal_address: '1 King St W, Toronto ON, Canada', booking_url: null })
     saveMemory(db, 'A', { positioning: 'software that ramps new sales hires' })
     db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES ('j1', 'A', 'b', 'i', 'l', 'running')").run()
-    db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence, human_confirmed_at, human_confirmed_from) VALUES ('l1', 'j1', 'Pat', 'Acme', 'pat@acme.example', 'hiring AEs', 'https://n.example/a', 'quote', 80, 1800000000, 'test_review')").run()
+    db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence, human_confirmed_at, human_confirmed_from) VALUES ('l1', 'j1', 'Pat', 'Acme', 'pat@acme.example', 'hiring AEs', 'https://n.example/a', 'Acme is hiring AEs', 80, 1800000000, 'test_review')").run()
     db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'j1'").run()
     const seq = createSequence(db, 'A', createDraft(db, 'A', 'l1', 'Acme'), { businessName: 'Acme' })
-    const nudge = 'Hi Pat, a quick nudge about the AE hiring you posted. Worth a short call this week?\n\nThanks,'
+    const nudge = 'Hi Pat, a quick nudge about the AE hiring you posted: we help teams ramp new sales hires. Worth a short call this week?\n\nThanks,'
     const { calls, fetchImpl } = link(nudge)
     await draftSequenceSteps(db, 'A', seq, 'Acme', { fetchImpl, master })
     noKeyLeft(calls)

@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { setScanDb } from './sequence-route-db.ts'
 import { migrateScan, createJob } from '../../lib/scan/store.ts'
+import { migrateConnectors } from '../../lib/connectors/store.ts'
 import { migrateOutreach } from '../../lib/outreach/store.ts'
 import { migrateMemory } from '../../lib/memory.ts'
 import { migrateSequences, sequenceStepText, draftSequenceSteps } from '../../lib/outreach/sequences.ts'
@@ -31,7 +32,7 @@ globalThis.fetch = (async (u: unknown) => { fetchCalls.push(String(u)); throw ne
 
 test('route create action bills no provider and stores draft templates', async () => {
   const db = new Database(':memory:')
-  migrateScan(db); migrateOutreach(db); migrateSequences(db); migrateKeys(db); migrateMemory(db); saveMemory(db, 'A', { positioning: 'Synthetic fixture offer.' })
+  migrateScan(db); migrateConnectors(db); migrateOutreach(db); migrateSequences(db); migrateKeys(db); migrateMemory(db); saveMemory(db, 'A', { positioning: 'Synthetic fixture offer.' })
   const job = createJob(db, 'A', { business_name: 'Acme', industry: 'roofing', location: 'Toronto' })
   db.prepare("UPDATE scan_jobs SET status = 'running' WHERE id = ?").run(job)
   const lead = randomBytes(12).toString('hex')
@@ -64,8 +65,10 @@ test('route create action bills no provider and stores draft templates', async (
   for (const s of steps) { assert.equal(s.status, 'draft'); assert.equal(s.approved_hash, null) }
   assert.equal(steps[0].body, draftBody) // step 1 = the approved-message draft verbatim
   const leadRow = { company: 'Acme Roofing', name: null as unknown as string, signal: 'Acme Roofing is hiring five roofers', source_url: 'https://news.example/a' }
-  assert.equal(steps[1].body, sequenceStepText(2, leadRow, 'Acme', undefined))
-  assert.equal(steps[2].body, sequenceStepText(3, leadRow, 'Acme', undefined))
+  // The lead is held for review (its quote was never checked), so the templates state the play's offer and nothing about the lead.
+  assert.equal(steps[1].body, sequenceStepText(2, leadRow, 'Acme', undefined, 'Synthetic fixture offer.'))
+  assert.equal(steps[2].body, sequenceStepText(3, leadRow, 'Acme', undefined, 'Synthetic fixture offer.'))
+  for (const s of steps.slice(1)) { assert.match(s.body, /synthetic fixture offer/i); assert.doesNotMatch(s.body, /hiring five roofers|https?:/) }
   // Sensitivity control: the old optional rewrite path really triggers the spy twice.
   // This calls only the in-memory stub above, never a real provider or fetch.
   await draftSequenceSteps(db, 'A', body.id, 'Acme')
