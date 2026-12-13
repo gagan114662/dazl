@@ -4,7 +4,7 @@
 // leads and finished done would show. (The account's day or month limit is a spending limit: test/scan-ends-at-budget.test.ts.)
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { costing, gatewayEnv, scanOf, withEnv, world, type ModelCall, type Scan } from './helpers/search-budget-world.ts'
+import { gatewayEnv, scanOf, withEnv, world, type ModelCall, type Scan } from './helpers/search-budget-world.ts'
 gatewayEnv()
 const { runJob } = await import('../lib/scan/runner.ts')
 const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
