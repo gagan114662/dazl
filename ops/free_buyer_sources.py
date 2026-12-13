@@ -7,7 +7,10 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit, parse_qs
 # The Bing feed is no longer asked: from these servers it answers with unrelated foreign-language pages, which is worse than no answer.
 # More than one engine must be able to answer: when only one does, every query lands on it and it starts refusing too.
-SOURCES = ('searxng', 'searxng-google-cse', 'searxng-yandex', 'duckduckgo', 'searxng-duckduckgo', 'searxng-seznam')
+SOURCES = ('searxng', 'searxng-google-cse', 'searxng-yandex', 'duckduckgo', 'searxng-duckduckgo', 'searxng-seznam', 'searxng-naver')
+# Known, but asked only when the operator names them (DAZL_SEARCH_EXTRA_SOURCES): the search service must have the engine
+# switched on first (ops/searxng/settings.diff), and Mojeek refuses a caller quickly.
+EXTRA_SOURCES = ('searxng-mojeek',)
 # How many answers each source gave that had nothing to do with the question (see related): read by the operator, never by a search.
 unrelated = {}
 
@@ -58,16 +61,85 @@ def on_host(rows, host):
     return any(of(r) == host or of(r).endswith('.' + host) for r in rows)
 
 
+class SourceRefused(ValueError):
+    """A source that would not answer. Reads as 'source_unavailable' wherever the message is compared; `reason` says why
+    (captcha, rate, denied, timeout, not_loaded, http), so a captcha rests the source longer than one odd refusal."""
+    def __init__(self, reason='http'):
+        super().__init__('source_unavailable'); self.reason = reason
+
+
+class ResultStore:
+    """Answers kept in one small sqlite file, so a restart does not send yesterday's questions to the engines again.
+    Wall-clock expiry, a fixed number of rows (the oldest go first), readable by the service user only. Never raises:
+    a file that cannot be opened, read or written means the search goes on without it."""
+    def __init__(self, path, max_entries=5000, wall=None):
+        import time
+        self.path, self.max_entries, self.wall, self.db, self.writes = str(path), max_entries, wall or time.time, None, 0
+        try:
+            import os, sqlite3
+            folder = os.path.dirname(self.path)
+            if folder: os.makedirs(folder, mode=0o700, exist_ok=True)
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600); os.close(fd); os.chmod(self.path, 0o600)
+            db = sqlite3.connect(self.path, timeout=1.0)
+            db.execute('CREATE TABLE IF NOT EXISTS answers (query TEXT PRIMARY KEY, expires REAL NOT NULL, saved REAL NOT NULL, found TEXT NOT NULL)')
+            db.execute('DELETE FROM answers WHERE expires <= ?', (self.wall(),)); db.commit()
+            self.db = db
+        except Exception:
+            self.db = None
+
+    def get(self, key):
+        if self.db is None: return None
+        try:
+            import json
+            row = self.db.execute('SELECT expires, found FROM answers WHERE query = ?', (key,)).fetchone()
+            if not row or row[0] <= self.wall(): return None
+            rows = clean(json.loads(row[1]))
+            return (row[0] - self.wall(), rows) if rows else None
+        except Exception:
+            return None
+
+    def put(self, key, rows, ttl):
+        if self.db is None or not rows: return
+        try:
+            import json
+            now = self.wall()
+            self.db.execute('INSERT OR REPLACE INTO answers (query, expires, saved, found) VALUES (?, ?, ?, ?)', (key, now + ttl, now, json.dumps(rows)))
+            self.writes += 1
+            if self.count() > self.max_entries:
+                self.db.execute('DELETE FROM answers WHERE expires <= ?', (now,))
+                self.db.execute('DELETE FROM answers WHERE query IN (SELECT query FROM answers ORDER BY saved DESC, rowid DESC LIMIT -1 OFFSET ?)', (self.max_entries,))
+            self.db.commit()
+        except Exception:
+            try: self.db.rollback()
+            except Exception: self.db = None
+
+    def count(self):
+        try: return self.db.execute('SELECT COUNT(*) FROM answers').fetchone()[0] if self.db is not None else 0
+        except Exception: return 0
+
+    def close(self):
+        try:
+            if self.db is not None: self.db.close()
+        except Exception: pass
+        self.db = None
+
+    __del__ = close
+
+
 class SearchState:
-    """Shared between requests: remembers answers and leaves a refusing source alone for a while."""
-    TTL = 1800.0
+    """Shared between requests: remembers answers, spreads queries over the sources that are answering, paces each source
+    and leaves a refusing one alone for a while."""
+    TTL = 86400.0  # an answered query is not sent to an engine again for a day
     BACKOFF = 60.0
     BACKOFF_MAX = 900.0
     MAX_ENTRIES = 2000
     GAP = 1.5  # seconds between two upstream searches: the free engines suspend a caller that sends bursts
+    # The least a source rests after each kind of refusal. The search service itself suspends an engine for three minutes
+    # after "too many requests" or "access denied", so asking sooner cannot be answered; a captcha clears more slowly.
+    REST_FLOOR = {'captcha': 300.0, 'rate': 180.0, 'denied': 180.0, 'not_loaded': 900.0}
 
-    def __init__(self, clock=None, parallel=1, sleep=None, gap=None):
-        import time
+    def __init__(self, clock=None, parallel=1, sleep=None, gap=None, source_gap=0.0, jitter=0.0, wait=0.0, spread=0.0, rng=None, store=None, sources=None):
+        import time, random
         self.clock = clock or time.monotonic
         self.cache = {}
         self.cooling = {}
@@ -77,47 +149,115 @@ class SearchState:
         self.sleep = sleep or asyncio.sleep
         self.last = None
         self.gap = self.GAP if gap is None else gap
-        self.started = 0
         self.probed = None
+        # Off unless asked for (the running service asks: see live): a one-off call has nothing to pace against or wait for.
+        self.source_gap = source_gap  # the least time between two requests to the same source
+        self.jitter = jitter          # up to this much more, drawn per request, so the requests have no fixed rhythm
+        self.wait = wait              # how long a query waits for a source to come back when every one is resting
+        self.spread = spread          # a rest is lengthened by up to this share, so sources do not all return together
+        self.rng = rng or random.random
+        self.store = store
+        self.sources = tuple(sources) if sources else SOURCES
+        self.due = {}       # per source: not before this time
+        self.score = {}     # per source: recent share of asks that gave a usable answer (1.0 until known otherwise)
+        self.credit = {}    # per source: its turn in the weighted rotation
+        self.why = {}       # per source: the last refusal's reason, for the operator
+        self.counts = {}    # per source: asked / answered, for the operator
+        self.hits = 0; self.misses = 0
 
-    async def turn(self):
-        # Called inside the gate: wait out the rest of the pause since the previous upstream search began.
-        if self.last is not None:
-            wait = self.gap - (self.clock() - self.last)
-            if wait > 0: await self.sleep(wait)
+    @classmethod
+    def live(cls, env=None):
+        """The state the running service uses. DAZL_SEARCH_CACHE_PATH names the cache file ('off' for none),
+        DAZL_SEARCH_CACHE_TTL_S its lifetime, DAZL_SEARCH_EXTRA_SOURCES a comma list of known extra sources to ask too."""
+        import os
+        env = os.environ if env is None else env
+        path = env.get('DAZL_SEARCH_CACHE_PATH', '~/.cache/dazl-buyer/search-cache.sqlite3').strip()
+        extra = tuple(s for s in (part.strip() for part in env.get('DAZL_SEARCH_EXTRA_SOURCES', '').split(',')) if s in EXTRA_SOURCES and s not in SOURCES)
+        state = cls(source_gap=3.0, jitter=1.5, wait=8.0, spread=0.2, sources=SOURCES + extra,
+                    store=None if path.lower() in ('', 'off', '0') else ResultStore(os.path.expanduser(path)))
+        try:
+            ttl = float(env.get('DAZL_SEARCH_CACHE_TTL_S', ''))
+            if 60 <= ttl <= 7 * 86400: state.TTL = ttl
+        except ValueError: pass
+        return state
+
+    async def turn(self, source=None):
+        # Called inside the gate: wait out the rest of the pause since the previous upstream search began, and the rest of
+        # this source's own gap.
+        now = self.clock(); wait = 0.0
+        if self.last is not None: wait = self.gap - (now - self.last)
+        if source is not None: wait = max(wait, self.due.get(source, 0.0) - now)
+        if wait > 0: await self.sleep(wait)
         self.last = self.clock()
+        if source is not None:
+            c = self.counts.setdefault(source, [0, 0]); c[0] += 1
+            if self.source_gap or self.jitter: self.due[source] = self.last + self.source_gap + self.jitter * self.rng()
+
+    def weight(self, source):
+        return max(0.1, self.score.get(source, 1.0))
+
+    def mark(self, source, good):
+        self.score[source] = 0.7 * self.score.get(source, 1.0) + (0.3 if good else 0.0)
+        if good: self.counts.setdefault(source, [0, 0])[1] += 1
 
     def order(self):
-        # Each new query starts one source further along: a caller that sends every query to the same engine first gets
-        # that engine suspended, while the others sit idle. The rest follow in their usual order as fallbacks.
-        i = self.started % len(SOURCES); self.started += 1
-        return SOURCES[i:] + SOURCES[:i]
+        """The sources to ask for one query: those not resting, the first chosen in turn. A caller that sends every query
+        to the same engine first gets it suspended while the others sit idle, so the turns go round; a source that has been
+        answering gets more turns than one that has not (its weight is its recent share of usable answers). A source still
+        inside its own gap is passed over while another is free. The rest follow in their usual order as fallbacks."""
+        now = self.clock()
+        healthy = [s for s in self.sources if not self.resting(s)]
+        if not healthy: return []
+        free = [s for s in healthy if self.due.get(s, 0.0) <= now] or healthy
+        for s in free: self.credit[s] = self.credit.get(s, 0.0) + self.weight(s)
+        first = max(free, key=lambda s: self.credit[s])
+        self.credit[first] -= sum(self.weight(s) for s in free)
+        i = self.sources.index(first)
+        rest = [s for s in self.sources[i + 1:] + self.sources[:i] if s in healthy]
+        rest.sort(key=lambda s: self.due.get(s, 0.0) > now)
+        return [first] + rest
 
     @staticmethod
     def key(query):
         return ' '.join(str(query).lower().split())
 
     def cached(self, query):
-        hit = self.cache.get(self.key(query))
-        if not hit: return None
-        if hit[0] <= self.clock():
-            self.cache.pop(self.key(query), None); return None
+        key = self.key(query)
+        hit = self.cache.get(key)
+        if hit and hit[0] <= self.clock():
+            self.cache.pop(key, None); hit = None
+        if not hit and self.store is not None:
+            kept = self.store.get(key)
+            if kept:
+                hit = (self.clock() + kept[0], kept[1]); self.hold(key, hit)
+        if not hit:
+            self.misses += 1; return None
+        self.hits += 1
         return hit[1]
 
-    def remember(self, query, rows):
+    def hold(self, key, entry):
         if len(self.cache) >= self.MAX_ENTRIES:
             now = self.clock()
             for k in [k for k, v in self.cache.items() if v[0] <= now]: self.cache.pop(k, None)
             if len(self.cache) >= self.MAX_ENTRIES: self.cache.pop(next(iter(self.cache)))
-        self.cache[self.key(query)] = (self.clock() + self.TTL, rows)
+        self.cache[key] = entry
+
+    def remember(self, query, rows):
+        if not rows: return
+        self.hold(self.key(query), (self.clock() + self.TTL, rows))
+        if self.store is not None: self.store.put(self.key(query), rows, self.TTL)
 
     def resting(self, source):
         return self.cooling.get(source, 0.0) > self.clock()
 
-    def refused(self, source):
+    def refused(self, source, reason=None):
         n = self.failures.get(source, 0) + 1
         self.failures[source] = n
-        self.cooling[source] = self.clock() + min(self.BACKOFF * (2 ** (n - 1)), self.BACKOFF_MAX)
+        rest = min(max(self.BACKOFF * (2 ** min(n - 1, 16)), self.REST_FLOOR.get(reason, 0.0)), self.BACKOFF_MAX)
+        if self.spread: rest *= 1 + self.spread * self.rng()
+        self.cooling[source] = self.clock() + rest
+        self.why[source] = reason or 'refused'
+        self.mark(source, False)
         self.probed = self.clock()  # a source that just refused is not probed straight away
 
     def answered(self, source):
@@ -125,16 +265,18 @@ class SearchState:
 
     USELESS_LIMIT = 3
 
-    def useless(self, source):
-        # An answer with no results, or with results that have nothing to do with the question. Three in a row and the source
-        # rests like one that refused: asking it for every query costs a request and a pause each time and gains nothing.
+    def useless(self, source, reason='nothing_useful'):
+        # An answer with no results, with results that have nothing to do with the question, or none in time. Three in a
+        # row and the source rests like one that refused: asking it for every query costs a request and a pause each time
+        # and gains nothing.
         n = self.barren.get(source, 0) + 1
         self.barren[source] = n
         if n >= self.USELESS_LIMIT:
-            self.barren.pop(source, None); self.refused(source)
+            self.barren.pop(source, None); self.refused(source, reason)
+        else: self.mark(source, False)
 
     def useful(self, source):
-        self.barren.pop(source, None)
+        self.barren.pop(source, None); self.mark(source, True)
 
     PROBE_GAP = 15.0
 
@@ -142,10 +284,33 @@ class SearchState:
         # With every source resting, a query would fail without anyone being asked. The source due back soonest is asked
         # anyway, at most once per PROBE_GAP: one answer brings it back; a refusal costs one request.
         now = self.clock()
-        if not all(self.resting(s) for s in SOURCES): return None
+        if not all(self.resting(s) for s in self.sources): return None
         if self.probed is not None and now - self.probed < self.PROBE_GAP: return None
         self.probed = now
-        return min(SOURCES, key=lambda s: self.cooling.get(s, 0.0))
+        return min(self.sources, key=lambda s: self.cooling.get(s, 0.0))
+
+    def soonest(self):
+        """Seconds until the first resting source is due back (0 when one is not resting)."""
+        return max(0.0, min(self.cooling.get(s, 0.0) for s in self.sources) - self.clock())
+
+    WAIT_STEP = 0.5
+
+    async def until_healthy(self):
+        """With every source resting: wait, at most `wait` seconds, until one is back (its rest ran out, or another query's
+        probe was answered). Whether one is."""
+        waited = 0.0
+        while self.soonest() > 0 and waited < self.wait:
+            step = min(self.soonest(), self.wait - waited, self.WAIT_STEP)
+            await self.sleep(step); waited += step
+        return self.soonest() <= 0
+
+    def snapshot(self):
+        """What the operator reads: no query text, nothing that asks an engine."""
+        now = self.clock()
+        return {'sources': {s: {'resting_for': round(max(0.0, self.cooling.get(s, 0.0) - now), 1), 'refusals_in_a_row': self.failures.get(s, 0),
+                                'last_refusal': self.why.get(s), 'score': round(self.score.get(s, 1.0), 3),
+                                'asked': self.counts.get(s, [0, 0])[0], 'useful': self.counts.get(s, [0, 0])[1], 'unrelated': unrelated.get(s, 0)} for s in self.sources},
+                'cache': {'hits': self.hits, 'misses': self.misses, 'in_memory': len(self.cache), 'on_disk': self.store.count() if self.store is not None else None, 'ttl_s': self.TTL}}
 
 
 async def search_queries(queries, fetcher, state=None):
@@ -155,16 +320,20 @@ async def search_queries(queries, fetcher, state=None):
         if hit is not None: return hit, 'cache', False
         answered = False
         host, spare = wanted_host(query), None
-        candidates = [s for s in state.order() if not state.resting(s)]
+        candidates = state.order()
         if not candidates:
-            probe = state.probe()
-            candidates = [probe] if probe else []
+            # Every source is resting. One due back within the wait is waited for; otherwise the soonest is asked anyway
+            # (at most once in a while), and the queries that did not get that turn wait to see whether it was answered.
+            if state.soonest() > state.wait:
+                probe = state.probe()
+                candidates = [probe] if probe else []
+            if not candidates and state.wait > 0 and await state.until_healthy(): candidates = state.order()
         for source in candidates:
             if state.resting(source) and len(candidates) > 1: continue
             try:
                 async with state.gate:
                     if state.resting(source) and len(candidates) > 1: continue
-                    await state.turn()
+                    await state.turn(source)
                     rows = await fetcher(source, query)
                 if not isinstance(rows, list): raise ValueError('invalid_source_response')
                 answered = True
@@ -172,7 +341,7 @@ async def search_queries(queries, fetcher, state=None):
                 valid = clean(rows)
                 if valid and not related(query, valid):
                     unrelated[source] = unrelated.get(source, 0) + 1
-                    state.useless(source)
+                    state.useless(source, 'unrelated')
                     continue
                 if valid and host and not on_host(valid, host):
                     # A real answer, with nothing from the website asked about: kept in case no other source has it either.
@@ -189,9 +358,12 @@ async def search_queries(queries, fetcher, state=None):
                     return valid, source, False
                 state.useless(source)
             except Exception as error:
-                # Only a refusal (429/denied) or a dead connection rests the source; one slow or odd query does not.
+                # A refusal (captcha, 429, denied, suspended) or a dead connection rests the source at once; one slow or odd
+                # query does not, but three slow answers in a row do. Whatever it was, the next source is asked.
                 refusal = str(error) == 'source_unavailable' or (isinstance(error, OSError) and not isinstance(error, TimeoutError))
-                if refusal: state.refused(source)
+                if refusal: state.refused(source, getattr(error, 'reason', None))
+                elif isinstance(error, TimeoutError): state.useless(source, 'timeout')
+                else: state.mark(source, False)
                 continue
         if spare is not None:
             state.remember(query, spare[0])
@@ -220,14 +392,26 @@ class ResultLinks(HTMLParser):
             title=''.join(self.parts).strip();self.rows.append({'title':title,'url':self.capture,'snippet':title});self.capture=None
 
 
+# Asked through the local search service by engine name. Each was probed from this server: see ops/searxng/README.md.
+ENGINES = {'searxng': ('brave',), 'searxng-google-cse': ('google cse',), 'searxng-yandex': ('yandex',), 'searxng-duckduckgo': ('duckduckgo',),
+           'searxng-seznam': ('seznam',), 'searxng-naver': ('naver',), 'searxng-mojeek': ('mojeek',)}
+
+
+def refusal_reason(texts):
+    text = ' '.join(texts).lower()
+    for word, reason in (('captcha', 'captcha'), ('too many', 'rate'), ('denied', 'denied'), ('timeout', 'timeout')):
+        if word in text: return reason
+    return 'http'
+
+
 async def fetch_source(client, source, query, upstream):
     # Yahoo is no longer asked: from these servers it answers with unrelated pages (as the Bing feed did).
-    engines={'searxng':('brave',),'searxng-google-cse':('google cse',),'searxng-yandex':('yandex',),'searxng-duckduckgo':('duckduckgo',),'searxng-seznam':('seznam',)}.get(source)
+    engines=ENGINES.get(source)
     if engines: url=upstream+'/search';params={'q':query,'format':'json','engines':','.join(engines),'language':'en'}
     elif source=='bing-rss': url='https://www.bing.com/search';params={'q':query,'format':'rss'}
     else: url='https://html.duckduckgo.com/html/';params={'q':query}
     async with client.get(url, params=params) as response:
-        if response.status != 200: raise ValueError('source_unavailable')
+        if response.status != 200: raise SourceRefused({429:'rate',403:'denied',202:'captcha'}.get(response.status,'http'))
         data=bytearray()
         async for chunk in response.content.iter_chunked(65536):
             data.extend(chunk)
@@ -235,9 +419,14 @@ async def fetch_source(client, source, query, upstream):
     if engines:
         import json
         result=json.loads(data)
-        failed={row[0] for row in result.get('unresponsive_engines',[]) if isinstance(row,list) and row and isinstance(row[0],str)}
-        if not result.get('results') and set(engines).issubset(failed): raise ValueError('source_unavailable')
-        return [{'title':r.get('title',''),'url':r.get('url',''),'snippet':r.get('content','')} for r in result.get('results',[])[:12]]
+        failed={row[0]:str(row[1]) if len(row)>1 else '' for row in result.get('unresponsive_engines',[]) if isinstance(row,list) and row and isinstance(row[0],str)}
+        found=[r for r in result.get('results',[]) if isinstance(r,dict)]
+        if not found and set(engines).issubset(failed): raise SourceRefused(refusal_reason([failed[e] for e in engines]))
+        # The search service answers a request for an engine it has not loaded from its whole default pool. That is not
+        # this source's answer, and it costs every other engine a request: the source rests instead.
+        named=[r for r in found if 'engine' in r or 'engines' in r]
+        if named and not any(r.get('engine') in engines or set(r.get('engines') or []) & set(engines) for r in named): raise SourceRefused('not_loaded')
+        return [{'title':r.get('title',''),'url':r.get('url',''),'snippet':r.get('content','')} for r in found[:12]]
     if source=='bing-rss':
         root=ET.fromstring(data)
         if root.tag!='rss':raise ValueError('invalid_feed')

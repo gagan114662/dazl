@@ -146,7 +146,7 @@ class SearchVolume(unittest.IsolatedAsyncioTestCase):
             calls.append(source)
             return [] if query == 'nothing' else [{'title': 'A', 'url': 'https://a.example/', 'snippet': 'a'}]
         state = SearchState(clock=lambda: now[0])
-        await search_queries(['q'], fetch, state); now[0] = 1801.0; await search_queries(['q'], fetch, state)
+        await search_queries(['q'], fetch, state); now[0] = SearchState.TTL + 1; await search_queries(['q'], fetch, state)
         self.assertEqual(len(calls), 2, 'asked upstream again once the remembered answer expired')
         before = len(calls); await search_queries(['nothing'], fetch, state); await search_queries(['nothing'], fetch, state)
         self.assertGreater(len(calls) - before, 4, 'an empty answer is asked again, not remembered')
@@ -328,8 +328,244 @@ class UselessSources(unittest.IsolatedAsyncioTestCase):
             if source == SOURCES[0]: return []
             return [{'title': 'Harbour offices ' + query, 'url': 'https://offices.example/' + query, 'snippet': 'offices ' + query}]
         state = SearchState(clock=lambda: 0.0, gap=0)
-        # each query starts one source further along; ask until the empty source has been tried three times
-        for i in range(len(SOURCES) * 3): await search_queries(['offices fixtureville %d' % i], fetch, state)
+        # each query starts one source further along, and a source that answered with nothing gets fewer turns; ask until
+        # the empty source has been tried three times
+        for i in range(len(SOURCES) * 6): await search_queries(['offices fixtureville %d' % i], fetch, state)
         self.assertEqual(calls.count(SOURCES[0]), 3, 'three empty answers, then it rests')
         self.assertTrue(state.resting(SOURCES[0]))
         self.assertFalse(state.resting(SOURCES[1]))
+
+
+ROW = lambda q='x': [{'title': 'Fixture ' + q, 'url': 'https://buyer.example/' + q.replace(' ', '-'), 'snippet': 'about ' + q}]
+
+
+class RememberedAcrossRestarts(unittest.IsolatedAsyncioTestCase):
+    """F1: an answered query is not sent to an engine again for a day, even after the service restarts."""
+    def setUp(self):
+        import tempfile, os
+        self.dir = tempfile.TemporaryDirectory(); self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, 'cache', 'search.sqlite3')
+
+    async def test_an_answer_survives_a_restart_and_no_engine_is_asked_again(self):
+        from free_buyer_sources import SearchState, ResultStore
+        calls = []; wall = [1000.0]
+        async def fetch(source, query): calls.append(query); return ROW(query)
+        first = await search_queries(['offices Oakville'], fetch, SearchState(gap=0, store=ResultStore(self.path, wall=lambda: wall[0])))
+        wall[0] += 3600
+        restarted = SearchState(gap=0, store=ResultStore(self.path, wall=lambda: wall[0]))
+        again = await search_queries(['  OFFICES   oakville '], fetch, restarted)
+        self.assertEqual(calls, ['offices Oakville'])
+        self.assertEqual(again['results']['  OFFICES   oakville '], first['results']['offices Oakville'])
+        self.assertEqual(again['sources']['  OFFICES   oakville '], 'cache')
+
+    async def test_the_answer_is_kept_for_a_day_and_asked_again_after_it(self):
+        from free_buyer_sources import SearchState, ResultStore
+        self.assertEqual(SearchState.TTL, 86400.0)
+        calls = []; wall = [1000.0]
+        async def fetch(source, query): calls.append(query); return ROW(query)
+        store = lambda: ResultStore(self.path, wall=lambda: wall[0])
+        await search_queries(['q'], fetch, SearchState(gap=0, store=store()))
+        wall[0] += 86399; await search_queries(['q'], fetch, SearchState(gap=0, store=store()))
+        self.assertEqual(len(calls), 1)
+        wall[0] += 2; await search_queries(['q'], fetch, SearchState(gap=0, store=store()))
+        self.assertEqual(len(calls), 2, 'a day-old answer is asked for again')
+
+    async def test_an_empty_answer_is_never_written(self):
+        from free_buyer_sources import SearchState, ResultStore
+        async def fetch(source, query): return []
+        store = ResultStore(self.path)
+        await search_queries(['nothing here'], fetch, SearchState(gap=0, store=store))
+        self.assertIsNone(store.get('nothing here')); self.assertEqual(store.count(), 0)
+
+    def test_the_file_is_bounded_and_drops_the_oldest_first(self):
+        from free_buyer_sources import ResultStore
+        wall = [0.0]; store = ResultStore(self.path, max_entries=5, wall=lambda: wall[0])
+        for i in range(9): wall[0] += 1; store.put('q%d' % i, ROW(), 100.0)
+        self.assertEqual(store.count(), 5)
+        self.assertIsNone(store.get('q0')); self.assertIsNotNone(store.get('q8'))
+        import os, stat
+        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode) & 0o077, 0, 'readable by the service user only')
+
+    async def test_a_cache_file_that_cannot_be_used_never_fails_a_search(self):
+        from free_buyer_sources import SearchState, ResultStore
+        import os
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path, 'w') as f: f.write('not a database at all, ' * 200)
+        store = ResultStore(self.path)
+        async def fetch(source, query): return ROW(query)
+        got = await search_queries(['q'], fetch, SearchState(gap=0, store=store))
+        self.assertEqual(len(got['results']['q']), 1); self.assertFalse(got['all_unavailable'])
+        blocked = ResultStore('/proc/dazl-nowhere/cache.sqlite3')
+        self.assertIsNone(blocked.get('q')); blocked.put('q', ROW(), 10.0)
+
+
+class SpreadByHealth(unittest.IsolatedAsyncioTestCase):
+    """F2: queries go to the engines that are answering, paced per engine, and wait briefly rather than fail when all rest."""
+    async def test_an_engine_that_keeps_failing_gets_fewer_first_asks_than_one_that_answers(self):
+        from free_buyer_sources import SearchState
+        flaky = 'b'; first = []
+        async def fetch(source, query):
+            if not first or first[-1][0] != query: first.append((query, source))
+            if source == flaky and len([1 for q, s in first if s == flaky]) % 2: raise TimeoutError('slow fixture')
+            return ROW(query)
+        state = SearchState(gap=0, sources=('a', 'b', 'c'))
+        for i in range(60): await search_queries(['query %d' % i], fetch, state)
+        firsts = [s for _, s in first]
+        self.assertGreater(firsts.count('a'), firsts.count('b') + 3, firsts)
+        self.assertGreater(firsts.count('b'), 0, 'it is still asked: it may have recovered')
+        self.assertLess(state.snapshot()['sources']['b']['score'], state.snapshot()['sources']['a']['score'])
+
+    async def test_each_engine_has_its_own_minimum_gap_with_jitter_and_another_engine_is_used_meanwhile(self):
+        from free_buyer_sources import SearchState
+        now = [0.0]; slept = []; asked = []
+        async def sleep(s): slept.append(s); now[0] += s
+        async def fetch(source, query): asked.append((source, now[0])); return ROW(query)
+        state = SearchState(clock=lambda: now[0], sleep=sleep, gap=0, source_gap=4.0, jitter=2.0, rng=lambda: 0.5, sources=('a', 'b'))
+        for i in range(4): await search_queries(['q%d' % i], fetch, state)
+        self.assertEqual([s for s, _ in asked[:2]], ['a', 'b'], 'the second query goes to the other engine instead of waiting')
+        self.assertEqual(slept[:1], [5.0], 'both paced: the third waits out the gap plus jitter (4 + 2 * 0.5)')
+        for name in 'ab':
+            times = [t for s, t in asked if s == name]
+            self.assertTrue(all(b - a >= 5.0 for a, b in zip(times, times[1:])), (name, times))
+
+    async def test_a_cooling_engine_is_never_waited_on_while_another_is_healthy(self):
+        from free_buyer_sources import SearchState
+        now = [0.0]; slept = []; asked = []
+        async def sleep(s): slept.append(s); now[0] += s
+        async def fetch(source, query):
+            asked.append(source)
+            if source == 'a': raise ValueError('source_unavailable')
+            return ROW(query)
+        state = SearchState(clock=lambda: now[0], sleep=sleep, gap=0, wait=8.0, sources=('a', 'b'))
+        for i in range(5): await search_queries(['q%d' % i], fetch, state)
+        self.assertEqual(asked.count('a'), 1); self.assertEqual(slept, [])
+
+    async def test_when_all_rest_the_query_waits_for_the_soonest_one_within_the_bound(self):
+        from free_buyer_sources import SearchState
+        now = [0.0]; asked = []; up = [False]
+        async def sleep(s): now[0] += s
+        async def fetch(source, query):
+            asked.append((source, now[0]))
+            if not up[0]: raise ValueError('source_unavailable')
+            return ROW(query)
+        state = SearchState(clock=lambda: now[0], sleep=sleep, gap=0, wait=8.0, sources=('a', 'b'))
+        await search_queries(['q1'], fetch, state)   # both refuse and rest for a minute
+        up[0] = True; now[0] = 55.0; n = len(asked)
+        got = await search_queries(['q2'], fetch, state)
+        self.assertFalse(got['all_unavailable']); self.assertEqual(len(got['results']['q2']), 1)
+        self.assertEqual(len(asked), n + 1); self.assertGreaterEqual(asked[-1][1], 60.0, 'asked once its rest was over, not before')
+
+    async def test_the_wait_is_bounded_and_then_the_search_reports_unavailable(self):
+        from free_buyer_sources import SearchState
+        now = [0.0]; slept = []
+        async def sleep(s): slept.append(s); now[0] += s
+        async def fetch(source, query): raise ValueError('source_unavailable')
+        state = SearchState(clock=lambda: now[0], sleep=sleep, gap=0, wait=8.0, sources=('a', 'b'))
+        await search_queries(['q1'], fetch, state)
+        now[0] = 1.0; slept.clear()
+        got = await search_queries(['q2', 'q3'], fetch, state)
+        self.assertTrue(got['all_unavailable'])
+        self.assertLessEqual(sum(slept), 2 * 8.0 + 0.01); self.assertGreater(sum(slept), 0)
+
+    async def test_queries_that_wait_are_answered_once_a_probe_brings_an_engine_back(self):
+        from free_buyer_sources import SearchState
+        now = [0.0]; asked = []; up = [False]
+        async def sleep(s): now[0] += s; await asyncio.sleep(0)
+        async def fetch(source, query):
+            asked.append(source)
+            if not up[0]: raise ValueError('source_unavailable')
+            return ROW(query)
+        state = SearchState(clock=lambda: now[0], sleep=sleep, gap=0, wait=8.0, sources=('a', 'b'))
+        await search_queries(['q1'], fetch, state)
+        up[0] = True; now[0] = 20.0
+        got = await search_queries(['q2', 'q3', 'q4'], fetch, state)
+        self.assertTrue(all(len(got['results'][q]) == 1 for q in ('q2', 'q3', 'q4')), got['results'])
+
+    async def test_a_captcha_or_suspension_rests_the_engine_longer_than_a_plain_refusal(self):
+        from free_buyer_sources import SearchState, SourceRefused
+        self.assertEqual(str(SourceRefused('captcha')), 'source_unavailable')
+        state = SearchState(clock=lambda: 0.0, sources=('a', 'b', 'c', 'd'))
+        state.refused('a'); state.refused('b', 'captcha'); state.refused('c', 'rate')
+        self.assertEqual(state.cooling['a'], 60.0); self.assertEqual(state.cooling['b'], 300.0); self.assertEqual(state.cooling['c'], 180.0)
+        for _ in range(9): state.refused('b', 'captcha')
+        self.assertEqual(state.cooling['b'], SearchState.BACKOFF_MAX, 'doubling stops at the cap')
+        jittered = SearchState(clock=lambda: 0.0, spread=0.2, rng=lambda: 0.5, sources=('a',)); jittered.refused('a')
+        self.assertAlmostEqual(jittered.cooling['a'], 66.0)
+
+    async def test_three_slow_answers_in_a_row_rest_an_engine_and_one_does_not(self):
+        from free_buyer_sources import SearchState
+        async def fetch(source, query):
+            if source == 'a': raise TimeoutError('slow fixture')
+            return ROW(query)
+        state = SearchState(clock=lambda: 0.0, gap=0, sources=('a', 'b'))
+        await search_queries(['q0'], fetch, state); self.assertFalse(state.resting('a'))
+        for i in range(1, 8): await search_queries(['q%d' % i], fetch, state)
+        self.assertTrue(state.resting('a'))
+
+    async def test_the_live_service_turns_pacing_waiting_and_the_file_cache_on(self):
+        import tempfile, os
+        from free_buyer_sources import SearchState
+        with tempfile.TemporaryDirectory() as d:
+            state = SearchState.live({'DAZL_SEARCH_CACHE_PATH': os.path.join(d, 'c.sqlite3'), 'DAZL_SEARCH_EXTRA_SOURCES': 'searxng-mojeek, nonsense'})
+            self.assertGreater(state.source_gap, 0); self.assertGreater(state.jitter, 0); self.assertGreater(state.wait, 0); self.assertGreater(state.spread, 0)
+            self.assertIsNotNone(state.store); self.assertEqual(state.sources, free_buyer_sources.SOURCES + ('searxng-mojeek',), 'only a known extra source is added')
+            self.assertIsNone(SearchState.live({'DAZL_SEARCH_CACHE_PATH': 'off'}).store)
+            self.assertEqual(SearchState.live({'DAZL_SEARCH_CACHE_PATH': 'off'}).sources, free_buyer_sources.SOURCES)
+
+
+class MoreFreeEngines(unittest.IsolatedAsyncioTestCase):
+    """F3: engines that answered from this server are asked too; one that is not loaded must not be answered by all the others."""
+    def client(self, body, status=200, seen=None):
+        import json
+        class Response:
+            @property
+            def content(self): return self
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+            async def iter_chunked(self, size): yield json.dumps(body).encode()
+        Response.status = status
+        class Client:
+            def get(self, url, **kwargs):
+                if seen is not None: seen.update(kwargs['params'])
+                return Response()
+        return Client()
+
+    async def test_naver_is_a_source_and_mojeek_is_known_but_only_on_request(self):
+        from free_buyer_sources import fetch_source, SOURCES, EXTRA_SOURCES
+        self.assertIn('searxng-naver', SOURCES); self.assertNotIn('searxng-mojeek', SOURCES); self.assertIn('searxng-mojeek', EXTRA_SOURCES)
+        for source, engine in (('searxng-naver', 'naver'), ('searxng-mojeek', 'mojeek')):
+            seen = {}
+            rows = await fetch_source(self.client({'results': [{'title': 'A', 'url': 'https://a.example/', 'content': 'a', 'engine': engine, 'engines': [engine]}]}, seen=seen), source, 'fixture', 'http://fixture.invalid')
+            self.assertEqual(seen.get('engines'), engine); self.assertEqual(len(rows), 1)
+            self.assertNotIn('key', ' '.join(seen).lower(), 'no API key is ever sent')
+
+    async def test_an_engine_the_search_service_has_not_loaded_is_unavailable_not_answered_by_the_default_pool(self):
+        from free_buyer_sources import fetch_source, SourceRefused
+        body = {'results': [{'title': 'A', 'url': 'https://a.example/', 'content': 'a', 'engine': 'duckduckgo', 'engines': ['duckduckgo', 'brave']}]}
+        with self.assertRaises(SourceRefused) as caught:
+            await fetch_source(self.client(body), 'searxng-mojeek', 'fixture', 'http://fixture.invalid')
+        self.assertEqual(caught.exception.reason, 'not_loaded')
+
+    async def test_why_an_engine_refused_is_read_from_the_search_service(self):
+        from free_buyer_sources import fetch_source, SourceRefused
+        for text, reason in (('Suspended: CAPTCHA', 'captcha'), ('too many requests', 'rate'), ('Suspended: access denied', 'denied'), ('timeout', 'timeout')):
+            with self.assertRaises(SourceRefused) as caught:
+                await fetch_source(self.client({'results': [], 'unresponsive_engines': [['brave', text]]}), 'searxng', 'fixture', 'http://fixture.invalid')
+            self.assertEqual(caught.exception.reason, reason, text)
+        with self.assertRaises(SourceRefused) as caught:
+            await fetch_source(self.client({}, status=429), 'duckduckgo', 'fixture', 'http://fixture.invalid')
+        self.assertEqual(caught.exception.reason, 'rate')
+
+
+class BridgeService(unittest.IsolatedAsyncioTestCase):
+    async def test_the_service_reports_each_source_without_asking_an_engine(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from free_buyer_sources import SearchState
+        import transport_launcher
+        state = SearchState(clock=lambda: 0.0, gap=0); state.refused(free_buyer_sources.SOURCES[0], 'captcha')
+        async with TestClient(TestServer(transport_launcher.search_app('http://fixture.invalid', state=state))) as client:
+            body = await (await client.get('/stats')).json()
+        first = body['sources'][free_buyer_sources.SOURCES[0]]
+        self.assertEqual(first['resting_for'], 300.0); self.assertEqual(first['last_refusal'], 'captcha')
+        self.assertEqual(body['sources'][free_buyer_sources.SOURCES[1]]['resting_for'], 0)
+        self.assertIn('cache', body)

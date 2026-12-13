@@ -15,14 +15,15 @@ import {researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
 import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesNear} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
-import {readThroughPublicReader} from './public-reader.ts'
+import {readHardPage} from './chrome-reader.ts'
+import {directSearch,directSearchEnabled} from './direct-search.ts'
 import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
 import type {SearchMarket} from '../scan/search-market.ts'
 import {countriesIn} from '../scan/countries.ts'
 import {placeIn} from '../sources/jobboards.ts'
 
-async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>,onBatch?:(data:HermesSearchResponse)=>void):Promise<HermesSearchResponse>{
+export async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>,onBatch?:(data:HermesSearchResponse)=>void):Promise<HermesSearchResponse>{
  const data:HermesSearchResponse={};let answered=0,next=0
  const batches:Array<string[]>=[];for(let i=0;i<queries.length;i+=3)batches.push(queries.slice(i,i+3))
  // A batch the search service did not answer in time loses its pages: say so, so a thin search is never a silent one.
@@ -36,6 +37,12 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
     const once=async():Promise<Response|'timeout'|'unreachable'>=>{try{return await ask()}catch(error){if(signal?.aborted)throw error;return error instanceof Error&&error.name==='TimeoutError'?'timeout':'unreachable'}}
     const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
     let response=await once()
+    // Every source resting at the search service (or the service out of reach): when switched on, this server asks a keyless
+    // search page itself, from its own address, before the minutes of retries below. Never a reason to fail (lib/search/direct-search.ts).
+    if(directSearchEnabled()&&(response==='unreachable'||(typeof response!=='string'&&response.status===503))){
+     const own=await directSearch(batch,{signal});signal?.throwIfAborted()
+     if(batch.some(q=>own[q]?.length)){answered++;const received:HermesSearchResponse={};for(const q of batch)data[q]=received[q]=own[q]??[];onBatch?.(received);console.info(JSON.stringify({type:'buyer_search_direct_fallback',queries:batch.length,answered:batch.filter(q=>own[q]?.length).length}));await onProgress?.();continue}
+    }
     // Sources that all rest at once (a search that starts right after a heavy one) come back within minutes. Until one batch has
     // answered, a refused batch is asked again after a pause instead of the whole search failing in seconds.
     for(let again=0;typeof response!=='string'&&response.status===503&&!answered&&again<SOURCE_RETRIES;again++){
@@ -280,8 +287,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       try{
         requestLeads.push(...await findRequestPosts({offer:input.offer??null,brief:input.query,location:plan.location,queries:plan.request_queries,venues},{
           search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
-          // A board that answers a server with a browser challenge is read through the keyless public reader instead.
-          read:async url=>{await pulse();return await read(url).catch(()=>null)??await readThroughPublicReader(url)},
+          // A board that answers a server with a browser challenge is read through the keyless public reader instead, and failing that through the Chrome reader when one is named.
+          read:async url=>{await pulse();return await read(url).catch(()=>null)??await readHardPage(url)},
           ask:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_requests'),
           publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:deps.signal,
           note:event=>console.info(JSON.stringify({type:'buyer_request_board',job_id:deps.jobId,...event}))
@@ -407,7 +414,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable),
         fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn')},
         read:readOnce,
-        readHard:deps.readPage?undefined:readThroughPublicReader,
+        readHard:deps.readPage?undefined:readHardPage,
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
