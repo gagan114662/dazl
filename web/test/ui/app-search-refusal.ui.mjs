@@ -4,7 +4,9 @@
 // password step is a form of its own, and inside the search form its submit would start the search again and remount
 // the notice. Asserts: no form inside a form; submitting the password posts /api/auth/reauth once and /api/scan not
 // again; the notice stays and moves on to Link Google; a bare code shows its sentence and a next step that focuses
-// the field. SKIP (exit 0) without esbuild/playwright.
+// the field (or, for what you sell, opens Settings where it is saved). SKIP (exit 0) without esbuild/playwright.
+// Since 94bc2f43 the box asks only who to reach: what you sell is the account's saved line (GET /api/settings/profile,
+// stubbed here as saved), sent with the search; an account with none saved is sent to the setup from Home only.
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -34,14 +36,17 @@ async function open(scan) {
     if (!u.pathname.startsWith('/api/')) return route.fulfill({ status: 204, body: '' })
     calls.push(`${m} ${u.pathname}`)
     if (u.pathname === '/api/scan') return json(route, scan.body, scan.status)
+    if (u.pathname === '/api/settings/profile') return json(route, { sells: 'Booking software for clinics', website: '' })
     if (u.pathname === '/api/auth/email') return json(route, { verified: true, google: false, email: 'pat@example.test' })
     if (u.pathname === '/api/auth/reauth') { if (m === 'POST') state.fresh = true; return json(route, { fresh: state.fresh }) }
     return json(route, {}, 404)
   })
   await page.goto('http://dazl.test/app/leads')
-  await page.locator('#app-search-offer').fill('Booking software for clinics')
   await page.locator('#app-search-query').fill('Clinics that just opened a second site')
-  await page.getByRole('button', { name: 'Start search' }).click()
+  const start = page.getByRole('button', { name: 'Start search' })
+  await start.waitFor()
+  await page.waitForFunction(() => !document.querySelector('form#new-search button')?.disabled, null, { timeout: 10000 }) // the saved line is read first
+  await start.click()
   return { page, calls, errors }
 }
 const posts = (calls, p) => calls.filter(c => c === `POST ${p}`).length
@@ -79,18 +84,25 @@ const posts = (calls, p) => calls.filter(c => c === `POST ${p}`).length
   assert.equal(posts(calls, '/api/scan'), 1, 'pressing the plans button did not start the search again')
   await page.close()
 }
-// 3. a bare code: its sentence, and a next step that puts the cursor in the field to change
+// 3. a bare code: its sentence, and a next step that puts the cursor in the field to change. What you sell is no longer a
+//    field here (94bc2f43): its step opens Settings at the account section, where the line is saved (SELLS_SETTINGS_HREF).
 for (const [body, status, say, label, field] of [
-  [{ error: 'offer_conflict', stated: null, saved: '', incomplete: true }, 409, /what you sell/i, 'Say what you sell', 'app-search-offer'],
+  [{ error: 'offer_conflict', stated: null, saved: '', incomplete: true }, 409, /what you sell/i, 'Say what you sell', '/app/settings#account'],
   [{ error: 'budget_unknown' }, 503, /spend limit/i, 'Change the search', 'app-search-query'],
 ]) {
   const { page, calls } = await open({ status, body })
   const refused = page.getByTestId('search-refused')
   await refused.getByText(say).first().waitFor({ timeout: 10000 })
   assert.doesNotMatch(await refused.innerText(), /offer_conflict|budget_unknown|^The search did not start\. Try again\.$/)
+  assert.equal(posts(calls, '/api/scan'), 1)
   await refused.getByRole('button', { name: label }).click()
-  assert.equal(await page.evaluate(() => document.activeElement?.id), field, `${label} focuses the field`)
-  assert.equal(posts(calls, '/api/scan'), 1, `${label} did not start the search again`)
+  if (field.startsWith('/')) {
+    await page.waitForURL(u => new URL(u).pathname + new URL(u).hash === field, { timeout: 10000 })
+    assert.equal(posts(calls, '/api/scan'), 1, `${label} did not start the search again`)
+  } else {
+    assert.equal(await page.evaluate(() => document.activeElement?.id), field, `${label} focuses the field`)
+    assert.equal(posts(calls, '/api/scan'), 1, `${label} did not start the search again`)
+  }
   await page.close()
 }
 // 4. a conflict fixed elsewhere: a link to that page

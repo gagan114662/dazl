@@ -123,6 +123,9 @@ try {
     const gmailOff = page.locator('#gmail').getByText(/^Reply reading: off\./)
     const repliesOff = page.getByRole('button', { name: 'Turn on reply reading' })
     try {
+      // Settings is three sections since 94bc2f43; the Replies panel sits in the email section's closed "Replies and
+      // follow-ups" group. Open it the way a person does (both panels are mounted and fetching either way).
+      await page.getByTestId('settings-more-email').locator('summary').click()
       await page.getByRole('button', { name: 'Stop reading replies' }).waitFor()
       refresh = 'old'
       await page.evaluate(() => window.dispatchEvent(new Event('reply-reading-updated')))
@@ -158,7 +161,9 @@ try {
   {
     const { ctx, page, calls } = await open('/app/inbox')
     await page.getByTestId('inbox-filters').waitFor({ timeout: 15000 })
-    await page.getByText('Replies in the email threads dazl started for you, plus delivery-failure notices checked for those sends.', { exact: true }).waitFor()
+    // 074b533a removed the standing intro line under the heading ("Inbox says nothing until there is something to show");
+    // the scope disclosure that stays is the line for a mailbox whose replies are read, and it names the delivery-notice search.
+    await page.getByText(/^Reading replies to your outreach as me@x\.example\. With your consent, dazl also checks delivery-failure notices for its sends\./).waitFor()
     assert.equal(await page.getByText(/Nothing else in (?:your|the) mailbox is read/).count(), 0, 'scope disclosure includes the delivery-notice search')
     assert.match(await page.getByTestId('inbox-filter-all').textContent(), /All\s*122/)
     assert.match(await page.getByTestId('inbox-filter-needs_owner').textContent(), /Needs you\s*82/)

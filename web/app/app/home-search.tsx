@@ -13,5 +13,5 @@ export default function HomeSearch() {
     }).catch(() => {})
     return () => { live = false }
   }, [])
-  return <section className="mb-10" aria-labelledby="app-search-heading"><AppSearchStart billing={billing} planInterest={interest} onPlanInterest={setInterest} /></section>
+  return <section className="mb-10" aria-labelledby="app-search-heading"><AppSearchStart billing={billing} planInterest={interest} onPlanInterest={setInterest} sendToSetup /></section>
 }

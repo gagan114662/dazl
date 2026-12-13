@@ -23,7 +23,9 @@ function skippedWelcome(): boolean { try { return sessionStorage.getItem(WELCOME
 // What you sell is not asked here (owner decision 2026-12-12): it is saved at sign-up and edited in Settings. The search
 // sends the saved line; an account with none saved is sent to Settings to add it, never searched without one.
 export const SELLS_SETTINGS_HREF = '/app/settings#account'
-export default function AppSearchStart({ billing, planInterest, onPlanInterest }: { billing: boolean; planInterest: PlanInterestState | null; onPlanInterest: (next: PlanInterestState) => void }) {
+// sendToSetup: only Home passes it (lib/welcome.ts: "Where Home sends an account that has not said what it sells"). Leads
+// shows its results, and its box only says what is missing and links to the setup: a person opening Leads stays on Leads.
+export default function AppSearchStart({ billing, planInterest, onPlanInterest, sendToSetup = false }: { billing: boolean; planInterest: PlanInterestState | null; onPlanInterest: (next: PlanInterestState) => void; sendToSetup?: boolean }) {
   const [offer, setOffer] = useState('')
   const [profileReady, setProfileReady] = useState(false)
   useEffect(() => {
@@ -39,8 +41,8 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest }
   const [error, setError] = useState('')
   const [refused, setRefused] = useState<StartRefusal | null>(null)
   const needsOffer = profileReady && offer.length < 3
-  // An account that has not said what it sells starts with the setup (website, a few confirmations, first search).
-  useEffect(() => { if (needsOffer && !skippedWelcome()) open(WELCOME_HREF) }, [needsOffer])
+  // An account that has not said what it sells starts with the setup (website, a few confirmations, first search), from Home.
+  useEffect(() => { if (needsOffer && sendToSetup && !skippedWelcome()) open(WELCOME_HREF) }, [needsOffer, sendToSetup])
   async function start(e: React.FormEvent) {
     e.preventDefault()
     if (submitting.current || !profileReady || needsOffer) return

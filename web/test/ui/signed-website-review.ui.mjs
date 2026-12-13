@@ -134,7 +134,9 @@ try {
   assert.equal(selectedEvidence?.q,'Fixture Booking helps service coordinators manage appointments.')
   assert.equal(selectedEvidence?.u,site+'multiple')
   assert.equal(db.prepare('SELECT offer FROM scan_jobs WHERE id=? AND user_id=?').pluck().get(alternateJob,alternateActor),'Fixture Analytics')
-  assert.deepEqual(db.prepare('SELECT sells,buyer_profile FROM users WHERE id=?').get(alternateActor),initial)
+  // 076a8e16: the offer sent with an admitted search becomes the business profile's "What you sell" line; the saved buyer
+  // profile is never touched by a search.
+  assert.deepEqual(db.prepare('SELECT sells,buyer_profile FROM users WHERE id=?').get(alternateActor),{...initial,sells:'Fixture Analytics'})
   // The search's own page, opened by the session that started it.
   await page.goto(base+'/app/leads?job_id='+alternateJob)
   await capture('website-offer-pick')
@@ -177,7 +179,7 @@ try {
   assert.ok(proof.icp.research.hyps.some(h=>h.t==='sales managers'&&h.s==='rejected'))
   assert.equal(db.prepare('SELECT offer FROM scan_jobs WHERE id=?').pluck().get(job_id),offer)
   assert.equal(db.prepare('SELECT count(*) FROM scan_spend_calls').pluck().get(),0,'worker never dispatches a scan')
-  assert.deepEqual(db.prepare('SELECT sells,buyer_profile FROM users WHERE id=?').get(actor),initial)
+  assert.deepEqual(db.prepare('SELECT sells,buyer_profile FROM users WHERE id=?').get(actor),{...initial,sells:offer},'076a8e16: the admitted offer is the profile line; the buyer profile is unchanged')
   await page.goto(base+'/app/leads?job_id='+job_id)
   await capture('website-reviewed-estimate')
   await ctx.close()
@@ -220,12 +222,20 @@ try {
   const box=page.getByTestId('app-search-start')
   await box.waitFor()
   assert.equal(await page.getByTestId('new-search').count(),0,'no link to a home page form that is not there')
-  // Why the box asks what you sell: a sentence alone is refused for an account with no saved offer, and queues nothing.
+  // Why the box needs a saved offer: a sentence alone is refused for an account with no saved offer, and queues nothing.
   const bare=await send(page,'/api/scan',{query:'Dental practices in Leeds opening a second location'})
   assert.equal(bare.status,409,JSON.stringify(bare.body))
   assert.equal(bare.body.error,'offer_conflict')
   assert.equal(db.prepare('SELECT count(*) FROM scan_jobs WHERE user_id=?').pluck().get(boxActor),0)
-  await box.locator('#app-search-offer').fill('Fixture Booking')
+  // Since 94bc2f43 the box no longer asks what you sell: it sends the saved line. With none saved it says so, links to the
+  // setup, and cannot start; Leads stays Leads (only Home sends to the setup).
+  await box.getByTestId('needs-offer').waitFor()
+  assert.equal(await box.getByRole('button',{name:'Start search',exact:true}).isDisabled(),true,'no search without a saved offer')
+  assert.equal(new URL(page.url()).pathname,'/app/leads')
+  // The person saves what they sell (the request Settings' "What you sell" panel sends), then comes back to Leads.
+  assert.equal((await send(page,'/api/settings/profile',{sells:'Fixture Booking',skip_kinds:''})).status,200)
+  await page.goto(base+'/app/leads')
+  await page.waitForFunction(()=>!document.querySelector('[data-testid="app-search-start"] button')?.disabled,null,{timeout:10000})
   await box.locator('#app-search-query').fill('Dental practices in Leeds opening a second location')
   const boxed=page.waitForResponse(r=>r.url()===base+'/api/scan'&&r.request().method()==='POST')
   await box.getByRole('button',{name:'Start search',exact:true}).click()
