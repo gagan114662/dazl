@@ -24,10 +24,12 @@ async function crawl(t: TestContext, source: string, finalUrl: string, city: str
     .run('L', job, company, 'Hiring in Toronto', source, 90, 90)
   if (replay) {
     const day = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
-    db.prepare("UPDATE leads SET source_kind = 'discover', event_date = ?, fit = 4, intent = 4 WHERE id = 'L'").run(day)
+    // 4fb339bc (#2197): READY needs a specific reason (a why or signal of 20+ characters) beside the grade
+    const why = 'Hiring two dental assistants for its Toronto clinic.'
+    db.prepare("UPDATE leads SET source_kind = 'discover', event_date = ?, fit = 4, intent = 4, why = ? WHERE id = 'L'").run(day, why)
     db.prepare(`INSERT INTO leads (id, scan_job_id, company, company_domain, signal, source_url,
-      confidence, score, event_date, fit, intent, source_kind) VALUES ('ready', ?, 'Existing Buyer', 'buyer.example',
-      'Hiring', 'https://buyer.example/careers', 90, 89, ?, 4, 4, 'discover')`).run(job, day)
+      confidence, score, event_date, fit, intent, why, source_kind) VALUES ('ready', ?, 'Existing Buyer', 'buyer.example',
+      'Hiring', 'https://buyer.example/careers', 90, 89, ?, 4, 4, ?, 'discover')`).run(job, day, why)
     for (const [kind, value] of [['person', 'Casey Olsen, Owner'], ['email', 'casey.olsen@buyer.example']]) {
       addEnrichment(db, 'T', 'ready', { connector: 'discover', kind, value, label: kind === 'email' ? PAGE_PROVEN_EMAIL_LABEL : 'fixture',
         source_url: 'https://buyer.example/team', source_date: day, retrieved_at: Date.parse(day) / 1000, confidence: null })

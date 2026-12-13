@@ -222,7 +222,9 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
       stored.push(row)
       storedByLead.set(row.lead_id, stored)
     }
-    const linkedinOnly = every.filter(row => dStates?.get(row.id) === 'no_contact' && !byChecks(row.id) &&
+    // A lead ready on LinkedIn (08e04d2b: a confirmed-role buyer's own profile, no usable email) is offered here as well as a
+    // no-contact lead whose card still shows the profile: Approve cannot draft for either.
+    const linkedinOnly = every.filter(row => (dStates?.get(row.id) === 'no_contact' || dStates?.get(row.id) === 'ready_linkedin') && !byChecks(row.id) &&
       discoverLinkedIn({ ...row, enrichments: storedByLead.get(row.id) })).length
     const c: Omit<Campaign, 'next'> = {
       id: j.id, query: j.query, status: j.status, error: j.error, created_at: j.created_at,
