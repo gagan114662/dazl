@@ -39,6 +39,14 @@ export function organisationName(name:string):string {
  const firm=/&|\b(?:team|group|associates|partners|realty|homes|properties|brokerage|inc|ltd|llc|corp|company|co)\b/i
  return m&&isPersonName(m[1])&&!firm.test(m[1])&&m[1].trim().split(/\s+/).length<=3&&!/^(?:inc|ltd|llc|corp|co|limited|incorporated|brokerage|llp|pllc)\b\.?$/i.test(m[2].trim())&&m[2].trim().split(/\s+/).length>=2?m[2].trim():name
 }
+/** How many words of their own two names share: the searched town, joining words and a plural ending aside. Used to check an
+ *  answer that two names are one place: names with fewer than two such words in common are never merged on that answer. */
+export function sharedNameWords(a:string,b:string,place?:string):number {
+ const town=new Set(place?words(place.split(',')[0]):[])
+ const own=(n:string)=>new Set(words(n).filter(w=>!town.has(w)&&!['of','the','at','by','for','in'].includes(w)).map(w=>w.length>4&&w.endsWith('s')&&!w.endsWith('ss')?w.slice(0,-1):w))
+ const x=own(a),y=own(b)
+ return [...x].filter(w=>y.has(w)).length
+}
 export function sameOrganisation(a:string,b:string,place?:string):boolean {
  const region=new Set(place?words(place.split(',').slice(1).join(' ')):[])
  const town=new Set(place?words(place.split(',')[0]):[])

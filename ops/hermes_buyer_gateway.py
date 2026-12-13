@@ -51,6 +51,8 @@ SCHEMAS = {
             'located_in', 'area',
         )}), 'type': ['object', 'null']},
     }),
+    # Which names in a numbered list are one organisation at one premises: groups of the list's numbers.
+    'buyer_same_places': object_schema({'groups': {'type': 'array', 'items': {'type': 'array', 'items': {'type': 'integer'}}}}),
     'buyer_verification': object_schema({key: NULLABLE_TEXT for key in (
         'domain', 'signal', 'signal_date', 'evidence_url', 'evidence_quote',
         'person', 'title', 'person_source_url', 'email', 'email_source_url', 'linkedin_url',
