@@ -4,12 +4,13 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-14 22:05 UTC, on branch `fix/qualify-review` (based on main `45b39755`).
+Last updated: 2026-12-14 22:40 UTC, on branch `fix/qualify-review` (based on main `45b39755`).
 
 ## Current task
 
 Review fixes for the qualify step (#2210's review findings), on `fix/qualify-review`:
-- the deciding sentence must be one whole sentence (no ellipsis-stitched fragments) and about this company: it names the
+- the deciding sentence must be one whole sentence the page prints, edge to edge (no fragment, with or without an ellipsis,
+  and no two sentences run together) and about this company: it names the
   company, or it is printed on the company's own website; a sentence about another company on a listing page decides nothing;
 - the customers the seller wants are the plan's buyer types, not the roles to contact;
 - the gateway probe for the qualify question is bounded to 5 seconds, so a stalled gateway never holds the search.
@@ -48,7 +49,8 @@ Deploys run from main only, through the installed deploy script on the box; the 
 1. Deploy main `45b39755` (owner's side). Deploy gate: main only, fully green CI, a fresh off-server backup first, and the live
    commit posted after each deploy.
 2. Get people-first reviewed, labeled and merged; run the benchmark and post the before-and-after table.
-3. Review fixes for the qualify step: this branch.
+3. Review fixes for the qualify step: this branch. Its before-and-after search numbers come from the first live run after
+   deploy (Quest's ruling, 21:33 UTC); a review asking for a staging comparison before merge is answered with that.
 4. Contact depth: business phone from free sources (or UNKNOWN), a per-lead click-to-chat link with a reviewed draft sent by
    the customer one at a time (no bulk messaging), opt-outs that cover email, phone and chat; tighter fit filter; drafts to a
    published info@ address only for small local businesses. Measure against the Cape Town and Auckland baselines.

@@ -92,6 +92,19 @@ test('fragments stitched with an ellipsis decide nothing, even when each fragmen
   assert.equal(await qualifyCompany('Harbour Kitchen', [page], context, async () => ({ verdict: 'NO', score: 5, deciding_quote: 'Harbour Kitchen does not sell tents … restaurant meals' })), null)
 })
 
+// Review of #2218 (CodeRabbit, 2026-12-14): a run of words cut from a sentence, with no ellipsis, decides nothing either.
+test('a fragment cut from one sentence, or two sentences run together, decide nothing', async () => {
+  const text = 'It is false that Harbour Kitchen sells tents. Harbour Kitchen serves restaurant meals in Cape Town every night.'
+  const got = await run('Harbour Kitchen', text, { sells: null, sells_to: null, verdict: 'NO', score: 5, deciding_quote: 'Harbour Kitchen sells tents' })
+  assert.equal(got.turns, 1, 'research goes on'); assert.equal(got.lead.qualification, undefined)
+  const page = { url, title: 'x', page_age: null, text }
+  const ask = (deciding_quote: string) => async () => ({ verdict: 'MATCH', score: 90, deciding_quote })
+  assert.equal(await qualifyCompany('Harbour Kitchen', [page], context, ask(text)), null, 'two sentences')
+  assert.equal(await qualifyCompany('Harbour Kitchen', [page], context, ask('Harbour Kitchen serves restaurant meals')), null, 'a clipped sentence')
+  assert.equal((await qualifyCompany('Harbour Kitchen', [page], context, ask('Harbour Kitchen serves restaurant meals in Cape Town every night.')))?.verdict, 'MATCH', 'one whole sentence')
+  assert.equal((await qualifyCompany('Harbour Kitchen', [page], context, ask('harbour kitchen serves restaurant meals in Cape Town every night')))?.verdict, 'MATCH', 'case and end mark aside')
+})
+
 test('a sentence about another company on a listing page does not cut this one', async () => {
   const listing = `${tents} ${kitchen}`
   const got = await run('Harbour Kitchen', listing, { sells: 'marquee hire', sells_to: null, verdict: 'NO', score: 5, deciding_quote: tents })

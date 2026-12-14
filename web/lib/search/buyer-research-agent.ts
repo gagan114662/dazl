@@ -3,7 +3,7 @@ import {inWideArea,WIDE_AREA_PROMPT} from './wide-area.ts'
 import {sameWebsite,phonesIn,phonesBeside} from './buyer-candidate-filter.ts'
 import {seenUrl} from './seen-url.ts'
 import {companyKey,hasPhrase} from '../scan/evidence.ts'
-import {isShown,quoteOnPage,type CheckedLead,type Qualification} from '../discover/check.ts'
+import {isShown,quoteOnPage,wholeStatementOnPage,type CheckedLead,type Qualification} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
 import {evidenceExcerpt,verifyBuyerEvidence} from './hermes-verify.ts'
 import {profileRole,verifiedCompanyNames,pickSeenProfile} from '../discover/enrich.ts'
@@ -144,10 +144,11 @@ export async function qualifyCompany(company:string,pages:SeenPage[],context:{lo
  const r=reply&&typeof reply==='object'&&!Array.isArray(reply)?reply as Record<string,unknown>:null
  if(!r||!['MATCH','NO','UNSURE'].includes(r.verdict as string)||typeof r.score!=='number'||!Number.isFinite(r.score))return null
  const quote=typeof r.deciding_quote==='string'?r.deciding_quote.trim():''
- // One sentence copied whole: fragments stitched with an ellipsis can drop the page's own negation ("does not sell tents" read
- // back as "... sell tents"), so they decide nothing.
+ // One sentence copied whole, edge to edge: a fragment can drop the page's own negation ("does not sell tents" read back as
+ // "... sell tents", or "It is false that X sells tents" read back as "X sells tents"), so a fragment, stitched or not, and two
+ // sentences run together decide nothing.
  if(/…|\.{3}/.test(quote))return null
- const from=quote.split(/\s+/).length<3?undefined:read.find(p=>quoteOnPage(quote,p.text!))
+ const from=quote.split(/\s+/).length<3?undefined:read.find(p=>wholeStatementOnPage(quote,p.text!))
  if(!from)return null
  // The sentence must be about this company: it names it, or it is printed on the company's own website. A directory page that
  // lists several companies decides nothing for one of them on a sentence about another.
