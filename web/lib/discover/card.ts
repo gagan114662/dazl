@@ -199,7 +199,36 @@ export const signalStale = (eventDate: string | null | undefined, now: Date = ne
 // draft and approve gates read it through currentnessHeld (lib/outreach/currentness.ts), so Ready, draftable and approvable agree.
 // A date the proof check found and dropped as too old or as a future date is said as that, never as a page with no date.
 const DAY_MS = 86_400_000
-export function discoverDateHold(l: { event_date?: string | null; timing_note?: string | null; reason_max_age_days?: number | null }, now: Date = new Date()): string | null {
+// Quest for the owner, 2026-12-14: a company the qualify step graded MATCH at 80 or more (lib/search/buyer-research-agent.ts, stored as
+// the lead's 'qualification' enrichment, "MATCH 85/100: <quote>") is Ready without a dated reason, labeled "profile fit" and ranked below
+// dated leads. Only the date rule is lifted: a date in the future is still not trusted, and every other hold, the fit grade, the specific
+// reason and the contact rules stay as they are. The row form (qualification) is what the server's own reads select beside the lead.
+export const PROFILE_FIT_BAR = 80
+export const PROFILE_FIT_LABEL = 'Ready - profile fit'
+type QualifiedLead = { qualification?: string | null; enrichments?: ReadonlyArray<{ connector?: string | null; kind?: string | null; value?: string | null }> | null }
+export function profileFitScore(l: QualifiedLead): number | null {
+  const values = [l.qualification, ...(l.enrichments ?? []).filter(r => r.connector === 'discover' && r.kind === 'qualification').map(r => r.value)]
+  let best: number | null = null
+  for (const v of values) {
+    const m = /^MATCH (\d{1,3})\/100\b/.exec((v ?? '').trim())
+    const score = m ? Number(m[1]) : NaN
+    if (Number.isInteger(score) && score <= 100 && (best === null || score > best)) best = score
+  }
+  return best
+}
+const profileFit = (l: QualifiedLead): boolean => (profileFitScore(l) ?? -1) >= PROFILE_FIT_BAR
+type DatedLead = { event_date?: string | null; timing_note?: string | null; reason_max_age_days?: number | null } & QualifiedLead
+export function discoverDateHold(l: DatedLead, now: Date = new Date()): string | null {
+  const held = reasonDateHold(l, now)
+  return held && profileFit(l) && !futureDated(l, now) ? null : held
+}
+/** Ready only because the qualify step graded the company a profile fit: no dated reason stands behind it. */
+export const discoverProfileFit = (l: DatedLead, now: Date = new Date()): boolean => reasonDateHold(l, now) !== null && discoverDateHold(l, now) === null
+function futureDated(l: DatedLead, now: Date): boolean {
+  const t = Date.parse(`${(l.event_date ?? '').slice(0, 10)}T00:00:00Z`)
+  return Number.isFinite(t) && t > Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) && reasonStale(Math.round((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - t) / DAY_MS), reasonLimitDays(l.reason_max_age_days))
+}
+function reasonDateHold(l: DatedLead, now: Date): string | null {
   if (!l.event_date) return reasonStaleHold(l.timing_note) ?? 'The signal has no date, so its timing is unknown. Open the proof to check it.'
   if (!hasDiscoveryEventDate(l)) return 'The event date is unconfirmed. Research only.'
   const limit = reasonLimitDays(l.reason_max_age_days)
@@ -378,7 +407,8 @@ export function discoverHotSignal(lead: DiscoverStateLead) {
  return {kind,label:HOT_SIGNAL_LABEL[kind],date:lead.event_date,source_url:lead.source_url}
 }
 // HOT, then READY, then public requests (explicit demand, answered on the post), then everything else.
-export const discoverHeatRank = (lead: DiscoverStateLead): number => { const heat = discoverHeat(lead); return heat === 'HOT' ? 0 : heat === 'READY' ? 1 : discoverRequestReply(lead as Parameters<typeof discoverRequestReply>[0]) ? 1.5 : 2 }
+// A profile fit (Ready with no dated reason, above) comes after every dated Ready lead and after public requests.
+export const discoverHeatRank = (lead: DiscoverStateLead): number => { const heat = discoverHeat(lead); return heat === 'HOT' ? 0 : heat === 'READY' ? (discoverProfileFit(lead) ? 1.75 : 1) : discoverRequestReply(lead as Parameters<typeof discoverRequestReply>[0]) ? 1.5 : 2 }
 // Why a lead that is not ready is not, in the short words the Home tile and the checked list group by; null when it is ready.
 export function discoverNotReady(lead: DiscoverStateLead): string | null {
   const s = discoverState(lead)
