@@ -60,3 +60,23 @@ test('the search asks the question for every researched company unless the opera
   assert.match(search, /fitCheck:process\.env\.DAZL_BUYER_FIT_CHECK==='0'\?undefined:prompt=>\{fitChecks\+\+;return analyze\(prompt,deps\.signal,usage,deps\.maxUsd\?\?1,'buyer_research_turn'\)\}/)
   assert.match(search, /fit_checks:fitChecks/)
 })
+
+test('a search typed for several countries is one wide area: a company in one of them is researched, one in another country is ruled out', async () => {
+  const wide = 'United States, United Kingdom, Canada and Europe'
+  const inside = await run('Harbour Offices', buys + ' Visit us at 12 Main Street, Boston, MA.', { competitive_relation: 'end_buyer', located_in: 'Boston, MA', area: 'elsewhere' }, wide)
+  assert.notEqual(inside.lead.contact_research?.reason, 'outside_service_area'); assert.ok(inside.turns > 0, 'the research runs')
+  assert.match(inside.fitPrompt, /ONE area made of all of them/)
+  const away = await run('Harbour Offices', buys + ' Visit us at 12 MG Road, Bangalore, India.', { competitive_relation: 'end_buyer', located_in: 'Bangalore, India', area: 'elsewhere' }, wide)
+  assert.equal(away.turns, 0); assert.equal(away.lead.contact_research?.reason, 'outside_service_area')
+})
+
+test('in a wide area the research record saying "outside the area" for a company in one of its countries does not rule it out', async () => {
+  const wide = 'United States, United Kingdom, Canada and Europe'
+  const said = buys.split('. ')[0] + '.'
+  const research = (located_in: string) => researchBuyer(seedFor('Harbour Offices', said), { location: wide, offer: 'Wholesale bread and pastries', roles: ['Office Manager'] }, {
+    search: async () => [], mx: async () => true, read: async u => u === url ? { url, title: 'Harbour Offices', page_age: null, text: buys } : null,
+    publish: () => {}, ask: async () => ({ action: 'finish', record: { company: 'Harbour Offices', domain: null, person: null, title: null, person_source_url: null, email: null, email_source_url: null, evidence_url: url, evidence_quote: said, signal: said, why: said, competitive_relation: 'outside_area', area: 'elsewhere', located_in, status: 'not_publicly_found' } }),
+  })
+  assert.notEqual((await research('San Francisco, CA')).contact_research?.reason, 'outside_service_area')
+  assert.equal((await research('Bangalore, India')).contact_research?.reason, 'outside_service_area')
+})
