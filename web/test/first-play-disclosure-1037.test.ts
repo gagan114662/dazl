@@ -33,11 +33,12 @@ test('#1037 first-play people searches are priced when the operator pays per sea
   assert.deepEqual(row(estimateRun({ budget: FIRST5, payer: 'trial', firstPlayPeopleSearches: 999 }), 'people_search')!.units.max, FIRST_PLAY_MAX)
 })
 
-test('#1037 a free-trial (non-first5) scan counts the first-play people cap, not the ordinary 5', () => {
+test('#1037 a free-trial (non-first5) scan counts the first-play people cap, not the ordinary one-per-company rule', () => {
   const t = estimateRun({ budget: null, payer: 'trial', firstPlayPeopleSearches: 10 })
   assert.match(row(t, 'tinyfish_search')!.note ?? '', /plus 10 people searches/)
   const own = estimateRun({ budget: null, payer: 'you', firstPlayPeopleSearches: 10 })
-  assert.match(row(own, 'tinyfish_search')!.note ?? '', /plus 5 people searches/, 'an own-key scan keeps the ordinary people cap')
+  // docs/SPEC.md rule 3 (#2198): an own-key scan searches one company each (it was a fixed 5), bounded by the account's daily count.
+  assert.match(row(own, 'tinyfish_search')!.note ?? '', /plus one people search per company found \(at most 200, the account's daily count\)/, 'an own-key scan keeps the ordinary people rule')
 })
 
 test('#1037 run-budget disclosure for first5 states the people searches', () => {
@@ -109,12 +110,13 @@ test('#1037 first5 disclosure states ONE people-search cap everywhere: N for N =
   assert.deepEqual(peopleCaps(off), [], JSON.stringify(off.excluded_paths))
   assert.ok(!off.excluded_paths.some(x => x.startsWith('People search after the scan')), 'the people line is dropped at 0')
 })
-test('#1037 a free-trial scan with a budget states the trial cap; an ordinary scan keeps "at most 5"', () => {
+// docs/SPEC.md rule 3 (#2198): an ordinary scan no longer stops at 5 people searches; it makes one per company found, under the daily count.
+test('#1037 a free-trial scan with a budget states the trial cap; an ordinary scan states one search per company found', () => {
   const trial = describeRunBudget({ max_usd: 1 }, { firstPlayPeopleSearches: 10, trial: true })
   assert.ok(trial.excluded_paths.some(x => /a first play or free-trial scan: up to 10 /.test(x)))
-  assert.ok(!trial.excluded_paths.some(x => /at most 5 TinyFish searches/.test(x)))
+  assert.ok(!trial.excluded_paths.some(x => /one TinyFish search per company found/.test(x)))
   const own = describeRunBudget({ max_usd: 1 }, { firstPlayPeopleSearches: 10 })
-  assert.ok(own.excluded_paths.some(x => /^People search after the scan - at most 5 TinyFish searches/.test(x)))
+  assert.ok(own.excluded_paths.some(x => /^People search after the scan - one TinyFish search per company found/.test(x)))
 })
 // Finding 3: a non-first5 trial scan's people searches are paid from the trial reserve at the trial price.
 test('#1037 trial (non-first5) search row: lead searches at the operator price, people searches at the trial price', () => {

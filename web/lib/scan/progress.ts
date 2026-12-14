@@ -40,13 +40,14 @@ export function skipNote(raw: string): string | null {
   const m = /^skipped_no_place(?::([a-z]+)(?::(.*))?)?$/i.exec(raw); if (!m) return null
   const t = (m[2] ?? '').trim()
   switch (m[1]) {
-    case 'region': return `'${t}' is a region. Job postings need a city, e.g. 'Berlin, Germany'.`
-    case 'country': return `'${t}' is a whole country. Job postings need a city, e.g. 'Toronto, Canada'.`
-    case 'province': return `'${t}' is a province. Job postings need a city, e.g. 'Toronto, ${t}'.`
-    case 'ambiguous': return `'${t}' could be more than one place. Add the state or country, e.g. '${t}, IL' or '${t}, UK'.`
-    case 'city': return `Job postings could not place '${t}'. Add its state or country, e.g. '${t}, Canada'.`
+    // docs/SPEC.md: the advice names no example city or country; it shows the shape with the person's own words.
+    case 'region': return `'${t}' is a region. Job postings need a city, written with its country ('city, country').`
+    case 'country': return `'${t}' is a whole country. Job postings need a city in it, written as 'city, ${t}'.`
+    case 'province': return `'${t}' is a province. Job postings need a city in it, written as 'city, ${t}'.`
+    case 'ambiguous': return `'${t}' could be more than one place. Add its state or country, as '${t}, region'.`
+    case 'city': return `Job postings could not place '${t}'. Add its state or country, as '${t}, region'.`
     case 'several': return `Your search names more than one place (${t}). Job postings search one city at a time.`
-    default: return 'No place in the search or your profile. Add a city, e.g. \'in Austin, TX\'.'
+    default: return 'No place in the search or your profile. Add a city with its country, as \'in city, country\'.'
   }
 }
 // "partial:1_of_3" -> "1 of 3 requests failed"; "partial:malformed" / a bare "partial" -> some of it could not be read.
@@ -137,6 +138,7 @@ const DISCOVER_CUT_SHORT_WORDS: Record<string, string> = Object.assign(Object.cr
   search_cap_short: 'it reached its search limit with fewer leads than asked for',
   people_pass_no_room: 'the spending limit left no room to look up people and contacts',
   people_pass_partial_room: 'the spending limit left room to look up people and contacts for only some of the leads',
+  people_pass_capped: "people and contacts were looked up for only some of the leads, as this search's own limit allows",
   people_pass_refused: 'looking up people and contacts was refused by the spending limit',
   engine_incomplete: 'the research was cut short before it finished',
   engine_stopped: 'the search was stopped before it finished',
@@ -147,7 +149,7 @@ const DISCOVER_CUT_SHORT_WORDS: Record<string, string> = Object.assign(Object.cr
   account_spend_limit: "the account reached its daily or monthly AI limit, so the search finished with the companies it had already checked",
 })
 export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: string): { failed_sources: string[]; reject_reasons: Record<string, number> | null; search_hits: number | null; partial_sources: string[]; stop_refusal_reason: string | null; provider_refusal?: 'service' | 'own_key' | 'own_key_credit' | 'request'; empty_reason?: string; stop_room?: { left_usd: number; needed_usd: number } } & SourceFindings {
-  const rep = (report && typeof report === 'object' ? report : {}) as { discover?: { stop?: string; searches?: number; returned?: number; shown?: number; cut_short?: unknown } | null; funnel?: { review_reasons?: Record<string, number>; drop_reasons?: Record<string, number> }; search?: { hits_unique_urls?: number | null; hits_raw?: number | null; ok?: number | null; attempted?: number | null } | null; stop?: { spend_refusal_reason?: string | null; room?: { left_usd?: unknown; needed_usd?: unknown } | null } | null }
+  const rep = (report && typeof report === 'object' ? report : {}) as { discover?: { stop?: string; searches?: number; returned?: number; shown?: number; cut_short?: unknown; people_not_looked_up?: unknown } | null; funnel?: { review_reasons?: Record<string, number>; drop_reasons?: Record<string, number> }; search?: { hits_unique_urls?: number | null; hits_raw?: number | null; ok?: number | null; attempted?: number | null } | null; stop?: { spend_refusal_reason?: string | null; room?: { left_usd?: unknown; needed_usd?: unknown } | null } | null }
   const partial = new Map(rows.map(r => [String(r.collector ?? ''), /^error_partial:(\d+)_of_(\d+)/.exec(String(r.status ?? ''))] as const))
   const failed = progressOf(rows, jobStatus).filter(p => p.status === 'failed').map(p => { const m = partial.get(p.source); return m ? `${p.source} (${m[1]} of ${m[2]} requests failed)` : p.note ? `${p.source} (${p.note})` : p.source })
   const search = rep.search ?? null
@@ -167,6 +169,9 @@ export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: 
     ...(typeof rep.discover.stop === 'string' && DISCOVER_STOP_WORDS[rep.discover.stop] ? [DISCOVER_STOP_WORDS[rep.discover.stop]] : []),
     ...[...new Set(Array.isArray(rep.discover.cut_short) ? rep.discover.cut_short : [])].flatMap(c => typeof c === 'string' && DISCOVER_CUT_SHORT_WORDS[c] ? [DISCOVER_CUT_SHORT_WORDS[c]] : []),
   ] : []
+  // docs/SPEC.md rule 3: how many leads the people pass did not reach is said with the cause, never left out.
+  const notLookedUp = rep.discover?.people_not_looked_up
+  if (cutShort.length && typeof notLookedUp === 'number' && Number.isSafeInteger(notLookedUp) && notLookedUp > 0) cutShort.push(`${notLookedUp} more lead${notLookedUp === 1 ? '' : 's'} not researched for people and contacts yet`)
   if (cutShort.length) partial_sources.push(`search:claude_discover (${cutShort.join('; ')})`)
   // The stop block's exact refusal reason (null when not recorded): a legacy budget_stopped row must render neutrally.
   const stop_refusal_reason = rep.stop?.spend_refusal_reason ?? null

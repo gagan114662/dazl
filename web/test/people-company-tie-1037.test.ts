@@ -155,7 +155,8 @@ test('#1037 review finding 3: a search refused by the scan\'s spend cap is count
   assert.equal(n, 0); assert.equal(sent, 0, 'nothing was sent'); assert.deepEqual(why, ['spend_cap'], 'a planned stop, not "error"')
   assert.deepEqual(stats.failed, { spend_cap: 1 }); assert.equal(peopleStatsDetail(stats).search_failed_spend_cap, 1)
   assert.equal(peopleTraceStatus(n, 'spend_cap'), 'attempted_no_result', 'not "failed": the pass stopped at its own limit')
-  assert.equal(peopleTraceMessage(n, 'spend_cap', stats), "the people search stopped at this scan's spend cap (the next search did not fit, so it was not sent); 0 person(s) stored before it stopped")
+  // docs/SPEC.md rule 3 (#2198): the companies the stop left unsearched are now said, not dropped silently.
+  assert.equal(peopleTraceMessage(n, 'spend_cap', stats), "the people search stopped at this scan's spend cap (the next search did not fit, so it was not sent); 0 person(s) stored before it stopped; 3 more companies not searched for people yet")
   assert.equal(stats.searched, 0, 'a search the cap refused is not a search that ran')
   // Only a real limit is a planned stop. A ledger that could not be read, an unknown price or any other error is an error; a lost job says so.
   for (const [thrown, want] of [[new SpendRefused('owner_pool_limit'), 'spend_cap'], [new SpendRefused('ledger_unavailable'), 'error'], [new SpendRefused('accounting_uncertain'), 'error'], [new SpendRefused('price_unknown'), 'error'], [new SpendRefused('ownership_lost'), 'ownership_lost'], [new SpendRefused('scan_not_active'), 'ownership_lost'], [new SpendRefused('trial_budget_reached'), 'budget_kept'], [new Error('boom'), 'error']] as [Error, string][]) {

@@ -111,13 +111,14 @@ test('quarantined leads are never researched', async () => {
   assert.equal(await findPeople(db, 'A', job, { env, fetchImpl: f }), 0); assert.equal(calls, 0)
 })
 
-test('caps: company budget is 5 searches; the tenant daily cap stops the pass', async () => {
+// docs/SPEC.md rule 3 (#2198): the ordinary pass searches every company found (it was a fixed 5), so all 8 here are searched.
+test('caps: one search per company found; the tenant daily cap stops the pass', async () => {
   const { db, job } = setup(ICP)
   for (let i = 2; i <= 8; i++) db.prepare('INSERT INTO leads (id,scan_job_id,company,contact,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,?,?,?,?,?,?,?)').run(`L${i}`, job, `Company ${i} Ltd`, null, 's', 'https://x.example.test/', 'e', 90, 50)
   let calls = 0
   const f = (async () => { calls++; return new Response('{"results":[]}') }) as unknown as typeof fetch
   await findPeople(db, 'A', job, { env: { ...env, TINYFISH_TENANT_DAILY: '50' }, fetchImpl: f })
-  assert.equal(calls, 5)
+  assert.equal(calls, 8)
   calls = 0
   // tenant daily cap of 2 (already 5 used above would exceed it): a fresh db with cap 2 allows exactly 2 searches
   const capped = setup(ICP)

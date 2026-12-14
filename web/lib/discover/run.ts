@@ -18,11 +18,21 @@ import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import { PROVIDER_RETRY_TOTAL_WAIT_MS } from '../llm/provider-retry.ts'
 
 export interface DiscoveryBudget { maxUsd: number; maxSearches?: number; maxFetches?: number; enrichLeads?: number; wantShown?: number }
+// docs/SPEC.md rule 3: a run's own counts scale with the companies it found, or are settings. The people pass takes every lead that
+// lacks a person or contact, bounded by the money left; an operator may set a ceiling (DAZL_DISCOVER_ENRICH_LEADS). The second search
+// runs while fewer than DAZL_DISCOVER_WANT_SHOWN leads are shown (default 5). A setting that is not a whole number is ignored.
+export const DEFAULT_WANT_SHOWN = 5
+const setting = (raw: string | undefined): number | null => raw !== undefined && /^\d{1,6}$/.test(raw.trim()) ? Number(raw.trim()) : null
+export const configuredEnrichLeads = (env: Record<string, string | undefined> = process.env): number | null => setting(env.DAZL_DISCOVER_ENRICH_LEADS)
+export const configuredWantShown = (env: Record<string, string | undefined> = process.env): number => setting(env.DAZL_DISCOVER_WANT_SHOWN) ?? DEFAULT_WANT_SHOWN
 // pages: every URL the run's searches and page reads returned (the scan lane looks for LinkedIn posts among them).
 export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: number; searches: number; requests: number; passes: number; enriched: number; emailDropped: number; stop: string; model: string; note: string | null; accountingUncertain?: boolean; discoveryUncertain?: boolean; parse_counts?: ParseDropCounts; cut_short?: CutShort[]; conditions?: string[]
   // The search ended at its own spending limit (lib/search/hermes-search.ts): the refusal that ended it ('scan_spend_cap', its budget;
   // 'over_cap', its cap in the ledger), how many companies it had checked by then and how many it had found and did not reach.
-  budget_stop?: { reason: string; checked: number; unchecked: number } }
+  budget_stop?: { reason: string; checked: number; unchecked: number }
+  // Leads that still lack a person or contact because the people pass did not reach them (its setting or the money left); said
+  // beside the cut_short cause, never dropped silently.
+  people_not_looked_up?: number }
 // Each way a run ended before it had done what it set out to do, so a finished scan can say its result is partial and why
 // (lib/scan/progress.ts puts the words to these). A run that found what was asked for and ended on its own records none.
 //   second_pass_no_room / second_pass_refused: fewer leads shown than asked for, and the money left did not allow another search.
@@ -31,12 +41,13 @@ export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: numb
 //     The first search's own end is the run's `stop`; a later ordinary end never replaces an earlier interruption.
 //   people_pass_no_room / people_pass_refused: leads lack a person or contact, and the money left did not allow looking them up.
 //   people_pass_partial_room: the money left paid for looking up only some of the leads the pass was going to take.
+//   people_pass_capped: the run's own setting (a profile's lookup limit, DAZL_DISCOVER_ENRICH_LEADS) left some leads not looked up yet.
 //   engine_*: a run answered by the lead engine (lib/lead-engine/run.ts). engine_incomplete / engine_stopped: the engine's search
 //     ended that way on its own account. engine_deadline / engine_spend_limit: this app stopped it, out of time or at what it may spend.
 //   companies_unchecked: some companies' research broke and they were skipped (lib/search/hermes-search.ts).
 //   spend_limit: the search reached its own spending limit and ended with the companies it had checked by then (same file).
 //   account_spend_limit: the same end, reached at the account's day or month spending limit instead of the search's own.
-export const CUT_SHORT = ['second_pass_no_room', 'second_pass_refused', 'second_pass_max_tokens', 'second_pass_pause_turn', 'second_pass_refusal', 'second_pass_unknown', 'search_cap_short', 'people_pass_no_room', 'people_pass_partial_room', 'people_pass_refused', 'engine_incomplete', 'engine_stopped', 'engine_deadline', 'engine_spend_limit', 'companies_unchecked', 'spend_limit', 'account_spend_limit'] as const
+export const CUT_SHORT = ['second_pass_no_room', 'second_pass_refused', 'second_pass_max_tokens', 'second_pass_pause_turn', 'second_pass_refusal', 'second_pass_unknown', 'search_cap_short', 'people_pass_no_room', 'people_pass_partial_room', 'people_pass_capped', 'people_pass_refused', 'engine_incomplete', 'engine_stopped', 'engine_deadline', 'engine_spend_limit', 'companies_unchecked', 'spend_limit', 'account_spend_limit'] as const
 export type CutShort = typeof CUT_SHORT[number]
 export interface DiscoveryDeps {
   apiKey: string
@@ -145,7 +156,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   // requests the provider refuses for its rate limit, all the waits before sending again add at most this much to the run.
   const api = { apiKey: deps.apiKey, fetch: deps.providerFetch ?? deps.fetch, signal: deps.signal, searchBudget: createSearchBudget(ceiling), retry: { waitBudget: { leftMs: PROVIDER_RETRY_TOTAL_WAIT_MS } } }
   const sized = { ...input, ...(budget.maxSearches !== undefined ? { maxSearches: budget.maxSearches } : {}), ...(budget.maxFetches ? { maxFetches: budget.maxFetches } : {}) }
-  const want = budget.wantShown ?? 5
+  const want = budget.wantShown ?? configuredWantShown()
   const usage: Pick<DiscoverUsage, 'usd' | 'searches' | 'requests'> = { usd: 0, searches: 0, requests: 0 }
   const add = (u: Pick<DiscoverUsage, 'usd' | 'searches' | 'requests'>) => { usage.usd = r4(usage.usd + u.usd); usage.searches += u.searches; usage.requests += u.requests }
 
@@ -217,10 +228,16 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   // number of leads the pass may take is what the money left can pay for at a lead's worst case.
   // Review of PR #2168 (F2168-3): `planned` is what the pass would take with money to spare (the profile's own limit is a setting,
   // not a refusal); when the money left pays for fewer than that, the rest are left unlooked-up and the run says so.
-  const planned = Math.min(todo.length, budget.enrichLeads ?? 12), affordable = Math.floor((remaining() + 1e-9) / PEOPLE_LEAD_USD)
-  const maxLeads = Math.min(budget.enrichLeads ?? 12, affordable)
+  // docs/SPEC.md rule 3: with no limit of its own the pass takes every lead that needs it (it used to stop at a fixed 12); a limit set
+  // by the profile (a free-trial budget) or by the operator still applies, and the leads it leaves are counted and said.
+  const limit = Math.min(budget.enrichLeads ?? todo.length, configuredEnrichLeads() ?? Infinity)
+  const planned = Math.min(todo.length, limit), affordable = Math.floor((remaining() + 1e-9) / PEOPLE_LEAD_USD)
+  const maxLeads = Math.min(limit, affordable)
   if (!accountingUncertain && enrich && todo.length && maxLeads <= 0) cutShort.add('people_pass_no_room')
   if (!accountingUncertain && enrich && maxLeads > 0 && affordable < planned) cutShort.add('people_pass_partial_room')
+  if (!accountingUncertain && enrich && todo.length && maxLeads > 0 && planned < todo.length) cutShort.add('people_pass_capped')
+  // Whatever kept a lead out of the pass (its limit, the money left, a refusal), the number it left is reported with the run.
+  let notLookedUp = enrich && !accountingUncertain ? Math.max(0, todo.length - Math.max(0, Math.min(planned, maxLeads))) : 0
   if (!accountingUncertain && enrich && todo.length && maxLeads > 0) {
     try {
       const e = await enrich(todo, { offer: input.offer ?? null, maxLeads }, api)
@@ -245,7 +262,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       // #2124: a SpendRefused is thrown BEFORE the request is sent - nothing was dispatched or billed, so it is a clean refusal, not
       // accounting_uncertain. Only a genuine failure (a request that may have been billed) marks the attempt uncertain.
       // GetFoolish/dazl-qa#48: nor is a request the provider refused before running anything (lib/llm/provider-refusal.ts).
-      if (e instanceof SpendRefused) cutShort.add('people_pass_refused')
+      if (e instanceof SpendRefused) { cutShort.add('people_pass_refused'); notLookedUp = todo.length }
       else if (classifyProviderFailure(e).ran !== 'no') { accountingUncertain = true; discoveryUncertain = true }
     }
   }
@@ -254,6 +271,6 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
     accountingUncertain ||= judge.usage.accountingUncertain === true
   }
   if (capped && leads.filter(isShown).length < want) cutShort.add('search_cap_short')
-  return { pages, leads, ...(conditions.length ? { conditions } : {}), ...(cutShort.size ? { cut_short: CUT_SHORT.filter(c => cutShort.has(c)) } : {}), ...(parseCounts ? { parse_counts: parseCounts } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes, enriched, emailDropped, stop: accountingUncertain ? 'accounting_uncertain' : stop, model, ...(discoveryUncertain ? { discoveryUncertain: true } : {}),
+  return { pages, leads, ...(conditions.length ? { conditions } : {}), ...(cutShort.size ? { cut_short: CUT_SHORT.filter(c => cutShort.has(c)) } : {}), ...(notLookedUp > 0 && cutShort.size ? { people_not_looked_up: notLookedUp } : {}), ...(parseCounts ? { parse_counts: parseCounts } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes, enriched, emailDropped, stop: accountingUncertain ? 'accounting_uncertain' : stop, model, ...(discoveryUncertain ? { discoveryUncertain: true } : {}),
     note: accountingUncertain ? 'Some research could not be accounted for. Earlier evidence is kept; the full spending reservation remains held.' : note, accountingUncertain }
 }
