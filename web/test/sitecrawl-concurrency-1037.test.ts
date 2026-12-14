@@ -53,12 +53,12 @@ async function setup(n: number, opts: { sameSite?: boolean; concurrency?: number
   return { domains, people, maxSites, maxBoard, fetched }
 }
 
-test('#1037 crawlConcurrency: default 4, bounded 1..6, bad values fall back to the default', () => {
+test('#1037 crawlConcurrency: default 10 (contact depth, 2026-12-14), bounded 1..16, bad values fall back to the default', () => {
   assert.equal(sc.crawlConcurrency(undefined, undefined, {}), sc.CRAWL_CONCURRENCY_DEFAULT)
-  assert.equal(sc.CRAWL_CONCURRENCY_DEFAULT, 4)
+  assert.equal(sc.CRAWL_CONCURRENCY_DEFAULT, 10)
   assert.equal(sc.crawlConcurrency(undefined, undefined, { SITECRAWL_CONCURRENCY: '2' }), 2)
-  assert.equal(sc.crawlConcurrency(undefined, undefined, { SITECRAWL_CONCURRENCY: '50' }), 6)
-  for (const bad of ['0', '-3', 'abc', 'NaN']) assert.equal(sc.crawlConcurrency(undefined, undefined, { SITECRAWL_CONCURRENCY: bad }), 4, bad)
+  assert.equal(sc.crawlConcurrency(undefined, undefined, { SITECRAWL_CONCURRENCY: '50' }), 16)
+  for (const bad of ['0', '-3', 'abc', 'NaN']) assert.equal(sc.crawlConcurrency(undefined, undefined, { SITECRAWL_CONCURRENCY: bad }), 10, bad)
   assert.equal(sc.crawlConcurrency(1, undefined, { SITECRAWL_CONCURRENCY: '5' }), 1, 'an explicit width wins')
   assert.equal(sc.crawlConcurrency(undefined, 1, { SITECRAWL_CONCURRENCY: '5' }), 1, 'an injected fetch (tests) keeps the old one-at-a-time order')
 })

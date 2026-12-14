@@ -170,7 +170,20 @@ export function addStageUse(usage:DiscoverUsage,stage:string,usd:number,input:nu
   const s=all[stage]??={requests:0,usd:0,input_tokens:0,output_tokens:0}
   s.requests++;s.usd=Math.round((s.usd+usd)*1e4)/1e4;s.input_tokens+=input;s.output_tokens+=output
 }
-async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'='buyer_verification', stableChars=0, together?:()=>Promise<void>): Promise<unknown> {
+// Whether the gateway offers the qualify question. Asked once per search, before any spend is held, so a gateway
+// without it costs nothing and changes nothing (the research runs exactly as before).
+async function qualifyOffered(signal: AbortSignal | undefined): Promise<boolean> {
+  try {
+    const token = process.env.DAZL_HERMES_GATEWAY_TOKEN
+    if (!token) return false
+    const health = await fetch(new URL('/health', endpoint()), { headers: { Authorization: `Bearer ${token}` }, signal })
+    if (!health.ok) return false
+    const contract = await health.json() as { qualify?: unknown }
+    return contract?.qualify === 'v1'
+  } catch { return false }
+}
+
+async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'='buyer_verification', stableChars=0, together?:()=>Promise<void>): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
   try {
     if (Buffer.byteLength(prompt, 'utf8') > 32000) throw new Error('model_input_too_large')
@@ -194,6 +207,8 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     if(codex){ if(contract.codex_test!==true)throw new Error('chatgpt_test_unavailable') }
     else if(process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'&&contract.subscription_auth!==true)throw new Error('subscription_auth_required')
     if (contract.completion_contract !== 'single-anthropic-v1' || contract.model !== MODEL || contract.max_tokens !== MAX_TOKENS || contract.tool_calls !== false || contract.retries !== 0 || contract.structured_outputs !== true || contract.schema_max_bytes !== 4096 || contract.competitive_scope !== 'end-buyer-v1') throw new Error('gateway_unbounded')
+    // A gateway that does not offer the qualify question yet: not asked, so nothing is cut on it (the research runs as before).
+    if (responseKind === 'buyer_qualify' && contract.qualify !== 'v1') throw new Error('qualify_unavailable')
     // Trial switch (off unless the operator names a model): research turns may run on another model the gateway offers and
     // dazl has a price for. Its answers are held to a shorter length, so a reply that runs away costs little and reads as
     // one bad turn. Every other step stays on MODEL.
@@ -382,6 +397,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     }
     let requestFailure:unknown=null
     const limits=searchLimits()
+    // Asked once, before any company is researched: on a gateway without the qualify question nothing changes at all.
+    const qualifyOn=process.env.DAZL_BUYER_QUALIFY!=='0'&&await qualifyOffered(deps.signal)
     plan.search_queries=expandBuyerQueries(plan.search_queries,plan.buyer_types,plan.location,plan.buyer_contacts,limits.queries)
     const byUrl=new Map<string,HermesSearchResult>(),indexedEvidence=new Map<string,HermesSearchResult>()
     const pending:HermesSearchResult[]=[]
@@ -488,6 +505,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,brief:input.query,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
         ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable),
         fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn')},
+        qualify:qualifyOn?prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_qualify'):undefined,
         read:readOnce,
         readHard:deps.readPage?undefined:readThroughPublicReader,
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},

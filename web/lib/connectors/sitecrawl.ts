@@ -59,11 +59,13 @@ const TIMEOUT_MS = 10_000
 // SITECRAWL_MAX_SITES sets how many companies of a search have their site read (production sets it above any search's size, so
 // the bound that matters there is time: the post-finish window). Site lookups by name follow the same number.
 export const MAX_SITES_PER_SCAN = Number(process.env.SITECRAWL_MAX_SITES || 20)
-// #1037: how many leads' sites are read at once. Bounded 1..6; an unparseable value is the default. 1 is the old one-after-another order.
-export const CRAWL_CONCURRENCY_DEFAULT = 4
+// #1037: how many leads' sites are read at once. Bounded 1..16; an unparseable value is the default. 1 is the old one-after-another order.
+// Contact depth (2026-12-14): 10 (was 4, capped at 6). Every site is a different host, so per-host politeness is unchanged; at 4 a
+// search of 28 companies ran out of the 90 s post-finish window before most sites got past their home page.
+export const CRAWL_CONCURRENCY_DEFAULT = 10
 export function crawlConcurrency(explicit?: number, fallback?: number, env: Record<string, string | undefined> = process.env): number {
   const raw = explicit ?? fallback ?? Number(env.SITECRAWL_CONCURRENCY ?? CRAWL_CONCURRENCY_DEFAULT)
-  return Number.isFinite(raw) && raw >= 1 ? Math.min(6, Math.floor(raw)) : CRAWL_CONCURRENCY_DEFAULT
+  return Number.isFinite(raw) && raw >= 1 ? Math.min(16, Math.floor(raw)) : CRAWL_CONCURRENCY_DEFAULT
 }
 const GAP_MS = Number(process.env.SITECRAWL_GAP_MS ?? 2000)
 // Intrinsic per-site crawl bound (#871): robots + home + up to MAX_PAGES pages under the polite gap must fit.
@@ -2424,6 +2426,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // A guessed site passed the name AND location checks, but the evidence never linked it: say so on every contact.
       const guessed = (basisOf.get(site) ?? 'name_probe') === 'name_probe'
       let named = 0
+      let routeStored = false
       if (companyFirstContacts) {
         // The guarded crawl and old verifier still select this exact buyer.
         // Establishing a name/place-matched probe alone cannot authorize proof.
@@ -2489,6 +2492,13 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
               label: contextLabel({ excerpt: buyer.name + ' | ' + buyer.email, source_url: buyer.source }), confidence: null, ...dated }); n++
           }
         }
+        // Product call (Quest for the owner, 2026-12-14, contact depth): a small local business's own published inbox (info@, hello@,
+        // contact@ ...) counts as its contact when no named person's own address is published. Stored as the company route, from a
+        // site read for THIS lead (established or identity-confirmed) and printed on that site, never press, support, careers or billing.
+        if (allowed || confirmedSite) {
+          const row = companyRouteRow(r.found, site, Math.floor((deps.now ?? Date.now()) / 1000), today)
+          if (row) { addEnrichment(db, tenantId, l.id, row); n++; routeStored = true }
+        }
         // #1122 step 3: still no buyer on a confirmed site that links exactly one LinkedIn company page -> one read of that page's People
         // list in the user's own browser (the dazl LinkedIn Reader), only when the workspace set it up. Nothing is fetched from LinkedIn here.
         if (confirmedSite && buyerRoles && named === 0 && r.linkedinPeople) {
@@ -2518,7 +2528,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: `${b.name}, ${b.title}`.slice(0, 120), label: OWN_POSTING_PERSON_LABEL, confidence: null, source_url: l.source_url.slice(0, 500), source_date: today, retrieved_at: at }); n++; named++
           // PM (#1513 review): the site's own role mailbox is the COMPANY's contact route, never the buyer's email. It is stored under its own
           // kind (company_route), which no recipient, email count or actionability route reads.
-          if (companyFirstContacts) {
+          if (companyFirstContacts && !routeStored) {
             const row = companyRouteRow(r.found, site, at, today)
             if (row) { addEnrichment(db, tenantId, l.id, row); n++ }
           }
