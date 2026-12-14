@@ -176,11 +176,15 @@ export function addStageUse(usage:DiscoverUsage,stage:string,usd:number,input:nu
 }
 // Whether the gateway offers the qualify question. Asked once per search, before any spend is held, so a gateway
 // without it costs nothing and changes nothing (the research runs exactly as before).
+const QUALIFY_PROBE_MS = 5000
 async function qualifyOffered(signal: AbortSignal | undefined): Promise<boolean> {
   try {
     const token = process.env.DAZL_HERMES_GATEWAY_TOKEN
     if (!token) return false
-    const health = await fetch(new URL('/health', endpoint()), { headers: { Authorization: `Bearer ${token}` }, signal })
+    // Bounded: production passes no signal here, and the job deadline cannot interrupt an await, so a stalled probe or body
+    // would hold the whole search. After QUALIFY_PROBE_MS the search goes on without the qualify question.
+    const bounded = signal ? AbortSignal.any([signal, AbortSignal.timeout(QUALIFY_PROBE_MS)]) : AbortSignal.timeout(QUALIFY_PROBE_MS)
+    const health = await fetch(new URL('/health', endpoint()), { headers: { Authorization: `Bearer ${token}` }, signal: bounded })
     if (!health.ok) return false
     const contract = await health.json() as { qualify?: unknown }
     return contract?.qualify === 'v1'
@@ -527,7 +531,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const startResearch=(lead:CheckedLead)=>{
       const indexed=indexedEvidence.get(lead.evidence_url),found=lead.company
       void live.checking(found)
-      const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,brief:input.query,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
+      const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,customer_kinds:plan.buyer_types,brief:input.query,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
         ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable),
         fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn')},
         qualify:qualifyOn?prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_qualify'):undefined,
