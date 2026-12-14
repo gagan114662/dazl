@@ -23,11 +23,11 @@ the page classifier refused profile lines, and a benchmark on a founders-and-CEO
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| #2217 | `feat/people-first-search` | People-first search, this file | Open; needs review and the ready-to-merge label |
+| #2217 | `feat/people-first-search` | People-first search, this file | Approved and labeled ready-to-merge; merge on all-green |
 | #2214 | `feat/stream-first-lead` | Show the first leads while the search still runs | Merged 2026-12-14 |
 | #2215 | `fix/wide-area-search` | Searches over a wide area (a country or region) | Labeled ready-to-merge; merge on all-green at head `8c42a26e` |
 | #2216 | `ops/keep-two-releases` | Keep two releases on the box, prune the rest, keep the bridge check | Merged 2026-12-14 (main `c2059002`) |
-| #2212 | `ops/deploy-cleanup` | Superseded by #2216 | Held; close once #2216 merges, with the owner's okay |
+| #2212 | `ops/deploy-cleanup` | Superseded by #2216 | Closed 2026-12-14 |
 
 Production: main `80e2f5e5` is being deployed by the owner's side; its gate search is re-running after a test spend limit
 stopped the first try. `c2059002` (profile-fit Ready #2213, streaming leads #2214, release cleanup #2216) is the next deploy candidate once its checks are green.
@@ -40,11 +40,12 @@ Deploys run from main only, through the installed deploy script on the box; the 
   where profile results go to the people question (self-employed and other non-organisations are refused there), not the page classifier, and each fitting employer is researched with
   the person set). The wider search suite (151 files, 1,440 tests) passes with 0 failures locally; typecheck clean.
 - Not yet verified: a staging or production run. The before-and-after benchmark (`bench/README.md`) still has to be run on
-  the founders-and-CEOs request and on the Cape Town and Auckland baselines once this is deployed.
+  the founders-and-CEOs request and on the Cape Town and Auckland baselines in the first live run after deploy.
 
 ## Next steps, in order
 
-1. Merge #2215 on all-green; close #2212 with the owner's okay.
+1. Merge #2215 and #2217 on all-green. Deploy gate: main only, fully green CI, a fresh off-server backup first, and the live
+   commit posted after each deploy.
 2. Get people-first reviewed, labeled and merged; run the benchmark and post the before-and-after table.
 3. Follow-up to #2210's review findings: a timeout on the qualify probe, bind a NO quote to its company, require a
    continuous quote, take the wanted customers from the plan's buyer types, keep the restricted-inbox context.
@@ -58,12 +59,15 @@ Deploys run from main only, through the installed deploy script on the box; the 
 8. Polish to a Linear-clean bar: per-lead "X/4 criteria met" chip with a "why they fit" panel, add to sequence and reject per
    row, only full-fit leads in Ready, flag tiny companies when the ideal customer needs budget; a customer results screen
    with the sent to replied to interested to booked funnel; bounce alert over 3%; page views on every onboarding screen.
-9. Pre-send list check and spam-word checker in the review step, plus free public checker pages for both.
+9. Pre-send list check and spam-word checker in the review step, plus free public checker pages for both. With them:
+   comparison pages on dazl.ai (dazl against Pancake, Apollo, Instantly and Gojiberry), built from the owner's competitor-pain
+   sheet (kept outside this repo) and from real side-by-side results once dazl wins.
 10. First email must cite one checkable fact from the prospect's own pages; landing copy on why dazl differs.
 11. Daily "why now" signals from changed pages (job boards, site pages, news, upcoming events and conferences).
 12. SECURITY.md and code-enforced send caps, opt-outs, review-before-send, a read-only command gate for agents on servers.
 13. Later: learn from the customer's draft edits, a per-customer cheat sheet and voice profile that drafts may only draw on,
     reply drafts for prospects who answer.
+14. Post-launch only (a note, not planned work): a HubSpot or Pipedrive marketplace listing, a Gmail add-on, a Zapier app.
 
 ## Rules that stay in force
 
