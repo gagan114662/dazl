@@ -25,6 +25,7 @@ import type {SearchMarket} from '../scan/search-market.ts'
 import {countriesIn} from '../scan/countries.ts'
 import {placeIn} from '../sources/jobboards.ts'
 import {regionName,storedPlace} from '../scan/stored-placeholders.ts'
+import {describesPeople,rolesIn,peopleQueries,peopleFrom,employerFitPrompt,fittingPeople,personLead,type ProfileLine} from './people-first.ts'
 
 // Is anything listening at the search service's address? One plain GET of its root: a live service answers at once, with
 // any status (the search app answers 404 there), so an answer of any kind is "reachable". Only a connection that could not be
@@ -94,6 +95,8 @@ const SOURCE_RETRIES = 8, SOURCE_RETRY_MS = 20000
 // Four asks more, 2, 6, 18 and 54 seconds apart: the search service rests a source that refused for a minute, and a batch
 // that only waited eight seconds was dropped while every source was resting (five batches on one bakery run).
 const BATCH_RETRIES = 4, BATCH_BACKOFF_MS = 2000
+// People-first: the profile searches put ahead of the company searches, and the people whose employers are asked about at once.
+const PEOPLE_QUERIES = 24, PEOPLE_GROUP = 20
 // This many companies in a row breaking, with none researched, is the search itself failing, not one bad company.
 const RESEARCH_BROKE_STOP=5
 // The search's own spending limit refused the next model call before it was sent: its budget on what its calls really cost
@@ -408,6 +411,16 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // Asked once, before any company is researched: on a gateway without the qualify question nothing changes at all.
     const qualifyOn=process.env.DAZL_BUYER_QUALIFY!=='0'&&await qualifyOffered(deps.signal)
     plan.search_queries=expandBuyerQueries(plan.search_queries,plan.buyer_types,plan.location,plan.buyer_contacts,limits.queries)
+    // People-first (people-first.ts): a request that describes people ("founders of small agencies") is searched for those people
+    // first, on public profile search results, and each one's employer is then researched like any other company. The company
+    // searches still run after them, so nothing the company-first search found is lost.
+    const peopleRoles=agentMode&&describesPeople(input.query)?rolesIn(input.query):[]
+    if(peopleRoles.length){
+      const people=peopleQueries(plan.buyer_types,plan.location,peopleRoles,Math.min(PEOPLE_QUERIES,limits.queries))
+      plan.search_queries=[...new Set([...people,...plan.search_queries])].slice(0,Math.max(limits.queries,people.length))
+      console.info(JSON.stringify({type:'buyer_people_first',job_id:deps.jobId,roles:peopleRoles,queries:people.length}))
+    }
+    const peoplePending:ProfileLine[]=[],peopleEmployers=new Set<string>()
     const byUrl=new Map<string,HermesSearchResult>(),indexedEvidence=new Map<string,HermesSearchResult>()
     const pending:HermesSearchResult[]=[]
     let sourceFinished=false,sourceFailure:Error|null=null,wake:(()=>void)|null=null
@@ -416,7 +429,11 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const receive=(data:HermesSearchResponse)=>{
       for(const [url,row] of collectBuyerEvidence(Object.keys(data),data,agentMode?Infinity:300)){
         if(byUrl.has(url))continue
-        byUrl.set(url,{...row});indexedEvidence.set(url,{...row});pending.push(byUrl.get(url)!)
+        byUrl.set(url,{...row});indexedEvidence.set(url,{...row})
+        // A profile line naming one person in a role asked for goes to the people question, not to the page classifier.
+        const person=peopleRoles.length?peopleFrom([row],peopleRoles,peopleEmployers)[0]:undefined
+        if(person){peoplePending.push(person);continue}
+        pending.push(byUrl.get(url)!)
       }
       wake?.();wake=null
     }
@@ -538,9 +555,32 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const seen = new Set<string>()
     try {
     budget.wake=()=>{wake?.();wake=null}
-    while(pending.length||!sourceFinished){
+    while(pending.length||peoplePending.length||!sourceFinished){
       await pulse();deps.signal?.throwIfAborted()
       if(budget.stop)break
+      // People found by name go first: they are the leads a people request asked for, and each needs only its company confirmed.
+      if(peoplePending.length){
+        const group=peoplePending.splice(0,PEOPLE_GROUP)
+        let reply:unknown
+        try{reply=await analyze(employerFitPrompt(group,{brief:input.query,offer:input.offer??null,buyer_types:plan.buyer_types,rival_types:plan.rival_types,location:plan.location}),deps.signal,usage,deps.maxUsd??1,'buyer_candidates')}catch(error){
+          if(error instanceof Error&&error.message==='model_response_invalid')continue
+          if(error instanceof CompletionRejected){console.warn(JSON.stringify({type:'buyer_people_unavailable',job_id:deps.jobId,status:error.status,people:group.length}));continue}
+          if(!stopsSearch(error)&&outOfBudget(error)){peoplePending.unshift(...group);break}
+          throw error
+        }
+        successfulBatches++;parsedCount+=group.length
+        const fit=fittingPeople(reply,group),leads:CheckedLead[]=[],refused:Record<string,number>={}
+        for(const person of fit){
+          const name=person.employer,key=name.toLowerCase()
+          const why=candidateRejection(name,`${person.name} is ${person.title} at ${name}.`,{url:person.url,title:`${person.name} - ${person.title} - ${name}`,snippet:person.snippet},'single_organisation',plan.location)
+          if(why){refused[why]=(refused[why]??0)+1;continue}
+          if(excluded.has(key)||seen.has(key)||[...seen].some(known=>sameOrganisation(known,name,plan.location))){refused.duplicate=(refused.duplicate??0)+1;continue}
+          seen.add(key);leads.push(personLead(person))
+        }
+        console.info(JSON.stringify({type:'buyer_people_group',job_id:deps.jobId,people:group.length,fit:fit.length,accepted:leads.length,refused}))
+        if(leads.length){deps.onVerification?.('start');await live.found(leads.map(l=>l.company));for(const lead of leads)await schedule(lead);acceptedCount+=leads.length}
+        continue
+      }
       if(!pending.length){if(sourceFinished)break;await new Promise<void>(resolve=>{wake=resolve});continue}
       // Do not crawl/classify the entire search before looking for a contact.
       // Each bounded group flows through real verification and durable publication.
