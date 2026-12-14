@@ -19,9 +19,17 @@ export function chatgptTestUser(userId: string | null | undefined, env: Record<s
   return ids.includes(userId)
 }
 
-// Runs fn with the route on when userId is a test account; for every other account fn runs exactly as before.
-export function withChatgptTest<T>(userId: string | null | undefined, fn: () => T): T {
-  return chatgptTestUser(userId) ? route.run(true, fn) : fn()
+// A listed id is a workspace: the route is the operator's own, so it holds only while that workspace has no member but its
+// owner. Anyone invited in turns it off for the whole workspace (a ChatGPT login is for its owner alone). A failed count is off.
+type Members = { prepare: (sql: string) => { get: (tenantId: string) => unknown } }
+export function soleMember(db: Members, tenantId: string): boolean {
+  try { return Number((db.prepare('SELECT COUNT(*) AS n FROM memberships WHERE tenant_id = ?').get(tenantId) as { n?: unknown } | undefined)?.n) <= 1 } catch { return false }
+}
+
+// Runs fn with the route on when userId is a test account (and, given the database, its workspace has one person); for every
+// other account fn runs exactly as before.
+export function withChatgptTest<T>(userId: string | null | undefined, fn: () => T, db?: Members): T {
+  return chatgptTestUser(userId) && (!db || soleMember(db, userId!)) ? route.run(true, fn) : fn()
 }
 
 export const onChatgptTest = (): boolean => route.getStore() === true

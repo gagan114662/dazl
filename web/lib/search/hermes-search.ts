@@ -5,7 +5,7 @@ import type { DiscoverUsage } from '../discover/agent.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd, scanModelPrice } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
-import { CODEX_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
+import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
 import { searchLimits } from './search-limits.ts'
 import { evidenceExcerpt, verifyDiscoveredBuyers } from './hermes-verify.ts'
@@ -195,7 +195,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     const normalized = raw ? { input_tokens: raw.input_tokens ?? raw.prompt_tokens, output_tokens: raw.output_tokens ?? raw.completion_tokens, cache_creation_input_tokens: raw.cache_creation_input_tokens, cache_read_input_tokens: raw.cache_read_input_tokens } : undefined
     // Price the model actually served. Unknown billing holds the reservation and stops.
     // A Codex answer is on the operator's flat ChatGPT plan: it costs the search nothing.
-    const cost = codex ? 0 : servedCostUsd(data.model, normalized)
+    const cost = codex && data.model === CODEX_MODEL ? 0 : servedCostUsd(data.model, normalized)
     await hold?.settle(cost)
     settled = true
     if (hold && cost === null) { uncertainRuns.add(usage); throw new Error('accounting_uncertain') }

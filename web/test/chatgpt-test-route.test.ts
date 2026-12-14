@@ -33,6 +33,24 @@ test('the route holds only inside the named account\'s run', async () => {
   } finally { if (old === undefined) delete process.env.DAZL_CHATGPT_TEST_USERS; else process.env.DAZL_CHATGPT_TEST_USERS = old }
 })
 
+test('a test workspace with anyone else in it is off the route', async () => {
+  const Database = (await import('better-sqlite3')).default
+  const { migrateAllSqlite } = await import('../lib/db/sqlite-migrations.ts')
+  const { soleMember } = await import('../lib/llm/chatgpt-test.ts')
+  const raw = new Database(':memory:'); migrateAllSqlite(raw)
+  const old = process.env.DAZL_CHATGPT_TEST_USERS
+  process.env.DAZL_CHATGPT_TEST_USERS = 'owner-1'
+  try {
+    for (const id of ['owner-1', 'member-2']) raw.prepare("INSERT INTO users (id, email, password_hash, salt, created_at) VALUES (?, ?, 'x', 'y', 1)").run(id, id + '@fixture.test')
+    assert.equal(soleMember(raw, 'owner-1'), true, 'no membership row yet: one person')
+    raw.prepare("INSERT INTO memberships (tenant_id, member_id, role, created_at) VALUES ('owner-1', 'owner-1', 'owner', 1)").run()
+    assert.equal(withChatgptTest('owner-1', () => onChatgptTest(), raw), true, 'the owner alone: on')
+    raw.prepare("INSERT INTO memberships (tenant_id, member_id, role, created_at) VALUES ('owner-1', 'member-2', 'viewer', 2)").run()
+    assert.equal(withChatgptTest('owner-1', () => onChatgptTest(), raw), false, 'someone invited in: off for the whole workspace')
+    assert.equal(soleMember({ prepare: () => { throw new Error('no table') } }, 'owner-1'), false, 'a failed count is off')
+  } finally { if (old === undefined) delete process.env.DAZL_CHATGPT_TEST_USERS; else process.env.DAZL_CHATGPT_TEST_USERS = old }
+})
+
 const plan = { seller_category: 'bread seller', buyer_types: ['offices'], buyer_contacts: ['Office manager'], location: 'Toronto', search_queries: ['office catering buyers in Toronto'], buyer_kind: 'organisations', request_queries: [] }
 const evidence = 'https://offices.fixture.test/catering', quote = 'Northstar Offices orders breakfast catering for its Toronto office.'
 const record = { canonical_company: 'Northstar Offices', domain: 'offices.fixture.test', person: 'Dana Ruiz', title: 'Office Manager', person_source_url: evidence, email: 'dana.ruiz@offices.fixture.test', email_source_url: evidence, evidence_url: evidence, evidence_quote: quote, signal: quote, why: 'Breakfast catering for its office.', located_in: 'Toronto', area: 'in_named_place', competitive_relation: 'end_buyer', status: 'complete' }
@@ -45,7 +63,7 @@ const answer = (body: { response_kind: string; prompt: string }): unknown => {
     default: throw new Error('unexpected model question ' + body.response_kind)
   }
 }
-for (const mode of ['test-account', 'customer', 'route-off-on-gateway'] as const) {
+for (const mode of ['test-account', 'customer', 'route-off-on-gateway', 'codex-asked-claude-answered'] as const) {
   bothEngines(`ChatGPT test route: ${mode}`, async ({ db }) => {
     const user = mode === 'customer' ? 'c'.repeat(32) : 'f'.repeat(32)
     const old = process.env.DAZL_CHATGPT_TEST_USERS
@@ -60,7 +78,7 @@ for (const mode of ['test-account', 'customer', 'route-off-on-gateway'] as const
       const body = JSON.parse(String(init?.body))
       if (url.hostname === 'search.fixture.test') return Response.json(Object.fromEntries(body.queries.map((q: string) => [q, [{ title: 'Northstar Offices', url: evidence, snippet: quote }]])))
       transports.push(body.transport)
-      const codex = body.transport === 'codex'
+      const codex = body.transport === 'codex' && mode !== 'codex-asked-claude-answered'
       return Response.json({ model: codex ? 'chatgpt-codex' : 'claude-sonnet-4-6', usage: codex ? { input_tokens: 0, output_tokens: 0 } : { input_tokens: 100, output_tokens: 20 }, response: JSON.stringify(answer(body)) })
     }
     try {
@@ -75,7 +93,10 @@ for (const mode of ['test-account', 'customer', 'route-off-on-gateway'] as const
       assert.equal(result.stop, 'end_turn', result.note ?? '')
       assert.deepEqual(result.leads.map(l => l.company), ['Northstar Offices'])
       assert.ok(transports.length >= 4)
-      if (mode === 'test-account') {
+      if (mode === 'codex-asked-claude-answered') {
+        assert.ok(transports.every(t => t === 'codex'))
+        assert.ok(rows.every(r => r.status === 'settled' && (r.actual_usd ?? 0) > 0), 'an answer from any other model is priced, never free')
+      } else if (mode === 'test-account') {
         assert.ok(transports.every(t => t === 'codex'), 'every model call of the test account asks for Codex')
         assert.ok(rows.every(r => r.status === 'settled' && r.actual_usd === 0), 'a Codex answer costs the search nothing')
       } else {

@@ -1455,7 +1455,7 @@ async function runJobUntraced(db: Database.Database, job: Job, deps: RunDeps): P
   // The operator's own test accounts make their model calls on the operator's ChatGPT plan (lib/llm/chatgpt-test.ts); every other scan is unchanged.
   return withChatgptTest(job.user_id, () => withModelKeyOwner({ owner: job.funded_by === 'trial' ? 'trial' : 'customer', db: credentialStore(db) }, () => {
     return runWithScanSpend({ db, jobId: job.id, tenantId: job.user_id, attempt: job.attempts, cap: scanCapConfig(), requestMaxUsd, claudeOnly, nativeSearch: deps.discover !== false && discoverLaneEnabled(job, 'anthropic', deps.discover ? {} : process.env, job.funded_by === 'trial' ? trialCaps()?.reserveUsd ?? null : null), accountLimits: hermesSearchEnabled() ? (ownerLimits(job.user_id) ?? accountLimits(job.user_id)) : pooledByRunner ? null : accountLimits(job.user_id) }, () => runJobCapped(db, job, deps))
-  }))
+  }), db)
 }
 
 // The Claude discovery lane (launch brief, Steps 2 and 3; lib/discover). One Claude loop with its own web search and page reads finds
