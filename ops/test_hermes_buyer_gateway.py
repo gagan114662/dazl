@@ -185,6 +185,12 @@ class ConcurrentResearch(unittest.IsolatedAsyncioTestCase):
 
 class CodexTestRoute(unittest.TestCase):
     """The operator's own ChatGPT test route: one `codex exec` run per request, read-only, schema-bound, no secrets passed on."""
+    def setUp(self):
+        import os
+        real = gateway.user_uid
+        self.addCleanup(setattr, gateway, 'user_uid', real)
+        users = {'dazl-codex': 4242, 'root': 0, 'gateway-self': os.geteuid()}
+        gateway.user_uid = lambda name: real(name) if name.startswith('#') else users.get(name)
     def run_codex(self, payload, stdout='{"ok": true}', code=0, stderr='', environ=None):
         import json, os
         seen = {}
@@ -225,12 +231,14 @@ class CodexTestRoute(unittest.TestCase):
         self.assertEqual(seen['kw']['timeout'], gateway.CODEX_TIMEOUT_S)
 
     def test_codex_never_runs_as_the_gateways_own_user(self):
-        import getpass
-        me = getpass.getuser()
-        for command in ('codex', '', 'sudo -u dazl-codex codex', 'sudo -n -u root codex', f'sudo -n -u {me} codex', 'sudo -n -E -u dazl-codex codex', 'sudo -n -u dazl-codex', 'doas -n -u dazl-codex codex'):
+        import os
+        me = os.geteuid()
+        for command in ('codex', '', 'sudo -u dazl-codex codex', 'sudo -n -u root codex', 'sudo -n -u gateway-self codex', f"sudo -n -H -u #{me} codex",
+                        'sudo -n -H -u #0 codex', 'sudo -n -u no-such-user codex', 'sudo -n -E -u dazl-codex codex', 'sudo -n -u dazl-codex', 'doas -n -u dazl-codex codex'):
             with self.assertRaises(gateway.CodexFailed, msg=command):
                 self.run_codex({'prompt': 'x'}, environ={'DAZL_CODEX_COMMAND': command})
         self.assertEqual(gateway.codex_runs_as(['sudo', '-n', '-H', '-u', 'dazl-codex', 'codex'], me), 'dazl-codex')
+        self.assertEqual(gateway.codex_runs_as(['sudo', '-n', '-H', '-u', '#4242', 'codex'], me), '#4242', 'a uid of another user is fine')
 
     def test_a_run_that_takes_too_long_is_a_502(self):
         import subprocess
@@ -264,6 +272,7 @@ class CodexTestRoute(unittest.TestCase):
         bin_dir = tempfile.mkdtemp()
         os.symlink(shutil.which('true'), os.path.join(bin_dir, 'sudo'))
         self.assertTrue(gateway.codex_available({'DAZL_CODEX_TEST': '1', 'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex', 'PATH': bin_dir}))
+        self.assertFalse(gateway.codex_available({'DAZL_CODEX_TEST': '1', 'DAZL_CODEX_COMMAND': f'sudo -n -H -u #{os.geteuid()} codex', 'PATH': bin_dir}), 'not by uid either')
 
 class CodexRouting(unittest.IsolatedAsyncioTestCase):
     async def serve(self, ready):

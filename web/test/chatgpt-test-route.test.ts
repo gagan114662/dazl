@@ -141,6 +141,27 @@ test('a Codex answer leaves the owner\'s day and month at zero on the route, and
   } finally { for (const k of Object.keys(process.env)) if (!(k in old)) delete process.env[k]; Object.assign(process.env, old) }
 })
 
+test('a run with its own max_usd: successive Codex answers leave the job guard at zero on the route, and an unpriced answer off it spends the rest', async () => {
+  const { SpendGuard, guardProvider } = await import('../lib/llm/spend-guard.ts')
+  const zero = { input_tokens: 0, output_tokens: 0 }
+  const fake = { research: async () => ({ text: '', citedUrls: [] }), configuredModel: () => 'claude-sonnet-4-6', completeDetailed: async () => ({ text: 'ok', model: 'chatgpt-codex', usage: zero }) }
+  const old = { ...process.env }
+  Object.assign(process.env, { DAZL_CHATGPT_TEST_USERS: 'owner-1' })
+  try {
+    // as the runner builds it for a job with max_usd: new SpendGuard(max, already reserved), settled after each call
+    const guard = new SpendGuard(0.05, 0)
+    const p = guardProvider(fake as never, guard, undefined, undefined, true)
+    await withChatgptTest('owner-1', async () => { for (let i = 0; i < 6; i++) await p.completeDetailed!('', 'fixture prompt', fetch, 100) })
+    assert.equal(guard.reservedUsd, 0, 'six free answers leave the job spend at zero')
+    assert.equal(guard.refused, false)
+    assert.equal(guard.calls, 6)
+    const other = new SpendGuard(0.05, 0)
+    const q = guardProvider(fake as never, other, undefined, undefined, true)
+    await withChatgptTest('customer', () => q.completeDetailed!('', 'fixture prompt', fetch, 100))
+    await assert.rejects(withChatgptTest('customer', () => q.completeDetailed!('', 'fixture prompt', fetch, 100)), 'off the route the unpriced answer used up the job budget')
+  } finally { for (const k of Object.keys(process.env)) if (!(k in old)) delete process.env[k]; Object.assign(process.env, old) }
+})
+
 test('with the lead engine switched on, a test account\'s scan never goes to it, and an ordinary account\'s still does', async () => {
   const Database = (await import('better-sqlite3')).default
   const { randomBytes } = await import('node:crypto')

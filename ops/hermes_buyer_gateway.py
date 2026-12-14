@@ -149,9 +149,20 @@ def codex_command(environ):
     return shlex.split(environ.get('DAZL_CODEX_COMMAND') or '')
 
 
-def codex_runs_as(command, gateway_user):
-    """The user `sudo -n [-H] -u <user> <codex...>` runs Codex as, or None when the command does not start that way or names
-    root or the gateway's own user."""
+def user_uid(name):
+    """The uid sudo would run as for `-u <name>`: `#<uid>` is a uid, anything else a user name. None when there is no such user."""
+    import pwd
+    if name.startswith('#'):
+        return int(name[1:]) if name[1:].isdigit() else None
+    try:
+        return pwd.getpwnam(name).pw_uid
+    except KeyError:
+        return None
+
+
+def codex_runs_as(command, gateway_uid):
+    """The user `sudo -n [-H] -u <user> <codex...>` runs Codex as, or None when the command does not start that way, or the
+    user does not exist, or resolves to root or the gateway's own uid (by number, so `-u '#<uid>'` cannot slip past)."""
     import os
     if len(command) < 5 or os.path.basename(command[0]) != 'sudo':
         return None
@@ -167,24 +178,27 @@ def codex_runs_as(command, gateway_user):
         else:
             return None
         i += 1
-    if not noninteractive or not user or user in ('root', '0', '#0', gateway_user) or i >= len(command):
+    if not noninteractive or not user or i >= len(command):
+        return None
+    uid = user_uid(user)
+    if uid is None or uid == 0 or uid == gateway_uid:
         return None
     return user
 
 
 def codex_available(environ):
-    import getpass, shutil
+    import os, shutil
     if environ.get('DAZL_CODEX_TEST') != '1':
         return False
     command = codex_command(environ)
-    return codex_runs_as(command, getpass.getuser()) is not None and shutil.which(command[0]) is not None
+    return codex_runs_as(command, os.geteuid()) is not None and shutil.which(command[0]) is not None
 
 
 def codex_complete(payload, *, run=None, environ=None):
-    import getpass, json, os, subprocess, tempfile
+    import json, os, subprocess, tempfile
     environ = os.environ if environ is None else environ
     run = run or subprocess.run
-    if codex_runs_as(codex_command(environ), getpass.getuser()) is None:
+    if codex_runs_as(codex_command(environ), os.geteuid()) is None:
         raise CodexFailed(502)  # never run Codex as the gateway's own user (see above)
     if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind', 'cache_prefix_chars'}:
         raise ValueError('unsupported_request')
