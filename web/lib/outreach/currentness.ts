@@ -1,6 +1,6 @@
 import type { Db } from '../db/client.ts'
 import type Database from 'better-sqlite3'
-import { discoverDateHold } from '../discover/card.ts'
+import { discoverDateHold, profileFitScore } from '../discover/card.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { companyFirstJobWindow, parseWindowDays, windowStatus } from '../scan/window.ts'
 import { requiredGateHeld } from '../scan/held-state.ts'
@@ -12,12 +12,14 @@ import { timingProofGap, timingProofGapDb } from '../scan/timing-proof.ts'
 // scan that found it (stale, undated, invalid or future) is research only. Ordinary source or identity review never
 // lifts it; only a scan run with a window that covers the date does. An unreadable profile holds too.
 export function currentnessHeld(db: Database.Database, tenant: string, lead: string, now: Date = new Date(), gateHeld?: () => boolean): boolean {
- const row=db.prepare('SELECT l.source_kind,l.human_confirmed_at,l.human_confirmed_from,l.review_reason,l.confidence,l.event_date,l.timing_note,j.icp,j.query,j.run_budget FROM leads l JOIN scan_jobs j ON j.id=l.scan_job_id WHERE l.id=? AND j.user_id=?').get(lead,tenant) as CurrentnessRow | undefined
+ const row=db.prepare("SELECT l.id,l.source_kind,l.human_confirmed_at,l.human_confirmed_from,l.review_reason,l.confidence,l.event_date,l.timing_note,j.icp,j.query,j.run_budget FROM leads l JOIN scan_jobs j ON j.id=l.scan_job_id WHERE l.id=? AND j.user_id=?").get(lead,tenant) as CurrentnessRow | undefined
+ if (row?.source_kind === 'discover') row.qualification = qualificationsFor(db, tenant, [lead]).get(lead) ?? null
  return currentnessHeldFromRow(row, now, gateHeld ?? (() => requiredGateHeld(db, tenant, lead) !== null),
    () => timingProofGap(db, tenant, lead, now) !== null)
 }
 
-type CurrentnessRow = { source_kind:string|null;timing_note:string|null;human_confirmed_at:number|null;human_confirmed_from:string|null;review_reason:string|null;confidence:number|null;event_date:string|null;icp:string|null;query:string|null;run_budget:string|null }
+// qualification: the lead's qualify grade ("MATCH 85/100: ..."), so a profile fit lifts the date hold here exactly as on the card.
+type CurrentnessRow = { qualification?:string|null;source_kind:string|null;timing_note:string|null;human_confirmed_at:number|null;human_confirmed_from:string|null;review_reason:string|null;confidence:number|null;event_date:string|null;icp:string|null;query:string|null;run_budget:string|null }
 
 export function currentnessRowsForJob(db: Database.Database, tenant: string, jobId: string, ids: readonly string[]) {
  // JSON object keys are text on both stores; PostgreSQL json_each values are JSON.
@@ -27,7 +29,26 @@ export function currentnessRowsForJob(db: Database.Database, tenant: string, job
    FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
    WHERE j.user_id = ? AND j.id = ? AND l.id IN (SELECT key FROM json_each(?))`)
    .all(tenant, jobId, keys) as (CurrentnessRow & { id: string })[]
+ const grades = rows.some(r => r.source_kind === 'discover') ? qualificationsFor(db, tenant, rows.map(r => r.id)) : new Map<string, string>()
+ for (const r of rows) r.qualification = grades.get(r.id) ?? null
  return new Map(rows.map(row => [row.id, row]))
+}
+
+// The qualify grade ("MATCH 85/100: ...") per lead. An unreadable enrichment store reads as no grade, which only keeps
+// the date hold in place (fail closed) and leaves the crawl-state checks after this one to report it.
+function qualificationsFor(db: Database.Database, tenant: string, ids: readonly string[]): Map<string, string> {
+ const out = new Map<string, string>()
+ if (!ids.length) return out
+ try {
+  const keys = JSON.stringify(Object.fromEntries(ids.map(id => [id, true])))
+  const rows = db.prepare(`SELECT lead_id, value FROM lead_enrichments
+    WHERE tenant_id = ? AND connector = 'discover' AND kind = 'qualification' AND lead_id IN (SELECT key FROM json_each(?))`)
+    .all(tenant, keys) as { lead_id: string; value: string | null }[]
+  // Keep each lead's best grade (text MAX would rank "MATCH 85" above "MATCH 100").
+  const score = (v: string | undefined) => (v ? profileFitScore({ qualification: v }) ?? -1 : -2)
+  for (const r of rows) if (r.value && score(r.value) > score(out.get(r.lead_id))) out.set(r.lead_id, r.value)
+ } catch { /* no grade */ }
+ return out
 }
 
 export function currentnessHeldFromRow(
