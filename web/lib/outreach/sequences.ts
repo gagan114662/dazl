@@ -503,7 +503,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     // #417: the conversion guard is atomic with the claim (one immediate transaction), so a verification that
     // landed before this transaction blocks the send; one landing after it is stopped by the next boundary.
     const claim = db.transaction(() => {
-      if (!testFixtureSend(db, tenantId, { to_email: s.to_email, test: s.msg_test }) && conversionBlockedNow(db, s.to_email)) return null
+      if (!testFixtureSend(db, tenantId, { to_email: s.to_email, test: s.msg_test }) && conversionBlockedNow(db, tenantId, s.to_email)) return null
       return db.prepare("UPDATE sequence_steps SET status = 'sending', claimed_at = ? WHERE tenant_id = ? AND sequence_id = ? AND step = ? AND status = 'approved'").run(now, tenantId, s.id, stepRow.step)
     }).immediate()
     if (claim === null) { stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', 'converted', now); skip('converted'); continue }
@@ -522,7 +522,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     try {
       // Recheck after token refresh: suppression/reply/pause/conversion can change during await.
       // #417: a conversion proven during the refresh stops the sequence terminally.
-      if (!testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test }) && conversionBlockedNow(db, s.to_email)) {
+      if (!testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test }) && conversionBlockedNow(db, tenantId, s.to_email)) {
         db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ? AND status = 'sending'").run(tenantId, s.id, stepRow.step) // inert: the sequence row is stopped below
         stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', 'converted', now)
         skip('converted')

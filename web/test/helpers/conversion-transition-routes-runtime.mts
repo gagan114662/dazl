@@ -1,7 +1,7 @@
 // #417 transition through the real routes (tenant-route-loader.mjs): a conversion stops the converted address's
-// queued acquisition work in every seller tenant and, in the same transaction, moves it onto the seller's OWN
-// onboarding path - only where that seller holds an explicit opted-in policy. A seller without one gets the stop
-// and nothing else. Two entry points: the scheduler tick (a verified conversion whose boundary drain was lost) and
+// queued acquisition work in dazl's own growth tenant only (DAZL_GROWTH_TENANT_ID; every other seller's work runs
+// on) and, in the same transaction, moves it onto that tenant's OWN onboarding path - only where it holds an
+// explicit opted-in policy. Two entry points: the scheduler tick (a verified conversion whose boundary drain was lost) and
 // the signed Stripe webhook (a paid checkout, SQLite and, with DAZL_TEST_PG_URL, Postgres). Synthetic data only:
 // Gmail is the staging stub, Stripe is never called (fetch throws), nothing is sent.
 import { test } from 'node:test'
@@ -59,6 +59,7 @@ test('tick: a verified conversion whose drain was lost stops the cold sequences 
   const db = await sqliteStore()
   const S1 = 'seller-opted-' + randomBytes(3).toString('hex'), S2 = 'seller-cold-' + randomBytes(3).toString('hex')
   await seller(db, S1, true); await seller(db, S2, false)
+  process.env.DAZL_GROWTH_TENANT_ID = S1 // S1 plays dazl's growth workspace; S2 is a customer
   const email = 'buyer@prospect.test'
   await acquisition(db, S1, email, 't1'); await acquisition(db, S2, email, 't2')
   // Same company, different person: unrelated, must stay untouched.
@@ -72,9 +73,9 @@ test('tick: a verified conversion whose drain was lost stops the cold sequences 
   const r = await call()
   assert.equal(r.status, 200)
   assert.deepEqual(await seq(db, 'sq-t1'), { status: 'stopped', stop_reason: 'policy_stop' })
-  assert.deepEqual(await seq(db, 'sq-t2'), { status: 'stopped', stop_reason: 'policy_stop' })
+  assert.deepEqual(await seq(db, 'sq-t2'), { status: 'active', stop_reason: null }, "a customer's own sequence runs on")
   assert.deepEqual(await msg(db, 'h-t1'), { status: 'skipped', error: 'policy_stop' })
-  assert.deepEqual(await msg(db, 'h-t2'), { status: 'skipped', error: 'policy_stop' })
+  assert.deepEqual(await msg(db, 'h-t2'), { status: 'draft', error: null }, "a customer's held first touch runs on")
   assert.equal((await count(db, "SELECT COUNT(*) AS n FROM sequence_steps WHERE sequence_id IN ('sq-t1','sq-t2') AND status = 'sent'")), 0, 'no sales step went out')
   // The transition: the opted-in seller only.
   assert.deepEqual(await enrollments(db, email), [{ tenant_id: S1, source: 'conversion:signup' }])
@@ -112,6 +113,7 @@ async function webhookScenario(engine: 'sqlite' | 'pg') {
   const S1 = `seller-opted-${tag}`, S2 = `seller-cold-${tag}`, S3 = `seller-withdrawn-${tag}`
   await seller(db, S1, true); await seller(db, S2, false); await seller(db, S3, true)
   await db.run('UPDATE onboarding_policies SET withdrawn_at = ? WHERE tenant_id = ?', [now(), S3]) // withdrawn: no consent any more
+  process.env.DAZL_GROWTH_TENANT_ID = S1 // S1 plays dazl's growth workspace; S2 and S3 are customers
   const P = `payer-${tag}`, email = `payer-${tag}@buyer.test`
   await db.run("INSERT INTO users (id, email, password_hash, salt, business_name, email_verified_at) VALUES (?, ?, 'x', 'y', 'Buyer Co', ?)", [P, email, now()])
   await acquisition(db, S1, email, `${tag}a`); await acquisition(db, S2, email, `${tag}b`); await acquisition(db, S3, email, `${tag}c`)
@@ -120,9 +122,11 @@ async function webhookScenario(engine: 'sqlite' | 'pg') {
   const ok = await deliver(body)
   assert.equal(ok.status, 200)
   assert.deepEqual(await ok.json(), { result: 'applied' })
-  for (const x of ['a', 'b', 'c']) {
-    assert.deepEqual(await seq(db, `sq-${tag}${x}`), { status: 'stopped', stop_reason: 'policy_stop' }, `${engine}: cold sequence ${x} stopped`)
-    assert.deepEqual(await msg(db, `h-${tag}${x}`), { status: 'skipped', error: 'policy_stop' })
+  assert.deepEqual(await seq(db, `sq-${tag}a`), { status: 'stopped', stop_reason: 'policy_stop' }, `${engine}: the growth tenant's cold sequence stopped`)
+  assert.deepEqual(await msg(db, `h-${tag}a`), { status: 'skipped', error: 'policy_stop' })
+  for (const x of ['b', 'c']) {
+    assert.deepEqual(await seq(db, `sq-${tag}${x}`), { status: 'active', stop_reason: null }, `${engine}: customer sequence ${x} runs on`)
+    assert.deepEqual(await msg(db, `h-${tag}${x}`), { status: 'draft', error: null })
   }
   assert.deepEqual(await enrollments(db, email), [{ tenant_id: S1, source: 'conversion:payment' }], `${engine}: only the opted-in seller transitions`)
   assert.deepEqual(await enrolledAudit(db, S1), [{ detail: 'conversion:payment' }])
@@ -141,7 +145,7 @@ async function webhookScenario(engine: 'sqlite' | 'pg') {
   console.log('TRANSITION_WEBHOOK', engine, 'ok')
 }
 
-test('webhook on SQLite: a paid checkout stops every seller\'s cold work and transitions only the opted-in seller, once', async () => {
+test('webhook on SQLite: a paid checkout stops only the growth seller\'s cold work and transitions it when opted in, once', async () => {
   await sqliteStore()
   await webhookScenario('sqlite')
 })

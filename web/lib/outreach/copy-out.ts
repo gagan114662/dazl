@@ -37,7 +37,7 @@ function followupHold(db: Database.Database, tenantId: string, m: ManualRow, now
   if (!fixture && currentnessHeld(db, tenantId, m.lead_id)) return 'lead_currentness_unconfirmed'
   if (!fixture && !leadEvidenceEligible(db, tenantId, m.lead_id)) return 'lead_evidence_withdrawn'
   if (!fixture && domainReviewHeld(db, tenantId, m.lead_id, m.to_email)) return domainHoldCode(db, tenantId, m.lead_id, m.to_email)
-  if (!fixture && conversionBlockedNow(db, m.to_email)) return 'converted'
+  if (!fixture && conversionBlockedNow(db, tenantId, m.to_email)) return 'converted'
   if (anyUncertainSend(db, tenantId)) return 'already_uncertain'
   if (paused(db, tenantId)) return 'paused'
   if (!fixture && replySafetyStale(db, tenantId, m.to_email, now)) return 'reply_sync_stale'
