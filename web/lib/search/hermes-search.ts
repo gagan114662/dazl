@@ -181,7 +181,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     hold = await reserveScanSpend('llm.anthropic', () => worstCase)
   } catch (error) { void together?.(); throw error }
   await together?.()
-  let settled = false, dispatched = false
+  let settled = false, dispatched = false, flatPlan = false
   try {
     const token = process.env.DAZL_HERMES_GATEWAY_TOKEN
     if (!token) throw new Error('gateway_auth_missing')
@@ -191,6 +191,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     const contract = await health.json()
     // The operator's own test accounts (lib/llm/chatgpt-test.ts) go through the link's Codex transport, on the operator's ChatGPT plan.
     const codex = onChatgptTest()
+    flatPlan = codex
     if(codex){ if(contract.codex_test!==true)throw new Error('chatgpt_test_unavailable') }
     else if(process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'&&contract.subscription_auth!==true)throw new Error('subscription_auth_required')
     if (contract.completion_contract !== 'single-anthropic-v1' || contract.model !== MODEL || contract.max_tokens !== MAX_TOKENS || contract.tool_calls !== false || contract.retries !== 0 || contract.structured_outputs !== true || contract.schema_max_bytes !== 4096 || contract.competitive_scope !== 'end-buyer-v1') throw new Error('gateway_unbounded')
@@ -240,8 +241,14 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     }
   } catch (error) {
     if (!settled) {
-      await hold?.settle(dispatched ? null : 0)
+      // The operator's flat ChatGPT plan bills nothing per question, so a question that failed on it cost nothing for
+      // certain: it settles at $0 and ends that one company, never the whole search as an uncertain charge.
+      await hold?.settle(dispatched && !flatPlan ? null : 0)
       const status=(error as {status?:number})?.status
+      if(dispatched && flatPlan && !signal?.aborted && (status===undefined || status>=500)){
+        console.warn(JSON.stringify({type:'buyer_completion_rejected',stage:responseKind,status:status??null,gateway_error:'flat_plan_failed',retry:false}))
+        throw new CompletionRejected(status??502,'flat_plan_failed')
+      }
       if(dispatched && (status===undefined || status>=500)){uncertainRuns.add(usage);throw new Error('accounting_uncertain',{cause:error})}
     }
     throw error
