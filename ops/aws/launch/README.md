@@ -42,7 +42,7 @@ machine signed in to the production account with an administrator login. The exi
 1. `CreateDatabase=false`. No RDS until the SQLite-to-Postgres port is finished (the 137 modules in
    `web/lib/db/pg-port-status.ts`). The template stays with the database off.
 2. `AlarmDestination=sns-email`. The address is the one Quest gave in the project chat. It is not written in this public
-   repository: pass it as `AlarmEmail` on the command line (steps 2 and 3). AWS mails a confirmation link first; alarms reach
+   repository: pass it as `AlarmEmail` on the command line (step 3). AWS mails a confirmation link first; alarms reach
    the address only after it is clicked.
 3. Scan worker: `DAZL_SCAN_SHARED_QUEUE` stays `0` for launch. Turn it on (step 8) only after the first production
    deploy is stable.
