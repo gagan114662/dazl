@@ -242,7 +242,7 @@ export function phoneOptedOut(db: Database.Database, tenantId: string, e164: str
 export function suppressPhone(db: Database.Database, tenantId: string, e164: string, reason: 'unsubscribe' | 'manual'): void {
   const d = digitsOf(e164)
   if (!d) return
-  db.prepare('INSERT OR IGNORE INTO phone_suppressions (tenant_id, phone, reason) VALUES (?, ?, ?)').run(tenantId, d, reason)
+  db.prepare('INSERT INTO phone_suppressions (tenant_id, phone, reason) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(tenantId, d, reason)
   try { revokeAll(db, tenantId, `+${d}`, `phone_${reason}`) } catch { /* ledger not created yet */ }
 }
 
