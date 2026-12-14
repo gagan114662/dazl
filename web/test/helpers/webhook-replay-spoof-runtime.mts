@@ -105,7 +105,9 @@ test('Stripe: t.body HMAC within 300s; refusals are 400 and record nothing; a si
     ['tampered body', sign(body, t), body.replace('in_guard', 'in_other')],
     ['signature over another t', `t=${t},v1=${hmac(secret, `${t - 1}.${body}`)}`],
     ['stale', sign(body, t - 301)],
-    ['future', sign(body, t + 301)],
+    // t is whole seconds taken before the posts; the route compares against the clock when it runs, up to a second or two
+    // later, so t + 301 could land back inside the window. 10 seconds past the edge is still a future-dated refusal.
+    ['future', sign(body, t + 310)],
   ]
   for (const [why, sig, sent] of refusals) assert.equal((await post(sent ?? body, sig)).status, 400, why)
   assert.equal(events(), 0)

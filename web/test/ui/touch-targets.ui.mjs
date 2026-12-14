@@ -154,7 +154,11 @@ try {
     // The app's nav lives behind the Menu label below md (hidden until the checkbox is on): open it the way a user does, so its
     // rows are measured too (the closed-menu run missed 36px rows, #672 live review). A new account starts on /app/welcome
     // (77016a45); /app?known=1 (profile stubbed as a known business) is Home.
-    if (route.startsWith('/app')) {
+    // The first-run setup is a focused page: signed-in-polish.css hides the app header and nav while [data-onboarding] is on
+    // the page, so there is no Menu to open there. Check it stays hidden rather than skipping the page silently.
+    if (path === '/app/welcome') {
+      if (await page.locator('label[for="navtoggle"]').isVisible()) failures.push(`${path}: the app Menu shows on the first-run setup, which hides the app header`)
+    } else if (route.startsWith('/app')) {
       try {
         await page.locator('label[for="navtoggle"]').click({ timeout: 15000 })
         await page.locator('nav[aria-label="Main"] a').first().waitFor({ state: 'visible', timeout: 15000 })
