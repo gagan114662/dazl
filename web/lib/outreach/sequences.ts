@@ -14,6 +14,7 @@ import { grantConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
 import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, recipientAllowed, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
 import { getMasterKey } from '../secrets.ts'
+import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 import { readKey } from '../llm/key-store.ts'
 import { providers } from '../llm/provider.ts'
 import { pickVendor } from '../scan/runner.ts'
@@ -371,7 +372,7 @@ const PLAIN_STOP_REASONS: Record<string, string> = { reply: 'Replied', existing_
 export function plainSequenceStopReason(db: Database.Database, tenantId: string, toEmail: string, status: string, reason: string | null): string | null {
   if (status === 'replied') return 'Replied'
   if (reason === 'suppressed') {
-    const s = db.prepare('SELECT reason FROM suppressions WHERE tenant_id = ? AND email = ?').get(tenantId, norm(toEmail)) as { reason: string } | undefined
+    const s = db.prepare(OPTED_OUT_SQL).get(...optedOutParams(tenantId, norm(toEmail))) as { reason: string } | undefined
     return s?.reason === 'bounce' ? 'Email bounced' : s?.reason === 'unsubscribe' ? 'Unsubscribed' : 'Do not contact'
   }
   return (reason && PLAIN_STOP_REASONS[reason]) || displayStopReason(reason)

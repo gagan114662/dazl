@@ -37,6 +37,7 @@ import { COMPANY_FIRST_ROLE_LABEL } from '../people/company-first-published-disp
 import { isNamedOwnMailbox } from '../connectors/strict-own-contacts.ts'
 import { contextLabel } from './contact-context.ts'
 import { onCompanySite, isFounderRoute, siteIdentity } from '../scan/site-contact.ts'
+import { OPTED_OUT_SQL, optedOutParams, OPTED_OUT_SCOPE } from './opt-out-scope.ts'
 
 export const DAILY_CAP = Math.min(ACCOUNT_SEND_CAP, Number(process.env.OUTREACH_DAILY_CAP || 20))
 export const SENDING_STALE_S = 10 * 60
@@ -152,7 +153,7 @@ export function readUnsubToken(token: string, master = getMasterKey()): string |
 }
 
 export function isSuppressed(db: Database.Database, tenantId: string, email: string): boolean {
-  return !!db.prepare('SELECT 1 FROM suppressions WHERE tenant_id = ? AND email = ?').get(tenantId, norm(email))
+  return !!db.prepare(OPTED_OUT_SQL).get(...optedOutParams(tenantId, norm(email)))
 }
 
 export function suppress(db: Database.Database, tenantId: string, email: string, reason: 'unsubscribe' | 'manual' | 'bounce'): void {
@@ -427,7 +428,7 @@ export function discoverRecipientRefusalsForJob(
     }
     if (allowedAddresses.size) {
       const rows = db.prepare(`SELECT email FROM suppressions
-        WHERE tenant_id = ? AND email IN (SELECT key FROM json_each(?))`)
+        WHERE ${OPTED_OUT_SCOPE} AND email IN (SELECT key FROM json_each(?))`)
         .all(tenantId, keys(allowedAddresses.values())) as { email: string }[]
       const suppressed = new Set(rows.map(row => row.email))
       for (const [id, email] of allowedAddresses) verdicts.set(id, suppressed.has(email) ? 'suppressed' : null)

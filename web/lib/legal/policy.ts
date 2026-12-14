@@ -39,7 +39,7 @@ export const FREE_BETA_TERMS = "dazl is free during the beta. We don't charge yo
 export const OWNER_PLACEHOLDERS = {
   legalName: 'Mathematricks - F.Z.E',
   companyRegistration: 'a Free Zone Establishment with limited liability in the Ajman Free Zone, United Arab Emirates (licence and registration no. 47839, first issued 23 July 2025; authorized capital AED 100,000), with its premises at Office C1-1F-SF11592, Ajman Free Zone C1 Building, Ajman, United Arab Emirates',
-  lastUpdated: '23 November 2026',        // the privacy policy
+  lastUpdated: '14 December 2026',        // the privacy policy (unsubscribes became global across dazl customers, Quest's decision 2026-12-14)
   termsLastUpdated: '23 November 2026',   // the terms of service
   privacyContact: 'privacy@dazl.ai',
   systemMailProvider: 'Resend',   // production's SYSTEM_MAIL_SMTP_URL host is smtp.resend.com (checked 2026-11-22)
@@ -284,7 +284,7 @@ export const PRIVACY: Section[] = [
   ] },
   { heading: 'Outbound email and opting out', paragraphs: [
     'Every outreach message sent to a prospect through dazl ends with the sender\'s name, a mailing address and an unsubscribe link, and carries a one-click List-Unsubscribe header. dazl refuses to send to a prospect until the sender has saved a name and a mailing address.',
-    'An unsubscribe works at once, with no login: the address is added to that sender\'s opt-out list, and any drafts or approved messages to it are skipped. It is never emailed again by that sender through dazl. A bounce is handled the same way.',
+    'An unsubscribe works at once, with no login: the address is added to dazl\'s opt-out list, and that sender\'s drafts and approved messages to it are skipped. From then on dazl refuses to send to that address for every dazl customer, not only the sender it came from. A bounce stops that sender from emailing the address again.',
     'If you received a message through dazl and want your data removed from the sender\'s workspace, ask the sender, or contact us at ' + `${P.privacyContact}.`,
     'You are responsible for following the email and privacy laws that apply to you and to the people you contact, such as CAN-SPAM, CASL, PECR and GDPR. The features above help with that; they do not make a message compliant by themselves.',
   ] },
