@@ -177,18 +177,21 @@ export function addStageUse(usage:DiscoverUsage,stage:string,usd:number,input:nu
 // Whether the gateway offers the qualify question. Asked once per search, before any spend is held, so a gateway
 // without it costs nothing and changes nothing (the research runs exactly as before).
 const QUALIFY_PROBE_MS = 5000
-async function qualifyOffered(signal: AbortSignal | undefined): Promise<boolean> {
+// Whether the qualify question is asked in this search, and if not, why: the run report carries it (discover.qualify), so a search
+// with no profile-fit grades says whether the gateway lacked the question rather than leaving it to be guessed.
+export type QualifyState = 'on' | 'off:disabled' | 'off:no_token' | `off:health_${number}` | 'off:gateway_without_qualify_v1' | 'off:probe_failed'
+async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyState> {
   try {
     const token = process.env.DAZL_HERMES_GATEWAY_TOKEN
-    if (!token) return false
+    if (!token) return 'off:no_token'
     // Bounded: production passes no signal here, and the job deadline cannot interrupt an await, so a stalled probe or body
     // would hold the whole search. After QUALIFY_PROBE_MS the search goes on without the qualify question.
     const bounded = signal ? AbortSignal.any([signal, AbortSignal.timeout(QUALIFY_PROBE_MS)]) : AbortSignal.timeout(QUALIFY_PROBE_MS)
     const health = await fetch(new URL('/health', endpoint()), { headers: { Authorization: `Bearer ${token}` }, signal: bounded })
-    if (!health.ok) return false
+    if (!health.ok) return `off:health_${health.status}`
     const contract = await health.json() as { qualify?: unknown }
-    return contract?.qualify === 'v1'
-  } catch { return false }
+    return contract?.qualify === 'v1' ? 'on' : 'off:gateway_without_qualify_v1'
+  } catch { return 'off:probe_failed' }
 }
 
 async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'='buyer_verification', stableChars=0, together?:()=>Promise<void>): Promise<unknown> {
@@ -350,7 +353,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     try { await deps.onProgress?.() } catch(error) { progressFailure=error; throw error }
   }
   const usage: DiscoverUsage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 0, requests: 0, usd: 0 }
-  const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error } => ({ leads, usage, stop, note, pages, usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: usage.searches ? 1 : 0, enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
+  let qualifyState: QualifyState | null = null
+  const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error } => ({ leads, usage, stop, note, pages, ...(qualifyState ? { qualify: qualifyState } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: usage.searches ? 1 : 0, enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
   try {
     const agentMode=process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'
     // The search's own spending limit refused a question (budgetRefusal). From then on nothing new is started: no further group
@@ -413,7 +417,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     let requestFailure:unknown=null
     const limits=searchLimits()
     // Asked once, before any company is researched: on a gateway without the qualify question nothing changes at all.
-    const qualifyOn=process.env.DAZL_BUYER_QUALIFY!=='0'&&await qualifyOffered(deps.signal)
+    qualifyState=process.env.DAZL_BUYER_QUALIFY==='0'?'off:disabled':await qualifyOffered(deps.signal)
+    const qualifyOn=qualifyState==='on'
+    console.info(JSON.stringify({type:'buyer_qualify_state',job_id:deps.jobId,state:qualifyState}))
     plan.search_queries=expandBuyerQueries(plan.search_queries,plan.buyer_types,plan.location,plan.buyer_contacts,limits.queries)
     // People-first (people-first.ts): a request that describes people ("founders of small agencies") is searched for those people
     // first, on public profile search results, and each one's employer is then researched like any other company. The company

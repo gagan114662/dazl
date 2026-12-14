@@ -32,7 +32,10 @@ export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: numb
   budget_stop?: { reason: string; checked: number; unchecked: number }
   // Leads that still lack a person or contact because the people pass did not reach them (its setting or the money left); said
   // beside the cut_short cause, never dropped silently.
-  people_not_looked_up?: number }
+  people_not_looked_up?: number
+  // Whether the qualify question was asked (lib/search/hermes-search.ts QualifyState): 'on', or 'off:<why>'. Without it no lead
+  // gets a profile-fit grade, so none can be Ready on profile fit alone.
+  qualify?: string }
 // Each way a run ended before it had done what it set out to do, so a finished scan can say its result is partial and why
 // (lib/scan/progress.ts puts the words to these). A run that found what was asked for and ended on its own records none.
 //   second_pass_no_room / second_pass_refused: fewer leads shown than asked for, and the money left did not allow another search.
