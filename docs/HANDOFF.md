@@ -37,7 +37,7 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| #2219? | `feat/phone-whatsapp-optout` | Contact depth: phone numbers, WhatsApp click-to-chat, opt-outs on every channel | Open; needs review and the label |
+| #2219 | `feat/phone-whatsapp-optout` | Contact depth: phone numbers, WhatsApp click-to-chat, opt-outs on every channel | Open; needs review and the label |
 | #2218 | `fix/qualify-review` | Qualify-step review fixes | Open; needs review and the label |
 | #2217 | `feat/people-first-search` | People-first search, this file | Merged 2026-12-14 (main `45b39755`) |
 | #2214 | `feat/stream-first-lead` | Show the first leads while the search still runs | Merged 2026-12-14 |
