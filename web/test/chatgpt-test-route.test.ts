@@ -111,3 +111,38 @@ test('the scan\'s other model steps take the route too, and only for the test ac
     assert.equal(sent.length, 2, 'nothing is sent when the gateway has no Codex transport')
   } finally { for (const k of Object.keys(process.env)) if (!(k in old)) delete process.env[k]; Object.assign(process.env, old) }
 })
+
+test('a Codex answer leaves the owner\'s day and month at zero on the route, and is unpriced off it', async () => {
+  const Database = (await import('better-sqlite3')).default
+  const { migrateAllSqlite } = await import('../lib/db/sqlite-migrations.ts')
+  const { sqliteDb } = await import('../lib/db/client.ts')
+  const { ownerGuarded } = await import('../lib/llm/owner-guard.ts')
+  const { poolRows } = await import('../lib/llm/spend-pool.ts')
+  const { completionCost } = await import('../lib/llm/spend-pricing.ts')
+  const zero = { input_tokens: 0, output_tokens: 0 }
+  assert.deepEqual(withChatgptTest('owner-1', () => completionCost('chatgpt-codex', zero)), { unknown: 'unpriced_model' }, 'not on the test list: unpriced')
+  const old = { ...process.env }
+  Object.assign(process.env, { DAZL_CHATGPT_TEST_USERS: 'owner-1', DAZL_RUN_MAX_USD_USERS: 'owner-1:0.05,customer:0.05' })
+  try {
+    assert.deepEqual(withChatgptTest('owner-1', () => completionCost('chatgpt-codex', zero)), { usd: 0 })
+    assert.deepEqual(completionCost('chatgpt-codex', zero), { unknown: 'unpriced_model' }, 'outside the route the name is not a price')
+    const fake = { research: async () => ({ text: '', citedUrls: [] }), configuredModel: () => 'claude-sonnet-4-6', completeDetailed: async () => ({ text: 'ok', model: 'chatgpt-codex', usage: zero }) }
+    for (const owner of ['owner-1', 'customer']) {
+      const raw = new Database(':memory:'); migrateAllSqlite(raw); const db = sqliteDb(raw)
+      const p = ownerGuarded(db, owner, fake as never)
+      const call = () => withChatgptTest(owner, () => p.completeDetailed!('', 'fixture prompt', fetch, 100))
+      await call()
+      if (owner === 'owner-1') {
+        for (let i = 0; i < 4; i++) await call()
+        const r = await poolRows(db, owner)
+        assert.ok(r.filter(x => !x.period.startsWith('p:')).every(x => x.reserved_usd === 0 && x.reported_usd === 0), 'five free answers leave the windows at zero')
+      } else await assert.rejects(call(), 'an unpriced answer off the route still spends the day, as before')
+    }
+  } finally { for (const k of Object.keys(process.env)) if (!(k in old)) delete process.env[k]; Object.assign(process.env, old) }
+})
+
+test('a test account\'s scan never goes to the lead engine', async () => {
+  const { readFileSync } = await import('node:fs')
+  const runner = readFileSync(new URL('../lib/scan/runner.ts', import.meta.url), 'utf8')
+  assert.match(runner, /const engineAllowed = [^\n]*&& !onChatgptTest\(\)\n/)
+})

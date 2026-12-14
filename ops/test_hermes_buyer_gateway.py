@@ -195,7 +195,7 @@ class CodexTestRoute(unittest.TestCase):
                     seen['schema'] = json.load(f)
                 seen['mode'] = os.stat(kw['cwd']).st_mode & 0o777
             return SimpleNamespace(returncode=code, stdout=stdout, stderr=stderr)
-        env = {'PATH': '/usr/bin', 'HOME': '/home/gw', 'DAZL_HERMES_GATEWAY_TOKEN': 'secret-token', 'ANTHROPIC_API_KEY': 'k'}
+        env = {'PATH': '/usr/bin', 'HOME': '/home/gw', 'DAZL_HERMES_GATEWAY_TOKEN': 'secret-token', 'ANTHROPIC_API_KEY': 'k', 'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex'}
         env.update(environ or {})
         return gateway.codex_complete(payload, run=run, environ=env), seen
 
@@ -204,23 +204,41 @@ class CodexTestRoute(unittest.TestCase):
         kind = sorted(gateway.SCHEMAS)[0]
         result, seen = self.run_codex({'prompt': 'Fixture page text', 'max_tokens': 1024, 'response_kind': kind})
         command = seen['command']
-        self.assertEqual(command[:5], ['codex', 'exec', '--skip-git-repo-check', '--sandbox', 'read-only'])
+        self.assertEqual(command[:9], ['sudo', '-n', '-H', '-u', 'dazl-codex', 'codex', 'exec', '--skip-git-repo-check', '--sandbox'])
+        self.assertEqual(command[9], 'read-only')
+        self.assertEqual(seen['kw']['timeout'], gateway.CODEX_TIMEOUT_S)
+        self.assertLess(gateway.CODEX_TIMEOUT_S, 120, 'the answer lands before the app stops waiting')
         self.assertEqual(seen['schema'], gateway.SCHEMAS[kind])
         self.assertEqual(command[-2], '--')
         self.assertTrue(command[-1].endswith('Fixture page text'))
-        self.assertEqual(set(seen['kw']['env']), {'PATH', 'HOME'})
+        self.assertEqual(seen['kw']['env'], {'PATH': '/usr/bin'}, 'no token, no HOME, no login reaches Codex')
         self.assertIs(seen['kw']['stdin'], subprocess.DEVNULL)
         self.assertEqual(seen['mode'], 0o755)
         self.assertEqual(result['model'], 'chatgpt-codex')
         self.assertEqual(result['usage'], {'input_tokens': 0, 'output_tokens': 0})
         self.assertEqual(result['response'], '{"ok": true}')
 
-    def test_the_command_and_model_come_from_the_environment(self):
-        _, seen = self.run_codex({'prompt': 'x'}, stdout='plain', environ={'DAZL_CODEX_COMMAND': 'sudo -n -u dazl-codex codex', 'DAZL_CODEX_MODEL': 'gpt-5-codex', 'CODEX_HOME': '/srv/codex'})
-        self.assertEqual(seen['command'][:5], ['sudo', '-n', '-u', 'dazl-codex', 'codex'])
+    def test_the_model_comes_from_the_environment_and_the_timeout_never_passes_the_apps(self):
+        _, seen = self.run_codex({'prompt': 'x'}, stdout='plain', environ={'DAZL_CODEX_MODEL': 'gpt-5-codex', 'DAZL_CODEX_TIMEOUT_S': '600'})
         self.assertIn('--model', seen['command'])
         self.assertNotIn('--output-schema', seen['command'])
-        self.assertEqual(seen['kw']['env']['CODEX_HOME'], '/srv/codex')
+        self.assertEqual(seen['kw']['timeout'], gateway.CODEX_TIMEOUT_S)
+
+    def test_codex_never_runs_as_the_gateways_own_user(self):
+        import getpass
+        me = getpass.getuser()
+        for command in ('codex', '', 'sudo -u dazl-codex codex', 'sudo -n -u root codex', f'sudo -n -u {me} codex', 'sudo -n -E -u dazl-codex codex', 'sudo -n -u dazl-codex', 'doas -n -u dazl-codex codex'):
+            with self.assertRaises(gateway.CodexFailed, msg=command):
+                self.run_codex({'prompt': 'x'}, environ={'DAZL_CODEX_COMMAND': command})
+        self.assertEqual(gateway.codex_runs_as(['sudo', '-n', '-H', '-u', 'dazl-codex', 'codex'], me), 'dazl-codex')
+
+    def test_a_run_that_takes_too_long_is_a_502(self):
+        import subprocess
+        def run(command, **kw):
+            raise subprocess.TimeoutExpired(command, kw['timeout'])
+        with self.assertRaises(gateway.CodexFailed) as late:
+            gateway.codex_complete({'prompt': 'x'}, run=run, environ={'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex'})
+        self.assertEqual(late.exception.status_code, 502)
 
     def test_a_used_up_plan_reads_as_429_and_anything_else_as_502(self):
         with self.assertRaises(gateway.CodexFailed) as limit:
@@ -236,12 +254,16 @@ class CodexTestRoute(unittest.TestCase):
     def test_bad_requests_never_start_codex(self):
         for payload in ({'prompt': ''}, {'prompt': 'x', 'tools': []}, {'prompt': 'x', 'max_tokens': 0}, {'prompt': 'x', 'response_kind': 'nope'}, {'prompt': 'x' * 40000}):
             with self.assertRaises(ValueError):
-                gateway.codex_complete(payload, run=lambda *a, **k: self.fail('codex started'), environ={})
+                gateway.codex_complete(payload, run=lambda *a, **k: self.fail('codex started'), environ={'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex'})
 
     def test_off_unless_switched_on(self):
         self.assertFalse(gateway.codex_available({'PATH': '/usr/bin:/bin'}))
-        self.assertFalse(gateway.codex_available({'DAZL_CODEX_TEST': '1', 'DAZL_CODEX_COMMAND': 'no-such-codex-binary', 'PATH': '/usr/bin:/bin'}))
-        self.assertTrue(gateway.codex_available({'DAZL_CODEX_TEST': '1', 'DAZL_CODEX_COMMAND': 'true', 'PATH': '/usr/bin:/bin'}))
+        self.assertFalse(gateway.codex_available({'DAZL_CODEX_TEST': '1', 'DAZL_CODEX_COMMAND': 'no-such-sudo -n -H -u dazl-codex codex', 'PATH': '/usr/bin:/bin'}))
+        self.assertFalse(gateway.codex_available({'DAZL_CODEX_TEST': '1', 'DAZL_CODEX_COMMAND': 'codex', 'PATH': '/usr/bin:/bin'}), 'never as the gateway user')
+        import os, shutil, tempfile
+        bin_dir = tempfile.mkdtemp()
+        os.symlink(shutil.which('true'), os.path.join(bin_dir, 'sudo'))
+        self.assertTrue(gateway.codex_available({'DAZL_CODEX_TEST': '1', 'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex', 'PATH': bin_dir}))
 
 class CodexRouting(unittest.IsolatedAsyncioTestCase):
     async def serve(self, ready):

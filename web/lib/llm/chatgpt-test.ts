@@ -6,6 +6,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 export const CODEX_TRANSPORT = 'codex'
+// The model name the link reports for a Codex answer (ops/hermes_buyer_gateway.py codex_complete). It is free only inside
+// the route: anywhere else it is a model dazl has no price for.
+export const CODEX_MODEL = 'chatgpt-codex'
 const MAX_TEST_ACCOUNTS = 3
 const route = new AsyncLocalStorage<boolean>()
 

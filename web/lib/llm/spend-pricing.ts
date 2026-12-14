@@ -1,4 +1,5 @@
 import type { CompletionUsage } from './provider.ts'
+import { CODEX_MODEL, onChatgptTest } from './chatgpt-test.ts'
 
 // Prices are USD per million tokens from the vendor's published page, keyed by the exact model id.
 export const PRICES_USD_PER_M: Record<string, { in: number; out: number }> = {
@@ -25,6 +26,8 @@ export type CompletionCost = { usd: number } | { unknown: 'no_usage' | 'unpriced
 // served model or without valid input/output counts: unknown.
 export function completionCost(servedModel: string | null | undefined, usage: CompletionUsage | undefined): CompletionCost {
   if (!usage) return { unknown: 'no_usage' }
+  // A Codex answer on the operator's own test route (lib/llm/chatgpt-test.ts) is on their flat ChatGPT plan: it costs nothing.
+  if (servedModel === CODEX_MODEL && onChatgptTest()) return { usd: 0 }
   const price = priceOf(servedModel)
   if (!price) return { unknown: 'unpriced_model' }
   const ok = (v: number | undefined, required: boolean) => v === undefined ? !required : Number.isFinite(v) && v >= 0

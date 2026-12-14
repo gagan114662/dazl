@@ -127,8 +127,10 @@ def native_subscription_auth():
 # The operator's own test route (Dec 2026, web/lib/llm/chatgpt-test.ts): a request marked transport=codex is answered by one
 # `codex exec` run, signed in with the operator's own ChatGPT plan, in a read-only sandbox in an empty folder. Off unless
 # DAZL_CODEX_TEST=1. dazl sends it only for the operator's own test accounts: a ChatGPT login is for its owner's own use, so
-# customers' searches never take it. DAZL_CODEX_COMMAND is the command that starts Codex (default `codex`), for instance
-# `sudo -n -u dazl-codex codex` so that Codex runs as a user that cannot read the gateway's own files.
+# customers' searches never take it. DAZL_CODEX_COMMAND is the command that starts Codex, and it must run Codex as a user of
+# its own: `sudo -n -H -u dazl-codex codex`. Codex's read-only sandbox stops writes, not reads, and the pages a search reads
+# go into the prompt, so Codex must never run as the gateway's user, who can read the gateway's token and the Claude login.
+# Without such a command the route stays off. That user's own ~/.codex holds the operator's ChatGPT login.
 CODEX_PREAMBLE = 'Answer from the text below alone. Do not run commands, read files or use the network.\n\n'
 CODEX_LIMIT_WORDS = ('rate limit', 'usage limit', 'too many requests', '429')
 
@@ -139,23 +141,51 @@ class CodexFailed(Exception):
         self.status_code = status_code
 
 
+CODEX_TIMEOUT_S = 100  # under the 120 s the app waits for one answer (web/lib/llm/subscription-provider.ts), so an answer always lands
+
+
 def codex_command(environ):
     import shlex
-    return shlex.split(environ.get('DAZL_CODEX_COMMAND') or 'codex')
+    return shlex.split(environ.get('DAZL_CODEX_COMMAND') or '')
+
+
+def codex_runs_as(command, gateway_user):
+    """The user `sudo -n [-H] -u <user> <codex...>` runs Codex as, or None when the command does not start that way or names
+    root or the gateway's own user."""
+    import os
+    if len(command) < 5 or os.path.basename(command[0]) != 'sudo':
+        return None
+    i, user, noninteractive = 1, None, False
+    while i < len(command) and command[i].startswith('-'):
+        if command[i] == '-n':
+            noninteractive = True
+        elif command[i] == '-H':
+            pass
+        elif command[i] == '-u' and i + 1 < len(command):
+            i += 1
+            user = command[i]
+        else:
+            return None
+        i += 1
+    if not noninteractive or not user or user in ('root', '0', '#0', gateway_user) or i >= len(command):
+        return None
+    return user
 
 
 def codex_available(environ):
-    import shutil
+    import getpass, shutil
     if environ.get('DAZL_CODEX_TEST') != '1':
         return False
     command = codex_command(environ)
-    return bool(command) and shutil.which(command[0]) is not None
+    return codex_runs_as(command, getpass.getuser()) is not None and shutil.which(command[0]) is not None
 
 
 def codex_complete(payload, *, run=None, environ=None):
-    import json, os, subprocess, tempfile
+    import getpass, json, os, subprocess, tempfile
     environ = os.environ if environ is None else environ
     run = run or subprocess.run
+    if codex_runs_as(codex_command(environ), getpass.getuser()) is None:
+        raise CodexFailed(502)  # never run Codex as the gateway's own user (see above)
     if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind', 'cache_prefix_chars'}:
         raise ValueError('unsupported_request')
     prompt, tokens = payload.get('prompt'), payload.get('max_tokens', MAX_TOKENS)
@@ -178,12 +208,13 @@ def codex_complete(payload, *, run=None, environ=None):
         if environ.get('DAZL_CODEX_MODEL'):
             command += ['--model', environ['DAZL_CODEX_MODEL']]
         command += ['--', CODEX_PREAMBLE + prompt]
-        # Only what Codex needs reaches it: never the gateway's token or the Claude login.
-        child_env = {'PATH': environ.get('PATH', '/usr/bin:/bin'), 'HOME': environ.get('DAZL_CODEX_HOME_DIR') or environ.get('HOME', '/')}
-        if environ.get('CODEX_HOME'):
-            child_env['CODEX_HOME'] = environ['CODEX_HOME']
-        done = run(command, cwd=work, env=child_env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                   timeout=int(environ.get('DAZL_CODEX_TIMEOUT_S') or 150))
+        # Only PATH reaches it: never the gateway's token, its HOME or the Claude login (sudo -H gives Codex its own HOME).
+        limit = min(int(environ.get('DAZL_CODEX_TIMEOUT_S') or CODEX_TIMEOUT_S), CODEX_TIMEOUT_S)
+        try:
+            done = run(command, cwd=work, env={'PATH': environ.get('PATH', '/usr/bin:/bin')}, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=limit)
+        except subprocess.TimeoutExpired:
+            raise CodexFailed(502)
     if done.returncode != 0:
         said = (done.stderr or '')[-4000:].lower()
         raise CodexFailed(429 if any(word in said for word in CODEX_LIMIT_WORDS) else 502)
