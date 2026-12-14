@@ -13,7 +13,7 @@ type Col = { table: string; column: string; type: string; nullable: boolean; has
 export const marker = (tag: string, table: string) => `${tag}~${table}`
 
 // Values the schema's triggers need while seeding (a lead is written only to a running scan).
-const PRESET: Record<string, Record<string, unknown>> = { scan_jobs: { status: 'running' }, onboarding_audit: { event: 'conversion:seeded' }, work_email_lookups: { status: 'unverified', provider: 'pdl' } } // onboarding_audit: its CHECK wants a conversion:<kind> event
+const PRESET: Record<string, Record<string, unknown>> = { scan_jobs: { status: 'running' }, onboarding_audit: { event: 'conversion:seeded' }, work_email_lookups: { status: 'unverified', provider: 'pdl' }, phone_suppressions: { phone: '15550100123' } } // onboarding_audit: its CHECK wants a conversion:<kind> event; phone_suppressions: its CHECK wants 8 to 15 digits
 
 // A value for `col` that satisfies the CHECK constraint `def`, or undefined when the definition is not one of the
 // shapes the schema uses.

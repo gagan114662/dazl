@@ -188,7 +188,7 @@ export function recordOptOut(db: Database.Database, tenantId: string, who: { ema
   db.transaction(() => {
     if (who.email) suppress(db, tenantId, who.email, reason)
     if (who.phone) suppressPhone(db, tenantId, who.phone, reason)
-  })()
+  }).immediate()
 }
 
 // "They asked me to stop" (contact depth): the person was contacted outside dazl's view (a WhatsApp chat, a call, or a reply

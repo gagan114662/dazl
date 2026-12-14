@@ -141,6 +141,7 @@ export const NON_REQUEST_HOSTS: Record<string, string> = {
   'www.gdeltproject.org': 'citation link GDELT terms require; the API host is api.gdeltproject.org',
   'blog.gdeltproject.org': 'documentation link in a comment',
   'www.linkedin.com': 'constructed profile/company links; LinkedIn pages are read only in the customer\'s own browser by the dazl Connect extension, never by this server',
+  'wa.me': 'WhatsApp click-to-chat link the customer opens and sends from their own WhatsApp, one at a time; dazl requests nothing there',
   'www.youtube.com': 'evidence links to videos; data comes from the YouTube Data API (www.googleapis.com)',
   'news.ycombinator.com': 'evidence and directory links; search goes through hn.algolia.com',
   'cal.com': 'booking-link detection pattern, never fetched',
