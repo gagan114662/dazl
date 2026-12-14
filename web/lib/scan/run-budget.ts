@@ -49,7 +49,9 @@ export type SurfaceStatus = 'allowed' | 'refused' | 'off' | 'not_covered'
 // Every other path is listed with what ACTUALLY bounds it (a count, a construction bound, or nothing), not just "excluded".
 // Defaults below mirror lib/search/tinyfish.ts limits({}) (a test pins them); the operator can change those by env.
 export const DEFAULT_TINYFISH = { searchesPerScan: 8, fetchesPerScan: 16, tenantDaily: 200 }
-export const PEOPLE_SEARCHES_MAX = 5 // lib/people/people-search.ts MAX_COMPANIES
+// docs/SPEC.md rule 3: an ordinary scan's people pass searches every company it found (lib/people/people-search.ts), so no fixed
+// per-scan count bounds it; what does is the account's daily TinyFish count those searches share. That count is the most it can make.
+export const PEOPLE_SEARCHES_MAX = DEFAULT_TINYFISH.tenantDaily
 // #381 adaptive discovery (lib/scan/runner.ts): when round one verified no lead, ONE more bounded TinyFish round with
 // genuinely different queries, on unseen pages, through the same caps, guards and verifier. Its counts live here (not in
 // the runner) so the price estimate, which is bundled into the browser, states them in its maxima.
@@ -74,13 +76,13 @@ export function profileGenerationWorstCaseUsd(): number {
   const bytes = new TextEncoder().encode(icpPrompt('\u0000'.repeat(MAX_QUERY), '\u0000'.repeat(300))).length // not Buffer: this module is bundled into the browser (spend-limit panel)
   return Math.max(...Object.values(PRICES_USD_PER_M).map(p => ((bytes + INPUT_MARGIN_TOKENS) * p.in + 800 * p.out) / 1e6))
 }
-// The post-scan people search line (#1037): an ordinary scan makes at most PEOPLE_SEARCHES_MAX; a first play or a free-trial scan
+// The post-scan people search line (#1037): an ordinary scan makes one per company found, bounded by the daily count (PEOPLE_SEARCHES_MAX); a first play or a free-trial scan
 // runs at its own cap (the server's count), and none at all when that count is 0 (the line is dropped).
 function peopleSearchExclusion(n: number, firstPlay: boolean): string | null {
   if (n <= 0) return null
   return firstPlay
     ? `People search after the scan - a first play or free-trial scan: up to ${n} TinyFish searches (one per lead that names nobody yet, ready leads first) under the same counts, no model cost`
-    : `People search after the scan - at most ${n} TinyFish searches under the same counts, no model cost`
+    : `People search after the scan - one TinyFish search per company found that names nobody yet, under the same daily count (at most ${n} units per account per day by default; the operator may set a lower per-scan ceiling), no model cost`
 }
 export const BUDGET_EXCLUDED_PATHS = [
   `Profile generation (/api/scan/icp) - a separate request before the run: one call, at most 800 output tokens, about $${profileGenerationWorstCaseUsd().toFixed(3)} worst case at the highest listed price (computed, unguarded; a model without a listed price is not covered by this number)`,
