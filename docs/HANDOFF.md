@@ -12,8 +12,10 @@ Why prod gives no "Ready - profile fit" (found 2026-12-14 23:15 UTC): no lead on
 qualify step never runs there. The search asks it only when the Hermes gateway's `/health` says `"qualify":"v1"`
 (`qualifyOffered` in `web/lib/search/hermes-search.ts`), and that field came with `ops/hermes_buyer_gateway.py` in `0b24d8b7`
 (19:28 UTC); the running gateway predates it. Box step for the owner's side: install main's `ops/hermes_buyer_gateway.py` on
-the gateway host, restart it, and check `curl -s -H "Authorization: Bearer $DAZL_HERMES_GATEWAY_TOKEN" http://127.0.0.1:18902/health`
-shows `"qualify":"v1"`. Branch `fix/qualify-visible` puts the answer in each search's run report (`discover.qualify`: `on`, or
+the gateway host (OVH, 51.38.235.130, where it listens on 127.0.0.1:8901), restart it, and check from the app box
+`curl -s -H "Authorization: Bearer $DAZL_HERMES_GATEWAY_TOKEN" http://127.0.0.1:48911/health` shows `"qualify":"v1"`. The app
+reaches the gateway at HERMES_GATEWAY_URL (prod: 127.0.0.1:48911, a tunnel to that host) and asks `/health` on the same
+host and port; 127.0.0.1:18902 is the search service (HERMES_SEARCH_URL), not the gateway. Branch `fix/qualify-visible` puts the answer in each search's run report (`discover.qualify`: `on`, or
 `off:` and why), so `/api/scan/status` shows it without a log dive.
 
 The home page: dazl.ai/ serves the app's own landing page and sign-up lands in /app on the live release, so searches reach the
@@ -73,7 +75,7 @@ Deploys run from main only, through the installed deploy script on the box; the 
 ## Next steps, in order (backend lane)
 
 1. Turn on the qualify step on prod (owner's side, box step): install main's `ops/hermes_buyer_gateway.py` on the gateway host,
-   restart it, check `/health` shows `"qualify":"v1"`; then one search to confirm leads graded 80+ with a contact show
+   restart it, check `/health` through 127.0.0.1:48911 shows `"qualify":"v1"`; then one search to confirm leads graded 80+ with a contact show
    "Ready - profile fit". Until then no lead is graded, so profile fit never applies.
 2. Merge contact depth (#2219) and this branch's run-report field, then deploy with #2218.
 3. Contact depth, rest: "Phone: not published" when no number is found, tighter fit filter, drafts to a published info@
