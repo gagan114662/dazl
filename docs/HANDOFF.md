@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-14 21:30 UTC, on branch `feat/people-first-search` (based on main `f72114f1`).
+Last updated: 2026-12-14 21:45 UTC, on branch `feat/people-first-search` (main `c2059002` merged in).
 
 ## Current task
 
@@ -24,27 +24,27 @@ the page classifier refused profile lines, and a benchmark on a founders-and-CEO
 | PR | Branch | What | Status |
 |---|---|---|---|
 | #2217 | `feat/people-first-search` | People-first search, this file | Open; needs review and the ready-to-merge label |
-| #2214 | `feat/stream-first-lead` | Show the first leads while the search still runs | Labeled ready-to-merge; merge on all-green at head `f69c9259` |
+| #2214 | `feat/stream-first-lead` | Show the first leads while the search still runs | Merged 2026-12-14 |
 | #2215 | `fix/wide-area-search` | Searches over a wide area (a country or region) | Labeled ready-to-merge; merge on all-green at head `8c42a26e` |
-| #2216 | `ops/keep-two-releases` | Keep two releases on the box, prune the rest, keep the bridge check | Labeled ready-to-merge; merge on all-green at head `284fa8fe` |
+| #2216 | `ops/keep-two-releases` | Keep two releases on the box, prune the rest, keep the bridge check | Merged 2026-12-14 (main `c2059002`) |
 | #2212 | `ops/deploy-cleanup` | Superseded by #2216 | Held; close once #2216 merges, with the owner's okay |
 
 Production: main `80e2f5e5` is being deployed by the owner's side; its gate search is re-running after a test spend limit
-stopped the first try. `f72114f1` (adds profile-fit Ready, #2213) is the next deploy candidate once its checks are green.
+stopped the first try. `c2059002` (profile-fit Ready #2213, streaming leads #2214, release cleanup #2216) is the next deploy candidate once its checks are green.
 Deploys run from main only, through the installed deploy script on the box; the commit is reported after the switch.
 
 ## What is verified
 
 - People-first: 5 new tests pass (roles read from a request, one query per kind of buyer and place, profile lines with one
   current role and one employer only, the employer-fit answer kept only for asked-about end buyers, and a full mocked search
-  where profile results go to the people question, not the page classifier, and each fitting employer is researched with
+  where profile results go to the people question (self-employed and other non-organisations are refused there), not the page classifier, and each fitting employer is researched with
   the person set). The wider search suite (151 files, 1,440 tests) passes with 0 failures locally; typecheck clean.
 - Not yet verified: a staging or production run. The before-and-after benchmark (`bench/README.md`) still has to be run on
   the founders-and-CEOs request and on the Cape Town and Auckland baselines once this is deployed.
 
 ## Next steps, in order
 
-1. Merge #2214, #2215 and #2216 on all-green; close #2212.
+1. Merge #2215 on all-green; close #2212 with the owner's okay.
 2. Get people-first reviewed, labeled and merged; run the benchmark and post the before-and-after table.
 3. Follow-up to #2210's review findings: a timeout on the qualify probe, bind a NO quote to its company, require a
    continuous quote, take the wanted customers from the plan's buyer types, keep the restricted-inbox context.
