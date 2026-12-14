@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-14 23:05 UTC, on branch `feat/phone-whatsapp-optout` (main `a0231269` merged in).
+Last updated: 2026-12-14 23:30 UTC, on branch `feat/phone-whatsapp-optout` (main `a0231269` merged in).
 
 ## Current task
 
@@ -39,7 +39,7 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| #2219 | `feat/phone-whatsapp-optout` | Contact depth: phone numbers, WhatsApp click-to-chat, opt-outs on every channel | Labeled ready-to-merge (Quest). First labeled run failed 3 checks (wa.me not classified as a host, recordOptOut transaction not immediate, Postgres seed phone too long for the CHECK); fixed in one push, waiting on CI |
+| #2219 | `feat/phone-whatsapp-optout` | Contact depth: phone numbers, WhatsApp click-to-chat, opt-outs on every channel | Labeled ready-to-merge (Quest). First labeled run failed 3 checks (wa.me not classified as a host, recordOptOut transaction not immediate, Postgres seed phone too long for the CHECK); fixed. The next run failed 3 Postgres checks (suppressPhone's INSERT OR IGNORE, the table count, phone_suppressions retained with suppressions in the pg lifecycle test); fixed with main merged in, one push, waiting on CI |
 | #2218 | `fix/qualify-review` | Qualify-step review fixes | Merged 2026-12-14 (main `a0231269`) |
 | #2217 | `feat/people-first-search` | People-first search, this file | Merged 2026-12-14 (main `45b39755`) |
 | #2214 | `feat/stream-first-lead` | Show the first leads while the search still runs | Merged 2026-12-14 |
