@@ -25,7 +25,7 @@ const source = readFileSync(path.join(dir, 'template.yaml'), 'utf8')
 // CloudFormation's short tags, read as the long form they stand for (!Ref x -> {Ref: x}, !Sub s -> {'Fn::Sub': s})
 const FNS = ['Ref', 'Sub', 'GetAtt', 'If', 'Equals', 'Not', 'And', 'Or', 'Join', 'Select', 'Split', 'FindInMap', 'Base64', 'GetAZs', 'ImportValue', 'Condition']
 const schema = yaml.DEFAULT_SCHEMA.extend(FNS.flatMap(fn => (['scalar', 'sequence', 'mapping'] as const).map(kind =>
-  new yaml.Type(`!${fn}`, { kind, construct: d => ({ [fn === 'Ref' || fn === 'Condition' ? fn : `Fn::${fn}`]: fn === 'GetAtt' && typeof d === 'string' ? d.split('.') : d }) }))))
+  new yaml.Type(`!${fn}`, { kind, construct: d => ({ [fn === 'Ref' || fn === 'Condition' ? fn : `Fn::${fn}`]: fn === 'GetAtt' && typeof d === 'string' ? [d.slice(0, d.indexOf('.')), d.slice(d.indexOf('.') + 1)] : d }) }))))
 const t = yaml.load(source, { schema }) as Template
 const R = t.Resources
 const ofType = (type: string) => Object.entries(R).filter(([, r]) => r.Type === type)
@@ -101,7 +101,7 @@ test('#2198 the instance may read /dazl/prod/* and the database secret, and noth
     assert.notEqual(s.Resource, '*')
     const res = json(s.Resource)
     if (json(s.Action).includes('ssm:')) assert.deepEqual((s.Resource as Node[]).map(r => (r['Fn::Sub'] as string).replace(/^.*:parameter/, '')), ['/dazl/prod', '/dazl/prod/*'])
-    if (json(s.Action).includes('secretsmanager:')) assert.equal(res, json({ 'Fn::GetAtt': ['Database', 'MasterUserSecret', 'SecretArn'] }))
+    if (json(s.Action).includes('secretsmanager:')) assert.equal(res, json({ 'Fn::GetAtt': ['Database', 'MasterUserSecret.SecretArn'] }))
     if (s.Action === 'kms:Decrypt') assert.match(json(s.Condition), /ssm\.\$\{AWS::Region\}\.amazonaws\.com.*alias\/aws\/ssm/)
   }
   // the secret statement exists only with the database
