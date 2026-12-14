@@ -20,7 +20,7 @@ test('Leads with no scan open never says "No leads yet" when past scans hold lea
   assert.equal(emptyLeadsMessage('', 0, 0, 0, 0, 0), 'No leads yet. Run a scan.')
   assert.equal(emptyLeadsMessage('', 0, 0), 'No leads yet. Run a scan.')
   assert.equal(emptyLeadsMessage('done', 0, 0, 0, 0, 3), 'The scan finished with no leads.')
-  assert.equal(emptyLeadsMessage('running', 0, 0, 0, 0, 3), 'This scan is still running. Leads appear here when it finishes.')
+  assert.equal(emptyLeadsMessage('running', 0, 0, 0, 0, 3), 'This scan is still running. Each lead shows up here as soon as its research confirms it.')
   // the page passes the past scans that saved leads, and says nothing until that list has been read
   assert.match(leadsPage, /pastJobs\.filter\(j => j\.lead_count > 0\)\.length/)
   assert.match(leadsPage, /!jobId && !pastJobs \? null/)

@@ -30,12 +30,12 @@ test('emptyLeadsMessage: done scan whose leads all need review says so instead o
   assert.equal(emptyLeadsMessage('done', 0, 0, 2), 'No leads passed verification. 2 need your review below.')
   // Fit-hidden still wins when both apply - the hidden toggle sits right above.
   assert.equal(emptyLeadsMessage('done', 0, 2, 1), 'The scan found nothing above your fit bar - 2 lower-fit leads are hidden below.')
-  assert.equal(emptyLeadsMessage('running', 0, 0, 1), 'This scan is still running. Leads appear here when it finishes.')
+  assert.equal(emptyLeadsMessage('running', 0, 0, 1), 'This scan is still running. Each lead shows up here as soon as its research confirms it.')
 })
 
 test('emptyLeadsMessage: not done yet, and never shown over a non-empty list', () => {
   assert.equal(emptyLeadsMessage('pending', 0, 0), 'This scan is queued and has not started yet. Leads appear here after it runs.')
-  assert.equal(emptyLeadsMessage('running', 0, 0), 'This scan is still running. Leads appear here when it finishes.')
+  assert.equal(emptyLeadsMessage('running', 0, 0), 'This scan is still running. Each lead shows up here as soon as its research confirms it.')
   assert.equal(emptyLeadsMessage('enriching', 0, 0, 3), 'This scan is finishing contact and fit checks. Ready leads will appear here when those checks finish.')
   assert.equal(emptyLeadsMessage('done', 3, 2), null)
 })
@@ -72,4 +72,10 @@ test('quoteNote: a found literal check is not erased by blanket unverified wordi
   assert.match(quoteNote(true).confirmed, /literal check/)
   assert.equal(quoteNote(false).prefix, 'Unconfirmed quote: ')
   assert.equal(quoteNote(undefined).confirmed, 'confirmed by you - dazl did not verify the quote')
+})
+
+test('a running scan is re-read every 2.5 s so the first lead shows quickly; a queued or finishing one every 5 s', async () => {
+  const { scanPollMs } = await import('../lib/scan/leads-view.ts')
+  assert.equal(scanPollMs('running'), 2500)
+  for (const s of ['pending', 'enriching', 'loading']) assert.equal(scanPollMs(s), 5000)
 })
