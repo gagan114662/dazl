@@ -21,9 +21,16 @@ for (const { issue, check } of list) {
   const r = spawnSync(check.endsWith('.mjs') ? process.execPath : 'bash', [check], {
     env: { ...process.env, BASE_URL: base, SHA: sha }, encoding: 'utf8', timeout: 120_000,
   })
-  const tail = `${r.stdout || ''}${r.stderr || ''}`.trim().split('\n').slice(-3).join(' | ')
+  const lines = `${r.stdout || ''}${r.stderr || ''}`.trim().split('\n')
+  const tail = lines.slice(-3).join(' | ')
   if (r.status === 0) console.log(`Quest live check (prod ${sha}): PASS #${issue}  ${tail}`)
-  else { failed++; console.log(`FAIL #${issue} (exit ${r.status ?? r.signal}): ${tail}`) }
+  else {
+    failed++
+    // every FAIL line the check printed, not only its last three: a check reports each failed step on a line of its own
+    const fails = lines.filter(l => l.startsWith('FAIL'))
+    console.log(`FAIL #${issue} (exit ${r.status ?? r.signal}): ${tail}`)
+    for (const l of fails) console.log(`  #${issue} ${l}`)
+  }
 }
 console.log(`${list.length - failed}/${list.length} issue checks passed`)
 process.exit(failed ? 1 : 0)
