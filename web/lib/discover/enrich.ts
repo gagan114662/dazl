@@ -18,7 +18,7 @@ const MAX_FETCHES = Number(process.env.DAZL_DISCOVER_ENRICH_FETCHES || 2)
 
 const SYSTEM = `You are given one company and what a seller wants to sell to it. Find these on the open web:
 1. the company's own website domain;
-2. the person at that company the seller should contact: the owner, founder or the leader of the team that would buy this. For clinics, prefer the owner, a dentist or the practice manager. Read the business's team or about page first. A public registry can establish the person's name and current role at this exact business. Give a name and title only when a page prints them, with that page's URL. If the request says "Person already found", keep that person and do not look for another.
+2. the person at that company the seller should contact: the owner, founder or the leader of the team that would buy this. Whatever the kind of business, prefer the role its own pages show running it or buying for it. Read the business's team or about page first. A public registry can establish the person's name and current role at this exact business. Give a name and title only when a page prints them, with that page's URL. If the request says "Person already found", keep that person and do not look for another.
 
 3. that person's own LinkedIn profile. Search for the person's full name with the company name and the word LinkedIn. Give the profile address (it contains /in/) only when a search result or a page shows it with this same name and this company. A company page (/company/) is not a profile. Never build or guess a profile address.
 4. that person's own work email address, only if a page you opened on the business's own website prints that exact address next to their name. The address must use that same business domain. Prioritize reading that page before looking for LinkedIn. A shared inbox (info@, sales@, hello@, contact@, reception@ and the like) is not a contact: leave email null rather than give one. Never build an address from a name.
@@ -42,6 +42,18 @@ const isProfileUrl = (url: string): boolean => { try { const u = new URL(url); r
 const profileKey = (url: string): string | null => { try { const u = new URL(url); const m = /(^|\.)linkedin\.com$/.test(u.hostname) ? PROFILE_PATH.exec(u.pathname) : null; return m ? '/in/' + decodeURIComponent(m[1]).toLowerCase() : null } catch { return null } }
 // The same person: the same first and last name, ignoring case, accents, spacing, a title (Dr.) and middle names or initials.
 const nameParts = (n: string | null): string[] => (n ?? '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/\b(?:dr|mr|mrs|ms|prof)\.?\s/g, ' ').match(/[a-z]{2,}/g) ?? []
+// A mailbox named for a role or a desk is not a person's address, in any trade (docs/SPEC.md: no industry special cases). Function
+// desks, the clientele a business serves (customers@, clients@, members@ ...) and any word of the person's own title (the role inbox a
+// title like "Head Chef" or "Practice Manager" suggests) are read alike; isGenericInbox covers the shared desks.
+const DESK_MAILBOX = /^(?:support|billing|accounts|careers|jobs|hr|noreply|donotreply|webmaster|helpdesk|service|manager|owner|customers?|clients?|patients?|guests?|members?|students?|parents?|tenants?|residents?|visitors?)$/
+export function roleMailbox(mailbox: string, title: string | null | undefined): boolean {
+  const m = mailbox.toLowerCase().replace(/[^a-z]/g, '')
+  if (!m) return false
+  if (DESK_MAILBOX.test(m)) return true
+  const words = (title ?? '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/[a-z]{3,}/g) ?? []
+  return words.some(w => m === w || m === `${w}s`)
+}
+export const HONORIFIC_MAILBOX = /^(?:dr|prof)[._-]?/
 export const samePerson = (a: string | null, b: string | null): boolean => { const x = nameParts(a), y = nameParts(b); return x.length >= 2 && y.length >= 2 && x[0] === y[0] && x[x.length - 1] === y[y.length - 1] }
 // #1037: a profile address is kept only when the run saw it (a search result or a page it opened). One it never saw may be made up.
 // `seen` is what THIS lead's lookup saw, never the whole batch's: a same-named person at another company must not lend their profile.
@@ -459,7 +471,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     // A desk word anywhere in the address (harbour.team@, sales.oakville@) makes it a desk, whatever "name" it was given.
     if (local.split(/[._+-]/).some(token => isGenericInbox(token + '@' + addressDomain))) return null
-    if (isGenericInbox(address) || /^(?:support|billing|careers|hr|noreply|webmaster|helpdesk|patients?|manager|owner|doctor|dentist)$/.test(mailbox)) return null
+    if (isGenericInbox(address) || roleMailbox(mailbox, candidate.title)) return null
     // Owner decision 2026-12-12: an address that does not spell the name is still this person's when the company's own page
     // prints it right beside their name, and no other address stands there.
     if (!nameBound(local, person)) return addressBesideName(source, person, address) ? address : null
@@ -484,7 +496,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     const source = seen.get(contact.email_source_url!)?.text
     const structuredEmail=schemaPeople(contact.email_source_url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&schemaEmployer(record.employer,contact.email_source_url))
-    if ((addressDomain === domain || !CONSUMER_MAIL.test(addressDomain ?? '')) && !isGenericInbox(mailbox) && !/^(?:support|billing|careers|hr|noreply|webmaster|helpdesk|patients?|manager|owner|doctor|dentist)$/.test(mailbox) &&
+    if ((addressDomain === domain || !CONSUMER_MAIL.test(addressDomain ?? '')) && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
       ((source && (addressBesideName(source, buyer, email) || (!elsewhere && addressDomain === domain && addressInPersonBlock(source, buyer, email)))) || structuredEmail)) return { ...contact, email }
   }
   return { ...contact, email: null, email_source_url: null }
@@ -535,9 +547,14 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
   const buyerName = lead.person ?? verified.person
   const buyer = nameParts(buyerName).join(' ')
   const title = lead.person ? lead.title : verified.title
-  const doctor = /^dr\.?\s/i.test(buyerName ?? '') || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(title ?? '')
+  // An honorific may lead the address (dr.ruiz@, prof.ruiz@), in any trade: it is this person's when they go by it (the printed name or
+  // the title says so), or when the page that prints the address names nobody else with that honorific and this surname.
+  const parts = nameParts(buyerName), first = parts[0] ?? '', surname = parts[parts.length - 1] ?? ''
+  const source = verified.email_source_url ? seen.get(verified.email_source_url)?.text ?? allSeen.get(verified.email_source_url)?.text ?? '' : ''
+  const otherHolder = parts.length >= 2 && [...fold(source).matchAll(new RegExp(`\\b(?:dr|prof)\\.?\\s+((?:[a-z'-]+\\s+){0,2})${surname}\\b`, 'g'))].some(m => !m[1].includes(first))
+  const honorific = /^(?:dr|prof)\.?\s/i.test(buyerName ?? '') || /\b(?:doctor|professor)\b/i.test(title ?? '') || (parts.length >= 2 && !otherHolder)
   const mailbox = verified.email?.split('@')[0].replace(/\d+$/, '') ?? ''
-  const matchesBuyer = nameBound(mailbox, buyer) || (doctor && nameBound(mailbox.replace(/^dr[._-]?/, ''), buyer))
+  const matchesBuyer = nameBound(mailbox, buyer) || (honorific && nameBound(mailbox.replace(HONORIFIC_MAILBOX, ''), buyer))
   const kept = verified.email && !matchesBuyer
     ? { ...verified, email: null, email_source_url: null }
     : verified

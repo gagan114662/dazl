@@ -40,13 +40,14 @@ export function skipNote(raw: string): string | null {
   const m = /^skipped_no_place(?::([a-z]+)(?::(.*))?)?$/i.exec(raw); if (!m) return null
   const t = (m[2] ?? '').trim()
   switch (m[1]) {
-    case 'region': return `'${t}' is a region. Job postings need a city, e.g. 'Berlin, Germany'.`
-    case 'country': return `'${t}' is a whole country. Job postings need a city, e.g. 'Toronto, Canada'.`
-    case 'province': return `'${t}' is a province. Job postings need a city, e.g. 'Toronto, ${t}'.`
-    case 'ambiguous': return `'${t}' could be more than one place. Add the state or country, e.g. '${t}, IL' or '${t}, UK'.`
-    case 'city': return `Job postings could not place '${t}'. Add its state or country, e.g. '${t}, Canada'.`
+    // docs/SPEC.md: the advice names no example city or country; it shows the shape with the person's own words.
+    case 'region': return `'${t}' is a region. Job postings need a city, written with its country ('city, country').`
+    case 'country': return `'${t}' is a whole country. Job postings need a city in it, written as 'city, ${t}'.`
+    case 'province': return `'${t}' is a province. Job postings need a city in it, written as 'city, ${t}'.`
+    case 'ambiguous': return `'${t}' could be more than one place. Add its state or country, as '${t}, region'.`
+    case 'city': return `Job postings could not place '${t}'. Add its state or country, as '${t}, region'.`
     case 'several': return `Your search names more than one place (${t}). Job postings search one city at a time.`
-    default: return 'No place in the search or your profile. Add a city, e.g. \'in Austin, TX\'.'
+    default: return 'No place in the search or your profile. Add a city with its country, as \'in city, country\'.'
   }
 }
 // "partial:1_of_3" -> "1 of 3 requests failed"; "partial:malformed" / a bare "partial" -> some of it could not be read.

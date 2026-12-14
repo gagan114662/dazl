@@ -79,7 +79,7 @@ test('#1205 the progress row words the reason (names the place and what to chang
   for (const [raw, words] of [
     ['skipped_no_place:region:Europe', /'Europe' is a region.*city/],
     ['skipped_no_place:country:Canada', /'Canada' is a whole country.*city/],
-    ['skipped_no_place:province:Ontario', /'Ontario' is a province.*'Toronto, Ontario'/],
+    ['skipped_no_place:province:Ontario', /'Ontario' is a province.*'city, Ontario'/],   // #2198 docs/SPEC.md: no example city in the copy
     ['skipped_no_place:ambiguous:Springfield', /'Springfield' could be more than one place.*state or country/],
     ['skipped_no_place:city:Kitchener', /'Kitchener'.*state or country/],
     ['skipped_no_place:several:Dubai, Lagos', /more than one place \(Dubai, Lagos\)/],
