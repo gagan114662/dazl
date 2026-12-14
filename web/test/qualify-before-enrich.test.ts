@@ -82,3 +82,61 @@ test('the search asks the qualify question unless the operator switches it off, 
   assert.match(search, /return contract\?\.qualify === 'v1'/)
   assert.match(search, /responseKind === 'buyer_qualify' && contract\.qualify !== 'v1'\) throw new Error\('qualify_unavailable'\)/)
 })
+
+// Review of #2210 (CodeRabbit, 2026-12-14): the deciding sentence must be one whole sentence about this company.
+test('fragments stitched with an ellipsis decide nothing, even when each fragment is on the page', async () => {
+  const text = 'Harbour Kitchen does not sell tents and serves restaurant meals in Cape Town every night.'
+  const got = await run('Harbour Kitchen', text, { sells: null, sells_to: null, verdict: 'NO', score: 5, deciding_quote: 'Harbour Kitchen ... sell tents' })
+  assert.equal(got.turns, 1); assert.equal(got.lead.qualification, undefined)
+  const page = { url, title: 'x', page_age: null, text }
+  assert.equal(await qualifyCompany('Harbour Kitchen', [page], context, async () => ({ verdict: 'NO', score: 5, deciding_quote: 'Harbour Kitchen does not sell tents … restaurant meals' })), null)
+})
+
+// Review of #2218 (CodeRabbit, 2026-12-14): a run of words cut from a sentence, with no ellipsis, decides nothing either.
+test('a fragment cut from one sentence, or two sentences run together, decide nothing', async () => {
+  const text = 'It is false that Harbour Kitchen sells tents. Harbour Kitchen serves restaurant meals in Cape Town every night.'
+  const got = await run('Harbour Kitchen', text, { sells: null, sells_to: null, verdict: 'NO', score: 5, deciding_quote: 'Harbour Kitchen sells tents' })
+  assert.equal(got.turns, 1, 'research goes on'); assert.equal(got.lead.qualification, undefined)
+  const page = { url, title: 'x', page_age: null, text }
+  const ask = (deciding_quote: string) => async () => ({ verdict: 'MATCH', score: 90, deciding_quote })
+  assert.equal(await qualifyCompany('Harbour Kitchen', [page], context, ask(text)), null, 'two sentences')
+  assert.equal(await qualifyCompany('Harbour Kitchen', [page], context, ask('Harbour Kitchen serves restaurant meals')), null, 'a clipped sentence')
+  assert.equal((await qualifyCompany('Harbour Kitchen', [page], context, ask('Harbour Kitchen serves restaurant meals in Cape Town every night.')))?.verdict, 'MATCH', 'one whole sentence')
+  assert.equal((await qualifyCompany('Harbour Kitchen', [page], context, ask('harbour kitchen serves restaurant meals in Cape Town every night')))?.verdict, 'MATCH', 'case and end mark aside')
+})
+
+test('a sentence about another company on a listing page does not cut this one', async () => {
+  const listing = `${tents} ${kitchen}`
+  const got = await run('Harbour Kitchen', listing, { sells: 'marquee hire', sells_to: null, verdict: 'NO', score: 5, deciding_quote: tents })
+  assert.equal(got.turns, 1, 'research goes on'); assert.equal(got.lead.qualification, undefined)
+  assert.notEqual(got.lead.contact_research?.reason, 'qualify_below_bar')
+})
+
+test('on the company\'s own website a sentence need not repeat its name', async () => {
+  const own = 'https://harbourkitchen.example/about', said = 'We run two busy restaurants in Cape Town and cook for 400 guests a night.'
+  const page = { url: own, title: 'About us', page_age: null, text: said }
+  const ask = async () => ({ sells: 'meals', sells_to: null, verdict: 'MATCH', score: 90, deciding_quote: said })
+  assert.equal((await qualifyCompany('Harbour Kitchen', [page], context, ask, 'harbourkitchen.example'))?.verdict, 'MATCH')
+  assert.equal(await qualifyCompany('Harbour Kitchen', [page], context, ask, null), null, 'off its own site, the sentence must name it')
+  assert.equal(await qualifyCompany('Harbour Kitchen', [page], context, ask, 'elsewhere.example'), null)
+})
+
+test('the customers the seller wants are the kinds of buyer, not the roles to contact', async () => {
+  let prompt = ''
+  const page = { url, title: 'x', page_age: null, text: kitchen }
+  await qualifyCompany('Harbour Kitchen', [page], { ...context, roles: ['Owner', 'Office Manager'], customer_kinds: ['restaurants', 'hotels'] }, async p => { prompt = p; return null })
+  const seller = JSON.parse(prompt.split('SELLER: ')[1].split('\n')[0])
+  assert.deepEqual(seller.customers_wanted, ['restaurants', 'hotels'])
+  assert.doesNotMatch(prompt.split('ORGANISATION: ')[0], /Office Manager/)
+  const search = fs.readFileSync(new URL('../lib/search/hermes-search.ts', import.meta.url), 'utf8')
+  assert.match(search, /roles:plan\.buyer_contacts,customer_kinds:plan\.buyer_types,/)
+})
+
+test('the probe for the qualify question is bounded, so a stalled gateway never holds the search', () => {
+  const search = fs.readFileSync(new URL('../lib/search/hermes-search.ts', import.meta.url), 'utf8')
+  const probe = search.slice(search.indexOf('async function qualifyOffered'), search.indexOf('async function analyze'))
+  assert.match(search, /const QUALIFY_PROBE_MS = 5000/)
+  assert.match(probe, /AbortSignal\.timeout\(QUALIFY_PROBE_MS\)/)
+  assert.match(probe, /signal: bounded \}\)/)
+  assert.match(probe, /catch \{ return false \}/, 'a timeout, like any failure, means no qualify question')
+})

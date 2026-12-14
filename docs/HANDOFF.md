@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-14 22:50 UTC, on branch `feat/phone-whatsapp-optout` (based on main `45b39755`).
+Last updated: 2026-12-14 23:05 UTC, on branch `feat/phone-whatsapp-optout` (main `a0231269` merged in).
 
 ## Current task
 
@@ -27,7 +27,9 @@ Contact depth, first part, on `feat/phone-whatsapp-optout`:
 - Not in this PR (still contact depth): a "Phone: not published" label on the lead card, the tighter fit filter, and drafts
   to a published info@ only for small local businesses.
 
-In review: qualify-step fixes (#2218).
+Merged: qualify-step fixes (#2218, main `a0231269`, not deployed yet): the deciding sentence must be one whole sentence the
+page prints and about this company; the seller's wanted customers are the plan's buyer types; the qualify probe is bounded
+to 5 seconds. Tests: `web/test/qualify-before-enrich.test.ts`.
 
 Just merged: people-first search (#2217). A request that describes people (founders, CEOs, owners, heads of sales) searches
 public LinkedIn profile results first and researches each fitting employer with the person in hand
@@ -38,15 +40,16 @@ public LinkedIn profile results first and researches each fitting employer with 
 | PR | Branch | What | Status |
 |---|---|---|---|
 | #2219 | `feat/phone-whatsapp-optout` | Contact depth: phone numbers, WhatsApp click-to-chat, opt-outs on every channel | Labeled ready-to-merge (Quest). First labeled run failed 3 checks (wa.me not classified as a host, recordOptOut transaction not immediate, Postgres seed phone too long for the CHECK); fixed in one push, waiting on CI |
-| #2218 | `fix/qualify-review` | Qualify-step review fixes | Open; needs review and the label |
+| #2218 | `fix/qualify-review` | Qualify-step review fixes | Merged 2026-12-14 (main `a0231269`) |
 | #2217 | `feat/people-first-search` | People-first search, this file | Merged 2026-12-14 (main `45b39755`) |
 | #2214 | `feat/stream-first-lead` | Show the first leads while the search still runs | Merged 2026-12-14 |
 | #2215 | `fix/wide-area-search` | Searches over a wide area (a country or region) | Merged 2026-12-14 |
 | #2216 | `ops/keep-two-releases` | Keep two releases on the box, prune the rest, keep the bridge check | Merged 2026-12-14 (main `c2059002`) |
 | #2212 | `ops/deploy-cleanup` | Superseded by #2216 | Closed 2026-12-14 |
 
-Production: main `80e2f5e5` is being deployed by the owner's side; its gate search is re-running after a test spend limit
-stopped the first try. `45b39755` (profile-fit Ready #2213, streaming leads #2214, wide-area #2215, release cleanup #2216, people-first #2217) is the next deploy candidate.
+Production: main `45b39755` (profile-fit Ready #2213, streaming leads #2214, wide-area #2215, release cleanup #2216,
+people-first #2217) is live on dazl.ai since 2026-12-14 22:36 UTC, with `1bf1543d` kept as rollback. Next deploy candidate:
+main with #2218 and #2219, once both are merged and green.
 Deploys run from main only, through the installed deploy script on the box; the commit is reported after the switch.
 
 ## What is verified
@@ -68,7 +71,7 @@ Deploys run from main only, through the installed deploy script on the box; the 
 1. Deploy main `45b39755` (owner's side). Deploy gate: main only, fully green CI, a fresh off-server backup first, and the live
    commit posted after each deploy.
 2. Get people-first reviewed, labeled and merged; run the benchmark and post the before-and-after table.
-3. Review fixes for the qualify step (#2218).
+3. Review fixes for the qualify step (#2218): merged; its before-and-after numbers come from the first live run after deploy.
 4. Contact depth: phone numbers, click-to-chat and opt-outs on every channel are this branch. Still to do: the
    "Phone: not published" label, the tighter fit filter, and drafts to a published info@ only for small local businesses.
    Measure against the Cape Town and Auckland baselines.
