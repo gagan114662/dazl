@@ -186,6 +186,8 @@ export const APP_ERROR_CLASSES: ReadonlySet<string> = new Set(['AdmissionRefused
   'ClientReport',
   // lib/crm/index.ts (#365): a CRM push that failed (nothing created) or has an unknown outcome
   'CrmPushError',
+  // lib/email/smtp-connect.ts (#2122): an SMTP send that was refused (sign-in, envelope), could not start, or has an unknown outcome
+  'SmtpDeliveryError',
   // lib/tenant/lifecycle.ts (#359/#455): a refused ledger re-application during tenant deletion
   'TombstoneReapplyError',
   // lib/evals/judge-validation-run.ts (#396): the real-model judge validation run stopped (cap, failure, refusal limit)
