@@ -1,0 +1,66 @@
+// Contact depth (product call 2026-12-14): a small local business's own published inbox (info@, hello@ ...) read on its own website
+// is its contact when no named person's own address is published. It is said as a company inbox, never as the person's address.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { COMPANY_INBOX_LABEL, discoverApprove, discoverContact, discoverState, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
+import { companyRouteRow } from '../lib/connectors/sitecrawl.ts'
+import { leadCardSummary } from '../lib/scan/lead-card.ts'
+
+const site = 'https://capemetal.example/contact'
+const said = 'Runs a busy kitchen supply shop in Cape Town for local restaurants.'
+const lead = (rows: Record<string, string>[], extra: Record<string, unknown> = {}) => ({ source_kind: 'discover', name: null, company_domain: 'capemetal.example',
+  company: 'Cape Metal', source_url: 'https://capemetal.example/about', fit: 4, intent: 3, signal: said, why: said, confidence: 'high',
+  event_date: new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10), date_status: 'verified', review_reason: null,
+  enrichments: rows.map(r => ({ connector: 'discover', ...r })), ...extra })
+const inbox = (value = 'info@capemetal.example', source_url = site) => ({ kind: 'email', value, source_url, label: COMPANY_INBOX_LABEL })
+const person = { kind: 'person', value: 'Sean Williams, Owner', source_url: 'https://capemetal.example/about' }
+
+test('the company inbox is the email when no named person\'s own address is published, and says so', () => {
+  const c = discoverContact(lead([person, inbox()]) as never)
+  assert.equal(c?.email?.address, 'info@capemetal.example')
+  assert.equal(c?.companyInbox, true)
+  assert.equal(c?.person?.name, 'Sean Williams', 'the named person stays on the card')
+  const none = discoverContact(lead([inbox()]) as never)
+  assert.equal(none?.email?.address, 'info@capemetal.example', 'no person named: the business is still reachable')
+  assert.equal(none?.person, null, 'nobody is made up')
+})
+
+test('the named person\'s own address always wins over the company inbox', () => {
+  const c = discoverContact(lead([person, inbox(), { kind: 'email', value: 'sean@capemetal.example', source_url: site, label: PAGE_PROVEN_EMAIL_LABEL }]) as never)
+  assert.equal(c?.email?.address, 'sean@capemetal.example')
+  assert.equal(c?.companyInbox, undefined)
+})
+
+test('an inbox neither at the company\'s own domain nor printed on its own site is not used', () => {
+  assert.equal(discoverContact(lead([inbox('info@otherbiz.example', 'https://directory.example/cape-metal')]) as never)?.email ?? null, null)
+  assert.equal(discoverContact(lead([inbox('capemetal@gmail.com', 'https://directory.example/cape-metal')]) as never)?.email ?? null, null)
+})
+
+test('a shared inbox stored any other way is still not a contact (#1250 unchanged)', () => {
+  const c = discoverContact(lead([person, { kind: 'email', value: 'info@capemetal.example', source_url: site, label: PAGE_PROVEN_EMAIL_LABEL }]) as never)
+  assert.equal(c?.email ?? null, null)
+  assert.equal(c?.sharedInbox, true)
+})
+
+test('a dated lead with a company inbox can be approved and is ready by email', () => {
+  const l = lead([person, inbox()])
+  assert.deepEqual(discoverApprove(l as never), { ok: true })
+  assert.equal(discoverState(l as never), 'ready_email')
+  // Ready still needs a dated reason (#2198): the inbox does not make an undated lead ready
+  assert.notEqual(discoverState(lead([person, inbox()], { event_date: null, date_status: null }) as never), 'ready_email')
+})
+
+test('the card says the address is the company inbox', () => {
+  const s = leadCardSummary(lead([inbox()]) as never)
+  assert.equal(s.contactNoPerson, 'info@capemetal.example (company inbox)')
+})
+
+test('the crawl\'s company route is the site\'s own contact inbox, never press, support or careers', () => {
+  const at = 1_800_000_000, today = '2026-12-14'
+  const row = (value: string, url = site) => companyRouteRow([{ kind: 'email', value, url }], 'capemetal.example', at, today)
+  assert.equal(row('info@capemetal.example')?.value, 'info@capemetal.example')
+  assert.equal(row('sales@capemetal.example')?.kind, 'company_route')
+  for (const desk of ['press@capemetal.example', 'support@capemetal.example', 'careers@capemetal.example', 'billing@capemetal.example']) assert.equal(row(desk), null, desk)
+  assert.equal(row('info@othersite.example'), null, 'another site\'s address')
+  assert.equal(row('info@capemetal.example', 'https://directory.example/cape-metal'), null, 'printed on another site')
+})

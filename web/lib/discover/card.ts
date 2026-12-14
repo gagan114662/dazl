@@ -67,12 +67,18 @@ export function discoverSources(l: { source_url?: string | null; name?: string |
 // The person and the published email a discovery lead carries, with the pages they came from. These are the rows the run stored
 // (connector 'discover'); nothing is matched, ranked or inferred here. The person was chosen by the run for this seller's offer.
 // email: the person's or company's own published address. A shared inbox (info@, sales@ ...) is never one (#1250); sharedInbox says one was published.
-export interface DiscoverContact { person: { name: string; title: string | null; linkedin: string | null; source: string | null } | null; email: { address: string; source: string } | null; sharedInbox: boolean; otherAddress: boolean }
+// companyInbox: the email is the company's own published inbox (info@, hello@ ...), used only when no named person's own address is
+// published (product call 2026-12-14, contact depth). The card says so; it is never shown as the person's own address.
+export interface DiscoverContact { person: { name: string; title: string | null; linkedin: string | null; source: string | null } | null; email: { address: string; source: string } | null; sharedInbox: boolean; otherAddress: boolean; companyInbox?: boolean }
 export const PAGE_PROVEN_EMAIL_LABEL = 'email verified on source page'
 // Owner decision 2026-12-12: an address that does not spell the person's name is still theirs when the page prints it right
 // beside their name (MoroM@ beside "Kathleen Moro, Principal"). It is stored under its own label, so the card can tell it from an
 // address that carries the name, and it is never a shared inbox.
 export const PAGE_BESIDE_NAME_EMAIL_LABEL = 'email printed beside their name on source page'
+// Product call (Quest for the owner, 2026-12-14, contact depth): for a small local business the inbox it publishes on its own website
+// (info@, hello@, contact@ ...) is a valid way to reach it when no named person's own address is published. Stored under this label
+// only from the company's own site read (lib/scan/runner.ts copies the crawl's company route), never guessed, never press or support.
+export const COMPANY_INBOX_LABEL = 'company inbox printed on its own website'
 const doctorBound = (local: string, name: string, title?: string | null) => (/^dr\.?\s/i.test(name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(title ?? '')) && nameBound(local.replace(/^dr[._-]?/, ''), name)
 /** The label a verified discovery email is stored under: name-carrying, or printed beside the name. */
 export function discoverEmailLabel(email: string, person: string | null | undefined, title?: string | null): string {
@@ -94,12 +100,13 @@ function hasValidDiscoveryEmailSource(row: Row): boolean {
 }
 
 export function isPageProvenEmail(row: Row): boolean {
-  return (row.label === PAGE_PROVEN_EMAIL_LABEL || row.label === PAGE_BESIDE_NAME_EMAIL_LABEL) && hasValidDiscoveryEmailSource(row)
+  return (row.label === PAGE_PROVEN_EMAIL_LABEL || row.label === PAGE_BESIDE_NAME_EMAIL_LABEL || row.label === COMPANY_INBOX_LABEL) && hasValidDiscoveryEmailSource(row)
 }
 
 export function discoverContact(l: { source_kind?: string | null; name?: string | null; company_domain?: string | null; enrichments?: Row[] }): DiscoverContact | null {
   if (!isDiscoverLead(l)) return null
   const rows = (l.enrichments ?? []).filter(r => r.connector === 'discover')
+  const inboxes = rows.filter(r => r.label === COMPANY_INBOX_LABEL && hasValidDiscoveryEmailSource(r) && emailOnCompanySite(r.value!, r.source_url, l.company_domain))
   const mails = rows.filter(r => (r.label === PAGE_PROVEN_EMAIL_LABEL || r.label === PAGE_BESIDE_NAME_EMAIL_LABEL || r.label === 'published on a public page') && hasValidDiscoveryEmailSource(r))
   const p = rows.find(r => r.kind === 'person' && r.value)
   const li = rows.find(r => r.kind === 'linkedin' && r.value)
@@ -123,7 +130,11 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
   const named = mails.filter(own)
   const e = named.find(row => emailOnCompanySite(row.value!, row.source_url, l.company_domain))
     ?? named[0]
-  return { person, email: e ? { address: e.value!.trim().toLowerCase(), source: e.source_url! } : null, sharedInbox: mails.some(r => isGenericInbox(r.value)), otherAddress: mails.some(r => !isGenericInbox(r.value) && !own(r)) }
+  const sharedInbox = mails.some(r => isGenericInbox(r.value)), otherAddress = mails.some(r => !isGenericInbox(r.value) && !own(r))
+  if (e) return { person, email: { address: e.value!.trim().toLowerCase(), source: e.source_url! }, sharedInbox, otherAddress }
+  const inbox = inboxes[0]
+  if (inbox) return { person, email: { address: inbox.value!.trim().toLowerCase(), source: inbox.source_url! }, sharedInbox: true, otherAddress, companyInbox: true }
+  return { person, email: null, sharedInbox, otherAddress }
 }
 /** A public request post (a person asking for the service): how the run says to answer it, and the post to answer on. */
 export function discoverRequestReply(lead:{source_kind?:string|null;source_url?:string|null;event_date?:string|null;quarantined_at?:number|null;enrichments?:Row[]|null}):{text:string;post:string|null;posted:string}|null{
