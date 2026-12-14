@@ -197,7 +197,7 @@ class CodexTestRoute(unittest.TestCase):
         def run(command, **kw):
             seen['command'], seen['kw'] = command, kw
             if '--output-schema' in command:
-                with open(command[command.index('--output-schema') + 1]) as f:
+                with open(os.path.join(kw['cwd'], command[command.index('--output-schema') + 1])) as f:
                     seen['schema'] = json.load(f)
                 seen['mode'] = os.stat(kw['cwd']).st_mode & 0o777
             return SimpleNamespace(returncode=code, stdout=stdout, stderr=stderr)
