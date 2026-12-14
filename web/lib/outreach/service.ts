@@ -594,7 +594,7 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
   return id
 }
 
-interface Msg { id: string; tenant_id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; approved_hash: string | null; attempts: number; claimed_at: number | null; sent_at: number | null; error: string | null; created_at: number; test: number }
+interface Msg { id: string; tenant_id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; approved_hash: string | null; attempts: number; claimed_at: number | null; sent_at: number | null; error: string | null; created_at: number; test: number; words_rev: number; sent_manually_at: number | null }
 const getMsg = (db: Database.Database, tenantId: string, id: string) =>
   db.prepare('SELECT * FROM outreach_messages WHERE id = ? AND tenant_id = ?').get(id, tenantId) as Msg | undefined
 
@@ -639,14 +639,17 @@ export function skip(db: Database.Database, tenantId: string, id: string): void 
 const mailboxReady = (m: SendingMailbox | null): boolean => m?.kind === 'smtp' || m?.status === 'active'
 
 // Every check approve makes before its write transaction, in the same order. Throws OutreachError on the first refusal.
-function approveChecks(db: Database.Database, tenantId: string, id: string, sequenceSet: boolean, skipAccount = false) {
+// copyOut (Refs #2198): the person will send this email themselves from their own email app, so approval does not need a
+// connected mailbox. Every other check, the sender details included (the footer and unsubscribe line go into the copied
+// email), still runs.
+function approveChecks(db: Database.Database, tenantId: string, id: string, sequenceSet: boolean, skipAccount = false, copyOut = false) {
   if (!sequenceSet && tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status NOT IN ('stopped','done')").get(tenantId, id)) throw new OutreachError('approve_sequence_set')
   const m = getMsg(db, tenantId, id)
   if (!m) throw new OutreachError('not_found')
   if (m.status !== 'draft') throw new OutreachError('not_a_draft')
   if (leadCarryExcluded(db, tenantId, m.lead_id)) throw new OutreachError('lead_excluded')
   if (!skipAccount && !getSettings(db, tenantId)) throw new OutreachError('sender_identity_missing')
-  if (!skipAccount && !mailboxReady(sendingMailbox(db, tenantId))) throw new OutreachError('gmail_not_connected')
+  if (!skipAccount && !copyOut && !mailboxReady(sendingMailbox(db, tenantId))) throw new OutreachError('gmail_not_connected')
   if (isSuppressed(db, tenantId, m.to_email)) throw new OutreachError('suppressed')
   if (contactPurposeRestricted(db,tenantId,m.lead_id,m.to_email)) throw new OutreachError('not_sales_contact')
   if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
@@ -657,16 +660,16 @@ function approveChecks(db: Database.Database, tenantId: string, id: string, sequ
 // Read-only: why approve would refuse this message right now (its error code), or null. The same approveChecks plus the
 // identity hold approve re-reads under its write lock. skipAccount leaves out only the account-wide checks (sender details,
 // Gmail) so a view can tell "fix your setup" apart from a hold on the lead itself; approve never skips them.
-export function approveBlockReason(db: Database.Database, tenantId: string, id: string, o: { skipAccount?: boolean } = {}): string | null {
+export function approveBlockReason(db: Database.Database, tenantId: string, id: string, o: { skipAccount?: boolean; copyOut?: boolean } = {}): string | null {
   try {
-    const m = approveChecks(db, tenantId, id, false, !!o.skipAccount)
+    const m = approveChecks(db, tenantId, id, false, !!o.skipAccount, !!o.copyOut)
     if (!testFixtureSend(db, tenantId, m) && domainReviewHeld(db, tenantId, m.lead_id, m.to_email)) return domainHoldCode(db, tenantId, m.lead_id, m.to_email)
     return null
   } catch (e) { if (e instanceof OutreachError) return e.code; throw e }
 }
 
-export function approve(db: Database.Database, tenantId: string, id: string, sequenceSet = false): void {
-  const m = approveChecks(db, tenantId, id, sequenceSet)
+export function approve(db: Database.Database, tenantId: string, id: string, sequenceSet = false, o: { copyOut?: boolean } = {}): void {
+  const m = approveChecks(db, tenantId, id, sequenceSet, false, !!o.copyOut)
   db.transaction(() => {
     if (leadCarryExcluded(db, tenantId, m.lead_id)) throw new OutreachError('lead_excluded')
     if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
@@ -762,6 +765,70 @@ export function sendBlockReason(db: Database.Database, tenantId: string, id: str
   if (!o.skipAccount && !sendingMailbox(db, tenantId)) return 'gmail_not_connected'
   if (sentToday(db, tenantId, now, o.zone) + 1 > manualSendCap(db, tenantId, now)) return 'daily_cap'
   return null
+}
+
+// ---------- copy-out: the person sends an approved email themselves (Refs #2198) ----------
+// With no mailbox connected dazl cannot send, so an approved email can be copied out (or opened in the person's own email
+// app), sent by them, and then recorded with "I sent it". dazl sends nothing on this path. Every guard a Send runs before
+// it would hand the email over still decides whether the email may be copied out and whether it may be recorded: approval
+// and the exact approved words, suppression, contact purpose, the lead holds (grading, exclusions, the ready-needs-a-dated-
+// reason rule, evidence, website review), an unresolved send, pause, reply freshness for an address emailed before, a
+// conversion, the sender details (the footer goes into the copied email) and the day's limit. A message that starts a
+// sequence is not copied out: its later steps send from a mailbox on a timer.
+function copyOutChecks(db: Database.Database, tenantId: string, m: StoredMsg, now: number, zone?: string | null): string | null {
+  try { sendPreChecks(db, tenantId, m) } catch (e) { if (e instanceof OutreachError) return e.code; throw e }
+  if (isSuppressed(db, tenantId, m.to_email)) return 'suppressed'
+  if (m.approved_hash !== hash(m.to_email, m.subject, m.body)) return 'changed_since_approval'
+  if (tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status NOT IN ('stopped','done')").get(tenantId, m.id)) return 'copy_out_sequence'
+  if (!getSettings(db, tenantId)) return 'sender_identity_missing'
+  if (!testFixtureSend(db, tenantId, m) && conversionBlockedNow(db, m.to_email)) return 'converted'
+  if (sentToday(db, tenantId, now, zone) + 1 > manualSendCap(db, tenantId, now)) return 'daily_cap'
+  return null
+}
+
+// Read-only: why this message may not be copied out and recorded as sent by the person right now (its code), or null.
+export function copyOutBlockReason(db: Database.Database, tenantId: string, id: string, o: { now?: number; zone?: string | null } = {}): string | null {
+  const m = getMsg(db, tenantId, id)
+  if (!m) return 'not_found'
+  return copyOutChecks(db, tenantId, m, o.now ?? Math.floor(Date.now() / 1000), o.zone)
+}
+
+// The email exactly as a Send would put it in the body: the approved words, then the sender's name, mailing address and the
+// message's own unsubscribe link (the same link a Send adds, so an unsubscribe from it is honoured). words_rev names the
+// words copied, so "I sent it" records those words and no later edit. null when there is nothing to copy.
+export function copyOutEmail(db: Database.Database, tenantId: string, id: string, d: Deps = {}): { to: string; subject: string; body: string; words_rev: number } | null {
+  const m = getMsg(db, tenantId, id)
+  const s = getSettings(db, tenantId)
+  if (!m || !s) return null
+  const unsubUrl = `${baseUrl(d)}/api/unsubscribe?t=${unsubToken(m.id, d.master ?? getMasterKey())}`
+  return { to: m.to_email, subject: m.subject, body: composeBody(m.body, s, unsubUrl), words_rev: Number(m.words_rev) }
+}
+
+// "I sent it": records an approved email the person sent from their own email app. The message becomes 'sent' (so the
+// lead's state, the counts and the day's limit see the contact) with sent_manually_at set; gmail_id and smtp_message_id
+// stay empty, so reply sync never reads it and no automatic follow-up is built on it. Idempotent: a repeat, or a message
+// already sent, records nothing and answers already_sent. wordsRev must name the words that were copied: an edit since
+// (which also drops the approval) refuses with changed_since_approval. A draft that was never approved is refused
+// (not_approved). The checks and the write are one write transaction, so a withdrawal or an edit cannot land between them.
+export async function markSentManually(db: Database.Database, tenantId: string, id: string, o: { wordsRev: number; now?: number }): Promise<'recorded' | 'already_sent'> {
+  const pre = getMsg(db, tenantId, id)
+  if (!pre) throw new OutreachError('not_found')
+  if (pre.status === 'sent') return 'already_sent'
+  const now = o.now ?? Math.floor(Date.now() / 1000)
+  // #2054: the day's limit is counted in the account's own zone, read on the Db layer before the synchronous transaction
+  const zone = await readAccountZone(asDb(db), tenantId)
+  return db.transaction((): 'recorded' | 'already_sent' => {
+    const m = getMsg(db, tenantId, id)
+    if (!m) throw new OutreachError('not_found')
+    if (m.status === 'sent') return 'already_sent'
+    const why = copyOutChecks(db, tenantId, m, now, zone)
+    if (why) throw new OutreachError(why)
+    if (Number(m.words_rev) !== o.wordsRev) throw new OutreachError('changed_since_approval')
+    const r = db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, claimed_at = ?, sent_manually_at = ?, error = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved' AND approved_hash = ? AND words_rev = ?")
+      .run(now, now, now, id, tenantId, m.approved_hash, o.wordsRev)
+    if (r.changes !== 1) throw new OutreachError('not_approved')
+    return 'recorded'
+  }).immediate()
 }
 
 async function sendClaimed(db: Database.Database, tenantId: string, id: string, pre: StoredMsg, d: Deps): Promise<'sent' | 'uncertain'> {

@@ -87,6 +87,13 @@ async function build() {
   db.prepare("INSERT INTO leads(id,scan_job_id,company,name,contact,signal,source_url,evidence_excerpt,confidence,human_confirmed_at,score) VALUES(?,?,?,'Pat',NULL,'Hiring','https://x.invalid/jobs3',?,80,1,70)").run(lead3, job, 'Synthetic A3 Co', 'Synthetic A3 Co is hiring')
   const draft3 = hex()
   db.prepare("INSERT INTO outreach_messages(id,tenant_id,lead_id,to_email,subject,body,status) VALUES(?,?,?,?,?,?,'draft')").run(draft3, 'A', lead3, 'info@a3.invalid', 'FIXTURE approve', 'Fixture body text long enough for the guard, twenty chars plus.')
+  // Copy-out (Refs #2198): an approved email of A's for the "I sent it" actions.
+  const lead5 = hex()
+  db.prepare("INSERT INTO leads(id,scan_job_id,company,name,contact,signal,source_url,evidence_excerpt,confidence,human_confirmed_at,score) VALUES(?,?,?,'Pat',NULL,'Hiring','https://x.invalid/jobs5',?,80,1,70)").run(lead5, job, 'Synthetic A5 Co', 'Synthetic A5 Co is hiring')
+  const approved5 = hex()
+  db.prepare("INSERT INTO outreach_messages(id,tenant_id,lead_id,to_email,subject,body,status) VALUES(?,?,?,?,?,?,'draft')").run(approved5, 'A', lead5, 'info@a5.invalid', 'FIXTURE copy out', 'Fixture body text long enough for the guard, twenty chars plus.')
+  const { approve } = await import('../../lib/outreach/service.ts')
+  approve(db, 'A', approved5)
   const lead4 = hex()
   db.prepare("INSERT INTO leads(id,scan_job_id,company,name,contact,signal,source_url,evidence_excerpt,confidence,human_confirmed_at,score) VALUES(?,?,?,'Pat',NULL,'Hiring','https://x.invalid/jobs4',?,80,1,70)").run(lead4, job, 'Synthetic A4 Co', 'Synthetic A4 Co is hiring')
   db.prepare("INSERT INTO outreach_messages(id,tenant_id,lead_id,to_email,subject,body,status,sent_at) VALUES(?,?,?,?,?,?,'sent',?)").run(hex(), 'A', lead4, 'info@a4.invalid', 'FIXTURE first', 'Hi Pat, first mail body here.', now - 86400 * 50)
@@ -99,11 +106,11 @@ async function build() {
   const { createWatch } = await import('../../lib/watch.ts')
   const watch = (await createWatch(sqliteDb(db), 'A', 'synthetic weekly play', '{"summary":"s"}')).watch!.id
   const pending = createJob(db, 'A', { business_name: 'Synthetic pending', industry: 'test', location: 'test' })
-  return { db, job, lead, draft, draft3, mon, watch, pending }
+  return { db, job, lead, draft, draft3, approved5, mon, watch, pending }
 }
 
 test('tenant B cannot read or change tenant A rows through the real route handlers; A controls succeed', async () => {
-  const { db, job, lead, draft, draft3, mon, watch, pending } = await build()
+  const { db, job, lead, draft, draft3, approved5, mon, watch, pending } = await build()
   const reopenStatus = () => (db.prepare("SELECT status FROM reopen_messages WHERE tenant_id='A' AND thread_id='tA'").get() as { status: string }).status
   assert.equal(reopenStatus(), 'draft', 'fixture: A has a reopen draft')
   const before = snapshot(db)
@@ -113,6 +120,9 @@ test('tenant B cannot read or change tenant A rows through the real route handle
   await hit('PATCH /api/outreach/[id]', () => outreachPATCH(req(`/api/outreach/${draft}`, 'PATCH', { subject: 'HIJACK', body: 'HIJACK body text long enough to pass the guard here.' }), ctx({ id: draft })), 404, 'not_found')
   await hit('POST /api/outreach/[id] skip', () => outreachPOST(req(`/api/outreach/${draft}`, 'POST', { action: 'skip' }), ctx({ id: draft })), 404, 'not_found')
   await hit('POST /api/outreach/[id] approve', () => outreachPOST(req(`/api/outreach/${draft3}`, 'POST', { action: 'approve' }), ctx({ id: draft3 })), 404, 'not_found')
+  await hit('POST /api/outreach/[id] approve_copy', () => outreachPOST(req(`/api/outreach/${draft3}`, 'POST', { action: 'approve_copy' }), ctx({ id: draft3 })), 404, 'not_found')
+  await hit('POST /api/outreach/[id] sent_manually', () => outreachPOST(req(`/api/outreach/${approved5}`, 'POST', { action: 'sent_manually', words_rev: 0 }), ctx({ id: approved5 })), 404, 'not_found')
+  await hit('POST /api/outreach/[id] followup_sent_manually', () => outreachPOST(req(`/api/outreach/${approved5}`, 'POST', { action: 'followup_sent_manually' }), ctx({ id: approved5 })), 404, 'not_found')
   await hit('POST /api/outreach/reopen skip', () => reopenPOST(req('/api/outreach/reopen', 'POST', { action: 'skip', thread_id: 'tA' })), 404, 'not_found')
   await hit('POST /api/outreach/reopen edit', () => reopenPOST(req('/api/outreach/reopen', 'POST', { action: 'edit', thread_id: 'tA4', body: 'HIJACK body long enough to pass.' })), 404, 'not_found')
   await hit('DELETE /api/leads/[lead]/confirm', () => confirmDELETE(req(`/api/leads/${lead}/confirm`, 'DELETE'), ctx({ lead })), 404, undefined)
@@ -144,6 +154,11 @@ test('tenant B cannot read or change tenant A rows through the real route handle
   const ap = await outreachPOST(req(`/api/outreach/${draft3}`, 'POST', { action: 'approve' }), ctx({ id: draft3 }))
   assert.equal(ap.status, 200, JSON.stringify(await ap.json().catch(() => ({}))))
   assert.equal((db.prepare('SELECT status FROM outreach_messages WHERE id=?').get(draft3) as { status: string }).status, 'approved')
+  const ms = await outreachPOST(req(`/api/outreach/${approved5}`, 'POST', { action: 'sent_manually', words_rev: 0 }), ctx({ id: approved5 }))
+  assert.equal(ms.status, 200, JSON.stringify(await ms.clone().json().catch(() => ({}))))
+  assert.deepEqual(await ms.json(), { result: 'recorded' })
+  assert.equal((db.prepare('SELECT status FROM outreach_messages WHERE id=?').get(approved5) as { status: string }).status, 'sent')
+  assert.ok((db.prepare('SELECT sent_manually_at FROM outreach_messages WHERE id=?').get(approved5) as { sent_manually_at: number | null }).sent_manually_at)
   const ed = await reopenPOST(req('/api/outreach/reopen', 'POST', { action: 'edit', thread_id: 'tA4', body: 'A edited reopen body, long enough to pass.' }))
   assert.equal(ed.status, 200, JSON.stringify(await ed.json().catch(() => ({}))))
   assert.equal((db.prepare("SELECT body FROM reopen_messages WHERE tenant_id='A' AND thread_id='tA4'").get() as { body: string }).body, 'A edited reopen body, long enough to pass.')

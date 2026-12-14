@@ -10,8 +10,12 @@ import { gmailReconnectNotice } from '@/lib/gmail/notice'
 import { forScan, isJobId } from '@/lib/outreach/scan-drafts'
 import { dailyCapMessage } from '@/lib/outreach/send-cap-copy'
 import Caveat from '@/app/app/caveat'
+import CopyOut from './copy-out'
+import { copyOutWords, followupHeldWords, type CopyOutView, type ManualFollowupView } from '@/lib/outreach/copy-out-text'
 
-interface Msg { lead_id: string; send_footer?: string | null; currentness_held?: boolean; provenance?: OutreachProvenance | null; id: string; to_email: string; subject: string; body: string; status: string; error: string | null; sent_at: number | null; test?: number; evidence_state?: 'machine' | 'human' | 'unverified' }
+// copy_out / manual_followup (Refs #2198): an approved email to send yourself while no mailbox is connected, and the one
+// follow-up after an email you sent yourself. words_rev names the words copied.
+interface Msg { words_rev?: number; sent_manually_at?: number | null; copy_out?: CopyOutView; manual_followup?: ManualFollowupView; lead_id: string; send_footer?: string | null; currentness_held?: boolean; provenance?: OutreachProvenance | null; id: string; to_email: string; subject: string; body: string; status: string; error: string | null; sent_at: number | null; test?: number; evidence_state?: 'machine' | 'human' | 'unverified' }
 
 // #1805: said when the day's cap is reached — the shared builder, with the reset time the route
 // returns, in the reader's own timezone.
@@ -41,7 +45,10 @@ const ERR: Record<string, string> = {
   gmail_unavailable: 'Gmail could not be reached just now. Nothing was sent. Try again in a minute.',
   connection_replaced: 'Your mailbox connection changed while sending. Nothing was sent. Check Settings, then try again.',
   already_uncertain: 'We could not confirm whether this was sent. Check your Sent folder, then choose below.',
+  copy_out_sequence: 'This email starts a 3-step sequence, which sends its later steps from a connected mailbox. Connect your mailbox to send it.',
 }
+// A date in the reader's own words and timezone, for the follow-up after an email they sent themselves.
+const day = (at: number) => new Date(at * 1000).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
 
 // A Gmail connection that needs reconnecting matters only while Gmail is what would send: with the tenant's own
 // mailbox connected (Refs #2122) approved emails go out from it, so the reconnect banner would be wrong there.
@@ -112,6 +119,18 @@ export default function OutreachClient() {
     void load()
   }
 
+  // Copy-out (Refs #2198): "I sent it" on an email (or its follow-up) the person sent from their own email app.
+  async function recordSent(id: string, action: 'sent_manually' | 'followup_sent_manually', wordsRev?: number) {
+    setNote('')
+    try {
+      const r = await fetch(`/api/outreach/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, words_rev: wordsRev }) })
+      const j = await r.json().catch(() => ({})) as { error?: string; result?: string }
+      if (!r.ok) setNote(`Nothing was recorded. ${copyOutWords(j.error ?? '')}`)
+      else setNote(j.result === 'already_sent' ? 'This email was already recorded as sent.' : 'Recorded as sent by you. dazl counts this contact; it will not send anything to them on its own.')
+    } catch { setNote('Could not reach dazl, so nothing was recorded. Try again.') }
+    await load()
+  }
+
   async function act(id: string, action: string) {
     setNote('')
     const r = await fetch(`/api/outreach/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }) })
@@ -164,9 +183,10 @@ export default function OutreachClient() {
       <div className="flex flex-col gap-3">
         {shown.map(m => {
           const e = edit[m.id]
+          const copy = m.status === 'approved' ? m.copy_out : undefined
           return (
             <div key={m.id} className="card p-4 text-sm">
-              <div className="flex justify-between text-[#555] text-xs mb-2"><span>To {m.to_email}{m.test ? <span className="ml-2 text-[10px] uppercase tracking-wide text-[#111] border border-[#999] px-1 py-0.5">test mode</span> : null}</span><span>{STATUS_WORDS[m.status] ?? m.status}</span></div>
+              <div className="flex justify-between text-[#555] text-xs mb-2"><span>To {m.to_email}{m.test ? <span className="ml-2 text-[10px] uppercase tracking-wide text-[#111] border border-[#999] px-1 py-0.5">test mode</span> : null}</span><span>{m.sent_manually_at ? 'sent by you' : STATUS_WORDS[m.status] ?? m.status}</span></div>
               {m.error && m.status !== 'sent' && <p className="text-xs text-[#555] mb-2">{ERR[m.error] ?? 'The last try did not go through.'}</p>}
               {m.currentness_held && ['draft','approved'].includes(m.status) && <p className="text-xs border-l-2 border-black pl-3 mb-2">Held: event timing and current need are unconfirmed. Original draft preserved, approval and sending blocked.</p>}
               {m.evidence_state === 'human' && ['draft','approved'].includes(m.status) && <p className="text-xs text-[#333] border-l-2 border-[#111] pl-3 mb-2">Lead confirmed by you - dazl did not verify the quote. Withdrawing your confirmation on the Leads page blocks approval and sending.</p>}
@@ -187,14 +207,23 @@ export default function OutreachClient() {
                   {(m.status === 'draft' || m.status === 'approved') && (m.send_footer ? <div className="mb-3"><pre className="whitespace-pre-wrap break-words text-[#666] font-sans text-xs" aria-label="Added automatically when sent">{m.send_footer}</pre><p className="text-[11px] text-[#999] mt-1">Added when sent, from your current Settings. Edit your name or address there before sending if it is wrong.</p></div> : <p className="text-xs text-[#666] mb-3">Sending needs your name and mailing address - add them in the form at the top of this page. They are appended automatically.</p>)}
                   <div className="flex gap-2 flex-wrap">
                     {(m.status === 'draft' || m.status === 'approved') && <button className={btn} onClick={() => setEdit({ ...edit, [m.id]: { subject: m.subject, body: m.body } })}>Edit</button>}
-                    {!m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'draft' && !sequenceMessages.includes(m.id) && <button className={btn} onClick={() => act(m.id, 'approve')}>Approve</button>}
+                    {!m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'draft' && !sequenceMessages.includes(m.id) && <button className={btn} onClick={() => act(m.id, sendingFrom ? 'approve' : 'approve_copy')}>Approve</button>}
                     {m.status === 'draft' && <button className={btn} title="Rewrite the draft text with AI" onClick={() => void polish(m.id)}>Rewrite with AI</button>}
                     {!m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'draft' && !sequenceMessages.includes(m.id) && !sequencesOff && <button className={btn} disabled={creating} onClick={()=>void createSequence(m.id)} title="Creates editable templates without an AI call or provider charge">Create 3-step sequence (templates)</button>}
-                    {!m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'approved' && <span className="inline-flex flex-wrap items-center gap-2"><button className="btn-primary text-xs px-3 py-1.5" onClick={() => act(m.id, 'send')}>Send now</button>{sendingFrom && <span className="text-xs text-[#666]">from {sendingFrom}</span>}</span>}
+                    {!m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'approved' && !copy && <span className="inline-flex flex-wrap items-center gap-2"><button className="btn-primary text-xs px-3 py-1.5" onClick={() => act(m.id, 'send')}>Send now</button>{sendingFrom && <span className="text-xs text-[#666]">from {sendingFrom}</span>}</span>}
                     {(m.status === 'draft' || m.status === 'approved') && <button className={btn} title="Send the exact final email, footer and unsubscribe link included, to your own connected mailbox" onClick={() => act(m.id, 'test')}>Send test to me</button>}
                     {(m.status === 'draft' || m.status === 'approved') && <button className={btn} onClick={() => act(m.id, 'skip')}>Skip</button>}
                     {m.status === 'uncertain' && <><button className={btn} onClick={() => act(m.id, 'mark_sent')}>It was sent</button><button className={btn} onClick={() => act(m.id, 'retry')}>It was not sent, allow retry</button></>}
                   </div>
+                  {copy && ('email' in copy
+                    ? <div className="mt-3"><CopyOut email={copy.email} title="No mailbox is connected" intro="dazl cannot send this email for you until you connect your mailbox. You can still send it yourself from your own email app." onSent={() => recordSent(m.id, 'sent_manually', copy.words_rev)} /></div>
+                    : <p className="text-xs border-l-2 border-black pl-3 mt-3" data-testid="copy-out-held">No mailbox is connected, and you cannot send this one yourself right now either. {copyOutWords(copy.held)}</p>)}
+                  {m.manual_followup && <div className="mt-3 text-sm" data-testid="manual-followup">
+                    {m.manual_followup.state === 'sent' && <p className="text-xs text-[#555]">Follow-up sent by you on {day(m.manual_followup.at)}. dazl sends nothing more to them on its own.</p>}
+                    {m.manual_followup.state === 'scheduled' && <p className="text-xs text-[#555]">Follow-up: ready to send yourself on {day(m.manual_followup.due_at)}, if they have not replied. dazl will not send it on its own.</p>}
+                    {m.manual_followup.state === 'held' && <p className="text-xs border-l-2 border-black pl-3">Follow-up on hold. {followupHeldWords(m.manual_followup.reason)}</p>}
+                    {m.manual_followup.state === 'ready' && <CopyOut email={m.manual_followup.email} title="Follow-up ready" intro="Send it only if they have not replied: dazl does not read replies to emails you sent yourself. It will not send this on its own." recommendConnect={false} onSent={() => recordSent(m.id, 'followup_sent_manually')} />}
+                  </div>}
                 </>
               )}
             </div>

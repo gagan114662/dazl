@@ -227,6 +227,7 @@ async function capReached(db: Db, tenantId: string, now: number): Promise<boolea
     + await count("SELECT count(*) AS n FROM followup_messages WHERE tenant_id = ? AND status IN ('sent','sending','uncertain') AND created_at >= ?")
     + await count("SELECT count(*) AS n FROM sequence_steps WHERE tenant_id = ? AND step > 1 AND status IN ('sent','sending','uncertain') AND COALESCE(claimed_at,sent_at,created_at) >= ?")
     + await count("SELECT count(*) AS n FROM reopen_messages WHERE tenant_id = ? AND status IN ('sent','approved') AND COALESCE(sent_at,created_at) >= ?")
+    + await count('SELECT count(*) AS n FROM outreach_messages WHERE tenant_id = ? AND followup_sent_manually_at >= ?') // copy-out follow-ups (Refs #2198)
   const cap = Number((await db.get<{ c: number }>('SELECT daily_cap AS c FROM autopilot_settings WHERE tenant_id = ?', [tenantId]))?.c ?? DEFAULT_DAILY)
   return n >= Math.min(ACCOUNT_SEND_CAP, cap)
 }

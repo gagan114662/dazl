@@ -132,6 +132,11 @@ export function migrateOutreach(db: Database.Database): void {
   addCol('outreach_messages', 'offer_hash', 'TEXT') // hash of the offer inputs the draft's words were created under
   addCol('outreach_settings', 'booking_url', 'TEXT')
   addCol('outreach_messages', 'smtp_message_id', 'TEXT') // #2122: the Message-ID of a send that went out over the tenant's own SMTP mailbox; NULL for Gmail sends (gmail_id) and unsent rows
+  // Copy-out (Refs #2198): with no mailbox connected the person sends an approved email from their own email app and says so.
+  // sent_manually_at: when they recorded that first email as sent (status 'sent'; gmail_id and smtp_message_id stay NULL, so
+  // reply sync never reads it). followup_sent_manually_at: when they recorded its one follow-up as sent the same way.
+  addCol('outreach_messages', 'sent_manually_at', 'INTEGER')
+  addCol('outreach_messages', 'followup_sent_manually_at', 'INTEGER')
   // Idempotent upgrades for usage tables created before these columns existed.
   // Column presence is checked against the live schema; a genuinely failing
   // ALTER throws here at startup instead of being hidden by a broad catch.

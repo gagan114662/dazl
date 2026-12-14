@@ -63,6 +63,7 @@ export const RAW_SQLITE_MODULES: Record<string, number> = {
   'lib/outreach/calibration.ts': 0,
   'lib/outreach/campaigns.ts': 0,
   'lib/outreach/contact-purpose-db.ts': 0,
+  'lib/outreach/copy-out.ts': 0,
   'lib/outreach/currentness.ts': 0,
   'lib/outreach/draft-llm.ts': 0,
   'lib/outreach/followups.ts': 1,
