@@ -23,7 +23,7 @@ the page classifier refused profile lines, and a benchmark on a founders-and-CEO
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| (new) | `feat/people-first-search` | People-first search, this file | Open; needs review and the ready-to-merge label |
+| #2217 | `feat/people-first-search` | People-first search, this file | Open; needs review and the ready-to-merge label |
 | #2214 | `feat/stream-first-lead` | Show the first leads while the search still runs | Labeled ready-to-merge; merge on all-green at head `f69c9259` |
 | #2215 | `fix/wide-area-search` | Searches over a wide area (a country or region) | Labeled ready-to-merge; merge on all-green at head `8c42a26e` |
 | #2216 | `ops/keep-two-releases` | Keep two releases on the box, prune the rest, keep the bridge check | Labeled ready-to-merge; merge on all-green at head `284fa8fe` |
