@@ -6,6 +6,7 @@ import { ProviderError, type DetailedCompletion, type Provider } from './provide
 import { SpendRefused } from './spend-guard.ts'
 import { configuredTimeoutMs } from './timeout-env.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd } from '../scan/spend-cap.ts'
+import { CODEX_TRANSPORT, onChatgptTest } from './chatgpt-test.ts'
 
 export const SUBSCRIPTION_MODEL = 'claude-sonnet-4-6'
 const LINK_MAX_TOKENS = 4096
@@ -30,16 +31,17 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
   if (Buffer.byteLength(prompt, 'utf8') > LINK_MAX_PROMPT_BYTES) throw new SpendRefused('model_input_too_large')
   if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > LINK_MAX_TOKENS) throw new SpendRefused('model_output_too_large')
   const hold = await reserveScanSpend('llm.anthropic', () => modelCostUsd(SUBSCRIPTION_MODEL, prompt, maxTokens))
+  const codex = onChatgptTest() // the operator's own test accounts: the link's Codex transport (lib/llm/chatgpt-test.ts)
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${link.token}` }
   const timeout = () => AbortSignal.timeout(configuredTimeoutMs(process.env.DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS, 120_000, 'DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS'))
   try {
     const health = await fetchImpl(new URL('/health', link.url), { headers, signal: AbortSignal.timeout(10_000) })
     const c = health.ok ? await health.json() as Record<string, unknown> : null
-    if (!c || c.subscription_auth !== true || c.completion_contract !== 'single-anthropic-v1' || c.model !== SUBSCRIPTION_MODEL || c.max_tokens !== LINK_MAX_TOKENS || c.tool_calls !== false || c.retries !== 0) throw new Error('unbounded')
+    if (!c || (codex ? c.codex_test !== true : c.subscription_auth !== true) || c.completion_contract !== 'single-anthropic-v1' || c.model !== SUBSCRIPTION_MODEL || c.max_tokens !== LINK_MAX_TOKENS || c.tool_calls !== false || c.retries !== 0) throw new Error('unbounded')
   } catch { await hold?.settle(0); throw new ProviderError('retry', 'subscription_link_unavailable', 'none') } // nothing was sent
   let res: Response
   try {
-    res = await fetchImpl(link.url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: SUBSCRIPTION_MODEL, max_tokens: maxTokens }), signal: timeout() })
+    res = await fetchImpl(link.url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: SUBSCRIPTION_MODEL, max_tokens: maxTokens, ...(codex ? { transport: CODEX_TRANSPORT } : {}) }), signal: timeout() })
   } catch { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_failed', 'uncertain') }
   if (!res.ok) {
     if (res.status >= 500) { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_failed', 'uncertain', res.status) }
@@ -57,7 +59,7 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
     ...(Object.keys(usage).length ? { usage } : {}),
     ...(typeof data.stop_reason === 'string' ? { stop: data.stop_reason } : {}),
   }
-  if (hold) await hold.settle(servedCostUsd(out.model, out.usage))
+  if (hold) await hold.settle(codex ? 0 : servedCostUsd(out.model, out.usage))
   return out
 }
 

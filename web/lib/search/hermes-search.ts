@@ -5,6 +5,7 @@ import type { DiscoverUsage } from '../discover/agent.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd, scanModelPrice } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
+import { CODEX_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
 import { searchLimits } from './search-limits.ts'
 import { evidenceExcerpt, verifyDiscoveredBuyers } from './hermes-verify.ts'
@@ -160,7 +161,10 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     const health = await fetch(new URL('/health', url), { headers, signal })
     if (!health.ok) throw new Error('gateway_unavailable')
     const contract = await health.json()
-    if(process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'&&contract.subscription_auth!==true)throw new Error('subscription_auth_required')
+    // The operator's own test accounts (lib/llm/chatgpt-test.ts) go through the link's Codex transport, on the operator's ChatGPT plan.
+    const codex = onChatgptTest()
+    if(codex){ if(contract.codex_test!==true)throw new Error('chatgpt_test_unavailable') }
+    else if(process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'&&contract.subscription_auth!==true)throw new Error('subscription_auth_required')
     if (contract.completion_contract !== 'single-anthropic-v1' || contract.model !== MODEL || contract.max_tokens !== MAX_TOKENS || contract.tool_calls !== false || contract.retries !== 0 || contract.structured_outputs !== true || contract.schema_max_bytes !== 4096 || contract.competitive_scope !== 'end-buyer-v1') throw new Error('gateway_unbounded')
     // Trial switch (off unless the operator names a model): research turns may run on another model the gateway offers and
     // dazl has a price for. Its answers are held to a shorter length, so a reply that runs away costs little and reads as
@@ -172,7 +176,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     dispatched = true
     let response:Response|null=null
     for(let attempt=0;attempt<2;attempt++){
-      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal })
+      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal })
       if(response.ok)break
       const gatewayError=await completionRefusal(response)
       if(gatewayError){
@@ -190,7 +194,8 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     const raw = data.usage
     const normalized = raw ? { input_tokens: raw.input_tokens ?? raw.prompt_tokens, output_tokens: raw.output_tokens ?? raw.completion_tokens, cache_creation_input_tokens: raw.cache_creation_input_tokens, cache_read_input_tokens: raw.cache_read_input_tokens } : undefined
     // Price the model actually served. Unknown billing holds the reservation and stops.
-    const cost = servedCostUsd(data.model, normalized)
+    // A Codex answer is on the operator's flat ChatGPT plan: it costs the search nothing.
+    const cost = codex ? 0 : servedCostUsd(data.model, normalized)
     await hold?.settle(cost)
     settled = true
     if (hold && cost === null) { uncertainRuns.add(usage); throw new Error('accounting_uncertain') }

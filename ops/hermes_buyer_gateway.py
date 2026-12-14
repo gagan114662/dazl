@@ -124,7 +124,126 @@ def native_subscription_auth():
         return False
 
 
-def create_app(token, complete=None):
+# The operator's own test route (Dec 2026, web/lib/llm/chatgpt-test.ts): a request marked transport=codex is answered by one
+# `codex exec` run, signed in with the operator's own ChatGPT plan, in a read-only sandbox in an empty folder. Off unless
+# DAZL_CODEX_TEST=1. dazl sends it only for the operator's own test accounts: a ChatGPT login is for its owner's own use, so
+# customers' searches never take it. DAZL_CODEX_COMMAND is the command that starts Codex, and it must run Codex as a user of
+# its own: `sudo -n -H -u dazl-codex codex`. Codex's read-only sandbox stops writes, not reads, and the pages a search reads
+# go into the prompt, so Codex must never run as the gateway's user, who can read the gateway's token and the Claude login.
+# Without such a command the route stays off. That user's own ~/.codex holds the operator's ChatGPT login.
+CODEX_PREAMBLE = 'Answer from the text below alone. Do not run commands, read files or use the network.\n\n'
+CODEX_LIMIT_WORDS = ('rate limit', 'usage limit', 'too many requests', '429')
+
+
+class CodexFailed(Exception):
+    def __init__(self, status_code):
+        super().__init__('codex_failed')
+        self.status_code = status_code
+
+
+CODEX_TIMEOUT_S = 100  # under the 120 s the app waits for one answer (web/lib/llm/subscription-provider.ts), so an answer always lands
+
+
+def codex_command(environ):
+    import shlex
+    return shlex.split(environ.get('DAZL_CODEX_COMMAND') or '')
+
+
+def user_uid(name):
+    """The uid sudo would run as for `-u <name>`: `#<uid>` is a uid, anything else a user name. None when there is no such user."""
+    import pwd
+    if name.startswith('#'):
+        return int(name[1:]) if name[1:].isdigit() else None
+    try:
+        return pwd.getpwnam(name).pw_uid
+    except KeyError:
+        return None
+
+
+def codex_runs_as(command, gateway_uid):
+    """The user `sudo -n [-H] -u <user> <codex...>` runs Codex as, or None when the command does not start that way, or the
+    user does not exist, or resolves to root or the gateway's own uid (by number, so `-u '#<uid>'` cannot slip past)."""
+    import os
+    if len(command) < 5 or os.path.basename(command[0]) != 'sudo':
+        return None
+    i, user, noninteractive = 1, None, False
+    while i < len(command) and command[i].startswith('-'):
+        if command[i] == '-n':
+            noninteractive = True
+        elif command[i] == '-H':
+            pass
+        elif command[i] == '-u' and i + 1 < len(command):
+            i += 1
+            user = command[i]
+        else:
+            return None
+        i += 1
+    if not noninteractive or not user or i >= len(command):
+        return None
+    uid = user_uid(user)
+    if uid is None or uid == 0 or uid == gateway_uid:
+        return None
+    return user
+
+
+def codex_available(environ):
+    import os, shutil
+    if environ.get('DAZL_CODEX_TEST') != '1':
+        return False
+    command = codex_command(environ)
+    return codex_runs_as(command, os.geteuid()) is not None and shutil.which(command[0]) is not None
+
+
+def codex_complete(payload, *, run=None, environ=None):
+    import json, os, subprocess, tempfile
+    environ = os.environ if environ is None else environ
+    run = run or subprocess.run
+    if codex_runs_as(codex_command(environ), os.geteuid()) is None:
+        raise CodexFailed(502)  # never run Codex as the gateway's own user (see above)
+    if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind', 'cache_prefix_chars'}:
+        raise ValueError('unsupported_request')
+    prompt, tokens = payload.get('prompt'), payload.get('max_tokens', MAX_TOKENS)
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode('utf-8')) > 32000:
+        raise ValueError('invalid_prompt')
+    if type(tokens) is not int or not 1 <= tokens <= MAX_TOKENS or payload.get('model', MODEL) not in MODELS:
+        raise ValueError('invalid_completion_limit')
+    kind = payload.get('response_kind')
+    if kind is not None and (not isinstance(kind, str) or kind not in SCHEMAS):
+        raise ValueError('unsupported_response_kind')
+    with tempfile.TemporaryDirectory(prefix='dazl-codex-') as work:
+        os.chmod(work, 0o755)  # Codex may run as another user (DAZL_CODEX_COMMAND): it reads the schema here and writes nothing
+        command = codex_command(environ) + ['exec', '--skip-git-repo-check', '--sandbox', 'read-only']
+        if kind is not None:
+            schema = os.path.join(work, 'schema.json')
+            with open(schema, 'w') as f:
+                json.dump(SCHEMAS[kind], f)
+            os.chmod(schema, 0o644)
+            command += ['--output-schema', schema]
+        if environ.get('DAZL_CODEX_MODEL'):
+            command += ['--model', environ['DAZL_CODEX_MODEL']]
+        command += ['--', CODEX_PREAMBLE + prompt]
+        # Only PATH reaches it: never the gateway's token, its HOME or the Claude login (sudo -H gives Codex its own HOME).
+        limit = min(int(environ.get('DAZL_CODEX_TIMEOUT_S') or CODEX_TIMEOUT_S), CODEX_TIMEOUT_S)
+        try:
+            done = run(command, cwd=work, env={'PATH': environ.get('PATH', '/usr/bin:/bin')}, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=limit)
+        except subprocess.TimeoutExpired:
+            raise CodexFailed(502)
+    if done.returncode != 0:
+        said = (done.stderr or '')[-4000:].lower()
+        raise CodexFailed(429 if any(word in said for word in CODEX_LIMIT_WORDS) else 502)
+    text = (done.stdout or '').strip()
+    if kind is not None:
+        try:
+            if not isinstance(json.loads(text), dict):
+                raise ValueError
+        except ValueError:
+            raise CodexFailed(502)
+    # No token counts: the answer is on the operator's flat ChatGPT plan, and dazl books it at no cost.
+    return {'response': text, 'model': 'chatgpt-codex', 'usage': {'input_tokens': 0, 'output_tokens': 0}, 'stop_reason': 'end_turn'}
+
+
+def create_app(token, complete=None, codex=None, codex_ready=None):
     import asyncio
     import hmac
     from aiohttp import web
@@ -132,6 +251,9 @@ def create_app(token, complete=None):
         raise ValueError('gateway_auth_missing')
     subscription_auth = bool(complete is None and native_subscription_auth())
     complete = complete or native_complete
+    import os
+    codex_test = codex_available(os.environ) if codex_ready is None else bool(codex_ready)
+    codex = codex or codex_complete
     # Eight completions may run at once. They run on a pool of their own of the same size: the loop's default pool
     # holds only cpu_count + 4 threads and is shared with everything else that uses asyncio.to_thread, so on a small
     # machine it would quietly hold the gateway below eight.
@@ -146,15 +268,21 @@ def create_app(token, complete=None):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS)})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test})
     async def analyze(request):
         try:
             payload = await request.json()
         except Exception:
             return web.json_response({'error': 'invalid_request'}, status=400)
+        call = complete
+        if isinstance(payload, dict) and 'transport' in payload:
+            payload = dict(payload)
+            if payload.pop('transport') != 'codex' or not codex_test:
+                return web.json_response({'error': 'invalid_completion'}, status=400)
+            call = codex
         async with semaphore:
             try:
-                result = await asyncio.get_running_loop().run_in_executor(pool, contextvars.copy_context().run, complete, payload)
+                result = await asyncio.get_running_loop().run_in_executor(pool, contextvars.copy_context().run, call, payload)
                 return web.json_response(result)
             except ValueError:
                 return web.json_response({'error': 'invalid_completion'}, status=400)

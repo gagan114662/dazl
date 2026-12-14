@@ -3,6 +3,7 @@ import { skipKinds } from '../search/skip-kinds.ts'
 import type { LiveProgress } from './live-progress.ts'
 import { tableExists } from '../outreach/send-budget.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
+import { onChatgptTest, withChatgptTest } from '../llm/chatgpt-test.ts'
 import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
 import { saveSearchBuyers } from './typed-offer.ts'
 import { searchCapByUser } from './search-cap.ts'
@@ -1451,9 +1452,10 @@ async function runJobUntraced(db: Database.Database, job: Job, deps: RunDeps): P
   const pooledByRunner = ownerLimits(job.user_id) !== null
   // Whose key this scan's model calls use, for the deep health check (lib/ops/model-credential.ts): a free scan runs on the operator's
   // key (the app's own: a refusal turns the check red), every other scan on its owner's saved key (counted, not red).
-  return withModelKeyOwner({ owner: job.funded_by === 'trial' ? 'trial' : 'customer', db: credentialStore(db) }, () => {
+  // The operator's own test accounts make their model calls on the operator's ChatGPT plan (lib/llm/chatgpt-test.ts); every other scan is unchanged.
+  return withChatgptTest(job.user_id, () => withModelKeyOwner({ owner: job.funded_by === 'trial' ? 'trial' : 'customer', db: credentialStore(db) }, () => {
     return runWithScanSpend({ db, jobId: job.id, tenantId: job.user_id, attempt: job.attempts, cap: scanCapConfig(), requestMaxUsd, claudeOnly, nativeSearch: deps.discover !== false && discoverLaneEnabled(job, 'anthropic', deps.discover ? {} : process.env, job.funded_by === 'trial' ? trialCaps()?.reserveUsd ?? null : null), accountLimits: hermesSearchEnabled() ? (ownerLimits(job.user_id) ?? accountLimits(job.user_id)) : pooledByRunner ? null : accountLimits(job.user_id) }, () => runJobCapped(db, job, deps))
-  })
+  }))
 }
 
 // The Claude discovery lane (launch brief, Steps 2 and 3; lib/discover). One Claude loop with its own web search and page reads finds
@@ -1693,7 +1695,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // guard (a free trial, its own max_usd, an account the operator named, a company-first request) an uncertain cost closes the
   // attempt and discards its leads, and the engine never returns those leads to that account again. Such a scan is not sent to the
   // engine at all: the built-in finder answers it exactly as it does with the engine switched off.
-  const engineAllowed = !!engineCfg && spendGuards.length === 0 && trialReserveUsd === null
+  // The operator's ChatGPT test route (lib/llm/chatgpt-test.ts) answers only through the link, never through the engine.
+  const engineAllowed = !!engineCfg && spendGuards.length === 0 && trialReserveUsd === null && !onChatgptTest()
   const timeLimit = jobDeadlines.get(job), clockNow = timeLimit?.now ?? Date.now
   let engineDeadlineAt = 0, viaEngine = false
   // The clock is read only here, so a scan the engine does not answer reads it exactly as often as before.
