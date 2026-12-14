@@ -4,6 +4,7 @@
 // (OpenAI's Terms of Use), so '*' or a long list turns the route off for everyone, and no other account ever takes it.
 // Customers' searches need access made for apps (an API key) before launch.
 import { AsyncLocalStorage } from 'node:async_hooks'
+import type { Db } from '../db/client.ts'
 
 export const CODEX_TRANSPORT = 'codex'
 // The model name the link reports for a Codex answer (ops/hermes_buyer_gateway.py codex_complete). It is free only inside
@@ -21,15 +22,18 @@ export function chatgptTestUser(userId: string | null | undefined, env: Record<s
 
 // A listed id is a workspace: the route is the operator's own, so it holds only while that workspace has no member but its
 // owner. Anyone invited in turns it off for the whole workspace (a ChatGPT login is for its owner alone). A failed count is off.
-type Members = { prepare: (sql: string) => { get: (tenantId: string) => unknown } }
-export function soleMember(db: Members, tenantId: string): boolean {
-  try { return Number((db.prepare('SELECT COUNT(*) AS n FROM memberships WHERE tenant_id = ?').get(tenantId) as { n?: unknown } | undefined)?.n) <= 1 } catch { return false }
+export async function soleMember(db: Db, tenantId: string): Promise<boolean> {
+  try { return Number((await db.get<{ n: unknown }>('SELECT COUNT(*) AS n FROM memberships WHERE tenant_id = ?', [tenantId]))?.n) <= 1 } catch { return false }
 }
 
-// Runs fn with the route on when userId is a test account (and, given the database, its workspace has one person); for every
-// other account fn runs exactly as before.
-export function withChatgptTest<T>(userId: string | null | undefined, fn: () => T, db?: Members): T {
-  return chatgptTestUser(userId) && (!db || soleMember(db, userId!)) ? route.run(true, fn) : fn()
+// Runs fn with the route on when userId is a test account; for every other account fn runs exactly as before.
+export function withChatgptTest<T>(userId: string | null | undefined, fn: () => T): T {
+  return chatgptTestUser(userId) ? route.run(true, fn) : fn()
+}
+
+// The form the scan and the website read use: the route also needs the workspace to have one person.
+export async function withChatgptTestIn<T>(db: Db, userId: string | null | undefined, fn: () => Promise<T>): Promise<T> {
+  return chatgptTestUser(userId) && await soleMember(db, userId!) ? route.run(true, fn) : fn()
 }
 
 export const onChatgptTest = (): boolean => route.getStore() === true

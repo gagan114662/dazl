@@ -36,18 +36,20 @@ test('the route holds only inside the named account\'s run', async () => {
 test('a test workspace with anyone else in it is off the route', async () => {
   const Database = (await import('better-sqlite3')).default
   const { migrateAllSqlite } = await import('../lib/db/sqlite-migrations.ts')
-  const { soleMember } = await import('../lib/llm/chatgpt-test.ts')
+  const { soleMember, withChatgptTestIn } = await import('../lib/llm/chatgpt-test.ts')
+  const { sqliteDb } = await import('../lib/db/client.ts')
   const raw = new Database(':memory:'); migrateAllSqlite(raw)
+  const db = sqliteDb(raw)
   const old = process.env.DAZL_CHATGPT_TEST_USERS
   process.env.DAZL_CHATGPT_TEST_USERS = 'owner-1'
   try {
     for (const id of ['owner-1', 'member-2']) raw.prepare("INSERT INTO users (id, email, password_hash, salt, created_at) VALUES (?, ?, 'x', 'y', 1)").run(id, id + '@fixture.test')
-    assert.equal(soleMember(raw, 'owner-1'), true, 'no membership row yet: one person')
+    assert.equal(await soleMember(db, 'owner-1'), true, 'no membership row yet: one person')
     raw.prepare("INSERT INTO memberships (tenant_id, member_id, role, created_at) VALUES ('owner-1', 'owner-1', 'owner', 1)").run()
-    assert.equal(withChatgptTest('owner-1', () => onChatgptTest(), raw), true, 'the owner alone: on')
+    assert.equal(await withChatgptTestIn(db, 'owner-1', async () => onChatgptTest()), true, 'the owner alone: on')
     raw.prepare("INSERT INTO memberships (tenant_id, member_id, role, created_at) VALUES ('owner-1', 'member-2', 'viewer', 2)").run()
-    assert.equal(withChatgptTest('owner-1', () => onChatgptTest(), raw), false, 'someone invited in: off for the whole workspace')
-    assert.equal(soleMember({ prepare: () => { throw new Error('no table') } }, 'owner-1'), false, 'a failed count is off')
+    assert.equal(await withChatgptTestIn(db, 'owner-1', async () => onChatgptTest()), false, 'someone invited in: off for the whole workspace')
+    assert.equal(await soleMember({ ...db, get: async () => { throw new Error('no table') } }, 'owner-1'), false, 'a failed count is off')
   } finally { if (old === undefined) delete process.env.DAZL_CHATGPT_TEST_USERS; else process.env.DAZL_CHATGPT_TEST_USERS = old }
 })
 

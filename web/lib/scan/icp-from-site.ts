@@ -5,7 +5,8 @@ import { inAccount, ownerGuarded, spendAccountingFailed, spendRefused } from '..
 import { readKey } from '../llm/key-store.ts'
 import { providers, ProviderError, type Provider } from '../llm/provider.ts'
 import { subscriptionLink, subscriptionProvider } from '../llm/subscription-provider.ts'
-import { withChatgptTest } from '../llm/chatgpt-test.ts'
+import { withChatgptTestIn } from '../llm/chatgpt-test.ts'
+import { sqliteDb } from '../db/client.ts'
 import { fetchPublicHtml, type Lookup, type PublicFetchError } from '../net/public-fetch.ts'
 import { normalizeIcp, type Icp, type IcpResearch } from './icp.ts'
 import { buildResearch, fromStored, jsonOnly, researchLinks, toStored, type FetchedPage } from './seller-research.ts'
@@ -179,7 +180,7 @@ export interface IcpFromSiteDeps { fetchImpl?: typeof fetch; lookup?: Lookup; ma
 // is the customer's; the free read below runs on the operator's key and says so before its call ('platform': a refusal there turns
 // deep health red). Set here, not inherited from whatever started the read.
 export function icpFromWebsite(db: Database.Database, tenantId: string, rawUrl: string, deps: IcpFromSiteDeps = {}): Promise<{ icp: Icp; source: string; sells: string; funded?: 'own' | 'trial'; truncated?: true } | FreeSiteRead | { error: IcpFromSiteError; reason?: DraftReason }> {
-  return withChatgptTest(tenantId, () => withModelKeyOwner({ owner: 'customer', db: credentialStore(db) }, () => readWebsite(db, tenantId, rawUrl, deps)), db)
+  return withChatgptTestIn(sqliteDb(db), tenantId, () => withModelKeyOwner({ owner: 'customer', db: credentialStore(db) }, () => readWebsite(db, tenantId, rawUrl, deps)))
 }
 async function readWebsite(db: Database.Database, tenantId: string, rawUrl: string, deps: IcpFromSiteDeps): Promise<{ icp: Icp; source: string; sells: string; funded?: 'own' | 'trial'; truncated?: true } | FreeSiteRead | { error: IcpFromSiteError; reason?: DraftReason }> {
   // Fetch first (#409): reading the public page is free and needs no AI key. Only the model step below does. It
