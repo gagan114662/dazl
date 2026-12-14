@@ -90,6 +90,14 @@ hydration_check() {
 # --bridge-check=fatal|warn|off, anywhere on the command line, sets it for this run: sudo does not carry the environment, so this is how the
 # deploy workflow's bridge_check input (and an ops door that passes it on) reaches here. THE ESCAPE HATCH for when the bridge is down for a
 # reason that has nothing to do with the app, and the app must still be deployed: warn deploys and logs the failed check. Default: enforced.
+# The deploy key's forced command on the box hands everything after the script's path over as ONE argument, so the workflow's
+# "--bridge-check=warn <sha>" arrived as a single word and failed the value check (prod-deploy #116). Split exactly that shape and
+# nothing else: a single argument whose every word is a 40-hex sha or --bridge-check=fatal|warn|off. Anything else is left as it came.
+if [ $# -eq 1 ] && [[ $1 == *[[:space:]]* ]]; then
+  read -r -a WORDS <<<"$1"; ONE_ARG_OK=0; [ ${#WORDS[@]} -ge 2 ] && ONE_ARG_OK=1
+  for w in ${WORDS[@]+"${WORDS[@]}"}; do [[ $w =~ ^([0-9a-f]{40}|--bridge-check=(fatal|warn|off))$ ]] || ONE_ARG_OK=0; done
+  [ "$ONE_ARG_OK" = 1 ] && set -- "${WORDS[@]}"
+fi
 ARGS=(); for a in "$@"; do case "$a" in --bridge-check=*) PROD_BRIDGE_CHECK=${a#--bridge-check=} ;; *) ARGS+=("$a") ;; esac; done
 set -- ${ARGS[@]+"${ARGS[@]}"}
 [[ ${PROD_BRIDGE_CHECK-fatal} =~ ^(fatal|warn|off)$ ]] || { echo "PROD_BRIDGE_CHECK must be fatal, warn or off" >&2; exit 1; }

@@ -51,7 +51,9 @@ kept sending searches to the previous release, which the deploy leaves running a
   a flag, not a variable). The deploy then goes through and logs the failed bridge check instead of rolling back. The deploy
   workflow has it as the input `bridge_check` (`enforce` by default, or `warn`). The ops door (`/opt/dazl-ops/opsd.py`) is
   not a file in this repository and passes no such flag yet: until it does, a deploy through the door always enforces, and
-  `warn` is reached through the workflow or by hand. `PROD_BRIDGE_CHECK=warn|off` in the script's own environment does the
+  `warn` is reached through the workflow or by hand. The deploy key's forced command on the box passes everything after the
+  script's path as one argument (`"--bridge-check=warn <sha>"`); the script splits exactly that shape (every word a 40-hex sha
+  or `--bridge-check=fatal|warn|off`) and leaves any other single argument as it came. `PROD_BRIDGE_CHECK=warn|off` in the script's own environment does the
   same (`off` does not ask at all: a box with no home page). `PROD_BRIDGE_URL` is the bridge's address,
   `http://127.0.0.1:<port>` only (default port 3110).
 - **Exit status of `--rollback`:** 0 done; 1 refused or failed (dazl.ai is where it was); **3 the rollback succeeded and
