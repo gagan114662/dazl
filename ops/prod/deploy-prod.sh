@@ -71,6 +71,18 @@ log() { echo "$(date -Is) $*"; }
 die() { log "FAIL: $*"; exit 1; }
 as_user() { local u=$1; shift; if [ "$(id -un)" = "$u" ]; then "$@"; else sudo -u "$u" -- "$@"; fi; }
 as_app() { as_user "$APP_USER" "$@"; }
+CURRENT_LINK=${PROD_CURRENT_LINK:-$RELEASE_ROOT/dazl-current}
+# Points $CURRENT_LINK at release $1 (a directory under $RELEASE_ROOT), or removes the link when there is none. Never fatal: a switch
+# that worked is not undone for a convenience link.
+point_current() {
+  local d=${1:-}
+  if [ -n "$d" ] && [ -d "$d" ] && [ ! -L "$d" ] && [[ $d == "$RELEASE_ROOT"/dazl-*-prod ]]; then
+    ln -sfn -- "$d" "$CURRENT_LINK.next" && mv -Tf -- "$CURRENT_LINK.next" "$CURRENT_LINK" && log "$CURRENT_LINK -> $d" && return 0
+    log "WARNING: could not point $CURRENT_LINK at $d"; return 0
+  fi
+  [ -L "$CURRENT_LINK" ] && [ ! -e "$CURRENT_LINK" ] && rm -f -- "$CURRENT_LINK" && log "removed $CURRENT_LINK: it pointed at a deleted folder"
+  return 0
+}
 # #1116: the headless-browser hydration check (check-hydration.mjs), as the app user (its ~/.cache/ms-playwright has the browser). Fatal by
 # default; PROD_HYDRATION_CHECK=warn only logs a failure. Its proof-only HYDRATION_CHECK_BLOCK is never passed on.
 [[ ${PROD_HYDRATION_CHECK:-fatal} =~ ^(fatal|warn)$ ]] || { echo "PROD_HYDRATION_CHECK must be fatal or warn" >&2; exit 1; }
@@ -303,6 +315,7 @@ case "${1:-}" in
     set_boot "$PREV_PORT" "$cur"
     # GetFoolish/dazl-qa#49: the rollback stands whatever the bridge says (an emergency rollback is never undone or refused for it), but a
     # bridge that does not follow it is said, and ends this run non-zero.
+    point_current "$(sed -n 's/^DAZL_RELEASE=//p' "$PORTCONF/$PREV_PORT.conf" 2>/dev/null | head -1)"
     log "ROLLED BACK: dazl.ai now $PREV_SHA on :$PREV_PORT; $NEW_SHA still running on :$cur (rollback again to return)"
     bridge_check "$PREV_SHA" "$PREV_PORT" || { log "THE ROLLBACK SUCCEEDED AND STANDS (exit status 3): dazl.ai serves $PREV_SHA on :$PREV_PORT. What failed is the check after it: home-page searches do not reach that release (see the bridge check above; 'deploy-prod.sh --status' shows what the bridge reaches). Do not roll back again for this: look at dazl-next-compat"; exit 3; }
     exit 0 ;;
@@ -518,11 +531,16 @@ if [ "$PRUNE" = 1 ]; then
       [ -d "$d" ] && [ ! -L "$d" ] || continue
       case "$keep" in *" $d "*) continue ;; esac
       printf '%s\n' "$cwds" | grep -q -- "^$d" && continue
-      grep -qxF "DAZL_RELEASE=$d" "$PORTCONF"/*.conf 2>/dev/null && continue
+      # Only a port whose unit is still running holds its release: a stopped old slot's port file no longer keeps a release on disk.
+      held=0; for c in "$PORTCONF"/*.conf; do [ -f "$c" ] || continue; grep -qxF "DAZL_RELEASE=$d" "$c" || continue
+        unit_active "$(basename "$c" .conf)" && held=1; done
+      [ "$held" = 1 ] && { log "keeping $d: a running port uses it"; continue; }
       [ "$(stat -c %U -- "$d")" != root ] || continue
       log "removing unused release $d"; as_user "$(stat -c %U -- "$d")" rm -rf -- "$d" 2>/dev/null || log "could not remove all of $d"
     done
   fi
 fi
+# /home/ubuntu/dazl-current names the release dazl.ai serves (Quest, Dec 14: it pointed at a deleted folder). Kept true on every switch.
+point_current "$DIR"
 log "memory after: $(free -m | awk '/^Mem/{print "used "$3" MB, available "$7" MB"} /^Swap/{print "swap used "$3" MB"}' | tr '\n' ' ')"
 log "10/10 DONE: dazl.ai now $SHA on :$NEW (dazl-prod@$NEW, instance $NEW_INST). Switch at +$(( TSW - T0 ))s, total $(( $(date +%s) - T0 ))s. Previous ${OLD_SHA:-?} still running on :$LIVE: 'deploy-prod.sh --rollback' to switch back."
