@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 UNIT = HERE / 'dazl-prod@.service'
-SCRIPTS = ('deploy-prod.sh', 'pull-release.sh', 'run-release.sh', 'check-pages.py', 'check-hydration.mjs', 'check-bridge.py')
+SCRIPTS = ('deploy-prod.sh', 'pull-release.sh', 'run-release.sh', 'check-pages.py', 'check-hydration.mjs')
 
 
 def unit_settings():

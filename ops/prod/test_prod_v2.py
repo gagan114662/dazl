@@ -41,8 +41,10 @@ PINNED = {
     # pin is this PR's file; the box keeps 5c40e3c8 (or older) until the owner installs it (check-installed.sh says so until then).
     # Dec 2026: the deploy key's forced command passes '--bridge-check=warn <sha>' as one argument; deploy-prod.sh splits exactly that
     # shape. NOT YET INSTALLED: this pin is this PR's file; Quest installs it (check-installed.sh says so until then).
-    'deploy-prod.sh': 'bd1305a3072080c318047f4baab71ce5bcf544afa38ae0a1fece4ced06f7dde7',
-    'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
+    # Dec 2026: the home page's bridge (dazl-next-compat on :3110) is gone, so deploy-prod.sh no longer asks it and check-bridge.py is
+    # removed; old releases are pruned down to the live and rollback slots, and /home/ubuntu/dazl-current follows the live release.
+    # NOT YET INSTALLED: this pin is this PR's file; Quest installs it and removes check-bridge.py from the box (check-installed.sh says so).
+    'deploy-prod.sh': 'f744711adf653decf00d740c7f98c2f227e7ad0ec2032b2000929e39566532a6',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
     'pull-release.sh': '029301eacd3ab83044e2d6cb58fd8206a8118af6c9cfe236cd0d3ac1e26a88d6',
@@ -100,7 +102,7 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
         # the switch rolls back, when check-hydration.mjs fails; it runs as the app user, fatal by default, never with the proof-only block.
         src = (HERE / 'deploy-prod.sh').read_text()
         self.assertIn('HYD=$HERE/check-hydration.mjs', src)
-        self.assertIn('for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD" "$BRIDGE"; do', src)
+        self.assertIn('for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD"; do', src)
         fn = src[src.index('hydration_check() {'):]
         fn = fn[:fn.index('\n}\n')]
         self.assertIn('as_app timeout -k 5 120 env -u HYDRATION_CHECK_BLOCK', fn)
@@ -114,46 +116,19 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
         for line in [l for l in src.splitlines() if 'hydration_check "' in l]:
             self.assertNotIn('PREV_SHA', line); self.assertNotIn('OLD_SHA', line)
 
-    def test_the_switch_is_verified_through_the_home_pages_bridge(self):
-        # GetFoolish/dazl-qa#49: the home page's bridge sent searches to the previous release after every deploy. Statically, as above (the
-        # happy path cannot run in this sandbox; check-bridge.py itself is exercised in test_check_bridge.py). After the switch the deploy asks
-        # the bridge which commit and port a search reaches, and a wrong answer switches back like a failed public smoke.
+    def test_the_home_pages_bridge_is_no_longer_asked(self):
+        # Dec 2026: the home page is this app's own page (web/app/page.tsx); the old bridge on :3110 carries nothing and is down, so a
+        # deploy, an auto-rollback and --rollback no longer ask it, and no standing warning is left behind.
         src = (HERE / 'deploy-prod.sh').read_text()
-        self.assertIn('BRIDGE=$HERE/check-bridge.py', src)
-        self.assertIn('BRIDGE_URL=${PROD_BRIDGE_URL:-http://127.0.0.1:3110}', src)
-        fn = src[src.index('bridge_check() {'):]
-        fn = fn[:fn.index('\n}\n')]
-        self.assertIn('python3 -I "$BRIDGE" "$BRIDGE_URL" "$1" "$2"', fn)
-        self.assertIn('[ "${PROD_BRIDGE_CHECK-fatal}" = warn ]', fn)
-        after = src[src.index('# --- 8+9.'):src.index('# --- 10.')]
-        # twice, like the public smoke: right after the switch and again after the stability window; each failure is the auto-rollback
-        self.assertEqual(after.count('bridge_check "$SHA" "$NEW" || fail_back "home-page searches do not reach'), 2)
-        self.assertLess(after.index('switch_caddy "$NEW"'), after.index('bridge_check "$SHA" "$NEW"'))
-        # the auto-rollback says whether the bridge followed it back, and never fails for it
-        back = src[src.index('fail_back() {'):src.index('switch_caddy "$NEW" ||')]
-        self.assertIn('bridge_check "$OLD_SHA" "$LIVE" || log "CRITICAL:', back)
-        # --rollback: an emergency rollback is never undone or refused for the bridge. It is recorded and reported as done FIRST
-        # ("ROLLED BACK: ..."), then the bridge is asked; a wrong answer ends the run with its own exit status, 3, which the header
-        # documents: not 1, which means the rollback itself failed or was refused.
+        self.assertFalse((HERE / 'check-bridge.py').exists())
+        for gone in ('check-bridge.py', 'bridge_check', 'BRIDGE_URL', '3110', 'exit 3', 'PROD_BRIDGE_URL'):
+            self.assertNotIn(gone, src.replace('# dazl-next-compat on :3110)', ''), gone)
         rb = src[src.index('  --rollback)'):src.index('\nesac\n')]
-        done, asked = rb.index('log "ROLLED BACK: dazl.ai now $PREV_SHA on :$PREV_PORT;'), rb.index('bridge_check "$PREV_SHA" "$PREV_PORT"')
-        self.assertLess(rb.index('write_state "$cur" "$NEW_SHA" "$PREV_SHA" "$PREV_PORT"'), done)
-        self.assertLess(done, asked)
-        tail = rb[asked:]
-        self.assertIn('bridge_check "$PREV_SHA" "$PREV_PORT" || { log "THE ROLLBACK SUCCEEDED AND STANDS', tail)
-        self.assertIn('exit 3; }', tail)
-        self.assertNotIn('die ', tail); self.assertNotIn('switch_caddy', tail)
-        self.assertTrue(tail.rstrip().endswith('exit 0 ;;'))
-        head = src[:src.index('set -euo pipefail')]
-        self.assertRegex(head, r'# Exit status: 0 .*\| 1 .*\| 3 ')
-        self.assertIn('the rollback SUCCEEDED and stands', head)
-        # --status shows it and decides nothing
-        st = src[src.index('status() {'):src.index('[ "${1:-}" = --status ]')]
-        self.assertIn('python3 -I "$BRIDGE" "$BRIDGE_URL" --show', st)
+        self.assertTrue(rb.rstrip().endswith('exit 0 ;;'))
 
-    def test_the_bridge_check_can_be_relaxed_for_one_run_from_the_command_line(self):
-        # sudo does not carry the environment, so PROD_BRIDGE_CHECK=warn could only be set by hand on the box. --bridge-check=warn
-        # anywhere on the command line sets it for that run (the deploy workflow's input passes it); the default enforces.
+    def test_the_old_bridge_flag_is_still_accepted_and_ignored(self):
+        # The deploy workflow and the deploy key's forced command still pass --bridge-check=...; it is still checked for a known value
+        # (so a typo is not silently taken) and otherwise ignored.
         src = (HERE / 'deploy-prod.sh').read_text()
         self.assertIn('--bridge-check=*) PROD_BRIDGE_CHECK=${a#--bridge-check=} ;;', src)
         self.assertLess(src.index('--bridge-check=*)'), src.index('PROD_BRIDGE_CHECK must be fatal, warn or off'))
@@ -162,22 +137,22 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
                 r = subprocess.run(['bash', str(HERE / 'deploy-prod.sh'), *argv], env={'PATH': os.environ['PATH']}, capture_output=True, text=True, timeout=60)
                 self.assertEqual(r.returncode, 1, argv); self.assertIn('PROD_BRIDGE_CHECK must be fatal, warn or off', r.stdout + r.stderr)
         # a good value passes the setting check (the next refusal is the next check's)
-        r = subprocess.run(['bash', str(HERE / 'deploy-prod.sh'), '--bridge-check=warn', 'a' * 40], env={'PATH': os.environ['PATH'], 'PROD_BRIDGE_URL': 'x'},
+        r = subprocess.run(['bash', str(HERE / 'deploy-prod.sh'), '--bridge-check=warn', 'a' * 40], env={'PATH': os.environ['PATH'], 'PROD_HEALTH_MAX_TIME': 'x'},
                            capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 1); self.assertIn('PROD_BRIDGE_URL must be', r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1); self.assertIn('PROD_HEALTH_MAX_TIME must be', r.stdout + r.stderr)
 
     def test_the_flag_and_sha_arriving_as_one_argument_are_split(self):
         # prod-deploy #116: the deploy key's forced command handed "--bridge-check=warn <sha>" over as ONE argument, which failed the value
         # check. That shape (every word a 40-hex sha or --bridge-check=fatal|warn|off) is split; anything else is left as it came.
         sha = 'a' * 40
         def run(*argv, bridge=None):
-            env = {'PATH': os.environ['PATH'], 'PROD_BRIDGE_URL': 'x', **({'PROD_BRIDGE_CHECK': bridge} if bridge else {})}
+            env = {'PATH': os.environ['PATH'], 'PROD_HEALTH_MAX_TIME': 'x', **({'PROD_BRIDGE_CHECK': bridge} if bridge else {})}
             return subprocess.run(['bash', str(HERE / 'deploy-prod.sh'), *argv], env=env, capture_output=True, text=True, timeout=60)
         # PROD_BRIDGE_CHECK=nope in the environment fails the value check unless the flag was split out and overrode it: so these pass
         # that check only when split
         for one in (f'--bridge-check=warn {sha}', f'{sha} --bridge-check=warn', f'--bridge-check=off  {sha}', f'--bridge-check=fatal\t{sha}'):
             r = run(one, bridge='nope')
-            self.assertEqual(r.returncode, 1, one); self.assertIn('PROD_BRIDGE_URL must be', r.stdout + r.stderr, one)
+            self.assertEqual(r.returncode, 1, one); self.assertIn('PROD_HEALTH_MAX_TIME must be', r.stdout + r.stderr, one)
         for one in (f'--bridge-check=nope {sha}', f'--bridge-check=warn {sha} extra', f'--bridge-check=warn {"g" * 40}', f'--bridge-check=warn {sha[:39]}', f'--bridge-check=warn {sha}\nextra'):
             r = run(one)
             self.assertEqual(r.returncode, 1, one); self.assertIn('PROD_BRIDGE_CHECK must be fatal, warn or off', r.stdout + r.stderr, one)
@@ -203,6 +178,38 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
             fn = src[src.index(name + '() {'):]
             fns += fn[:fn.index('\nPY\n}\n') + len('\nPY\n}\n')]
         return subprocess.run(['bash', '-c', 'set -euo pipefail\n' + fns + body, 'x', *args], capture_output=True, text=True, timeout=60)
+
+    def test_the_current_link_follows_the_live_release_and_a_dangling_one_is_removed(self):
+        # Quest, Dec 14: /home/ubuntu/dazl-current pointed at a deleted folder. point_current is cut out of the script and run on its own.
+        src = (HERE / 'deploy-prod.sh').read_text()
+        fn = src[src.index('point_current() {'):]
+        fn = fn[:fn.index('\n}\n') + 3]
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t); live = root / 'dazl-aaaaaaaa-prod'; (live / 'web').mkdir(parents=True)
+            link = root / 'dazl-current'
+            def run(arg):
+                return subprocess.run(['bash', '-c', f'set -euo pipefail\nRELEASE_ROOT={t}\nCURRENT_LINK={link}\nlog() {{ echo "$*"; }}\n' + fn + '\npoint_current "$1"', 'x', arg],
+                                      capture_output=True, text=True, timeout=60)
+            link.symlink_to(root / 'dazl-deadbeef-prod')
+            r = run(str(live)); self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(os.readlink(link), str(live))
+            # a folder outside the release pattern is never linked; a link that still resolves is left alone
+            for bad in (str(root), str(root / 'elsewhere'), ''):
+                r = run(bad); self.assertEqual(r.returncode, 0, r.stderr); self.assertEqual(os.readlink(link), str(live), bad)
+            # a dangling link with no release to point at is removed rather than left pointing at nothing
+            import shutil; shutil.rmtree(live)
+            r = run(''); self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(link.is_symlink()); self.assertIn('pointed at a deleted folder', r.stdout)
+
+    def test_old_releases_are_pruned_down_to_the_live_and_rollback_slots(self):
+        # Quest, Dec 14: the disk was 89% full with old releases. Step 10 keeps the new and the previous release, and a release named in a
+        # port file only while that port's unit is still running; a stopped slot's file no longer keeps its folder on disk.
+        src = (HERE / 'deploy-prod.sh').read_text()
+        step = src[src.index('# --- 10.'):]
+        self.assertIn('keep=" $DIR ${LIVE_WEB%/web} "', step)
+        self.assertIn('unit_active "$(basename "$c" .conf)" && held=1', step)
+        self.assertIn('[ "$held" = 1 ] && { log "keeping $d: a running port uses it"; continue; }', step)
+        self.assertLess(step.index('if [ "$PRUNE" = 1 ]'), step.index('point_current "$DIR"'))
 
     def test_the_live_line_is_read_and_rewritten_as_the_shared_vectors_say(self):
         # GetFoolish/dazl-qa#49: the home page's bridge reads the same line with the same pattern. The vectors are the same file, byte for
@@ -242,8 +249,6 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
     def test_a_bad_bridge_setting_is_refused(self):
         r = subprocess.run(['bash', str(HERE / 'deploy-prod.sh'), 'a' * 40], env={'PATH': os.environ['PATH'], 'PROD_BRIDGE_CHECK': 'no'}, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 1); self.assertIn('PROD_BRIDGE_CHECK must be fatal, warn or off', r.stdout + r.stderr)
-        r = subprocess.run(['bash', str(HERE / 'deploy-prod.sh'), 'a' * 40], env={'PATH': os.environ['PATH'], 'PROD_BRIDGE_URL': 'http://localhost:3110'}, capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 1); self.assertIn('PROD_BRIDGE_URL must be http://127.0.0.1:<port>', r.stdout + r.stderr)
 
     def test_a_bad_hydration_setting_is_refused(self):
         r = subprocess.run(['bash', str(HERE / 'deploy-prod.sh'), 'a' * 40], env={'PATH': os.environ['PATH'], 'PROD_HYDRATION_CHECK': 'off'}, capture_output=True, text=True, timeout=60)
@@ -652,8 +657,13 @@ class V2AdoptsALiveSlotOutsideThePair(V2Refusals):
             (self.t / 'Caddyfile').write_text('dazl.ai, www.dazl.ai {\n\treverse_proxy localhost:3104\n}\n')
             (self.t / 'ops' / 'prod-state').write_text(f'PREV_PORT=3181\nPREV_SHA={A}\nNEW_SHA={B}\nNEW_PORT=3104\n')
             (self.t / 'assets').mkdir(); (self.t / 'assets' / 'ok').write_text('ok')
+            # Quest, Dec 14: /home/ubuntu/dazl-current pointed at a deleted folder. A rollback points it at the release it switched to.
+            rel = self.live.parent
+            (self.t / 'portconf').mkdir(exist_ok=True); (self.t / 'portconf' / '3181.conf').write_text(f'DAZL_RELEASE={rel}\n')
+            (self.t / 'rel' / 'dazl-current').symlink_to(self.t / 'rel' / 'dazl-deadbeef-prod')
             r = self.run_deploy('--rollback', PROD_SMOKE_PATHS='/ok', PROD_BRIDGE_CHECK='off', PROD_ENABLE_AT_BOOT='1')
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(os.readlink(self.t / 'rel' / 'dazl-current'), str(rel))
             self.assertIn('reverse_proxy localhost:3181', (self.t / 'Caddyfile').read_text())
             self.assertEqual(self.state(), f'PREV_PORT=3104\nPREV_SHA={B}\nNEW_SHA={A}\nNEW_PORT=3181\n')
             sc = self.log('systemctl.log')
