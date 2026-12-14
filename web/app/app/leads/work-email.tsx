@@ -32,7 +32,12 @@ function WorkEmailFor({ leadId, targets, initial }: { leadId: string; targets: W
     try {
       const r = await fetch(`/api/leads/${leadId}/work-email`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ target: key }) })
       const j = await r.json().catch(() => ({})) as { lookup?: Parameters<typeof recordClick>[3]; error?: string }
-      if (r.ok && j.lookup) { const l = j.lookup; setOwn(o => recordClick(o, startedOn, current.current, l)); text = '' }
+      if (r.ok && j.lookup) {
+        const l = j.lookup
+        // A refreshed page read replaces the panel's clicks (recordClick). Say so rather than leave the row with no answer.
+        if (startedOn !== current.current) text = 'The list refreshed while this lookup ran. Click Find work email again to see the answer.'
+        else { setOwn(o => recordClick(o, startedOn, current.current, l)); text = '' }
+      }
       else if (j.error) text = String(j.error)
     } catch { /* keep the generic message */ }
     setMsg(m => ({ ...m, [key]: text })); setBusy(b => ({ ...b, [key]: false }))

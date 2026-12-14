@@ -26,6 +26,11 @@ The home page (repo `GetFoolish/dazl-next`, unit `dazl-next-compat` on `127.0.0.
 this app on loopback, not through Caddy. It used to have one app port fixed in its unit file, so after every deploy it
 kept sending searches to the previous release, which the deploy leaves running as the rollback target.
 
+- **Old releases are pruned to the live and rollback slots.** Step 10 keeps the new release and the one it replaced, and a
+  release named in `/etc/dazl-prod/ports/<port>.conf` only while that port's unit is still running. Everything else under
+  the release root that the app user owns and no listener runs from is removed (`PROD_PRUNE=0` turns it off).
+- **`/home/ubuntu/dazl-current`** points at the release dazl.ai serves, after every deploy and every `--rollback`. A link
+  left pointing at a deleted folder is removed rather than kept.
 - **One source of truth for "which port is live":** the `reverse_proxy localhost:<port>` line of the `dazl.ai, www.dazl.ai`
   block in `/etc/caddy/Caddyfile`. `deploy-prod.sh` reads and rewrites it (`live_port`, `switch_caddy`, by moving a new
   file over the old one); the bridge reads the same line with the same pattern for every request. Nothing else records

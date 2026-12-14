@@ -41,7 +41,9 @@ PINNED = {
     # pin is this PR's file; the box keeps 5c40e3c8 (or older) until the owner installs it (check-installed.sh says so until then).
     # Dec 2026: the deploy key's forced command passes '--bridge-check=warn <sha>' as one argument; deploy-prod.sh splits exactly that
     # shape. NOT YET INSTALLED: this pin is this PR's file; Quest installs it (check-installed.sh says so until then).
-    'deploy-prod.sh': 'bd1305a3072080c318047f4baab71ce5bcf544afa38ae0a1fece4ced06f7dde7',
+    # Dec 2026: step 10 prunes old releases down to the live and rollback slots, and /home/ubuntu/dazl-current follows the live release
+    # (also after --rollback). The bridge check is unchanged. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
+    'deploy-prod.sh': '20c38ea4f1c2d8baa46eaa0b4a94dbbe7fc3fe68220147c5b978f7407cd281dd',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -203,6 +205,42 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
             fn = src[src.index(name + '() {'):]
             fns += fn[:fn.index('\nPY\n}\n') + len('\nPY\n}\n')]
         return subprocess.run(['bash', '-c', 'set -euo pipefail\n' + fns + body, 'x', *args], capture_output=True, text=True, timeout=60)
+
+    def test_the_current_link_follows_the_live_release_and_a_dangling_one_is_removed(self):
+        # Quest, Dec 14: /home/ubuntu/dazl-current pointed at a deleted folder. point_current is cut out of the script and run on its own.
+        src = (HERE / 'deploy-prod.sh').read_text()
+        fn = src[src.index('point_current() {'):]
+        fn = fn[:fn.index('\n}\n') + 3]
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t); live = root / 'dazl-aaaaaaaa-prod'; (live / 'web').mkdir(parents=True)
+            link = root / 'dazl-current'
+            def run(arg):
+                return subprocess.run(['bash', '-c', f'set -euo pipefail\nRELEASE_ROOT={t}\nCURRENT_LINK={link}\nlog() {{ echo "$*"; }}\n' + fn + '\npoint_current "$1"', 'x', arg],
+                                      capture_output=True, text=True, timeout=60)
+            link.symlink_to(root / 'dazl-deadbeef-prod')
+            r = run(str(live)); self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(os.readlink(link), str(live))
+            # a folder outside the release pattern is never linked; a link that still resolves is left alone
+            for bad in (str(root), str(root / 'elsewhere'), ''):
+                r = run(bad); self.assertEqual(r.returncode, 0, r.stderr); self.assertEqual(os.readlink(link), str(live), bad)
+            # a dangling link with no release to point at is removed rather than left pointing at nothing
+            import shutil; shutil.rmtree(live)
+            r = run(''); self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(link.is_symlink()); self.assertIn('pointed at a deleted folder', r.stdout)
+
+    def test_old_releases_are_pruned_down_to_the_live_and_rollback_slots(self):
+        # Quest, Dec 14: the disk filled with old releases. Step 10 keeps the new and the previous release, and a release named in a port
+        # file only while that port's unit is still running; a stopped slot's file no longer keeps its folder on disk. The bridge check stays.
+        src = (HERE / 'deploy-prod.sh').read_text()
+        step = src[src.index('# --- 10.'):]
+        self.assertIn('keep=" $DIR ${LIVE_WEB%/web} "', step)
+        self.assertIn('unit_active "$(basename "$c" .conf)" && held=1', step)
+        self.assertIn('[ "$held" = 1 ] && { log "keeping $d: a running port uses it"; continue; }', step)
+        self.assertLess(step.index('if [ "$PRUNE" = 1 ]'), step.index('point_current "$DIR"'))
+        self.assertIn('BRIDGE=$HERE/check-bridge.py', src)
+        self.assertEqual(src[src.index('# --- 8+9.'):src.index('# --- 10.')].count('bridge_check "$SHA" "$NEW" || fail_back'), 2)
+        rb = src[src.index('  --rollback)'):src.index('\nesac\n')]
+        self.assertLess(rb.index('point_current'), rb.index('bridge_check "$PREV_SHA" "$PREV_PORT"'))
 
     def test_the_live_line_is_read_and_rewritten_as_the_shared_vectors_say(self):
         # GetFoolish/dazl-qa#49: the home page's bridge reads the same line with the same pattern. The vectors are the same file, byte for
@@ -652,8 +690,13 @@ class V2AdoptsALiveSlotOutsideThePair(V2Refusals):
             (self.t / 'Caddyfile').write_text('dazl.ai, www.dazl.ai {\n\treverse_proxy localhost:3104\n}\n')
             (self.t / 'ops' / 'prod-state').write_text(f'PREV_PORT=3181\nPREV_SHA={A}\nNEW_SHA={B}\nNEW_PORT=3104\n')
             (self.t / 'assets').mkdir(); (self.t / 'assets' / 'ok').write_text('ok')
+            # Quest, Dec 14: /home/ubuntu/dazl-current pointed at a deleted folder. A rollback points it at the release it switched to.
+            rel = self.live.parent
+            (self.t / 'portconf').mkdir(exist_ok=True); (self.t / 'portconf' / '3181.conf').write_text(f'DAZL_RELEASE={rel}\n')
+            (self.t / 'rel' / 'dazl-current').symlink_to(self.t / 'rel' / 'dazl-deadbeef-prod')
             r = self.run_deploy('--rollback', PROD_SMOKE_PATHS='/ok', PROD_BRIDGE_CHECK='off', PROD_ENABLE_AT_BOOT='1')
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(os.readlink(self.t / 'rel' / 'dazl-current'), str(rel))
             self.assertIn('reverse_proxy localhost:3181', (self.t / 'Caddyfile').read_text())
             self.assertEqual(self.state(), f'PREV_PORT=3104\nPREV_SHA={B}\nNEW_SHA={A}\nNEW_PORT=3181\n')
             sc = self.log('systemctl.log')
