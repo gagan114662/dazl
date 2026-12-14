@@ -175,6 +175,8 @@ export const NO_SALES_HIRING = 'no_sales_hiring_evidence'
 export const NO_EVENT = 'no_event_evidence'
 export const SALES_GATE_FAILED = 'sales_hiring_check_failed'
 const MAX_BOARD_LOOKUPS = 20 // network lookups per run; a lead beyond it is NOT passed, it is held as unchecked
+// docs/SPEC.md rule 3: the lookups are a setting (DAZL_BOARD_LOOKUPS, default MAX_BOARD_LOOKUPS); a lead past it is held and says it was not checked.
+export const boardLookups = (env: Record<string, string | undefined> = process.env): number => { const raw = env.DAZL_BOARD_LOOKUPS; return raw !== undefined && /^\d{1,5}$/.test(raw.trim()) && Number(raw.trim()) > 0 ? Number(raw.trim()) : MAX_BOARD_LOOKUPS }
 
 interface JobLike { id: string; user_id: string; query?: string | null; icp?: string | null; attempts?: number }
 
@@ -390,6 +392,7 @@ export async function applySalesHiringGate(db: Database.Database, job: JobLike, 
   const demote = db.prepare('UPDATE leads SET review_reason = ?, confidence = NULL, why = ? WHERE id = ? AND review_reason IS NULL')
   const counts = db.prepare('UPDATE scan_jobs SET verified = MAX(COALESCE(verified, 0) - 1, 0), needs_review = COALESCE(needs_review, 0) + 1 WHERE id = ?')
   let passed = 0, demoted = 0, lookups = 0
+  const lookupLimit = boardLookups()
   const passedIds: string[] = []
   // Ownership (the reclaim failure class): a reaped and re-claimed job has a higher attempts number; the stale attempt must
   // STOP writing (evidence, demotions, check rows alike - the class, not one slice). Checked per lead, inline, not assumed
@@ -499,9 +502,9 @@ export async function applySalesHiringGate(db: Database.Database, job: JobLike, 
           passed++; passedIds.push(l.id); continue
         }
       }
-      if (l.company_domain && lookups >= MAX_BOARD_LOOKUPS) {
+      if (l.company_domain && lookups >= lookupLimit) {
         // A processing limit never lets a lead through unproven: it is held, and the card says it was not checked (unknown, not absent).
-        demoteFor(NO_SALES_HIRING, `${neither}No sales-hiring evidence: not checked - this scan had more leads than the job-board lookup limit (${MAX_BOARD_LOOKUPS}). `)
+        demoteFor(NO_SALES_HIRING, `${neither}No sales-hiring evidence: not checked - this scan had more leads than the job-board lookup limit (${lookupLimit}). `)
         continue
       }
       if (l.company_domain) lookups++

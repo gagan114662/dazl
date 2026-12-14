@@ -16,6 +16,10 @@ export const FEEDS: Record<string, string> = {
   'customer-support': 'https://weworkremotely.com/categories/remote-customer-support-jobs.rss',
 }
 export const MAX_FEED_LEADS = 6
+// docs/SPEC.md rule 3: the companies one intake saves is a setting (DAZL_FEED_LEADS, default MAX_FEED_LEADS); matching companies past it
+// are counted in the answer (not_saved) and said in its note, and the next intake saves them.
+const setting = (raw: string | undefined, fallback: number): number => raw !== undefined && /^\d{1,5}$/.test(raw.trim()) && Number(raw.trim()) > 0 ? Number(raw.trim()) : fallback
+export const feedLeads = (env: Record<string, string | undefined> = process.env): number => setting(env.DAZL_FEED_LEADS, MAX_FEED_LEADS)
 // Each company's contact read gets its own deadline, and reads use the plain guarded fetch (never the optional render backend),
 // so the deadline reaches every request this path makes.
 export const CRAWL_DEADLINE_MS = 20_000
@@ -95,7 +99,7 @@ async function runCrawls(db: Database.Database, tenant: string, targets: CrawlTa
 }
 
 export async function createHiringFeedIntake(db: Database.Database, tenant: string, feed: string, rawWords: unknown, deps: FeedIntakeDeps = {}) {
-  const none = (extra: Partial<{ feed_items: number; matched: number; skipped: { company: string; role: string; fetch_status: string }[]; note: string }>) => ({ crawl: Promise.resolve(), job_id: null as string | null, feed_items: 0, matched: 0, leads: [] as { lead_id: string; company: string; role: string; quote_match: boolean; fetch_status: string }[], skipped: [] as { company: string; role: string; fetch_status: string }[], note: '', ...extra })
+  const none = (extra: Partial<{ feed_items: number; matched: number; skipped: { company: string; role: string; fetch_status: string }[]; note: string; not_saved: number }>) => ({ crawl: Promise.resolve(), job_id: null as string | null, feed_items: 0, matched: 0, leads: [] as { lead_id: string; company: string; role: string; quote_match: boolean; fetch_status: string }[], skipped: [] as { company: string; role: string; fetch_status: string }[], note: '', ...extra })
   if (!Object.hasOwn(FEEDS, feed)) throw new JobFeedError('Pick one of the listed feeds.')
   const words = parseRoleWords(rawWords)
   const xml = await (deps.fetchFeed ?? defaultFeed)(FEEDS[feed])
@@ -105,8 +109,9 @@ export async function createHiringFeedIntake(db: Database.Database, tenant: stri
   migrateHiringFeed(db)
   const savedKeys = () => new Set((db.prepare("SELECT l.company FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND l.source_kind = 'hiring_feed'").all(tenant) as { company: string }[]).map(r => companyKey(r.company)))
   // Postings that state the company's own site come first: identity only, nothing about size or fit.
-  const seen = savedKeys(), picked: FeedItem[] = []
-  for (const it of [...matched.filter(i => i.site), ...matched.filter(i => !i.site)]) { const k = companyKey(it.company); if (k.length < 2 || seen.has(k)) continue; seen.add(k); picked.push(it); if (picked.length >= MAX_FEED_LEADS) break }
+  const seen = savedKeys(), picked: FeedItem[] = [], most = feedLeads(deps.env)
+  let notSaved = 0
+  for (const it of [...matched.filter(i => i.site), ...matched.filter(i => !i.site)]) { const k = companyKey(it.company); if (k.length < 2 || seen.has(k)) continue; seen.add(k); if (picked.length >= most) { notSaved++; continue } picked.push(it) }
   if (!picked.length) {
     if (!matched.length) return none({ feed_items: items.length, note: 'No postings matched those role words. Nothing was saved.' })
     // Saved before: no new lead. A saved company whose contact read never finished is read again, so dedupe cannot strand it.
@@ -156,7 +161,7 @@ export async function createHiringFeedIntake(db: Database.Database, tenant: stri
   if (!rows.length) return none({ feed_items: items.length, matched: matched.length, skipped, note: 'Those companies were saved by another request a moment ago. Nothing new was saved.' })
   // The leads are saved, so the answer does not wait on the slow contact reads. They run on while the server stays up; their per-company state is recorded and readable.
   const crawl = runCrawls(db, tenant, rows.map(r => ({ id: r.lead_id, company: r.company, source_url: r.source_url, job_id: jobId, claim: r.claim })), deps)
-  return { crawl, job_id: jobId as string | null, feed_items: items.length, matched: matched.length, leads: rows.map(({ source_url: _s, claim: _c, ...r }) => r), skipped, note: '' }
+  return { crawl, job_id: jobId as string | null, feed_items: items.length, matched: matched.length, leads: rows.map(r => ({ lead_id: r.lead_id, company: r.company, role: r.role, quote_match: r.quote_match, fetch_status: r.fetch_status })), skipped, note: notSaved ? `${notSaved} more matching ${notSaved === 1 ? 'company was' : 'companies were'} not saved yet: run the intake again to add ${notSaved === 1 ? 'it' : 'them'}.` : '', ...(notSaved ? { not_saved: notSaved } : {}) }
 }
 
 // Older releases could mark a failure audit as finished. A successful contact read always

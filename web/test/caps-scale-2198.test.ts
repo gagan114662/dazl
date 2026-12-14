@@ -85,3 +85,17 @@ test('enrichLeads with no limit of its own looks up every lead that needs it (it
   assert.equal(requests, 15)
   assert.equal(out.leads.length, 15, 'every lead comes back, looked up or not')
 })
+
+test('the other per-scan counts are settings with their old defaults: job-board lookups, missing-half searches, held-company lookups, feed intake', async () => {
+  const { boardLookups } = await import('../lib/scan/sales-hiring-gate.ts')
+  const { corroborateMax, MAX_CORROBORATE } = await import('../lib/scan/corroborate.ts')
+  const { fallbackMax, fallbackTargets, MAX_FALLBACK } = await import('../lib/scan/blocked-fallback.ts')
+  const { feedLeads, MAX_FEED_LEADS } = await import('../lib/scan/job-feed.ts')
+  assert.equal(boardLookups({}), 20); assert.equal(boardLookups({ DAZL_BOARD_LOOKUPS: '60' }), 60); assert.equal(boardLookups({ DAZL_BOARD_LOOKUPS: '0' }), 20)
+  assert.equal(corroborateMax({}), MAX_CORROBORATE); assert.equal(corroborateMax({ DAZL_CORROBORATE_MAX: '9' }), 9)
+  assert.equal(fallbackMax({}), MAX_FALLBACK); assert.equal(fallbackMax({ DAZL_FALLBACK_MAX: '8' }), 8)
+  assert.equal(feedLeads({}), MAX_FEED_LEADS); assert.equal(feedLeads({ DAZL_FEED_LEADS: '25' }), 25); assert.equal(feedLeads({ DAZL_FEED_LEADS: 'many' }), MAX_FEED_LEADS)
+  const held = Array.from({ length: 10 }, (_, i) => ({ company: `Held Co ${i}`, signal: 'opened a site', source_url: `https://blocked.example/${i}`, review_reason: 'blocked_by_site' }))
+  assert.equal(fallbackTargets(held, ['Riverton']).length, MAX_FALLBACK)
+  assert.equal(await withEnv('DAZL_FALLBACK_MAX', '10', async () => fallbackTargets(held, ['Riverton']).length), 10)
+})
