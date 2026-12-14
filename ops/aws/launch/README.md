@@ -37,6 +37,21 @@ machine signed in to the production account with an administrator login. The exi
    So alarms can go through a small relay function to the off-server check's alert function, which sends to the
    production Telegram chat (`AlarmDestination=offhost-telegram`). The budget mails directly and needs no SNS.
 
+## Decisions taken (Quest, 2026-12-13)
+
+1. `CreateDatabase=false`. No RDS until the SQLite-to-Postgres port is finished (the 137 modules in
+   `web/lib/db/pg-port-status.ts`). The template stays with the database off.
+2. `AlarmDestination=sns-email`. The address is the one Quest gave in the project chat. It is not written in this public
+   repository: pass it as `AlarmEmail` on the command line (steps 2 and 3). AWS mails a confirmation link first; alarms reach
+   the address only after it is clicked.
+3. Scan worker: `DAZL_SCAN_SHARED_QUEUE` stays `0` for launch. Turn it on (step 8) only after the first production
+   deploy is stable.
+4. A non-rotating database user is **required before any Postgres cutover** (step 10 and docs/PLATFORM.md).
+5. SSM SecureStrings for the production env and the US$100 monthly budget: approved, us-east-2 only.
+
+Deploy gate (unchanged): #2198 merges when CI is green, a fresh off-server backup of the database and the env/secrets is
+taken, then Quest gives the go before the production deploy.
+
 ## Decisions for Quest
 
 | parameter | choices | recommendation |
@@ -111,7 +126,7 @@ aws cloudformation deploy --region us-east-2 --stack-name dazl-launch \
   --template-file ops/aws/launch/template.yaml --capabilities CAPABILITY_NAMED_IAM \
   --tags project=dazl component=launch --no-execute-changeset \
   --parameter-overrides \
-    CreateDatabase=<true|false> AlarmDestination=<offhost-telegram|sns-email|none> AlarmEmail=<only for sns-email> \
+    CreateDatabase=false AlarmDestination=sns-email AlarmEmail=<the address Quest gave> \
     InstanceId="$INSTANCE" AppSecurityGroupId="$APP_SG" VpcId="$VPC" DbSubnetIds="$SUBNETS" \
     DbAvailabilityZone="$AZ" DbInstanceClass=db.t4g.small ExistingInstanceRoleName="$EXISTING_ROLE"
 aws cloudformation describe-change-set --region us-east-2 --stack-name dazl-launch \
