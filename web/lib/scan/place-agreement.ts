@@ -24,7 +24,9 @@ const NYC_STREET = new RegExp(`\\b\\d{1,5}(?:-\\d{1,4})?\\s+[\\p{L}0-9'\\- ]{2,4
 // is a short allow-list of own-address phrasing, not a list of third parties. A mixed page whose address is unbound stays out of agreement.
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+(?=[A-Z])|\n+/)
 const normName = (x: string) => x.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, 'and').replace(/\b(inc|ltd|llc|limited|gmbh|corp|corporation|co|company|plc|pty|group|the)\b/g, ' ').replace(/[^a-z0-9]+/g, '')
-const CONNECT = new Set(['is', 'are', 'located', 'based', 'situated', 'found', 'at', 'on', 'in', 'office', 'offices', 'headquarters', 'headquartered', 'hq', 'head', 'registered', 'address', 'visit', 'find', 'contact', 'come', 'see', 'us', 'we', 'were', 'our', 'main', 'second', 'new', 'flagship', 'principal', 'primary', 'home', 'uk', 'london', 'nyc', 'york', 'local', 'clinic', 'studio', 'practice', 'branch', 'dental', 'and', 'the'])
+const CONNECT = new Set(['is', 'are', 'located', 'based', 'situated', 'found', 'at', 'on', 'in', 'office', 'offices', 'headquarters', 'headquartered', 'hq', 'head', 'registered', 'address', 'visit', 'find', 'contact', 'come', 'see', 'us', 'we', 'were', 'our', 'main', 'second', 'new', 'flagship', 'principal', 'primary', 'home', 'uk', 'london', 'nyc', 'york', 'local', 'and', 'the'])
+// The premises a business of any trade calls its own (docs/SPEC.md: no single industry's words): "our studio is at", "our clinic: ...".
+const PREMISES = new Set(['branch', 'branches', 'store', 'stores', 'shop', 'shops', 'showroom', 'location', 'locations', 'site', 'campus', 'centre', 'center', 'clinic', 'clinics', 'studio', 'studios', 'practice', 'workshop', 'plant', 'warehouse', 'factory', 'salon', 'restaurant', 'school', 'facility'])
 const FIRST_PERSON = new Set(['our', 'we', 'us', 'were'])
 function bindsToCompany(prefix: string, company?: string, appositive = false): boolean {
   let rest = prefix.trim()
@@ -41,7 +43,9 @@ function bindsToCompany(prefix: string, company?: string, appositive = false): b
   if (named) rest = rest.replace(/\b(inc|incorporated|ltd|limited|llc|llp|gmbh|corp|corporation|co|company|plc|pty|group|the)\b/gi, ' ')   // "Smile Avenue Dental Group, Pico Rivera, CA" is still the company's own address line
   const toks = rest.toLowerCase().replace(/[’']/g, '').split(/[^a-z]+/).filter(Boolean)
   // appositive ("Smile Avenue Dental, a Pico Rivera, CA practice"): a leading article is allowed after the company's own name.
-  if (!toks.every(w => CONNECT.has(w) || (appositive && named && (w === 'a' || w === 'an')))) return false
+  // The company's own words ("our dental practice" for a dental business) count like its name: the business describing itself.
+  const own = new Set((company ?? '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z]+/).filter(w => w.length >= 3))
+  if (!toks.every(w => CONNECT.has(w) || PREMISES.has(w) || own.has(w) || (appositive && named && (w === 'a' || w === 'an')))) return false
   return named || toks.some(w => FIRST_PERSON.has(w))
 }
 const ownAddress = (text: string, re: RegExp, company?: string) => sentences(text).some(sn => { const m = re.exec(sn); return !!m && bindsToCompany(sn.slice(0, m.index), company) })

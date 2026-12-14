@@ -66,3 +66,21 @@ test('job-board place advice shows the shape with the person\'s own words, never
   }
   assert.doesNotMatch(skipNote('skipped_no_place')!, /Austin|TX/)
 })
+
+test('an own-address line binds for a business of any trade: its premises word or its own name, never a third party', async () => {
+  const { placeAgreement } = await import('../lib/scan/place-agreement.ts')
+  const v = (company: string, line: string) => placeAgreement(`${company} news. ${line}: 1 Old Street, London EC1V 9HX. We serve Manchester, UK customers too.`, ['London, United Kingdom'], company)
+  assert.equal(v('Fixture Bakes', 'Our workshop'), 'agrees')
+  assert.equal(v('Fixture Tutors', 'Our school'), 'agrees')
+  assert.equal(v('Fixture Dental', 'Our dental practice'), 'agrees', 'the company\'s own word')
+  assert.equal(v('Fixture Bakes', 'Our dental practice'), 'mismatch', 'another trade\'s word is not this company describing itself')
+  assert.equal(v('Fixture Bakes', 'Our partner'), 'mismatch', 'a third party\'s address stays unbound')
+})
+
+test('a hiring subject described by any place or trade is still the lead; another company named in front is not', async () => {
+  const { quoteNamesSalesHiring } = await import('../lib/scan/sales-hiring-gate.ts')
+  for (const t of ['Fixture Loop raised a seed round. The Riverton startup is now hiring sales reps.', 'Fixture Loop raised a seed round. The Lakeside logistics company is hiring account executives.', 'Fixture Loop raised a seed round in Riverton, which is hiring sales reps.'])
+    assert.equal(quoteNamesSalesHiring(t, null, 'Fixture Loop Ltd'), true, t)
+  for (const t of ['Fixture Loop raised a seed round and partners with Othercorp, which is hiring sales staff.', 'Fixture Loop raised a seed round. Othercorp is hiring sales reps.'])
+    assert.equal(quoteNamesSalesHiring(t, null, 'Fixture Loop Ltd'), false, t)
+})
