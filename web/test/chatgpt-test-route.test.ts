@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { bothEngines } from './helpers/engines.ts'
+import { runWithScanSpend, scanCapConfig, scanSpendCalls } from '../lib/scan/spend-cap.ts'
+import { chatgptTestUser, onChatgptTest, withChatgptTest } from '../lib/llm/chatgpt-test.ts'
+
+// The operator's own ChatGPT test route (lib/llm/chatgpt-test.ts): only the accounts on DAZL_CHATGPT_TEST_USERS take it, a
+// wildcard or a long list turns it off, and inside it every model call asks the link for its Codex transport and costs nothing.
+process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
+process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
+process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
+const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+
+test('only the named test accounts take the ChatGPT route', () => {
+  const env = { DAZL_CHATGPT_TEST_USERS: ' owner-1 , owner-2 ' }
+  assert.equal(chatgptTestUser('owner-1', env), true)
+  assert.equal(chatgptTestUser('owner-2', env), true)
+  assert.equal(chatgptTestUser('customer', env), false)
+  assert.equal(chatgptTestUser('owner-1', {}), false, 'off when unset')
+  assert.equal(chatgptTestUser('', { DAZL_CHATGPT_TEST_USERS: ',' }), false)
+  assert.equal(chatgptTestUser('owner-1', { DAZL_CHATGPT_TEST_USERS: 'owner-1,*' }), false, 'a wildcard turns it off for everyone')
+  assert.equal(chatgptTestUser('a', { DAZL_CHATGPT_TEST_USERS: 'a,b,c,d' }), false, 'more than a few accounts turns it off')
+})
+
+test('the route holds only inside the named account\'s run', async () => {
+  const old = process.env.DAZL_CHATGPT_TEST_USERS
+  process.env.DAZL_CHATGPT_TEST_USERS = 'owner-1'
+  try {
+    assert.equal(onChatgptTest(), false)
+    assert.equal(await withChatgptTest('owner-1', async () => { await new Promise(r => setTimeout(r, 1)); return onChatgptTest() }), true)
+    assert.equal(withChatgptTest('customer', () => onChatgptTest()), false)
+    assert.equal(onChatgptTest(), false)
+  } finally { if (old === undefined) delete process.env.DAZL_CHATGPT_TEST_USERS; else process.env.DAZL_CHATGPT_TEST_USERS = old }
+})
+
+const plan = { seller_category: 'bread seller', buyer_types: ['offices'], buyer_contacts: ['Office manager'], location: 'Toronto', search_queries: ['office catering buyers in Toronto'], buyer_kind: 'organisations', request_queries: [] }
+const evidence = 'https://offices.fixture.test/catering', quote = 'Northstar Offices orders breakfast catering for its Toronto office.'
+const record = { canonical_company: 'Northstar Offices', domain: 'offices.fixture.test', person: 'Dana Ruiz', title: 'Office Manager', person_source_url: evidence, email: 'dana.ruiz@offices.fixture.test', email_source_url: evidence, evidence_url: evidence, evidence_quote: quote, signal: quote, why: 'Breakfast catering for its office.', located_in: 'Toronto', area: 'in_named_place', competitive_relation: 'end_buyer', status: 'complete' }
+const answer = (body: { response_kind: string; prompt: string }): unknown => {
+  switch (body.response_kind) {
+    case 'buyer_company_plan': return plan
+    case 'buyer_venues': return { venues: [] }
+    case 'buyer_candidates': return { candidates: [{ company: 'Northstar Offices', evidence_url: evidence, signal: quote, buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' }] }
+    case 'buyer_research_turn': return body.prompt.includes("action:'search'") ? { action: 'finish', record } : record
+    default: throw new Error('unexpected model question ' + body.response_kind)
+  }
+}
+for (const mode of ['test-account', 'customer', 'route-off-on-gateway'] as const) {
+  bothEngines(`ChatGPT test route: ${mode}`, async ({ db }) => {
+    const user = mode === 'customer' ? 'c'.repeat(32) : 'f'.repeat(32)
+    const old = process.env.DAZL_CHATGPT_TEST_USERS
+    process.env.DAZL_CHATGPT_TEST_USERS = 'f'.repeat(32)
+    await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, user, 'Seller', 'food', 'Toronto'])
+    const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true, codex_test: mode !== 'route-off-on-gateway' }
+    const realFetch = globalThis.fetch
+    const transports: (string | undefined)[] = []
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/health') return Response.json(contract)
+      const body = JSON.parse(String(init?.body))
+      if (url.hostname === 'search.fixture.test') return Response.json(Object.fromEntries(body.queries.map((q: string) => [q, [{ title: 'Northstar Offices', url: evidence, snippet: quote }]])))
+      transports.push(body.transport)
+      const codex = body.transport === 'codex'
+      return Response.json({ model: codex ? 'chatgpt-codex' : 'claude-sonnet-4-6', usage: codex ? { input_tokens: 0, output_tokens: 0 } : { input_tokens: 100, output_tokens: 20 }, response: JSON.stringify(answer(body)) })
+    }
+    try {
+      const result = await withChatgptTest(user, () => runWithScanSpend({ db, jobId: mode, tenantId: user, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: 1 }, () => runHermesDiscovery({ query: 'bread seller Toronto' }, { readPage: async url => url === evidence ? { url, title: 'Northstar Offices', text: 'Northstar Offices. Dana Ruiz, Office Manager. dana.ruiz@offices.fixture.test. ' + quote, page_age: null } : null, apiKey: 'HERMES_FIXTURE', maxUsd: 1 })))
+      const rows = await scanSpendCalls(db, mode, user)
+      if (mode === 'route-off-on-gateway') {
+        assert.equal(result.stop, 'error')
+        assert.deepEqual(transports, [], 'nothing is sent when the gateway has no Codex transport, and never to Claude instead')
+        assert.equal(result.failure?.message, 'chatgpt_test_unavailable')
+        return
+      }
+      assert.equal(result.stop, 'end_turn', result.note ?? '')
+      assert.deepEqual(result.leads.map(l => l.company), ['Northstar Offices'])
+      assert.ok(transports.length >= 4)
+      if (mode === 'test-account') {
+        assert.ok(transports.every(t => t === 'codex'), 'every model call of the test account asks for Codex')
+        assert.ok(rows.every(r => r.status === 'settled' && r.actual_usd === 0), 'a Codex answer costs the search nothing')
+      } else {
+        assert.ok(transports.every(t => t === undefined), 'a customer\'s search never takes the test route')
+        assert.ok(rows.every(r => r.status === 'settled' && (r.actual_usd ?? 0) > 0))
+      }
+    } finally {
+      globalThis.fetch = realFetch
+      if (old === undefined) delete process.env.DAZL_CHATGPT_TEST_USERS; else process.env.DAZL_CHATGPT_TEST_USERS = old
+    }
+  })
+}
+
+test('the scan\'s other model steps take the route too, and only for the test account', async () => {
+  const { subscriptionProvider } = await import('../lib/llm/subscription-provider.ts')
+  const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')
+  const old = { ...process.env }
+  Object.assign(process.env, { HERMES_GATEWAY_URL: 'http://127.0.0.1:48911/api/hermes/analyze', DAZL_HERMES_GATEWAY_TOKEN: 'link-token', DAZL_HERMES_SEARCH: '1', DAZL_CHATGPT_TEST_USERS: 'owner-1' })
+  const sent: Record<string, unknown>[] = []
+  let codexOnGateway = true
+  const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+    if (String(input).endsWith('/health')) return Response.json({ completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, subscription_auth: true, codex_test: codexOnGateway })
+    sent.push(JSON.parse(String(init?.body)))
+    return Response.json({ response: 'ok', model: 'chatgpt-codex', usage: { input_tokens: 0, output_tokens: 0 } })
+  }) as unknown as typeof fetch
+  try {
+    const complete = subscriptionProvider.complete!
+    await withChatgptTest('owner-1', () => runWithoutAccountSpend('test', () => complete('', 'fixture', fetchImpl, 100)))
+    await withChatgptTest('customer', () => runWithoutAccountSpend('test', () => complete('', 'fixture', fetchImpl, 100)))
+    assert.deepEqual(sent.map(b => b.transport), ['codex', undefined])
+    codexOnGateway = false
+    await assert.rejects(withChatgptTest('owner-1', () => runWithoutAccountSpend('test', () => complete('', 'fixture', fetchImpl, 100))))
+    assert.equal(sent.length, 2, 'nothing is sent when the gateway has no Codex transport')
+  } finally { for (const k of Object.keys(process.env)) if (!(k in old)) delete process.env[k]; Object.assign(process.env, old) }
+})

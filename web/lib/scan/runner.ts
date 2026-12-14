@@ -3,6 +3,7 @@ import { skipKinds } from '../search/skip-kinds.ts'
 import type { LiveProgress } from './live-progress.ts'
 import { tableExists } from '../outreach/send-budget.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
+import { withChatgptTest } from '../llm/chatgpt-test.ts'
 import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
 import { saveSearchBuyers } from './typed-offer.ts'
 import { searchCapByUser } from './search-cap.ts'
@@ -1451,9 +1452,10 @@ async function runJobUntraced(db: Database.Database, job: Job, deps: RunDeps): P
   const pooledByRunner = ownerLimits(job.user_id) !== null
   // Whose key this scan's model calls use, for the deep health check (lib/ops/model-credential.ts): a free scan runs on the operator's
   // key (the app's own: a refusal turns the check red), every other scan on its owner's saved key (counted, not red).
-  return withModelKeyOwner({ owner: job.funded_by === 'trial' ? 'trial' : 'customer', db: credentialStore(db) }, () => {
+  // The operator's own test accounts make their model calls on the operator's ChatGPT plan (lib/llm/chatgpt-test.ts); every other scan is unchanged.
+  return withChatgptTest(job.user_id, () => withModelKeyOwner({ owner: job.funded_by === 'trial' ? 'trial' : 'customer', db: credentialStore(db) }, () => {
     return runWithScanSpend({ db, jobId: job.id, tenantId: job.user_id, attempt: job.attempts, cap: scanCapConfig(), requestMaxUsd, claudeOnly, nativeSearch: deps.discover !== false && discoverLaneEnabled(job, 'anthropic', deps.discover ? {} : process.env, job.funded_by === 'trial' ? trialCaps()?.reserveUsd ?? null : null), accountLimits: hermesSearchEnabled() ? (ownerLimits(job.user_id) ?? accountLimits(job.user_id)) : pooledByRunner ? null : accountLimits(job.user_id) }, () => runJobCapped(db, job, deps))
-  })
+  }))
 }
 
 // The Claude discovery lane (launch brief, Steps 2 and 3; lib/discover). One Claude loop with its own web search and page reads finds
