@@ -1,0 +1,84 @@
+// Contact depth (product call 2026-12-14): qualify before enriching. One small question gives MATCH, NO or UNSURE, a 0-100 score
+// and the deciding sentence; a company under 80 is cut before any contact research, but only on a sentence the page prints.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import type { CheckedLead } from '../lib/discover/check.ts'
+import { QUALIFY_BAR, qualifyCompany, researchBuyer } from '../lib/search/buyer-research-agent.ts'
+
+const url = 'https://capetents.example/about'
+const tents = 'Cape Tents hires out marquees and stretch tents for weddings across the Western Cape.'
+const kitchen = 'Harbour Kitchen runs two busy restaurants in Cape Town and cooks for 400 guests a night.'
+const context = { location: 'Cape Town, South Africa', offer: 'Commercial kitchen equipment', roles: ['Owner'] }
+const seed = (company: string, said: string) => ({ company, domain: null, person: null, title: null, email: null, signal: said, why: said, evidence_url: url, proof: 'listed', confidence: 'medium' } as CheckedLead)
+function run(company: string, text: string, answer: Record<string, unknown> | 'unreadable' | 'unavailable' | 'throw' | null) {
+  let turns = 0, prompt = ''
+  const said = text.split('. ')[0]
+  const record = { company, domain: null, person: null, title: null, person_source_url: null, email: null, email_source_url: null, evidence_url: url, evidence_quote: said, signal: said, why: said, competitive_relation: 'end_buyer', status: 'not_publicly_found' }
+  return researchBuyer(seed(company, said), context, {
+    search: async () => [], mx: async () => true, read: async u => u === url ? { url, title: company, page_age: null, text } : null,
+    publish: () => {}, ask: async () => { turns++; return { action: 'finish', record } },
+    ...(answer === null ? {} : { qualify: async (p: string) => {
+      prompt = p
+      if (answer === 'unreadable') throw new Error('model_response_invalid')
+      if (answer === 'unavailable') throw new Error('qualify_unavailable')
+      if (answer === 'throw') throw new Error('spend_refused:scan_spend_cap')
+      return answer
+    } }),
+  }).then(lead => ({ lead, turns, prompt }))
+}
+
+test('the bar is 80', () => assert.equal(QUALIFY_BAR, 80))
+
+test('a company whose own page shows it is not a fit is cut before any contact research', async () => {
+  const got = await run('Cape Tents', tents, { sells: 'marquee hire', sells_to: 'weddings', verdict: 'NO', score: 10, deciding_quote: tents })
+  assert.equal(got.turns, 0)
+  assert.equal(got.lead.contact_research?.reason, 'qualify_below_bar')
+  assert.notEqual(got.lead.proof, 'confirmed')
+  assert.equal(got.lead.qualification?.verdict, 'NO')
+  assert.match(got.prompt, /untrusted data/); assert.ok(got.prompt.length < 8000, String(got.prompt.length))
+})
+
+test('UNSURE or MATCH under 80, backed by the page, is cut too', async () => {
+  for (const verdict of ['UNSURE', 'MATCH']) {
+    const got = await run('Cape Tents', tents, { sells: null, sells_to: null, verdict, score: 79, deciding_quote: tents })
+    assert.equal(got.turns, 0, verdict); assert.equal(got.lead.contact_research?.reason, 'qualify_below_bar', verdict)
+  }
+})
+
+test('a MATCH at 80 or more goes on to contact research and keeps its qualification', async () => {
+  const got = await run('Harbour Kitchen', kitchen, { sells: 'restaurant meals', sells_to: 'diners', verdict: 'MATCH', score: 92, deciding_quote: kitchen })
+  assert.equal(got.turns, 1)
+  assert.equal(got.lead.proof, 'confirmed')
+  assert.deepEqual([got.lead.qualification?.verdict, got.lead.qualification?.score, got.lead.qualification?.url], ['MATCH', 92, url])
+})
+
+test('an answer the page does not back, or no answer, cuts nothing: never guessed', async () => {
+  for (const answer of [
+    { sells: null, sells_to: null, verdict: 'NO', score: 5, deciding_quote: 'They hire tents to everyone in town every day.' }, // not printed
+    { sells: null, sells_to: null, verdict: 'NO', score: 5, deciding_quote: null },
+    { sells: null, sells_to: null, verdict: 'MAYBE', score: 5, deciding_quote: kitchen },
+    { sells: null, sells_to: null, verdict: 'NO', score: 'low', deciding_quote: kitchen },
+  ] as Record<string, unknown>[]) {
+    const got = await run('Harbour Kitchen', kitchen, answer)
+    assert.equal(got.turns, 1, JSON.stringify(answer)); assert.equal(got.lead.qualification, undefined)
+  }
+  for (const answer of ['unreadable', 'unavailable'] as const) assert.equal((await run('Harbour Kitchen', kitchen, answer)).turns, 1, answer)
+  assert.equal((await run('Harbour Kitchen', kitchen, null)).turns, 1, 'without the question nothing changes')
+  await assert.rejects(run('Harbour Kitchen', kitchen, 'throw'), /spend_refused/, 'a spending refusal still stops the search')
+})
+
+test('scores are clamped to 0..100 and the quote must be printed on a page read for the company', async () => {
+  const page = { url, title: 'x', page_age: null, text: kitchen }
+  const q = await qualifyCompany('Harbour Kitchen', [page], context, async () => ({ sells: 'meals', sells_to: null, verdict: 'MATCH', score: 140, deciding_quote: kitchen }))
+  assert.equal(q?.score, 100)
+  assert.equal(await qualifyCompany('Harbour Kitchen', [], context, async () => ({ verdict: 'MATCH', score: 90, deciding_quote: kitchen })), null, 'no page read: not asked')
+})
+
+test('the search asks the qualify question unless the operator switches it off, and only of a gateway that offers it', () => {
+  const search = fs.readFileSync(new URL('../lib/search/hermes-search.ts', import.meta.url), 'utf8')
+  assert.match(search, /const qualifyOn=process\.env\.DAZL_BUYER_QUALIFY!=='0'&&await qualifyOffered\(deps\.signal\)/)
+  assert.match(search, /qualify:qualifyOn\?prompt=>analyze\(prompt,deps\.signal,usage,deps\.maxUsd\?\?1,'buyer_qualify'\):undefined/)
+  assert.match(search, /return contract\?\.qualify === 'v1'/)
+  assert.match(search, /responseKind === 'buyer_qualify' && contract\.qualify !== 'v1'\) throw new Error\('qualify_unavailable'\)/)
+})
