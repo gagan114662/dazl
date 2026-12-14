@@ -215,9 +215,9 @@ stop_port() {
 }
 
 write_state() { printf 'PREV_PORT=%s\nPREV_SHA=%s\nNEW_SHA=%s\nNEW_PORT=%s\n' "$1" "$2" "$3" "$4" > "$STATE.tmp"; mv -f "$STATE.tmp" "$STATE"; }
-set_boot() {  # $1 = port that should start at boot (only when this is the real Caddy)
+set_boot() {  # $1 = port that should start at boot, $2 = the port it replaces (default: the other pair port). Only when this is the real Caddy.
   [ "$ENABLE_AT_BOOT" = 1 ] || return 0
-  local o; o=$(other_port "$1")
+  local o=${2:-}; [ -n "$o" ] || o=$(other_port "$1")
   if unit_active "$1"; then systemctl enable --quiet "dazl-prod@$1.service" && log "dazl-prod@$1 enabled at boot"
   else
     # legacy (pre-v2) process on that port: point the port's unit at the same release dir and enable it, so a reboot
@@ -252,8 +252,11 @@ public_smoke() {
 install -d -m 700 "$OPS"; install -d -m 755 "$(dirname "$PORTCONF")"; install -d -m 755 "$PORTCONF"
 
 status() {
-  local live p; live=$(live_port); echo "live port (Caddy $CADDY_SITE): ${live:-?}"
-  for p in $PORT_A $PORT_B; do
+  local live p ports prev; live=$(live_port); echo "live port (Caddy $CADDY_SITE): ${live:-?}"
+  ports="$PORT_A $PORT_B"
+  prev=$( [ -f "$STATE" ] && sed -n 's/^PREV_PORT=//p' "$STATE" | head -1 || true)
+  for p in "$live" "$prev"; do [[ $p =~ ^31[0-9]{2}$ ]] && [ "$p" != "$PORT_A" ] && [ "$p" != "$PORT_B" ] && [[ " $ports " != *" $p "* ]] && ports="$ports $p"; done
+  for p in $ports; do
     echo ":$p health=[$(health "http://127.0.0.1:$p")] unit=$(systemctl is-active "dazl-prod@$p.service" 2>/dev/null) enabled=$(systemctl is-enabled "dazl-prod@$p.service" 2>/dev/null) pids=[$(port_pids "$p" | tr '\n' ' ')] cgroup=[$(for x in $(port_pids "$p"); do unit_of "$x"; done | tr '\n' ' ')]"
   done
   [ -f "$STATE" ] && sed 's/^/state: /' "$STATE" || echo "state: none"
@@ -265,7 +268,10 @@ exec 8>"$GLOBAL_LOCK"; flock -n 8 || die "another prod deploy/rollback is runnin
 case "${1:-}" in
   --status) status; exit 0 ;;
   --stop-port)
-    P=${2:-}; [ "$P" = "$PORT_A" ] || [ "$P" = "$PORT_B" ] || die "--stop-port takes $PORT_A or $PORT_B"
+    P=${2:-}
+    if ! { [ "$P" = "$PORT_A" ] || [ "$P" = "$PORT_B" ]; }; then
+      [[ $P =~ ^31[0-9]{2}$ ]] && [ -f "$STATE" ] && grep -qx "PREV_PORT=$P" "$STATE" || die "--stop-port takes $PORT_A or $PORT_B (or the recorded rollback port)"
+    fi
     stop_port "$P" "--stop-port by operator" || die "did not stop :$P"
     systemctl disable --quiet "dazl-prod@$P.service" 2>/dev/null || true
     if [ -f "$STATE" ] && grep -qx "PREV_PORT=$P" "$STATE"; then NEW_SHA=; NEW_PORT=; . "$STATE"; write_state none "" "${NEW_SHA:-}" "${NEW_PORT:-}"; log "rollback target on :$P is gone: state updated"; fi
@@ -286,7 +292,7 @@ case "${1:-}" in
       die "public smoke failed after the rollback: switched back to :$cur"
     fi
     write_state "$cur" "$NEW_SHA" "$PREV_SHA" "$PREV_PORT"
-    set_boot "$PREV_PORT"
+    set_boot "$PREV_PORT" "$cur"
     # GetFoolish/dazl-qa#49: the rollback stands whatever the bridge says (an emergency rollback is never undone or refused for it), but a
     # bridge that does not follow it is said, and ends this run non-zero.
     log "ROLLED BACK: dazl.ai now $PREV_SHA on :$PREV_PORT; $NEW_SHA still running on :$cur (rollback again to return)"
@@ -299,15 +305,31 @@ SHA=${1:?usage: deploy-prod.sh <40-hex sha> | --rollback | --stop-port <port> | 
 S8=${SHA:0:8}
 DIR=$RELEASE_ROOT/dazl-$S8-prod
 T0=$(date +%s)
-LIVE=$(live_port); [ "$LIVE" = "$PORT_A" ] || [ "$LIVE" = "$PORT_B" ] || die "Caddy points $CADDY_SITE at '${LIVE:-nothing}', not $PORT_A/$PORT_B; nothing done"
-NEW=$(other_port "$LIVE")
+LIVE=$(live_port); ADOPTED=0
+if [ "$LIVE" = "$PORT_A" ] || [ "$LIVE" = "$PORT_B" ]; then NEW=$(other_port "$LIVE")
+elif [[ $LIVE =~ ^31[0-9]{2}$ ]]; then
+  # Caddy points at a 31xx release outside the pair (a slot started by hand, e.g. dazl-prod@3181): adopt it as the rollback slot, keep it
+  # running, and deploy to a pair port nothing listens on. Never a pair port that is busy: that would stop a release nobody chose to stop.
+  ADOPTED=1; NEW=
+  for p in $PORT_A $PORT_B; do [ -z "$(port_pids "$p")" ] && { NEW=$p; break; }; done
+  [ -n "$NEW" ] || die "Caddy points $CADDY_SITE at :$LIVE (outside $PORT_A/$PORT_B) and both $PORT_A and $PORT_B are in use; free one with --stop-port; nothing done"
+else die "Caddy points $CADDY_SITE at '${LIVE:-nothing}', not $PORT_A/$PORT_B; nothing done"; fi
 LIVE_PID=$(port_pids "$LIVE" | head -1)
 [[ $LIVE_PID =~ ^[0-9]+$ ]] || die "nothing listens on the live port $LIVE; nothing done"
 LIVE_WEB=$(readlink "/proc/$LIVE_PID/cwd" 2>/dev/null || true)
 [ -n "$LIVE_WEB" ] || die "cannot read the live process's directory; nothing done"
+if [ "$ADOPTED" = 1 ] && [ "$(unit_of "$LIVE_PID")" != "dazl-prod@$LIVE.service" ] && ! release_web "$LIVE_WEB"; then
+  die "the live :$LIVE (pid $LIVE_PID, $LIVE_WEB, cgroup $(unit_of "$LIVE_PID")) is neither dazl-prod@$LIVE nor a dazl release; not adopting it; nothing done"
+fi
 OLD_SHA=; OLD_INST=
 for _ in 1 2 3; do read -r OLD_SHA OLD_INST < <(health "http://127.0.0.1:$LIVE"); [[ $OLD_SHA =~ ^[0-9a-f]{40}$ ]] && break; sleep 2; done
 [[ $OLD_SHA =~ ^[0-9a-f]{40}$ ]] || { log "WARNING: live :$LIVE did not report its commit: no rollback target after this deploy"; OLD_SHA=; }
+if [ "$ADOPTED" = 1 ]; then
+  # the recorded state described a pair deploy that is no longer what serves: record what is live now (no rollback target yet)
+  [ -f "$STATE" ] && log "prod-state was: $(tr '\n' ' ' < "$STATE")"
+  write_state none "" "$OLD_SHA" "$LIVE"
+  log "adopted live :$LIVE (${OLD_SHA:-?}) as the rollback slot; deploying to free pair port :$NEW; prod-state rewritten from what is live"
+fi
 log "START deploy $SHA: live :$LIVE (pid $LIVE_PID, $LIVE_WEB, ${OLD_SHA:-?} instance $OLD_INST, unit $(unit_of "$LIVE_PID")), spare :$NEW"
 log "memory before: $(free -m | awk '/^Mem/{print "used "$3" MB, available "$7" MB"} /^Swap/{print "swap used "$3" MB"}' | tr '\n' ' ')"
 
@@ -478,7 +500,7 @@ log "9/10 public smoke + ${STABLE_S}s stability ok"
 # --- 10. record, boot enablement, prune (the old release keeps running for an instant rollback)
 mv -f "$OPS/prod.env.next" "$OPS/prod.env"
 if [ -n "$OLD_SHA" ]; then write_state "$LIVE" "$OLD_SHA" "$SHA" "$NEW"; else write_state none "" "$SHA" "$NEW"; fi
-set_boot "$NEW"
+set_boot "$NEW" "$LIVE"
 if [ "$PRUNE" = 1 ]; then
   keep=" $DIR ${LIVE_WEB%/web} "
   cwds=$(for p in $(ss -l -t -n -p -H | grep -oP 'pid=\K[0-9]+' | sort -u); do readlink "/proc/$p/cwd" 2>/dev/null || echo '?'; done)

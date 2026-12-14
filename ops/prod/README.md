@@ -72,6 +72,15 @@ Production runs as `dazl-prod@<port>.service` (ports 3104 and 3105, blue/green):
 logs in the journal. Nobody starts it by hand: `deploy-prod.sh` writes `/etc/dazl-prod/ports/<port>.conf`, starts the
 spare port's instance, switches Caddy, then enables the live instance at boot and disables the other.
 
+**A live slot outside the pair.** When Caddy points dazl.ai at another 31xx port (a release started by hand, such as
+`dazl-prod@3181`), the deploy adopts it instead of refusing: it checks that the port's listener is `dazl-prod@<port>` or
+runs from a `dazl-<sha8>-prod/web` release, rewrites `prod-state` from what is live (no rollback target yet, the live
+commit and port), and deploys to a pair port nothing listens on (3104 first). It never takes a pair port that is in use;
+when both are, it stops with nothing done and `--stop-port` frees one. The adopted slot keeps running as the rollback
+target: `--rollback` switches back to it, `--status` lists it, `--stop-port <port>` stops it once it is the recorded
+rollback port, and it is disabled at boot (not stopped) when the new release is enabled. A live port that is not 31xx,
+or not a dazl release, is still refused.
+
 **Install once (on the box, as root, from a reviewed checkout of this repository):**
 
 ```bash

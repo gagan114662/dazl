@@ -37,7 +37,9 @@ PINNED = {
     # GetFoolish/dazl-qa#49: deploy-prod.sh asks the home page's bridge, after the switch and after a rollback, which release its searches
     # reach (check-bridge.py, new). NOT YET INSTALLED: these two pins are this PR's files; the box keeps a562aa3a and has no check-bridge.py
     # until the owner reviews the diff and installs both, AFTER the home page release that answers /live-app (check-installed.sh says so until then).
-    'deploy-prod.sh': '5c40e3c8015dc0fac472fb5f64df43ccc267ad55c096b4083993c60394c763ed',
+    # Dec 2026: deploy-prod.sh adopts a live 31xx slot outside the pair (prod on dazl-prod@3181) as the rollback slot. NOT YET INSTALLED: this
+    # pin is this PR's file; the box keeps 5c40e3c8 (or older) until the owner installs it (check-installed.sh says so until then).
+    'deploy-prod.sh': 'ef7cec51d7b2379d8b627fabd3ade37a0784f675f4fa64a74eee64350578037b',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -546,6 +548,99 @@ class V2Refusals(unittest.TestCase):
             self.assert_nothing_changed()
         finally:
             fh.close()
+
+
+
+class V2AdoptsALiveSlotOutsideThePair(V2Refusals):
+    """Caddy points at a 31xx release outside 3104/3105 (prod on dazl-prod@3181, started by hand, Dec 2026): the deploy adopts it as the
+    rollback slot, keeps it running, deploys to a free pair port and records what is live. Inherits every V2Refusals case, re-run on :3104."""
+
+    STALE = f'PREV_PORT=3104\nPREV_SHA={"7" * 40}\nNEW_SHA={"2" * 40}\nNEW_PORT=3105\n'
+
+    def live_on(self, port, cwd=None):
+        self.proc.kill(); self.proc.wait()
+        self.proc = subprocess.Popen(['sleep', '600'], cwd=cwd or self.live, env={'PATH': os.environ['PATH']})
+        for f in (self.t / 'listen').iterdir():
+            f.unlink()
+        (self.t / 'listen' / str(port)).write_text(str(self.proc.pid)); (self.t / 'health' / str(port)).write_text(A)
+        (self.t / 'Caddyfile').write_text(f'dazl.ai, www.dazl.ai {{\n\treverse_proxy localhost:{port}\n}}\n')
+
+    def state(self):
+        return (self.t / 'ops' / 'prod-state').read_text()
+
+    def test_the_live_slot_is_adopted_and_the_state_is_rewritten_from_what_is_live(self):
+        self.live_on(3181); (self.t / 'ops' / 'prod-state').write_text(self.STALE)
+        r = self.run_deploy('b' * 40)
+        out = r.stdout + r.stderr
+        self.assertIn('adopted live :3181', out); self.assertIn('deploying to free pair port :3104', out)
+        self.assertIn('live :3181', out); self.assertIn('spare :3104', out)
+        self.assertEqual(self.state(), f'PREV_PORT=none\nPREV_SHA=\nNEW_SHA={A}\nNEW_PORT=3181\n')
+        # it stopped at the next refusal (no database in the sandbox): nothing started, stopped or switched, :3181 untouched
+        self.assertEqual(r.returncode, 1); self.assertIn('is missing or not a regular file; nothing done', out)
+        self.assertNotRegex(self.log('systemctl.log'), r'\b(start|stop|enable|disable|reload)\b')
+        self.assertIn('reverse_proxy localhost:3181', (self.t / 'Caddyfile').read_text())
+        self.assertIsNone(self.proc.poll(), 'the adopted release is still running')
+
+    def test_a_busy_pair_port_is_never_the_spare(self):
+        self.live_on(3181)
+        other = subprocess.Popen(['sleep', '600'], cwd=self.live, env={'PATH': os.environ['PATH']})
+        try:
+            (self.t / 'listen' / '3104').write_text(str(other.pid))
+            r = self.run_deploy('b' * 40)
+            self.assertIn('deploying to free pair port :3105', r.stdout + r.stderr)
+            (self.t / 'listen' / '3105').write_text(str(other.pid)); (self.t / 'ops' / 'prod-state').write_text(self.STALE)
+            r = self.run_deploy('b' * 40)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn('both 3104 and 3105 are in use; free one with --stop-port; nothing done', r.stdout + r.stderr)
+            self.assertEqual(self.state(), self.STALE, 'a refused run leaves the state as it was')
+            self.assertNotRegex(self.log('systemctl.log'), r'\b(start|stop|enable|disable|reload)\b')
+        finally:
+            other.kill(); other.wait()
+
+    def test_a_live_port_that_is_not_a_dazl_release_is_not_adopted(self):
+        self.live_on(3181, cwd=self.t / 'data'); (self.t / 'ops' / 'prod-state').write_text(self.STALE)
+        r = self.run_deploy('b' * 40)
+        self.assertEqual(r.returncode, 1); self.assertIn('is neither dazl-prod@3181 nor a dazl release; not adopting it; nothing done', r.stdout + r.stderr)
+        self.assertEqual(self.state(), self.STALE)
+        self.assertIn('reverse_proxy localhost:3181', (self.t / 'Caddyfile').read_text())
+
+    def test_nothing_listening_on_an_outside_live_port_refuses(self):
+        self.live_on(3181); (self.t / 'listen' / '3181').unlink()
+        r = self.run_deploy('b' * 40)
+        self.assertEqual(r.returncode, 1); self.assertIn('nothing listens on the live port 3181; nothing done', r.stdout + r.stderr)
+
+    def test_status_shows_the_adopted_port(self):
+        self.live_on(3181)
+        r = self.run_deploy('--status')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('live port (Caddy dazl.ai, www.dazl.ai): 3181', r.stdout); self.assertIn(f':3181 health=[{A} -]', r.stdout)
+
+    def test_stop_port_takes_the_recorded_rollback_port_outside_the_pair(self):
+        r = self.run_deploy('--stop-port', '3181')
+        self.assertEqual(r.returncode, 1); self.assertIn('--stop-port takes 3104 or 3105 (or the recorded rollback port)', r.stdout + r.stderr)
+        (self.t / 'ops' / 'prod-state').write_text(f'PREV_PORT=3181\nPREV_SHA={A}\nNEW_SHA={"b" * 40}\nNEW_PORT=3104\n')
+        r = self.run_deploy('--stop-port', '3181')
+        self.assertNotIn('--stop-port takes', r.stdout + r.stderr)
+
+    def test_rollback_returns_to_the_adopted_slot_and_moves_boot_to_it(self):
+        B = 'b' * 40
+        self.live_on(3181)
+        new = subprocess.Popen(['sleep', '600'], cwd=self.live, env={'PATH': os.environ['PATH']})
+        try:
+            (self.t / 'listen' / '3104').write_text(str(new.pid)); (self.t / 'health' / '3104').write_text(B)
+            (self.t / 'Caddyfile').write_text('dazl.ai, www.dazl.ai {\n\treverse_proxy localhost:3104\n}\n')
+            (self.t / 'ops' / 'prod-state').write_text(f'PREV_PORT=3181\nPREV_SHA={A}\nNEW_SHA={B}\nNEW_PORT=3104\n')
+            (self.t / 'assets').mkdir(); (self.t / 'assets' / 'ok').write_text('ok')
+            r = self.run_deploy('--rollback', PROD_SMOKE_PATHS='/ok', PROD_BRIDGE_CHECK='off', PROD_ENABLE_AT_BOOT='1')
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('reverse_proxy localhost:3181', (self.t / 'Caddyfile').read_text())
+            self.assertEqual(self.state(), f'PREV_PORT=3104\nPREV_SHA={B}\nNEW_SHA={A}\nNEW_PORT=3181\n')
+            sc = self.log('systemctl.log')
+            self.assertIn('enable --quiet dazl-prod@3181.service', sc); self.assertIn('disable --quiet dazl-prod@3104.service', sc)
+            self.assertNotIn('disable --quiet dazl-prod@3105.service', sc)
+            self.assertNotRegex(sc, r'\bstop\b')
+        finally:
+            new.kill(); new.wait()
 
 
 if __name__ == '__main__':
