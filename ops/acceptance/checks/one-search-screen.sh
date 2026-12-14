@@ -42,8 +42,10 @@ if git cat-file -e "$SHA^{commit}" 2>/dev/null; then
   has web/lib/search-entry.ts "HOME_SEARCH_FORM"
   has web/lib/search-entry.ts "signInLanding"
   has web/lib/sign-in-landing.ts "landingAfterSignIn"
-  # words only the removed forms carried, under the signed-in app's own folder (present in the commit before this change)
-  if git grep -q -F -e "Who do you want to reach?" -e "Fill from my website" "$SHA" -- web/app/app 2>/dev/null; then fail "$SHA still carries the Leads search form"; fi
+  # words only the removed Leads form carried, under the signed-in app's own folder (present in the commit before this change).
+  # "Who do you want to reach?" is not one of them any more: since 94bc2f43 (Dec 12, the simplified app) it heads Home's one
+  # search field (web/app/app/leads/app-search-start.tsx), the app's search on purpose.
+  if git grep -q -F -e "Fill from my website" "$SHA" -- web/app/app 2>/dev/null; then fail "$SHA still carries the Leads search form"; fi
   if git grep -q -F -e "Read my site" -e "onboarding-screen" "$SHA" -- web/app/app 2>/dev/null; then fail "$SHA still carries the first-run screen"; fi
 else
   fail "commit $SHA is not in this checkout, so its contents cannot be checked"

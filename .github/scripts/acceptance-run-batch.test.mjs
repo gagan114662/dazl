@@ -28,3 +28,11 @@ test('empty manifest FAILS (nothing proven)', () => { assert.equal(run([]).statu
 test('missing check script FAILS that issue', () => {
   const r = run([{ issue: 4, check: join(dir, 'nope.sh') }]); assert.equal(r.status, 1); assert.doesNotMatch(r.stdout, /PASS #4/)
 })
+test('a failed check shows every one of its FAIL lines, not only its last three lines', () => {
+  const many = join(dir, 'many-steps.sh')
+  writeFileSync(many, 'echo "ok: health"; echo "FAIL: step one"; echo "FAIL: step two"; echo "ok: a"; echo "ok: b"; echo "2 step(s) failed"; exit 1\n')
+  const r = run([{ issue: 5, check: many }])
+  assert.equal(r.status, 1)
+  assert.match(r.stdout, /#5 FAIL: step one/)
+  assert.match(r.stdout, /#5 FAIL: step two/)
+})
