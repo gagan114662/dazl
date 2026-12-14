@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getScanDb, requireUser } from '@/lib/scan/service'
-import { approve, editDraft, OutreachError, resolveUncertain, sendCapToday, sendMessage, skip } from '@/lib/outreach/service'
+import { approve, editDraft, markSentManually, OutreachError, resolveUncertain, sendCapToday, sendMessage, skip } from '@/lib/outreach/service'
+import { markFollowupSentManually } from '@/lib/outreach/copy-out'
 import { sendDayStart } from '@/lib/outreach/send-budget'
 import { readAccountZone } from '@/lib/account-zone'
 import { getDb } from '@/lib/db/client'
@@ -12,7 +13,7 @@ import { denied } from '@/lib/workspace-access'
 import type { Action } from '@/lib/workspaces'
 import { track } from '@/lib/analytics/track'
 
-const STATUS: Record<string, number> = { not_sales_contact: 422, lead_currentness_unconfirmed: 409, lead_ungraded: 409, lead_excluded: 422, lead_evidence_withdrawn: 409, recipient_provenance_missing: 409, domain_unconfirmed: 409, review_unreadable: 409, not_found: 404, already_sending: 409, already_uncertain: 409, not_approved: 409, not_a_draft: 409, not_editable: 409, not_skippable: 409, not_uncertain: 409, suppressed: 409, draft_changed: 409, daily_cap: 429, gmail_rate_limited: 429 }
+const STATUS: Record<string, number> = { not_sales_contact: 422, lead_currentness_unconfirmed: 409, lead_ungraded: 409, lead_excluded: 422, lead_evidence_withdrawn: 409, recipient_provenance_missing: 409, domain_unconfirmed: 409, review_unreadable: 409, not_found: 404, already_sending: 409, already_uncertain: 409, not_approved: 409, not_a_draft: 409, not_editable: 409, not_skippable: 409, not_uncertain: 409, suppressed: 409, draft_changed: 409, daily_cap: 429, gmail_rate_limited: 429, smtp_sign_in_failed: 409, smtp_rejected: 422, smtp_unavailable: 503, changed_since_approval: 409, copy_out_sequence: 409, paused: 409, reply_sync_stale: 409, converted: 409, followup_not_due: 409, not_sent_manually: 409 }
 
 async function guard(req: NextRequest, id: string, action: Action) {
   const user = await requireUser()
@@ -50,6 +51,10 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
 }
 
 // Actions: approve, skip, send, test (to the user's own inbox), mark_sent, retry. One message per call, always a person's click.
+// Copy-out (Refs #2198), for a workspace with no mailbox connected: approve_copy approves an email the person will send
+// themselves (every approval check but the mailbox); sent_manually records that they sent it from their own email app
+// (words_rev names the words they copied); followup_sent_manually records its one follow-up the same way. dazl sends
+// nothing on these.
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params
   const g = await guard(req, id, 'operate')
@@ -59,6 +64,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   const db = getScanDb()
   try {
     if (action === 'approve') approve(db, g.user.tenantId, id)
+    else if (action === 'approve_copy') approve(db, g.user.tenantId, id, false, { copyOut: true })
     else if (action === 'skip') skip(db, g.user.tenantId, id)
     else if (action === 'mark_sent') resolveUncertain(db, g.user.tenantId, id, 'sent')
     else if (action === 'retry') resolveUncertain(db, g.user.tenantId, id, 'retry')
@@ -73,6 +79,15 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       if (!already && result === 'sent') track('email_sent', g.user.tenantId, { message_id: id })
       return NextResponse.json({ result })
     }
+    else if (action === 'sent_manually' || action === 'followup_sent_manually') {
+      // recording a contact with a third party: the same role a Send needs
+      const no = denied(g.user, 'send'); if (no) return no
+      if (action === 'sent_manually' && !Number.isInteger(body?.words_rev)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
+      const result = action === 'sent_manually' ? await markSentManually(db, g.user.tenantId, id, { wordsRev: body.words_rev }) : await markFollowupSentManually(db, g.user.tenantId, id)
+      // the outcome only; the recipient, subject and body stay in the outreach store. A repeat records nothing.
+      if (result === 'recorded') await audit(g.user, req, { action: `outreach.${action}`, resource: 'message', id, summary: { outcome: 'recorded' } })
+      return NextResponse.json({ result })
+    }
     else if (action === 'test') {
       // #1709: the final email to the user's own Gmail address only (lib/outreach/test-send). The draft is untouched.
       const no = denied(g.user, 'send'); if (no) return no
@@ -82,7 +97,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       return NextResponse.json({ result: 'test_sent', to })
     } else return NextResponse.json({ error: 'Bad request' }, { status: 400 })
     await audit(g.user, req, { action: `outreach.${action}`, resource: 'message', id })
-    if (action === 'approve') track('approve_clicked', g.user.tenantId, { message_id: id })
+    if (action === 'approve' || action === 'approve_copy') track('approve_clicked', g.user.tenantId, { message_id: id })
     return NextResponse.json({ ok: true })
   } catch (e) { return await fail(e, g.user.tenantId) }
 }

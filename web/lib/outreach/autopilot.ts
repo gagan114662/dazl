@@ -8,7 +8,7 @@ import { publishedContact } from './published-email.ts'
 import { gmailStatus } from '../gmail/oauth.ts'
 import { createDraftWithWords, approve, getSettings, isSuppressed, OutreachError, playOfferRow, sendMessage, suppress, type Deps } from './service.ts'
 import { readTenantOffer } from './play-memory.ts'
-import { tableExists } from './send-budget.ts'
+import { columnExists, tableExists } from './send-budget.ts'
 import { draftOffer } from '../scan/play-offer-text.ts'
 import { captureError } from '../ops/errors.ts'
 import { ENRICH_STALE_S } from '../scan/enrichment.ts'
@@ -260,6 +260,7 @@ function accountCapDueAt(db: Database.Database, tenantId: string, now: number): 
   if (tableExists(db, 'followup_messages')) take((db.prepare("SELECT MIN(created_at) AS t FROM followup_messages WHERE tenant_id = ? AND status IN ('sent','sending','uncertain') AND created_at >= ?").get(tenantId, now - 86400) as { t: number | null }).t)
   if (tableExists(db, 'sequence_steps')) take((db.prepare("SELECT MIN(COALESCE(claimed_at,sent_at,created_at)) AS t FROM sequence_steps WHERE tenant_id = ? AND step > 1 AND status IN ('sent','sending','uncertain') AND COALESCE(claimed_at,sent_at,created_at) >= ?").get(tenantId, now - 86400) as { t: number | null }).t)
   if (tableExists(db, 'reopen_messages')) take((db.prepare("SELECT MIN(COALESCE(sent_at,created_at)) AS t FROM reopen_messages WHERE tenant_id = ? AND status IN ('sent','approved') AND COALESCE(sent_at,created_at) >= ?").get(tenantId, now - 86400) as { t: number | null }).t)
+  if (columnExists(db, 'outreach_messages', 'followup_sent_manually_at')) take((db.prepare('SELECT MIN(followup_sent_manually_at) AS t FROM outreach_messages WHERE tenant_id = ? AND followup_sent_manually_at >= ?').get(tenantId, now - 86400) as { t: number | null }).t) // copy-out follow-ups (Refs #2198)
   return (oldest ?? now) + 86400
 }
 

@@ -27,13 +27,13 @@ export function firstName(name: unknown): string {
 
 export const SIZE_BANDS = ['1-10 employees', '11-50 employees', '51-200 employees', '201-500 employees', '501-1,000 employees', 'More than 1,000 employees']
 
-/** The cards, in order. Who buys and where are always asked (a search needs both); a card with nothing to show is left out. */
+/** The cards, in order (docs/SPEC.md: the placeholders name no example industry, role or place). Who buys and where are always asked (a search needs both); a card with nothing to show is left out. */
 export function welcomeCards(read: WelcomeRead): WelcomeCard[] {
   const sizes = read.sizes.filter(s => !SIZE_BANDS.includes(s))
   const cards: WelcomeCard[] = [
-    { id: 'who', title: 'Who buys from you?', options: read.who, ticked: read.who, required: true, placeholder: 'Office managers at dental clinics' },
-    { id: 'where', title: 'Where are they?', note: 'A town, region or country. dazl searches there.', options: read.where, ticked: read.where, required: true, placeholder: 'Oakville, Ontario' },
-    { id: 'industries', title: 'Which industries fit your customers?', options: read.industries, ticked: read.industries, required: false, placeholder: 'Property management' },
+    { id: 'who', title: 'Who buys from you?', options: read.who, ticked: read.who, required: true, placeholder: 'The role that buys, and the kind of business' },
+    { id: 'where', title: 'Where are they?', note: 'A town, region or country. dazl searches there.', options: read.where, ticked: read.where, required: true, placeholder: 'Town, region or country' },
+    { id: 'industries', title: 'Which industries fit your customers?', options: read.industries, ticked: read.industries, required: false, placeholder: 'An industry your customers work in' },
     { id: 'sizes', title: 'What size of company?', note: 'Leave all unticked for any size.', options: [...sizes, ...SIZE_BANDS], ticked: read.sizes, required: false, placeholder: '' },
     { id: 'signals', title: 'What shows they need you now?', note: 'dazl looks for these in public pages and shows the proof with each lead.', options: read.signals, ticked: read.signals, required: false, placeholder: 'Opening a new location' },
   ]

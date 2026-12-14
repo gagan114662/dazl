@@ -21,9 +21,26 @@ import { placeAgreement } from '../scan/place-agreement.ts'
 import { firstPlaceLabel, leadPlaceLabel, recordContactRejection } from '../scan/contact-agreement.ts'
 
 export const peopleSearchEnabled = (env: Record<string, string | undefined> = process.env) => env.PEOPLE_SEARCH_ENABLED !== '0' && tinyfishEnabled(env)
-export const MAX_COMPANIES = 5 // one search per company, best leads first
-export const MAX_PEOPLE = 3    // kept per company
-export const DEADLINE_MS = 30_000 // whole people pass; the awaited searches run after bounded post-processing, so they get their own wall
+// docs/SPEC.md rule 3: the pass's numbers scale with the companies found, or are settings. It used to search a fixed 5 companies and
+// keep 3 people each, and the rest of the leads were never mentioned.
+//   companies  every eligible company, one search each, best leads first; PEOPLE_SEARCH_MAX_COMPANIES may lower it (an operator's
+//              TINYFISH_SEARCHES_PER_SCAN still binds, and so do the tenant / global daily caps and the per-minute rate inside tfSearch)
+//   people     kept per company: PEOPLE_SEARCH_PEOPLE_PER_COMPANY (default 3), the best role matches first
+//   time       DEADLINE_MS for the first few companies, PER_COMPANY_MS more for each further one, at most PEOPLE_SEARCH_DEADLINE_MS
+//              (default DEADLINE_MAX_MS, well inside the enrichment stage's own stale mark)
+// Companies a stop leaves unsearched are counted (stats.not_searched) and said in the trace: "N more companies not searched yet".
+export const PEOPLE_PER_COMPANY = 3
+export const DEADLINE_MS = 30_000 // the pass's time for its first companies; the awaited searches run after bounded post-processing, so they get their own wall
+export const PER_COMPANY_MS = 4_000
+export const DEADLINE_MAX_MS = 180_000
+const setting = (raw: string | undefined): number | null => raw !== undefined && /^\d{1,7}$/.test(raw.trim()) ? Number(raw.trim()) : null
+// The operator's ceiling on companies searched in one ordinary pass, or null for none (every eligible company).
+export const peopleCompanyCeiling = (env: Record<string, string | undefined> = process.env): number | null => setting(env.PEOPLE_SEARCH_MAX_COMPANIES)
+export const peoplePerCompany = (env: Record<string, string | undefined> = process.env): number => { const v = setting(env.PEOPLE_SEARCH_PEOPLE_PER_COMPANY); return v !== null && v > 0 ? v : PEOPLE_PER_COMPANY }
+export function peopleDeadlineMs(companies: number, env: Record<string, string | undefined> = process.env): number {
+  const most = setting(env.PEOPLE_SEARCH_DEADLINE_MS) ?? DEADLINE_MAX_MS
+  return Math.min(most, Math.max(DEADLINE_MS, DEADLINE_MS + Math.max(0, companies - 5) * PER_COMPANY_MS))
+}
 export const CONNECTOR = 'search:people'
 export const LABEL = 'public search result (profile title), not verified as current staff'
 export { FIRST_PLAY_MAX, firstPlayPeopleCap } from './first-play-cap.ts'
@@ -91,7 +108,8 @@ const SEARCHABLE_SQL = `(review_reason IS NULL OR review_reason IN (${SEARCHABLE
 //   failed          searches sent (or stopped at our own gate) that got no answer, by cause (FAILED_SEARCH); searched counts them too,
 //                   except a search refused before it was sent (the spend cap, a lost job, a trial's own budget): not in searched
 //   no_roles        the request names no buyer role, so the pass had nothing to search for and read no lead
-export interface PeopleStats { eligible: number; held: number; already_named: number; searched: number; results: number; profiles: number; refused: Record<string, number>; failed: Record<string, number>; no_roles?: boolean }
+//   not_searched    eligible companies the pass did not reach (its cap, its time, a stop): said, never dropped silently
+export interface PeopleStats { eligible: number; held: number; already_named: number; searched: number; results: number; profiles: number; refused: Record<string, number>; failed: Record<string, number>; no_roles?: boolean; not_searched?: number }
 const FAILED_SEARCH: readonly string[] = ['unavailable', 'rate', 'cap', 'quota', 'auth', 'disabled', 'spend_cap']
 const failedSearches = (s: PeopleStats): number => { let t = 0; for (const k of [...FAILED_SEARCH, 'other']) { const v = s.failed?.[k]; if (Number.isSafeInteger(v) && v > 0) t += v } return t }
 const failedCauses = (s: PeopleStats): string => [...FAILED_SEARCH, 'other'].filter(k => Number.isSafeInteger(s.failed?.[k]) && s.failed[k] > 0).map(k => `${k} x${s.failed[k]}`).join(', ')
@@ -101,13 +119,14 @@ export function peopleStatsDetail(s: PeopleStats): Record<string, number> {
   const n = (v: unknown) => Number.isSafeInteger(v) && (v as number) > 0 ? v as number : 0
   const out: Record<string, number> = { eligible: n(s.eligible), held_eligible: n(s.held), searched: n(s.searched), results: n(s.results), profile_results: n(s.profiles) }
   if (n(s.already_named) > 0) out.already_named = n(s.already_named)
+  if (n(s.not_searched) > 0) out.not_searched = n(s.not_searched)
   for (const k of ['not_profile', 'unreadable', 'past_role', 'other_employer', 'role', 'place', 'company_unconfirmed']) if (n(s.refused?.[k]) > 0) out[`refused_${k}`] = n(s.refused[k])
   for (const k of [...FAILED_SEARCH, 'other']) if (n(s.failed?.[k]) > 0) out[`search_failed_${k}`] = n(s.failed[k])
   return out
 }
 
 type Lead = { id: string; company: string; contact: string | null; review_reason: string | null; company_domain: string | null }
-// First-play options (#1037). maxCompanies: searches allowed in this pass (one per company), replacing MAX_COMPANIES.
+// First-play options (#1037). maxCompanies: searches allowed in this pass (one per company), in place of every eligible company.
 // skipNamed: leads that already name their buyer on their own site (lib/people/lead-person.ts, the row's rule) get no search.
 // charge: the free-trial scan's per-search charge (runner trialCharges); canSearch: checked before every search, false
 // stops the pass (a trial scan keeps budget for the checks that run after it). onStop records why the pass stopped early.
@@ -139,6 +158,14 @@ export function peopleTraceStatus(stored: number, stopped: string | null): 'ok' 
 // The trace message for peopleTraceStatus: every stop, failed or planned, is named with the count stored before it, so a
 // cut-short pass never reads as complete. null only for a pass that ran to its end and stored at least one person.
 export function peopleTraceMessage(stored: number, stopped: string | null, stats?: PeopleStats): string | null {
+  const said = peopleTraceText(stored, stopped, stats)
+  // docs/SPEC.md rule 3: companies the pass did not reach are said with whatever else the pass reports.
+  const left = stats && Number.isSafeInteger(stats.not_searched) && (stats.not_searched ?? 0) > 0 ? stats.not_searched! : 0
+  if (!left) return said
+  const more = `${left} more ${left === 1 ? 'company' : 'companies'} not searched for people yet`
+  return said ? `${said}; ${more}` : more
+}
+function peopleTraceText(stored: number, stopped: string | null, stats?: PeopleStats): string | null {
   const n = Number.isSafeInteger(stored) && stored > 0 ? stored : 0
   // Nothing was searched and nothing stopped the pass: say which, never "no profile results" (no search asked for any).
   if (stats && n === 0 && (stopped === null || stopped === undefined) && !(stats.searched > 0)) {
@@ -170,8 +197,9 @@ export async function findPeople(db: Database.Database, tenantId: string, jobId:
   try {
     const env = deps.env ?? process.env
     if (!peopleSearchEnabled(env)) return 0
-    // Default: the ordinary scan's MAX_COMPANIES. A first-play cap must be a positive safe integer, at most FIRST_PLAY_MAX; anything else is 0 (no search).
-    let cap = deps.maxCompanies === undefined ? MAX_COMPANIES : Number.isSafeInteger(deps.maxCompanies) && deps.maxCompanies > 0 ? Math.min(deps.maxCompanies, FIRST_PLAY_MAX) : 0
+    // Default: every eligible company (bounded below by the leads read), or the operator's PEOPLE_SEARCH_MAX_COMPANIES. A first-play cap
+    // must be a positive safe integer, at most FIRST_PLAY_MAX; anything else is 0 (no search).
+    let cap = deps.maxCompanies === undefined ? peopleCompanyCeiling(env) ?? Infinity : Number.isSafeInteger(deps.maxCompanies) && deps.maxCompanies > 0 ? Math.min(deps.maxCompanies, FIRST_PLAY_MAX) : 0
     // An operator's own per-scan TinyFish search limit, when set, still binds this pass (it can only lower the cap).
     if (env.TINYFISH_SEARCHES_PER_SCAN !== undefined) cap = Math.min(cap, limits(env).searchesPerScan)
     if (cap === 0) return 0
@@ -185,14 +213,20 @@ export async function findPeople(db: Database.Database, tenantId: string, jobId:
     const geo = { ...(typeof who?.country === 'string' ? { location: who.country } : {}), ...(typeof who?.language === 'string' ? { language: who.language } : {}) }
     // Ready leads first (best fit first), then the held leads a search still makes sense for (SEARCHABLE_HOLDS), all inside the
     // one cap, and never a lead graded out of the list: a held lead never takes a search from a ready one. The job id is the tenant's own (checked above).
-    const leads = db.prepare(`SELECT id, company, contact, review_reason, company_domain FROM leads WHERE scan_job_id = ? AND ${SEARCHABLE_SQL} AND quarantined_at IS NULL AND company <> '' ${NOT_GRADED_OUT} ${deps.skipNamed ? NOT_GATE_HELD : ''} ORDER BY (review_reason IS NULL) DESC, COALESCE(fit, 0) DESC, score DESC, id LIMIT 200`).all(jobId) as Lead[]
+    const leads = db.prepare(`SELECT id, company, contact, review_reason, company_domain FROM leads WHERE scan_job_id = ? AND ${SEARCHABLE_SQL} AND quarantined_at IS NULL AND company <> '' ${NOT_GRADED_OUT} ${deps.skipNamed ? NOT_GATE_HELD : ''} ORDER BY (review_reason IS NULL) DESC, COALESCE(fit, 0) DESC, score DESC, id`).all(jobId) as Lead[]   // every eligible lead (it read at most 200; docs/SPEC.md rule 3)
     const stats = deps.stats
     if (stats) { stats.eligible = leads.length; stats.held = leads.filter(l => l.review_reason !== null).length }
     const refuse = (why: string) => { if (stats) stats.refused[why] = (stats.refused[why] ?? 0) + 1 }
     const now = Math.floor((deps.now ?? Date.now()) / 1000); const today = new Date(now * 1000).toISOString().slice(0, 10)
     const spent = { searches: 0 }
     const seenCompany = new Set<string>()
-    const deadline = Date.now() + (deps.deadlineMs ?? DEADLINE_MS)
+    // One search per distinct company: the cap never exceeds the companies there are, so the per-scan count below is a real number.
+    const companies = new Set(leads.map(l => companyKey(l.company)))
+    cap = Math.min(cap, companies.size)
+    const deadline = Date.now() + (deps.deadlineMs ?? peopleDeadlineMs(companies.size, env))
+    // What became of each company, for the count of those the pass never reached: searched, already named, or no query to send.
+    const sent = new Set<string>(), named = new Set<string>(), unsearchable = new Set<string>()
+    const keep = peoplePerCompany(env)
     // This pass's own TinyFish count: the per-scan search count starts at 0 here and allows exactly `cap` searches (already
     // no more than an operator-set TINYFISH_SEARCHES_PER_SCAN; the tenant / global daily caps and per-minute rate still apply).
     const tfEnv = { ...env, TINYFISH_SEARCHES_PER_SCAN: String(cap) }
@@ -203,13 +237,14 @@ export async function findPeople(db: Database.Database, tenantId: string, jobId:
       if (searched >= cap) break
       if (rowsOf) {   // already names its buyer on its own site (the row's rule, with the lead's own site identity): no search spent on it
         const rows = rowsOf.all(l.id, tenantId) as { connector: string; kind: string; value: string; label: string | null; source_url: string | null }[]
-        if (leadPerson(rows, roleText, now * 1000, identityOf({ id: l.id, contact: l.contact ?? null }, rows))) { if (stats) stats.already_named++; continue }
+        if (leadPerson(rows, roleText, now * 1000, identityOf({ id: l.id, contact: l.contact ?? null }, rows))) { if (stats) stats.already_named++; named.add(companyKey(l.company)); continue }
       }
       const ck = companyKey(l.company); if (seenCompany.has(ck)) continue; seenCompany.add(ck)
-      const q = peopleQuery(l.company, roles); if (!q) continue
+      const q = peopleQuery(l.company, roles); if (!q) { unsearchable.add(ck); continue }
       if (deps.alive && !deps.alive()) { deps.onStop?.('ownership_lost'); break }
       if (deps.canSearch && !deps.canSearch()) { deps.onStop?.('budget_kept'); break }
       searched++; if (stats) stats.searched = searched
+      sent.add(ck)
       // tfSearch has no abort signal: race it against what is left of the deadline so a hung search cannot stall the scan.
       // The tenant daily/global caps and per-minute rate inside tfSearch are shared with the main scan's searches.
       // On the deadline the in-flight search is still AWAITED (its transport gives up after TINYFISH_TIMEOUT_MS) and its
@@ -241,7 +276,7 @@ export async function findPeople(db: Database.Database, tenantId: string, jobId:
       }
       // Refused before anything was sent (the spend cap, a lost job, a trial scan's own budget): not a search that ran, even when the job was lost
       // at the same moment.
-      if (!r.ok && (r.reason === 'ownership_lost' || r.reason === 'budget_kept' || r.reason === 'spend_cap')) { searched--; if (stats) stats.searched = searched }
+      if (!r.ok && (r.reason === 'ownership_lost' || r.reason === 'budget_kept' || r.reason === 'spend_cap')) { searched--; if (stats) stats.searched = searched; sent.delete(ck) }
       if (deps.alive && !deps.alive()) { deps.onStop?.('ownership_lost'); break } // lost the job while searching: nothing written
       // A search that got no answer (provider unavailable, our per-minute rate gate, a cap) is counted as failed, never as "searched, found nobody".
       if (!r.ok && (r.reason === 'ownership_lost' || r.reason === 'budget_kept')) { deps.onStop?.(r.reason); break }
@@ -274,7 +309,7 @@ export async function findPeople(db: Database.Database, tenantId: string, jobId:
         .sort((a, b) => titleMatches(b.p.title, roleText).length - titleMatches(a.p.title, roleText).length)
       const seen = new Set<string>()
       for (const { h, p } of people) {
-        if (seen.has(p.name.toLowerCase()) || seen.size >= MAX_PEOPLE) continue
+        if (seen.has(p.name.toLowerCase()) || seen.size >= keep) continue
         seen.add(p.name.toLowerCase())
         if (deps.alive && !deps.alive()) { deps.onStop?.('ownership_lost'); return stored } // re-checked before EVERY write: another process may reclaim the job mid-loop
         // The same person may already be stored by the name alone (before the tie rule): the insert would be a no-op (one row per
@@ -289,6 +324,7 @@ export async function findPeople(db: Database.Database, tenantId: string, jobId:
         stored++
       }
     }
+    if (stats) { let left = 0; for (const k of companies) if (!sent.has(k) && !named.has(k) && !unsearchable.has(k)) left++; if (left > 0) stats.not_searched = left; else delete stats.not_searched }
     return stored
   } catch (e) {
     console.error('people search failed', e instanceof Error ? e.message : 'error')

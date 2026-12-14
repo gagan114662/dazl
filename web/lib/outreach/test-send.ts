@@ -4,7 +4,8 @@
 //
 // Safety shape:
 // - The only recipient is the connected Gmail account's own address (via gmailStatus), read at send time.
-//   There is no recipient parameter, so no caller can aim a test at anyone else.
+//   There is no recipient parameter, so no caller can aim a test at anyone else. With the tenant's own SMTP mailbox
+//   (#2122) the only recipient is that mailbox's own address, sent through it.
 // - The draft row is never written: status, approved_hash and sent_at stay exactly as they were, and nothing
 //   is recorded as sent to the prospect. Test sends do not count toward the daily send cap.
 // - The unsubscribe link is real in form (same /api/unsubscribe URL) but its token is signed under a
@@ -19,8 +20,10 @@ import { buildMime, toBase64Url } from '../gmail/mime.ts'
 import { GmailError, GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, gmailStatus, isConnectionReplaced, markNeedsReconnectBound, type OAuthDeps } from '../gmail/oauth.ts'
 import { composeBody, getSettings, listMessages, OutreachError } from './service.ts'
 import { recheckSendAuthority } from './send-authority.ts'
+import { sendingMailbox, smtpCredentials, smtpSenderStillCurrent } from './mailbox.ts'
+import { sendSmtpMessage, SmtpDeliveryError } from '../email/smtp-connect.ts'
 
-export interface TestSendDeps extends OAuthDeps { baseUrl?: string; sendFn?: typeof gmailSend; master?: Buffer }
+export interface TestSendDeps extends OAuthDeps { baseUrl?: string; sendFn?: typeof gmailSend; master?: Buffer; smtp?: Omit<Parameters<typeof sendSmtpMessage>[2], 'assertAuthorized'> }
 
 // A test token is signed under its own key domain ('dazl-unsubscribe-test-v1'), never a wrapped
 // production token (Qodo): the marked form fails readUnsubToken's shape check, and stripping the "t."
@@ -48,6 +51,9 @@ export async function sendTestToSelf(db: Database.Database, tenantId: string, id
   if (!m) throw new OutreachError('not_found')
   const settings = getSettings(db, tenantId)
   if (!settings) throw new OutreachError('sender_identity_missing')
+  // #2122: the test goes out from, and to, the mailbox a real send would use (lib/outreach/mailbox.ts).
+  const via = sendingMailbox(db, tenantId)
+  if (via?.kind === 'smtp') return sendTestOverSmtp(db, tenantId, id, m, settings, via, d)
   const acct = gmailStatus(db, tenantId)
   if (!acct) throw new OutreachError('gmail_not_connected')
   let bound: { token: string; refreshCt: string }
@@ -89,4 +95,37 @@ export async function sendTestToSelf(db: Database.Database, tenantId: string, id
     throw new OutreachError('send_outcome_unknown')
   }
   return acct.email
+}
+
+// The same test over the tenant's own SMTP mailbox: from its address to its address, the draft row untouched. The words and
+// the mailbox are re-read after the relay's DNS lookup, immediately before the handoff, as on the Gmail path.
+async function sendTestOverSmtp(db: Database.Database, tenantId: string, id: string, m: { subject: string; body: string },
+  settings: NonNullable<ReturnType<typeof getSettings>>, via: { email: string; connectionId: string }, d: TestSendDeps): Promise<string> {
+  const master = d.master ?? getMasterKey()
+  const creds = smtpCredentials(db, tenantId, via.connectionId, master)
+  if (!creds) throw new OutreachError('connection_replaced')
+  const unsubUrl = `${baseUrl(d)}/api/unsubscribe?t=${unsubTestToken(id, master)}`
+  const raw = Buffer.from(buildMime({
+    fromName: settings.sender_name, fromEmail: via.email, to: via.email, subject: `[Test] ${m.subject}`,
+    body: composeBody(m.body, settings, unsubUrl), messageId: `dazl.test.${id}@${via.email.split('@')[1]}`, unsubscribeUrl: unsubUrl, date: new Date(),
+  }), 'utf8')
+  try {
+    await sendSmtpMessage(creds, { envelope: { from: via.email, to: via.email }, raw }, {
+      ...d.smtp,
+      assertAuthorized: () => {
+        const again = listMessages(db, tenantId, d).find(x => x.id === id)
+        if (!again) throw new OutreachError('not_found')
+        if (again.subject !== m.subject || again.body !== m.body || (again.status !== 'draft' && again.status !== 'approved')) throw new OutreachError('draft_changed')
+        const why = smtpSenderStillCurrent(db, tenantId, via)
+        if (why) throw new OutreachError(why === 'gmail_not_connected' ? 'gmail_not_connected' : 'connection_replaced')
+      },
+    })
+  } catch (e) {
+    if (e instanceof OutreachError) throw e
+    if (e instanceof SmtpDeliveryError && e.outcome === 'sign_in') throw new OutreachError('smtp_sign_in_failed')
+    if (e instanceof SmtpDeliveryError && e.outcome === 'not_sent') throw new OutreachError('smtp_rejected')
+    if (e instanceof SmtpDeliveryError && e.outcome === 'unreachable') throw new OutreachError('smtp_unavailable')
+    throw new OutreachError('send_outcome_unknown')
+  }
+  return via.email
 }

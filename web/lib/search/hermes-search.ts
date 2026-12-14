@@ -246,9 +246,11 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
       request_queries:[`"looking for" ${need} ${scope}`,`"need" ${need} ${scope}`,`"recommend" ${need} ${scope}`],
       buyer_types:['organisations that directly buy the stated offer'],
       rival_types:[],
-      buyer_contacts:['Owner','Operations Manager','Office Manager','Purchasing Manager'],
+      // docs/SPEC.md: buyer roles are derived per search. With no plan there is no derived role, so none is invented here; the
+      // searches stay role-neutral and the research reads the role from each organisation's own pages.
+      buyer_contacts:[],
       location:where,
-      search_queries:[`${scope} business directory`,`${scope} companies "our team"`,`${scope} local employers`,`${scope} organisations office manager`]
+      search_queries:[`${scope} business directory`,`${scope} companies "our team"`,`${scope} local employers`,`${scope} organisations leadership team contact`]
     }
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('buyer_intent_unresolved')

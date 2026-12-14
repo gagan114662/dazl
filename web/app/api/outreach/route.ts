@@ -4,6 +4,7 @@ import { getScanDb, requireUser } from '@/lib/scan/service'
 import { readBusinessName } from '@/lib/auth-db'
 import { getDb } from '@/lib/db/client'
 import { createDraft, listMessages, OutreachError } from '@/lib/outreach/service'
+import { withCopyOut } from '@/lib/outreach/copy-out'
 import { draftFailure } from '@/lib/outreach/draft-error'
 import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
@@ -40,8 +41,10 @@ export async function GET() {
   // #1711 (Qodo review): the messages list is capped at the newest 200, so a waiting count filtered from it
   // misses older drafts. The count is its own aggregate, independent of the list limit.
   const waiting = db.prepare("SELECT COUNT(*) AS n FROM outreach_messages WHERE tenant_id = ? AND status IN ('draft', 'approved')").get(user.tenantId) as { n: number }
-  // autopilot_available: false during the beta (lib/outreach/autopilot.ts autopilotAvailable); the page then offers no autopilot
-  return NextResponse.json({ messages: listMessages(db, user.tenantId), waiting_count: waiting.n, autopilot_available: autopilotAvailable() })
+  // autopilot_available: false during the beta (lib/outreach/autopilot.ts autopilotAvailable); the page then offers no autopilot.
+  // mailbox_ready and each message's copy_out / manual_followup: what the page offers when no mailbox can send (Refs #2198).
+  const { mailbox_ready, messages } = await withCopyOut(db, user.tenantId, listMessages(db, user.tenantId))
+  return NextResponse.json({ messages, waiting_count: waiting.n, autopilot_available: autopilotAvailable(), mailbox_ready })
 }
 
 export async function POST(req: NextRequest) {

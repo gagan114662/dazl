@@ -2,6 +2,7 @@ import PlanPanel from './plan-panel'
 import AdvancedPanel from './advanced-panel'
 import LinkedInExtensionPanel from './linkedin-extension-panel'
 import GmailPanel from './gmail-panel'
+import SmtpForm from './email/smtp-form'
 import AutopilotPanel from './autopilot-panel'
 import RepliesPanel from './replies-panel'
 import CrmPanel from './crm-panel'
@@ -79,6 +80,7 @@ async function SettingsBody() {
       </section>
       <section id="gmail" className="scroll-mt-6 mb-10" aria-labelledby="h-email">
         <h2 id="h-email" className="text-xl font-bold mb-3">Connect your email</h2>
+        {user && can(user.role, 'configure') && <SmtpForm />}
         <GmailPanel />
         <details className="drawer card mb-4" data-testid="settings-more-email">
           <summary>Replies and follow-ups</summary>

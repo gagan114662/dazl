@@ -77,15 +77,24 @@ test('room for some of the leads only: those are looked up, and the rest are rec
 test('room for every lead: nothing is recorded', async () => {
   const seen = { asked: 0 } as { asked: number; max?: number }
   const run = await runDiscovery({ query: 'q' }, { maxUsd: 2 }, deps(async () => result(five, 0.3), lookup(seen)))
-  assert.equal(seen.max, 12, "the pass's own default limit, not a number set by the money left")
+  // docs/SPEC.md rule 3: the pass's limit scales with the leads found (here the five that need it); it was a fixed 12.
+  assert.equal(seen.max, 5, 'every lead that needs it, not a fixed number and not a number set by the money left')
   assert.deepEqual(run.cut_short ?? [], [])
+  assert.equal(run.people_not_looked_up, undefined)
 })
 
-test("the profile's own limit on lookups is a setting, not a spending refusal: nothing is recorded", async () => {
+test("the profile's own limit on lookups is a setting, not a spending refusal, and the leads it leaves are said", async () => {
   const seen = { asked: 0 } as { asked: number; max?: number }
   const run = await runDiscovery({ query: 'q' }, { maxUsd: 2, enrichLeads: 2 }, deps(async () => result(five, 0.3), lookup(seen)))
   assert.equal(seen.max, 2)
-  assert.deepEqual(run.cut_short ?? [], [])
+  // docs/SPEC.md rule 3 ("None silently drop leads"): the three leads the limit leaves are recorded as not looked up yet, under
+  // their own cause (not a spending refusal); this used to record nothing.
+  assert.deepEqual(run.cut_short, ['people_pass_capped'])
+  assert.equal(run.people_not_looked_up, 3)
+  const oi = outcomeInputs({ discover: { stop: run.stop, cut_short: run.cut_short, people_not_looked_up: run.people_not_looked_up } }, [{ collector: 'search:claude_discover', status: 'ok' }], 'done')
+  assert.match(oi.partial_sources[0] ?? '', /only some of the leads, as this search's own limit allows/)
+  assert.match(oi.partial_sources[0] ?? '', /3 more leads not researched for people and contacts yet/)
+  assert.doesNotMatch(oi.partial_sources[0] ?? '', /spending limit/)
 })
 
 // ---- 1. the results page's own notice -------------------------------------------------------------------------------------------

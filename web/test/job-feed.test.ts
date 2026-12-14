@@ -218,3 +218,22 @@ test('the last check is findable for the page after a reload', async () => {
   const r = await run(db, { get: okGet }); await r.crawl
   assert.equal(latestHiringFeedJob(db, 'A'), r.job_id); assert.equal(latestHiringFeedJob(db, 'B'), null)
 })
+
+test('#2198 companies past the per-intake setting are counted and named in the note, and the next intake saves them', async () => {
+  const db = mk()
+  try {
+    const names = ['Alderco', 'Birchco', 'Cedarco']
+    const xml = `<rss><channel>${names.map(n => item(`${n}: Sales Development Representative`, `https://weworkremotely.com/remote-jobs/${n.toLowerCase()}-sdr`)).join('')}</channel></rss>`
+    const deps = { fetchFeed: async () => xml, fetchPage: async (u: string) => ({ title: 'x', text: `Remote Sales Development Representative at ${names.find(n => u.includes(n.toLowerCase()))}`, retrievedAt: 1800000000 }), get: async (u: string) => ({ status: 404, body: '', finalUrl: u }), gapMs: 0, env: { DAZL_FEED_LEADS: '1' } }
+    const first = await createHiringFeedIntake(db, 'A', 'sales-and-marketing', 'sales development', deps); await first.crawl
+    assert.equal(first.leads.length, 1)
+    assert.equal(first.not_saved, 2)
+    assert.equal(first.note, '2 more matching companies were not saved yet: run the intake again to add them.')
+    const second = await createHiringFeedIntake(db, 'A', 'sales-and-marketing', 'sales development', deps); await second.crawl
+    assert.equal(second.leads.length, 1)
+    assert.equal(second.not_saved, 1)
+    assert.match(second.note, /^1 more matching company was not saved yet/)
+    const all = await createHiringFeedIntake(db, 'A', 'sales-and-marketing', 'sales development', { ...deps, env: {} }); await all.crawl
+    assert.equal(all.leads.length, 1); assert.equal(all.note, ''); assert.equal('not_saved' in all, false)
+  } finally { db.close() }
+})

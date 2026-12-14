@@ -8,26 +8,30 @@ import { mentionsFunding } from '../search/page-class.ts'
 import { companyKey } from './evidence.ts'
 
 export const MAX_CORROBORATE = 3
+// docs/SPEC.md rule 3: the companies searched for the missing half is a setting (DAZL_CORROBORATE_MAX, default MAX_CORROBORATE); a company past it
+// keeps the sales-hiring gate's own held reason, so it is never dropped silently.
+const setting = (raw: string | undefined, fallback: number): number => raw !== undefined && /^\d{1,5}$/.test(raw.trim()) && Number(raw.trim()) > 0 ? Number(raw.trim()) : fallback
+export const corroborateMax = (env: Record<string, string | undefined> = process.env): number => setting(env.DAZL_CORROBORATE_MAX, MAX_CORROBORATE)
 export interface CorroTarget { company: string; query: string; branch?: 'event' | 'hiring' }
 type CorroLead = { company: string; excerpt: string; signal: string }
 // `others` (the scan's earlier, non-board candidates) is read only when the compiled plan is an OR (salesGateOr); the AND path never looks at it.
 export function corroborationTargets(job: { query?: string | null; icp?: string | null }, leads: CorroLead[], others: CorroLead[] = []): CorroTarget[] {
   if (!salesHiringRequired(job.query, job.icp) || !requestAsksFunding(job.query, job.icp)) return []
   const stage = requestedStage(job.query, job.icp)
-  const out: CorroTarget[] = [], seen = new Set<string>()
+  const out: CorroTarget[] = [], seen = new Set<string>(), most = corroborateMax()
   for (const l of leads) {
     const key = companyKey(l.company)
     if (!key || seen.has(key)) continue
     seen.add(key)
     if (quoteShowsEvent(l.excerpt, l.signal, true, l.company, stage)) continue   // already shows the funding half
     out.push({ company: l.company, query: `"${l.company.replace(/["\n]/g, ' ').trim()}" raised ${stage ? `${stage} ` : ''}funding round`.slice(0, 150) })
-    if (out.length >= MAX_CORROBORATE) break
+    if (out.length >= most) break
   }
   return orTargets(job, out.length, stage, [...leads, ...others]) ?? out
 }
 
 // #380 / #204 Test B ("seed funding OR first sales hire"): a board posting that shows sales hiring already proves its branch, so a funding search for it is
-// spent on nothing. Under an OR plan the SAME number of searches the AND rule would have made (never more: `slots`, itself <= MAX_CORROBORATE) goes to
+// spent on nothing. Under an OR plan the SAME number of searches the AND rule would have made (never more: `slots`, itself <= corroborateMax()) goes to
 // candidates whose own quote proves NEITHER branch, each searched for the branch it claims: a funding claim gets the funding search above, a hiring claim
 // gets a sales-hiring search. A candidate claiming neither is not searched. Returns null (keep the AND targets) when the plan is not an OR.
 const HIRING_CLAIM = /\bhir(?:e|es|ed|ing)\b|\brecruit\w*/i

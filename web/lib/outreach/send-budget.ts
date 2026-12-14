@@ -8,6 +8,10 @@ export const ACCOUNT_SEND_CAP = 20
 export function tableExists(db: Database.Database, name: string): boolean {
   return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)
 }
+// A store from before a column was added has nothing in it to count.
+export function columnExists(db: Database.Database, table: string, column: string): boolean {
+  return tableExists(db, table) && (db.pragma(`table_info(${table})`) as { name: string }[]).some(c => c.name === column)
+}
 // #1618: the cap on emails a person sends by hand, by the age of the account, to protect their Gmail. 20 a day for the
 // first 14 days, then 10 more a day for each further week, up to 50. An account whose age cannot be read counts as new.
 // Automated senders (follow-ups, sequence steps, autopilot) keep ACCOUNT_SEND_CAP over a rolling 24 hours, whatever the age.
@@ -46,6 +50,8 @@ export function sendDayStart(now: number, zone?: string | null): number {
 export function accountSendCount(db: Database.Database, tenant: string, now: number, since = now - 86400): number {
   let count = (db.prepare("SELECT count(*) AS n FROM outreach_messages WHERE tenant_id = ? AND status IN ('sent','sending','uncertain') AND COALESCE(claimed_at,sent_at,created_at) >= ?").get(tenant, since) as { n: number }).n
   if (tableExists(db, 'followup_messages')) count += (db.prepare("SELECT count(*) AS n FROM followup_messages WHERE tenant_id = ? AND status IN ('sent','sending','uncertain') AND created_at >= ?").get(tenant, since) as { n: number }).n
+  // A follow-up the person sent themselves from their own email app (copy-out, Refs #2198) counts when they recorded it.
+  if (columnExists(db, 'outreach_messages', 'followup_sent_manually_at')) count += (db.prepare('SELECT count(*) AS n FROM outreach_messages WHERE tenant_id = ? AND followup_sent_manually_at >= ?').get(tenant, since) as { n: number }).n
   if (tableExists(db, 'sequence_steps')) count += (db.prepare("SELECT count(*) AS n FROM sequence_steps WHERE tenant_id = ? AND step > 1 AND status IN ('sent','sending','uncertain') AND COALESCE(claimed_at,sent_at,created_at) >= ?").get(tenant, since) as { n: number }).n
   // A re-open keeps its claim time in sent_at while 'approved' (no schema change), and the delivery time once sent.
   if (tableExists(db, 'reopen_messages')) count += (db.prepare("SELECT count(*) AS n FROM reopen_messages WHERE tenant_id = ? AND status IN ('sent','approved') AND COALESCE(sent_at,created_at) >= ?").get(tenant, since) as { n: number }).n

@@ -139,10 +139,10 @@ try {
     await page.getByPlaceholder('Your name, as recipients will see it').fill('Dana Smith')
     await page.getByPlaceholder(/Mailing address/).fill('1 Main St, Columbus, OH 43004, USA')
     await page.getByRole('button', { name: 'Save sender details' }).click()
-    await page.getByRole('link', { name: 'Connect Gmail in Settings' }).waitFor(T)
+    await page.getByRole('link', { name: 'Connect your mailbox in Settings' }).waitFor(T)
   })
   await step('connect-gmail', async () => {
-    await page.getByRole('link', { name: 'Connect Gmail in Settings' }).click()
+    await page.getByRole('link', { name: 'Connect your mailbox in Settings' }).click()
     await page.waitForURL(/\/app\/settings#gmail/, T)
     await page.getByRole('link', { name: 'Connect Gmail', exact: true }).click()
     // #1603: first the page that explains Google's unverified-app warning; its button goes on to Google

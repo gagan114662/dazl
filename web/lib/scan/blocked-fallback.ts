@@ -14,6 +14,10 @@ export const BLOCKED_REASONS = new Set(['blocked_by_site', 'needs_javascript', '
 export const COUNTERPARTY = 'counterparty_signal'
 export const UNDATED = 'undated'   // a verified lead with no event date when the request has a window: held later as outside_window_undated unless a dated source for the same company turns up
 export const MAX_FALLBACK = 3
+// docs/SPEC.md rule 3: the held companies looked up in other sources is a setting (DAZL_FALLBACK_MAX, default MAX_FALLBACK); one past it stays
+// held with its own reason, never dropped silently.
+const setting = (raw: string | undefined, fallback: number): number => raw !== undefined && /^\d{1,5}$/.test(raw.trim()) && Number(raw.trim()) > 0 ? Number(raw.trim()) : fallback
+export const fallbackMax = (env: Record<string, string | undefined> = process.env): number => setting(env.DAZL_FALLBACK_MAX, MAX_FALLBACK)
 export const FALLBACK_CONNECTOR = 'scan:fallback'
 export interface Held { company: string; signal: string; source_url: string; review_reason?: string | null }
 export interface FallbackTarget { company: string; reason: string; url: string; query: string }
@@ -35,13 +39,13 @@ export function rescuedNotes(candidates: { company: string; source_url: string }
 }
 
 export function fallbackTargets(review: Held[], where: string[], undated: Held[] = []): FallbackTarget[] {
-  const out: FallbackTarget[] = [], seen = new Set<string>()
+  const out: FallbackTarget[] = [], seen = new Set<string>(), most = fallbackMax()
   for (const r of [...review, ...undated.map(u => ({ ...u, review_reason: UNDATED }))]) {
     if (!r.review_reason || !(BLOCKED_REASONS.has(r.review_reason) || r.review_reason === COUNTERPARTY || r.review_reason === UNDATED)) continue
     const k = companyKey(r.company); if (!k || seen.has(k)) continue
     seen.add(k)
     out.push({ company: r.company, reason: r.review_reason, url: r.source_url, query: `"${r.company.replace(/["\n]/g, ' ').trim()}" ${r.signal.slice(0, 60)} ${(where[0] ?? '').split(',')[0]}`.replace(/\s+/g, ' ').trim().slice(0, 150) })
-    if (out.length >= MAX_FALLBACK) break
+    if (out.length >= most) break
   }
   return out
 }

@@ -2,7 +2,7 @@ import type {HermesSearchResult} from './hermes-search.ts'
 let geoTail:Promise<unknown>=Promise.resolve(),lastGeo=0
 const geoCache=new Map<string,Promise<unknown>>()
 export function expandBuyerQueries(base:string[],types:string[],location:string,roles:string[],max=52):string[]{
- const categories=types.slice(0,10),who=roles.slice(0,3).join(' OR ')||'owner OR office manager OR HR'
+ const categories=types.slice(0,10),who=roles.slice(0,3).join(' OR ')||'leadership OR team'   // the plan's own roles; none derived: role-neutral words (docs/SPEC.md)
  const lanes=categories.flatMap(type=>[
   `${type} ${location} site:google.com/maps`,
   `${type} ${location} site:linkedin.com/in (${who})`,

@@ -13,7 +13,6 @@ import { PRICES_USD_PER_M, INPUT_MARGIN_TOKENS } from '../lib/llm/spend-guard.ts
 import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import { migrateWatch, createWatch, runDueWatches } from '../lib/watch.ts'
 import { icpPrompt, MAX_QUERY } from '../lib/scan/icp.ts'
-import { MAX_COMPANIES } from '../lib/people/people-search.ts'
 import { BUDGET_EXCLUDED_PATHS, DEFAULT_TINYFISH, PEOPLE_SEARCHES_MAX, describeRunBudget, profileGenerationWorstCaseUsd } from '../lib/scan/run-budget.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { isPlanPrompt, planReply, PLACE } from './helpers/request-plan-stub.ts'
@@ -25,7 +24,8 @@ const master = randomBytes(32); process.env.DAZL_MASTER_KEY = master.toString('b
 test('the numbers the disclosure states are the numbers the code enforces', () => {
   const l = limits({})
   assert.deepEqual([DEFAULT_TINYFISH.searchesPerScan, DEFAULT_TINYFISH.fetchesPerScan, DEFAULT_TINYFISH.tenantDaily], [l.searchesPerScan, l.fetchesPerScan, l.tenantDaily])
-  assert.equal(PEOPLE_SEARCHES_MAX, MAX_COMPANIES)
+  // docs/SPEC.md rule 3 (#2198): the ordinary people pass searches every company found; the account's daily count is what bounds it
+  assert.equal(PEOPLE_SEARCHES_MAX, l.tenantDaily)
   const w = profileGenerationWorstCaseUsd()
   assert.ok(w > 0.001 && w < 0.05, `profile generation worst case is cents or less: ${w}`)
   const p = PRICES_USD_PER_M['claude-sonnet-4-5']; assert.ok(w > 800 * p.out / 1e6, 'includes the 800 output tokens')
@@ -37,7 +37,7 @@ test('the numbers the disclosure states are the numbers the code enforces', () =
 
 test('the disclosure names every path and what bounds it, and still says it is not a whole-scan ceiling', () => {
   const all = BUDGET_EXCLUDED_PATHS.join('\n')
-  for (const re of [/Profile generation[^\n]*about \$0\.\d+ worst case/, /TinyFish search and fetch[^\n]*COUNT, not dollars[^\n]*8 searches and 16 fetched pages/, /People search[^\n]*at most 5/, /Autopilot[^\n]*does NOT start autopilot/, /Weekly watches take their own budget/, /CSV imports take the narrowing flags only/, /NOT BOUNDED AT ALL: retries below dazl/, /Per-owner pools [^\n]*shared store: a restart, retry or second instance does not reset them/])
+  for (const re of [/Profile generation[^\n]*about \$0\.\d+ worst case/, /TinyFish search and fetch[^\n]*COUNT, not dollars[^\n]*8 searches and 16 fetched pages/, /People search[^\n]*one TinyFish search per company found[^\n]*at most 200 units per account per day/, /Autopilot[^\n]*does NOT start autopilot/, /Weekly watches take their own budget/, /CSV imports take the narrowing flags only/, /NOT BOUNDED AT ALL: retries below dazl/, /Per-owner pools [^\n]*shared store: a restart, retry or second instance does not reset them/])
     assert.match(all, re)
   const d = describeRunBudget({ max_usd: 1 })
   assert.equal(d.scope, 'partial'); assert.match(d.ceiling, /not a whole-scan dollar ceiling/)

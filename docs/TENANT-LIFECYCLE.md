@@ -17,7 +17,7 @@ Every table that `lib/tenant/scope.ts` classifies as tenant-scoped:
 
 The export contains every row the tenant owns, table by table, as JSON, plus their `users` row.
 - **Left out:** `sessions` and `oauth_states` (token material).
-- **Redacted:** stored credentials (`ciphertext`, `refresh_ct`), `password_hash` and `salt`, which are listed in `redacted_columns`.
+- **Redacted:** stored credentials (`ciphertext`, `refresh_ct`, the encrypted mailbox app passwords `smtp_password_encrypted` and `imap_password_encrypted`), `password_hash` and `salt`, which are listed in `redacted_columns`.
 - **Proved in the tests:** the export of one tenant contains every table seeded for it and nothing of the other tenant.
 
 ## Deletion (`deleteTenant`): a resumable state machine
@@ -27,7 +27,7 @@ Each step is one transaction and moves the tombstone (`tenant_tombstones`) to th
 | state | done in that step |
 |---|---|
 | `requested` | the tombstone is written; from here **no write can add rows** for the tenant (guard, below) except the deletion flow's own closing audit events (audit_events: `tenant.deletion_requested` / `tenant.deletion_erased` / `tenant.deletion_completed`, written only inside the transaction holding the tenant's `audit_closing_gate` row) |
-| `revoked` | credentials and sign-in state deleted: sessions, OAuth identities and states, Gmail tokens, LLM keys, connector secrets |
+| `revoked` | credentials and sign-in state deleted: sessions, OAuth identities and states, Gmail tokens, connected mailboxes (`mailbox_connections`), LLM keys, connector secrets |
 | `cancelled` | queued work deleted (`work_queue`), and the ids of every parent row (scan jobs, leads, batches, monitors, watches) recorded in `tenant_tombstone_keys` |
 | `erased` | every tenant-scoped row deleted, children first, except retained tables; unexpired evidence copies are deleted under the tenant's purge gate |
 | `completed` | retained tables and their row counts written to the tombstone |
