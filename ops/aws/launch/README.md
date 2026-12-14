@@ -198,7 +198,9 @@ bash ops/aws/launch/ssm-env.sh list
 
 The live release's `.release.env` is used, not the run env file, because it is what the running app loaded
 (deploy-prod.sh builds it from the live process's env plus the run env, and settings were changed in it directly on
-2026-12-13). Push again after every env change. To rebuild an env file on a new or rebuilt host with the stack's
+2026-12-13). Push again after every env change. `push` only writes settings that have a value: when a setting is removed or
+emptied, delete its parameter too (`aws ssm delete-parameter --region us-east-2 --name /dazl/prod/env/<NAME>`), or a
+later `pull` brings the old value back. To rebuild an env file on a new or rebuilt host with the stack's
 role: `bash ops/aws/launch/ssm-env.sh pull --to /home/ubuntu/dazl-run.env.from-ssm` (a new file, mode 600). Never run
 `aws ssm get-parameter --with-decryption` in a shared terminal.
 
@@ -225,7 +227,8 @@ To turn it on (accepting that first-play Claude Web Search requests answer 503 w
 4. After **every** deploy or rollback: `sudo systemctl restart dazl-scan-worker` (deploy-prod.sh does not; the worker
    otherwise keeps running the previous release's code).
 
-To turn it off: `sudo systemctl disable --now dazl-scan-worker`, remove the flag from the run env, deploy.
+To turn it off: `sudo systemctl disable --now dazl-scan-worker`, set `DAZL_SCAN_SHARED_QUEUE=0` in the run env, deploy
+(removing the line is not enough: deploy-prod.sh keeps the live process's value for any key the run env leaves out).
 
 ### 9. Postgres rehearsal (only with `CreateDatabase=true`)
 
@@ -277,10 +280,11 @@ Only once `web/lib/db/pg-port-status.ts` is empty, and as docs/PLATFORM.md "Post
   `store.engine: "pg"`, `migrations.applied` = `migrations.shipped` and `checks.split.ok: true`; keep the SQLite file
   read-only and never delete it.
 
-**Rollback to SQLite** (the same section of docs/PLATFORM.md): stop the app; if nothing was written on Postgres, remove
-`DATABASE_URL` from the run env and deploy (the untouched SQLite file serves again). If writes happened on Postgres:
+**Rollback to SQLite** (the same section of docs/PLATFORM.md): stop the app; if nothing was written on Postgres, set
+`DATABASE_URL=` (empty) in the run env and deploy (the untouched SQLite file serves again). If writes happened on Postgres:
 `pg-cutover.mts rollback --from <postgres address> --to /home/ubuntu/dazl-data/dazl-from-pg-<date>.db` (a new file,
-verified), point `DB_PATH` at it, remove `DATABASE_URL`, deploy. `/api/ready` then reports `store.engine: "sqlite"`.
+verified), point `DB_PATH` at it, set `DATABASE_URL=` (empty), deploy. Removing the line is not enough: deploy-prod.sh keeps
+the live process's value for any key the run env leaves out, and a non-empty `DATABASE_URL` selects Postgres. `/api/ready` then reports `store.engine: "sqlite"`.
 
 ### 11. Verify
 
@@ -303,7 +307,15 @@ aws rds modify-db-instance --region us-east-2 --db-instance-identifier dazl-laun
 aws cloudformation delete-stack --region us-east-2 --stack-name dazl-launch
 ```
 
-The SSM parameters are not part of the stack: `aws ssm delete-parameters --region us-east-2 --names $(aws ssm describe-parameters --region us-east-2 --parameter-filters Key=Path,Option=Recursive,Values=/dazl/prod/env --query 'Parameters[].Name' --output text)`.
+The SSM parameters are not part of the stack. `delete-parameters` takes at most ten names a call, so delete them in
+batches and stop on any name it could not delete:
+
+```bash
+aws ssm describe-parameters --region us-east-2 --parameter-filters Key=Path,Option=Recursive,Values=/dazl/prod/env \
+  --query 'Parameters[].Name' --output text | tr '\t' '\n' | xargs -r -n 10 sh -c '
+    bad=$(aws ssm delete-parameters --region us-east-2 --names "$@" --query InvalidParameters --output text)
+    [ -z "$bad" ] || [ "$bad" = None ] || { echo "not deleted: $bad" >&2; exit 255; }' _
+```
 Detach the instance profile first if step 4 associated it (`aws ec2 describe-iam-instance-profile-associations`, then
 `disassociate-iam-instance-profile`).
 
