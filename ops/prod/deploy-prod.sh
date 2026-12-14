@@ -92,8 +92,8 @@ hydration_check() {
 # reason that has nothing to do with the app, and the app must still be deployed: warn deploys and logs the failed check. Default: enforced.
 # The deploy key's forced command on the box hands everything after the script's path over as ONE argument, so the workflow's
 # "--bridge-check=warn <sha>" arrived as a single word and failed the value check (prod-deploy #116). Split exactly that shape and
-# nothing else: a single argument whose every word is a 40-hex sha or --bridge-check=fatal|warn|off. Anything else is left as it came.
-if [ $# -eq 1 ] && [[ $1 == *[[:space:]]* ]]; then
+# nothing else: a single line whose every word is a 40-hex sha or --bridge-check=fatal|warn|off. Anything else is left as it came.
+if [ $# -eq 1 ] && [[ $1 == *[[:space:]]* ]] && [[ $1 != *$'\n'* ]]; then
   read -r -a WORDS <<<"$1"; ONE_ARG_OK=0; [ ${#WORDS[@]} -ge 2 ] && ONE_ARG_OK=1
   for w in ${WORDS[@]+"${WORDS[@]}"}; do [[ $w =~ ^([0-9a-f]{40}|--bridge-check=(fatal|warn|off))$ ]] || ONE_ARG_OK=0; done
   [ "$ONE_ARG_OK" = 1 ] && set -- "${WORDS[@]}"
