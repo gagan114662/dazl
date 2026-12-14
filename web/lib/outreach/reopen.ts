@@ -14,6 +14,7 @@ import { accountSendCount, anyUncertainSend, tableExists } from './send-budget.t
 import { recheckSendAuthority } from './send-authority.ts'
 import { composeBody, getSettings, isSuppressed, leadHeld, leadHoldCode, recipientAllowed, leadEvidenceEligible, domainReviewHeld, domainHoldCode, OutreachError, testFixtureSend, unsubToken, DAILY_CAP, SENDING_STALE_S, type Deps } from './service.ts'
 import { norm, replySafetyStale } from './store.ts'
+import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 
 export const WARM_MIN_DAYS = 30
 export const WARM_MAX_DAYS = 90
@@ -86,7 +87,7 @@ export async function readReopenOverview(db: Db, tenantId: string, now = Math.fl
   const warm: WarmThread[] = []
   for (const row of rows) {
     if (!eligibleWarm(row)) continue
-    if (await db.get('SELECT 1 FROM suppressions WHERE tenant_id = ? AND email = ?', [tenantId, norm(row.to_email)])) continue
+    if (await db.get(OPTED_OUT_SQL, optedOutParams(tenantId, norm(row.to_email)))) continue
     const excerpt = await db.get<{ excerpt: string }>(LAST_EXCERPT_SQL, [tenantId, row.thread_id])
     warm.push(warmThread(row, excerpt?.excerpt ?? ''))
   }

@@ -65,8 +65,8 @@ test('both policies are final, with no placeholder and no draft notice (privacy:
     assert.doesNotMatch(text, /\bDRAFT\b|NEEDS (OWNER|COUNSEL)/, name)
   }
   assert.doesNotMatch(read('lib/legal/policy.ts'), /DRAFT_NOTICE/)
-  // Each text has its own date. The privacy policy's moved with its #1428 revision.
-  assert.match(privacy, /^Last updated: 23 November 2026\./)
+  // Each text has its own date. The privacy policy's moved with its #1428 revision, then with global unsubscribes (2026-12-14).
+  assert.match(privacy, /^Last updated: 14 December 2026\./)
   assert.match(terms, /^Last updated: 23 November 2026\./)
   // every owner-supplied fact is shown somewhere in the text
   for (const v of Object.values(OWNER_PLACEHOLDERS)) assert.ok(privacy.includes(v) || terms.includes(v), `${v} is not shown`)
@@ -480,14 +480,18 @@ test('a re-open handed to Gmail carries no AI label and only the expected header
   assertProspectMime(raws[0], 're-open')
 })
 
-test('an unsubscribe stops that sender at once: opt-out list, pending messages and sequences, scoped to the sender', () => {
+test('an unsubscribe stops that sender at once and blocks every other dazl customer; bounces and manual entries stay with the sender', () => {
   const db = new Database(':memory:')
   migrateOutreach(db)
   const ins = db.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status) VALUES (?, ?, ?, ?, 'Hi', 'A note long enough to pass the check.', ?)")
   ins.run('m1', 'tA', 'l1', 'bo@north.test', 'draft'); ins.run('m2', 'tA', 'l2', 'bo@north.test', 'approved'); ins.run('m3', 'tB', 'l3', 'bo@north.test', 'draft')
   suppress(db, 'tA', 'Bo@North.test', 'unsubscribe')
   assert.equal(isSuppressed(db, 'tA', 'bo@north.test'), true)
-  assert.equal(isSuppressed(db, 'tB', 'bo@north.test'), false, 'the opt-out list is per sender, as the policy says')
+  assert.equal(isSuppressed(db, 'tB', 'bo@north.test'), true, 'an unsubscribe blocks every dazl customer, as the policy says')
+  suppress(db, 'tA', 'cy@north.test', 'bounce'); suppress(db, 'tA', 'di@north.test', 'manual')
+  assert.equal(isSuppressed(db, 'tB', 'cy@north.test'), false, 'a bounce stays with the sender')
+  assert.equal(isSuppressed(db, 'tB', 'di@north.test'), false, "a workspace's own do-not-contact entry stays with it")
+  assert.match(privacy, /refuses to send to that address for every dazl customer/)
   const st = (id: string) => (db.prepare('SELECT status FROM outreach_messages WHERE id = ?').get(id) as { status: string }).status
   assert.deepEqual([st('m1'), st('m2'), st('m3')], ['skipped', 'skipped', 'draft'])
   assert.match(read('lib/outreach/service.ts'), /UPDATE sequences SET status = 'stopped', stop_reason = 'suppressed'/)

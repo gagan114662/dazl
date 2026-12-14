@@ -27,6 +27,7 @@ import { recentAutopilotAudit } from '../lib/outreach/autopilot.ts'
 import { optInOnboarding, onboardingSendAllowed } from '../lib/outreach/onboarding-policy.ts'
 
 const KINDS: LifecycleKind[] = ['signup', 'activation', 'payment']
+process.env.DAZL_GROWTH_TENANT_ID = 'A' // the growth workspace: a conversion stops only its work (B's runs on)
 const CONVERTED_TERMS = /converted_|signup|activation|payment/i
 
 function setup() {

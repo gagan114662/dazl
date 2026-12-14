@@ -85,13 +85,15 @@ test('unsubscribe tokens are unforgeable and act only on the message tenant', ()
   assert.equal(readUnsubToken(`${msgId}.${'0'.repeat(32)}`, master), null)
   assert.equal(readUnsubToken(token, randomBytes(32)), null)
   assert.equal(unsubscribeByToken(db, token, randomBytes(32)), false)
-  // The real token suppresses the recipient for tenant A only.
+  // The real token writes the opt-out under the message's tenant (A) only. An unsubscribe then blocks every dazl
+  // customer from emailing that address (Quest's decision, 2026-12-14), so B is blocked too, without seeing A's row.
   assert.equal(unsubscribeByToken(db, token, master), true)
+  assert.deepEqual(db.prepare('SELECT tenant_id, reason FROM suppressions').all(), [{ tenant_id: A, reason: 'unsubscribe' }])
   assert.equal(isSuppressed(db, A, 'pat@acme-corp.com'), true)
-  assert.equal(isSuppressed(db, B, 'pat@acme-corp.com'), false)
+  assert.equal(isSuppressed(db, B, 'pat@acme-corp.com'), true)
 })
 
-test('suppression lists are per-tenant', () => {
+test('a manual do-not-contact list is per-tenant', () => {
   const db = setup()
   suppress(db, A, 'someone@example.com', 'manual')
   assert.equal(isSuppressed(db, A, 'someone@example.com'), true)

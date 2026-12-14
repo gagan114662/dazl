@@ -64,6 +64,7 @@ const get = (url: string, cookie?: string) => new NextRequest(url, { headers: { 
 const link = (to: string, path: string) => mails.filter(m => m.to === to).map(m => new RegExp(`/${path}#t=([a-f0-9]{64})`).exec(m.text)?.[1]).filter(Boolean).at(-1)
 
 const T = 'tenantT_seller', T0 = 1_790_000_000
+process.env.DAZL_GROWTH_TENANT_ID = T // dazl's growth workspace: a sign-up stops only dazl's own outreach (T's queued work), never another tenant's
 const STARTED = Math.floor(Date.now() / 1000) - 5
 const BODY = 'bodybodybodybodybodybody'
 const SEEDED_EMAILS = ['pat@example.test', 'rob@example.test', 'dee@example.test', 'gia@example.test', 'safe@example.test']

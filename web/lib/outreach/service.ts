@@ -37,6 +37,7 @@ import { COMPANY_FIRST_ROLE_LABEL } from '../people/company-first-published-disp
 import { isNamedOwnMailbox } from '../connectors/strict-own-contacts.ts'
 import { contextLabel } from './contact-context.ts'
 import { onCompanySite, isFounderRoute, siteIdentity } from '../scan/site-contact.ts'
+import { OPTED_OUT_SQL, optedOutParams, OPTED_OUT_SCOPE } from './opt-out-scope.ts'
 
 export const DAILY_CAP = Math.min(ACCOUNT_SEND_CAP, Number(process.env.OUTREACH_DAILY_CAP || 20))
 export const SENDING_STALE_S = 10 * 60
@@ -152,7 +153,7 @@ export function readUnsubToken(token: string, master = getMasterKey()): string |
 }
 
 export function isSuppressed(db: Database.Database, tenantId: string, email: string): boolean {
-  return !!db.prepare('SELECT 1 FROM suppressions WHERE tenant_id = ? AND email = ?').get(tenantId, norm(email))
+  return !!db.prepare(OPTED_OUT_SQL).get(...optedOutParams(tenantId, norm(email)))
 }
 
 export function suppress(db: Database.Database, tenantId: string, email: string, reason: 'unsubscribe' | 'manual' | 'bounce'): void {
@@ -427,7 +428,7 @@ export function discoverRecipientRefusalsForJob(
     }
     if (allowedAddresses.size) {
       const rows = db.prepare(`SELECT email FROM suppressions
-        WHERE tenant_id = ? AND email IN (SELECT key FROM json_each(?))`)
+        WHERE ${OPTED_OUT_SCOPE} AND email IN (SELECT key FROM json_each(?))`)
         .all(tenantId, keys(allowedAddresses.values())) as { email: string }[]
       const suppressed = new Set(rows.map(row => row.email))
       for (const [id, email] of allowedAddresses) verdicts.set(id, suppressed.has(email) ? 'suppressed' : null)
@@ -781,7 +782,7 @@ function copyOutChecks(db: Database.Database, tenantId: string, m: StoredMsg, no
   if (m.approved_hash !== hash(m.to_email, m.subject, m.body)) return 'changed_since_approval'
   if (tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status NOT IN ('stopped','done')").get(tenantId, m.id)) return 'copy_out_sequence'
   if (!getSettings(db, tenantId)) return 'sender_identity_missing'
-  if (!testFixtureSend(db, tenantId, m) && conversionBlockedNow(db, m.to_email)) return 'converted'
+  if (!testFixtureSend(db, tenantId, m) && conversionBlockedNow(db, tenantId, m.to_email)) return 'converted'
   if (sentToday(db, tenantId, now, zone) + 1 > manualSendCap(db, tenantId, now)) return 'daily_cap'
   return null
 }
@@ -837,7 +838,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
     if (!testFixtureSend(db, tenantId, pre) && domainReviewHeld(db, tenantId, pre.lead_id, pre.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, pre.lead_id, pre.to_email))
     // #417: a converted recipient fails closed AT THE CLAIM, atomically with it: an activated conversion, or a
     // pending one whose address is already verified (a lost activation drain must never allow a send).
-    if (!testFixtureSend(db, tenantId, pre) && conversionBlockedNow(db, pre.to_email)) throw new OutreachError('converted')
+    if (!testFixtureSend(db, tenantId, pre) && conversionBlockedNow(db, tenantId, pre.to_email)) throw new OutreachError('converted')
     return db.prepare("UPDATE outreach_messages SET status = 'sending', attempts = attempts + 1, claimed_at = ?, error = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved'").run(nowS(d), id, tenantId)
   }).immediate()
   if (claim.changes !== 1) throw new OutreachError('already_sending')
@@ -894,7 +895,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
       if (!testFixtureSend(db, tenantId, m) && replySafetyStale(db, tenantId, m.to_email, nowS(d), m.id)) release('reply_sync_stale')
       // #417: a conversion proven during the refresh stops the send terminally - never released back to approved,
       // where it could linger past an activation that skips only draft/approved rows.
-      if (!testFixtureSend(db,tenantId,m) && conversionBlockedNow(db, m.to_email)) {
+      if (!testFixtureSend(db,tenantId,m) && conversionBlockedNow(db, tenantId, m.to_email)) {
         db.prepare("UPDATE outreach_messages SET status = 'skipped', error = 'converted', claimed_at = NULL WHERE id = ? AND status = 'sending'").run(id)
         throw new OutreachError('converted')
       }

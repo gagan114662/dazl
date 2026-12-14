@@ -1468,6 +1468,8 @@ CREATE INDEX sessions_user ON sessions (user_id);
 
 CREATE INDEX source_reviews_tenant ON source_reviews(tenant_id,lead_id);
 
+CREATE INDEX suppressions_email ON suppressions (email);
+
 CREATE INDEX system_mail_outbox_created ON system_mail_outbox (created_at);
 
 CREATE INDEX tenant_connections_tenant ON tenant_connections (tenant_id);

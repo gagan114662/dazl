@@ -7,7 +7,13 @@
 // (no cancels, no exclusion) that activates when the address is verified (verifyEmail, resetPassword, or a
 // Google sign-in to the same address); a Google account is verified by construction and converts at
 // creation; a payment converts the bound checkout account's email once verified, and stays pending until it
-// is. An unverified typed email can never suppress another tenant's work.
+// is. An unverified typed email can never suppress any work.
+//
+// Who it stops: ONLY dazl's own outreach, the growth workspace named by DAZL_GROWTH_TENANT_ID. A dazl account is
+// dazl's business, not a customer's: another tenant's cold sequences, follow-ups and held first touches to the
+// same address run on untouched, and no 'converted' hold or copy ever shows them (that would tell a customer who
+// has a dazl account). Unset, a conversion stops nobody's work; the event is still recorded. Opt-outs are a
+// separate mechanism (suppressions, service.ts suppress/isSuppressed) and nothing here reads or changes them.
 //
 // Scope and boundaries:
 // - Cancels AUTOMATED pending work: scheduler-held first touches, approved/active cold sequences, open warm
@@ -15,7 +21,7 @@
 //   In-flight 'sending' rows are not retracted; everything still pending is.
 // - Rows are STOPPED with a terminal conversion reason, never deleted: experiment attribution
 //   (outreach_signal_context snapshots) and history are preserved.
-// - The stop is also the TRANSITION: each tenant whose work it stopped enrolls the address in that tenant's
+// - The stop is also the TRANSITION: the growth tenant, when it had work stopped, enrolls the address in its
 //   onboarding path in the same transaction, only under an active opted-in policy (onboarding-policy.ts);
 //   without one nothing replaces the stopped campaign.
 // - This is not a suppression: no suppressions row is written, so transactional service mail to the now-
@@ -23,8 +29,7 @@
 // - Re-recording the same event is a no-op (event key is the primary key) and the cancels are status-guarded,
 //   so retries and restarts cannot resurrect a stopped step.
 // - The table is global by design (NOT_DIRECT in test/helpers/tenant-tables.ts): conversion is account-level,
-//   and stopping a converted address's queued work across tenants is the point. account_tenant is
-//   attribution only, never a scope.
+//   and only the growth tenant's queued work is stopped by it. account_tenant is attribution only, never a scope.
 import { randomBytes } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type { Db, Tx, TxBody } from '../db/client.ts'
@@ -57,28 +62,35 @@ export function migrateLifecycle(db: Database.Database): void {
 
 export const normalizeLifecycleEmail = (email: string): string => email.trim().toLowerCase().slice(0, 200)
 
-// The exact-email exclusion used by the autopilot candidate prefilter: a lead whose own contact OR whose
-// crawled published email matches an ACTIVATED conversion is never a cold-play candidate again. A pending
-// (unverified) event excludes nothing.
-export const LIFECYCLE_NOT_CONVERTED = `NOT EXISTS (SELECT 1 FROM lifecycle_events le WHERE le.activated_at IS NOT NULL AND le.email = lower(trim(l.contact)))
-       AND NOT EXISTS (SELECT 1 FROM lifecycle_events le JOIN lead_enrichments e2 ON e2.lead_id = l.id AND e2.tenant_id = j.user_id AND e2.connector = 'sitecrawl' AND e2.kind = 'email' WHERE le.activated_at IS NOT NULL AND le.email = lower(trim(e2.value)))`
+// dazl's own growth workspace, the only tenant a conversion stops (read as search/tinyfish.ts does: trimmed, blank = unset).
+export const growthTenantId = (env: Record<string, string | undefined> = process.env): string | null => env.DAZL_GROWTH_TENANT_ID?.trim() || null
 
-// Stops every automated pending acquisition step addressed to that exact email across tenants. Runs inside
-// the caller's transaction. Returns the number of rows stopped.
+// The exact-email exclusion used by the autopilot candidate prefilter: for the growth tenant's jobs only, a lead whose
+// own contact OR whose crawled published email matches an ACTIVATED conversion is never a cold-play candidate again. A
+// pending (unverified) event excludes nothing. One bound parameter: growthTenantId() ?? '' (blank is never a tenant id,
+// so unset excludes nothing); any other tenant's job skips the exclusion.
+export const LIFECYCLE_NOT_CONVERTED = `(j.user_id <> ? OR (NOT EXISTS (SELECT 1 FROM lifecycle_events le WHERE le.activated_at IS NOT NULL AND le.email = lower(trim(l.contact)))
+       AND NOT EXISTS (SELECT 1 FROM lifecycle_events le JOIN lead_enrichments e2 ON e2.lead_id = l.id AND e2.tenant_id = j.user_id AND e2.connector = 'sitecrawl' AND e2.kind = 'email' WHERE le.activated_at IS NOT NULL AND le.email = lower(trim(e2.value)))))`
+
+// Stops every automated pending acquisition step the GROWTH tenant has addressed to that exact email; no other
+// tenant's rows are read or touched, and with no growth tenant configured nothing is. Runs inside the caller's
+// transaction. Returns the number of rows stopped.
 function cancelPendingFor(db: Database.Database, email: string, kind: LifecycleKind, now: number): number {
+  const growth = growthTenantId()
+  if (!growth) return 0
   const reason = POLICY_STOP
   let stopped = 0
-  const tenants = new Set<string>() // tenants whose acquisition work this conversion stopped
-  // Approved/active cold sequences: the audited stop path, per owning tenant.
-  const seqs = db.prepare("SELECT tenant_id, lead_id FROM sequences WHERE status IN ('approved','active') AND lower(trim(to_email)) = ?").all(email) as { tenant_id: string; lead_id: string }[]
+  const tenants = new Set<string>() // the growth tenant, when this conversion stopped any of its work
+  // Approved/active cold sequences: the audited stop path.
+  const seqs = db.prepare("SELECT tenant_id, lead_id FROM sequences WHERE tenant_id = ? AND status IN ('approved','active') AND lower(trim(to_email)) = ?").all(growth, email) as { tenant_id: string; lead_id: string }[]
   for (const s of seqs) { stopSequenceForThread(db, s.tenant_id, s.lead_id, 'stopped', reason, now); stopped++; tenants.add(s.tenant_id) }
   // Open warm follow-up threads.
-  for (const r of db.prepare('SELECT DISTINCT tenant_id FROM followup_threads WHERE stopped IS NULL AND lower(trim(to_email)) = ?').all(email) as { tenant_id: string }[]) tenants.add(r.tenant_id)
-  stopped += (db.prepare('UPDATE followup_threads SET stopped = ? WHERE stopped IS NULL AND lower(trim(to_email)) = ?').run(reason.slice(0, 40), email) as { changes: number }).changes
+  for (const r of db.prepare('SELECT DISTINCT tenant_id FROM followup_threads WHERE tenant_id = ? AND stopped IS NULL AND lower(trim(to_email)) = ?').all(growth, email) as { tenant_id: string }[]) tenants.add(r.tenant_id)
+  stopped += (db.prepare('UPDATE followup_threads SET stopped = ? WHERE tenant_id = ? AND stopped IS NULL AND lower(trim(to_email)) = ?').run(reason.slice(0, 40), growth, email) as { changes: number }).changes
   // Scheduler-held first touches (autopilot queue). Manual drafts carry no hold record and are untouched.
-  for (const r of db.prepare("SELECT DISTINCT tenant_id FROM outreach_messages WHERE status IN ('draft','approved') AND hold_reason IS NOT NULL AND lower(trim(to_email)) = ?").all(email) as { tenant_id: string }[]) tenants.add(r.tenant_id)
-  stopped += (db.prepare("UPDATE outreach_messages SET status = 'skipped', error = ?, hold_reason = NULL, hold_until = NULL WHERE status IN ('draft','approved') AND hold_reason IS NOT NULL AND lower(trim(to_email)) = ?").run(reason, email) as { changes: number }).changes
-  // The transition, in the same transaction: each such tenant moves the address onto ITS OWN opted-in
+  for (const r of db.prepare("SELECT DISTINCT tenant_id FROM outreach_messages WHERE tenant_id = ? AND status IN ('draft','approved') AND hold_reason IS NOT NULL AND lower(trim(to_email)) = ?").all(growth, email) as { tenant_id: string }[]) tenants.add(r.tenant_id)
+  stopped += (db.prepare("UPDATE outreach_messages SET status = 'skipped', error = ?, hold_reason = NULL, hold_until = NULL WHERE tenant_id = ? AND status IN ('draft','approved') AND hold_reason IS NOT NULL AND lower(trim(to_email)) = ?").run(reason, growth, email) as { changes: number }).changes
+  // The transition, in the same transaction: the growth tenant moves the address onto ITS OWN opted-in
   // onboarding path, and only where it holds an active policy (onboarding-policy.ts). No policy, no
   // enrollment: the cold campaign never continues as onboarding by default.
   for (const t of tenants) transitionToOnboarding(db, t, email, kind, now)
@@ -130,12 +142,15 @@ export function activateLifecycleFor(db: Database.Database, rawEmail: string, no
   return stopped
 }
 
-// Fail-closed conversion check at the automated SEND boundaries (#417): an address blocks a send when it has
-// an ACTIVATED conversion, or a PENDING one whose ownership is already proven. The activation drains are
+// Fail-closed conversion check at the automated SEND boundaries (#417), for the GROWTH tenant's sends only: any
+// other sending tenant (or none configured) is never blocked, so no customer sees a 'converted' hold. For the
+// growth tenant an address blocks a send when it has an ACTIVATED conversion, or a PENDING one whose ownership is already proven. The activation drains are
 // best-effort by design; a lost drain must never allow mail, so the boundary re-checks ownership itself
 // (users is co-located in the app's store). A store without users (pure-outreach unit fixtures) has no
 // accounts at all, so a pending row can prove nothing there and does not block.
-export function conversionBlockedNow(db: Database.Database, rawEmail: string): boolean {
+export function conversionBlockedNow(db: Database.Database, tenantId: string, rawEmail: string): boolean {
+  const growth = growthTenantId()
+  if (!growth || tenantId !== growth) return false
   migrateLifecycle(db)
   const email = normalizeLifecycleEmail(rawEmail)
   if (!email || !email.includes('@')) return false
@@ -192,10 +207,12 @@ export function conversionEventFor(db: Database.Database, rawEmail: string): { k
 // migrations (sqlite-migrations.ts / pg 0029), as for every ported module.
 
 function* cancelPendingForTx(t: Tx, email: string, kind: LifecycleKind, now: number): TxBody<number> {
+  const growth = growthTenantId()
+  if (!growth) return 0 // as cancelPendingFor: only the growth tenant's work stops, none when it is unset
   const reason = POLICY_STOP
   let stopped = 0
   const tenants = new Set<string>()
-  const seqs = yield* t.all<{ tenant_id: string; lead_id: string }>("SELECT tenant_id, lead_id FROM sequences WHERE status IN ('approved','active') AND lower(trim(to_email)) = ?", [email])
+  const seqs = yield* t.all<{ tenant_id: string; lead_id: string }>("SELECT tenant_id, lead_id FROM sequences WHERE tenant_id = ? AND status IN ('approved','active') AND lower(trim(to_email)) = ?", [growth, email])
   for (const s of seqs) {
     const r = yield* t.run("UPDATE sequences SET status = 'stopped', stop_reason = ? WHERE tenant_id = ? AND lead_id = ? AND status IN ('approved','active')", [reason.slice(0, 40), s.tenant_id, s.lead_id])
     if (r.changes > 0) {
@@ -204,10 +221,10 @@ function* cancelPendingForTx(t: Tx, email: string, kind: LifecycleKind, now: num
       tenants.add(s.tenant_id)
     }
   }
-  for (const r of yield* t.all<{ tenant_id: string }>('SELECT DISTINCT tenant_id FROM followup_threads WHERE stopped IS NULL AND lower(trim(to_email)) = ?', [email])) tenants.add(r.tenant_id)
-  stopped += (yield* t.run('UPDATE followup_threads SET stopped = ? WHERE stopped IS NULL AND lower(trim(to_email)) = ?', [reason.slice(0, 40), email])).changes
-  for (const r of yield* t.all<{ tenant_id: string }>("SELECT DISTINCT tenant_id FROM outreach_messages WHERE status IN ('draft','approved') AND hold_reason IS NOT NULL AND lower(trim(to_email)) = ?", [email])) tenants.add(r.tenant_id)
-  stopped += (yield* t.run("UPDATE outreach_messages SET status = 'skipped', error = ?, hold_reason = NULL, hold_until = NULL WHERE status IN ('draft','approved') AND hold_reason IS NOT NULL AND lower(trim(to_email)) = ?", [reason, email])).changes
+  for (const r of yield* t.all<{ tenant_id: string }>('SELECT DISTINCT tenant_id FROM followup_threads WHERE tenant_id = ? AND stopped IS NULL AND lower(trim(to_email)) = ?', [growth, email])) tenants.add(r.tenant_id)
+  stopped += (yield* t.run('UPDATE followup_threads SET stopped = ? WHERE tenant_id = ? AND stopped IS NULL AND lower(trim(to_email)) = ?', [reason.slice(0, 40), growth, email])).changes
+  for (const r of yield* t.all<{ tenant_id: string }>("SELECT DISTINCT tenant_id FROM outreach_messages WHERE tenant_id = ? AND status IN ('draft','approved') AND hold_reason IS NOT NULL AND lower(trim(to_email)) = ?", [growth, email])) tenants.add(r.tenant_id)
+  stopped += (yield* t.run("UPDATE outreach_messages SET status = 'skipped', error = ?, hold_reason = NULL, hold_until = NULL WHERE tenant_id = ? AND status IN ('draft','approved') AND hold_reason IS NOT NULL AND lower(trim(to_email)) = ?", [reason, growth, email])).changes
   for (const tenant of tenants) yield* transitionToOnboardingTx(t, tenant, email, kind, now)
   return stopped
 }

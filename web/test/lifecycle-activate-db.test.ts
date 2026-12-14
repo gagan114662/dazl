@@ -1,6 +1,7 @@
 // #354: activateLifecycleForDb, the Db-layer twin the auth routes now call at the ownership boundary (verification,
 // reset, Google sign-in, verified sign-in). Same result as the sync activateLifecycleFor on the same seed; fails
-// closed on malformed addresses; idempotent under replays and concurrent calls; touches only the proven address.
+// closed on malformed addresses; idempotent under replays and concurrent calls; touches only the proven address,
+// and only in dazl's own growth tenant (T here): another tenant's work to the same address keeps running.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import Database from 'better-sqlite3'
@@ -11,6 +12,7 @@ import { activateLifecycleFor, activateLifecycleForDb, queuePendingLifecycleDb }
 import { ONBOARDING_POLICY_VERSION } from '../lib/outreach/onboarding-policy.ts'
 
 const T = 'tenantT_seller', U = 'tenantU_other', NOW = 1_800_000_000
+process.env.DAZL_GROWTH_TENANT_ID = T // the growth workspace: the only tenant a conversion stops
 const EMAILS = ['pat@example.test', 'sam@example.test']
 
 async function seed(db: Db): Promise<void> {
@@ -47,12 +49,13 @@ test('same rows as the sync activateLifecycleFor on the same seed (SQLite)', asy
   assert.deepEqual(await state(sqliteDb(b)), await state(sqliteDb(a)))
 })
 
-bothEngines('activates only the proven address, across tenants; its work stops once; the other address is untouched', async ({ db }) => {
+bothEngines('activates only the proven address, in the growth tenant only; its work stops once; the other address and tenant are untouched', async ({ db }) => {
   await seed(db)
-  assert.equal(await activateLifecycleForDb(db, '  PAT@Example.TEST ', NOW + 1), 4, 'held touch + sequence, in both tenants')
+  assert.equal(await activateLifecycleForDb(db, '  PAT@Example.TEST ', NOW + 1), 2, 'held touch + sequence, in the growth tenant only')
   const s = await state(db)
   assert.deepEqual(s.events, [{ event_key: 'signup|pat@example.test', activated_at: NOW + 1 }, { event_key: 'signup|sam@example.test', activated_at: null }])
-  assert.deepEqual(s.messages.map(m => `${m.id}:${m.status}`), [`m-${T}-0:skipped`, `m-${T}-1:draft`, `m-${U}-0:skipped`, `m-${U}-1:draft`])
+  assert.deepEqual(s.messages.map(m => `${m.id}:${m.status}`), [`m-${T}-0:skipped`, `m-${T}-1:draft`, `m-${U}-0:draft`, `m-${U}-1:draft`])
+  assert.deepEqual(s.sequences.map(q => `${q.id}:${q.status}`), [`sq-m-${T}-0:stopped`, `sq-m-${T}-1:active`, `sq-m-${U}-0:active`, `sq-m-${U}-1:active`])
   assert.deepEqual(s.enrollments, [{ tenant_id: T, email: 'pat@example.test', source: 'conversion:signup', enrolled_at: NOW + 1 }], 'only the opted-in tenant enrolls')
   // replay: nothing left to activate, nothing written again
   assert.equal(await activateLifecycleForDb(db, 'pat@example.test', NOW + 2), 0)
@@ -74,8 +77,8 @@ bothEngines('malformed or unknown addresses fail closed: 0 and nothing written',
 bothEngines('two activations at once: the work stops once, one audit row per sequence', async ({ db }) => {
   await seed(db)
   const [x, y] = await Promise.all([activateLifecycleForDb(db, 'pat@example.test', NOW + 1), activateLifecycleForDb(db, 'pat@example.test', NOW + 1)])
-  assert.equal(x + y, 4)
+  assert.equal(x + y, 2)
   const s = await state(db)
-  assert.equal(s.audit.length, 2)
+  assert.equal(s.audit.length, 1)
   assert.equal(s.enrollments.length, 1)
 }, { pgMax: 3 })

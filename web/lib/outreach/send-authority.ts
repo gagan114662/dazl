@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3'
 import { hasConsent } from './ledger.ts'
 import { norm, READ_CONSENT_VERSION } from './store.ts'
 import { smtpSenderStillCurrent } from './mailbox.ts'
+import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 
 // The shared authority recheck for every send handoff, Gmail or the tenant's own SMTP mailbox (Refs #739, #925, #405, #467, #2122).
 // Call it synchronously right before the handoff, AFTER every await on the path (token fetch, reply sync, draft text, approval
@@ -46,7 +47,7 @@ export function recheckSendAuthority(db: Database.Database, tenantId: string, i:
       if (acct.email.toLowerCase() !== i.sender.toLowerCase()) return 'sender_changed'
       if (i.expectRefreshCt !== undefined && acct.refresh_ct !== i.expectRefreshCt) return 'connection_replaced'
     }
-    if (db.prepare('SELECT 1 FROM suppressions WHERE tenant_id = ? AND email = ?').get(tenantId, norm(i.to))) return 'suppressed'
+    if (db.prepare(OPTED_OUT_SQL).get(...optedOutParams(tenantId, norm(i.to)))) return 'suppressed'
     if (i.consentScope) {
       const ok = i.consentEvidenceRef
         ? db.prepare("SELECT 1 FROM consent_ledger WHERE tenant_id = ? AND contact = ? AND channel = 'email' AND scope = ? AND evidence_ref = ? AND revoked_at IS NULL AND expires_at > ?").get(tenantId, norm(i.to), i.consentScope, i.consentEvidenceRef, i.now)

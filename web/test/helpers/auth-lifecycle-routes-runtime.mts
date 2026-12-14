@@ -14,6 +14,7 @@ import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import { createJob } from '../../lib/scan/store.ts'
 import { optInOnboarding } from '../../lib/outreach/onboarding-policy.ts'
 
+process.env.DAZL_GROWTH_TENANT_ID = 'T' // dazl's growth workspace: a conversion stops only T's work, never another tenant's
 globalThis.fetch = (async (u: unknown) => { throw new Error(`Unexpected network call ${String(u)}`) }) as typeof fetch
 process.env.SYSTEM_MAIL_SMTP_URL = 'smtp://fixture.invalid'; process.env.SYSTEM_MAIL_FROM = 'fixture@example.test'
 const { setTransportForTests } = await import('../../lib/system-mail.ts')
@@ -38,14 +39,14 @@ const link = (to: string, path: string) => {
 }
 const BODY = 'bodybodybodybodybodybody'
 // Queued automated acquisition work addressed to `email`: a scheduler-held first touch + an active sequence.
-const seedWork = (email: string, tag: string) => {
-  const job = createJob(raw, 'T', { business_name: 'Acme', industry: 'x', location: 'y' })
+const seedWork = (email: string, tag: string, tenant = 'T') => {
+  const job = createJob(raw, tenant, { business_name: 'Acme', industry: 'x', location: 'y' })
   raw.prepare("UPDATE scan_jobs SET status = 'running' WHERE id = ?").run(job)
   const lead = randomBytes(12).toString('hex')
   raw.prepare('INSERT INTO leads (id, scan_job_id, company, contact, signal, source_url, evidence_excerpt, confidence, score) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(lead, job, `Co ${tag}`, email, 'Hiring', 'https://n.example/a', 'Co is hiring', 90, 80)
-  raw.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES (?, 'T', ?, ?, 'hi', ?, 'draft', 'warmup_manual', 1800000100)").run(`m-${tag}`, lead, email, BODY)
-  raw.prepare("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email, status) VALUES (?, 'T', ?, ?, ?, 'active')").run(`sq-${tag}`, lead, `m-${tag}`, email)
+  raw.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES (?, ?, ?, ?, 'hi', ?, 'draft', 'warmup_manual', 1800000100)").run(`m-${tag}`, tenant, lead, email, BODY)
+  raw.prepare("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email, status) VALUES (?, ?, ?, ?, ?, 'active')").run(`sq-${tag}`, tenant, lead, `m-${tag}`, email)
   return `m-${tag}`
 }
 const msgStatus = (id: string) => (raw.prepare('SELECT status FROM outreach_messages WHERE id = ?').get(id) as { status: string }).status
@@ -55,6 +56,7 @@ const events = (email: string) => raw.prepare('SELECT kind, activated_at FROM li
 
 test('unverified signup queues a PENDING conversion only; the verification link activates the cancel', async () => {
   const m = seedWork('newprospect@example.test', 'a')
+  const other = seedWork('newprospect@example.test', 'a-other', 'O') // a customer's own work to the same address
   const su = await withJar(new Map(), () => signup.POST(req('/api/auth/signup', { email: 'newprospect@example.test', password: 'a strong password 1', name: 'N', business_name: 'N Co' })))
   assert.equal(su.status, 200)
   assert.equal((raw.prepare("SELECT email_verified_at FROM users WHERE email = 'newprospect@example.test'").get() as { email_verified_at: number | null }).email_verified_at, null)
@@ -70,6 +72,8 @@ test('unverified signup queues a PENDING conversion only; the verification link 
   // the tenant-visible reason is the generic policy stop; the kind ('signup' here) stays server-side in lifecycle_events (asserted above)
   assert.equal((raw.prepare('SELECT error FROM outreach_messages WHERE id = ?').get(m) as { error: string }).error, 'policy_stop')
   assert.equal((raw.prepare("SELECT status FROM sequences WHERE id = 'sq-a'").get() as { status: string }).status, 'stopped')
+  assert.equal(msgStatus(other), 'draft', "another tenant's queued work to the same address runs on")
+  assert.equal((raw.prepare("SELECT status FROM sequences WHERE id = 'sq-a-other'").get() as { status: string }).status, 'active')
   assert.deepEqual(events('newprospect@example.test').map(e => [e.kind, e.activated_at !== null]), [['signup', true]], 'post-verification: the kind stays server-side in lifecycle_events, activated')
   // The verification is also the transition: seller T opted in, so the new customer is on T's onboarding path.
   assert.deepEqual(enrollments('newprospect@example.test'), [{ tenant_id: 'T', source: 'conversion:signup' }])

@@ -14,6 +14,7 @@ import { grantConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
 import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, recipientAllowed, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
 import { getMasterKey } from '../secrets.ts'
+import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 import { readKey } from '../llm/key-store.ts'
 import { providers } from '../llm/provider.ts'
 import { pickVendor } from '../scan/runner.ts'
@@ -371,7 +372,7 @@ const PLAIN_STOP_REASONS: Record<string, string> = { reply: 'Replied', existing_
 export function plainSequenceStopReason(db: Database.Database, tenantId: string, toEmail: string, status: string, reason: string | null): string | null {
   if (status === 'replied') return 'Replied'
   if (reason === 'suppressed') {
-    const s = db.prepare('SELECT reason FROM suppressions WHERE tenant_id = ? AND email = ?').get(tenantId, norm(toEmail)) as { reason: string } | undefined
+    const s = db.prepare(OPTED_OUT_SQL).get(...optedOutParams(tenantId, norm(toEmail))) as { reason: string } | undefined
     return s?.reason === 'bounce' ? 'Email bounced' : s?.reason === 'unsubscribe' ? 'Unsubscribed' : 'Do not contact'
   }
   return (reason && PLAIN_STOP_REASONS[reason]) || displayStopReason(reason)
@@ -503,7 +504,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     // #417: the conversion guard is atomic with the claim (one immediate transaction), so a verification that
     // landed before this transaction blocks the send; one landing after it is stopped by the next boundary.
     const claim = db.transaction(() => {
-      if (!testFixtureSend(db, tenantId, { to_email: s.to_email, test: s.msg_test }) && conversionBlockedNow(db, s.to_email)) return null
+      if (!testFixtureSend(db, tenantId, { to_email: s.to_email, test: s.msg_test }) && conversionBlockedNow(db, tenantId, s.to_email)) return null
       return db.prepare("UPDATE sequence_steps SET status = 'sending', claimed_at = ? WHERE tenant_id = ? AND sequence_id = ? AND step = ? AND status = 'approved'").run(now, tenantId, s.id, stepRow.step)
     }).immediate()
     if (claim === null) { stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', 'converted', now); skip('converted'); continue }
@@ -522,7 +523,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     try {
       // Recheck after token refresh: suppression/reply/pause/conversion can change during await.
       // #417: a conversion proven during the refresh stops the sequence terminally.
-      if (!testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test }) && conversionBlockedNow(db, s.to_email)) {
+      if (!testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test }) && conversionBlockedNow(db, tenantId, s.to_email)) {
         db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ? AND status = 'sending'").run(tenantId, s.id, stepRow.step) // inert: the sequence row is stopped below
         stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', 'converted', now)
         skip('converted')

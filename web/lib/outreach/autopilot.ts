@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { autopilotInBeta } from '../beta.ts'
 import type Database from 'better-sqlite3'
-import { drainVerifiedPendingLifecycle, LIFECYCLE_NOT_CONVERTED } from './lifecycle.ts'
+import { drainVerifiedPendingLifecycle, growthTenantId, LIFECYCLE_NOT_CONVERTED } from './lifecycle.ts'
 import { PUBLISHED_RECIPIENT_CANDIDATE_SQL } from './published-email.ts'
 import { draftClaimContextFor } from './service.ts'
 import { publishedContact } from './published-email.ts'
@@ -363,9 +363,9 @@ const AUTHORITY_RETURNS = new Set(['autopilot_off', 'consent_required'])
 // again and reads it afresh.
 const AUTHORITY_ENDED = new Set(['autopilot_unavailable', 'reservation_lost', 'authority_unreadable'])
 // The new-lead query (step 2 of a pass). Parameters: tenant, now - ENRICH_STALE_S, MIN_CONFIDENCE, tenant (sitecrawl),
-// tenant, tenant, now - SKIP_ERROR_S, now - SKIP_RETRY_S. A lead whose own contact is absent or not an email is admitted
+// growthTenantId() ?? '' (the conversion exclusion), tenant, tenant, now - SKIP_ERROR_S, now - SKIP_RETRY_S. A lead whose own contact is absent or not an email is admitted
 // when its sitecrawl recorded a published email; createDraft picks that address with the same checks a manual draft
-// passes. A converted prospect is never a candidate (LIFECYCLE_NOT_CONVERTED, #417). Only leads of finished scans whose post-finish enrichment (buyer fit, the
+// passes. A converted prospect is never a candidate of dazl's own growth tenant (LIFECYCLE_NOT_CONVERTED, #417); other tenants are unaffected. Only leads of finished scans whose post-finish enrichment (buyer fit, the
 // required sales/hiring gate) is not running: the runner marks the scan done before that stage and records the gate in
 // it, so a tick during a running scan or its enrichment must not read a gate not yet run as a refusal. An enrichment
 // that never finished (a crash) stops holding its leads after ENRICH_STALE_S, the store's own staleness rule. Never a
@@ -744,7 +744,7 @@ export async function runAutopilot(db: Database.Database, tenantId: string, busi
       + exclusions.domains.map(() => " AND (l.contact IS NULL OR (lower(l.contact) NOT LIKE ? ESCAPE '\\' AND lower(l.contact) NOT LIKE ? ESCAPE '\\'))").join('')
     scopeArgs = [...audience.playIds, ...exclusions.emails, ...exclusions.domains.flatMap(d => [like(d), '%@%.' + d.trim().toLowerCase().replace(/[\\%_]/g, c => '\\' + c)])]
   }
-  const leads = db.prepare(newLeadsSql(scopeSql)).all(tenantId, now - ENRICH_STALE_S, MIN_CONFIDENCE, tenantId, tenantId, tenantId, now - SKIP_ERROR_S, now - SKIP_RETRY_S, ...scopeArgs) as { id: string; contact: string }[]
+  const leads = db.prepare(newLeadsSql(scopeSql)).all(tenantId, now - ENRICH_STALE_S, MIN_CONFIDENCE, tenantId, growthTenantId() ?? '', tenantId, tenantId, now - SKIP_ERROR_S, now - SKIP_RETRY_S, ...scopeArgs) as { id: string; contact: string }[]
 
   for (const l of leads) {
     // re-read state each time so a pause or kill takes effect between sends

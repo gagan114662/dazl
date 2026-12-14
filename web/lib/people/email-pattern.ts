@@ -19,6 +19,7 @@ import { US_STATES } from '../scan/place-agreement.ts'
 import { countriesIn } from '../scan/countries.ts'
 import { VerifierError, zeroBounceVerifier, zeroBounceStagingFetch, ZEROBOUNCE_FREE_MONTHLY, ZEROBOUNCE_STAGING_FAKE } from './zerobounce.ts'
 import { isStaging } from '../staging.ts'
+import { OPTED_OUT_SCOPE } from '../outreach/opt-out-scope.ts'
 
 export const emailGuessEnabled = (env: Record<string, string | undefined> = process.env) => env.EMAIL_GUESS_ENABLED === '1'
 
@@ -440,14 +441,14 @@ export function publishedCandidateRowsForLeads(db: Database.Database, tenantId: 
   } catch (e) { if (!/no such table/i.test(String((e as Error)?.message))) throw e }
   return out
 }
-// The addresses (lowercased) of `addresses` this workspace suppressed. No suppressions table yet means nothing is suppressed.
+// The addresses (lowercased) of `addresses` this workspace suppressed, or anyone unsubscribed from all of dazl. No suppressions table yet means nothing is suppressed.
 function suppressedOf(db: Database.Database, tenantId: string, addresses: string[]): Set<string> {
   const want = [...new Set(addresses.map(a => a.toLowerCase()))]
   const out = new Set<string>()
   for (let i = 0; i < want.length; i += 500) {
     const part = want.slice(i, i + 500)
     try {
-      for (const e of db.prepare(`SELECT lower(email) AS e FROM suppressions WHERE tenant_id = ? AND lower(email) IN (${part.map(() => '?').join(',')})`).pluck().all(tenantId, ...part) as string[]) out.add(e)
+      for (const e of db.prepare(`SELECT lower(email) AS e FROM suppressions WHERE ${OPTED_OUT_SCOPE} AND lower(email) IN (${part.map(() => '?').join(',')})`).pluck().all(tenantId, ...part) as string[]) out.add(e)
     } catch (e) { if (!/no such table: suppressions/i.test(String((e as Error)?.message))) throw e }
   }
   return out
