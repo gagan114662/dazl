@@ -16,7 +16,7 @@ import type Database from 'better-sqlite3'
 import { getMasterKey } from '../secrets.ts'
 import { captureError } from '../ops/errors.ts'
 import { buildMime, EMAIL_RE, toBase64Url } from '../gmail/mime.ts'
-import { GmailError, GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, gmailStatus, isConnectionReplaced, type OAuthDeps } from '../gmail/oauth.ts'
+import { GmailError, GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, type OAuthDeps } from '../gmail/oauth.ts'
 import { norm, replySafetyStale } from './store.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked } from './contact-route.ts'
@@ -28,6 +28,8 @@ import { isQuarantined } from '../scan/quarantine.ts'
 import { isMissingSchema, draftOffer } from '../scan/play-offer-text.ts'
 import { readTenantOffer } from './play-memory.ts'
 import { recheckSendAuthority } from './send-authority.ts'
+import { sendingMailbox, smtpCredentials, smtpSenderStillCurrent, type SendingMailbox } from './mailbox.ts'
+import { sendSmtpMessage, SmtpDeliveryError } from '../email/smtp-connect.ts'
 
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { domainRelationship } from '../signals/domain-basis.ts'
@@ -131,7 +133,9 @@ export const testFixtureSend = (db: Database.Database, tenantId: string, m: { to
 // authorize: the caller's own authority, re-read synchronously as the last check before the message is handed to Gmail
 // (after every await of the send path); a returned code refuses the send, known not sent. Autopilot passes one (on,
 // not paused, current consent, operator flag, its reserved slot); a manual send passes none and is unchanged.
-export interface Deps extends OAuthDeps { baseUrl?: string; sendFn?: typeof gmailSend; expectSender?: string; authorize?: () => string | null }
+// smtp: the SMTP handoff's DNS lookup and transport (lib/email/smtp-connect.ts), replaced only by tests; production resolves and
+// connects for real.
+export interface Deps extends OAuthDeps { baseUrl?: string; sendFn?: typeof gmailSend; expectSender?: string; authorize?: () => string | null; smtp?: Omit<Parameters<typeof sendSmtpMessage>[2], 'assertAuthorized'> }
 const nowS = (d: Deps) => d.now ?? Math.floor(Date.now() / 1000)
 const baseUrl = (d: Deps) => (d.baseUrl ?? process.env.PUBLIC_BASE_URL ?? 'https://dazl.ai').replace(/\/$/, '')
 
@@ -630,6 +634,10 @@ export function skip(db: Database.Database, tenantId: string, id: string): void 
   if (r.changes !== 1) throw new OutreachError(getMsg(db, tenantId, id) ? 'not_skippable' : 'not_found')
 }
 
+// A mailbox an approved email can go out from now: an active Gmail connection, or the tenant's own SMTP mailbox. The error
+// code keeps its name (gmail_not_connected) for every caller and page that already reads it; it means no mailbox.
+const mailboxReady = (m: SendingMailbox | null): boolean => m?.kind === 'smtp' || m?.status === 'active'
+
 // Every check approve makes before its write transaction, in the same order. Throws OutreachError on the first refusal.
 function approveChecks(db: Database.Database, tenantId: string, id: string, sequenceSet: boolean, skipAccount = false) {
   if (!sequenceSet && tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status NOT IN ('stopped','done')").get(tenantId, id)) throw new OutreachError('approve_sequence_set')
@@ -638,7 +646,7 @@ function approveChecks(db: Database.Database, tenantId: string, id: string, sequ
   if (m.status !== 'draft') throw new OutreachError('not_a_draft')
   if (leadCarryExcluded(db, tenantId, m.lead_id)) throw new OutreachError('lead_excluded')
   if (!skipAccount && !getSettings(db, tenantId)) throw new OutreachError('sender_identity_missing')
-  if (!skipAccount && gmailStatus(db, tenantId)?.status !== 'active') throw new OutreachError('gmail_not_connected')
+  if (!skipAccount && !mailboxReady(sendingMailbox(db, tenantId))) throw new OutreachError('gmail_not_connected')
   if (isSuppressed(db, tenantId, m.to_email)) throw new OutreachError('suppressed')
   if (contactPurposeRestricted(db,tenantId,m.lead_id,m.to_email)) throw new OutreachError('not_sales_contact')
   if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
@@ -751,7 +759,7 @@ export function sendBlockReason(db: Database.Database, tenantId: string, id: str
   if (m.approved_hash !== hash(m.to_email, m.subject, m.body)) return 'changed_since_approval'
   // skipAccount skips only the sender and Gmail checks; the shared daily cap is never skipped.
   if (!o.skipAccount && !getSettings(db, tenantId)) return 'sender_identity_missing'
-  if (!o.skipAccount && !db.prepare('SELECT 1 FROM gmail_accounts WHERE tenant_id = ?').get(tenantId)) return 'gmail_not_connected'
+  if (!o.skipAccount && !sendingMailbox(db, tenantId)) return 'gmail_not_connected'
   if (sentToday(db, tenantId, now, o.zone) + 1 > manualSendCap(db, tenantId, now)) return 'daily_cap'
   return null
 }
@@ -794,8 +802,11 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   }
   const settings = getSettings(db, tenantId)
   if (!settings) release('sender_identity_missing')
-  const acct = db.prepare('SELECT email FROM gmail_accounts WHERE tenant_id = ?').get(tenantId) as { email: string } | undefined
-  if (!acct) release('gmail_not_connected')
+  // #2122: the mailbox this message goes out from, chosen once here (lib/outreach/mailbox.ts): an active Gmail connection,
+  // else the tenant's own SMTP mailbox, else a Gmail connection that needs reconnecting. The handoff re-proves it is still
+  // that mailbox after every await.
+  const via = sendingMailbox(db, tenantId)
+  if (!via) release('gmail_not_connected')
   // This claim counts itself. #1618: a person's own send is held to the cap for the account's age, counted per
   // account day. #2054: the account's zone is resolved here, on the Db layer - this function is async, so the
   // synchronous count below takes it as an argument (an authorized send never reads it: it keeps the fixed
@@ -804,6 +815,100 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   const zone = d.authorize ? null : await readAccountZone(asDb(db), tenantId)
   if (d.authorize ? accountSendCount(db, tenantId, nowS(d)) > DAILY_CAP : sentToday(db, tenantId, nowS(d), zone) > manualSendCap(db, tenantId, nowS(d))) release('daily_cap')
 
+  // The last checks before the message is handed over, run synchronously after every await of the path (the token refresh
+  // for Gmail; the relay's DNS lookup for SMTP). A recheck that cannot run (a read fails) is a refusal, not an unknown
+  // outcome: nothing has left yet, the message goes back to approved with that reason and the caller decides (fail closed).
+  // senderCheck re-proves the sending identity for the transport in use; authority adds that transport's connection
+  // generation to the shared recheck (send-authority.ts).
+  const handoffRecheck = (senderCheck: () => void, authority: { sender: string; expectRefreshCt?: string; smtpConnectionId?: string }): void => {
+    try {
+      senderCheck()
+      // #413: safety ingest can also fall behind during the await - release and hold, never send.
+      if (!testFixtureSend(db, tenantId, m) && replySafetyStale(db, tenantId, m.to_email, nowS(d), m.id)) release('reply_sync_stale')
+      // #417: a conversion proven during the refresh stops the send terminally - never released back to approved,
+      // where it could linger past an activation that skips only draft/approved rows.
+      if (!testFixtureSend(db,tenantId,m) && conversionBlockedNow(db, m.to_email)) {
+        db.prepare("UPDATE outreach_messages SET status = 'skipped', error = 'converted', claimed_at = NULL WHERE id = ? AND status = 'sending'").run(id)
+        throw new OutreachError('converted')
+      }
+      if (contactPurposeRestricted(db,tenantId,m.lead_id,m.to_email)) release('not_sales_contact')
+      if (!recipientAllowed(db,tenantId,m.to_email)) release('personal_email')
+      if (leadHeld(db,tenantId,m.lead_id)) release(leadHoldCode(db,tenantId,m.lead_id))
+      if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) release('lead_currentness_unconfirmed')
+      if (!testFixtureSend(db,tenantId,m) && !leadEvidenceEligible(db,tenantId,m.lead_id)) release('lead_evidence_withdrawn')
+      if (!testFixtureSend(db,tenantId,m) && domainReviewHeld(db,tenantId,m.lead_id,m.to_email)) release(domainHoldCode(db,tenantId,m.lead_id,m.to_email))
+      if (isSuppressed(db,tenantId,m.to_email)) release('suppressed')
+      { const why = recheckSendAuthority(db, tenantId, { to: m.to_email, now: nowS(d), ...authority }); if (why) release(why) } // the shared recheck (send-authority.ts); the first-touch set above stays
+      const final = getMsg(db,tenantId,id)!
+      if (final.approved_hash !== hash(final.to_email,final.subject,final.body) || final.body !== m.body || final.subject !== m.subject || final.to_email !== m.to_email) release('changed_since_approval')
+      if (tableExists(db,'sequences')) {
+        const set = db.prepare('SELECT status FROM sequences WHERE tenant_id = ? AND message_id = ?').get(tenantId,id) as {status:string} | undefined
+        if (set && set.status !== 'approved') release('approve_sequence_set')
+      }
+      if (hadSettings && !tableExists(db,'autopilot_settings')) release('stop_check_unavailable')
+      if (tableExists(db,'autopilot_settings') && (db.prepare('SELECT paused FROM autopilot_settings WHERE tenant_id = ?').get(tenantId) as {paused:number}|undefined)?.paused) release('paused')
+      if (d.authorize) {
+        // The caller's own final check is separate from the service's reads above: when it cannot answer the refusal
+        // keeps the service's name for an unreadable caller authority.
+        let why: string | null
+        try { why = d.authorize() } catch (e) { captureError(e, { source: 'worker', where: 'outreach:send:recheck', tenantId }); release('authority_unreadable') }
+        if (why!) release(why!)
+      }
+    } catch (e) {
+      if (e instanceof OutreachError) throw e
+      captureError(e, { source: 'worker', where: 'outreach:send:recheck', tenantId })
+      release(hadLaunch ? 'stop_check_unavailable' : 'authority_unreadable')
+    }
+  }
+  // The message may have gone out (a network error, a timeout, a 5xx, a dropped relay connection). Never retried blindly:
+  // the person decides (resolveUncertain), and autopilot pauses.
+  const uncertain = (): 'uncertain' => {
+    db.prepare("UPDATE outreach_messages SET status = 'uncertain', error = 'send_outcome_unknown' WHERE id = ? AND status = 'sending'").run(id)
+    if (tableExists(db,'autopilot_settings')) db.prepare("UPDATE autopilot_settings SET paused = 1, pause_reason = 'uncertain_send' WHERE tenant_id = ?").run(tenantId)
+    return 'uncertain'
+  }
+  const unsubscribeUrl = (master: Buffer) => `${baseUrl(d)}/api/unsubscribe?t=${unsubToken(id, master)}`
+
+  if (via!.kind === 'smtp') {
+    // #2122: the tenant's own mailbox over SMTP (app password). From and the envelope sender are that mailbox's address;
+    // the Message-ID is dazl's own, recorded on the row so a later message can thread under it (In-Reply-To, References).
+    const smtp = via!
+    const senderCheck = () => {
+      const why = smtpSenderStillCurrent(db, tenantId, smtp)
+      if (why) release(why)
+      if (d.expectSender !== undefined && d.expectSender.toLowerCase() !== smtp.email.toLowerCase()) release('sender_changed')
+    }
+    const master = d.master ?? getMasterKey()
+    const unsubUrl = unsubscribeUrl(master)
+    let creds: ReturnType<typeof smtpCredentials>
+    try { creds = smtpCredentials(db, tenantId, smtp.connectionId, master) } catch (e) {
+      captureError(e, { source: 'worker', where: 'outreach:send:smtp_credentials', tenantId })
+      return release('smtp_unavailable')
+    }
+    if (!creds) return release('connection_replaced')
+    const messageId = `dazl.${id}@${smtp.email.split('@')[1]}`
+    const raw = Buffer.from(buildMime({
+      fromName: settings!.sender_name, fromEmail: smtp.email, to: m.to_email, subject: m.subject,
+      body: composeBody(m.body, settings!, unsubUrl), messageId, unsubscribeUrl: unsubUrl, date: new Date(nowS(d) * 1000),
+    }), 'utf8')
+    try {
+      await sendSmtpMessage(creds, { envelope: { from: smtp.email, to: m.to_email }, raw }, {
+        ...d.smtp,
+        assertAuthorized: () => handoffRecheck(senderCheck, { sender: smtp.email, smtpConnectionId: smtp.connectionId }),
+      })
+    } catch (e) {
+      if (e instanceof OutreachError) throw e // a refusal at the handoff: already released (or stopped), nothing left
+      if (e instanceof SmtpDeliveryError && e.outcome === 'sign_in') return release('smtp_sign_in_failed')
+      if (e instanceof SmtpDeliveryError && e.outcome === 'not_sent') return release('smtp_rejected')
+      if (e instanceof SmtpDeliveryError && e.outcome === 'unreachable') return release('smtp_unavailable')
+      return uncertain()
+    }
+    if (m.test) console.log('outreach TEST MODE send', id, m.to_email)
+    db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, smtp_message_id = ?, error = NULL WHERE id = ? AND status = 'sending'").run(nowS(d), messageId, id)
+    return 'sent'
+  }
+
+  const acct = { email: via!.email }
   let token: string
   let tokenGen: string
   try {
@@ -814,54 +919,16 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
 
   // Token refresh is asynchronous. Recheck authorization and suppression after it,
   // immediately before handing the immutable MIME bytes to Gmail.
-  // A recheck that cannot run (a read fails) is a refusal, not an unknown outcome: nothing has left yet, the message goes
-  // back to approved with that reason and the caller decides (fail closed).
-  try {
   // The sending identity first: the account may have been disconnected or reconnected to another address meanwhile. The
   // message goes out only from the address read before the refresh (and, when given, the one the caller authorized).
-  const sender = db.prepare('SELECT email FROM gmail_accounts WHERE tenant_id = ?').get(tenantId) as { email: string } | undefined
-  if (!sender || sender.email.toLowerCase() !== acct!.email.toLowerCase() || (d.expectSender !== undefined && d.expectSender.toLowerCase() !== sender.email.toLowerCase())) release('sender_changed')
-  // #413: safety ingest can also fall behind during the await - release and hold, never send.
-  if (!testFixtureSend(db, tenantId, m) && replySafetyStale(db, tenantId, m.to_email, nowS(d), m.id)) release('reply_sync_stale')
-  // #417: a conversion proven during the refresh stops the send terminally - never released back to approved,
-  // where it could linger past an activation that skips only draft/approved rows.
-  if (!testFixtureSend(db,tenantId,m) && conversionBlockedNow(db, m.to_email)) {
-    db.prepare("UPDATE outreach_messages SET status = 'skipped', error = 'converted', claimed_at = NULL WHERE id = ? AND status = 'sending'").run(id)
-    throw new OutreachError('converted')
-  }
-  if (contactPurposeRestricted(db,tenantId,m.lead_id,m.to_email)) release('not_sales_contact')
-  if (!recipientAllowed(db,tenantId,m.to_email)) release('personal_email')
-  if (leadHeld(db,tenantId,m.lead_id)) release(leadHoldCode(db,tenantId,m.lead_id))
-  if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) release('lead_currentness_unconfirmed')
-  if (!testFixtureSend(db,tenantId,m) && !leadEvidenceEligible(db,tenantId,m.lead_id)) release('lead_evidence_withdrawn')
-  if (!testFixtureSend(db,tenantId,m) && domainReviewHeld(db,tenantId,m.lead_id,m.to_email)) release(domainHoldCode(db,tenantId,m.lead_id,m.to_email))
-  if (isSuppressed(db,tenantId,m.to_email)) release('suppressed')
-  { const why = recheckSendAuthority(db, tenantId, { to: m.to_email, sender: acct!.email, now: nowS(d), expectRefreshCt: tokenGen }); if (why) release(why) } // the shared recheck (send-authority.ts); the first-touch set above stays
-  const final = getMsg(db,tenantId,id)!
-  if (final.approved_hash !== hash(final.to_email,final.subject,final.body) || final.body !== m.body || final.subject !== m.subject || final.to_email !== m.to_email) release('changed_since_approval')
-  if (tableExists(db,'sequences')) {
-    const set = db.prepare('SELECT status FROM sequences WHERE tenant_id = ? AND message_id = ?').get(tenantId,id) as {status:string} | undefined
-    if (set && set.status !== 'approved') release('approve_sequence_set')
-  }
-  if (hadSettings && !tableExists(db,'autopilot_settings')) release('stop_check_unavailable')
-  if (tableExists(db,'autopilot_settings') && (db.prepare('SELECT paused FROM autopilot_settings WHERE tenant_id = ?').get(tenantId) as {paused:number}|undefined)?.paused) release('paused')
-  if (d.authorize) {
-    // The caller's own final check is separate from the service's reads above: when it cannot answer the refusal
-    // keeps the service's name for an unreadable caller authority.
-    let why: string | null
-    try { why = d.authorize() } catch (e) { captureError(e, { source: 'worker', where: 'outreach:send:recheck', tenantId }); release('authority_unreadable') }
-    if (why!) release(why!)
-  }
-  } catch (e) {
-    if (e instanceof OutreachError) throw e
-    captureError(e, { source: 'worker', where: 'outreach:send:recheck', tenantId })
-    release(hadLaunch ? 'stop_check_unavailable' : 'authority_unreadable')
-  }
-  const master = d.master ?? getMasterKey()
-  const unsubUrl = `${baseUrl(d)}/api/unsubscribe?t=${unsubToken(id, master)}`
+  handoffRecheck(() => {
+    const sender = db.prepare('SELECT email FROM gmail_accounts WHERE tenant_id = ?').get(tenantId) as { email: string } | undefined
+    if (!sender || sender.email.toLowerCase() !== acct.email.toLowerCase() || (d.expectSender !== undefined && d.expectSender.toLowerCase() !== sender.email.toLowerCase())) release('sender_changed')
+  }, { sender: acct.email, expectRefreshCt: tokenGen })
+  const unsubUrl = unsubscribeUrl(d.master ?? getMasterKey())
   const raw = toBase64Url(buildMime({
-    fromName: settings!.sender_name, fromEmail: acct!.email, to: m.to_email, subject: m.subject,
-    body: composeBody(m.body, settings!, unsubUrl), messageId: `dazl.${id}@${acct!.email.split('@')[1]}`, unsubscribeUrl: unsubUrl, date: new Date(nowS(d) * 1000),
+    fromName: settings!.sender_name, fromEmail: acct.email, to: m.to_email, subject: m.subject,
+    body: composeBody(m.body, settings!, unsubUrl), messageId: `dazl.${id}@${acct.email.split('@')[1]}`, unsubscribeUrl: unsubUrl, date: new Date(nowS(d) * 1000),
   }))
   try {
     const out = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl))
@@ -879,8 +946,6 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
       if (e.status === 429) return release('gmail_rate_limited')
     }
     // Network error, timeout or 5xx: the message may have gone out. Do not retry blindly.
-    db.prepare("UPDATE outreach_messages SET status = 'uncertain', error = 'send_outcome_unknown' WHERE id = ? AND status = 'sending'").run(id)
-    if (tableExists(db,'autopilot_settings')) db.prepare("UPDATE autopilot_settings SET paused = 1, pause_reason = 'uncertain_send' WHERE tenant_id = ?").run(tenantId)
-    return 'uncertain'
+    return uncertain()
   }
 }

@@ -1,8 +1,9 @@
 import type Database from 'better-sqlite3'
 import { hasConsent } from './ledger.ts'
 import { norm, READ_CONSENT_VERSION } from './store.ts'
+import { smtpSenderStillCurrent } from './mailbox.ts'
 
-// The shared authority recheck for every Gmail send handoff (Refs #739, #925, #405, #467).
+// The shared authority recheck for every send handoff, Gmail or the tenant's own SMTP mailbox (Refs #739, #925, #405, #467, #2122).
 // Call it synchronously right before the handoff, AFTER every await on the path (token fetch, reply sync, draft text, approval
 // wait): authority can change during an await, and a send must reflect the state now, not the state when the path started.
 // It re-reads, from the database, the things a person can change meanwhile:
@@ -28,14 +29,23 @@ export interface SendAuthorityInput {
   consentEvidenceRef?: string
   /** the refresh_ct generation the path's token was minted from (getAccessTokenBound): a replaced connection refuses, even at the same address */
   expectRefreshCt?: string
+  /** #2122: set when the message goes out over the tenant's own SMTP mailbox: the sending identity is then that connection
+   *  (lib/outreach/mailbox.ts), which must still be the mailbox the tenant sends from, at the same address and the same
+   *  connection id (a reconnect, even at the same address, is a new connection). Unset: the Gmail connection, as before. */
+  smtpConnectionId?: string
 }
 
 export function recheckSendAuthority(db: Database.Database, tenantId: string, i: SendAuthorityInput): string | null {
   try {
-    const acct = db.prepare('SELECT email, status, refresh_ct FROM gmail_accounts WHERE tenant_id = ?').get(tenantId) as { email: string; status: string; refresh_ct: string } | undefined
-    if (!acct || acct.status !== 'active') return 'gmail_not_connected'
-    if (acct.email.toLowerCase() !== i.sender.toLowerCase()) return 'sender_changed'
-    if (i.expectRefreshCt !== undefined && acct.refresh_ct !== i.expectRefreshCt) return 'connection_replaced'
+    if (i.smtpConnectionId !== undefined) {
+      const why = smtpSenderStillCurrent(db, tenantId, { email: i.sender, connectionId: i.smtpConnectionId })
+      if (why) return why
+    } else {
+      const acct = db.prepare('SELECT email, status, refresh_ct FROM gmail_accounts WHERE tenant_id = ?').get(tenantId) as { email: string; status: string; refresh_ct: string } | undefined
+      if (!acct || acct.status !== 'active') return 'gmail_not_connected'
+      if (acct.email.toLowerCase() !== i.sender.toLowerCase()) return 'sender_changed'
+      if (i.expectRefreshCt !== undefined && acct.refresh_ct !== i.expectRefreshCt) return 'connection_replaced'
+    }
     if (db.prepare('SELECT 1 FROM suppressions WHERE tenant_id = ? AND email = ?').get(tenantId, norm(i.to))) return 'suppressed'
     if (i.consentScope) {
       const ok = i.consentEvidenceRef
