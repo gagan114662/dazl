@@ -10,7 +10,7 @@ import { searchCapByUser } from './search-cap.ts'
 import { applyCarriedExclusions } from './carry-exclusions.ts'
 import { reserveNativeSearch } from './native-search-reserve.ts'
 import { discoverLeads, discoverProfileCarried } from '../discover/agent.ts'
-import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, discoverEmailLabel, LIKELY_EMAIL_LABEL, PAGE_PROVEN_EMAIL_LABEL, STILL_RESEARCHING, ROLE_NOT_CONFIRMED } from '../discover/card.ts'
+import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, discoverEmailLabel, LIKELY_EMAIL_LABEL, PAGE_PROVEN_EMAIL_LABEL, COMPANY_INBOX_LABEL, STILL_RESEARCHING, ROLE_NOT_CONFIRMED } from '../discover/card.ts'
 import { isShown, type CheckedLead } from '../discover/check.ts'
 import { enrichLeads, samePerson } from '../discover/enrich.ts'
 import { DATE_UNCERTAIN_NOTE, reasonDateCounts, reasonLimitDays, reasonStaleNote } from '../discover/reason-dates.ts'
@@ -1550,6 +1550,7 @@ const publicContactResearchReasons:Record<string,string> = {
  verification_unavailable:'Contact verification could not finish',
  research_budget_stopped:'Contact research stopped at the search budget',
  buyer_not_confirmed:'Could not confirm this company is a buyer',
+ qualify_below_bar:'Did not qualify: its own pages show it is not a fit for this offer',
  buyer_evidence_not_verified:'Proof weak: the source names the company, but no sentence passed the check',
  competitor_excluded:'Excluded: this company sells the same category or a close substitute',
  }
@@ -1559,7 +1560,7 @@ const publicBuyerPersonLabel = (url:string|null|undefined):string => /^https?:\/
 // Owner decision 2026-12-12: the same for a person matched by name and employer on a LinkedIn result that prints no role.
 const buyerPersonLabel = (l:CheckedLead):string => !l.title&&((!!l.email&&!!l.email_source_url&&l.person_source_url===l.email_source_url)||(!!l.linkedin_url&&l.person_source_url===l.linkedin_url)) ? ROLE_NOT_CONFIRMED : publicBuyerPersonLabel(l.person_source_url)
 
-const RULED_OUT=new Set(['competitor_excluded','outside_service_area','buyer_fit_not_established'])
+const RULED_OUT=new Set(['competitor_excluded','outside_service_area','buyer_fit_not_established','qualify_below_bar'])
 // What goes to the person's review when a search finishes: an unconfirmed lead they could confirm by reading the source. A
 // company the research ruled out, or one for which nothing readable was found, is dropped and counted, never listed.
 export const reviewableDiscovery=(l:CheckedLead):boolean=>!l.buyer_excluded&&!(l.contact_research&&(RULED_OUT.has(l.contact_research.reason)||l.contact_research.reason==='no_readable_source'))
@@ -1887,6 +1888,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         value, label: usedEngine ? 'Conditions in the request that were not confirmed' : 'Words missing from the cited evidence', confidence: null,
         source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     }
+    // Contact depth (2026-12-14): how the company qualified against the seller's customer profile, with the sentence it rests on.
+    if (l.qualification) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'qualification',value:`${l.qualification.verdict} ${l.qualification.score}/100: ${l.qualification.quote}`.slice(0,254),label:'Qualified against your customer profile',confidence:null,source_url:l.qualification.url.slice(0,500),source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
     if (l.request_reply) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'request_reply',value:l.request_reply.slice(0,254),label:REQUEST_REPLY_LABEL,confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
     if (l.contact_research) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'contact_research',value:publicContactResearchReason(l.contact_research.reason),label:'Contact research result',confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
     if (l.person) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: buyerPersonLabel(l), confidence: null,
@@ -1928,6 +1931,11 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         const contacts = enrichmentsForLeads(db, job.user_id, needsContactCrawl.map(row => row.id))
         for (const { id, person } of needsContactCrawl) {
           const siteRows = (contacts[id] ?? []).filter(row => row.connector === 'sitecrawl')
+          // Contact depth (product call 2026-12-14): the company's own published inbox, read on its own site, is its contact when no
+          // named person's own address is published. The card uses it only then (lib/discover/card.ts discoverContact).
+          const route = siteRows.find(row => row.kind === 'company_route' && row.value && row.source_url)
+          if (route && !(contacts[id] ?? []).some(row => row.connector === 'discover' && row.kind === 'email' && row.label === COMPANY_INBOX_LABEL))
+            addEnrichment(db, job.user_id, id, { ...route, connector: 'discover', kind: 'email', label: COMPANY_INBOX_LABEL })
           const buyers = siteRows.filter(row => row.kind === 'person')
           if (buyers.length !== 1) continue
           const [buyer] = buyers

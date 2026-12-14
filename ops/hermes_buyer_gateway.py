@@ -54,6 +54,14 @@ SCHEMAS = {
             'located_in', 'area',
         )}), 'type': ['object', 'null']},
     }),
+    # Contact depth (2026-12-14): qualify a company before its contact research. MATCH, NO or UNSURE against the seller's
+    # customer profile, a 0-100 score and the one sentence it rests on, copied from the page (null when none: never guessed).
+    'buyer_qualify': object_schema({
+        'sells': NULLABLE_TEXT, 'sells_to': NULLABLE_TEXT,
+        'verdict': {'type': 'string', 'enum': ['MATCH', 'NO', 'UNSURE']},
+        'score': {'type': 'integer'},
+        'deciding_quote': NULLABLE_TEXT,
+    }),
     # Which names in a numbered list are one organisation at one premises: groups of the list's numbers.
     'buyer_same_places': object_schema({'groups': {'type': 'array', 'items': {'type': 'array', 'items': {'type': 'integer'}}}}),
     'buyer_verification': object_schema({key: NULLABLE_TEXT for key in (
@@ -271,7 +279,7 @@ def create_app(token, complete=None, codex=None, codex_ready=None):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test})
     async def analyze(request):
         try:
             payload = await request.json()
