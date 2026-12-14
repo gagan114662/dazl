@@ -20,7 +20,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import Link from 'next/link'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
-import { emptyLeadsMessage, readyRepeats, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
+import { emptyLeadsMessage, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
 import { eventTypeLabel } from '@/lib/events/labels'
 import { companySearchEligible, findContactOffered } from '@/lib/scan/find-contact-eligible'
 import { contactsFromEnrichments, onlyNameOnly, peopleSourceText, type RankedPerson } from '@/lib/people/rank'
@@ -533,7 +533,7 @@ export default function LeadsClient() {
       if (!r || !r.ok) {
         accepted = poll
         statusFails.current += 1
-        if (statusFails.current >= 3) setStatusError('unavailable')
+        if (statusFails.current >= statusFailLimit(status)) setStatusError('unavailable')
         return
       }
       const s = await r.json()
@@ -551,7 +551,7 @@ export default function LeadsClient() {
       if (typeof s.query === 'string' && s.query && queryShownFor.current !== jobId) { queryShownFor.current = jobId; setQuery(s.query) } // only the first job load after a restore keeps the restored search
     }
     void tick() // immediate first check: a done deep link must not sit on a loading state for a full interval
-    const t = setInterval(tick, 5000)
+    const t = setInterval(tick, scanPollMs(status))
     return () => { stop = true; clearInterval(t) }
   }, [jobId, status, statusError])
 
@@ -578,7 +578,7 @@ export default function LeadsClient() {
       finally { busy = false }
     }
     void tick()
-    const timer = status !== 'done' && status !== 'failed' ? setInterval(tick, 5000) : null
+    const timer = status !== 'done' && status !== 'failed' ? setInterval(tick, scanPollMs(status)) : null
     return () => { controller.abort(); if (timer !== null) clearInterval(timer) }
   }, [jobId, status, loadLeads])
   // Interrupted enrichment lookups (a rate limit or crash left the outcome unknown): nothing retried itself, so a
@@ -1148,8 +1148,8 @@ export default function LeadsClient() {
           <Stepper steps={[
             { label: 'Read your profile and search', state: status === 'pending' ? 'live' : 'done', note: status === 'pending' ? `Queued${createdAt ? ` ${Math.max(0, Math.floor((now - createdAt) / 60))} min` : ''}` : undefined },
             { label: 'Search and read sources', state: status === 'running' ? 'live' : 'todo', note: status === 'running' ? `Searching...${startedAt ? ` ${Math.max(0, Math.floor((now - startedAt) / 60))} min` : ''}${lastActivityNote(now, lastProgressAt) && !lastActivityNote(now, lastProgressAt)!.quiet ? ` - ${lastActivityNote(now, lastProgressAt)!.text.toLowerCase()}` : ''}` : undefined },
-            { label: 'Check fit and find contacts', state: 'todo' },
-            { label: leadsSoFar > 0 ? `Found ${leadsSoFar} lead${leadsSoFar === 1 ? '' : 's'}` : 'Found leads', state: 'todo', note: leadsSoFar > 0 ? 'so far' : undefined },
+            { label: 'Check fit and find contacts', state: status === 'running' && (live?.checking ?? 0) > 0 ? 'live' : 'todo' },
+            { label: leadsSoFar > 0 ? `Found ${leadsSoFar} lead${leadsSoFar === 1 ? '' : 's'}` : 'Found leads', state: leadsSoFar > 0 ? 'live' : 'todo', note: leadsSoFar > 0 ? 'so far' : undefined },
           ]} />
           {/* Before the first lead the screen is never blank: what the search has found and is checking, in plain words. The
               names are companies being checked, shown grey; one becomes a lead below only when its research confirms it. */}
@@ -1191,7 +1191,7 @@ export default function LeadsClient() {
             { label: 'Read your profile and search', state: 'done' },
             { label: 'Search and read sources', state: 'done' },
             { label: 'Check fit and find contacts', state: 'live', note: 'Checking...' },
-            { label: leadsSoFar > 0 ? `Found ${leadsSoFar} lead${leadsSoFar === 1 ? '' : 's'}` : 'Found leads', state: 'todo' },
+            { label: leadsSoFar > 0 ? `Found ${leadsSoFar} lead${leadsSoFar === 1 ? '' : 's'}` : 'Found leads', state: leadsSoFar > 0 ? 'live' : 'todo', note: leadsSoFar > 0 ? 'so far' : undefined },
           ]} />
           <div className="text-sm border-t border-[var(--line)] pt-3">
             <span className="font-semibold">Finishing - finding contacts and checking fit.</span>

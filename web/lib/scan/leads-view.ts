@@ -12,7 +12,7 @@ import { heldState } from '../lead-state.ts'
 export function emptyLeadsMessage(status: string, visibleCount: number, hiddenCount: number, needsReviewCount?: number | null, repeatCount = 0, pastScansWithLeads = 0): string | null {
   if (visibleCount > 0) return null
   if (status === 'pending') return 'This scan is queued and has not started yet. Leads appear here after it runs.'
-  if (status === 'running') return 'This scan is still running. Leads appear here when it finishes.'
+  if (status === 'running') return 'This scan is still running. Each lead shows up here as soon as its research confirms it.'
   if (status === 'enriching') return 'This scan is finishing contact and fit checks. Ready leads will appear here when those checks finish.'
   if (status === 'loading') return 'Loading this scan...'
   if (status === 'failed') return 'This scan ended without leads. See the message above.'
@@ -22,6 +22,18 @@ export function emptyLeadsMessage(status: string, visibleCount: number, hiddenCo
   // An all-review scan shows its cards below - 'no leads' would contradict them.
   if ((needsReviewCount ?? 0) > 0) return `No leads passed verification. ${needsReviewCount} need${needsReviewCount === 1 ? 's' : ''} your review below.`
   return 'The scan finished with no leads.'
+}
+
+// How often the leads page re-reads a scan. While it runs, leads are saved one by one as each company's research confirms it,
+// so the page looks every 2.5 s to show the first one quickly; a queued or finishing scan changes slowly and is read every 5 s.
+export function scanPollMs(status: string): number {
+  return status === 'running' ? 2500 : 5000
+}
+
+// How many status reads in a row may fail before the page shows the status-load error. Counted against the poll interval so a short
+// outage gets the same ~15 s grace at the faster running poll as it had at the old 5 s poll (3 reads), and the page keeps polling meanwhile.
+export function statusFailLimit(status: string): number {
+  return Math.ceil(15000 / scanPollMs(status))
 }
 
 // The ready list (#1238). Leads already shown in an earlier scan (seen_before) are tucked behind a toggle so a re-run surfaces what is NEW -
