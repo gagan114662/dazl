@@ -4,33 +4,34 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-14 21:45 UTC, on branch `feat/people-first-search` (main `c2059002` merged in).
+Last updated: 2026-12-14 22:05 UTC, on branch `fix/qualify-review` (based on main `45b39755`).
 
 ## Current task
 
-People-first search: when a search describes people (founders, CEOs, owners, heads of sales and the like), dazl now searches
-public LinkedIn profile results for those people first, asks the model which employers fit the customer's offer and place,
-and researches each fitting employer with the person already in hand. Before this, such searches returned almost nothing:
-the page classifier refused profile lines, and a benchmark on a founders-and-CEOs request found 1 usable lead.
+Review fixes for the qualify step (#2210's review findings), on `fix/qualify-review`:
+- the deciding sentence must be one whole sentence (no ellipsis-stitched fragments) and about this company: it names the
+  company, or it is printed on the company's own website; a sentence about another company on a listing page decides nothing;
+- the customers the seller wants are the plan's buyer types, not the roles to contact;
+- the gateway probe for the qualify question is bounded to 5 seconds, so a stalled gateway never holds the search.
+Tests: `web/test/qualify-before-enrich.test.ts`.
 
-- Code: `web/lib/search/people-first.ts` (query building, reading a profile line, the employer-fit question, leads),
-  wired into `runHermesDiscovery` in `web/lib/search/hermes-search.ts` (log lines `buyer_people_first`, `buyer_people_group`).
-- Shared profile-line patterns moved to `web/lib/people/profile-line.ts`.
-- Switch: `DAZL_PEOPLE_FIRST=0` turns it off.
-- Tests: `web/test/people-first-search.test.ts`.
+Just merged: people-first search (#2217). A request that describes people (founders, CEOs, owners, heads of sales) searches
+public LinkedIn profile results first and researches each fitting employer with the person in hand
+(`web/lib/search/people-first.ts`; `DAZL_PEOPLE_FIRST=0` turns it off).
 
 ## Branches and PRs
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| #2217 | `feat/people-first-search` | People-first search, this file | Approved and labeled ready-to-merge; merge on all-green |
+| (new) | `fix/qualify-review` | Qualify-step review fixes | Open; needs review and the label |
+| #2217 | `feat/people-first-search` | People-first search, this file | Merged 2026-12-14 (main `45b39755`) |
 | #2214 | `feat/stream-first-lead` | Show the first leads while the search still runs | Merged 2026-12-14 |
-| #2215 | `fix/wide-area-search` | Searches over a wide area (a country or region) | Labeled ready-to-merge; merge on all-green at head `8c42a26e` |
+| #2215 | `fix/wide-area-search` | Searches over a wide area (a country or region) | Merged 2026-12-14 |
 | #2216 | `ops/keep-two-releases` | Keep two releases on the box, prune the rest, keep the bridge check | Merged 2026-12-14 (main `c2059002`) |
 | #2212 | `ops/deploy-cleanup` | Superseded by #2216 | Closed 2026-12-14 |
 
 Production: main `80e2f5e5` is being deployed by the owner's side; its gate search is re-running after a test spend limit
-stopped the first try. `c2059002` (profile-fit Ready #2213, streaming leads #2214, release cleanup #2216) is the next deploy candidate once its checks are green.
+stopped the first try. `45b39755` (profile-fit Ready #2213, streaming leads #2214, wide-area #2215, release cleanup #2216, people-first #2217) is the next deploy candidate.
 Deploys run from main only, through the installed deploy script on the box; the commit is reported after the switch.
 
 ## What is verified
@@ -44,11 +45,10 @@ Deploys run from main only, through the installed deploy script on the box; the 
 
 ## Next steps, in order
 
-1. Merge #2215 and #2217 on all-green. Deploy gate: main only, fully green CI, a fresh off-server backup first, and the live
+1. Deploy main `45b39755` (owner's side). Deploy gate: main only, fully green CI, a fresh off-server backup first, and the live
    commit posted after each deploy.
 2. Get people-first reviewed, labeled and merged; run the benchmark and post the before-and-after table.
-3. Follow-up to #2210's review findings: a timeout on the qualify probe, bind a NO quote to its company, require a
-   continuous quote, take the wanted customers from the plan's buyer types, keep the restricted-inbox context.
+3. Review fixes for the qualify step: this branch.
 4. Contact depth: business phone from free sources (or UNKNOWN), a per-lead click-to-chat link with a reviewed draft sent by
    the customer one at a time (no bulk messaging), opt-outs that cover email, phone and chat; tighter fit filter; drafts to a
    published info@ address only for small local businesses. Measure against the Cape Town and Auckland baselines.
