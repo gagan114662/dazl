@@ -52,6 +52,11 @@ export const DEFAULT_TINYFISH = { searchesPerScan: 8, fetchesPerScan: 16, tenant
 // docs/SPEC.md rule 3: an ordinary scan's people pass searches every company it found (lib/people/people-search.ts), so no fixed
 // per-scan count bounds it; what does is the account's daily TinyFish count those searches share. That count is the most it can make.
 export const PEOPLE_SEARCHES_MAX = DEFAULT_TINYFISH.tenantDaily
+// The most leads one extraction call returns (runner.ts, its prompt and parser), and the hiring leads one buyer-fit call checks
+// (buyer-fit.ts: the call's prompt bytes are shared by that many home pages). Here so the price estimate, bundled into the browser,
+// can count buyer-fit calls as the runner reserves them: one per BUYER_FIT_LEADS_PER_CALL hiring leads (docs/SPEC.md rule 3, #2198).
+export const EXTRACTED_LEADS_PER_CALL = 20
+export const BUYER_FIT_LEADS_PER_CALL = 5
 // #381 adaptive discovery (lib/scan/runner.ts): when round one verified no lead, ONE more bounded TinyFish round with
 // genuinely different queries, on unseen pages, through the same caps, guards and verifier. Its counts live here (not in
 // the runner) so the price estimate, which is bundled into the browser, states them in its maxima.

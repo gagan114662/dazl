@@ -13,7 +13,7 @@ import { formatEstimateUsd as money, type EstimateRow, type Range, type RunEstim
 
 export { capLine, clampToCap, compareActual, customerCopy, customerView, estimatePayerLine, searchAllowanceLine, trialCapLine, trialScanCap } from './price-estimate-view.ts'
 export type { ActualInput, ActualVsEstimate, CustomerRow, CustomerView, EstimateRow, Range, RunEstimate, Verdict } from './price-estimate-view.ts'
-import { ADAPTIVE_FETCHES, ADAPTIVE_SEARCHES, adaptiveDiscoveryOn, DEFAULT_TINYFISH, PEOPLE_SEARCHES_MAX, SITE_SEARCHES_PER_SCAN } from './run-budget.ts'
+import { ADAPTIVE_FETCHES, ADAPTIVE_SEARCHES, adaptiveDiscoveryOn, BUYER_FIT_LEADS_PER_CALL, DEFAULT_TINYFISH, EXTRACTED_LEADS_PER_CALL, PEOPLE_SEARCHES_MAX, SITE_SEARCHES_PER_SCAN } from './run-budget.ts'
 import { FIRST_PLAY_MAX, firstPlayLeadCaps } from '../people/first-play-cap.ts'
 import type { RunBudget } from './runner.ts'
 import { createHash } from 'node:crypto'
@@ -108,7 +108,7 @@ const modelCost = (p: { in: number; out: number } | null, calls: number, inK: nu
   return p ? calls * ((inK * 1000 + INPUT_MARGIN_TOKENS) * p.in + outK * 1000 * p.out) / 1e6 : null
 }
 
-// (4)A: the most one buyer-fit call may cost (the estimate's own buyer_fit row, worst case), reserved before finish for the post-finish call.
+// (4)A: the most one buyer-fit call may cost (the estimate's own buyer_fit row, worst case), reserved before finish for each post-finish call.
 export function buyerFitWorstCaseUsd(model: string): number {
   const r = CALLS.find(c => c.id === 'buyer_fit')!
   const p = priceOf(model)
@@ -130,11 +130,17 @@ export function estimateRun(i: EstimateInput): RunEstimate {
   // #381: the adaptive round (one more search round when round one verified nothing) can run on this scan: its searches,
   // pages and extraction call are in the maxima (its verifier's judge calls are counted as the judge row counts round one's)
   const adaptive = !b?.first5 && i.payer !== 'trial' && b?.paid_fallback !== false && adaptiveDiscoveryOn(env)
+  // #2198 (docs/SPEC.md rule 3): buyer-fit makes one call per BUYER_FIT_LEADS_PER_CALL hiring leads, each reserved under the cap before it
+  // runs. The most here assumes every lead the extraction calls can return is a hiring lead graded 4+.
+  const extractionMax = (CALLS.find(c => c.id === 'extraction')!.calls.max) + (adaptive ? 1 : 0)
+  const fitMax = Math.ceil(extractionMax * EXTRACTED_LEADS_PER_CALL / BUYER_FIT_LEADS_PER_CALL)
   for (const c of CALLS) {
     const off = (c.optional === 'judge' && b?.judge === false) || (c.optional === 'hiring' && !i.hiringRequest)
-    const calls = off ? { min: 0, max: 0 } : c.id === 'extraction' && adaptive ? { min: c.calls.min, max: c.calls.max + 1 } : c.calls
+    const calls = off ? { min: 0, max: 0 } : c.id === 'extraction' && adaptive ? { min: c.calls.min, max: c.calls.max + 1 } : c.id === 'buyer_fit' ? { min: c.calls.min, max: fitMax } : c.calls
     const lo = modelCost(p, calls.min, c.inK.min, c.outK.min), hi = modelCost(p, calls.max, c.inK.max, c.outK.max)
-    rows.push({ id: c.id, label: c.label, provider: 'AI model', kind: 'model', unit: '1M tokens', unit_usd: modelUnit, units: calls, usd: lo === null || hi === null ? null : { min: lo, max: hi }, capped, note: off ? (c.optional === 'judge' ? 'Off: you skipped the judge' : 'Not a hiring request') : `${calls.min === calls.max ? calls.max : `${calls.min}-${calls.max}`} call(s), ${c.inK.min}-${c.inK.max}k tokens in, ${c.outK.min}-${c.outK.max}k out each` })
+    const each = `${calls.min === calls.max ? calls.max : `${calls.min}-${calls.max}`} call(s), ${c.inK.min}-${c.inK.max}k tokens in, ${c.outK.min}-${c.outK.max}k out each`
+    const fitNote = c.id === 'buyer_fit' ? `; one call per ${BUYER_FIT_LEADS_PER_CALL} hiring leads graded 4+, each reserved under the limit before it runs (leads beyond what the limit allows are named as not checked)` : ''
+    rows.push({ id: c.id, label: c.label, provider: 'AI model', kind: 'model', unit: '1M tokens', unit_usd: modelUnit, units: calls, usd: lo === null || hi === null ? null : { min: lo, max: hi }, capped, note: off ? (c.optional === 'judge' ? 'Off: you skipped the judge' : 'Not a hiring request') : `${each}${fitNote}` })
   }
   const native = (i.companyFirst === true || (i.qaClaudeOnly === true && i.qaNativeWebSearch === true)) && i.payer === 'you'
   if (native) {

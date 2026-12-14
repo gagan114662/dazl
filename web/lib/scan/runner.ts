@@ -119,7 +119,7 @@ import { findPeople, firstPlayPeopleCap, newPeopleStats, peopleSearchEnabled, pe
 export const FIRST_PLAY_TRIAL_KEEP = 0.25
 import { EnrichmentTrace, noteFromAudit, noteTech, auditSummary, mergeIntoRunReport, notePaidEnrichment } from './enrichment-trace.ts'
 import { recordActionability, type NeedGate } from './actionable.ts'
-import { ADAPTIVE_SEARCHES, ADAPTIVE_FETCHES, SITE_SEARCHES_PER_SCAN, adaptiveDiscoveryOn } from './run-budget.ts'
+import { ADAPTIVE_SEARCHES, ADAPTIVE_FETCHES, EXTRACTED_LEADS_PER_CALL, SITE_SEARCHES_PER_SCAN, adaptiveDiscoveryOn } from './run-budget.ts'
 import { planRetry } from './retry-plan.ts'
 import { loadPlayDemandRubric } from './demand-rubric-play.ts'
 import { recordNeedEvidence, type NeedSummary, complaintDemandArtifact } from './need-evidence.ts'
@@ -127,7 +127,7 @@ import { recordTimingProof } from './timing-proof.ts'
 import { resolveBounded } from './resolution.ts'
 import { fallbackTargets, mergeFallback, rescuedNotes, recordFallbacks, recordRecovery, type FallbackNote, type FallbackTarget } from './blocked-fallback.ts'
 import { companyFirstJobWindow, parseWindowDays, splitByWindow, windowStatus } from './window.ts'
-import { applyBuyerFitGate, failClosedBuyerFit, nativeBuyerFitTarget } from './buyer-fit.ts'
+import { applyBuyerFitGate, buyerFitCalls, failClosedBuyerFit, isHiringLead, nativeBuyerFitTarget } from './buyer-fit.ts'
 import { dropKnown, lookalikeOf } from './lookalike-discovery.ts'
 import { freshBoardPostings, orderByBoardDate, dateBoards } from '../company-first/board-postings.ts'
 import { fundingSourceVerdicts, type FundingSourceReason } from '../company-first/funding-source.ts'
@@ -144,7 +144,7 @@ export const sourceKind = (job: Job): 'watch' | 'csv' | 'query' =>
 
 export interface VerifiedLead extends LeadDraft { evidence_origin?: typeof COPY_ORIGIN; own_fetch_failure?: string; evidence_copy_sha256?: string; evidence_copy_page?: HeldPage; confidence: number; date_status: 'verified' | 'unverified' | 'undated'; retrieved_at: number; contact: string | null; fit?: number; intent?: number; action?: number; why?: string; signals?: string; icp_match?: string }
 
-const MAX_LEADS = 20
+const MAX_LEADS = EXTRACTED_LEADS_PER_CALL   // the most one extraction call returns (lib/scan/run-budget.ts, so the estimate counts the same)
 // At most this many verified (or review) leads may come from a single source page in one scan.
 export const MAX_LEADS_PER_SOURCE = 3
 
@@ -3007,11 +3007,18 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
         try { await trialCharges.get(job)!('search', k); trialPeoplePrepaid = k } catch (e) { if (!(e instanceof SpendRefused)) throw e; console.error('trial people-search reservation refused', e.reason) }
       } else trialPeoplePrepaid = k
     }
-    // (4)A, run af02437c: buyer-fit runs after finish (it needs the crawl's confirmed sites), when nothing new may be reserved. Its one call is
-    // reserved now, while the run owns its job: the estimate's buyer_fit row at its worst case. Refused or unpriced: the gate fails closed as before.
-    let fitPrepayRefused: string | null = null
+    // (4)A, run af02437c: buyer-fit runs after finish (it needs the crawl's confirmed sites), when nothing new may be reserved. Its calls are
+    // reserved now, while the run owns its job: the estimate's buyer_fit row at its worst case, one per BATCH_LEADS hiring leads graded 4+
+    // (docs/SPEC.md rule 3, #2198: it was one call, so leads past the fifth were never checked). Each is reserved against the run's cap;
+    // the first that does not fit stops the reservations, and the gate names the leads the paid calls cannot hold. None reserved (refused
+    // or unpriced): the gate fails closed as before.
+    let fitPrepayRefused: string | null = null, fitCalls: number | undefined
     if (jobGuard && complete && deps.score !== false && leads.length) {
-      try { jobGuard.prepay(buyerFitWorstCaseUsd(baseProviders[vendor].configuredModel?.() ?? '')) } catch (e) { const why = e instanceof Error ? e.message.slice(0, 80) : 'error'; console.error('buyer-fit reservation refused', why); fitPrepayRefused = why }
+      const want = Math.max(1, buyerFitCalls(outcome.leads.filter(l => (l.fit ?? 0) >= 4 && isHiringLead(l)).length))
+      fitCalls = 0
+      for (let k = 0; k < want; k++) {
+        try { jobGuard.prepay(buyerFitWorstCaseUsd(baseProviders[vendor].configuredModel?.() ?? '')); fitCalls++ } catch (e) { const why = e instanceof Error ? e.message.slice(0, 80) : 'error'; console.error('buyer-fit reservation refused', why); if (fitCalls === 0) fitPrepayRefused = why; break }
+      }
     }
     const owned = finish(db, job, 'done', null, outcome, leads.length + walledLeads.length + selfDescribedLeads.length, ledger)
     // Stale attempt: finish() wrote nothing, so every post-finish side effect
@@ -3082,7 +3089,9 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
         const icpText = nativeJudgeContext && job.query
           ? nativeBuyerFitTarget(icpForSources, job.query, playDraftOffer(db, job.user_id, job.id)?.offer ?? null)
           : gradingTarget + offerBlockFor(db, job.user_id, job.id)
-        const bf = await applyBuyerFitGate(db, job.id, providers_[vendor], key, icpText, { fetchPage: deps.fetchPage, fetchImpl: deps.fetchImpl }); trace.note('buyer_fit', bf.noAnswer ? 'failed' : 'ok', bf.noAnswer ? `no answer for ${bf.noAnswer} lead(s) (${bf.noAnswerCause}) - capped below the qualified bar` : null)
+        const bf = await applyBuyerFitGate(db, job.id, providers_[vendor], key, icpText, { fetchPage: deps.fetchPage, fetchImpl: deps.fetchImpl, ...(fitCalls !== undefined ? { calls: fitCalls } : {}) })
+        const unchecked = bf.notChecked ? `${bf.notChecked} more lead(s) not checked yet (the scan's spending limit had room for ${fitCalls} fit check call(s)) - capped below the qualified bar` : null
+        trace.note('buyer_fit', bf.noAnswer ? 'failed' : 'ok', [bf.noAnswer ? `no answer for ${bf.noAnswer} lead(s) (${bf.noAnswerCause}) - capped below the qualified bar` : null, unchecked].filter(Boolean).join('; ') || null, bf.notChecked ? { not_checked: bf.notChecked } : undefined)
       } catch (e) { const msg = e instanceof Error ? e.message : 'error'; let capped = 0; try { capped = failClosedBuyerFit(db, job.id, msg) } catch { /* the cap is best effort */ } trace.note('buyer_fit', 'failed', `${msg} - ${capped} hiring lead(s) capped below the qualified bar`); console.error('buyer-fit gate failed', msg) }
     }
     // Seed funding AND hiring sales: a lead that passed on the funding quote alone is moved to review unless sales / GTM hiring is evidenced
