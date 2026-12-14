@@ -77,9 +77,12 @@ test('scores are clamped to 0..100 and the quote must be printed on a page read 
 
 test('the search asks the qualify question unless the operator switches it off, and only of a gateway that offers it', () => {
   const search = fs.readFileSync(new URL('../lib/search/hermes-search.ts', import.meta.url), 'utf8')
-  assert.match(search, /const qualifyOn=process\.env\.DAZL_BUYER_QUALIFY!=='0'&&await qualifyOffered\(deps\.signal\)/)
+  assert.match(search, /qualifyState=process\.env\.DAZL_BUYER_QUALIFY==='0'\?'off:disabled':await qualifyOffered\(deps\.signal\)\n\s*const qualifyOn=qualifyState==='on'/)
+  // Whether it was asked, and why not, is in the run report, so a search with no profile-fit grades says why.
+  assert.match(search, /\.\.\.\(qualifyState \? \{ qualify: qualifyState \} : \{\}\)/)
+  assert.match(fs.readFileSync(new URL('../lib/scan/runner.ts', import.meta.url), 'utf8'), /\.\.\.\(run\.qualify \? \{ qualify: run\.qualify \} : \{\}\)/)
   assert.match(search, /qualify:qualifyOn\?prompt=>analyze\(prompt,deps\.signal,usage,deps\.maxUsd\?\?1,'buyer_qualify'\):undefined/)
-  assert.match(search, /return contract\?\.qualify === 'v1'/)
+  assert.match(search, /return contract\?\.qualify === 'v1' \? 'on' : 'off:gateway_without_qualify_v1'/)
   assert.match(search, /responseKind === 'buyer_qualify' && contract\.qualify !== 'v1'\) throw new Error\('qualify_unavailable'\)/)
 })
 
@@ -138,5 +141,5 @@ test('the probe for the qualify question is bounded, so a stalled gateway never 
   assert.match(search, /const QUALIFY_PROBE_MS = 5000/)
   assert.match(probe, /AbortSignal\.timeout\(QUALIFY_PROBE_MS\)/)
   assert.match(probe, /signal: bounded \}\)/)
-  assert.match(probe, /catch \{ return false \}/, 'a timeout, like any failure, means no qualify question')
+  assert.match(probe, /catch \{ return 'off:probe_failed' \}/, 'a timeout, like any failure, means no qualify question')
 })

@@ -4,10 +4,22 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-14 22:40 UTC, on branch `fix/qualify-review` (based on main `45b39755`).
+Last updated: 2026-12-14 23:20 UTC, on branch `fix/qualify-visible` (based on main `a0231269`).
 
 ## Current task
 
+Why prod gives no "Ready - profile fit" (found 2026-12-14 23:15 UTC): no lead on prod has a `qualification` grade, so the
+qualify step never runs there. The search asks it only when the Hermes gateway's `/health` says `"qualify":"v1"`
+(`qualifyOffered` in `web/lib/search/hermes-search.ts`), and that field came with `ops/hermes_buyer_gateway.py` in `0b24d8b7`
+(19:28 UTC); the running gateway predates it. Box step for the owner's side: install main's `ops/hermes_buyer_gateway.py` on
+the gateway host, restart it, and check `curl -s -H "Authorization: Bearer $DAZL_HERMES_GATEWAY_TOKEN" http://127.0.0.1:18902/health`
+shows `"qualify":"v1"`. Branch `fix/qualify-visible` puts the answer in each search's run report (`discover.qualify`: `on`, or
+`off:` and why), so `/api/scan/status` shows it without a log dive.
+
+The home page: dazl.ai/ serves the app's own landing page and sign-up lands in /app on the live release, so searches reach the
+new code; the 3110 bridge only serves the dazl-next preview, which this repo can't change.
+
+Earlier:
 Review fixes for the qualify step (#2210's review findings), on `fix/qualify-review`:
 - the deciding sentence must be one whole sentence the page prints, edge to edge (no fragment, with or without an ellipsis,
   and no two sentences run together) and about this company: it names the
@@ -24,15 +36,17 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| #2218 | `fix/qualify-review` | Qualify-step review fixes | Open; needs review and the label |
+| — | `fix/qualify-visible` | Qualify on/off and why in the run report | Open |
+| #2219 | `feat/phone-whatsapp-optout` | Business phone, WhatsApp click-to-chat, opt-outs across channels | Open, labeled; CI fixes pushed |
+| #2218 | `fix/qualify-review` | Qualify-step review fixes | Merged 2026-12-14 (main `a0231269`), not deployed |
 | #2217 | `feat/people-first-search` | People-first search, this file | Merged 2026-12-14 (main `45b39755`) |
 | #2214 | `feat/stream-first-lead` | Show the first leads while the search still runs | Merged 2026-12-14 |
 | #2215 | `fix/wide-area-search` | Searches over a wide area (a country or region) | Merged 2026-12-14 |
 | #2216 | `ops/keep-two-releases` | Keep two releases on the box, prune the rest, keep the bridge check | Merged 2026-12-14 (main `c2059002`) |
 | #2212 | `ops/deploy-cleanup` | Superseded by #2216 | Closed 2026-12-14 |
 
-Production: main `80e2f5e5` is being deployed by the owner's side; its gate search is re-running after a test spend limit
-stopped the first try. `45b39755` (profile-fit Ready #2213, streaming leads #2214, wide-area #2215, release cleanup #2216, people-first #2217) is the next deploy candidate.
+Production: `45b39755` live since 22:36 UTC (profile-fit Ready #2213, streaming leads #2214, wide-area #2215, release cleanup
+#2216, people-first #2217), `1bf1543d` kept as rollback. Profile fit can't fire until the gateway step above is done.
 Deploys run from main only, through the installed deploy script on the box; the commit is reported after the switch.
 
 ## What is verified
