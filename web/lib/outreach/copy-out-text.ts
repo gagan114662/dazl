@@ -8,6 +8,11 @@ export interface CopyOutEmail { to: string; subject: string; body: string }
 // that "I sent it" must name), or why it is held.
 export type CopyOutView = { email: CopyOutEmail; words_rev: number } | { held: string }
 
+// WhatsApp click-to-chat for an approved email (contact depth): one link per number the company publishes on its own
+// website, each opening WhatsApp with the approved words (footer and unsubscribe link included). The person sends it
+// themselves, then records it with "I sent it on WhatsApp", naming the number and the words revision.
+export type WhatsAppView = { numbers: { e164: string; printed: string; source_url: string; href: string }[]; words_rev: number }
+
 // The one follow-up after an email the person sent themselves. dazl never sends it: it is shown as another email to copy
 // out only when every guard allows it (reply freshness included), and held with a plain reason otherwise.
 export type ManualFollowupView =
@@ -63,6 +68,9 @@ export const COPY_OUT_WORDS: Record<string, string> = {
   lead_missing: 'The lead behind this email is no longer there.',
   followup_not_due: 'This follow-up is not due yet. Give them a few days to reply first.',
   not_sent_manually: 'Only an email you sent yourself has a follow-up to send yourself.',
+  phone_not_published: 'That number is not published on the company\'s own website, so it is not messaged.',
+  phone_opted_out: 'This number asked not to be contacted, so it is not messaged.',
+  sent_on_whatsapp: 'You sent this one on WhatsApp, and dazl cannot read that chat. Check it for their answer before you write again.',
 }
 
 // The follow-up hold that matters most after an email the person sent themselves: dazl reads no replies to it.

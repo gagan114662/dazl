@@ -4,33 +4,49 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-14 21:45 UTC, on branch `feat/people-first-search` (main `c2059002` merged in).
+Last updated: 2026-12-14 23:00 UTC, on branch `feat/phone-whatsapp-optout` (based on main `45b39755`).
 
 ## Current task
 
-People-first search: when a search describes people (founders, CEOs, owners, heads of sales and the like), dazl now searches
-public LinkedIn profile results for those people first, asks the model which employers fit the customer's offer and place,
-and researches each fitting employer with the person already in hand. Before this, such searches returned almost nothing:
-the page classifier refused profile lines, and a benchmark on a founders-and-CEOs request found 1 usable lead.
+Contact depth, first part, on `feat/phone-whatsapp-optout`:
+- Business phone from free sources: the site crawl already kept numbers from `tel:` links on the company's own pages; it now
+  also keeps a number printed as text after a phone label ("Tel:", "Phone", "Call us on", "WhatsApp", "Téléphone").
+  Unlabelled digit runs (dates, VAT and registration numbers) are left out.
+- Numbers in full international form (`web/lib/outreach/phone.ts`): read as printed when written with a country code;
+  a national number only with a known country (the company website's country-code ending, else the account's market).
+  Otherwise no link is built on a guess.
+- WhatsApp click-to-chat per lead: an approved email that passes every copy-out check offers "Open in WhatsApp"
+  (`https://wa.me/<number>?text=<approved words, footer, unsubscribe link>`) to each number the company publishes, and
+  "I sent it on WhatsApp" records it (`outreach_messages.whatsapp_to`). The customer sends it, one lead at a time; dazl sends
+  nothing. No email follow-up is lined up after a WhatsApp send. Never offered for a test message.
+- Opt-outs across email, phone and WhatsApp: new `phone_suppressions` table (same scope rule as email: an unsubscribe blocks
+  every workspace). The unsubscribe link (in the email or the WhatsApp text) stops both the address and the number; a new
+  "They asked me to stop" button on a sent email records an opt-out on both. An address that opted out never gets a
+  WhatsApp link. Tenant deletion retains phone opt-outs together with email ones when the policy retains suppressions.
+- Postgres: `0090_whatsapp_phone_optouts.sql` (with tenant guards). Tests: `web/test/whatsapp-click-to-chat.test.ts`.
+- Not in this PR (still contact depth): a "Phone: not published" label on the lead card, the tighter fit filter, and drafts
+  to a published info@ only for small local businesses.
 
-- Code: `web/lib/search/people-first.ts` (query building, reading a profile line, the employer-fit question, leads),
-  wired into `runHermesDiscovery` in `web/lib/search/hermes-search.ts` (log lines `buyer_people_first`, `buyer_people_group`).
-- Shared profile-line patterns moved to `web/lib/people/profile-line.ts`.
-- Switch: `DAZL_PEOPLE_FIRST=0` turns it off.
-- Tests: `web/test/people-first-search.test.ts`.
+In review: qualify-step fixes (#2218).
+
+Just merged: people-first search (#2217). A request that describes people (founders, CEOs, owners, heads of sales) searches
+public LinkedIn profile results first and researches each fitting employer with the person in hand
+(`web/lib/search/people-first.ts`; `DAZL_PEOPLE_FIRST=0` turns it off).
 
 ## Branches and PRs
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| #2217 | `feat/people-first-search` | People-first search, this file | Approved and labeled ready-to-merge; merge on all-green |
+| #2219? | `feat/phone-whatsapp-optout` | Contact depth: phone numbers, WhatsApp click-to-chat, opt-outs on every channel | Open; needs review and the label |
+| #2218 | `fix/qualify-review` | Qualify-step review fixes | Open; needs review and the label |
+| #2217 | `feat/people-first-search` | People-first search, this file | Merged 2026-12-14 (main `45b39755`) |
 | #2214 | `feat/stream-first-lead` | Show the first leads while the search still runs | Merged 2026-12-14 |
-| #2215 | `fix/wide-area-search` | Searches over a wide area (a country or region) | Labeled ready-to-merge; merge on all-green at head `8c42a26e` |
+| #2215 | `fix/wide-area-search` | Searches over a wide area (a country or region) | Merged 2026-12-14 |
 | #2216 | `ops/keep-two-releases` | Keep two releases on the box, prune the rest, keep the bridge check | Merged 2026-12-14 (main `c2059002`) |
 | #2212 | `ops/deploy-cleanup` | Superseded by #2216 | Closed 2026-12-14 |
 
 Production: main `80e2f5e5` is being deployed by the owner's side; its gate search is re-running after a test spend limit
-stopped the first try. `c2059002` (profile-fit Ready #2213, streaming leads #2214, release cleanup #2216) is the next deploy candidate once its checks are green.
+stopped the first try. `45b39755` (profile-fit Ready #2213, streaming leads #2214, wide-area #2215, release cleanup #2216, people-first #2217) is the next deploy candidate.
 Deploys run from main only, through the installed deploy script on the box; the commit is reported after the switch.
 
 ## What is verified
@@ -39,19 +55,23 @@ Deploys run from main only, through the installed deploy script on the box; the 
   current role and one employer only, the employer-fit answer kept only for asked-about end buyers, and a full mocked search
   where profile results go to the people question (self-employed and other non-organisations are refused there), not the page classifier, and each fitting employer is researched with
   the person set). The wider search suite (151 files, 1,440 tests) passes with 0 failures locally; typecheck clean.
+- Contact depth (this branch): 10 new tests pass (international numbers from what is known only, website country endings,
+  the click-to-chat link and its length cap, labelled numbers read from contact pages, the link offered only with every
+  copy-out check passing and never on a guess, a test message or an opt-out, recording a WhatsApp send only to a published
+  number, an unsubscribe and "They asked me to stop" covering both channels across workspaces). 180 related test files
+  (1,150 tests) pass with 0 failures locally; typecheck clean.
 - Not yet verified: a staging or production run. The before-and-after benchmark (`bench/README.md`) still has to be run on
   the founders-and-CEOs request and on the Cape Town and Auckland baselines in the first live run after deploy.
 
 ## Next steps, in order
 
-1. Merge #2215 and #2217 on all-green. Deploy gate: main only, fully green CI, a fresh off-server backup first, and the live
+1. Deploy main `45b39755` (owner's side). Deploy gate: main only, fully green CI, a fresh off-server backup first, and the live
    commit posted after each deploy.
 2. Get people-first reviewed, labeled and merged; run the benchmark and post the before-and-after table.
-3. Follow-up to #2210's review findings: a timeout on the qualify probe, bind a NO quote to its company, require a
-   continuous quote, take the wanted customers from the plan's buyer types, keep the restricted-inbox context.
-4. Contact depth: business phone from free sources (or UNKNOWN), a per-lead click-to-chat link with a reviewed draft sent by
-   the customer one at a time (no bulk messaging), opt-outs that cover email, phone and chat; tighter fit filter; drafts to a
-   published info@ address only for small local businesses. Measure against the Cape Town and Auckland baselines.
+3. Review fixes for the qualify step (#2218).
+4. Contact depth: phone numbers, click-to-chat and opt-outs on every channel are this branch. Still to do: the
+   "Phone: not published" label, the tighter fit filter, and drafts to a published info@ only for small local businesses.
+   Measure against the Cape Town and Auckland baselines.
 5. Scale: first qualified lead in under 60 seconds, full list in under 5 minutes, 100+ companies, 80%+ with a named decision
    maker, 60%+ with a usable email, free sources only; 20 searches at once on one box.
 6. On signup, run a sample search from the user's own website automatically so they see leads before setup.

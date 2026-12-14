@@ -28,6 +28,9 @@ import { isQuarantined } from '../scan/quarantine.ts'
 import { isMissingSchema, draftOffer } from '../scan/play-offer-text.ts'
 import { readTenantOffer } from './play-memory.ts'
 import { recheckSendAuthority } from './send-authority.ts'
+import { countryOfSite, phoneKey, toE164 } from './phone.ts'
+import { revokeAll } from './ledger.ts'
+import { readAccountMarket } from '../settings/search-market-store.ts'
 import { sendingMailbox, smtpCredentials, smtpSenderStillCurrent, type SendingMailbox } from './mailbox.ts'
 import { sendSmtpMessage, SmtpDeliveryError } from '../email/smtp-connect.ts'
 
@@ -37,7 +40,7 @@ import { COMPANY_FIRST_ROLE_LABEL } from '../people/company-first-published-disp
 import { isNamedOwnMailbox } from '../connectors/strict-own-contacts.ts'
 import { contextLabel } from './contact-context.ts'
 import { onCompanySite, isFounderRoute, siteIdentity } from '../scan/site-contact.ts'
-import { OPTED_OUT_SQL, optedOutParams, OPTED_OUT_SCOPE } from './opt-out-scope.ts'
+import { OPTED_OUT_SQL, optedOutParams, OPTED_OUT_SCOPE, PHONE_OPTED_OUT_SQL } from './opt-out-scope.ts'
 
 export const DAILY_CAP = Math.min(ACCOUNT_SEND_CAP, Number(process.env.OUTREACH_DAILY_CAP || 20))
 export const SENDING_STALE_S = 10 * 60
@@ -171,10 +174,76 @@ export function suppress(db: Database.Database, tenantId: string, email: string,
 export function unsubscribeByToken(db: Database.Database, token: string, master = getMasterKey()): boolean {
   const id = readUnsubToken(token, master)
   if (!id) return false
-  const m = db.prepare('SELECT tenant_id, to_email FROM outreach_messages WHERE id = ?').get(id) as { tenant_id: string; to_email: string } | undefined
+  const m = db.prepare('SELECT tenant_id, to_email, whatsapp_to FROM outreach_messages WHERE id = ?').get(id) as { tenant_id: string; to_email: string; whatsapp_to: string | null } | undefined
   if (!m) return false
-  suppress(db, m.tenant_id, m.to_email, 'unsubscribe')
+  // the link is in the text whether it went by email or on WhatsApp: either way the person has opted out of both
+  recordOptOut(db, m.tenant_id, { email: m.to_email, phone: m.whatsapp_to }, 'unsubscribe')
   return true
+}
+
+// One person asked to stop, on any channel (contact depth): their email address (suppress also stops sequences and skips
+// anything waiting) and the number they were contacted on, together, so they are not emailed, called or sent a WhatsApp
+// message again.
+export function recordOptOut(db: Database.Database, tenantId: string, who: { email?: string | null; phone?: string | null }, reason: 'unsubscribe' | 'manual'): void {
+  db.transaction(() => {
+    if (who.email) suppress(db, tenantId, who.email, reason)
+    if (who.phone) suppressPhone(db, tenantId, who.phone, reason)
+  })()
+}
+
+// "They asked me to stop" (contact depth): the person was contacted outside dazl's view (a WhatsApp chat, a call, or a reply
+// in a mailbox dazl doesn't read) and asked not to be contacted again. Recorded as an unsubscribe for the message's address
+// and the number it went to on WhatsApp, if any, so no channel reaches them again. Tenant-scoped; a repeat changes nothing.
+export function markAskedToStop(db: Database.Database, tenantId: string, id: string): 'recorded' {
+  const m = db.prepare('SELECT to_email, whatsapp_to FROM outreach_messages WHERE id = ? AND tenant_id = ?').get(id, tenantId) as { to_email: string; whatsapp_to: string | null } | undefined
+  if (!m) throw new OutreachError('not_found')
+  recordOptOut(db, tenantId, { email: m.to_email, phone: m.whatsapp_to }, 'unsubscribe')
+  return 'recorded'
+}
+
+
+// ---------- contact depth: published phone numbers and opt-outs by phone ----------
+// The business numbers a lead's company publishes on its own website (contact depth), each in E.164 form. Only numbers the
+// site crawl read from the company's own pages count (lead_enrichments, connector 'sitecrawl', kind 'phone'). A number
+// printed the national way is read with the country of the company's own website address, or else the account's own
+// market country; with neither it is left out, so no WhatsApp link is ever built on a guess.
+export interface LeadPhone { e164: string; printed: string; source_url: string }
+
+export function leadPhones(db: Database.Database, tenantId: string, leadId: string, accountCountry?: string | null): LeadPhone[] {
+  if (!tableExists(db, 'lead_enrichments')) return []
+  const rows = db.prepare("SELECT kind, value, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'sitecrawl' AND kind IN ('phone','domain') ORDER BY retrieved_at, id")
+    .all(tenantId, leadId) as { kind: string; value: string; source_url: string }[]
+  const siteCountry = rows.filter(r => r.kind === 'domain').map(r => countryOfSite(r.value.split('|')[0])).find(Boolean) ?? null
+  const out: LeadPhone[] = []
+  for (const r of rows) {
+    if (r.kind !== 'phone') continue
+    let pageCountry: string | null = null
+    try { pageCountry = countryOfSite(new URL(r.source_url).hostname) } catch { pageCountry = null }
+    const e164 = toE164(r.value, pageCountry ?? siteCountry ?? accountCountry ?? null)
+    if (e164 && !out.some(p => p.e164 === e164)) out.push({ e164, printed: r.value, source_url: r.source_url })
+  }
+  return out
+}
+
+// Opt-outs by phone number (contact depth). Email opt-outs stay in suppressions; numbers go in phone_suppressions under the
+// same scope rule (opt-out-scope.ts). recordOptOut below writes both sides together, so a person who asks not to be
+// contacted is not emailed, called or sent a WhatsApp message again, whichever channel they asked on.
+
+const digitsOf = (e164: string | null | undefined): string | null => {
+  const d = e164 ? phoneKey(toE164(e164) ?? '') : ''
+  return /^[1-9]\d{7,14}$/.test(d) ? d : null
+}
+
+export function phoneOptedOut(db: Database.Database, tenantId: string, e164: string | null | undefined): boolean {
+  const d = digitsOf(e164)
+  return !!d && !!db.prepare(PHONE_OPTED_OUT_SQL).get(...optedOutParams(tenantId, d))
+}
+
+export function suppressPhone(db: Database.Database, tenantId: string, e164: string, reason: 'unsubscribe' | 'manual'): void {
+  const d = digitsOf(e164)
+  if (!d) return
+  db.prepare('INSERT OR IGNORE INTO phone_suppressions (tenant_id, phone, reason) VALUES (?, ?, ?)').run(tenantId, d, reason)
+  try { revokeAll(db, tenantId, `+${d}`, `phone_${reason}`) } catch { /* ledger not created yet */ }
 }
 
 // ---------- sender identity ----------
@@ -805,19 +874,31 @@ export function copyOutEmail(db: Database.Database, tenantId: string, id: string
   return { to: m.to_email, subject: m.subject, body: composeBody(m.body, s, unsubUrl), words_rev: Number(m.words_rev) }
 }
 
+// Why this approved email may not go to this number on WhatsApp (a code), or null (contact depth). The copy-out checks run
+// first, on the email itself: an address that opted out covers the person's phone too. Then the number: one the company
+// publishes on its own website (lead-phones.ts), not opted out, and not a test message.
+export function whatsappBlockReason(db: Database.Database, tenantId: string, m: { lead_id: string; to_email: string; test?: number | null }, e164: string, accountCountry: string | null): string | null {
+  if (Number(m.test ?? 0) === 1) return 'fixture_recipient'
+  if (isSuppressed(db, tenantId, m.to_email)) return 'suppressed'
+  if (!leadPhones(db, tenantId, m.lead_id, accountCountry).some(p => p.e164 === e164)) return 'phone_not_published'
+  if (phoneOptedOut(db, tenantId, e164)) return 'phone_opted_out'
+  return null
+}
+
 // "I sent it": records an approved email the person sent from their own email app. The message becomes 'sent' (so the
 // lead's state, the counts and the day's limit see the contact) with sent_manually_at set; gmail_id and smtp_message_id
 // stay empty, so reply sync never reads it and no automatic follow-up is built on it. Idempotent: a repeat, or a message
 // already sent, records nothing and answers already_sent. wordsRev must name the words that were copied: an edit since
 // (which also drops the approval) refuses with changed_since_approval. A draft that was never approved is refused
 // (not_approved). The checks and the write are one write transaction, so a withdrawal or an edit cannot land between them.
-export async function markSentManually(db: Database.Database, tenantId: string, id: string, o: { wordsRev: number; now?: number }): Promise<'recorded' | 'already_sent'> {
+export async function markSentManually(db: Database.Database, tenantId: string, id: string, o: { wordsRev: number; now?: number; whatsapp?: string }): Promise<'recorded' | 'already_sent'> {
   const pre = getMsg(db, tenantId, id)
   if (!pre) throw new OutreachError('not_found')
   if (pre.status === 'sent') return 'already_sent'
   const now = o.now ?? Math.floor(Date.now() / 1000)
   // #2054: the day's limit is counted in the account's own zone, read on the Db layer before the synchronous transaction
   const zone = await readAccountZone(asDb(db), tenantId)
+  const country = o.whatsapp === undefined ? null : (await readAccountMarket(asDb(db), tenantId))?.country ?? null
   return db.transaction((): 'recorded' | 'already_sent' => {
     const m = getMsg(db, tenantId, id)
     if (!m) throw new OutreachError('not_found')
@@ -825,8 +906,16 @@ export async function markSentManually(db: Database.Database, tenantId: string, 
     const why = copyOutChecks(db, tenantId, m, now, zone)
     if (why) throw new OutreachError(why)
     if (Number(m.words_rev) !== o.wordsRev) throw new OutreachError('changed_since_approval')
-    const r = db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, claimed_at = ?, sent_manually_at = ?, error = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved' AND approved_hash = ? AND words_rev = ?")
-      .run(now, now, now, id, tenantId, m.approved_hash, o.wordsRev)
+    // Sent on WhatsApp instead (contact depth): only to a number the company publishes on its own website, never to one
+    // that opted out, and never for a test message.
+    let whatsappTo: string | null = null
+    if (o.whatsapp !== undefined) {
+      const why2 = whatsappBlockReason(db, tenantId, m, o.whatsapp, country)
+      if (why2) throw new OutreachError(why2)
+      whatsappTo = o.whatsapp
+    }
+    const r = db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, claimed_at = ?, sent_manually_at = ?, whatsapp_to = ?, error = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved' AND approved_hash = ? AND words_rev = ?")
+      .run(now, now, now, whatsappTo, id, tenantId, m.approved_hash, o.wordsRev)
     if (r.changes !== 1) throw new OutreachError('not_approved')
     return 'recorded'
   }).immediate()

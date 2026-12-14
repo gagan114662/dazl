@@ -656,7 +656,7 @@ CREATE TABLE outreach_messages (
       sent_at        INTEGER,
       gmail_id       TEXT,
       error          TEXT CHECK (error IS NULL OR length(error) <= 200),
-      created_at     INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)), thread_id TEXT, test INTEGER NOT NULL DEFAULT 0, reply_checked_at INTEGER, words_rev INTEGER NOT NULL DEFAULT 0, smtp_message_id TEXT, sent_manually_at INTEGER, followup_sent_manually_at INTEGER, insert_seq INTEGER,
+      created_at     INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)), thread_id TEXT, test INTEGER NOT NULL DEFAULT 0, reply_checked_at INTEGER, words_rev INTEGER NOT NULL DEFAULT 0, smtp_message_id TEXT, sent_manually_at INTEGER, followup_sent_manually_at INTEGER, whatsapp_to TEXT, insert_seq INTEGER,
       UNIQUE (tenant_id, lead_id)
     );
 
@@ -678,6 +678,14 @@ CREATE TABLE outreach_signal_context (
     source_url TEXT,
     collectors_json TEXT,
     captured_at INTEGER NOT NULL
+  );
+
+CREATE TABLE phone_suppressions (
+    tenant_id  TEXT NOT NULL,
+    phone      TEXT NOT NULL CHECK (length(phone) BETWEEN 8 AND 15),
+    reason     TEXT NOT NULL CHECK (reason IN ('unsubscribe','manual')),
+    created_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)),
+    PRIMARY KEY (tenant_id, phone)
   );
 
 CREATE TABLE plan_interest (
@@ -1414,6 +1422,8 @@ CREATE INDEX outreach_messages_tenant_sent ON outreach_messages (tenant_id, sent
 
 CREATE INDEX outreach_tenant ON outreach_messages (tenant_id, status);
 
+CREATE INDEX phone_suppressions_phone ON phone_suppressions (phone);
+
 CREATE INDEX play_research_sources_play ON play_research_sources(tenant_id,job_id,created_at);
 
 CREATE INDEX preview_claim_events_claim ON preview_claim_events (claim_id);
@@ -1706,6 +1716,8 @@ CREATE TRIGGER tomb_outreach_settings BEFORE INSERT ON outreach_settings BEGIN S
 
 CREATE TRIGGER tomb_outreach_signal_context BEFORE INSERT ON outreach_signal_context BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
 
+CREATE TRIGGER tomb_phone_suppressions BEFORE INSERT ON phone_suppressions BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
+
 CREATE TRIGGER tomb_plan_interest BEFORE INSERT ON plan_interest BEGIN SELECT NEW.user_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.user_id); END;
 
 CREATE TRIGGER tomb_play_alerts BEFORE INSERT ON play_alerts BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
@@ -1927,6 +1939,8 @@ CREATE TRIGGER tomb_upd_outreach_messages BEFORE UPDATE OF tenant_id ON outreach
 CREATE TRIGGER tomb_upd_outreach_settings BEFORE UPDATE OF tenant_id ON outreach_settings BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
 CREATE TRIGGER tomb_upd_outreach_signal_context BEFORE UPDATE OF tenant_id ON outreach_signal_context BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
+
+CREATE TRIGGER tomb_upd_phone_suppressions BEFORE UPDATE OF tenant_id ON phone_suppressions BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
 CREATE TRIGGER tomb_upd_plan_interest BEFORE UPDATE OF user_id ON plan_interest BEGIN SELECT NEW.user_id; SELECT OLD.user_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.user_id IS NOT OLD.user_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.user_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.user_id))); END;
 

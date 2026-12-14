@@ -73,11 +73,11 @@ test('deletion: refuses without a decision on opt-outs; erases only the target; 
   await assert.rejects(deleteTenant(d, A, { requestedBy: 'test', policy: { suppressions: 'retain', retainTables: ['app_leases'] } }), /not a tenant-scoped table/)
   const bBefore = snapshotSqlite(db, B)
   const t = await deleteTenant(d, A, { policy: POLICY, requestedBy: 'operator (synthetic test)', now: NOW })
-  assert.equal(t.state, 'completed'); assert.deepEqual(JSON.parse(t.retained!), { audit_events: 4, evidence_purge_audit: 1, onboarding_audit: 1, suppressions: 1 }) // audit_events: the seeded fixture row + the deletion's own three closing events (requested, erased, completed), retained by ALWAYS_RETAINED
+  assert.equal(t.state, 'completed'); assert.deepEqual(JSON.parse(t.retained!), { audit_events: 4, evidence_purge_audit: 1, onboarding_audit: 1, phone_suppressions: 1, suppressions: 1 }) // audit_events: the seeded fixture row + the deletion's own three closing events (requested, erased, completed), retained by ALWAYS_RETAINED
   const after = snapshotSqlite(db, A)
-  assert.deepEqual(emptyExcept(after, ['suppressions']), [], 'every other table is empty for the deleted tenant')
+  assert.deepEqual(emptyExcept(after, ['suppressions', 'phone_suppressions']), [], 'every other table is empty for the deleted tenant')
   assert.notEqual(after.suppressions, '[]', 'opt-outs retained by policy')
-  assert.deepEqual(leftovers(db, 'ta', ['suppressions']), [], 'no row anywhere still carries the deleted tenant (orphans included)')
+  assert.deepEqual(leftovers(db, 'ta', ['suppressions', 'phone_suppressions']), [], 'no row anywhere still carries the deleted tenant (orphans included)')
   assert.ok(leftovers(db, 'tb', []).length > 50, 'the scan does see data: the other tenant is everywhere')
   assert.deepEqual(snapshotSqlite(db, B), bBefore, 'the other tenant is byte-identical')
   assert.equal(db.prepare('SELECT count(*) AS n FROM organizations WHERE id = ?').pluck().get(A), 0, 'the workspace row is gone')
@@ -110,7 +110,7 @@ test('no recreation: late inserts for the deleted tenant, under its deleted pare
     ["INSERT INTO users (id, email, password_hash, salt) VALUES (?, 'again@x.example', 'x', 'y')", [A]],
     ["INSERT INTO audit_events (id, tenant_id, actor_id, actor_kind, action, resource_type, decision, at, seq) VALUES ('late-audit', ?, 'x', 'user', 'credential.saved', 'credential', 'allowed', 1, 1)", [A]],
   ] as [string, unknown[]][]) assert.throws(() => db.prepare(sql).run(...args), /tenant deleted/, sql)
-  assert.deepEqual(emptyExcept(snapshotSqlite(db, A), ['suppressions']), [])
+  assert.deepEqual(emptyExcept(snapshotSqlite(db, A), ['suppressions', 'phone_suppressions']), [])
   // the other tenant is unaffected
   db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location) VALUES ('b-job', ?, 'x', 'y', 'z')").run(B)
 })
@@ -130,7 +130,7 @@ test('retryable: staged steps, a failed step rolls back and resumes from the las
   assert.notEqual(snapshotSqlite(db, A).leads, '[]', 'the failed step rolled back as a whole')
   db.exec('DROP TRIGGER fail_erase')
   assert.equal((await deleteTenant(d, A)).state, 'completed', 'resumed without the policy being given again')
-  assert.deepEqual(emptyExcept(snapshotSqlite(db, A), ['suppressions']), [])
+  assert.deepEqual(emptyExcept(snapshotSqlite(db, A), ['suppressions', 'phone_suppressions']), [])
 })
 
 test('named onboarding rows: enrollments and policies are erased with the tenant; every retained audit row is blank at completion', async () => {
@@ -185,8 +185,8 @@ test('restored backup: the deletion is re-applied from the off-database ledger b
   assert.equal(Number(re.requested_at), NOW, 'the re-applied tombstone keeps the original request time')
   assert.equal(Number(re.completed_at), NOW + 3600)
   assert.equal(re.requested_by, 'operator (synthetic test) (re-applied after restore)')
-  assert.deepEqual(emptyExcept(snapshotSqlite(restored, A), ['suppressions']), [])
-  assert.deepEqual(leftovers(restored, 'ta', ['suppressions']), [])
+  assert.deepEqual(emptyExcept(snapshotSqlite(restored, A), ['suppressions', 'phone_suppressions']), [])
+  assert.deepEqual(leftovers(restored, 'ta', ['suppressions', 'phone_suppressions']), [])
   assert.deepEqual(snapshotSqlite(restored, B), bRestored, 'the re-applied deletion did not touch the other tenant')
   assert.deepEqual(Object.keys(snapshotSqlite(restored, B)), Object.keys(bBefore))
   assert.throws(() => restored.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location) VALUES ('x', ?, 'x', 'y', 'z')").run(A), /tenant deleted/)

@@ -15,3 +15,8 @@ export const optedOutParams = (tenantId: string, email: string): [string, string
 
 // Many addresses: put this in a WHERE clause before the email filter, with tenantId as its one param.
 export const OPTED_OUT_SCOPE = "(tenant_id = ? OR reason = 'unsubscribe')"
+
+// The same rule by phone number (contact depth): phone_suppressions, keyed by the number's digits (E.164 without the +).
+// Params: optedOutParams(tenantId, digits).
+export const PHONE_OPTED_OUT_SQL =
+  "SELECT reason FROM phone_suppressions WHERE phone = ? AND (tenant_id = ? OR reason = 'unsubscribe') ORDER BY CASE WHEN tenant_id = ? THEN 0 ELSE 1 END LIMIT 1"
