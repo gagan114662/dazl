@@ -1,15 +1,16 @@
+import {searchPlace} from './wide-area.ts'
 import type {HermesSearchResult} from './hermes-search.ts'
 let geoTail:Promise<unknown>=Promise.resolve(),lastGeo=0
 const geoCache=new Map<string,Promise<unknown>>()
 export function expandBuyerQueries(base:string[],types:string[],location:string,roles:string[],max=52):string[]{
  const categories=types.slice(0,10),who=roles.slice(0,3).join(' OR ')||'leadership OR team'   // the plan's own roles; none derived: role-neutral words (docs/SPEC.md)
- const lanes=categories.flatMap(type=>[
-  `${type} ${location} site:google.com/maps`,
-  `${type} ${location} site:linkedin.com/in (${who})`,
-  `${type} ${location} (hiring OR careers OR vacancies)`,
-  `${type} ${location} (news OR opening OR expansion)`,
-  `${type} ${location} (team OR staff OR leadership) contact`,
- ])
+ const lanes=categories.flatMap((type,i)=>{const place=searchPlace(location,i);return [
+  `${type} ${place} site:google.com/maps`,
+  `${type} ${place} site:linkedin.com/in (${who})`,
+  `${type} ${place} (hiring OR careers OR vacancies)`,
+  `${type} ${place} (news OR opening OR expansion)`,
+  `${type} ${place} (team OR staff OR leadership) contact`,
+ ]})
  return [...new Set([...base,...lanes])].slice(0,max)
 }
 export async function osmBuyerListings(location:string,types:string[],signal?:AbortSignal,fetchImpl:typeof fetch=fetch):Promise<HermesSearchResult[]>{
