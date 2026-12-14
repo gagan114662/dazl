@@ -20,10 +20,10 @@ const ERR: Record<string, string> = {
   not_sales_contact: 'The published address is for recruitment, support, privacy or another restricted purpose. Saved words remain unchanged; approval and sending are blocked.',
   sender_identity_missing: 'Add your name and mailing address in the form at the top of this page first.',
   draft_changed: 'This draft changed while the test was being prepared, so nothing was sent. Check the current words and try again.',
-  gmail_not_connected: 'Connect Gmail in Settings first.',
+  gmail_not_connected: 'Connect your mailbox in Settings first. Nothing was sent.',
   gmail_reconnect_needed: 'Gmail needs to be reconnected in Settings.',
   suppressed: 'This address unsubscribed, so it will not be emailed.',
-  daily_cap: 'You have sent all of today\'s emails. More tomorrow, to keep your Gmail safe.',
+  daily_cap: 'You have sent all of today\'s emails. More tomorrow, to keep your mailbox safe.',
   gmail_rate_limited: 'Gmail is rate limiting you. Try again later.',
   changed_since_approval: 'The message changed after approval. Approve it again.',
   lead_currentness_unconfirmed: 'Event timing is unconfirmed. This draft is preserved for inspection but cannot be approved or sent.',
@@ -32,11 +32,23 @@ const ERR: Record<string, string> = {
   domain_unconfirmed: 'The website behind this draft is not confirmed as the right company. Confirm it on the Leads page ("This website is the right company"). That check is not need or consent. If the lead shows no check there, skip this draft and create a new one from the lead.',
   lead_evidence_withdrawn: 'The lead confirmation behind this draft was withdrawn. Re-confirm the lead on the Leads page - dazl has not verified it.',
   already_sending: 'This message is already being sent.',
-  send_outcome_unknown: 'Gmail did not confirm that send. Check your inbox and Sent folder before trying again.',
+  send_outcome_unknown: 'Your mailbox did not confirm that send. Check your Sent folder before trying again.',
+  smtp_sign_in_failed: 'Your mailbox refused the sign-in. Nothing was sent. Check the app password in Settings, then try again.',
+  smtp_rejected: 'Your mailbox refused this email before sending it. Nothing was sent.',
+  smtp_unavailable: 'Your mailbox could not be reached just now. Nothing was sent. Try again in a minute.',
+  sender_changed: 'The mailbox you send from changed. Nothing was sent. Check Settings, then try again.',
+  reply_sync_stale: 'You have emailed this address before, and dazl cannot check for their reply or unsubscribe right now. Nothing was sent. Check your inbox before writing again.',
   gmail_unavailable: 'Gmail could not be reached just now. Nothing was sent. Try again in a minute.',
-  connection_replaced: 'The Gmail connection changed while sending. Nothing was sent. Check Settings, then try again.',
-  already_uncertain: 'We could not confirm whether this was sent. Check your Gmail Sent folder, then choose below.',
+  connection_replaced: 'Your mailbox connection changed while sending. Nothing was sent. Check Settings, then try again.',
+  already_uncertain: 'We could not confirm whether this was sent. Check your Sent folder, then choose below.',
 }
+
+// A Gmail connection that needs reconnecting matters only while Gmail is what would send: with the tenant's own
+// mailbox connected (Refs #2122) approved emails go out from it, so the reconnect banner would be wrong there.
+type Mailboxes = { gmail?: { status?: string } | null; mailbox?: { kind?: string; email?: string } | null }
+const gmailDownFor = (sj: Mailboxes) => sj.mailbox?.kind !== 'smtp' && gmailReconnectNotice(sj.gmail?.status)
+// Plain words for a message's state; never a raw code.
+const STATUS_WORDS: Record<string, string> = { sending: 'sending now', uncertain: 'not confirmed' }
 
 export default function OutreachClient() {
   const [msgs, setMsgs] = useState<Msg[]>([])
@@ -49,6 +61,8 @@ export default function OutreachClient() {
   // #1804: a Gmail connection that was there and is now revoked or expired (status needs_reconnect) gets one
   // plain banner: queued work is safe, nothing sent, reconnect to resume. Never-connected is SendReadiness's case.
   const [gmailDown,setGmailDown] = useState(false)
+  // The address a Send goes out from now, named beside the Send button (Refs #2122). null: no mailbox can send.
+  const [sendingFrom,setSendingFrom] = useState<string | null>(null)
   const [note, setNote] = useState('')
   const [loaded, setLoaded] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -75,14 +89,14 @@ export default function OutreachClient() {
     }
     try { const r = await fetch('/api/outreach'); if (r.ok) { const j = await r.json(); setMsgs(j.messages); const requested = new URLSearchParams(window.location.search).get('message_id'); const draft = typeof requested === 'string' && /^[a-f0-9]{24}$/.test(requested) ? (j.messages as Msg[]).find(m => m.id === requested && ['draft','approved'].includes(m.status)) : null; if (draft) setEdit(e => e[draft.id] ? e : { ...e, [draft.id]: { subject: draft.subject, body: draft.body } }); setAutopilotOn(j.autopilot_available === true); setLoadFailed(false) } else setLoadFailed(true) } catch { setLoadFailed(true) } finally { setLoaded(true) }
     try { const seq=await fetch('/api/outreach/sequences'); if(seq.ok) { const sj=await seq.json() as { sequences:{message_id:string}[]; gates?:{id:string;ok:boolean}[] }; setSequenceMessages(sj.sequences.map(s=>s.message_id)); setSequencesOff((sj.gates??[]).some(g=>g.id==='read_consent'&&!g.ok)) } } catch { /* sequence markers are optional; the email list above still stands */ }
-    try { const sr=await fetch('/api/outreach/settings'); if (sr.ok) { const sj=await sr.json() as { gmail?: { status?: string } | null }; setGmailDown(gmailReconnectNotice(sj.gmail?.status)) } } catch { /* the banner is optional; SendReadiness still reports readiness */ }
+    try { const sr=await fetch('/api/outreach/settings'); if (sr.ok) { const sj=await sr.json() as Mailboxes; setGmailDown(gmailDownFor(sj)); setSendingFrom(typeof sj.mailbox?.email === 'string' ? sj.mailbox.email : null) } } catch { /* the banner is optional; SendReadiness still reports readiness */ }
   }
   useEffect(() => { void load(); const refresh=()=>void load(); window.addEventListener('sequences-updated',refresh); window.addEventListener('sender-updated',refresh); return ()=>{ window.removeEventListener('sequences-updated',refresh); window.removeEventListener('sender-updated',refresh) } }, []) // eslint-disable-line react-hooks/set-state-in-effect -- every setState in load() follows an await
 
   // #1804 (CodeRabbit): if the grant is revoked or reconnected in another tab, refresh the banner
   // state when this tab regains focus instead of waiting for a reload. Only the settings read runs
   // here; the full list still reloads on the events above.
-  useEffect(() => { const onFocus=()=>{ void fetch('/api/outreach/settings').then(async sr=>{ if (sr.ok) { const sj=await sr.json() as { gmail?: { status?: string } | null }; setGmailDown(gmailReconnectNotice(sj.gmail?.status)) } }).catch(()=>{}) }; window.addEventListener('focus',onFocus); return ()=>window.removeEventListener('focus',onFocus) }, [])
+  useEffect(() => { const onFocus=()=>{ void fetch('/api/outreach/settings').then(async sr=>{ if (sr.ok) { const sj=await sr.json() as Mailboxes; setGmailDown(gmailDownFor(sj)); setSendingFrom(typeof sj.mailbox?.email === 'string' ? sj.mailbox.email : null) } }).catch(()=>{}) }; window.addEventListener('focus',onFocus); return ()=>window.removeEventListener('focus',onFocus) }, [])
 
   async function createSequence(id:string) {
     setCreating(true);setNote('Preparing template sequence...')
@@ -103,7 +117,7 @@ export default function OutreachClient() {
     const r = await fetch(`/api/outreach/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }) })
     const j = await r.json()
     if (!r.ok) setNote(j.error === 'daily_cap' && Number.isInteger(j.cap) ? sendCapNote(j.cap, Number.isInteger(j.resets_at) ? j.resets_at : null) : ERR[j.error] || 'That did not work')
-    else if (j.result === 'uncertain') setNote('Gmail did not confirm the send. Check your Sent folder, then choose whether it went out.')
+    else if (j.result === 'uncertain') setNote('Your mailbox did not confirm the send. Check your Sent folder, then choose whether it went out.')
     else if (j.result === 'test_sent') setNote(`Test sent to ${j.to} — the exact email, with the footer and unsubscribe link as the prospect would get them. This draft is unchanged.`)
     void load()
   }
@@ -152,7 +166,8 @@ export default function OutreachClient() {
           const e = edit[m.id]
           return (
             <div key={m.id} className="card p-4 text-sm">
-              <div className="flex justify-between text-[#555] text-xs mb-2"><span>To {m.to_email}{m.test ? <span className="ml-2 text-[10px] uppercase tracking-wide text-[#111] border border-[#999] px-1 py-0.5">test mode</span> : null}</span><span>{m.status}{m.error && m.status !== 'sent' ? ` (${m.error})` : ''}</span></div>
+              <div className="flex justify-between text-[#555] text-xs mb-2"><span>To {m.to_email}{m.test ? <span className="ml-2 text-[10px] uppercase tracking-wide text-[#111] border border-[#999] px-1 py-0.5">test mode</span> : null}</span><span>{STATUS_WORDS[m.status] ?? m.status}</span></div>
+              {m.error && m.status !== 'sent' && <p className="text-xs text-[#555] mb-2">{ERR[m.error] ?? 'The last try did not go through.'}</p>}
               {m.currentness_held && ['draft','approved'].includes(m.status) && <p className="text-xs border-l-2 border-black pl-3 mb-2">Held: event timing and current need are unconfirmed. Original draft preserved, approval and sending blocked.</p>}
               {m.evidence_state === 'human' && ['draft','approved'].includes(m.status) && <p className="text-xs text-[#333] border-l-2 border-[#111] pl-3 mb-2">Lead confirmed by you - dazl did not verify the quote. Withdrawing your confirmation on the Leads page blocks approval and sending.</p>}
               {m.evidence_state === 'unverified' && ['draft','approved'].includes(m.status) && <p className="text-xs text-[#111] font-medium border-l-2 border-[#111] pl-3 mb-2">Lead confirmation withdrawn - this can no longer be approved or sent unless you re-confirm the lead or dazl verifies it.</p>}
@@ -175,8 +190,8 @@ export default function OutreachClient() {
                     {!m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'draft' && !sequenceMessages.includes(m.id) && <button className={btn} onClick={() => act(m.id, 'approve')}>Approve</button>}
                     {m.status === 'draft' && <button className={btn} title="Rewrite the draft text with AI" onClick={() => void polish(m.id)}>Rewrite with AI</button>}
                     {!m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'draft' && !sequenceMessages.includes(m.id) && !sequencesOff && <button className={btn} disabled={creating} onClick={()=>void createSequence(m.id)} title="Creates editable templates without an AI call or provider charge">Create 3-step sequence (templates)</button>}
-                    {!m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'approved' && <button className="btn-primary text-xs px-3 py-1.5" onClick={() => act(m.id, 'send')}>Send now</button>}
-                    {(m.status === 'draft' || m.status === 'approved') && <button className={btn} title="Send the exact final email, footer and unsubscribe link included, to your own connected Gmail address" onClick={() => act(m.id, 'test')}>Send test to me</button>}
+                    {!m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'approved' && <span className="inline-flex flex-wrap items-center gap-2"><button className="btn-primary text-xs px-3 py-1.5" onClick={() => act(m.id, 'send')}>Send now</button>{sendingFrom && <span className="text-xs text-[#666]">from {sendingFrom}</span>}</span>}
+                    {(m.status === 'draft' || m.status === 'approved') && <button className={btn} title="Send the exact final email, footer and unsubscribe link included, to your own connected mailbox" onClick={() => act(m.id, 'test')}>Send test to me</button>}
                     {(m.status === 'draft' || m.status === 'approved') && <button className={btn} onClick={() => act(m.id, 'skip')}>Skip</button>}
                     {m.status === 'uncertain' && <><button className={btn} onClick={() => act(m.id, 'mark_sent')}>It was sent</button><button className={btn} onClick={() => act(m.id, 'retry')}>It was not sent, allow retry</button></>}
                   </div>

@@ -34,6 +34,13 @@ export function sendingMailbox(db: Database.Database, tenantId: string): Sending
   return gmail ? { kind: 'gmail', email: gmail.email, status: gmail.status } : null
 }
 
+// What the Outreach page says it sends from: the mailbox a Send would use right now, or null when none can send (no
+// mailbox, or only a Gmail connection that needs reconnecting). Never the sign-in or any credential, only the address.
+export function readyMailbox(db: Database.Database, tenantId: string): { kind: SendingMailbox['kind']; email: string } | null {
+  const m = sendingMailbox(db, tenantId)
+  return m && (m.kind === 'smtp' || m.status === 'active') ? { kind: m.kind, email: m.email } : null
+}
+
 // The SMTP sign-in for exactly this connection, decrypted for one send. A replaced or disconnected mailbox reads null.
 export function smtpCredentials(db: Database.Database, tenantId: string, connectionId: string, master = getMasterKey()): { host: string; port: number; username: string; password: string } | null {
   if (!tableExists(db, 'mailbox_connections')) return null

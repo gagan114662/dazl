@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { audit } from '@/lib/audit-route'
 import { getDb } from '@/lib/db/client'
 import { verifySmtpMailbox } from '@/lib/email/smtp-connect'
+import { EMAIL_RE } from '@/lib/gmail/mime'
 import { disconnectSmtpMailbox, saveSmtpMailbox, smtpMailboxStatus } from '@/lib/email/smtp-store'
 import { sameOriginJson } from '@/lib/same-origin'
 import { requireUser } from '@/lib/scan/service'
@@ -24,7 +25,8 @@ export async function PUT(req: NextRequest) {
   if (!body || typeof body !== 'object') return NextResponse.json({ error: 'Invalid SMTP settings' }, { status: 400 })
   const { host, port, username, password } = body as Record<string, unknown>
   if (typeof host !== 'string' || host.length > 253 || (port !== 465 && port !== 587)
-    || typeof username !== 'string' || !username.trim() || username.length > 320
+    // The sign-in is the sender: it becomes the From address and the envelope sender (lib/outreach/mailbox.ts), so it must be an email address.
+    || typeof username !== 'string' || !EMAIL_RE.test(username.trim()) || username.length > 320
     || typeof password !== 'string' || !password || password.length > 1024) {
     return NextResponse.json({ error: 'Invalid SMTP settings' }, { status: 400 })
   }

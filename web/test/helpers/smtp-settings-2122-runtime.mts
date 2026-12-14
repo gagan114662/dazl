@@ -24,6 +24,8 @@ test('SMTP settings rejects unauthorized writes before verification and returns 
     setUser({ id: 'a', business_name: 'Owner' })
     assert.equal((await PUT(request('http://foreign.example'))).status, 400)
     assert.equal((await PUT(request('http://localhost', { ...input, port: 25 }))).status, 400)
+    // A sign-in that is not an email address cannot be the sender, so it is refused before any connection is tried.
+    assert.equal((await PUT(request('http://localhost', { ...input, username: 'owner' }))).status, 400)
     assert.deepEqual(await (await GET()).json(), { mailbox: null })
     const id = await saveSmtpMailbox(sqliteDb(raw), 'a', input, Buffer.alloc(32, 3))
     assert.deepEqual(await (await GET()).json(), { mailbox: { id, host: input.host, port: input.port, username: input.username } })

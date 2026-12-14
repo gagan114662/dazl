@@ -78,8 +78,10 @@ export default function SmtpForm() {
         setStatus('Mailbox connected.')
       } else if (result.error === 'reauth_required') {
         setStatus('Confirm your sign-in before connecting a mailbox.')
+      } else if (response.status === 400) {
+        setStatus('Check the details. The sign-in must be your full email address.')
       } else {
-        setStatus('Could not connect the mailbox. Check your SMTP settings and app password.')
+        setStatus('dazl could not sign in to that mailbox, so nothing was saved. Check the server, email address and app password.')
       }
     } catch {
       setStatus('Could not connect the mailbox. Try again.')
@@ -89,34 +91,38 @@ export default function SmtpForm() {
     }
   }
 
+  const field = 'rounded border border-[var(--line)] bg-white px-3 min-h-11'
   return (
-    <section aria-labelledby="smtp-title" className="mt-6 border-t border-[#ddd] pt-6">
-      <h2 id="smtp-title" className="font-semibold">Connect a mailbox with SMTP</h2>
-      {mailbox && <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
-        <p>Connected as {mailbox.username}</p>
-        <button type="button" disabled={saving} onClick={disconnect} className="min-h-11 border px-3 py-2">Disconnect mailbox</button>
+    <section aria-labelledby="smtp-title" className="card p-6 mb-4">
+      <h2 id="smtp-title" className="font-semibold mb-1">Send from your own mailbox</h2>
+      <p className="text-sm text-[#555] mb-4">Approved emails go out from your own address, one at a time, after you click Send. Use an app password from your email account&apos;s security settings, not your normal password. dazl checks it over an encrypted connection and stores it encrypted. dazl does not read your mailbox, so replies come to your inbox as usual.</p>
+      {mailbox && <div className="mb-4 flex flex-wrap items-center gap-3 text-sm">
+        <p>Sending from <span className="font-medium">{mailbox.username}</span></p>
+        <button type="button" disabled={saving} onClick={disconnect} className="btn-ghost">Disconnect mailbox</button>
       </div>}
-      <form method="post" onSubmit={submit} className="mt-3 flex max-w-sm flex-col gap-3 text-sm">
-        <label className="flex flex-col gap-1">SMTP host
-          <input name="host" required maxLength={253} className="border p-2" />
-        </label>
-        <label className="flex flex-col gap-1">SMTP port
-          <select name="port" defaultValue="587" className="border p-2">
-            <option value="587">587 (STARTTLS)</option>
-            <option value="465">465 (TLS)</option>
-          </select>
-        </label>
-        <label className="flex flex-col gap-1">Mailbox username
-          <input name="username" required maxLength={320} autoComplete="username" className="border p-2" />
+      <form method="post" onSubmit={submit} className="flex max-w-sm flex-col gap-3 text-sm">
+        {mailbox && <p className="text-[#555]">To use a different mailbox, enter its details below.</p>}
+        <label className="flex flex-col gap-1">Email address
+          <input name="username" type="email" required maxLength={320} autoComplete="email" inputMode="email" className={field} />
         </label>
         <label className="flex flex-col gap-1">App password
           <input type="password" required maxLength={1024} autoComplete="new-password" value={password}
-            onChange={event => setPassword(event.target.value)} className="border p-2" />
+            onChange={event => setPassword(event.target.value)} className={field} />
         </label>
-        <button type="submit" disabled={saving || loadingMailbox} className="min-h-11 self-start border px-3 py-2">
-          {saving ? 'Connecting…' : 'Connect mailbox'}
+        <label className="flex flex-col gap-1">Outgoing mail server
+          <input name="host" required maxLength={253} autoCapitalize="none" spellCheck={false} className={field} />
+          <span className="text-xs text-[#666]">Your email provider&apos;s help pages list it as the SMTP server.</span>
+        </label>
+        <label className="flex flex-col gap-1">Port
+          <select name="port" defaultValue="587" className={field}>
+            <option value="587">587 (most providers)</option>
+            <option value="465">465</option>
+          </select>
+        </label>
+        <button type="submit" disabled={saving || loadingMailbox} className="btn-primary self-start">
+          {saving ? 'Checking…' : mailbox ? 'Use this mailbox' : 'Connect mailbox'}
         </button>
-        <p role="status">{status}</p>
+        <p role="status" aria-live="polite">{status}</p>
       </form>
     </section>
   )

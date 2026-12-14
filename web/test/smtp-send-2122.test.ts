@@ -12,7 +12,7 @@ import { sqliteDb } from '../lib/db/client.ts'
 import { migrateSmtpMailboxes, saveSmtpMailbox, disconnectSmtpMailbox } from '../lib/email/smtp-store.ts'
 import { completeOAuth, startOAuth } from '../lib/gmail/oauth.ts'
 import { approve, approveBlockReason, editDraft, OutreachError, saveSettings, sendBlockReason, sendMessage, suppress, type Deps } from '../lib/outreach/service.ts'
-import { sendingMailbox } from '../lib/outreach/mailbox.ts'
+import { readyMailbox, sendingMailbox } from '../lib/outreach/mailbox.ts'
 import { sendTestToSelf } from '../lib/outreach/test-send.ts'
 import type { SendingTransport, SmtpMessage, SmtpOptions } from '../lib/email/smtp-connect.ts'
 
@@ -220,6 +220,7 @@ test('an active Gmail connection keeps sending through Gmail; SMTP is used only 
   const state = new URL(startOAuth(db, 'A', { env, now: NOW })).searchParams.get('state')!
   await completeOAuth(db, 'A', 'c', state, { env, master, now: NOW, fetchImpl: (async () => json({ refresh_token: 'rt', scope: 'https://www.googleapis.com/auth/gmail.send', id_token: idToken })) as unknown as typeof fetch })
   assert.equal(sendingMailbox(db, 'A')?.kind, 'gmail')
+  assert.deepEqual(readyMailbox(db, 'A'), { kind: 'gmail', email: 'me@gmail-side.example' }, 'the Outreach page names the mailbox a Send would use')
   const { mid } = addApprovable(db)
   approve(db, 'A', mid)
   const gmail: string[] = []
@@ -231,6 +232,10 @@ test('an active Gmail connection keeps sending through Gmail; SMTP is used only 
   assert.deepEqual([row(db, mid).gmail_id, row(db, mid).smtp_message_id], ['gm1', null])
   db.prepare("UPDATE gmail_accounts SET status = 'needs_reconnect' WHERE tenant_id = 'A'").run()
   assert.equal(sendingMailbox(db, 'A')?.kind, 'smtp', 'a Gmail connection that needs reconnecting gives way to the connected mailbox')
+  assert.deepEqual(readyMailbox(db, 'A'), { kind: 'smtp', email: MAILBOX.username })
+  db.prepare("DELETE FROM mailbox_connections WHERE tenant_id = 'A'").run()
+  assert.equal(readyMailbox(db, 'A'), null, 'a Gmail connection that needs reconnecting is no mailbox to send from')
+  assert.equal(readyMailbox(db, 'B'), null)
 })
 
 test('tenant isolation: one workspace never sends through, or reads, another workspace\'s mailbox', async () => {
