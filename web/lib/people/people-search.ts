@@ -13,6 +13,7 @@ import { addEnrichment } from '../connectors/store.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
 import { companyKey } from '../scan/evidence.ts'
 import { titleMatches } from './rank.ts'
+import { PROFILE, PAST, NAME } from './profile-line.ts'
 import { leadPerson } from './lead-person.ts'
 import { identityOf } from '../scan/opportunity.ts'
 import { companyTie, companyTied, tiedLabel, type CompanyTie } from './company-tie.ts'
@@ -45,11 +46,6 @@ export const CONNECTOR = 'search:people'
 export const LABEL = 'public search result (profile title), not verified as current staff'
 export { FIRST_PLAY_MAX, firstPlayPeopleCap } from './first-play-cap.ts'
 import { FIRST_PLAY_MAX } from './first-play-cap.ts'
-
-const PROFILE = /^https:\/\/([a-z]{2,3}\.)?(www\.)?linkedin\.com\/in\/[A-Za-z0-9\-_%]{3,100}\/?$/
-// A role the result itself marks as past, in any of the title line's languages we search. Such a person is not a buyer now.
-const PAST = /\b(?:former|formerly|previous|previously|past|ex|retired|emeritus|ehemalig\w*|ancien\w*|antigu\w*|exdirector\w*)\b|\bex-/i
-const NAME = /^(?:(?:Dr|Mr|Ms|Mrs)\.?\s+)?[\p{Lu}][\p{L}'’-]{1,24}(?:\s+[\p{Lu}]\.?)?(?:\s+[\p{Lu}][\p{L}'’-]{1,24}){1,2}$/u
 
 // Query: the company in quotes plus up to 3 buyer roles in quotes. site: restricts to public profiles.
 export function peopleQuery(company: string, roles: string[]): string | null {
