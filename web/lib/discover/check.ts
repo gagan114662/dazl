@@ -183,6 +183,12 @@ export function quoteStatements(quote: string | null, page: string): string[] {
   return [...places]
 }
 export const quoteOnPage = (quote: string | null, page: string): boolean => quoteStatements(quote, page).length > 0
+// The quote is one whole statement the page prints, edge to edge: not a run of words cut out of one ("It is false that X sells
+// tents" read back as "X sells tents"), and not two statements run together. Case, accents and punctuation aside.
+export const wholeStatementOnPage = (quote: string | null, page: string): boolean => {
+  const q = fold(quote ?? '')
+  return !!q && statements(page).some(statement => fold(statement) === q)
+}
 
 // Match a complete date mention and exclude labels for edits and copyright notices.
 const EDIT_DATE_PREFIX = /(?:\b(?:updated|modified|copyright)\b|©)(?:\s+(?:on|at|as of))?[\s:(|·,–—-]*(?:(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\.?[\s,]+)?(?:\d{1,2}:\d{2}(?:\s*(?:a\.?m\.?|p\.?m\.?))?(?:\s+[a-z]{2,5})?[\s,]+)?[\s:(|·,–—-]*$/i
