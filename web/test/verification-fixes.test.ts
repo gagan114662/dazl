@@ -79,3 +79,10 @@ test('a running scan is re-read every 2.5 s so the first lead shows quickly; a q
   assert.equal(scanPollMs('running'), 2500)
   for (const s of ['pending', 'enriching', 'loading']) assert.equal(scanPollMs(s), 5000)
 })
+
+test('a short status outage gets about 15 s of failed reads before the error, at either poll speed', async () => {
+  const { scanPollMs, statusFailLimit } = await import('../lib/scan/leads-view.ts')
+  assert.equal(statusFailLimit('running'), 6)
+  assert.equal(statusFailLimit('pending'), 3)
+  for (const s of ['running', 'pending', 'enriching']) assert.ok(statusFailLimit(s) * scanPollMs(s) >= 15000)
+})

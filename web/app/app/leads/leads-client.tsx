@@ -20,7 +20,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import Link from 'next/link'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
-import { emptyLeadsMessage, scanPollMs, readyRepeats, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
+import { emptyLeadsMessage, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
 import { eventTypeLabel } from '@/lib/events/labels'
 import { companySearchEligible, findContactOffered } from '@/lib/scan/find-contact-eligible'
 import { contactsFromEnrichments, onlyNameOnly, peopleSourceText, type RankedPerson } from '@/lib/people/rank'
@@ -533,7 +533,7 @@ export default function LeadsClient() {
       if (!r || !r.ok) {
         accepted = poll
         statusFails.current += 1
-        if (statusFails.current >= 3) setStatusError('unavailable')
+        if (statusFails.current >= statusFailLimit(status)) setStatusError('unavailable')
         return
       }
       const s = await r.json()
@@ -1191,7 +1191,7 @@ export default function LeadsClient() {
             { label: 'Read your profile and search', state: 'done' },
             { label: 'Search and read sources', state: 'done' },
             { label: 'Check fit and find contacts', state: 'live', note: 'Checking...' },
-            { label: leadsSoFar > 0 ? `Found ${leadsSoFar} lead${leadsSoFar === 1 ? '' : 's'}` : 'Found leads', state: 'todo' },
+            { label: leadsSoFar > 0 ? `Found ${leadsSoFar} lead${leadsSoFar === 1 ? '' : 's'}` : 'Found leads', state: leadsSoFar > 0 ? 'live' : 'todo', note: leadsSoFar > 0 ? 'so far' : undefined },
           ]} />
           <div className="text-sm border-t border-[var(--line)] pt-3">
             <span className="font-semibold">Finishing - finding contacts and checking fit.</span>

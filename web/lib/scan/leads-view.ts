@@ -30,6 +30,12 @@ export function scanPollMs(status: string): number {
   return status === 'running' ? 2500 : 5000
 }
 
+// How many status reads in a row may fail before the page shows the status-load error. Counted against the poll interval so a short
+// outage gets the same ~15 s grace at the faster running poll as it had at the old 5 s poll (3 reads), and the page keeps polling meanwhile.
+export function statusFailLimit(status: string): number {
+  return Math.ceil(15000 / scanPollMs(status))
+}
+
 // The ready list (#1238). Leads already shown in an earlier scan (seen_before) are tucked behind a toggle so a re-run surfaces what is NEW -
 // but only when something new remains. When EVERY ready lead is a repeat, collapsing them all left the page with 0 cards while /api/leads
 // and the counts above said "2 source-checked" (prod, chicago-law, 14 Nov). Then the repeats are shown, each still marked as seen before.
