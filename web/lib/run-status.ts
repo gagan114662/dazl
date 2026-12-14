@@ -14,7 +14,7 @@ import { SEARCH_FORM_HREF } from './search-entry.ts'
 // - running: still searching or finishing.
 export type RunGroup = 'running' | 'technical' | 'extraction' | 'no_match' | 'results'
 // partial: the scan's own cause when its result is partial (lib/scan/scan-outcome.ts); kept through currentRun, which may replace the detail.
-export interface RunStatus { group: RunGroup; tag: string; kind: ScanOutcomeKind; label: string; detail: string | null; next: { text: string; href: string } | null; partial?: string | null }
+export interface RunStatus { group: RunGroup; tag: string; kind: ScanOutcomeKind; label: string; detail: string | null; next: { text: string; href: string; rerun?: true } | null; partial?: string | null; spend_limit?: true }
 
 const GROUP: Record<ScanOutcomeKind, RunGroup> = {
   running: 'running', enriching: 'running',
@@ -34,7 +34,7 @@ const TAG: Record<ScanOutcomeKind, string> = {
 // leads = the run's saved lead count when known: an older run that did not record its check counts but did save leads
 // has results (its counts are what is missing), so it keeps the pipeline's next action.
 export function runStatus(o: ScanOutcome, leads?: number | null): RunStatus {
-  const partial = o.partial ? { partial: o.partial } : {}
+  const partial = { ...(o.partial ? { partial: o.partial } : {}), ...(o.spend_limit ? { spend_limit: true as const } : {}) }
   if (o.kind === 'unrecorded' && (leads ?? 0) > 0) return { group: 'results', tag: 'Leads found (counts not recorded)', kind: o.kind, label: o.label, detail: o.detail ?? null, next: o.next, ...partial }
   return { group: GROUP[o.kind], tag: TAG[o.kind], kind: o.kind, label: o.label, detail: o.detail ?? null, next: o.next, ...partial }
 }
@@ -123,23 +123,23 @@ export function listQual(q: ListQual): Omit<CurrentQual, 'leads'> & { research: 
   const held = Math.max(0, q.heldResearch ?? 0), heldSc = Math.min(Math.max(0, q.heldResearchSourceChecked ?? 0), held)
   return { ...q, sourceChecked: Math.max(0, q.sourceChecked - heldSc), confirmedByYou: Math.max(0, q.confirmedByYou - (held - heldSc)), research: (q.research ?? 0) + held }
 }
-type CampaignLike = { next: { label: string; href: string | null }; query?: string | null; discovery?: { leads: number }; qualification?: ListQual }
+type CampaignLike = { next: { label: string; href: string | null; rerun?: true }; query?: string | null; discovery?: { leads: number }; qualification?: ListQual }
 export function campaignStatus<C extends CampaignLike>(c: C, job: ScanRecord | null): C & { run: RunStatus | null } {
   if (!job) return { ...c, run: null }
   let run = runStatusOf(job)
   if (c.discovery && c.qualification) run = currentRun(run, { ...listQual(c.qualification), leads: c.discovery.leads })
   if (run.group === 'results') return { ...c, run }
-  return { ...c, run, next: run.next ? { label: run.next.text, href: run.next.href } : c.next }
+  return { ...c, run, next: run.next ? { label: run.next.text, href: run.next.href, ...(run.next.rerun ? { rerun: true as const } : {}) } : c.next }
 }
 
 // The Leads history card of a past scan (#1136): the same status, label and next action as that scan's Campaigns card
 // (campaignStatus over the leads as they stand now: a research-only run never says "need your review"). A scan with no
 // campaign row (a test-only run or a CSV import - Campaigns lists neither) or one read while the campaigns read failed
 // keeps its recorded outcome, and says so (current: false: the card shows "as recorded when it finished").
-export type CampaignRun = { id: string; run: RunStatus | null; next: { label: string; href: string | null } }
-export interface HistoryStatus { run: RunStatus; next: { text: string; href: string | null } | null; current: boolean }
+export type CampaignRun = { id: string; run: RunStatus | null; next: { label: string; href: string | null; rerun?: true } }
+export interface HistoryStatus { run: RunStatus; next: { text: string; href: string | null; rerun?: true } | null; current: boolean }
 export function historyStatus(j: ScanRecord, campaign: CampaignRun | undefined): HistoryStatus {
-  if (campaign?.run) return { run: campaign.run, next: { text: campaign.next.label, href: campaign.next.href }, current: true }
+  if (campaign?.run) return { run: campaign.run, next: { text: campaign.next.label, href: campaign.next.href, ...(campaign.next.rerun ? { rerun: true as const } : {}) }, current: true }
   const run = runStatusOf(j)
   return { run, next: run.next, current: false }
 }

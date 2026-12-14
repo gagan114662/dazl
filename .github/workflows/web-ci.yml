@@ -110,7 +110,7 @@ jobs:
         if: matrix.shard == 1 && github.event_name != 'pull_request'
         run: npm run check:unused
       # age for the encrypted off-host backup tests (test/offhost-backup.test.ts); DAZL_REQUIRE_AGE makes a missing one fail
-      - run: sudo apt-get update -q && sudo apt-get install -y -q age
+      - run: bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" -q age
       - name: Full test suite
         env:
           DAZL_REQUIRE_AGE: "1"

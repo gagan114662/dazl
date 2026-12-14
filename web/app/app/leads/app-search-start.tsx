@@ -1,47 +1,68 @@
 'use client'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
 import { offersPlanInterest, type PlanInterestState } from '@/lib/plan-interest-copy'
 import TrialRefusalNotice from '../trial-refusal-notice'
 import PlanInterestBox from '../plan-interest-box'
+import { WELCOME_HREF, WELCOME_SKIPPED_KEY } from '@/lib/welcome'
 
 // The search box for a place where the home page site is not in front of this app (staging, previews, a local run:
 // lib/search-entry.ts homeFormPresent). Production never renders it: there the home page's form is the only one. What
 // you sell and one sentence, sent to the same POST /api/scan as the home page sends them (offer and query: a search
 // with no offer is refused for an account that has none saved), then the search's own page.
 // The field a refusal's next step points at.
-function focusField(field: 'offer' | 'query') { document.getElementById(field === 'offer' ? 'app-search-offer' : 'app-search-query')?.focus() }
+function focusField(field: 'offer' | 'query') { if (field === 'offer') open('/app/settings#account'); else document.getElementById('app-search-query')?.focus() }
 
 // Loading the search's own page is a page load, outside the component (as the sign-in forms do).
 function open(to: string) { window.location.assign(to) }
+// A person who pressed "Skip for now" on the setup is not sent back to it during this visit.
+function skippedWelcome(): boolean { try { return sessionStorage.getItem(WELCOME_SKIPPED_KEY) === '1' } catch { return false } }
 
 // billing / planInterest / onPlanInterest: the page's own read of GET /api/usage, as every refusal on Leads uses. A
 // refused search says its reason and carries its control (lib/scan/start-refusal.ts), as the removed form did.
-export default function AppSearchStart({ billing, planInterest, onPlanInterest }: { billing: boolean; planInterest: PlanInterestState | null; onPlanInterest: (next: PlanInterestState) => void }) {
+// What you sell is not asked here (owner decision 2026-12-12): it is saved at sign-up and edited in Settings. The search
+// sends the saved line; an account with none saved is sent to Settings to add it, never searched without one.
+export const SELLS_SETTINGS_HREF = '/app/settings#account'
+// sendToSetup: only Home passes it (lib/welcome.ts: "Where Home sends an account that has not said what it sells"). Leads
+// shows its results, and its box only says what is missing and links to the setup: a person opening Leads stays on Leads.
+export default function AppSearchStart({ billing, planInterest, onPlanInterest, sendToSetup = false }: { billing: boolean; planInterest: PlanInterestState | null; onPlanInterest: (next: PlanInterestState) => void; sendToSetup?: boolean }) {
   const [offer, setOffer] = useState('')
+  const [profileReady, setProfileReady] = useState(false)
+  useEffect(() => {
+    let live = true
+    void fetch('/api/settings/profile', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(profile => {
+      if (live && typeof profile?.sells === 'string') setOffer(profile.sells.trim())
+    }).catch(() => {}).finally(() => { if (live) setProfileReady(true) })
+    return () => { live = false }
+  }, [])
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
   const [error, setError] = useState('')
   const [refused, setRefused] = useState<StartRefusal | null>(null)
+  const needsOffer = profileReady && offer.length < 3
+  // An account that has not said what it sells starts with the setup (website, a few confirmations, first search), from Home.
+  useEffect(() => { if (needsOffer && sendToSetup && !skippedWelcome()) open(WELCOME_HREF) }, [needsOffer, sendToSetup])
   async function start(e: React.FormEvent) {
-    e.preventDefault(); setError(''); setRefused(null); setBusy(true)
+    e.preventDefault()
+    if (submitting.current || !profileReady || needsOffer) return
+    submitting.current = true
+    setError(''); setRefused(null); setBusy(true)
     try {
-      const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: offer.trim(), query: query.trim() }) })
+      const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer, query: query.trim() }) })
       const j = await r.json().catch(() => ({}))
       if (r.ok && typeof j.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { open(`/app/leads?job_id=${j.job_id}`); return }
       setRefused(startRefusal(r.status, j, billing))
-    } catch { setError('Could not reach the server. Check your connection and try again.') } finally { setBusy(false) }
+    } catch (e) { setError(e instanceof Error && !(e instanceof TypeError) ? e.message : 'Could not reach the server. Check your connection and try again.') } finally { submitting.current = false; setBusy(false) }
   }
   return (
     <div className="w-full">
       <form id="new-search" onSubmit={e => void start(e)} className="w-full" data-testid="app-search-start">
-        <p className="text-sm font-semibold mb-2">New search</p>
-        <label htmlFor="app-search-offer" className="block text-sm mb-1">What you sell</label>
-        <input id="app-search-offer" className="field w-full mb-3" required minLength={3} maxLength={200} value={offer} onChange={e => setOffer(e.target.value)} placeholder="Booking software for clinics" />
-        <label htmlFor="app-search-query" className="block text-sm mb-1">Who you want to reach</label>
-        <div className="flex flex-wrap gap-2">
-          <textarea id="app-search-query" className="field flex-1 min-w-0" rows={2} required minLength={3} maxLength={600} value={query} onChange={e => setQuery(e.target.value)} placeholder="Who buys what you sell, and the sign they need it" />
-          <button className="btn-primary btn-sm self-start" disabled={busy}>{busy ? 'Starting...' : 'Start search'}</button>
+        <h1 id="app-search-heading" className="text-3xl sm:text-4xl font-bold tracking-tight mb-4"><label htmlFor="app-search-query">Who do you want to reach?</label></h1>
+        <textarea id="app-search-query" className="field w-full" rows={3} required minLength={3} maxLength={600} value={query} onChange={e => setQuery(e.target.value)} placeholder="Offices in Oakville with 20 or more staff" />
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button className="btn-primary" disabled={busy || !profileReady || needsOffer}>{busy ? 'Starting...' : 'Start search'}</button>
+          {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={WELCOME_HREF}>Set it up</a></p>}
         </div>
         {error && <p role="alert" className="text-sm mt-2">{error}</p>}
       </form>

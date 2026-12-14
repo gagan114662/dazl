@@ -20,7 +20,15 @@ test('knownErrorCopy: shared codes map, context-specific and unknown codes retur
   assert.equal(knownErrorCopy(42), null)
 })
 
+// Owner decision 2026-12-11/12: a failed search on Leads reads as one plain notice with a rerun of the same search
+// (app/app/leads/failed-search.tsx, lib/plain-problem.ts); the recorded cause stays in the scan record and is not shown.
 test('leads page: job-failed render never shows the raw code either', () => {
   const src = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
-  assert.ok(src.includes("jobError === 'key_unreadable' ? KEY_UNREADABLE_COPY"), 'job failure reuses the shared copy')
+  const notice = readFileSync(new URL('../app/app/leads/failed-search.tsx', import.meta.url), 'utf8')
+  // the page hands the notice the search and whether it stopped at its spending limit: never the error code
+  assert.match(src, /status === 'failed' && <FailedSearch key=\{jobId\} jobId=\{jobId\} spendLimit=\{spendLimit\} \/>/)
+  assert.doesNotMatch(src, /\{jobError\}|jobError ===|\{s\.error\}/, 'the recorded code is never rendered or mapped to copy on the page')
+  assert.match(notice, /function FailedSearch\(\{ jobId, spendLimit = false \}: \{ jobId: string; spendLimit\?: boolean \}\)/)
+  assert.doesNotMatch(notice, /error|key_unreadable|[a-z]+_[a-z_]+/, 'no code-shaped word in the notice')
+  assert.match(notice, /This search did not finish/)
 })

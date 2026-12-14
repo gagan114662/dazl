@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { draftFirstDegreeMessage, draftIntroRequest } from '@/lib/warm/draft'
 
-// Warm paths: first-degree connections from the user's OWN imported LinkedIn
+// Introductions: first-degree connections from the user's OWN imported LinkedIn
 // connections export, plus mutuals the user saw and reported by hand. dazl never
 // scrapes LinkedIn, never syncs contacts, and never claims a path it cannot ground.
 // Second-degree detection is NOT claimed anywhere: the import proves first degree,
@@ -63,7 +63,7 @@ export function WarmConnections() {
 
   return (
     <details className="text-sm text-gray-400 mb-4" id="warm-connections">
-      <summary className="cursor-pointer">Warm paths - people you already know at a lead</summary>
+      <summary className="cursor-pointer">People you know at a lead</summary>
       <div className="mt-2 ml-4 text-xs space-y-2">
         <p>Export your LinkedIn connections (LinkedIn - Settings - Data privacy - Get a copy of your data - Connections.csv) and choose the file here. This proves <span className="text-[#111]">first-degree</span> connections only. Nothing is fetched, scraped or synced - the file you choose is the only source, and you can delete it any time.</p>
         <div className="flex items-center gap-3">
@@ -92,7 +92,7 @@ export function WarmPath({ leadId, company = '', signal = '' }: { leadId: string
   const [note, setNote] = useState('')
   const [draftFor, setDraftFor] = useState<string | null>(null)
 
-  const load = () => fetch(`/api/leads/${leadId}/warm-path`).then(async r => { if (r.ok) setWarm(await r.json()); else setNote('Could not load warm paths.') }).catch(() => setNote('Could not load warm paths.'))
+  const load = () => fetch(`/api/leads/${leadId}/warm-path`).then(async r => { if (r.ok) setWarm(await r.json()); else setNote('Could not load your connections.') }).catch(() => setNote('Could not load your connections.'))
 
   async function add(contactUrl: string) {
     const name = (mutual[contactUrl] ?? '').trim()
@@ -115,7 +115,7 @@ export function WarmPath({ leadId, company = '', signal = '' }: { leadId: string
 
   return (
     <details className="text-xs mt-1" onToggle={e => { if ((e.target as HTMLDetailsElement).open && !warm) void load() }}>
-      <summary className="cursor-pointer text-gray-500">Warm paths</summary>
+      <summary className="cursor-pointer text-gray-500">People you know</summary>
       <div className="ml-4 mt-1 space-y-1">
         {!warm && <p className="text-gray-500">Loading...</p>}
         {warm && warm.first_degree.length === 0 && warm.user_reported.length === 0 && warm.manual_check.length === 0 && (

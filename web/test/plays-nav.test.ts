@@ -15,13 +15,11 @@ const item = (label: string) => {
   return { href: m[1], match: m[2].trim() }
 }
 
-test('the main navigation sends Plays to play management and Leads to results', () => {
-  const plays = item('Plays'), leads = item('Leads')
-  assert.equal(plays.href, '/app/plays', 'Plays opens the saved-play list, not a Leads view')
-  assert.equal(plays.match, "p.startsWith('/app/plays')", 'Plays is the current page only on /app/plays')
+test('the main navigation is four items; Leads opens results and Plays is no longer in the menu', () => {
+  const leads = item('Leads')
   assert.ok(leads.href.startsWith('/app/leads'), 'Leads opens results')
-  assert.equal(/\/app\/leads/.test(plays.match), false, 'a Leads page never highlights Plays')
-  assert.equal((nav.match(/label: 'Plays'/g) ?? []).length, 1, 'one Plays item: the sidebar and the phone menu share it')
+  assert.equal(nav.includes("label: 'Plays'"), false, 'Plays left the menu on 2026-12-12; its page still answers at /app/plays')
+  assert.deepEqual([...nav.matchAll(/label: '([^']+)'/g)].map(m => m[1]), ['Search', 'Leads', 'Inbox', 'Settings'])
 })
 
 test('/app/plays renders the saved-play list and never forwards to Leads', () => {

@@ -1,4 +1,6 @@
 'use client'
+import { plainRun } from '@/lib/plain-problem'
+import RetrySearch from '../../leads/retry-search'
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import { isJobId } from '@/lib/outreach/scan-drafts'
@@ -52,11 +54,11 @@ export default function CampaignView({ id }: { id: string }) {
         // leads as they stand now (the Campaigns card does the same), so a run whose leads were all rejected says none passed.
         const o = scanOutcome({ ...job, ...(counts !== undefined ? { needs_review: 0, verified: counts?.ready ?? 0 } : {}), empty_reason: (job as { empty_reason?: string | null }).empty_reason ?? null, lead_count: Array.isArray(leads) ? leads.length : null })
         const recorded = runStatus(o, Array.isArray(leads) ? leads.length : null)
-        const run = Array.isArray(leads) ? currentRun(recorded, currentQual(leads)) : recorded
+        const run = plainRun(Array.isArray(leads) ? currentRun(recorded, currentQual(leads)) : recorded)
         return <><span className={`pill mb-2 ${run.group === 'technical' ? 'pill-pink' : run.group === 'results' ? 'pill-mint' : run.group === 'running' ? 'pill-peach' : ''}`} data-testid="run-tag" data-group={run.group}>{run.tag}</span>
         <p className="text-[#555] text-sm mb-1" data-testid="campaign-status" data-outcome={o.kind}>
           Scan: {run.label}{job.created_at ? ` - started ${new Date(job.created_at * 1000).toLocaleDateString()}` : ''}
-          {run.next && <>. <GoLink className="underline" href={run.next.href} testid="next-step">{run.next.text}</GoLink></>}
+          {run.next && (run.next.rerun ? <RetrySearch jobId={job.id} label={run.next.text} className="underline" wrap="inline-block ml-1" testid="next-step" /> : <>. <GoLink className="underline" href={run.next.href} testid="next-step">{run.next.text}</GoLink></>)}
           {run.detail && <span className="block text-xs mt-1" data-testid="outcome-detail">{run.detail}</span>}
         </p>
         {/* the restated run replaces the detail when every lead is rejected or research only: the cause is then shown on its own line */}

@@ -1,4 +1,4 @@
-import { discoverContact, discoverSite, emailOnCompanySite } from '../../../lib/discover/card.ts'
+import { discoverContact, discoverSite, emailOnCompanySite, discoverLikelyEmail, discoverRequestReply } from '../../../lib/discover/card.ts'
 import { peopleSearchable } from '../../../lib/people/searchable-holds.ts'
 import { domainBasisFor, publishedContact, type PublishedEmailLead } from '../../../lib/outreach/published-email.ts'
 
@@ -27,7 +27,7 @@ type WebsiteLead = Pick<PublishedEmailLead, 'enrichments'> & {
 
 export function WebsiteProvenance({ lead }: { lead: WebsiteLead }) {
   const domain = discoverSite(lead.company_domain)
-  if (!domain) return <span className="text-[var(--ink-2)]">Company website unavailable</span>
+  if (!domain) return discoverRequestReply(lead as Parameters<typeof discoverRequestReply>[0]) ? null : <span className="text-[var(--ink-2)]">Company website unavailable</span>
 
   const basis = domainBasisFor(`website@${domain}`, lead.enrichments)
   const page = webUrl(basis.url)
@@ -98,6 +98,15 @@ function EmailProvenance({ email, displayOnly }: { email: NonNullable<ReturnType
   </div>
 }
 
+/** A person who asked for the service in a public post: say how to answer them, and link the post itself. */
+export function RequestReply({lead}:{lead:Parameters<typeof discoverRequestReply>[0]}){
+ const reply=discoverRequestReply(lead)
+ return reply?<div className="text-xs text-[var(--ink-2)] break-words" data-testid="request-reply"><span className="text-[var(--ink)]">Asked for this in a public post.</span> <span data-testid="request-posted">{reply.posted}.</span> How to reply: {reply.text}{reply.post?<>{' '}<a className="underline text-[var(--ink)]" href={reply.post} target="_blank" rel="noopener noreferrer nofollow">Open the post</a></>:null}</div>:null
+}
+export function LikelyEmailProvenance({lead}:{lead:EmailLead}){
+ const email=discoverLikelyEmail(lead)
+ return email?<div className="text-xs text-[var(--ink-2)] break-words" data-testid="likely-email">Likely email: {email.address} <span>— not verified</span></div>:null
+}
 export function PublishedEmailProvenance({ lead }: { lead: EmailLead }) {
   const email = emailEvidence(lead)
   if (!email) return <div className="text-xs text-[var(--ink-2)]">Published work email unavailable</div>

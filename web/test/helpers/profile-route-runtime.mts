@@ -26,7 +26,7 @@ test('the reviewed buyer profile is saved, survives a fresh read (reload) and st
   const r = await post({ sells: 'Front-desk software for clinics', website: 'https://clinicdesk.example', business_name: 'ClinicDesk', buyer: BUYER })
   assert.equal(r.status, 200)
   assert.deepEqual((await r.json()).buyer, BUYER, 'the response is what was stored')
-  assert.deepEqual(await get(), { sells: 'Front-desk software for clinics', website: 'https://clinicdesk.example', business_name: 'ClinicDesk', buyer: BUYER, new_play_offer: 'Front-desk software for clinics', timezone: null })
+  assert.deepEqual(await get(), { sells: 'Front-desk software for clinics', website: 'https://clinicdesk.example', business_name: 'ClinicDesk', buyer: BUYER, new_play_offer: 'Front-desk software for clinics', timezone: null, skip_kinds: '' }) // skip_kinds: the do-not-approach list, empty until set (18b09957)
   // A reload is a fresh GET; also read the row itself so this is not just an in-memory echo.
   assert.deepEqual(JSON.parse((db.prepare('SELECT buyer_profile FROM users WHERE id = ?').get('A') as { buyer_profile: string }).buyer_profile), BUYER)
   as('B')

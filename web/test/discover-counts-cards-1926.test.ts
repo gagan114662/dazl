@@ -28,6 +28,14 @@
 // checker-confirmed structured/relative-age date keeps the date with event_date_proof NULL, date_status
 // 'unverified' and no index note; an index date carries the index note in timing_note; intent is the saved
 // grade, fit 4). Controls pin the shapes that must not move.
+//
+// Later intended policy, reflected below (each assertion that moved cites its commit):
+//   4fb339bc (#2197) READY needs a fit grade, a specific reason and an address verified on its source page
+//            (PAGE_PROVEN_EMAIL_LABEL); a date is no longer required (it only makes a READY lead HOT), and the page's
+//            unconfirmed-timing bucket no longer applies to discovery leads.
+//   08e04d2b a named buyer with a confirmed role and their own LinkedIn profile is READY on LinkedIn: discoverReady,
+//            Home and the counts include ready_linkedin (SPEC.md step 3: "verified work email or LinkedIn"), so
+//            Home no longer holds such a lead with the no-contact words.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
@@ -35,7 +43,7 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { addEnrichment, enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { getJob, listLeads } from '../lib/scan/store.ts'
-import { discoverCounts, discoverCountsLine, discoverNotReady, discoverState } from '../lib/discover/card.ts'
+import { discoverCounts, discoverCountsLine, discoverHeat, discoverNotReady, discoverState, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
 import { discoverJobCounts } from '../lib/discover/state-db.ts'
 import { isUnconfirmedTimingResearch } from '../lib/lead-state.ts'
 import { reviewListSplit } from '../lib/scan/leads-view.ts'
@@ -73,7 +81,8 @@ function lead(db: Database.Database, jobId: string, id: string, o: { proof?: str
 const row = (db: Database.Database, id: string, kind: string, value: string, label: string | null, sourceUrl?: string) =>
   addEnrichment(db, T, id, { connector: 'discover', kind, value, label, confidence: null, source_url: sourceUrl ?? `https://${id}.example/team`, source_date: daysAgo(10), retrieved_at: 1 })
 const person = (db: Database.Database, id: string) => row(db, id, 'person', 'Dana Ruiz, Founder', 'named on a public page')
-const ownEmail = (db: Database.Database, id: string) => row(db, id, 'email', `dana.ruiz@${id}.example`, 'published on a public page')
+// 4fb339bc: the writer's label for an address verified on its source page; only that label makes it a usable work email.
+const ownEmail = (db: Database.Database, id: string) => row(db, id, 'email', `dana.ruiz@${id}.example`, PAGE_PROVEN_EMAIL_LABEL)
 const profile = (db: Database.Database, id: string) => row(db, id, 'linkedin', 'https://www.linkedin.com/in/dana-ruiz/', 'linked from a public page')
 
 // The scan's leads as GET /api/leads hands them to the page: the stored row, its stored rows, the timing the
@@ -116,9 +125,12 @@ test('shape 3: an own address that cannot be used (do-not-contact) with the pers
   assert.equal(counts?.ready_linkedin, 1, 'the summary counts it ready on LinkedIn, like the card')
   assert.equal(counts?.ready, 1)
   assert.equal(discoverCountsLine(counts!), '1 lead found: 1 ready (0 by email, 1 on LinkedIn), 0 with no contact yet, 0 need your review, 0 research only, 0 rejected')
-  // Home's surface does not move with the counts: the same lead is held there, with the no-contact words
-  // (austin-ready-replay-1910 and lead-results-1707 pin this on their own fixtures).
-  assert.equal(discoverNotReady(b.byId.get('s3') as never), 'no contact found yet', 'Home still holds it: ready there requires a usable work email (#2007)')
+  // Home's surface does not move with the counts for THIS lead, even after 08e04d2b made ready_linkedin ready on Home: the
+  // page and Home read the do-not-contact verdict as recipient_refused, which holds the lead with the no-contact words, and
+  // lead-results-1707 (#2007) pins that a suppressed address keeps the company out of Ready even with a profile. The counts
+  // (stored rows, `suppressed`) still name ready_linkedin: that disagreement needs an owner decision on whether the
+  // do-not-contact list covers the person or only the address.
+  assert.equal(discoverNotReady(b.byId.get('s3') as never), 'no contact found yet', 'Home still holds it: the address is on the do-not-contact list (#2007)')
 })
 
 test('shape 3: an own address published off the company\'s site, with the person\'s profile, counts ready on LinkedIn', async () => {
@@ -147,7 +159,7 @@ test('shape 3: an own address the deliverability check rejected, with the person
   assert.equal(counts?.no_contact, 0)
 })
 
-test('the captured Austin lead with its date proven afterwards: the counts name its LinkedIn channel; Home still holds it for no contact', () => {
+test('the captured Austin lead with its date proven afterwards: the counts name its LinkedIn channel, and Home counts it ready on LinkedIn once graded', () => {
   // The real captured lead (test/fixtures/austin-0e6a919e.ts, prod job 0e6a919e) after the replay's own update:
   // an exact, dated first-party posting is persisted (page_bound), leaving its published address — a .invalid
   // address on the company's own team page — still not a usable work email on the company domain.
@@ -157,13 +169,18 @@ test('the captured Austin lead with its date proven afterwards: the counts name 
   const leadRow = { source_kind: 'discover', name: target.name, company_domain: target.company_domain, signal: target.signal,
     event_date: '2026-11-25', date_status: 'verified', event_date_proof: 'page_bound', review_reason: null,
     fit: null, intent: null, enrichments }
-  assert.equal(discoverState(leadRow as never), 'ready_linkedin', 'the state names the channel its card offers')
-  const counts = discoverCounts([discoverState(leadRow as never)])
+  // 4fb339bc: the prod row was never graded, and an ungraded lead is not a qualified buyer: research, whatever its date.
+  assert.equal(discoverState(leadRow as never), 'research', 'ungraded: graded as not a fit (4fb339bc)')
+  const graded = { ...leadRow, fit: 4, intent: 4 }
+  assert.equal(discoverState(graded as never), 'ready_linkedin', 'the state names the channel its card offers')
+  const counts = discoverCounts([discoverState(graded as never)])
   assert.equal(counts.ready, 1)
   assert.equal(counts.ready_linkedin, 1)
   assert.equal(counts.no_contact, 0)
-  assert.equal(discoverNotReady(leadRow as never), 'no contact found yet',
-    'Home holds it with the no-contact words: date proof alone cannot supply a named buyer\'s published work email (#1910)')
+  // 08e04d2b: Home counts a named, titled buyer with their own LinkedIn profile ready; the off-site .invalid address is
+  // still never an email contact.
+  assert.equal(discoverNotReady(graded as never), null, 'Home counts it ready on LinkedIn (08e04d2b)')
+  assert.equal(discoverState(graded as never) === 'ready_email', false, 'the published off-site address is still not a usable work email')
 })
 
 test('boundary (shapes 1+2): a checker-confirmed structured/relative-age date is counted by its contact, as #1910 pins — its card\'s Research place is the page timing split\'s, not the state\'s', async () => {
@@ -179,14 +196,14 @@ test('boundary (shapes 1+2): a checker-confirmed structured/relative-age date is
   assert.equal(counts?.ready_email, 1, 'the dated lead with a usable published email counts ready by email (#1910)')
   assert.equal(counts?.no_contact, 1, 'the dated lead with nobody to reach counts as no contact yet (#1910)')
   assert.equal(counts?.research, 0)
-  // The page's own split still places both cards under Research only: its timing rule reads the stored proof
-  // token, which the writer does not store for this date kind. Recorded here so the residual is a pinned fact,
-  // not a surprise; aligning it belongs to the writer/route, and re-holding the date in the state is what
-  // broke #1910 (and, through discoverLinkedIn, the LinkedIn card action).
-  assert.equal(b.research.has('b1'), true, 'the page timing split places the proof-token-less card under Research only')
-  assert.equal(b.research.has('b2'), true)
+  // The page's own split used to place both cards under Research only (its timing rule reads the stored proof
+  // token, which the writer does not store for this date kind). 4fb339bc aligned it: the unconfirmed-timing bucket no
+  // longer applies to discovery leads (isUnconfirmedTimingResearch), so the cards now sit where the counts put them.
+  assert.equal(b.research.has('b1'), false, 'the card is not held under Research only for its timing (4fb339bc)')
+  assert.equal(b.research.has('b2'), false)
 })
 
+// #2198 (owner decision, reverses that part of 4fb339bc): Ready needs a date, and a date only the search index gives is not one.
 test('control: an index-dated lead is research in the counts, as its card is — held by its note, not by date_status', async () => {
   const db = buildDb()
   const J = job(db)
@@ -196,6 +213,7 @@ test('control: an index-dated lead is research in the counts, as its card is —
   assert.equal(b.research.has('ix'), true, 'the card sits under Research only')
   assert.equal(counts?.research, 1, 'the summary counts it research, like the card')
   assert.equal(counts?.ready_email, 0)
+  assert.equal(discoverHeat(b.byId.get('ix') as never), null, 'an index date is not a dated reason: not READY')
 })
 
 test('control: a genuinely Ready lead counts ready_email and renders a Ready card', async () => {
@@ -210,14 +228,17 @@ test('control: a genuinely Ready lead counts ready_email and renders a Ready car
   assert.equal(b.research.has('ok'), false)
 })
 
-test('control: a LinkedIn-only lead with no address of the person\'s own stays no_contact, its card still offering the profile (#2007)', async () => {
+// 08e04d2b: a named buyer with a confirmed role (Founder) and their own LinkedIn profile is READY on LinkedIn; it is never
+// an email recipient (Approve stays off).
+test('control: a LinkedIn-only lead with no address of the person\'s own counts ready on LinkedIn, never ready by email', async () => {
   const db = buildDb()
   const J = job(db)
   lead(db, J, 'li'); person(db, 'li'); profile(db, 'li'); finish(db, J)
   const counts = await discoverJobCounts(sqliteDb(db), T, J)
   const b = buckets(db, J)
-  assert.equal(counts?.no_contact, 1, 'no usable work email: not counted ready (#2007)')
-  assert.equal(counts?.ready_linkedin, 0)
+  assert.equal(counts?.no_contact, 0, 'a confirmed-role buyer with their own profile is reachable (08e04d2b)')
+  assert.equal(counts?.ready_linkedin, 1)
+  assert.equal(counts?.ready_email, 0, 'no usable work email: never ready by email')
   assert.equal(b.cards.get('li')!.approve.ok, false)
   assert.ok(b.cards.get('li')!.linkedin, 'the manual LinkedIn action stays on the card')
   assert.equal(b.research.has('li'), false)

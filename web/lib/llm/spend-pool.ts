@@ -451,9 +451,12 @@ export function windowCap(w: PoolWindow, userId: string | null, env: Env = proce
 // day/month pool is NOT a refusal by the run's own budget, and the report's stop provenance must say which.
 export const OWNER_POOL_LIMIT_REASON = 'owner_pool_limit'
 
-// Every account's limits: always both windows, never unlimited.
-export function accountLimits(userId: string, env: Env = process.env): { day: number; month: number } {
-  return { day: windowCap('day', userId, env).usd, month: windowCap('month', userId, env).usd }
+// Subscription identities are operator-authorized after verifying the gateway's OAuth route.
+// This removes only their daily AI window; API routes and other customers keep their caps.
+export function accountLimits(userId: string, env: Env = process.env): { day: number | null; month: number } {
+  const subscription = env.DAZL_HERMES_SEARCH === '1' &&
+    (env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === userId && id.trim() !== '*')
+  return { day: subscription ? null : windowCap('day', userId, env).usd, month: windowCap('month', userId, env).usd }
 }
 // The limits of an account the operator named in DAZL_RUN_MAX_USD_USERS or DAZL_OWNER_MONTH_MAX_USD_USERS (a valid
 // entry in either), for the PooledGuard path it had before; null for every other account (capped at the transport by

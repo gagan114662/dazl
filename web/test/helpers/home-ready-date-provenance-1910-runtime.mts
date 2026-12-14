@@ -3,6 +3,7 @@ import Database from 'better-sqlite3'
 import { addEnrichment } from '../../lib/connectors/store.ts'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import { homeReady } from '../../lib/outreach/home-ready.ts'
+import { PAGE_PROVEN_EMAIL_LABEL } from '../../lib/discover/card.ts'
 import { setScanDb } from './tenant-route-db.ts'
 
 const now = Math.floor(Date.now() / 1000)
@@ -31,19 +32,22 @@ try {
     insert.run(id, job, company, host, source, day, dateProof, timingNote, now)
     for (const [kind, value] of [['person', 'Lee Rivera, Owner'], ['email', `lee.rivera@${host}`]]) {
       addEnrichment(db, tenant, id, {
-        connector: 'discover', kind, value, label: 'published on a public page', confidence: null,
+        connector: 'discover', kind, value, label: kind === 'email' ? PAGE_PROVEN_EMAIL_LABEL : 'named on a public page', confidence: null,
         source_url: `https://${host}/team`, source_date: day, retrieved_at: now,
       })
     }
   }
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(job)
 
+  // READY needs a verified work email (PAGE_PROVEN_EMAIL_LABEL, set above), a grade and a reason (4fb339bc), and a dated reason
+  // (#2198, owner decision): a date only the search index gives is not one, so the index-dated lead is held for its date again.
+  // The source-dated lead is READY, and HOT for its machine-proven event day.
   const results = await homeReady(tenant, now)
   assert.equal(results.judged, 2)
   assert.equal(results.ready, 1)
   assert.deepEqual(results.scans, [{ job_id: job, ready: 1 }])
-  assert.equal(results.companies.find(company => company.lead_id === 'source-dated')?.ready, true)
-  assert.equal(results.companies.find(company => company.lead_id === 'index-dated')?.ready, false)
+  assert.deepEqual(results.companies.map(company => [company.lead_id, company.ready, company.heat ?? null]),
+    [['source-dated', true, 'HOT'], ['index-dated', false, null]])
   assert.deepEqual(results.held.map(({ count, reason }) => ({ count, reason })), [
     { count: 1, reason: 'the event date is unconfirmed' },
   ])

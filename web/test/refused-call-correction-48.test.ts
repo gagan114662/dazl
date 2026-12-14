@@ -70,8 +70,10 @@ async function held(searches: number, body: (x: { raw: Database.Database; db: Re
 test('#48 the two held searches of the walk account: a dry run changes nothing, the correction releases both in one transaction with an audit row each, a second run is a no-op', async () => {
   await held(2, async ({ db, ids, read }) => {
     const before = await read()
-    // the production shape: $1.50 of the $2.25 allowance counted, both rows reserved with no cost
-    assert.equal(before.allowance, 0.75)
+    // the production shape: both rows reserved with no cost. Owner rule 2026-12-12: a failed search is never charged to the
+    // account's allowance (test/failed-search-not-charged.test.ts), so the allowance is whole before the correction too; the
+    // correction still clears the jobs' own reserve records and the account's day and month windows below.
+    assert.equal(before.allowance, 2.25)
     assert.deepEqual(before.jobs, [{ error: 'accounting_uncertain', attempts: 1, run: 0.75, cap: 0.75 }, { error: 'accounting_uncertain', attempts: 1, run: 0.75, cap: 0.75 }])
     assert.deepEqual(before.calls, Array(2).fill({ kind: 'llm.anthropic.web_search', status: 'reserved', reserve_usd: 0.75, actual_usd: null, reason: null }))
     assert.ok(before.pools.length > 0 && before.pools.every(v => v === 1.5), `the account's day and month windows carry both reserves: ${JSON.stringify(before.pools)}`)

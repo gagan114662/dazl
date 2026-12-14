@@ -114,6 +114,15 @@ const baseVerb = (w: string): string | null => {
 // seller offers ("we offer <line>").
 function offerSentence(name: string, offer: string): string {
   const o = cutProse(offer, 35).replace(/\.+$/, '')
+  // Dazl is the software the customer used, not the customer's business. Old workspaces may still carry
+  // it as their account name; in that case lead with the business description they actually typed.
+  if (/^dazl$/i.test(name)) {
+    if (/^we\b/i.test(o)) return `${o}.`
+    if (/^(a|an|the)\b/i.test(o)) return `We offer ${lowerFirst(o)}.`
+    const [firstRaw, ...rest] = o.split(' ')
+    const base = baseVerb((firstRaw ?? '').toLowerCase().replace(/[^a-z]/g, ''))
+    return base ? `We ${base}${rest.length ? ` ${rest.join(' ')}` : ''}.` : `We offer ${lowerFirst(o)}.`
+  }
   if (/^we\b/i.test(o)) return `At ${name}, ${lowerFirst(o)}.`
   if (/^(a|an|the)\b/i.test(o)) return `At ${name}, we offer ${lowerFirst(o)}.`
   const [firstRaw, ...rest] = o.split(' ')
@@ -171,6 +180,6 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
         : `I saw that ${lowerFirstSafe(seen, company)}.`
   return {
     subject: `Quick question for ${company || contactName || 'you'}`.slice(0, 150),
-    body: `Hi ${who},\n\n${opener}\n\n${offerSentence(name, offer)}\n\nOpen to a quick chat?\n\nThanks,`,
+    body: `Hi ${who},\n\n${opener}\n\n${offerSentence(name, offer)}\n\nOpen to a quick chat?\n\nThanks,${/^dazl$/i.test(name) ? '' : `\n${name}`}`,
   }
 }

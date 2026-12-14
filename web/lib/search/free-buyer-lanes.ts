@@ -1,0 +1,54 @@
+import type {HermesSearchResult} from './hermes-search.ts'
+let geoTail:Promise<unknown>=Promise.resolve(),lastGeo=0
+const geoCache=new Map<string,Promise<unknown>>()
+export function expandBuyerQueries(base:string[],types:string[],location:string,roles:string[],max=52):string[]{
+ const categories=types.slice(0,10),who=roles.slice(0,3).join(' OR ')||'owner OR office manager OR HR'
+ const lanes=categories.flatMap(type=>[
+  `${type} ${location} site:google.com/maps`,
+  `${type} ${location} site:linkedin.com/in (${who})`,
+  `${type} ${location} (hiring OR careers OR vacancies)`,
+  `${type} ${location} (news OR opening OR expansion)`,
+  `${type} ${location} (team OR staff OR leadership) contact`,
+ ])
+ return [...new Set([...base,...lanes])].slice(0,max)
+}
+export async function osmBuyerListings(location:string,types:string[],signal?:AbortSignal,fetchImpl:typeof fetch=fetch):Promise<HermesSearchResult[]>{
+ const headers={'User-Agent':'Dazl/1.0 (+https://dazl.ai)','Accept':'application/json'}
+ let pending=geoCache.get(location)
+ if(!pending){
+  pending=geoTail.catch(()=>{}).then(async()=>{
+   const pause=Math.max(0,lastGeo+1000-Date.now());if(pause)await new Promise(r=>setTimeout(r,pause))
+   signal?.throwIfAborted();lastGeo=Date.now()
+   const response=await fetchImpl('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q='+encodeURIComponent(location),{headers,signal:signal?AbortSignal.any([signal,AbortSignal.timeout(10000)]):AbortSignal.timeout(10000)})
+   if(!response.ok)throw new Error('osm_geocode_unavailable')
+   return response.json()
+  })
+  geoTail=pending;geoCache.set(location,pending);if(geoCache.size>100)geoCache.delete(geoCache.keys().next().value!)
+  pending.catch(()=>{geoCache.delete(location)})
+ }
+ const places=await pending;const box=Array.isArray(places)&&places[0]?.boundingbox
+ if(!Array.isArray(box)||box.length!==4)throw new Error('osm_market_unresolved')
+ const [s,n,w,e]=box.map(Number)
+ if(![s,n,w,e].every(Number.isFinite)||s>=n||w>=e||s< -90||n>90||w< -180||e>180||n-s>2||e-w>2)throw new Error('osm_market_too_broad')
+ const kind=types.join(' ').toLowerCase(),selectors=['["office"]']
+ if(/school|education|college|university/.test(kind))selectors.push('["amenity"~"^(school|college|university)$"]')
+ if(/venue|event|conference|community/.test(kind))selectors.push('["amenity"~"^(events_venue|conference_centre|community_centre)$"]')
+ if(/hotel|hospitality|accommodation/.test(kind))selectors.push('["tourism"="hotel"]')
+ if(/medical|clinic|health|dental/.test(kind))selectors.push('["amenity"~"^(clinic|hospital|doctors|dentist)$"]')
+ if(/retail|shop|store/.test(kind))selectors.push('["shop"]')
+ if(/manufactur|industrial|factory/.test(kind))selectors.push('["man_made"="works"]')
+ const query='[out:json][timeout:20];('+selectors.map(q=>`nwr["name"]${q}(${s},${w},${n},${e});`).join('')+');out center tags 180;'
+ type Entry={type?:string;id?:number;tags?:Record<string,string>}
+ let data:{elements:Entry[]}|null=null
+ for(const endpoint of ['https://overpass.private.coffee/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://maps.vk.com/osm/tools/overpass/api/interpreter']){
+  try{const response=await fetchImpl(endpoint,{method:'POST',headers:{...headers,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({data:query}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000)});if(response.ok){const body=await response.json();if(Array.isArray(body.elements)){data=body;break}}}catch(error){if(signal?.aborted)throw error}
+ }
+ if(!data)throw new Error('osm_listings_unavailable')
+ return data.elements.slice(0,180).flatMap((item:{type?:string;id?:number;tags?:Record<string,string>})=>{
+  const tags=item.tags,name=tags?.name
+  if(!name||!['node','way','relation'].includes(item.type??'')||!Number.isSafeInteger(item.id)||item.id!<=0)return []
+  let url=`https://www.openstreetmap.org/${item.type}/${item.id}`
+  try{const u=new URL(tags.website??tags['contact:website']);if(['https:','http:'].includes(u.protocol)&&!u.username&&!u.password)url=u.href}catch{/* the actual mapped record remains the source */}
+  return [{title:name,url,snippet:'OpenStreetMap listing tags: '+JSON.stringify(tags)}]
+ })
+}

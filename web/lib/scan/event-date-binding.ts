@@ -104,7 +104,10 @@ function otherSubjectBetween(segment: string, co: string[], known: Set<string> =
       // word is followed by a verb, which makes it a subject ("in Austin, UnrelatedCo launched ...")
       if (LEGAL.has(lw) && (i === 0 || co.includes(prev.replace(/[.'’]+$/, '')))) continue   // "Aurora Agency Inc. opened ..."
       // followed by a verb or a legal suffix, the word is a subject ("in Austin, UnrelatedCo launched", "in Ottawa, Zenith Corp opened")
-      const verbNext = (VERB_WORD.test(next) && !PREP.has(next)) || LEGAL.has(next.toLowerCase().replace(/[.'’]+$/, ''))
+      // A possessive place phrase names the company's own site, not another actor:
+      // "its Toronto building/headquarters". Keep genuine third-party subjects and clause breaks unchanged.
+      const ownedSite = prev === 'its' && /^(?:building|premises|headquarters)$/i.test(next)
+      const verbNext = (!ownedSite && VERB_WORD.test(next) && !PREP.has(next)) || LEGAL.has(next.toLowerCase().replace(/[.'’]+$/, ''))
       // a capital joined by a comma is a place only when a place's neighbour follows ("Toronto, ON on", "Austin, Texas and"):
       // "in Toronto, Zenith held a gala" and "in Toronto, UnrelatedCo's tool launched" name someone else
       const placeNext = !next || next === ',' || next === 'and' || PREP.has(next) || /^[A-Z0-9]/.test(next)

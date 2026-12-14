@@ -153,8 +153,8 @@ bothEngines('stats and alerts: per-kind depth, oldest wait past not_before, dead
   await q.enqueue({ tenantId: 'A', kind: 'scan', now: T0 })
   const s = await q.stats(T0 + 16 * 60)
   assert.deepEqual(s, [
-    { kind: 'reply-check', pending: 2, claimed: 0, failed: 0, oldestPendingAgeS: 960, expiredClaims: 0 },
-    { kind: 'scan', pending: 1, claimed: 0, failed: 0, oldestPendingAgeS: 960, expiredClaims: 0 },
+    { kind: 'reply-check', pending: 2, claimed: 0, failed: 0, failedRecent: 0, oldestPendingAgeS: 960, expiredClaims: 0 },
+    { kind: 'scan', pending: 1, claimed: 0, failed: 0, failedRecent: 0, oldestPendingAgeS: 960, expiredClaims: 0 },
   ])
   assert.deepEqual(queueAlerts(s), [{ kind: 'reply-check', alert: 'queue_age', value: 960, limit: 900 }], 'a scan may wait an hour, a reply check 15 minutes')
   assert.ok(!JSON.stringify(s).includes('"A"'))

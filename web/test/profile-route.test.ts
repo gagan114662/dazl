@@ -10,7 +10,7 @@ test('profile route: buyer profile save, reload, tenant isolation and validation
   const result = spawnSync(process.execPath, [
     '--experimental-strip-types', '--import', './test/helpers/net-fence.ts',
     '--loader', './test/helpers/tenant-route-loader.mjs',
-    '--test', './test/helpers/profile-route-runtime.mts',
+    '--test-reporter=tap', '--test', './test/helpers/profile-route-runtime.mts',
   ], { cwd: fileURLToPath(new URL('../', import.meta.url)), env, encoding: 'utf8', timeout: 60000 })
   assert.equal(result.error, undefined)
   assert.equal(result.status, 0, result.stdout + result.stderr)

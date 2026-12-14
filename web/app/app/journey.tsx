@@ -1,4 +1,5 @@
 'use client'
+import RetrySearch from './leads/retry-search'
 import { PlayOfferCard } from './play-offer'
 import type { PlayOffer } from '@/lib/scan/play-offer-text'
 import Link from 'next/link'
@@ -54,8 +55,9 @@ export default function Journey() {
     const readSettings = () => void get('/api/outreach/settings').then(o => { setCapped(capNotice(o)); setGmailDown(gmailReconnectNotice(o?.gmail?.status)) })
     readSettings()
     window.addEventListener('focus', readSettings)
+    window.addEventListener('profile-updated', loadProfile)
     void get('/api/watch').then(w => setWatches(Array.isArray(w?.watches) ? w.watches : null))
-    return () => window.removeEventListener('focus', readSettings)
+    return () => { window.removeEventListener('focus', readSettings); window.removeEventListener('profile-updated', loadProfile) }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // #1579: the plays are part of choosing the run shown (a repeating play shows its own last run, as on Plays), so nothing is chosen
@@ -161,13 +163,13 @@ export default function Journey() {
         </div>}
         <div className="flex flex-wrap items-center justify-between gap-3 mt-4 pt-4 border-t border-[var(--line)]">
           <div><p className="text-sm text-[var(--ink-2)]" data-testid="journey-line">{j.line}</p><PartialMark cause={j.partial} /></div>
-          {j.action && <GoLink className="btn-primary" href={j.action.href} testid="journey-action">{j.action.label}<Icon name="arrow" className="w-4 h-4" /></GoLink>}
+          {j.action && (j.action.rerun_job ? <RetrySearch jobId={j.action.rerun_job} label={j.action.label} className="btn-primary" wrap="" testid="journey-action" /> : <GoLink className="btn-primary" href={j.action.href} testid="journey-action">{j.action.label}<Icon name="arrow" className="w-4 h-4" /></GoLink>)}
         </div>
       </section>
       : <section className="card p-5 sm:p-6" aria-labelledby="next-heading">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div><p className="text-xs text-[var(--ink-3)]">Next</p><p id="next-heading" className="text-xl font-bold tracking-tight mt-0.5" data-testid="journey-line">{j.line}</p><PartialMark cause={j.partial} /></div>
-          {j.action && <GoLink className="btn-primary btn-lg" href={j.action.href} testid="journey-action">{j.action.label}<Icon name="arrow" className="w-4 h-4" /></GoLink>}
+          {j.action && (j.action.rerun_job ? <RetrySearch jobId={j.action.rerun_job} label={j.action.label} className="btn-primary btn-lg" wrap="" testid="journey-action" /> : <GoLink className="btn-primary btn-lg" href={j.action.href} testid="journey-action">{j.action.label}<Icon name="arrow" className="w-4 h-4" /></GoLink>)}
         </div>
       </section>}
 

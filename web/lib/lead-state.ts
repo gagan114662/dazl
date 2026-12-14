@@ -7,14 +7,21 @@
 // "widen the window" fix unless a dated lead was only too old. Unknown reasons fail closed to research.
 import { heldReason, NO_OWN_BUYER, NO_PUBLISHED_EMAIL, type PreviewLead } from './journey.ts'
 import { reviewCanNameBuyer } from './people/buyer-reach.ts'
-import { discoverReady, discoverState, isDiscoverLead } from './discover/card.ts'
+import { discoverDateHold, discoverReady, discoverState, isDiscoverLead } from './discover/card.ts'
 
+// A discovery lead is placed by the card's own date rule (lib/discover/card.ts discoverDateHold, #2198: Ready needs a date), not by
+// the older timing flag, so the Leads page's Research list holds exactly the discovery leads the counts call research for their date.
 export function isUnconfirmedTimingResearch(lead: {
+  source_kind?: string | null
   timing?: string | null
   review_reason?: string | null
   quarantined_at?: unknown
   human_confirmed_at?: number | null
+  event_date?: string | null
+  timing_note?: string | null
+  reason_max_age_days?: number | null
 }): boolean {
+  if (lead.source_kind === 'discover') return !lead.review_reason && !lead.quarantined_at && discoverDateHold(lead) !== null
   return lead.timing === 'unconfirmed' && !lead.review_reason && !lead.quarantined_at && lead.human_confirmed_at == null
 }
 

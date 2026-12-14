@@ -108,6 +108,14 @@ export async function writeBusinessName(db: Db, userId: string, name: string): P
   await db.run(SET_NAME_SQL, [cleanName(name), userId])
 }
 
+// The seller's own list of kinds of organisation not to approach, as typed (lib/search/skip-kinds.ts). Null when none.
+export async function readSkipKinds(db: Db, userId: string): Promise<string | null> {
+  return (await db.get<{ skip_kinds: string | null }>('SELECT skip_kinds FROM users WHERE id = ?', [userId]))?.skip_kinds ?? null
+}
+export async function writeSkipKinds(db: Db, userId: string, text: string | null): Promise<void> {
+  await db.run('UPDATE users SET skip_kinds = ? WHERE id = ?', [text, userId])
+}
+
 export async function readSellerLine(db: Db, userId: string): Promise<string> {
   return sellerLine(await readSellerProfile(db, userId))
 }

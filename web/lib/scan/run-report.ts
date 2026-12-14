@@ -43,12 +43,14 @@ export interface ReportParts {
   // reason is preserved too - the record keeps BOTH, never only the code's priority winner. When finish()'s
   // authoritative terminal overrides (accounting_failed / accounting_uncertain / provider rejection) replace the
   // staged classification, code is the FINAL job error and the staged one is kept as superseded_stop_code.
+  // One stop is not a job error: a search that reached its own spending limit with companies already checked finishes done and
+  // keeps them (lib/scan/runner.ts runDiscoverLane). Its block is code 'budget_stopped' with the limit that ended it as the reason.
   stop?: { code: string; spend_refusal_reason: string | null; provider_refusal?: 'service' | 'own_key' | 'own_key_credit' | 'request' | null; superseded_refusal_reason?: string | null; superseded_stop_code?: string | null; room?: { left_usd: number; needed_usd: number } | null } | null
   // #1205 (review F2): a source that was not used, why, and what to change, in the same plain words as its progress row ("'Europe' is a region. ...").
   source_skips?: { source: string; status: string; reason: string }[]
   // The Claude discovery lane's own account of its run (#1579, production job 1569fa9c: 0 leads and nothing saved to say why):
   // how it stopped, the budget it ran with, what it returned and the one sentence it gives when it found fewer leads than asked.
-  discover?: { stop: string; note: string | null; budget: 'full' | 'small' | 'smallest'; searches: number; source_urls?: number; requests: number; passes: number; returned: number; shown: number; usd: number | null; parse_counts?: ParseDropCounts; cut_short?: string[]; conditions?: string[]; via?: 'lead_engine'; engine_refused?: number
+  discover?: { contact_research?: Array<{company:string;reason:string;pages_read:number;team_pages_read:number;linkedin_match:boolean}>; stop: string; note: string | null; budget: 'full' | 'small' | 'smallest'; searches: number; source_urls?: number; requests: number; passes: number; returned: number; shown: number; usd: number | null; parse_counts?: ParseDropCounts; cut_short?: string[]; conditions?: string[]; via?: 'lead_engine'; engine_refused?: number
     // GetFoolish/dazl-qa#16: the reason-age limit in force for the run, and how many leads lost their date as stale or kept it as uncertain.
     reason_dates?: { max_age_days: number; stale: number; date_uncertain: number } } | null
 }

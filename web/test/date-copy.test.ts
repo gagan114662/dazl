@@ -39,11 +39,15 @@ test('lead UI and CSV both expose date context alongside raw date fields', () =>
 })
 import { savedGradeWhy } from '../lib/scan/leads-view.ts'
 test('saved-grade copy never says "no saved grade" next to a saved fit/intent/action', () => {
-  assert.match(savedGradeWhy({ why: 'x', fit: 4 }), /historical/)
+  // plain words since 2026-12-12 ("historical", "saved grade", "rationale" were replaced on purpose); the rule is unchanged:
+  // a saved rating is never described as missing, and it is never presented as proof of a current need
+  const rated = savedGradeWhy({ why: 'x', fit: 4 })
+  assert.match(rated, /Earlier ratings are not proof of a current need\./); assert.doesNotMatch(rated, /historical/)
   const g = savedGradeWhy({ why: null, fit: 4, intent: 0, action: 2 })
-  assert.match(g, /saved grade exists \(fit 4, intent 0, action 2\) but no written rationale/i); assert.doesNotMatch(g, /no saved grade/)
-  assert.match(savedGradeWhy({ why: null, fit: null, intent: null, action: null }), /no saved grade/)
-  assert.match(savedGradeWhy({ why: null, fit: null, intent: 0, action: null }), /intent 0/)
+  assert.match(g, /Earlier ratings exist \(company match 4, reason to contact now 0, contact readiness 2\) but no written explanation was saved/); assert.doesNotMatch(g, /has not been rated|no saved grade/)
+  assert.match(savedGradeWhy({ why: null, fit: null, intent: null, action: null }), /^This lead has not been rated\./)
+  const intentOnly = savedGradeWhy({ why: null, fit: null, intent: 0, action: null })
+  assert.match(intentOnly, /reason to contact now 0/); assert.doesNotMatch(intentOnly, /has not been rated/)
 })
 
 test('lead CSV uses the same timing rationale as the card instead of the raw model rationale', () => {

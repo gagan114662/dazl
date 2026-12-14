@@ -12,7 +12,7 @@ import { claimKeyedJob, discoverLaneEnabled, runJob } from '../lib/scan/runner.t
 import { enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { leadHoldReason, timingOptsFor } from '../lib/outreach/lead-hold.ts'
 import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
-import { discoverApprove, discoverContact } from '../lib/discover/card.ts'
+import { discoverApprove, discoverContact, discoverEmailLabel } from '../lib/discover/card.ts'
 
 const lead = (o: Partial<DiscoveredLead>): DiscoveredLead => ({ company: 'Northwind Dental', domain: 'northwind-dental.example', signal: 'Opening a second clinic', signal_date: '2026-10-14', evidence_url: 'https://news.example/northwind', evidence_quote: 'Northwind Dental will open its second clinic', person: 'Dana Ruiz', title: 'Practice Owner', person_source_url: 'https://northwind-dental.example/team', linkedin_url: null, email: null, email_source_url: null, confidence: 'high', why: 'expanding', ...o })
 
@@ -72,6 +72,7 @@ test('a scan through the lane: confirmed leads are ready, an undated one too, an
   // #1238: Home calls a lead ready only when an action is available for it (Approve, or Message on LinkedIn: lib/discover/card.ts discoverState).
   // Both leads are still saved and listed on the Leads page (found in `leads` above); Home used to count both as ready with no action for either.
   assert.equal(why('Northwind Dental'), 'no contact found yet', 'confirmed and dated, with a named person but no address or profile of theirs: not ready yet')
+  // #2198 (owner decision): Ready needs a date, so the undated buyer is held for timing again (cb85356d had made it no_contact)
   assert.equal(why('Harbour Smiles'), 'the signal has no date, so its timing is unknown', 'no date: its Approve is off, so Home does not call it ready')
   assert.equal(why('Ghost Dental'), 'needs your review', 'a proof page the run never saw and dazl could not read is not shown as ready')
   const nw = leads.find(l => l.company === 'Northwind Dental')!
@@ -299,7 +300,9 @@ for (const [alreadyNamed, mailbox] of [[false, 'office'], [false, 'dana.ruiz'], 
   assert.deepEqual(contacts.filter(row => row.connector === 'discover' && row.kind === 'person').map(row => row.value), ['Dana Ruiz, ' + title])
   const adoptedEmail = contacts.find(row => row.connector === 'discover' && row.kind === 'email')
   assert.deepEqual(adoptedEmail && [adoptedEmail.label, adoptedEmail.source_url],
-    hasPersonalAddress ? ['published on a public page', origin + '/team'] : undefined)
+    // 3d617b0c: an address read beside the buyer on their own page is stored under the verified-on-source-page label
+    // (discoverEmailLabel), the only label READY accepts since 4fb339bc; the approval check below still has to pass with it
+    hasPersonalAddress ? [discoverEmailLabel(address, 'Dana Ruiz', title), origin + '/team'] : undefined)
   assert.equal(discoverApprove(contactLead, new Date(Date.now())).ok, hasPersonalAddress)
 })
 
@@ -323,7 +326,9 @@ test('#1726 exhausted judge budget saves the held lead and its reason', async ()
       discoverImpl: async () => ({
         leads: [candidate],
         seen: [{ url: candidate.evidence_url, title: candidate.company, page_age: null, text: candidate.evidence_quote! }],
-        usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.999 },
+        // the run's budget is 80% of its US$1.50 reserve, US$1.20, since 6e2beccc lifted the old US$1 ceiling: this leaves less
+        // than one judgement's reserve
+        usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 1.199 },
         stop: 'end_turn', model: 'claude-opus-5-5', note: null,
       }),
     }), 'done')

@@ -73,7 +73,7 @@ export default function OutreachClient() {
       const cj = cr?.ok ? await cr.json().catch(() => null) : null
       setPlayOffer(cj && 'offer' in cj ? cj.offer ?? null : null)
     }
-    try { const r = await fetch('/api/outreach'); if (r.ok) { const j = await r.json(); setMsgs(j.messages); setAutopilotOn(j.autopilot_available === true); setLoadFailed(false) } else setLoadFailed(true) } catch { setLoadFailed(true) } finally { setLoaded(true) }
+    try { const r = await fetch('/api/outreach'); if (r.ok) { const j = await r.json(); setMsgs(j.messages); const requested = new URLSearchParams(window.location.search).get('message_id'); const draft = typeof requested === 'string' && /^[a-f0-9]{24}$/.test(requested) ? (j.messages as Msg[]).find(m => m.id === requested && ['draft','approved'].includes(m.status)) : null; if (draft) setEdit(e => e[draft.id] ? e : { ...e, [draft.id]: { subject: draft.subject, body: draft.body } }); setAutopilotOn(j.autopilot_available === true); setLoadFailed(false) } else setLoadFailed(true) } catch { setLoadFailed(true) } finally { setLoaded(true) }
     try { const seq=await fetch('/api/outreach/sequences'); if(seq.ok) { const sj=await seq.json() as { sequences:{message_id:string}[]; gates?:{id:string;ok:boolean}[] }; setSequenceMessages(sj.sequences.map(s=>s.message_id)); setSequencesOff((sj.gates??[]).some(g=>g.id==='read_consent'&&!g.ok)) } } catch { /* sequence markers are optional; the email list above still stands */ }
     try { const sr=await fetch('/api/outreach/settings'); if (sr.ok) { const sj=await sr.json() as { gmail?: { status?: string } | null }; setGmailDown(gmailReconnectNotice(sj.gmail?.status)) } } catch { /* the banner is optional; SendReadiness still reports readiness */ }
   }

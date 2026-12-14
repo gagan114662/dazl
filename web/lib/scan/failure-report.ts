@@ -126,6 +126,8 @@ export const scanFailureReports = (): number => sent
 export function reportScanFailure(job: { id: string; attempts: number }, error: string, cause: unknown): boolean {
   try {
     if (EXPECTED_SCAN_ENDINGS.has(error)) return false
+    // A search that stopped at its own spending limit is the limit working, not a fault: the person is told on the page, nobody is paged.
+    if (error === 'spend_refused' && (cause as { reason?: unknown } | null)?.reason === 'scan_spend_cap') return false
     const key = `${job.id}:${job.attempts}`
     if (reported.has(key)) return false
     reported.add(key)

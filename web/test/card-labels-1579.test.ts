@@ -53,10 +53,16 @@ test('#1579 the row and Details say the same thing about a person the new engine
 
 test('#1579 the next step in Details follows the same rule as the "Message on LinkedIn" button', () => {
   // no date on the signal: no button, and the next step is the reason it is held, not "Message ... on LinkedIn"
+  // (#2198, owner decision: Ready needs a date, so dea8308e's undated-ready expectation is reversed)
   const undated = lead()
   assert.equal(leadCardSummary(undated as never).linkedin, null)
   assert.equal(opportunityCard(undated as never).next, 'The signal has no date, so its timing is unknown. Open the proof to check it.')
   assert.equal(opportunityCard(undated as never).next, discoverProofHold(undated))
+  // no specific reason to contact them (4fb339bc): held, no button, and the next step is that reason
+  const noReason = lead({ event_date: recent, why: '', signal: '' })
+  assert.equal(leadCardSummary(noReason as never).linkedin, null)
+  assert.equal(opportunityCard(noReason as never).next, 'A specific reason to contact this buyer is still needed.')
+  assert.equal(opportunityCard(noReason as never).next, discoverProofHold(noReason))
   // a required check that has not passed, and a lead graded not a fit: the same
   for (const o of [{ event_date: recent, gate_held: true }, { event_date: recent, fit: 0, intent: null }]) {
     const l = lead(o)
@@ -73,7 +79,7 @@ test('#1579 the next step in Details follows the same rule as the "Message on Li
   assert.equal(leadCardSummary(companyPage as never).linkedin, null)
   assert.equal(opportunityCard(companyPage as never).next, 'Find a way to reach Dana Ruiz.')
   // every case: "Message ... on LinkedIn" is the next step exactly when the button is shown
-  for (const l of [undated, dated, companyPage, lead({ event_date: recent, enrichments: [person] }), lead({ event_date: recent, review_reason: 'unconfirmed' }), lead({ event_date: recent, quarantined_at: 1 })])
+  for (const l of [undated, noReason, dated, companyPage, lead({ event_date: recent, enrichments: [person] }), lead({ event_date: recent, review_reason: 'unconfirmed' }), lead({ event_date: recent, quarantined_at: 1 })])
     assert.equal(/on LinkedIn/.test(opportunityCard(l as never).next), leadCardSummary(l as never).linkedin !== null)
   // unchanged: a lead that can be approved by email still says to draft a message
   assert.match(opportunityCard(lead({ event_date: recent, enrichments: [person, linkedin, email] }) as never).next, /^Draft a first message to Dana Ruiz/)

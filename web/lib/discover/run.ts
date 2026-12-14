@@ -19,7 +19,10 @@ import { PROVIDER_RETRY_TOTAL_WAIT_MS } from '../llm/provider-retry.ts'
 
 export interface DiscoveryBudget { maxUsd: number; maxSearches?: number; maxFetches?: number; enrichLeads?: number; wantShown?: number }
 // pages: every URL the run's searches and page reads returned (the scan lane looks for LinkedIn posts among them).
-export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: number; searches: number; requests: number; passes: number; enriched: number; emailDropped: number; stop: string; model: string; note: string | null; accountingUncertain?: boolean; discoveryUncertain?: boolean; parse_counts?: ParseDropCounts; cut_short?: CutShort[]; conditions?: string[] }
+export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: number; searches: number; requests: number; passes: number; enriched: number; emailDropped: number; stop: string; model: string; note: string | null; accountingUncertain?: boolean; discoveryUncertain?: boolean; parse_counts?: ParseDropCounts; cut_short?: CutShort[]; conditions?: string[]
+  // The search ended at its own spending limit (lib/search/hermes-search.ts): the refusal that ended it ('scan_spend_cap', its budget;
+  // 'over_cap', its cap in the ledger), how many companies it had checked by then and how many it had found and did not reach.
+  budget_stop?: { reason: string; checked: number; unchecked: number } }
 // Each way a run ended before it had done what it set out to do, so a finished scan can say its result is partial and why
 // (lib/scan/progress.ts puts the words to these). A run that found what was asked for and ended on its own records none.
 //   second_pass_no_room / second_pass_refused: fewer leads shown than asked for, and the money left did not allow another search.
@@ -30,7 +33,10 @@ export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: numb
 //   people_pass_partial_room: the money left paid for looking up only some of the leads the pass was going to take.
 //   engine_*: a run answered by the lead engine (lib/lead-engine/run.ts). engine_incomplete / engine_stopped: the engine's search
 //     ended that way on its own account. engine_deadline / engine_spend_limit: this app stopped it, out of time or at what it may spend.
-export const CUT_SHORT = ['second_pass_no_room', 'second_pass_refused', 'second_pass_max_tokens', 'second_pass_pause_turn', 'second_pass_refusal', 'second_pass_unknown', 'search_cap_short', 'people_pass_no_room', 'people_pass_partial_room', 'people_pass_refused', 'engine_incomplete', 'engine_stopped', 'engine_deadline', 'engine_spend_limit'] as const
+//   companies_unchecked: some companies' research broke and they were skipped (lib/search/hermes-search.ts).
+//   spend_limit: the search reached its own spending limit and ended with the companies it had checked by then (same file).
+//   account_spend_limit: the same end, reached at the account's day or month spending limit instead of the search's own.
+export const CUT_SHORT = ['second_pass_no_room', 'second_pass_refused', 'second_pass_max_tokens', 'second_pass_pause_turn', 'second_pass_refusal', 'second_pass_unknown', 'search_cap_short', 'people_pass_no_room', 'people_pass_partial_room', 'people_pass_refused', 'engine_incomplete', 'engine_stopped', 'engine_deadline', 'engine_spend_limit', 'companies_unchecked', 'spend_limit', 'account_spend_limit'] as const
 export type CutShort = typeof CUT_SHORT[number]
 export interface DiscoveryDeps {
   apiKey: string

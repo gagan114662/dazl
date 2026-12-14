@@ -15,7 +15,7 @@ import { ipHash, trialStatus, TRIAL_SCANS_PER_IP_PER_DAY } from '../../lib/scan/
 import { PLAN_LIMITS } from '../../lib/plans.ts'
 import { POST } from '../../app/api/scan/route.ts'
 
-Object.assign(process.env, { DAZL_TRIAL_ANTHROPIC_KEY: 'sk-ant-trial-fixture', DAZL_TRIAL_SCAN_RESERVE_USD: '0.30', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '1',
+Object.assign(process.env, { DAZL_TRIAL_ANTHROPIC_KEY: '«redacted:sk-…»', DAZL_TRIAL_SCAN_RESERVE_USD: '0.30', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '1',
   DAZL_TRIAL_GLOBAL_DAILY_USD: '10', TINYFISH_API_KEY: 'tf-fixture', DAZL_TRIAL_TINYFISH_SEARCH_USD: '0.01', DAZL_TRIAL_TINYFISH_FETCH_USD: '0.01' })
 globalThis.fetch = (async (u: unknown) => { throw new Error(`network fenced: ${String(u)}`) }) as typeof fetch
 const Q = 'Independent dental practices hiring a receptionist in New York'
@@ -38,7 +38,10 @@ const end = async (db: Database.Database, job: string, status: 'failed' | 'done'
 }
 const start = async (ip: string) => { const r = await post(ip); const b = await r.json() as { job_id?: string; error?: string; reason?: string }; return { status: r.status, ...b } }
 
-test('three paid trial failures use the three attempts: the fourth request is refused, by the count and by admission', async () => {
+// Owner rule 2026-12-12 (edd8ed62): a search that FAILED is never charged, so a settled paid failure gives its attempt back. Three
+// such failures in a row are still not an unlimited loop: the fourth is refused for the day by the in-a-row limit (dazl-qa#48),
+// with nothing used. Three FINISHED searches use the three attempts and the fourth is refused by the account's own count.
+test('three paid trial failures use no attempts but the fourth in a row is refused for the day; three finished scans use the three attempts', async () => {
   const { db, id } = account('pat@gmail.com')
   for (let i = 0; i < 3; i++) {
     const r = await start(`10.0.0.${i + 1}`)
@@ -47,21 +50,33 @@ test('three paid trial failures use the three attempts: the fourth request is re
     // each fails after a paid step (a provider error after its first model call): $0.02 reserved
     await end(db, r.job_id!, 'failed', 'provider_error', 0.02)
   }
-  // only $0.06 of the $1 account total is spent: it is the attempts, not the money, that run out
+  assert.equal(trialStatus(db, id, '10.0.0.9').remaining, 3, 'failed searches are not used ones')
   const fourth = await start('10.0.0.9')
-  assert.equal(fourth.status, 402, JSON.stringify(fourth))
-  assert.equal(fourth.error, 'trial_exhausted')
-  assert.equal(fourth.reason, 'account_cap', 'the account\'s own count, which nothing resets')
-  assert.equal(trialStatus(db, id, '10.0.0.9').remaining, 0)
-  // admission refuses on its own too (the count it keeps under its lock), however the first check is reached
-  assert.deepEqual(await admitTrialScan(sqliteDb(db), { id, email: 'pat@gmail.com' }), { ok: false, reason: 'attempts_cap' })
+  assert.deepEqual([fourth.status, fourth.error, fourth.reason], [402, 'trial_unavailable', 'released_attempts_cap'], JSON.stringify(fourth))
+  assert.deepEqual(await admitTrialScan(sqliteDb(db), { id, email: 'pat@gmail.com' }), { ok: false, reason: 'released_attempts_cap' })
   assert.equal((db.prepare("SELECT count(*) AS n FROM scan_jobs WHERE user_id = ?").get(id) as { n: number }).n, 3, 'no fourth scan queued')
+
+  const done = account('pat2@gmail.com')
+  for (let i = 0; i < 3; i++) {
+    const r = await start(`10.0.2.${i + 1}`)
+    assert.equal(r.status, 202, JSON.stringify(r))
+    await end(done.db, r.job_id!, 'done', null, 0.02)
+  }
+  // only $0.06 of the $1 account total is spent: it is the attempts, not the money, that run out
+  const last = await start('10.0.2.9')
+  assert.equal(last.status, 402, JSON.stringify(last))
+  assert.equal(last.error, 'trial_exhausted')
+  assert.equal(last.reason, 'account_cap', 'the account\'s own count, which nothing resets')
+  assert.equal(trialStatus(done.db, done.id, '10.0.2.9').remaining, 0)
+  // admission refuses on its own too (the count it keeps under its lock), however the first check is reached
+  assert.deepEqual(await admitTrialScan(sqliteDb(done.db), { id: done.id, email: 'pat2@gmail.com' }), { ok: false, reason: 'attempts_cap' })
+  assert.equal((done.db.prepare("SELECT count(*) AS n FROM scan_jobs WHERE user_id = ?").get(done.id) as { n: number }).n, 3, 'no fourth scan queued')
 })
 
 test('a cancelled trial scan that reserved nothing still uses its attempt; a scan that failed before any cost gives it back', async () => {
   const { db, id } = account('sam@gmail.com')
   const a = await start('10.0.1.1'); await end(db, a.job_id!, 'failed', 'cancelled', 0)          // cancelled: kept
-  const b = await start('10.0.1.2'); await end(db, b.job_id!, 'failed', 'provider_error', 0.01) // paid failure: kept
+  const b = await start('10.0.1.2'); await end(db, b.job_id!, 'done', null, 0.01)                 // finished: kept
   const c = await start('10.0.1.3'); await end(db, c.job_id!, 'failed', 'trial_unavailable', 0) // failed before any cost: released
   assert.equal(trialStatus(db, id, '10.0.1.4').remaining, 1)
   const d = await start('10.0.1.4')
@@ -89,11 +104,14 @@ test('three settled interruptions: the fourth POST /api/scan starts (202), the c
   const fourth = await start('10.0.3.9')
   assert.equal(fourth.status, 202, `the route must not refuse what the screen offered: ${JSON.stringify(fourth)}`)
 })
-test('a paid failure after the same three still uses the attempts (control for the interruption rule)', async () => {
+// Owner rule 2026-12-12 (edd8ed62): paid failures are given back like interruptions, but unlike interruptions they count toward
+// the in-a-row limit, so the fourth is refused for the day with nothing used.
+test('a paid failure after the same three gives the attempts back but the fourth in a row is refused (control for the interruption rule)', async () => {
   const { db, id } = account('rowan@gmail.com')
   for (let i = 0; i < 3; i++) { const r = await start(`10.0.4.${i + 1}`); await end(db, r.job_id!, 'failed', 'provider_error', 0.03) }
-  assert.equal(trialStatus(db, id, '10.0.4.9').remaining, 0)
-  assert.equal((await start('10.0.4.9')).status, 402)
+  assert.equal(trialStatus(db, id, '10.0.4.9').remaining, 3)
+  const fourth = await start('10.0.4.9')
+  assert.deepEqual([fourth.status, fourth.reason], [402, 'released_attempts_cap'], JSON.stringify(fourth))
 })
 
 // #409 port (the hold on stale #444): the scan trial's principal is the workspace founder's own account, read on the
@@ -145,9 +163,9 @@ test('#1579 a listed account starts a scan past its attempts, its network\'s dai
     try { return await start(ip) } finally { delete process.env.DAZL_TRIAL_QA_EXEMPT }
   }
   const reserved = (db: Database.Database, job: string) => (db.prepare('SELECT count(*) AS n FROM trial_reservations WHERE job_id = ?').get(job) as { n: number }).n
-  // the three attempts used
+  // the three attempts used (finished searches: a failed one is never charged, edd8ed62)
   const a = account('quest@tester.example')
-  for (let i = 0; i < 3; i++) { const r = await start(`10.5.0.${i + 1}`); assert.equal(r.status, 202, JSON.stringify(r)); await end(a.db, r.job_id!, 'failed', 'provider_error', 0.02) }
+  for (let i = 0; i < 3; i++) { const r = await start(`10.5.0.${i + 1}`); assert.equal(r.status, 202, JSON.stringify(r)); await end(a.db, r.job_id!, 'done', null, 0.02) }
   assert.deepEqual([(await start('10.5.0.9')).error, (await listed('quest+two@tester.example', '10.5.0.9')).error], ['trial_exhausted', 'trial_exhausted'])
   const fourth = await listed(' Quest@Tester.example ,*@tester.example', '10.5.0.9')
   assert.equal(fourth.status, 202, JSON.stringify(fourth))
@@ -221,4 +239,25 @@ test('#1579 ordinary scans still throttle the shared network when exemption is u
       assert.equal((db.prepare('SELECT count(*) AS n FROM trial_scans WHERE ip_hash = ?').get(ipHash(ip)) as { n: number }).n, TRIAL_SCANS_PER_IP_PER_DAY)
     } finally { delete process.env.DAZL_TRIAL_QA_EXEMPT }
   }
+})
+test('listed QA principal can run the requested twelve-search pass; ordinary workspace hourly limit is unchanged',async()=>{
+ const {db,id}=account('qa-hourly@fixture.example');const old=process.env.DAZL_TRIAL_QA_EXEMPT,oldHourly=process.env.DAZL_SCAN_HOURLY_QA_EXEMPT;process.env.DAZL_TRIAL_QA_EXEMPT='qa-hourly@fixture.example';process.env.DAZL_SCAN_HOURLY_QA_EXEMPT='qa-hourly@fixture.example'
+ try{
+  for(let i=0;i<12;i++){const r=await start('192.0.2.90');assert.equal(r.status,202,JSON.stringify({iteration:i,...r}));await end(db,r.job_id!,'done',null,0.01)}
+  assert.equal((db.prepare('SELECT count(*) AS n FROM scan_jobs WHERE user_id = ?').get(id) as {n:number}).n,12)
+  const ordinary='hourly-ordinary'.padEnd(32,'0');db.prepare("INSERT INTO users (id,email,name,business_name,password_hash,salt) VALUES (?, 'ordinary-hourly@gmail.com', 'n','Acme','x','y')").run(ordinary)
+  db.prepare("INSERT INTO oauth_identities(provider,subject,user_id) VALUES('google',?,?)").run('sub-'+ordinary,ordinary)
+  db.prepare("INSERT INTO organizations(id,name,kind,created_by,created_at) VALUES(?,'Acme','personal',?,1)").run(ordinary,ordinary)
+  setUser({id:ordinary,business_name:'Acme',email:'ordinary-hourly@gmail.com'} as never)
+  assert.equal((await start('192.0.2.90')).status,202,'QA traffic must not consume the ordinary workspace allowance')
+  for(let i=0;i<9;i++)assert.equal((await start('192.0.2.90')).status,409)
+  const refused=await start('192.0.2.90');assert.equal(refused.status,429);assert.equal(refused.error,'Too many scans. Try again later.')
+ }finally{if(old===undefined)delete process.env.DAZL_TRIAL_QA_EXEMPT;else process.env.DAZL_TRIAL_QA_EXEMPT=old;if(oldHourly===undefined)delete process.env.DAZL_SCAN_HOURLY_QA_EXEMPT;else process.env.DAZL_SCAN_HOURLY_QA_EXEMPT=oldHourly}
+})
+
+test('trial QA listing alone does not lift the hourly limit when the dedicated hourly list names someone else',async()=>{
+ const {db}=account('qa-hourly-scope@fixture.example');const old=process.env.DAZL_TRIAL_QA_EXEMPT,oldHourly=process.env.DAZL_SCAN_HOURLY_QA_EXEMPT
+ process.env.DAZL_TRIAL_QA_EXEMPT='qa-hourly-scope@fixture.example';process.env.DAZL_SCAN_HOURLY_QA_EXEMPT='another@fixture.example'
+ try{for(let i=0;i<10;i++){const r=await start('192.0.2.91');assert.equal(r.status,202);await end(db,r.job_id!,'done',null,0.01)}assert.equal((await start('192.0.2.91')).status,429)}
+ finally{if(old===undefined)delete process.env.DAZL_TRIAL_QA_EXEMPT;else process.env.DAZL_TRIAL_QA_EXEMPT=old;if(oldHourly===undefined)delete process.env.DAZL_SCAN_HOURLY_QA_EXEMPT;else process.env.DAZL_SCAN_HOURLY_QA_EXEMPT=oldHourly}
 })

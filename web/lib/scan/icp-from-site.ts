@@ -4,6 +4,7 @@ import type Database from 'better-sqlite3'
 import { inAccount, ownerGuarded, spendAccountingFailed, spendRefused } from '../llm/owner-guard.ts'
 import { readKey } from '../llm/key-store.ts'
 import { providers, ProviderError, type Provider } from '../llm/provider.ts'
+import { subscriptionLink, subscriptionProvider } from '../llm/subscription-provider.ts'
 import { fetchPublicHtml, type Lookup, type PublicFetchError } from '../net/public-fetch.ts'
 import { normalizeIcp, type Icp, type IcpResearch } from './icp.ts'
 import { buildResearch, fromStored, jsonOnly, researchLinks, toStored, type FetchedPage } from './seller-research.ts'
@@ -192,10 +193,13 @@ async function readWebsite(db: Database.Database, tenantId: string, rawUrl: stri
   let site = ''
   try { site = new URL(page.finalUrl).hostname.toLowerCase().replace(/^www\./, '') } catch { return { error: 'invalid' } }
 
-  const vendor = pickVendor(db, tenantId)
-  const read = vendor ? readKey(db, tenantId, vendor, deps.master) : null
+  // The operator's subscription link, when configured, makes the model step (lib/llm/subscription-provider.ts): the full read for
+  // an account with or without a saved key. No API key is read or sent and the trial wallet is not used. Test doubles are left alone.
+  const viaLink = !deps.providers && subscriptionLink() !== null
+  const vendor = viaLink ? 'anthropic' as const : pickVendor(db, tenantId)
+  const read = viaLink ? { unreadable: false, key: '' } : vendor ? readKey(db, tenantId, vendor, deps.master) : null
   if (read?.unreadable) return { error: 'key_unreadable' }
-  if (!vendor || !read?.key) {
+  if (!viaLink && (!vendor || !read?.key)) {
     // No key of their own: the free read - only what the page itself states, each fact with its source URL. An account
     // the trial admits may instead have one model call funded on dazl's trial key: admitted only now that a readable
     // page exists, bounded below its reserve, its cost reserved and settled in the trial scans' wallet. A refusal -
@@ -253,7 +257,9 @@ async function readWebsite(db: Database.Database, tenantId: string, rawUrl: stri
       return { ...free, trial: 'read_failed' }
     }
   }
-  const raw = (deps.providers ?? providers)[vendor]
+  if (!vendor || !read) return { error: 'no_api_key' }
+  if (viaLink) setModelKeyOwner('platform') // the operator's subscription, not the workspace's key
+  const raw = viaLink ? subscriptionProvider : (deps.providers ?? providers)[vendor]
   // The owner's spend pool (lib/llm/owner-guard.ts) on the profile read too.
   const provider = raw && ownerGuarded(db, tenantId, raw)
   if (!provider?.complete && !provider?.completeDetailed) return { error: 'key_rejected' }
@@ -276,8 +282,8 @@ async function readWebsite(db: Database.Database, tenantId: string, rawUrl: stri
     // One call, no retry (a retried paid call could be billed twice). completeDetailed keeps why the model stopped; it is the same call and spend path as complete().
     const prompt = fitPromptBytes(site, pages)
     const det: { text: string; usage?: { output_tokens?: number }; stop?: string } = provider.completeDetailed
-      ? await provider.completeDetailed(read.key, prompt, deps.fetchImpl, PROFILE_MAX_OUTPUT_TOKENS)
-      : { text: await provider.complete!(read.key, prompt, deps.fetchImpl, PROFILE_MAX_OUTPUT_TOKENS) }
+      ? await provider.completeDetailed(read.key ?? '', prompt, deps.fetchImpl, PROFILE_MAX_OUTPUT_TOKENS)
+      : { text: await provider.complete!(read.key ?? '', prompt, deps.fetchImpl, PROFILE_MAX_OUTPUT_TOKENS) }
     const answer = readProfileAnswer(det.text, det.stop, det.usage?.output_tokens, !deps.prior && !(deps.decisions && deps.decisions.decisions.length))
     if (!answer.ok) {
       // The call completed (and was billed): say what the answer was, and record the reason for the operator (never the answer text).

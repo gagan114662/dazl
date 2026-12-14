@@ -59,7 +59,7 @@ test('#1726: a completed zero-lead scan displays the helper reason, next step an
   assert.ok(html.includes('<a href="/app/leads"'))
   assert.ok(html.includes(action.label))
   assert.doesNotMatch(renderHelp(scan, false).html, /<a\b/)
-  assert.match(source.text, /renderZeroResultReason\(zeroResultScan\)/)
+  assert.match(source.text, /renderZeroResultReason\(zeroResultScan, jobId\)/)
 })
 
 test('#1726: missing telemetry cannot look like an exhausted allowance', () => {

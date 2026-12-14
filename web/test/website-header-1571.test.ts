@@ -64,7 +64,11 @@ test('#1571 the website line does not move Approve: every hold is the one it was
   assert.match(why({ company_domain: null }), /only on another site/, 'no stored website: the address cannot be on the company\'s own site')
   assert.match(why({ company_domain: 'not a domain' }), /only on another site/)
   // (the branch this test was written on also had holds for a refused recipient and a signal more than a year old; main has neither rule, so they are not asserted here)
+  // #2198 (owner decision): Ready needs a date, so a signal with no date holds Approve whatever the website
   assert.match(why({ event_date: null }), /no date/)
+  // what does hold it whatever the website: no specific reason to contact, or not graded a fit
+  assert.match(why({ why: '', signal: '' }), /specific reason to contact/)
+  assert.match(why({ fit: 0 }), /not a fit/)
   assert.match(why({ enrichments: [person] }), /No email address is published/)
   // owner decision 2026-11-23: an address at another domain found off the company's site is still refused; the person's own address at
   // the company's own domain now counts wherever it was found (test/discover-approve.test.ts)

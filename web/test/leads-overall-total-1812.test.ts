@@ -14,11 +14,11 @@ test('#1812: Home and Leads read the same workspace-ready endpoint', () => {
   assert.ok(leads.includes(`fetch('${path}'`))
   assert.match(homeReady, /await homeReady\(user\.tenantId\)/)
   assert.match(leads, /data-testid="leads-overall-total"/)
-  assert.match(leads, /ready\.window_days/)
   assert.match(leads, /ready\.ready/)
-  assert.match(leads, /ready\.judged/)
-  assert.match(leads, /ready\.scans\.length/)
   assert.match(leads, /ready\.capped/)
+  // one number: leads ready to contact, never rows, companies checked or search counts beside it
+  assert.match(leads, /ready to contact/)
+  assert.doesNotMatch(leads, /ready\.judged|ready\.window_days/)
 })
 
 test('#1812: a full history list offers the older searches control', () => {
@@ -43,6 +43,7 @@ test('#1812: the sidebar latest-search redirect keeps the workspace total visibl
   const effect = leads.match(/const \[ready, setReady\][\s\S]*?const \[pastJobs, setPastJobs\]/)?.[0]
   assert.ok(effect, 'workspace count read')
   assert.ok(!effect.includes('if (jobId) return'), 'a search deep link also loads the workspace counts')
-  assert.ok(/\{ready && \(\s*<p[^>]*data-testid="leads-overall-total"/.test(leads),
-    'the workspace total is visible while viewing an individual search')
+  // One clear count: the workspace total leads the list of searches; a single search shows its own ready-to-contact count instead.
+  assert.ok(/\{ready && !jobId && \(\s*<p[^>]*data-testid="leads-overall-total"/.test(leads), 'the workspace total leads the searches list')
+  assert.match(leads, /data-testid="lead-total"/)
 })

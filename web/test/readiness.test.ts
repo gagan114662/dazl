@@ -65,7 +65,7 @@ test('plays: own searches newest first with their outcome; imports and fixtures 
   const p = recentPlays([j('1', 1), j('2', 3, { status: 'failed' }), j('3', 2, { lead_count: 1, verified: 1 }), j('4', 4, { csv_domain: 'acme.com' }), j('5', 5, { test_only: true }), j('6', 6, { status: 'running', query: null })])
   // No campaigns argument here: without a matching campaign row the job's own recorded counts are not shown (#683
   // round 2 - they can be stale), only that the campaign has current counts.
-  assert.deepEqual(p, [{ id: '2', query: 'q2', outcome: 'failed' }, { id: '3', query: 'q3', outcome: 'counts unavailable' }, { id: '1', query: 'q1', outcome: 'counts unavailable' }])
+  assert.deepEqual(p, [{ id: '2', query: 'q2', outcome: 'hit a problem' }, { id: '3', query: 'q3', outcome: 'counts unavailable' }, { id: '1', query: 'q1', outcome: 'counts unavailable' }])
 })
 
 // #683: a lead's review can be resolved or held after the scan finished, so a matching campaign row (already loaded
@@ -110,12 +110,12 @@ test('plays never present research-only leads as yield; old records and cancelle
   assert.equal(j({ verified: null, needs_review: null, lead_count: 0 }), 'counts unavailable')
   assert.equal(j({ status: 'failed', error: 'cancelled' }), 'cancelled')
   assert.equal(j({ status: 'failed', error: 'no_candidates' }), 'no candidates extracted', 'not a failure, and not proof of no matches')
-  assert.equal(j({ status: 'failed', error: 'key_rejected', funded_by: 'user' }), 'failed: AI provider refused a request', "'user' is the column default, not proof")
-  assert.equal(j({ status: 'failed', error: 'key_rejected', funded_by: 'trial' }), 'failed: free-search service trouble')
-  assert.equal(j({ status: 'failed', error: 'key_rejected' }), 'failed: AI provider refused a request', 'unknown funding: neutral, never a service outage')
+  assert.equal(j({ status: 'failed', error: 'key_rejected', funded_by: 'user' }), 'hit a problem', 'the customer reads one plain problem, never a provider cause')
+  assert.equal(j({ status: 'failed', error: 'key_rejected', funded_by: 'trial' }), 'hit a problem')
+  assert.equal(j({ status: 'failed', error: 'key_rejected' }), 'hit a problem', 'unknown funding: neutral, never a service outage')
   assert.equal(j({ status: 'enriching' }), 'finishing')
-  assert.equal(j({ status: 'failed', error: 'budget_stopped' }), 'stopped', 'a budget stop is not an empty search')
-  assert.equal(j({ status: 'failed', error: 'provider exploded' }), 'failed')
+  assert.equal(j({ status: 'failed', error: 'budget_stopped' }), 'hit a problem', 'a budget stop is not an empty search')
+  assert.equal(j({ status: 'failed', error: 'provider exploded' }), 'hit a problem')
 })
 
 // Instinct #246: a finished setup hid the checklist, and with it why sending had stopped.

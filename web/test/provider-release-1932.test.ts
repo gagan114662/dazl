@@ -31,7 +31,7 @@ bothEngines('#1932: a provider-refused scan releases its charge and its trial se
   await withTrialEnv(async () => {
     const job = await seedProviderRejected(db, 'A')
     const before = ledger(await ledgerRows(db, 'A'), 'A', today())
-    assert.deepEqual([before.account, before.attempts], [0.0255, 1], 'prod shape: the refusal reserve counts until the release runs')
+    assert.deepEqual([before.account, before.attempts, before.today], [0, 0, 0.0255], 'prod shape: the account is not charged (owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts)); the day-wide ceiling counts the reserve until the release runs')
     await settleReapedTrial(db)
     const after = ledger(await ledgerRows(db, 'A'), 'A', today())
     assert.deepEqual([after.account, after.today, after.attempts], [0, 0, 0], 'the charge and the trial search are both released')
@@ -67,7 +67,7 @@ bothEngines('#48 review: a refusal that left a kept row stays counted when the s
     await settleReapedTrial(db)
     const o = (await readScanStatus(db, 'A', job))?.outcome as { label: string; detail?: string }
     const l = ledger(await ledgerRows(db, 'A'), 'A', today())
-    assert.deepEqual([l.account, l.attempts], [0.0255, 1], 'the reserve and the search stay counted')
+    assert.deepEqual([l.account, l.attempts, l.today], [0, 0, 0.0255], 'the kept reserve stays counted on the day-wide ceiling, never on the account: owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts)')
     const j = await db.get<{ r: number; c: number }>('SELECT spend_reserved_usd AS r, spend_cap_reserved_usd AS c FROM scan_jobs WHERE id = ?', [job])
     assert.deepEqual([j?.r, j?.c], [0.0255, 0.0255])
     assert.doesNotMatch(o.detail ?? '', /Nothing was used/)
@@ -106,7 +106,7 @@ bothEngines('#1932 (negative): a provider-rejected job with recorded spend keeps
     const j = await db.get<{ r: number; c: number }>('SELECT spend_reserved_usd AS r, spend_cap_reserved_usd AS c FROM scan_jobs WHERE id = ?', [job])
     assert.deepEqual([j?.r, j?.c], [0.0355, 0.0355], 'recorded spend recorded: the columns are kept')
     const l = ledger(await ledgerRows(db, 'A'), 'A', today())
-    assert.equal(l.attempts, 1, 'the attempt stays used')
+    assert.equal(l.attempts, 0, 'the attempt is given back: owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts)')
     const o = (await readScanStatus(db, 'A', job))?.outcome as { detail?: string }
     assert.match(o.detail ?? '', /counted against your limits/, 'the counted wording stays when spend was recorded')
   })
@@ -128,7 +128,7 @@ bothEngines('#1932 (negative): a kept call from an earlier request, then the ref
     const j = await db.get<{ r: number; c: number }>('SELECT spend_reserved_usd AS r, spend_cap_reserved_usd AS c FROM scan_jobs WHERE id = ?', [job])
     assert.deepEqual([j?.r, j?.c], [0.1102, 0.1102], 'a kept row that is not the refused call itself blocks the release: its reserve may be billed')
     const l = ledger(await ledgerRows(db, 'A'), 'A', today())
-    assert.deepEqual([l.account, l.attempts], [0.1102, 1], 'the charge and the attempt stay')
+    assert.deepEqual([l.account, l.attempts, l.today], [0, 0, 0.1102], 'the possibly billed reserve stays on the day-wide ceiling, never on the account: owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts)')
     const o = (await readScanStatus(db, 'A', job))?.outcome as { detail?: string }
     assert.match(o.detail ?? '', /counted against your limits/, 'the counted wording stays')
     assert.doesNotMatch(o.detail ?? '', /didn't use a free search/, 'no free-search promise while a kept call may have billed')

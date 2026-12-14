@@ -1,4 +1,6 @@
 'use client'
+import { plainRun, SEARCH_PROBLEM_NEXT } from '@/lib/plain-problem'
+import RetrySearch from '../leads/retry-search'
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import type { Campaign } from '@/lib/outreach/campaigns'
@@ -14,7 +16,7 @@ import GoLink from '../ui/go-link'
 export default function CampaignsClient() {
   const [list, setList] = useState<(Campaign & { run?: RunStatus | null })[] | null>(null)
   const [failed, setFailed] = useState(false)
-  useEffect(() => { void fetch('/api/campaigns').then(r => r.ok ? r.json() : null).then(j => { if (j?.campaigns) setList(j.campaigns); else setFailed(true) }).catch(() => setFailed(true)) }, [])
+  useEffect(() => { void fetch('/api/campaigns').then(r => r.ok ? r.json() : null).then(j => { if (j?.campaigns) setList((j.campaigns as (Campaign & { run?: RunStatus | null })[]).map(c => c.run?.group === 'technical' ? { ...c, run: plainRun(c.run), next: { ...c.next, label: SEARCH_PROBLEM_NEXT.text, rerun: true as const } } : c)); else setFailed(true) }).catch(() => setFailed(true)) }, [])
   const stage = (label: string, value: string, more?: string) => (
     <div className="min-w-0" data-testid={`stage-${label.toLowerCase()}`}><div className="text-[10px] uppercase tracking-wide text-[#666]">{label}</div><div className="text-sm">{value}</div>{more && <div className="text-xs text-[#555]">{more}</div>}</div>
   )
@@ -38,7 +40,8 @@ export default function CampaignsClient() {
                 {/* dazl-qa#14: a run that was cut short says so on its card, with the cause */}
                 <PartialMark cause={c.run?.partial} />
               </div>
-              {c.next.href
+              {c.next.rerun ? <RetrySearch jobId={c.id} label={c.next.label} className="btn-primary text-xs px-3 py-1.5 shrink-0 self-start whitespace-normal text-left" wrap="shrink-0 self-start" testid="next-action" />
+                : c.next.href
                 ? <GoLink href={c.next.href} className="btn-primary text-xs px-3 py-1.5 shrink-0 self-start whitespace-normal text-left" testid="next-action">{c.next.label}</GoLink>
                 : <span className="text-xs text-[#555] shrink-0" data-testid="next-action">{c.next.label}</span>}
             </div>

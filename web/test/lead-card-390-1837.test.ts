@@ -9,7 +9,8 @@ import { readFileSync } from 'node:fs'
 // text must wrap. Class-level pin; the rendered check at 390px is the issue's live check.
 const tsx = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
 const actions = /<div className="([^"]*)" data-testid="card-actions">/.exec(tsx)?.[1].split(/\s+/) ?? []
-const why = /<p className="([^"]*)">\{c\.why\}<\/p>/.exec(tsx)?.[1].split(/\s+/) ?? []
+// the summary is the reason in plain words (plainResearchText), with a fallback sentence when there is none
+const why = /<p className="([^"]*)">\{plainResearchText\(c\.why\) \?\? '[^']*'\}<\/p>/.exec(tsx)?.[1].split(/\s+/) ?? []
 
 test('#1837 the card action row wraps instead of forcing the card wider than a 390px viewport', () => {
   assert.ok(actions.length > 0, 'card-actions row found')

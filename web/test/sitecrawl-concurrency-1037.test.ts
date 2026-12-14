@@ -65,7 +65,7 @@ test('#1037 crawlConcurrency: default 4, bounded 1..6, bad values fall back to t
 
 test('#1037 the crawl checks up to 20 leads per scan (was 8), so later leads get a site check too', () => {
   assert.equal(sc.MAX_SITES_PER_SCAN, 20)
-  assert.equal(sc.MAX_PROBES_PER_SCAN, 20)
+  assert.equal(sc.MAX_PROBES_PER_SCAN, sc.MAX_SITES_PER_SCAN)
 })
 
 test('#1037 leads are read several at once: every lead gets its site and named person; evidence pages on one host are never fetched at once', async () => {

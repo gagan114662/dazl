@@ -84,3 +84,12 @@ test('a profile the model chose is kept when the result\'s title gives the long 
   assert.equal(keepSeenProfile(e('Theo Smith', johns), seen([[johns, 'John Smith - Head of the Smith Roofing team']])).linkedin_url, null)
   assert.equal(keepSeenProfile(e('John Smith', johns), seen([[johns, 'John Smith - Founder and CEO at Smith Roofing | LinkedIn']])).linkedin_url, johns, 'the exact name is kept as before')
 })
+test('letters after a name (", CITP", ", MBA, PMP") do not hide whose profile it is; another person or company still never matches',()=>{
+ const one=(title:string)=>new Map<string,SeenPage>([['https://ca.linkedin.com/in/dianemihalek',{url:'https://ca.linkedin.com/in/dianemihalek',title,text:'',page_age:null} as SeenPage]])
+ const url='https://ca.linkedin.com/in/dianemihalek'
+ assert.equal(pickSeenProfile('Diane Côté Mihalek','DCM Event Management',one('Diane Côté Mihalek, CITP - DCM Event Management - LinkedIn')),url)
+ assert.equal(pickSeenProfile('Diane Mihalek','DCM Event Management',one('Diane Mihalek, MBA, PMP - DCM Event Management | LinkedIn')),url)
+ assert.equal(pickSeenProfile('Diane Mihalek','DCM Event Management',one('Diane Mihalek, CITP - Other Events Inc - LinkedIn')),null)
+ assert.equal(pickSeenProfile('Diane Mihalek','DCM Event Management',one('Diane Walsh, CITP - DCM Event Management - LinkedIn')),null)
+ assert.equal(pickSeenProfile('Diane Mihalek','DCM Event Management',one('Anna Cole, Diane Mihalek - DCM Event Management - LinkedIn')),null,'a second name after the comma is not this person\'s profile')
+})

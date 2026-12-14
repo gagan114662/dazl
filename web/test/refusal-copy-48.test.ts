@@ -6,6 +6,8 @@ import test from 'node:test'
 import { outcomeOwnCopy, scanOutcome, SERVICE_UNAVAILABLE_COPY, type ScanRecord } from '../lib/scan/scan-outcome.ts'
 import { outcomeInputs } from '../lib/scan/progress.ts'
 import { refusalKind } from '../lib/llm/provider-refusal.ts'
+import Database from 'better-sqlite3'
+import { retrySearchBody } from '../lib/scan/retry-same-search.ts'
 
 const refused = (extra: Partial<ScanRecord>): ScanRecord => ({ id: 'j', status: 'failed', error: 'provider_rejected', settled_usd: 0, spend_rows: 1, spend_usd: 0, ...extra } as ScanRecord)
 const INTERNAL = /counted as billed|paid step|reserved for it|accounting|provider|dazl did not/i
@@ -27,7 +29,7 @@ test('#48 review: which of the three texts a refusal gets is decided from the cl
 test('#48 review: service trouble, the customer\'s own key and a request that can never run each read differently', () => {
   const service = scanOutcome(refused({ provider_refusal: 'service', funded_by: 'trial' }))
   assert.equal(service.detail, SERVICE_UNAVAILABLE_COPY)
-  assert.deepEqual(service.next, { text: 'Try again', href: '/app/leads' })
+  assert.deepEqual(service.next, { text: 'Try again', href: '/app/leads', rerun: true })
   assert.equal(service.refusal, 'service')
   // not recorded (rows from before this change, and the corrected runs): the service sentence, as before
   assert.equal(scanOutcome(refused({})).detail, SERVICE_UNAVAILABLE_COPY)
@@ -61,20 +63,42 @@ test('#48 review: service trouble, the customer\'s own key and a request that ca
 })
 
 const client = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
-test('#48 review: a search that truly may have used something says so in one plain sentence', () => {
-  assert.ok(client.includes("jobError === 'accounting_uncertain' ? 'This search stopped partway. It may have used part of your allowance, so we have counted it. No leads were saved.'"))
-  assert.doesNotMatch(client, /counted as billed|interrupted while a paid step/)
+const failedNotice = readFileSync(new URL('../app/app/leads/failed-search.tsx', import.meta.url), 'utf8')
+// Owner decision 2026-12-11 (#2197): on Leads a search that did not finish reads as one plain notice with "Try again", which runs
+// the same search on the server (app/app/leads/failed-search.tsx, POST /api/scan/retry). The per-cause sentences the page used to
+// write are gone on purpose. A search that may have used something is still never run again on its own: the retry refuses it and
+// says why in one plain sentence (lib/scan/retry-same-search.ts).
+test('#48 review: a search that truly may have used something says so in one plain sentence', async () => {
+  assert.match(client, /status === 'failed' && <FailedSearch key=\{jobId\} jobId=\{jobId\} spendLimit=\{spendLimit\} \/>/)
+  assert.match(failedNotice, /This search did not finish/)
+  assert.match(failedNotice, /<RetrySearch jobId=\{jobId\} \/>/)
+  assert.doesNotMatch(client + failedNotice, /counted as billed|interrupted while a paid step/)
+  const db = new Database(':memory:')
+  db.exec('CREATE TABLE scan_jobs (id TEXT, user_id TEXT, status TEXT, error TEXT, query TEXT, offer TEXT, seller TEXT)')
+  const add = db.prepare("INSERT INTO scan_jobs VALUES (?, 'tenant', 'failed', ?, 'owners opening a second site', 'booking software', NULL)")
+  const UNSURE = 'a'.repeat(24), REFUSED = 'b'.repeat(24)
+  add.run(UNSURE, 'accounting_uncertain'); add.run(REFUSED, 'provider_rejected')
+  await assert.rejects(() => retrySearchBody(db, 'tenant', UNSURE), /uncertain_cost/)
+  assert.deepEqual(await retrySearchBody(db, 'tenant', REFUSED), { query: 'owners opening a second site', offer: 'booking software' })
+  assert.equal(await retrySearchBody(db, 'someone-else', REFUSED), null, 'another workspace cannot rerun this search')
+  db.close()
+  const route = readFileSync(new URL('../app/api/scan/retry/route.ts', import.meta.url), 'utf8')
+  const said = /reason==='uncertain_cost'\?'([^']*)'/.exec(route)?.[1] ?? ''
+  assert.equal(said, 'The previous search has an uncertain charge. It has not been retried.')
+  assert.ok(!INTERNAL.test(said), said)
 })
 
-// PR #2191 removed the app's big search form and its run(); the small Leads box needs "what you sell" as well, which a failed
-// search's status does not carry. So there is no one-click retry here: the sentence says to try again, and the box is on the page.
+// PR #2191 removed the app's big search form and its run(). Since #2197 the failure notice has a "Try again" that asks the server to
+// run the failed search's own saved request (never something typed on this page), so the old client-side retry stays gone.
 test('#48 review: no retry control that would send something other than the failed search; the key case links to Settings', () => {
   assert.doesNotMatch(client, /scan-retry|failedBrief|requestSubmit/)
+  assert.match(readFileSync(new URL('../app/app/leads/retry-search.tsx', import.meta.url), 'utf8'), /body:JSON\.stringify\(\{job_id:jobId\}\)/, 'the retry names the failed search and nothing else')
   assert.match(client, /failedRefusal === 'own_key' && <p[^>]*><a[^>]*href="\/app\/settings"[^>]*data-testid="scan-refused-key"/)
 })
 
+// The Leads page no longer writes a sentence per failure cause (#2197), so there is no rate-limit sentence on it to get wrong.
 test('#48 second review: the rate-limit sentence does not say a refused request stays counted, because a proven refusal is given back', () => {
-  const text = /jobError === 'provider_rate_limited' \? '([^']*)'/.exec(client)?.[1] ?? ''
-  assert.equal(text, 'The search service was too busy to take this search, and it was not sent again automatically. A request that was refused before it ran used nothing from your allowance; anything that did run has been counted. No leads were saved. Try again in a few minutes.')
-  assert.doesNotMatch(text, /stays counted|does not claim/)
+  assert.doesNotMatch(client, /jobError === '/, 'no per-cause sentence on the page')
+  assert.doesNotMatch(client + failedNotice, /stays counted|does not claim/)
+  assert.doesNotMatch(failedNotice, /rate.limit|too busy/i, 'the notice names no cause')
 })

@@ -20,10 +20,11 @@ test('the result approval hold includes the reason in visible text', () => {
   assert.match(leads, /data-testid="linkedin-ready"[^>]*>[\s\S]*?<span[^>]*>\{approval\.reason\}<\/span>/)
 })
 
-test('campaign and CSV links wait for results or a resolved scan', () => {
+test('the CSV link waits for results or a resolved scan; there is no Campaign page button', () => {
   const gate = leads.match(/^\s*const showResultActions = (.+)$/m)?.[1]
   assert.ok(gate)
-  assert.match(leads, /\{showResultActions && <div[^>]*>[\s\S]*?Campaign page[\s\S]*?Download CSV[\s\S]*?<\/div>\}/)
+  assert.match(leads, /\{showResultActions && <div[^>]*>[\s\S]*?Download CSV[\s\S]*?<\/div>\}/)
+  assert.equal(/Campaign page|campaign-page-link/.test(leads), false)
   const visible = (status: string, overrides = {}) => runInNewContext(gate, {
     jobId: 'scan', currentView: null, statusError: null, leads: [], status, ...overrides,
   })
@@ -67,8 +68,10 @@ test('the ready response attaches details from the winning lead without crossing
     const company = randomUUID(), domain = company + '.example'
     const name = 'Sample Buyer', title = 'Director', email = 'sample.buyer@' + domain
     const job = db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, created_at) VALUES (?, ?, ?, '-', '-', 'running', ?)")
-    const lead = db.prepare("INSERT INTO leads (id, scan_job_id, company, company_domain, signal, source_url, event_date, date_status, event_date_proof, source_kind, intent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'verified', 'page_bound', 'discover', 4, ?)")
-    for (const [id, owner, age, signal] of [['ready', 'tenant', 2, 'A dated event'], ['held', 'tenant', 1, 'Unrelated detail'], ['other', 'private', 1, 'Private detail']]) {
+    const lead = db.prepare("INSERT INTO leads (id, scan_job_id, company, company_domain, signal, source_url, event_date, date_status, event_date_proof, source_kind, intent, fit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'verified', 'page_bound', 'discover', 4, 4, ?)")
+    // a ready lead is graded a fit and carries a specific reason to contact (#2197): the signal is a full sentence
+    const SIGNAL = 'A dated event at the company'
+    for (const [id, owner, age, signal] of [['ready', 'tenant', 2, SIGNAL], ['held', 'tenant', 1, 'Unrelated detail at the company'], ['other', 'private', 1, 'Private detail at the company']]) {
       job.run(id, owner, company, at - age)
       lead.run(id, id, company, domain, signal, 'https://' + domain + '/signal', date, at - age)
     }
@@ -83,7 +86,7 @@ test('the ready response attaches details from the winning lead without crossing
     assert.equal(row.lead_id, 'ready')
     assert.equal(row.job_id, 'ready')
     assert.equal(row.reason, '')
-    assert.deepEqual(row.details, { signal: 'A dated event', event_date: date, day_verified: true, contact_name: name, contact_title: title, email })
+    assert.deepEqual(row.details, { signal: SIGNAL, event_date: date, day_verified: true, contact_name: name, contact_title: title, email })
     assert.doesNotMatch(JSON.stringify(result), /Private detail|Unrelated detail/)
 
     addEnrichment(db, 'tenant', 'ready', { connector: 'discover', kind: 'linkedin', value: 'https://www.linkedin.com/in/sample-buyer', label: null, confidence: null, source_url: 'https://' + domain + '/person', source_date: date, retrieved_at: at })
@@ -99,10 +102,10 @@ test('the ready response attaches details from the winning lead without crossing
 
     const legacy = randomUUID(), site = legacy + '.example', legacyEmail = 'inquiries@' + site
     job.run(legacy, 'tenant', legacy, at - 3)
-    lead.run(legacy, legacy, legacy, site, 'A dated event', 'https://' + site + '/signal', date, at - 3)
+    lead.run(legacy, legacy, legacy, site, SIGNAL, 'https://' + site + '/signal', date, at - 3)
     db.prepare("UPDATE scan_jobs SET status = 'done', icp = ? WHERE id = ?").run(JSON.stringify({ who: ['Head of Sales'] }), legacy)
     db.prepare("UPDATE leads SET source_kind = NULL, confidence = 80, human_confirmed_at = ?, evidence_excerpt = ?, contact = ? WHERE id = ?")
-      .run(at - 3, 'A dated event', legacyEmail, legacy)
+      .run(at - 3, SIGNAL, legacyEmail, legacy)
     for (const row of [
       ...ownSiteBuyerRows(site, { name: 'First Buyer', title: 'Founder', at }),
       ...ownSiteBuyerRows(site, { name: 'Relevant Buyer', title: 'Head of Sales', at }).filter(row => row.kind === 'person'),
@@ -123,8 +126,12 @@ test('the ready response attaches details from the winning lead without crossing
 })
 
 test('lead cards show sourced email or label it unavailable, never both', async () => {
-  const { PublishedEmailProvenance } = await import('../app/app/leads/field-provenance.tsx')
+  const { PublishedEmailProvenance, LikelyEmailProvenance } = await import('../app/app/leads/field-provenance.tsx')
   const { EmailSourceLink } = await import('../app/app/leads/contact-status.tsx')
+  const { stillResearching, STILL_RESEARCHING_LINE } = await import('../lib/discover/card.ts')
+  // the card is the leadCard(l) function the side panel renders; its contact row sits between these two anchors
+  assert.match(leads, /const leadCard = \(l: [^\n]*\) => \(\n/)
+  assert.match(leads, /data-testid="lead-panel"[\s\S]{0,400}\{leadCard\(panelLead\)\}/)
   const card = leads.slice(leads.indexOf('data-testid="lead-card"'), leads.indexOf('data-testid="card-actions"'))
   const rows = card.split('\n').filter(line => line.includes('visibleLine') || line.includes('<PublishedEmailProvenance lead={l} />'))
   assert.ok(rows.length)
@@ -138,7 +145,8 @@ ${rows.join('\n')}
   const render = (lead: { contact?: string; [key: string]: unknown }) => {
     const exports = { row: null }
     runInNewContext(compiled, {
-      exports, require: createRequire(import.meta.url), PublishedEmailProvenance, EmailSourceLink,
+      exports, require: createRequire(import.meta.url), PublishedEmailProvenance, LikelyEmailProvenance, EmailSourceLink,
+      stillResearching, STILL_RESEARCHING_LINE,
       l: { company_domain: 'example.com', contact: null, ...lead },
       c: { contactNoPerson: lead.contact }, lp: null,
       discoverContact, isDiscoverLead, displayedEmailSource, emailsInText, publishedEmail,

@@ -1,7 +1,8 @@
+import { publicPeople } from '../contacts/public-schema.ts'
 import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
 import { scanLookupAll, scanLookupCb } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import https from 'node:https'
-import { social } from '@crawlee/utils'
+import { emailsInHtml } from './emails-in-html.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { isIP } from 'node:net'
 import { brregRecordRef, renderBrregRecord } from '../sources/brreg-record.ts'
@@ -12,7 +13,7 @@ import { withAtsReadSlot } from './ats-read-slots.ts' // #1127: at most ATS_RECO
 // page is a public ATS board's own API record for exactly this posting URL (lib/sources/ats-posting.ts): the board's
 // first-published day for it, the posting's own structured publish date (#460).
 // board: set only for a posting read through its board's API record (#1126); the identity the verifier matches instead of the title
-export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity }
+export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 
 // True only for addresses on the public internet. Everything private, loopback,
 // link-local, cloud-metadata, CGNAT, multicast or reserved is refused.
@@ -195,14 +196,42 @@ export function ldJsonBlocks(html: string): string[] {
   for (const m of html.slice(0, 600_000).matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) { if (m[1].length <= 40_000) out.push(m[1]); if (out.length >= 8) break }
   return out
 }
+// Only discovered public-site navigation, not arbitrary external URLs or guessed paths.
+export function buyerNavigationLinks(html:string,base:string):string[]{
+ const origin=new URL(base),out=new Set<string>()
+ const clean=html.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi,' ').replace(/<!--[\s\S]*?-->/g,' ')
+ for(const a of clean.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)){
+  const href=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(' '+a[1])
+  if(!href)continue
+  try{
+   const u=new URL(decode(href[1]??href[2]??href[3]),origin)
+   if(u.protocol!=='https:'||u.username||u.password||u.port&&u.port!=='443'||u.hostname.replace(/^www\./,'')!==origin.hostname.replace(/^www\./,''))continue
+   if(!/staff|team|people|leadership|contact|about|news|press|blog|career|jobs|vacanc|events|project|portfolio|case.stud/i.test(u.pathname+' '+a[2]))continue
+   out.add(u.href);if(out.size>=24)break
+  }catch{ /* a malformed navigation target is not a request */ }
+ }
+ return [...out]
+}
+
 export function htmlToText(html: string, includeEmailLinks = false): { text: string; title: string; published: string | null; structured: string[] } {
   const title = decode(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
   const body = html
     .replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ')
-  const content = includeEmailLinks ? revealEmails(body) : body
+  const content = includeEmailLinks ? revealEmails(body).replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi,(whole,attributes:string,label:string)=>{
+    const attrs=' '+attributes
+    if([...attrs.matchAll(/\shref\s*=/gi)].length!==1)return whole
+    const target=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs)
+    const raw=target?.[1]??target?.[2]??target?.[3]??''
+    if(!/^mailto:/i.test(raw))return whole
+    try{
+      const address=decodeURIComponent(decode(raw.replace(/^mailto:/i,'').split('?')[0]))
+      if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(address))return whole
+      return whole.replace(label,label+' '+address)
+    }catch{return whole}
+  }) : body
   const readable = decode(content.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
-  const text = includeEmailLinks ? [readable, ...social.parseHandlesFromHtml(content).emails].join(' ') : readable
+  const text = includeEmailLinks ? [readable, ...emailsInHtml(content)].join(' ') : readable
   return { text, title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html) }
 }
 
@@ -261,6 +290,7 @@ type HopPolicy = {
   allow: (url: URL) => boolean
   blocked: (url: URL) => void
   includeEmailLinks?: boolean
+  includeNavigationLinks?: boolean
   preferLiteralAts?: boolean
 }
 
@@ -325,7 +355,7 @@ async function fetchPageRead(
       } else {
         const t = htmlToText(html, hopPolicy?.includeEmailLinks)
         thin = classifyThin(html, t.text)
-        if (!thin) return t.text ? { ...t, retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
+        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(html,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
       }
       if (thin === 'blocked') hopPolicy?.blocked(url)
       // a board API that refused the record is a refusal: never sent to the rendering service
@@ -334,7 +364,7 @@ async function fetchPageRead(
       const rendered = await render(url.toString())
       if (rendered) {
         const t = htmlToText(rendered, hopPolicy?.includeEmailLinks)
-        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, retrievedAt: Math.floor(Date.now() / 1000) }
+        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(rendered,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) }
       }
       return { fail: thin }
     }

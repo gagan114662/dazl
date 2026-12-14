@@ -12,7 +12,9 @@ import { fileURLToPath } from 'node:url'
 import { loadPlaywright, startServer } from '../smoke/harness.mjs'
 
 const MIN = 44
-const PAGES = ['/app', '/app?known=1', '/app/plays', '/app/leads?job_id=' + 'b'.repeat(24) + '&passive=1', '/app/inbox', '/app/settings', '/sign-in', '/sign-up']
+// A new account's first page is the first-run setup (77016a45: Home sends an account that has saved nothing to /app/welcome),
+// so the new-account case is measured there; /app?known=1 (profile stubbed as a known business) is Home.
+const PAGES = ['/app/welcome', '/app?known=1', '/app/plays', '/app/leads?job_id=' + 'b'.repeat(24) + '&passive=1', '/app/inbox', '/app/settings', '/sign-in', '/sign-up']
 const VIEWPORT = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2, reducedMotion: 'reduce' }
 
 // Explicit exceptions (the #672 acceptance allows a written list with reasons). Each rule names what it matches.
@@ -30,6 +32,7 @@ const NAMED = [
 // let an unrendered page (empty fixture, API path or schema drift) pass with only the shared controls (#672 review).
 const MARKERS = {
   '/app': '#main h1',
+  '/app/welcome': '#main h1',
   '/app/plays': '[data-testid="saved-play"]',
   '/app/leads': '[data-testid="lead-card"], [data-testid="leads-table"]',
   '/app/inbox': '[data-testid="inbox-thread"]',
@@ -38,7 +41,9 @@ const MARKERS = {
   '/sign-up': 'main form',
 }
 
-const MEASURE = () => {
+// root: measure only inside this element (the lead panel, which lies over the list); tag: a prefix for the ids, so a second
+// pass never reuses an id an element from an earlier pass still carries.
+const MEASURE = ({ root = null, tag = 't' } = {}) => {
   // Labels are not measured on their own: a label is part of its control's hit area (tapping it activates the control).
   const sel = 'a[href], button, input:not([type=hidden]), select, textarea, summary, [role="button"], [role="link"], [role="tab"], [tabindex]:not([tabindex="-1"])'
   const out = []
@@ -47,7 +52,7 @@ const MEASURE = () => {
   const visible = n => n.checkVisibility({ visibilityProperty: true, opacityProperty: false }) && (n.getBoundingClientRect().width > 1 || n.getBoundingClientRect().height > 1)
   const score = r => Math.min(r.width, r.height)
   let i = 0
-  for (const el of document.querySelectorAll(sel)) {
+  for (const el of (root ? document.querySelector(root) : document)?.querySelectorAll(sel) ?? []) {
     if (el.closest('[inert]') || el.classList.contains('skip-link')) continue
     // Closed <details> contents are not hit targets until opened.
     if (el.closest('details:not([open])') && !el.matches('summary')) continue
@@ -71,7 +76,7 @@ const MEASURE = () => {
       inline = !!bp && all.length > own.length + 1
     }
     const target = via ?? el
-    target.dataset.tt = `t${i++}`
+    target.dataset.tt = `${tag}${i++}`
     out.push({ id: target.dataset.tt, tag: el.tagName.toLowerCase() + (via ? ' (via label)' : ''), name: name(el) || name(target), w: Math.round(r0.width * 100) / 100, h: Math.round(r0.height * 100) / 100, inline })
   }
   return out
@@ -133,20 +138,27 @@ try {
     }
     const got = [...await page.evaluate(MEASURE)]
     await checkAll(got)
-    // /app/leads defaults to the table (#1038); the Cards view carries its own controls, so select it explicitly and measure it too.
+    // /app/leads is a one-line list since 1fe79dd6 (no Cards view): a lead's card, with every action, opens in a panel over the
+    // list. Open the first lead the way a person does, measure the panel's own controls, and close it again.
     if (path === '/app/leads') {
       try {
-        await page.getByTestId('view-cards').click()
-        await page.getByTestId('lead-card').first().waitFor({ state: 'visible', timeout: 15000 })
-        const more = [...await page.evaluate(MEASURE)]
+        await page.getByTestId('open-lead').first().click()
+        await page.getByTestId('lead-panel').getByTestId('lead-card').waitFor({ state: 'visible', timeout: 15000 })
+        const more = [...await page.evaluate(MEASURE, { root: '[data-testid="lead-panel"]', tag: 'p' })]
         await checkAll(more)
         got.push(...more)
-      } catch (e) { failures.push(`${path}: the Cards view could not be measured (${String(e.message).split('\n')[0].slice(0, 120)})`) }
+        await page.getByTestId('lead-panel-close').click()
+        await page.getByTestId('lead-panel').waitFor({ state: 'detached', timeout: 5000 })
+      } catch (e) { failures.push(`${path}: the lead panel could not be measured (${String(e.message).split('\n')[0].slice(0, 120)})`) }
     }
     // The app's nav lives behind the Menu label below md (hidden until the checkbox is on): open it the way a user does, so its
-    // rows are measured too (the closed-menu run missed 36px rows, #672 live review). Plain /app (a new account) and
-    // /app?known=1 (profile stubbed as a known business) are both Home now: the first-run overlay is gone (GetFoolish/dazl-qa#6).
-    if (route.startsWith('/app')) {
+    // rows are measured too (the closed-menu run missed 36px rows, #672 live review). A new account starts on /app/welcome
+    // (77016a45); /app?known=1 (profile stubbed as a known business) is Home.
+    // The first-run setup is a focused page: signed-in-polish.css hides the app header and nav while [data-onboarding] is on
+    // the page, so there is no Menu to open there. Check it stays hidden rather than skipping the page silently.
+    if (path === '/app/welcome') {
+      if (await page.locator('label[for="navtoggle"]').isVisible()) failures.push(`${path}: the app Menu shows on the first-run setup, which hides the app header`)
+    } else if (route.startsWith('/app')) {
       try {
         await page.locator('label[for="navtoggle"]').click({ timeout: 15000 })
         await page.locator('nav[aria-label="Main"] a').first().waitFor({ state: 'visible', timeout: 15000 })

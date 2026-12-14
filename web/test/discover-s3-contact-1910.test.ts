@@ -48,14 +48,28 @@ test('S3 keeps a named local manager and their own-site address with separate pu
 for (const [label, proposal, sources] of [
   ['a role inbox', { email: 'office@cedar.example' }, [page(team, `${personText} office@cedar.example`)]],
   ['a group mailbox', { email: 'founders@cedar.example' }, [page(team, `${personText} founders@cedar.example`)]],
-  ['an off-domain address', { email: 'dana@other.example' }, [page(team, `${personText} dana@other.example`)]],
-  ['an address only on a registry', { email_source_url: registry }, [page(team, personText), page(registry, `${personText} ${email}`)]],
+  ['an off-domain consumer mailbox', { email: 'dana@gmail.com' }, [page(team, `${personText} dana@gmail.com`)]],
+  ['an off-domain address not beside the name', { email: 'dana@other.example' }, [page(team, `${personText} ${'Our clinic serves the whole valley. '.repeat(10)}dana@other.example`)]],
+  ['an address at the company domain on a registry, not beside the name', { email_source_url: registry }, [page(team, personText), page(registry, `${personText} ${'Listed under dental clinics in the region. '.repeat(10)}${email}`)]],
   ['an address missing from the fetched page', {}, [page(team, personText)]],
   ['a different person’s address', {}, [page(team, `${personText}\n\nAnother Person: ${email}`)]],
 ] as const) {
   test(`S3 refuses ${label} while keeping the proven name`, async () => {
     const result = await lookup(proposal, [...sources])
     assert.deepEqual([result.person, result.email, result.email_source_url], [name, null, null])
+  })
+}
+
+// Owner decisions after this file was written: 7193565d (an address on another business domain counts when the company's own
+// page prints it right beside the person's name; never a consumer mailbox) and a385ee53 (a named person's address at the
+// company's own domain counts on another page when it stands right beside their name and carries it).
+for (const [label, proposal, sources, address, source] of [
+  ['an off-domain business address printed beside the name on the company\'s own page', { email: 'dana@other.example' }, [page(team, `${personText} dana@other.example`)], 'dana@other.example', team],
+  ['an own-domain address printed beside the name on a registry', { email_source_url: registry }, [page(team, personText), page(registry, `${personText} ${email}`)], email, registry],
+] as const) {
+  test(`S3 keeps ${label}`, async () => {
+    const result = await lookup(proposal, [...sources])
+    assert.deepEqual([result.person, result.email, result.email_source_url], [name, address, source])
   })
 }
 
@@ -76,7 +90,13 @@ test('S3 needs the registry to tie the person to this business in the same entry
     page(registry, 'Cedar Dental: Taylor Kay, Dentist.\n\nFir Dental: Dana Ruiz, Practice Manager.'),
     page(team, `${personText} ${email}`),
   ])
-  assert.deepEqual([result.person, result.email], [null, null])
+  // Owner decision 2026-12-11: the registry entry still ties nobody to this business, so no role is taken from it. The company's
+  // own team page prints this person's name and own-name address, which makes a contact with the role left blank.
+  assert.deepEqual([result.person, result.title, result.email], [name, null, email])
+  const noOwnSite = await lookup({ person_source_url: registry, email_source_url: registry }, [
+    page(registry, `Cedar Dental: Taylor Kay, Dentist.\n\nFir Dental: Dana Ruiz, Practice Manager. ${email}`),
+  ])
+  assert.deepEqual([noOwnSite.person, noOwnSite.email], [null, null], 'a registry alone never ties the person or the address')
 })
 
 test('S3 reads a long single-line team page and keeps only the matching person’s address', async () => {

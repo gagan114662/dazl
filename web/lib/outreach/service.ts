@@ -21,7 +21,7 @@ import { norm, replySafetyStale } from './store.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked } from './contact-route.ts'
 import { classifyPurpose, pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
-import { discoverContact, emailOnCompanySite } from '../discover/card.ts'
+import { discoverContact, discoverLikelyEmail, emailOnCompanySite, discoverProofHold } from '../discover/card.ts'
 import { isGenericInbox } from './generic-inbox.ts'
 import { undeliverableAddress } from './undeliverable-address.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
@@ -189,8 +189,18 @@ export function saveSettings(db: Database.Database, tenantId: string, s: Setting
   const booking_url = cleanBookingUrl(s.booking_url)
   db.prepare('INSERT INTO outreach_settings (tenant_id, sender_name, postal_address, booking_url) VALUES (?, ?, ?, ?) ON CONFLICT(tenant_id) DO UPDATE SET sender_name = excluded.sender_name, postal_address = excluded.postal_address, booking_url = excluded.booking_url').run(tenantId, sender_name, postal_address, booking_url || null)
 }
-export const getSettings = (db: Database.Database, tenantId: string) =>
+// What the account typed on the Outreach settings form, exactly as stored (the form edits this).
+export const storedSettings = (db: Database.Database, tenantId: string) =>
   db.prepare('SELECT sender_name, postal_address, booking_url FROM outreach_settings WHERE tenant_id = ?').get(tenantId) as Settings | undefined
+// The identity a message is sent under: the saved settings, with the name taken from the business profile when the
+// account has one (the name the draft signs with), so the footer never carries a different name than the profile.
+export const getSettings = (db: Database.Database, tenantId: string): Settings | undefined => {
+  const s = storedSettings(db, tenantId)
+  if (!s) return s
+  let business = ''
+  try { business = ((db.prepare('SELECT business_name FROM users WHERE id = ?').get(tenantId) as { business_name?: string | null } | undefined)?.business_name ?? '').replace(ctl, ' ').trim() } catch { /* a store without the profile keeps the saved name */ }
+  return business && !/^dazl$/i.test(business) ? { ...s, sender_name: business.slice(0, 100) } : s
+}
 
 // ---------- drafts ----------
 const hash = (to: string, subject: string, body: string) => createHash('sha256').update(JSON.stringify([to, subject, body])).digest('hex')
@@ -307,9 +317,32 @@ export const domainHoldCode = (db: Database.Database, tenantId: string, leadId: 
   return s === 'quarantined' ? 'lead_quarantined' : s === 'unreadable' ? 'review_unreadable' : 'domain_unconfirmed'
 }
 
-export function createDraft(db: Database.Database, tenantId: string, leadId: string, businessName: string, o: { manual?: boolean } = {}): string {
-  return db.transaction(() => createDraftInner(db, tenantId, leadId, businessName, o.manual === true)).immediate()
+// likely: the person explicitly asked for a draft to the lead's LIKELY email (worked out, not verified). Only with manual; the
+// Approve button, autopilot and calibration never pass it.
+export function createDraft(db: Database.Database, tenantId: string, leadId: string, businessName: string, o: { manual?: boolean; likely?: boolean } = {}): string {
+  return db.transaction(() => createDraftInner(db, tenantId, leadId, businessName, o.manual === true, o.manual === true && o.likely === true)).immediate()
 }
+// Owner decision 2026-12-12: a likely email may be drafted to when a person asks, and is sent only by that person's own click.
+// Whether a message's recipient is a likely address is read from the lead's own record every time (never a flag an edit could
+// lose): the address is stored as the lead's likely email and no page-verified email row carries it. Every automatic sender asks.
+// A record that cannot be read is 'unreadable', never "not likely": the scheduled rounds skip the step and retry next round
+// (no stop, no send), and every other caller refuses as for a likely address (likelyRecipient below fails closed).
+export function likelyRecipientState(db: Database.Database, tenantId: string, leadId: string, toEmail: string): 'likely' | 'not' | 'unreadable' {
+  const to = norm(toEmail)
+  if (!to) return 'not'
+  let rows: { kind: string; value: string | null }[]
+  try {
+    rows = db.prepare("SELECT kind, value FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('likely_email', 'email')").all(tenantId, leadId) as { kind: string; value: string | null }[]
+  } catch (e) {
+    captureError(e, { source: 'worker', where: 'likelyRecipient', tenantId })
+    return 'unreadable'
+  }
+  return rows.some(r => r.kind === 'likely_email' && norm(r.value ?? '') === to) && !rows.some(r => r.kind === 'email' && norm(r.value ?? '') === to) ? 'likely' : 'not'
+}
+export function likelyRecipient(db: Database.Database, tenantId: string, leadId: string, toEmail: string): boolean {
+  return likelyRecipientState(db, tenantId, leadId, toEmail) !== 'not'
+}
+export const LIKELY_NEEDS_CLICK = 'likely_recipient_needs_click'
 // The same, also returning the exact words it inserted, read inside the creating transaction (#929): autopilot binds
 // these as its own authority, never a later re-read that another process's edit could have reached first.
 export function createDraftWithWords(db: Database.Database, tenantId: string, leadId: string, businessName: string): { id: string; words: { subject: string; body: string; words_rev: number } } {
@@ -402,16 +435,27 @@ export function discoverRecipientRefusalsForJob(
   return verdicts
 }
 
-function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null }, leadId: string) {
+function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null }, leadId: string, likely = false) {
   if (requiredGateHeld(db, tenantId, leadId)) throw new OutreachError('sales_hiring_check_failed')
   const state = db.prepare('SELECT review_reason, company_domain FROM leads WHERE id = ?').get(leadId) as { review_reason: string | null; company_domain: string | null } | undefined
   if (state?.review_reason || evidenceStateOf(lead) === 'unverified') throw new OutreachError('lead_not_verified')
+  // Ready needs a date (#2198): the same date rule the card reads, said as the timing hold it is.
   if (currentnessHeld(db, tenantId, leadId)) throw new OutreachError('lead_currentness_unconfirmed')
+  // The rest of the card's proof rule (4fb339bc: a fit grade and a specific reason), read here too so draftable agrees with Ready.
+  if (discoverProofHold({ ...lead, review_reason: state?.review_reason })) throw new OutreachError('lead_not_verified')
   if (lead.fit === 0 && lead.intent === null) throw new OutreachError('lead_ungraded')
   // #1250: a shared inbox (info@, sales@, reception@ ...) is not a contact and is never drafted to; the first address that is not one is used
   // and the address must be the named person's own, as the card decides it (lib/discover/card.ts discoverContact): one rule, read here too
   const mine = discoverOwnEmail(db, tenantId, leadId, lead.name, state?.company_domain ?? null)
-  const row = mine ? { value: mine.address, source_url: mine.source } : undefined
+  let row = mine ? { value: mine.address, source_url: mine.source } : undefined
+  // Asked for by a person, and only when no verified address exists: the lead's likely email, by the card's own rule (a named
+  // person, the company's own domain, the person's name in the address, never a shared inbox). Every recipient check below still applies.
+  if (!row && likely) {
+    const enrichments = db.prepare("SELECT kind, connector, value, label, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin', 'likely_email') ORDER BY retrieved_at, id").all(tenantId, leadId) as DiscoveryContactEvidence[]
+    const guess = discoverLikelyEmail({ name: lead.name, company_domain: state?.company_domain ?? null, source_kind: 'discover', enrichments } as never)
+    const from = guess ? enrichments.find(e => e.kind === 'likely_email' && norm(e.value ?? '') === norm(guess.address)) : undefined
+    if (guess && from?.source_url) row = { value: guess.address, source_url: from.source_url }
+  }
   // a press, support or privacy inbox keeps its own refusal, as before
   if (!mine && (db.prepare("SELECT value FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind = 'email'").all(tenantId, leadId) as { value: string }[]).some(r => classifyPurpose(norm(r.value)).purpose === 'non-sales')) throw new OutreachError('not_sales_contact')
   const to = norm(row?.value ?? '')
@@ -427,7 +471,7 @@ function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead
   return { lead, to, addressUrl: row!.source_url, test }
 }
 
-function draftChecks(db: Database.Database, tenantId: string, leadId: string, manual = false) {
+function draftChecks(db: Database.Database, tenantId: string, leadId: string, manual = false, likely = false) {
   const lead = db.prepare(
     `SELECT l.id, l.company, l.name, l.contact, l.signal, l.source_url, l.evidence_excerpt, l.confidence, l.fit, l.intent, l.human_confirmed_at, l.review_reason, l.event_date, l.event_date_proof, l.signal_kind, l.company_domain
      FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?`,
@@ -437,7 +481,7 @@ function draftChecks(db: Database.Database, tenantId: string, leadId: string, ma
   if (isInboxFixtureAddress(lead.contact ?? '')) throw new OutreachError('fixture_recipient')
   if (leadCarryExcluded(db, tenantId, leadId)) throw new OutreachError('lead_excluded')
   if (isQuarantined(db, leadId)) throw new OutreachError('lead_quarantined')
-  if (manual && (db.prepare('SELECT source_kind FROM leads WHERE id = ?').get(leadId) as { source_kind: string | null } | undefined)?.source_kind === 'discover') return discoverDraftChecks(db, tenantId, lead, leadId)
+  if (manual && (db.prepare('SELECT source_kind FROM leads WHERE id = ?').get(leadId) as { source_kind: string | null } | undefined)?.source_kind === 'discover') return discoverDraftChecks(db, tenantId, lead, leadId, likely)
   if (requiredGateHeld(db,tenantId,leadId)) throw new OutreachError('sales_hiring_check_failed')   // confirming the lead or its domain never clears a failed required check
   if (currentnessHeld(db,tenantId,leadId)) throw new OutreachError('lead_currentness_unconfirmed')
   // Verified by dazl (quote confirmed on the cited page) OR confirmed by the user
@@ -511,8 +555,8 @@ export function playOfferRow(db: Database.Database, tenantId: string, leadId: st
   } catch (e) { if (isMissingSchema(e)) return null; throw e }
 }
 
-function createDraftInner(db: Database.Database, tenantId: string, leadId: string, businessName: string, manual = false): string {
-  const { lead, to, test } = draftChecks(db, tenantId, leadId, manual)
+function createDraftInner(db: Database.Database, tenantId: string, leadId: string, businessName: string, manual = false, likely = false): string {
+  const { lead, to, test } = draftChecks(db, tenantId, leadId, manual, likely)
   // What this lead's play sells (lib/scan/play-offer-text.ts draftOffer): the offer reviewed for the play, else the one
   // it was created with, else the tenant's own context: the Memory positioning or, after onboarding only, the profile
   // offer (users.sells), so nobody needs a second hidden form to explain their offer. No default offer is fabricated,
@@ -640,7 +684,10 @@ export function resolveUncertain(db: Database.Database, tenantId: string, id: st
 }
 
 export function composeBody(body: string, s: Settings, unsubUrl: string): string {
-  return `${body.trim()}\n\n--\n${s.sender_name}\n${s.postal_address}\n\nIf you would rather not get emails like this, unsubscribe here: ${unsubUrl}\n`
+  // The name once (a draft that already signs with it is not signed twice), and the postal address only when one is saved.
+  const text = body.trim(), name = s.sender_name.trim(), address = (s.postal_address ?? '').trim()
+  const lines = [...(name && text.split('\n').pop()?.trim() !== name ? [name] : []), ...(address ? [address] : [])]
+  return `${text}\n\n${lines.length ? `--\n${lines.join('\n')}\n\n` : ''}If you would rather not get emails like this, unsubscribe here: ${unsubUrl}\n`
 }
 
 // What the send path appends after the saved words (same composeBody): name, mailing address, unsubscribe line.
@@ -669,6 +716,8 @@ export async function sendMessage(db: Database.Database, tenantId: string, id: s
   const pre = getMsg(db, tenantId, id)
   if (!pre) throw new OutreachError('not_found')
   if (pre.status === 'sent') return 'sent' // idempotent retry
+  // An automatic sender (autopilot, its drain: the only callers that pass an authority) never sends to a likely email.
+  if (d.authorize && likelyRecipient(db, tenantId, pre.lead_id, pre.to_email)) throw new OutreachError(LIKELY_NEEDS_CLICK)
   sendPreChecks(db, tenantId, pre)
   return sendClaimed(db, tenantId, id, pre, d)
 }

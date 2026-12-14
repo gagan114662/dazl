@@ -10,6 +10,8 @@ test('a verified date is acknowledged while the rest of the source proof awaits 
     event_date_proof: 'page_bound',
     review_reason: 'source_review_required',
     company_domain: 'orchard.example',
+    // 4fb339bc: a READY buyer is graded a fit and carries a specific reason to contact them
+    fit: 4, signal: 'Orchard opened a second clinic location last week.',
     enrichments: [
       { connector: 'discover', kind: 'person', value: 'Eli Ward, Owner', label: 'named on a public page', source_url: 'https://orchard.example/team' },
       { connector: 'discover', kind: 'email', value: 'eli@orchard.example', label: 'email verified on source page', source_url: 'https://orchard.example/team' },

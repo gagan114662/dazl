@@ -31,9 +31,10 @@ test('Qodo #1554: a mixed-model run with paid lookups shows its final cost as th
   assert.doesNotMatch(a.summary, /Actual model cost|split|not recorded|unknown|not \$0|cannot be priced/i)
 })
 
-// PM 2026-11-22: when the per-lead model figure is not known, the leads page renders no per-lead line at all
-test('PM: the leads page leaves the per-lead line out when the model cost is not known', async () => {
+// PM 2026-11-22: when the per-lead model figure is not known, the leads page rendered no per-lead line at all.
+// Owner decision 2026-12-12: the Leads screen shows no cost line of any kind, so there is no per-lead line to leave out.
+test('PM: the leads page has no per-lead cost line, whether or not the model cost is known', async () => {
   const { readFileSync } = await import('node:fs')
   const src = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
-  assert.match(src, /perLead\.unavailable !== 'model cost not recorded'/)
+  assert.doesNotMatch(src, /perLead|costPerShownLead|scan-cost-per-pass|model cost not recorded/)
 })

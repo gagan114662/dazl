@@ -15,7 +15,7 @@ import path from 'node:path'
 import { signS3 } from '../../scripts/backup/s3.mts'
 
 const dir = process.argv[2]
-const creds = { accessKeyId: process.env.FAKE_S3_ACCESS_KEY ?? '', secretAccessKey: process.env.FAKE_S3_SECRET ?? '', region: process.env.FAKE_S3_REGION ?? 'ca-central-1' }
+const creds = { accessKeyId: process.env.FAKE_S3_ACCESS_KEY ?? '', secretAccessKey: process.env.FAKE_S3_SECRET ?? '', region: process.env.FAKE_S3_REGION ?? 'us-east-2' }
 if (!dir || !creds.accessKeyId || !creds.secretAccessKey) { console.error('usage: FAKE_S3_ACCESS_KEY=.. FAKE_S3_SECRET=.. fake-s3.mts DIR'); process.exit(2) }
 const err = (res: import('node:http').ServerResponse, status: number, code: string) => { res.writeHead(status, { 'content-type': 'application/xml' }); res.end(`<?xml version="1.0"?><Error><Code>${code}</Code><Message>test</Message></Error>`) }
 const walk = (d: string, base = ''): string[] => !existsSync(d) ? [] : readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name), base + e.name + '/') : [base + e.name])

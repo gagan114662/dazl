@@ -1,0 +1,110 @@
+/* The signed-in app's look. Owner decision 2026-12-12 (replaces "in-app screens match the home page"): the app is quiet,
+   like a list tool. The home page, sign-in and sign-up keep the home page's look (design-tokens.css); only .app-ui.app-shell
+   changes here. The rules, each one checked by test/p1-linear-look.test.ts:
+     TYPE    one sans face. Three sizes and no others: 12px meta, 13px body, 15px semibold titles.
+     COLOUR  white. Two greys for text (#1a1a1a, #6b6b6b). One 1px hairline (#e6e6e6). ONE accent, the brand's. No tints.
+     SHAPE   6px corners. No shadows (menus excepted). Sections are divided by the hairline, not boxed inside boxes.
+     NAV     220px sidebar, 30px rows, the current row a subtle grey.
+   This file is not in a cascade layer, so it wins over the utility classes the screens are written with. */
+.app-ui.app-shell {
+  --canvas: #ffffff; --panel: #ffffff; --row: #ffffff;
+  --ink: #1a1a1a; --ink-2: #6b6b6b; --ink-3: #6b6b6b;
+  --line: #e6e6e6; --line-2: #cfcfcf;
+  --soft: #f2f2f2;
+  --accent: var(--color-dazl-accent);
+  --pink: var(--accent); --pink-bg: #f2f2f2;
+  --lav: var(--ink-2); --lav-bg: #f2f2f2;
+  --mint: var(--ink); --mint-bg: #f2f2f2;
+  --peach: var(--ink-2); --peach-bg: #f2f2f2;
+  --live: var(--ink);
+  --color-gray-300: #6b6b6b; --color-gray-400: #6b6b6b; --color-gray-500: #6b6b6b;
+  background: var(--canvas); color: var(--ink);
+  font-size: 13px; line-height: 20px; letter-spacing: 0;
+}
+.app-ui.app-shell main { background: var(--canvas); }
+
+/* TYPE: every size the screens ask for lands on one of three. */
+.app-ui.app-shell :is(.text-xs, .text-\[10px\], .text-\[11px\]) { font-size: 12px; line-height: 16px; }
+.app-ui.app-shell :is(.text-sm, .text-base, .text-\[15px\]) { font-size: 13px; line-height: 20px; }
+.app-ui.app-shell :is(h1, .text-lg, .text-xl, .text-2xl, .text-3xl, .text-4xl) {
+  font-family: var(--font-dazl-body); font-size: 15px; line-height: 22px; font-weight: 600; letter-spacing: -0.01em;
+}
+.app-ui.app-shell :is(h2, h3, h4, h5, h6) { font-family: var(--font-dazl-body); font-size: 13px; line-height: 20px; font-weight: 600; letter-spacing: 0; }
+.app-ui.app-shell :is(.font-bold, .font-extrabold, .font-black) { font-weight: 600; }
+
+/* SHAPE: a hairline, small corners, no shadow, no tinted hover. */
+.app-ui.app-shell :is(.card, .row-box) { border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); box-shadow: none; }
+.app-ui.app-shell .card .card { border: 0; border-top: 1px solid var(--line); border-radius: 0; }
+.app-ui.app-shell :is(.shadow, .shadow-sm, .shadow-md, .shadow-lg):not([role="menu"]) { box-shadow: none; }
+.app-ui.app-shell :is(.rounded-xl, .rounded-2xl, .rounded-lg) { border-radius: 6px; }
+
+/* BUTTONS: the primary is ink; everything else is a quiet outlined control. */
+.app-ui.app-shell :is(.btn-primary, .btn-ghost, .btn-accent) { font-size: 13px; line-height: 20px; font-weight: 500; padding: 5px 12px; border-radius: 6px; }
+.app-ui.app-shell :is(.btn-primary, .btn-accent) { background: var(--ink); color: #ffffff; }
+.app-ui.app-shell :is(.btn-primary, .btn-accent):hover { background: #333333; }
+.app-ui.app-shell .btn-ghost { background: var(--canvas); color: var(--ink); box-shadow: none; border: 1px solid var(--line); }
+.app-ui.app-shell .btn-ghost:hover { background: var(--soft); }
+.app-ui.app-shell :is(.btn-sm) { font-size: 12px; line-height: 16px; padding: 4px 8px; }
+.app-ui.app-shell :is(.btn-lg) { font-size: 13px; line-height: 20px; padding: 7px 14px; }
+.app-ui.app-shell :is(.btn-primary, .btn-ghost):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* One small grey pill. */
+.app-ui.app-shell .badge { border: 0; border-radius: 999px; background: var(--soft); color: var(--ink-2); font-size: 12px; line-height: 16px; font-weight: 500; padding: 2px 8px; }
+
+/* Fields. */
+.app-ui.app-shell .field { background: var(--canvas); border-color: var(--line-2); border-radius: 6px; padding: 6px 10px; font-size: 13px; line-height: 20px; }
+.app-ui.app-shell .field:focus { border-color: var(--ink); outline: 2px solid var(--accent); outline-offset: 0; }
+
+/* NAV: 220px, 30px rows, the current one a subtle grey. */
+@media (min-width: 768px) {
+  .app-ui.app-shell > aside { width: 220px; padding: 12px 8px; background: var(--canvas); }
+  .app-ui.app-shell > aside nav a { height: 30px; padding: 0 8px; border-radius: 6px; font-size: 13px; font-weight: 500; gap: 8px; }
+  .app-ui.app-shell > aside nav a[aria-current="page"] { background: var(--soft); color: var(--ink); font-weight: 500; }
+  .app-ui.app-shell > aside nav a:not([aria-current="page"]):hover { background: #f7f7f7; }
+  .app-ui.app-shell > aside nav a svg { width: 16px; height: 16px; }
+}
+
+/* LISTS, NOT CARDS: one 34px line per lead, truncated, a hairline between rows, no buttons on a row. */
+/* Fixed layout: the columns keep the widths the table gives them and long cells shorten with an ellipsis. With an automatic
+   layout a long signal made the table several screens wide and pushed email and status out of sight. */
+.app-ui.app-shell .lead-rows { border-collapse: collapse; table-layout: fixed; width: 100%; }
+.app-ui.app-shell .lead-rows th { height: 32px; white-space: nowrap; font-size: 12px; line-height: 16px; }
+.app-ui.app-shell .lead-rows tbody tr { height: 34px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.app-ui.app-shell .lead-rows tbody tr:hover { background: #f7f7f7; }
+.app-ui.app-shell .lead-rows tbody tr.is-open { background: var(--soft); }
+.app-ui.app-shell .lead-rows td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-block: 0; }
+.app-ui.app-shell .lead-rows .lead-open { font: inherit; color: inherit; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* A phone keeps the 44px touch target (#672): the row and its one control, the company, are 44px tall there. */
+@media (max-width: 639.98px) {
+  .app-ui.app-shell .lead-rows tbody tr { height: 44px; }
+  .app-ui.app-shell .lead-rows .lead-open { display: block; width: 100%; height: 44px; }
+}
+.app-ui.app-shell .lead-rows .pill { margin: 0; border: 0; border-radius: 999px; background: var(--soft); color: var(--ink-2); font-size: 12px; line-height: 16px; font-weight: 500; padding: 2px 8px; text-decoration: none; }
+/* One lead, opened beside the list. */
+.app-ui.app-shell .lead-panel { position: fixed; inset-block: 0; right: 0; width: min(520px, 100vw); z-index: 30; overflow-y: auto; background: var(--canvas); border-left: 1px solid var(--line); }
+.app-ui.app-shell .lead-panel-bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 44px; padding: 0 16px; background: var(--canvas); border-bottom: 1px solid var(--line); }
+.app-ui.app-shell .lead-panel .lead-card-row { padding: 16px; background: var(--canvas); }
+
+/* SETTINGS: divided rows, label on the left and its control on the right; no boxes, and no primary button (nothing on
+   this screen is the one thing to do). */
+.app-ui.app-shell [data-testid="settings-page"] { max-width: 760px; }
+.app-ui.app-shell [data-testid="settings-page"] section { margin-bottom: 32px; }
+.app-ui.app-shell [data-testid="settings-page"] section > h2 { color: var(--ink-2); font-weight: 500; padding-bottom: 8px; margin: 0; border-bottom: 1px solid var(--line); }
+.app-ui.app-shell [data-testid="settings-page"] .card { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 16px 0; margin: 0; }
+.app-ui.app-shell [data-testid="settings-page"] .card .card { border-top: 0; }
+.app-ui.app-shell [data-testid="settings-page"] :is(.btn-primary, .btn-accent) { background: var(--canvas); color: var(--ink); border: 1px solid var(--line); }
+.app-ui.app-shell [data-testid="settings-page"] :is(.btn-primary, .btn-accent):hover { background: var(--soft); }
+.app-ui.app-shell [data-testid="settings-page"] details.drawer > summary { min-height: 36px; display: flex; align-items: center; font-weight: 500; cursor: pointer; }
+@media (min-width: 768px) {
+  .app-ui.app-shell [data-testid="sells-panel"] { display: grid; grid-template-columns: 240px minmax(0, 1fr); column-gap: 24px; align-items: start; }
+  .app-ui.app-shell [data-testid="sells-panel"] > label { grid-column: 1; grid-row: 1; margin: 0; }
+  .app-ui.app-shell [data-testid="sells-panel"] > p { grid-column: 1; grid-row: 2; margin: 0; }
+  .app-ui.app-shell [data-testid="sells-panel"] > input { grid-column: 2; grid-row: 1; }
+  .app-ui.app-shell [data-testid="sells-panel"] > div { grid-column: 2; grid-row: 2; margin-top: 8px; }
+}
+
+/* Quiet chrome on a list screen: small tabs, one-line notices without a box. */
+.app-ui.app-shell [role="tablist"] { background: transparent; padding: 0; gap: 4px; border-radius: 0; }
+.app-ui.app-shell [role="tab"] { height: 28px; padding: 0 10px; border-radius: 6px; font-size: 13px; font-weight: 500; color: var(--ink-2); background: transparent; box-shadow: none; }
+.app-ui.app-shell [role="tab"][aria-selected="true"] { background: var(--soft); color: var(--ink); }
+.app-ui.app-shell .lead-panel .lead-card-row > * { min-width: 0; }

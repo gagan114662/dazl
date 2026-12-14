@@ -19,7 +19,7 @@ import { dateRivals, reasonAgeDays, reasonLimitDays, reasonStale } from './reaso
 export type ProofState = 'confirmed' | 'listed' | 'company_not_on_page' | 'unseen' | 'gone'
 // date_source distinguishes a date taken from an opened source from the search index's day for the page itself.
 // date_on_page records whether the exact calendar day was found in the proof page's text.
-export interface CheckedLead extends DiscoveredLead { proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[] }
+export interface CheckedLead extends DiscoveredLead { phones?: string[]; likely_email?: string | null; likely_email_source_url?: string | null; buyer_excluded?: 'competitor'; request_reply?: string; contact_research?: {reason:string; pages_read:number; team_pages_read:number; linkedin_match:boolean; turns?:number}; proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[] }
 // A lead is shown when its proof is confirmed or listed (launch brief, Step 3). Everything else about it only changes its label.
 // ...and something the run actually saw speaks of the SIGNAL, not just of the company (signal_seen, set by the checks below):
 //   - a page whose text was read: the words the run quoted as evidence are in that text, and in one place where they stand the page's
@@ -53,9 +53,18 @@ const text = (html: string) => entities(html.replace(/<script[\s\S]*?<\/script>|
   .replace(/[^\S\n]+/g, ' ').replace(/ ?\n[ \n]*/g, '\n')
 const fold = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
+// One word, two spellings: a name written "Centre" is the name written "Center" (also theatre/theater, harbour/harbor,
+// organisation/organization, catalogue/catalog). Each word of already-folded text is brought to one spelling; both sides of a
+// comparison go through it, so it can only join two spellings of the same word. Used for an organisation's NAME only.
+export const oneSpelling = (folded: string) => folded.split(' ').map(w =>
+  w.length >= 6 && w.endsWith('tre') ? w.slice(0, -2) + 'er'
+  : w.length >= 6 && w.endsWith('our') ? w.slice(0, -3) + 'or'
+  : w.length >= 7 && /is(?:e|ed|es|ing|ation|ations)$/.test(w) ? w.replace(/is(e|ed|es|ing|ation|ations)$/, 'iz$1')
+  : w.length >= 7 && w.endsWith('ogue') ? w.slice(0, -2)
+  : w).join(' ')
 // The company is on the page when its name appears, or when the words of its name (ignoring very short ones) all do.
 export function companyOnPage(company: string, page: string): boolean {
-  const c = fold(company), p = ` ${fold(page)} `
+  const c = oneSpelling(fold(company)), p = ` ${oneSpelling(fold(page))} `
   if (!c) return false
   if (p.includes(` ${c} `)) return true
   const words = c.split(' ').filter(w => w.length > 2)
@@ -94,6 +103,13 @@ export function statesSignal(signal: string, company: string, textToSearch: stri
   return want > 0 && missing.length === 0 &&
     !POLARITY_CUE.test(fold(textToSearch)) && !/n['’]t\b/i.test(textToSearch)
 }
+// A statement states itself: when the signal line IS the page's own statement, word for word, a polarity cue inside it ("weddings
+// like no other", "without a contract") changes nothing. The cue only makes a paraphrase uncertain.
+const sameWords = (a: string, b: string) => fold(a).replace(/[^\p{L}\p{N}]+/gu, ' ').trim() === fold(b).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+function statesItself(signal: string, company: string, statement: string): boolean {
+  const { want, missing } = signalWordsIn(signal, company, statement)
+  return want > 0 && missing.length === 0 && sameWords(signal, statement)
+}
 // When the quoted evidence IS on a read page and its statements do not carry every word of the signal line, the words cannot settle
 // it either way. Measured on staging, 2026-11-23 (commit 96111ddd, two real searches, 15 leads): the every-word rule alone showed 1
 // of 15, although 12 had their quote on a page naming the company (the companies' own sites and job postings). The engine's signal
@@ -107,7 +123,18 @@ export function statesSignal(signal: string, company: string, textToSearch: stri
 export interface SignalAnswer { yes: boolean; contradicted: string[]; unconfirmed: string[] }
 export type AskSignal = (signal: string, company: string, statements: string[], page?: string, conditions?: readonly string[]) => Promise<boolean | 'spend_cap' | 'unavailable' | SignalAnswer>
 // The page's own statements: a line or block, cut again where a full stop, question mark, exclamation mark or semicolon ends one.
-const statements = (page: string): string[] => page.split(/\n+|(?<=[.!?…;])\s+/).map(s => s.trim()).filter(Boolean)
+const statements = (page: string): string[] => page.split(/\n+/).flatMap(line => {
+  const out: string[] = []; let start = 0
+  for (const boundary of line.matchAll(/[.!?…;]\s+/g)) {
+    const at = boundary.index
+    // A printed date such as "Sept. 10, 2026" is one lexical unit,
+    // not two independent assertions. Do not join ordinary full stops.
+    if (line[at] === '.' && /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)$/i.test(line.slice(Math.max(0, at - 5), at)) && /^\s+(?:0?[1-9]|[12]\d|3[01])(?:,\s*|\s+)(?:19|20)\d{2}\b/.test(line.slice(at + 1))) continue
+    out.push(line.slice(start, at + 1).trim()); start = at + boundary[0].length
+  }
+  out.push(line.slice(start).trim())
+  return out.filter(Boolean)
+})
 // The quoted evidence must be contiguous after formatting normalization, even if its edges clip a word. An explicit ellipsis can omit
 // words inside a single statement, but each quoted fragment must still occur there in order.
 // This, not the run's excerpt, is what a claim is judged against: an excerpt stops where the run cut it (300 characters at most), and
@@ -203,7 +230,7 @@ export async function checkEmailSource<T extends Pick<DiscoveredLead, 'email' | 
   const url = source && publicUrl(source)
   if (email && url) {
     const key = emailPageKey(url)
-    if (!atsPostingRef(url.href) && seen.some(page => page.text && emailPageKey(page.url) === key && emailInPageText(email, page.text))) return lead
+    if (!atsPostingRef(url.href) && seen.some(page => emailPageKey(page.url) === key && ((page.text && emailInPageText(email, page.text)) || page.structured_contacts?.some(person=>person.email?.toLowerCase()===email.toLowerCase())))) return lead
     const page = await read(url.href).catch(() => null)
     if (page?.text && emailInPageText(email, page.text)) return lead
   }
@@ -306,7 +333,7 @@ function judge(lead: DiscoveredLead, body: string, by: 'reader' | 'dazl', page_a
     if (boundDays.size === 1) day = [...boundDays][0]
   }
   return { ...lead, ...(day ? { date: day, date_source: 'page' as const } : indexDate(page_age, now)), proof: named ? 'confirmed' : 'company_not_on_page', proof_read_by: by, page_age,
-    quote_on_page: said.length > 0, signal_seen: named && citedStatements.some(s => statesSignal(lead.signal, lead.company, s)), claim_lacks: nearest.missing, date_on_page: statedDay !== null && !uncertain, ...(uncertain ? { date_certain: false as const } : {}) }
+    quote_on_page: said.length > 0, signal_seen: named && citedStatements.some(s => statesSignal(lead.signal, lead.company, s) || statesItself(lead.signal, lead.company, s)), claim_lacks: nearest.missing, date_on_page: statedDay !== null && !uncertain, ...(uncertain ? { date_certain: false as const } : {}) }
 }
 
 // For metered Discovery, the judge decides whether the cited text supports the claim. A refusal or unavailable judge leaves it held.

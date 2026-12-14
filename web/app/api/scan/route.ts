@@ -8,6 +8,7 @@ import { cleanText } from '@/lib/validate'
 import { clientIp, rateLimit } from '@/lib/rate-limit'
 import { searchStarted } from '@/lib/analytics/funnel'
 import { getScanDb, requireUser } from '@/lib/scan/service'
+import { saveTypedOffer } from '@/lib/scan/typed-offer'
 import { sameOriginJson } from '@/lib/same-origin'
 import { MAX_QUERY, budgetedIcp, icpLoss, normalizeIcp } from '@/lib/scan/icp'
 import { applyCarriedExclusions, carryAdmission } from '@/lib/scan/carry-exclusions'
@@ -24,6 +25,7 @@ import { normalizeSources } from '@/lib/sources'
 import { reserveStrictLocalSlot, runStrictLocalJob } from '@/lib/scan/strict-local-launch'
 import type { Job } from '@/lib/scan/runner'
 import { kickRunner, pickVendor } from '@/lib/scan/runner'
+import { runOnTag } from '@/lib/ops/release-role'
 import { recordTrialScan, trialStatus } from '@/lib/scan/trial'
 import { readSellerLine } from '@/lib/auth-db'
 import { isFirst5NativeSearchRequest, isManualNativeTargetRequest, QA_NATIVE_WEB_SEARCH_OWN_KEY_MESSAGE, QA_NATIVE_WEB_SEARCH_POLICY, QA_CLAUDE_ONLY, QA_LOCAL_EXECUTION, isFirst5RequestMode, qaClaudeOnlyBudget, strictLocalTopologySupported } from '@/lib/scan/qa-provider-policy'
@@ -63,7 +65,12 @@ export async function POST(req: NextRequest) {
     early = { body, operation }
   }
 
-  const rl = (await rateLimit(`scan:${user.tenantId}`, 10, 60 * 60 * 1000))
+  // The explicitly listed acceptance principal already has the QA quota lift.
+  // Resolve it from server-owned workspace data, never a request/session email.
+  // This removes only its hourly throttle; spend and active-job guards still run.
+  const hourlyQa = !!(process.env.DAZL_SCAN_HOURLY_QA_EXEMPT ?? '').trim() &&
+    trialQaExempt((await trialPrincipal(await getDb(), user))?.email ?? '', { DAZL_TRIAL_QA_EXEMPT: process.env.DAZL_SCAN_HOURLY_QA_EXEMPT })
+  const rl = hourlyQa ? { ok: true, retryAfterS: 0, unavailable: undefined } : await rateLimit(`scan:${user.tenantId}`, 10, 60 * 60 * 1000)
   // the shared limit could not be checked: no scan and no trial admission (lib/rate-limit.ts fails closed)
   if (rl.unavailable) return NextResponse.json({ error: 'Scans are briefly unavailable. Try again in a moment.', code: 'limits_unavailable' }, { status: 503, headers: { 'Retry-After': String(rl.retryAfterS) } })
   if (!rl.ok) return NextResponse.json({ error: 'Too many scans. Try again later.' }, { status: 429, headers: { 'Retry-After': String(rl.retryAfterS) } })
@@ -362,6 +369,10 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
         createQueryJob(db, user.tenantId, { id: jid, query, icp: sized ? sized.json : carry.stub, sources: sel ? JSON.stringify(sel) : null, seller: sellerSnapshot, offer: offer || null, inheritedOffer: snapshot, runBudget, icpReviewed: body?.reviewed === true, icpFromQuery: fromQuery, icpRetained: retained })
       }
       else createJob(db, user.tenantId, { id: jid, business_name, industry, location }, runBudget)
+      // A release that is not the live one keeps the searches it is asked for: tagged with its build in this same
+      // transaction, so the live release never sees an untagged copy to claim (lib/ops/release-role.ts).
+      const reserved = runOnTag()
+      if (reserved) db.prepare('UPDATE scan_jobs SET run_on = ? WHERE id = ? AND user_id = ?').run(reserved, jid, user.tenantId)
       if (operation) yield* bindOperationKey(t, user.tenantId, jid, operation.key, operation.hash, nowS)
       if (websiteApproval && !recordQueuedWebsiteApproval(db, websiteApproval, jid)) {
         refused = NextResponse.json({ error: 'website_review_stale' }, { status: 409 })
@@ -383,6 +394,8 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
       throw new AdmissionRefused()
     }
     launched = admission.value
+    // What you sell, typed for this search, becomes the business profile's line (lib/scan/typed-offer.ts). After admission, and never failing the search.
+    if (offerSupplied && offer && !denied(user, 'configure')) await saveTypedOffer(await getDb(), user.tenantId, offer).catch(e => captureError(e, { source: 'route', where: '/api/scan', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) }))
     void searchStarted(getDb(), user.tenantId, jid, funded === 'trial') // #1616: never rejects, never awaited
     if (claudeOnly) return NextResponse.json({ job_id, provider_policy: QA_CLAUDE_ONLY, execution: QA_LOCAL_EXECUTION, ...(nativeSearch ? { web_search_policy: QA_NATIVE_WEB_SEARCH_POLICY } : {}), ...(manualTarget && sized?.ok ? { accepted_target: target(sized.icp) } : {}) }, { status: 202 })
     after(() => kickRunner(db))

@@ -258,7 +258,8 @@ test('one limit: set to 730, a 400-day-old reason is accepted everywhere', async
 })
 
 test('one limit: in the browser the lead carries it, and the default wording is unchanged', async () => {
-  const stored = (days: number, carried?: number) => ({ event_date: dayBefore(days), event_date_proof: 'page_bound', signal: 'opening a second clinic', ...(carried ? { reason_max_age_days: carried } : {}) }) as never
+  // fit: 4 - a graded fit, which the card's hold also asks for since 4fb339bc; the date is what this test varies
+  const stored = (days: number, carried?: number) => ({ event_date: dayBefore(days), event_date_proof: 'page_bound', signal: 'opening a second clinic', fit: 4, ...(carried ? { reason_max_age_days: carried } : {}) }) as never
   await withLimit(undefined, () => {   // no server setting to read, as in the browser
     assert.equal(reasonLimitDays(30), 30)
     assert.match(discoverProofHold(stored(40, 30), NOW) ?? '', /^The signal is more than 30 days old\./)

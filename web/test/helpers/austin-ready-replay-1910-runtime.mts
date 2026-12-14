@@ -32,7 +32,10 @@ try {
   const after = await homeReady(tenant, now)
   const held = after.companies.find(lead => lead.lead_id === target.id)
   assert.equal(held?.ready, false)
-  assert.equal(held?.reason, 'no contact found yet', 'date proof alone cannot supply a named buyer’s published work email')
+  // 4fb339bc (#2197): READY needs a fit grade. The captured prod rows were never graded, so date proof alone still cannot
+  // make this lead ready; what holds it now is the missing grade (graded, it would be ready on LinkedIn by 08e04d2b, which
+  // discover-counts-cards-1926 pins on this same lead).
+  assert.equal(held?.reason, 'graded as not a fit for your profile', 'date proof alone cannot make an ungraded lead ready')
   assert.equal(after.ready, 0)
   assert.deepEqual(after.companies.filter(lead => lead.lead_id !== target.id),
     before.companies.filter(lead => lead.lead_id !== target.id))

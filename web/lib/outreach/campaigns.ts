@@ -55,7 +55,7 @@ export interface Campaign {
   outreach: { drafts: number; approved: number; sent: number; draftsReady: number; draftsSetup: number; draftsHeld: number; approvedReady: number; approvedSetup: number; approvedHeld: number }
   sequence: { active: number; stopped: number }
   reply: { replied: number; interested: number; bounced: number; optOuts: number }
-  next: { label: string; href: string | null }
+  next: { label: string; href: string | null; rerun?: true }
 }
 
 // GET /api/campaigns?limit: 1-20, else the default 10. 20 = the Leads history's own size (lib/scan/store-db.ts listJobs), so the
@@ -222,7 +222,9 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
       stored.push(row)
       storedByLead.set(row.lead_id, stored)
     }
-    const linkedinOnly = every.filter(row => dStates?.get(row.id) === 'no_contact' && !byChecks(row.id) &&
+    // A lead ready on LinkedIn (08e04d2b: a confirmed-role buyer's own profile, no usable email) is offered here as well as a
+    // no-contact lead whose card still shows the profile: Approve cannot draft for either.
+    const linkedinOnly = every.filter(row => (dStates?.get(row.id) === 'no_contact' || dStates?.get(row.id) === 'ready_linkedin') && !byChecks(row.id) &&
       discoverLinkedIn({ ...row, enrichments: storedByLead.get(row.id) })).length
     const c: Omit<Campaign, 'next'> = {
       id: j.id, query: j.query, status: j.status, error: j.error, created_at: j.created_at,

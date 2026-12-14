@@ -193,6 +193,11 @@ function addColumns(db: Database.Database): void {
   // GetFoolish/dazl-qa#24: the lead-engine search this scan started (lib/lead-engine), saved before the first poll so a retried or
   // resumed scan polls that search and never starts a second one. NULL for every scan the engine did not answer. PG: migration 0078.
   add('scan_jobs', 'engine_search_id', 'TEXT CHECK (engine_search_id IS NULL OR length(engine_search_id) <= 64)')
+  // which build a search is reserved for, and which build ran it (lib/ops/release-role.ts)
+  add('scan_jobs', 'run_on', 'TEXT CHECK (run_on IS NULL OR length(run_on) <= 40)')
+  add('scan_jobs', 'ran_on', 'TEXT CHECK (ran_on IS NULL OR length(ran_on) <= 40)')
+  // What a running search has found and is checking, before its first lead (lib/scan/live-progress.ts, JSON). NULL when not running.
+  add('scan_jobs', 'live_progress', 'TEXT CHECK (live_progress IS NULL OR length(live_progress) <= 6000)')
   // GetFoolish/dazl-qa#43: the key a start request named itself with (Idempotency-Key, lib/scan/operation-key.ts) and a hash
   // of what it asked for, so a repeated start returns this job instead of starting another. NULL for every start without a
   // key. One job per (workspace, key): the unique index below. PG: migration 0079.
@@ -567,7 +572,9 @@ export function exportLeads(db: Database.Database, userId: string, jobId?: strin
 }
 
 
-export type CancelResult = { ok: true; was_running: boolean } | { ok: false; reason: 'not_found' | 'already_finished' | 'not_cancellable' }
+// kept_leads: the search had saved leads when it was stopped, so it finished as done ('stopped_early') and keeps them.
+export const STOPPED_EARLY = 'stopped_early'
+export type CancelResult = { ok: true; was_running: boolean; kept_leads?: number } | { ok: false; reason: 'not_found' | 'already_finished' | 'not_cancellable' }
 
 // Stop-requested, not provider-stopped. This only moves the job to its terminal failed
 // state ('cancelled'). Every later write by the runner is fenced on status='running' AND
@@ -575,16 +582,20 @@ export type CancelResult = { ok: true; was_running: boolean } | { ok: false; rea
 // already-awaited provider call is NOT interrupted and may still be billed.
 // Quota: a cancelled job keeps its monthly/trial charge (plans.ts and trial.ts only refund genuine failures),
 // because provider work may already have been billed. No schema change: pending jobs take the legal pending->running->failed path in one transaction.
-export function cancelJob(db: Database.Database, userId: string, id: string): CancelResult {
+export function cancelJob(db: Database.Database, userId: string, id: string, now = Math.floor(Date.now() / 1000)): CancelResult {
   return db.transaction((): CancelResult => {
     const j = db.prepare('SELECT status, csv_domain FROM scan_jobs WHERE id = ? AND user_id = ?').get(id, userId) as { status: string; csv_domain: string | null } | undefined
     if (!j) return { ok: false, reason: 'not_found' }
     if (j.status === 'done' || j.status === 'failed') return { ok: false, reason: 'already_finished' }
     if (j.csv_domain !== null) return { ok: false, reason: 'not_cancellable' }
     const wasRunning = j.status === 'running'
-    if (!wasRunning) db.prepare("UPDATE scan_jobs SET status='running', attempts = attempts + 1, claimed_at = CAST(strftime('%s','now') AS INTEGER) WHERE id = ? AND status='pending'").run(id)
-    const r = db.prepare("UPDATE scan_jobs SET status='failed', error='cancelled', claimed_at=NULL, finished_at=CAST(strftime('%s','now') AS INTEGER) WHERE id = ? AND user_id = ? AND status='running'").run(id, userId)
-    return r.changes === 1 ? { ok: true, was_running: wasRunning } : { ok: false, reason: 'already_finished' }
+    if (!wasRunning) db.prepare("UPDATE scan_jobs SET status='running', attempts = attempts + 1, claimed_at = ? WHERE id = ? AND status='pending'").run(now, id)
+    // Owner rule 2026-12-12: a search stopped after it saved leads is a finished search with a partial result, never a failed one.
+    const kept = (db.prepare('SELECT count(*) AS n FROM leads WHERE scan_job_id = ?').get(id) as { n: number }).n
+    const r = kept > 0
+      ? db.prepare("UPDATE scan_jobs SET status='done', error='stopped_early', claimed_at=NULL, finished_at=?, enrich_finished_at = CASE WHEN enrich_started_at IS NOT NULL AND enrich_finished_at IS NULL THEN ? ELSE enrich_finished_at END WHERE id = ? AND user_id = ? AND status='running'").run(now, now, id, userId)
+      : db.prepare("UPDATE scan_jobs SET status='failed', error='cancelled', claimed_at=NULL, finished_at=? WHERE id = ? AND user_id = ? AND status='running'").run(now, id, userId)
+    return r.changes === 1 ? { ok: true, was_running: wasRunning, ...(kept > 0 ? { kept_leads: kept } : {}) } : { ok: false, reason: 'already_finished' }
   }).immediate()
 }
 

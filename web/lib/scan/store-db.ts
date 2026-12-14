@@ -226,8 +226,12 @@ export function cancelJob(db: Db, userId: string, id: string, now = nowS()): Pro
     if (j.csv_domain !== null) return { ok: false, reason: 'not_cancellable' }
     const wasRunning = j.status === 'running'
     if (!wasRunning) yield* t.run("UPDATE scan_jobs SET status = 'running', attempts = attempts + 1, claimed_at = ? WHERE id = ? AND status = 'pending'", [now, id])
-    const r = yield* t.run("UPDATE scan_jobs SET status = 'failed', error = 'cancelled', claimed_at = NULL, finished_at = ? WHERE id = ? AND user_id = ? AND status = 'running'", [now, id, userId])
-    return r.changes === 1 ? { ok: true, was_running: wasRunning } : { ok: false, reason: 'already_finished' }
+    // Owner rule 2026-12-12: a search stopped after it saved leads is a finished search with a partial result, never a failed one.
+    const kept = Number((yield* t.get<{ n: number }>('SELECT count(*) AS n FROM leads WHERE scan_job_id = ?', [id]))?.n ?? 0)
+    const r = kept > 0
+      ? yield* t.run("UPDATE scan_jobs SET status = 'done', error = 'stopped_early', claimed_at = NULL, finished_at = ?, enrich_finished_at = CASE WHEN enrich_started_at IS NOT NULL AND enrich_finished_at IS NULL THEN ? ELSE enrich_finished_at END WHERE id = ? AND user_id = ? AND status = 'running'", [now, now, id, userId])
+      : yield* t.run("UPDATE scan_jobs SET status = 'failed', error = 'cancelled', claimed_at = NULL, finished_at = ? WHERE id = ? AND user_id = ? AND status = 'running'", [now, id, userId])
+    return r.changes === 1 ? { ok: true, was_running: wasRunning, ...(kept > 0 ? { kept_leads: kept } : {}) } : { ok: false, reason: 'already_finished' }
   })
 }
 

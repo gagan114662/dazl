@@ -16,8 +16,8 @@ test('#48 Home lists a search that did not finish, newest first, with its reason
   const older = { ...refused, id: '9e163e15b06e37682386f8fd', created_at: NOW - 3 * DAY, finished_at: NOW - 3 * DAY }
   const runs = unfinishedRuns([older, refused, { id: 'd'.repeat(24), status: 'done', error: null, created_at: NOW - 10 }, { id: 'c'.repeat(24), status: 'failed', error: 'cancelled', created_at: NOW - 5 }], NOW - 30 * DAY)
   assert.deepEqual(runs, [
-    { id: refused.id, at: NOW - 60, text: SERVICE_UNAVAILABLE_COPY, href: `/app/leads?job_id=${refused.id}`, retry: true },
-    { id: older.id, at: NOW - 3 * DAY, text: SERVICE_UNAVAILABLE_COPY, href: `/app/leads?job_id=${older.id}`, retry: true },
+    { id: refused.id, at: NOW - 60, text: 'This search hit a problem. Try again', href: `/app/leads?job_id=${refused.id}`, retry: true },
+    { id: older.id, at: NOW - 3 * DAY, text: 'This search hit a problem. Try again', href: `/app/leads?job_id=${older.id}`, retry: true },
   ], 'a finished search and one the person cancelled are not listed')
 })
 
@@ -26,9 +26,9 @@ test('#48 a search older than the window, a running one and a malformed row are 
   assert.equal(unfinishedRuns(Array.from({ length: 5 }, (_, i) => ({ ...refused, id: String(i).repeat(24), created_at: NOW - i })), NOW - 30 * DAY).length, 3)
 })
 
-test('#48 another kind of failure is listed in the words Past scans uses, without the retry wording', () => {
+test('#48 another kind of failure reads as the same plain problem, with the rerun', () => {
   const [r] = unfinishedRuns([{ id: 'e'.repeat(24), status: 'failed', error: 'scan_timeout', created_at: NOW - 5 }], NOW - 30 * DAY)
-  assert.deepEqual(r, { id: 'e'.repeat(24), at: NOW - 5, text: 'Stopped at its time limit - nothing was saved', href: `/app/leads?job_id=${'e'.repeat(24)}`, retry: false })
+  assert.deepEqual(r, { id: 'e'.repeat(24), at: NOW - 5, text: 'This search hit a problem. Try again', href: `/app/leads?job_id=${'e'.repeat(24)}`, retry: true })
 })
 
 test('#48 the status payload carries the same sentence for the app page and for the public home page', () => {
@@ -39,7 +39,8 @@ test('#48 the status payload carries the same sentence for the app page and for 
 
 test('#48 the app page offers the retry and hides the cost line for a refused search; Home shows the list', () => {
   const leads = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
-  assert.match(leads, /\(status === 'done' \|\| status === 'failed'\) && !failedRefusal && \(\s*<p[^>]*data-testid="scan-cost"/)
+  // Owner rule: a failed search is not charged and shows no cost line (lib/scan/cost-line.ts, test/try-again-reruns.test.ts).
+  assert.doesNotMatch(leads, /data-testid="scan-cost"/, 'no cost line is shown to customers on any search')
   const home = readFileSync(new URL('../app/app/home-results.tsx', import.meta.url), 'utf8')
   assert.match(home, /data-testid="unfinished-runs"/)
   assert.match(home, /unfinishedRuns\(/)

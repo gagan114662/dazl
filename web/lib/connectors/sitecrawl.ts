@@ -14,7 +14,7 @@ import { asDb } from '../db/client.ts'
 import robotsParser from 'robots-parser'
 import { getDomain, getDomainWithoutSuffix } from 'tldts'
 import { parse, type DefaultTreeAdapterMap } from 'parse5'
-import { social } from '@crawlee/utils'
+import { emailsInHtml } from '../scan/emails-in-html.ts'
 import { scanLookupAll } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import { isIP } from 'node:net'
 import { guardedLookup, isPublicIp } from '../scan/fetch-page.ts'
@@ -56,6 +56,8 @@ const MAX_BYTES = 800_000
 const TIMEOUT_MS = 10_000
 // #1037: 20 (was 8). With the leads read a few at a time (crawlConcurrency), 20 sites fit the same post-finish window that 8 used to fill
 // one after another; the 9th-and-later leads of a scan used to get no website check, so no named person, at all.
+// SITECRAWL_MAX_SITES sets how many companies of a search have their site read (production sets it above any search's size, so
+// the bound that matters there is time: the post-finish window). Site lookups by name follow the same number.
 export const MAX_SITES_PER_SCAN = Number(process.env.SITECRAWL_MAX_SITES || 20)
 // #1037: how many leads' sites are read at once. Bounded 1..6; an unparseable value is the default. 1 is the old one-after-another order.
 export const CRAWL_CONCURRENCY_DEFAULT = 4
@@ -693,7 +695,7 @@ export function probeDomains(company: string, where: string[] = []): string[] {
 }
 
 // Most leads per scan that get domain probes, so a big scan cannot turn into hundreds of fetches.
-export const MAX_PROBES_PER_SCAN = 20   // #1037: matches MAX_SITES_PER_SCAN, so every lead the crawl picks may have its site found by name
+export const MAX_PROBES_PER_SCAN = MAX_SITES_PER_SCAN   // #1037: matches MAX_SITES_PER_SCAN, so every lead the crawl picks may have its site found by name
 
 // ---- extraction ----
 export const ROLE = /^(info|hello|hi|contact|contactus|enquiries|enquiry|inquiries|inquiry|sales|business|office|admin|general|mail|team|support|help|press|media|partnerships|partners|bookings|booking|reservations|hola|contacto|kontakt|bonjour|ciao|ola|connect)$/i
@@ -742,9 +744,9 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   const out = new Map<string, Found>()
   const body = html.replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ')
   const add = (f: Found) => { if (!out.has(f.kind + f.value)) out.set(f.kind + f.value, f) }
-  // Crawlee's parser finds mailto: links and addresses in visible text; JSON-LD and
-  // deobfuscation cover the two forms it misses. The filters below decide what is kept.
-  const emails: string[] = [...social.parseHandlesFromHtml(mailtoTargetsPlain(body)).emails, ...jsonLdEmails(html), ...deobfuscatedEmails(body)]
+  // mailto: links and addresses in visible text (lib/scan/emails-in-html.ts, one bounded pass); JSON-LD and
+  // deobfuscation cover the two forms that misses. The filters below decide what is kept.
+  const emails: string[] = [...emailsInHtml(mailtoTargetsPlain(body)), ...jsonLdEmails(html), ...deobfuscatedEmails(body)]
   for (const e of emails) {
     const m = /^([^@\s]+)@([^@\s]+)$/.exec(e.trim().toLowerCase()); if (!m) continue
     if (!sameSite(m[2], site) || !ROLE.test(m[1].replace(/[._-]/g, '')) ) continue

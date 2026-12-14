@@ -59,13 +59,14 @@ bothEngines('interrupted paid work counts toward the daily limit', async ({ db }
   assert.equal((await actual(db, id))?.final_usd, 0.8)
 })
 
-bothEngines('interrupted paid work counts toward the account limit', async ({ db }) => {
+bothEngines('interrupted paid work is not charged to the account; the day-wide ceiling still counts it', async ({ db }) => {
   const id = await seed(db)
   await reap(db)
   await settleTrialReservation(db, id, 1, now + 1)
   const allowance = await trialAllowanceLeft(db, tenant.id, { env, now })
-  assert.ok(allowance && Math.abs(allowance.left_usd - 0.2) < 1e-9)
-  assert.equal(await trialRefusal(db, tenant, { now, env }), 'account_total_cap')
+  // owner rule 2026-12-12: a failed search is never charged to the account (test/failed-search-not-charged.test.ts)
+  assert.ok(allowance && Math.abs(allowance.left_usd - 1) < 1e-9, JSON.stringify(allowance))
+  assert.equal(await trialRefusal(db, tenant, { now, env }), null)
 })
 
 bothEngines('a settled interruption with zero saved leads returns the attempt only', async ({ db }) => {
@@ -81,10 +82,11 @@ bothEngines('a settled interruption with zero saved leads returns the attempt on
   assert.doesNotMatch(status?.outcome.detail ?? '', /reserved cost.*returned/i)
 })
 
-bothEngines('a settled interruption with any saved lead keeps its attempt', async ({ db }) => {
+bothEngines('a settled interruption gives its attempt back even when it saved a lead', async ({ db }) => {
   const id = await seed(db, true)
   await reap(db)
-  assert.equal((await readTrialStatus(db, tenant.id, 'ip', new Date(now * 1000), env)).used, 1)
+  // owner rule 2026-12-12: a failed search is never charged to the account (test/failed-search-not-charged.test.ts)
+  assert.equal((await readTrialStatus(db, tenant.id, 'ip', new Date(now * 1000), env)).used, 0)
   const status = await readScanStatus(db, tenant.id, id)
-  assert.doesNotMatch(status?.outcome.detail ?? '', /does not count toward your free scans/)
+  assert.match(status?.outcome.detail ?? '', /does not count toward your free scans|didn't use a free search/)
 })

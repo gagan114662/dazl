@@ -47,13 +47,19 @@ test('legacy contact citations use the crawl page or the evidence that contains 
 test('the lead card disables Approve when the recipient source is hidden', () => {
   const filename = new URL('../app/app/leads/leads-client.tsx', import.meta.url)
   const source = ts.createSourceFile('leads-client.tsx', readFileSync(filename, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  // The card's email action ("Write a message"; it was labelled Approve) is the button with a disabled rule that calls
+  // approveLead(l.id): found by what it does, not by its label, in the lead card the side panel shows.
   function find(node: ts.Node): ts.JsxElement | undefined {
-    if (ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === 'button' &&
-        node.children.some(child => ts.isJsxText(child) && child.getText(source).trim() === 'Approve')) return node
+    if (ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === 'button') {
+      const attrs = node.openingElement.attributes.properties.filter(ts.isJsxAttribute)
+      const onClick = attrs.find(a => a.name.getText(source) === 'onClick')?.initializer?.getText(source) ?? ''
+      if (/approveLead\(l\.id\)/.test(onClick) && attrs.some(a => a.name.getText(source) === 'disabled')) return node
+    }
     return node.forEachChild(find)
   }
   const button = find(source)
   assert.ok(button)
+  assert.match(button.getText(source), /'Write a message'/)
   let parent: ts.Node = button
   while (!ts.isBlock(parent) || !parent.statements.some(statement => statement.getText(source).startsWith('const lp ='))) parent = parent.parent
   const contactPersonIndex = parent.statements.findIndex(statement => statement.getText(source).startsWith('const lp ='))

@@ -114,6 +114,7 @@ const FREE: Record<string, string> = {
   'env:NEXT_PUBLIC_DAZL_CONNECT_EXTENSION_URL': 'a link the user opens to install the dazl Connect extension (#1037): dazl requests nothing there',
   'env:HERMES_GATEWAY_URL': 'operator-run Hermes gateway: proxies to local Hermes instance, no per-call charge',
   'env:HERMES_SEARCH_URL': 'operator-run hermes-search container: free web search via local Hermes',
+  'env:DAZL_SCAN_HOURLY_QA_EXEMPT': 'a list of account ids exempt from the hourly search limit, not an endpoint (the name matches only because "HOURLY" contains "URL")',
 }
 
 function files(dir: string): string[] {
@@ -157,7 +158,8 @@ test('inventory: the lead engine is reached only through its client, and the run
   assert.deepEqual(users.map(s => s.rel), [LEAD_ENGINE.gate])
   // in the runner: the hold is taken (on the scan cap, or through the guarded reserve) before the engine is run
   const runner = SOURCES.find(s => s.rel === LEAD_ENGINE.gate)!.text
-  const hold = runner.indexOf('const hold = await reserve()'), ask = runner.indexOf('runLeadEngine(leadEngineClient(')
+  // A Hermes run reserves per completion at its transport and skips this hold, but never when the engine is asked.
+  const hold = runner.indexOf('const hold = hermesSearchEnabled() && !viaEngine ? null : await reserve()'), ask = runner.indexOf('runLeadEngine(leadEngineClient(')
   assert.ok(runner.includes(`await reserveScanSpend('${LEAD_ENGINE.kind}', () => reserveUsd)`), 'the engine lane reserves on the scan cap')
   assert.ok(hold > 0 && ask > hold, 'the hold is taken before the engine is asked')
   assert.equal([...runner.matchAll(/runLeadEngine\(/g)].length, 1, 'one place runs the engine')
@@ -216,7 +218,7 @@ test('inventory: each gated module reserves its kind before its request, and daz
   assert.match(runner, /const claudeOnly = qaClaudeOnlyJob\(job\.run_budget\)/, 'restricted mode is derived from the saved job policy')
   assert.match(runner, /const requested = job\.csv_domain \? null : parseRunBudget\(job\.run_budget\)\?\.max_usd \?\? null/, 'ordinary requested ceilings and CSV behavior are unchanged')
   assert.match(runner, /const requestMaxUsd = claudeOnly \? Math\.min\(requested \?\? QA_SPEND_MAX_USD, QA_SPEND_MAX_USD\) : requested/, 'strict adds only a lower ceiling; ordinary requests keep their existing limit')
-  assert.match(runner, /return runWithScanSpend\(\{ db, jobId: job\.id, tenantId: job\.user_id, attempt: job\.attempts, cap: scanCapConfig\(\), requestMaxUsd, claudeOnly, nativeSearch: .+?, accountLimits: pooledByRunner \? null : accountLimits\(job\.user_id\) \}, \(\) => runJobCapped\(db, job, deps\)\)/)
+  assert.match(runner, /return runWithScanSpend\(\{ db, jobId: job\.id, tenantId: job\.user_id, attempt: job\.attempts, cap: scanCapConfig\(\), requestMaxUsd, claudeOnly, nativeSearch: .+?, accountLimits: hermesSearchEnabled\(\) \? \(ownerLimits\(job\.user_id\) \?\? accountLimits\(job\.user_id\)\) : pooledByRunner \? null : accountLimits\(job\.user_id\) \}, \(\) => runJobCapped\(db, job, deps\)\)/, 'a Hermes search counts every completion on the owner\'s day/month windows at the transport (never no limits); otherwise unchanged')
   // XHawk on #1154: CSV jobs of a named account take the same PooledGuard (its unsettled-accounting marker stops them too)
   assert.match(runner, /const pooledByRunner = ownerLimits\(job\.user_id\) !== null/)
   assert.match(runner, /const owner = ownerLimits\(job\.user_id\)\n/)

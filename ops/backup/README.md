@@ -1,7 +1,7 @@
 # Off-host production backup: two commands and a restore test (issue #1080)
 
 The owner-approved plan (2026-11-23): every hour the production box takes a consistent snapshot of the database,
-encrypts it with `age`, and uploads it to an S3 bucket in the existing dazl AWS account (`ca-central-1`). The box holds
+encrypts it with `age`, and uploads it to an S3 bucket in the existing dazl AWS account (`us-east-2`; an organization policy keeps this account in that region). The box holds
 a key that can only **add** and **list** copies. It cannot read one back and cannot delete one. The bucket deletes
 copies after 30 days by itself.
 
@@ -25,7 +25,7 @@ A pass ends with `aws-setup: DONE.` after four numbered lines:
 
 ```
 aws-setup: 1. age key pair: made ~/dazl-backup-keys/dazl-offhost-identity.txt (PRIVATE key, mode 600)
-aws-setup: 2. bucket dazl-prod-backups-<id>: created in ca-central-1; public access blocked, encryption on, versioning on, 30-day lifecycle; all read back
+aws-setup: 2. bucket dazl-prod-backups-<id>: created in us-east-2; public access blocked, encryption on, versioning on, 30-day lifecycle; all read back
 aws-setup: 3. IAM user dazl-backup-writer: created; its one policy (dazl-backup-put-only) allows s3:PutObject on .../prod/* and s3:ListBucket on that prefix, nothing else
 aws-setup: 4. access key AKIA...: made; its secret is in ~/dazl-backup-keys/dazl-prod-backups-<id>.s3.env (mode 600) and was not shown
 ```
@@ -115,7 +115,7 @@ probe alerts that the site is down.
 ## What it costs
 
 About **US$0.15 to US$0.30 a month** at today's database size (roughly 8 to 12 MB): 24 copies a day kept for 30 days is
-6 to 9 GB of S3 Standard storage in `ca-central-1` (about US$0.025 per GB a month), plus a few cents of requests. It
+6 to 9 GB of S3 Standard storage in `us-east-2` (about US$0.025 per GB a month), plus a few cents of requests. It
 grows in step with the database. `age` is free.
 
 ## What is where on the box

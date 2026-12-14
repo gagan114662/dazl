@@ -193,7 +193,9 @@ test('buyer searches, exclusions, negations and quoted identities never become s
   }
 })
 
-test('explicit play offer resolves a seller identity and survives reviewed repeat without changing saved settings', async () => {
+// 076a8e16: the offer typed for an admitted search becomes the profile's line (saveTypedOffer writes the line and keeps the
+// website, read back as ''); everything else saved stays as it was.
+test('explicit play offer resolves a seller identity and survives reviewed repeat, changing only the saved offer line', async () => {
   const t = tenant('B2B sales automation software')
   const before = db.prepare('SELECT * FROM users WHERE id=?').get(t)
   const next = 'I run a dental practice in Austin'
@@ -213,7 +215,7 @@ test('explicit play offer resolves a seller identity and survives reviewed repea
   assert.deepEqual(JSON.parse(row.icp), profile)
   assert.equal(row.icp_inferred, 4)
   assert.deepEqual(db.prepare('SELECT * FROM scan_jobs WHERE id=?').get(first.job_id), historical)
-  assert.deepEqual(db.prepare('SELECT * FROM users WHERE id=?').get(t), before)
+  assert.deepEqual(db.prepare('SELECT * FROM users WHERE id=?').get(t), { ...(before as object), sells: offer, website: '' })
   assert.ok(original)
 })
 
