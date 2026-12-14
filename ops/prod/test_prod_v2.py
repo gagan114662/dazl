@@ -39,7 +39,9 @@ PINNED = {
     # until the owner reviews the diff and installs both, AFTER the home page release that answers /live-app (check-installed.sh says so until then).
     # Dec 2026: deploy-prod.sh adopts a live 31xx slot outside the pair (prod on dazl-prod@3181) as the rollback slot. NOT YET INSTALLED: this
     # pin is this PR's file; the box keeps 5c40e3c8 (or older) until the owner installs it (check-installed.sh says so until then).
-    'deploy-prod.sh': 'ef7cec51d7b2379d8b627fabd3ade37a0784f675f4fa64a74eee64350578037b',
+    # Dec 2026: the deploy key's forced command passes '--bridge-check=warn <sha>' as one argument; deploy-prod.sh splits exactly that
+    # shape. NOT YET INSTALLED: this pin is this PR's file; Quest installs it (check-installed.sh says so until then).
+    'deploy-prod.sh': 'bd1305a3072080c318047f4baab71ce5bcf544afa38ae0a1fece4ced06f7dde7',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -163,6 +165,25 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
         r = subprocess.run(['bash', str(HERE / 'deploy-prod.sh'), '--bridge-check=warn', 'a' * 40], env={'PATH': os.environ['PATH'], 'PROD_BRIDGE_URL': 'x'},
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 1); self.assertIn('PROD_BRIDGE_URL must be', r.stdout + r.stderr)
+
+    def test_the_flag_and_sha_arriving_as_one_argument_are_split(self):
+        # prod-deploy #116: the deploy key's forced command handed "--bridge-check=warn <sha>" over as ONE argument, which failed the value
+        # check. That shape (every word a 40-hex sha or --bridge-check=fatal|warn|off) is split; anything else is left as it came.
+        sha = 'a' * 40
+        def run(*argv, bridge=None):
+            env = {'PATH': os.environ['PATH'], 'PROD_BRIDGE_URL': 'x', **({'PROD_BRIDGE_CHECK': bridge} if bridge else {})}
+            return subprocess.run(['bash', str(HERE / 'deploy-prod.sh'), *argv], env=env, capture_output=True, text=True, timeout=60)
+        # PROD_BRIDGE_CHECK=nope in the environment fails the value check unless the flag was split out and overrode it: so these pass
+        # that check only when split
+        for one in (f'--bridge-check=warn {sha}', f'{sha} --bridge-check=warn', f'--bridge-check=off  {sha}', f'--bridge-check=fatal\t{sha}'):
+            r = run(one, bridge='nope')
+            self.assertEqual(r.returncode, 1, one); self.assertIn('PROD_BRIDGE_URL must be', r.stdout + r.stderr, one)
+        for one in (f'--bridge-check=nope {sha}', f'--bridge-check=warn {sha} extra', f'--bridge-check=warn {"g" * 40}', f'--bridge-check=warn {sha[:39]}', f'--bridge-check=warn {sha}\nextra'):
+            r = run(one)
+            self.assertEqual(r.returncode, 1, one); self.assertIn('PROD_BRIDGE_CHECK must be fatal, warn or off', r.stdout + r.stderr, one)
+        # two arguments are never re-split
+        r = run(f'--bridge-check=warn {sha}', sha)
+        self.assertIn('PROD_BRIDGE_CHECK must be fatal, warn or off', r.stdout + r.stderr)
 
     def test_the_deploy_workflow_can_ask_for_it_and_enforces_by_default(self):
         wf = (HERE.parent.parent / '.github/workflows/prod-deploy.yml').read_text()
