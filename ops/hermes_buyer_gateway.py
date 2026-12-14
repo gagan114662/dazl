@@ -195,7 +195,7 @@ def codex_available(environ):
 
 
 def codex_complete(payload, *, run=None, environ=None):
-    import json, os, subprocess, tempfile
+    import json, os, subprocess, sys, tempfile
     environ = os.environ if environ is None else environ
     run = run or subprocess.run
     if codex_runs_as(codex_command(environ), os.geteuid()) is None:
@@ -218,7 +218,9 @@ def codex_complete(payload, *, run=None, environ=None):
             with open(schema, 'w') as f:
                 json.dump(SCHEMAS[kind], f)
             os.chmod(schema, 0o644)
-            command += ['--output-schema', schema]
+            # Relative to cwd: Codex runs as dazl-codex, which cannot traverse the gateway user's private home where the
+            # temp dir lives, so an absolute path fails with "Permission denied". The inherited cwd still works.
+            command += ['--output-schema', 'schema.json']
         if environ.get('DAZL_CODEX_MODEL'):
             command += ['--model', environ['DAZL_CODEX_MODEL']]
         command += ['--', CODEX_PREAMBLE + prompt]
@@ -231,6 +233,7 @@ def codex_complete(payload, *, run=None, environ=None):
             raise CodexFailed(502)
     if done.returncode != 0:
         said = (done.stderr or '')[-4000:].lower()
+        print('codex_failed exit=%s stderr=%s' % (done.returncode, (done.stderr or '')[-500:].replace('\n', ' | ')), file=sys.stderr, flush=True)
         raise CodexFailed(429 if any(word in said for word in CODEX_LIMIT_WORDS) else 502)
     text = (done.stdout or '').strip()
     if kind is not None:
