@@ -16,7 +16,7 @@ import {fetchPageDetailed,type Page} from '../scan/fetch-page.ts'
 import {researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
 import {searchPlace,areaOf,WIDE_AREA_PROMPT} from './wide-area.ts'
-import {placeAgreement} from '../scan/place-agreement.ts'
+import {placeAgreement,leadingCityCountry} from '../scan/place-agreement.ts'
 import {listingCountry} from './listing-country.ts'
 import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesNear} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
@@ -629,6 +629,25 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // Kraków search) and the place check agrees it is elsewhere. Another city or province in the same country is left to research,
     // because a region search ("Ontario, Canada") and a metro's suburbs (Dartmouth for Halifax) must not be cut here.
     const countriesOf=(text:string)=>new Set([...countriesIn(text),...regionsIn(text).map(countryOfRegion)])
+    // The country of a major city written as the company's place: a part of a title that names the company ("Tatte Bakery &
+    // Cafe | Boston", Porto search 2026-12-15), or the words right after the name and a comma, dash, bracket, "in" or "of"
+    // ("Levain Bakery, New York City"). A city mentioned any other way is a style or a story ("NYC-style pizza", "pastries
+    // inspired by Paris") and places nothing.
+    const cityCountriesOf=(name:string,evidence:{title:string;snippet:string})=>{
+      const key=name.toLowerCase().trim()
+      if(!key) return []
+      const phrases:string[]=[]
+      const parts=evidence.title.split(/\s+[-–—·]\s+|\s*\|\s*/)
+      if(parts.some(p=>p.toLowerCase().includes(key))) phrases.push(...parts.filter(p=>!p.toLowerCase().includes(key)))
+      for(const text of [evidence.title,evidence.snippet]){
+        const lower=text.toLowerCase()
+        for(let at=lower.indexOf(key);at>=0;at=lower.indexOf(key,at+key.length)){
+          const rest=text.slice(at+key.length),joint=rest.match(/^\s*(?:,|\(|[-–—|]|in\b|of\b)\s*/i)
+          if(joint) phrases.push(rest.slice(joint[0].length))
+        }
+      }
+      return phrases.map(leadingCityCountry).filter((c):c is string=>!!c).flatMap(c=>countriesIn(c))
+    }
     // The country of the place searched, also when only a state or province is typed ("Halifax, Nova Scotia" is Canada).
     const planCountries=plan.location&&!areaOf(plan.location).wide?[...countriesOf(plan.location)]:[]
     // Only the sentences that name this company count: a directory page that also lists firms in another country says nothing
@@ -646,9 +665,13 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       // contractor site, the UK company register), and its title and snippet do not place it in the place searched.
       const listed=listingCountry(evidence.url)
       if(listed&&!planCountries.includes(listed)&&placeAgreement(`${evidence.title}\n${evidence.snippet}`,[plan.location],name)!=='agrees') return true
-      const text=aboutCompany(name,`${evidence.title}\n${evidence.snippet}`)
+      // A page title that names the company is about the company as a whole: "Tatte Bakery & Cafe | Boston" places it in Boston,
+      // though the "|" would split the city off as another entry.
+      const key=name.toLowerCase().trim()
+      const title=key&&evidence.title.toLowerCase().includes(key)?evidence.title:aboutCompany(name,evidence.title)
+      const text=[title,aboutCompany(name,evidence.snippet)].filter(Boolean).join('\n')
       if(!text) return false
-      const theirs=countriesOf(text)
+      const theirs=new Set([...countriesOf(text),...cityCountriesOf(name,evidence)])
       return theirs.size>0&&!planCountries.some(c=>theirs.has(c))&&placeAgreement(text,[plan.location],name)==='mismatch'
     }
     for (const raw of candidates) {
