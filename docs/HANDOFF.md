@@ -8,8 +8,9 @@ Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8
 
 ## Published contact recovery — candidate, not deployed
 
-- Retain a unique printed work address next to an already verified buyer when the last answer omitted it. Do not cut
-  off the buyer search, construct addresses, borrow a colleague's mailbox or replace an existing verified route.
+- Recover an omitted work email only with a unique, full-name address directly attributed to the checked person.
+  Keep each link at its original location, never append a list of addresses to the last staff member. A group link,
+  a first-name match, a different recipient or a list of addresses is not proof of a personal inbox. No guessing.
 - Recognize localized reception and general inboxes during the normal company crawl. Shared inboxes stay labeled as
   company contacts, not personal email. The proof, review, suppression and manual approval rules still apply.
 - Offline comparison of the same captured pages from 24 first-party sites (three markets): four published company

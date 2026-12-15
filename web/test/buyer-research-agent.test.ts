@@ -264,6 +264,44 @@ test('a checked person keeps their uniquely published work address even if the a
  assert.equal(asked.length,0,'a page already read needs no extra search')
 })
 
+test('rendering cannot move a distant press address beside the final staff member',async()=>{
+ const {htmlToText}=await import('../lib/scan/fetch-page.ts')
+ const gap=`<p>${quote} ${'Unrelated content. '.repeat(21)}</p>`
+ for(const source of [record.email,`<a href="mailto:${record.email}">Email</a>`]){
+  const html=`<p>Press inquiries only: ${source}</p>${gap}<p>Dana Ruiz, Office Manager.</p>`
+  const rendered=htmlToText(html,true).text
+  assert.ok(rendered.includes(record.email),'the address is still present in its own section')
+  for(const text of [htmlToText(html,false).text,rendered]){
+   const {result}=await routeRun([],noRoute,{...page,text})
+   assert.equal(result.person,record.person)
+   assert.equal(result.email,null)
+   assert.equal(result.email_source_url,null)
+   assert.notEqual(result.contact_research?.reason,'verified_work_email')
+  }
+ }
+})
+
+test('one target of a group mail link is not a directly attributed work address',async()=>{
+ const {htmlToText}=await import('../lib/scan/fetch-page.ts')
+ const text=htmlToText(`<p>${quote}</p><p>Dana Ruiz, Office Manager. <a href="mailto:${record.email},press@buyer.example">Email</a></p>`,true).text
+ const {result}=await routeRun([],noRoute,{...page,text})
+ assert.equal(result.person,record.person)
+ assert.equal(result.email,null)
+ assert.equal(result.email_source_url,null)
+})
+
+test('an inline work address or email link directly following the checked role remains recoverable',async()=>{
+ const {htmlToText}=await import('../lib/scan/fetch-page.ts')
+ for(const source of [record.email,`<a href="mailto:dana.ruiz%40buyer.example?subject=Hello">Email</a>`]){
+  const text=htmlToText(`<p>${quote}</p><p>Dana Ruiz, Office Manager. ${source}</p>`,true).text
+  const {result}=await routeRun([],noRoute,{...page,text})
+  assert.equal(result.person,record.person)
+  assert.equal(result.email,record.email)
+  assert.equal(result.email_source_url,url)
+  assert.equal(result.contact_research?.reason,'verified_work_email')
+ }
+})
+
 test('a teammate with the same first name cannot donate their mailbox to the buyer',async()=>{
  const team={...page,text:`Buyer Offices. Dana Ruiz, Office Manager. Dana Lee, Accountant. Email Dana Lee at dana@buyer.example. ${quote}`}
  const {result}=await routeRun([],noRoute,team)
