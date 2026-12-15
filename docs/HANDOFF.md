@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 00:00 UTC, on branch `feat/contact-depth-phone-optout` (main `9724b60b` merged in).
+Last updated: 2026-12-15 00:35 UTC, on branch `feat/contact-depth-phone-optout` (main `9724b60b` merged in).
 
 ## Current task
 
@@ -38,7 +38,7 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| #2221 | `feat/contact-depth-phone-optout` | Business phone, WhatsApp click-to-chat, opt-outs across channels (replaces #2219, same code, clean commit titles) | Open; needs the label; main `9724b60b` merged in |
+| #2221 | `feat/contact-depth-phone-optout` | Business phone, WhatsApp click-to-chat, opt-outs across channels (replaces #2219, same code, clean commit titles) | Open, labeled ready-to-merge; main `9724b60b` merged in. Also fixes a midnight-crossing date bug in `web/test/ats-source.test.ts` (dates fixed once at load) that failed postgres-shard (3) at 00:00 UTC |
 | #2220 | `fix/qualify-visible` | Qualify on/off and why in the run report | Merged 2026-12-14 (main `9724b60b`), not deployed |
 | #2219 | `feat/phone-whatsapp-optout` | Replaced by #2221 (a merge-commit title tripped the closing-keyword check) | Closed 2026-12-14 |
 | #2218 | `fix/qualify-review` | Qualify-step review fixes | Merged 2026-12-14 (main `a0231269`), not deployed |

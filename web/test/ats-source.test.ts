@@ -13,6 +13,9 @@ import type { SafeGet } from '../lib/sources/types.ts'
 import { planObject } from './helpers/request-plan-stub.ts'
 
 const ms = (n: number) => Date.now() - n * 86_400_000
+// Dates are fixed once at load: a candidate built at load and a page text built inside a test must name the same day, even when
+// the run crosses UTC midnight between the two (CI failed this way at 00:00:03).
+const D9 = daysAgo(9), D12 = daysAgo(12)
 const QUERY = 'London UK startups hiring sales account executives'
 const LEVER = (host: string, n = 1) => Array.from({ length: n }, (_, i) => ({ text: 'Sales Account Executive', hostedUrl: `https://jobs.lever.co/${host}/${i + 1}`, createdAt: ms(9), categories: { location: 'London, UK', allLocations: ['London, UK'] }, descriptionPlain: `${host} is hiring an Account Executive in London to sell to UK fintechs. ${'x'.repeat(40)}` }))
 const GH = () => ({ jobs: [{ id: 1, title: 'Sales Account Executive', location: { name: 'London, UK' } }] })
@@ -78,16 +81,16 @@ const NEWS = 'https://sifted.example/brightloop-raises-seed'
 const JOBQ = 'Brightloop is hiring an Account Executive in London to sell to UK fintechs. Join the sales team'
 const FUNDQ = 'Brightloop, a London B2B SaaS startup, raised a 3m GBP seed round this month'
 const filler = ' More about the company, its product and its people.'.repeat(10)
-const jobCand: Cand = { company: 'Brightloop', signal: 'hiring a sales account executive', source_url: JOB, excerpt: JOBQ, event_date: daysAgo(9) }
-const fundCand: Cand = { company: 'Brightloop', signal: 'raised a seed round', source_url: NEWS, excerpt: FUNDQ, event_date: daysAgo(12) }
+const jobCand: Cand = { company: 'Brightloop', signal: 'hiring a sales account executive', source_url: JOB, excerpt: JOBQ, event_date: D9 }
+const fundCand: Cand = { company: 'Brightloop', signal: 'raised a seed round', source_url: NEWS, excerpt: FUNDQ, event_date: D12 }
 // #1395: the model's request plan for REQUEST (SYNTHETIC reply): the place as the request writes it, "London UK"
 const PLAN = planObject([{ text: 'London UK', city: 'London', region: null, country: 'GB' }], { buyer_type: 'B2B SaaS startups', signals: [{ kind: 'funding', text: 'announced seed funding within the past 90 days', negated: false }, { kind: 'hiring', text: 'hiring sales staff', negated: false }] })
 const gdelt = (articles: unknown[]) => JSON.stringify({ articles })
 function fx(newsArticles: unknown[]): Fixture {
   const sourceHttp = http({ 'https://boards-api.greenhouse.io/v1/boards/brightloop/jobs': { status: 200, body: GH() }, 'https://boards-api.greenhouse.io/v1/boards/brightloop/jobs/1': { status: 200, body: GHD('brightloop') } })
   const newsHttp: SafeGet = async () => ({ status: 200, body: gdelt(newsArticles) })
-  return { request: REQUEST, modelIcp: ICP, modelQueries: ['london saas startup hiring account executive'], hits: [{ url: JOB, title: 'Account Executive', snippet: JOBQ, date: daysAgo(9) }], tfPages: {},
-    own: { [JOB]: { title: 'Account Executive at Brightloop', text: `On ${daysAgo(9)}, ${JOBQ}.${filler}` }, [NEWS]: { title: 'Brightloop raises seed round', text: `On ${daysAgo(12)}, ${FUNDQ}.${filler}` } },
+  return { request: REQUEST, modelIcp: ICP, modelQueries: ['london saas startup hiring account executive'], hits: [{ url: JOB, title: 'Account Executive', snippet: JOBQ, date: D9 }], tfPages: {},
+    own: { [JOB]: { title: 'Account Executive at Brightloop', text: `On ${D9}, ${JOBQ}.${filler}` }, [NEWS]: { title: 'Brightloop raises seed round', text: `On ${D12}, ${FUNDQ}.${filler}` } },
     extraction: [jobCand, fundCand], deps: { sourceHttp, newsHttp }, modelPlan: PLAN }
 }
 const brightloop = (x: Awaited<ReturnType<typeof runFixture>>) => x.db.prepare("SELECT review_reason, confidence, source_url FROM leads WHERE company = 'Brightloop'").all() as { review_reason: string | null; confidence: number | null; source_url: string }[]
@@ -113,11 +116,11 @@ test('VERIFIER GAP: corroboration finds nothing -> Brightloop stays held with th
 
 // ---- the reverse direction: a SEED-ONLY candidate (funding news, no hiring evidence of its own) verified by a public job-board posting ----
 const SEED_Q = 'Brightloop, a London B2B SaaS startup, raised a 3m GBP seed round this month'
-const seedCand: Cand = { company: 'Brightloop', signal: 'raised a seed round', source_url: NEWS, excerpt: SEED_Q, event_date: daysAgo(12) }
+const seedCand: Cand = { company: 'Brightloop', signal: 'raised a seed round', source_url: NEWS, excerpt: SEED_Q, event_date: D12 }
 function seedOnly(board: { ghJobs?: unknown; ghDetail?: unknown } | null, over: Partial<Fixture> = {}): Fixture {
   const sourceHttp = http(board ? { 'https://boards-api.greenhouse.io/v1/boards/brightloop/jobs': { status: 200, body: board.ghJobs }, 'https://boards-api.greenhouse.io/v1/boards/brightloop/jobs/1': { status: 200, body: board.ghDetail } } : {})
-  return { request: REQUEST, modelIcp: ICP, modelQueries: ['london saas startup seed round'], hits: [{ url: NEWS, title: 'Brightloop raises seed round', snippet: SEED_Q, date: daysAgo(12) }], tfPages: {},
-    own: { [NEWS]: { title: 'Brightloop raises seed round', text: `On ${daysAgo(12)}, ${SEED_Q}.${filler}` }, [JOB]: { title: 'Sales Account Executive at Brightloop', text: `On ${daysAgo(9)}, ${JOBQ}.${filler}` } },
+  return { request: REQUEST, modelIcp: ICP, modelQueries: ['london saas startup seed round'], hits: [{ url: NEWS, title: 'Brightloop raises seed round', snippet: SEED_Q, date: D12 }], tfPages: {},
+    own: { [NEWS]: { title: 'Brightloop raises seed round', text: `On ${D12}, ${SEED_Q}.${filler}` }, [JOB]: { title: 'Sales Account Executive at Brightloop', text: `On ${D9}, ${JOBQ}.${filler}` } },
     extraction: [seedCand, jobCand], deps: { sourceHttp }, modelPlan: PLAN, ...over }
 }
 const lead1 = (x: Awaited<ReturnType<typeof runFixture>>) => x.db.prepare("SELECT review_reason, confidence, why FROM leads WHERE company = 'Brightloop'").get() as { review_reason: string | null; confidence: number | null; why: string | null }
