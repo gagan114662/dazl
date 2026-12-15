@@ -113,6 +113,8 @@ for (const p of PAGES) {
   for (const w of wiring) assert.ok(w.has && w.paired, `${p}: every tooltip button's aria-describedby must point at its own tooltip text`)
   if (wiring.length > 0) {
     const first = page.locator('[data-testid="infotip"] button').first()
+    const group = first.locator('xpath=ancestor::details[not(@open)][1]')
+    if (await group.count()) await group.locator('summary').first().click()
     // A pointer click hovers first: mouseenter opens the tip, then the click toggles it shut - the component's true
     // toggle behavior under a mouse, so the old single 'click opens' assertion could never pass. Assert the two
     // documented open paths that are deterministic in this harness. Touch tap is NOT claimed: a real tap fires
