@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 04:25 UTC, on branch `fix/candidate-place-check` (from main `93535412`).
+Last updated: 2026-12-15 04:58 UTC, on branch `fix/candidate-place-check` (from main `93535412`).
 
 ## Current task
 
@@ -19,11 +19,12 @@ Fit filter, wrong place (`fix/candidate-place-check`): prod search "Plumbing com
 job `f1035f6c48a9efe278f7d560`) read a US plumbing list as a page of buyers: about 40 US firms ("A Better Plumber, LLC",
 "A-1 Haney Plumbing, Inc.", ...) queued for research at three at a time, minutes each, while only 3 Kraków leads came out. The
 candidate step now rejects a proposed company (`location_mismatch` in the classification log) before research only when its
-search result's own title and snippet (not the full page) name another COUNTRY (a country name, or a US/Canadian "City, ST"
+search result's own title and snippet (not the full page), in the sentences that name that company, name another COUNTRY (a country name, or a US/Canadian "City, ST"
 region) and never the searched country, and the place check (`placeAgreement` in `web/lib/scan/place-agreement.ts`) agrees
 it is elsewhere. Another city or province in the same country is left to research (review on #2225: a city-level check cut
 Toronto from an "Ontario, Canada" search and Dartmouth from Halifax). A snippet that names no place is left to the later
-checks. Wide areas (several countries, a continent) skip it: the wide-area rule decides.
+checks, and so is an unlocated company on a directory that also lists firms abroad (review on #2225). Wide areas (several
+countries, a continent) skip it: the wide-area rule decides.
 Test: `web/test/candidate-place-check.test.ts`.
 
 Disk (box 87% full, 3.7G free on 29G): plan sent to Quest 2026-12-15 03:42 UTC (local backups 48 to 12, pre-deploy copies 10 to

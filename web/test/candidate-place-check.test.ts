@@ -70,3 +70,16 @@ test('another city or province in the same country is kept: a region search and 
     for (const kept of ['Acme Plumbing', 'Harbour Plumbing']) assert.ok(names.includes(kept), `${location}: ${kept} missing from ${names.join(', ')}`)
   }
 })
+
+// Review, PR #2225: a directory that lists an unlocated company beside firms in another country cuts only the firms the page
+// itself places elsewhere. Wodmar's own line names no place, so it goes on to research; the Denver firm on the same page does not.
+test('on a mixed directory only the company the page places in another country is cut', async () => {
+  const mixed = { title: 'Plumbers directory', url: 'https://mixed.fixture.test/plumbers', snippet: 'Kowalski Hydraulika: plumbing repairs. Rocky Pipes LLC - Denver, CO. Mountain Drain Co. (Boulder, CO).' }
+  const result = await run('Kraków, Poland', { pages: [mixed], candidates: [
+    { company: 'Kowalski Hydraulika', evidence_url: mixed.url, signal: 'Plumbing repairs', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
+    { company: 'Rocky Pipes LLC', evidence_url: mixed.url, signal: 'Plumbing contractor', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
+  ] })
+  const names = result.leads.map(l => l.company)
+  assert.ok(names.includes('Kowalski Hydraulika'), names.join(', '))
+  assert.ok(!names.includes('Rocky Pipes LLC'), names.join(', '))
+})

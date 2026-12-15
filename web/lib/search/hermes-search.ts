@@ -620,9 +620,17 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // because a region search ("Ontario, Canada") and a metro's suburbs (Dartmouth for Halifax) must not be cut here.
     const planCountries=plan.location&&!areaOf(plan.location).wide?countriesIn(plan.location):[]
     const countriesOf=(text:string)=>new Set([...countriesIn(text),...regionsIn(text).map(countryOfRegion)])
+    // Only the sentences that name this company count: a directory page that also lists firms in another country says nothing
+    // about where an unlocated company on it is (review, PR #2225). A page that never names the company cuts nothing here.
+    const aboutCompany=(name:string,text:string)=>{
+      const key=name.toLowerCase().trim()
+      if(!key) return ''
+      return text.split(/\n+|(?<=[.!?])\s+(?=[\p{Lu}\p{N}])/u).filter(part=>part.toLowerCase().includes(key)).join('\n')
+    }
     const placeElsewhere=(name:string,evidence:{url:string;title:string;snippet:string})=>{
       if(!planCountries.length) return false
-      const text=`${evidence.title}\n${evidence.snippet}`
+      const text=aboutCompany(name,`${evidence.title}\n${evidence.snippet}`)
+      if(!text) return false
       const theirs=countriesOf(text)
       return theirs.size>0&&!planCountries.some(c=>theirs.has(c))&&placeAgreement(text,[plan.location],name)==='mismatch'
     }
