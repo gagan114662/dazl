@@ -208,3 +208,12 @@ test('the saved headline date is not itself date proof and held text stays out',
   assert.doesNotMatch(composeDraftCopy(lead(news), 'Northstar', OFFER).body, /November|Move/)
   assert.doesNotMatch(composeDraftCopy(lead({ ...news, review_reason: 'needs_review' }), 'Northstar', OFFER).body, /news|Move|November/)
 })
+
+test('questions do not become claims and a long technical source is not called news', () => {
+  const tail = ' possible changes'.repeat(44)
+  for (const evidence_excerpt of ['Is Cedar Studio launching a service?', 'Is Cedar Studio launching a service?' + tail, 'The integration supports' + tail]) {
+    const d = composeDraftCopy(lead({ company: 'Cedar Studio', signal: 'Software integration', signal_kind: 'tech', evidence_excerpt }), 'Northstar', OFFER)
+    assert.doesNotMatch(d.body, /news|launching|integration/)
+    assert.match(d.body, /I came across Cedar Studio/)
+  }
+})

@@ -157,7 +157,8 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const budget = raw.slice(0, 400).split(/\s+/).slice(0, 40).join(' ')
   const end = short ? undefined : [...budget.matchAll(/[.!?](?=\s|$)/g)].find(m =>
     !NOT_SENTENCE_END.test(budget.slice(0, m.index! + 1)) && /\s/.test(raw[m.index! + 1] ?? ''))
-  const seen = (short ? raw : end ? budget.slice(0, end.index) : '').replace(/\.+$/, '')
+  const sentence = short ? raw : end ? budget.slice(0, end.index! + 1) : ''
+  const seen = sentence.includes('?') ? '' : sentence.replace(/[.!]+$/, '')
   const title = raw.replace(/^(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},?\s+\d{4}[,:–—-]?\s+/i, '')
   const headline = !!company && title.toLowerCase().startsWith(company.toLowerCase())
     && /^\s+to\s+\p{L}/iu.test(title.slice(company.length))
@@ -179,9 +180,9 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   // posting itself rather than inventing a title or claiming it is still open.
   const roleFragment = seen.split(/\s+/).length <= 20 && !/[.!?]/.test(seen)
     && !/\b(?:is|are|was|were|has|have|we|you|our|your|join|looking|seeking)\b/i.test(seen)
-  const opener = raw && company && (headline || (!seen && !isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null)))
+  const opener = raw && company && lead.signal_kind === 'news' && !sentence.includes('?') && (headline || !seen)
     ? `I saw the ${signalDay ? signalDay + ' ' : ''}news about ${company}.`
-    : !seen
+    : !seen || headline
       ? `I came across ${company || 'your company'} and thought it was worth writing directly.`
     : postingLine
       ? `I saw your job posting${roleFragment ? ` for ${seen}` : ''}${signalDay ? `, dated ${signalDay}` : ''}.`
