@@ -45,11 +45,13 @@ try {
     assert.equal(await page.locator('h1').count(), 1)
     assert.match(await hero.locator('h1').innerText(), /leads/i)
     assert.match(await hero.innerText(), /Say who you want to reach\./)
+    assert.equal(await page.getByTestId('hero-cta').count(), 1)
+    assert.equal(await page.getByRole('navigation', { name: 'Main', exact: true }).getByText('Sign in').getAttribute('href'), '/sign-in')
     const headingStyle = await hero.locator('h1').evaluate(el => {
       const heading = getComputedStyle(el)
-      return { size: parseFloat(heading.fontSize), sameFont: heading.fontFamily === getComputedStyle(el.closest('main')).fontFamily }
+      return { size: parseFloat(heading.fontSize), font: heading.fontFamily }
     })
-    assert.ok(headingStyle.size >= 36 && headingStyle.sameFont, 'the landing stylesheet must apply, not just load')
+    assert.ok(headingStyle.size >= (kind === 'mobile' ? 42 : 75) && /Dazl Serif/.test(headingStyle.font), 'the landing stylesheet must apply, not just load')
     const alignment = await hero.getByRole('link', {name: 'See how it works'}).evaluate(el => {
       const range = document.createRange()
       range.selectNodeContents(el)
@@ -58,16 +60,33 @@ try {
     })
     assert.ok(alignment < 3, 'secondary action text is centered in its touch target')
     const example = hero.locator('figure')
-    assert.match(await example.innerText(), /Example/i)
-    assert.match(await example.innerText(), /Sample email/i)
+    const previous = example.getByRole('button', { name: 'Previous example' })
+    const next = example.getByRole('button', { name: 'Next example' })
+    const email = example.getByRole('button', { name: /sample email/i })
     const citation = example.getByRole('link', { name: /source/i })
+    assert.match(await example.innerText(), /Example/i)
+    assert.equal(await example.locator('img').evaluate(el => el.complete && el.naturalWidth > 600), true)
+    for (const [site, day, cue] of [['www.anthropic.com', '2026-05-27', 'Milan'], ['newsroom.fedex.com', '2026-12-09', 'Silesia'], ['www.apple.com', '2026-08-13', 'Houston']]) {
+      assert.equal(new URL(await citation.getAttribute('href')).hostname, site)
+      assert.equal(await example.locator('time').getAttribute('datetime'), day)
+      assert.equal(await email.getAttribute('aria-expanded'), 'false')
+      await email.click()
+      assert.equal(await email.getAttribute('aria-expanded'), 'true')
+      assert.ok((await example.locator('[aria-live] p').innerText()).includes(cue))
+      await next.press('Enter')
+    }
+    await previous.press('Space')
+    assert.equal(await example.locator('time').getAttribute('datetime'), '2026-08-13')
+    await next.click()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(500)
     const url = new URL(await citation.getAttribute('href'))
     assert.equal(url.protocol, 'https:')
     assert.equal(url.hostname, 'www.anthropic.com')
     assert.equal(url.pathname, '/news/milan-office-opening')
     assert.equal(await example.locator('time').getAttribute('datetime'), '2026-05-27')
     assert.match(await example.locator('blockquote').innerText(), /Anthropic will open a new office in Milan/)
-    for (const item of [citation, example.locator('time'), example.locator('blockquote'), page.getByTestId('hero-cta')]) {
+    for (const item of [previous, next, email, citation, example.locator('time'), example.locator('blockquote'), page.getByTestId('hero-cta')]) {
       const box = await item.boundingBox()
       assert.ok(box && box.width && box.height && box.y >= 0 && box.y + box.height <= viewport.height, `visible before scrolling (${kind})`)
     }

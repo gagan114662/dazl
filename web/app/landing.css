@@ -1,53 +1,60 @@
 .app-ui.front-landing {
-  --ink: #141d1b;
-  --ink-2: #52605d;
-  --line: #dfe6e2;
-  --green: #08634c;
-  --soft: #e6f4eb;
-  background: var(--color-dazl-surface);
-  font-family: var(--font-dazl-body);
+  --ink: #211d1a;
+  --ink-2: #544f48;
+  --line: #dedad2;
+  --rust: #b83610;
+  background: #fcfbf7;
   -webkit-font-smoothing: antialiased;
 }
-.front-wrap { width: min(1120px, 88%); margin-inline: auto; }
-.front-nav, .front-brand, .front-actions, .front-actions a, .front-caption, .front-report a, .front-label, .front-start, .front-nav a, .front-examples summary {
-  display: flex;
-  align-items: center;
+.front-wrap { width: min(1320px, 89%); margin-inline: auto; }
+.front-nav, .front-nav a, .front-account, .front-brand, .front-start, .front-tools, .front-fact, .front-links,
+.front-stage a, .front-stage button, .front-intro, .front-intro a, .front-examples summary { display: flex; align-items: center; }
+.front-nav { min-height: 86px; gap: 48px; position: relative; z-index: 3; }
+.front-brand { font-size: 41px; font-weight: 780; line-height: 1; letter-spacing: -.09em; }
+.front-brand span { margin-left: 5px; font-size: .59em; color: #e44313; align-self: flex-start; line-height: 1.1; }
+.front-account { margin-left: auto; gap: 25px; }
+.front-nav a, .front-intro a, .front-stage button, .front-stage a { min-height: 44px; font-weight: 540; }
+.front-nav a { font-size: 15px; letter-spacing: -.025em; }
+.front-landing .front-nav summary { min-height: 44px; min-width: 44px; padding: 8px; border: 0; box-shadow: none; font-size: 0; }
+.front-nav summary::before { content:''; width: 23px; height: 9px; border-block: 2px solid; }
+.front-landing .front-start { display:inline-flex; min-height: 46px; gap: 16px; padding: 0 18px; font-size: 15px; font-weight: 550; background: var(--ink); color: white; border-radius: 9px; }
+.front-start::after, .front-examples summary::after, .front-intro a::after { content: ''; width: 15px; height: 15px; background: currentColor; clip-path: polygon(0 44%,75% 44%,43% 12%,52% 3%,100% 50%,52% 97%,43% 88%,75% 56%,0 56%); }
+.front-landing .front-start:hover { background: var(--rust); }
+.front-nav a:not(.front-start):hover, .front-links a:hover, .front-intro a:hover { color: var(--rust); text-decoration: underline; text-underline-offset: 4px; }
+.front-hero h1 { margin: clamp(32px, 4vw, 66px) 0 clamp(20px, 2.4vw, 38px); font-family: var(--font-dazl-display); font-size: min(8.1vw, 120px); line-height: .96; font-weight: 510; letter-spacing: -.05em; text-wrap: balance; }
+.front-hero h1 span { color: var(--rust); display: inline-block; transform: skewX(-10deg); transform-origin: 50% 70%; }
+.front-stage { position: relative; overflow: hidden; display: flex; align-items: center; justify-content: flex-end; background-color: #3a3731; min-height: clamp(440px, 39vw, 590px); padding: 38px min(6vw, 90px); border-radius: 14px; isolation: isolate; }
+.front-shot { object-fit: cover; object-position: 45% 36%; z-index: -1; }
+.front-sheet { width: min(434px, 49%); padding: 14px 28px 17px; background: #fffefb; border-radius: 15px; box-shadow: 0 1px 3px #24140e1a,0 20px 70px -12px #10070354; }
+.front-tools { gap: 0; color: var(--ink-2); font-size: 13px; font-weight: 540; }
+.front-tools > span:first-child { margin-right: auto; }
+.front-tools > span:first-child::before { content: ""; display:inline-block; width: 7px; height: 7px; border-radius: 50%; margin:0 8px 1px 0; background: var(--rust); }
+.front-tools button, .front-links button { justify-content: center; min-width: 44px; cursor: pointer; border-radius: 8px; }
+.front-tools button:last-child { margin-right:-9px; }
+.front-tools button svg { stroke: var(--ink); fill: none; stroke-width: 1.55; stroke-linejoin: round; stroke-linecap: round; }
+.front-index { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.front-brief { padding: 8px 0 22px; border-bottom: 1px solid var(--line); font-size: clamp(23px, 1.9vw, 29px); font-weight: 530; line-height: 1.16; letter-spacing: -.046em; text-wrap: pretty; }
+.front-fact { gap: 12px; margin: 20px 0 9px; font-size: 15px; letter-spacing: -.022em; }
+.front-fact time { font-size: 13px; color: var(--ink-2); }
+.front-sheet p, .front-sheet blockquote { min-height: 4.5em; font-size: 16px; line-height: 1.48; letter-spacing: -.015em; color: #423e38; text-wrap: pretty; }
+.front-links { justify-content: space-between; font-size: 14px; margin-top: 10px; }
+.front-links a { gap: 6px; }
+.front-links button { gap: 8px; color: var(--rust); font-weight: 620; padding-inline: 10px; margin-right: -10px; }
+.front-links span { font-size: 18px; }
+.front-stage button:hover { background: #f7ede4; }
+.front-stage button:active, .front-start:active { transform: scale(.97); }
+.front-intro { justify-content: space-between; gap: 16px; margin-block: 32px 68px; }
+.front-intro p { max-width: 48ch; font-size: clamp(20px, 1.85vw, 26px); line-height: 1.32; letter-spacing: -.034em; text-wrap: pretty; }
+.front-intro a { gap: 12px; font-size: 15px; white-space: nowrap; }
+.front-intro a::after { transform: rotate(90deg); }
+.front-step > span, .front-examples summary::after { color: var(--rust); }
+@media (prefers-reduced-motion: no-preference) {
+  .front-shot { animation: dazl-arrive 3.2s cubic-bezier(.15,.55,.18,1) both; }
+  @keyframes dazl-arrive { from { transform: scale(1.075) translateX(-1.5%); } to { transform: none; } }
+  .front-stage button, .front-start { transition: background-color .17s, transform .15s; }
 }
-.front-nav { position: relative; gap: 36px; min-height: 84px; border-bottom: 1px solid var(--line); }
-.front-brand { margin-right: auto; font-size: 30px; letter-spacing: -.075em; font-weight: 720; gap: 7px; }
-.front-brand svg, .front-pitch h1 span, .front-label, .front-step > span, .front-examples summary::after { color: var(--green); }
-.front-nav a, .front-actions a, .front-report a { min-height: 44px; }
-.front-nav a, .front-actions a, .front-start, .front-report a { transition: color .14s, background-color .14s, box-shadow .14s; }
-.front-signin { font-size: 14px; font-weight: 560; padding-inline: 18px; border-radius: 9px; box-shadow: inset 0 0 0 1px #ccd4d1; }
-.front-nav .front-signin:hover, .front-nav summary:hover { background-color: var(--soft); }
-.front-landing .front-nav summary { min-height: 44px; font-size: 14px; font-weight: 510; border: 0; box-shadow: none; }
-.front-nav div a:hover, .front-actions a:last-child:hover, .front-report a:hover { color: var(--green); text-decoration: underline; text-underline-offset: 4px; }
-.front-hero { display: grid; grid-template-columns: 1fr 1fr; gap: 2%; align-items: center; padding-block: clamp(56px, 6.35vw, 96px); }
-.front-pitch { position: relative; z-index: 1; }
-.front-pitch h1 { font-family: inherit; font-size: clamp(48px, 5.75vw, 76px); line-height: 1.02; letter-spacing: -.061em; font-weight: 600; }
-.front-pitch h1 span { display: block; }
-.front-pitch p { max-width: 24em; font-size: clamp(17px, 1.4vw, 20px); line-height: 1.55; letter-spacing: -.018em; color: var(--ink-2); margin: 26px 0 32px; text-wrap: pretty; }
-.front-actions { gap: 26px; font-size: 15px; font-weight: 540; flex-wrap: wrap; }
-.front-landing .front-start { display: inline-flex; gap: 20px; font-weight: 580; min-height: 50px; font-size: 16px; padding: 0 22px; background: var(--ink); color: var(--panel); border-radius: 10px; }
-.front-start::after, .front-examples summary::after { content: ''; width: 15px; height: 15px; background: currentColor; clip-path: polygon(0 44%,75% 44%,43% 12%,52% 3%,100% 50%,52% 97%,43% 88%,75% 56%,0 56%); }
-.front-landing .front-start:hover { background: var(--green); }
-.front-field { position: relative; display: grid; place-items: center; isolation: isolate; min-height: 450px; }
-.front-field::before { content: ''; position: absolute; z-index: -1; inset: -14% -24% -13% -14%; background: center / contain no-repeat url('./signal-field.svg'); }
-.front-paper { width: min(440px, 90%); border: 1px solid #d5e0dc; border-radius: 18px; background: var(--panel); overflow: hidden; box-shadow: 0 1px 3px #0e3c2b0d, 0 14px 32px -12px #164c3921, 0 38px 70px -32px #164c3930; }
-.front-caption, .front-report, .front-letter { padding-inline: clamp(20px, 2.2vw, 30px); }
-.front-caption { justify-content: space-between; gap: 6px; padding-block: 18px; color: var(--ink-2); font-size: 13px; font-weight: 490; border-bottom: 1px solid var(--line); }
-.front-caption time { font-size: 12px; font-weight: 440; white-space: nowrap; }
-.front-report { padding-top: 24px; padding-bottom: 12px; }
-.front-report blockquote { font-size: clamp(22px, 2vw, 27px); line-height: 1.32; font-weight: 540; letter-spacing: -.035em; text-wrap: balance; }
-.front-report mark { background-color: #cef2d9; color: inherit; border-radius: 3px; }
-.front-report a { gap: 5px; font-size: 13px; width: fit-content; color: var(--ink-2); margin-top: 5px; }
-.front-report a span { color: var(--green); font-weight: 580; margin-left: 6px; }
-.front-report svg { color: var(--green); }
-.front-letter { background-color: #f7faf8; border-top: 1px solid var(--line); padding-block: 21px 26px; }
-.front-label { font-size: 14px; font-weight: 600; gap: 8px; }
-.front-letter p { margin-top: 10px; line-height: 1.55; font-size: 16px; letter-spacing: -.009em; text-wrap: pretty; }
-.front-split { display: grid; grid-template-columns: 41% 53%; gap: 6%; padding-block: 76px; border-top: 1px solid var(--line); }
-.front-split h2 { font-size: clamp(32px, 3.4vw, 46px); font-weight: 580; line-height: 1.1; letter-spacing: -.052em; text-wrap: balance; }
+.front-split { display: grid; grid-template-columns: 41% 53%; gap: 6%; padding-block: clamp(44px, 7vw, 100px); border-top: 1px solid var(--line); }
+.front-split h2 { font-family: var(--font-dazl-display); font-size: clamp(32px, 4vw, 62px); font-weight: 500; line-height: 1.04; letter-spacing: -.052em; text-wrap: balance; }
 .front-split h3 { font-size: 19px; font-weight: 590; letter-spacing: -.028em; }
 .front-split p, .front-notes li { font-size: 16px; line-height: 1.6; margin-top: 8px; color: var(--ink-2); text-wrap: pretty; }
 .front-split > div:first-child p { max-width: 38ch; margin-top: 18px; }
@@ -56,7 +63,7 @@
 .front-step + .front-step, .front-notes > div + div { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 24px; }
 .front-split .front-notes { box-shadow: none; border: 0; padding: 0; }
 .front-notes li { list-style: disc; margin: 14px 0 0 18px; padding-inline-start: 5px; }
-.front-notes li::marker { color: var(--green); }
+.front-notes li::marker { color: var(--rust); }
 .front-split .front-start { margin-top: 22px; }
 .front-examples { border-top: 1px solid var(--line); }
 .front-examples summary { cursor: pointer; justify-content: space-between; letter-spacing: -.018em; font-size: 18px; font-weight: 540; padding: 22px 0; list-style: none; }
@@ -64,40 +71,46 @@
 .front-examples summary::after { transform: rotate(90deg); }
 .front-examples[open] summary::after { transform: rotate(-90deg); }
 .front-examples button { min-height: 44px; }
-@media (max-width: 930px) {
-  .front-wrap { width: 92%; }
-  .front-paper { width: 98%; }
-  .front-hero { gap: 4%; }
-  .front-caption { flex-wrap: wrap; }
+@media (max-width: 980px) {
+  .front-wrap { width: 93%; }
+  .front-nav { gap: 28px; }
+  .front-stage { padding: 26px; }
+  .front-sheet { width: min(415px, 56%); padding-inline: 21px; }
 }
-@media (max-width: 800px) {
-  .front-wrap { width: min(100% - 40px, 560px); }
-  .front-nav { min-height: 68px; gap: 10px; }
-  .front-brand { font-size: 26px; gap: 5px; }
-  .front-brand svg { width: 25px; }
-  .front-hero, .front-split { display: block; }
-  .front-hero { padding-block: 46px 54px; }
-  .front-pitch h1 { font-size: clamp(36px, 10.65vw, 64px); }
-  .front-pitch p { margin: 18px 0 22px; font-size: 17px; line-height: 1.5; }
-  .front-actions { gap: 18px; font-size: 14px; }
-  .front-landing .front-start { padding-inline: 17px; min-height: 46px; gap: 12px; font-size: 15px; }
-  .front-field { min-height: auto; margin-top: 46px; }
-  .front-field::before { inset: -12% -25%; background-size: 100% 100%; }
-  .front-paper { width: 100%; }
-  .front-caption { font-size: 12px; padding-block: 13px; }
-  .front-report { padding-block: 18px 6px; }
-  .front-letter { padding-block: 16px 19px; }
-  .front-letter p { font-size: 15px; margin-top: 6px; }
-  .front-split { padding-block: 44px; }
+@media (max-width: 767px) {
+  .front-wrap { width: min(100% - 32px, 560px); }
+  .front-nav { min-height: 68px; gap: 6px; }
+  .front-brand { font-size: 34px; }
+  .front-account { gap: 14px; }
+  .front-nav a { font-size: 14px; }
+  .front-landing .front-start { padding-inline: 14px; min-height: 44px; font-size: 14px; gap: 8px; }
+  .front-nav details { margin-right: -7px; }
+  .front-hero h1 { font-size: clamp(41px, 12.7vw, 78px); line-height: .98; margin-block: 32px 19px; text-wrap: initial; letter-spacing: -.045em; }
+  .front-hero h1 span { display: block; width: fit-content; }
+  .front-stage { align-items: flex-end; min-height: 0; padding: clamp(186px, 54vw, 256px) 12px 12px; }
+  .front-shot { object-position: 12% top; }
+  .front-sheet { width: 100%; padding: 8px 18px 9px; border-radius: 11px; }
+  .front-brief { font-size: 22px; padding: 5px 0 16px; }
+  .front-fact { margin: 14px 0 7px; }
+  .front-sheet p, .front-sheet blockquote { font-size: 15px; min-height: 4.35em; line-height: 1.45; }
+  .front-links { margin-top: 6px; }
+  .front-intro, .front-split { display: block; }
+  .front-intro { margin-block: 26px 36px; }
+  .front-intro a { width: fit-content; margin-top: 14px; }
   .front-split > div:first-child { margin-bottom: 30px; }
   .front-split p, .front-notes li { font-size: 15px; }
   .front-examples summary { font-size: 16px; }
 }
-@media (max-width: 370px) {
-  .front-wrap { width: calc(100% - 32px); }
-  .front-caption, .front-report, .front-letter { padding-inline: 15px; }
-  .front-actions { gap: 12px; }
-  .front-pitch p { font-size: 16px; }
-  .front-hero { padding-top: 32px; }
-  .front-field { margin-top: 36px; }
+@media (max-width: 359px), (max-width: 767px) and (max-height: 740px) {
+  .front-wrap { width: calc(100% - 24px); }
+  .front-nav { min-height: 60px; }
+  .front-account { gap: 9px; }
+  .front-brand { font-size: 30px; }
+  .front-hero h1 { margin-block: 18px 13px; }
+  .front-stage { padding: 125px 9px 9px; }
+  .front-shot { object-position: 16% top; }
+  .front-tools > span:first-child::before { display:none; }
+  .front-sheet { padding-inline: 14px; }
+  .front-brief { font-size: 20px; }
+  .front-links, .front-tools { font-size: 13px; }
 }

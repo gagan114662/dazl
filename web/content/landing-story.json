@@ -1,10 +1,32 @@
-{
-  "service": "Relocation services",
-  "publisher": "Anthropic",
-  "date": "2026-05-27",
-  "published": "May 27, 2026",
-  "url": "https://www.anthropic.com/news/milan-office-opening",
-  "lead": "Anthropic will open a",
-  "highlight": "new office in Milan",
-  "message": "Saw the news about Milan. Would a shortlist of furnished apartments near the new office help anyone relocating?"
-}
+[
+  {
+    "query": "Find companies opening offices in Milan.",
+    "publisher": "Anthropic",
+    "date": "2026-05-27",
+    "published": "May 27, 2026",
+    "url": "https://www.anthropic.com/news/milan-office-opening",
+    "quote": "Anthropic will open a new office in Milan, our sixth in Europe …",
+    "message": "Saw the news about Milan. Would a shortlist of furnished apartments near the new office help anyone relocating?",
+    "image": "/stories/crossing.webp"
+  },
+  {
+    "query": "Find logistics firms expanding in Poland.",
+    "publisher": "FedEx",
+    "date": "2026-12-09",
+    "published": "Dec 9, 2026",
+    "url": "https://newsroom.fedex.com/newsroom/europe-english/fedex-expands-logistics-capabilities-in-lower-silesia",
+    "quote": "The new facility offers 4.5 times more operational space compared to the previous location in Wałbrzych.",
+    "message": "I saw the size of your new site in Lower Silesia. Would local pay ranges for warehouse shifts help with staffing?",
+    "image": "/stories/freight.webp"
+  },
+  {
+    "query": "Find new training centers in Texas.",
+    "publisher": "Apple",
+    "date": "2026-08-13",
+    "published": "Aug 13, 2026",
+    "url": "https://www.apple.com/newsroom/2026/08/apple-opens-advanced-manufacturing-center-in-houston/",
+    "quote": "Apple today opened its new Advanced Manufacturing Center (AMC) in Houston.",
+    "message": "I saw the Houston center is running hands-on classes. Could I send a sample safety guide for first-time visitors?",
+    "image": "/stories/factory.webp"
+  }
+]

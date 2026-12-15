@@ -4,7 +4,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { cookies } from 'next/headers'
 import { connection } from 'next/server'
-import example from '../content/landing-story.json'
+import SourceStory from './source-story'
 import './landing.css'
 import LandingMenu from './landing-menu'
 import LandingDemo from './landing-demo'
@@ -60,78 +60,54 @@ const signedIn = cache(async (): Promise<boolean> => {
 
 async function NavSessionActions() {
   return await signedIn()
-    ? <Link href="/app" className="btn-primary" data-testid="nav-app-cta">Go to app</Link>
-    : <Link href="/sign-in" className="front-signin">Sign in</Link>
+    ? <Link href="/app" className="front-start" data-testid="nav-app-cta">Go to app</Link>
+    : <>
+        <Link href="/sign-in" className="front-signin">Sign in</Link>
+        <a href="/api/auth/google" className="front-start" data-testid="hero-cta">Start free</a>
+      </>
 }
 
-async function SessionCta({ className, testid }: { className: string; testid?: string }) {
+async function HowLink() {
   return await signedIn()
-    ? <Link href="/app" className={className} data-testid={testid}>Go to app</Link>
-    : <a href="/api/auth/google" className={className} data-testid={testid}>Start free</a>
+    ? <Link href="/app" data-testid="hero-cta">Go to app</Link>
+    : <a href="#how">See how it works</a>
 }
 
-// A public editorial example, never a search result or an endorsement. It is not
-// drawn from a tenant, and the sample email is separate from the source quote.
-function SourceStory() {
-  return (
-    <div className="front-field">
-      <figure className="front-paper">
-        <figcaption className="front-caption">
-          <span>Example · {example.service}</span>
-          <time dateTime={example.date}>{example.published}</time>
-        </figcaption>
-        <div className="front-report">
-          <blockquote cite={example.url}>“{example.lead} <mark>{example.highlight}</mark>…”</blockquote>
-          <a href={example.url} target="_blank" rel="noopener noreferrer">
-            {example.publisher} <span>View source</span>
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9" /></svg>
-          </a>
-        </div>
-        <div className="front-letter">
-          <div className="front-label">
-            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="1.75" y="3.5" width="16.5" height="13" rx="2.5"/><path d="m2 5 8 6 8-6"/></svg>
-            Sample email
-          </div>
-          <p>{example.message}</p>
-        </div>
-      </figure>
-    </div>
-  )
+async function SessionCta({ className }: { className: string }) {
+  return await signedIn()
+    ? <Link href="/app" className={className}>Go to app</Link>
+    : <a href="/api/auth/google" className={className}>Start free</a>
 }
 
 export default function Home() {
   return (
     <main id="main" className="app-ui lp min-h-screen flex flex-col front-landing">
       <nav className="front-wrap front-nav" aria-label="Main">
-        <span className="front-brand">
-          <svg width="30" height="30" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true">
-            <path d="M3 21 15 3h7L10 21zM10 29 27 3h4L16 29zM20 29l10-15v10l-3.5 5z" />
-          </svg>dazl
-        </span>
+        <span className="front-brand">dazl<span aria-hidden="true">✳</span></span>
         <div className="hidden md:flex gap-8 text-sm font-medium">
+          <a href="#examples">Examples</a>
           <a href="#how">How it works</a>
           <a href="#pricing">Pricing</a>
         </div>
+        <div className="front-account">
+          <Suspense fallback={<Link href="/sign-in" className="front-signin">Sign in</Link>}><NavSessionActions /></Suspense>
+        </div>
         <LandingMenu />
-        <Suspense fallback={<Link href="/sign-in" className="front-signin">Sign in</Link>}><NavSessionActions /></Suspense>
       </nav>
 
       <section className="front-wrap front-hero">
-        <div className="front-pitch">
-          <h1>Find leads worth <span>writing to.</span></h1>
-          <p>Say who you want to reach. dazl finds companies that fit, shows you the source, and drafts an email you can edit.</p>
-          <div className="front-actions">
-            <Suspense fallback={<a href="/api/auth/google" className="front-start" data-testid="hero-cta">Start free</a>}><SessionCta className="front-start" testid="hero-cta" /></Suspense>
-            <a href="#how">See how it works</a>
-          </div>
-        </div>
+        <h1>Find leads worth <span>writing to.</span></h1>
         <SourceStory />
+        <div className="front-intro">
+          <p>Say who you want to reach. dazl finds companies that fit, shows you the source, and drafts an email you can edit.</p>
+          <Suspense fallback={<a href="#how">See how it works</a>}><HowLink /></Suspense>
+        </div>
       </section>
 
       <section id="how" className="front-wrap front-split">
         <div>
-          <h2>How it works</h2>
-          <p>A list of names won’t tell you why to get in touch. Start with what changed.</p>
+          <h2>What changed at their company?</h2>
+          <p>An office opening gives a relocation firm a reason to write. A factory expansion might matter to a staffing agency. Start with the change that matters to your customers.</p>
         </div>
         <div>
           {STEPS.map(s => (
@@ -145,7 +121,7 @@ export default function Home() {
       <LandingDemo />
 
       <section className="front-wrap front-split" data-testid="proof">
-        <div><h2>Before you send</h2><p>Bad leads waste time. Check the original source before you write to anyone.</p></div>
+        <div><h2>Read the source before you send.</h2><p>A public announcement is a reason to start a conversation. It doesn’t mean the company is ready to buy.</p></div>
         <div className="lp-card front-notes">
           {PROOF.map(([t, d]) => (
             <div key={t} data-testid="proof-item"><h3>{t}</h3><p>{d}</p></div>

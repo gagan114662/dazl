@@ -8,7 +8,7 @@ Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8
 
 ## Homepage · first screen (Ziggy, branch `ziggy/landing-first-screen`)
 
-- Public landing only. Signed-out visitors get one primary start action above the fold, a dated public quote and an explicitly illustrative email. The press link is editorial content from `web/content/landing-story.json`, not an engine result, endorsement or input to research. Check the original date and excerpt before replacing it.
+- Public landing only. One primary start action, three switchable editorial examples. A dated source and a sample email are separate views. Verify each quote and publication date in `web/content/landing-story.json` at the publisher. These are not engine results, endorsements or search inputs. Photo credits: `web/content/landing-photography.md`. Check both keyboard and touch, then run `web/scripts/prod-live-check.mjs` against the real candidate: its heading check must reject a stale homepage.
 - Recheck `web/test/ui/landing.ui.mjs` after a production build: phone and desktop should show the date and source without scrolling. The five-market walkthrough now mounts on demand. Check the mobile menu after client navigation and the signed-in Go to app path as well.
 - No change to search, eligibility, signup destinations, consent, sending or account limits. Not a claim of live search improvement or deployment.
 
