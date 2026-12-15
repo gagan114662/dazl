@@ -45,7 +45,8 @@ PINNED = {
     # (also after --rollback). The bridge check is unchanged. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
     # Dec 2026: the bridge check passes, saying so, when the box has no home-page bridge (dazl-next-compat not installed and nothing on
     # :3110); an installed bridge is still asked and still fatal. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
-    'deploy-prod.sh': '00588e941558fca6834c3e4377b9e86aff2fc646c773ce829355948eb198f71f',
+    # Dec 2026: that skip also fails closed when ss itself fails. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
+    'deploy-prod.sh': '4a8c392dc12269dd242636f409eed481da42ecfc01cebd44f772148414fbdadc',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -169,17 +170,17 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             bin_ = Path(d)
             (bin_ / 'systemctl').write_text('#!/bin/sh\necho "$LOADSTATE"\n')
-            (bin_ / 'ss').write_text('#!/bin/sh\n[ -n "$LISTEN" ] && echo "LISTEN 0 511 127.0.0.1:3110 0.0.0.0:*"\nexit 0\n')
+            (bin_ / 'ss').write_text('#!/bin/sh\n[ -n "$LISTEN" ] && echo "LISTEN 0 511 127.0.0.1:3110 0.0.0.0:*"\nexit "${SS_RC:-0}"\n')
             (bin_ / 'python3').write_text('#!/bin/sh\necho asked >> "$ASKED"\nexit "$BRIDGE_RC"\n')
             for f in ('systemctl', 'ss', 'python3'):
                 (bin_ / f).chmod(0o755)
             asked = bin_ / 'asked'
-            def run(loadstate, listen, rc, mode='fatal'):
+            def run(loadstate, listen, rc, mode='fatal', ss_rc=0):
                 asked.write_text('')
                 script = ('log() { echo "$*"; }\nBRIDGE=/x/check-bridge.py\nBRIDGE_URL=http://127.0.0.1:3110\n'
                           'BRIDGE_UNIT=dazl-next-compat.service\n' + lib + 'bridge_check ' + A + ' 3105\n')
                 env = {'PATH': f'{bin_}:/usr/bin:/bin', 'LOADSTATE': loadstate, 'LISTEN': listen, 'BRIDGE_RC': str(rc),
-                       'ASKED': str(asked), 'PROD_BRIDGE_CHECK': mode}
+                       'ASKED': str(asked), 'PROD_BRIDGE_CHECK': mode, 'SS_RC': str(ss_rc)}
                 r = subprocess.run(['bash', '-c', script], env=env, capture_output=True, text=True, timeout=30)
                 return r.returncode, r.stdout, asked.read_text().count('asked')
             # no unit, nothing on the port: not asked, passes, and says why
@@ -191,6 +192,9 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
                 self.assertEqual((rc, n), (1, 1), state)
             # no unit, but something listens on 3110 (started by hand): still asked, still fatal
             rc, out, n = run('not-found', 'yes', 1)
+            self.assertEqual((rc, n), (1, 1))
+            # no unit, but ss itself failed: it cannot say the port is free, so the bridge is still asked (fail closed)
+            rc, out, n = run('not-found', '', 1, ss_rc=1)
             self.assertEqual((rc, n), (1, 1))
             # a bridge that answers with the new release passes as before
             rc, out, n = run('loaded', 'yes', 0)

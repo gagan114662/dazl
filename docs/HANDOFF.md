@@ -12,10 +12,12 @@ Deploying main `3899ffbd` (#2218, #2220, #2221, #2222, #2223). Quest stopped it 
 deployed, `45b39755` still live on :3104. Backup taken first (02:34 UTC, in S3). The box still has a `dazl-next-compat.service`
 unit file (static, inactive) and `/opt/dazl-next-compat`, so #2223's skip (unit unknown to systemd AND nothing on :3110) does
 not apply and the normal bridge check would fail again. Decision (backend lane, 02:45 UTC): retire the dead unit on the box,
-don't widen the skip, because an installed bridge that has crashed must still fail the deploy. Box steps (Quest): record it
-(`systemctl cat`, `systemctl show -p FragmentPath,DropInPaths`, `list-dependencies --reverse`, `grep 3110` in the Caddyfile),
-move the unit file and any drop-ins to `/root/retired-units/`, `systemctl daemon-reload`, check `LoadState` is `not-found` and
-`--status` says `none on this box`, then deploy `3899ffbd` with the normal check. Masking does not work (a masked unit counts
+don't widen the skip, because an installed bridge that has crashed must still fail the deploy. The skip also fails closed
+when `ss` fails (this branch; install the new `deploy-prod.sh` before deploying). Box steps (Quest): note where it lives
+(`systemctl show -p FragmentPath,DropInPaths,ActiveState,UnitFileState`: paths and states only, never the unit's contents),
+`list-dependencies --reverse`, `grep 3110` in the Caddyfile, move the unit file and every drop-in to `/root/retired-units/`,
+`systemctl daemon-reload`, check `LoadState` is `not-found` and `--status` says `none on this box`, then deploy main with the
+normal check. Undo: move the unit file and each drop-in back to the noted paths, `daemon-reload`. Masking does not work (a masked unit counts
 as installed). `/opt/dazl-next-compat` stays until the disk cleanup. The `dazl-prod@.service` drift (box: OOMScoreAdjust and
 StartLimit; repo: MemoryMax=1536M) is not synced before this deploy; it gets its own PR after.
 

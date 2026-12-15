@@ -56,11 +56,13 @@ kept sending searches to the previous release, which the deploy leaves running a
   (`LoadState=not-found`; `PROD_BRIDGE_UNIT` names another) **and** nothing listens on the bridge's port, the check logs
   `NOT CHECKED: this box has no home-page bridge ...` and passes, and `--status` says `none on this box`. An installed unit
   that is stopped, failed or masked, or anything listening on the port, is still asked and still fatal: this is not `warn`.
-  **Retiring the bridge on a box:** record the unit (`systemctl cat dazl-next-compat.service`, `systemctl show -p
-  FragmentPath,DropInPaths dazl-next-compat.service`), move its unit file and any `.service.d` drop-ins out of systemd's
-  search path (for example to `/root/retired-units/`), `systemctl daemon-reload`, then `systemctl show -p LoadState --value
-  dazl-next-compat.service` says `not-found` and `--status` says `none on this box`. `systemctl mask` is not enough: a
-  masked unit is still asked. Moving the file back and reloading undoes it.
+  If `ss` itself fails, the port cannot be called free, so the bridge is asked (fail closed).
+  **Retiring the bridge on a box:** note where it lives (`systemctl show -p FragmentPath,DropInPaths,ActiveState,UnitFileState
+  dazl-next-compat.service`: paths and states only; never print or paste the unit's contents, docs/NEVER-AGAIN.md), move
+  its unit file and every drop-in listed in `DropInPaths` out of systemd's search path (for example to
+  `/root/retired-units/`), `systemctl daemon-reload`, then `systemctl show -p LoadState --value dazl-next-compat.service`
+  says `not-found` and `--status` says `none on this box`. `systemctl mask` is not enough: a masked unit is still asked.
+  To undo it, move the unit file and each drop-in back to the paths noted above, then `systemctl daemon-reload`.
 - **The escape hatch, for when the bridge is down for a reason that has nothing to do with the app** and the app must still
   be deployed: `--bridge-check=warn` on the deploy's command line (anywhere on it; `sudo` does not carry the environment, so
   a flag, not a variable). The deploy then goes through and logs the failed bridge check instead of rolling back. The deploy
