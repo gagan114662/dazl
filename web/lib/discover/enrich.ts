@@ -9,6 +9,7 @@ import { isPersonName } from '../people/job-title-name.ts'
 import { configuredSearchAllowance, createSearchBudget, type SearchBudget } from './search-budget.ts'
 import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
 import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
+import { isPeoplePage } from '../search/people-pages.ts'
 
 export const ENRICH_MODEL = process.env.DAZL_DISCOVER_ENRICH_MODEL?.trim() || 'claude-haiku-5-5'
 // US$ per million tokens for the default small model, and per web search.
@@ -393,7 +394,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   const schemaPeople=(url:string|null)=>url?seen.get(url)?.structured_contacts??[]:[]
   const schemaEmployer=(employer:string|null,url:string|null)=>employer
     ? verifiedCompanyNames(lead.company,domain,seen).some(name=>fold(name).replace(/[^a-z0-9]/g,'')===fold(employer).replace(/[^a-z0-9]/g,''))
-    : ownPage(url)&&/\/(?:team|our-team|meet-the-team|staff|people|leadership|contact(?:-us)?|about(?:-us)?)(?:\/|$)/i.test(url??'')
+    : ownPage(url)&&isPeoplePage(url??'')
   const schemaPerson=person&&isPersonName(person)&&title&&schemaPeople(candidate.person_source_url).some(record=>samePerson(person,record.name)&&record.role&&containsPhrase(record.role.replace(/&/g,' and '),title.replace(/&/g,' and '))&&!/\b(?:former|retired|emeritus|assistant to)\b/i.test(record.role)&&schemaEmployer(record.employer,candidate.person_source_url))
   // A page on someone else's website whose own title opens with the company's name (its profile in a directory, an association's
   // member page, a news item about it) is a page about this company: the people it names with a title are the company's, without

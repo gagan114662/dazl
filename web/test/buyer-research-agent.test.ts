@@ -294,6 +294,22 @@ test('the company\'s own team and contact pages are opened before the first turn
  assert.ok(!opened.includes('https://elsewhere.example/team'),'never another site\'s page');assert.ok(!opened.includes('https://buyer.example/blog/news'),'only pages about people or contact')
  assert.match(first,/Dana Ruiz, Office Manager/,'the first turn already sees the team page');assert.equal(result.email,'dana.ruiz@buyer.example')
 })
+// The same for a company whose website is not in English (2026-12-15): a Kraków or Porto company's team and contact pages are
+// /zespol and /kontakt, /equipa and /contactos. Until then only English paths were opened and the owner named there was never seen.
+test('a company website in another language has its team and contact pages opened before the first turn too',async()=>{
+ const home='https://buyer.example/',team='https://buyer.example/pl/nasz-zespol',contact='https://buyer.example/kontakt',about='https://buyer.example/o-nas'
+ const opened:string[]=[];let first=''
+ await researchBuyer!({...seed,evidence_url:home},{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+  search:async()=>[],mx:async()=>true,publish:()=>{},
+  read:async u=>{opened.push(u)
+   if(u===home)return {url:home,title:'Buyer Offices',page_age:null,text:'Buyer Offices. '+quote,navigation_links:[about,contact,team,'https://buyer.example/oferta','https://buyer.example/aktualnosci']}
+   if(u===team)return {url:team,title:'Nasz zespół',page_age:null,text:'Buyer Offices. Dana Ruiz, Office Manager. dana.ruiz@buyer.example.'}
+   return {url:u,title:'x',page_age:null,text:'Buyer Offices page.'}},
+  ask:async prompt=>{first||=prompt;return {action:'finish',record:{...record,person_source_url:team,email_source_url:team,evidence_url:home}}}})
+ assert.deepEqual(opened.slice(0,4),[home,team,contact,about],'team first, then contact, then about: '+JSON.stringify(opened))
+ assert.ok(!opened.includes('https://buyer.example/oferta')&&!opened.includes('https://buyer.example/aktualnosci'),'only people and contact pages')
+ assert.match(first,/Dana Ruiz, Office Manager/,'the first turn already sees the team page')
+})
 test('team pages are not fetched from a directory or social page that merely mentions the company, and at most three are opened',async()=>{
  const dir='https://directory.example/listing/buyer-offices';const opened:string[]=[]
  await researchBuyer!({...seed,evidence_url:dir},{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
