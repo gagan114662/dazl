@@ -37,7 +37,7 @@ export default function SourceStory() {
         </div>
         <div className="front-links">
           <a href={story.url} target="_blank" rel="noopener noreferrer">View source <span aria-hidden="true">↗</span></a>
-          <button type="button" aria-controls="story-detail" aria-expanded={showEmail} aria-label="Sample email" onClick={() => setShowEmail(open => !open)}>
+          <button type="button" aria-controls="story-detail" aria-expanded={showEmail} onClick={() => setShowEmail(open => !open)}>
             {showEmail ? 'Back to quote' : 'Sample email'} <span aria-hidden="true">{showEmail ? '←' : '→'}</span>
           </button>
         </div>

@@ -21,7 +21,7 @@ import { getDb } from '@/lib/db/client'
 // dazl does not open every source page (#1716), so it shows the dated public proof rather than claiming
 // to verify each lead against its source. Passed explicitly because publicMeta's default (lib/site.ts)
 // still carries the old wording and that file is outside this lane.
-const LANDING_DESCRIPTION = 'Say who you want to reach. dazl finds buyers showing intent and shows the dated public proof for each lead.'
+const LANDING_DESCRIPTION = 'Say who you want to reach. dazl finds companies that fit, shows you the source, and drafts an email you can edit.'
 
 export const metadata: Metadata = {
   ...publicMeta('/', SITE_TITLE, LANDING_DESCRIPTION),

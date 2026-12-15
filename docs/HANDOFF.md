@@ -8,6 +8,8 @@ Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8
 
 ## Homepage · first screen (Ziggy, branch `ziggy/landing-first-screen`)
 
+- Review corrections: search and social previews must match the hero, without guaranteeing buying intent or a date for every lead. The story button must be accessible by its displayed name in both directions. The stale metadata and return action each failed the new check on the earlier build.
+
 - Public landing only. One primary start action, three switchable editorial examples. A dated source and a sample email are separate views. Verify each quote and publication date in `web/content/landing-story.json` at the publisher. These are not engine results, endorsements or search inputs. Photo credits: `web/content/landing-photography.md`. Check both keyboard and touch, then run `web/scripts/prod-live-check.mjs` against the real candidate: its heading check must reject a stale homepage.
 - Recheck `web/test/ui/landing.ui.mjs` after a production build: phone and desktop should show the date and source without scrolling. The five-market walkthrough now mounts on demand. Check the mobile menu after client navigation and the signed-in Go to app path as well.
 - No change to search, eligibility, signup destinations, consent, sending or account limits. Not a claim of live search improvement or deployment.
