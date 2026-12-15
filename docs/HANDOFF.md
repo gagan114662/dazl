@@ -145,7 +145,7 @@ Why prod gives no "Ready - profile fit" (found 2026-12-14 23:15 UTC): no lead on
 qualify step never runs there. The search asks it only when the Hermes gateway's `/health` says `"qualify":"v1"`
 (`qualifyOffered` in `web/lib/search/hermes-search.ts`), and that field came with `ops/hermes_buyer_gateway.py` in `0b24d8b7`
 (19:28 UTC); the running gateway predates it. Box step for the owner's side: install main's `ops/hermes_buyer_gateway.py` on
-the gateway host (OVH, 51.38.235.130, where it listens on 127.0.0.1:8901), restart it, and check from the app box
+the gateway host (the OVH host, where it listens on 127.0.0.1:8901), restart it, and check from the app box
 `curl -s -H "Authorization: Bearer $DAZL_HERMES_GATEWAY_TOKEN" http://127.0.0.1:48911/health` shows `"qualify":"v1"`. The app
 reaches the gateway at HERMES_GATEWAY_URL (prod: 127.0.0.1:48911, a tunnel to that host) and asks `/health` on the same
 host and port; 127.0.0.1:18902 is the search service (HERMES_SEARCH_URL), not the gateway. Branch `fix/qualify-visible` puts the answer in each search's run report (`discover.qualify`: `on`, or
