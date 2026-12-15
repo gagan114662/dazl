@@ -4,6 +4,40 @@ import free_buyer_sources
 from free_buyer_sources import search_queries
 
 class FreeSourceFallback(unittest.IsolatedAsyncioTestCase):
+    async def test_partial_outage_keeps_hits_and_reports_only_counts(self):
+        import json
+        state = free_buyer_sources.SearchState(gap=0)
+        row = {'title': 'Private fixture', 'url': 'https://example.org/private', 'snippet': 'private'}
+        state.remember('answered', [row])
+        async def fetch(source, query):
+            if query == 'empty': return []
+            raise TimeoutError('private upstream detail')
+        with self.assertLogs(free_buyer_sources.__name__, level='WARNING') as logs:
+            result = await search_queries(['answered', 'empty', 'private query', 'private query'], fetch, state)
+        self.assertFalse(result['all_unavailable'])
+        self.assertEqual(result['results']['answered'], [row])
+        self.assertEqual([json.loads(r.getMessage()) for r in logs.records], [{
+            'type': 'buyer_search_source_failures', 'queries': 3, 'unanswered': 1,
+            'timeouts': len(free_buyer_sources.SOURCES), 'refusals': 0, 'other_errors': 0,
+            'attempts': 2 * len(free_buyer_sources.SOURCES),
+        }])
+
+    async def test_refusals_and_cooldown_are_distinguishable_from_an_empty_answer(self):
+        import json
+        now = [1]
+        state = free_buyer_sources.SearchState(clock=lambda: now[0], gap=0)
+        async def refuse(source, query): raise ValueError('source_unavailable')
+        async def empty(source, query): return []
+        with self.assertLogs(free_buyer_sources.__name__, level='WARNING') as logs:
+            await search_queries(['empty'], empty)
+            for instant in (1, 16, 17):
+                now[0] = instant
+                self.assertTrue((await search_queries(['private'], refuse, state))['all_unavailable'])
+        events = [json.loads(r.getMessage()) for r in logs.records]
+        self.assertEqual([e['refusals'] for e in events], [len(free_buyer_sources.SOURCES), 1, 0])
+        self.assertEqual([e['attempts'] for e in events], [len(free_buyer_sources.SOURCES), 1, 0])
+        self.assertTrue(all(e['unanswered'] == 1 for e in events))
+
     async def test_dead_primary_uses_an_independent_free_source(self):
         calls = []
         async def fetch(source, query):

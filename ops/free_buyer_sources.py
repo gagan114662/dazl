@@ -1,6 +1,8 @@
 """Bounded free-source retrieval; no inference, credentials or paid API calls."""
 import asyncio
 import html
+import json
+import logging
 import re
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
@@ -169,6 +171,7 @@ class SearchState:
 async def search_queries(queries, fetcher, state=None, locale=None):
     """fetcher(source, query) asks one source; it is the caller's to ask it in `locale` (fetch_source does)."""
     state = state or SearchState(gap=0)  # a one-off call has nothing to pace against
+    counts = dict(attempts=0, refusals=0, timeouts=0, other_errors=0)
     async def one(query):
         hit = state.cached(query, locale)
         if hit is not None: return hit, 'cache', False
@@ -184,6 +187,7 @@ async def search_queries(queries, fetcher, state=None, locale=None):
                 async with state.gate:
                     if state.resting(source) and len(candidates) > 1: continue
                     await state.turn()
+                    counts['attempts'] += 1
                     rows = await fetcher(source, query)
                 if not isinstance(rows, list): raise ValueError('invalid_source_response')
                 answered = True
@@ -210,7 +214,13 @@ async def search_queries(queries, fetcher, state=None, locale=None):
             except Exception as error:
                 # Only a refusal (429/denied) or a dead connection rests the source; one slow or odd query does not.
                 refusal = str(error) == 'source_unavailable' or (isinstance(error, OSError) and not isinstance(error, TimeoutError))
-                if refusal: state.refused(source)
+                if refusal:
+                    counts['refusals'] += 1
+                    state.refused(source)
+                elif isinstance(error, (TimeoutError, asyncio.TimeoutError)):
+                    counts['timeouts'] += 1
+                else:
+                    counts['other_errors'] += 1
                 continue
         if spare is not None:
             state.remember(query, spare[0], locale)
@@ -219,6 +229,14 @@ async def search_queries(queries, fetcher, state=None, locale=None):
     unique = {}
     for q in queries: unique.setdefault(state.key(q, locale), q)
     done = dict(zip(unique, await asyncio.gather(*(one(q) for q in unique.values()))))
+    # A successful HTTP batch can hide failed queries. Count unique work only,
+    # without disclosing search text, URLs, contact data or provider messages.
+    unanswered = sum(failed for _, _, failed in done.values())
+    if unanswered:
+        logging.getLogger(__name__).warning(json.dumps({
+            'type': 'buyer_search_source_failures', 'queries': len(done),
+            'unanswered': unanswered, **counts,
+        }))
     rows = [(q, *done[state.key(q, locale)]) for q in queries]
     return {'results': {q:r for q,r,_,_ in rows}, 'sources': {q:s for q,_,s,_ in rows}, 'all_unavailable': bool(rows) and all(failed for _,_,_,failed in rows)}
 
@@ -256,7 +274,6 @@ async def fetch_source(client, source, query, upstream, locale=None):
             data.extend(chunk)
             if len(data)>1048576: raise ValueError('source_response_too_large')
     if engines:
-        import json
         result=json.loads(data)
         failed={row[0] for row in result.get('unresponsive_engines',[]) if isinstance(row,list) and row and isinstance(row[0],str)}
         if not result.get('results') and set(engines).issubset(failed): raise ValueError('source_unavailable')
