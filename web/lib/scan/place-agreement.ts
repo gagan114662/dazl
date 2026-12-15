@@ -451,3 +451,15 @@ export function ownProbePlace(text: string, terms: readonly string[], company: s
     return false
   })
 }
+
+// The country (as a country name, "united states") of the major city a phrase STARTS with: "Boston", "Los Angeles, Burbank",
+// "New York City cookies". Null when the phrase starts with anything else ("pastries inspired by Paris", "NYC-style pizza").
+// A US namesake of a world city (Rome, Georgia) reads as the world city, so a caller uses this beside placeAgreement.
+const LEADING_CITY = new RegExp(`^\\s*(${[...NYC_TERMS, ...Object.keys(WORLD_CITIES)].sort((a, b) => b.length - a.length).map(c => esc(c).replace(/ /g, '\\s+')).join('|')})(?![\\p{L}-])`, 'iu')
+export function leadingCityCountry(phrase: string): string | null {
+  const m = phrase.match(LEADING_CITY)
+  if (!m) return null
+  const city = plain(m[1])
+  if (BARE_CAPITAL_ONLY.has(city) && !/^\p{Lu}/u.test(m[1])) return null
+  return WORLD_CITIES[city]?.country ?? 'united states'
+}

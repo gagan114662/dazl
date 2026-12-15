@@ -126,3 +126,28 @@ test('a province typed without its country still rules out another country\'s li
   assert.ok(!names.includes('Roesly Plumbing & Contracting'), names.join(', '))
   for (const kept of ['Bluenose Plumbing', 'Harbourside Drains']) assert.ok(names.includes(kept), `${kept} missing from ${names.join(', ')}`)
 })
+
+// Prod 2026-12-15, "bakeries in Porto, Portugal": US bakeries whose page names only their city went to research. A major city
+// written as the company's place (its own title part, or right after its name) places it; a city named as a style or a story
+// does not.
+test('a company placed in a major city of another country never reaches research; a city used as a style is kept', async () => {
+  const pages = [
+    { title: 'Tatte Bakery & Cafe | Boston', url: 'https://tatte.fixture.test/', snippet: 'Tatte Bakery & Cafe. Pastries, coffee and brunch.' },
+    { title: 'Levain Bakery', url: 'https://levain.fixture.test/', snippet: 'Levain Bakery, New York City. Famous six-ounce cookies.' },
+    { title: "Porto's Bakery and Cafe | Los Angeles, Burbank", url: 'https://portos.fixture.test/', snippet: "Porto's Bakery and Cafe. Cuban bakery and cafe." },
+    { title: 'Padaria Francesa | Pastries inspired by Paris', url: 'https://francesa.fixture.test/', snippet: 'Padaria Francesa: croissants and pain au chocolat.' },
+    { title: 'Joe Slice | NYC-style pizza', url: 'https://joeslice.fixture.test/', snippet: 'Joe Slice serves NYC-style pizza by the slice.' },
+    { title: 'Padaria Ribeiro', url: 'https://ribeiro.fixture.test/', snippet: 'Padaria Ribeiro, Porto. Pastelaria tradicional.' },
+  ]
+  const names = ['Tatte Bakery & Cafe', 'Levain Bakery', "Porto's Bakery and Cafe", 'Padaria Francesa', 'Joe Slice', 'Padaria Ribeiro']
+  const result = await run('Porto, Portugal', { pages, candidates: names.map((n, i) => fit(n, pages[i].url)) })
+  const kept = result.leads.map(l => l.company)
+  for (const cut of names.slice(0, 3)) assert.ok(!kept.includes(cut), `${cut} kept: ${kept.join(', ')}`)
+  for (const k of names.slice(3)) assert.ok(kept.includes(k), `${k} missing from ${kept.join(', ')}`)
+})
+
+test('a city of the country searched keeps the company', async () => {
+  const page = { title: 'Flour Bakery | Boston', url: 'https://flour.fixture.test/', snippet: 'Flour Bakery + Cafe, Boston. Sticky buns.' }
+  const result = await run('Cambridge, Massachusetts, United States', { pages: [page], candidates: [fit('Flour Bakery', page.url)] })
+  assert.ok(result.leads.some(l => l.company === 'Flour Bakery'), result.leads.map(l => l.company).join(', '))
+})
