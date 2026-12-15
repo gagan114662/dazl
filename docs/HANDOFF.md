@@ -4,9 +4,38 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 02:45 UTC, on branch `docs/handoff-bridge-retire` (from main `3899ffbd`).
+Last updated: 2026-12-15 04:15 UTC, on branch `fix/deploy-disk-preflight` (from main `93535412`).
 
 ## Current task
+
+Live: main `93535412` on :3105 since 2026-12-15 03:35 UTC (Quest's deploy), `45b39755` on :3104 as rollback. The bridge unit is
+retired on the box (moved to `/root/retired-units/`, `--status` says none on this box). Backup taken first (S3).
+
+Backlog order (Quest, 2026-12-15 03:39 UTC): contact depth #1 (named decision maker and a verified email on every lead, free
+sources only, tighter fit filter: wrong industry, wrong city), then scale, quality eval, list check and spam words, signals,
+SECURITY.md and gates. Front-end polish is Ziggy's lane.
+
+Fit filter, wrong place (`fix/candidate-place-check`): prod search "Plumbing companies in Kraków, Poland" (2026-12-15 03:39 UTC,
+job `f1035f6c48a9efe278f7d560`) read a US plumbing list as a page of buyers: about 40 US firms ("A Better Plumber, LLC",
+"A-1 Haney Plumbing, Inc.", ...) queued for research at three at a time, minutes each, while only 3 Kraków leads came out. The
+candidate step now runs the page-level place check (`placeAgreement` in `web/lib/scan/place-agreement.ts`) on each proposed
+company's evidence page; a page that places it elsewhere and never in the place searched rejects it (`location_mismatch`
+in the classification log) before research. A page that names no place is left to the later checks (Polish pages often say
+"w Krakowie", which does not match "Kraków"). Wide areas (several countries, a continent) skip it: the wide-area rule decides.
+Test: `web/test/candidate-place-check.test.ts`.
+
+Disk (box 87% full, 3.7G free on 29G): Quest approved the plan 2026-12-15 04:01 UTC: 12 local hourly backups (box env
+`/etc/dazl-backup/env`, `RETAIN_LOCAL=12`; S3 is never touched by the box's key, the bucket's lifecycle rule expires copies),
+3 pre-deploy DB copies, the newest 2 staging releases, apt cache and journal trim. Box commands go to Quest (no box access from
+the backend lane). PR `fix/deploy-disk-preflight`: `deploy-prod.sh` step 0 stops the deploy before the backup, the download or
+any pruning when the database backup plus a second release (sized from the live one) would leave less than
+`PROD_MIN_FREE_BYTES` (3 GiB) free; `PROD_KEEP_BACKUPS` default 10 to 3; installer and docs default `RETAIN_LOCAL` 48 to 12.
+Installing the new `deploy-prod.sh` on the box is Quest's step (PINNED updated in `ops/prod/test_prod_v2.py`).
+
+Speed: Auckland plumbers (2026-12-14 23:43 UTC) gave 88 leads but took 43 minutes; research runs 3 at a time
+(`DAZL_SEARCH_RESEARCH_PARALLEL`, `web/lib/search/search-limits.ts`). This is the scale item, after contact depth.
+
+Earlier (before the 93535412 deploy):
 
 Deploying main `3899ffbd` (#2218, #2220, #2221, #2222, #2223). Quest stopped it at the `--status` gate (02:39 UTC): nothing
 deployed, `45b39755` still live on :3104. Backup taken first (02:34 UTC, in S3). The box still has a `dazl-next-compat.service`
@@ -61,13 +90,15 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| (new) | `docs/handoff-bridge-retire` | This file and the README: retiring the bridge unit, the unit drift, the disk task | Open |
-| #2223 | `fix/bridge-not-installed` | Deploy skips the bridge check only on a box with no bridge at all | Merged 2026-12-15 (main `3899ffbd`), not deployed |
-| #2222 | `fix/profile-fit-server-state` | Server state and counts read the qualify grade, so profile fit is Ready in counts as on the card | Merged 2026-12-15 (main `59d419c8`), deploy rolled back on the bridge check |
-| #2221 | `feat/contact-depth-phone-optout` | Business phone, WhatsApp click-to-chat, opt-outs across channels (replaces #2219, same code, clean commit titles); also fixes a midnight-crossing date bug in `web/test/ats-source.test.ts` | Merged 2026-12-15 (main `0ec5af79`), not deployed |
-| #2220 | `fix/qualify-visible` | Qualify on/off and why in the run report | Merged 2026-12-14 (main `9724b60b`), not deployed |
+| (new) | `fix/deploy-disk-preflight` | Deploy stops before anything on low disk; 3 pre-deploy copies; 12 local hourly backups by default | Open |
+| #2225 | `fix/candidate-place-check` | Candidate step drops a company whose page places it in another place, before research | Open |
+| #2224 | `docs/handoff-bridge-retire` | This file and the README: retiring the bridge unit, the unit drift, the disk task | Merged 2026-12-15 (main `93535412`), deployed 03:35 UTC |
+| #2223 | `fix/bridge-not-installed` | Deploy skips the bridge check only on a box with no bridge at all | Merged 2026-12-15 (main `3899ffbd`), deployed 2026-12-15 03:35 UTC |
+| #2222 | `fix/profile-fit-server-state` | Server state and counts read the qualify grade, so profile fit is Ready in counts as on the card | Merged 2026-12-15 (main `59d419c8`), deployed 2026-12-15 03:35 UTC |
+| #2221 | `feat/contact-depth-phone-optout` | Business phone, WhatsApp click-to-chat, opt-outs across channels (replaces #2219, same code, clean commit titles); also fixes a midnight-crossing date bug in `web/test/ats-source.test.ts` | Merged 2026-12-15 (main `0ec5af79`), deployed 2026-12-15 03:35 UTC |
+| #2220 | `fix/qualify-visible` | Qualify on/off and why in the run report | Merged 2026-12-14 (main `9724b60b`), deployed 2026-12-15 03:35 UTC |
 | #2219 | `feat/phone-whatsapp-optout` | Replaced by #2221 (a merge-commit title tripped the closing-keyword check) | Closed 2026-12-14 |
-| #2218 | `fix/qualify-review` | Qualify-step review fixes | Merged 2026-12-14 (main `a0231269`), not deployed |
+| #2218 | `fix/qualify-review` | Qualify-step review fixes | Merged 2026-12-14 (main `a0231269`), deployed 2026-12-15 03:35 UTC |
 | #2217 | `feat/people-first-search` | People-first search, this file | Merged 2026-12-14 (main `45b39755`) |
 | #2214 | `feat/stream-first-lead` | Show the first leads while the search still runs | Merged 2026-12-14 |
 | #2215 | `fix/wide-area-search` | Searches over a wide area (a country or region) | Merged 2026-12-14 |
