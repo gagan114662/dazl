@@ -4,11 +4,16 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8e8a73e7`).
+Last updated: 2026-12-15 13:45 UTC, on branch `docs/handoff-ziggy` (from main `cea5fa27`).
 
 ## Current task
 
-Start here (backend lane, 2026-12-15 13:05 UTC; main is `8e8a73e7`, which adds only this file to the live `ac87929a`):
+**Owner change (2026-12-15 13:41 UTC, Gagan via Quest):** Gagan handed dazl fully to Ziggy as of 13:41 UTC. Ziggy now owns
+production, the deploy go/no-go and product calls. Quest has stepped back and no longer answers. Every step below that says
+"Quest" (box commands, deploys, the OVH gateway install, disk cleanup, the go after a fresh backup) now goes to Ziggy.
+Spending money beyond the AWS credits still needs Gagan.
+
+Start here (backend lane, 2026-12-15 13:45 UTC; main is `cea5fa27`, which adds only this file to the live `ac87929a`):
 
 - **Live on prod:** main `ac87929a` (#2232, contact depth) since about 12:40 UTC, deployed by Quest with `deploy-prod.sh`
   after a fresh off-server backup (`prod/dazl-backup-20261215T123257Z-8ffa42ab.db.age`, 12:33 UTC). Health shows `ac87929a`,
@@ -18,8 +23,9 @@ Start here (backend lane, 2026-12-15 13:05 UTC; main is `8e8a73e7`, which adds o
   `ops/transport_launcher.py`, `ops/hermes_buyer_gateway.py`) are not installed. The search app (127.0.0.1:18902) and the plan
   gateway (127.0.0.1:48911) run on the OVH host and reach the AWS box only by reverse SSH tunnels; the AWS box has no route
   back, so `deploy-prod.sh` cannot install them. Copies sit on the AWS box under `/home/ubuntu/dazl-d2451c48-prod/ops/`.
-  Quest ran the curl check on 2026-12-15 about 12:40 UTC: 200 with normal results, so the old files are still in. Quest is
-  getting the three files installed on the OVH build server; the reruns stay queued until Quest confirms.
+  Quest ran the curl check on 2026-12-15 about 12:40 UTC: 200 with normal results, so the old files are still in. Quest
+  started getting the three files installed on the OVH build server before stepping back; Ziggy now confirms the install
+  (same curl check) and the reruns stay queued until then.
   Someone with OVH access copies them into the gateway's ops folder and restarts the search app and the plan gateway. Check
   from the AWS box: `curl -s -X POST http://127.0.0.1:18902/search -H 'content-type: application/json' -d
   '{"queries":["test"],"locale":"bad"}'` answers 400 `{"error":"invalid_locale"}` on the new search app; the old one runs the
@@ -171,6 +177,8 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
+| #2235 | `docs/handoff-ziggy` | This file only: records the hand-over to Ziggy (production, deploy go/no-go, product calls) | Open |
+| #2234 | `docs/handoff-1215b` | This file only: records #2233 merged | Merged 2026-12-15 13:17 UTC on full green (main `cea5fa27`) |
 | #2233 | `docs/handoff-1215` | This file only: full refresh before handover | Merged 2026-12-15 12:58 UTC on full green (main `8e8a73e7`); the `browser` check that failed once on `41f5bd79` passed on `04b23203`. Docs only, nothing to deploy |
 | #2232 | `feat/contact-depth` | Research opens a company's own team, contact and about pages in the local language too (`/zespol`, `/kontakt`, `/o-nas`, `/equipa`, `/quem-somos`, `/impressum`), not only English paths; stricter exact check where a people page is employer proof | Merged 2026-12-15 12:01 UTC (main `ac87929a`), live since about 12:40 UTC (Quest, after a fresh backup) |
 | #2231 | `fix/search-locale` | Every search batch carries the place's locale (`pl-PL`); the search app asks SearXNG and DuckDuckGo in it and keeps cached answers per locale; the planner adds up to six local-language searches, asked first | Merged 2026-12-15 (main `d2451c48`), app live since 11:03 UTC; the three ops files still need installing on the OVH gateway host |
@@ -206,7 +214,7 @@ Deploys run from main only, through the installed deploy script on the box; the 
 - Not yet verified: a staging or production run. The before-and-after benchmark (`bench/README.md`) still has to be run on
   the founders-and-CEOs request and on the Cape Town and Auckland baselines in the first live run after deploy.
 
-## Lanes (Gagan via Quest, 2026-12-14 23:26 UTC)
+## Lanes (Gagan via Quest, 2026-12-14 23:26 UTC; Ziggy owns the whole product since 2026-12-15 13:41 UTC)
 
 - **Backend, search and contact depth (this file's author):** the search path from the home page, search speed and
   volume, contact depth, qualification, sending rules, APIs. This file tracks this lane.
@@ -220,18 +228,18 @@ Deploys run from main only, through the installed deploy script on the box; the 
 
 ## Next steps, in order (backend lane)
 
-Now (2026-12-15 13:05 UTC), in this order:
+Now (2026-12-15 13:45 UTC), in this order:
 
-1. Done: main CI on `ac87929a` green (12:16 UTC); Quest deployed it about 12:40 UTC; #2233 merged 12:58 UTC (main
-   `8e8a73e7`, docs only, so prod stays on `ac87929a`).
-2. Get the three gateway files installed on the OVH host (needs someone with OVH access; this lane has none) and the search app
+1. Done: main CI on `ac87929a` green (12:16 UTC); Quest deployed it about 12:40 UTC; #2233 and #2234 merged (main
+   `cea5fa27`, docs only, so prod stays on `ac87929a`).
+2. Ziggy: get the three gateway files installed on the OVH host (needs OVH access; this lane has none) and the search app
    and plan gateway restarted; confirm with the curl check under Current task.
-3. After Quest confirms the OVH install, run the Kraków and Porto reruns on `ac87929a` and post the counts against the
+3. After Ziggy confirms the OVH install, run the Kraków and Porto reruns on `ac87929a` and post the counts against the
    `d9a05236` baselines under Current task.
 4. Contact depth, rest: "Phone: not published" when no number is found; tighter fit filter (wrong city, as in the coffee
    roasters outside Kraków); drafts to a published info@ only for small local businesses; drop public request posts (a
    freelancer.pl job ad showed in Kraków results).
-5. Small ops: bring `dazl-prod@.service` in line with the box; disk leftovers wait on Quest.
+5. Small ops: bring `dazl-prod@.service` in line with the box; disk leftovers wait on Ziggy's go.
 6. Then scale, quality eval and the rest below.
 
 Older list, kept for context:
@@ -279,7 +287,7 @@ Older list, kept for context:
 
 ## Open questions
 
-- When the three gateway files land on the OVH host: Quest is getting them installed (12:41 UTC); this blocks the Kraków and Porto proof.
+- When the three gateway files land on the OVH host: Quest started the install (12:41 UTC) before handing over; Ziggy owns it now. It blocks the Kraków and Porto proof.
 - Whether the owner still wants a `bench/` before/after table for #2232, now that it is live; the reruns after the gateway
   install can only show #2231 and #2232 together.
 
