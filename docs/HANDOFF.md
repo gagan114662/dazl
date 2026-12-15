@@ -4,10 +4,20 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 00:35 UTC, on branch `feat/contact-depth-phone-optout` (main `9724b60b` merged in).
+Last updated: 2026-12-15 01:15 UTC, on branch `fix/profile-fit-server-state` (from main `0ec5af79`).
 
 ## Current task
 
+The qualify step now runs on prod: Ziggy installed main's `ops/hermes_buyer_gateway.py` on the gateway host (00:33 UTC,
+`/health` through 127.0.0.1:48911 shows `"qualify":"v1"`). Prod search 2026-12-15 00:33 UTC, "Independent dental clinics in
+Halifax, Nova Scotia" (job `7f2f12f630cf5e327db1f319`): about 8 minutes, 6 found, every lead graded (MATCH 98, 92, 88, 88;
+two clinics cut below the bar), and still 0 Ready. Cause, fixed on `fix/profile-fit-server-state`: the server's state read
+(`discoverStoredSql` in `web/lib/discover/state-db.ts`, used by `/api/leads` `discover_state`, the Leads header and the
+Campaigns counts) did not select the `qualification` row, so a profile fit never lifted the date hold there, while the lead's
+own card (which reads every row) said READY. The MATCH 98 founder-led clinic with a LinkedIn profile and a published hello@
+inbox would have counted Ready. Test: `web/test/profile-fit-ready.test.ts` (last test; fails without the fix).
+
+Earlier, why prod gave no profile fit at all (2026-12-14 23:15 UTC):
 Why prod gives no "Ready - profile fit" (found 2026-12-14 23:15 UTC): no lead on prod has a `qualification` grade, so the
 qualify step never runs there. The search asks it only when the Hermes gateway's `/health` says `"qualify":"v1"`
 (`qualifyOffered` in `web/lib/search/hermes-search.ts`), and that field came with `ops/hermes_buyer_gateway.py` in `0b24d8b7`
@@ -38,7 +48,8 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| #2221 | `feat/contact-depth-phone-optout` | Business phone, WhatsApp click-to-chat, opt-outs across channels (replaces #2219, same code, clean commit titles) | Open, labeled ready-to-merge; main `9724b60b` merged in. Also fixes a midnight-crossing date bug in `web/test/ats-source.test.ts` (dates fixed once at load) that failed postgres-shard (3) at 00:00 UTC |
+| (new) | `fix/profile-fit-server-state` | Server state and counts read the qualify grade, so profile fit is Ready in counts as on the card | Open |
+| #2221 | `feat/contact-depth-phone-optout` | Business phone, WhatsApp click-to-chat, opt-outs across channels (replaces #2219, same code, clean commit titles); also fixes a midnight-crossing date bug in `web/test/ats-source.test.ts` | Merged 2026-12-15 (main `0ec5af79`), not deployed |
 | #2220 | `fix/qualify-visible` | Qualify on/off and why in the run report | Merged 2026-12-14 (main `9724b60b`), not deployed |
 | #2219 | `feat/phone-whatsapp-optout` | Replaced by #2221 (a merge-commit title tripped the closing-keyword check) | Closed 2026-12-14 |
 | #2218 | `fix/qualify-review` | Qualify-step review fixes | Merged 2026-12-14 (main `a0231269`), not deployed |
@@ -49,7 +60,7 @@ public LinkedIn profile results first and researches each fitting employer with 
 | #2212 | `ops/deploy-cleanup` | Superseded by #2216 | Closed 2026-12-14 |
 
 Production: `45b39755` live since 22:36 UTC (profile-fit Ready #2213, streaming leads #2214, wide-area #2215, release cleanup
-#2216, people-first #2217), `1bf1543d` kept as rollback. Profile fit can't fire until the gateway step above is done.
+#2216, people-first #2217), `1bf1543d` kept as rollback. The gateway now grades leads; profile fit counts as Ready only after the state fix above is deployed.
 Deploys run from main only, through the installed deploy script on the box; the commit is reported after the switch.
 
 ## What is verified
@@ -75,10 +86,8 @@ Deploys run from main only, through the installed deploy script on the box; the 
 
 ## Next steps, in order (backend lane)
 
-1. Turn on the qualify step on prod (owner's side, box step): install main's `ops/hermes_buyer_gateway.py` on the gateway host,
-   restart it, check `/health` through 127.0.0.1:48911 shows `"qualify":"v1"`; then one search to confirm leads graded 80+ with a contact show
-   "Ready - profile fit". Until then no lead is graded, so profile fit never applies.
-2. Merge contact depth (#2221), then deploy main with #2218 and #2220.
+1. Done 2026-12-15: qualify step on prod (gateway updated by Ziggy). Merge `fix/profile-fit-server-state` on green.
+2. Deploy main with #2218, #2220, #2221 and the profile-fit state fix, then rerun the Halifax search and confirm Ready > 0.
 3. Contact depth, rest: "Phone: not published" when no number is found, tighter fit filter, drafts to a published info@
    address only for small local businesses. Measure against the Cape Town and Auckland baselines.
 4. Scale: first qualified lead in under 60 seconds, full list in under 5 minutes, 100+ companies, 80%+ with a named decision
