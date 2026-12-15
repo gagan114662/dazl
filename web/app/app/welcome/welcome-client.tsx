@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { firstName, readFailure, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
+import { firstName, readFailure, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
 import { normalizeWebsite } from '@/lib/onboarding'
 import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
@@ -34,7 +34,7 @@ export default function WelcomeClient() {
   const working = step === 'reading' || step === 'starting'
   const seller = sellerInput(input)
   const typed = 'description' in seller
-  const changed = read && query.trim() !== welcomeQuery(read)
+  const changed = read && welcomeSearch(query) !== welcomeQuery(read)
 
   async function infer(e: React.FormEvent) {
     e.preventDefault()
@@ -59,7 +59,7 @@ export default function WelcomeClient() {
 
   async function finish() {
     if (step !== 'review' || !read) return
-    const search = query.trim()
+    const search = welcomeSearch(query)
     if (search.length < 3) { setError('Use at least three characters for the search.'); return }
     setError(''); setRefused(null); setSeconds(0); setStep('starting')
     const { sells, source } = read

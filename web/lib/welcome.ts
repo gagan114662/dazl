@@ -52,9 +52,13 @@ export function welcomeQuery(read: WelcomeRead): string | null {
   return null
 }
 
+// Match the profile writer: formatting pasted into the search field is not a change of audience.
+export const welcomeSearch = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()
+
 /** A rewritten audience must never inherit targeting constraints for the old audience. */
 export function welcomeBuyer(read: WelcomeRead, query: string) {
-  if (query !== welcomeQuery(read)) return { summary: query.slice(0, 300) }
+  const search = welcomeSearch(query)
+  if (search !== welcomeQuery(read)) return { summary: search.slice(0, 300).trimEnd() }
   const { summary, who, industries, sizes, where, signals, exclude } = read
   return { summary, who, industries, sizes, where, signals, exclude }
 }

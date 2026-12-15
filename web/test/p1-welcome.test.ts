@@ -31,6 +31,8 @@ test('a seller can search for the inferred buyers without an invented or require
   assert.equal(welcomeQuery({ ...read, who: [], industries: [] }), null, 'no search based on the seller alone')
   const corrected = welcomeBuyer(read, 'Hospitals in Porto')
   assert.deepEqual(corrected, {summary:'Hospitals in Porto'}, 'a correction replaces conflicting filters and summary')
+  assert.deepEqual(welcomeBuyer(read, 'Hospitals\n  in\tPorto'), corrected, 'match the profile response after whitespace normalization')
+  assert.deepEqual(welcomeBuyer(read, 'Office managers and Event planners,\nOakville, Ontario'), welcomeBuyer(read, welcomeQuery(read)!), 'whitespace alone must not erase the suggested filters')
   const accepted = welcomeBuyer(read, welcomeQuery(read)!)
   assert.deepEqual(accepted, {summary:body.icp.summary, who:read.who, where:read.where, signals:read.signals, sizes:[], industries:[], exclude:read.exclude})
   const long = { ...read, who: Array.from({length:6}, (_, i) => 'x'.repeat(117) + i) }

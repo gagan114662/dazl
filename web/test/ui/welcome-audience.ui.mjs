@@ -57,7 +57,7 @@ try {
         badSave = true; await next.click(); await page.getByTestId('welcome-error').and(page.getByRole('alert')).waitFor()
         assert.equal(posts.length, 2, 'invalid save cannot dispatch a search'); badSave = false
         await page.getByRole('button',{name:'Edit search'}).click()
-        await page.getByLabel('First search').fill('Tour companies in Porto')
+        await page.getByLabel('First search').fill('Tour companies\n  in\tPorto')
       }
       await next.click(); await page.waitForURL('**/app/leads?job_id='+job)
       const [save,scan] = posts.slice(-2)

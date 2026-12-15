@@ -20,6 +20,7 @@ import type { Db } from '../db/client.ts'
 import { captureError } from '../ops/errors.ts'
 
 export const SITE_READ_ACTION = 'onboarding.site_read'
+export const DESCRIPTION_ACTION = 'onboarding.description'
 export const STAGES = ['signed_up', 'read_site', 'saved_offer', 'started_scan', 'verified_lead'] as const
 export type Stage = typeof STAGES[number]
 // 'none': the read stopped before the page was fetched (a bad address, saved targeting that could not be read).
@@ -91,7 +92,8 @@ export async function readActivation(app: Db, scan: Db, tenant: string): Promise
     const org = await app.get<{ t: unknown }>('SELECT created_at AS t FROM organizations WHERE id = ?', [tenant])
     const signed = num(org?.t) ?? num((await app.get<{ t: unknown }>('SELECT created_at AS t FROM users WHERE id = ?', [tenant]))?.t)
     where = 'audit'
-    const reads = await app.all<{ at: unknown; summary: unknown }>('SELECT at, summary FROM audit_events WHERE tenant_id = ? AND action = ? ORDER BY at, seq, id', [tenant, SITE_READ_ACTION])
+    // Keep the historical read_site stage key for reports. Both paths introduce the seller.
+    const reads = await app.all<{ at: unknown; summary: unknown }>('SELECT at, summary FROM audit_events WHERE tenant_id = ? AND action IN (?, ?) ORDER BY at, seq, id', [tenant, SITE_READ_ACTION, DESCRIPTION_ACTION])
     const offer = await app.get<{ t: unknown }>("SELECT min(at) AS t FROM audit_events WHERE tenant_id = ? AND action = 'settings.changed' AND resource_type = 'profile'", [tenant])
     where = 'scans'
     const scanAt = await scan.get<{ t: unknown }>('SELECT min(created_at) AS t FROM scan_jobs WHERE user_id = ?', [tenant])
