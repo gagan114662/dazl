@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { takeIntroduction } from '@/lib/landing-intro'
 import { firstName, firstSearchBrief, readFailure, savedWelcomeBuyer, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
 import { normalizeWebsite } from '@/lib/onboarding'
@@ -143,8 +144,8 @@ export default function WelcomeClient() {
         </div>
       </section>}
       {error && <p role="alert" className="text-sm mt-4" data-testid="welcome-error">{error}</p>}
-      {step === 'unconfirmed' && <a className="btn-ghost mt-4 inline-flex" href="/app/leads">Check Leads</a>}
-      {followLink && <a className="btn-ghost mt-4 inline-flex" href={followLink.href}>{followLink.label}</a>}
+      {step === 'unconfirmed' && <Link prefetch={false} className="btn-ghost mt-4 inline-flex" href="/app/leads">Check Leads</Link>}
+      {followLink && <Link prefetch={false} className="btn-ghost mt-4 inline-flex" href={followLink.href}>{followLink.label}</Link>}
       {showInterest && <PlanInterestBox show state={interest} reason={refused?.reason} onChange={setInterest} />}
       {refused?.notice === 'trial' && <div className="mt-4" data-testid="trial-refusal"><p className="text-sm mb-2">Your profile is saved. One more step before the first search:</p><TrialRefusalNotice reason={refused.reason} billing={billing} planInterest={interest} onPlanInterest={setInterest} /></div>}
       {!working && step !== 'unconfirmed' && !followLink && !showInterest && <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
