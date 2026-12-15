@@ -4,34 +4,39 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 13:45 UTC, on branch `docs/handoff-ziggy` (from main `cea5fa27`).
+Last updated: 2026-12-15 14:40 UTC, on branch `ziggy/operations-handover` (follow-up to #2235).
 
 ## Current task
 
 **Owner change (2026-12-15 13:41 UTC, Gagan via Quest):** Gagan handed dazl fully to Ziggy as of 13:41 UTC. Ziggy now owns
 production, the deploy go/no-go and product calls. Quest has stepped back and no longer answers. Every step below that says
 "Quest" (box commands, deploys, the OVH gateway install, disk cleanup, the go after a fresh backup) now goes to Ziggy.
-Spending money beyond the AWS credits still needs Gagan.
+No new purchases. The subscription route is for private testing only.
 
-Start here (backend lane, 2026-12-15 13:45 UTC; main is `cea5fa27`, which adds only this file to the live `ac87929a`):
+Start here (production, 2026-12-15 14:40 UTC; main is `cea5fa27`, which adds only this file to the live `ac87929a`):
 
 - **Live on prod:** main `ac87929a` (#2232, contact depth) since about 12:40 UTC, deployed by Quest with `deploy-prod.sh`
   after a fresh off-server backup (`prod/dazl-backup-20261215T123257Z-8ffa42ab.db.age`, 12:33 UTC). Health shows `ac87929a`,
   sqlite ok, public smoke ok; Quest's live search "bakeries in Lyon, France" returned leads. Rollback `d2451c48` on :3105.
   Earlier today `d2451c48` (#2231) went live at 11:03 UTC.
-- **Blocker, the OVH gateway install:** the three ops files of #2231 (`ops/free_buyer_sources.py`,
-  `ops/transport_launcher.py`, `ops/hermes_buyer_gateway.py`) are not installed. The search app (127.0.0.1:18902) and the plan
-  gateway (127.0.0.1:48911) run on the OVH host and reach the AWS box only by reverse SSH tunnels; the AWS box has no route
-  back, so `deploy-prod.sh` cannot install them. Copies sit on the AWS box under `/home/ubuntu/dazl-d2451c48-prod/ops/`.
-  Quest ran the curl check on 2026-12-15 about 12:40 UTC: 200 with normal results, so the old files are still in. Quest
-  started getting the three files installed on the OVH build server before stepping back; Ziggy now confirms the install
-  (same curl check) and the reruns stay queued until then.
-  Someone with OVH access copies them into the gateway's ops folder and restarts the search app and the plan gateway. Check
-  from the AWS box: `curl -s -X POST http://127.0.0.1:18902/search -H 'content-type: application/json' -d
-  '{"queries":["test"],"locale":"bad"}'` answers 400 `{"error":"invalid_locale"}` on the new search app; the old one runs the
-  search. The new plan gateway shows in a rerun: the Kraków plan's searches open with Polish ones.
-- **Waiting on the install:** the Kraków ("Plumbing companies in Kraków, Poland") and Porto ("bakeries in Porto, Portugal")
-  reruns on the test account. Report found, passed, review, dropped, `discover.sorting`, time, companies on .pl/.pt hosts and
+- **For each app deploy:** require green main CI, a fresh encrypted off-host backup and a verified restore. Use the
+  established deploy script. Check public health and the live commit against main, then run one real test search.
+  If the release opened a temporary SSH rule for port 22, revoke only that rule by ID and verify its absence in the
+  security group after the smoke test. Clean it up on failure or rollback too. Never remove unrelated access.
+- **Gateway installed:** backed up the three loaded files, installed the reviewed `ops/free_buyer_sources.py`,
+  `ops/transport_launcher.py` and `ops/hermes_buyer_gateway.py` from `ac87929a`, and restarted both services.
+  The active launcher and search module share a directory; the planner loads the gateway from a different one.
+  Resolve the actual service paths. Keep original authentication, listeners, tunnels and rollback copies intact.
+  Check both services separately:
+  1. From the app host, `curl -s -w '%{http_code}' -X POST http://127.0.0.1:18902/search -H 'content-type: application/json' -d '{"queries":["test"],"locale":"bad"}'` must return 400 `invalid_locale`, not 200. This passed after restart.
+  2. Verify the served plan file matches the release and the schema includes `local_queries`. Confirm the new process
+     and authenticated health (`qualify` v1), then inspect the first issued queries in the real search. The Kraków
+     rerun opened with six Polish queries. A country suffix alone is not proof of city fit.
+- **Storage:** applied the approved local retention (12 hourly copies, three pre-deploy databases and two staging
+  releases). No changes to off-host backups or the two production slots. Disk usage was 70% after cleanup.
+- **Live comparisons:** use one search at a time in the designated private test account: Kraków plumbing, Porto
+  bakeries, Halifax independent dental clinics. Check for an existing admission before starting any search.
+  Report found, passed, review, dropped, `discover.sorting`, time, companies on .pl/.pt hosts and
   named people, against the baselines on `d9a05236`: Porto job `7abfcae86b08d15d7f3c3a19` (about 15.5 min, 24 found, 9 passed,
   11 review, 4 dropped; drops: `no_verified_buying_role_person` x8, `buyer_evidence_not_verified` x10), Kraków job
   `86cf6a18b0d77c0bf8002ba5` (7 found, all US plumbers, 0 Kraków).
@@ -63,8 +68,7 @@ Live: main `4ba20b12` (#2228, #2229, #2230) since 2026-12-15 09:39 UTC (Quest's 
 `fix/search-locale` sends the place's language and country (`pl-PL`, `web/lib/search/search-locale.ts`) with every batch;
 the search app (`ops/free_buyer_sources.py`, `ops/transport_launcher.py`) passes it to SearXNG as `language` and to
 DuckDuckGo as its region, keeps cached answers per locale, and refuses a malformed locale; the planner adds up to six searches
-written in the local language, asked first. Needs Quest to install `ops/free_buyer_sources.py`, `ops/transport_launcher.py` and `ops/hermes_buyer_gateway.py` (its plan schema now allows `local_queries`; without it a schema-bound answer drops them) on the gateway host, then the app
-deploy, then Kraków and Porto reruns to prove it. An older gateway ignores the new field, so the order does not matter.
+written in the local language, asked first. The gateway update and separate checks are recorded at the top.
 
 Earlier, superseded by the above:
 Live: main `c8e28877` on :3104 since 2026-12-15 05:46 UTC (Quest's deploy, 53 s, 10/10 steps), `93535412` on :3105 as
@@ -216,11 +220,8 @@ Deploys run from main only, through the installed deploy script on the box; the 
 
 ## Lanes (Gagan via Quest, 2026-12-14 23:26 UTC; Ziggy owns the whole product since 2026-12-15 13:41 UTC)
 
-- **Backend, search and contact depth (this file's author):** the search path from the home page, search speed and
-  volume, contact depth, qualification, sending rules, APIs. This file tracks this lane.
-- **Front-end polish (Ziggy):** landing page, signup, search screen, the leads list with the "why they fit" panel, the results
-  screen. Ziggy works on its own branches and PRs and touches only UI, style and copy files, and keeps its own lane in this
-  file. A shared component or API change it needs is asked for in its PR and reviewed by the backend lane.
+- Ziggy owns the search and contact pipeline and the front end. Keep changes in separate, focused PRs with review
+  and live evidence. No dependency on Quest for a release decision.
 - Passed to Ziggy from this queue: the Linear-clean polish (per-lead "X/4 criteria met" chip and "why they fit" panel, add
   to sequence and reject per row, the results screen and funnel view, page views on every onboarding screen), landing copy on
   why dazl differs, the public checker and comparison pages, and a Settings bug seen 2026-12-14: the "What you sell" and
@@ -228,18 +229,16 @@ Deploys run from main only, through the installed deploy script on the box; the 
 
 ## Next steps, in order (backend lane)
 
-Now (2026-12-15 13:45 UTC), in this order:
+Now (2026-12-15 14:40 UTC), in this order:
 
 1. Done: main CI on `ac87929a` green (12:16 UTC); Quest deployed it about 12:40 UTC; #2233 and #2234 merged (main
    `cea5fa27`, docs only, so prod stays on `ac87929a`).
-2. Ziggy: get the three gateway files installed on the OVH host (needs OVH access; this lane has none) and the search app
-   and plan gateway restarted; confirm with the curl check under Current task.
-3. After Ziggy confirms the OVH install, run the Kraków and Porto reruns on `ac87929a` and post the counts against the
-   `d9a05236` baselines under Current task.
+2. Done: the three gateway files, both restarts and the separate search and plan checks above.
+3. Reconcile all three production reruns and compare the results with the baselines. Do not start duplicates.
 4. Contact depth, rest: "Phone: not published" when no number is found; tighter fit filter (wrong city, as in the coffee
    roasters outside Kraków); drafts to a published info@ only for small local businesses; drop public request posts (a
    freelancer.pl job ad showed in Kraków results).
-5. Small ops: bring `dazl-prod@.service` in line with the box; disk leftovers wait on Ziggy's go.
+5. Small ops: bring `dazl-prod@.service` in line with the box; do not delete unclassified material.
 6. Then scale, quality eval and the rest below.
 
 Older list, kept for context:
@@ -283,15 +282,10 @@ Older list, kept for context:
 - No paid or metered search or data APIs. Names come from free public sources; otherwise UNKNOWN, never guessed.
 - Never loosen a CI guard to get green. Branches do not edit `docs/STATUS.md` or `docs/DECISIONS.md`.
 - No closing keywords in PR text; write `Refs #N`.
-- Production changes, merges without the label, and anything that spends money wait for the owner's yes.
+- Ziggy makes the deployment decision after review and release checks. Keep merge labels and cost controls. No new purchases.
 
 ## Open questions
 
-- Who now merges and deploys: `CLAUDE.md` (line 8) still names Instinct as the only one who merges and deploys, and
-  `docs/PROCESS.md` (line 14) sends product decisions to the owner, while the 2026-12-15 handover above gives production,
-  deploys and product calls to Ziggy. Asked the owner (13:46 UTC) whether to update those two files; until they decide,
-  those files stand as written.
-- When the three gateway files land on the OVH host: Quest started the install (12:41 UTC) before handing over; Ziggy owns it now. It blocks the Kraków and Porto proof.
 - Whether the owner still wants a `bench/` before/after table for #2232, now that it is live; the reruns after the gateway
   install can only show #2231 and #2232 together.
 

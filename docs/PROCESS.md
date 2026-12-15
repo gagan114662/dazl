@@ -6,12 +6,16 @@ Goal: dazl finds more qualified leads than Gojiberry, measured by the scoreboard
 
 - **Builder (Claude):** writes code on branches, never on `main`. One focused change per branch. Every branch
   message states: what changed, exact claims, what is NOT verified, and how to test it.
-- **Reviewer (Instinct):** reads every diff, runs the tests on Linux, runs live scans with the test key, tries to
-  break it. Posts findings on the GitHub pull request (or WhatsApp if GitHub is not possible). Instinct decides:
-  her review is the merge gate (there is no GitHub branch rule on `main` since 2026-10-26; the gate is this
-  process), and Instinct merges. The builder's work is done
-  when Instinct is satisfied, not when the builder says so.
-- **Owner (gagan):** product decisions (`docs/DECISIONS.md`). Has given Instinct merge rights.
+- **Independent review:** read every diff, run the tests on Linux, exercise the live product in the test account and
+  try to break it. Post findings on the pull request. The builder cannot approve its own changes.
+- **Product and production (Ziggy, handover 2026-12-15):** owns product decisions, shipping, merges, deployments,
+  live operation and direct reporting to Gagan. Require independent review and fully green main CI on the exact
+  release commit. Verify a fresh encrypted off-host backup and restore before switching releases. Keep rollback
+  available. After deploying, check public health, match the served commit against main and run one real test search.
+  If this deployment added a temporary SSH rule for port 22, revoke only that rule by its recorded ID and verify its absence
+  in the security group after the smoke test. Do the same cleanup on failure or rollback. Leave unrelated rules alone.
+- **Owner (Gagan):** sets the acceptance bar and controls spending. No new purchases. The owner's subscription is
+  for her private tests only, not for other tenants. Leave per-account limits, proof requirements and payment guards intact.
 
 ## The scoreboard is the definition of better
 
@@ -29,10 +33,8 @@ The v1 score does not yet prove buyer need, that the contact is the right decisi
 1. Builder takes the top item of `docs/STATUS.md` "Next", works on a branch `b/<topic>`, pushes, asks for review.
 2. Builder does NOT wait: it starts the next item on a new branch while review runs. Review findings come first:
    the builder fixes them on the same branch before starting anything new.
-3. Hermes-PC reviews and merges on GitHub. **Branches must not edit `docs/`** — no `docs/STATUS.md`,
-   no `docs/DECISIONS.md`. Builders put their STATUS line and any decision text in a PR comment; Hermes
-   writes `docs/STATUS.md` and `docs/DECISIONS.md` on `main` after the merge. (2026-11-13: every branch
-   appending to STATUS.md re-conflicted every other branch, costing ~90 min of CI per re-merge.)
+3. Ziggy checks review and CI before merging. Update `docs/HANDOFF.md` with each PR. Keep `docs/STATUS.md` and
+   `docs/DECISIONS.md` out of feature branches. Record proposed status and decision text in a PR comment.
 
 ## Parallel work (task graph, not a flat queue)
 
@@ -72,8 +74,8 @@ Builder runs on Sonnet for code, Haiku for small chores; Opus only on request. A
 
 Changes to the evidence verifier, grading/scoring rules, product policy, spend guards or privacy are design items.
 The scheduled builder (Sonnet) writes a design note in `docs/design/<topic>.md`, opens a "DESIGN:" PR, marks the item
-"needs design" in STATUS.md and moves on. An interactive session (Opus) or the owner decides and implements;
-Instinct reviews as usual.
+"needs design" in STATUS.md and moves on. An interactive session (Opus) or the owner decides and implements.
+The same independent review gates apply.
 
 ## Closing issues
 
