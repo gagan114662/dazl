@@ -66,12 +66,12 @@ await page.waitForURL('**/app/settings#account')
 await page.getByTestId('sells-panel').waitFor()
 assert.ok(realProfile.includes('GET'))
 assert.ok(realProfile.every(m => m === 'GET'))
-assert.ok(!calls.some(c => c.startsWith('POST /api/scan')))
-assert.ok(!calls.includes('POST /api/scan'), 'opening Home starts no scan')
+assert.deepEqual(calls.filter(c=>!c.startsWith('GET ')), [], 'skipping setup must not infer, write, start or contact anyone')
 
 await page.goto(base + '/app/outreach', { waitUntil: 'networkidle' }); await shot('outreach')
 {
   await page.getByPlaceholder('Your name, as recipients will see it').fill('Dana Smith'); await page.getByPlaceholder(/Mailing address/).fill('1 Main St, Columbus, OH 43004, USA')
+  assert.deepEqual(calls.filter(c=>!c.startsWith('GET ')), [], 'the sender has not approved a save yet')
   await page.getByRole('button', { name: 'Save sender details' }).click(); await page.getByText(/Ready to send from/).waitFor(); await shot('outreach-after-sender')
 }
 assert.deepEqual(state.sender, { sender_name: 'Dana Smith', postal_address: '1 Main St, Columbus, OH 43004, USA', booking_url: '' })

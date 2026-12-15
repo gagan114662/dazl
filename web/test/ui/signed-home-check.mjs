@@ -21,7 +21,8 @@ export async function checkHome(widths, exercise) {
         const req = route.request(), path = new URL(req.url()).pathname
         if (req.method() !== 'GET') {
           const data = req.postDataJSON()
-          writes.push({ path, data })
+          writes.push({ method:req.method(), path, data })
+          if (req.method() !== 'POST') return route.fulfill({ status:405, json:{error:'method_not_allowed'} })
           if (path === '/api/settings/profile' && state.save) return route.fulfill(await state.save(data))
           if (path === '/api/scan' && state.scan) return route.fulfill(await state.scan(data))
           return route.fulfill({ status: 403, json: { error: 'unexpected_write' } })

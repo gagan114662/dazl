@@ -12,8 +12,15 @@ await checkHome([1280, 390], async ({ page, visit, state, writes, shot }) => {
     await form.getByRole('alert').waitFor()
     assert.ok(await start.isDisabled())
     await shot('profile-unread')
-    state.read = () => ({ json:state.profile })
-    await form.getByRole('button', { name:'Try again' }).click()
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    const request = page.waitForRequest(r => new URL(r.url()).pathname === '/api/settings/profile' && r.method() === 'GET')
+    state.read = async () => { await gate; return { json:state.profile } }
+    try {
+      await form.getByRole('button', { name:'Try again' }).click()
+      await request
+      assert.ok(await start.isDisabled(), 'retry has not received a profile yet')
+    } finally { release() }
     await page.waitForFunction(() => !document.querySelector('#new-search button')?.disabled)
     assert.ok(await start.isEnabled())
     assert.equal(await form.getByRole('alert').count(), 0)

@@ -8,6 +8,7 @@ Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8
 
 ## First search · seller introduction (Ziggy, branch `ziggy/infer-audience`, Refs #2240)
 
+- Follow-up: signals and Skip stay in the full model brief. The market, fallback city, buyer conditions and people-first role readers use the audience only. Verify a later exclusion cannot become a positive constraint and a lost exclusion in the profile response blocks launch. The empty account goes to Welcome; pricing must render its own page. Retest both widths. An earlier preview result or a staging homepage pass is not approval for this head.
 - Keep the search and accepted profile together: preserve signs and exclusions in query-only discovery, reject an oversized brief before saving, and do not submit omitted buyer groups or sectors. A changed search does not inherit old filters. A counted trial refusal is reported as such, including in the audit history.
 - Only a successful read of an empty seller profile opens first-time setup. A failed or malformed read keeps the search disabled and offers a retry without leaving the page. A late successful read preserves typed targeting. Exercise both widths in `readiness-steps` and `ready-card`.
 - The signed preview checks follow the current single-field Home, campaign-specific offers and collapsed Settings controls. Preview and the live search comparison remain release gates; neither local checks nor this handoff prove a release.

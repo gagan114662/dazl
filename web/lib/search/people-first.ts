@@ -10,6 +10,7 @@
 // buyer_candidates answer the gateway already has); a line it does not place is not a lead. Each kept person goes to the
 // usual company research with their name, role and profile line already in hand, and is shown only once that research has
 // confirmed the company from its own pages, like every other lead (owner decision 2026-12-12).
+import { positiveBrief } from '../scan/brief-parts.ts'
 import type { CheckedLead } from '../discover/check.ts'
 import { NAME, PAST, PROFILE } from '../people/profile-line.ts'
 import { companyKey } from '../scan/evidence.ts'
@@ -31,7 +32,8 @@ const folded = (t: string) => t.toLowerCase().normalize('NFKD').replace(/[\u0300
 
 // The roles a request describes its people by, in the request's own words where it uses one of the known shapes, most
 // specific first. Empty when the request names no people: the search then stays company-first.
-export function rolesIn(query: string): string[] {
+export function rolesIn(brief: string): string[] {
+  const query = positiveBrief(brief)
   const out: string[] = []
   for (const [shape, label] of ROLE_PHRASES) {
     const m = shape.exec(query)

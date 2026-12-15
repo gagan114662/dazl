@@ -1,3 +1,4 @@
+import { positiveBrief } from '../scan/brief-parts.ts'
 import { US_CITY_RANKS, US_COUNTY_SHORT_NAMES } from './us-city-ranks.ts'
 import { STATES } from './us-states.ts'
 import type { Evidence, SourceAdapter, SafeGet } from './types.ts'
@@ -260,7 +261,8 @@ export const profilePlaceText = (where: string, country?: string | null): string
 export function absorbStates(places: string[]): string[] {
   return places.filter(p => { const abbr = Object.keys(STATES).find(a => STATES[a] === p); return !(abbr && places.some(q => q !== p && q.endsWith(`, ${abbr}`))) })
 }
-export function placeIn(query: string): Place | null {
+export function placeIn(brief: string): Place | null {
+  const query = positiveBrief(brief)
   for (const c of CITY_PLACES) if (c.ask.test(query)) {
     const state = stateIn(c.name)
     const region = state ? regionOf(state) : null

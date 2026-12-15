@@ -22,7 +22,7 @@ await checkHome([Number(process.env.WIDTH || 1280)], async ({ page, visit, state
   await status.filter({ hasText: /permission/ }).waitFor()
   assert.equal(await offer.inputValue(), changed)
   await shot('forbidden')
-  state.save = () => ({ json: { ok: true } })
+  state.save = data => { state.profile.sells = data.sells; return { json: { ok:true } } }
   await save.click()
   await status.filter({ hasText: /Could not confirm/ }).waitFor()
   assert.equal(await offer.inputValue(), changed)
@@ -30,7 +30,7 @@ await checkHome([Number(process.env.WIDTH || 1280)], async ({ page, visit, state
   await save.click()
   await status.filter({ hasText: /^Saved\.$/ }).waitFor()
   const saved = { sells: changed, skip_kinds: 'Existing customers and partners' }
-  assert.deepEqual(writes, Array.from({length:3}, () => ({path:'/api/settings/profile', data:saved})))
+  assert.deepEqual(writes, Array.from({length:3}, () => ({method:'POST',path:'/api/settings/profile', data:saved})))
   await page.reload({ waitUntil:'networkidle' })
   assert.equal(await offer.inputValue(), changed)
   assert.equal(await avoid.inputValue(), saved.skip_kinds)

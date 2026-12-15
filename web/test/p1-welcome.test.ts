@@ -37,6 +37,14 @@ test('no additional buyer, sector or size gets submitted behind the visible audi
   assert.ok('industries' in buyer)
   assert.ok(buyer.industries.every(industry=>visible.includes(industry)))
   assert.deepEqual(buyer.where,['UK'])
+  const large = { ...read, who: Array.from({length:6},(_,i)=>'w'.repeat(109)+i), sizes:['50 employees'] }
+  const shown = welcomeQuery(large)!
+  const accepted = welcomeBuyer(large,shown)
+  assert.ok('who' in accepted)
+  assert.ok(large.who.some(group=>!shown.includes(group)))
+  assert.deepEqual(accepted.who,large.who.filter(group=>shown.includes(group)))
+  assert.ok(!shown.includes(large.sizes[0]))
+  assert.deepEqual(accepted.sizes,[])
   assert.ok(!read.industries.some(industry=>!visible.includes(industry)&&buyer.industries?.includes(industry)))
 })
 

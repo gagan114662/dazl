@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { firstName, firstSearchBrief, readFailure, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
+import { firstName, firstSearchBrief, readFailure, savedWelcomeBuyer, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
 import { normalizeWebsite } from '@/lib/onboarding'
 import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
@@ -73,7 +73,7 @@ export default function WelcomeClient() {
       const profile = { sells, website: source, buyer: welcomeBuyer(read, search) }
       const save = await fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(profile) })
       const result = await save.json().catch(() => null)
-      if (!save.ok || result?.ok !== true || result.sells !== sells || result.website !== source || result.buyer?.summary !== profile.buyer.summary) {
+      if (!save.ok || result?.ok !== true || result.sells !== sells || result.website !== source || !savedWelcomeBuyer(result.buyer, profile.buyer)) {
         setError(save.status === 403 ? 'You need permission to edit this business profile.' : 'I couldn’t confirm your profile was saved. No search started.')
         setStep('review'); return
       }

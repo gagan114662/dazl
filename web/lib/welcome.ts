@@ -1,6 +1,8 @@
 // First run: infer likely customers from a seller, then preview the actual search before committing it.
 // Client-safe: no server imports, network, or model calls.
 
+import { SIGNAL_LABEL, SKIP_LABEL } from './scan/brief-parts.ts'
+
 export interface WelcomeRead { sells: string; summary: string; who: string[]; industries: string[]; sizes: string[]; where: string[]; signals: string[]; exclude: string[]; source: string }
 const text = (v: unknown, max = 200): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '')
 const list = (v: unknown, max = 8): string[] => [...new Set((Array.isArray(v) ? v : []).map(x => text(x, 120)).filter(Boolean))].slice(0, max)
@@ -71,8 +73,8 @@ export function firstSearchBrief(read: WelcomeRead, query: string): string | nul
   const search = welcomeSearch(query)
   const parts = [search]
   if (search === welcomeQuery(read)) {
-    if (read.signals.length) parts.push(`Signs to look for: ${read.signals.join('; ')}`)
-    if (read.exclude.length) parts.push(`Skip: ${read.exclude.join('; ')}`)
+    if (read.signals.length) parts.push(SIGNAL_LABEL + read.signals.join('; '))
+    if (read.exclude.length) parts.push(SKIP_LABEL + read.exclude.join('; '))
   }
   const brief = parts.join('. ')
   return brief.length <= 600 ? brief : null
@@ -83,6 +85,19 @@ export function welcomeBuyer(read: WelcomeRead, query: string) {
   const search = welcomeSearch(query)
   const preview = suggestion(read)
   return preview && search === preview.query ? preview.buyer : { summary: search.slice(0, 300).trimEnd() }
+}
+
+/** Check the saved target, not merely its summary. The profile writer fills missing lists with []. */
+export function savedWelcomeBuyer(value: unknown, expected: ReturnType<typeof welcomeBuyer>): boolean {
+  if (!value || typeof value !== 'object') return false
+  const actual = value as Record<string, unknown>
+  if (actual.summary !== expected.summary) return false
+  for (const key of ['who', 'industries', 'sizes', 'where', 'signals', 'exclude'] as const) {
+    const wanted = 'who' in expected ? expected[key] : []
+    const stored = actual[key] === undefined ? [] : actual[key]
+    if (!Array.isArray(stored) || stored.length !== wanted.length || stored.some((v, i) => v !== wanted[i])) return false
+  }
+  return true
 }
 
 const READ_FAILED: Record<string, string> = {

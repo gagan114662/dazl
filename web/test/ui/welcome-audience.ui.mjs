@@ -18,7 +18,7 @@ try {
     const local = width === 1280
     const buyer = local ? 'Independent retailers' : 'Publishers'
     const profile = { summary: local ? 'Independent retailers need help reconciling daily sales.' : 'Publishers need help translating new releases.', who: [buyer], where: local ? ['Toronto'] : [], signals: ['Opening a new branch'], exclude: ['Trade associations'] }
-    let badSave = false
+    let badSave = false, lostSkip = false
     await page.route('**/api/**', async r => {
       const req = r.request(), route = new URL(req.url()).pathname
       const ok = json => r.fulfill({ json })
@@ -29,7 +29,7 @@ try {
         if (data.url === 'empty.example') return ok({ icp: {summary: 'Unclear', who: []}, sells: 'Studio' })
         return ok({ icp: profile, sells: isSite ? 'Translation studio' : value, ...(isSite ? { source: 'https://studio.example/' } : {}) })
       }
-      if (route === '/api/settings/profile') return ok(badSave ? {} : { ...data, ok: true })
+      if (route === '/api/settings/profile') return ok(badSave ? {} : lostSkip ? { ...data, ok: true, buyer:{...data.buyer,exclude:[]} } : { ...data, ok: true })
       if (route === '/api/scan') return ok({ job_id: job })
       return r.abort()
     })
@@ -58,6 +58,15 @@ try {
         assert.equal(posts.length, 2, 'invalid save cannot dispatch a search'); badSave = false
         await page.getByRole('button',{name:'Edit search'}).click()
         await page.getByLabel('First search').fill('Tour companies\n  in\tPorto')
+      }
+      if (width === 1280) {
+        lostSkip = true
+        const saved = page.waitForResponse(r=>new URL(r.url()).pathname === '/api/settings/profile' && r.request().method()==='POST')
+        await next.click(); await saved
+        await page.waitForFunction(()=> document.querySelector('[data-testid="welcome-error"]') || location.pathname === '/app/leads')
+        assert.equal(posts.filter(p => p.route==='/api/scan').length,0,'a lost exclusion must block search even with the right summary')
+        assert.ok(await page.getByTestId('welcome-error').isVisible())
+        lostSkip = false
       }
       await next.click(); await page.waitForURL('**/app/leads?job_id='+job)
       const [save,scan] = posts.slice(-2)

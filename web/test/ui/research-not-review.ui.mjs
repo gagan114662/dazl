@@ -49,6 +49,7 @@ try {
     await ctx.route('**/*', async route => {
       const req = route.request(); const u = new URL(req.url())
       if (u.origin !== base) return route.abort()
+      if (u.pathname === '/api/settings/profile' && req.method() === 'GET') return route.fulfill({json:{sells:'Office catering', website:''}})
       if (u.pathname.startsWith('/api/') && req.method() !== 'GET') writes.push(`${req.method()} ${u.pathname}`)
       return route.continue()
     })
@@ -90,10 +91,14 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `no horizontal scroll at ${w}px`)
     await shot(page, `campaign-page-${tag}`)
 
-    // Follow the real correction link. The account without an offer starts in setup, not at a review queue.
+    // Follow the real correction link with an existing offer. Absence of review on Welcome proves nothing about Home.
     await page.getByTestId('next-step').click()
-    await page.waitForURL('**/app/welcome')
-    await page.getByTestId('welcome-next').waitFor()
+    await page.waitForURL(base + CHANGE)
+    await page.getByTestId('app-search-start').waitFor()
+    await page.waitForLoadState('networkidle')
+    assert.equal(new URL(page.url()).pathname, '/app')
+    assert.ok(await page.getByRole('button', {name:'Start search'}).isEnabled())
+    assert.equal(await page.getByTestId('tile-ready').count(),0)
     assert.equal(await page.getByTestId('ready-card').count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Review leads' }).count(), 0)
     await shot(page, `new-search-${tag}`)
