@@ -232,7 +232,9 @@ async def search_queries(queries, fetcher, state=None, locale=None):
     # A successful HTTP batch can hide failed queries. Count unique work only,
     # without disclosing search text, URLs, contact data or provider messages.
     unanswered = sum(failed for _, _, failed in done.values())
-    if unanswered:
+    # A later successful source can mask an earlier outage. In that case report
+    # the failed attempts with zero unanswered queries, leaving the hits intact.
+    if unanswered or counts["timeouts"] or counts["refusals"] or counts["other_errors"]:
         logging.getLogger(__name__).warning(json.dumps({
             'type': 'buyer_search_source_failures', 'queries': len(done),
             'unanswered': unanswered, **counts,

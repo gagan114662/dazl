@@ -38,6 +38,22 @@ class FreeSourceFallback(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e['attempts'] for e in events], [len(free_buyer_sources.SOURCES), 1, 0])
         self.assertTrue(all(e['unanswered'] == 1 for e in events))
 
+    async def test_recovered_timeout_is_not_an_unanswered_query(self):
+        import json
+        calls = []
+        async def fetch(source, query):
+            calls.append(source)
+            if len(calls) == 1: raise TimeoutError('private error details')
+            return [{'title': 'Example offices', 'url': 'https://offices.example/private', 'snippet': 'offices'}]
+        with self.assertLogs(free_buyer_sources.__name__, level='WARNING') as logs:
+            result = await search_queries(['example offices'], fetch)
+        self.assertFalse(result['all_unavailable'])
+        self.assertTrue(result['results']['example offices'])
+        self.assertEqual([json.loads(r.getMessage()) for r in logs.records], [{
+            'type': 'buyer_search_source_failures', 'queries': 1, 'unanswered': 0,
+            'timeouts': 1, 'refusals': 0, 'other_errors': 0, 'attempts': 2,
+        }])
+
     async def test_dead_primary_uses_an_independent_free_source(self):
         calls = []
         async def fetch(source, query):
