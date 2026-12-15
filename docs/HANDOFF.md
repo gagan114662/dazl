@@ -4,23 +4,22 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 12:35 UTC, on branch `docs/handoff-1215` (PR #2233, from main `ac87929a`).
+Last updated: 2026-12-15 12:45 UTC, on branch `docs/handoff-1215` (PR #2233, from main `ac87929a`).
 
 ## Current task
 
-Start here (backend lane, 2026-12-15 12:10 UTC):
+Start here (backend lane, 2026-12-15 12:45 UTC):
 
-- **Live on prod:** main `d2451c48` (#2231, search locale) since 11:03 UTC, deployed by Quest with `deploy-prod.sh`
-  (10/10 steps, health ok, live commit checked). Rollback `4ba20b12`. Backup first:
-  `prod/dazl-backup-20261215T110252Z-d59833f0.db.age` in the S3 prod backups bucket.
-- **Merged, NOT deployed:** main `ac87929a` (#2232, contact depth: local-language people pages). Full CI green on its head
-  `6f32a5a6` before merge, and all 7 main runs green on `ac87929a` (checked 12:16 UTC). Ready to deploy; Quest's rule: no
-  deploy until Quest gives the go after a fresh backup. Command on the box:
-  `sudo /usr/local/lib/dazl-prod/deploy-prod.sh ac87929a409691adeade86a845156c953fca0389` (rollback `--rollback`, to `d2451c48`).
+- **Live on prod:** main `ac87929a` (#2232, contact depth) since about 12:40 UTC, deployed by Quest with `deploy-prod.sh`
+  after a fresh off-server backup (`prod/dazl-backup-20261215T123257Z-8ffa42ab.db.age`, 12:33 UTC). Health shows `ac87929a`,
+  sqlite ok, public smoke ok; Quest's live search "bakeries in Lyon, France" returned leads. Rollback `d2451c48` on :3105.
+  Earlier today `d2451c48` (#2231) went live at 11:03 UTC.
 - **Blocker, the OVH gateway install:** the three ops files of #2231 (`ops/free_buyer_sources.py`,
   `ops/transport_launcher.py`, `ops/hermes_buyer_gateway.py`) are not installed. The search app (127.0.0.1:18902) and the plan
   gateway (127.0.0.1:48911) run on the OVH host and reach the AWS box only by reverse SSH tunnels; the AWS box has no route
   back, so `deploy-prod.sh` cannot install them. Copies sit on the AWS box under `/home/ubuntu/dazl-d2451c48-prod/ops/`.
+  Quest ran the curl check on 2026-12-15 about 12:40 UTC: 200 with normal results, so the old files are still in. Quest is
+  getting the three files installed on the OVH build server; the reruns stay queued until Quest confirms.
   Someone with OVH access copies them into the gateway's ops folder and restarts the search app and the plan gateway. Check
   from the AWS box: `curl -s -X POST http://127.0.0.1:18902/search -H 'content-type: application/json' -d
   '{"queries":["test"],"locale":"bad"}'` answers 400 `{"error":"invalid_locale"}` on the new search app; the old one runs the
@@ -30,19 +29,19 @@ Start here (backend lane, 2026-12-15 12:10 UTC):
   named people, against the baselines on `d9a05236`: Porto job `7abfcae86b08d15d7f3c3a19` (about 15.5 min, 24 found, 9 passed,
   11 review, 4 dropped; drops: `no_verified_buying_role_person` x8, `buyer_evidence_not_verified` x10), Kraków job
   `86cf6a18b0d77c0bf8002ba5` (7 found, all US plumbers, 0 Kraków).
-- **Cleaner benchmark (#2232):** with the gateway installed, the reruns on `d2451c48` are the "after" for #2231 and the
-  "before" for #2232; then deploy `ac87929a` and rerun both for the "after". AGENTS.md wants a before/after `bench/` table for
+- **Benchmark (#2232):** `ac87929a` was deployed before the gateway install, so a clean before/after on prod is no longer
+  possible; the reruns after the install measure #2231 and #2232 together against the `d9a05236` baselines. AGENTS.md wants a before/after `bench/` table for
   lead-finding PRs; the owner's earlier call (2026-12-15 01:01 UTC) let prod reruns on the test account stand in. CodeRabbit's
   thread on #2232 asking for that table was left open for the owner.
 - **Quest's smoke search on `d2451c48`, before the install** ("Independent coffee roasters in Kraków, Poland"): 13 companies,
   several on .pl hosts, 0 Ready after 7 minutes, some roasters outside Kraków (wrong city: a fit-filter item below).
 
-Contact depth (#2232, merged): research opens a company's own team, contact and about pages before its first turn, but only
+Contact depth (#2232, live since about 12:40 UTC): research opens a company's own team, contact and about pages before its first turn, but only
 English paths counted (`/team`, `/contact`, `/about`), so a Polish or Portuguese site's `/zespol`, `/kontakt`, `/o-nas`,
 `/equipa`, `/contactos` or `/quem-somos` was never opened. `web/lib/search/people-pages.ts` now knows those paths in Polish,
 Portuguese, Spanish, French, German (with `/impressum`, which by law names the managing director and an email), Italian, Dutch,
 the Nordic languages, Czech and Turkish, decoding percent-encoded and upper-case paths (`/%C3%BCber-uns`, `/ZESPÓŁ`,
-`/hakkımızda`). The research agent and the older verify path (`hermes-verify.ts`) use it to pick pages. The schema-contact check
+`/hakkımızda`). The sweep runs only when the proof page is the company's own site (text, and a title naming the company) and links to such pages, and it opens at most three same-site links (`openPeoplePages` in `web/lib/search/buyer-research-agent.ts`); a lead with no named person may simply have had no such links. The research agent and the older verify path (`hermes-verify.ts`) use it to pick pages. The schema-contact check
 (`discover/enrich.ts`), which takes a people page as proof that a Person record with no employer works there, uses the stricter
 `isPeoplePageExact` (a path segment exactly such a name, never an article slug like `/blog/people-of-the-year` or
 `/aktualnosci/zespol-roku-2026`), for both the person check and the published-email check; tests in
@@ -173,7 +172,7 @@ public LinkedIn profile results first and researches each fitting employer with 
 | PR | Branch | What | Status |
 |---|---|---|---|
 | #2233 | `docs/handoff-1215` | This file only: full refresh before handover | Open, labeled `ready-to-merge`. One `browser` check failed on `41f5bd79` (`web/test/smoke/chunk-recovery.smoke.mjs` case A: content area left blank after a missing chunk); the same job passed on its base `ac87929a` and the diff is docs only. The job needs a re-run from the Actions page (the API refused it from the agent); if it fails again, look at the chunk-recovery test on main |
-| #2232 | `feat/contact-depth` | Research opens a company's own team, contact and about pages in the local language too (`/zespol`, `/kontakt`, `/o-nas`, `/equipa`, `/quem-somos`, `/impressum`), not only English paths; stricter exact check where a people page is employer proof | Merged 2026-12-15 12:01 UTC (main `ac87929a`), not deployed: waits for Quest's go after a fresh backup |
+| #2232 | `feat/contact-depth` | Research opens a company's own team, contact and about pages in the local language too (`/zespol`, `/kontakt`, `/o-nas`, `/equipa`, `/quem-somos`, `/impressum`), not only English paths; stricter exact check where a people page is employer proof | Merged 2026-12-15 12:01 UTC (main `ac87929a`), live since about 12:40 UTC (Quest, after a fresh backup) |
 | #2231 | `fix/search-locale` | Every search batch carries the place's locale (`pl-PL`); the search app asks SearXNG and DuckDuckGo in it and keeps cached answers per locale; the planner adds up to six local-language searches, asked first | Merged 2026-12-15 (main `d2451c48`), app live since 11:03 UTC; the three ops files still need installing on the OVH gateway host |
 | #2230 | `fix/own-site-city` | Before research, a company placed in a major city of another country is cut as `location_mismatch` when the city is written as its place (its own title part, "Tatte Bakery & Cafe \| Boston", or right after its name, "Levain Bakery, New York City") and the place check agrees it is elsewhere; a city named as a style ("NYC-style pizza", "inspired by Paris") places nothing | Merged 2026-12-15 (main `4ba20b12`), live since 09:39 UTC |
 | #2229 | `fix/listing-country` | Before research, a company whose evidence is its profile on another country's directory or register (HomeAdvisor, Angi, Checkatrade, the UK company register, a .gov site) is cut as `location_mismatch` unless the listing names the place searched; a state or province typed without its country now counts as that country | Merged 2026-12-15 (main `d9a05236`), live since 08:19 UTC |
@@ -223,12 +222,12 @@ Deploys run from main only, through the installed deploy script on the box; the 
 
 Now (2026-12-15 12:10 UTC), in this order:
 
-1. Done 12:16 UTC: main CI on `ac87929a` all green, SHA sent to Quest. Waiting for Quest's deploy go after a fresh backup.
-   Also: re-run the failed `browser` job on #2233, then merge #2233 once its full suite is green (owner's go needed).
+1. Done: main CI on `ac87929a` green (12:16 UTC); Quest deployed it about 12:40 UTC. Merge #2233 once its full suite is green
+   (Quest's go, 12:41 UTC); re-run the `browser` job if it fails again.
 2. Get the three gateway files installed on the OVH host (needs someone with OVH access; this lane has none) and the search app
    and plan gateway restarted; confirm with the curl check under Current task.
-3. Run the Kraków and Porto reruns on `d2451c48` (before #2232 is deployed), then after the `ac87929a` deploy, and post the
-   counts against the baselines under Current task.
+3. After Quest confirms the OVH install, run the Kraków and Porto reruns on `ac87929a` and post the counts against the
+   `d9a05236` baselines under Current task.
 4. Contact depth, rest: "Phone: not published" when no number is found; tighter fit filter (wrong city, as in the coffee
    roasters outside Kraków); drafts to a published info@ only for small local businesses; drop public request posts (a
    freelancer.pl job ad showed in Kraków results).
@@ -281,7 +280,8 @@ Older list, kept for context:
 ## Open questions
 
 - Who installs the three gateway files on the OVH host, and when (blocks the Kraków and Porto proof).
-- Whether the owner still wants a `bench/` before/after table for #2232, or the prod reruns stand in again.
+- Whether the owner still wants a `bench/` before/after table for #2232, now that it is live; the reruns after the gateway
+  install can only show #2231 and #2232 together.
 
 - Whether the people-first search should also run for requests that name a role only in the offer, not in who to find
   (today it reads the request text only).
