@@ -287,6 +287,10 @@ Older list, kept for context:
 
 ## Open questions
 
+- Who now merges and deploys: `CLAUDE.md` (line 8) still names Instinct as the only one who merges and deploys, and
+  `docs/PROCESS.md` (line 14) sends product decisions to the owner, while the 2026-12-15 handover above gives production,
+  deploys and product calls to Ziggy. Asked the owner (13:46 UTC) whether to update those two files; until they decide,
+  those files stand as written.
 - When the three gateway files land on the OVH host: Quest started the install (12:41 UTC) before handing over; Ziggy owns it now. It blocks the Kraków and Porto proof.
 - Whether the owner still wants a `bench/` before/after table for #2232, now that it is live; the reruns after the gateway
   install can only show #2231 and #2232 together.
