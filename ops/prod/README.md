@@ -51,6 +51,11 @@ kept sending searches to the previous release, which the deploy leaves running a
   an ordinary status poll from the app's own pages. The home page polls with `readonly=1`, which does neither, so a
   home-page search stopped this way can sit unfinished until then. So: do not stop the old port while `scan_jobs`
   has a `pending` or `running` row unless that is accepted.
+- **A box with no bridge is not asked (Dec 2026).** dazl.ai/ is now this app's own landing page, served through Caddy and
+  checked by the public smoke, so a box may have no `dazl-next-compat` at all. When systemd has never heard of the unit
+  (`LoadState=not-found`; `PROD_BRIDGE_UNIT` names another) **and** nothing listens on the bridge's port, the check logs
+  `NOT CHECKED: this box has no home-page bridge ...` and passes, and `--status` says `none on this box`. An installed unit
+  that is stopped, failed or masked, or anything listening on the port, is still asked and still fatal: this is not `warn`.
 - **The escape hatch, for when the bridge is down for a reason that has nothing to do with the app** and the app must still
   be deployed: `--bridge-check=warn` on the deploy's command line (anywhere on it; `sudo` does not carry the environment, so
   a flag, not a variable). The deploy then goes through and logs the failed bridge check instead of rolling back. The deploy

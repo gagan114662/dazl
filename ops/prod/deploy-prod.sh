@@ -43,6 +43,11 @@ BRIDGE=$HERE/check-bridge.py   # GetFoolish/dazl-qa#49: do the home page's searc
 # The home page's bridge (GetFoolish/dazl-next, unit dazl-next-compat): it carries a visitor's search into this app on loopback and reads
 # the live port from $CADDY for every request. Nothing here restarts or reconfigures it; it is asked, on loopback, what it reaches.
 BRIDGE_URL=${PROD_BRIDGE_URL:-http://127.0.0.1:3110}
+# Dec 2026: the bridge is only asked on a box that has it. dazl.ai/ is now this app's own landing page, served through Caddy (the public
+# smoke checks it), and the box may have no dazl-next-compat at all. When systemd has never heard of $BRIDGE_UNIT (LoadState not-found) AND
+# nothing listens on the bridge's port, there is no home-page bridge to follow the release: the check says so and passes. An installed unit
+# that is stopped, failed or masked, or anything listening on the port, is still asked and still fatal.
+BRIDGE_UNIT=${PROD_BRIDGE_UNIT:-dazl-next-compat.service}
 CADDY=${PROD_CADDYFILE:-/etc/caddy/Caddyfile}
 CADDY_SITE=${PROD_CADDY_SITE:-dazl.ai, www.dazl.ai}          # the site block whose reverse_proxy port is switched
 CADDY_RELOAD=${PROD_CADDY_RELOAD:-systemctl reload caddy}
@@ -114,8 +119,15 @@ ARGS=(); for a in "$@"; do case "$a" in --bridge-check=*) PROD_BRIDGE_CHECK=${a#
 set -- ${ARGS[@]+"${ARGS[@]}"}
 [[ ${PROD_BRIDGE_CHECK-fatal} =~ ^(fatal|warn|off)$ ]] || { echo "PROD_BRIDGE_CHECK must be fatal, warn or off" >&2; exit 1; }
 [[ $BRIDGE_URL =~ ^http://127\.0\.0\.1:[1-9][0-9]{1,4}$ ]] || { echo "PROD_BRIDGE_URL must be http://127.0.0.1:<port>" >&2; exit 1; }
+[[ $BRIDGE_UNIT =~ ^[A-Za-z0-9@._-]+\.service$ ]] || { echo "PROD_BRIDGE_UNIT must be a systemd unit name ending .service" >&2; exit 1; }
+# 0 = this box has no home-page bridge: systemd does not know $BRIDGE_UNIT and nothing listens on the bridge's port. Anything else = ask it.
+bridge_absent() {
+  [ "$(systemctl show -p LoadState --value "$BRIDGE_UNIT" 2>/dev/null)" = not-found ] || return 1
+  [ -z "$(ss -l -t -n -H "sport = :${BRIDGE_URL##*:}" 2>/dev/null)" ]
+}
 bridge_check() {
   [ "${PROD_BRIDGE_CHECK-fatal}" = off ] && { log "NOT CHECKED (PROD_BRIDGE_CHECK=off): whether home-page searches reach $1 on :$2"; return 0; }
+  bridge_absent && { log "NOT CHECKED: this box has no home-page bridge ($BRIDGE_UNIT is not installed and nothing listens on ${BRIDGE_URL##*:}); dazl.ai/ is this app's own page, checked by the public smoke"; return 0; }
   timeout -k 5 60 python3 -I "$BRIDGE" "$BRIDGE_URL" "$1" "$2" 8>&- && return 0
   [ "${PROD_BRIDGE_CHECK-fatal}" = warn ] && { log "WARNING: home-page searches do not reach $1 on :$2 (PROD_BRIDGE_CHECK=warn: not fatal)"; return 0; }
   return 1
@@ -280,7 +292,8 @@ status() {
     echo ":$p health=[$(health "http://127.0.0.1:$p")] unit=$(systemctl is-active "dazl-prod@$p.service" 2>/dev/null) enabled=$(systemctl is-enabled "dazl-prod@$p.service" 2>/dev/null) pids=[$(port_pids "$p" | tr '\n' ' ')] cgroup=[$(for x in $(port_pids "$p"); do unit_of "$x"; done | tr '\n' ' ')]"
   done
   [ -f "$STATE" ] && sed 's/^/state: /' "$STATE" || echo "state: none"
-  echo "home-page bridge ($BRIDGE_URL): $(timeout -k 5 20 python3 -I "$BRIDGE" "$BRIDGE_URL" --show 2>&1 || echo 'did not answer')"
+  if bridge_absent; then echo "home-page bridge ($BRIDGE_URL): none on this box ($BRIDGE_UNIT not installed, nothing on the port)"
+  else echo "home-page bridge ($BRIDGE_URL): $(timeout -k 5 20 python3 -I "$BRIDGE" "$BRIDGE_URL" --show 2>&1 || echo 'did not answer')"; fi
   free -m | sed -n 2p
 }
 [ "${1:-}" = --status ] && { status; exit 0; }   # read-only: no lock needed

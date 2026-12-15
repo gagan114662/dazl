@@ -43,7 +43,9 @@ PINNED = {
     # shape. NOT YET INSTALLED: this pin is this PR's file; Quest installs it (check-installed.sh says so until then).
     # Dec 2026: step 10 prunes old releases down to the live and rollback slots, and /home/ubuntu/dazl-current follows the live release
     # (also after --rollback). The bridge check is unchanged. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
-    'deploy-prod.sh': '20c38ea4f1c2d8baa46eaa0b4a94dbbe7fc3fe68220147c5b978f7407cd281dd',
+    # Dec 2026: the bridge check passes, saying so, when the box has no home-page bridge (dazl-next-compat not installed and nothing on
+    # :3110); an installed bridge is still asked and still fatal. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
+    'deploy-prod.sh': '00588e941558fca6834c3e4377b9e86aff2fc646c773ce829355948eb198f71f',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -152,6 +154,50 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
         # --status shows it and decides nothing
         st = src[src.index('status() {'):src.index('[ "${1:-}" = --status ]')]
         self.assertIn('python3 -I "$BRIDGE" "$BRIDGE_URL" --show', st)
+
+    def test_a_box_with_no_home_page_bridge_is_not_asked_and_an_installed_one_still_is(self):
+        # Dec 2026: dazl.ai/ is this app's own page now, and the box may have no dazl-next-compat at all: every deploy then failed the bridge
+        # check and rolled itself back. The check passes ONLY when systemd has never heard of the unit AND nothing listens on the bridge's port;
+        # a stopped, failed or masked unit, or anything on the port, is still asked and still fatal. The two functions are run for real here,
+        # with systemctl, ss and the bridge script replaced by stubs.
+        src = (HERE / 'deploy-prod.sh').read_text()
+        self.assertIn('BRIDGE_UNIT=${PROD_BRIDGE_UNIT:-dazl-next-compat.service}', src)
+        def fn(name):
+            body = src[src.index(f'{name}() {{'):]
+            return body[:body.index('\n}\n') + 3]
+        lib = fn('bridge_absent') + fn('bridge_check')
+        with tempfile.TemporaryDirectory() as d:
+            bin_ = Path(d)
+            (bin_ / 'systemctl').write_text('#!/bin/sh\necho "$LOADSTATE"\n')
+            (bin_ / 'ss').write_text('#!/bin/sh\n[ -n "$LISTEN" ] && echo "LISTEN 0 511 127.0.0.1:3110 0.0.0.0:*"\nexit 0\n')
+            (bin_ / 'python3').write_text('#!/bin/sh\necho asked >> "$ASKED"\nexit "$BRIDGE_RC"\n')
+            for f in ('systemctl', 'ss', 'python3'):
+                (bin_ / f).chmod(0o755)
+            asked = bin_ / 'asked'
+            def run(loadstate, listen, rc, mode='fatal'):
+                asked.write_text('')
+                script = ('log() { echo "$*"; }\nBRIDGE=/x/check-bridge.py\nBRIDGE_URL=http://127.0.0.1:3110\n'
+                          'BRIDGE_UNIT=dazl-next-compat.service\n' + lib + 'bridge_check ' + A + ' 3105\n')
+                env = {'PATH': f'{bin_}:/usr/bin:/bin', 'LOADSTATE': loadstate, 'LISTEN': listen, 'BRIDGE_RC': str(rc),
+                       'ASKED': str(asked), 'PROD_BRIDGE_CHECK': mode}
+                r = subprocess.run(['bash', '-c', script], env=env, capture_output=True, text=True, timeout=30)
+                return r.returncode, r.stdout, asked.read_text().count('asked')
+            # no unit, nothing on the port: not asked, passes, and says why
+            rc, out, n = run('not-found', '', 1)
+            self.assertEqual((rc, n), (0, 0)); self.assertIn('NOT CHECKED: this box has no home-page bridge', out)
+            # an installed unit that is down (or masked) is still asked, and a failed answer is still fatal
+            for state in ('loaded', 'masked', 'error', ''):
+                rc, out, n = run(state, '', 1)
+                self.assertEqual((rc, n), (1, 1), state)
+            # no unit, but something listens on 3110 (started by hand): still asked, still fatal
+            rc, out, n = run('not-found', 'yes', 1)
+            self.assertEqual((rc, n), (1, 1))
+            # a bridge that answers with the new release passes as before
+            rc, out, n = run('loaded', 'yes', 0)
+            self.assertEqual((rc, n), (0, 1))
+        # --status says there is none instead of reporting a bridge that did not answer
+        st = src[src.index('status() {'):src.index('[ "${1:-}" = --status ]')]
+        self.assertIn('if bridge_absent; then echo "home-page bridge ($BRIDGE_URL): none on this box', st)
 
     def test_the_bridge_check_can_be_relaxed_for_one_run_from_the_command_line(self):
         # sudo does not carry the environment, so PROD_BRIDGE_CHECK=warn could only be set by hand on the box. --bridge-check=warn
