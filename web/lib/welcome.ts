@@ -55,6 +55,18 @@ export function welcomeQuery(read: WelcomeRead): string | null {
 // Match the profile writer: formatting pasted into the search field is not a change of audience.
 export const welcomeSearch = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()
 
+/** Some search providers read only the brief. Give them the same visible constraints as the saved target. */
+export function firstSearchBrief(read: WelcomeRead, query: string): string | null {
+  const search = welcomeSearch(query)
+  const parts = [search]
+  if (search === welcomeQuery(read)) {
+    if (read.signals.length) parts.push(`Signs to look for: ${read.signals.join('; ')}`)
+    if (read.exclude.length) parts.push(`Skip: ${read.exclude.join('; ')}`)
+  }
+  const brief = parts.join('. ')
+  return brief.length <= 600 ? brief : null
+}
+
 /** A rewritten audience must never inherit targeting constraints for the old audience. */
 export function welcomeBuyer(read: WelcomeRead, query: string) {
   const search = welcomeSearch(query)

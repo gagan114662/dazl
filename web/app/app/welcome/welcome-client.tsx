@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { firstName, readFailure, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
+import { firstName, firstSearchBrief, readFailure, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
 import { normalizeWebsite } from '@/lib/onboarding'
 import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
@@ -61,20 +61,22 @@ export default function WelcomeClient() {
     if (step !== 'review' || !read) return
     const search = welcomeSearch(query)
     if (search.length < 3) { setError('Use at least three characters for the search.'); return }
+    const brief = firstSearchBrief(read, search)
+    if (!brief) { setError('The suggestion is too long. Edit the search to include the signs and exclusions you want to keep. Nothing was saved.'); return }
     setError(''); setRefused(null); setSeconds(0); setStep('starting')
     const { sells, source } = read
     let saved = false
     try {
-      const profile = { sells, ...(source ? { website: source } : {}), buyer: welcomeBuyer(read, search) }
+      const profile = { sells, website: source, buyer: welcomeBuyer(read, search) }
       const save = await fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(profile) })
       const result = await save.json().catch(() => null)
-      if (!save.ok || result?.ok !== true || result.sells !== sells || result.buyer?.summary !== profile.buyer.summary) {
+      if (!save.ok || result?.ok !== true || result.sells !== sells || result.website !== source || result.buyer?.summary !== profile.buyer.summary) {
         setError(save.status === 403 ? 'You need permission to edit this business profile.' : 'I couldn’t confirm your profile was saved. No search started.')
         setStep('review'); return
       }
       saved = true
       window.dispatchEvent(new Event('profile-updated'))
-      const res = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: sells, query: search }) })
+      const res = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: sells, query: brief, icp: profile.buyer, reviewed: true }) })
       const j = await res.json().catch(() => null)
       if (res.ok && typeof j?.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { go(`/app/leads?job_id=${j.job_id}`); return }
       if (!j || res.ok) setError('I couldn’t confirm the search started. Check Leads before trying again.')
@@ -102,9 +104,11 @@ export default function WelcomeClient() {
       {step === 'review' && read && <section aria-labelledby="welcome-review">
         <h1 id="welcome-review" className="text-3xl font-bold tracking-tight mb-3">Here’s who I’d look for</h1>
         <p className="text-sm text-[var(--ink-2)] mb-6">For your business: {read.sells}</p>
+        {typed && <p className="text-sm text-[var(--ink-2)] mb-3">Starting this search saves your introduction in place of any previous website.</p>}
         {editing ? <><label htmlFor="welcome-query" className="block font-semibold mb-2">First search</label>
           <textarea id="welcome-query" className="field w-full" rows={4} value={query} maxLength={600} autoFocus onChange={e => { setQuery(e.target.value); setError('') }} /></>
           : <p className="text-xl font-semibold leading-snug" data-testid="welcome-audience">{query}</p>}
+        {changed && <p className="text-sm mt-3">Only your edited search will be used. Include any signs or exclusions you want to keep.</p>}
         {!changed && <>
           <p className="mt-3 leading-relaxed text-[var(--ink-2)]" data-testid="welcome-summary">{read.summary}</p>
           {read.signals.length > 0 && <p className="text-sm leading-relaxed mt-3"><strong>Signs to look for: </strong>{read.signals.join(' · ')}</p>}

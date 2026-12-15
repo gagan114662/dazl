@@ -17,7 +17,7 @@ try {
     const posts = []
     const local = width === 1280
     const buyer = local ? 'Independent retailers' : 'Publishers'
-    const profile = { summary: local ? 'Independent retailers need help reconciling daily sales.' : 'Publishers need help translating new releases.', who: [buyer], where: local ? ['Toronto'] : [], signals: ['Opening a new branch'] }
+    const profile = { summary: local ? 'Independent retailers need help reconciling daily sales.' : 'Publishers need help translating new releases.', who: [buyer], where: local ? ['Toronto'] : [], signals: ['Opening a new branch'], exclude: ['Trade associations'] }
     let badSave = false
     await page.route('**/api/**', async r => {
       const req = r.request(), route = new URL(req.url()).pathname
@@ -63,9 +63,16 @@ try {
       const [save,scan] = posts.slice(-2)
       assert.equal(save.route, '/api/settings/profile'); assert.equal(scan.route, '/api/scan')
       assert.equal(posts.filter(p => p.route==='/api/scan').length,1)
-      assert.equal(save.data.website, isSite ? 'https://studio.example/' : undefined, 'never save an abandoned address')
+      assert.equal(save.data.website, isSite ? 'https://studio.example/' : '', 'replace a stale website with no website for a description')
+      assert.deepEqual(scan.data.icp, save.data.buyer, 'launch must include the same reviewed constraints that were saved')
+      assert.equal(scan.data.reviewed, true, 'the confirmed first search is not an unrelated saved profile')
+      if (width !== 320) {
+        assert.deepEqual(scan.data.icp.signals, profile.signals)
+        assert.deepEqual(scan.data.icp.exclude, profile.exclude)
+      } else assert.deepEqual(scan.data.icp, { summary: 'Tour companies in Porto' })
       assert.equal(scan.data.offer, isSite ? 'Translation studio' : value)
-      assert.equal(scan.data.query, width === 320 ? 'Tour companies in Porto' : local ? 'Independent retailers, Toronto' : 'Publishers')
+      const audience = local ? 'Independent retailers, Toronto' : 'Publishers'
+      assert.equal(scan.data.query, width === 320 ? 'Tour companies in Porto' : `${audience}. Signs to look for: Opening a new branch. Skip: Trade associations`, 'query-only discovery also sees every visible condition')
       if (width === 320) assert.ok(!JSON.stringify(save.data.buyer).includes('Publishers'))
       else assert.deepEqual(save.data.buyer.who,[buyer])
     } catch (e) { failures.push([width, e.message.slice(0,200)]) } finally { await ctx.close() }

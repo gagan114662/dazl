@@ -40,6 +40,17 @@ test('a seller can search for the inferred buyers without an invented or require
   assert.ok(welcomeQuery(long)!.endsWith('Oakville, Ontario'), 'never truncate location to fit extra suggestions')
 })
 
+test('a query-only search sees the confirmed signals and exclusions; oversized constraints are never silently dropped', async () => {
+  const welcome = await import('../lib/welcome.ts')
+  const read = welcomeRead(body)!
+  const search = welcomeQuery(read)!
+  assert.equal(welcome.firstSearchBrief(read, search), search + '. Signs to look for: Hosting a staff event; Opening a new office. Skip: Other bakeries')
+  assert.equal(welcome.firstSearchBrief(read, '  Hospitals  in Porto '), 'Hospitals in Porto')
+  assert.equal(welcome.firstSearchBrief({ ...read, signals: [], exclude: [] }, search), search)
+  const long = { ...read, exclude: Array.from({ length: 6 }, (_, i) => 'x'.repeat(117) + i) }
+  assert.equal(welcome.firstSearchBrief(long, search), null)
+})
+
 test('the greeting uses the account\'s own first name or none; a failed read says why in plain words', () => {
   assert.equal(firstName('Gagan Arora'), 'Gagan'); assert.equal(firstName('  anne-marie  o\'neil'), 'anne-marie')
   for (const none of ['', null, 'testdazl681@gmail.com', '12345', 'x'.repeat(40)]) assert.equal(firstName(none), '')
