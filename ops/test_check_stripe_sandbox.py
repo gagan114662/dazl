@@ -24,6 +24,23 @@ class SandboxTests(unittest.TestCase):
         self.endpoint["enabled_events"] = ["*"]
         self.run_check()
 
+    def test_restricted_app_key_can_use_separate_verification_key(self):
+        app_key = "rk_test_app"
+        check_key = "rk_test_verifier"
+
+        def get(path, key):
+            if key != check_key:
+                raise ValueError("Stripe returned HTTP 403")
+            return self.price if path.startswith("prices/") else dict(data=[self.endpoint])
+
+        check({**self.env, "STRIPE_SECRET_KEY": app_key, "STRIPE_SANDBOX_CHECK_KEY": check_key}, get)
+
+    def test_live_verification_key_is_refused_without_network(self):
+        get = Mock()
+        with self.assertRaisesRegex(ValueError, "verification key.*test mode"):
+            check({**self.env, "STRIPE_SANDBOX_CHECK_KEY": "rk_live_verifier"}, get)
+        get.assert_not_called()
+
     def test_staging_alias_on_next_page(self):
         self.endpoint["url"] = "https://staging.dazl.ai/api/stripe"
         get = Mock(side_effect=[self.price, dict(data=[dict(id="we_Test")], has_more=True),

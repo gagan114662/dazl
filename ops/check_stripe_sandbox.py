@@ -1,4 +1,9 @@
-"""Run on staging with the app environment. GET only. Does not verify delivery or enable billing."""
+"""Read staging Stripe configuration without enabling billing or testing delivery.
+
+When the app uses a restricted key, supply STRIPE_SANDBOX_CHECK_KEY for this
+command. Use a key from the same test sandbox with read access to Prices,
+Products and Webhook Endpoints. The app credential retains its existing scope.
+"""
 import http.client
 import json
 import os
@@ -25,10 +30,13 @@ def stripe_get(path, key):
 
 
 def check(env, get=stripe_get):
-    key = env.get("STRIPE_SECRET_KEY", "")
+    app_key = env.get("STRIPE_SECRET_KEY", "")
+    key = env.get("STRIPE_SANDBOX_CHECK_KEY", app_key)
     price_id = env.get("STRIPE_PRICE_PRO", "")
-    if not re.fullmatch(r"(sk|rk)_test_[a-zA-Z0-9]+", key):
+    if not re.fullmatch(r"(sk|rk)_test_[a-zA-Z0-9]+", app_key):
         raise ValueError("A Stripe test key is required.")
+    if not re.fullmatch(r"(sk|rk)_test_[a-zA-Z0-9]+", key):
+        raise ValueError("The Stripe sandbox verification key must be in test mode.")
     if not re.fullmatch(r"price_[a-zA-Z0-9]+", price_id):
         raise ValueError("Missing or invalid Pro price ID.")
     if env.get("PUBLIC_BASE_URL", "").rstrip("/") != ORIGIN:
