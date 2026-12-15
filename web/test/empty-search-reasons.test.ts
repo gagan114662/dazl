@@ -17,7 +17,7 @@ const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')
 const clinic = { title: 'Harbourside Dental', url: 'https://harbourside.fixture.test/', snippet: 'Harbourside Dental, 1 Spring Garden Rd, Halifax, NS. Family dentistry.' }
 const supplier = { title: 'Maritime Dental Supply', url: 'https://mds.fixture.test/', snippet: 'Maritime Dental Supply sells equipment to clinics.' }
 
-async function run(answers: unknown[]) {
+async function run(answers: unknown[], onLeadVerified?: () => Promise<void>) {
   const realFetch = globalThis.fetch
   let calls = 0
   globalThis.fetch = async (input, init) => {
@@ -31,7 +31,7 @@ async function run(answers: unknown[]) {
     return Response.json({ response: typeof answer === 'string' ? answer : JSON.stringify(answer) })
   }
   try {
-    return await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'Independent dental clinics in Halifax, Nova Scotia', offer: 'Web design' }, { readPage: async () => null, apiKey: 'fixture' }))
+    return await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'Independent dental clinics in Halifax, Nova Scotia', offer: 'Web design' }, { readPage: async () => null, apiKey: 'fixture', ...(onLeadVerified ? { onLeadVerified } : {}) }))
   } finally { globalThis.fetch = realFetch }
 }
 
@@ -67,4 +67,17 @@ test('a search that finds companies counts them as passed on', async () => {
   assert.ok(result.sorting, 'the result carries the company-picking counts')
   assert.equal(result.sorting.accepted, 1)
   assert.equal(result.sorting.proposed, 1)
+})
+
+// CodeRabbit on #2227: a search that stops on an error after the company-picking step ran (the run report's error path,
+// runner.ts) must still say how that step went, or the counts are lost exactly when a run needs explaining.
+test('a search that stops on an error after picking companies still carries the counts', async () => {
+  const result = await run([{ candidates: [
+    { company: 'Harbourside Dental', evidence_url: clinic.url, signal: 'Dental clinic in Halifax', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
+  ] }], async () => { throw new Error('lead_store_failed') })
+  assert.equal(result.stop, 'error')
+  assert.ok(result.sorting, 'the error result carries the company-picking counts')
+  assert.equal(result.sorting.batches, 1)
+  assert.equal(result.sorting.proposed, 1)
+  assert.equal(result.sorting.accepted, 1)
 })

@@ -1751,7 +1751,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     if (result.stop === 'error') {
       const message = result.failure?.message ?? 'buyer_discovery_failed'
       console.error(JSON.stringify({ type: 'buyer_discovery_failed', job_id: job.id, code: /^[a-z_]{1,60}$/.test(message) ? message : 'discovery_failed', error: `${result.failure?.name ?? 'Error'}: ${message}`.slice(0, 160), searches: result.searches, requests: result.requests }))
-      ledger.report({ discover: { stop: 'error', note: 'Research stopped before buyer results could be confirmed.', budget: small ? 'small' : 'full', searches: result.searches, source_urls: result.pages.length, requests: result.requests, passes: result.passes, returned: 0, shown: 0, usd: result.usd } })
+      ledger.report({ discover: { stop: 'error', note: 'Research stopped before buyer results could be confirmed.', budget: small ? 'small' : 'full', searches: result.searches, source_urls: result.pages.length, requests: result.requests, passes: result.passes, returned: 0, shown: 0, usd: result.usd, ...(result.sorting ? { sorting: result.sorting } : {}) } })
       throw result.failure ?? new Error('buyer_discovery_failed')
     }
     return result

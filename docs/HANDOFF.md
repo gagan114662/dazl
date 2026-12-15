@@ -4,12 +4,33 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 05:15 UTC, on branch `fix/empty-search-reasons` (main `fc6fe299` merged in).
+Last updated: 2026-12-15 06:30 UTC, on branch `fix/sorting-on-error` (from main `c8e28877`).
 
 ## Current task
 
-Live: main `93535412` on :3105 since 2026-12-15 03:35 UTC (Quest's deploy), `45b39755` on :3104 as rollback. The bridge unit is
-retired on the box (moved to `/root/retired-units/`, `--status` says none on this box). Backup taken first (S3).
+Live: main `c8e28877` on :3104 since 2026-12-15 05:46 UTC (Quest's deploy, 53 s, 10/10 steps), `93535412` on :3105 as
+rollback. Off-server backup first (S3, 05:41 UTC). The new `deploy-prod.sh` from #2226 is installed in `/usr/local/lib/dazl-prod`
+and the six scripts match the repo by sha256; run the deploy from there (the copy under `/home/ubuntu/dazl-ops/ops/prod/` is
+out of date). The unit template `/etc/systemd/system/dazl-prod@.service` still differs from the repo (box `061d4561`, repo
+`058f47e2`), kept out of this deploy on purpose, so `check-installed.sh` with no argument still fails on the unit only.
+Disk after Quest's cleanup and the deploy: 78% (6.4G free). The bridge unit is retired on the box.
+
+Reruns on `c8e28877` (test account, 2026-12-15), with the new `discover.sorting` counts:
+- "Plumbing companies in Kraków, Poland" (job `8ee31911e574a857a98a5a85`): about 8 min, 16 found, 2 passed, 2 review, 12
+  dropped, 133 searches. Before (`f1035f6c`, `93535412`): about 17 min, 45 found, 2 passed, 4 review, 39 dropped, 232 searches.
+  Sorting: 41 batches, 18 proposed, 0 off-batch, 15 passed on, 3 cut `weak_source`, **0 cut as `location_mismatch`**: the
+  #2225 check did not fire. 10 of the 12 dropped were plumbers elsewhere (US, UK), cut only after research
+  (`outside_service_area`). The smaller run came from different search results, not from #2225.
+- "bakeries in Porto, Portugal" (Quest, job `7a0cb37cf6a3896e0b5fcc38`): about 19 min, 34 found, 12 passed, 11 review, 11
+  dropped; 0 cut as `location_mismatch`, and about 10 US bakeries (New York and others) went to research before being dropped.
+- "Independent dental clinics in Halifax, Nova Scotia" (job `d57f8e346091b95d0b3e8d8b`): about 11 min, 10 found, 5 passed, 2
+  review, 3 dropped (the 00:33 UTC run on `45b39755` found 8; two runs on `93535412` found 0). Sorting: 60 batches, 16
+  proposed, 0 off-batch, 10 passed on, 5 cut `not_end_buyer`, 1 duplicate. Inferred: the two 0-company runs were the model
+  proposing no companies, not proposals outside the batch.
+
+Next in this lane, from these runs: the place check before research has to catch a company placed in another CITY or region
+of another country when the snippet names no country (New York, a UK town), and a public request post (a freelancer.pl job
+ad) showed in the Kraków results.
 
 Backlog order (Quest, 2026-12-15 03:39 UTC): contact depth #1 (named decision maker and a verified email on every lead, free
 sources only, tighter fit filter: wrong industry, wrong city), then scale, quality eval, list check and spam words, signals,
@@ -94,9 +115,10 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| #2227 | `fix/empty-search-reasons` | Each search's run report says how the company-picking step went (`discover.sorting`: proposed, off-batch, cut by reason, unreadable answers) | Open |
-| #2226 | `fix/deploy-disk-preflight` | Deploy stops before anything on low disk; 3 pre-deploy copies; 12 local hourly backups by default | Merged 2026-12-15 (main `61506a84`), not deployed |
-| #2225 | `fix/candidate-place-check` | Candidate step drops a company whose page places it in another place, before research | Merged 2026-12-15 (main `fc6fe299`), not deployed |
+| (new) | `fix/sorting-on-error` | The run report keeps `discover.sorting` when the search stops on an error (CodeRabbit on #2227) | Open |
+| #2227 | `fix/empty-search-reasons` | Each search's run report says how the company-picking step went (`discover.sorting`: proposed, off-batch, cut by reason, unreadable answers) | Merged 2026-12-15 (main `c8e28877`), deployed 05:46 UTC |
+| #2226 | `fix/deploy-disk-preflight` | Deploy stops before anything on low disk; 3 pre-deploy copies; 12 local hourly backups by default | Merged 2026-12-15 (main `61506a84`), deployed 05:46 UTC and installed on the box |
+| #2225 | `fix/candidate-place-check` | Candidate step drops a company whose page places it in another place, before research | Merged 2026-12-15 (main `fc6fe299`), deployed 05:46 UTC |
 | #2224 | `docs/handoff-bridge-retire` | This file and the README: retiring the bridge unit, the unit drift, the disk task | Merged 2026-12-15 (main `93535412`), deployed 03:35 UTC |
 | #2223 | `fix/bridge-not-installed` | Deploy skips the bridge check only on a box with no bridge at all | Merged 2026-12-15 (main `3899ffbd`), deployed 2026-12-15 03:35 UTC |
 | #2222 | `fix/profile-fit-server-state` | Server state and counts read the qualify grade, so profile fit is Ready in counts as on the card | Merged 2026-12-15 (main `59d419c8`), deployed 2026-12-15 03:35 UTC |
@@ -137,9 +159,8 @@ Deploys run from main only, through the installed deploy script on the box; the 
 
 ## Next steps, in order (backend lane)
 
-1. Done 2026-12-15: qualify step on prod (gateway updated by Ziggy); #2222 and #2223 merged, main `3899ffbd` green, new
-   `deploy-prod.sh` installed on the box. Quest retires the `dazl-next-compat` unit (Current task) and deploys `3899ffbd`.
-   Benchmark for
+1. Done 2026-12-15: qualify step on prod (gateway updated by Ziggy); #2222 and #2223 merged, the `dazl-next-compat` unit
+   retired, and main deployed (now `c8e28877`, see Current task). Benchmark for
    this PR, the owner's call (2026-12-15 01:01 UTC): the prod Halifax search stands in for the `bench/` table; before = 4 graded
    MATCH 88 to 98 and 0 Ready on `45b39755`, after = the same search once deployed.
 2. After the deploy, rerun the Halifax search and confirm Ready > 0.
