@@ -6,6 +6,13 @@ describes; when two open PRs both touch it, the second to merge takes main's cop
 
 Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8e8a73e7`).
 
+## Website source follow-up (2026-12-15, pending verification)
+
+A discovery card can have a checked first-party proof page but no separate website or contact citation. The display
+change uses the original page only as a last resort on the same host, not as evidence of ownership or permission to
+send. Review holds, manual confirmation, missing confidence, failed checks and withdrawn evidence cannot supply this
+fallback. Compare the lead list before and after on staging and check the exact link on desktop and phone before release.
+
 ## Current task
 
 Start here (backend lane, 2026-12-15 13:05 UTC; main is `8e8a73e7`, which adds only this file to the live `ac87929a`):
