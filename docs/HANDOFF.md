@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 02:45 UTC, on branch `docs/handoff-bridge-retire` (from main `3899ffbd`).
+Last updated: 2026-12-15 04:50 UTC, on branch `fix/empty-search-reasons` (from main `93535412`).
 
 ## Current task
 
@@ -61,7 +61,8 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| (new) | `docs/handoff-bridge-retire` | This file and the README: retiring the bridge unit, the unit drift, the disk task | Open |
+| (new) | `fix/empty-search-reasons` | Each search's run report says how the company-picking step went (`discover.sorting`: proposed, off-batch, cut by reason, unreadable answers) | Open |
+| #2224 | `docs/handoff-bridge-retire` | This file and the README: retiring the bridge unit, the unit drift, the disk task | Open |
 | #2223 | `fix/bridge-not-installed` | Deploy skips the bridge check only on a box with no bridge at all | Merged 2026-12-15 (main `3899ffbd`), not deployed |
 | #2222 | `fix/profile-fit-server-state` | Server state and counts read the qualify grade, so profile fit is Ready in counts as on the card | Merged 2026-12-15 (main `59d419c8`), deploy rolled back on the bridge check |
 | #2221 | `feat/contact-depth-phone-optout` | Business phone, WhatsApp click-to-chat, opt-outs across channels (replaces #2219, same code, clean commit titles); also fixes a midnight-crossing date bug in `web/test/ats-source.test.ts` | Merged 2026-12-15 (main `0ec5af79`), not deployed |
@@ -107,6 +108,12 @@ Deploys run from main only, through the installed deploy script on the box; the 
    this PR, the owner's call (2026-12-15 01:01 UTC): the prod Halifax search stands in for the `bench/` table; before = 4 graded
    MATCH 88 to 98 and 0 Ready on `45b39755`, after = the same search once deployed.
 2. After the deploy, rerun the Halifax search and confirm Ready > 0.
+   2026-12-15 on main `93535412`: two reruns of "Independent dental clinics in Halifax, Nova Scotia" on the test account
+   (jobs `aab74112561b73119db94f1f` 04:02 UTC, `f729dc9f0e4678cd2799bee0` 04:14 UTC) ended in about 2 minutes with 0 companies
+   after 19 searches and about 74 pages; the 00:33 UTC run on `45b39755` (job `7f2f12f630cf5e327db1f319`) found 8. The
+   company-picking code did not change between the two builds; the model's answers were readable (note "No supported buyers
+   found", not "Buyer analysis was unavailable") but every company was cut, and the run report did not say why. Asked Quest for
+   the `buyer_classification_result` journal lines of both jobs. `fix/empty-search-reasons` puts those counts in the run report.
    Ops alongside (not ahead of contact depth): (a) prod disk at 89% (3.4G free, 2026-12-15): measure first
    (`du -xh --max-depth=2 /`, `journalctl --disk-usage`), likely items are up to 10 unencrypted pre-deploy DB copies in
    `/var/lib/dazl-prod-backups` (S3 has the encrypted backups), the journal, npm or Next caches and `/opt/dazl-next-compat`;
