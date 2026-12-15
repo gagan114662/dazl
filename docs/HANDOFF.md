@@ -6,6 +6,12 @@ describes; when two open PRs both touch it, the second to merge takes main's cop
 
 Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8e8a73e7`).
 
+## Homepage · first screen (Ziggy, branch `ziggy/landing-first-screen`)
+
+- Public landing only. Signed-out visitors get one primary start action above the fold, a dated public quote and an explicitly illustrative email. The press link is editorial content from `web/content/landing-story.json`, not an engine result, endorsement or input to research. Check the original date and excerpt before replacing it.
+- Recheck `web/test/ui/landing.ui.mjs` after a production build: phone and desktop should show the date and source without scrolling. The five-market walkthrough now mounts on demand. Check the mobile menu after client navigation and the signed-in Go to app path as well.
+- No change to search, eligibility, signup destinations, consent, sending or account limits. Not a claim of live search improvement or deployment.
+
 ## Current task
 
 Start here (backend lane, 2026-12-15 13:05 UTC; main is `8e8a73e7`, which adds only this file to the live `ac87929a`):
