@@ -90,8 +90,8 @@ test('install -> hourly job -> check -> restore from the off-host copy, with the
   assert.match(r.out, /systemctl enable --now dazl-backup\.timer dazl-backup-check\.timer/); assert.match(r.out, /systemctl start dazl-backup\.service/)
   const envFile = path.join(root, 'etc/dazl-backup/env'), env = envOf(envFile)
   assert.deepEqual([env.DB_PATH, env.BACKUP_DIR, env.OFFHOST_DEST, env.OFFHOST_REQUIRED, env.DAZL_TOMBSTONE_LEDGER, env.OPS_ALERT_WEBHOOK_URL, env.BACKUP_RETENTION], [fx.source, backups, offhost, '1', ledger, 'https://alerts.example/hook', '1'], 'retention is ON as installed')
-  assert.match(r.out, /retention ON: at most 48 local copies/)
-  assert.deepEqual([env.RETAIN_LOCAL, env.RETAIN_OFFHOST_HOURLY, env.RETAIN_OFFHOST_DAILY, env.RETAIN_OFFHOST_WEEKLY], ['48', '48', '14', '8'])
+  assert.match(r.out, /retention ON: at most 12 local copies/)
+  assert.deepEqual([env.RETAIN_LOCAL, env.RETAIN_OFFHOST_HOURLY, env.RETAIN_OFFHOST_DAILY, env.RETAIN_OFFHOST_WEEKLY], ['12', '48', '14', '8'])
   assert.ok(!/DAZL_MASTER_KEY|SECRET|TOKEN/.test(readFileSync(envFile, 'utf8')), 'no secret in the env file')
   assert.ok(existsSync(path.join(root, ledger)), 'the empty ledger was created')
 
