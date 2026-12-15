@@ -11,13 +11,32 @@ import {hotSignalQueries} from './hot-signals.ts'
 import {buyerContactQueries} from './buyer-contact-queries.ts'
 import {isPeoplePage,peoplePageKindOf} from './people-pages.ts'
 
-// The answer may omit a printed mailbox. Only suggest a unique name-matching
-// address next to this already verified person on the company's own pages.
-// This is not permission to send: apply the same verifier and card checks below.
+// An omitted address needs stronger evidence than proximity. Only the exact printed
+// name, optional checked title and an email label may precede the full-name address.
+// A colleague's name, free prose or another mailbox breaks the attribution.
+function directlyAttributed(text:string,person:string,title:string,email:string){
+ const plain=(s:string)=>s.toLowerCase().replace(/\s+/gu,' ').trim()
+ const name=plain(person), role=plain(title), body=plain(text)
+ const trimFields=(s:string)=>s.replace(/[\s,.:;|·–—-]+$/u,'')
+ for(let at=body.indexOf(email);at>=0;at=body.indexOf(email,at+email.length)){
+  if(!/^(?:$|[\s,;|)\]]|\.(?:\s|$))/.test(body.slice(at+email.length,at+email.length+2)))continue
+  const left=body.slice(Math.max(0,at-201),at)
+  if(!/[\s,.:;|·–—-]$/u.test(left))continue
+  let label=trimFields(left)
+  label=trimFields(label.replace(/\be-?mail$/u,''))
+  if(label.endsWith(role)&&!label.endsWith(name))label=trimFields(label.slice(0,-role.length))
+  if(label.endsWith(name)&&!/[\p{L}\p{M}\p{N}@._%+/-]$/u.test(label.slice(0,-name.length)))return true
+ }
+ return false
+}
+
 function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
  const {domain,person,title}=contact
  if(!person||!title||!domain||!sameWebsite(domain,domain))return null
- const matches=new Map<string,string>()
+ const parts=person.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().match(/[\p{L}]+/gu)??[]
+ const first=parts[0],last=parts.at(-1)
+ if(parts.length<2||!first||!last||first.length<2||last.length<2)return null
+ let possible:string|undefined, sourceUrl:string|undefined
  for(const page of seen.values()){
   if(!page.text?.includes('@'))continue
   let source:URL
@@ -25,13 +44,16 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
   if(!/^https?:$/.test(source.protocol)||source.username||source.password||source.hostname.replace(/^www\./,'')!==domain)continue
   for(const raw of emailsInHtml(page.text)){
    const email=raw.toLowerCase(),[local,host]=email.split('@')
-   if(host!==domain||isGenericInbox(email)||local.includes('+')||!nameBound(local,person)||!addressBesideName(page.text,person,email))continue
-   if(!matches.has(email))matches.set(email,page.url)
-   if(matches.size>1)return null
+   if(host!==domain||isGenericInbox(email)||local.includes('+')||!nameBound(local,person))continue
+   // A second plausible address blocks recovery even if only one fits the stricter shape.
+   if(possible&&possible!==email)return null
+   possible=email
+   const full=local.replace(/[._-]/g,'')
+   if(full!==first+last&&full!==last+first)continue
+   if(!sourceUrl&&directlyAttributed(page.text,person,title,email)&&addressBesideName(page.text,person,email))sourceUrl=page.url
   }
  }
- for(const [email,email_source_url] of matches)return {email,email_source_url}
- return null
+ return possible&&sourceUrl?{email:possible,email_source_url:sourceUrl}:null
 }
 // Keep the old prefix, then add literal contact/date/role windows from deeper
 // page content. Verification still reads the complete original page, never this collage.

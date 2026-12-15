@@ -264,6 +264,49 @@ test('a checked person keeps their uniquely published work address even if the a
  assert.equal(asked.length,0,'a page already read needs no extra search')
 })
 
+test('a teammate with the same first name cannot donate their mailbox to the buyer',async()=>{
+ const team={...page,text:`Buyer Offices. Dana Ruiz, Office Manager. Dana Lee, Accountant. Email Dana Lee at dana@buyer.example. ${quote}`}
+ const {result}=await routeRun([],noRoute,team)
+ assert.equal(result.person,record.person)
+ assert.equal(result.email,null)
+ assert.equal(result.email_source_url,null)
+ assert.notEqual(result.contact_research?.reason,'verified_work_email')
+})
+
+test('an email list on another employer page is not printed evidence of a person',async()=>{
+ const {verifyBuyerEvidence}=await import('../lib/search/hermes-verify.ts')
+ const extra={...page,url:'https://buyer.example/contact',text:'dana.ruiz@buyer.example | dana@buyer.example'}
+ const result=await verifyBuyerEvidence(seed,[noMailPage,extra],noRoute,undefined,{narrowQuote:true,recoverPrintedMailbox:true})
+ assert.equal(result.person,record.person)
+ assert.equal(result.email,null)
+ assert.equal(result.email_source_url,null)
+ assert.notEqual(result.contact_research?.reason,'verified_work_email')
+})
+
+for(const [kind,body] of [
+ ['first name alone','Dana Ruiz, Office Manager. dana@buyer.example'],
+ ['initial and surname','Dana Ruiz, Office Manager. druiz@buyer.example'],
+ ['other named recipient','Dana Ruiz, Office Manager. Email Dana Lee at dana.ruiz@buyer.example'],
+ ['unrelated section','Dana Ruiz, Office Manager. Press inquiries: dana.ruiz@buyer.example'],
+ ['conflicting address before the first full match','Dana Ruiz, Office Manager. dana.ruiz@buyer.example or dana@buyer.example'],
+ ['longer employer suffix','Dana Ruiz, Office Manager. dana.ruiz@buyer.example2'],
+] as const)test(`omitted address needs an explicit full name and unambiguous work address: ${kind}`,async()=>{
+ const {result}=await routeRun([],noRoute,{...page,text:`Buyer Offices. ${body}. ${quote}`})
+ assert.equal(result.person,record.person)
+ assert.equal(result.email,null)
+ assert.equal(result.email_source_url,null)
+ assert.notEqual(result.contact_research?.reason,'verified_work_email')
+})
+
+test('a separate employer directory can supply one directly attributed mailbox',async()=>{
+ const {verifyBuyerEvidence}=await import('../lib/search/hermes-verify.ts')
+ const extra={...page,url:'https://buyer.example/contact',text:'Dana Ruiz | Email: DANA.RUIZ@buyer.example; Emma Lee | emma.lee@buyer.example'}
+ const result=await verifyBuyerEvidence(seed,[noMailPage,extra],noRoute,undefined,{narrowQuote:true,recoverPrintedMailbox:true})
+ assert.equal(result.person,record.person)
+ assert.equal(result.email,record.email)
+ assert.equal(result.email_source_url,extra.url)
+})
+
 test('printed recovery rejects ambiguity, unrelated mailboxes and snippet-only evidence',async()=>{
  for(const body of ['dana@buyer.example dana.ruiz@buyer.example','morgan@buyer.example',
   'dana.ruiz@elsewhere.example','dana.ruiz+press@buyer.example','sales@buyer.example','dana.ruiz@buyer.example.other.com']){
