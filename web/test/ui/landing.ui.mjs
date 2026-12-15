@@ -38,7 +38,8 @@ try {
     await ctx.route('**/*', route => { const u = new URL(route.request().url()); if (u.origin !== base) return route.abort(); if (u.pathname.startsWith('/api/')) return route.fulfill({ status: 404, body: '{}' }); return route.continue() })
     const page = await ctx.newPage()
     await page.goto(base + '/', { waitUntil: 'networkidle' })
-    const main = page.locator('main')
+    // A client transition can retain the inactive sign-in tree under display:none.
+    const main = page.getByRole('main')
     // 1. Hero.
     const hero = main.locator('section').first()
     assert.equal(await page.locator('h1').count(), 1)
@@ -157,9 +158,12 @@ try {
       assert.ok(!(await page.getByTestId('mobile-nav').isVisible()), 'no mobile menu on desktop')
     }
     // 4. Nothing of the old page.
+    assert.equal(await main.count(), 1, 'exactly one accessible main after navigation')
+    assert.equal(await page.locator('main:visible').count(), 1, 'no second page is visible')
+    assert.match(await main.locator('h1').innerText(), /leads/i)
     const all = await main.innerText()
     for (const gone of [/Illustration only/i, /site blocked/i, /BYOK/, /\bFIND\b|\bVERIFY\b/]) assert.doesNotMatch(all, gone, String(gone))
-    assert.doesNotMatch(await page.locator('section').first().innerText(), /trial scan|own key/i, 'no BYOK or trial scans in the hero')
+    assert.doesNotMatch(await hero.innerText(), /trial scan|own key/i, 'no BYOK or trial scans in the hero')
     assert.equal(await page.locator('main .mono, main .tab, main .badge').count(), 0, 'no monospace tabs or badges')
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `no horizontal scroll (${kind})`)
     if (process.env.SHOTS) { await page.locator('#how').scrollIntoViewIfNeeded(); await page.screenshot({ path: path.join(process.env.SHOTS, `${kind}-steps.png`) }); await page.screenshot({ path: path.join(process.env.SHOTS, `${kind}-full.png`), fullPage: true }) }
