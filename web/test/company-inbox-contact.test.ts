@@ -3,7 +3,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { COMPANY_INBOX_LABEL, discoverApprove, discoverContact, discoverState, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
-import { companyRouteRow } from '../lib/connectors/sitecrawl.ts'
+import { companyRouteRow, extractContacts } from '../lib/connectors/sitecrawl.ts'
+import { isGenericInbox } from '../lib/outreach/generic-inbox.ts'
 import { leadCardSummary } from '../lib/scan/lead-card.ts'
 
 const site = 'https://capemetal.example/contact'
@@ -14,6 +15,30 @@ const lead = (rows: Record<string, string>[], extra: Record<string, unknown> = {
   enrichments: rows.map(r => ({ connector: 'discover', ...r })), ...extra })
 const inbox = (value = 'info@capemetal.example', source_url = site) => ({ kind: 'email', value, source_url, label: COMPANY_INBOX_LABEL })
 const person = { kind: 'person', value: 'Sean Williams, Owner', source_url: 'https://capemetal.example/about' }
+
+test('published general and office inboxes in different languages stay company contacts, not personal addresses', () => {
+  for (const local of ['geral', 'biuro', 'accueil', 'contato', 'oficina', 'receptie']) {
+    const email = `${local}@capemetal.example`
+    const html = `<a href="mailto:${email}">Email</a>`
+    const route = companyRouteRow(extractContacts(html, site, 'capemetal.example'), 'capemetal.example', 1, '2026-12-14')
+    assert.equal(route?.value, email, local)
+    assert.equal(route?.source_url, site)
+    assert.ok(isGenericInbox(email))
+    const contact = lead([person, inbox(email)])
+    assert.equal(discoverContact(contact as never)?.companyInbox, true)
+    assert.equal(discoverContact(contact as never)?.person?.name, 'Sean Williams')
+    assert.equal(discoverState(contact as never), 'ready_email')
+    for (const hold of [{ event_date: null, date_status: null }, { review_reason: 'source_review_required' }, { quarantined_at: 1 }]) {
+      assert.notEqual(discoverState(lead([person, inbox(email)], hold) as never), 'ready_email')
+    }
+    assert.equal(companyRouteRow(extractContacts(html, 'https://other.example/contact', 'capemetal.example'), 'capemetal.example', 1, '2026-12-14'), null)
+    assert.equal(companyRouteRow(extractContacts(html.replace('capemetal.example','other.example'), site, 'capemetal.example'), 'capemetal.example', 1, '2026-12-14'), null)
+  }
+  for (const desk of ['biuro.rzecznika', 'geral-privacidade', 'oficina+support', 'geraldo', 'contabilidade', 'recrutamento', 'presse', 'support']) {
+    const found = extractContacts(`${desk}@capemetal.example`, site, 'capemetal.example')
+    assert.equal(companyRouteRow(found, 'capemetal.example', 1, '2026-12-14'), null, desk)
+  }
+})
 
 test('the company inbox is the email when no named person\'s own address is published, and says so', () => {
   const c = discoverContact(lead([person, inbox()]) as never)

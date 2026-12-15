@@ -230,7 +230,7 @@ test('a lead whose proof page is gone is dropped and counted, never listed; the 
   assert.equal((JSON.parse(j.drop_reasons ?? '{}') as Record<string, number>).page_not_found, 1, 'counted as dropped, with the reason the Leads page already words as "page no longer exists"')
 })
 
-for (const [alreadyNamed, mailbox] of [[false, 'office'], [false, 'dana.ruiz'], [true, 'dana.ruiz'], [true, 'info'], [true, 'office'], [true, 'reception'], [true, 'alex.lee']] as const) test(
+for (const [alreadyNamed, mailbox] of [[false, 'office'], [false, 'dana.ruiz'], [true, 'dana.ruiz'], [true, 'info'], [true, 'office'], [true, 'geral'], [true, 'biuro'], [true, 'reception'], [true, 'alex.lee']] as const) test(
   alreadyNamed ? `Discovery matches a named dentist to the clinic contact (${mailbox})` : mailbox === 'dana.ruiz' ? 'Discovery starts contact enrichment and makes a proven named contact actionable'
     : 'Discovery starts contact enrichment and keeps a shared inbox out of Ready',
   async t => {
@@ -298,7 +298,7 @@ for (const [alreadyNamed, mailbox] of [[false, 'office'], [false, 'dana.ruiz'], 
   assert.equal(displayed?.person?.name, 'Dana Ruiz')
   // Contact depth (product call 2026-12-14): the clinic's own published inbox (info@, office@) read on its own site is its contact
   // when no named person's own address is published, said as a company inbox. reception@ is not a contact route the crawl reads.
-  const companyInbox = mailbox === 'info' || mailbox === 'office'
+  const companyInbox = mailbox === 'info' || mailbox === 'office' || mailbox === 'geral' || mailbox === 'biuro'
   assert.equal(displayed?.email?.address ?? null, hasPersonalAddress || companyInbox ? address : null)
   assert.equal(displayed?.companyInbox ?? false, companyInbox)
   assert.deepEqual(contacts.filter(row => row.connector === 'discover' && row.kind === 'person').map(row => row.value), ['Dana Ruiz, ' + title])

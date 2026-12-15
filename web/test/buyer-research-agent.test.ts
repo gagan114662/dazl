@@ -254,6 +254,26 @@ const routeRun=async(results:unknown[],rec:object=noRoute,shown:typeof page=noMa
   ask:async()=>({action:'finish',record:rec}),publish:()=>{}})
  return {result,asked}
 }
+test('a checked person keeps their uniquely published work address even if the answer omits it',async()=>{
+ const {result,asked}=await routeRun([],noRoute,page)
+ assert.equal(result.person,record.person)
+ assert.equal(result.title,record.title)
+ assert.equal(result.email,record.email)
+ assert.equal(result.email_source_url,url)
+ assert.equal(result.contact_research?.reason,'verified_work_email')
+ assert.equal(asked.length,0,'a page already read needs no extra search')
+})
+
+test('printed recovery rejects ambiguity, unrelated mailboxes and snippet-only evidence',async()=>{
+ for(const body of ['dana@buyer.example dana.ruiz@buyer.example','morgan@buyer.example',
+  'dana.ruiz@elsewhere.example','dana.ruiz+press@buyer.example','sales@buyer.example','dana.ruiz@buyer.example.other.com']){
+  const {result}=await routeRun([],noRoute,{...noMailPage,text:noMailPage.text+' '+body})
+  assert.equal(result.email,null,body)
+ }
+ const {result}=await routeRun([{url:'https://buyer.example/dana',title:'Dana Ruiz',text:null,search_snippet:page.text}])
+ assert.equal(result.email,null)
+})
+
 test('a verified person with no route gets one search for their own LinkedIn profile, accepted only when it names them at this company',async()=>{
  const hit=await routeRun([profile('Dana Ruiz - Office Manager - Buyer Offices | LinkedIn')])
  assert.equal(hit.asked.length,1);assert.match(hit.asked[0][0],/Dana Ruiz/);assert.match(hit.asked[0][0],/Buyer Offices/);assert.match(hit.asked[0][0],/linkedin/i)

@@ -2,10 +2,37 @@ import {checkLead,quoteOnPage,isShown,oneSpelling,type CheckedLead} from '../dis
 import type {SeenPage} from '../discover/agent.ts'
 import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames,profileRole} from '../discover/enrich.ts'
 import {discoverContact,discoverEmailLabel,PAGE_BESIDE_NAME_EMAIL_LABEL,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
-import {addressBesideName} from '../discover/enrich.ts'
+import {addressBesideName,type Enriched} from '../discover/enrich.ts'
+import {nameBound,isGenericInbox} from '../outreach/generic-inbox.ts'
+import {emailsInHtml} from '../scan/emails-in-html.ts'
+import {sameWebsite} from './buyer-candidate-filter.ts'
+
 import {hotSignalQueries} from './hot-signals.ts'
 import {buyerContactQueries} from './buyer-contact-queries.ts'
 import {isPeoplePage,peoplePageKindOf} from './people-pages.ts'
+
+// The answer may omit a printed mailbox. Only suggest a unique name-matching
+// address next to this already verified person on the company's own pages.
+// This is not permission to send: apply the same verifier and card checks below.
+function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
+ const {domain,person,title}=contact
+ if(!person||!title||!domain||!sameWebsite(domain,domain))return null
+ const matches=new Map<string,string>()
+ for(const page of seen.values()){
+  if(!page.text?.includes('@'))continue
+  let source:URL
+  try{source=new URL(page.url)}catch{continue}
+  if(!/^https?:$/.test(source.protocol)||source.username||source.password||source.hostname.replace(/^www\./,'')!==domain)continue
+  for(const raw of emailsInHtml(page.text)){
+   const email=raw.toLowerCase(),[local,host]=email.split('@')
+   if(host!==domain||isGenericInbox(email)||local.includes('+')||!nameBound(local,person)||!addressBesideName(page.text,person,email))continue
+   if(!matches.has(email))matches.set(email,page.url)
+   if(matches.size>1)return null
+  }
+ }
+ for(const [email,email_source_url] of matches)return {email,email_source_url}
+ return null
+}
 // Keep the old prefix, then add literal contact/date/role windows from deeper
 // page content. Verification still reads the complete original page, never this collage.
 export function evidenceExcerpt(source:string,maxBytes=4000):string {
@@ -28,7 +55,7 @@ export function evidenceExcerpt(source:string,maxBytes=4000):string {
  return parts.join('\n[separate source excerpt]\n')
 }
 
-export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answer:unknown,now=new Date(),opts:{narrowQuote?:boolean}={}):Promise<CheckedLead>{
+export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answer:unknown,now=new Date(),opts:{narrowQuote?:boolean;recoverPrintedMailbox?:boolean}={}):Promise<CheckedLead>{
  if(!answer||typeof answer!=='object'||Array.isArray(answer))return lead
  const a=answer as Record<string,unknown>,seen=new Map<string,SeenPage>()
  for(const page of pages)if(!seen.get(page.url)?.text||page.text)seen.set(page.url,page)
@@ -63,6 +90,13 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
   if(printed&&printed.title!==previous.title){
    const again=verifyContact(lead,{...previous,title:printed.title,person_source_url:printed.url},seen)
    if(again.person)contact=again
+  }
+ }
+ if(opts.recoverPrintedMailbox&&!contact.email&&!previous.email&&contact.person){
+  const printed=printedMailbox(contact,seen)
+  if(printed){
+   const verified=verifyContact({...lead,person:contact.person},{...contact,...printed},seen)
+   if(verified.person===contact.person&&verified.title===contact.title&&verified.email===printed.email)contact=verified
   }
  }
  // Continue researching when the exact contact projection used by the card and

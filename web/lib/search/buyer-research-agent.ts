@@ -214,6 +214,15 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   const onEarlyProof=!!early&&(reason==='buyer_evidence_not_verified'||reason==='no_readable_source')&&!(checked.proof==='confirmed'&&isShown(checked))&&!checked.buyer_excluded&&checked.company===early.company
   // The proof already is the one the company was first shown with (taken over during the research): only the contact is still open.
   const standsOnEarly=!!early&&checked.proof==='confirmed'&&isShown(checked)&&!checked.buyer_excluded&&checked.company===early.company&&checked.evidence_url===early.evidence_url
+  // Only after the research is finished: never cut short an ongoing search for a better route.
+  // Recheck the retained buyer, preserving their proof, role, profile and qualification.
+  if(routeRecord&&checked.person&&checked.title&&checked.domain&&!checked.email&&!checked.buyer_excluded&&checked.proof==='confirmed'&&isShown(checked)){
+   const verified=await verifyBuyerEvidence(lead,[...pages.values()],routeRecord,undefined,{narrowQuote:true,recoverPrintedMailbox:true})
+   if(verified.person===checked.person&&verified.title===checked.title&&verified.domain===checked.domain&&verified.email&&verified.email_source_url&&!verified.buyer_excluded){
+    checked={...checked,email:verified.email,email_source_url:verified.email_source_url}
+    reason='verified_work_email'
+   }
+  }
   if(!routeSearched&&routeRecord&&named&&((checked.proof==='confirmed'&&isShown(checked))||onEarlyProof)&&!checked.buyer_excluded&&!checked.email&&!checked.linkedin_url){
    routeSearched=true
    try{

@@ -6,6 +6,19 @@ describes; when two open PRs both touch it, the second to merge takes main's cop
 
 Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8e8a73e7`).
 
+## Published contact recovery — candidate, not deployed
+
+- Retain a unique printed work address next to an already verified buyer when the last answer omitted it. Do not cut
+  off the buyer search, construct addresses, borrow a colleague's mailbox or replace an existing verified route.
+- Recognize localized reception and general inboxes during the normal company crawl. Shared inboxes stay labeled as
+  company contacts, not personal email. The proof, review, suppression and manual approval rules still apply.
+- Offline comparison of the same captured pages from 24 first-party sites (three markets): four published company
+  inboxes before, nine after. Replaying the lead-card rules alone projects zero to two email-ready records, both by
+  profile fit, not a dated signal. This is not a fresh crawl, measured delivery or a new production result.
+- Release check: compare domain confirmation, qualification coverage, dated triggers and ready channels in the same
+  private searches. Check the email source, recipient review and held controls, then run unrelated holdouts. No real
+  prospect sends. Do not count company addresses as verified decision-makers.
+
 ## Current task
 
 Start here (backend lane, 2026-12-15 13:05 UTC; main is `8e8a73e7`, which adds only this file to the live `ac87929a`):
