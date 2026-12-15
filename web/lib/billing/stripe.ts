@@ -45,6 +45,7 @@ interface StripeObject {
   id?: string
   status?: string
   mode?: string
+  payment_status?: string
   metadata?: { tenant_id?: string }
   // charges: true once the whole amount is refunded
   refunded?: boolean
@@ -52,6 +53,7 @@ interface StripeObject {
   parent?: { subscription_details?: { subscription?: string } }
 }
 export interface StripeEvent {
+  livemode?: boolean
   id: string
   type: string
   // Unix seconds when Stripe created the event. Stripe does not deliver events in order or only once.
@@ -89,7 +91,10 @@ function statusEffect(status: string | undefined, subscription: string | undefin
 // What an event would do to the plan: upgrade, downgrade, or nothing.
 function effect(event: StripeEvent): { plan: 'pro' | 'free'; subscription?: string; ends: boolean; status?: string } | null {
   const o = event.data?.object ?? {}
-  if (event.type === 'checkout.session.completed') return o.mode === 'subscription' ? { plan: 'pro', subscription: o.subscription, ends: false, status: 'active' } : null
+  if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
+    if (o.mode !== 'subscription' || (o.payment_status !== undefined && o.payment_status !== 'paid')) return null
+    return { plan: 'pro', subscription: o.subscription, ends: false, status: 'active' }
+  }
   if (event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.created') { const fx = statusEffect(o.status, o.id); return fx && { ...fx, status: o.status } }
   if (event.type === 'customer.subscription.deleted') return { plan: 'free', subscription: o.id, ends: true, status: 'canceled' }
   return null

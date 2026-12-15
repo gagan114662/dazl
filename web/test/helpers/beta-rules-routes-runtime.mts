@@ -17,6 +17,7 @@ import { ATTESTATIONS, CONSENT_VERSION, enable, getState } from '../../lib/outre
 import { AUTOPILOT_BETA_TEXT, BILLING_BETA_TEXT } from '../../lib/beta.ts'
 
 process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
+process.env.STRIPE_WEBHOOK_SECRET = 'whsec_offline_fixture'
 Object.assign(process.env, { STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_PRICE_PRO: 'price_fixture_pro', PUBLIC_BASE_URL: 'https://dazl.test', GOOGLE_CLIENT_ID: 'cid.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'cs' })
 for (const k of ['AUTOPILOT_AVAILABLE', 'AUTOPILOT_ENABLED', 'AUTOPILOT_KILL', 'BILLING_AVAILABLE']) delete process.env[k]
 

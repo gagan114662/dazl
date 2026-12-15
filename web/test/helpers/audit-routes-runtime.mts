@@ -30,6 +30,7 @@ globalThis.fetch = (async (u: unknown) => {
   throw new Error(`Unexpected network call ${url}`)
 }) as typeof fetch
 process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
+process.env.STRIPE_WEBHOOK_SECRET = 'whsec_offline_fixture'
 process.env.STRIPE_SECRET_KEY = 'sk_test_synthetic'
 process.env.BILLING_AVAILABLE = '1' // the beta switch (lib/beta.ts): these checks start a checkout, so billing is on in this process only
 process.env.STRIPE_PRICE_PRO = 'price_synthetic'
