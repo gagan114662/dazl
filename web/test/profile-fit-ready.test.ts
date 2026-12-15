@@ -89,3 +89,39 @@ test('the server reads take the best grade from the enrichment store, and an unr
   assert.equal(currentnessHeld(db, 'A', 'L1', new Date(), () => false), true, 'unreadable store: fail closed')
   assert.equal(currentnessRowsForJob(db, 'A', job, ['L1']).get('L1')?.qualification, null)
 })
+
+test('the server counts read the qualify grade, so a profile fit is Ready in the counts as on its card', async () => {
+  const { discoverStoredSql, discoverStatesFromRows, DISCOVER_LEAD_COLUMNS } = await import('../lib/discover/state-db.ts')
+  const db = new Database(':memory:'); migrateScan(db); migrateOutreach(db); seedOffers(db); migrateConnectors(db)
+  const job = createJob(db, 'A', { business_name: 'Acme', industry: 'dental', location: 'Halifax' })
+  db.prepare("UPDATE scan_jobs SET status = 'running' WHERE id = ?").run(job)
+  const add = (id: string, name: string, domain: string) => db.prepare("INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, source_kind, company_domain, fit, intent, why) VALUES (?, ?, ?, 'Clinic', 'Undated page', ?, 'discover', ?, 4, 3, 'Founder of a privately owned clinic that books patients online.')").run(id, job, name, `https://${domain}/`, domain)
+  let n = 0
+  const enr = (lead: string, kind: string, value: string, label: string, url: string) => db.prepare("INSERT INTO lead_enrichments (id, lead_id, tenant_id, connector, kind, value, label, source_url, source_date, retrieved_at, confidence) VALUES (?, ?, 'A', 'discover', ?, ?, ?, ?, '2026-12-15', ?, null)").run(`e${++n}`, lead, kind, value, label, url, 1797295000 + n)
+  // a founder with a LinkedIn profile, and only the clinic's shared inbox published: graded MATCH 98
+  add('L1', 'Catherine Moss', 'embrace.example')
+  enr('L1', 'person', 'Catherine Moss, Founder', 'named on a public page', 'https://embrace.example/about/')
+  enr('L1', 'linkedin', 'https://ca.linkedin.com/in/catherine-moss-1', 'linked from a public page', 'https://embrace.example/about/')
+  enr('L1', 'email', 'hello@embrace.example', 'company inbox printed on its own website', 'https://embrace.example/')
+  // a named owner with their own published address: graded MATCH 84
+  add('L2', 'Dana Ruiz', 'northwind.example')
+  enr('L2', 'person', 'Dana Ruiz, Practice Owner', 'named on a public page', 'https://northwind.example/team')
+  enr('L2', 'email', 'dana@northwind.example', 'email verified on source page', 'https://northwind.example/contact')
+  const states = () => {
+    const rows = db.prepare(`SELECT l.id, l.scan_job_id, l.review_reason, l.human_confirmed_from, l.quarantined_at, ${DISCOVER_LEAD_COLUMNS} FROM leads l WHERE l.scan_job_id = ?`).all(job) as never[]
+    return discoverStatesFromRows(rows, db.prepare(discoverStoredSql(1)).all('A', 'A', job) as never[]).get(job)!
+  }
+  assert.equal(states().get('L1'), 'research', 'ungraded and undated: held')
+  assert.equal(states().get('L2'), 'research')
+  enr('L1', 'qualification', 'MATCH 98/100: Privately owned and locally grown', 'Qualified against your customer profile', 'https://embrace.example/')
+  enr('L2', 'qualification', 'MATCH 84/100: three clinics', 'Qualified against your customer profile', 'https://northwind.example/')
+  // a small local business's own published inbox is a valid route when no named person's own address is published (contact depth,
+  // 2026-12-14), so the graded clinic is Ready by email; without that inbox the founder is Ready on LinkedIn
+  assert.equal(states().get('L1'), 'ready_email')
+  db.prepare("DELETE FROM lead_enrichments WHERE lead_id = 'L1' AND kind = 'email'").run()
+  assert.equal(states().get('L1'), 'ready_linkedin')
+  assert.equal(states().get('L2'), 'ready_email')
+  // another workspace's grade is never read
+  db.prepare("UPDATE lead_enrichments SET tenant_id = 'B' WHERE kind = 'qualification'").run()
+  assert.equal(states().get('L2'), 'research')
+})
