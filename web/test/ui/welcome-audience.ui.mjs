@@ -15,6 +15,9 @@ try {
     page.setDefaultTimeout(6000)
     await page.setViewportSize({ width, height: 850 })
     const posts = []
+    let delayUsage = false
+    let releaseUsage
+    const usageGate = new Promise(resolve => { releaseUsage = resolve })
     const local = width === 1280
     const buyer = local ? 'Independent retailers' : 'Publishers'
     const profile = { summary: local ? 'Independent retailers need help reconciling daily sales.' : 'Publishers need help translating new releases.', who: [buyer], where: local ? ['Toronto'] : [], signals: ['Opening a new branch'], exclude: ['Trade associations'] }
@@ -22,6 +25,10 @@ try {
     await page.route('**/api/**', async r => {
       const req = r.request(), route = new URL(req.url()).pathname
       const ok = json => r.fulfill({ json })
+      if (delayUsage && route === '/api/usage' && req.method() === 'GET') {
+        await usageGate
+        return ok({ billing_available: true })
+      }
       if (req.method() !== 'POST') return ok({})
       const data = req.postDataJSON()
       posts.push({ route, data })
@@ -42,9 +49,11 @@ try {
     try {
       await page.goto(server.base + '/app/welcome', { waitUntil: 'networkidle' })
       await page.evaluate(text => sessionStorage.setItem('dazl:landing-introduction', JSON.stringify({text,at:Date.now()})), value)
-      await page.goto(server.base + '/app/welcome', { waitUntil: 'networkidle' })
+      delayUsage = width === 768
+      await page.goto(server.base + '/app/welcome', { waitUntil: delayUsage ? 'domcontentloaded' : 'networkidle' })
       const input = page.locator('#welcome-form input:visible, #welcome-form textarea:visible')
       const next = page.getByTestId('welcome-next')
+      await page.waitForFunction(() => !sessionStorage.getItem('dazl:landing-introduction') && document.querySelector('#welcome-site')?.value)
       assert.equal(await input.count(), 1)
       assert.equal(await input.inputValue(), value)
       assert.equal(await page.evaluate(() => sessionStorage.getItem('dazl:landing-introduction')), null)
@@ -84,6 +93,12 @@ try {
         if (width === 768) {
           await page.getByTestId('plan-interest').waitFor()
           assert.equal(await page.getByTestId('plan-interest').getAttribute('data-state'), 'open')
+          releaseUsage()
+          const settings = page.getByRole('link', { name: 'Open Settings', exact: true })
+          await settings.waitFor()
+          assert.equal(await settings.getAttribute('href'), '/app/settings')
+          assert.equal(await page.getByTestId('plan-interest').count(), 0)
+          assert.doesNotMatch(await page.getByTestId('welcome-error').innerText(), /leave your email/i)
         } else {
           const link = page.getByRole('link', { name: width === 360 ? 'Check Leads' : 'See the running search', exact: true })
           assert.equal(await link.getAttribute('href'), '/app/leads')
@@ -108,7 +123,7 @@ try {
       assert.equal(scan.data.query, width === 320 ? 'Tour companies in Porto' : `${audience}. Signs to look for: Opening a new branch. Skip: Trade associations`, 'query-only discovery also sees every visible condition')
       if (width === 320) assert.ok(!JSON.stringify(save.data.buyer).includes('Publishers'))
       else assert.deepEqual(save.data.buyer.who,[buyer])
-    } catch (e) { failures.push([width, e.message.slice(0,200)]) } finally { await ctx.close() }
+    } catch (e) { failures.push([width, e.message.slice(0,200)]) } finally { releaseUsage(); await ctx.close() }
   }
   assert.deepEqual(failures, [])
   console.log('Welcome audience UI passed: seller text, website, unlocated, corrections, invalid profile and save refusal')

@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { takeIntroduction } from '@/lib/landing-intro'
 import { firstName, firstSearchBrief, readFailure, savedWelcomeBuyer, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
 import { normalizeWebsite } from '@/lib/onboarding'
-import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
+import { startRefusal } from '@/lib/scan/start-refusal'
 import PlanInterestBox from '../plan-interest-box'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
 import TrialRefusalNotice from '../trial-refusal-notice'
@@ -21,7 +21,7 @@ export default function WelcomeClient() {
   const [editing, setEditing] = useState(false)
   const [error, setError] = useState('')
   const [seconds, setSeconds] = useState(0)
-  const [refused, setRefused] = useState<StartRefusal | null>(null)
+  const [failure, setRefused] = useState<{ status: number; body: unknown } | null>(null)
   const [billing, setBilling] = useState(false)
   const [interest, setInterest] = useState<PlanInterestState | null>(null)
   useEffect(() => {
@@ -44,6 +44,9 @@ export default function WelcomeClient() {
   const working = step === 'reading' || step === 'starting'
   const seller = sellerInput(input)
   const typed = 'description' in seller
+  // Usage can finish after the scan request. Always use the current billing state.
+  const refused = failure && startRefusal(failure.status, failure.body, billing)
+  const message = refused?.notice === 'text' ? refused.text : error
   const refusalAction = refused?.notice === 'text' ? refused.action : undefined
   const showInterest = refusalAction === null
   const followLink = refusalAction && 'href' in refusalAction ? refusalAction : null
@@ -102,8 +105,7 @@ export default function WelcomeClient() {
       if (res.ok && typeof j?.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { go(`/app/leads?job_id=${j.job_id}`); return }
       if (!j || res.ok || (res.status >= 500 && !j.error)) return checkLeads()
       else {
-        const reason = startRefusal(res.status, j, billing)
-        setRefused(reason); setError(reason.notice === 'text' ? reason.text : '')
+        setRefused({ status: res.status, body: j })
       }
     } catch {
       if (saved) return checkLeads()
@@ -143,7 +145,7 @@ export default function WelcomeClient() {
           <button type="button" className="min-h-11 text-[var(--ink-2)]" onClick={() => { setError(''); setRefused(null); setStep('site') }}>Change introduction</button>
         </div>
       </section>}
-      {error && <p role="alert" className="text-sm mt-4" data-testid="welcome-error">{error}</p>}
+      {message && <p role="alert" className="text-sm mt-4" data-testid="welcome-error">{message}</p>}
       {step === 'unconfirmed' && <Link prefetch={false} className="btn-ghost mt-4 inline-flex" href="/app/leads">Check Leads</Link>}
       {followLink && <Link prefetch={false} className="btn-ghost mt-4 inline-flex" href={followLink.href}>{followLink.label}</Link>}
       {showInterest && <PlanInterestBox show state={interest} reason={refused?.reason} onChange={setInterest} />}
