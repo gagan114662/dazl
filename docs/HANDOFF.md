@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 12:10 UTC, on branch `docs/handoff-1215` (from main `ac87929a`).
+Last updated: 2026-12-15 12:35 UTC, on branch `docs/handoff-1215` (PR #2233, from main `ac87929a`).
 
 ## Current task
 
@@ -14,8 +14,9 @@ Start here (backend lane, 2026-12-15 12:10 UTC):
   (10/10 steps, health ok, live commit checked). Rollback `4ba20b12`. Backup first:
   `prod/dazl-backup-20261215T110252Z-d59833f0.db.age` in the S3 prod backups bucket.
 - **Merged, NOT deployed:** main `ac87929a` (#2232, contact depth: local-language people pages). Full CI green on its head
-  `6f32a5a6` before merge. Quest's rule: no deploy until Quest gives the go after a fresh backup. Main CI on `ac87929a` was
-  still to be checked at the time of writing.
+  `6f32a5a6` before merge, and all 7 main runs green on `ac87929a` (checked 12:16 UTC). Ready to deploy; Quest's rule: no
+  deploy until Quest gives the go after a fresh backup. Command on the box:
+  `sudo /usr/local/lib/dazl-prod/deploy-prod.sh ac87929a409691adeade86a845156c953fca0389` (rollback `--rollback`, to `d2451c48`).
 - **Blocker, the OVH gateway install:** the three ops files of #2231 (`ops/free_buyer_sources.py`,
   `ops/transport_launcher.py`, `ops/hermes_buyer_gateway.py`) are not installed. The search app (127.0.0.1:18902) and the plan
   gateway (127.0.0.1:48911) run on the OVH host and reach the AWS box only by reverse SSH tunnels; the AWS box has no route
@@ -171,7 +172,7 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| (new) | `docs/handoff-1215` | This file only: full refresh before handover | Pushed 2026-12-15 12:10 UTC |
+| #2233 | `docs/handoff-1215` | This file only: full refresh before handover | Open, labeled `ready-to-merge`. One `browser` check failed on `41f5bd79` (`web/test/smoke/chunk-recovery.smoke.mjs` case A: content area left blank after a missing chunk); the same job passed on its base `ac87929a` and the diff is docs only. The job needs a re-run from the Actions page (the API refused it from the agent); if it fails again, look at the chunk-recovery test on main |
 | #2232 | `feat/contact-depth` | Research opens a company's own team, contact and about pages in the local language too (`/zespol`, `/kontakt`, `/o-nas`, `/equipa`, `/quem-somos`, `/impressum`), not only English paths; stricter exact check where a people page is employer proof | Merged 2026-12-15 12:01 UTC (main `ac87929a`), not deployed: waits for Quest's go after a fresh backup |
 | #2231 | `fix/search-locale` | Every search batch carries the place's locale (`pl-PL`); the search app asks SearXNG and DuckDuckGo in it and keeps cached answers per locale; the planner adds up to six local-language searches, asked first | Merged 2026-12-15 (main `d2451c48`), app live since 11:03 UTC; the three ops files still need installing on the OVH gateway host |
 | #2230 | `fix/own-site-city` | Before research, a company placed in a major city of another country is cut as `location_mismatch` when the city is written as its place (its own title part, "Tatte Bakery & Cafe \| Boston", or right after its name, "Levain Bakery, New York City") and the place check agrees it is elsewhere; a city named as a style ("NYC-style pizza", "inspired by Paris") places nothing | Merged 2026-12-15 (main `4ba20b12`), live since 09:39 UTC |
@@ -222,7 +223,8 @@ Deploys run from main only, through the installed deploy script on the box; the 
 
 Now (2026-12-15 12:10 UTC), in this order:
 
-1. Check main CI on `ac87929a`; when green, tell Quest the SHA. Do not deploy: Quest deploys after a fresh backup.
+1. Done 12:16 UTC: main CI on `ac87929a` all green, SHA sent to Quest. Waiting for Quest's deploy go after a fresh backup.
+   Also: re-run the failed `browser` job on #2233, then merge #2233 once its full suite is green (owner's go needed).
 2. Get the three gateway files installed on the OVH host (needs someone with OVH access; this lane has none) and the search app
    and plan gateway restarted; confirm with the curl check under Current task.
 3. Run the Kraków and Porto reruns on `d2451c48` (before #2232 is deployed), then after the `ac87929a` deploy, and post the
