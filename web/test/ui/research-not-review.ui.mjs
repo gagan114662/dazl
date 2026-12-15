@@ -33,9 +33,8 @@ async function serve(homeForm) {
 }
 
 const NYC = 'a'.repeat(24)
-// "Change the search" goes to the search form that exists (GetFoolish/dazl-qa#6): the home page's where that site is in
-// front of the app, the search box on Leads everywhere else. Both runs below use the same seeded database.
-const FORMS = [{ homeForm: false, CHANGE: '/app/leads#new-search', widths: [1280, 640, 390] }, { homeForm: true, CHANGE: '/#app', widths: [1280] }]
+// The signed-in search stays in the app, independent of the public homepage configuration.
+const FORMS = [{ homeForm: false, CHANGE: '/app#new-search', widths: [1280, 640, 390] }, { homeForm: true, CHANGE: '/app#new-search', widths: [1280] }]
 const shot = async (target, name) => { if (process.env.SHOTS) await target.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`) }) }
 const b = await chromium.launch()
 let failed = false
@@ -91,21 +90,20 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `no horizontal scroll at ${w}px`)
     await shot(page, `campaign-page-${tag}`)
 
-    // 3. Home's checklist: the Qualified-lead step names the research, links to a new search, and offers no Review leads button.
-    await page.goto(`${base}/app`, { waitUntil: 'networkidle' })
-    const q = page.getByTestId('rc-qualified'); await q.waitFor({ timeout: 20000 })
-    const qt = await q.textContent()
-    assert.match(qt, /2 leads in this search are research only - checking them cannot make them ready/)
-    assert.doesNotMatch(qt, /need your review|Review leads/)
-    assert.equal(await plainLink(q.getByRole('link', { name: 'Change the search' })), CHANGE)
-    await q.scrollIntoViewIfNeeded(); await shot(page.getByTestId('ready-card'), `home-ready-card-${tag}`)
+    // Follow the real correction link. The account without an offer starts in setup, not at a review queue.
+    await page.getByTestId('next-step').click()
+    await page.waitForURL('**/app/welcome')
+    await page.getByTestId('welcome-next').waitFor()
+    assert.equal(await page.getByTestId('ready-card').count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Review leads' }).count(), 0)
+    await shot(page, `new-search-${tag}`)
 
     // 4. Leads with no search open: where the home page site is in front, the New search link to its form and no box;
     // everywhere else the app's own search box and no link to a form that is not there.
     await page.goto(`${base}/app/leads`, { waitUntil: 'networkidle' })
     const entry = page.getByTestId('new-search-box'); await entry.waitFor({ timeout: 20000 })
     if (homeForm) {
-      assert.equal(await plainLink(entry.getByTestId('new-search')), '/#app')
+      assert.equal(await plainLink(entry.getByTestId('new-search')), CHANGE)
       assert.equal(await page.getByTestId('app-search-start').count(), 0, 'no second search form where the home page has one')
     } else {
       assert.equal(await entry.getByTestId('app-search-start').count(), 1)

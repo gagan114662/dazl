@@ -3,9 +3,7 @@
 // Runs the real production build with a throwaway database. /api/settings/profile goes to the REAL route (and that
 // temporary database); every other /api/* call is answered from a stub in the browser: no scan, no model call, no key
 // check, no email. Off-host requests are aborted. It proves:
-//   1. a new account's Home has no setup steps and no search form of its own (GetFoolish/dazl-qa#6: a search is typed
-//      on the home page's form, or here, with no home page site in front, at the search box on Leads): it shows the one
-//      "New search" link, and opening Home starts no scan;
+//   1. a new account is offered setup and can skip to Account without saving or starting a search;
 //   2. Outreach asks for sender name and address inline, saves them via PUT /api/outreach/settings, and then shows them.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 // The server runs under test/helpers/net-fence.ts, so it cannot reach any non-loopback host either.
@@ -57,13 +55,18 @@ await ctx.route('**/*', async route => {
 const page = await ctx.newPage()
 const shot = async name => { await page.waitForTimeout(400); if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`) }) }
 
-// A new account: Home, with the one link to the search form that exists here. No setup steps, no form, nothing started.
-await page.goto(base + '/app', { waitUntil: 'networkidle' }); await shot('home')
-const newSearch = page.getByTestId('new-search').first()
-await newSearch.waitFor({ timeout: 15000 })
-assert.equal(await newSearch.getAttribute('href'), '/app/leads#new-search', 'New search goes to the search box on Leads')
-assert.equal(await page.getByText("What's your website?").count(), 0, 'no website step on Home')
-assert.equal(await page.getByRole('button', { name: 'Find leads' }).count(), 0, 'no search form on Home')
+// The real empty seller record must not be mistaken for a returning customer.
+await page.goto(base + '/app', { waitUntil: 'networkidle' })
+await page.waitForURL('**/app/welcome')
+await page.getByTestId('welcome-next').waitFor()
+assert.equal(await page.locator('#welcome-form input').count(), 1)
+await shot('home')
+await page.getByTestId('welcome-skip').click()
+await page.waitForURL('**/app/settings#account')
+await page.getByTestId('sells-panel').waitFor()
+assert.ok(realProfile.includes('GET'))
+assert.ok(realProfile.every(m => m === 'GET'))
+assert.ok(!calls.some(c => c.startsWith('POST /api/scan')))
 assert.ok(!calls.includes('POST /api/scan'), 'opening Home starts no scan')
 
 await page.goto(base + '/app/outreach', { waitUntil: 'networkidle' }); await shot('outreach')
