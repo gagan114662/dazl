@@ -35,7 +35,10 @@ export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: numb
   people_not_looked_up?: number
   // Whether the qualify question was asked (lib/search/hermes-search.ts QualifyState): 'on', or 'off:<why>'. Without it no lead
   // gets a profile-fit grade, so none can be Ready on profile fit alone.
-  qualify?: string }
+  qualify?: string
+  // The company-picking step (lib/search/hermes-search.ts SortingCounts): how many companies the model proposed and why each
+  // was cut, so a search that ends with none says where they went.
+  sorting?: { batches: number; unreadable: number; proposed: number; off_list: number; accepted: number; cut: Record<string, number> } }
 // Each way a run ended before it had done what it set out to do, so a finished scan can say its result is partial and why
 // (lib/scan/progress.ts puts the words to these). A run that found what was asked for and ended on its own records none.
 //   second_pass_no_room / second_pass_refused: fewer leads shown than asked for, and the money left did not allow another search.

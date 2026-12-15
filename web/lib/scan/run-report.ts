@@ -52,7 +52,8 @@ export interface ReportParts {
   // how it stopped, the budget it ran with, what it returned and the one sentence it gives when it found fewer leads than asked.
   discover?: { contact_research?: Array<{company:string;reason:string;pages_read:number;team_pages_read:number;linkedin_match:boolean}>; stop: string; note: string | null; budget: 'full' | 'small' | 'smallest'; searches: number; source_urls?: number; requests: number; passes: number; returned: number; shown: number; usd: number | null; parse_counts?: ParseDropCounts; cut_short?: string[]; conditions?: string[]; via?: 'lead_engine'; engine_refused?: number
     // GetFoolish/dazl-qa#16: the reason-age limit in force for the run, and how many leads lost their date as stale or kept it as uncertain.
-    reason_dates?: { max_age_days: number; stale: number; date_uncertain: number }; qualify?: string } | null
+    reason_dates?: { max_age_days: number; stale: number; date_uncertain: number }; qualify?: string
+    sorting?: { batches: number; unreadable: number; proposed: number; off_list: number; accepted: number; cut: Record<string, number> } } | null
 }
 export const MAX_URLS = 120, MAX_CANDIDATES = 80, MAX_REPORT_CHARS = 120_000
 // Table-wide retention: a report older than this is deleted the next time any report is written (reports also go with their job via ON DELETE CASCADE).
