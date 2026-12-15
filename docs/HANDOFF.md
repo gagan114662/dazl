@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 07:25 UTC, on branch `fix/own-site-city` (on top of #2229, `fix/listing-country`).
+Last updated: 2026-12-15 07:50 UTC, on branch `fix/own-site-city` (main merged in after #2228 and #2229 landed).
 
 ## Current task
 
@@ -118,9 +118,9 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| (new) | `fix/own-site-city` | Before research, a company placed in a major city of another country is cut as `location_mismatch` when the city is written as its place (its own title part, "Tatte Bakery & Cafe \| Boston", or right after its name, "Levain Bakery, New York City") and the place check agrees it is elsewhere; a city named as a style ("NYC-style pizza", "inspired by Paris") places nothing | WIP, PR after #2229 merges |
-| #2229 | `fix/listing-country` | Before research, a company whose evidence is its profile on another country's directory or register (HomeAdvisor, Angi, Checkatrade, the UK company register, a .gov site) is cut as `location_mismatch` unless the listing names the place searched; a state or province typed without its country now counts as that country | Open, needs #2228 first |
-| #2228 | `fix/sorting-on-error` | The run report keeps `discover.sorting` when the search stops on an error (CodeRabbit on #2227) | Open |
+| (new) | `fix/own-site-city` | Before research, a company placed in a major city of another country is cut as `location_mismatch` when the city is written as its place (its own title part, "Tatte Bakery & Cafe \| Boston", or right after its name, "Levain Bakery, New York City") and the place check agrees it is elsewhere; a city named as a style ("NYC-style pizza", "inspired by Paris") places nothing | Open as a PR, not yet labeled |
+| #2229 | `fix/listing-country` | Before research, a company whose evidence is its profile on another country's directory or register (HomeAdvisor, Angi, Checkatrade, the UK company register, a .gov site) is cut as `location_mismatch` unless the listing names the place searched; a state or province typed without its country now counts as that country | Merged 2026-12-15 (main `d9a05236`), not deployed yet |
+| #2228 | `fix/sorting-on-error` | The run report keeps `discover.sorting` when the search stops on an error (CodeRabbit on #2227) | Merged 2026-12-15 (main `7a02637c`), not deployed yet |
 | #2227 | `fix/empty-search-reasons` | Each search's run report says how the company-picking step went (`discover.sorting`: proposed, off-batch, cut by reason, unreadable answers) | Merged 2026-12-15 (main `c8e28877`), deployed 05:46 UTC |
 | #2226 | `fix/deploy-disk-preflight` | Deploy stops before anything on low disk; 3 pre-deploy copies; 12 local hourly backups by default | Merged 2026-12-15 (main `61506a84`), deployed 05:46 UTC and installed on the box |
 | #2225 | `fix/candidate-place-check` | Candidate step drops a company whose page places it in another place, before research | Merged 2026-12-15 (main `fc6fe299`), deployed 05:46 UTC |
