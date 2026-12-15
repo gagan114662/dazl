@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 04:15 UTC, on branch `fix/deploy-disk-preflight` (from main `93535412`).
+Last updated: 2026-12-15 04:55 UTC, on branch `fix/candidate-place-check` (main `61506a84` merged in).
 
 ## Current task
 
@@ -18,16 +18,20 @@ SECURITY.md and gates. Front-end polish is Ziggy's lane.
 Fit filter, wrong place (`fix/candidate-place-check`): prod search "Plumbing companies in Kraków, Poland" (2026-12-15 03:39 UTC,
 job `f1035f6c48a9efe278f7d560`) read a US plumbing list as a page of buyers: about 40 US firms ("A Better Plumber, LLC",
 "A-1 Haney Plumbing, Inc.", ...) queued for research at three at a time, minutes each, while only 3 Kraków leads came out. The
-candidate step now runs the page-level place check (`placeAgreement` in `web/lib/scan/place-agreement.ts`) on each proposed
-company's evidence page; a page that places it elsewhere and never in the place searched rejects it (`location_mismatch`
-in the classification log) before research. A page that names no place is left to the later checks (Polish pages often say
-"w Krakowie", which does not match "Kraków"). Wide areas (several countries, a continent) skip it: the wide-area rule decides.
+candidate step now rejects a proposed company (`location_mismatch` in the classification log) before research only when its
+search result's own title and snippet (not the full page), in the list entry that names that company, read from its name on, name another COUNTRY (a country name, or a US/Canadian "City, ST"
+region) and never the searched country, and the place check (`placeAgreement` in `web/lib/scan/place-agreement.ts`) agrees
+it is elsewhere. Another city or province in the same country is left to research (review on #2225: a city-level check cut
+Toronto from an "Ontario, Canada" search and Dartmouth from Halifax). A snippet that names no place is left to the later
+checks, and so is an unlocated company on a directory that also lists firms abroad (review on #2225). Wide areas (several
+countries, a continent) skip it: the wide-area rule decides.
 Test: `web/test/candidate-place-check.test.ts`.
+
 
 Disk (box 87% full, 3.7G free on 29G): Quest approved the plan 2026-12-15 04:01 UTC: 12 local hourly backups (box env
 `/etc/dazl-backup/env`, `RETAIN_LOCAL=12`; S3 is never touched by the box's key, the bucket's lifecycle rule expires copies),
 3 pre-deploy DB copies, the newest 2 staging releases, apt cache and journal trim. Box commands go to Quest (no box access from
-the backend lane). PR `fix/deploy-disk-preflight`: `deploy-prod.sh` step 0 stops the deploy before the backup, the download or
+the backend lane). #2226 (merged 2026-12-15 04:49 UTC as `61506a84`): `deploy-prod.sh` step 0 stops the deploy before the backup, the download or
 any pruning when the database backup plus a second release (sized from the live one) would leave less than
 `PROD_MIN_FREE_BYTES` (3 GiB) free; `PROD_KEEP_BACKUPS` default 10 to 3; installer and docs default `RETAIN_LOCAL` 48 to 12.
 Installing the new `deploy-prod.sh` on the box is Quest's step (PINNED updated in `ops/prod/test_prod_v2.py`).
@@ -90,7 +94,7 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| (new) | `fix/deploy-disk-preflight` | Deploy stops before anything on low disk; 3 pre-deploy copies; 12 local hourly backups by default | Open |
+| #2226 | `fix/deploy-disk-preflight` | Deploy stops before anything on low disk; 3 pre-deploy copies; 12 local hourly backups by default | Merged |
 | #2225 | `fix/candidate-place-check` | Candidate step drops a company whose page places it in another place, before research | Open |
 | #2224 | `docs/handoff-bridge-retire` | This file and the README: retiring the bridge unit, the unit drift, the disk task | Merged 2026-12-15 (main `93535412`), deployed 03:35 UTC |
 | #2223 | `fix/bridge-not-installed` | Deploy skips the bridge check only on a box with no bridge at all | Merged 2026-12-15 (main `3899ffbd`), deployed 2026-12-15 03:35 UTC |
