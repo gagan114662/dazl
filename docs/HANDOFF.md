@@ -4,10 +4,23 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 07:50 UTC, on branch `fix/own-site-city` (main merged in after #2228 and #2229 landed).
+Last updated: 2026-12-15 10:10 UTC, on branch `fix/search-locale` (from main `4ba20b12`).
 
 ## Current task
 
+Live now: main `4ba20b12` (#2228, #2229, #2230) since 2026-12-15 09:39 UTC (Quest's deploy, 10/10 steps, health ok), with
+`d9a05236` on :3105 as rollback; off-server backup first (S3, 09:33 UTC, restore check passed). Reruns on `d9a05236`
+(test account): "bakeries in Porto, Portugal" (job `7abfcae86b08d15d7f3c3a19`) about 15.5 min, 24 found, 9 passed, 11 review,
+4 dropped, only 3 foreign bakeries reached research (10 before); "Plumbing companies in Kraków, Poland" (job
+`86cf6a18b0d77c0bf8002ba5`) 7 found, 0 passed, all 7 US plumbers, 0 Kraków firms proposed. Quest's check on the gateway
+(2026-12-15 09:39 UTC): the search app ignored any language, and "hydraulik Kraków" returned 1 of 13 results on .pl hosts.
+`fix/search-locale` sends the place's language and country (`pl-PL`, `web/lib/search/search-locale.ts`) with every batch;
+the search app (`ops/free_buyer_sources.py`, `ops/transport_launcher.py`) passes it to SearXNG as `language` and to
+DuckDuckGo as its region, keeps cached answers per locale, and refuses a malformed locale; the planner adds up to six searches
+written in the local language, asked first. Needs Quest to install the two ops files on the gateway host, then the app
+deploy, then Kraków and Porto reruns to prove it. An older gateway ignores the new field, so the order does not matter.
+
+Earlier, superseded by the above:
 Live: main `c8e28877` on :3104 since 2026-12-15 05:46 UTC (Quest's deploy, 53 s, 10/10 steps), `93535412` on :3105 as
 rollback. Off-server backup first (S3, 05:41 UTC). The new `deploy-prod.sh` from #2226 is installed in `/usr/local/lib/dazl-prod`
 and the six scripts match the repo by sha256; run the deploy from there (the copy under `/home/ubuntu/dazl-ops/ops/prod/` is
@@ -118,9 +131,10 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| (new) | `fix/own-site-city` | Before research, a company placed in a major city of another country is cut as `location_mismatch` when the city is written as its place (its own title part, "Tatte Bakery & Cafe \| Boston", or right after its name, "Levain Bakery, New York City") and the place check agrees it is elsewhere; a city named as a style ("NYC-style pizza", "inspired by Paris") places nothing | Open as a PR, not yet labeled |
-| #2229 | `fix/listing-country` | Before research, a company whose evidence is its profile on another country's directory or register (HomeAdvisor, Angi, Checkatrade, the UK company register, a .gov site) is cut as `location_mismatch` unless the listing names the place searched; a state or province typed without its country now counts as that country | Merged 2026-12-15 (main `d9a05236`), not deployed yet |
-| #2228 | `fix/sorting-on-error` | The run report keeps `discover.sorting` when the search stops on an error (CodeRabbit on #2227) | Merged 2026-12-15 (main `7a02637c`), not deployed yet |
+| (new) | `fix/search-locale` | Every search batch carries the place's locale (`pl-PL`); the search app asks SearXNG and DuckDuckGo in it and keeps cached answers per locale; the planner adds up to six local-language searches, asked first | Open as a PR; needs the ops files on the gateway host |
+| #2230 | `fix/own-site-city` | Before research, a company placed in a major city of another country is cut as `location_mismatch` when the city is written as its place (its own title part, "Tatte Bakery & Cafe \| Boston", or right after its name, "Levain Bakery, New York City") and the place check agrees it is elsewhere; a city named as a style ("NYC-style pizza", "inspired by Paris") places nothing | Merged 2026-12-15 (main `4ba20b12`), live since 09:39 UTC |
+| #2229 | `fix/listing-country` | Before research, a company whose evidence is its profile on another country's directory or register (HomeAdvisor, Angi, Checkatrade, the UK company register, a .gov site) is cut as `location_mismatch` unless the listing names the place searched; a state or province typed without its country now counts as that country | Merged 2026-12-15 (main `d9a05236`), live since 08:19 UTC |
+| #2228 | `fix/sorting-on-error` | The run report keeps `discover.sorting` when the search stops on an error (CodeRabbit on #2227) | Merged 2026-12-15 (main `7a02637c`), live since 08:19 UTC |
 | #2227 | `fix/empty-search-reasons` | Each search's run report says how the company-picking step went (`discover.sorting`: proposed, off-batch, cut by reason, unreadable answers) | Merged 2026-12-15 (main `c8e28877`), deployed 05:46 UTC |
 | #2226 | `fix/deploy-disk-preflight` | Deploy stops before anything on low disk; 3 pre-deploy copies; 12 local hourly backups by default | Merged 2026-12-15 (main `61506a84`), deployed 05:46 UTC and installed on the box |
 | #2225 | `fix/candidate-place-check` | Candidate step drops a company whose page places it in another place, before research | Merged 2026-12-15 (main `fc6fe299`), deployed 05:46 UTC |
