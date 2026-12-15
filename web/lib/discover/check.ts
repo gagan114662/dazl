@@ -6,7 +6,7 @@ import { emailsInText } from '../outreach/published-email.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { fetchPageDetailed, htmlToText } from '../scan/fetch-page.ts'
 import { dateMentions } from '../scan/date-in-text.ts'
-import { eventDateBound } from '../scan/event-date-binding.ts'
+import { dayStatedForEvent, eventDateBound } from '../scan/event-date-binding.ts'
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../scan/timing-proof.ts'
 import { atsDate, careersAtsDate } from './ats-dates.ts'
 import { dateRivals, reasonAgeDays, reasonLimitDays, reasonStale } from './reason-dates.ts'
@@ -318,8 +318,16 @@ function judge(lead: DiscoveredLead, body: string, by: 'reader' | 'dazl', page_a
   const posted = hiring ? [...new Set(dateMentions(body).filter(mention =>
     /\bposted(?:\s+on)?[\s:–—-]*$/i.test(body.slice(Math.max(0, mention.index - 32), mention.index)),
   ).map(mention => mention.day))] : []
+  // When extraction omitted a date, accept only a whole quoted sentence
+  // that independently states this company's event and its single day.
+  // Keep the posting-specific rules and never substitute a conflicting date.
+  const quoteText = lead.evidence_quote ?? ''
+  const explicit = !hiring && !lead.signal_date && named && said.length === 1 &&
+    fold(said[0]) === fold(quoteText) && statesSignal(lead.signal, lead.company, said[0])
+    ? dayStatedForEvent(body, said[0], lead.company)?.day : null
   const statedDay = hiring ? (posted.length === 1 ? posted[0] : null)
-    : dayOnPage(lead.signal_date, body) && eventDateBound(lead.signal_date, body, lead.evidence_quote ?? '', lead.company).bound ? lead.signal_date : null
+    : explicit && dayOnPage(explicit, body) ? explicit
+    : dayOnPage(lead.signal_date, body) && eventDateBound(lead.signal_date, body, quoteText, lead.company).bound ? lead.signal_date : null
   // A day printed by the quote on a listing (two or more other dates close by) may belong to a neighbouring item: it stays on the lead
   // as an unconfirmed date. Not for a hiring lead (decided with the coordinator, GetFoolish/dazl-qa#16): a posting's day is tied to its
   // own "Posted" label above or to the board's record, and a posting normally prints a closing date and a start date beside it, so
