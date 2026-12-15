@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 01:15 UTC, on branch `fix/profile-fit-server-state` (from main `0ec5af79`).
+Last updated: 2026-12-15 01:05 UTC, on branch `fix/profile-fit-server-state` (from main `0ec5af79`).
 
 ## Current task
 
@@ -86,7 +86,9 @@ Deploys run from main only, through the installed deploy script on the box; the 
 
 ## Next steps, in order (backend lane)
 
-1. Done 2026-12-15: qualify step on prod (gateway updated by Ziggy). Merge `fix/profile-fit-server-state` on green.
+1. Done 2026-12-15: qualify step on prod (gateway updated by Ziggy). Merge `fix/profile-fit-server-state` on green. Benchmark for
+   this PR, the owner's call (2026-12-15 01:01 UTC): the prod Halifax search stands in for the `bench/` table; before = 4 graded
+   MATCH 88 to 98 and 0 Ready on `45b39755`, after = the same search once deployed.
 2. Deploy main with #2218, #2220, #2221 and the profile-fit state fix, then rerun the Halifax search and confirm Ready > 0.
 3. Contact depth, rest: "Phone: not published" when no number is found, tighter fit filter, drafts to a published info@
    address only for small local businesses. Measure against the Cape Town and Auckland baselines.
