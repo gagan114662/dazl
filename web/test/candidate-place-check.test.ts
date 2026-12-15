@@ -18,14 +18,22 @@ const krakow = { title: 'Hydraulik Kraków - Instal-Bud', url: 'https://instal-b
 // A page that names no place at all is not ruled out here: the later checks decide it.
 const noPlace = { title: 'Wodmar Instalacje', url: 'https://wodmar.fixture.test/', snippet: 'Wodmar Instalacje: hydraulik, naprawy i instalacje wodne.' }
 
-async function run(location: string) {
+// Same country, another city or province: a region search and a metro's suburbs are never cut at this step (review, PR #2225).
+const toronto = { title: 'Acme Plumbing Toronto', url: 'https://acme.fixture.test/', snippet: 'Acme Plumbing, Toronto, Ontario, Canada. Emergency plumbing and repairs.' }
+const dartmouth = { title: 'Harbour Plumbing', url: 'https://harbour.fixture.test/', snippet: 'Harbour Plumbing, 12 Portland St, Dartmouth, NS B2Y 1H1. Plumbing repairs.' }
+const sameCountry = [
+  { company: 'Acme Plumbing', evidence_url: toronto.url, signal: 'Plumber in Toronto', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
+  { company: 'Harbour Plumbing', evidence_url: dartmouth.url, signal: 'Plumber in Dartmouth', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
+]
+
+async function run(location: string, extra: { pages: typeof usList[]; candidates: object[] } = { pages: [], candidates: [] }) {
   const realFetch = globalThis.fetch
   let calls = 0
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input))
     if (u.pathname === '/health') return Response.json(gatewayContract)
     const body = JSON.parse(String(init?.body))
-    if (u.hostname === 'search.fixture.test') return Response.json(Object.fromEntries(body.queries.map((q: string) => [q, [usList, krakow, noPlace]])))
+    if (u.hostname === 'search.fixture.test') return Response.json(Object.fromEntries(body.queries.map((q: string) => [q, [usList, krakow, noPlace, ...extra.pages]])))
     calls++
     return Response.json({ response: JSON.stringify(calls === 1
       ? { seller_category: 'web design', buyer_types: ['plumbing companies'], buyer_contacts: ['Owner'], location, search_queries: ['plumbing companies ' + location] }
@@ -34,6 +42,7 @@ async function run(location: string) {
         { company: 'A-1 Haney Plumbing, Inc.', evidence_url: usList.url, signal: 'Plumbing contractor', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
         { company: 'Instal-Bud', evidence_url: krakow.url, signal: 'Plumber in Kraków', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
         { company: 'Wodmar Instalacje', evidence_url: noPlace.url, signal: 'Plumber offering repairs', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
+        ...extra.candidates,
       ] }) })
   }
   try {
@@ -51,4 +60,13 @@ test('a wide area is left to the wide-area rule, so the same US page is kept for
   const result = await run('United States, United Kingdom, Canada and Europe')
   const names = result.leads.map(l => l.company)
   assert.ok(names.includes('A Better Plumber, LLC'), names.join(', '))
+})
+
+test('another city or province in the same country is kept: a region search and a metro suburb', async () => {
+  for (const location of ['Ontario, Canada', 'Halifax, Nova Scotia, Canada']) {
+    const result = await run(location, { pages: [toronto, dartmouth], candidates: sameCountry })
+    const names = result.leads.map(l => l.company)
+    assert.ok(!names.includes('A Better Plumber, LLC'), `${location}: ${names.join(', ')}`)
+    for (const kept of ['Acme Plumbing', 'Harbour Plumbing']) assert.ok(names.includes(kept), `${location}: ${kept} missing from ${names.join(', ')}`)
+  }
 })

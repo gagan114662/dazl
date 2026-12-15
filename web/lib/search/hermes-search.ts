@@ -23,7 +23,7 @@ import {readThroughPublicReader} from './public-reader.ts'
 import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
 import type {SearchMarket} from '../scan/search-market.ts'
-import {countriesIn} from '../scan/countries.ts'
+import {countriesIn,regionsIn,countryOfRegion} from '../scan/countries.ts'
 import {placeIn} from '../sources/jobboards.ts'
 import {regionName,storedPlace} from '../scan/stored-placeholders.ts'
 import {describesPeople,rolesIn,peopleQueries,peopleFrom,employerFitPrompt,fittingPeople,personLead,type ProfileLine} from './people-first.ts'
@@ -615,7 +615,17 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const candidates=parsed.slice(0,limits.perGroup).filter(c=>c&&typeof c==='object'&&batchUrls.has((c as Candidate).evidence_url))
     parsedCount+=candidates.length
     const leads: CheckedLead[] = [],rejected:Record<string,number>={}
-    const placeElsewhere=(name:string,evidence:{url:string;title:string;snippet:string})=>!!plan.location&&!areaOf(plan.location).wide&&placeAgreement(`${evidence.title}\n${evidence.snippet}`,[plan.location],name)==='mismatch'
+    // Country level only: the search result's own title and snippet put the company in another COUNTRY (a US "City, ST" listing in a
+    // Kraków search) and the place check agrees it is elsewhere. Another city or province in the same country is left to research,
+    // because a region search ("Ontario, Canada") and a metro's suburbs (Dartmouth for Halifax) must not be cut here.
+    const planCountries=plan.location&&!areaOf(plan.location).wide?countriesIn(plan.location):[]
+    const countriesOf=(text:string)=>new Set([...countriesIn(text),...regionsIn(text).map(countryOfRegion)])
+    const placeElsewhere=(name:string,evidence:{url:string;title:string;snippet:string})=>{
+      if(!planCountries.length) return false
+      const text=`${evidence.title}\n${evidence.snippet}`
+      const theirs=countriesOf(text)
+      return theirs.size>0&&!planCountries.some(c=>theirs.has(c))&&placeAgreement(text,[plan.location],name)==='mismatch'
+    }
     for (const raw of candidates) {
       if(leads.length>=100)break
       if (!raw || typeof raw !== 'object') continue
