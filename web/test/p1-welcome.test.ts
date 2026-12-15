@@ -16,6 +16,31 @@ test('the site read becomes something to confirm only when it wrote what the bus
   assert.equal(welcomeRead(null), null)
 })
 
+test('first search keeps the end of a valid exclusion in the saved buyer and the provider brief', async () => {
+  const { firstSearchBrief, savedWelcomeBuyer } = await import('../lib/welcome.ts')
+  const rule = 'Companies already working with one of our sales training partners or receiving individual coaching through a referral from founders in Toronto'
+  assert.ok(rule.length > 120 && rule.length <= 160)
+  const read = welcomeRead({ ...body, icp: { ...body.icp, exclude: [rule] } })!
+  const query = welcomeQuery(read)!
+  const buyer = welcomeBuyer(read, query)
+  assert.deepEqual(read.exclude, [rule])
+  assert.ok('exclude' in buyer)
+  assert.deepEqual(buyer.exclude, [rule])
+  assert.ok(!savedWelcomeBuyer({ ...buyer, exclude: [rule.slice(0, 120)] }, buyer))
+  assert.ok(firstSearchBrief(read, query)?.endsWith('. Skip: ' + rule))
+})
+
+test('the 600 character limit uses complete rules, even when clipping them would make a search fit', async () => {
+  const { firstSearchBrief } = await import('../lib/welcome.ts')
+  const draft = { ...body.icp, signals: [], where: [], who: ['Sales teams'], exclude: ['a', 'b', 'c', 'd'].map(s => s.repeat(144)) }
+  const read = welcomeRead({ ...body, icp: draft })!
+  const query = welcomeQuery(read)!
+  assert.equal((query + '. Skip: ' + draft.exclude.join('; ')).length, 601)
+  assert.equal(firstSearchBrief(read, query), null)
+  draft.exclude[3] = draft.exclude[3].slice(1)
+  assert.equal(firstSearchBrief(welcomeRead({ ...body, icp: draft })!, query)?.length, 600)
+})
+
 test('a website or a description, never both, and no credentials, private schemes or clipped offers', () => {
   for (const url of ['example.com', 'https://example.com/product']) assert.deepEqual(sellerInput(url), { url })
   const description = 'I run a translation studio.'

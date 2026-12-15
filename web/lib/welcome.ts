@@ -5,7 +5,8 @@ import { SIGNAL_LABEL, SKIP_LABEL } from './scan/brief-parts.ts'
 
 export interface WelcomeRead { sells: string; summary: string; who: string[]; industries: string[]; sizes: string[]; where: string[]; signals: string[]; exclude: string[]; source: string }
 const text = (v: unknown, max = 200): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '')
-const list = (v: unknown, max = 8): string[] => [...new Set((Array.isArray(v) ? v : []).map(x => text(x, 120)).filter(Boolean))].slice(0, max)
+// Match normalizeIcp's 160-character items. Shortening a rule here also shortens the profile used to verify the save.
+const list = (v: unknown, max = 8): string[] => [...new Set((Array.isArray(v) ? v : []).map(x => text(x, 160)).filter(Boolean))].slice(0, max)
 
 /** The site read's answer (POST /api/scan/icp-from-url), or null when it wrote no profile to confirm. */
 export function welcomeRead(body: unknown): WelcomeRead | null {
