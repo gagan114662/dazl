@@ -6,6 +6,10 @@ describes; when two open PRs both touch it, the second to merge takes main's cop
 
 Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8e8a73e7`).
 
+## Signal wording · #2257
+
+Business profile editing now includes an explicit, local preview for saved signal wording. Editing resets the preview. No translations, saves, scans or provider requests are triggered by the check. The compiler still does not understand every language. Compare local interpretation against real results separately under #2249. Reconcile this note with #2260 before merge.
+
 ## Homepage · first screen (Ziggy, branch `ziggy/landing-first-screen`)
 
 - Review corrections: search and social previews must match the hero, without guaranteeing buying intent or a date for every lead. The story button must be accessible by its displayed name in both directions. The stale metadata and return action each failed the new check on the earlier build.
