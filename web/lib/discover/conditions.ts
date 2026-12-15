@@ -8,6 +8,7 @@
 //   size:  a number or range of staff, employees, people, workers or team members ("fewer than 20 employees", "200+ employees");
 //   kind:  how the organisation is owned or run ("independent", "family-owned", "privately held", "VC-backed", "nonprofit").
 // A phrase inside an exclusion ("excluding firms in Columbus", "not family-owned") is not a condition the lead must meet.
+import { positiveBrief } from '../scan/brief-parts.ts'
 import type { DiscoverProfile } from './agent.ts'
 
 export const MAX_CONDITIONS = 4
@@ -27,7 +28,8 @@ const KIND = /\b(?:independent(?:ly[- ]owned)?|non-?profit|not-for-profit|bootst
 const EXCLUDED = /\b(?:exclud\w*|except|other\s+than|skip\w*|avoid\w*|without|not|no|never)\b[^.;]*$/i
 
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
-export function requestConditions(query: string, profile?: Pick<DiscoverProfile, 'where' | 'sizes'> | null, profileCarried = false): string[] {
+export function requestConditions(brief: string, profile?: Pick<DiscoverProfile, 'where' | 'sizes'> | null, profileCarried = false): string[] {
+  const query = positiveBrief(brief)
   const found: { at: number; end: number; text: string; kind: 'place' | 'size' | 'kind' }[] = []
   const stated = (at: number) => !EXCLUDED.test(query.slice(0, at))
   for (const m of query.matchAll(PLACE)) {

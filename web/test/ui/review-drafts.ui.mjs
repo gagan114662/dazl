@@ -5,7 +5,7 @@
 // FROM A STUB in the browser: no scan, no draft is really created, nothing is sent. Off-host requests are aborted.
 // It proves:
 //   1. no bar before anything from this scan is drafted (another scan's draft does not count);
-//   2. each Approve sends the existing POST /api/outreach { lead_id } and the bar counts this scan's drafts, read back
+//   2. each Write a message submits POST /api/outreach { lead_id } and the bar counts this scan's drafts, read back
 //      from GET /api/campaigns/<scan> ("1 draft ... waiting for your review", then "2 drafts"); a draft is never called approved;
 //   3. after a reload the bar still counts them; with one of them approved in Outreach (not sent), the bar shows the
 //      two states apart and does not ask for a second approval; approved-only says "approved and not sent yet";
@@ -43,7 +43,8 @@ const ICP = { summary: 'Growing dental practices', who: ['Practice owner'], indu
 const lead = (id, company, over = {}) => ({ id, name: '', company, contact: null, signal: `${company} opened a second office`, source_url: `https://www.news.example/${id.slice(0, 4)}`, score: 70, evidence_excerpt: over.contact ? `${company} opened a second office. Contact ${over.contact}.` : `${company} opened a second office`, event_date: '2026-10-01', date_status: 'unverified', confidence: 80, review_reason: null, company_domain: null, human_confirmed_at: null, human_confirmed_from: null, fit: 4, intent: 3, action: 3, why: `${company} is a two-location practice that matches your dental owner profile. More detail follows.`, signals: null, icp_match: null, enrichments: [], events: [], ...over })
 const A = 'a'.repeat(24), G = '7'.repeat(24), OTHER = '9'.repeat(24)
 const LEADS = [lead(A, 'Bright Dental', { contact: 'hello@brightdental.example' }), lead(G, 'Grove Dental', { contact: 'hello@grovedental.example' }), lead('c'.repeat(24), 'Lakeside Smiles')]
-const msg = (lead_id, to_email, status = 'draft') => ({ id: lead_id.slice(0, 6) + 'm', lead_id, to_email, subject: `Hello ${to_email}`, body: 'Hi there', status, error: null, created_at: 1, sent_at: null, test: 0, evidence_state: 'machine', currentness_held: false, provenance: null, send_footer: null })
+const draftId = leadId => `d${leadId.slice(1)}`
+const msg = (lead_id, to_email, status = 'draft') => ({ id: draftId(lead_id), lead_id, to_email, subject: `Hello ${to_email}`, body: 'Hi there', status, error: null, created_at: 1, sent_at: null, test: 0, evidence_state: 'machine', currentness_held: false, provenance: null, send_footer: null })
 // Another scan's draft is already in Outreach: it must not count for this scan, and the filter must hide it.
 const MSGS = [msg(OTHER, 'hello@elsewhere.example')]
 let leadsFail = false, readingOff = false
@@ -67,26 +68,38 @@ await ctx.route('**/*', async route => {
   if (u.pathname === `/api/campaigns/${JOB}`) return json({ job: { id: JOB }, leads: [], messages: MSGS.filter(x => LEADS.some(l => l.id === x.lead_id)) })
   if (u.pathname === '/api/outreach' && m === 'POST') {
     const { lead_id } = JSON.parse(req.postData()); const l = LEADS.find(x => x.id === lead_id)
-    MSGS.unshift(msg(lead_id, l.contact)); return json({ ok: true, message_id: lead_id.slice(0, 6) + 'm' })
+    MSGS.unshift(msg(lead_id, l.contact)); return json({ id: draftId(lead_id) }, 201)
   }
   return json({}, 404)
 })
 const page = await ctx.newPage()
 const shot = async name => { if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`), fullPage: true }) }
-const card = company => page.getByTestId('lead-card').filter({ hasText: company })
+const draft = async company => {
+  const row = page.getByTestId('leads-row').filter({ hasText: company })
+  await row.getByTestId('open-lead').click()
+  const panel = page.getByTestId('lead-panel')
+  assert.match(await panel.innerText(), new RegExp(company))
+  await panel.getByRole('button', { name: 'Write a message', exact: true }).click({ timeout: 7500 })
+  const lead = LEADS.find(l => l.company === company)
+  await page.waitForURL(`${base}/app/outreach?job_id=${JOB}&message_id=${draftId(lead.id)}`, { timeout: 10000 })
+  // The scan filter mounts before the messages have loaded. Wait for this draft's recipient, not just the shell.
+  await page.getByTestId('scan-filter').filter({ hasText: /Showing the [1-9]/ }).waitFor({ timeout: 10000 })
+  await page.locator('main').getByText(lead.contact).first().waitFor({ timeout: 10000 })
+  assert.doesNotMatch(await page.locator('main').innerText(), /elsewhere\.example/)
+  await page.goto(`${base}/app/leads?job_id=${JOB}&passive=1`, { waitUntil: 'networkidle' })
+}
 try {
   await page.goto(`${base}/app/leads?job_id=${JOB}&passive=1`, { waitUntil: 'networkidle' })
-  // Card-content checks: select the Cards view explicitly - the default view is the table (#1038).
-  await page.getByTestId('view-cards').click()
-  await page.getByTestId('lead-card').first().waitFor({ timeout: 15000 })
-  if (process.env.BEFORE_ONLY) { await card('Bright Dental').getByRole('button', { name: 'Approve' }).click(); await page.waitForTimeout(800); await shot('leads'); console.log('before shot'); process.exit(0) }
+  await page.getByTestId('leads-row').first().waitFor({ timeout: 15000 })
+  assert.equal(await page.getByTestId('leads-row').count(), LEADS.length)
+  if (process.env.BEFORE_ONLY) { await draft('Bright Dental'); await page.getByTestId('approved-bar').waitFor(); await shot('leads'); console.log('before shot'); process.exit(0) }
   assert.equal(await page.getByTestId('approved-bar').count(), 0, "another scan's draft does not count")
-  await card('Bright Dental').getByRole('button', { name: 'Approve' }).click()
+  await draft('Bright Dental')
   const bar = page.getByTestId('approved-bar')
   await bar.waitFor()
   const BAR2 = '2 drafts from this scan are waiting for your review in Outreach. Nothing is sent until you approve each one there.'
   assert.equal(await bar.textContent().then(t => t.startsWith('1 draft from this scan is waiting for your review in Outreach. Nothing is sent until you approve it there.')), true)
-  await card('Grove Dental').getByRole('button', { name: 'Approve' }).click()
+  await draft('Grove Dental')
   await page.getByText(BAR2).waitFor()
   assert.doesNotMatch(await bar.textContent(), /\bapproved\b/, 'drafts are never called approved')
   await shot('leads')

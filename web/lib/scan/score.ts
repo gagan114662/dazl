@@ -265,7 +265,7 @@ function structuredIcpCriteria(icp: Icp): string[] {
 
 export function icpTextFor(icp: Icp | null, fallback: string): string {
   if (!icp) return fallback
-  const summary = fallback && icp.summary === fallbackIcp(fallback).summary ? fallback : icp.summary
+  const summary = fallback && icp.summary.trimEnd() === fallbackIcp(fallback).summary.trimEnd() ? fallback : icp.summary
   return [summary, ...structuredIcpCriteria(icp)].filter(Boolean).join('\n')
 }
 

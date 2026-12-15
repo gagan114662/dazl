@@ -1,3 +1,4 @@
+import { positiveBrief } from './brief-parts.ts'
 import { marketLanguage, profileMarket } from '../discover/profile-market.ts'
 import { placeIn } from '../sources/jobboards.ts'
 import { countriesIn, countryOfRegion, regionsIn, resolveSegment } from './countries.ts'
@@ -31,7 +32,8 @@ function countriesForPlace(query: string): string[] {
   return countries.length ? countries : regions
 }
 
-export function resolveSearchMarket(query: string, profile?: Partial<SearchMarket> | null, account?: Partial<SearchMarket> | null): SearchMarket {
+export function resolveSearchMarket(brief: string, profile?: Partial<SearchMarket> | null, account?: Partial<SearchMarket> | null): SearchMarket {
+  const query = positiveBrief(brief)
   // Keep comma-qualified cities together. A conjunction only separates places if both sides resolve.
   const coordinated = query.split(/\s+\b(?:and|or)\b\s+/i).map((part, i) => countriesForPlace(i ? `near ${part}` : part))
   const namedPlaces = coordinated.filter(countries => countries.length > 0)

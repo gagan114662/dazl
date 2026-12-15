@@ -4,6 +4,7 @@ import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
 import { offersPlanInterest, type PlanInterestState } from '@/lib/plan-interest-copy'
 import TrialRefusalNotice from '../trial-refusal-notice'
 import PlanInterestBox from '../plan-interest-box'
+import { takeIntroduction } from '@/lib/landing-intro'
 import { WELCOME_HREF, WELCOME_SKIPPED_KEY } from '@/lib/welcome'
 
 // The search box for a place where the home page site is not in front of this app (staging, previews, a local run:
@@ -27,21 +28,31 @@ export const SELLS_SETTINGS_HREF = '/app/settings#account'
 // shows its results, and its box only says what is missing and links to the setup: a person opening Leads stays on Leads.
 export default function AppSearchStart({ billing, planInterest, onPlanInterest, sendToSetup = false }: { billing: boolean; planInterest: PlanInterestState | null; onPlanInterest: (next: PlanInterestState) => void; sendToSetup?: boolean }) {
   const [offer, setOffer] = useState('')
-  const [profileReady, setProfileReady] = useState(false)
+  const [profile, setProfile] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const profileReady = profile === 'ready'
   useEffect(() => {
+    if (profile !== 'loading') return
     let live = true
-    void fetch('/api/settings/profile', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(profile => {
-      if (live && typeof profile?.sells === 'string') setOffer(profile.sells.trim())
-    }).catch(() => {}).finally(() => { if (live) setProfileReady(true) })
+    void fetch('/api/settings/profile', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(saved => {
+      if (!live) return
+      // Only a successful read of an empty offer means this is a new seller.
+      if (typeof saved?.sells !== 'string') { setProfile('failed'); return }
+      // Never use a visitor's draft to overwrite a returning workspace.
+      if (sendToSetup && saved.sells.trim().length >= 3) {
+        try { takeIntroduction(sessionStorage) } catch { /* storage disabled */ }
+      }
+      setOffer(saved.sells.trim())
+      setProfile('ready')
+    }).catch(() => { if (live) setProfile('failed') })
     return () => { live = false }
-  }, [])
+  }, [profile, sendToSetup])
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const submitting = useRef(false)
   const [error, setError] = useState('')
   const [refused, setRefused] = useState<StartRefusal | null>(null)
   const needsOffer = profileReady && offer.length < 3
-  // An account that has not said what it sells starts with the setup (website, a few confirmations, first search), from Home.
+  // An account that has not said what it sells starts with the setup (website or introduction, suggested first search), from Home.
   useEffect(() => { if (needsOffer && sendToSetup && !skippedWelcome()) open(WELCOME_HREF) }, [needsOffer, sendToSetup])
   async function start(e: React.FormEvent) {
     e.preventDefault()
@@ -62,6 +73,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
         <textarea id="app-search-query" className="field w-full" rows={3} required minLength={3} maxLength={600} value={query} onChange={e => setQuery(e.target.value)} placeholder="Offices in Oakville with 20 or more staff" />
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <button className="btn-primary" disabled={busy || !profileReady || needsOffer}>{busy ? 'Starting...' : 'Start search'}</button>
+          {profile === 'failed' && <p className="text-sm" role="alert">Could not load what you sell. <button type="button" className="underline underline-offset-2" onClick={() => setProfile('loading')}>Try again</button></p>}
           {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={WELCOME_HREF}>Set it up</a></p>}
         </div>
         {error && <p role="alert" className="text-sm mt-2">{error}</p>}
