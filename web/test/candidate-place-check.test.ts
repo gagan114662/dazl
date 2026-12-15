@@ -1,0 +1,54 @@
+import test from 'node:test'
+process.env.DAZL_BUYER_RESEARCH_AGENT='0'
+import assert from 'node:assert/strict'
+import {answerVenuesAside} from './helpers/venues-aside.ts'
+answerVenuesAside()
+
+process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
+process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
+process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
+const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1' }
+const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')
+
+// Prod 2026-12-15, "Plumbing companies in Kraków, Poland": a US plumbing list was read as a page of buyers and dozens of US firms
+// waited for research. The page puts every one of them in another country and never in Kraków, so none goes further.
+const usList = { title: 'Plumbing Contractors Directory', url: 'https://list.fixture.test/plumbers', snippet: 'A & D Total Plumbing, Springfield, IL. A Better Plumber, LLC - Denver, CO. A-1 Haney Plumbing, Inc. (Houston, TX). AAA Sewer Service, Tampa, FL.' }
+const krakow = { title: 'Hydraulik Kraków - Instal-Bud', url: 'https://instal-bud.fixture.test/', snippet: 'Instal-Bud, ul. Długa 5, 31-147 Kraków. Hydraulik Kraków, naprawy i instalacje.' }
+// A page that names no place at all is not ruled out here: the later checks decide it.
+const noPlace = { title: 'Wodmar Instalacje', url: 'https://wodmar.fixture.test/', snippet: 'Wodmar Instalacje: hydraulik, naprawy i instalacje wodne.' }
+
+async function run(location: string) {
+  const realFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input))
+    if (u.pathname === '/health') return Response.json(gatewayContract)
+    const body = JSON.parse(String(init?.body))
+    if (u.hostname === 'search.fixture.test') return Response.json(Object.fromEntries(body.queries.map((q: string) => [q, [usList, krakow, noPlace]])))
+    calls++
+    return Response.json({ response: JSON.stringify(calls === 1
+      ? { seller_category: 'web design', buyer_types: ['plumbing companies'], buyer_contacts: ['Owner'], location, search_queries: ['plumbing companies ' + location] }
+      : { candidates: [
+        { company: 'A Better Plumber, LLC', evidence_url: usList.url, signal: 'Plumbing contractor', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
+        { company: 'A-1 Haney Plumbing, Inc.', evidence_url: usList.url, signal: 'Plumbing contractor', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
+        { company: 'Instal-Bud', evidence_url: krakow.url, signal: 'Plumber in Kraków', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
+        { company: 'Wodmar Instalacje', evidence_url: noPlace.url, signal: 'Plumber offering repairs', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
+      ] }) })
+  }
+  try {
+    return await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'Plumbing companies in ' + location, offer: 'Web design' }, { readPage: async () => null, apiKey: 'fixture' }))
+  } finally { globalThis.fetch = realFetch }
+}
+
+test('a candidate whose page puts it in another country never reaches research', async () => {
+  const result = await run('Kraków, Poland')
+  const names = result.leads.map(l => l.company).sort()
+  assert.deepEqual(names, ['Instal-Bud', 'Wodmar Instalacje'])
+})
+
+test('a wide area is left to the wide-area rule, so the same US page is kept for a search that covers the United States', async () => {
+  const result = await run('United States, United Kingdom, Canada and Europe')
+  const names = result.leads.map(l => l.company)
+  assert.ok(names.includes('A Better Plumber, LLC'), names.join(', '))
+})

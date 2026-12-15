@@ -15,7 +15,8 @@ import {expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
 import {fetchPageDetailed,type Page} from '../scan/fetch-page.ts'
 import {researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
-import {searchPlace,WIDE_AREA_PROMPT} from './wide-area.ts'
+import {searchPlace,areaOf,WIDE_AREA_PROMPT} from './wide-area.ts'
+import {placeAgreement} from '../scan/place-agreement.ts'
 import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesNear} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
@@ -614,6 +615,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const candidates=parsed.slice(0,limits.perGroup).filter(c=>c&&typeof c==='object'&&batchUrls.has((c as Candidate).evidence_url))
     parsedCount+=candidates.length
     const leads: CheckedLead[] = [],rejected:Record<string,number>={}
+    const placeElsewhere=(name:string,evidence:{url:string;title:string;snippet:string})=>!!plan.location&&!areaOf(plan.location).wide&&placeAgreement(`${evidence.title}\n${evidence.snippet}`,[plan.location],name)==='mismatch'
     for (const raw of candidates) {
       if(leads.length>=100)break
       if (!raw || typeof raw !== 'object') continue
@@ -626,6 +628,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       // One real organisation, once: no list pages, datasets or scraps, and no second copy under a longer name.
       const refused=candidateRejection(name,c.signal,evidence,c.entity,plan.location)
       if (refused) { rejected[refused]=(rejected[refused]??0)+1; continue }
+      // The page itself puts this organisation somewhere else (another country, state or same-named town) and never in the place
+      // searched: it goes no further. Research would only rule it out later, a slot and minutes per company (Kraków search,
+      // 2026-12-15: a US plumbing list filled the queue). A page that names no place at all is left to the rest of the checks.
+      if (placeElsewhere(name,evidence)) { rejected.location_mismatch=(rejected.location_mismatch??0)+1; continue }
       if ([...seen].some(known=>sameOrganisation(known,name,plan.location))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
       // A page of a website already established as another lead's own is a unit of that organisation, not a second lead.
       if ([...owners.keys()].some(site=>sameWebsite(site,c.evidence_url))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
