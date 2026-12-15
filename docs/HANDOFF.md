@@ -8,6 +8,7 @@ Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8
 
 ## Search queue · overlapping requests (Ziggy, branch `ziggy/search-recovery`, Refs #2242)
 
+- A matched private London run on the queue fix still timed out eight times. A 33-second batch replay reproduced five requests for a single late page. Multi-query calls now give the first answer more of the existing budget; single-query, cancellation, recovery probes and total normal wait remain unchanged. Recheck the same case with both the web code and the transport pinned, not just the web deployment. No benchmark or release claimed.
 - Five attempts timed out on a completed staging check. No whole batch was lost, but no ready buyer was found. Two separate reproductions show that the queue could send a repeated query after its answer was cached or ask a newly resting source again. This change addresses those races only; it is not proof of improved lead quality.
 - After a wait, reuse the existing public answer for the same query and locale and respect refusals unless an explicit recovery probe was admitted. Test with `python3 -m unittest discover -s ops -p 'test_source_queue.py'` plus `test_free_buyer_sources.py`. Verify the separately running search service and real before/after results; a web deploy alone cannot activate this change.
 
