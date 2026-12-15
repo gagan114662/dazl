@@ -120,10 +120,13 @@ set -- ${ARGS[@]+"${ARGS[@]}"}
 [[ ${PROD_BRIDGE_CHECK-fatal} =~ ^(fatal|warn|off)$ ]] || { echo "PROD_BRIDGE_CHECK must be fatal, warn or off" >&2; exit 1; }
 [[ $BRIDGE_URL =~ ^http://127\.0\.0\.1:[1-9][0-9]{1,4}$ ]] || { echo "PROD_BRIDGE_URL must be http://127.0.0.1:<port>" >&2; exit 1; }
 [[ $BRIDGE_UNIT =~ ^[A-Za-z0-9@._-]+\.service$ ]] || { echo "PROD_BRIDGE_UNIT must be a systemd unit name ending .service" >&2; exit 1; }
-# 0 = this box has no home-page bridge: systemd does not know $BRIDGE_UNIT and nothing listens on the bridge's port. Anything else = ask it.
+# 0 = this box has no home-page bridge: systemd does not know $BRIDGE_UNIT and ss ran and found nothing listening on the bridge's port.
+# Anything else (ss failing included) = ask it.
 bridge_absent() {
+  local listening
   [ "$(systemctl show -p LoadState --value "$BRIDGE_UNIT" 2>/dev/null)" = not-found ] || return 1
-  [ -z "$(ss -l -t -n -H "sport = :${BRIDGE_URL##*:}" 2>/dev/null)" ]
+  listening=$(ss -l -t -n -H "sport = :${BRIDGE_URL##*:}" 2>/dev/null) || return 1   # ss failed: cannot say the port is free, so ask
+  [ -z "$listening" ]
 }
 bridge_check() {
   [ "${PROD_BRIDGE_CHECK-fatal}" = off ] && { log "NOT CHECKED (PROD_BRIDGE_CHECK=off): whether home-page searches reach $1 on :$2"; return 0; }

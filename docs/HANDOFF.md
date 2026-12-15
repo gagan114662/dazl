@@ -4,20 +4,22 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 02:00 UTC, on branch `fix/bridge-not-installed` (from main `59d419c8`).
+Last updated: 2026-12-15 02:45 UTC, on branch `docs/handoff-bridge-retire` (from main `3899ffbd`).
 
 ## Current task
 
-Deploying main `59d419c8` (#2218, #2220, #2221, #2222). Quest ran `deploy-prod.sh` at 01:39 UTC: steps 1-8 and the public
-smoke passed, then the bridge check failed (nothing answers on 127.0.0.1:3110; `dazl-next-compat` is not running and has no
-systemd unit) and the deploy rolled itself back to `45b39755`. The bridge is not in a visitor's path any more: dazl.ai/ is
-this app's own landing page (`web/app/page.tsx`, checked 2026-12-15 on the live site), sign-up lands in /app, and the public
-smoke already checks both through Caddy. Fix on `fix/bridge-not-installed`: `deploy-prod.sh` skips the bridge check, saying
-so, only when systemd has never heard of `dazl-next-compat` AND nothing listens on :3110; an installed bridge (running or
-not) is still asked and still fatal. Test: `test_a_box_with_no_home_page_bridge_is_not_asked_and_an_installed_one_still_is`
-in `ops/prod/test_prod_v2.py` (fails without the fix). Box step for Quest after merge: install the new `deploy-prod.sh` in
-`/usr/local/lib/dazl-prod` (root-owned), check `check-installed.sh`, `deploy-prod.sh --status` should say
-`none on this box`, then redeploy `59d419c8` with the default (enforced) bridge check.
+Deploying main `3899ffbd` (#2218, #2220, #2221, #2222, #2223). Quest stopped it at the `--status` gate (02:39 UTC): nothing
+deployed, `45b39755` still live on :3104. Backup taken first (02:34 UTC, in S3). The box still has a `dazl-next-compat.service`
+unit file (static, inactive) and `/opt/dazl-next-compat`, so #2223's skip (unit unknown to systemd AND nothing on :3110) does
+not apply and the normal bridge check would fail again. Decision (backend lane, 02:45 UTC): retire the dead unit on the box,
+don't widen the skip, because an installed bridge that has crashed must still fail the deploy. The skip also fails closed
+when `ss` fails (this branch; install the new `deploy-prod.sh` before deploying). Box steps (Quest): note where it lives
+(`systemctl show -p FragmentPath,DropInPaths,ActiveState,UnitFileState`: paths and states only, never the unit's contents),
+`list-dependencies --reverse`, `grep 3110` in the Caddyfile, move the unit file and every drop-in to `/root/retired-units/`,
+`systemctl daemon-reload`, check `LoadState` is `not-found` and `--status` says `none on this box`, then deploy main with the
+normal check. Undo: move the unit file and each drop-in back to the noted paths, `daemon-reload`. Masking does not work (a masked unit counts
+as installed). `/opt/dazl-next-compat` stays until the disk cleanup. The `dazl-prod@.service` drift (box: OOMScoreAdjust and
+StartLimit; repo: MemoryMax=1536M) is not synced before this deploy; it gets its own PR after.
 
 The qualify step now runs on prod: Ziggy installed main's `ops/hermes_buyer_gateway.py` on the gateway host (00:33 UTC,
 `/health` through 127.0.0.1:48911 shows `"qualify":"v1"`). Prod search 2026-12-15 00:33 UTC, "Independent dental clinics in
@@ -59,7 +61,8 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| (new) | `fix/bridge-not-installed` | Deploy skips the bridge check only on a box with no bridge at all | Open |
+| (new) | `docs/handoff-bridge-retire` | This file and the README: retiring the bridge unit, the unit drift, the disk task | Open |
+| #2223 | `fix/bridge-not-installed` | Deploy skips the bridge check only on a box with no bridge at all | Merged 2026-12-15 (main `3899ffbd`), not deployed |
 | #2222 | `fix/profile-fit-server-state` | Server state and counts read the qualify grade, so profile fit is Ready in counts as on the card | Merged 2026-12-15 (main `59d419c8`), deploy rolled back on the bridge check |
 | #2221 | `feat/contact-depth-phone-optout` | Business phone, WhatsApp click-to-chat, opt-outs across channels (replaces #2219, same code, clean commit titles); also fixes a midnight-crossing date bug in `web/test/ats-source.test.ts` | Merged 2026-12-15 (main `0ec5af79`), not deployed |
 | #2220 | `fix/qualify-visible` | Qualify on/off and why in the run report | Merged 2026-12-14 (main `9724b60b`), not deployed |
@@ -98,11 +101,17 @@ Deploys run from main only, through the installed deploy script on the box; the 
 
 ## Next steps, in order (backend lane)
 
-1. Done 2026-12-15: qualify step on prod (gateway updated by Ziggy); #2222 merged. Merge `fix/bridge-not-installed` on green,
-   Quest installs the new `deploy-prod.sh` and redeploys `59d419c8`. Benchmark for
+1. Done 2026-12-15: qualify step on prod (gateway updated by Ziggy); #2222 and #2223 merged, main `3899ffbd` green, new
+   `deploy-prod.sh` installed on the box. Quest retires the `dazl-next-compat` unit (Current task) and deploys `3899ffbd`.
+   Benchmark for
    this PR, the owner's call (2026-12-15 01:01 UTC): the prod Halifax search stands in for the `bench/` table; before = 4 graded
    MATCH 88 to 98 and 0 Ready on `45b39755`, after = the same search once deployed.
-2. Deploy main with #2218, #2220, #2221 and the profile-fit state fix, then rerun the Halifax search and confirm Ready > 0.
+2. After the deploy, rerun the Halifax search and confirm Ready > 0.
+   Ops alongside (not ahead of contact depth): (a) prod disk at 89% (3.4G free, 2026-12-15): measure first
+   (`du -xh --max-depth=2 /`, `journalctl --disk-usage`), likely items are up to 10 unencrypted pre-deploy DB copies in
+   `/var/lib/dazl-prod-backups` (S3 has the encrypted backups), the journal, npm or Next caches and `/opt/dazl-next-compat`;
+   delete nothing without Quest's go. (b) Bring `dazl-prod@.service` in line with the box (keep OOMScoreAdjust and
+   StartLimit, decide on MemoryMax for a 1.8 GB box) so `check-installed.sh` passes with no argument.
 3. Contact depth, rest: "Phone: not published" when no number is found, tighter fit filter, drafts to a published info@
    address only for small local businesses. Measure against the Cape Town and Auckland baselines.
 4. Scale: first qualified lead in under 60 seconds, full list in under 5 minutes, 100+ companies, 80%+ with a named decision
