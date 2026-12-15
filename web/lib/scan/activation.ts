@@ -36,6 +36,7 @@ const code = (v: unknown): string | null => (typeof v === 'string' && /^[a-z][a-
 export function siteReadOutcome(out: unknown, o: { keyed: boolean; ineligible?: boolean }): SiteReadOutcome {
   const r = out && typeof out === 'object' && !Array.isArray(out) ? out as Record<string, unknown> : null
   if (!r) return { path: o.keyed ? 'own_key' : 'free', result: 'error', reason: 'unknown' }
+  if (r.error === 'draft_unavailable' && r.trial === 'read_failed') return { path: 'trial', result: 'error', reason: 'read_failed' }
   if ('error' in r) return { path: o.keyed ? 'own_key' : 'free', result: 'error', reason: code(r.error) ?? 'unknown' }
   if (r.free === true) return { path: 'free', result: 'facts', reason: code(r.trial) ?? (o.ineligible ? 'workspace_not_eligible' : o.keyed ? 'unknown' : 'not_configured') }
   if (r.icp && typeof r.icp === 'object') return { path: r.funded === 'trial' ? 'trial' : r.funded === 'own' || o.keyed ? 'own_key' : 'trial', result: 'profile', reason: null }

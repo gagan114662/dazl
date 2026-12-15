@@ -17,7 +17,7 @@ import { POST as profilePost } from '../../app/api/settings/profile/route.ts'
 
 const OP = 'sk-ant...ATOR'
 Object.assign(process.env, { DAZL_TRIAL_ANTHROPIC_KEY: OP, DAZL_TRIAL_SITE_READS_PER_DAY: '50', DAZL_TRIAL_SCAN_RESERVE_USD: '0.30', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '1',
-  DAZL_TRIAL_SITE_READ_ALLOWLIST: 'ok@gmail.com,nokey@gmail.com,poor@gmail.com,page@gmail.com,boom@gmail.com,audit@gmail.com,other@gmail.com', DAZL_TRIAL_GLOBAL_DAILY_USD: '10',
+  DAZL_TRIAL_SITE_READ_ALLOWLIST: 'ok@gmail.com,nokey@gmail.com,poor@gmail.com,page@gmail.com,boom@gmail.com,audit@gmail.com,other@gmail.com,failed-introduction@gmail.com', DAZL_TRIAL_GLOBAL_DAILY_USD: '10',
   TINYFISH_API_KEY: 'tf-fixture', DAZL_TRIAL_TINYFISH_SEARCH_USD: '0.004', DAZL_TRIAL_TINYFISH_FETCH_USD: '0.002' })
 globalThis.fetch = (async (u: unknown) => { throw new Error(`Unexpected network call ${String(u)}`) }) as typeof fetch
 
@@ -126,5 +126,13 @@ test('#409 every website read is recorded with its path, result and reason; the 
   const refusal = await db.get<{decision: string; summary: string}>("SELECT decision, summary FROM audit_events WHERE tenant_id = ? AND action = 'onboarding.description'", [ineligible])
   assert.equal(refusal?.decision, 'denied')
   assert.deepEqual(JSON.parse(refusal!.summary), { path: 'free', result: 'error', reason: 'draft_unavailable' })
+  const charged = await founder(281, 'failed-introduction@gmail.com')
+  next.outcome = 'call_failed'
+  const failed = await introduce()
+  assert.equal(failed.status,503)
+  assert.deepEqual(await failed.json(), { error: 'draft_unavailable', trial: 'read_failed' })
+  const counted = await db.get<{decision: string; summary: string}>("SELECT decision, summary FROM audit_events WHERE tenant_id = ? AND action = 'onboarding.description'", [charged])
+  assert.equal(counted?.decision,'denied')
+  assert.deepEqual(JSON.parse(counted!.summary), {path:'trial', result:'error', reason:'read_failed'})
   console.log('ACTIVATION_ROUTE ok')
 })

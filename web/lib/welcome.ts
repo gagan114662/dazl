@@ -26,7 +26,7 @@ export function sellerInput(raw: string): { url: string } | { description: strin
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value) || /^[^\s/]+\.[^\s/]+(?:\/\S*)?$/.test(value)) {
     try {
       const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`)
-      if (value.length <= 200 && !/\s/.test(value) && !url.username && !url.password && url.hostname.includes('.') && !url.port) return { url: value }
+      if (url.href.replace(/^http:/i, 'https:').length <= 200 && !/\s/.test(value) && !url.username && !url.password && url.hostname.includes('.') && !url.port) return { url: value }
     } catch { /* malformed URL */ }
     return { error: 'Enter a public website address or describe your business in a sentence.' }
   }
@@ -36,20 +36,31 @@ export function sellerInput(raw: string): { url: string } | { description: strin
 
 const join = (items: string[]): string => items.length <= 1 ? (items[0] ?? '') : items.slice(0, -1).join(', ') + ' and ' + items.at(-1)
 
-/** Never require geography or silently cut a location in half to fit extra suggestions. */
-export function welcomeQuery(read: WelcomeRead): string | null {
+/** Preserve the whole location. Prefer buyer groups to optional details. The saved
+ * target is projected from the same choices, never from unshown alternatives. */
+function suggestion(read: WelcomeRead) {
   const buyers = read.who.length ? read.who : read.industries
-  if (!buyers.length) return null
   const place = read.where.length ? ', ' + join(read.where) : ''
   const industry = read.who.length && read.industries.length ? ' in ' + join(read.industries) : ''
   const size = read.sizes.length ? ', ' + join(read.sizes) : ''
-  for (const detail of [industry + size, industry, '']) {
-    for (let count = buyers.length; count > 0; count--) {
-      const query = join(buyers.slice(0, count)) + detail + place
-      if (query.length <= 600) return query
+  for (let count = buyers.length; count > 0; count--) {
+    const groups = buyers.slice(0, count)
+    for (const detail of [industry + size, industry, '']) {
+      const query = join(groups) + detail + place
+      if (query.length > 600) continue
+      const who = read.who.length ? groups : []
+      const industries = !read.who.length ? groups : industry && detail ? read.industries : []
+      const sizes = size && detail === industry + size ? read.sizes : []
+      const complete = groups.length === buyers.length && industries.length === read.industries.length && sizes.length === read.sizes.length
+      const summary = complete ? read.summary : query.slice(0, 300).trimEnd()
+      return { query, buyer: { summary, who, industries, sizes, where: read.where, signals: read.signals, exclude: read.exclude } }
     }
   }
   return null
+}
+
+export function welcomeQuery(read: WelcomeRead): string | null {
+  return suggestion(read)?.query ?? null
 }
 
 // Match the profile writer: formatting pasted into the search field is not a change of audience.
@@ -70,9 +81,8 @@ export function firstSearchBrief(read: WelcomeRead, query: string): string | nul
 /** A rewritten audience must never inherit targeting constraints for the old audience. */
 export function welcomeBuyer(read: WelcomeRead, query: string) {
   const search = welcomeSearch(query)
-  if (search !== welcomeQuery(read)) return { summary: search.slice(0, 300).trimEnd() }
-  const { summary, who, industries, sizes, where, signals, exclude } = read
-  return { summary, who, industries, sizes, where, signals, exclude }
+  const preview = suggestion(read)
+  return preview && search === preview.query ? preview.buyer : { summary: search.slice(0, 300).trimEnd() }
 }
 
 const READ_FAILED: Record<string, string> = {
@@ -84,6 +94,7 @@ const READ_FAILED: Record<string, string> = {
 /** Why the site could not be read, in plain words: the route's own sentence, a known reason, or one general line. */
 export function readFailure(status: number, body: unknown): string {
   const j = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>
+  if (j.trial === 'read_failed') return 'This attempt counted toward your trial, but I couldn’t suggest customers. Another attempt may use another trial read.'
   if (status === 429) return 'That site was read several times in the last hour. Describe what you sell instead, or try again later.'
   const own = typeof j.message === 'string' && /\s/.test(j.message.trim()) ? j.message.trim() : ''
   return own || READ_FAILED[typeof j.error === 'string' ? j.error : ''] || 'dazl could not read that site just now. Try again, or describe what you sell instead.'

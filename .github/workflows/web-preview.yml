@@ -51,12 +51,12 @@ jobs:
           key: playwright-browser-full-v1-1.63.0-${{ runner.os }}-${{ runner.arch }}
       - run: npm install --no-save playwright@1.63.0 esbuild@0.25.0 && npx playwright install --with-deps chromium
       # Signed real Next and persisted SQLite workspace; no API stubs or paid scan.
-      - name: Signed saved-profile offer preflight route, and Leads has no search form (real browser and routes)
+      - name: Signed saved-profile offer preflight and one unsubmitted Leads form (real browser and routes)
         run: |
           node --experimental-strip-types test/ui/signed-offer-preflight-1436.ui.mjs
           node --experimental-strip-types test/ui/signed-offer-preflight-1436.ui.mjs --same-brand
           node --experimental-strip-types test/ui/signed-offer-preflight-1436.ui.mjs --seller-description
-      - name: Signed clipped-offer Home card (real browser and routes)
+      - name: Signed Home and clipped historical offer on its campaign (real browser and routes)
         run: node --experimental-strip-types test/ui/signed-home-clipped-offer-1436.ui.mjs
       - name: Signed workspace auth shell and stream completion
         run: node --experimental-strip-types test/smoke/signed-app-shell.smoke.mjs

@@ -88,7 +88,12 @@ export async function POST(req: NextRequest) {
   try { out = await icpFromWebsite(db, user.tenantId, typed ? { description } : url, { prior, decisions, ...(trial ? { trial } : {}) }) }
   catch (e) { await recordRead({ error: 'exception' }); throw e }
   // A description alone supplies no independent site facts. Record the same refusal the customer sees.
-  await recordRead(typed && 'free' in out ? { error: 'draft_unavailable' } : out)
+  if (typed && 'free' in out) {
+    const refusal = { error: 'draft_unavailable', ...('trial' in out && out.trial ? { trial: out.trial } : {}) }
+    await recordRead(refusal)
+    return NextResponse.json(refusal, { status: 503 })
+  }
+  await recordRead(out)
   if ('error' in out) {
     if (out.error === 'spend_limit') return NextResponse.json({ error: 'spend_limit', message: 'Your workspace AI spend limit for today or this month is reached, so nothing was generated and nothing was charged.' }, { status: 429 })
     if (out.error === 'model_unpriced') return NextResponse.json({ error: 'model_unpriced', message: 'The AI model configured for this workspace has no price bound, so the read was refused before it ran. Nothing was charged.' }, { status: 503 })
@@ -100,8 +105,7 @@ export async function POST(req: NextRequest) {
       : out.error === 'js_only' || out.error === 'not_html' ? 422 : 502
     return NextResponse.json({ error: out.error, ...('trial' in out && out.trial ? { trial: out.trial } : {}) }, { status })
   }
-  if (typed) {
-    if ('free' in out) return NextResponse.json({ error: 'draft_unavailable' }, { status: 503 })
+  if (typed && 'icp' in out) {
     return NextResponse.json({ icp: out.icp, sells: description })
   }
   let draftReceipt: string | null = null

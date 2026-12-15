@@ -8,6 +8,8 @@ Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8
 
 ## First search · seller introduction (Ziggy, branch `ziggy/infer-audience`, Refs #2240)
 
+- Keep the search and accepted profile together: preserve signs and exclusions in query-only discovery, reject an oversized brief before saving, and do not submit omitted buyer groups or sectors. A changed search does not inherit old filters. A counted trial refusal is reported as such, including in the audit history.
+- The signed preview checks follow the current single-field Home, campaign-specific offers and collapsed Settings controls. Preview and the live search comparison remain release gates; neither local checks nor this handoff prove a release.
 - Website or self-description now leads to a suggested search instead of required targeting cards. A text introduction stays the seller’s own offer and supplies no website evidence. The two paths share account, rate, provider and trial checks. No new endpoint or spend allowance.
 - Preview before saving. Changing the suggested search discards the old buyer filters. No search without explicit start and a confirmed profile save. No outreach or changes to contact gates. Public copy and the product spec describe the new flow. Release and customer acceptance are separate.
 

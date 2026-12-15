@@ -47,12 +47,15 @@ export default function WelcomeClient() {
       const draft = r.ok ? welcomeRead(j) : null
       const suggested = draft && welcomeQuery(draft)
       if (!draft || !suggested || suggested.length < 3) {
-        const reason = r.status === 429 ? 'Too many attempts. Please wait before trying again.'
+        const reason = j?.trial === 'read_failed' ? readFailure(r.status, j)
+          : r.status === 429 ? 'Too many attempts. Please wait before trying again.'
           : r.ok ? 'I couldn’t work out who might buy from you. Try one sentence about the service or product you offer.'
           : typed ? 'I couldn’t suggest customers just now. Try again later or use your website.' : readFailure(r.status, j)
         setError(reason); setStep('site'); return
       }
-      setRead(typed ? { ...draft, sells: seller.description, source: '' } : { ...draft, source: normalizeWebsite(draft.source || seller.url) })
+      const source = typed ? '' : normalizeWebsite(draft.source || seller.url)
+      if (source.length > 200) { setError('That website address is too long to save. Try the homepage or describe your business.'); setStep('site'); return }
+      setRead(typed ? { ...draft, sells: seller.description, source } : { ...draft, source })
       setQuery(suggested); setEditing(false); setStep('review')
     } catch { setError('Could not reach dazl. Your introduction is still here.'); setStep('site') }
   }

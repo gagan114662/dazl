@@ -23,6 +23,23 @@ test('a website or a description, never both, and no credentials, private scheme
   for (const bad of [' ', 'ftp://example.com', 'me@example.com', 'https://a:***@example.com', 'a'.repeat(151)]) assert.ok('error' in sellerInput(bad))
 })
 
+test('reserve the protocol in saved URLs and disclose a counted trial failure', () => {
+  assert.ok('error' in sellerInput('example.com/' + 'a'.repeat(185)))
+  assert.ok('url' in sellerInput('example.com/' + 'a'.repeat(180)))
+  assert.match(readFailure(503,{trial:'read_failed'}), /counted.*trial/i)
+})
+
+test('no additional buyer, sector or size gets submitted behind the visible audience', () => {
+  const read = { ...welcomeRead(body)!, who: Array.from({length:3},(_,i)=>'w'.repeat(109)+i), industries: Array.from({length:4},(_,i)=>'i'.repeat(89)+i), where:['UK'] }
+  const visible = welcomeQuery(read)!
+  const buyer = welcomeBuyer(read,visible)
+  assert.ok(read.who.every(group=>visible.includes(group)), 'prioritize buyer groups over optional industry detail')
+  assert.ok('industries' in buyer)
+  assert.ok(buyer.industries.every(industry=>visible.includes(industry)))
+  assert.deepEqual(buyer.where,['UK'])
+  assert.ok(!read.industries.some(industry=>!visible.includes(industry)&&buyer.industries?.includes(industry)))
+})
+
 test('a seller can search for the inferred buyers without an invented or required location', () => {
   const read = welcomeRead(body)!
   assert.equal(welcomeQuery(read), 'Office managers and Event planners, Oakville, Ontario')

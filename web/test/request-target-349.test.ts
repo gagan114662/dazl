@@ -8,6 +8,12 @@ import { dropKnown, accountKeys, keyHash } from '../lib/scan/lookalike-discovery
 
 const profile: Icp = { summary: 'Old buyers', who: ['Old role'], industries: [], sizes: [], where: ['Old city'], signals: [], exclude: ['existing customers'] }
 
+test('a first-search edit with a space at the summary boundary grades the entire request', () => {
+  const query = 'x'.repeat(299) + ' exclude existing customers'
+  const buyer = {summary:query.slice(0,300).trimEnd(),who:[],industries:[],sizes:[],where:[],signals:[],exclude:[]}
+  assert.equal(icpTextFor(buyer, query),query)
+})
+
 test('query-derived long target survives normalization and resubmission without a lossy self-generated profile', () => {
   const query = 'Independent design studios '.repeat(16) + 'Exclude Acme and competitors.'
   const projected = requestTarget(query, profile, false)!
