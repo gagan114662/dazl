@@ -83,3 +83,19 @@ test('on a mixed directory only the company the page places in another country i
   assert.ok(names.includes('Kowalski Hydraulika'), names.join(', '))
   assert.ok(!names.includes('Rocky Pipes LLC'), names.join(', '))
 })
+
+// Review, PR #2225: a list joined by ";", "|" or "•" in one sentence is read entry by entry, and only from the company's own name on.
+test('a list joined by separators in one sentence binds each place to its own entry', async () => {
+  for (const sep of ['; ', ' | ', ' • ']) {
+    const joined = { title: 'Plumbers', url: 'https://joined.fixture.test/list', snippet: `Kowalski Hydraulika: plumbing repairs${sep}Rocky Pipes LLC - Denver, CO.` }
+    const before = { title: 'Plumbers', url: 'https://before.fixture.test/list', snippet: 'Rocky Pipes LLC - Denver, CO, and Nowak Instalacje: repairs.' }
+    const result = await run('Kraków, Poland', { pages: [joined, before], candidates: [
+      { company: 'Kowalski Hydraulika', evidence_url: joined.url, signal: 'Plumbing repairs', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
+      { company: 'Nowak Instalacje', evidence_url: before.url, signal: 'Plumbing repairs', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
+      { company: 'Rocky Pipes LLC', evidence_url: joined.url, signal: 'Plumbing contractor', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' },
+    ] })
+    const names = result.leads.map(l => l.company)
+    for (const kept of ['Kowalski Hydraulika', 'Nowak Instalacje']) assert.ok(names.includes(kept), `${JSON.stringify(sep)}: ${kept} missing from ${names.join(', ')}`)
+    assert.ok(!names.includes('Rocky Pipes LLC'), `${JSON.stringify(sep)}: ${names.join(', ')}`)
+  }
+})

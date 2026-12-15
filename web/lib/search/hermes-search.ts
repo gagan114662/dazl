@@ -625,7 +625,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const aboutCompany=(name:string,text:string)=>{
       const key=name.toLowerCase().trim()
       if(!key) return ''
-      return text.split(/\n+|(?<=[.!?])\s+(?=[\p{Lu}\p{N}])/u).filter(part=>part.toLowerCase().includes(key)).join('\n')
+      // Each entry of a list (a new line, a sentence, or a ";", "|" or "•" separator) is read from the company's name onward,
+      // so a place printed before it, or in another entry, is never read as this company's.
+      return text.split(/\n+|[;|•]|(?<=[.!?])\s+(?=[\p{Lu}\p{N}])/u).map(part=>{const at=part.toLowerCase().indexOf(key);return at<0?'':part.slice(at)}).filter(Boolean).join('\n')
     }
     const placeElsewhere=(name:string,evidence:{url:string;title:string;snippet:string})=>{
       if(!planCountries.length) return false
