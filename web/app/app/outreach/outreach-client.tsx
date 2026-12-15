@@ -11,11 +11,12 @@ import { forScan, isJobId } from '@/lib/outreach/scan-drafts'
 import { dailyCapMessage } from '@/lib/outreach/send-cap-copy'
 import Caveat from '@/app/app/caveat'
 import CopyOut from './copy-out'
-import { copyOutWords, followupHeldWords, type CopyOutView, type ManualFollowupView } from '@/lib/outreach/copy-out-text'
+import { copyOutWords, followupHeldWords, type CopyOutView, type ManualFollowupView, type WhatsAppView } from '@/lib/outreach/copy-out-text'
+import WhatsAppOut from './whatsapp-out'
 
 // copy_out / manual_followup (Refs #2198): an approved email to send yourself while no mailbox is connected, and the one
 // follow-up after an email you sent yourself. words_rev names the words copied.
-interface Msg { words_rev?: number; sent_manually_at?: number | null; copy_out?: CopyOutView; manual_followup?: ManualFollowupView; lead_id: string; send_footer?: string | null; currentness_held?: boolean; provenance?: OutreachProvenance | null; id: string; to_email: string; subject: string; body: string; status: string; error: string | null; sent_at: number | null; test?: number; evidence_state?: 'machine' | 'human' | 'unverified' }
+interface Msg { words_rev?: number; sent_manually_at?: number | null; whatsapp_to?: string | null; whatsapp?: WhatsAppView; copy_out?: CopyOutView; manual_followup?: ManualFollowupView; lead_id: string; send_footer?: string | null; currentness_held?: boolean; provenance?: OutreachProvenance | null; id: string; to_email: string; subject: string; body: string; status: string; error: string | null; sent_at: number | null; test?: number; evidence_state?: 'machine' | 'human' | 'unverified' }
 
 // #1805: said when the day's cap is reached — the shared builder, with the reset time the route
 // returns, in the reader's own timezone.
@@ -131,6 +132,26 @@ export default function OutreachClient() {
     await load()
   }
 
+  // Contact depth: the same approved email sent from WhatsApp's click-to-chat, and "they asked me to stop" on any channel.
+  async function recordWhatsApp(id: string, phone: string, wordsRev: number) {
+    setNote('')
+    try {
+      const r = await fetch(`/api/outreach/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'sent_on_whatsapp', phone, words_rev: wordsRev }) })
+      const j = await r.json().catch(() => ({})) as { error?: string; result?: string }
+      if (!r.ok) setNote(`Nothing was recorded. ${copyOutWords(j.error ?? '')}`)
+      else setNote(j.result === 'already_sent' ? 'This email was already recorded as sent.' : `Recorded as sent by you on WhatsApp to ${phone}. dazl will not email them as well.`)
+    } catch { setNote('Could not reach dazl, so nothing was recorded. Try again.') }
+    await load()
+  }
+  async function askedToStop(id: string) {
+    setNote('')
+    try {
+      const r = await fetch(`/api/outreach/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'asked_to_stop' }) })
+      setNote(r.ok ? 'Recorded. dazl will not email them, and will not offer their number for WhatsApp, again.' : 'Nothing was recorded. Try again.')
+    } catch { setNote('Could not reach dazl, so nothing was recorded. Try again.') }
+    await load()
+  }
+
   async function act(id: string, action: string) {
     setNote('')
     const r = await fetch(`/api/outreach/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }) })
@@ -214,10 +235,13 @@ export default function OutreachClient() {
                     {(m.status === 'draft' || m.status === 'approved') && <button className={btn} title="Send the exact final email, footer and unsubscribe link included, to your own connected mailbox" onClick={() => act(m.id, 'test')}>Send test to me</button>}
                     {(m.status === 'draft' || m.status === 'approved') && <button className={btn} onClick={() => act(m.id, 'skip')}>Skip</button>}
                     {m.status === 'uncertain' && <><button className={btn} onClick={() => act(m.id, 'mark_sent')}>It was sent</button><button className={btn} onClick={() => act(m.id, 'retry')}>It was not sent, allow retry</button></>}
+                    {m.status === 'sent' && !m.test && <button className={btn} title="They asked not to be contacted again: dazl stops email, phone and WhatsApp to them" onClick={() => void askedToStop(m.id)}>They asked me to stop</button>}
                   </div>
+                  {m.status === 'sent' && m.whatsapp_to && <p className="text-xs text-[#555] mt-2">Sent by you on WhatsApp to {m.whatsapp_to}.</p>}
                   {copy && ('email' in copy
                     ? <div className="mt-3"><CopyOut email={copy.email} title="No mailbox is connected" intro="dazl cannot send this email for you until you connect your mailbox. You can still send it yourself from your own email app." onSent={() => recordSent(m.id, 'sent_manually', copy.words_rev)} /></div>
                     : <p className="text-xs border-l-2 border-black pl-3 mt-3" data-testid="copy-out-held">No mailbox is connected, and you cannot send this one yourself right now either. {copyOutWords(copy.held)}</p>)}
+                  {m.status === 'approved' && m.whatsapp && !m.currentness_held && m.evidence_state !== 'unverified' && <WhatsAppOut view={m.whatsapp} onSent={phone => recordWhatsApp(m.id, phone, m.whatsapp!.words_rev)} />}
                   {m.manual_followup && <div className="mt-3 text-sm" data-testid="manual-followup">
                     {m.manual_followup.state === 'sent' && <p className="text-xs text-[#555]">Follow-up sent by you on {day(m.manual_followup.at)}. dazl sends nothing more to them on its own.</p>}
                     {m.manual_followup.state === 'scheduled' && <p className="text-xs text-[#555]">Follow-up: ready to send yourself on {day(m.manual_followup.due_at)}, if they have not replied. dazl will not send it on its own.</p>}

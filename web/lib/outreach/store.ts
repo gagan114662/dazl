@@ -138,6 +138,19 @@ export function migrateOutreach(db: Database.Database): void {
   // reply sync never reads it). followup_sent_manually_at: when they recorded its one follow-up as sent the same way.
   addCol('outreach_messages', 'sent_manually_at', 'INTEGER')
   addCol('outreach_messages', 'followup_sent_manually_at', 'INTEGER')
+  // Contact depth: whatsapp_to is the number (E.164) an approved email went to when the person sent it themselves on
+  // WhatsApp's click-to-chat instead of by email; NULL for every other send. phone_suppressions holds opt-outs by phone,
+  // under the same scope rule as suppressions (lib/outreach/opt-out-scope.ts): 'unsubscribe' blocks every workspace,
+  // 'manual' stays with the workspace that recorded it. Numbers are stored as digits only (E.164 without the +).
+  addCol('outreach_messages', 'whatsapp_to', 'TEXT')
+  db.exec(`CREATE TABLE IF NOT EXISTS phone_suppressions (
+    tenant_id  TEXT NOT NULL,
+    phone      TEXT NOT NULL CHECK (length(phone) BETWEEN 8 AND 15),
+    reason     TEXT NOT NULL CHECK (reason IN ('unsubscribe','manual')),
+    created_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)),
+    PRIMARY KEY (tenant_id, phone)
+  )`)
+  db.exec('CREATE INDEX IF NOT EXISTS phone_suppressions_phone ON phone_suppressions (phone)')
   // Idempotent upgrades for usage tables created before these columns existed.
   // Column presence is checked against the live schema; a genuinely failing
   // ALTER throws here at startup instead of being hidden by a broad catch.

@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-14 23:45 UTC, on branch `fix/qualify-visible` (based on main `a0231269`).
+Last updated: 2026-12-15 00:35 UTC, on branch `feat/contact-depth-phone-optout` (main `9724b60b` merged in).
 
 ## Current task
 
@@ -38,8 +38,9 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| — | `fix/qualify-visible` | Qualify on/off and why in the run report | Open |
-| #2219 | `feat/phone-whatsapp-optout` | Business phone, WhatsApp click-to-chat, opt-outs across channels | Open, labeled; CI fixes pushed |
+| #2221 | `feat/contact-depth-phone-optout` | Business phone, WhatsApp click-to-chat, opt-outs across channels (replaces #2219, same code, clean commit titles) | Open, labeled ready-to-merge; main `9724b60b` merged in. Also fixes a midnight-crossing date bug in `web/test/ats-source.test.ts` (dates fixed once at load) that failed postgres-shard (3) at 00:00 UTC |
+| #2220 | `fix/qualify-visible` | Qualify on/off and why in the run report | Merged 2026-12-14 (main `9724b60b`), not deployed |
+| #2219 | `feat/phone-whatsapp-optout` | Replaced by #2221 (a merge-commit title tripped the closing-keyword check) | Closed 2026-12-14 |
 | #2218 | `fix/qualify-review` | Qualify-step review fixes | Merged 2026-12-14 (main `a0231269`), not deployed |
 | #2217 | `feat/people-first-search` | People-first search, this file | Merged 2026-12-14 (main `45b39755`) |
 | #2214 | `feat/stream-first-lead` | Show the first leads while the search still runs | Merged 2026-12-14 |
@@ -77,7 +78,7 @@ Deploys run from main only, through the installed deploy script on the box; the 
 1. Turn on the qualify step on prod (owner's side, box step): install main's `ops/hermes_buyer_gateway.py` on the gateway host,
    restart it, check `/health` through 127.0.0.1:48911 shows `"qualify":"v1"`; then one search to confirm leads graded 80+ with a contact show
    "Ready - profile fit". Until then no lead is graded, so profile fit never applies.
-2. Merge contact depth (#2219) and this branch's run-report field, then deploy with #2218.
+2. Merge contact depth (#2221), then deploy main with #2218 and #2220.
 3. Contact depth, rest: "Phone: not published" when no number is found, tighter fit filter, drafts to a published info@
    address only for small local businesses. Measure against the Cape Town and Auckland baselines.
 4. Scale: first qualified lead in under 60 seconds, full list in under 5 minutes, 100+ companies, 80%+ with a named decision

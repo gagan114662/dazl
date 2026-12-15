@@ -759,6 +759,19 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
     let v = ''; try { v = decodeURIComponent(m[1]) } catch { continue }
     const digits = v.replace(/\D/g, ''); if (digits.length >= 8 && digits.length <= 15) add({ kind: 'phone', value: v.replace(/[^\d+()\-.\s]/g, '').trim().slice(0, 40), label: 'phone published on the company site', url: pageUrl })
   }
+  // Contact depth: a number printed as text after a phone label ("Tel: 021 555 0100", "Phone (+27) 21 555 0100",
+  // "WhatsApp 082 555 0100"), which many small businesses print without a tel: link. Only a labelled number counts, so
+  // dates, prices, references and registration numbers are left out. A number already read from a tel: link is not added
+  // again in another format.
+  const text = body.replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
+  const PHONE_LABEL = /(?:^|[^\p{L}])(?:t[eé]l[eé]?(?:f|ph)?[\p{L}]*|phone|call(?:\s+us)?|mobile|cell|whats\s?app)\.?\s*(?:\([^)\d]{1,12}\))?\s*(?:(?:on|at)\s+)?[:.\-–]?\s*(\+?\s?\(?\+?\d[\d\s().\-]{6,18}\d)(?![\p{L}\p{N}])/giu
+  const seen = () => [...out.values()].filter(f => f.kind === 'phone').map(f => f.value.replace(/\D/g, '').slice(-9))
+  for (const m of text.matchAll(PHONE_LABEL)) {
+    const v = m[1].replace(/\s+/g, ' ').trim()
+    const digits = v.replace(/\D/g, '')
+    if (digits.length < 8 || digits.length > 15 || seen().includes(digits.slice(-9))) continue
+    add({ kind: 'phone', value: v.slice(0, 40), label: 'phone published on the company site', url: pageUrl })
+  }
   return [...out.values()].slice(0, 6)
 }
 
