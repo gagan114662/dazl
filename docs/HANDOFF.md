@@ -294,7 +294,3 @@ Older list, kept for context:
 - Whether the people-first search should also run for requests that name a role only in the offer, not in who to find
   (today it reads the request text only).
 - How many profile searches per run the free search service tolerates at scale (24 per search today).
-
-## Beta promotion check · #2253
-
-Use ops/acceptance/batches/beta-parity.json only for a green main revision containing #2260 and this check, already verified on staging. Keep the bridge check enforced. Test with node --test ops/acceptance/checks/beta-parity.test.mjs. This verifies the two web commit IDs and public free pricing. It cannot establish gateway, billing, backup, search or customer outcomes. Keep the release tracker open for those checks.

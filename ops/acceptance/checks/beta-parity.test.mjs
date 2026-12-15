@@ -4,7 +4,7 @@ import { verifyParity } from './beta-parity.mjs'
 
 const sha = 'a'.repeat(40)
 const base = 'https://dazl.ai'
-const page = 'Free during beta. No credit card required. Payments are not available. at least 30 days&#x27; notice by email <a href="/app">Get started</a>'
+const page = `<main><a href="/">dazl ✳</a> <a href="/app">Open Dazl ↗</a> Plans and pricing Free during beta. No credit card required. Beta access Free With Google: up to 3 free searches. <a href="/app">Get started →</a> What’s included ✓ Find companies Describe who you want to reach and where. Look for changes like a hiring push or a new office. ✓ See why now Read the source behind each lead and see the date when one is available. ✓ Start a conversation Review contact details when available. Edit the email draft and decide whether to send it. Pricing questions Will I be charged when beta ends? + dazl is free during the beta. We don't charge you anything. We'll give at least 30 days' notice by email before any paid plan starts, and nothing will be charged without you choosing a plan. Why does a search show a dollar amount? + Dazl covers the provider cost shown on free searches. Your search budgets and account limits still apply. If you connect your own AI provider, its usage charges are separate. Can I buy more searches? + Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance. Still have questions? <a href="mailto:support@dazl.ai">support@dazl.ai</a></main>`
 const run = (html = page, mismatch = '', ok = true, status = 200) => verifyParity(base, sha, async url =>
   url.endsWith('/pricing') ? new Response(html, { status }) :
   Response.json({ ok, commit: mismatch && url.startsWith(mismatch) ? 'b'.repeat(40) : sha }))
@@ -16,5 +16,5 @@ test('fails on either stale server, unhealthy status or failed page', async () =
   await assert.rejects(run(page, '', true, 503))
 })
 test('rejects hidden-only terms, changed target, billing links and paid offers', async () => {
-  for (const bad of ['<script>' + page + '</script>', page.replace('30 days', '7 days'), page.replace('/app', '/buy'), page + '<a href="https://checkout.stripe.com/">Pay</a>', page + 'Upgrade to Pro']) await assert.rejects(run(bad))
+  for (const bad of ['<script>' + page + '</script>', page.replace('30 days', '7 days'), page.replace('/app', '/buy'), page.replace('<main>', '<main hidden>'), page.replace('Payments are not available.', '<span style="display:none">Payments are not available.</span>'), page.replace('</main>', '<a href="https://other.example/">Pay</a></main>'), page.replace('</main>', 'Subscribe for $99/month</main>'), page.replace('</main>', 'Buy a paid plan</main>')]) await assert.rejects(run(bad))
 })

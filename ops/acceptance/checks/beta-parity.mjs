@@ -1,6 +1,7 @@
 // Read-only web release acceptance. No sign-in, scan, provider call or billing action.
 import assert from 'node:assert/strict'
-import { pathToFileURL } from 'node:url'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 export async function verifyParity(base, sha, request = fetch) {
   assert.equal(base, 'https://dazl.ai', 'expected the production origin')
@@ -14,13 +15,9 @@ export async function verifyParity(base, sha, request = fetch) {
     const health = await (await get(origin + '/api/health')).json()
     assert.ok(health.ok === true && health.commit === sha, 'unhealthy or unexpected revision at ' + origin)
     const page = await (await get(origin + '/pricing')).text()
-    const html = page.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replace(/<!--[\s\S]*?-->/g, '')
-    const text = html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;|&apos;/gi, "'").replace(/\s+/g, ' ')
-    assert.ok(/Free during beta\. No credit card required\./.test(text), 'missing free beta notice')
-    assert.ok(/at least 30 days' notice by email/.test(text), 'missing notice period')
-    assert.ok(/Payments are not available\./.test(text), 'missing payments disclosure')
-    assert.ok(/<a\b[^>]*\bhref="\/app"[^>]*>\s*Get started\b/i.test(html), 'missing app link')
-    assert.ok(!/checkout\.stripe\.com|buy\.stripe\.com|\/api\/billing\/checkout|Upgrade to Pro|US\$49|Stripe test mode/i.test(html), 'unexpected payment offer')
+    const checker = fileURLToPath(new URL('./beta_pricing.py', import.meta.url))
+    const result = spawnSync('python3', [checker], { input: page, timeout: 5000 })
+    assert.equal(result.status, 0, 'unexpected public pricing at ' + origin)
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
