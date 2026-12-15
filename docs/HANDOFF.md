@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 06:30 UTC, on branch `fix/sorting-on-error` (from main `c8e28877`).
+Last updated: 2026-12-15 07:05 UTC, on branch `fix/listing-country` (on top of #2228, `fix/sorting-on-error`).
 
 ## Current task
 
@@ -30,7 +30,11 @@ Reruns on `c8e28877` (test account, 2026-12-15), with the new `discover.sorting`
 
 Next in this lane, from these runs: the place check before research has to catch a company placed in another CITY or region
 of another country when the snippet names no country (New York, a UK town), and a public request post (a freelancer.pl job
-ad) showed in the Kraków results.
+ad) showed in the Kraków results. Checked by web search (2026-12-15): the US and UK plumbers' evidence was most likely
+listings on one-country directories and registers (HomeAdvisor, Angi, The Blue Book, Checkatrade, the UK company register),
+which `fix/listing-country` now cuts. Still open: a company's own website whose title or snippet names only a foreign city
+(Porto bakeries in New York): `aboutCompany` reads only the part of a title after the company name, and there is no city list
+to place "New York City" in a country. The run report does not record evidence URLs, so this is not proven per company.
 
 Backlog order (Quest, 2026-12-15 03:39 UTC): contact depth #1 (named decision maker and a verified email on every lead, free
 sources only, tighter fit filter: wrong industry, wrong city), then scale, quality eval, list check and spam words, signals,
@@ -115,7 +119,8 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| (new) | `fix/sorting-on-error` | The run report keeps `discover.sorting` when the search stops on an error (CodeRabbit on #2227) | Open |
+| (new) | `fix/listing-country` | Before research, a company whose evidence is its profile on another country's directory or register (HomeAdvisor, Angi, Checkatrade, the UK company register, a .gov site) is cut as `location_mismatch` unless the listing names the place searched; a state or province typed without its country now counts as that country | Open, needs #2228 first |
+| #2228 | `fix/sorting-on-error` | The run report keeps `discover.sorting` when the search stops on an error (CodeRabbit on #2227) | Open |
 | #2227 | `fix/empty-search-reasons` | Each search's run report says how the company-picking step went (`discover.sorting`: proposed, off-batch, cut by reason, unreadable answers) | Merged 2026-12-15 (main `c8e28877`), deployed 05:46 UTC |
 | #2226 | `fix/deploy-disk-preflight` | Deploy stops before anything on low disk; 3 pre-deploy copies; 12 local hourly backups by default | Merged 2026-12-15 (main `61506a84`), deployed 05:46 UTC and installed on the box |
 | #2225 | `fix/candidate-place-check` | Candidate step drops a company whose page places it in another place, before research | Merged 2026-12-15 (main `fc6fe299`), deployed 05:46 UTC |
