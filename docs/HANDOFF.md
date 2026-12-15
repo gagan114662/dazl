@@ -164,9 +164,8 @@ Deploys run from main only, through the installed deploy script on the box; the 
 
 ## Next steps, in order (backend lane)
 
-1. Done 2026-12-15: qualify step on prod (gateway updated by Ziggy); #2222 and #2223 merged, main `3899ffbd` green, new
-   `deploy-prod.sh` installed on the box. Quest retires the `dazl-next-compat` unit (Current task) and deploys `3899ffbd`.
-   Benchmark for
+1. Done 2026-12-15: qualify step on prod (gateway updated by Ziggy); #2222 and #2223 merged, the `dazl-next-compat` unit
+   retired, and main deployed (now `c8e28877`, see Current task). Benchmark for
    this PR, the owner's call (2026-12-15 01:01 UTC): the prod Halifax search stands in for the `bench/` table; before = 4 graded
    MATCH 88 to 98 and 0 Ready on `45b39755`, after = the same search once deployed.
 2. After the deploy, rerun the Halifax search and confirm Ready > 0.
