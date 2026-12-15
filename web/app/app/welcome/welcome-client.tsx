@@ -1,13 +1,15 @@
 'use client'
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { takeIntroduction } from '@/lib/landing-intro'
 import { firstName, firstSearchBrief, readFailure, savedWelcomeBuyer, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
 import { normalizeWebsite } from '@/lib/onboarding'
 import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
+import PlanInterestBox from '../plan-interest-box'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
 import TrialRefusalNotice from '../trial-refusal-notice'
 
-type Step = 'site' | 'reading' | 'review' | 'starting'
+type Step = 'site' | 'reading' | 'review' | 'starting' | 'unconfirmed'
 function go(to: string) { window.location.assign(to) }
 
 export default function WelcomeClient() {
@@ -42,6 +44,9 @@ export default function WelcomeClient() {
   const working = step === 'reading' || step === 'starting'
   const seller = sellerInput(input)
   const typed = 'description' in seller
+  const refusalAction = refused?.notice === 'text' ? refused.action : undefined
+  const showInterest = refusalAction === null
+  const followLink = refusalAction && 'href' in refusalAction ? refusalAction : null
   const changed = read && welcomeSearch(query) !== welcomeQuery(read)
 
   async function infer(e: React.FormEvent) {
@@ -68,6 +73,11 @@ export default function WelcomeClient() {
     } catch { setError('Could not reach dazl. Your introduction is still here.'); setStep('site') }
   }
 
+  function checkLeads() {
+    setError('Your profile is saved. The search may have started. Check Leads before starting another one.')
+    setStep('unconfirmed')
+  }
+
   async function finish() {
     if (step !== 'review' || !read) return
     const search = welcomeSearch(query)
@@ -90,12 +100,15 @@ export default function WelcomeClient() {
       const res = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: sells, query: brief, icp: profile.buyer, reviewed: true }) })
       const j = await res.json().catch(() => null)
       if (res.ok && typeof j?.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { go(`/app/leads?job_id=${j.job_id}`); return }
-      if (!j || res.ok) setError('I couldn’t confirm the search started. Check Leads before trying again.')
+      if (!j || res.ok || (res.status >= 500 && !j.error)) return checkLeads()
       else {
         const reason = startRefusal(res.status, j, billing)
         setRefused(reason); setError(reason.notice === 'text' ? reason.text : '')
       }
-    } catch { setError(saved ? 'Check Leads before trying again. The search may have started.' : 'I couldn’t confirm your profile was saved. No search started.') }
+    } catch {
+      if (saved) return checkLeads()
+      setError('I couldn’t confirm your profile was saved. No search started.')
+    }
     setStep('review')
   }
   function skip() { try { sessionStorage.setItem(WELCOME_SKIPPED_KEY, '1') } catch { /* asked again next visit */ } go('/app/settings#account') }
@@ -117,7 +130,7 @@ export default function WelcomeClient() {
         <p className="text-sm text-[var(--ink-2)] mb-6">For your business: {read.sells}</p>
         {typed && <p className="text-sm text-[var(--ink-2)] mb-3">Starting this search saves your introduction in place of any previous website.</p>}
         {editing ? <><label htmlFor="welcome-query" className="block font-semibold mb-2">First search</label>
-          <textarea id="welcome-query" className="field w-full" rows={4} value={query} maxLength={600} autoFocus onChange={e => { setQuery(e.target.value); setError('') }} /></>
+          <textarea id="welcome-query" className="field w-full" rows={4} value={query} maxLength={600} autoFocus onChange={e => { setQuery(e.target.value); setError(''); setRefused(null) }} /></>
           : <p className="text-xl font-semibold leading-snug" data-testid="welcome-audience">{query}</p>}
         {changed && <p className="text-sm mt-3">Only your edited search will be used. Include any signs or exclusions you want to keep.</p>}
         {!changed && <>
@@ -131,8 +144,11 @@ export default function WelcomeClient() {
         </div>
       </section>}
       {error && <p role="alert" className="text-sm mt-4" data-testid="welcome-error">{error}</p>}
+      {step === 'unconfirmed' && <Link prefetch={false} className="btn-ghost mt-4 inline-flex" href="/app/leads">Check Leads</Link>}
+      {followLink && <Link prefetch={false} className="btn-ghost mt-4 inline-flex" href={followLink.href}>{followLink.label}</Link>}
+      {showInterest && <PlanInterestBox show state={interest} reason={refused?.reason} onChange={setInterest} />}
       {refused?.notice === 'trial' && <div className="mt-4" data-testid="trial-refusal"><p className="text-sm mb-2">Your profile is saved. One more step before the first search:</p><TrialRefusalNotice reason={refused.reason} billing={billing} planInterest={interest} onPlanInterest={setInterest} /></div>}
-      {!working && <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
+      {!working && step !== 'unconfirmed' && !followLink && !showInterest && <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
         {step === 'site' && <button type="button" className="mr-auto min-h-11 text-sm text-[var(--ink-2)] underline underline-offset-4" onClick={skip} data-testid="welcome-skip">Skip for now</button>}
         <button className="btn-primary" type={step === 'site' ? 'submit' : 'button'} form={step === 'site' ? 'welcome-form' : undefined} onClick={step === 'review' ? finish : undefined} data-testid="welcome-next">{step === 'site' ? 'Suggest customers' : 'Find my first leads'}</button>
       </div>}

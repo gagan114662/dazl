@@ -9,7 +9,7 @@ let browser
 try {
   browser = await chromium.launch({ args: ['--no-sandbox'] })
   const failures = []
-  for (const [width, value, isSite] of [[1280, 'I run a bookkeeping firm in Toronto', false], [390, 'studio.example', true], [320, 'I run a translation studio', false]]) {
+  for (const [width, value, isSite] of [[1280, 'I run a bookkeeping firm in Toronto', false], [390, 'studio.example', true], [320, 'I run a translation studio', false], [360, 'I sell translation services', false], [412, 'I sell translation services', false], [768, 'I sell translation services', false]]) {
     const ctx = await newContext(browser, server)
     const page = await ctx.newPage()
     page.setDefaultTimeout(6000)
@@ -30,7 +30,12 @@ try {
         return ok({ icp: profile, sells: isSite ? 'Translation studio' : value, ...(isSite ? { source: 'https://studio.example/' } : {}) })
       }
       if (route === '/api/settings/profile') return ok(badSave ? {} : lostSkip ? { ...data, ok: true, buyer:{...data.buyer,exclude:[]} } : { ...data, ok: true })
-      if (route === '/api/scan') return ok({ job_id: job })
+      if (route === '/api/scan') {
+        if (width === 360) return r.abort()
+        if (width === 412) return r.fulfill({ status: 409, json: { error: 'scan_active' } })
+        if (width === 768) return r.fulfill({ status: 403, json: { error: 'trial_exhausted', reason: 'account_cap' } })
+        return ok({ job_id: job })
+      }
       return r.abort()
     })
     await page.route('**/app/leads?*', r => r.fulfill({ contentType: 'text/html', body: 'Search opened' }))
@@ -72,6 +77,20 @@ try {
         assert.equal(posts.filter(p => p.route==='/api/scan').length,0,'a lost exclusion must block search even with the right summary')
         assert.ok(await page.getByTestId('welcome-error').isVisible())
         lostSkip = false
+      }
+      if ([360, 412, 768].includes(width)) {
+        await next.click()
+        await page.getByTestId('welcome-error').waitFor()
+        if (width === 768) {
+          await page.getByTestId('plan-interest').waitFor()
+          assert.equal(await page.getByTestId('plan-interest').getAttribute('data-state'), 'open')
+        } else {
+          const link = page.getByRole('link', { name: width === 360 ? 'Check Leads' : 'See the running search', exact: true })
+          assert.equal(await link.getAttribute('href'), '/app/leads')
+        }
+        assert.equal(await next.count(), 0, 'no immediate duplicate submission after an ambiguous, active or exhausted search')
+        assert.deepEqual(posts.map(p => p.route), ['/api/scan/icp-from-url', '/api/settings/profile', '/api/scan'])
+        continue
       }
       await next.click(); await page.waitForURL('**/app/leads?job_id='+job)
       const [save,scan] = posts.slice(-2)
