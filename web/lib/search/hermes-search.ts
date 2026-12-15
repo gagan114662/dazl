@@ -17,6 +17,7 @@ import {researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
 import {searchPlace,areaOf,WIDE_AREA_PROMPT} from './wide-area.ts'
 import {placeAgreement} from '../scan/place-agreement.ts'
+import {listingCountry} from './listing-country.ts'
 import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesNear} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
@@ -627,8 +628,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // Country level only: the search result's own title and snippet put the company in another COUNTRY (a US "City, ST" listing in a
     // Kraków search) and the place check agrees it is elsewhere. Another city or province in the same country is left to research,
     // because a region search ("Ontario, Canada") and a metro's suburbs (Dartmouth for Halifax) must not be cut here.
-    const planCountries=plan.location&&!areaOf(plan.location).wide?countriesIn(plan.location):[]
     const countriesOf=(text:string)=>new Set([...countriesIn(text),...regionsIn(text).map(countryOfRegion)])
+    // The country of the place searched, also when only a state or province is typed ("Halifax, Nova Scotia" is Canada).
+    const planCountries=plan.location&&!areaOf(plan.location).wide?[...countriesOf(plan.location)]:[]
     // Only the sentences that name this company count: a directory page that also lists firms in another country says nothing
     // about where an unlocated company on it is (review, PR #2225). A page that never names the company cuts nothing here.
     const aboutCompany=(name:string,text:string)=>{
@@ -640,6 +642,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     }
     const placeElsewhere=(name:string,evidence:{url:string;title:string;snippet:string})=>{
       if(!planCountries.length) return false
+      // The evidence is the company's profile on a directory or register that lists one other country's businesses (a US
+      // contractor site, the UK company register), and its title and snippet do not place it in the place searched.
+      const listed=listingCountry(evidence.url)
+      if(listed&&!planCountries.includes(listed)&&placeAgreement(`${evidence.title}\n${evidence.snippet}`,[plan.location],name)!=='agrees') return true
       const text=aboutCompany(name,`${evidence.title}\n${evidence.snippet}`)
       if(!text) return false
       const theirs=countriesOf(text)

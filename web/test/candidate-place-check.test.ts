@@ -99,3 +99,30 @@ test('a list joined by separators in one sentence binds each place to its own en
     assert.ok(!names.includes('Rocky Pipes LLC'), `${JSON.stringify(sep)}: ${names.join(', ')}`)
   }
 })
+
+// Prod 2026-12-15, Kraków: one-country listings (HomeAdvisor, the UK company register) whose title and snippet name no place
+// at all. The site that carries the listing places the company; a listing that names the place searched is kept.
+const fit = (company: string, evidence_url: string) => ({ company, evidence_url, signal: 'Plumbing contractor', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' })
+const homeAdvisor = { title: 'Roesly Plumbing & Contracting | HomeAdvisor', url: 'https://www.homeadvisor.com/rated.RoeslyPlumbing.147779274.html', snippet: 'Roesly Plumbing & Contracting. Plumbing repairs and drain cleaning. Read verified reviews.' }
+const ukRegister = { title: 'A.M. NORRIS LIMITED overview', url: 'https://find-and-update.company-information.service.gov.uk/company/01238729', snippet: 'A.M. NORRIS LIMITED. Company status Active. Nature of business: plumbing, heat and air-conditioning installation.' }
+const homeStars = { title: 'Bluenose Plumbing reviews | HomeStars', url: 'https://homestars.com/companies/1-bluenose-plumbing', snippet: 'Bluenose Plumbing. Plumbing repairs and renovations. 4.9 stars.' }
+const bbbCanada = { title: 'Harbourside Drains | BBB', url: 'https://www.bbb.org/ca/ns/halifax/profile/plumber/harbourside-drains-1', snippet: 'Harbourside Drains. Plumber. BBB rating A+.' }
+const servesKrakow = { title: 'Polonia Pipes | Thumbtack', url: 'https://www.thumbtack.com/pl/polonia-pipes', snippet: 'Polonia Pipes, plumbing contractor in Kraków, Poland. Repairs and installations.' }
+
+test('a profile on a directory or register of another country never reaches research when it names no place', async () => {
+  const result = await run('Kraków, Poland', { pages: [homeAdvisor, ukRegister, servesKrakow], candidates: [
+    fit('Roesly Plumbing & Contracting', homeAdvisor.url), fit('A.M. NORRIS LIMITED', ukRegister.url), fit('Polonia Pipes', servesKrakow.url),
+  ] })
+  const names = result.leads.map(l => l.company)
+  for (const cut of ['Roesly Plumbing & Contracting', 'A.M. NORRIS LIMITED']) assert.ok(!names.includes(cut), `${cut} kept: ${names.join(', ')}`)
+  assert.ok(names.includes('Polonia Pipes'), `a listing that names Kraków is kept: ${names.join(', ')}`)
+})
+
+test('a province typed without its country still rules out another country\'s listings and keeps its own', async () => {
+  const result = await run('Halifax, Nova Scotia', { pages: [homeAdvisor, homeStars, bbbCanada], candidates: [
+    fit('Roesly Plumbing & Contracting', homeAdvisor.url), fit('Bluenose Plumbing', homeStars.url), fit('Harbourside Drains', bbbCanada.url),
+  ] })
+  const names = result.leads.map(l => l.company)
+  assert.ok(!names.includes('Roesly Plumbing & Contracting'), names.join(', '))
+  for (const kept of ['Bluenose Plumbing', 'Harbourside Drains']) assert.ok(names.includes(kept), `${kept} missing from ${names.join(', ')}`)
+})
