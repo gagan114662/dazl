@@ -58,7 +58,7 @@ DB=${PROD_DB:-/home/ubuntu/dazl-data/dazl-pr16.db}
 RELEASE_ROOT=${PROD_RELEASE_ROOT:-/home/ubuntu}
 RELEASE_ROOT=${RELEASE_ROOT%/}
 BACKUPS=${PROD_BACKUP_DIR:-/var/lib/dazl-prod-backups}
-KEEP_BACKUPS=${PROD_KEEP_BACKUPS-10}
+KEEP_BACKUPS=${PROD_KEEP_BACKUPS-3}
 APP_USER=${PROD_APP_USER:-ubuntu}
 RUN_ENV=${PROD_RUN_ENV:-/home/ubuntu/dazl-pr16-run.env}
 REPO_URL=${PROD_REPO_URL:-https://github.com/gagan114662/dazl.git}
@@ -375,6 +375,28 @@ log "memory before: $(free -m | awk '/^Mem/{print "used "$3" MB, available "$7" 
 [ "$(stat -c %h -- "$DB")" = 1 ] || die "the database $DB has another hard link; nothing done"
 as_app test -w "$DB" || die "$DB is not writable by $APP_USER; nothing done"
 as_app test -w "$(dirname -- "$DB")" || die "$(dirname -- "$DB") is not writable by $APP_USER; nothing done"
+
+# --- 0. disk preflight (Dec 2026): this deploy puts a database backup in $BACKUPS and a second release under $RELEASE_ROOT, and the
+# box keeps PROD_MIN_FREE_BYTES free. When that does not fit, stop HERE: before the backup, the download, any pruning or any switch.
+# (pull-release.sh fetch re-checks the download itself; this check is the one that runs before anything is written.)
+[[ $PROD_MIN_FREE_BYTES =~ ^[0-9]+$ ]] || die "PROD_MIN_FREE_BYTES must be a whole number of bytes; nothing done"
+LIVE_REL=$LIVE_WEB; [ "${LIVE_REL##*/}" = web ] && LIVE_REL=${LIVE_REL%/web}
+db_bytes=$(stat -c %s -- "$DB") || die "cannot size the database $DB; nothing done"
+rel_bytes=$(du -sxb -- "$LIVE_REL" 2>/dev/null | cut -f1) || true
+[[ $rel_bytes =~ ^[0-9]+$ ]] || die "cannot size the live release $LIVE_REL; nothing done"
+bk_fs=$BACKUPS; [ -d "$bk_fs" ] || bk_fs=$(dirname -- "$BACKUPS")
+declare -A disk_need=() disk_path=()
+for spot in "$bk_fs $db_bytes" "$RELEASE_ROOT $rel_bytes"; do
+  p=${spot% *}; n=${spot##* }
+  d=$(stat -c %d -- "$p") || die "cannot read the filesystem of $p; nothing done"
+  disk_need[$d]=$(( ${disk_need[$d]:-0} + n )); disk_path[$d]=$p
+done
+for d in "${!disk_need[@]}"; do
+  avail=$(df -B1 --output=avail -- "${disk_path[$d]}" 2>/dev/null | tail -n 1 | tr -d ' ') || true
+  [[ $avail =~ ^[0-9]+$ ]] || die "cannot read the free space on ${disk_path[$d]}; nothing done"
+  [ $(( avail - disk_need[$d] )) -ge "$PROD_MIN_FREE_BYTES" ] || die "ALERT low_disk: $avail bytes free on ${disk_path[$d]}, this deploy puts about ${disk_need[$d]} bytes there (the database backup and a second release), and the box keeps $PROD_MIN_FREE_BYTES free; nothing done. Free space (local backups, staging releases, apt cache, journal) and retry"
+done
+log "0/10 disk ok: room for the backup ($db_bytes bytes) and a release ($rel_bytes bytes) with $PROD_MIN_FREE_BYTES kept free"
 
 # --- 1. verified backup FIRST
 [ ! -L "$BACKUPS" ] || die "$BACKUPS is a symlink; nothing done"
