@@ -49,3 +49,15 @@ test('06caf3e3: /pricing renders its own plain beta pricing page, with nothing t
   assert.match(page, /Payments are not available\. There is nothing to buy on this page\./)
   assert.doesNotMatch(page, /checkout|stripe/i, 'no payment path on the page')
 })
+
+test('pricing connects the homepage, live allowance, beta terms and workspace usage', () => {
+  const home = read('../app/page.tsx')
+  const pricing = read('../app/pricing/page.tsx')
+  const billing = read('../app/app/billing/page.tsx')
+  assert.ok(home.slice(home.indexOf('id="pricing"'), home.indexOf('<footer')).includes('href="/pricing"'))
+  assert.ok(pricing.includes('<PublicTrialAllowance />'))
+  assert.ok(pricing.includes('{FREE_BETA_TERMS}'))
+  assert.ok(pricing.includes('href="/app"'))
+  assert.doesNotMatch(pricing, /PLAN_PRICE|Upgrade to Pro|US\$|\$49/)
+  assert.ok(billing.includes('<PlanPanel billingAvailable={false} />'))
+})
