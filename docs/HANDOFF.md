@@ -22,8 +22,10 @@ Contact depth (backlog #1), `feat/contact-depth`: research opens a company's own
 turn, but only English paths counted (`/team`, `/contact`, `/about`), so a Polish or Portuguese site's `/zespol`, `/kontakt`,
 `/o-nas`, `/equipa`, `/contactos` or `/quem-somos` was never opened. `web/lib/search/people-pages.ts` now knows those paths in
 Polish, Portuguese, Spanish, French, German (with `/impressum`, which by law names the managing director and an email), Italian,
-Dutch, the Nordic languages, Czech and Turkish, decoding percent-encoded paths (`/%C3%BCber-uns`). The research agent, the older
-verify path (`hermes-verify.ts`) and the schema-contact check (`discover/enrich.ts`) use it. Not measured on prod yet: it needs
+Dutch, the Nordic languages, Czech and Turkish, decoding percent-encoded paths (`/%C3%BCber-uns`). The research agent and the older
+verify path (`hermes-verify.ts`) use it to pick pages; the schema-contact check (`discover/enrich.ts`), which takes a people page
+as proof that the people on it work there, uses the stricter `isPeoplePageExact` (a path segment that is exactly such a name,
+never a slug like `/blog/people-of-the-year`; CodeRabbit on #2232). Not measured on prod yet: it needs
 the deploy and the gateway install above, then the Kraków and Porto reruns should show more named people.
 
 Earlier, superseded by the above:

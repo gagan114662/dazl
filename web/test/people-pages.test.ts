@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { peoplePageKind, peoplePageKindOf, isPeoplePage } from '../lib/search/people-pages.ts'
+import { peoplePageKind, peoplePageKindOf, isPeoplePage, isPeoplePageExact } from '../lib/search/people-pages.ts'
 
 // Research opens a company's own team (0), contact (1) and about (2) pages before its first turn. Until 2026-12-15 only English
 // paths counted, so a Kraków plumber's /zespol or /kontakt and a Porto bakery's /quem-somos were never opened.
@@ -29,4 +29,23 @@ test('full addresses are read by their path only, never their host', () => {
   assert.equal(peoplePageKindOf('https://hydraulik-krakow.pl/kontakt'), 1)
   assert.ok(isPeoplePage('https://padaria.pt/quem-somos'))
   assert.ok(!isPeoplePage('https://padaria.pt/produtos'))
+})
+
+test('upper-case paths and Turkish dotless i fold the same as lower case (CodeRabbit on #2232)', () => {
+  assert.equal(peoplePageKind('/ZESP%C3%93%C5%81'), 0)
+  assert.equal(peoplePageKind('/ZESPÓŁ'), 0)
+  assert.equal(peoplePageKind('/Kontakt'), 1)
+  assert.equal(peoplePageKind('/hakk%C4%B1m%C4%B1zda'), 2)
+  assert.equal(peoplePageKind('/hakkımızda'), 2)
+})
+
+// Where the page being a people page is taken as proof that the people it names work for the company (discover/enrich.ts),
+// a slug that only contains such a word is not enough: an article "people of the year" names guests, not staff.
+test('the strict check needs a segment that is exactly a people page name, in any of the languages', () => {
+  for (const u of ['https://acme.example/team', 'https://acme.example/about-us', 'https://firma.pl/zespol', 'https://firma.pl/pl/kontakt/',
+    'https://padaria.pt/quem-somos', 'https://firma.de/impressum', 'https://firma.de/%C3%BCber-uns', 'https://acme.example/people/'])
+    assert.ok(isPeoplePageExact(u), u)
+  for (const u of ['https://acme.example/blog/people-of-the-year', 'https://acme.example/blog/meet-our-team-for-xmas', 'https://acme.example/',
+    'https://firma.pl/aktualnosci/zespol-roku-2026', 'https://acme.example/teamwork'])
+    assert.ok(!isPeoplePageExact(u), u)
 })

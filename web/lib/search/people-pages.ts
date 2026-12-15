@@ -8,7 +8,7 @@
 // Returns 0 for a team or staff page, 1 for a contact page, 2 for an about page (the order research opens them in),
 // and -1 for anything else. Only the path is read, never the host.
 
-const fold = (t: string) => t.normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/ß/g, 'ss').replace(/ł/g, 'l').replace(/ø/g, 'o').replace(/æ/g, 'ae').toLowerCase()
+const fold = (t: string) => t.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss').replace(/ł/g, 'l').replace(/ı/g, 'i').replace(/ø/g, 'o').replace(/æ/g, 'ae')
 
 // A path segment's word that, on its own, makes the page a team or staff page.
 const TEAM = new Set([
@@ -67,3 +67,23 @@ export function peoplePageKindOf(url: string): number {
 }
 /** Whether a page's address is one of its website's team, contact or about pages. */
 export const isPeoplePage = (url: string): boolean => peoplePageKindOf(url) >= 0
+
+// Stricter: a path segment that is exactly the name of a team, staff, contact or about page (/team, /our-team, /zespol,
+// /kontakt, /o-nas, /quem-somos, /impressum), never a page whose slug merely contains such a word (/blog/people-of-the-year).
+// Used where the page being one of these is taken as evidence that the people it names work for the site's company
+// (discover/enrich.ts); peoplePageKind above only decides which pages research opens.
+const EXACT = new Set([
+  'team', 'our-team', 'meet-the-team', 'staff', 'people', 'leadership', 'contact', 'contact-us', 'about', 'about-us',
+  'zespol', 'nasz-zespol', 'kadra', 'kontakt', 'kontakty', 'o-nas', 'o-firmie',
+  'equipa', 'a-nossa-equipa', 'nossa-equipa', 'equipe', 'nossa-equipe', 'contacto', 'contactos', 'contato', 'contatos', 'quem-somos', 'sobre-nos',
+  'equipo', 'nuestro-equipo', 'quienes-somos', 'nosotros',
+  'notre-equipe', 'nous-contacter', 'contactez-nous', 'a-propos', 'qui-sommes-nous',
+  'mitarbeiter', 'unser-team', 'das-team', 'ueber-uns', 'uber-uns', 'impressum',
+  'squadra', 'contatti', 'chi-siamo', 'medewerkers', 'ons-team', 'over-ons', 'om-oss', 'om-os',
+])
+/** Whether some segment of the page's path is exactly a team, staff, contact or about page name, in any language above. */
+export function isPeoplePageExact(url: string): boolean {
+  let path = url
+  try { path = new URL(url).pathname } catch { /* a bare path */ }
+  return segments(path).some(s => EXACT.has(s))
+}
