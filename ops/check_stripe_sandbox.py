@@ -36,6 +36,11 @@ def check(env, get=stripe_get):
     if not re.fullmatch(r"whsec_[a-zA-Z0-9]+", env.get("STRIPE_WEBHOOK_SECRET", "")):
         raise ValueError("Missing or invalid webhook secret format.")
 
+    # Optional separate read-only key. Never change the app's runtime permissions.
+    if "STRIPE_VERIFY_KEY" in env:
+        key = env["STRIPE_VERIFY_KEY"]
+        if not re.fullmatch(r"rk_test_[a-zA-Z0-9]+", key):
+            raise ValueError("Verification requires a restricted test key.")
     price = get(f"prices/{price_id}?expand%5B%5D=product", key)
     product = price.get("product")
     cycle = price.get("recurring") or {}

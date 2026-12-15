@@ -134,6 +134,15 @@ async function scenario(engine: string) {
   await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES ('mc1', ?, 'lc1', 'c-owner@example.test', 'hi', 'bodybodybodybodybodybody', 'draft', 'warmup_manual', 1800000100)", [GROWTH])
   await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES ('mc2', ?, 'lc2', 'bystander@example.test', 'hi', 'bodybodybodybodybodybody', 'draft', 'warmup_manual', 1800000100)", [GROWTH])
   await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES ('mc3', ?, 'lc3', 'c-owner@example.test', 'hi', 'bodybodybodybodybodybody', 'draft', 'warmup_manual', 1800000100)", [B.TENANT])
+  // Stripe still records a stale event ID. Its replay must not convert a non-payer.
+  const ended = { ...C, SUBSCRIPTION: 'sub_ended_' + id() }
+  await db.run('INSERT INTO stripe_ended_subscriptions (subscription_id, tenant_id, ended_at) VALUES (?, ?, ?)', [ended.SUBSCRIPTION, C.TENANT, 1793000150])
+  const staleEvent = fixture('checkout.session.completed', ended, 'evt_stale_' + id())
+  assert.deepEqual(await deliver(staleEvent), { status: 200, result: 'stale' })
+  assert.deepEqual(await deliver(staleEvent), { status: 200, result: 'duplicate' })
+  assert.equal(await db.get("SELECT 1 AS x FROM lifecycle_events WHERE kind = 'payment' AND email = 'c-owner@example.test'"), undefined)
+  assert.equal((await db.get<{ status: string }>("SELECT status FROM outreach_messages WHERE id = 'mc1'"))!.status, 'draft')
+
   const cEvent = fixture('checkout.session.completed', C, 'evt_c_co_' + id())
     .replace('"customer":', '"customer_details": { "email": "bystander@example.test" }, "customer":') // buyer-typed email names a bystander
   assert.deepEqual(await deliver(cEvent), { status: 200, result: 'applied' })

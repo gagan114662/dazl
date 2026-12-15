@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { writePlan } from '../plans.ts'
 import type { Db, Tx, TxBody } from '../db/client.ts'
@@ -256,9 +256,24 @@ function* paymentFailed(t: Tx, tenantId: string, subscription: string | undefine
 
 // The audit trail (lib/audit.ts) for a plan change Stripe made: written in the transaction that applies it, so the
 // change and its event commit together. The actor is the Stripe service; the Stripe event id is the correlation id.
+function auditReference(id: string) {
+  return /^evt_[A-Za-z0-9]{1,64}$/.test(id) ? id : 'digest_' + createHash('sha256').update(id).digest('hex')
+}
+
+// Deduplication tracks receipt, including stale events. Only the plan audit row
+// committed in the same transaction proves that this checkout granted Pro.
+export async function checkoutGrantedPro(db: Db, tenantId: string, event: StripeEvent): Promise<boolean> {
+  const row = await db.get<{ summary: string }>(
+    "SELECT summary FROM audit_events WHERE tenant_id = ? AND actor_kind = 'service' AND actor_id = 'stripe' AND action = 'billing.plan_changed' AND correlation_id = ? LIMIT 1",
+    [tenantId, auditReference(event.id)])
+  if (!row) return false
+  const summary = typeof row.summary === 'string' ? JSON.parse(row.summary) : row.summary
+  return summary?.plan === 'pro' && summary.event_type === event.type
+}
+
 function* planEvent(t: Tx, tenantId: string, event: { id: string; type: string }, action: string, summary: Record<string, unknown>): TxBody<void> {
   const id = /^evt_[A-Za-z0-9]{1,64}$/.test(event.id) ? event.id : null
-  yield* recordTx(t, { tenantId, actorId: 'stripe', actorKind: 'service', action, resourceType: 'plan', resourceId: id, correlationId: id, summary: { ...summary, event_type: event.type } })
+  yield* recordTx(t, { tenantId, actorId: 'stripe', actorKind: 'service', action, resourceType: 'plan', resourceId: id, correlationId: event.type.startsWith('checkout.session.') ? auditReference(event.id) : id, summary: { ...summary, event_type: event.type } })
 }
 
 function baseUrl() {

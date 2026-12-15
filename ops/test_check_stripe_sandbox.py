@@ -19,6 +19,18 @@ class SandboxTests(unittest.TestCase):
         check(self.env, get)
         self.assertEqual(get.call_count, 2)
 
+    def test_restricted_runtime_uses_separate_read_only_test_key(self):
+        self.env.update(STRIPE_SECRET_KEY="rk_test_checkout", STRIPE_VERIFY_KEY="rk_test_readonly")
+        get = Mock(side_effect=[self.price, dict(data=[self.endpoint])])
+        check(self.env, get)
+        self.assertEqual([call.args[1] for call in get.call_args_list], ["rk_test_readonly"] * 2)
+        for invalid in ("sk_test_full", "rk_live_example", ""):
+            self.env["STRIPE_VERIFY_KEY"] = invalid
+            forbidden = Mock()
+            with self.assertRaises(ValueError):
+                check(self.env, forbidden)
+            forbidden.assert_not_called()
+
     def test_valid(self):
         self.run_check()
         self.endpoint["enabled_events"] = ["*"]
