@@ -1,12 +1,7 @@
-// First-run setup (/app/welcome): the website is read once, and each thing dazl needs is asked as one card with the answers
-// the site already gave ticked. Client-safe: no server imports. Nothing here invents an answer: an option is ticked only
-// when the site read returned it, and a list the read left empty is asked open or skipped.
+// First run: infer likely customers from a seller, then preview the actual search before committing it.
+// Client-safe: no server imports, network, or model calls.
 
 export interface WelcomeRead { sells: string; summary: string; who: string[]; industries: string[]; sizes: string[]; where: string[]; signals: string[]; exclude: string[]; source: string }
-export type CardId = 'who' | 'where' | 'industries' | 'sizes' | 'signals'
-export interface WelcomeCard { id: CardId; title: string; note?: string; options: string[]; ticked: string[]; required: boolean; placeholder: string }
-export type Picks = Record<CardId, string[]>
-
 const text = (v: unknown, max = 200): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '')
 const list = (v: unknown, max = 8): string[] => [...new Set((Array.isArray(v) ? v : []).map(x => text(x, 120)).filter(Boolean))].slice(0, max)
 
@@ -25,51 +20,43 @@ export function firstName(name: unknown): string {
   return /^\p{L}[\p{L}'’-]{0,29}$/u.test(first) ? first : ''
 }
 
-export const SIZE_BANDS = ['1-10 employees', '11-50 employees', '51-200 employees', '201-500 employees', '501-1,000 employees', 'More than 1,000 employees']
-
-/** The cards, in order (docs/SPEC.md: the placeholders name no example industry, role or place). Who buys and where are always asked (a search needs both); a card with nothing to show is left out. */
-export function welcomeCards(read: WelcomeRead): WelcomeCard[] {
-  const sizes = read.sizes.filter(s => !SIZE_BANDS.includes(s))
-  const cards: WelcomeCard[] = [
-    { id: 'who', title: 'Who buys from you?', options: read.who, ticked: read.who, required: true, placeholder: 'The role that buys, and the kind of business' },
-    { id: 'where', title: 'Where are they?', note: 'A town, region or country. dazl searches there.', options: read.where, ticked: read.where, required: true, placeholder: 'Town, region or country' },
-    { id: 'industries', title: 'Which industries fit your customers?', options: read.industries, ticked: read.industries, required: false, placeholder: 'An industry your customers work in' },
-    { id: 'sizes', title: 'What size of company?', note: 'Leave all unticked for any size.', options: [...sizes, ...SIZE_BANDS], ticked: read.sizes, required: false, placeholder: '' },
-    { id: 'signals', title: 'What shows they need you now?', note: 'dazl looks for these in public pages and shows the proof with each lead.', options: read.signals, ticked: read.signals, required: false, placeholder: 'Opening a new location' },
-  ]
-  // industries and signals are confirmations of what the site said: with nothing read there is nothing to confirm
-  return cards.filter(c => c.required || c.id === 'sizes' || c.options.length > 0)
-}
-
-/** The cards whose answers the first search is made of. Once the last of them is confirmed the search can start, and any card
- *  after it (what shows they need you now) is answered while the search is already running. -1: no card left to answer meanwhile. */
-const SEARCH_CARDS: CardId[] = ['who', 'where', 'industries', 'sizes']
-export function searchStartsAfter(cards: WelcomeCard[]): number {
-  const last = cards.reduce((at, c, i) => SEARCH_CARDS.includes(c.id) ? i : at, -1)
-  return last >= 0 && last + 1 < cards.length ? last : -1
-}
-
-export const startingPicks = (cards: WelcomeCard[]): Picks => {
-  const picks: Picks = { who: [], where: [], industries: [], sizes: [], signals: [] }
-  for (const c of cards) picks[c.id] = [...c.ticked]
-  return picks
+/** One input, two mutually exclusive routes. Never fetch a sentence or a non-web scheme. */
+export function sellerInput(raw: string): { url: string } | { description: string } | { error: string } {
+  const value = raw.trim().replace(/\s+/g, ' ')
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value) || /^[^\s/]+\.[^\s/]+(?:\/\S*)?$/.test(value)) {
+    try {
+      const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`)
+      if (value.length <= 200 && !/\s/.test(value) && !url.username && !url.password && url.hostname.includes('.') && !url.port) return { url: value }
+    } catch { /* malformed URL */ }
+    return { error: 'Enter a public website address or describe your business in a sentence.' }
+  }
+  if (value.length < 3 || value.length > 150) return { error: 'Describe your business in 3 to 150 characters, or enter your website.' }
+  return { description: value }
 }
 
 const join = (items: string[]): string => items.length <= 1 ? (items[0] ?? '') : items.slice(0, -1).join(', ') + ' and ' + items.at(-1)
 
-/** The one sentence the search is started with, in the words the person ticked. Null until who and where are answered. */
-export function welcomeQuery(picks: Picks): string | null {
-  if (!picks.who.length || !picks.where.length) return null
-  let q = join(picks.who.slice(0, 4))
-  if (picks.industries.length) q += ' in ' + join(picks.industries.slice(0, 4))
-  if (picks.sizes.length) q += ', ' + join(picks.sizes.slice(0, 3))
-  q += ', ' + join(picks.where.slice(0, 3))
-  return q.slice(0, 600)
+/** Never require geography or silently cut a location in half to fit extra suggestions. */
+export function welcomeQuery(read: WelcomeRead): string | null {
+  const buyers = read.who.length ? read.who : read.industries
+  if (!buyers.length) return null
+  const place = read.where.length ? ', ' + join(read.where) : ''
+  const industry = read.who.length && read.industries.length ? ' in ' + join(read.industries) : ''
+  const size = read.sizes.length ? ', ' + join(read.sizes) : ''
+  for (const detail of [industry + size, industry, '']) {
+    for (let count = buyers.length; count > 0; count--) {
+      const query = join(buyers.slice(0, count)) + detail + place
+      if (query.length <= 600) return query
+    }
+  }
+  return null
 }
 
-/** The buyer profile saved with the account: the site's summary and exclusions, and the person's own ticks. */
-export function welcomeBuyer(read: WelcomeRead, picks: Picks): Record<string, unknown> {
-  return { summary: read.summary, who: picks.who, industries: picks.industries, sizes: picks.sizes, where: picks.where, signals: picks.signals, exclude: read.exclude }
+/** A rewritten audience must never inherit targeting constraints for the old audience. */
+export function welcomeBuyer(read: WelcomeRead, query: string) {
+  if (query !== welcomeQuery(read)) return { summary: query.slice(0, 300) }
+  const { summary, who, industries, sizes, where, signals, exclude } = read
+  return { summary, who, industries, sizes, where, signals, exclude }
 }
 
 const READ_FAILED: Record<string, string> = {

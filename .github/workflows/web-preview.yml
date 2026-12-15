@@ -139,6 +139,13 @@ jobs:
           mkdir -p preview/google-link-return
           SHOTS=preview/google-link-return node test/ui/google-link-return.ui.mjs | tee /tmp/glr.out
           ! grep -q '^NOT RUN' /tmp/glr.out
+      - name: First search from either a seller introduction or website
+        run: |
+          set -o pipefail
+          mkdir -p preview/audience
+          SHOTS=preview/audience node test/ui/welcome-audience.ui.mjs | tee /tmp/welcome-audience.out
+          grep -q '^Welcome audience UI passed:' /tmp/welcome-audience.out
+          ! grep -q '^NOT RUN' /tmp/welcome-audience.out
       # A new account's Home has the one New search link and no setup wizard; inline sender details on Outreach. It must run, not skip.
       - name: New-account Home and inline sender details
         run: |

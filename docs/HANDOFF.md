@@ -6,6 +6,11 @@ describes; when two open PRs both touch it, the second to merge takes main's cop
 
 Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8e8a73e7`).
 
+## First search · seller introduction (Ziggy, branch `ziggy/infer-audience`, Refs #2240)
+
+- Website or self-description now leads to a suggested search instead of required targeting cards. A text introduction stays the seller’s own offer and supplies no website evidence. The two paths share account, rate, provider and trial checks. No new endpoint or spend allowance.
+- Preview before saving. Changing the suggested search discards the old buyer filters. No search without explicit start and a confirmed profile save. No outreach or changes to contact gates. Public copy and the product spec describe the new flow. Release and customer acceptance are separate.
+
 ## Homepage · first screen (Ziggy, branch `ziggy/landing-first-screen`)
 
 - Review corrections: search and social previews must match the hero, without guaranteeing buying intent or a date for every lead. The story button must be accessible by its displayed name in both directions. The stale metadata and return action each failed the new check on the earlier build.

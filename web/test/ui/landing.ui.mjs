@@ -44,7 +44,7 @@ try {
     const hero = main.locator('section').first()
     assert.equal(await page.locator('h1').count(), 1)
     assert.match(await hero.locator('h1').innerText(), /leads/i)
-    assert.match(await hero.innerText(), /Say who you want to reach\./)
+    assert.match(await hero.innerText(), /Share your website or describe your business\./)
     assert.equal(await page.getByTestId('hero-cta').count(), 1)
     assert.equal(await page.getByRole('navigation', { name: 'Main', exact: true }).getByText('Sign in').getAttribute('href'), '/sign-in')
     const headingStyle = await hero.locator('h1').evaluate(el => {
@@ -138,7 +138,7 @@ try {
     await walkthrough.click()
     await demo.waitFor({ state: 'detached' })
     // 3. Steps, proof, pricing, footer.
-    assert.deepEqual((await page.getByTestId('step').locator('h3').allInnerTexts()), ['Say who you want to reach', 'Get leads with their proof', 'Approve and send'])
+    assert.deepEqual((await page.getByTestId('step').locator('h3').allInnerTexts()), ['Tell us about your business', 'Get leads with their proof', 'Approve and send'])
     assert.match(await page.getByTestId('proof').innerText(), /Quoted and linked[\s\S]*Company and date checked/)
     // Every proof heading and body stays inside the card's padded content box (Instinct #338, 390px): element bounds,
     // not only the document width.

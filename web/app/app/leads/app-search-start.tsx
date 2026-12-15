@@ -41,7 +41,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
   const [error, setError] = useState('')
   const [refused, setRefused] = useState<StartRefusal | null>(null)
   const needsOffer = profileReady && offer.length < 3
-  // An account that has not said what it sells starts with the setup (website, a few confirmations, first search), from Home.
+  // An account that has not said what it sells starts with the setup (website or introduction, suggested first search), from Home.
   useEffect(() => { if (needsOffer && sendToSetup && !skippedWelcome()) open(WELCOME_HREF) }, [needsOffer, sendToSetup])
   async function start(e: React.FormEvent) {
     e.preventDefault()

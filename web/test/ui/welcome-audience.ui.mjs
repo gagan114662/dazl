@@ -1,0 +1,75 @@
+// Real signed-in browser, isolated app, simulated inference + search. Exercise the wire, not component internals.
+import { strict as assert } from 'node:assert'
+import { join } from 'node:path'
+import { loadPlaywright, startServer, newContext } from '../smoke/harness.mjs'
+const { chromium } = loadPlaywright()
+const server = await startServer()
+const job = 'c'.repeat(24)
+let browser
+try {
+  browser = await chromium.launch({ args: ['--no-sandbox'] })
+  const failures = []
+  for (const [width, value, isSite] of [[1280, 'I run a bookkeeping firm in Toronto', false], [390, 'studio.example', true], [320, 'I run a translation studio', false]]) {
+    const ctx = await newContext(browser, server)
+    const page = await ctx.newPage()
+    page.setDefaultTimeout(6000)
+    await page.setViewportSize({ width, height: 850 })
+    const posts = []
+    const local = width === 1280
+    const buyer = local ? 'Independent retailers' : 'Publishers'
+    const profile = { summary: local ? 'Independent retailers need help reconciling daily sales.' : 'Publishers need help translating new releases.', who: [buyer], where: local ? ['Toronto'] : [], signals: ['Opening a new branch'] }
+    let badSave = false
+    await page.route('**/api/**', async r => {
+      const req = r.request(), route = new URL(req.url()).pathname
+      const ok = json => r.fulfill({ json })
+      if (req.method() !== 'POST') return ok({})
+      const data = req.postDataJSON()
+      posts.push({ route, data })
+      if (route === '/api/scan/icp-from-url') {
+        if (data.url === 'empty.example') return ok({ icp: {summary: 'Unclear', who: []}, sells: 'Studio' })
+        return ok({ icp: profile, sells: isSite ? 'Translation studio' : value, ...(isSite ? { source: 'https://studio.example/' } : {}) })
+      }
+      if (route === '/api/settings/profile') return ok(badSave ? {} : { ...data, ok: true })
+      if (route === '/api/scan') return ok({ job_id: job })
+      return r.abort()
+    })
+    await page.route('**/app/leads?*', r => r.fulfill({ contentType: 'text/html', body: 'Search opened' }))
+    try {
+      await page.goto(server.base + '/app/welcome', { waitUntil: 'networkidle' })
+      const input = page.locator('#welcome-form input:visible, #welcome-form textarea:visible')
+      const next = page.getByTestId('welcome-next')
+      assert.equal(await input.count(), 1)
+      if (process.env.SHOTS) await page.screenshot({path:join(process.env.SHOTS, `start-${width}.png`)})
+      if (width === 320) {
+        await input.fill('empty.example'); await next.click()
+        await page.getByTestId('welcome-error').and(page.getByRole('alert')).waitFor({timeout:2000})
+        assert.equal(await input.inputValue(), 'empty.example'); assert.equal(posts.length, 1); posts.length = 0
+      }
+      await input.fill(value); await next.click()
+      await page.waitForFunction(() => document.querySelector('[data-testid="welcome"]')?.dataset.step !== 'reading')
+      assert.equal(posts.length, 1, 'one inference, no save or start before review')
+      assert.deepEqual(posts[0].data, isSite ? {url:value} : {description:value})
+      assert.match(await next.innerText(), /find.*leads/i, 'no mandatory targeting questions after inference')
+      assert.ok((await page.locator('body').innerText()).includes(buyer))
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),false)
+      if (process.env.SHOTS) await page.screenshot({path:join(process.env.SHOTS, `preview-${width}.png`)})
+      if (width === 320) {
+        badSave = true; await next.click(); await page.getByTestId('welcome-error').and(page.getByRole('alert')).waitFor()
+        assert.equal(posts.length, 2, 'invalid save cannot dispatch a search'); badSave = false
+        await page.getByRole('button',{name:'Edit search'}).click()
+        await page.getByLabel('First search').fill('Tour companies in Porto')
+      }
+      await next.click(); await page.waitForURL('**/app/leads?job_id='+job)
+      const [save,scan] = posts.slice(-2)
+      assert.equal(save.route, '/api/settings/profile'); assert.equal(scan.route, '/api/scan')
+      assert.equal(posts.filter(p => p.route==='/api/scan').length,1)
+      assert.equal(save.data.website, isSite ? 'https://studio.example/' : undefined, 'never save an abandoned address')
+      assert.equal(scan.data.offer, isSite ? 'Translation studio' : value)
+      assert.equal(scan.data.query, width === 320 ? 'Tour companies in Porto' : local ? 'Independent retailers, Toronto' : 'Publishers')
+      if (width === 320) assert.ok(!JSON.stringify(save.data.buyer).includes('Publishers'))
+      else assert.deepEqual(save.data.buyer.who,[buyer])
+    } catch (e) { failures.push([width, e.message.slice(0,200)]) } finally { await ctx.close() }
+  }
+  assert.deepEqual(failures, [])
+  console.log('Welcome audience UI passed: seller text, website, unlocated, corrections, invalid profile and save refusal')
+} finally { await browser?.close(); server.stop() }

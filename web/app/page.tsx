@@ -21,18 +21,16 @@ import { getDb } from '@/lib/db/client'
 // dazl does not open every source page (#1716), so it shows the dated public proof rather than claiming
 // to verify each lead against its source. Passed explicitly because publicMeta's default (lib/site.ts)
 // still carries the old wording and that file is outside this lane.
-const LANDING_DESCRIPTION = 'Say who you want to reach. dazl finds companies that fit, shows you the source, and drafts an email you can edit.'
+const LANDING_DESCRIPTION = 'Share your website or describe your business. dazl suggests who to reach, finds leads and shows you the sources.'
 
 export const metadata: Metadata = {
   ...publicMeta('/', SITE_TITLE, LANDING_DESCRIPTION),
   alternates: { canonical: SITE_BASE },
 }
 
-// #1705: one first step everywhere. The app's first screen after Google sign-in asks "Who do you want to reach?"
-// (app/app/leads/leads-client.tsx), so the hero, these steps and the meta/OG text (SITE_DESCRIPTION in lib/site.ts)
-// all pitch that same step, and no repeat promise (#1713: plays run once until #1593).
+// The public first step matches /app/welcome. The examples below show suggestions, not required input.
 const STEPS = [
-  { n: '1', title: 'Say who you want to reach', desc: 'Describe your ideal customer in one sentence. Include the place and the change you care about, like a new office or a hiring push.' },
+  { n: '1', title: 'Tell us about your business', desc: 'Enter your website or a short introduction. dazl works out who might need what you sell and suggests a search you can edit.' },
   { n: '2', title: 'Get leads with their proof', desc: 'dazl saves your first search as a Play you can run again whenever you want fresh leads. Open the source to see what changed.' },
   { n: '3', title: 'Approve and send', desc: 'Edit the draft or skip the lead. You approve every email before it sends. Email goes from your own Gmail.' },
 ]
@@ -99,7 +97,7 @@ export default function Home() {
         <h1>Find leads worth <span>writing to.</span></h1>
         <SourceStory />
         <div className="front-intro">
-          <p>Say who you want to reach. dazl finds companies that fit, shows you the source, and drafts an email you can edit.</p>
+          <p>Share your website or describe your business. dazl suggests who to reach, finds leads and shows you the sources.</p>
           <Suspense fallback={<a href="#how">See how it works</a>}><HowLink /></Suspense>
         </div>
       </section>
@@ -107,7 +105,7 @@ export default function Home() {
       <section id="how" className="front-wrap front-split">
         <div>
           <h2>What changed at their company?</h2>
-          <p>An office opening gives a relocation firm a reason to write. A factory expansion might matter to a staffing agency. Start with the change that matters to your customers.</p>
+          <p>An office opening gives a relocation firm a reason to write. A factory expansion might matter to a staffing agency. dazl looks for changes that matter to your business.</p>
         </div>
         <div>
           {STEPS.map(s => (
