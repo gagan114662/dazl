@@ -2,11 +2,17 @@ import { Suspense } from 'react'
 import Link from 'next/link'
 import { publicMeta, SITE_BASE, SUPPORT_EMAIL } from '@/lib/site'
 import { FREE_BETA_TERMS } from '@/lib/legal/policy'
-import { PublicTrialAllowance } from '../trial-allowance'
+import { connection } from 'next/server'
+import { readPublicTrialAllowance } from '../trial-allowance'
 
 export const metadata = {
   ...publicMeta('/pricing', 'Plans and pricing - dazl', 'Find leads and review the sources for free during beta. See search limits and how pricing will work.'),
   alternates: { canonical: SITE_BASE + '/pricing' },
+}
+
+async function PricingAllowance() {
+  await connection()
+  return readPublicTrialAllowance() || 'Free searches are currently unavailable.'
 }
 
 const benefits = [
@@ -35,7 +41,7 @@ export default function Pricing() {
             <h2 id="beta-title" className="text-sm font-semibold uppercase tracking-widest">Beta access</h2>
             <p className="mt-6 font-[family-name:var(--font-dazl-display)] text-6xl leading-none md:text-7xl">Free</p>
             <p className="mb-7 mt-4 text-sm leading-relaxed" data-testid="pricing-allowance">
-              <Suspense fallback="Checking search limits…"><PublicTrialAllowance /></Suspense>
+              <Suspense fallback="Checking search limits…"><PricingAllowance /></Suspense>
             </p>
             <Link href="/app" className="mt-auto flex min-h-12 w-full items-center justify-between rounded-full bg-dazl-canvas px-6 font-medium text-dazl-ink hover:underline">
               Get started <span aria-hidden="true">→</span>
