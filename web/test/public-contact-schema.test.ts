@@ -33,3 +33,14 @@ test('a Person record with no employer counts on an own localized team page, nev
   assert.equal(got.email,kept?'dana.ruiz@buyer.example':null,'email on '+url)
  }
 })
+// The published-email check on its own: the buyer is already named on the lead and the candidate brings no person,
+// so only the Person record's email can tie the address to them (CodeRabbit on #2232).
+test('with the buyer already on the lead, a Person record email with no employer counts on an own team page, never on an own article',()=>{
+ const lead={company:'Buyer Offices',domain:'buyer.example',person:'Dana Ruiz'} as Parameters<typeof verifyContact>[0]
+ const record={name:'Dana Ruiz',role:'Office Manager',email:'dr@buyer.example',employer:null}
+ for(const [url,kept] of [['https://buyer.example/zespol',true],['https://buyer.example/blog/people-of-the-year',false],['https://buyer.example/aktualnosci/zespol-roku-2026',false]] as const){
+  const page={url,title:'Buyer Offices',text:'Buyer Offices.',page_age:null,structured_contacts:[record]} as SeenPage
+  const got=verifyContact(lead,{domain:'buyer.example',person:null,title:null,person_source_url:null,linkedin_url:null,email:'dr@buyer.example',email_source_url:url},new Map([[url,page]]))
+  assert.equal(got.email,kept?'dr@buyer.example':null,'email on '+url)
+ }
+})

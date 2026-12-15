@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 11:45 UTC, on branch `feat/contact-depth` (from main `d2451c48`).
+Last updated: 2026-12-15 11:50 UTC, on branch `feat/contact-depth` (from main `d2451c48`).
 
 ## Current task
 
