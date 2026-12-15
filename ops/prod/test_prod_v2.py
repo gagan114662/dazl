@@ -46,7 +46,9 @@ PINNED = {
     # Dec 2026: the bridge check passes, saying so, when the box has no home-page bridge (dazl-next-compat not installed and nothing on
     # :3110); an installed bridge is still asked and still fatal. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
     # Dec 2026: that skip also fails closed when ss itself fails. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
-    'deploy-prod.sh': '4a8c392dc12269dd242636f409eed481da42ecfc01cebd44f772148414fbdadc',
+    # Dec 15 2026: a disk preflight stops the deploy before the backup or the download when the backup and a second release would not
+    # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
+    'deploy-prod.sh': '9a30e5c306a34b44920844aa1770236fa62cdc79f83635ee721d574f3d694434',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -437,6 +439,8 @@ STUBS.update({
     'stat': '#!/usr/bin/env bash\nif [ "${1:-}" = -c ] && [ "${2:-}" = "%u %a" ]; then out=$(/usr/bin/stat "$@") || exit $?; echo "${FAKE_OWNER:-0} ${out#* }"; exit 0; fi\nexec /usr/bin/stat "$@"\n',
     'systemctl': '#!/usr/bin/env bash\necho "$*" >> "$FAKE_T/systemctl.log"\nif [ "$1 $2 $3" = "is-active --quiet dazl-prod@3104.service" ] || [ "$1" = show ]; then exit 0; fi\nexit 0\n',
     'caddy': '#!/usr/bin/env bash\nexit 0\n',
+    # free space: FAKE_DF_AVAIL bytes on every filesystem when set (the disk preflight), the real df otherwise
+    'df': '#!/usr/bin/env bash\nif [ -n "${FAKE_DF_AVAIL:-}" ]; then echo Avail; echo "$FAKE_DF_AVAIL"; exit 0; fi\nexec /usr/bin/df "$@"\n',
     'sudo': '#!/usr/bin/env bash\necho "$*" >> "$FAKE_T/sudo.log"\nexit 1\n',
 })
 
@@ -587,6 +591,28 @@ class V2Refusals(unittest.TestCase):
         r = self.run_deploy('b' * 40)
         self.assertNotIn('SYSTEM_MAIL', r.stdout + r.stderr)
         self.assertIn('prebuilt fetch/verify failed', r.stdout + r.stderr, 'it reached the next step (no artifact exists in the sandbox)')
+
+    def test_too_little_disk_for_the_backup_and_a_release_stops_before_anything(self):
+        # Dec 2026 (prod-deploy #115 stopped on low_disk mid-run): the preflight runs before the backup, the download and any pruning
+        self._db(['SYSTEM_MAIL_SMTP_URL=smtps://u:p@smtp.example:465', 'SYSTEM_MAIL_FROM="dazl <leads@notify.example>"'])
+        r = self.run_deploy('b' * 40, FAKE_DF_AVAIL=str(3 * 1024 ** 3), PROD_MIN_FREE_BYTES=str(3 * 1024 ** 3))
+        self.assertEqual(r.returncode, 1); self.assertIn('ALERT low_disk', r.stdout + r.stderr); self.assertIn('nothing done', r.stdout + r.stderr)
+        self.assert_nothing_changed()
+        r = self.run_deploy('b' * 40, FAKE_DF_AVAIL='x')
+        self.assertEqual(r.returncode, 1); self.assertIn('cannot read the free space', r.stdout + r.stderr)
+        self.assert_nothing_changed()
+        r = self.run_deploy('b' * 40, PROD_MIN_FREE_BYTES='3G')
+        self.assertEqual(r.returncode, 1); self.assertIn('PROD_MIN_FREE_BYTES must be a whole number', r.stdout + r.stderr)
+        self.assert_nothing_changed()
+
+    def test_enough_disk_goes_past_the_preflight(self):
+        self._db(['SYSTEM_MAIL_SMTP_URL=smtps://u:p@smtp.example:465', 'SYSTEM_MAIL_FROM="dazl <leads@notify.example>"'])
+        r = self.run_deploy('b' * 40, FAKE_DF_AVAIL=str(10 * 1024 ** 3), PROD_MIN_FREE_BYTES=str(1024 ** 3))
+        self.assertNotIn('low_disk', r.stdout + r.stderr); self.assertIn('0/10 disk ok', r.stdout + r.stderr)
+        self.assertIn('1/10 db backup', r.stdout + r.stderr, 'it reached the backup')
+
+    def test_only_three_pre_deploy_copies_are_kept_by_default(self):
+        self.assertIn('KEEP_BACKUPS=${PROD_KEEP_BACKUPS-3}', (HERE / 'deploy-prod.sh').read_text())
 
     def test_a_database_with_a_second_hard_link_is_refused(self):
         import sqlite3

@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 05:05 UTC, on branch `fix/candidate-place-check` (from main `93535412`).
+Last updated: 2026-12-15 04:55 UTC, on branch `fix/candidate-place-check` (main `61506a84` merged in).
 
 ## Current task
 
@@ -27,9 +27,14 @@ checks, and so is an unlocated company on a directory that also lists firms abro
 countries, a continent) skip it: the wide-area rule decides.
 Test: `web/test/candidate-place-check.test.ts`.
 
-Disk (box 87% full, 3.7G free on 29G): plan sent to Quest 2026-12-15 03:42 UTC (local backups 48 to 12, pre-deploy copies 10 to
-3, newest 2 staging releases, apt and journal cleanup); waiting on Quest's `du` of /home/ubuntu, /var/lib and the staging
-releases before a PR. Nothing is deleted without Quest's go.
+
+Disk (box 87% full, 3.7G free on 29G): Quest approved the plan 2026-12-15 04:01 UTC: 12 local hourly backups (box env
+`/etc/dazl-backup/env`, `RETAIN_LOCAL=12`; S3 is never touched by the box's key, the bucket's lifecycle rule expires copies),
+3 pre-deploy DB copies, the newest 2 staging releases, apt cache and journal trim. Box commands go to Quest (no box access from
+the backend lane). #2226 (merged 2026-12-15 04:49 UTC as `61506a84`): `deploy-prod.sh` step 0 stops the deploy before the backup, the download or
+any pruning when the database backup plus a second release (sized from the live one) would leave less than
+`PROD_MIN_FREE_BYTES` (3 GiB) free; `PROD_KEEP_BACKUPS` default 10 to 3; installer and docs default `RETAIN_LOCAL` 48 to 12.
+Installing the new `deploy-prod.sh` on the box is Quest's step (PINNED updated in `ops/prod/test_prod_v2.py`).
 
 Speed: Auckland plumbers (2026-12-14 23:43 UTC) gave 88 leads but took 43 minutes; research runs 3 at a time
 (`DAZL_SEARCH_RESEARCH_PARALLEL`, `web/lib/search/search-limits.ts`). This is the scale item, after contact depth.
@@ -89,7 +94,8 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| (new) | `fix/candidate-place-check` | Candidate step drops a company whose page places it in another place, before research | Open |
+| #2226 | `fix/deploy-disk-preflight` | Deploy stops before anything on low disk; 3 pre-deploy copies; 12 local hourly backups by default | Merged |
+| #2225 | `fix/candidate-place-check` | Candidate step drops a company whose page places it in another place, before research | Open |
 | #2224 | `docs/handoff-bridge-retire` | This file and the README: retiring the bridge unit, the unit drift, the disk task | Merged 2026-12-15 (main `93535412`), deployed 03:35 UTC |
 | #2223 | `fix/bridge-not-installed` | Deploy skips the bridge check only on a box with no bridge at all | Merged 2026-12-15 (main `3899ffbd`), deployed 2026-12-15 03:35 UTC |
 | #2222 | `fix/profile-fit-server-state` | Server state and counts read the qualify grade, so profile fit is Ready in counts as on the card | Merged 2026-12-15 (main `59d419c8`), deployed 2026-12-15 03:35 UTC |

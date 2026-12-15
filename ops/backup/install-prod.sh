@@ -24,7 +24,7 @@
 #                         The URL can hold a token: DAZL_BACKUP_ALERT_URL in the environment is the same setting
 #                         without putting it on a command line.
 #   --no-retention        leave retention OFF (BACKUP_RETENTION=0): nothing is ever deleted, and the installer prints how many
-#                         days the disk lasts. Default is ON: 48 local hourly copies; off-host 48 hourly + 14 daily + 8
+#                         days the disk lasts. Default is ON: 12 local hourly copies; off-host 48 hourly + 14 daily + 8
 #                         weekly (the owner-approved numbers). The 15-minute check alerts on low space either way.
 #   --keep-env            an existing /etc/dazl-backup/env that differs from the options given is kept and used as it
 #                         is. Without this flag such a difference STOPS the install (exit 1, the differing settings
@@ -133,10 +133,10 @@ free_mb=$(( $(df -Pk -- "$space_dir" | awk 'NR==2 {print $4}') / 1024 ))
 db_mb=1; if [ -f "$DB" ]; then db_mb=$(( ($(stat -c %s -- "$DB") + 1048575) / 1048576 )); fi
 SPACE_NOTE=
 if [ "$RETENTION" = 1 ]; then
-  need_mb=$(( db_mb * 48 * 2 ))   # the 48 kept copies, twice over for growth and the copy being written
-  [ "$free_mb" -ge "$need_mb" ] || die "not enough room for the retained backups: $BACKUP_DIR has $free_mb MB free, 48 copies of a $db_mb MB database need $(( db_mb * 48 )) MB (want $need_mb MB free). Free space or give another --backup-dir."
-  SPACE_NOTE="install-prod: retention ON: at most 48 local copies (about $(( db_mb * 48 )) MB of $free_mb MB free); off-host 48 hourly + 14 daily + 8 weekly"
-  [[ $OFFHOST != s3:* ]] || SPACE_NOTE="install-prod: retention ON: at most 48 local copies (about $(( db_mb * 48 )) MB of $free_mb MB free); off-host: the bucket's own 30-day lifecycle rule (the box's key cannot delete)"
+  need_mb=$(( db_mb * 12 * 2 ))   # the 12 kept copies, twice over for growth and the copy being written
+  [ "$free_mb" -ge "$need_mb" ] || die "not enough room for the retained backups: $BACKUP_DIR has $free_mb MB free, 12 copies of a $db_mb MB database need $(( db_mb * 12 )) MB (want $need_mb MB free). Free space or give another --backup-dir."
+  SPACE_NOTE="install-prod: retention ON: at most 12 local copies (about $(( db_mb * 12 )) MB of $free_mb MB free); off-host 48 hourly + 14 daily + 8 weekly"
+  [[ $OFFHOST != s3:* ]] || SPACE_NOTE="install-prod: retention ON: at most 12 local copies (about $(( db_mb * 12 )) MB of $free_mb MB free); off-host: the bucket's own 30-day lifecycle rule (the box's key cannot delete)"
 else
   days=$(( free_mb / (db_mb * 24) ))
   [ "$days" -ge 7 ] || die "retention is OFF and $BACKUP_DIR would be full in about $days days ($free_mb MB free, $(( db_mb * 24 )) MB of backups a day): refusing. Install without --no-retention, or free space first."
@@ -162,7 +162,7 @@ OPS_ALERT_WEBHOOK_URL=$ALERT
 BACKUP_ALERT_EVERY_S=3600
 RCLONE_TIMEOUT_S=120
 BACKUP_RETENTION=$RETENTION
-RETAIN_LOCAL=48
+RETAIN_LOCAL=12
 RETAIN_OFFHOST_HOURLY=48
 RETAIN_OFFHOST_DAILY=14
 RETAIN_OFFHOST_WEEKLY=8
