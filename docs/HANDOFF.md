@@ -6,6 +6,11 @@ describes; when two open PRs both touch it, the second to merge takes main's cop
 
 Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8e8a73e7`).
 
+## Search queue · overlapping requests (Ziggy, branch `ziggy/search-recovery`, Refs #2242)
+
+- Five attempts timed out on a completed staging check. No whole batch was lost, but no ready buyer was found. Two separate reproductions show that the queue could send a repeated query after its answer was cached or ask a newly resting source again. This change addresses those races only; it is not proof of improved lead quality.
+- After a wait, reuse the existing public answer for the same query and locale and respect refusals unless an explicit recovery probe was admitted. Test with `python3 -m unittest discover -s ops -p 'test_source_queue.py'` plus `test_free_buyer_sources.py`. Verify the separately running search service and real before/after results; a web deploy alone cannot activate this change.
+
 ## Homepage · first screen (Ziggy, branch `ziggy/landing-first-screen`)
 
 - Review corrections: search and social previews must match the hero, without guaranteeing buying intent or a date for every lead. The story button must be accessible by its displayed name in both directions. The stale metadata and return action each failed the new check on the earlier build.

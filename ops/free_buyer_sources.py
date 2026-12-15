@@ -175,14 +175,19 @@ async def search_queries(queries, fetcher, state=None, locale=None):
         answered = False
         host, spare = wanted_host(query), None
         candidates = [s for s in state.order() if not state.resting(s)]
+        probe = None
         if not candidates:
             probe = state.probe()
             candidates = [probe] if probe else []
         for source in candidates:
-            if state.resting(source) and len(candidates) > 1: continue
             try:
                 async with state.gate:
-                    if state.resting(source) and len(candidates) > 1: continue
+                    # The prior request may have finished while this retry waited. Reuse its
+                    # public result only in the same locale and do not spend a pacing slot.
+                    hit = state.cached(query, locale)
+                    if hit is not None: return hit, 'cache', False
+                    # One remaining source is not permission to ignore a fresh refusal.
+                    if source != probe and state.resting(source): continue
                     await state.turn()
                     rows = await fetcher(source, query)
                 if not isinstance(rows, list): raise ValueError('invalid_source_response')
