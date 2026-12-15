@@ -365,6 +365,8 @@ class SearchLocale(unittest.IsolatedAsyncioTestCase):
         await fetch_source(self.client(seen,page),'duckduckgo','plumbers London','http://fixture.invalid','en-GB')
         await fetch_source(self.client(seen,page),'duckduckgo','plumbers Toronto','http://fixture.invalid')
         self.assertEqual([p.get('kl') for _,p in seen],['pl-pl','uk-en',None])
+        from free_buyer_sources import ddg_region
+        self.assertEqual([ddg_region(l) for l in ['zh-TW','zh-HK','sl-SI','pt-BR']],['tw-tzh','hk-tzh','sl-sl','br-pt'])
 
     async def test_a_malformed_locale_is_never_sent(self):
         from free_buyer_sources import fetch_source

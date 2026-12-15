@@ -15,7 +15,7 @@ unrelated = {}
 # (2026-12-15: a search for plumbers in Kraków, asked in English, returned only US firms).
 LOCALE = re.compile(r'[a-z]{2,3}-[A-Z]{2}')
 # DuckDuckGo names its regions country first; a few of its codes are not the ISO ones.
-DDG_REGION = {'en-GB': 'uk-en', 'ja-JP': 'jp-jp', 'ko-KR': 'kr-kr', 'nb-NO': 'no-no'}
+DDG_REGION = {'en-GB': 'uk-en', 'ja-JP': 'jp-jp', 'ko-KR': 'kr-kr', 'nb-NO': 'no-no', 'zh-TW': 'tw-tzh', 'zh-HK': 'hk-tzh', 'sl-SI': 'sl-sl'}
 
 
 def valid_locale(value):

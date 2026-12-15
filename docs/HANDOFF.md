@@ -17,7 +17,7 @@ Live now: main `4ba20b12` (#2228, #2229, #2230) since 2026-12-15 09:39 UTC (Ques
 `fix/search-locale` sends the place's language and country (`pl-PL`, `web/lib/search/search-locale.ts`) with every batch;
 the search app (`ops/free_buyer_sources.py`, `ops/transport_launcher.py`) passes it to SearXNG as `language` and to
 DuckDuckGo as its region, keeps cached answers per locale, and refuses a malformed locale; the planner adds up to six searches
-written in the local language, asked first. Needs Quest to install the two ops files on the gateway host, then the app
+written in the local language, asked first. Needs Quest to install `ops/free_buyer_sources.py`, `ops/transport_launcher.py` and `ops/hermes_buyer_gateway.py` (its plan schema now allows `local_queries`; without it a schema-bound answer drops them) on the gateway host, then the app
 deploy, then Kraków and Porto reruns to prove it. An older gateway ignores the new field, so the order does not matter.
 
 Earlier, superseded by the above:
@@ -131,7 +131,7 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| (new) | `fix/search-locale` | Every search batch carries the place's locale (`pl-PL`); the search app asks SearXNG and DuckDuckGo in it and keeps cached answers per locale; the planner adds up to six local-language searches, asked first | Open as a PR; needs the ops files on the gateway host |
+| (new) | `fix/search-locale` | Every search batch carries the place's locale (`pl-PL`); the search app asks SearXNG and DuckDuckGo in it and keeps cached answers per locale; the planner adds up to six local-language searches, asked first | PR #2231, Quest's go to merge on full green (10:01 UTC); needs the three ops files on the gateway host |
 | #2230 | `fix/own-site-city` | Before research, a company placed in a major city of another country is cut as `location_mismatch` when the city is written as its place (its own title part, "Tatte Bakery & Cafe \| Boston", or right after its name, "Levain Bakery, New York City") and the place check agrees it is elsewhere; a city named as a style ("NYC-style pizza", "inspired by Paris") places nothing | Merged 2026-12-15 (main `4ba20b12`), live since 09:39 UTC |
 | #2229 | `fix/listing-country` | Before research, a company whose evidence is its profile on another country's directory or register (HomeAdvisor, Angi, Checkatrade, the UK company register, a .gov site) is cut as `location_mismatch` unless the listing names the place searched; a state or province typed without its country now counts as that country | Merged 2026-12-15 (main `d9a05236`), live since 08:19 UTC |
 | #2228 | `fix/sorting-on-error` | The run report keeps `discover.sorting` when the search stops on an error (CodeRabbit on #2227) | Merged 2026-12-15 (main `7a02637c`), live since 08:19 UTC |
