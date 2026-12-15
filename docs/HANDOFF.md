@@ -6,6 +6,10 @@ describes; when two open PRs both touch it, the second to merge takes main's cop
 
 Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8e8a73e7`).
 
+## Outreach evidence · #2258
+
+Company-led news headlines about a planned action and overlong excerpts use a neutral reference if no complete sentence is safe. Only an independently verified event day belongs in that reference. Run draft-copy-1710, draft-hiring-natural, draft-template-context and draft-copy-server-1710. No sending or contact eligibility changes. Keep #2157's separate offer work under review. Combine current handoff notes at merge.
+
 ## Homepage · first screen (Ziggy, branch `ziggy/landing-first-screen`)
 
 - Review corrections: search and social previews must match the hero, without guaranteeing buying intent or a date for every lead. The story button must be accessible by its displayed name in both directions. The stale metadata and return action each failed the new check on the earlier build.

@@ -185,3 +185,26 @@ test('#1710 control: a hiring line that is a statement about the company stays a
   const d = composeDraftCopy({ name: 'Sam Lee', company: 'Acme', confidence: 90, signal: 'Acme raised a Series A', evidence_excerpt: 'the company raised $12 million in a Series A round' }, 'Northstar Bookkeeping', OFFER)
   assert.match(d.body, /I saw that the company raised \$12 million/)
 })
+
+test('a headline is referenced as news without turning a planned event into a fact', () => {
+  for (const evidence_excerpt of ['November 12, 2025, Cedar Studio to Move Its Office', 'Cedar Studio to Move Its Office', 'Cedar Studio to move its office', 'CEDAR STUDIO TO MOVE ITS OFFICE']) {
+    const d = composeDraftCopy(lead({ company: 'Cedar Studio', signal: 'Office relocation', signal_kind: 'news', event_date: '2025-11-12', event_date_proof: 'page_bound', evidence_excerpt }), 'Northstar', OFFER)
+    assert.match(d.body, /I saw the November 12, 2025 news about Cedar Studio\./)
+    assert.doesNotMatch(d.body, /to move|has moved/i)
+  }
+})
+
+test('a long unbroken excerpt is never cut into a claim, and a short first sentence survives', () => {
+  const over = 'Cedar Studio plans ' + 'a possible expansion '.repeat(21) + 'only if the permit is granted.'
+  const draft = (evidence_excerpt: string) => composeDraftCopy(lead({ company: 'Cedar Studio', signal: 'Office relocation', signal_kind: 'news', evidence_excerpt }), 'Northstar', OFFER).body
+  assert.match(draft(over), /I saw the news about Cedar Studio\./)
+  assert.doesNotMatch(draft(over), /possible expansion/)
+  assert.match(draft('Cedar Studio opened a second office. ' + over), /Cedar Studio opened a second office\./)
+  assert.doesNotMatch(draft('Cedar Studio opened a second office. ' + over), /possible expansion/)
+})
+
+test('the saved headline date is not itself date proof and held text stays out', () => {
+  const news = { company: 'Cedar Studio', signal: 'Office relocation', evidence_excerpt: 'November 12, 2025, Cedar Studio to Move Its Office' }
+  assert.doesNotMatch(composeDraftCopy(lead(news), 'Northstar', OFFER).body, /November|Move/)
+  assert.doesNotMatch(composeDraftCopy(lead({ ...news, review_reason: 'needs_review' }), 'Northstar', OFFER).body, /news|Move|November/)
+})
