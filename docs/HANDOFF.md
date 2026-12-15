@@ -4,11 +4,11 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 12:45 UTC, on branch `docs/handoff-1215` (PR #2233, from main `ac87929a`).
+Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8e8a73e7`).
 
 ## Current task
 
-Start here (backend lane, 2026-12-15 12:45 UTC):
+Start here (backend lane, 2026-12-15 13:05 UTC; main is `8e8a73e7`, which adds only this file to the live `ac87929a`):
 
 - **Live on prod:** main `ac87929a` (#2232, contact depth) since about 12:40 UTC, deployed by Quest with `deploy-prod.sh`
   after a fresh off-server backup (`prod/dazl-backup-20261215T123257Z-8ffa42ab.db.age`, 12:33 UTC). Health shows `ac87929a`,
@@ -171,7 +171,7 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| #2233 | `docs/handoff-1215` | This file only: full refresh before handover | Open, labeled `ready-to-merge`. One `browser` check failed on `41f5bd79` (`web/test/smoke/chunk-recovery.smoke.mjs` case A: content area left blank after a missing chunk); the same job passed on its base `ac87929a` and the diff is docs only. The job needs a re-run from the Actions page (the API refused it from the agent); if it fails again, look at the chunk-recovery test on main |
+| #2233 | `docs/handoff-1215` | This file only: full refresh before handover | Merged 2026-12-15 12:58 UTC on full green (main `8e8a73e7`); the `browser` check that failed once on `41f5bd79` passed on `04b23203`. Docs only, nothing to deploy |
 | #2232 | `feat/contact-depth` | Research opens a company's own team, contact and about pages in the local language too (`/zespol`, `/kontakt`, `/o-nas`, `/equipa`, `/quem-somos`, `/impressum`), not only English paths; stricter exact check where a people page is employer proof | Merged 2026-12-15 12:01 UTC (main `ac87929a`), live since about 12:40 UTC (Quest, after a fresh backup) |
 | #2231 | `fix/search-locale` | Every search batch carries the place's locale (`pl-PL`); the search app asks SearXNG and DuckDuckGo in it and keeps cached answers per locale; the planner adds up to six local-language searches, asked first | Merged 2026-12-15 (main `d2451c48`), app live since 11:03 UTC; the three ops files still need installing on the OVH gateway host |
 | #2230 | `fix/own-site-city` | Before research, a company placed in a major city of another country is cut as `location_mismatch` when the city is written as its place (its own title part, "Tatte Bakery & Cafe \| Boston", or right after its name, "Levain Bakery, New York City") and the place check agrees it is elsewhere; a city named as a style ("NYC-style pizza", "inspired by Paris") places nothing | Merged 2026-12-15 (main `4ba20b12`), live since 09:39 UTC |
@@ -220,10 +220,10 @@ Deploys run from main only, through the installed deploy script on the box; the 
 
 ## Next steps, in order (backend lane)
 
-Now (2026-12-15 12:10 UTC), in this order:
+Now (2026-12-15 13:05 UTC), in this order:
 
-1. Done: main CI on `ac87929a` green (12:16 UTC); Quest deployed it about 12:40 UTC. Merge #2233 once its full suite is green
-   (Quest's go, 12:41 UTC); re-run the `browser` job if it fails again.
+1. Done: main CI on `ac87929a` green (12:16 UTC); Quest deployed it about 12:40 UTC; #2233 merged 12:58 UTC (main
+   `8e8a73e7`, docs only, so prod stays on `ac87929a`).
 2. Get the three gateway files installed on the OVH host (needs someone with OVH access; this lane has none) and the search app
    and plan gateway restarted; confirm with the curl check under Current task.
 3. After Quest confirms the OVH install, run the Kraków and Porto reruns on `ac87929a` and post the counts against the
@@ -279,7 +279,7 @@ Older list, kept for context:
 
 ## Open questions
 
-- Who installs the three gateway files on the OVH host, and when (blocks the Kraków and Porto proof).
+- When the three gateway files land on the OVH host: Quest is getting them installed (12:41 UTC); this blocks the Kraków and Porto proof.
 - Whether the owner still wants a `bench/` before/after table for #2232, now that it is live; the reruns after the gateway
   install can only show #2231 and #2232 together.
 
