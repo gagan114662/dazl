@@ -4,9 +4,20 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 01:05 UTC, on branch `fix/profile-fit-server-state` (from main `0ec5af79`).
+Last updated: 2026-12-15 02:00 UTC, on branch `fix/bridge-not-installed` (from main `59d419c8`).
 
 ## Current task
+
+Deploying main `59d419c8` (#2218, #2220, #2221, #2222). Quest ran `deploy-prod.sh` at 01:39 UTC: steps 1-8 and the public
+smoke passed, then the bridge check failed (nothing answers on 127.0.0.1:3110; `dazl-next-compat` is not running and has no
+systemd unit) and the deploy rolled itself back to `45b39755`. The bridge is not in a visitor's path any more: dazl.ai/ is
+this app's own landing page (`web/app/page.tsx`, checked 2026-12-15 on the live site), sign-up lands in /app, and the public
+smoke already checks both through Caddy. Fix on `fix/bridge-not-installed`: `deploy-prod.sh` skips the bridge check, saying
+so, only when systemd has never heard of `dazl-next-compat` AND nothing listens on :3110; an installed bridge (running or
+not) is still asked and still fatal. Test: `test_a_box_with_no_home_page_bridge_is_not_asked_and_an_installed_one_still_is`
+in `ops/prod/test_prod_v2.py` (fails without the fix). Box step for Quest after merge: install the new `deploy-prod.sh` in
+`/usr/local/lib/dazl-prod` (root-owned), check `check-installed.sh`, `deploy-prod.sh --status` should say
+`none on this box`, then redeploy `59d419c8` with the default (enforced) bridge check.
 
 The qualify step now runs on prod: Ziggy installed main's `ops/hermes_buyer_gateway.py` on the gateway host (00:33 UTC,
 `/health` through 127.0.0.1:48911 shows `"qualify":"v1"`). Prod search 2026-12-15 00:33 UTC, "Independent dental clinics in
@@ -29,7 +40,7 @@ host and port; 127.0.0.1:18902 is the search service (HERMES_SEARCH_URL), not th
 `off:` and why), so `/api/scan/status` shows it without a log dive.
 
 The home page: dazl.ai/ serves the app's own landing page and sign-up lands in /app on the live release, so searches reach the
-new code; the 3110 bridge only serves the dazl-next preview, which this repo can't change.
+new code; the 3110 bridge (dazl-next) is not installed on the box as of 2026-12-15, and this repo can't change its code.
 
 Earlier:
 Review fixes for the qualify step (#2210's review findings), on `fix/qualify-review`:
@@ -48,7 +59,8 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| (new) | `fix/profile-fit-server-state` | Server state and counts read the qualify grade, so profile fit is Ready in counts as on the card | Open |
+| (new) | `fix/bridge-not-installed` | Deploy skips the bridge check only on a box with no bridge at all | Open |
+| #2222 | `fix/profile-fit-server-state` | Server state and counts read the qualify grade, so profile fit is Ready in counts as on the card | Merged 2026-12-15 (main `59d419c8`), deploy rolled back on the bridge check |
 | #2221 | `feat/contact-depth-phone-optout` | Business phone, WhatsApp click-to-chat, opt-outs across channels (replaces #2219, same code, clean commit titles); also fixes a midnight-crossing date bug in `web/test/ats-source.test.ts` | Merged 2026-12-15 (main `0ec5af79`), not deployed |
 | #2220 | `fix/qualify-visible` | Qualify on/off and why in the run report | Merged 2026-12-14 (main `9724b60b`), not deployed |
 | #2219 | `feat/phone-whatsapp-optout` | Replaced by #2221 (a merge-commit title tripped the closing-keyword check) | Closed 2026-12-14 |
@@ -86,7 +98,8 @@ Deploys run from main only, through the installed deploy script on the box; the 
 
 ## Next steps, in order (backend lane)
 
-1. Done 2026-12-15: qualify step on prod (gateway updated by Ziggy). Merge `fix/profile-fit-server-state` on green. Benchmark for
+1. Done 2026-12-15: qualify step on prod (gateway updated by Ziggy); #2222 merged. Merge `fix/bridge-not-installed` on green,
+   Quest installs the new `deploy-prod.sh` and redeploys `59d419c8`. Benchmark for
    this PR, the owner's call (2026-12-15 01:01 UTC): the prod Halifax search stands in for the `bench/` table; before = 4 graded
    MATCH 88 to 98 and 0 Ready on `45b39755`, after = the same search once deployed.
 2. Deploy main with #2218, #2220, #2221 and the profile-fit state fix, then rerun the Halifax search and confirm Ready > 0.
