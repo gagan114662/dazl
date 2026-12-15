@@ -15,14 +15,15 @@ import {expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
 import {fetchPageDetailed,type Page} from '../scan/fetch-page.ts'
 import {researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
-import {searchPlace,WIDE_AREA_PROMPT} from './wide-area.ts'
+import {searchPlace,areaOf,WIDE_AREA_PROMPT} from './wide-area.ts'
+import {placeAgreement} from '../scan/place-agreement.ts'
 import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesNear} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
 import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
 import type {SearchMarket} from '../scan/search-market.ts'
-import {countriesIn} from '../scan/countries.ts'
+import {countriesIn,regionsIn,countryOfRegion} from '../scan/countries.ts'
 import {placeIn} from '../sources/jobboards.ts'
 import {regionName,storedPlace} from '../scan/stored-placeholders.ts'
 import {describesPeople,rolesIn,peopleQueries,peopleFrom,employerFitPrompt,fittingPeople,personLead,type ProfileLine} from './people-first.ts'
@@ -623,6 +624,27 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const candidates=parsed.slice(0,limits.perGroup).filter(c=>c&&typeof c==='object'&&batchUrls.has((c as Candidate).evidence_url))
     parsedCount+=candidates.length;sorting.batches++;sorting.proposed+=parsed.length;sorting.off_list+=parsed.length-candidates.length
     const leads: CheckedLead[] = [],rejected:Record<string,number>={}
+    // Country level only: the search result's own title and snippet put the company in another COUNTRY (a US "City, ST" listing in a
+    // Kraków search) and the place check agrees it is elsewhere. Another city or province in the same country is left to research,
+    // because a region search ("Ontario, Canada") and a metro's suburbs (Dartmouth for Halifax) must not be cut here.
+    const planCountries=plan.location&&!areaOf(plan.location).wide?countriesIn(plan.location):[]
+    const countriesOf=(text:string)=>new Set([...countriesIn(text),...regionsIn(text).map(countryOfRegion)])
+    // Only the sentences that name this company count: a directory page that also lists firms in another country says nothing
+    // about where an unlocated company on it is (review, PR #2225). A page that never names the company cuts nothing here.
+    const aboutCompany=(name:string,text:string)=>{
+      const key=name.toLowerCase().trim()
+      if(!key) return ''
+      // Each entry of a list (a new line, a sentence, or a ";", "|" or "•" separator) is read from the company's name onward,
+      // so a place printed before it, or in another entry, is never read as this company's.
+      return text.split(/\n+|[;|•]|(?<=[.!?])\s+(?=[\p{Lu}\p{N}])/u).map(part=>{const at=part.toLowerCase().indexOf(key);return at<0?'':part.slice(at)}).filter(Boolean).join('\n')
+    }
+    const placeElsewhere=(name:string,evidence:{url:string;title:string;snippet:string})=>{
+      if(!planCountries.length) return false
+      const text=aboutCompany(name,`${evidence.title}\n${evidence.snippet}`)
+      if(!text) return false
+      const theirs=countriesOf(text)
+      return theirs.size>0&&!planCountries.some(c=>theirs.has(c))&&placeAgreement(text,[plan.location],name)==='mismatch'
+    }
     for (const raw of candidates) {
       if(leads.length>=100)break
       if (!raw || typeof raw !== 'object') continue
@@ -635,6 +657,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       // One real organisation, once: no list pages, datasets or scraps, and no second copy under a longer name.
       const refused=candidateRejection(name,c.signal,evidence,c.entity,plan.location)
       if (refused) { rejected[refused]=(rejected[refused]??0)+1; continue }
+      // The page itself puts this organisation somewhere else (another country, state or same-named town) and never in the place
+      // searched: it goes no further. Research would only rule it out later, a slot and minutes per company (Kraków search,
+      // 2026-12-15: a US plumbing list filled the queue). A page that names no place at all is left to the rest of the checks.
+      if (placeElsewhere(name,evidence)) { rejected.location_mismatch=(rejected.location_mismatch??0)+1; continue }
       if ([...seen].some(known=>sameOrganisation(known,name,plan.location))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
       // A page of a website already established as another lead's own is a unit of that organisation, not a second lead.
       if ([...owners.keys()].some(site=>sameWebsite(site,c.evidence_url))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }

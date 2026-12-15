@@ -4,7 +4,7 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 04:55 UTC, on branch `fix/empty-search-reasons` (main `61506a84` merged in).
+Last updated: 2026-12-15 05:15 UTC, on branch `fix/empty-search-reasons` (main `fc6fe299` merged in).
 
 ## Current task
 
@@ -18,11 +18,15 @@ SECURITY.md and gates. Front-end polish is Ziggy's lane.
 Fit filter, wrong place (`fix/candidate-place-check`): prod search "Plumbing companies in Kraków, Poland" (2026-12-15 03:39 UTC,
 job `f1035f6c48a9efe278f7d560`) read a US plumbing list as a page of buyers: about 40 US firms ("A Better Plumber, LLC",
 "A-1 Haney Plumbing, Inc.", ...) queued for research at three at a time, minutes each, while only 3 Kraków leads came out. The
-candidate step now runs the page-level place check (`placeAgreement` in `web/lib/scan/place-agreement.ts`) on each proposed
-company's evidence page; a page that places it elsewhere and never in the place searched rejects it (`location_mismatch`
-in the classification log) before research. A page that names no place is left to the later checks (Polish pages often say
-"w Krakowie", which does not match "Kraków"). Wide areas (several countries, a continent) skip it: the wide-area rule decides.
+candidate step now rejects a proposed company (`location_mismatch` in the classification log) before research only when its
+search result's own title and snippet (not the full page), in the list entry that names that company, read from its name on, name another COUNTRY (a country name, or a US/Canadian "City, ST"
+region) and never the searched country, and the place check (`placeAgreement` in `web/lib/scan/place-agreement.ts`) agrees
+it is elsewhere. Another city or province in the same country is left to research (review on #2225: a city-level check cut
+Toronto from an "Ontario, Canada" search and Dartmouth from Halifax). A snippet that names no place is left to the later
+checks, and so is an unlocated company on a directory that also lists firms abroad (review on #2225). Wide areas (several
+countries, a continent) skip it: the wide-area rule decides.
 Test: `web/test/candidate-place-check.test.ts`.
+
 
 Disk (box 87% full, 3.7G free on 29G): Quest approved the plan 2026-12-15 04:01 UTC: 12 local hourly backups (box env
 `/etc/dazl-backup/env`, `RETAIN_LOCAL=12`; S3 is never touched by the box's key, the bucket's lifecycle rule expires copies),
@@ -92,7 +96,7 @@ public LinkedIn profile results first and researches each fitting employer with 
 |---|---|---|---|
 | #2227 | `fix/empty-search-reasons` | Each search's run report says how the company-picking step went (`discover.sorting`: proposed, off-batch, cut by reason, unreadable answers) | Open |
 | #2226 | `fix/deploy-disk-preflight` | Deploy stops before anything on low disk; 3 pre-deploy copies; 12 local hourly backups by default | Merged 2026-12-15 (main `61506a84`), not deployed |
-| #2225 | `fix/candidate-place-check` | Candidate step drops a company whose page places it in another place, before research | Open |
+| #2225 | `fix/candidate-place-check` | Candidate step drops a company whose page places it in another place, before research | Merged 2026-12-15 (main `fc6fe299`), not deployed |
 | #2224 | `docs/handoff-bridge-retire` | This file and the README: retiring the bridge unit, the unit drift, the disk task | Merged 2026-12-15 (main `93535412`), deployed 03:35 UTC |
 | #2223 | `fix/bridge-not-installed` | Deploy skips the bridge check only on a box with no bridge at all | Merged 2026-12-15 (main `3899ffbd`), deployed 2026-12-15 03:35 UTC |
 | #2222 | `fix/profile-fit-server-state` | Server state and counts read the qualify grade, so profile fit is Ready in counts as on the card | Merged 2026-12-15 (main `59d419c8`), deployed 2026-12-15 03:35 UTC |
