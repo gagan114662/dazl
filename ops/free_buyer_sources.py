@@ -10,6 +10,22 @@ from urllib.parse import urlsplit, parse_qs
 SOURCES = ('searxng', 'searxng-google-cse', 'searxng-yandex', 'duckduckgo', 'searxng-duckduckgo', 'searxng-seznam')
 # How many answers each source gave that had nothing to do with the question (see related): read by the operator, never by a search.
 unrelated = {}
+# A search locale is a language and a country, as `pl-PL`: the caller sends the place's own language, so the engines answer
+# with that country's pages in that language. Without one, the engines are asked in English with no country, as before
+# (2026-12-15: a search for plumbers in Kraków, asked in English, returned only US firms).
+LOCALE = re.compile(r'[a-z]{2,3}-[A-Z]{2}')
+# DuckDuckGo names its regions country first; a few of its codes are not the ISO ones.
+DDG_REGION = {'en-GB': 'uk-en', 'ja-JP': 'jp-jp', 'ko-KR': 'kr-kr', 'nb-NO': 'no-no', 'zh-TW': 'tw-tzh', 'zh-HK': 'hk-tzh', 'sl-SI': 'sl-sl'}
+
+
+def valid_locale(value):
+    return isinstance(value, str) and bool(LOCALE.fullmatch(value))
+
+
+def ddg_region(locale):
+    if locale in DDG_REGION: return DDG_REGION[locale]
+    language, country = locale.split('-')
+    return country.lower() + '-' + language
 
 
 def clean(rows):
@@ -94,22 +110,24 @@ class SearchState:
         return SOURCES[i:] + SOURCES[:i]
 
     @staticmethod
-    def key(query):
-        return ' '.join(str(query).lower().split())
+    def key(query, locale=None):
+        # The same words asked for another country are another question: the answer is kept apart.
+        words = ' '.join(str(query).lower().split())
+        return words + '|' + locale if locale else words
 
-    def cached(self, query):
-        hit = self.cache.get(self.key(query))
+    def cached(self, query, locale=None):
+        hit = self.cache.get(self.key(query, locale))
         if not hit: return None
         if hit[0] <= self.clock():
-            self.cache.pop(self.key(query), None); return None
+            self.cache.pop(self.key(query, locale), None); return None
         return hit[1]
 
-    def remember(self, query, rows):
+    def remember(self, query, rows, locale=None):
         if len(self.cache) >= self.MAX_ENTRIES:
             now = self.clock()
             for k in [k for k, v in self.cache.items() if v[0] <= now]: self.cache.pop(k, None)
             if len(self.cache) >= self.MAX_ENTRIES: self.cache.pop(next(iter(self.cache)))
-        self.cache[self.key(query)] = (self.clock() + self.TTL, rows)
+        self.cache[self.key(query, locale)] = (self.clock() + self.TTL, rows)
 
     def resting(self, source):
         return self.cooling.get(source, 0.0) > self.clock()
@@ -148,10 +166,11 @@ class SearchState:
         return min(SOURCES, key=lambda s: self.cooling.get(s, 0.0))
 
 
-async def search_queries(queries, fetcher, state=None):
+async def search_queries(queries, fetcher, state=None, locale=None):
+    """fetcher(source, query) asks one source; it is the caller's to ask it in `locale` (fetch_source does)."""
     state = state or SearchState(gap=0)  # a one-off call has nothing to pace against
     async def one(query):
-        hit = state.cached(query)
+        hit = state.cached(query, locale)
         if hit is not None: return hit, 'cache', False
         answered = False
         host, spare = wanted_host(query), None
@@ -185,7 +204,7 @@ async def search_queries(queries, fetcher, state=None):
                     break
                 if valid:
                     state.useful(source)
-                    state.remember(query, valid)
+                    state.remember(query, valid, locale)
                     return valid, source, False
                 state.useless(source)
             except Exception as error:
@@ -194,13 +213,13 @@ async def search_queries(queries, fetcher, state=None):
                 if refusal: state.refused(source)
                 continue
         if spare is not None:
-            state.remember(query, spare[0])
+            state.remember(query, spare[0], locale)
             return spare[0], spare[1], False
         return [], None, not answered
     unique = {}
-    for q in queries: unique.setdefault(state.key(q), q)
+    for q in queries: unique.setdefault(state.key(q, locale), q)
     done = dict(zip(unique, await asyncio.gather(*(one(q) for q in unique.values()))))
-    rows = [(q, *done[state.key(q)]) for q in queries]
+    rows = [(q, *done[state.key(q, locale)]) for q in queries]
     return {'results': {q:r for q,r,_,_ in rows}, 'sources': {q:s for q,_,s,_ in rows}, 'all_unavailable': bool(rows) and all(failed for _,_,_,failed in rows)}
 
 
@@ -220,12 +239,16 @@ class ResultLinks(HTMLParser):
             title=''.join(self.parts).strip();self.rows.append({'title':title,'url':self.capture,'snippet':title});self.capture=None
 
 
-async def fetch_source(client, source, query, upstream):
+async def fetch_source(client, source, query, upstream, locale=None):
     # Yahoo is no longer asked: from these servers it answers with unrelated pages (as the Bing feed did).
     engines={'searxng':('brave',),'searxng-google-cse':('google cse',),'searxng-yandex':('yandex',),'searxng-duckduckgo':('duckduckgo',),'searxng-seznam':('seznam',)}.get(source)
-    if engines: url=upstream+'/search';params={'q':query,'format':'json','engines':','.join(engines),'language':'en'}
+    locale=locale if valid_locale(locale) else None
+    # SearXNG passes the locale on to each engine as its language and country (Brave's country, DuckDuckGo's region).
+    if engines: url=upstream+'/search';params={'q':query,'format':'json','engines':','.join(engines),'language':locale or 'en'}
     elif source=='bing-rss': url='https://www.bing.com/search';params={'q':query,'format':'rss'}
-    else: url='https://html.duckduckgo.com/html/';params={'q':query}
+    else:
+        url='https://html.duckduckgo.com/html/';params={'q':query}
+        if locale: params['kl']=ddg_region(locale)
     async with client.get(url, params=params) as response:
         if response.status != 200: raise ValueError('source_unavailable')
         data=bytearray()

@@ -6,7 +6,7 @@ import sys
 from aiohttp import web, ClientSession, ClientTimeout
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from free_buyer_sources import search_queries, fetch_source, SearchState
+from free_buyer_sources import search_queries, fetch_source, SearchState, valid_locale
 
 
 def search_app(upstream='http://127.0.0.1:48902'):
@@ -20,9 +20,13 @@ def search_app(upstream='http://127.0.0.1:48902'):
                 raise ValueError()
         except Exception:
             return web.json_response({'error': 'invalid_queries'}, status=400)
+        # Optional: the place's language and country, as `pl-PL`. Anything else is refused, never guessed.
+        locale = data.get('locale')
+        if locale is not None and not valid_locale(locale):
+            return web.json_response({'error': 'invalid_locale'}, status=400)
         async with semaphore:
             async with ClientSession(timeout=ClientTimeout(total=12)) as client:
-                outcome = await search_queries(queries, lambda source, query: fetch_source(client, source, query, upstream), state)
+                outcome = await search_queries(queries, lambda source, query: fetch_source(client, source, query, upstream, locale), state, locale)
         if outcome['all_unavailable']:
             return web.json_response({'error': 'search_sources_unavailable', 'message': 'All search sources are temporarily unavailable. No leads were saved. Try again later.'}, status=503)
         return web.json_response({**outcome['results'], '_sources': outcome['sources']})

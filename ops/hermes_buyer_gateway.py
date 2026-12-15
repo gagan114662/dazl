@@ -24,7 +24,7 @@ SCHEMAS = {
         'seller_category': TEXT, 'buyer_types': TEXTS, 'buyer_contacts': TEXTS,
         'location': TEXT, 'search_queries': TEXTS,
         'buyer_kind': {'type': 'string', 'enum': ['organisations', 'individuals', 'both']}, 'request_queries': TEXTS,
-        'rival_types': TEXTS,
+        'rival_types': TEXTS, 'local_queries': TEXTS,
     }),
     'buyer_venues': object_schema({
         'venues': {'type': 'array', 'items': object_schema({'name': TEXT, 'domain': TEXT, 'kind': TEXT, 'search_query': TEXT, 'listing_url': NULLABLE_TEXT})},

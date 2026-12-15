@@ -333,3 +333,79 @@ class UselessSources(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls.count(SOURCES[0]), 3, 'three empty answers, then it rests')
         self.assertTrue(state.resting(SOURCES[0]))
         self.assertFalse(state.resting(SOURCES[1]))
+
+
+class SearchLocale(unittest.IsolatedAsyncioTestCase):
+    """A search for a place asks the engines in that place's language and country, so local pages come back."""
+    def client(self, seen, body=b'{"results":[]}'):
+        class Response:
+            status=200
+            @property
+            def content(self): return self
+            async def __aenter__(self): return self
+            async def __aexit__(self,*args): pass
+            async def iter_chunked(self,size): yield body
+        class Client:
+            def get(self,url,**kwargs):
+                seen.append((url,kwargs['params'])); return Response()
+        return Client()
+
+    async def test_searxng_is_asked_in_the_locale_and_in_english_without_one(self):
+        from free_buyer_sources import fetch_source
+        seen=[]
+        await fetch_source(self.client(seen),'searxng','hydraulik Kraków','http://fixture.invalid','pl-PL')
+        await fetch_source(self.client(seen),'searxng','plumbers Toronto','http://fixture.invalid')
+        self.assertEqual([p['language'] for _,p in seen],['pl-PL','en'])
+
+    async def test_duckduckgo_gets_its_own_region_code(self):
+        from free_buyer_sources import fetch_source
+        seen=[]
+        page=b'<a class="result__a" href="https://hydraulik.example.pl/">Hydraulik</a>'
+        await fetch_source(self.client(seen,page),'duckduckgo','hydraulik Kraków','http://fixture.invalid','pl-PL')
+        await fetch_source(self.client(seen,page),'duckduckgo','plumbers London','http://fixture.invalid','en-GB')
+        await fetch_source(self.client(seen,page),'duckduckgo','plumbers Toronto','http://fixture.invalid')
+        self.assertEqual([p.get('kl') for _,p in seen],['pl-pl','uk-en',None])
+        from free_buyer_sources import ddg_region
+        self.assertEqual([ddg_region(l) for l in ['zh-TW','zh-HK','sl-SI','pt-BR']],['tw-tzh','hk-tzh','sl-sl','br-pt'])
+
+    async def test_a_malformed_locale_is_never_sent(self):
+        from free_buyer_sources import fetch_source
+        seen=[]
+        await fetch_source(self.client(seen),'searxng','q','http://fixture.invalid','pl&engines=bing')
+        self.assertEqual(seen[0][1]['language'],'en')
+
+    async def test_the_same_words_for_another_country_are_asked_again(self):
+        from free_buyer_sources import SearchState
+        state=SearchState(gap=0);asked=[]
+        def fetcher(locale):
+            async def fetch(source, query):
+                asked.append(locale)
+                return [{'title':'Hydraulik Kraków','url':'https://a.example.pl/','snippet':'hydraulik Kraków'}]
+            return fetch
+        await search_queries(['hydraulik Kraków'], fetcher('pl-PL'), state, 'pl-PL')
+        await search_queries(['hydraulik Kraków'], fetcher('pl-PL'), state, 'pl-PL')
+        await search_queries(['hydraulik Kraków'], fetcher(None), state)
+        self.assertEqual(asked,['pl-PL',None],'a cached answer is reused only for the same locale')
+
+
+class SearchAppLocale(unittest.IsolatedAsyncioTestCase):
+    async def test_the_app_refuses_a_bad_locale_and_passes_a_good_one_on(self):
+        from aiohttp.test_utils import TestServer, TestClient
+        import transport_launcher, free_buyer_sources
+        passed=[]
+        async def fake_fetch(client, source, query, upstream, locale=None):
+            passed.append(locale); return [{'title':query,'url':'https://a.example.pl/','snippet':query}]
+        original=transport_launcher.fetch_source
+        transport_launcher.fetch_source=fake_fetch
+        try:
+            async with TestClient(TestServer(transport_launcher.search_app('http://fixture.invalid'))) as client:
+                bad=await client.post('/search',json={'queries':['hydraulik Kraków'],'locale':'polish'})
+                self.assertEqual(bad.status,400)
+                self.assertEqual((await bad.json())['error'],'invalid_locale')
+                good=await client.post('/search',json={'queries':['hydraulik Kraków'],'locale':'pl-PL'})
+                self.assertEqual(good.status,200)
+                plain=await client.post('/search',json={'queries':['plumbers Toronto']})
+                self.assertEqual(plain.status,200)
+        finally:
+            transport_launcher.fetch_source=original
+        self.assertEqual(passed,['pl-PL',None])
