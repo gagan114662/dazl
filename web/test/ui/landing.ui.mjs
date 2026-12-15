@@ -59,13 +59,24 @@ try {
       return Math.abs(text.y + text.height / 2 - link.y - link.height / 2)
     })
     assert.ok(alignment < 3, 'secondary action text is centered in its touch target')
-    const example = hero.locator('figure')
+    const intro = hero.getByRole('textbox', { name: 'Website or business description' })
+    const proceed = hero.getByRole('button', { name: 'Continue with Google' })
+    await intro.fill('ftp://example.com')
+    await proceed.click()
+    await hero.getByRole('alert').waitFor({ state: 'visible' })
+    assert.equal(page.url(), base + '/')
+    await intro.fill('')
+    const example = main.locator('figure#examples')
+    await example.scrollIntoViewIfNeeded()
     const previous = example.getByRole('button', { name: 'Previous example' })
     const next = example.getByRole('button', { name: 'Next example' })
     const email = example.getByRole('button', { name: /sample email/i })
     const citation = example.getByRole('link', { name: /source/i })
     assert.match(await example.innerText(), /Example/i)
+    await example.locator('img').evaluate(el => el.decode())
     assert.equal(await example.locator('img').evaluate(el => el.complete && el.naturalWidth > 600), true)
+    assert.equal(await example.locator('time').getAttribute('datetime'), '2026-12-09')
+    await previous.click()
     for (const [site, day, cue] of [['www.anthropic.com', '2026-05-27', 'Milan'], ['newsroom.fedex.com', '2026-12-09', 'Silesia'], ['www.apple.com', '2026-08-13', 'Houston']]) {
       assert.equal(new URL(await citation.getAttribute('href')).hostname, site)
       assert.equal(await example.locator('time').getAttribute('datetime'), day)
@@ -85,6 +96,11 @@ try {
     await previous.press('Space')
     assert.equal(await example.locator('time').getAttribute('datetime'), '2026-08-13')
     await next.click()
+    await example.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    for (const item of [previous, next, email, citation, example.locator('time'), example.locator('blockquote')]) {
+      const box = await item.boundingBox()
+      assert.ok(box && box.width && box.height && box.y >= 0 && box.y + box.height <= viewport.height, 'example fits after scrolling')
+    }
     await page.evaluate(() => window.scrollTo(0, 0))
     await page.waitForTimeout(500)
     const url = new URL(await citation.getAttribute('href'))
@@ -93,7 +109,7 @@ try {
     assert.equal(url.pathname, '/news/milan-office-opening')
     assert.equal(await example.locator('time').getAttribute('datetime'), '2026-05-27')
     assert.match(await example.locator('blockquote').innerText(), /Anthropic will open a new office in Milan/)
-    for (const item of [previous, next, email, citation, example.locator('time'), example.locator('blockquote'), page.getByTestId('hero-cta')]) {
+    for (const item of [intro, proceed, page.getByTestId('hero-cta')]) {
       const box = await item.boundingBox()
       assert.ok(box && box.width && box.height && box.y >= 0 && box.y + box.height <= viewport.height, `visible before scrolling (${kind})`)
     }
@@ -193,6 +209,12 @@ try {
     assert.equal(await page.locator('main .mono, main .tab, main .badge').count(), 0, 'no monospace tabs or badges')
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `no horizontal scroll (${kind})`)
     if (process.env.SHOTS) { await page.locator('#how').scrollIntoViewIfNeeded(); await page.screenshot({ path: path.join(process.env.SHOTS, `${kind}-steps.png`) }); await page.screenshot({ path: path.join(process.env.SHOTS, `${kind}-full.png`), fullPage: true }) }
+    const seller = kind === 'mobile' ? 'studio.example' : 'Sales training and coaching for B2B teams'
+    await intro.fill(seller)
+    await page.route(url => url.pathname === '/api/auth/google', route => route.fulfill({ contentType: 'text/html', body: 'Sign in' }))
+    await Promise.all([page.waitForURL(url => url.pathname === '/api/auth/google'), proceed.click()])
+    assert.equal(new URL(page.url()).search, '', 'seller text stays out of OAuth')
+    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('dazl:landing-introduction')).text), seller)
     await ctx.close()
   }
   console.log('landing UI check passed: sourced example + one Start free (Google) + See how it works; demo types the ask, ticks 4 checks, 3 ready leads (2 held) with 3 cards, labelled as an example, Play saved without a repeat promise; 3 steps, proof, pricing, footer; mobile header menu; old tabs/monospace/disclaimer/BYOK gone; no horizontal scroll at 390px')

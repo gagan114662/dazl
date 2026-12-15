@@ -4,6 +4,7 @@ import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
 import { offersPlanInterest, type PlanInterestState } from '@/lib/plan-interest-copy'
 import TrialRefusalNotice from '../trial-refusal-notice'
 import PlanInterestBox from '../plan-interest-box'
+import { takeIntroduction } from '@/lib/landing-intro'
 import { WELCOME_HREF, WELCOME_SKIPPED_KEY } from '@/lib/welcome'
 
 // The search box for a place where the home page site is not in front of this app (staging, previews, a local run:
@@ -36,11 +37,15 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
       if (!live) return
       // Only a successful read of an empty offer means this is a new seller.
       if (typeof saved?.sells !== 'string') { setProfile('failed'); return }
+      // Never use a visitor's draft to overwrite a returning workspace.
+      if (sendToSetup && saved.sells.trim().length >= 3) {
+        try { takeIntroduction(sessionStorage) } catch { /* storage disabled */ }
+      }
       setOffer(saved.sells.trim())
       setProfile('ready')
     }).catch(() => { if (live) setProfile('failed') })
     return () => { live = false }
-  }, [profile])
+  }, [profile, sendToSetup])
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const submitting = useRef(false)

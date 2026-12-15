@@ -36,9 +36,14 @@ try {
     await page.route('**/app/leads?*', r => r.fulfill({ contentType: 'text/html', body: 'Search opened' }))
     try {
       await page.goto(server.base + '/app/welcome', { waitUntil: 'networkidle' })
+      await page.evaluate(text => sessionStorage.setItem('dazl:landing-introduction', JSON.stringify({text,at:Date.now()})), value)
+      await page.goto(server.base + '/app/welcome', { waitUntil: 'networkidle' })
       const input = page.locator('#welcome-form input:visible, #welcome-form textarea:visible')
       const next = page.getByTestId('welcome-next')
       assert.equal(await input.count(), 1)
+      assert.equal(await input.inputValue(), value)
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('dazl:landing-introduction')), null)
+      assert.deepEqual(posts, [], 'prefill never starts a model call, save, search or send')
       if (process.env.SHOTS) await page.screenshot({path:join(process.env.SHOTS, `start-${width}.png`)})
       if (width === 320) {
         await input.fill('empty.example'); await next.click()

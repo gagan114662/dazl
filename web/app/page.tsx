@@ -4,6 +4,8 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { cookies } from 'next/headers'
 import { connection } from 'next/server'
+import LandingIntro from './landing-intro'
+import Image from 'next/image'
 import SourceStory from './source-story'
 import './landing.css'
 import LandingMenu from './landing-menu'
@@ -65,6 +67,12 @@ async function NavSessionActions() {
       </>
 }
 
+async function IntroAction() {
+  return await signedIn()
+    ? <Link href="/app" className="front-start">Open your workspace</Link>
+    : <LandingIntro />
+}
+
 async function HowLink() {
   return await signedIn()
     ? <Link href="/app" data-testid="hero-cta">Go to app</Link>
@@ -95,12 +103,19 @@ export default function Home() {
 
       <section className="front-wrap front-hero">
         <h1>Find leads worth <span>writing to.</span></h1>
-        <SourceStory />
+        <div className="front-stage front-compose">
+          <Image className="front-shot" src="/stories/crossing.webp" alt="" fill unoptimized loading="eager" fetchPriority="high" />
+          <Suspense fallback={<a className="front-start" href="/sign-in">Sign in to get started</a>}><IntroAction /></Suspense>
+        </div>
         <div className="front-intro">
           <p>Share your website or describe your business. dazl suggests who to reach, finds leads and shows you the sources.</p>
           <Suspense fallback={<a href="#how">See how it works</a>}><HowLink /></Suspense>
         </div>
       </section>
+
+      <div className="front-wrap front-evidence">
+        <SourceStory />
+      </div>
 
       <section id="how" className="front-wrap front-split">
         <div>

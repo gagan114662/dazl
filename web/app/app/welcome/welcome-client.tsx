@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
+import { takeIntroduction } from '@/lib/landing-intro'
 import { firstName, firstSearchBrief, readFailure, savedWelcomeBuyer, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
 import { normalizeWebsite } from '@/lib/onboarding'
 import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
@@ -21,6 +22,13 @@ export default function WelcomeClient() {
   const [refused, setRefused] = useState<StartRefusal | null>(null)
   const [billing, setBilling] = useState(false)
   const [interest, setInterest] = useState<PlanInterestState | null>(null)
+  useEffect(() => {
+    // Prefill only. The seller still chooses whether to request a suggestion.
+    try {
+      const draft = takeIntroduction(sessionStorage)
+      if (draft) queueMicrotask(() => setInput(current => current || draft))
+    } catch { /* storage disabled */ }
+  }, [])
   useEffect(() => { void fetch('/api/usage').then(r => r.ok ? r.json() : null).then(j => { if (j) { setBilling(j.billing_available === true); setInterest(planInterestState(j)) } }).catch(() => {}) }, [])
 
   useEffect(() => { void fetch('/api/auth/email').then(r => r.ok ? r.json() : null).then(j => setName(firstName(j?.name))).catch(() => {}) }, [])
