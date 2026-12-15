@@ -5,6 +5,7 @@ import {discoverContact,discoverEmailLabel,PAGE_BESIDE_NAME_EMAIL_LABEL,PAGE_PRO
 import {addressBesideName} from '../discover/enrich.ts'
 import {hotSignalQueries} from './hot-signals.ts'
 import {buyerContactQueries} from './buyer-contact-queries.ts'
+import {isPeoplePage,peoplePageKindOf} from './people-pages.ts'
 // Keep the old prefix, then add literal contact/date/role windows from deeper
 // page content. Verification still reads the complete original page, never this collage.
 export function evidenceExcerpt(source:string,maxBytes=4000):string {
@@ -178,14 +179,14 @@ export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string
       const domain=out[i].domain?.replace(/^www\./,'')
       const nav=opened.filter(p=>{try{return new URL(p.url).hostname.replace(/^www\./,'')===domain}catch{return false}}).flatMap(p=>p.navigation_links??[]).filter(url=>{try{const u=new URL(url);return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&u.hostname.replace(/^www\./,'')===domain}catch{return false}})
       const needsContact=!out[i].person||!out[i].email
-      const rank=(url:string)=>needsContact?(/staff|team|people/i.test(url)?3:/leadership|director/i.test(url)?2:/contact/i.test(url)?1:0):(/news|press|blog|career|jobs|vacanc/i.test(url)?2:/events|project|portfolio/i.test(url)?1:0)
+      const rank=(url:string)=>{const k=peoplePageKindOf(url);return needsContact?(k===0?3:/director/i.test(url)?2:k===1?1:0):(/news|press|blog|career|jobs|vacanc/i.test(url)?2:/events|project|portfolio/i.test(url)?1:0)}
       nav.sort((a,b)=>rank(b)-rank(a))
       const own=domain?['/about','/about-us','/team','/contact'].map(path=>'https://'+domain+path):[]
       const researchUrls=moreHits.slice(0,4).map(p=>p.url)
       const balanced=researchUrls.flatMap((url,j)=>own[j]?[url,own[j]]:[url]).concat(own.slice(researchUrls.length))
       const freshUrls=[...new Set([...nav.slice(0,12),...balanced])].filter(url=>!opened.some(p=>p.url===url)).slice(0,16)
       const more=(await Promise.all(freshUrls.map(url=>deps.read(url).catch(()=>null)))).filter((p):p is SeenPage=>!!p?.text)
-      pagesRead+=more.length;teamPagesRead+=more.filter(p=>nav.includes(p.url)||/\/(?:about|team|staff|people|leadership|contact)/i.test(p.url)).length
+      pagesRead+=more.length;teamPagesRead+=more.filter(p=>nav.includes(p.url)||isPeoplePage(p.url)).length
       if(more.length){
         const preferred=opened.filter(p=>p.url===out[i].evidence_url||p.url===out[i].person_source_url)
         const selected=[...new Map([...preferred,...more,...opened].map(p=>[p.url,p])).values()].slice(0,22)

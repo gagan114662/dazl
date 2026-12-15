@@ -4,11 +4,32 @@ Kept current and pushed with every PR (owner's standing rule, 2026-12-14), so wh
 this file alone. Work in progress goes to a branch, never only to a chat. Update this file in the same PR as the work it
 describes; when two open PRs both touch it, the second to merge takes main's copy and adds its own lines.
 
-Last updated: 2026-12-15 10:10 UTC, on branch `fix/search-locale` (from main `4ba20b12`).
+Last updated: 2026-12-15 11:50 UTC, on branch `feat/contact-depth` (from main `d2451c48`).
 
 ## Current task
 
-Live now: main `4ba20b12` (#2228, #2229, #2230) since 2026-12-15 09:39 UTC (Quest's deploy, 10/10 steps, health ok), with
+Live now: main `d2451c48` (#2231, search locale) since 2026-12-15 11:03 UTC (Quest's deploy, 10/10 steps, health ok, live
+commit checked), with `4ba20b12` as rollback; off-server backup first (S3, 11:03 UTC). The three gateway files of #2231
+(`ops/free_buyer_sources.py`, `ops/transport_launcher.py`, `ops/hermes_buyer_gateway.py`) are NOT installed yet: the search
+app and the plan gateway run on the OVH host and reach the AWS box by reverse SSH tunnels (127.0.0.1:18902 search,
+127.0.0.1:48911 gateway), and the AWS box has no route back, so `deploy-prod.sh` cannot install them. The release checkout on
+the AWS box has them under `/home/ubuntu/dazl-d2451c48-prod/ops/`. Someone with OVH access copies them into the gateway's ops
+folder and restarts the search app and the plan gateway; the Kraków and Porto reruns wait for that (Quest, 11:15 UTC). Quest's
+smoke search on `d2451c48` before the install ("Independent coffee roasters in Kraków, Poland"): 13 companies, several on .pl
+hosts, 0 Ready after 7 minutes, some roasters outside Kraków.
+
+Contact depth (backlog #1), `feat/contact-depth`: research opens a company's own team, contact and about pages before its first
+turn, but only English paths counted (`/team`, `/contact`, `/about`), so a Polish or Portuguese site's `/zespol`, `/kontakt`,
+`/o-nas`, `/equipa`, `/contactos` or `/quem-somos` was never opened. `web/lib/search/people-pages.ts` now knows those paths in
+Polish, Portuguese, Spanish, French, German (with `/impressum`, which by law names the managing director and an email), Italian,
+Dutch, the Nordic languages, Czech and Turkish, decoding percent-encoded paths (`/%C3%BCber-uns`). The research agent and the older
+verify path (`hermes-verify.ts`) use it to pick pages; the schema-contact check (`discover/enrich.ts`), which takes a people page
+as proof that the people on it work there, uses the stricter `isPeoplePageExact` (a path segment that is exactly such a name,
+never a slug like `/blog/people-of-the-year`; CodeRabbit on #2232). Not measured on prod yet: it needs
+the deploy and the gateway install above, then the Kraków and Porto reruns should show more named people.
+
+Earlier, superseded by the above:
+Live: main `4ba20b12` (#2228, #2229, #2230) since 2026-12-15 09:39 UTC (Quest's deploy, 10/10 steps, health ok), with
 `d9a05236` on :3105 as rollback; off-server backup first (S3, 09:33 UTC, restore check passed). Reruns on `d9a05236`
 (test account): "bakeries in Porto, Portugal" (job `7abfcae86b08d15d7f3c3a19`) about 15.5 min, 24 found, 9 passed, 11 review,
 4 dropped, only 3 foreign bakeries reached research (10 before); "Plumbing companies in Kraków, Poland" (job
@@ -131,7 +152,8 @@ public LinkedIn profile results first and researches each fitting employer with 
 
 | PR | Branch | What | Status |
 |---|---|---|---|
-| (new) | `fix/search-locale` | Every search batch carries the place's locale (`pl-PL`); the search app asks SearXNG and DuckDuckGo in it and keeps cached answers per locale; the planner adds up to six local-language searches, asked first | PR #2231, Quest's go to merge on full green (10:01 UTC); needs the three ops files on the gateway host |
+| (new) | `feat/contact-depth` | Research opens a company's own team, contact and about pages in the local language too (`/zespol`, `/kontakt`, `/o-nas`, `/equipa`, `/quem-somos`, `/impressum`), not only English paths | Open PR, not yet measured on prod |
+| #2231 | `fix/search-locale` | Every search batch carries the place's locale (`pl-PL`); the search app asks SearXNG and DuckDuckGo in it and keeps cached answers per locale; the planner adds up to six local-language searches, asked first | Merged 2026-12-15 (main `d2451c48`), app live since 11:03 UTC; the three ops files still need installing on the OVH gateway host |
 | #2230 | `fix/own-site-city` | Before research, a company placed in a major city of another country is cut as `location_mismatch` when the city is written as its place (its own title part, "Tatte Bakery & Cafe \| Boston", or right after its name, "Levain Bakery, New York City") and the place check agrees it is elsewhere; a city named as a style ("NYC-style pizza", "inspired by Paris") places nothing | Merged 2026-12-15 (main `4ba20b12`), live since 09:39 UTC |
 | #2229 | `fix/listing-country` | Before research, a company whose evidence is its profile on another country's directory or register (HomeAdvisor, Angi, Checkatrade, the UK company register, a .gov site) is cut as `location_mismatch` unless the listing names the place searched; a state or province typed without its country now counts as that country | Merged 2026-12-15 (main `d9a05236`), live since 08:19 UTC |
 | #2228 | `fix/sorting-on-error` | The run report keeps `discover.sorting` when the search stops on an error (CodeRabbit on #2227) | Merged 2026-12-15 (main `7a02637c`), live since 08:19 UTC |

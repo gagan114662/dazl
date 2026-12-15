@@ -2,6 +2,7 @@ import {likelyEmail} from './likely-email.ts'
 import {inWideArea,WIDE_AREA_PROMPT} from './wide-area.ts'
 import {sameWebsite,phonesIn,phonesBeside} from './buyer-candidate-filter.ts'
 import {seenUrl} from './seen-url.ts'
+import {isPeoplePage,peoplePageKind} from './people-pages.ts'
 import {companyKey,hasPhrase} from '../scan/evidence.ts'
 import {isShown,quoteOnPage,wholeStatementOnPage,type CheckedLead,type Qualification} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
@@ -53,8 +54,7 @@ function webUrl(value:unknown):value is string {
 export const MAX_SEARCHES=8,MAX_SEARCHES_NAMED=10,MAX_QUERIES=2,MAX_TURNS=20,MAX_REFUSALS=2,PROOF_TURNS=10
 // What each turn re-sends about the pages seen so far. Every page stays available to the checks (they read the full pages);
 // the prompt carries the long excerpt only where the answer is drawn from: the proof page, the last pages read, and team,
-// staff, about and contact pages. Search results that were never opened are listed newest-last, profiles kept apart.
-const PEOPLE_PAGE=/\/(?:our-?)?(?:team|staff|people|leadership|management|directory|about|who-we-are|contact)/i
+// staff, about and contact pages (people-pages.ts). Search results that were never opened are listed newest-last, profiles kept apart.
 const foldPlace=(t:string)=>' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' '
 /** Among search results, a page of the given website, other than its front page, that the result itself says is this
  *  organisation's: its title or snippet carries every word of the name that is the organisation's own (the town and legal
@@ -115,7 +115,7 @@ export function promptLedger(pages:SeenPage[],proofUrl:string,recent:string[],in
  return pages.filter(p=>keep.has(p)).map(p=>{
   // The page just read is printed in full under LAST TOOL/VALIDATION RESULT: here it only needs to be listed.
   if(p.text&&p.url===inFeedback)return {url:p.url,title:p.title,text:evidenceExcerpt(p.text,300)}
-  const long=!!p.text&&(p.url===proofUrl||recent.includes(p.url)||PEOPLE_PAGE.test(p.url)||!!p.structured_contacts?.length)
+  const long=!!p.text&&(p.url===proofUrl||recent.includes(p.url)||isPeoplePage(p.url)||!!p.structured_contacts?.length)
   return {url:p.url,title:p.title,search_title:p.search_title,search_snippet:typeof p.search_snippet==='string'?p.search_snippet.slice(0,300):p.search_snippet,text:p.text?evidenceExcerpt(p.text,long?1600:600):null,navigation_links:p.text?p.navigation_links?.slice(0,long?25:8):undefined,structured_contacts:p.structured_contacts}
  })
 }
@@ -331,13 +331,14 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   if(unreadable.has(url))return null
   let page=await deps.read(url).catch(()=>null)
   if(!page?.text&&deps.readHard&&hardHost){let host='';try{host=new URL(url).hostname}catch{/* not a web address */}if(host&&sameWebsite(host,hardHost)&&hardReads<4){hardReads++;page=await deps.readHard(url).catch(()=>null);if(page?.text)deps.note?.({read_hard:true})}}
-  if(page?.text){readOrder.push(url);const old=pages.get(url);pages.set(url,{...page,search_title:old?.search_title??old?.title??undefined,search_snippet:old?.search_snippet});reads++;if(/\/(?:team|staff|about|people|leadership|contact)/i.test(url))teamReads++}
+  if(page?.text){readOrder.push(url);const old=pages.get(url);pages.set(url,{...page,search_title:old?.search_title??old?.title??undefined,search_snippet:old?.search_snippet});reads++;if(isPeoplePage(url))teamReads++}
   if(!page?.text)unreadable.add(url)
   return page
  }
  // Up to three team / staff, contact and about pages a read page of a website links to, on that same website. Returns how many were newly read.
  const openPeoplePages=async(from:SeenPage,here:URL):Promise<number>=>{
-  const kind=(path:string)=>/(?:^|[\/_-])(?:our-?)?(?:team|staff|people|leadership|management|directory)(?:$|[\/_.-])/i.test(path)?0:/(?:^|[\/_-])contact/i.test(path)?1:/(?:^|[\/_-])(?:about|who-we-are)/i.test(path)?2:-1
+  // Team or staff pages first, then contact, then about, in any of the languages people-pages.ts knows.
+  const kind=peoplePageKind
   const own=[...new Set(from.navigation_links??[])].flatMap(link=>{try{const u=new URL(link,here);const k=kind(u.pathname);return k>=0&&u.hostname.replace(/^www\./,'')===here.hostname.replace(/^www\./,'')&&u.href!==here.href&&webUrl(u.href)&&!pages.get(u.href)?.text&&!unreadable.has(u.href)?[{url:u.href,k}]:[]}catch{return []}})
   const got=await Promise.all(own.sort((x,y)=>x.k-y.k).slice(0,3).map(x=>open(x.url)))
   return got.filter(p=>p?.text).length
