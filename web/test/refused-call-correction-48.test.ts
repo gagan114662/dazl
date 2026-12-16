@@ -151,6 +151,9 @@ test('#48 review: a failure while applying leaves nothing changed, for every sea
 test('#48 the rule refuses anything else, and changes nothing', async () => {
   await held(1, async ({ raw, db, ids, read }) => {
     const [id] = ids
+    // Pin a scan that crosses a wall-clock second without moving its spend into another ledger period.
+    const paidAt = raw.prepare('SELECT created_at FROM scan_spend_calls WHERE scan_job_id = ?').pluck().get(id) as number
+    raw.prepare('UPDATE scan_jobs SET created_at = ?, finished_at = ? WHERE id = ?').run(paidAt - 1, paidAt, id)
     const before = await read()
     const one = async (e: RunEvidence[]) => (await correctRefusedCalls(db, e, { write: true, operator: OPERATOR })).results[0]
     const refuse = async (setup: string, undo: string, why: string) => {
@@ -160,7 +163,7 @@ test('#48 the rule refuses anything else, and changes nothing', async () => {
       raw.exec(undo)
       assert.deepEqual(await read(), before, `${why}: nothing changed`)
     }
-    await refuse(`UPDATE scan_jobs SET finished_at = created_at + 30 WHERE id = '${id}'`, `UPDATE scan_jobs SET finished_at = created_at WHERE id = '${id}'`, 'did_not_end_within_seconds')
+    await refuse(`UPDATE scan_jobs SET finished_at = created_at + 30 WHERE id = '${id}'`, `UPDATE scan_jobs SET finished_at = ${paidAt} WHERE id = '${id}'`, 'did_not_end_within_seconds')
     await refuse(`UPDATE scan_jobs SET attempts = 2 WHERE id = '${id}'`, `UPDATE scan_jobs SET attempts = 1 WHERE id = '${id}'`, 'not_first_attempt')
     await refuse(`UPDATE scan_jobs SET error = 'timeout' WHERE id = '${id}'`, `UPDATE scan_jobs SET error = 'accounting_uncertain' WHERE id = '${id}'`, 'not_failed_accounting_uncertain')
     await refuse(`UPDATE scan_spend_calls SET kind = 'llm.anthropic' WHERE scan_job_id = '${id}'`, `UPDATE scan_spend_calls SET kind = 'llm.anthropic.web_search' WHERE scan_job_id = '${id}'`, 'paid_step_not_the_discovery_search')
