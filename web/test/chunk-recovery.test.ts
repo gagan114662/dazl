@@ -195,3 +195,26 @@ test('a late workspace removes only the inline panel, regardless of the time it 
   assert.deepEqual(children, [content])
   assert.equal(t.reloads, 1)
 })
+
+test('a delayed route can clear the old content after the first recovery check', () => {
+  for (const mode of ['cleared', 'rendered', 'navigated', 'draft']) {
+    const timers: Array<() => void> = []
+    const panels: unknown[] = []
+    const main = {
+      innerText: 'Opening Inbox',
+      querySelector: () => mode === 'draft' ? {} : null,
+      appendChild: (el: unknown) => panels.push(el),
+    }
+    const { t, mount } = tab({ main, later: fn => timers.push(fn) })
+    mount().rejects(chunkErr())
+    mount().rejects(chunkErr())
+    timers.shift()!()
+    assert.equal(panels.length, 0)
+    if (mode === 'navigated') t.path = '/app/settings'
+    if (mode !== 'rendered') main.innerText = ''
+    for (let i = 0; i < 12 && timers.length; i++) timers.shift()!()
+    assert.equal(timers.length, 0, 'bounded even when the page stays busy')
+    assert.equal(panels.length, mode === 'cleared' ? 1 : 0, mode)
+    assert.equal(t.reloads, 1)
+  }
+})

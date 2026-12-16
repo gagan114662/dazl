@@ -34,10 +34,17 @@ export function installChunkRecovery(w: any, buildId: string): void {
       // mounting. Give it time first. Never replace a page, form or draft.
       if (typeof w.setTimeout === 'function') {
         const path = w.location.pathname
-        w.setTimeout(() => {
+        // A pending route can still show the previous screen at the first check,
+        // then clear it. Re-read the current main for a bounded transition window.
+        let remaining = 10
+        const check = () => {
+          if (path !== w.location.pathname || !box.isConnected) return
           const main = d.querySelector('main')
-          if (!main || path !== w.location.pathname || !box.isConnected || main.innerText.trim()
-            || main.querySelector('form,input,textarea,select,button,[contenteditable],[role="alert"]')) return
+          if (!main || main.innerText.trim()
+            || main.querySelector('form,input,textarea,select,button,[contenteditable],[role="alert"]')) {
+            if (remaining-- > 0) w.setTimeout(check, 500)
+            return
+          }
           const panel = d.createElement('section')
           panel.setAttribute('role', 'alert')
           panel.setAttribute('style', 'margin:32px auto;padding:20px;max-width:480px;font:16px/1.5 system-ui,sans-serif')
@@ -61,7 +68,8 @@ export function installChunkRecovery(w: any, buildId: string): void {
             })
             observer.observe(main, { childList: true, subtree: true, characterData: true })
           }
-        }, 1200)
+        }
+        w.setTimeout(check, 1200)
       }
       // #1116: the notice is fixed to the bottom of the window; on a phone it sat on top of the page's own submit button
       // (sign-up at 390px), which then could not be pressed. Leave room under the page so everything can scroll clear of it.
