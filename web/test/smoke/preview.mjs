@@ -48,6 +48,13 @@ try {
       if (landed !== (REDIRECTS[route] ?? route)) errs.push(`landed on ${landed}`)
       if (route === '/app' && !await page.getByLabel('Your website', { exact: true }).isVisible()) errs.push('first-run input missing')
       if (route === '/pricing' && !await page.getByRole('heading', { name: 'Plans and pricing', level: 1 }).isVisible()) errs.push('pricing heading missing')
+      if (route === '/app/billing') {
+        const plan = page.getByTestId('billing-plan-page')
+        await plan.getByTestId('plan-panel').waitFor({ timeout: 10000 })
+        const copy = await plan.innerText()
+        if (!copy.includes('Free during beta. No credit card required.') || !copy.includes('Payments are not available')) errs.push('missing beta disclosure')
+        if (/Upgrade to Pro|Manage billing|Stripe test mode|US\$49/i.test(copy)) errs.push('paid controls in free beta')
+      }
       if (EXPECTED_REDIRECTS[route]) {
         if (!redirectRes || redirectRes.status() !== 308) errs.push(`expected HTTP 308 redirect, got ${redirectRes?.status() ?? 'no response'}`)
         else if (new URL(redirectRes.headers()['location'] ?? '', srv.base).pathname !== EXPECTED_REDIRECTS[route]) errs.push(`redirect location ${redirectRes.headers()['location'] ?? '(missing)'}`)
