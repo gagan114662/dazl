@@ -302,8 +302,9 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
     const c = byTenant(j.user_id)
     if (!c || j.created_at < c.signup_at || j.created_at > now) continue
     const r = runs.get(c.email) ?? { firstCompletion: null, usable: [], inProgress: false }
-    if (j.status === 'pending' || j.status === 'running') r.inProgress = true
     const finished = j.finished_at
+    // The row can finish between taking the report timestamp and reading the database.
+    if (j.status === 'pending' || j.status === 'running' || (finished !== null && finished > now)) r.inProgress = true
     if (j.status === 'done' && finished !== null && finished >= j.created_at && finished <= now) {
       if (r.firstCompletion === null || finished < r.firstCompletion) r.firstCompletion = finished
       if ((j.verified ?? 0) >= 1 && j.usable >= 1) r.usable.push(finished)

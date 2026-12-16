@@ -451,6 +451,18 @@ bothEngines('production replay credits a search still running at the first poll'
   assert.equal(totals.setup.search_in_progress, 1)
   assert.equal(totals.setup.runs_failed, 0)
   assert.equal(totals.observed_activations, 0)
+
+  // The search can finish after the report takes its timestamp but before the query reads the row.
+  const finishedAt = createdAt + 83
+  await db.run("UPDATE scan_jobs SET status = 'done', finished_at = ? WHERE id = ?", [finishedAt, job])
+  const beforeFinish = (await funnelReport(db, G, { now: createdAt + 23, env: ENV })).totals
+  assert.equal(beforeFinish.setup.search_in_progress, 1)
+  assert.equal(beforeFinish.setup.runs_failed, 0)
+  assert.equal(beforeFinish.setup.zero_result, 0)
+
+  const atFinish = (await funnelReport(db, G, { now: finishedAt, env: ENV })).totals
+  assert.equal(atFinish.setup.search_in_progress, 0)
+  assert.equal(atFinish.setup.zero_result, 1)
 })
 
 bothEngines('setup separates active searches from failed searches without changing completion or activation', async ({ db }) => {
