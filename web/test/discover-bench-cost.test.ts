@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-for (const outcome of ['reported uncertainty', 'exception']) {
+for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'provider rejection', 'model refusal']) {
   test(`#2249 discovery benchmark stops dispatching on ${outcome}`, () => {
     const dir = mkdtempSync(join(tmpdir(), 'discover-bench-test-'))
     try {
@@ -15,13 +15,20 @@ for (const outcome of ['reported uncertainty', 'exception']) {
       const prompts = join(dir, 'prompts.json')
       const output = join(dir, 'output')
       const privateOutput = join(dir, 'private')
+      const spendGuard = new URL('../lib/llm/spend-guard.ts', import.meta.url)
       writeFileSync(stub, `
+        import { SpendRefused } from ${JSON.stringify(spendGuard.href)}
         export async function runDiscovery({ query }) {
           process.stderr.write('fixture-attempt ' + query + '\\n')
-          if (query === 'uncertain' && ${outcome === 'exception'}) throw new Error('private fixture detail')
-          const uncertain = query === 'uncertain'
-          return { leads: [], usd: uncertain ? 0.09 : 0.12, stop: uncertain ? 'accounting_uncertain' : 'end_turn',
-            accountingUncertain: uncertain, model: 'fixture', searches: 0, requests: 1, passes: 1, enriched: 0, note: null }
+          const target = query === 'uncertain'
+          const outcome = ${JSON.stringify(outcome)}
+          if (target && outcome === 'exception') throw new Error('private fixture detail')
+          if (target && outcome === 'budget refusal') throw new SpendRefused('private fixture detail')
+          if (target && outcome === 'provider rejection') throw { status: 400, error: { error: { type: 'billing_error', message: 'private fixture detail' } } }
+          const uncertain = target && outcome === 'reported uncertainty'
+          const stop = uncertain ? 'accounting_uncertain' : target && outcome === 'model refusal' ? 'refusal' : 'end_turn'
+          return { leads: [], usd: target ? 0.09 : 0.12, stop, accountingUncertain: uncertain,
+            model: 'fixture', searches: 0, requests: 1, passes: 1, enriched: 0, note: null }
         }
       `)
       writeFileSync(loader, `
@@ -42,13 +49,20 @@ for (const outcome of ['reported uncertainty', 'exception']) {
       assert.equal(run.status, 1, run.stdout + run.stderr)
       assert.deepEqual(run.stderr.match(/fixture-attempt \w+/g), ['fixture-attempt settled', 'fixture-attempt uncertain'])
       assert.match(run.stdout, /2\/3 prompts attempted/)
-      assert.match(run.stdout, /total cost unknown \(US\$0\.12 recorded\)/)
-      assert.match(run.stdout, /uncertain\s+accounting_uncertain.*\s\?\s/)
+      const unknown = outcome === 'reported uncertainty' || outcome === 'exception'
+      if (unknown) {
+        assert.match(run.stdout, /total cost unknown \(US\$0\.12 recorded\)/)
+        assert.match(run.stdout, /uncertain\s+accounting_uncertain.*\s\?\s/)
+      } else {
+        assert.match(run.stdout, outcome === 'model refusal' ? /US\$0\.21 total/ : /US\$0\.12 total/)
+        assert.match(run.stdout, /A refusal stopped the benchmark/)
+        assert.doesNotMatch(run.stdout, /Reconcile the unknown cost/)
+      }
       assert.doesNotMatch(run.stdout + run.stderr, /private fixture detail/)
       assert.equal(readFileSync(join(output, readdirSync(output)[0]), 'utf8'), run.stdout)
       const saved = JSON.parse(readFileSync(join(privateOutput, readdirSync(privateOutput)[0]), 'utf8'))
       assert.equal(saved.settled.usage.usd, 0.12)
-      assert.equal(saved.uncertain.usage.usd, null)
+      assert.equal(saved.uncertain.usage.usd, unknown ? null : outcome === 'model refusal' ? 0.09 : 0)
       assert.equal(saved.unstarted, undefined)
     } finally {
       rmSync(dir, { recursive: true, force: true })
