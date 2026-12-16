@@ -3,7 +3,7 @@
 import {isShown,type CheckedLead} from '../discover/check.ts'
 import type { DiscoverUsage } from '../discover/agent.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
-import { modelCostUsd, reserveScanSpend, servedCostUsd, scanModelPrice } from '../scan/spend-cap.ts'
+import { modelCostUsd, reserveScanSpend, servedCostUsd, scanModelPrice, spendAttemptUncertain } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
@@ -237,7 +237,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     let response:Response|null=null
     for(let attempt=0;attempt<2;attempt++){
       // A sibling can lose its response during the health check or retry pause.
-      if (uncertainRuns.has(usage)) throw new Error('accounting_uncertain')
+      if (uncertainRuns.has(usage) || spendAttemptUncertain()) throw new Error('accounting_uncertain')
       dispatched = true
       response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal })
       if(response.ok)break
@@ -262,7 +262,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     if (hold && cost === null) uncertainRuns.add(usage)
     await hold?.settle(cost)
     settled = true
-    if (hold && cost === null) throw new Error('accounting_uncertain')
+    if ((hold && cost === null) || spendAttemptUncertain()) throw new Error('accounting_uncertain')
     usage.requests++
     usage.input_tokens += normalized?.input_tokens ?? 0
     usage.output_tokens += normalized?.output_tokens ?? 0
