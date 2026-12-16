@@ -43,6 +43,18 @@ class SandboxTests(unittest.TestCase):
         check(self.env, get)
         self.assertTrue(get.call_args.args[0].endswith("starting_after=we_Test"))
 
+    def test_webhook_cursor_cycle_stops_before_fetching_another_page(self):
+        pages = [dict(data=[dict(id=cursor)], has_more=True) for cursor in ("we_A", "we_B", "we_A")]
+        get = Mock(side_effect=[self.price, *pages, dict(data=[self.endpoint])])
+        with self.assertRaisesRegex(ValueError, "Unexpected webhook page cursor"):
+            check(self.env, get)
+        self.assertEqual(get.call_count, 4)
+
+    def test_wildcard_string_is_not_an_enabled_event_list(self):
+        endpoint = {**self.endpoint, "enabled_events": "*"}
+        with self.assertRaisesRegex(ValueError, "Missing enabled staging sandbox webhook"):
+            check(self.env, Mock(side_effect=[self.price, dict(data=[endpoint])]))
+
     def test_unsafe_config_never_calls_stripe(self):
         for key, value in [("STRIPE_SECRET_KEY", "sk_live_example"), ("STRIPE_PRICE_PRO", "../customers"),
                            ("PUBLIC_BASE_URL", "https://dazl.ai"), ("STRIPE_WEBHOOK_SECRET", "")]:

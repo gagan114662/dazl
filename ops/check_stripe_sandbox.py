@@ -52,10 +52,13 @@ def check(env, get=stripe_get):
         raise ValueError("Expected active sandbox dazl Pro at USD 49 per month.")
 
     path = "webhook_endpoints?limit=100"
+    seen_cursors = set()
     while True:
         page = get(path, key)
         for endpoint in page["data"]:
-            events = endpoint.get("enabled_events") or []
+            events = endpoint.get("enabled_events")
+            if not isinstance(events, list) or not all(isinstance(event, str) for event in events):
+                continue
             if (endpoint.get("url") in (ORIGIN + "/api/billing/webhook", ORIGIN + "/api/stripe")
                     and endpoint.get("status") == "enabled"
                     and endpoint.get("livemode") is False and ("*" in events or EVENTS.issubset(events))):
@@ -63,8 +66,9 @@ def check(env, get=stripe_get):
         if not page.get("has_more") or not page["data"]:
             raise ValueError("Missing enabled staging sandbox webhook with all required billing events.")
         cursor = page["data"][-1]["id"]
-        if not re.fullmatch(r"we_[A-Za-z0-9]+", cursor) or path.endswith("=" + cursor):
+        if not re.fullmatch(r"we_[A-Za-z0-9]+", cursor) or cursor in seen_cursors:
             raise ValueError("Unexpected webhook page cursor.")
+        seen_cursors.add(cursor)
         path = "webhook_endpoints?limit=100&starting_after=" + cursor
 
 
