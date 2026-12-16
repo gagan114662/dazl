@@ -41,12 +41,15 @@ jobs:
           set -u
           # One Telegram message. Never log the destination or response body.
           send() {
-            case "${OPS_ALERT_WEBHOOK_URL:-}" in
-              https://api.telegram.org/bot*) ;;
-              *) echo "no Telegram alert destination set (repo secret OPS_ALERT_WEBHOOK_URL): NOT sent: $1"; return 1 ;;
-            esac
-            local reply code
-            if ! reply=$(curl -s --max-time 15 --max-filesize 65536 -w '\n%{http_code}' --data-urlencode "text=$1" --data-urlencode 'disable_web_page_preview=true' "$OPS_ALERT_WEBHOOK_URL"); then
+            local destination=${OPS_ALERT_WEBHOOK_URL:-} reply code query
+            local send_message='^https://api[.]telegram[.]org/bot[A-Za-z0-9_:-]+/sendMessage[?][^#[:space:]]+$'
+            local valid_chat='(^|&)chat_id=(-?[0-9]{1,20}|(@|%40)[A-Za-z0-9_]{4,64})(&|$)'
+            local duplicate_chat='(^|&)chat_id=[^&]*&([^&]*&)*chat_id='
+            query=${destination#*\?}
+            if [[ ! $destination =~ $send_message || ! $query =~ $valid_chat || $query =~ $duplicate_chat ]]; then
+              echo "::warning::alert not confirmed (configure a Telegram sendMessage URL with one chat_id): $1"; return 1
+            fi
+            if ! reply=$(curl -s --max-time 15 --max-filesize 65536 -w '\n%{http_code}' --data-urlencode "text=$1" --data-urlencode 'disable_web_page_preview=true' "$destination"); then
               echo "::warning::alert not confirmed (request failed): $1"; return 1
             fi
             code=${reply##*$'\n'}
@@ -118,12 +121,15 @@ jobs:
           if [ "$(printf '%s' "$DEEP_URL" | tr 'A-Z' 'a-z')" = off ]; then echo "the $what deep health check is switched off (ENGINE_DEEP_HEALTH_URL=off)"; exit 0; fi
           # One Telegram message. Never log the destination or response body.
           send() {
-            case "${OPS_ALERT_WEBHOOK_URL:-}" in
-              https://api.telegram.org/bot*) ;;
-              *) echo "no Telegram alert destination set (repo secret OPS_ALERT_WEBHOOK_URL): NOT sent: $1"; return 1 ;;
-            esac
-            local reply code
-            if ! reply=$(curl -s --max-time 15 --max-filesize 65536 -w '\n%{http_code}' --data-urlencode "text=$1" --data-urlencode 'disable_web_page_preview=true' "$OPS_ALERT_WEBHOOK_URL"); then
+            local destination=${OPS_ALERT_WEBHOOK_URL:-} reply code query
+            local send_message='^https://api[.]telegram[.]org/bot[A-Za-z0-9_:-]+/sendMessage[?][^#[:space:]]+$'
+            local valid_chat='(^|&)chat_id=(-?[0-9]{1,20}|(@|%40)[A-Za-z0-9_]{4,64})(&|$)'
+            local duplicate_chat='(^|&)chat_id=[^&]*&([^&]*&)*chat_id='
+            query=${destination#*\?}
+            if [[ ! $destination =~ $send_message || ! $query =~ $valid_chat || $query =~ $duplicate_chat ]]; then
+              echo "::warning::alert not confirmed (configure a Telegram sendMessage URL with one chat_id): $1"; return 1
+            fi
+            if ! reply=$(curl -s --max-time 15 --max-filesize 65536 -w '\n%{http_code}' --data-urlencode "text=$1" --data-urlencode 'disable_web_page_preview=true' "$destination"); then
               echo "::warning::alert not confirmed (request failed): $1"; return 1
             fi
             code=${reply##*$'\n'}
