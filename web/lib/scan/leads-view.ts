@@ -2,6 +2,27 @@
 import { listQual, type ListQual } from '../run-status.ts'
 import { heldState } from '../lead-state.ts'
 
+const HELD_CANDIDATE_REASONS: Record<string, string> = {
+  no_sales_hiring_evidence: 'We found no dated public job posting for the requested role at this company.',
+  no_named_buyer_with_contact_route: 'We could not confirm a named buyer and a way to reach them.',
+  company_domain_unconfirmed: 'We could not confirm that the website belongs to this company.',
+  no_company_domain: 'We could not find the company’s website.',
+  outside_requested_window: 'The source dates the event outside the time window you requested.',
+  event_date_unproven: 'We could not verify the event date from the source.',
+  no_date_window: 'We could not confirm that the event falls within the requested time window.',
+  timing_proof_not_recorded: 'No evidence confirming when the event happened was saved.',
+  required_gate_failed: 'We could not confirm that the evidence meets a requirement of this search.',
+  blocked_by_site: 'The site blocked access, so we could not check the evidence.',
+  login_required: 'The source requires sign-in, so we could not check the evidence.',
+  quote_unconfirmed: 'We could not find the saved quote in the source.',
+}
+
+export function heldCandidateReasonText(reason: string): string {
+  return Object.hasOwn(HELD_CANDIDATE_REASONS, reason)
+    ? HELD_CANDIDATE_REASONS[reason]
+    : 'We could not verify enough evidence to show this as a lead.'
+}
+
 // The empty-list line. A finished scan can have zero visible leads while lower-fit
 // leads sit behind the "show lower-fit leads" toggle - say that instead of claiming
 // the scan found nothing.

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dropReasonText, dropReasonsLine } from '../lib/leads/drop-reasons-copy.ts'
+import { heldCandidateReasonText } from '../lib/scan/leads-view.ts'
 
 // #1715 (prod live check, 222420af): 'Dropped: 1 page no longer exists.' / 'Dropped: 4 page no longer exists.'
 // - the count and the phrase disagreed. Every drop reason renders as a complete, plural-correct plain phrase.
@@ -56,6 +57,24 @@ test('#1715b: the dropped line joins reasons and never prints a raw key', () => 
 })
 
 const research = readFileSync(new URL('../app/app/leads/play-research.tsx', import.meta.url), 'utf8')
+const leads = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
+
+test('#2256: held candidates render customer-facing reasons without presenting any approval action', () => {
+  const section = leads.slice(leads.indexOf('data-testid="held-candidates"'), leads.indexOf('{heldEnrich.length > 0'))
+  assert.ok(section.includes('heldCandidateReasonText(h.hold_reason)'), 'reason codes must go through a customer-facing formatter')
+  assert.ok(!section.includes('hold_reason.replace'))
+  assert.ok(!/<button\b/.test(section), 'the held-candidate list is read-only')
+})
+
+test('#2256: held evidence explains contact, timing and access gaps without leaking an unknown reason', () => {
+  assert.match(heldCandidateReasonText('no_named_buyer_with_contact_route'), /named buyer/)
+  assert.match(heldCandidateReasonText('company_domain_unconfirmed'), /website belongs to this company/)
+  assert.match(heldCandidateReasonText('outside_requested_window'), /outside the time window/)
+  assert.match(heldCandidateReasonText('blocked_by_site'), /blocked access/)
+  for (const reason of ['provider_error_1234', 'constructor', '__proto__', '']) {
+    assert.equal(heldCandidateReasonText(reason), 'We could not verify enough evidence to show this as a lead.')
+  }
+})
 
 test('#1715b: the play research intro says the same honest thing in plain words', () => {
   assert.ok(research.includes('Extra research you saved to this search, separate from its results'))
