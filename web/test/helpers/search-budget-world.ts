@@ -29,6 +29,7 @@ export interface World {
   readPage: (url: string) => Promise<{ url: string; title: string; page_age: null; text: string } | null>
   fetch: typeof fetch
   calls: ModelCall[]
+  classifiedUrls: Set<string>
   flight: { now: number; peak: number }
 }
 // usd -> the input tokens that cost exactly that on the fixture's model (US$3 a million input tokens).
@@ -53,6 +54,7 @@ export function world(opts: WorldOptions): World {
     return { url: `https://${host}/team`, title: `Buyer ${i} Offices`, snippet: `Buyer ${i} Offices operates an Oakville office for forty staff.`, host }
   })
   const calls: ModelCall[] = [], flight = { now: 0, peak: 0 }, turns = new Map<string, number>()
+  const classifiedUrls = new Set<string>()
   const answered = (value: unknown, tokens: Tokens) => Response.json({ text: JSON.stringify(value), model: 'claude-sonnet-4-6', usage: { ...tokens, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } })
   const fake = (async (input: unknown, init?: RequestInit) => {
     const u = new URL(String(input))
@@ -77,6 +79,7 @@ export function world(opts: WorldOptions): World {
       if (kind === 'buyer_company_plan') return answered({ seller_category: 'bread supplier', buyer_types: ['offices'], buyer_contacts: ['Office Manager'], location: 'Oakville', search_queries: ['office teams Oakville'] }, tokens)
       if (kind === 'buyer_candidates') {
         const batch = JSON.parse(prompt.split('EVIDENCE: ')[1]) as { title: string; url: string }[]
+        for (const page of batch) classifiedUrls.add(page.url)
         return answered({ candidates: batch.map(p => ({ company: p.title, evidence_url: p.url, signal: p.title + ' operates an Oakville office for forty staff.', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' })) }, tokens)
       }
       if (kind === 'buyer_same_places') return answered({ groups: [] }, tokens)
@@ -90,7 +93,7 @@ export function world(opts: WorldOptions): World {
     } finally { flight.now-- }
   }) as typeof fetch
   return {
-    docs, companies: docs.map(d => d.title), calls, flight, fetch: fake,
+    docs, companies: docs.map(d => d.title), calls, classifiedUrls, flight, fetch: fake,
     readPage: async url => { const d = docs.find(x => x.url === url); return d ? { url, title: d.title, page_age: null, text: `${d.title}. Dana Ruiz, Office Manager. dana.ruiz@${d.host}. ${d.snippet}` } : null },
   }
 }

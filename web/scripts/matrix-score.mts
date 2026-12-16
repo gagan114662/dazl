@@ -19,7 +19,7 @@ export interface CaseMetrics {
   candidates: number; leads: number; ready: number; domain_pct: number; named_pct: number; email_pct: number; email_guess_pct: number; email_role_pct: number; dated_pct: number; match_pct: number
   held: Record<string, number>   // why the leads that are not ready are not: the product's own hold words, with counts
 }
-export interface CaseResult extends CaseMetrics { id: string; label: string; status: string; error: string | null; seconds: number; usd: number | null; pass: boolean; why: string[] }
+export interface CaseResult extends CaseMetrics { id: string; label: string; status: string; error: string | null; seconds: number; usd: number | null; cost_unsettled?: true; pass: boolean; why: string[] }
 
 const pct = (n: number, d: number) => (d === 0 ? 0 : Math.round((n / d) * 100))
 
@@ -147,7 +147,7 @@ export const DEFINITIONS = [
   'ready: companies (one per domain or normalised name) the product shows ready (lib/outreach/lead-hold.ts, the rule Home and Leads use); staging counts leads with no review reason',
   'domain %: of the leads the scan listed, those with a company website on the lead',
   'named/email/dated/match %: of the leads the scan listed (not of ready ones); named = a person on the lead or on the company\'s own site; email = the lead\'s named buyer (its own named person, else the people on the company\'s site) with their own address on the company\'s own domain: printed on its site under their name, or carrying their name (first name, or first name or initial with surname; a bare surname, a role word or a guess never counts); guess% = a named person with only a pattern guess; role% = a role inbox only, no guess (both shown, never counted); dated = a proven event day (event_date_proof) with a source URL; match = a place AND a category keyword in the lead\'s text (a proxy: staging opens the source pages)',
-  'usd: settled model and paid-vendor calls (refused calls excluded); TinyFish search/fetch inside its free allowance is priced at 0 and is not in it',
+  'usd: settled model and paid-vendor calls (refused calls excluded); ? means no measured total. TinyFish search/fetch inside its free allowance is priced at 0 and is not in it',
   'icp: inferred by the runner from the query (staging runs with the profile reviewed in the UI), so queries can differ from a staging run',
 ]
 // The line a builder on contacts (root cause 4) must read: which mode ran, and whether Apollo/PDL contacts can appear at all.

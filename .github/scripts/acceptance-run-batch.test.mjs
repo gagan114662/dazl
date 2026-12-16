@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -23,6 +23,22 @@ test('all checks passing exits 0 with a PASS line per issue', () => {
   const r = run([{ issue: 1, check: ok }, { issue: 3, check: ok }])
   assert.equal(r.status, 0)
   assert.match(r.stdout, /PASS #1\b/); assert.match(r.stdout, /PASS #3\b/)
+})
+test('#2253 beta pricing parity contributes evidence without marking the release issue passed', () => {
+  const manifest = new URL('../../ops/acceptance/batches/beta-parity.json', import.meta.url)
+  const list = JSON.parse(readFileSync(manifest, 'utf8')).map(entry => ({ ...entry, check: ok }))
+
+  const r = run([...list, { issue: 3, check: ok }])
+  assert.equal(r.status, 0)
+  assert.match(r.stdout, /Supporting evidence \(prod abc\): #2253\b/)
+  assert.doesNotMatch(r.stdout, /PASS #2253\b/)
+  assert.match(r.stdout, /Quest live check \(prod abc\): PASS #3\b/)
+})
+test('a failing evidence-only check still fails the batch', () => {
+  const r = run([{ issue: 2253, check: broken, evidenceOnly: true }])
+  assert.equal(r.status, 1)
+  assert.match(r.stdout, /FAIL #2253/)
+  assert.doesNotMatch(r.stdout, /Supporting evidence/)
 })
 test('empty manifest FAILS (nothing proven)', () => { assert.equal(run([]).status, 1) })
 test('missing check script FAILS that issue', () => {
