@@ -567,7 +567,7 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
 }
 
 // Fills the empty person and website fields of the leads that need it. A lead whose call fails is returned unchanged.
-export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string | null; maxLeads?: number }, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget; retry?: ProviderRetryOptions }, concurrency = 4): Promise<{ leads: DiscoveredLead[]; usage: DiscoverUsage; seen: SeenPage[]; enriched: number; accountingUncertain?: boolean }> {
+export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string | null; maxLeads?: number }, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget; retry?: ProviderRetryOptions }, concurrency = 4): Promise<{ leads: DiscoveredLead[]; usage: DiscoverUsage; seen: SeenPage[]; enriched: number; accountingUncertain?: boolean; providerRefused?: boolean }> {
   if (ENRICH_MODEL !== 'claude-haiku-5-5') throw new Error('Enrichment requires the supported small-model cost policy')
   let next = 0, enriched = 0, accountingUncertain = false, refused = false
   // GetFoolish/dazl-qa#36: a rate-limit 429 the provider did not process is waited out and sent again (lib/llm/provider-retry.ts). Nothing is
@@ -594,5 +594,5 @@ export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string |
       }
     }
   }))
-  return { leads: out, usage: { ...usage, usd: usdOf(usage) }, seen: [...seen.values()], enriched, accountingUncertain }
+  return { leads: out, usage: { ...usage, usd: usdOf(usage) }, seen: [...seen.values()], enriched, accountingUncertain, ...(refused ? { providerRefused: true } : {}) }
 }
