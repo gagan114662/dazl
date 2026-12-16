@@ -378,6 +378,23 @@ bothEngines('windows: activation within exactly 14 days, repeat within 30, reten
   assert.deepEqual(await at(paid + 90 * DAY), { d30: { eligible: 1, count: 1, rate: 1 }, d90: { eligible: 1, count: 1, rate: 1 } })
 })
 
+bothEngines('first completed search has its own denominator and requires a recorded completion after signup', async ({ db }) => {
+  for (const id of ['empty', 'ready', 'no-time', 'before', 'recent']) {
+    await user(db, id, `${id}@fixture-company.co`, id === 'recent' ? NOW - DAY : T0)
+  }
+  await play(db, 'empty', T0 + 1)
+  await play(db, 'ready', T0 + 1, { verified: 1, usable: 1 })
+  const unrecorded = await play(db, 'no-time', T0 + 1, { verified: 1, usable: 1 })
+  await db.run('UPDATE scan_jobs SET finished_at = NULL WHERE id = ?', [unrecorded])
+  await play(db, 'before', T0 - DAY, { verified: 1, usable: 1 })
+  await play(db, 'recent', NOW - DAY + 1, { verified: 1, usable: 1 })
+
+  const r = await funnelReport(db, G, { now: NOW, env: ENV })
+  assert.deepEqual(r.totals.first_completed_search, { eligible: 4, count: 2, rate: 0.5 })
+  assert.deepEqual(r.totals.activated, { eligible: 4, count: 1, rate: 0.25 })
+  assert.deepEqual(r.cohorts.at(-1)?.first_completed_search, { eligible: 0, count: 0, rate: null })
+})
+
 test('reserved test domains are synthetic; ordinary domains are not', () => {
   for (const e of ['a@example.com', 'a@sub.example.org', 'a@x.test', 'a@x.example', 'a@x.invalid', 'a@localhost.localhost', 'nobody']) assert.equal(syntheticEmail(e), true, e)
   for (const e of ['a@quillfeather.co', 'a@examples.com', 'a@testing.io']) assert.equal(syntheticEmail(e), false, e)
