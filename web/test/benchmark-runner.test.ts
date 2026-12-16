@@ -137,6 +137,45 @@ test('origin is never upgraded: synthetic and live never share a batch, a fixtur
   assert.equal(unavailableAdapter('x', 'r', 'synthetic').available.ok, false)
 })
 
+test('paid batch stops on an unsettled interruption or provider refusal, including after restart', async t => {
+  // Quest observed interrupted searches and provider refusals in production (#1910).
+  const outcomes = [
+    { name: 'interrupted, cost unknown', result: { stopped: 'timeout', cost_usd: null } },
+    { name: 'provider refused, zero settled', result: { stopped: 'rate_limited', cost_usd: 0 } },
+  ] as const
+  for (const { name, result } of outcomes) {
+    await t.test(name, async () => {
+      const paid = spy('paid', async () => ok([], result))
+      const free = spy('free', async () => ok([], { cost_usd: 0 }))
+      const setup = base()
+      const store = memoryStore()
+      const options = {
+        ...setup, allowPaid: true, committedSet: setup.set, store, evaluator: allPass,
+        adapters: [
+          { ...paid.a, origin: 'live' as const, config: { ...paid.a.config, paid: true } },
+          { ...free.a, origin: 'live' as const },
+        ],
+      }
+      const first = await runBatch(options)
+      const firstPaid = first.runs.find(r => r.system === 'paid')!
+      assert.equal(paid.calls.length, 1)
+      assert.equal(free.calls.length, setup.set.tasks.length)
+      assert.equal(firstPaid.tasks.filter(x => x.status === 'not_run').length, setup.set.tasks.length - 1)
+      assert.equal(firstPaid.tasks.find(x => x.status === 'incomplete')?.cost_usd, result.cost_usd)
+      assert.equal(first.spent_usd, result.cost_usd ?? setup.budget.usd_per_task)
+
+      // Simulate a restart with the original receipt saved but before the skips were persisted.
+      for (const [id, record] of store.runs) {
+        if (record.system === 'paid' && record.task.status === 'not_run') store.runs.delete(id)
+      }
+      const resumed = await runBatch(options)
+      assert.equal(paid.calls.length, 1)
+      assert.deepEqual(resumed.runs.find(r => r.system === 'paid')!.tasks, firstPaid.tasks)
+      assert.equal(resumed.spent_usd, first.spent_usd)
+    })
+  }
+})
+
 test('one command reproduces the scored batch; --store resumes without calling anything again', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'bench-run-'))
   try {
