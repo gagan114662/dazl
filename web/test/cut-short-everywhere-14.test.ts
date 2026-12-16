@@ -13,6 +13,7 @@ import { migrateRunReport, writeRunReport } from '../lib/scan/run-report.ts'
 import { historyJobs } from '../lib/scan/history-jobs.ts'
 import { recordedPartialSources } from '../lib/scan/outcome-detail.ts'
 import { scanOutcome } from '../lib/scan/scan-outcome.ts'
+import { outcomeInputs } from '../lib/scan/progress.ts'
 import { campaignStatus, historyStatus, runStatusOf } from '../lib/run-status.ts'
 import { journey } from '../lib/journey.ts'
 import { recentPlays } from '../lib/readiness.ts'
@@ -115,4 +116,20 @@ test('partial-search notices use a generic source name for unknown step identifi
     partial_sources: ['collector:private_step (internal diagnostic)', 'search:tinyfish (1 of 3 requests failed)'] })
   assert.match(o.partial ?? '', /A search source; Web search \(1 of 3 requests failed\)/)
   assert.doesNotMatch(o.partial ?? '', /private_step|internal diagnostic|tinyfish/)
+})
+
+test('partial job-board notices and saved-play emails keep the failed request count', () => {
+  const boards = { greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby' }
+  for (const [key, name] of Object.entries(boards)) {
+    const id = `ats:${key}`
+    const { partial_sources } = outcomeInputs(null, [{ collector: id, status: 'partial:1_of_3' }], 'done')
+    assert.equal(partial_sources[0], `${id} (1 of 3 requests failed)`)
+    const o = scanOutcome({ id: 'scan', status: 'done', error: null, candidates: 1, verified: 1, partial_sources })
+    const mail = composePlayRunMail({ userId: 'A', to: 'a@example.test', jobId: 'a'.repeat(24), query: 'Find buyers',
+      total: 1, leads: [{ company: 'Example Co', signal: 'hiring' }], base: 'https://dazl.ai', partial: partial_sources })
+    const reason = `${name} job postings (1 of 3 requests failed)`
+    assert.ok(o.partial?.includes(reason), o.partial)
+    assert.ok(mail.text.includes(reason))
+    assert.ok(!mail.text.includes(id))
+  }
 })

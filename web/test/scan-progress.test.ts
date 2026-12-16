@@ -647,7 +647,7 @@ test('END TO END: some news requests fail but another yields a lead -> progress 
   const e = await ending(newsFx(503))
   const n = e.progress.find(p => p.source === 'search:news')!
   assert.equal(n.status, 'partial', JSON.stringify(e.rows)); assert.match(n.note ?? '', /^1 of 2 requests failed$/); assert.equal(n.state, 'done')
-  assert.equal(e.outcome.kind, 'leads', JSON.stringify(e.outcome)); assert.match(e.outcome.detail ?? '', /Partial: search:news \(1 of 2 requests failed\)/)
+  assert.equal(e.outcome.kind, 'leads', JSON.stringify(e.outcome)); assert.match(e.outcome.detail ?? '', /Partial: News articles \(1 of 2 requests failed\)/)
 })
 test('END TO END: every news request fails -> search:news FAILED in progress and the outcome (never partial, never empty)', async () => {
   const f = newsFx(503); f.deps = { newsHttp: async () => ({ status: 503, body: '' }) }
@@ -660,7 +660,7 @@ test('partial vs ok vs empty: a partial source can never leave the outcome readi
   const p = progressOf(rows, 'failed').find(x => x.source === 'search:news')!
   assert.deepEqual([p.status, p.state, p.note], ['partial', 'done', '1 of 3 requests failed'])
   const o = outcomeOf(rows)
-  assert.notEqual(o.kind, 'zero_match'); assert.match(o.detail ?? '', /search:news \(1 of 3 requests failed\)/)
+  assert.notEqual(o.kind, 'zero_match'); assert.match(o.detail ?? '', /News articles \(1 of 3 requests failed\)/)
   assert.deepEqual(['partial:malformed', 'partial'].map(s => progressOf([R('x', s, null, null)], 'done')[0].note), ['some of its answer could not be read', 'some of its answer could not be read'])
   assert.equal(newsStatus([{} as never], { searched: true, hits: 1, attempted: 3, failed: 1 }), 'partial:1_of_3')
   assert.equal(newsStatus([], { searched: true, hits: 0, attempted: 3, failed: 1 }), 'partial:1_of_3', 'an empty result with a failed request is not a plain empty')
