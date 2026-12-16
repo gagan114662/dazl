@@ -114,8 +114,11 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       await audit(g.user, req, { action: 'outreach.test_send', resource: 'message', id, summary: { outcome: 'sent' } })
       return NextResponse.json({ result: 'test_sent', to })
     } else return NextResponse.json({ error: 'Bad request' }, { status: 400 })
-    await audit(g.user, req, { action: `outreach.${action}`, resource: 'message', id })
-    if (action === 'approve' || action === 'approve_copy') track('approve_clicked', g.user.tenantId, { message_id: id })
+    const approved = action === 'approve' || action === 'approve_copy'
+    // Keep the role used to authorize this decision. Later membership changes must not change its meaning.
+    const summary = approved || action === 'skip' ? { actor_role: g.user.role } : undefined
+    await audit(g.user, req, { action: `outreach.${action}`, resource: 'message', id, summary })
+    if (approved) track('approve_clicked', g.user.tenantId, { message_id: id })
     return NextResponse.json({ ok: true })
   } catch (e) { return await fail(e, g.user.tenantId) }
 }

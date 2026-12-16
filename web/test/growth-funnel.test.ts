@@ -16,29 +16,39 @@ const NOW = T0 + 200 * DAY
 const G = 'growth-ws' // dazl's own growth workspace (a personal workspace: its id is the founder's users.id)
 
 bothEngines('#2254 counts one recorded draft decision per eligible owner in their own workspace', async ({ db }) => {
-  const names = ['approved', 'skipped', 'test-draft', 'denied', 'outside-window', 'other-workspace', 'immature']
+  const names = ['approved', 'skipped', 'test-draft', 'denied', 'outside-window', 'promoted', 'legacy', 'immature']
   for (const name of names) {
-    await user(db, name, `${name}@dazl-fixture.co`, name === 'immature' ? NOW - DAY : T0)
+    const signup = name === 'immature' ? NOW - DAY : name === 'approved' ? T0 - DAY : T0
+    await user(db, name, `${name}@dazl-fixture.co`, signup)
   }
   await member(db, 'team', 'approved', 'owner')
-  const auditDraft = async (actor: string, tenant: string, action: string, at: number, test = false, decision: 'allowed' | 'denied' = 'allowed') => {
+  const auditDraft = async (actor: string, tenant: string, action: string, at: number, o: { test?: boolean; decision?: 'allowed' | 'denied'; role?: 'operator' | 'owner' | null } = {}) => {
     const id = `draft-${++seq}`
     await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, test, created_at) VALUES (?, ?, ?, 'buyer@fixture.test', 'Synthetic draft', 'A short synthetic first touch body.', ?, ?)",
-      [id, tenant, `lead-${id}`, test ? 1 : 0, at])
-    await record(db, { tenantId: tenant, actorId: actor, action: `outreach.${action}`, resourceType: 'message', resourceId: id, decision }, at)
+      [id, tenant, `lead-${id}`, o.test ? 1 : 0, at])
+    await record(db, { tenantId: tenant, actorId: actor, action: `outreach.${action}`, resourceType: 'message', resourceId: id, decision: o.decision, summary: o.role === null ? {} : { actor_role: o.role ?? 'owner' } }, at)
   }
   await auditDraft('approved', 'team', 'approve_copy', T0)
-  await auditDraft('approved', 'approved', 'approve', T0 + DAY)
+  await auditDraft('approved', 'team', 'approve', T0 + DAY)
   await auditDraft('skipped', 'skipped', 'skip', T0 + ACTIVATION_DAYS * DAY)
-  await auditDraft('test-draft', 'test-draft', 'approve', T0 + DAY, true)
-  await auditDraft('denied', 'denied', 'approve', T0 + DAY, false, 'denied')
+  await auditDraft('test-draft', 'test-draft', 'approve', T0 + DAY, { test: true })
+  await auditDraft('denied', 'denied', 'approve', T0 + DAY, { decision: 'denied' })
   await auditDraft('outside-window', 'outside-window', 'approve', T0 - 1)
   await auditDraft('outside-window', 'outside-window', 'approve', T0 + ACTIVATION_DAYS * DAY + 1)
-  await auditDraft('other-workspace', 'team', 'approve', T0 + DAY)
+  await auditDraft('promoted', 'team', 'approve', T0 + DAY, { role: 'operator' })
+  await auditDraft('legacy', 'legacy', 'approve', T0 + DAY, { role: null })
   await auditDraft('immature', 'immature', 'approve', NOW - 1)
+  await db.run("UPDATE memberships SET role = 'operator' WHERE tenant_id = 'team' AND member_id = 'approved'")
+  await member(db, 'team', 'promoted', 'owner')
   const report = await funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'production' } })
-  assert.deepEqual(report.totals.first_draft_decision, { eligible: 6, count: 2, rate: 2 / 6 })
-  assert.deepEqual(report.cohorts[0].first_draft_decision, report.totals.first_draft_decision)
+  assert.deepEqual(report.totals.first_draft_decision, { eligible: 7, count: 2, rate: 2 / 7 })
+  assert.deepEqual(report.cohorts[0].first_draft_decision, { eligible: 1, count: 1, rate: 1 })
+  assert.deepEqual(report.cohorts[1].first_draft_decision, { eligible: 6, count: 1, rate: 1 / 6 })
+  // One decision survives demotion and the other skipped at the cohort boundary.
+  // Without event-time roles, the newly promoted owner and legacy event could be counted.
+  await db.run("DELETE FROM memberships WHERE tenant_id = 'team' AND member_id = 'approved'")
+  const afterRemoval = await funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'production' } })
+  assert.deepEqual(afterRemoval.totals.first_draft_decision, report.totals.first_draft_decision)
   assert.equal(report.totals.activated.count, 0)
   const staging = await funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'staging' } })
   assert.deepEqual(staging.totals.first_draft_decision, { eligible: 0, count: 0, rate: null })
