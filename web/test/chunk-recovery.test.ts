@@ -7,17 +7,18 @@ import { chunkRecoveryScript } from '../lib/chunk-recovery.ts'
 // browser); listeners, DOM and flags are per page. The code under test is the exact serialized <head> script.
 class MemStorage { m = new Map<string, string>(); getItem(k: string) { return this.m.get(k) ?? null } setItem(k: string, v: string) { this.m.set(k, String(v)) } }
 type L = (e: unknown) => void
-function tab(opts: { storage?: () => unknown } = {}) {
+function tab(opts: { storage?: () => unknown; main?: object; later?: (fn: () => void) => void } = {}) {
   const storage = new MemStorage()
   const t = { storage, reloads: 0, path: '/app' }
   function mount(build = 'build-A') {
     const win: Record<string, L[]> = {}; const doc: Record<string, L[]> = {}; const alerts: string[] = []
-    const el = (tag: string) => ({ tagName: tag.toUpperCase(), type: '', textContent: '', children: [] as unknown[], setAttribute() {}, addEventListener() {}, appendChild(c: unknown) { this.children.push(c) } })
+    const el = (tag: string) => ({ isConnected: true, tagName: tag.toUpperCase(), type: '', textContent: '', children: [] as unknown[], setAttribute() {}, addEventListener() {}, appendChild(c: unknown) { this.children.push(c) } })
     const body = { appendChild: (box: { children: { textContent: string }[] }) => { alerts.push(box.children.map(c => c.textContent).join(' | ')) } }
     const location = { get pathname() { return t.path }, reload: () => { t.reloads++ } }
     const window: Record<string, unknown> = {
       addEventListener: (n: string, f: L) => { (win[n] ??= []).push(f) },
-      document: { body, createElement: el, addEventListener: (n: string, f: L) => { (doc[n] ??= []).push(f) } },
+      setTimeout: opts.later,
+      document: { querySelector: () => opts.main, body, createElement: el, addEventListener: (n: string, f: L) => { (doc[n] ??= []).push(f) } },
       location,
     }
     Object.defineProperty(window, 'sessionStorage', { get: opts.storage ?? (() => storage) })
@@ -128,4 +129,28 @@ test('isChunkLoadError (error boundaries) recognises chunk failures only', async
   assert.equal(isChunkLoadError(new TypeError('x is undefined')), false)
   assert.equal(isChunkLoadError(null), false)
   assert.equal(isChunkLoadError('Loading chunk 7 failed.'), true)
+})
+
+test('missing route JavaScript leaves an inline recovery action only on a still-empty page', () => {
+  for (const mode of ['blank', 'rendered', 'form', 'navigated']) {
+    const panels: { children: { textContent: string; type: string }[] }[] = []
+    const main = { innerText: '', querySelector: () => mode === 'form' ? {} : null, appendChild: (el: typeof panels[number]) => panels.push(el) }
+    const timers: (() => void)[] = []
+    const { t, mount } = tab({ main, later: fn => timers.push(fn) })
+    mount().rejects(chunkErr())
+    const page = mount()
+    page.rejects(chunkErr())
+    page.rejects(chunkErr())
+    assert.equal(timers.length, 1)
+    if (mode === 'rendered') main.innerText = 'Inbox'
+    if (mode === 'navigated') t.path = '/app/settings'
+    timers[0]()
+    assert.equal(panels.length, mode === 'blank' ? 1 : 0)
+    if (mode === 'blank') {
+      assert.match(panels[0].children[0].textContent, /dazl was updated/)
+      assert.equal(panels[0].children[1].type, 'button')
+      assert.equal(panels[0].children[1].textContent, 'Reload')
+    }
+    assert.equal(t.reloads, 1)
+  }
 })
