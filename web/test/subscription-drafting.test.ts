@@ -145,8 +145,10 @@ test('rewrite pairs the offer with checked evidence and only a supported event d
       assert.equal(prompt.includes('2025-11-12'), includeDay)
       assert.equal(prompt.includes('hiring AEs'), includeQuote)
       assert.equal(prompt.includes('https://n.com/a'), includeQuote)
-      if (!includeQuote) assert.match(prompt, /No checked evidence/)
-      else if (!includeDay) assert.match(prompt, /verified event date: null/)
+      if (!includeQuote) {
+        assert.match(prompt, /Do not tie the offer to an event/)
+        assert.doesNotMatch(prompt, /noticed the posting|Connect the offer to the reported event/)
+      } else if (!includeDay) assert.match(prompt, /verified event date: null/)
       assert.match(prompt, /Never assume a purchase/)
     } finally { db.close() }
   }
