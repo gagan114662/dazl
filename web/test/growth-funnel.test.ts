@@ -439,6 +439,20 @@ bothEngines('first completed search has its own denominator and requires a recor
   assert.deepEqual(r.cohorts.at(-1)?.first_completed_search, { eligible: 0, count: 0, rate: null })
 })
 
+bothEngines('production replay credits a search still running at the first poll', async ({ db }) => {
+  // #1157 comment 6885847972: the production scan was running with zero leads at +23 s
+  // and its stored finish was +83 s. Replay that poll with a synthetic account and shifted clock.
+  const createdAt = T0 + 1
+  await user(db, 'sample', 'sample@fixture-company.co', T0)
+  const job = await play(db, 'sample', createdAt, { status: 'running' })
+  await db.run('UPDATE scan_jobs SET finished_at = NULL WHERE id = ?', [job])
+
+  const { totals } = await funnelReport(db, G, { now: createdAt + 23, env: ENV })
+  assert.equal(totals.setup.search_in_progress, 1)
+  assert.equal(totals.setup.runs_failed, 0)
+  assert.equal(totals.observed_activations, 0)
+})
+
 bothEngines('setup separates active searches from failed searches without changing completion or activation', async ({ db }) => {
   for (const id of ['queued', 'running', 'retry', 'failed-only', 'empty-then-retry', 'activated-then-retry']) {
     await user(db, id, `${id}@fixture-company.co`, T0)
