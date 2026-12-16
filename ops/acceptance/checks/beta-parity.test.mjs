@@ -10,10 +10,31 @@ const run = (html = page, mismatch = '', ok = true, status = 200) => verifyParit
   Response.json({ ok, commit: mismatch && url.startsWith(mismatch) ? 'b'.repeat(40) : sha }))
 
 test('accepts the same healthy build with free pricing', () => run())
+test('accepts the empty placeholder in streamed beta pricing', () => run(
+  page.replace('With Google: up to 3 free searches.',
+    '<!--$?--><template id="B:0"></template>Checking search limits…<!--/$-->') +
+  '<div hidden id="S:0">With Google: up to 3 free searches.</div>',
+))
+
+test('rejects nonempty, unclosed or self-closing placeholders', async () => {
+  for (const marker of [
+    '<template id="B:0">Buy a paid plan</template>',
+    '<template id="B:0"><span>Buy a paid plan</span></template>',
+    '<template id="B:0">',
+    '<template id="B:0"/>',
+  ]) await assert.rejects(run(page.replace('With Google:', marker + 'With Google:')))
+})
+
 test('fails on either stale server, unhealthy status or failed page', async () => {
   for (const origin of [base, 'https://staging.dazl.ai']) await assert.rejects(run(page, origin))
   await assert.rejects(run(page, '', false))
   await assert.rejects(run(page, '', true, 503))
+})
+
+test('rejects free terms when the entire pricing section is hidden by an ancestor', async () => {
+  for (const attrs of ['class="hidden"', 'inert', 'style="visibility: hidden"']) {
+    await assert.rejects(run(`<div ${attrs}>${page}</div>`))
+  }
 })
 test('rejects hidden-only terms, changed target, billing links and paid offers', async () => {
   for (const bad of ['<script>' + page + '</script>', page.replace('30 days', '7 days'), page.replace('/app', '/buy'), page.replace('<main>', '<main hidden>'), page.replace('Payments are not available.', '<span style="display:none">Payments are not available.</span>'), page.replace('</main>', '<a href="https://other.example/">Pay</a></main>'), page.replace('</main>', 'Subscribe for $99/month</main>'), page.replace('</main>', 'Buy a paid plan</main>')]) await assert.rejects(run(bad))
