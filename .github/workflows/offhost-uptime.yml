@@ -39,15 +39,22 @@ jobs:
           HEALTH_URL: https://dazl.ai/api/health
         run: |
           set -u
-          # one Telegram message; the destination is never printed, only the HTTP status
+          # One Telegram message. Never log the destination or response body.
           send() {
             case "${OPS_ALERT_WEBHOOK_URL:-}" in
               https://api.telegram.org/bot*) ;;
               *) echo "no Telegram alert destination set (repo secret OPS_ALERT_WEBHOOK_URL): NOT sent: $1"; return 1 ;;
             esac
-            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 --data-urlencode "text=$1" --data-urlencode 'disable_web_page_preview=true' "$OPS_ALERT_WEBHOOK_URL" || true)
-            echo "alert sent, HTTP $code: $1"
-            [ "$code" = 200 ]
+            local reply code
+            if ! reply=$(curl -s --max-time 15 --max-filesize 65536 -w '\n%{http_code}' --data-urlencode "text=$1" --data-urlencode 'disable_web_page_preview=true' "$OPS_ALERT_WEBHOOK_URL"); then
+              echo "::warning::alert not confirmed (request failed): $1"; return 1
+            fi
+            code=${reply##*$'\n'}
+            if [ "$code" = 200 ] && printf '%s' "${reply%$'\n'*}" | jq -es 'length == 1 and (.[0] | type == "object" and .ok == true)' >/dev/null 2>&1; then
+              echo "alert accepted by Telegram: $1"; return 0
+            fi
+            echo "::warning::alert not confirmed (missing Telegram acknowledgment): $1"
+            return 1
           }
           if [ "${TEST_ALERT:-}" = true ]; then
             send "dazl test alert from the off-server check (GitHub): alerts reach this destination" || { echo "::error::the test alert was NOT delivered"; exit 1; }
@@ -109,15 +116,22 @@ jobs:
           case "$DEEP_TARGET" in app) what="app" ;; engine) what="lead engine" ;; *) echo "::error::unknown target"; exit 2 ;; esac
           DEEP_URL=$(printf '%s' "$DEEP_URL" | tr -d '[:space:]')
           if [ "$(printf '%s' "$DEEP_URL" | tr 'A-Z' 'a-z')" = off ]; then echo "the $what deep health check is switched off (ENGINE_DEEP_HEALTH_URL=off)"; exit 0; fi
-          # one Telegram message; the destination is never printed, only the HTTP status
+          # One Telegram message. Never log the destination or response body.
           send() {
             case "${OPS_ALERT_WEBHOOK_URL:-}" in
               https://api.telegram.org/bot*) ;;
               *) echo "no Telegram alert destination set (repo secret OPS_ALERT_WEBHOOK_URL): NOT sent: $1"; return 1 ;;
             esac
-            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 --data-urlencode "text=$1" --data-urlencode 'disable_web_page_preview=true' "$OPS_ALERT_WEBHOOK_URL" || true)
-            echo "alert attempt, HTTP $code (200 = delivered): $1"
-            [ "$code" = 200 ]
+            local reply code
+            if ! reply=$(curl -s --max-time 15 --max-filesize 65536 -w '\n%{http_code}' --data-urlencode "text=$1" --data-urlencode 'disable_web_page_preview=true' "$OPS_ALERT_WEBHOOK_URL"); then
+              echo "::warning::alert not confirmed (request failed): $1"; return 1
+            fi
+            code=${reply##*$'\n'}
+            if [ "$code" = 200 ] && printf '%s' "${reply%$'\n'*}" | jq -es 'length == 1 and (.[0] | type == "object" and .ok == true)' >/dev/null 2>&1; then
+              echo "alert accepted by Telegram: $1"; return 0
+            fi
+            echo "::warning::alert not confirmed (missing Telegram acknowledgment): $1"
+            return 1
           }
           # the answer in words: "GREEN", else "RED: ...", "SLOW (not confirmed red): ..." or "UNREADABLE: ...".
           # Built from the component NAMES and their fixed reason words only; an unlisted component is counted.
