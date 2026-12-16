@@ -26,6 +26,7 @@ test('#2253 off-host ping requires one healthy JSON response from a successful r
     assert.equal(good.status, 0, good.stdout + good.stderr)
     assert.match(good.stdout, /production is up/)
     for (const [body, code] of [[red, 0], [`<html>${green}</html>`, 0], [`${red}\n${green}`, 0],
+      [`${green}\n${green}`, 0], [`${green}\n${red}`, 0], [JSON.stringify({ ok: true, commit: 'g'.repeat(40) }), 0],
       [JSON.stringify({ ok: 'true', commit: sha }), 0], [JSON.stringify({ ok: true, commit: sha + '\n' }), 0], [green, 28]]) {
       const bad = run(body, code)
       assert.equal(bad.status, 1, bad.stdout + bad.stderr)
