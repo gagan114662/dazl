@@ -15,7 +15,8 @@
 //                a scan start is not activation; a claimed preview is someone else's run and is not activation either.
 //                The read-time holds of the Home preview (time window, currentness, domain review) are not reapplied.
 //   completion   first own search with a recorded finish after signup, including searches with zero usable results.
-//   setup state  exactly one of: abandoned_setup (no own play started), runs_failed (plays started, none finished),
+//   setup state  exactly one of: abandoned_setup (no own play started), search_in_progress (a search is queued or running
+//                and none completed), runs_failed (plays started, none completed or active),
 //                zero_result (plays finished, none usable), activated.
 //   repeat use   a second usable own play finished at least REPEAT_GAP_S after the activating one, within the window.
 //   paid         the first Stripe-applied plan change to Pro on a workspace the account owns (audit trail, actor
@@ -46,7 +47,7 @@ export const RETENTION_DAYS = [30, 90] as const
 const DAY = 86400
 
 export type Attribution = 'direct' | 'assisted' | 'unattributed' | 'unknown_opted_out'
-export type SetupState = 'abandoned_setup' | 'runs_failed' | 'zero_result' | 'activated'
+export type SetupState = 'abandoned_setup' | 'search_in_progress' | 'runs_failed' | 'zero_result' | 'activated'
 export interface Windowed { eligible: number; count: number; rate: number | null }
 
 export interface FunnelReport {
@@ -294,13 +295,14 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
   }
 
   // setup, activation and repeat use from the account's own plays
-  const runs = new Map<string, { firstCompletion: number | null; usable: number[] }>()
+  const runs = new Map<string, { firstCompletion: number | null; usable: number[]; inProgress: boolean }>()
   for (const j of d.jobs) {
     if (testRun(j)) { excluded.test_runs++; continue }
     if (!j.query || j.csv_domain) continue
     const c = byTenant(j.user_id)
     if (!c || j.created_at < c.signup_at || j.created_at > now) continue
-    const r = runs.get(c.email) ?? { firstCompletion: null, usable: [] }
+    const r = runs.get(c.email) ?? { firstCompletion: null, usable: [], inProgress: false }
+    if (j.status === 'pending' || j.status === 'running') r.inProgress = true
     const finished = j.finished_at
     if (j.status === 'done' && finished !== null && finished >= j.created_at && finished <= now) {
       if (r.firstCompletion === null || finished < r.firstCompletion) r.firstCompletion = finished
@@ -313,10 +315,14 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
     if (!r) continue
     const u = [...r.usable].sort((a, b) => a - b)
     c.first_completed_at = r.firstCompletion
-    c.setup = u.length ? 'activated' : r.firstCompletion !== null ? 'zero_result' : 'runs_failed'
     if (u.length) {
+      c.setup = 'activated'
       c.activated_at = u[0]
       c.repeat_at = u.find(t => t >= u[0] + REPEAT_GAP_S) ?? null
+    } else if (r.firstCompletion !== null) {
+      c.setup = 'zero_result'
+    } else {
+      c.setup = r.inProgress ? 'search_in_progress' : 'runs_failed'
     }
   }
 
@@ -377,7 +383,7 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
   // cohorts
   const row = (cohort: string, cs: Customer[]): CohortRow => {
     const att = { direct: 0, assisted: 0, unattributed: 0, unknown_opted_out: 0 } as Record<Attribution, number>
-    const setup = { abandoned_setup: 0, runs_failed: 0, zero_result: 0, activated: 0 } as Record<SetupState, number>
+    const setup: Record<SetupState, number> = { abandoned_setup: 0, search_in_progress: 0, runs_failed: 0, zero_result: 0, activated: 0 }
     for (const c of cs) { att[c.attribution]++; setup[c.setup]++ }
     const actElig = cs.filter(c => c.signup_at + ACTIVATION_DAYS * DAY <= now)
     const completed = actElig.filter(c => c.first_completed_at !== null && c.first_completed_at <= c.signup_at + ACTIVATION_DAYS * DAY)
@@ -447,6 +453,7 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
     generated_at: now,
     environment: opts.staging ? 'staging' : 'production',
     definitions: {
+      search_in_progress: 'an account has a queued or running search of its own and has yet to complete a search',
       customer: 'one account per normalized email; invited members are excluded',
       first_completed_search: `first own search with a recorded finish within ${ACTIVATION_DAYS} days of signup, including empty results; denominator is signups with a fully elapsed window`,
       activation: `first own play finished with >= 1 source-checked lead and >= 1 lead not rejected, not in review, with a verified event date; within ${ACTIVATION_DAYS} days of signup`,
