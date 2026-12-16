@@ -48,7 +48,7 @@ async function shot(page, name) {
   }
 }
 // a full load (a goto that only changes the #fragment would keep the panel's earlier state)
-const settings = async page => { await page.goto(`${srv.base}/app/settings`); await page.reload(); await page.locator('[data-testid="linkedin-connect"]').waitFor({ timeout: 30000 }) }
+const settings = async page => { await page.goto(`${srv.base}/app/settings#social`); await page.reload(); await page.locator('[data-testid="linkedin-connect"]').waitFor({ timeout: 30000 }) }
 const call = (page, url, body, method = 'POST') => page.evaluate(async ({ url, body, method }) => { const r = await fetch(url, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, body: await r.json().catch(() => null) } }, { url, body, method })
 
 let plain, ctx

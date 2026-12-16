@@ -6,9 +6,11 @@ describes; when two open PRs both touch it, the second to merge takes main's cop
 
 Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8e8a73e7`).
 
-## Outreach evidence · #2258
+## #2260 · Public pricing and signed preview recovery
 
-Company-led news headlines about a planned action and overlong excerpts use a neutral reference if no complete sentence is safe. Only an independently verified event day belongs in that reference. Run draft-copy-1710, draft-hiring-natural, draft-template-context and draft-copy-server-1710. No sending or contact eligibility changes. Keep #2157's separate offer work under review. Combine current handoff notes at merge.
+- From main 60faa02e. The homepage pricing link goes to /pricing. It reads the deployed trial allowance and uses the current notice policy. No checkout or payment change. Verify the fee disclosure, terms, narrow screen and /app destination on staging. #2252 remains open for Stripe test delivery.
+- #2255 and #2256. The standalone form must stay disabled on unreadable profiles and offer a retry. Only a successful empty profile can trigger setup. Preview checks the current Home, Settings, Leads and Campaigns surfaces. The retired checklist is no longer a Home requirement. No suggestion, sourcing, qualification, send or account-limit change.
+- See #2259 for current versions. Reconcile overlapping tests and the profile guard with #2246 and #2247. Keep production on the free beta. Verify prebuilt assets, rollback and backup before promotion.
 
 ## Homepage · first screen (Ziggy, branch `ziggy/landing-first-screen`)
 
