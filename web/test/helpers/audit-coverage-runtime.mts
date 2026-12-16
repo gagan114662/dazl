@@ -151,7 +151,7 @@ test('every audited route in the Covered table records its event, with the redac
   const [m1, m2, m3, m4] = leads.slice(0, 4).map(l => createDraft(raw, 'A', l, 'Acme', { manual: true }))
   const act = (m: string, action: string) => () => message.POST(post(`/api/outreach/${m}`, { action }), ctx('id', m))
   const sends = () => fetched.filter(u => u.includes('gmail.googleapis.com')).length
-  await step('message approved', t.O, act(m1, 'approve'), [['O', 'outreach.approve', 'message', m1, {}]])
+  await step('message approved', t.O, act(m1, 'approve'), [['O', 'outreach.approve', 'message', m1, { actor_role: 'operator' }]])
   const sent = await step('message sent', t.O, act(m1, 'send'), [['O', 'outreach.send', 'message', m1, { outcome: 'sent' }]])
   assert.deepEqual(await sent.json(), { result: 'sent' })
   assert.equal(sends(), 1)
@@ -159,16 +159,16 @@ test('every audited route in the Covered table records its event, with the redac
   const resent = await step('message sent again', t.O, act(m1, 'send'), [])
   assert.deepEqual(await resent.json(), { result: 'sent' })
   assert.equal(sends(), 1, 'nothing more reached Gmail')
-  await step('message skipped', t.O, act(m2, 'skip'), [['O', 'outreach.skip', 'message', m2, {}]])
+  await step('message skipped', t.O, act(m2, 'skip'), [['O', 'outreach.skip', 'message', m2, { actor_role: 'operator' }]])
   await step('skipped message skipped again', t.O, act(m2, 'skip'), [], 409)
   // Gmail answers 5xx: the message may have gone out, so the outcome is uncertain, and that is what the trail says
-  await step('message 3 approved', t.O, act(m3, 'approve'), [['O', 'outreach.approve', 'message', m3, {}]])
+  await step('message 3 approved', t.O, act(m3, 'approve'), [['O', 'outreach.approve', 'message', m3, { actor_role: 'operator' }]])
   stub.gmail = 503
   const unsure = await step('message 3 send uncertain', t.O, act(m3, 'send'), [['O', 'outreach.send', 'message', m3, { outcome: 'uncertain' }]])
   assert.deepEqual(await unsure.json(), { result: 'uncertain' })
   await step('message 3 marked sent', t.O, act(m3, 'mark_sent'), [['O', 'outreach.mark_sent', 'message', m3, {}]])
   await step('message 3 marked sent twice', t.O, act(m3, 'mark_sent'), [], 409)
-  await step('message 4 approved', t.O, act(m4, 'approve'), [['O', 'outreach.approve', 'message', m4, {}]])
+  await step('message 4 approved', t.O, act(m4, 'approve'), [['O', 'outreach.approve', 'message', m4, { actor_role: 'operator' }]])
   await step('message 4 send uncertain', t.O, act(m4, 'send'), [['O', 'outreach.send', 'message', m4, { outcome: 'uncertain' }]])
   await step('message 4 retried', t.O, act(m4, 'retry'), [['O', 'outreach.retry', 'message', m4, {}]])
   assert.equal((raw.prepare('SELECT status FROM outreach_messages WHERE id = ?').get(m4) as { status: string }).status, 'approved')

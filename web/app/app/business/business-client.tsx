@@ -7,11 +7,28 @@ import { useCallback, useEffect, useState } from 'react'
 import { businessSections, profilePayload, type BrainMemory, type BrainProfile, type BrainSection, type Source } from '@/lib/business-brain'
 import type { Icp } from '@/lib/scan/icp'
 import { siteReadAddress, siteReadFill } from '@/lib/business-site-read'
+import { previewSignals } from '@/lib/signal-preview'
 import MemoryPanel from '../settings/memory-panel'
 import CompetitorsPanel from '../settings/competitors-panel'
 
 type Load = { profile: BrainProfile | null; memory: BrainMemory | null; competitors: string[] | null; failed: string[] }
 const getJson = async (u: string) => { const r = await fetch(u); if (!r.ok) throw new Error(String(r.status)); return r.json() }
+function SignalPreview({ value }: { value: string }) {
+  const [rows, setRows] = useState<ReturnType<typeof previewSignals> | null>(null)
+  if (!value.trim()) return null
+  return <div className="mb-3 text-sm">
+    <button className="btn-ghost btn-sm" type="button" onClick={() => setRows(previewSignals(value))}>Check signal wording</button>
+    <div role="status" className="break-words">
+      {rows && <>
+        <p className="mt-2">These are the conditions Dazl recognized. Check for missing locations, dates and exclusions before saving. This check does not save or run a search.</p>
+        <ul className="mt-1 space-y-1">{rows.map(row => <li key={row.line}>
+          {row.line > 0 && <strong>Line {row.line} · </strong>}{row.message}
+        </li>)}</ul>
+      </>}
+    </div>
+  </div>
+}
+
 const lines = (v: string) => v.split('\n').map(x => x.trim()).filter(Boolean)
 
 function SourceTag({ s }: { s: Source }) {
@@ -74,7 +91,9 @@ function ProfileEditor({ profile, onSaved }: { profile: BrainProfile | null; onS
       </div>
       {row('sells', 'What you sell')}{row('summary', 'Who you sell to')}
       {row('who', 'Buyer roles', true)}{row('industries', 'Industries', true)}{row('sizes', 'Company sizes', true)}{row('where', 'Where', true)}
-      {row('signals', 'Buying signals', true)}{row('exclude', 'Not a fit', true)}
+      {row('signals', 'Buying signals', true)}
+      <SignalPreview key={f.signals} value={f.signals} />
+      {row('exclude', 'Not a fit', true)}
       <button type="button" className="btn-primary btn-sm" disabled={busy || reading} onClick={() => void save()}>{busy ? 'Saving...' : 'Save'}</button>
       {msg && <p className="text-sm mt-2" role={ok ? 'status' : 'alert'}>{msg}</p>}
     </div>)

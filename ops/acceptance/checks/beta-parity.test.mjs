@@ -31,6 +31,20 @@ test('fails on either stale server, unhealthy status or failed page', async () =
   await assert.rejects(run(page, '', true, 503))
 })
 
+test('#2253 rejects a release that changes while pricing parity is checked', async () => {
+  for (const changed of [base, 'https://staging.dazl.ai']) {
+    let productionPricingRead = false
+    await assert.rejects(verifyParity(base, sha, async url => {
+      if (url.endsWith('/pricing')) {
+        if (url === base + '/pricing') productionPricingRead = true
+        return new Response(page)
+      }
+      const changedCommit = productionPricingRead && url === changed + '/api/health'
+      return Response.json({ ok: true, commit: changedCommit ? 'b'.repeat(40) : sha })
+    }), { message: 'unhealthy or unexpected revision at ' + changed })
+  }
+})
+
 test('rejects free terms when the entire pricing section is hidden by an ancestor', async () => {
   for (const attrs of ['class="hidden"', 'inert', 'style="visibility: hidden"']) {
     await assert.rejects(run(`<div ${attrs}>${page}</div>`))

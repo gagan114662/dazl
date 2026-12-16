@@ -132,12 +132,16 @@ test('several questions in flight at once: the ledger refusing one at the edge o
       assert.ok(refused.length > 0 && refused.every(r => r === 'over_cap'), `the ledger refused at the edge of its cap: ${JSON.stringify(refused)}`)
       assert.deepEqual([row.status, row.error], ['done', null])
       assert.deepEqual(scan.report().stop, { code: 'budget_stopped', spend_refusal_reason: 'over_cap' })
-      // every company a question was paid for is a stored lead; the pages the search had found and never looked at are counted in the note the person reads
+      // Each fixture page refers to one company. Classification and research are separate requests.
       const paidFor = [...new Set(w.calls.filter(c => c.kind === 'buyer_research_turn').map(c => c.company))].sort()
       assert.ok(paidFor.length >= 6, `${paidFor.length} companies were researched`)
       assert.deepEqual(scan.leads().map(l => l.company), paidFor)
       assert.equal(row.verified, paidFor.length)
-      assert.equal(scan.report().discover?.note, `The search stopped at its spending limit after checking ${paidFor.length} companies. ${30 - paidFor.length} pages it had found were not read.`)
+      const unclassified = w.docs.filter(d => !w.classifiedUrls.has(d.url)).length
+      const unchecked = w.docs.filter(d => w.classifiedUrls.has(d.url) && !paidFor.includes(d.title)).length
+      const uncheckedText = unchecked ? ` ${unchecked} more it had found ${unchecked === 1 ? 'was' : 'were'} not checked.` : ''
+      const unreadText = unclassified ? ` ${unclassified} ${unclassified === 1 ? 'page' : 'pages'} it had found ${unclassified === 1 ? 'was' : 'were'} not read.` : ''
+      assert.equal(scan.report().discover?.note, `The search stopped at its spending limit after checking ${paidFor.length} companies.${uncheckedText}${unreadText}`)
       assert.ok(row.spent <= 1 + 1e-9, `the ledger stayed inside its cap: ${row.spent}`)
       assert.deepEqual(scan.calls().filter(c => c.status === 'reserved'), [], 'nothing is left held')
     })
