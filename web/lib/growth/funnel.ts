@@ -73,6 +73,7 @@ export interface CohortRow {
   setup: Record<SetupState, number>
   first_completed_search: Windowed // within ACTIVATION_DAYS of signup, among accounts with an elapsed window
   activated: Windowed      // within ACTIVATION_DAYS of signup
+  observed_activations: number // within ACTIVATION_DAYS of signup, including signups still in the window
   first_draft_decision: Windowed // recorded approve, approve-copy or skip within ACTIVATION_DAYS of signup
   repeat_use: Windowed     // within REPEAT_DAYS of activation, among activated
   paid: number
@@ -393,8 +394,10 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
     return {
       cohort, signups: cs.length, attribution: att, setup,
       first_completed_search: win(actElig.length, completed.length),
-      activated: win(actElig.length, activated.length), repeat_use: win(repElig.length, repeat.length),
+      activated: win(actElig.length, activated.length),
+      observed_activations: cs.filter(activatedInWindow).length,
       first_draft_decision: win(actElig.length, actElig.filter(c => decidedDrafts.has(c)).length),
+      repeat_use: win(repElig.length, repeat.length),
       paid: paying.length, activated_paying: paying.filter(activatedInWindow).length,
       payment_failed: cs.filter(c => c.payment_failed).length, refunded: cs.filter(c => c.refunded_at !== null).length, partial_refunds: cs.filter(c => c.partial_refund).length,
       churned: cs.filter(c => c.churned_at !== null).length, lapsed: cs.filter(c => c.lapsed_at !== null && c.churned_at === null).length,
@@ -447,6 +450,7 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
       customer: 'one account per normalized email; invited members are excluded',
       first_completed_search: `first own search with a recorded finish within ${ACTIVATION_DAYS} days of signup, including empty results; denominator is signups with a fully elapsed window`,
       activation: `first own play finished with >= 1 source-checked lead and >= 1 lead not rejected, not in review, with a verified event date; within ${ACTIVATION_DAYS} days of signup`,
+      observed_activations: `count of qualifying activations observed so far within ${ACTIVATION_DAYS} days of signup, including accounts still in their observation window`,
       first_draft_decision: `approved, approved to copy, or skipped a non-test message while recorded as an owner, within ${ACTIVATION_DAYS} days of signup. Denominator is signups with a fully elapsed window. Decisions without a recorded role or a retained message are excluded`,
       repeat_use: `a second usable own play finished >= ${REPEAT_GAP_S / 3600} h after activation, within ${REPEAT_DAYS} days`,
       paid: 'first Stripe-applied plan change to Pro on an owned workspace (audit trail); verified checkout conversion when no audit row exists',
