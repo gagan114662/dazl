@@ -190,7 +190,7 @@ bothEngines('funnel: one count per customer, distinct setup/payment states, firs
   assert.deepEqual(r.excluded, { staging_environment: false, synthetic_accounts: 2, internal_accounts: 2, invited_members: 1, test_runs: 1, test_messages: 1 })
   assert.deepEqual(t.attribution, { direct: 1, assisted: 2, unattributed: 6, unknown_opted_out: 1 })
   assert.equal(r.attribution.causal, 'not_established')
-  assert.deepEqual(t.setup, { abandoned_setup: 5, runs_failed: 1, zero_result: 1, activated: 3 })
+  assert.deepEqual(t.setup, { abandoned_setup: 5, search_in_progress: 0, runs_failed: 1, zero_result: 1, activated: 3 })
   assert.deepEqual(t.activated, { eligible: 9, count: 3, rate: 3 / 9 })
   assert.deepEqual(t.repeat_use, { eligible: 3, count: 1, rate: 1 / 3 })
   assert.equal(t.paid, 4)
@@ -439,6 +439,27 @@ bothEngines('first completed search has its own denominator and requires a recor
   assert.deepEqual(r.cohorts.at(-1)?.first_completed_search, { eligible: 0, count: 0, rate: null })
 })
 
+bothEngines('setup separates active searches from failed searches without changing completion or activation', async ({ db }) => {
+  for (const id of ['queued', 'running', 'retry', 'failed-only', 'empty-then-retry', 'activated-then-retry']) {
+    await user(db, id, `${id}@fixture-company.co`, T0)
+  }
+  await play(db, 'queued', T0 + 1, { status: 'pending' })
+  await play(db, 'running', T0 + 1, { status: 'running' })
+  await play(db, 'retry', T0 + 1, { status: 'failed' })
+  await play(db, 'retry', T0 + DAY, { status: 'pending' })
+  await play(db, 'failed-only', T0 + 1, { status: 'failed' })
+  await play(db, 'empty-then-retry', T0 + 1)
+  await play(db, 'empty-then-retry', T0 + DAY, { status: 'pending' })
+  await play(db, 'activated-then-retry', T0 + 1, { verified: 1, usable: 1 })
+  await play(db, 'activated-then-retry', T0 + DAY, { status: 'pending' })
+  await db.run("UPDATE scan_jobs SET finished_at = NULL WHERE status IN ('pending', 'running')")
+
+  const { totals } = await funnelReport(db, G, { now: NOW, env: ENV })
+  assert.deepEqual(totals.setup, { abandoned_setup: 0, search_in_progress: 3, runs_failed: 1, zero_result: 1, activated: 1 })
+  assert.deepEqual(totals.first_completed_search, { eligible: 6, count: 2, rate: 2 / 6 })
+  assert.equal(totals.observed_activations, 1)
+})
+
 test('reserved test domains are synthetic; ordinary domains are not', () => {
   for (const e of ['a@example.com', 'a@sub.example.org', 'a@x.test', 'a@x.example', 'a@x.invalid', 'a@localhost.localhost', 'nobody']) assert.equal(syntheticEmail(e), true, e)
   for (const e of ['a@quillfeather.co', 'a@examples.com', 'a@testing.io']) assert.equal(syntheticEmail(e), false, e)
@@ -478,5 +499,5 @@ bothEngines('#1176 usable leads: a retired verified status without proof, a post
   const t = (await funnelReport(db, G, { now: NOW, env: ENV })).cohorts[0]
   // Asymmetric on purpose: two proven accounts and one that is not. On main (reading the retired status) the roles swap, 1 activated and 2 zero_result,
   // so a totals check that passed with the roles swapped cannot pass there.
-  assert.deepEqual(t.setup, { abandoned_setup: 0, runs_failed: 0, zero_result: 1, activated: 2 })
+  assert.deepEqual(t.setup, { abandoned_setup: 0, search_in_progress: 0, runs_failed: 0, zero_result: 1, activated: 2 })
 })
