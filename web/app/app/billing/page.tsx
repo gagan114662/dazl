@@ -1,6 +1,7 @@
 import { Suspense } from 'react'
 import { connection } from 'next/server'
 import { billingAvailable } from '@/lib/beta'
+import ReauthGate from '../settings/reauth-gate'
 import PaidPlan from './paid-plan'
 import PlanPanel from '../settings/plan-panel'
 import Link from 'next/link'
@@ -10,7 +11,7 @@ import { FREE_BETA_TERMS } from '@/lib/legal/policy'
 export const metadata = { title: 'Plans and pricing - dazl' }
 
 export default function Billing() {
-  return <Suspense fallback={<p role="status">Loading plan…</p>}><BillingBody /></Suspense>
+  return <Suspense fallback={<p role="status">Loading plan…</p>}><ReauthGate /><BillingBody /></Suspense>
 }
 
 async function BillingBody() {

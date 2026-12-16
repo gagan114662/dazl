@@ -30,9 +30,15 @@ const stripe = await import('../../app/api/stripe/route.ts')
 const checkout = await import('../../app/api/billing/checkout/route.ts')
 const usage = await import('../../app/api/usage/route.ts')
 
+const subscriptionStatuses = new Map<string, string>()
 const checkoutCalls: URLSearchParams[] = []
 globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
   const u = new URL(String(input))
+  const status = subscriptionStatuses.get(u.pathname)
+  if (u.origin === 'https://api.stripe.com' && status && (init?.method ?? 'GET') === 'GET') {
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer sk_test_fixture')
+    return Response.json({ status })
+  }
   if (u.hostname !== 'api.stripe.com' || u.pathname !== '/v1/checkout/sessions') throw new Error(`Unexpected network call to ${u.href}`)
   assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer sk_test_fixture')
   checkoutCalls.push(new URLSearchParams(String(init?.body ?? '')))
@@ -204,6 +210,32 @@ async function scenario(engine: string) {
   assert.deepEqual(await deliver(eEvent), { status: 200, result: 'duplicate' }, 'the replayed event reaches the conversion block again')
   assert.equal((await db.get<{ status: string }>("SELECT status FROM outreach_messages WHERE id = 'me1'"))!.status, 'skipped', 'the recovered conversion cancels the queued work')
   assert.deepEqual(await deliver(eEvent), { status: 200, result: 'duplicate' }, 'further replays stay no-ops')
+
+  // A paid checkout and an unpaid update have the same timestamp. Only Stripe's
+  // current subscription status can settle the tie. Replays must preserve it.
+  for (const status of ['unpaid', 'active']) {
+    const vars = { TENANT: 'f'.repeat(28) + id(), CUSTOMER: 'cus_' + id(), SUBSCRIPTION: 'sub_' + id() }
+    const email = status + '@example.test'
+    const message = 'tie_' + id()
+    await db.run("INSERT INTO users (id, email, password_hash, salt, email_verified_at) VALUES (?, ?, 'x', 'y', 100)", [vars.TENANT, email])
+    await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES (?, ?, ?, ?, 'hi', 'bodybodybodybodybodybody', 'draft', 'warmup_manual', 1800000100)", [message, GROWTH, message, email])
+    const update = JSON.parse(fixture('customer.subscription.updated.cancel_at_period_end', vars, 'evt_' + id()))
+    update.data.object.status = 'unpaid'
+    assert.deepEqual(await deliver(JSON.stringify(update)), { status: 200, result: 'applied' })
+    const checkoutEvent = JSON.parse(fixture('checkout.session.completed', vars, 'evt_' + id()))
+    checkoutEvent.created = update.created
+    const path = '/v1/subscriptions/' + vars.SUBSCRIPTION
+    subscriptionStatuses.set(path, status)
+    try {
+      for (const result of ['reconciled', 'duplicate']) {
+        assert.deepEqual(await deliver(JSON.stringify(checkoutEvent)), { status: 200, result })
+        const payments = await db.get<{ n: number }>("SELECT count(*) AS n FROM lifecycle_events WHERE kind = 'payment' AND email = ? AND activated_at IS NOT NULL", [email])
+        assert.equal(Number(payments?.n), status === 'active' ? 1 : 0)
+        assert.equal((await db.get<{ status: string }>('SELECT status FROM outreach_messages WHERE id = ?', [message]))?.status, status === 'active' ? 'skipped' : 'draft')
+        assert.deepEqual(await view(vars.TENANT), status === 'active' ? PRO(status) : FREE(status))
+      }
+    } finally { subscriptionStatuses.delete(path) }
+  }
 
   console.log('STRIPE_ENDPOINT', engine)
 }
