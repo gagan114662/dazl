@@ -21,7 +21,7 @@ function render(fragment: string, bindings: Record<string, unknown>) {
 }
 
 test('review copy distinguishes a stored manual entry from an AI-found hold', () => {
-  const declarations = source.slice(source.indexOf('const REVIEW:'), source.indexOf('// Enrichment labels'))
+  const declarations = source.slice(source.indexOf('const REVIEW:'), source.indexOf('type ZeroResultScan'))
   const { outputText } = ts.transpileModule(declarations + '\nresult = reviewLabel;', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   })
@@ -39,15 +39,23 @@ test('review copy distinguishes a stored manual entry from an AI-found hold', ()
   assert.match(label(null, true), /Event timing and current need are unconfirmed/)
 })
 
+// The card's email action is labelled "Write a message" (it was "Approve"); it makes a draft for review and sends nothing.
 test('held cards have no Approve button, eligible cards still do', () => {
   const actions = source.match(/<div [^\n]*data-testid="card-actions">[\s\S]*?<\/div>/)?.[0]
   assert.ok(actions)
-  const html = (ok: boolean) => render(actions, {
+  const html = (ok: boolean, sourceVisible = ok) => render(actions, {
     c: { approve: { ok, reason: 'No verified email' } }, l: { id: 'lead' },
+    approval: { ok: sourceVisible, reason: 'No visible email source' },
     approving: {}, approved: {}, rejecting: null, Icon: () => null,
   })
-  assert.doesNotMatch(html(false), />Approve<\/button>/)
-  assert.match(html(true), />Approve<\/button>/)
+  assert.doesNotMatch(html(false), /Write a message|Approve/)
+  assert.match(html(true), />Write a message<\/button>/)
+  assert.doesNotMatch(html(true), /disabled=/)
+  assert.match(html(true, false), /<button[^>]*disabled=""[^>]*>Write a message<\/button>/)
+  assert.match(html(true, false), /title="No visible email source"/, 'the disabled button says why')
+  // the action lives on the card only: a row of the list has no button that drafts or approves
+  const table = readFileSync(new URL('../app/app/leads/leads-table.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(table, /approveLead|Write a message|>Approve<|onApprove/)
 })
 
 test('a person with no title has only one separator before their source', () => {

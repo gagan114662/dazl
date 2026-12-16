@@ -60,6 +60,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'growth/funnel', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'billing' },
 
   { path: 'health', method: 'GET', auth: 'public', note: 'no tenant data' },
+  { path: 'health/deep', method: 'GET', auth: 'public', note: 'deep health: check names, fixed reason words, a count of stuck scans and timings only; no tenant or job id, key or error text' },
   { path: 'health/live', method: 'GET', auth: 'public', note: 'liveness: no tenant data, touches no store' },
   { path: 'health/ready', method: 'GET', auth: 'public', note: 'readiness: check names and timings only, no tenant data' },
   { path: 'health/scheduler', method: 'GET', auth: 'public', note: 'scheduler freshness: run state and tenant counts only, no tenant id, name or error text; TinyFish budget platform totals only (#1082)' },
@@ -71,6 +72,8 @@ export const ROUTES: RouteEntry[] = [
   { path: 'internal/tick', method: 'POST', auth: 'public', note: 'shared secret, timing-safe compare' },
   { path: 'internal/tinyfish-today', method: 'GET', auth: 'public', note: 'shared secret (as internal/tick), timing-safe compare; per-tenant unit counts, never a tenant id' },
   { path: 'internal/spend-caps', method: 'GET', auth: 'public', note: 'shared secret (as internal/tick), timing-safe compare; #846/#847 spend caps from the environment, simulated in a throwaway in-memory store: no tenant data read, no write, no model call' },
+  { path: 'internal/plan-interest', method: 'GET', auth: 'public', note: 'shared secret (as internal/tick), timing-safe compare; GetFoolish/dazl-qa#2 operator read of who asked to hear when plans open (account id, current address, address shown, reason, times), for the one mailing' },
+  { path: 'internal/plan-interest', method: 'POST', auth: 'public', note: 'shared secret (as internal/tick), timing-safe compare; GetFoolish/dazl-qa#2 records which accounts were mailed, so nobody is mailed twice' },
   { path: 'internal/usable-check', method: 'GET', auth: 'public', note: 'shared secret (as internal/tick), timing-safe compare; #1176 one run\'s usable-lead count (funnel) and proof-preview status: counts and a status only, never a company, contact or URL; no write, no model call' },
   { path: 'leads/[lead]/confirm', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/confirm', method: 'DELETE', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-runtime.mts' }, role: 'operate' },
@@ -110,6 +113,8 @@ export const ROUTES: RouteEntry[] = [
   { path: 'monitors/[id]', method: 'PATCH', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-runtime.mts' }, role: 'operate' },
   { path: 'monitors/[id]', method: 'DELETE', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-runtime.mts' }, role: 'operate' },
   { path: 'monitors', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-reads-runtime.mts' }, role: 'read' },
+  { path: 'plan-interest', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'read' }, // GetFoolish/dazl-qa#2: the caller's own account and address from the session; nothing in the body names an account (also helpers/plan-interest-route-runtime.mts)
+  { path: 'plan-interest', method: 'DELETE', auth: 'session', crossTenant: 'session-scope', role: 'read' }, // "Don't email me": deletes the caller's own sign-up; nothing in the body is read
   { path: 'plays', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/plays-one-source-1471-runtime.mts' }, role: 'read' },
   { path: 'plays/[kind]/[id]/runs', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-runtime.mts' }, role: 'read' },
   { path: 'plays/[kind]/[id]/new', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-runtime.mts' }, role: 'read' },
@@ -167,6 +172,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'scan/estimate', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'operate' },
 
   { path: 'scan', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'operate' },
+  { path: 'scan/retry', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-runtime.mts' }, role: 'operate' },
   { path: 'scan/sources', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'scan/status', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-reads-runtime.mts' }, role: 'read' },
   { path: 'seo/audit', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
@@ -182,6 +188,9 @@ export const ROUTES: RouteEntry[] = [
   { path: 'tasks/complete', method: 'POST', auth: 'public', note: 'the dazl Connect extension (#1122): same bearer device token and notice gate as tasks/next; completes only a task leased to the token\'s own tenant' },
   { path: 'settings/extension', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'settings/extension', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'configure', fresh: true },
+  { path: 'settings/smtp', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
+  { path: 'settings/smtp', method: 'PUT', auth: 'session', crossTenant: 'session-scope', role: 'configure', fresh: true },
+  { path: 'settings/smtp', method: 'DELETE', auth: 'session', crossTenant: 'session-scope', role: 'configure', fresh: true },
   { path: 'settings/advanced', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'settings/advanced', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'configure', fresh: true },
   { path: 'settings/advanced', method: 'DELETE', auth: 'session', crossTenant: 'session-scope', role: 'configure', fresh: true },
@@ -207,6 +216,8 @@ export const ROUTES: RouteEntry[] = [
   { path: 'settings/feedback', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'configure' },
   { path: 'settings/profile', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'settings/profile', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'configure' },
+  { path: 'settings/search-market', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
+  { path: 'settings/search-market', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'configure' },
   { path: 'track', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'read' }, // #1616: forwards an allowlisted funnel event for the session's own account; reads and writes nothing
   { path: 'unsubscribe', method: 'GET', auth: 'public', note: "HMAC token; acts only on the token's own message" },
   { path: 'unsubscribe', method: 'POST', auth: 'public', note: "HMAC token; acts only on the token's own message" },

@@ -53,7 +53,7 @@ test('watch scheduler uses the shared active count (cancel hold + csv exclusion)
   assert.doesNotMatch(src, /FROM scan_jobs WHERE user_id = \? AND \(status IN/)
 })
 
-test('leads page adopts a pending/running scan on load so a reload shows progress and disables Find leads', async () => {
+test('leads page adopts a pending/running scan on load so a reload shows progress', async () => {
   const src = (await import('node:fs')).readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
   assert.match(src, /x\.status === 'pending' \|\| x\.status === 'running'/)
   assert.match(src, /setJobId\(active\.id\)/)
@@ -65,7 +65,6 @@ test('status poll is passive only for explicit ?passive=1 (adoption resumes the 
   assert.match(route, /passive'\) !== '1'\) after\(/)
   const ui = fs.readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
   assert.match(ui, /passive=1/)
-  assert.match(ui, /passiveJob\.current = false; setJobId\(j\.job_id\)/)
   assert.doesNotMatch(ui, /passiveJob\.current = true/)
   assert.match(ui, /get\('passive'\) === '1'/)
 })

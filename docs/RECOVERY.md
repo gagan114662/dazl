@@ -49,7 +49,7 @@ Decision (Hermes, under delegation, 2026-11-03; posted on #360; reversible by ch
 | RPO, data loss on host or disk loss | **1 hour** | hourly online backup plus an hourly encrypted off-host copy. The database is small, so a backup takes milliseconds to seconds. |
 | RTO, database corrupted or a bad release on a working host | **30 minutes** | restore the newest passing backup in place (backup-runbook.md "Actually recovering"). The drill measures the software part. |
 | RTO, host lost | **4 hours** | provision a replacement host, install the release, fetch and decrypt the off-host copy, restore secrets and config, start, check, switch DNS or Caddy. Dominated by provisioning. |
-| Retention, local | 48 hourly | at least two days of fine-grained points on the box |
+| Retention, local | 12 hourly | half a day of fine-grained points on the box (S3 keeps 30 days) |
 | Retention, off-host | 14 daily plus 8 weekly | about two months of history. Deletion is policy; #359 ties backup expiry to tenant deletion. |
 | Backup alert | newest good backup older than 2 hours, newest off-host copy older than 2 hours, or the last drill failed, was never reported, or is more than 2 hours old (the drill runs on every backup) | `backup-check.mts`, every 15 minutes |
 | Drill cadence | the content and key drill on every backup; the full app drill weekly and after every release | content and key checks take milliseconds |
@@ -141,7 +141,7 @@ Alerts go to `OPS_ALERT_WEBHOOK_URL` (https only; redirects are not followed, so
 Known transient: `create-backup` writes its `.db.json` sidecar in place, so a check that reads it at that instant can raise one "unreadable sidecar" alert (throttled for an hour); the next run clears it. The off-host manifest is written with a rename, so it has no such window.
 
 **Retention** (`scripts/backup/prune-backups.mts`, step 4 of `run-backup.sh`). Off until `BACKUP_RETENTION=1`; Instinct sets it after the first verified off-host cycle (install step 7). Then, after every passing backup:
-- local: the newest `RETAIN_LOCAL` (48) are kept;
+- local: the newest `RETAIN_LOCAL` (12) are kept;
 - off-host: the newest `RETAIN_OFFHOST_HOURLY` (48), plus the newest copy of each of the last `RETAIN_OFFHOST_DAILY` (14) UTC days and `RETAIN_OFFHOST_WEEKLY` (8) ISO weeks.
 
 It refuses the whole run (exit 1, nothing deleted) when a number is malformed, the newest backup no longer matches its sidecar, the drill report is missing or failing, or the destination cannot be listed. It never deletes a file it did not name, a future-dated one, one with an unreadable sidecar, or a local backup whose off-host copy is not complete (`.age` and `.age.json`). `dazl-config-*` bundles are never pruned. #359 (tenant deletion) decides how deleted tenants age out of backups; with these numbers, a deleted tenant's rows leave the last off-host copy after about 8 weeks.

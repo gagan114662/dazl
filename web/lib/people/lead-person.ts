@@ -100,4 +100,4 @@ export function leadPersonLine(p: LeadPerson | null): string {
 // The words in brackets after the person on a lead row (#1579). "verified current" only for a person read on the company's own confirmed
 // website within the currency window (lib/people/currency.ts). A person the discovery lane found is named on a public page: nothing
 // checked that they hold the role today, so the row says so, as Details does ("None verified as current").
-export const personBasis = (p: LeadPerson): string => p.current ? 'verified current' : p.via === DISCOVER_VIA ? `${DISCOVER_VIA}, not verified as current` : 'search result, not verified as current'
+export const personBasis = (p: LeadPerson): string => p.current ? 'verified current' : p.via === DISCOVER_VIA ? (p.title ? `${DISCOVER_VIA}, not verified as current` : 'contact found, role not confirmed') : 'search result, not verified as current'

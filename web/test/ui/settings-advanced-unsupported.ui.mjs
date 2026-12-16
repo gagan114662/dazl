@@ -48,7 +48,9 @@ await ctx.route('**/*', async route => {
 const page = await ctx.newPage()
 const shot = async name => { if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`) }) }
 try {
-  await page.goto(`${base}/app/settings`, { waitUntil: 'networkidle' })
+  await page.goto(`${base}/app/settings#connectors`, { waitUntil: 'networkidle' })
+  const tools = page.getByTestId('settings-more-tools')
+  if (!await tools.evaluate(el => el.open)) await tools.locator('summary').first().click()
   const card = page.locator('#connectors')
   await card.getByText('Not available yet', { exact: false }).first().waitFor({ timeout: 10000 })
 

@@ -2,7 +2,7 @@
 // Run:  cd web && npm run build && node test/ui/landing.ui.mjs   (SHOTS=<dir> also saves desktop + mobile screenshots)
 // Real production build, throwaway database, server under test/helpers/net-fence.ts; signed out; every /api/* call
 // answered from a stub and off-host requests aborted. It proves, on the rendered page:
-//   1. the hero is one line, the subhead, one "Start free" (Google sign-in) and a secondary "See how it works";
+//   1. one promise with a dated primary source, a sample email, one "Start free" (Google sign-in) and a secondary "See how it works";
 //   2. the demo plays the flow (five businesses in five countries, picked by chips or one per loop): the ask typed
 //      (who to reach, no cursor: the box is not an input, #1705), the four checks tick, "3 leads ready" (2 more set
 //      aside) with 3 lead cards (name, title, company, fit pill, quoted signal with date), then a Play card "Saved as
@@ -38,16 +38,78 @@ try {
     await ctx.route('**/*', route => { const u = new URL(route.request().url()); if (u.origin !== base) return route.abort(); if (u.pathname.startsWith('/api/')) return route.fulfill({ status: 404, body: '{}' }); return route.continue() })
     const page = await ctx.newPage()
     await page.goto(base + '/', { waitUntil: 'networkidle' })
-    const main = page.locator('main')
+    // A client transition can retain the inactive sign-in tree under display:none.
+    const main = page.getByRole('main')
     // 1. Hero.
-    assert.equal((await page.locator('h1').innerText()).replace(/\s+/g, ' '), 'Say who you want to reach.')
-    assert.match(await main.innerText(), /dazl finds buyers showing that intent right now, shows the dated public proof for each lead, and drafts the email from your Gmail\./)
+    const hero = main.locator('section').first()
+    assert.equal(await page.locator('h1').count(), 1)
+    assert.match(await hero.locator('h1').innerText(), /leads/i)
+    assert.match(await hero.innerText(), /Say who you want to reach\./)
+    assert.equal(await page.getByTestId('hero-cta').count(), 1)
+    assert.equal(await page.getByRole('navigation', { name: 'Main', exact: true }).getByText('Sign in').getAttribute('href'), '/sign-in')
+    const headingStyle = await hero.locator('h1').evaluate(el => {
+      const heading = getComputedStyle(el)
+      return { size: parseFloat(heading.fontSize), font: heading.fontFamily }
+    })
+    assert.ok(headingStyle.size >= (kind === 'mobile' ? 42 : 75) && /Dazl Serif/.test(headingStyle.font), 'the landing stylesheet must apply, not just load')
+    const alignment = await hero.getByRole('link', {name: 'See how it works'}).evaluate(el => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      const text = range.getBoundingClientRect(), link = el.getBoundingClientRect()
+      return Math.abs(text.y + text.height / 2 - link.y - link.height / 2)
+    })
+    assert.ok(alignment < 3, 'secondary action text is centered in its touch target')
+    const example = hero.locator('figure')
+    const previous = example.getByRole('button', { name: 'Previous example' })
+    const next = example.getByRole('button', { name: 'Next example' })
+    const email = example.getByRole('button', { name: /sample email/i })
+    const citation = example.getByRole('link', { name: /source/i })
+    assert.match(await example.innerText(), /Example/i)
+    assert.equal(await example.locator('img').evaluate(el => el.complete && el.naturalWidth > 600), true)
+    for (const [site, day, cue] of [['www.anthropic.com', '2026-05-27', 'Milan'], ['newsroom.fedex.com', '2026-12-09', 'Silesia'], ['www.apple.com', '2026-08-13', 'Houston']]) {
+      assert.equal(new URL(await citation.getAttribute('href')).hostname, site)
+      assert.equal(await example.locator('time').getAttribute('datetime'), day)
+      assert.equal(await email.getAttribute('aria-expanded'), 'false')
+      await email.click()
+      const back = example.getByRole('button', { name: 'Back to quote', exact: true })
+      assert.equal(await back.count(), 1, 'Return control must be accessible by its visible name')
+      assert.equal(await back.getAttribute('aria-expanded'), 'true')
+      assert.equal(await email.count(), 0)
+      assert.ok((await example.locator('[aria-live] p').innerText()).includes(cue))
+      await back.press('Enter')
+      assert.equal(await email.getAttribute('aria-expanded'), 'false')
+      assert.equal(await example.locator('blockquote').isVisible(), true)
+      await email.click()
+      await next.press('Enter')
+    }
+    await previous.press('Space')
+    assert.equal(await example.locator('time').getAttribute('datetime'), '2026-08-13')
+    await next.click()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(500)
+    const url = new URL(await citation.getAttribute('href'))
+    assert.equal(url.protocol, 'https:')
+    assert.equal(url.hostname, 'www.anthropic.com')
+    assert.equal(url.pathname, '/news/milan-office-opening')
+    assert.equal(await example.locator('time').getAttribute('datetime'), '2026-05-27')
+    assert.match(await example.locator('blockquote').innerText(), /Anthropic will open a new office in Milan/)
+    for (const item of [previous, next, email, citation, example.locator('time'), example.locator('blockquote'), page.getByTestId('hero-cta')]) {
+      const box = await item.boundingBox()
+      assert.ok(box && box.width && box.height && box.y >= 0 && box.y + box.height <= viewport.height, `visible before scrolling (${kind})`)
+    }
+    const starts = main.getByRole('link', { name: 'Start free', exact: true })
+    assert.equal(await starts.evaluateAll(nodes => nodes.filter(n => n.getBoundingClientRect().top < innerHeight).length), 1)
     const cta = page.getByTestId('hero-cta')
     assert.equal(await cta.innerText(), 'Start free'); assert.equal(await cta.getAttribute('href'), '/api/auth/google', 'Start free is Google sign-in')
     assert.equal(await page.getByRole('link', { name: 'See how it works' }).getAttribute('href'), '#how')
     if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${kind}-hero.png`) })
     // 2. The demo plays through to the live Play.
     const demo = page.getByTestId('landing-demo')
+    assert.equal(await demo.count(), 0, 'no hidden walkthrough cycling before it is opened')
+    const walkthrough = page.getByText('Explore five example searches', { exact: true })
+    await walkthrough.click()
+    await demo.waitFor({state: 'visible'})
+    await page.getByTestId('demo-chips').getByRole('button', { name: 'Dental · New York' }).click()
     await page.waitForFunction(() => document.querySelector('[data-testid=landing-demo]')?.getAttribute('data-step') === 'checks', null, { timeout: 10000 })
     assert.match(await demo.innerText(), /Dental practices in New York opening a new location/, 'the first business\'s ask is typed (a local business, #1428; the ask, not a website, #1705)')
     await page.waitForFunction(() => document.querySelector('[data-testid=landing-demo]')?.getAttribute('data-step') === 'live', null, { timeout: 15000 })
@@ -65,7 +127,7 @@ try {
     assert.match(await page.locator('main').innerText(), /Autopilot is not available during the beta\./)
     await demo.scrollIntoViewIfNeeded(); await page.waitForTimeout(600)
     // Any business, any country: five very different businesses to pick from; picking one replays the run for it.
-    assert.deepEqual(await page.getByTestId('demo-chips').getByRole('button').allTextContents(), ['Dental · New York', 'B2B SaaS · London', 'Marketing agency · Toronto', 'Commercial real estate · Gurugram', 'Logistics · Dubai'])
+    assert.deepEqual(await page.getByTestId('demo-chips').getByRole('button').allTextContents(), ['Dental · New York', 'B2B SaaS · London', 'Marketing agency · Toronto', 'Commercial cleaning · Austin', 'Logistics · Dubai'])
     await page.getByTestId('demo-chips').getByRole('button', { name: 'Logistics · Dubai' }).click()
     assert.equal(await page.getByTestId('demo-scenario').getAttribute('data-scenario'), 'logistics-dubai')
     assert.equal(await page.getByTestId('demo-chips').getByRole('button', { name: 'Logistics · Dubai' }).getAttribute('aria-pressed'), 'true')
@@ -73,6 +135,8 @@ try {
     assert.match(await demo.innerText(), /UAE retailers and e-commerce brands scaling deliveries[\s\S]*Desert Bloom Home/)
     await page.waitForTimeout(600)
     if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${kind}-demo.png`) })
+    await walkthrough.click()
+    await demo.waitFor({ state: 'detached' })
     // 3. Steps, proof, pricing, footer.
     assert.deepEqual((await page.getByTestId('step').locator('h3').allInnerTexts()), ['Say who you want to reach', 'Get leads with their proof', 'Approve and send'])
     assert.match(await page.getByTestId('proof').innerText(), /Quoted and linked[\s\S]*Company and date checked/)
@@ -120,15 +184,18 @@ try {
       assert.ok(!(await page.getByTestId('mobile-nav').isVisible()), 'no mobile menu on desktop')
     }
     // 4. Nothing of the old page.
+    assert.equal(await main.count(), 1, 'exactly one accessible main after navigation')
+    assert.equal(await page.locator('main:visible').count(), 1, 'no second page is visible')
+    assert.match(await main.locator('h1').innerText(), /leads/i)
     const all = await main.innerText()
     for (const gone of [/Illustration only/i, /site blocked/i, /BYOK/, /\bFIND\b|\bVERIFY\b/]) assert.doesNotMatch(all, gone, String(gone))
-    assert.doesNotMatch(await page.locator('section').first().innerText(), /trial scan|own key/i, 'no BYOK or trial scans in the hero')
+    assert.doesNotMatch(await hero.innerText(), /trial scan|own key/i, 'no BYOK or trial scans in the hero')
     assert.equal(await page.locator('main .mono, main .tab, main .badge').count(), 0, 'no monospace tabs or badges')
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `no horizontal scroll (${kind})`)
     if (process.env.SHOTS) { await page.locator('#how').scrollIntoViewIfNeeded(); await page.screenshot({ path: path.join(process.env.SHOTS, `${kind}-steps.png`) }); await page.screenshot({ path: path.join(process.env.SHOTS, `${kind}-full.png`), fullPage: true }) }
     await ctx.close()
   }
-  console.log('landing UI check passed: one-line hero + one Start free (Google) + See how it works; demo types the ask, ticks 4 checks, 3 ready leads (2 held) with 3 cards, labelled as an example, Play saved without a repeat promise; 3 steps, proof, pricing, footer; mobile header menu; old tabs/monospace/disclaimer/BYOK gone; no horizontal scroll at 390px')
+  console.log('landing UI check passed: sourced example + one Start free (Google) + See how it works; demo types the ask, ticks 4 checks, 3 ready leads (2 held) with 3 cards, labelled as an example, Play saved without a repeat promise; 3 steps, proof, pricing, footer; mobile header menu; old tabs/monospace/disclaimer/BYOK gone; no horizontal scroll at 390px')
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
 }

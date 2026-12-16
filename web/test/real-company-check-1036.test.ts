@@ -62,7 +62,7 @@ test('#1036 review R1: a real-company check lead is never an autopilot candidate
   const db = setup(); migrateAutopilot(db)
   const r = await runRealCompanyCheck(db, T, INPUT, { env: STAGING, get, gapMs: 0 })
   assert.ok(db.prepare("SELECT 1 FROM lead_enrichments WHERE lead_id = ? AND connector = 'sitecrawl' AND kind = 'email'").get(r.leadId), 'precondition: the crawl recorded the office inbox')
-  const cands = () => (db.prepare(newLeadsSql()).all(T, now() - 1e9, 0, T, T, T, now(), now()) as { id: string }[]).map(x => x.id)
+  const cands = () => (db.prepare(newLeadsSql()).all(T, now() - 1e9, 0, T, '', T, T, now(), now()) as { id: string }[]).map(x => x.id)
   const calib = () => (db.prepare(CALIBRATION_CANDIDATES_SQL).all(T, 0, T) as { id: string }[]).map(x => x.id)
   assert.ok(!cands().includes(r.leadId), 'never drafted by autopilot'); assert.ok(!calib().includes(r.leadId), 'never a launch-calibration sample')
   db.prepare('UPDATE leads SET source_kind = NULL WHERE id = ?').run(r.leadId)

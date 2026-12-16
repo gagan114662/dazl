@@ -1,6 +1,8 @@
 // Rendered check for the scan-status transparency slice: the scan view shows THIS scan's provider
-// failures (rejected / rate-limited keys) and the honest cost-per-verification-pass line, including
-// the unavailable reason when there is no ratio. NOT part of `npm test` (needs a browser).
+// failures (rejected / rate-limited keys), and an honest "not recorded" notice when they cannot be known.
+// Cost lines: 8ce504d2 removed every cost line from the customer's scan view (owner decision; the unit tests were moved
+// to assert their absence in dea8308e), so this harness now proves on real route bytes that no cost, per-lead cost or
+// "no leads shown" ratio is rendered, with the leads list read and with it unreadable. NOT part of `npm test` (needs a browser).
 // Run:  cd web && NODE_PATH=<dir with esbuild and playwright> node test/ui/scan-transparency.ui.mjs
 // Bundles the real LeadsClient page, renders it in headless Chromium, and serves THE REAL STATUS
 // ROUTE'S serialized responses (produced by test/helpers/scan-transparency-fixture.mts against a
@@ -32,7 +34,9 @@ const bundle = await esbuild.build({
   stdin: { contents: `import React from 'react'; import { createRoot } from 'react-dom/client'; import LeadsClient from '@/app/app/leads/leads-client'; createRoot(document.getElementById('root')).render(<LeadsClient />)`, resolveDir: root, loader: 'tsx' },
   bundle: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic', logLevel: 'error',
   alias: { '@': root },
-  plugins: [{ name: 'node-shims', setup(b) { b.onResolve({ filter: /^node:crypto$/ }, () => ({ path: 'crypto-shim', namespace: 'shim' })); b.onLoad({ filter: /.*/, namespace: 'shim' }, () => ({ contents: 'export const createHash = () => ({ update() { return this }, digest() { return "shim" } }); export const randomBytes = (n) => ({ toString: () => "shim".repeat(n).slice(0, n) })', loader: 'js' })) } }], define: { 'process.env.NODE_ENV': '"development"', 'process.env.NEXT_PUBLIC_DAZL_STAGING': '""' }, external: [],
+  // process.env as a whole object: Leads links through next/link (app/app/ui/go-link.tsx), whose client runtime reads
+  // process.env.__NEXT_* values the single-key defines miss; a bare `process` reference throws in the browser.
+  plugins: [{ name: 'node-shims', setup(b) { b.onResolve({ filter: /^node:crypto$/ }, () => ({ path: 'crypto-shim', namespace: 'shim' })); b.onLoad({ filter: /.*/, namespace: 'shim' }, () => ({ contents: 'export const createHash = () => ({ update() { return this }, digest() { return "shim" } }); export const randomBytes = (n) => ({ toString: () => "shim".repeat(n).slice(0, n) })', loader: 'js' })) } }], define: { 'process.env': '{"NODE_ENV":"development","NEXT_PUBLIC_DAZL_STAGING":""}', 'process.env.NODE_ENV': '"development"', 'process.env.NEXT_PUBLIC_DAZL_STAGING': '""' }, external: [],
 })
 const js = bundle.outputFiles[0].text
 
@@ -68,15 +72,13 @@ const serve = async (statusBody, leadsBody = fixture.leads_a.body) => {
   assert.match(issueText, /People Data Labs rate limit reached during this scan \(1 lookup affected\)/)
   assert.ok(!/Acme|Beta|Gamma|org /.test(issueText), 'no lookup text in the notice')
 
-  // Cost per lead shown (#1122): the real route's model cost over the 4 leads this page shows, model-only scope beside it.
-  const perPass = page.getByTestId('scan-cost-per-pass')
-  await page.getByText('Northwind Dental').first().waitFor({ timeout: 10000 })   // the leads list is read before the line counts it
-  await perPass.waitFor()
-  const passText = await perPass.innerText()
-  assert.match(passText, /Model cost per lead: \$0\.11/)
-  assert.match(passText, /across 4 leads shown/)
-  assert.match(passText, /not included/)
-  // Representative populated path: the 4 leads behind the ratio and the counter are actually listed.
+  // No cost line (8ce504d2): the real route still carries the model cost, and the page shows none of it, with the list read.
+  await page.getByText('Northwind Dental').first().waitFor({ timeout: 10000 })
+  await page.waitForTimeout(500)
+  assert.equal(await page.getByTestId('scan-cost-per-pass').count(), 0, 'no per-lead cost line')
+  assert.equal(await page.getByTestId('scan-cost').count(), 0, 'no cost line')
+  assert.ok(!/Model cost per lead|\$0\.11|across 4 leads shown/.test(await page.locator('body').innerText()), 'no cost figure anywhere on the page')
+  // Representative populated path: the 4 leads of this scan are actually listed.
   assert.equal(fixture.leads_a.body.leads.length, 4)
   assert.equal(fixture.leads_a.body.job_id, fixture.a.body.job_id)
   const bodyText = await page.locator('body').innerText()
@@ -84,31 +86,29 @@ const serve = async (statusBody, leadsBody = fixture.leads_a.body) => {
   assert.match(bodyText, /Harbor Optics/)
   assert.ok(!/finished with no leads/.test(bodyText), 'lead_count 4 must not render the empty-scan text')
   await issues.screenshot({ path: (process.env.SHOT_A || '/tmp/scan-transparency-issues-and-perpass.png').replace('.png', '-issues.png') })
-  await perPass.screenshot({ path: (process.env.SHOT_A || '/tmp/scan-transparency-issues-and-perpass.png').replace('.png', '-perpass.png') })
+  await page.screenshot({ path: (process.env.SHOT_A || '/tmp/scan-transparency-issues-and-perpass.png').replace('.png', '-page.png'), fullPage: true })
   await browser.close()
 }
 
-// 2) Real tenant-B responses: no leads shown -> no ratio, spend still visible, its own issue still shown.
+// 2) Real tenant-B responses: no leads shown -> its own issue still shown, and no cost or ratio line of any kind.
 {
   const { browser, page } = await serve(fixture.b.body, fixture.leads_b.body)
-  const perPass = page.getByTestId('scan-cost-per-pass')
-  await perPass.waitFor({ timeout: 10000 })
-  const t = await perPass.innerText()
-  assert.match(t, /No per-lead cost to show: no leads shown/)
-  assert.match(t, /\$0\.23\) is still shown above/, 'spend is not hidden when the ratio is unavailable')
   const issues = page.getByTestId('scan-provider-issues')
-  await issues.waitFor()
+  await issues.waitFor({ timeout: 10000 })
   assert.match(await issues.innerText(), /Apollo could not be used in this scan/)
-  await perPass.screenshot({ path: (process.env.SHOT_B || '/tmp/scan-transparency-zero-pass.png').replace('.png', '-perpass.png') })
+  await page.waitForTimeout(500)
+  assert.equal(await page.getByTestId('scan-cost-per-pass').count(), 0, 'no per-lead cost line')
+  assert.equal(await page.getByTestId('scan-cost').count(), 0, 'no cost line')
+  assert.ok(!/No per-lead cost to show|\$0\.23/.test(await page.locator('body').innerText()), 'no cost figure anywhere on the page')
   await issues.screenshot({ path: (process.env.SHOT_B || '/tmp/scan-transparency-zero-pass.png').replace('.png', '-issues.png') })
   await browser.close()
 }
 
-// 2b) #1122: the leads list could not be read (500) on a done scan with model cost: the per-lead line never says
-//     "no leads shown" or divides by 0 - it is not shown at all until the list is read.
+// 2b) #1122: the leads list could not be read (500) on a done scan with model cost: nothing ever says "no leads shown" or
+//     divides by 0. The provider notice shows the status was read and rendered before the page is checked.
 {
   const { browser, page } = await serve(fixture.a.body, null)
-  await page.getByTestId('scan-cost').waitFor({ timeout: 10000 })
+  await page.getByTestId('scan-provider-issues').waitFor({ timeout: 10000 })
   await page.waitForTimeout(1500)
   assert.equal(await page.getByTestId('scan-cost-per-pass').count(), 0, 'no per-lead line without a read leads list')
   const bodyText = await page.locator('body').innerText()
@@ -131,4 +131,4 @@ const serve = async (statusBody, leadsBody = fixture.leads_a.body) => {
   await unknown.screenshot({ path: process.env.SHOT_C || '/tmp/scan-transparency-telemetry-unknown.png' })
   await browser.close()
 }
-console.log('OK: real route bytes render provider failures with fix pointer, cost per verification pass with named basis + model-only scope, and honest unavailable states')
+console.log('OK: real route bytes render provider failures with fix pointer and honest unavailable states; no cost line is shown on the scan view (8ce504d2)')

@@ -175,6 +175,8 @@ export const NO_SALES_HIRING = 'no_sales_hiring_evidence'
 export const NO_EVENT = 'no_event_evidence'
 export const SALES_GATE_FAILED = 'sales_hiring_check_failed'
 const MAX_BOARD_LOOKUPS = 20 // network lookups per run; a lead beyond it is NOT passed, it is held as unchecked
+// docs/SPEC.md rule 3: the lookups are a setting (DAZL_BOARD_LOOKUPS, default MAX_BOARD_LOOKUPS); a lead past it is held and says it was not checked.
+export const boardLookups = (env: Record<string, string | undefined> = process.env): number => { const raw = env.DAZL_BOARD_LOOKUPS; return raw !== undefined && /^\d{1,5}$/.test(raw.trim()) && Number(raw.trim()) > 0 ? Number(raw.trim()) : MAX_BOARD_LOOKUPS }
 
 interface JobLike { id: string; user_id: string; query?: string | null; icp?: string | null; attempts?: number }
 
@@ -242,7 +244,9 @@ export function eventBranchShown(event: string | undefined, object: string | und
 // The prefix is cut into segments at commas / "and" / "which" / "who" / "while" / "as"; the nearest segment that says anything is the subject segment. It is the
 // lead's when it names the company (not as the object of a preposition: "Acme, which works with Brightloop, is hiring" is Acme) or says nothing but generic words
 // (it, the startup, the London company, raised a seed round ...). Any other word in it is another company.
-const NOT_ENTITY = new Set(['the', 'it', 'its', 'we', 'our', 'they', 'their', 'now', 'also', 'still', 'currently', 'and', 'then', 'today', 'london', 'uk', 'nyc', 'new', 'york', 'us', 'saas', 'b2b', 'seed', 'series', 'startup', 'company', 'team', 'founder', 'founders', 'ceo', 'cto', 'cofounder', 'inc', 'ltd', 'llc', 'limited', 'plc', 'a', 'an', 'in', 'at', 'to', 'of', 'for', 'is', 'are', 'has', 'have', 'recently', 'just', 'actively', 'already', 'additionally', 'meanwhile', 'following', 'was', 'were', 'been', 'being', 'will', 'which', 'who', 'that', 'raised', 'raises', 'raising', 'announced', 'closed', 'secured', 'round', 'funding', 'million', 'pre', 'based', 'london-based', 'early-stage', 'young', 'growing', 'fast-growing', 'british', 'uk-based', 'this', 'month', 'week', 'year', 'separately', 'elsewhere', 'furthermore', 'however', 'but', 'sales', 'gtm', 'platform', 'software', 'firm', 'business', 'brand'])
+const NOT_ENTITY = new Set(['the', 'it', 'its', 'we', 'our', 'they', 'their', 'now', 'also', 'still', 'currently', 'and', 'then', 'today', 'us', 'saas', 'b2b', 'seed', 'series', 'startup', 'company', 'team', 'founder', 'founders', 'ceo', 'cto', 'cofounder', 'inc', 'ltd', 'llc', 'limited', 'plc', 'a', 'an', 'in', 'at', 'to', 'of', 'for', 'is', 'are', 'has', 'have', 'recently', 'just', 'actively', 'already', 'additionally', 'meanwhile', 'following', 'was', 'were', 'been', 'being', 'will', 'which', 'who', 'that', 'raised', 'raises', 'raising', 'announced', 'closed', 'secured', 'round', 'funding', 'million', 'pre', 'based', 'london-based', 'early-stage', 'young', 'growing', 'fast-growing', 'british', 'uk-based', 'this', 'month', 'week', 'year', 'separately', 'elsewhere', 'furthermore', 'however', 'but', 'sales', 'gtm', 'platform', 'software', 'firm', 'business', 'brand'])
+const LOCATIVE = new Set(['in', 'across', 'throughout', 'around'])
+const DESCRIBED = new Set(['company', 'startup', 'firm', 'business', 'agency', 'brand', 'team', 'group', 'platform', 'provider'])
 const PREPOSITION = new Set(['with', 'from', 'by', 'at', 'for', 'of', 'to', 'via', 'behind', 'near', 'like', 'including', 'about', 'on', 'over', 'under', 'against'])
 const wordsOf = (x: string) => x.toLowerCase().replace(/&/g, ' and ').replace(/['’]s\b/g, '').split(/[^a-z0-9]+/).filter(Boolean)
 export function subjectIsOther(prefix: string, company: string | null | undefined): boolean {
@@ -261,6 +265,8 @@ export function subjectIsOther(prefix: string, company: string | null | undefine
         const before = parts.slice(0, Math.max(0, i - 1)).filter((_, k) => k % 2 === 0).map(wordsOf).reverse().find(w => w.length > 0)
         const ante = before ? before[before.length - 1] : undefined
         if (ante === undefined) return false
+        // "... in <place>, which is hiring": the word after a place preposition is where, not who (any place: no city list).
+        if (before!.length >= 2 && LOCATIVE.has(before![before!.length - 2])) return false
         return !own.has(ante) && !NOT_ENTITY.has(ante) && !/^\d/.test(ante)
       }
       continue // only auxiliaries after and / a comma: the subject is carried from the earlier segment
@@ -270,6 +276,9 @@ export function subjectIsOther(prefix: string, company: string | null | undefine
     const carries = !seg.some(w => own.has(w)) && ((/^[a-z]+ed$/.test(seg[0])) || (['a', 'an', 'the'].includes(seg[0]) && (parts[i - 1] ?? '').trim() === ','))
     if (carries) continue
     if (seg.some((w, k) => own.has(w) && !(k > 0 && PREPOSITION.has(seg[k - 1])))) return false
+    // "the <place or sector> company / startup / firm": the words between the article and the generic noun describe the lead (any place,
+    // any trade - docs/SPEC.md: no city list), they do not name another company.
+    if (['the', 'a', 'an'].includes(sayings[0]) && DESCRIBED.has(sayings[sayings.length - 1]) && sayings.length <= 6) return false
     return seg.filter(w => !(NOT_ENTITY.has(w) && !own.has(w)) && !/^\d/.test(w)).length > 0
   }
   return false
@@ -383,6 +392,7 @@ export async function applySalesHiringGate(db: Database.Database, job: JobLike, 
   const demote = db.prepare('UPDATE leads SET review_reason = ?, confidence = NULL, why = ? WHERE id = ? AND review_reason IS NULL')
   const counts = db.prepare('UPDATE scan_jobs SET verified = MAX(COALESCE(verified, 0) - 1, 0), needs_review = COALESCE(needs_review, 0) + 1 WHERE id = ?')
   let passed = 0, demoted = 0, lookups = 0
+  const lookupLimit = boardLookups()
   const passedIds: string[] = []
   // Ownership (the reclaim failure class): a reaped and re-claimed job has a higher attempts number; the stale attempt must
   // STOP writing (evidence, demotions, check rows alike - the class, not one slice). Checked per lead, inline, not assumed
@@ -492,9 +502,9 @@ export async function applySalesHiringGate(db: Database.Database, job: JobLike, 
           passed++; passedIds.push(l.id); continue
         }
       }
-      if (l.company_domain && lookups >= MAX_BOARD_LOOKUPS) {
+      if (l.company_domain && lookups >= lookupLimit) {
         // A processing limit never lets a lead through unproven: it is held, and the card says it was not checked (unknown, not absent).
-        demoteFor(NO_SALES_HIRING, `${neither}No sales-hiring evidence: not checked - this scan had more leads than the job-board lookup limit (${MAX_BOARD_LOOKUPS}). `)
+        demoteFor(NO_SALES_HIRING, `${neither}No sales-hiring evidence: not checked - this scan had more leads than the job-board lookup limit (${lookupLimit}). `)
         continue
       }
       if (l.company_domain) lookups++

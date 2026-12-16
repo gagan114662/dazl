@@ -112,12 +112,11 @@ try {
     for (const [w, h, tag] of [[name === 'research-proven-1176' ? 1280 : 1400, 1000, 'desktop'], [390, 844, 'mobile']]) {
       const s = structuredClone(s0)
       const { ctx, page, writes } = await open(s, w, h)
-      await page.locator('main h1').first().waitFor() // a new account's full-screen onboarding adds its own h1
-      if (name === 'new') {
-        // New account: the website-first steps, no checklist, no journey yet.
-        await page.getByRole('heading', { name: "What's your website?" }).waitFor()
-        assert.equal(await page.getByTestId('readiness-checklist').count(), 0)
-      } else {
+      await page.locator('main h1').first().waitFor()
+      // GetFoolish/dazl-qa#6: Home has no setup steps and no search form; every state has the one New search link to the home page's form.
+      assert.equal(await page.getByTestId('new-search').first().getAttribute('href'), '/app/leads#new-search', `${name}: New search goes to the search box on Leads`)
+      assert.equal(await page.getByRole('heading', { name: "What's your website?" }).count(), 0, `${name}: no setup steps on Home`)
+      {
         await page.getByTestId('journey').waitFor()
         await page.waitForFunction(() => document.querySelector('[data-testid=journey]')?.getAttribute('data-stage') !== null)
         await page.waitForLoadState('networkidle')
@@ -129,8 +128,10 @@ try {
         // Setup machinery is secondary: collapsed, never the first thing; no sending setup is forced before a preview.
         assert.equal(await page.getByTestId('setup-details').evaluate(d => d.open), false, `${name}: setup details collapsed`)
         assert.equal(await page.getByTestId('readiness-checklist').isVisible().catch(() => false), false, `${name}: checklist not on screen`)
-        assert.equal(await page.locator('main a.btn-primary:visible, main button.btn-primary:visible').count(), 1, `${name}: one primary action`)
-        if (name === 'returning-incomplete') { assert.equal(stage, 'no_play'); assert.deepEqual([actionText, href], ['Find your first leads', '/app/leads']) }
+        // One journey action at most, beside the New search link; with no search yet, New search is the only one.
+        const noPlay = name === 'new' || name === 'returning-incomplete'
+        assert.equal(await page.locator('main a.btn-primary:visible:not([data-testid="new-search"]), main button.btn-primary:visible').count(), noPlay ? 0 : 1, `${name}: one primary action beside New search`)
+        if (noPlay) { assert.equal(stage, 'no_play'); assert.deepEqual([actionText, href], [null, null]); assert.equal(await page.getByTestId('journey-line').textContent(), 'No search yet. Start one with New search.') }
         if (name === 'running') { assert.equal(stage, 'running'); assert.equal(href, `/app/leads?job_id=${P}`); await page.getByTestId('scan-stepper').waitFor(); assert.doesNotMatch(await page.locator('main').textContent(), /No leads yet|0 opportunities/) }
         if (name === 'failed-source') { assert.equal(stage, 'failed'); assert.match(await page.getByTestId('journey-line').textContent(), /rejected the key/); assert.equal(href, '/app/settings') }
         if (name === 'zero-extracted') { assert.equal(stage, 'zero'); assert.equal(await page.getByTestId('journey-line').textContent(), 'This play found 0 companies.'); assert.equal(await preview.count(), 0) }
@@ -143,7 +144,7 @@ try {
         if (name.startsWith('research-only')) {
           // Zero actionable review: nothing to review, the leads are research only, and recovery can change the outcome.
           assert.equal(stage, 'research_only'); assert.equal(await preview.count(), 0)
-          assert.deepEqual([actionText, href], ['Change the search', `/app/leads?q=${encodeURIComponent('Dental practice owners in Ohio - opened a new location')}`])
+          assert.deepEqual([actionText, href], ['Change the search', '/app/leads#new-search'])
           assert.equal(await page.getByTestId('journey-held').count(), 0, 'no review link when nothing is reviewable')
           assert.match(await page.getByTestId('journey-research').textContent(), /^2 research only/)
           assert.match(await page.getByTestId('journey-line').textContent(), /^0 opportunities\. 2 research-only leads: checking them cannot make them ready\.$/)
@@ -151,8 +152,10 @@ try {
           assert.doesNotMatch(text, /Review \d+ held|a few leads need your eyes|Widen to \d+ days|need review/)
           assert.equal(await page.getByTestId('stat-held').locator('div').first().textContent().then(t => t.trim()), '0')
           assert.equal(await page.getByTestId('widen-window').count(), 0, 'no date widening for a missing date')
-          for (const t of ['recover-dated', 'widen-edit']) assert.equal(await page.getByTestId(t).count(), 1, t)
-          assert.equal(await page.getByTestId('recover-source').count(), name.endsWith('london') ? 1 : 0, 'another source is offered for a customer mention')
+          // One next action, naming what to change (lib/play-card.ts widenActions): an undated lead gets a signal with dated sources; it opens Leads, which links to the search form.
+          assert.equal(await page.getByTestId('recover-dated').count(), 1, 'recover-dated')
+          assert.equal(await page.getByTestId('recover-dated').getAttribute('href'), '/app/leads')
+          for (const t of ['widen-edit', 'recover-source']) assert.equal(await page.getByTestId(t).count(), 0, `${t}: one action only`)
           // #352: each research lead says why it is research and what dazl's automatic recovery already tried (or why it did not run); nothing asks the user to check or confirm.
           const rows = (await page.getByTestId('research-row').allTextContents()).map(t => t.trim())
           assert.deepEqual(rows, name.endsWith('nyc') ? [

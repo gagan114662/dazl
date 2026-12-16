@@ -1,6 +1,12 @@
-import { isGenericInbox, nameBound } from '../outreach/generic-inbox.ts'
+import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
+export { tiedToName }
 import { isPersonName } from '../people/job-title-name.ts'
+import { deliverabilityBlocked } from '../outreach/contact-route.ts'
+import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
+import { eventDayVerified } from '../scan/scoreboard.ts'
 import { hasDiscoveryEventDate } from './timing.ts'
+import { REASON_MAX_AGE_DAYS_DEFAULT, reasonLimitDays, reasonStale, reasonStaleHold } from './reason-dates.ts'
+import { hotSignalKind, hotSignalWithinWindow, HOT_SIGNAL_LABEL } from '../search/hot-signals.ts'
 // What a lead from the Claude discovery lane says about itself on its card: how sure dazl is, and plainly what is missing
 // (launch brief, Step 3: a missing date, person or website lowers confidence and is said; it never hides the lead).
 export interface DiscoverCardLead {
@@ -27,6 +33,16 @@ function namesPerson(l: { name?: string | null; enrichments?: { kind: string; co
   // a person row sent without its value (a list that carries only the kinds) cannot be judged here and counts, as before
   return p ? p.value === undefined || isPersonName(rowName(p.value)) : isPersonName(l.name)
 }
+// GetFoolish/dazl-qa#15: the conditions of the request that the lead's proof page did not show (or, for a lead in review, appears to contradict), in
+// the request's own words, as the run stored them. null when the run stored none.
+export const CONDITION_UNCONFIRMED = 'condition_unconfirmed', CONDITION_CONTRADICTED = 'condition_contradicted'
+export function discoverUnconfirmed(l: { source_kind?: string | null; enrichments?: { kind: string; connector?: string; value?: string }[] | null }): string | null {
+  if (!isDiscoverLead(l)) return null
+  const of = (kind: string) => (l.enrichments ?? []).flatMap(e => e.connector === 'discover' && e.kind === kind && e.value ? [e.value] : [])
+  const contradicted = of(CONDITION_CONTRADICTED), unconfirmed = of(CONDITION_UNCONFIRMED)
+  if (contradicted.length) return `The evidence appears to contradict: ${contradicted.join('; ')}`
+  return unconfirmed.length ? `Not confirmed: ${unconfirmed.join('; ')}` : null
+}
 export function discoverLine(l: DiscoverCardLead): string {
   const missing = discoverMissing(l)
   return `Confidence: ${discoverConfidence(l)}. ${missing.length ? `Missing: ${missing.join('; ')}.` : 'Dated signal, proof page, person and website all found.'}`
@@ -35,7 +51,7 @@ export function discoverLine(l: DiscoverCardLead): string {
 // Where each fact on a discovery lead came from (#1401): the page that proves the signal, the page that names the person, the page
 // that prints the email. Only links the run stored; nothing is inferred.
 export interface FieldSource { field: 'signal' | 'person' | 'email' | 'linkedin'; label: string; url: string }
-export function discoverSources(l: { source_url?: string | null; name?: string | null; enrichments?: { kind: string; connector?: string; value?: string; source_url?: string | null }[] }): FieldSource[] {
+export function discoverSources(l: { source_url?: string | null; name?: string | null; enrichments?: { kind: string; connector?: string; value?: string; source_url?: string | null; label?: string | null }[] }): FieldSource[] {
   const out: FieldSource[] = []
   if (l.source_url) out.push({ field: 'signal', label: 'Signal', url: l.source_url })
   // The same person, address and profile the card shows (discoverContact, below): the named person's own address, never a shared inbox
@@ -51,13 +67,47 @@ export function discoverSources(l: { source_url?: string | null; name?: string |
 // The person and the published email a discovery lead carries, with the pages they came from. These are the rows the run stored
 // (connector 'discover'); nothing is matched, ranked or inferred here. The person was chosen by the run for this seller's offer.
 // email: the person's or company's own published address. A shared inbox (info@, sales@ ...) is never one (#1250); sharedInbox says one was published.
-export interface DiscoverContact { person: { name: string; title: string | null; linkedin: string | null; source: string | null } | null; email: { address: string; source: string } | null; sharedInbox: boolean; otherAddress: boolean }
-type Row = { kind: string; connector?: string; value?: string; source_url?: string | null }
+// companyInbox: the email is the company's own published inbox (info@, hello@ ...), used only when no named person's own address is
+// published (product call 2026-12-14, contact depth). The card says so; it is never shown as the person's own address.
+export interface DiscoverContact { person: { name: string; title: string | null; linkedin: string | null; source: string | null } | null; email: { address: string; source: string } | null; sharedInbox: boolean; otherAddress: boolean; companyInbox?: boolean }
+export const PAGE_PROVEN_EMAIL_LABEL = 'email verified on source page'
+// Owner decision 2026-12-12: an address that does not spell the person's name is still theirs when the page prints it right
+// beside their name (MoroM@ beside "Kathleen Moro, Principal"). It is stored under its own label, so the card can tell it from an
+// address that carries the name, and it is never a shared inbox.
+export const PAGE_BESIDE_NAME_EMAIL_LABEL = 'email printed beside their name on source page'
+// Product call (Quest for the owner, 2026-12-14, contact depth): for a small local business the inbox it publishes on its own website
+// (info@, hello@, contact@ ...) is a valid way to reach it when no named person's own address is published. Stored under this label
+// only from the company's own site read (lib/scan/runner.ts copies the crawl's company route), never guessed, never press or support.
+export const COMPANY_INBOX_LABEL = 'company inbox printed on its own website'
+const doctorBound = (local: string, name: string, title?: string | null) => (/^dr\.?\s/i.test(name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(title ?? '')) && nameBound(local.replace(/^dr[._-]?/, ''), name)
+/** The label a verified discovery email is stored under: name-carrying, or printed beside the name. */
+export function discoverEmailLabel(email: string, person: string | null | undefined, title?: string | null): string {
+  const local = email.trim().toLowerCase().split('@')[0]
+  if (!person || nameBound(local, person) || doctorBound(local, person, title)) return PAGE_PROVEN_EMAIL_LABEL
+  return tiedToName(local, person) ? PAGE_BESIDE_NAME_EMAIL_LABEL : PAGE_PROVEN_EMAIL_LABEL
+}
+type Row = { kind: string; connector?: string; value?: string; source_url?: string | null; label?: string | null; retrieved_at?: number | null; suppressed?: number | null }
 const EMAIL = /^[a-z0-9._%+-]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/
-export function discoverContact(l: { source_kind?: string | null; name?: string | null; enrichments?: Row[] }): DiscoverContact | null {
+function hasValidDiscoveryEmailSource(row: Row): boolean {
+  if (row.kind !== 'email' || row.connector !== 'discover'
+    || !row.value || !row.source_url || !EMAIL.test(row.value.trim().toLowerCase())) return false
+  try {
+    const url = new URL(row.source_url)
+    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
+  } catch {
+    return false
+  }
+}
+
+export function isPageProvenEmail(row: Row): boolean {
+  return (row.label === PAGE_PROVEN_EMAIL_LABEL || row.label === PAGE_BESIDE_NAME_EMAIL_LABEL || row.label === COMPANY_INBOX_LABEL) && hasValidDiscoveryEmailSource(row)
+}
+
+export function discoverContact(l: { source_kind?: string | null; name?: string | null; company_domain?: string | null; enrichments?: Row[] }): DiscoverContact | null {
   if (!isDiscoverLead(l)) return null
   const rows = (l.enrichments ?? []).filter(r => r.connector === 'discover')
-  const mails = rows.filter(r => r.kind === 'email' && r.value && r.source_url && EMAIL.test(r.value.trim().toLowerCase()))
+  const inboxes = rows.filter(r => r.label === COMPANY_INBOX_LABEL && hasValidDiscoveryEmailSource(r) && emailOnCompanySite(r.value!, r.source_url, l.company_domain))
+  const mails = rows.filter(r => (r.label === PAGE_PROVEN_EMAIL_LABEL || r.label === PAGE_BESIDE_NAME_EMAIL_LABEL || r.label === 'published on a public page') && hasValidDiscoveryEmailSource(r))
   const p = rows.find(r => r.kind === 'person' && r.value)
   const li = rows.find(r => r.kind === 'linkedin' && r.value)
   let person: DiscoverContact['person'] = null
@@ -72,12 +122,47 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
   // employee's address stored beside it is not this person's (review of #1596); otherAddress says one was published.
   const own = (r: Row) => {
     if (!person || isGenericInbox(r.value)) return false
+    if (r.label === PAGE_BESIDE_NAME_EMAIL_LABEL) return tiedToName(r.value!.trim().split('@')[0], person.name)
     const local = r.value!.trim().toLowerCase().split('@')[0]
     const doctor = /^dr\.?\s/i.test(person.name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(person.title ?? '')
     return nameBound(local, person.name) || (doctor && nameBound(local.replace(/^dr[._-]?/, ''), person.name))
   }
-  const e = mails.find(own)
-  return { person, email: e ? { address: e.value!.trim().toLowerCase(), source: e.source_url! } : null, sharedInbox: mails.some(r => isGenericInbox(r.value)), otherAddress: mails.some(r => !isGenericInbox(r.value) && !own(r)) }
+  const named = mails.filter(own)
+  const e = named.find(row => emailOnCompanySite(row.value!, row.source_url, l.company_domain))
+    ?? named[0]
+  const sharedInbox = mails.some(r => isGenericInbox(r.value)), otherAddress = mails.some(r => !isGenericInbox(r.value) && !own(r))
+  if (e) return { person, email: { address: e.value!.trim().toLowerCase(), source: e.source_url! }, sharedInbox, otherAddress }
+  const inbox = inboxes[0]
+  if (inbox) return { person, email: { address: inbox.value!.trim().toLowerCase(), source: inbox.source_url! }, sharedInbox: true, otherAddress, companyInbox: true }
+  return { person, email: null, sharedInbox, otherAddress }
+}
+/** A public request post (a person asking for the service): how the run says to answer it, and the post to answer on. */
+export function discoverRequestReply(lead:{source_kind?:string|null;source_url?:string|null;event_date?:string|null;quarantined_at?:number|null;enrichments?:Row[]|null}):{text:string;post:string|null;posted:string}|null{
+ if(lead.quarantined_at||!isDiscoverLead(lead))return null
+ const row=lead.enrichments?.find(e=>e.connector==='discover'&&e.kind==='request_reply'&&!!e.value?.trim())
+ if(!row)return null
+ const post=row.source_url??lead.source_url??null
+ const day=/^\d{4}-\d{2}-\d{2}/.exec(lead.event_date??'')?.[0]
+ return {text:row.value!.trim(),post:post&&/^https?:\/\//i.test(post)?post:null,posted:day?'Posted '+day:'Posting date not shown on the post'}
+}
+// The label a worked-out address is stored under: the format the company's own pages show, applied to this person's name.
+export const LIKELY_EMAIL_LABEL = 'likely email, worked out from the address format on the company website - not verified'
+// A likely address is at the company's own domain, or at the domain the company's website is a part of (a school at
+// secondary.board.example whose staff are @board.example) when a page of that website is where the format was learned. Never at
+// any other domain, whatever page it was learned on.
+function likelyAtCompany(email: string, sourceUrl: string | null | undefined, companyDomain: string | null | undefined): boolean {
+  if (emailOnCompanySite(email, null, companyDomain)) return true
+  const site = bare((companyDomain ?? '').trim()), at = bare(email.trim().toLowerCase().split('@').pop() ?? '')
+  if (!site || !at || at.split('.').length < 2 || !site.endsWith('.' + at)) return false
+  try { const host = bare(new URL(sourceUrl ?? '').hostname); return host === site || host.endsWith('.' + site) } catch { return false }
+}
+/** An inferred address is display-only, never an email recipient or READY proof. */
+export function discoverLikelyEmail(lead:Parameters<typeof discoverContact>[0]&{quarantined_at?:number|null}):{address:string;label:string}|null{
+ if(lead.quarantined_at||!isDiscoverLead(lead)||discoverContact(lead)?.email)return null
+ const person=discoverContact(lead)?.person
+ if(!person?.name)return null
+ const row=lead.enrichments?.find(e=>e.connector==='discover'&&e.kind==='likely_email'&&e.value&&EMAIL.test(e.value.trim().toLowerCase())&&!isGenericInbox(e.value)&&likelyAtCompany(e.value,e.source_url,lead.company_domain)&&nameBound(e.value.trim().toLowerCase().split('@')[0],person.name))
+ return row?.value?{address:row.value.trim(),label:'Likely email — not verified'}:null
 }
 // The address is PUBLISHED BY THE COMPANY: the page that prints it is on the lead's own website (the site or a subdomain of it).
 // A mailbox on the company's domain is not enough: the same address copied onto a directory or a data site is someone else's
@@ -101,29 +186,84 @@ export function emailOnCompanySite(email: string, sourceUrl: string | null | und
   try { const u = new URL(sourceUrl ?? ''); return (u.protocol === 'https:' || u.protocol === 'http:') && under(bare(u.hostname)) } catch { return false }
 }
 // A signal older than this is history, not a reason to write now: the lead keeps its card and its proof, and it is not ready (#1578).
-export const SIGNAL_MAX_AGE_DAYS = 365
-export const signalStale = (eventDate: string | null | undefined, now: Date = new Date()): boolean => {
+// The age is the one reason-age limit (lib/discover/reason-dates.ts reasonLimitDays): the server's setting, or in the browser the value
+// the lead carries.
+export const signalStale = (eventDate: string | null | undefined, now: Date = new Date(), maxAgeDays: number = reasonLimitDays()): boolean => {
   const t = Date.parse(`${(eventDate ?? '').slice(0, 10)}T00:00:00Z`)
-  // whole calendar days (UTC), so a signal dated exactly 365 days ago is still usable all through that day
-  return Number.isFinite(t) && Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - t > SIGNAL_MAX_AGE_DAYS * 86_400_000
+  // whole calendar days (UTC), so a signal dated exactly the limit ago is still usable all through that day
+  return Number.isFinite(t) && Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - t > maxAgeDays * 86_400_000
 }
-// What holds a discovery lead whatever its contact: rejected, a required check, an unconfirmed proof page, no date, a signal more than
-// a year old, not graded a fit.
+// Owner decision 2026-12-13 (#2198), per docs/SPEC.md (an email is "based on a real, dated reason"): Ready needs a date. A buyer stays
+// in Research until a dated reason is found: no date, a date only the search index gives, a date older than the reason-age limit, or a
+// date in the future each hold the lead. This is THE date rule: the card and every count read it through discoverProofHold, and the
+// draft and approve gates read it through currentnessHeld (lib/outreach/currentness.ts), so Ready, draftable and approvable agree.
+// A date the proof check found and dropped as too old or as a future date is said as that, never as a page with no date.
+const DAY_MS = 86_400_000
+// Quest for the owner, 2026-12-14: a company the qualify step graded MATCH at 80 or more (lib/search/buyer-research-agent.ts, stored as
+// the lead's 'qualification' enrichment, "MATCH 85/100: <quote>") is Ready without a dated reason, labeled "profile fit" and ranked below
+// dated leads. Only the date rule is lifted: a date in the future is still not trusted, and every other hold, the fit grade, the specific
+// reason and the contact rules stay as they are. The row form (qualification) is what the server's own reads select beside the lead.
+export const PROFILE_FIT_BAR = 80
+export const PROFILE_FIT_LABEL = 'Ready - profile fit'
+type QualifiedLead = { qualification?: string | null; enrichments?: ReadonlyArray<{ connector?: string | null; kind?: string | null; value?: string | null }> | null }
+export function profileFitScore(l: QualifiedLead): number | null {
+  const values = [l.qualification, ...(l.enrichments ?? []).filter(r => r.connector === 'discover' && r.kind === 'qualification').map(r => r.value)]
+  let best: number | null = null
+  for (const v of values) {
+    const m = /^MATCH (\d{1,3})\/100\b/.exec((v ?? '').trim())
+    const score = m ? Number(m[1]) : NaN
+    if (Number.isInteger(score) && score <= 100 && (best === null || score > best)) best = score
+  }
+  return best
+}
+const profileFit = (l: QualifiedLead): boolean => (profileFitScore(l) ?? -1) >= PROFILE_FIT_BAR
+type DatedLead = { event_date?: string | null; timing_note?: string | null; reason_max_age_days?: number | null } & QualifiedLead
+export function discoverDateHold(l: DatedLead, now: Date = new Date()): string | null {
+  const held = reasonDateHold(l, now)
+  return held && profileFit(l) && !futureDated(l, now) ? null : held
+}
+/** Ready only because the qualify step graded the company a profile fit: no dated reason stands behind it. */
+export const discoverProfileFit = (l: DatedLead, now: Date = new Date()): boolean => reasonDateHold(l, now) !== null && discoverDateHold(l, now) === null
+function futureDated(l: DatedLead, now: Date): boolean {
+  const t = Date.parse(`${(l.event_date ?? '').slice(0, 10)}T00:00:00Z`)
+  return Number.isFinite(t) && t > Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) && reasonStale(Math.round((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - t) / DAY_MS), reasonLimitDays(l.reason_max_age_days))
+}
+function reasonDateHold(l: DatedLead, now: Date): string | null {
+  if (!l.event_date) return reasonStaleHold(l.timing_note) ?? 'The signal has no date, so its timing is unknown. Open the proof to check it.'
+  if (!hasDiscoveryEventDate(l)) return 'The event date is unconfirmed. Research only.'
+  const limit = reasonLimitDays(l.reason_max_age_days)
+  const day = l.event_date.slice(0, 10), t = Date.parse(`${day}T00:00:00Z`)
+  const age = Number.isFinite(t) ? Math.round((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - t) / DAY_MS) : null
+  if (age === null) return 'The event date is unconfirmed. Research only.'
+  if (age < 0 && reasonStale(age, limit)) return `The signal is dated ${day}, which is in the future, so the date is not trusted. Open the proof to check it.`
+  if (signalStale(l.event_date, now, limit)) return `The signal is more than ${limit === REASON_MAX_AGE_DAYS_DEFAULT ? 'a year' : `${limit} days`} old. It stays here as background; it is not a reason to write now.`
+  return null
+}
+// What holds a discovery lead whatever its contact: rejected, a required check, an unconfirmed proof page, no dated reason (above),
+// not graded a fit, no specific reason.
 // One list, read by Approve (email) and by the LinkedIn route below.
-type ProofLead = { timing_note?: string | null; quarantined_at?: number | null; gate_held?: boolean | null; review_reason?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null }
+type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
 export function discoverProofHold(l: ProofLead, now: Date = new Date()): string | null {
   if (l.quarantined_at) return 'Rejected. Undo to use it again.'
   if (l.gate_held) return 'A required check has not passed. Research only.'
-  if (l.review_reason === 'public_sector_non_buyer') return 'Not a fit for this offer. The organization is a public-sector body.'
+  if (l.review_reason === 'public_sector_non_buyer' || l.human_confirmed_from === 'public_sector_non_buyer') return 'Not a fit for this offer. The organization is a public-sector body.'
+  const confirmedHold = uncheckableCause(l.human_confirmed_from)
+  if (confirmedHold) return `Research only: ${CAUSE_TEXT[confirmedHold]}.`
+  if (l.review_reason === 'source_review_required' && eventDayVerified(l, { now })) {
+    return 'The signal date is verified, but the rest of the proof still needs checking. Open the cited source under Needs your review.'
+  }
+  if (l.review_reason === CONDITION_CONTRADICTED) return 'The evidence appears to contradict a condition in your request. Check the source under Needs your review first.'
   if (l.review_reason) return 'dazl could not confirm this lead\'s proof page. Check the source under Needs your review first.'
-  if (!l.event_date) return 'The signal has no date, so its timing is unknown. Open the proof to check it.'
-  if (!hasDiscoveryEventDate(l)) return 'The event date is unconfirmed. Research only.'
-  if (signalStale(l.event_date, now)) return 'The signal is more than a year old. It stays here as background; it is not a reason to write now.'
-  if (l.fit === 0 && l.intent === null) return 'Graded as not a fit for your profile.'
+  // Ready needs a date (owner decision 2026-12-13, #2198; reverses that part of 4fb339bc). The fit grade and the specific reason
+  // below are kept from 4fb339bc.
+  const dateHold = discoverDateHold(l, now)
+  if (dateHold) return dateHold
+  if (l.fit == null || l.fit < 2) return 'Graded as not a fit for your profile.'
+  const reason = [l.fit_rationale, l.why, l.icp_match, l.signal].find(s => typeof s === 'string' && s.trim().length >= 20 && !/[{}\[\]]/.test(s))
+  if (!reason) return 'A specific reason to contact this buyer is still needed.'
   return null
 }
-// Owner decision 2026-11-23: a lead counts with dated proof, a named person and that person's own LinkedIn profile when no personal
-// email is published. The user sends the first message on LinkedIn themselves; dazl opens the profile and automates nothing.
+// A named buyer’s LinkedIn profile can be offered for manual outreach when no personal email is published. The user sends the first message on LinkedIn themselves; dazl opens the profile and automates nothing.
 // Null unless every proof rule passes, a person is named, and the stored link is a person's profile (/in/<name>), never a company page.
 const PROFILE = /^https?:\/\/(?:[a-z0-9-]+\.)?linkedin\.com\/in\/[^/?#]{2,}\/?(?:[?#].*)?$/i
 export function discoverLinkedIn(l: ProofLead & { source_kind?: string | null; name?: string | null; enrichments?: Row[] }): { name: string; profile: string } | null {
@@ -137,6 +277,8 @@ export function discoverLinkedIn(l: ProofLead & { source_kind?: string | null; n
 export function discoverApprove(l: ProofLead & { company_domain?: string | null; source_kind?: string | null; name?: string | null; enrichments?: Row[]; recipient_refused?: string | null }, now: Date = new Date()): { ok: true } | { ok: false; reason: string } {
   const held = discoverProofHold(l, now)
   if (held) return { ok: false, reason: held }
+  // A person who asked in a public post is answered on that post: there is no mailbox to approve, and none is missing.
+  if (discoverRequestReply(l as Parameters<typeof discoverRequestReply>[0])) return { ok: false, reason: 'Reply on the post. This person asked publicly; open the post to answer them.' }
   const c = discoverContact(l)
   if (!c?.email && c?.otherAddress) return { ok: false, reason: `The published address does not carry this person's name, so it is not known to be theirs.${c.person?.linkedin ? ' Reach them through their LinkedIn profile.' : ''}` }
   if (!c?.email && c?.sharedInbox) return { ok: false, reason: `Only a shared inbox (such as info@ or sales@) is published for this lead, and that is not a contact.${c.person?.linkedin ? ' Reach them through their LinkedIn profile.' : ''}` }
@@ -158,48 +300,143 @@ export function discoverApprove(l: ProofLead & { company_domain?: string | null;
 //   review          its proof page is not confirmed: the user can check it under Needs your review
 //   research        something no check by the user can lift holds it (no date, not graded a fit, a required check)
 //   ready_email     Approve is on: a draft email to the named person's own published address
-//   ready_linkedin  the named person's own LinkedIn profile is known (no own address)
+//   ready_linkedin  the person's own address is published but cannot be used (refused, undeliverable, or not the
+//                   company's own site/domain), and their own LinkedIn profile is known: the card's manual action
 //   no_contact      the proof is fine, but nobody can be reached yet
-// "Ready" and "with a contact" mean ready_email or ready_linkedin and nothing else (discoverReady).
+// A verified named buying-role profile can qualify as READY for manual LinkedIn contact.
+// Email approval remains separate and still requires the person's verified work address.
 // stored_intent: the grade as saved. GET /api/leads replaces `intent` with a display value and keeps the saved one here; the saved one
 // is what the draft check reads (lib/outreach/service.ts), so it is the one used when both are present.
-export type DiscoverState = 'rejected' | 'review' | 'research' | 'ready_email' | 'ready_linkedin' | 'no_contact'
-export type DiscoverStateLead = Parameters<typeof discoverApprove>[0] & { stored_intent?: number | null }
+//   ready_request   a public request that says how to answer it: the person is reached on their own post
+export type DiscoverState = 'rejected' | 'review' | 'research' | 'ready_email' | 'ready_linkedin' | 'ready_request' | 'no_contact'
+export type DiscoverStateLead = Parameters<typeof discoverApprove>[0] & {
+  stored_intent?: number | null
+}
 const asSaved = (l: DiscoverStateLead): DiscoverStateLead => l.stored_intent !== undefined ? { ...l, intent: l.stored_intent } : l
+// Owner decision 2026-12-12 (replaces the earlier one the same day): a contact whose buying role no source confirms does not
+// count as ready. The lead's state is no_contact and it is listed in its own bucket, "Contact found, role unconfirmed"
+// (discoverRoleUnconfirmed below), with the way that person can be reached.
 export function discoverState(lead: DiscoverStateLead): DiscoverState {
+  const s = stateWith(lead)
+  return discoverReady(s) && s !== 'ready_request' && notTheBuyer(lead) ? 'no_contact' : s
+}
+export const ROLE_UNCONFIRMED_LABEL = 'Contact found, role unconfirmed'
+// Owner decision 2026-12-12: an assistant, executive or personal assistant, or receptionist is a way in, not the person who buys.
+export const GATEKEEPER_LABEL = 'Contact found, an assistant - not the buyer'
+export const gatekeeperTitle = (title: string | null | undefined): boolean =>
+  /\b(?:assistant to|executive assistant|personal assistant|administrative assistant|office assistant|receptionist|front desk)\b|^(?:ea|pa)(?:\s+to\b|$)/i.test((title ?? '').trim())
+const notTheBuyer = (lead: DiscoverStateLead): boolean => roleNotConfirmed(lead.enrichments) || gatekeeperTitle(discoverContact(lead)?.person?.title)
+/** The route to a contact who is not a confirmed buyer (role unconfirmed, or an assistant): its own bucket, never a ready lead. */
+export function discoverRoleUnconfirmed(lead: DiscoverStateLead): 'email' | 'linkedin' | null {
+  if (!notTheBuyer(lead)) return null
+  const s = stateWith(lead)
+  return s === 'ready_email' ? 'email' : s === 'ready_linkedin' ? 'linkedin' : null
+}
+/** The words for that bucket on one lead: which of the two it is. */
+export const notBuyerLabel = (lead: DiscoverStateLead): string => gatekeeperTitle(discoverContact(lead)?.person?.title) ? GATEKEEPER_LABEL : ROLE_UNCONFIRMED_LABEL
+function stateWith(lead: DiscoverStateLead): DiscoverState {
   const l = asSaved(lead)
   if (l.quarantined_at) return 'rejected'
   if (l.review_reason === 'public_sector_non_buyer') return 'research'
   const held = discoverProofHold(l)
   // Would the hold go away, or change, if the user confirmed the proof page? Then it is theirs to check. Otherwise no check lifts it.
   if (held) return discoverProofHold({ ...l, review_reason: null }) !== held ? 'review' : 'research'
-  if (discoverApprove(l).ok) return 'ready_email'
-  if (discoverLinkedIn(l)) return 'ready_linkedin'
+  // A person who asked for the service in public is reached where they asked: the reply route the run recorded is the contact.
+  if (discoverRequestReply(l as never)) return 'ready_request'
+  const address = discoverContact(l)?.email?.address
+  // Owner decision 2026-11-23: an address at another domain counts when the company's own website prints it, so the page it was
+  // read on is part of the question (the draft check in lib/outreach/service.ts asks it the same way).
+  const printedOn = discoverContact(l)?.email?.source ?? null
+  if (!address || !(l.enrichments ?? []).some(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row))) return (discoverContact(l)?.person?.title||roleNotConfirmed(l.enrichments))&&discoverLinkedIn(l)?'ready_linkedin':'no_contact'
+  const storedEmailRefused = (l.enrichments ?? []).some(row => row.kind === 'email' && row.value?.trim().toLowerCase() === address && row.suppressed === 1)
+  const mailboxRefused = discoveryMailboxRefused(l, address)
+  if (discoverApprove(l).ok && !storedEmailRefused && !mailboxRefused && emailOnCompanySite(address, printedOn, l.company_domain)) return 'ready_email'
+  // #1926: the person's own address is published but cannot be used — on the do-not-contact list, undeliverable,
+  // or not the company's own site/domain — and their own LinkedIn profile is known. The card offers "Ready to
+  // reach on LinkedIn" for exactly this lead, so the count says ready_linkedin, not "no contact yet". Every fact
+  // read here is one both readers of the state (the stored-row counters and the page) can see, so they agree.
+  if ((storedEmailRefused || mailboxRefused || !emailOnCompanySite(address, printedOn, l.company_domain)) && discoverLinkedIn(l)) return 'ready_linkedin'
   return 'no_contact'
+}
+
+function discoveryMailboxRefused(l: DiscoverStateLead, address: string): boolean {
+  const rows = l.enrichments ?? []
+  return deliverabilityBlocked(address, rows.flatMap(row => row.value && row.kind === 'deliverability' ? [{ ...row, value: row.value, connector: row.connector ?? '' }] : []))
+}
+// A person accepted without a printed role (an own-name email on the company's site, or a LinkedIn result that names them and
+// the company as employer): a contact, said plainly to be one whose role is not confirmed.
+export const ROLE_NOT_CONFIRMED = 'contact found, role not confirmed'
+const roleNotConfirmed = (rows: ReadonlyArray<{ connector?: string | null; kind?: string | null; label?: string | null }> | null | undefined): boolean =>
+  !!rows?.some(r => r.connector === 'discover' && r.kind === 'person' && r.label === ROLE_NOT_CONFIRMED)
+// A company shown before its contact research (lib/scan/runner.ts streamDiscoveryLeadProgress): no contact has been looked for
+// yet, which is not the same as none found. The research result replaces the marker.
+export const STILL_RESEARCHING = 'Still researching this company'
+export const STILL_RESEARCHING_LINE = 'Still researching - no contact looked for yet'
+export const stillResearching = (rows: ReadonlyArray<{ connector?: string | null; kind?: string | null; value?: string | null }> | null | undefined): boolean =>
+  !!rows?.some(r => r.connector === 'discover' && r.kind === 'contact_research' && r.value === STILL_RESEARCHING)
+// Owner decision 2026-12-12: a named person whose only address is a worked-out one is its own category, "Ready, likely email (not
+// verified)". It is never one of the verified ready states above: the lead's state stays no_contact, every count of verified
+// ready leads is unchanged, and this says only that a person may choose to draft to the likely address themselves.
+export const LIKELY_READY_LABEL = 'Ready, likely email (not verified)'
+export function discoverLikelyReady(lead: DiscoverStateLead): boolean {
+  return discoverState(lead) === 'no_contact' && !discoverRoleUnconfirmed(lead) && !!discoverLikelyEmail(lead as Parameters<typeof discoverLikelyEmail>[0])
 }
 // The words for one lead's state, the same on every page that labels a lead.
 export const DISCOVER_STATE_LABEL: Record<DiscoverState, string> = { rejected: 'Rejected', review: 'Needs your review', research: 'Research only - checking the source cannot make it ready',
-  ready_email: 'Ready - approve it to draft an email', ready_linkedin: 'Ready - message them on LinkedIn', no_contact: 'No contact found yet' }
-export const discoverReady = (s: DiscoverState): boolean => s === 'ready_email' || s === 'ready_linkedin'
+  ready_email: 'Ready - approve it to draft an email', ready_linkedin: 'Ready - message them on LinkedIn', ready_request: 'Ready - reply to their request', no_contact: 'No contact found yet' }
+// READY includes verified email and manual LinkedIn channels. Never use this
+// business-readiness predicate as authorization to draft or send an email.
+export const discoverReady = (s: DiscoverState): boolean => s === 'ready_email' || s === 'ready_linkedin' || s === 'ready_request'
+/** A verified LinkedIn buyer is reachable manually, not a verified email recipient. */
+export function discoverContactChannel(lead: DiscoverStateLead): 'email' | 'linkedin' | null {
+  if (lead.quarantined_at) return null
+  if (discoverState(lead)==='ready_email') return 'email'
+  return discoverLinkedIn(lead) ? 'linkedin' : null
+}
+// HOT is a READY buyer whose event day is also machine-proven (event_date_proof: a typed posting or page-bound date, never in the
+// future) and, for a new decision-maker, under 90 days old; never a substitute for buyer/contact checks. READY needs a dated reason
+// too (#2198), so the date checks here repeat READY's; what still sets HOT apart is that proof and the shorter new-role window.
+export function discoverHeat(lead: DiscoverStateLead, now: Date = new Date()): 'HOT' | 'READY' | null {
+  if (!discoverReady(discoverState(lead))) return null
+  return hasDiscoveryEventDate(lead) && eventDayVerified(lead, { now }) && hotSignalWithinWindow(hotSignalKind(lead.signal ?? ''),lead.event_date,now) && !signalStale(lead.event_date, now, reasonLimitDays(lead.reason_max_age_days)) ? 'HOT' : 'READY'
+}
+export function discoverHotSignal(lead: DiscoverStateLead) {
+ const kind=hotSignalKind(lead.signal ?? '')
+ if (!kind || discoverHeat(lead)!=='HOT' || !lead.event_date || !lead.source_url) return null
+ try { const u=new URL(lead.source_url); if (!['https:','http:'].includes(u.protocol)||u.username||u.password) return null } catch { return null }
+ return {kind,label:HOT_SIGNAL_LABEL[kind],date:lead.event_date,source_url:lead.source_url}
+}
+// HOT, then READY, then public requests (explicit demand, answered on the post), then everything else.
+// A profile fit (Ready with no dated reason, above) comes after every dated Ready lead and after public requests.
+export const discoverHeatRank = (lead: DiscoverStateLead): number => { const heat = discoverHeat(lead); return heat === 'HOT' ? 0 : heat === 'READY' ? (discoverProfileFit(lead) ? 1.75 : 1) : discoverRequestReply(lead as Parameters<typeof discoverRequestReply>[0]) ? 1.5 : 2 }
 // Why a lead that is not ready is not, in the short words the Home tile and the checked list group by; null when it is ready.
 export function discoverNotReady(lead: DiscoverStateLead): string | null {
   const s = discoverState(lead)
   if (discoverReady(s)) return null
   if (s === 'rejected') return 'rejected'
   if (s === 'review') return 'needs your review'
-  if (s === 'no_contact') return 'no contact found yet'
+  // ready_linkedin takes the no-contact words here: on the surfaces this reason feeds (Home, the checked list)
+  // the lead is held, and what holds it is that no usable email contact exists — the same words it had before
+  // the state learned to name its LinkedIn channel for the counts.
+  if (s === 'no_contact' || s === 'ready_linkedin') {
+    const address = discoverContact(lead)?.email?.address
+    if (s === 'no_contact' && stillResearching(lead.enrichments)) return 'still being researched'
+    return address && discoveryMailboxRefused(lead, address) ? "email can't receive mail" : 'no contact found yet'
+  }
   const first = (discoverProofHold(asSaved(lead)) ?? '').split('. ')[0].replace(/\.$/, '')
   return first.charAt(0).toLowerCase() + first.slice(1)
 }
 // The counts every page shows for a search's discovery leads, and the one sentence that says them.
-export interface DiscoverCounts { found: number; ready: number; ready_email: number; ready_linkedin: number; no_contact: number; review: number; research: number; rejected: number }
+export interface DiscoverCounts { found: number; ready: number; ready_email: number; ready_linkedin: number; ready_request: number; no_contact: number; review: number; research: number; rejected: number }
 export function discoverCounts(states: Iterable<DiscoverState>): DiscoverCounts {
-  const c: DiscoverCounts = { found: 0, ready: 0, ready_email: 0, ready_linkedin: 0, no_contact: 0, review: 0, research: 0, rejected: 0 }
+  const c: DiscoverCounts = { found: 0, ready: 0, ready_email: 0, ready_linkedin: 0, ready_request: 0, no_contact: 0, review: 0, research: 0, rejected: 0 }
+  // The line's own total is the sum of its parts ("N ready (a by email, b on LinkedIn)"), so both ready
+  // channels count here even though discoverReady (the acting surfaces' rule) is email only.
   for (const s of states) { c.found++; c[s]++; if (discoverReady(s)) c.ready++ }
   return c
 }
 export function discoverCountParts(c: DiscoverCounts): string[] {
-  return [`${c.ready} ready (${c.ready_email} by email, ${c.ready_linkedin} on LinkedIn)`, `${c.no_contact} with no contact yet`,
+  return [c.ready_request?`${c.ready} ready (${c.ready_email} by email, ${c.ready_linkedin} on LinkedIn, ${c.ready_request} by replying to their post)`:c.ready_linkedin?`${c.ready} ready (${c.ready_email} by email, ${c.ready_linkedin} on LinkedIn)`:`${c.ready} ready by verified work email`, `${c.no_contact} with no contact yet`,
     `${c.review} need${c.review === 1 ? 's' : ''} your review`, `${c.research} research only`, `${c.rejected} rejected`]
 }
 export const discoverCountsLine = (c: DiscoverCounts): string => `${c.found} lead${c.found === 1 ? '' : 's'} found: ${discoverCountParts(c).join(', ')}`

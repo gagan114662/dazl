@@ -31,10 +31,10 @@ test('seven steps in order; all done -> complete; sources name only what can run
 test('a new account: one fix per step it can act on; later steps wait without a button', () => {
   const i: ReadinessInput = { ...all, profile: { website: 'https://brightsmile.example', buyer: null }, usage: { has_key: false }, keys: [], outreach: { ...all.outreach, gmail: null }, jobs: [], totals: { searches: 0, finished: 0 }, campaigns: [], messages: [] }
   assert.deepEqual(st(i), [
-    'profile:todo*>Build profile@/app?setup=brain', 'search:todo>See your plan@/app/settings#plan', 'play:todo>Run a search@/app/leads',
+    'profile:todo*>Build profile@/app/business', 'search:todo>See your plan@/app/settings#plan', 'play:todo>Run a search@/app/leads',
     'qualified:todo', 'contact:todo', 'draft:todo', 'sender:todo>Connect@/app/settings#gmail'])
   assert.equal(readyComplete(readyItems(i)), false)
-  assert.equal(st({ ...i, profile: { sells: 'x', buyer: null } })[0], 'profile:todo*>Add website@/app?setup=site')
+  assert.equal(st({ ...i, profile: { sells: 'x', buyer: null } })[0], 'profile:todo*>Add website@/app/business')
 })
 
 test('Hermes case: searches ran, 0 source-checked, 0 contacts, Gmail on but sender details missing', () => {
@@ -151,15 +151,15 @@ test('manual profile: search-can-run stays a separate step when no key/trial is 
 })
 
 test('partial manual profiles stay todo: buyer without sells, sells without buyer, empty sells', () => {
-  assert.equal(st({ ...all, profile: { buyer: { summary: 'dental practices', who: ['Owner'] } } })[0], 'profile:todo*>Add website@/app?setup=site')
-  assert.equal(st({ ...all, profile: { sells: 'x', buyer: null } })[0], 'profile:todo*>Add website@/app?setup=site')
-  assert.equal(st({ ...all, profile: { sells: '  ', buyer: { summary: 'dental practices', who: [] } } })[0], 'profile:todo*>Add website@/app?setup=site')
+  assert.equal(st({ ...all, profile: { buyer: { summary: 'dental practices', who: ['Owner'] } } })[0], 'profile:todo*>Add website@/app/business')
+  assert.equal(st({ ...all, profile: { sells: 'x', buyer: null } })[0], 'profile:todo*>Add website@/app/business')
+  assert.equal(st({ ...all, profile: { sells: '  ', buyer: { summary: 'dental practices', who: [] } } })[0], 'profile:todo*>Add website@/app/business')
 })
 
 test('a later edit that clears the buyer profile takes the manual step back to todo (reload reads stored state)', () => {
   const i: ReadinessInput = { ...all, profile: { sells: 'x', business_name: 'B', buyer: { summary: 'dental practices', who: [] } } }
   assert.equal(st(i)[0], 'profile:done')
-  assert.equal(st({ ...i, profile: { ...i.profile!, buyer: null } })[0], 'profile:todo*>Add website@/app?setup=site')
+  assert.equal(st({ ...i, profile: { ...i.profile!, buyer: null } })[0], 'profile:todo*>Add website@/app/business')
 })
 
 test('#919 no-key vs no discovery are independent blockers on Home',()=>{

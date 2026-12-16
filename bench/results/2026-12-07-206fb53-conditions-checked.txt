@@ -1,0 +1,56 @@
+MATRIX local @ 206fb53 2026-12-07 21:02: 0/22 PASS (per case: >=5 ready, >=70% named, >=100% dated, >=0% in place and category; cap US$1/case)
+case                                   status  cand  leads  ready  domain%  named%  email%  guess%  role%  dated%  match%  secs  usd    verdict
+-------------------------------------  ------  ----  -----  -----  -------  ------  ------  ------  -----  ------  ------  ----  -----  -------
+toronto-dental-expanding               done    5     5      0      100      20      0       0       0      0       80      50    0.342  FAIL   
+austin-saas-sales-hiring               done    8     6      0      83       0       0       0       0      50      17      77    0.487  FAIL   
+pune-roofing-expanding                 done    3     3      0      100      0       0       0       0      0       100     55    0.456  FAIL   
+dubai-law-new-partner                  done    8     7      0      29       86      0       0       0      29      57      76    0.385  FAIL   
+london-fintech-funding                 done    3     3      0      67       100     0       0       0      0       67      25    0.382  FAIL   
+us-seed-first-sales                    done    1     1      0      100      100     0       0       0      0       0       34    0.389  FAIL   
+ohio-payroll-hiring                    done    4     4      0      75       50      0       0       0      0       25      62    0.432  FAIL   
+sydney-logistics-new-leader            done    4     0      0      0        0       0       0       0      0       0       40    0.465  FAIL   
+berlin-ecommerce-marketing-hiring      done    5     2      0      0        0       0       0       0      0       100     49    0.522  FAIL   
+bengaluru-hospitals-new-branch         done    7     3      0      33       0       0       0       0      33      100     59    0.312  FAIL   
+illinois-manufacturing-new-plant       done    10    7      0      29       14      0       0       0      29      71      62    0.414  FAIL   
+singapore-restaurants-new-outlets      done    3     2      0      0        0       0       0       0      0       100     39    0.246  FAIL   
+linkedin-competitor-post-engagers      done    0     0      0      0        0       0       0       0      0       0       12    0.125  FAIL   
+linkedin-new-heads-of-sales            done    4     2      0      50       100     0       0       0      50      0       63    0.471  FAIL   
+linkedin-first-marketer-hiring-posts   done    5     3      0      67       67      0       0       0      0       67      68    0.506  FAIL   
+linkedin-crm-evaluating-posts          done    0     0      0      0        0       0       0       0      0       0       22    0.436  FAIL   
+lisbon-freelance-photographer-booking  done    7     3      0      100      33      0       0       0      0       100     68    0.491  FAIL   
+melbourne-solo-bookkeeper-requests     done    3     3      0      0        0       0       0       0      0       67      39    0.475  FAIL   
+warsaw-freelance-ux-hiring             done    6     3      0      33       0       0       0       0      0       100     55    0.529  FAIL   
+linkedin-new-cio-ciso-enterprise       done    11    6      0      100      100     0       0       0      0       0       58    0.397  FAIL   
+latam-nearshoring-new-plant            done    15    10     0      20       30      0       0       0      70      80      99    0.434  FAIL   
+eu-public-tenders-rfps                 done    15    14     0      0        0       0       0       0      0       0       102   0.499  FAIL   
+
+  toronto-dental-expanding: 0 ready, needs >=5; 20% named, needs >=70%; 0% dated, needs >=100% | held: the event date is unconfirmed 2, needs your review 2, no contact found yet 1
+  austin-saas-sales-hiring: 0 ready, needs >=5; 0% named, needs >=70%; 50% dated, needs >=100% | held: needs your review 3, no contact found yet 2, the signal has no date, so its timing is unknown 1
+  pune-roofing-expanding: 0 ready, needs >=5; 0% named, needs >=70%; 0% dated, needs >=100% | held: needs your review 3
+  dubai-law-new-partner: 0 ready, needs >=5; 29% dated, needs >=100% | held: no contact found yet 4, needs your review 2, the event date is unconfirmed 1
+  london-fintech-funding: 0 ready, needs >=5; 0% dated, needs >=100% | held: needs your review 3
+  us-seed-first-sales: 0 ready, needs >=5; 0% dated, needs >=100% | held: needs your review 1
+  ohio-payroll-hiring: 0 ready, needs >=5; 50% named, needs >=70%; 0% dated, needs >=100% | held: needs your review 4
+  sydney-logistics-new-leader: 0 ready, needs >=5; 0% named, needs >=70%; 0% dated, needs >=100%
+  berlin-ecommerce-marketing-hiring: 0 ready, needs >=5; 0% named, needs >=70%; 0% dated, needs >=100% | held: needs your review 2
+  bengaluru-hospitals-new-branch: 0 ready, needs >=5; 0% named, needs >=70%; 33% dated, needs >=100% | held: needs your review 2, no contact found yet 1
+  illinois-manufacturing-new-plant: 0 ready, needs >=5; 14% named, needs >=70%; 29% dated, needs >=100% | held: needs your review 4, the event date is unconfirmed 2, the signal has no date, so its timing is unknown 1
+  singapore-restaurants-new-outlets: 0 ready, needs >=5; 0% named, needs >=70%; 0% dated, needs >=100% | held: no contact found yet 1, the signal has no date, so its timing is unknown 1
+  linkedin-competitor-post-engagers: 0 ready, needs >=5; 0% named, needs >=70%; 0% dated, needs >=100%
+  linkedin-new-heads-of-sales: 0 ready, needs >=5; 50% dated, needs >=100% | held: no contact found yet 1, needs your review 1
+  linkedin-first-marketer-hiring-posts: 0 ready, needs >=5; 67% named, needs >=70%; 0% dated, needs >=100% | held: the signal has no date, so its timing is unknown 2, needs your review 1
+  linkedin-crm-evaluating-posts: 0 ready, needs >=5; 0% named, needs >=70%; 0% dated, needs >=100%
+  lisbon-freelance-photographer-booking: 0 ready, needs >=5; 33% named, needs >=70%; 0% dated, needs >=100% | held: the signal has no date, so its timing is unknown 1, the event date is unconfirmed 1, needs your review 1
+  melbourne-solo-bookkeeper-requests: 0 ready, needs >=5; 0% named, needs >=70%; 0% dated, needs >=100% | held: needs your review 3
+  warsaw-freelance-ux-hiring: 0 ready, needs >=5; 0% named, needs >=70%; 0% dated, needs >=100% | held: needs your review 2, the signal has no date, so its timing is unknown 1
+  linkedin-new-cio-ciso-enterprise: 0 ready, needs >=5; 0% dated, needs >=100% | held: needs your review 6
+  latam-nearshoring-new-plant: 0 ready, needs >=5; 30% named, needs >=70%; 70% dated, needs >=100% | held: needs your review 7, no contact found yet 3
+  eu-public-tenders-rfps: 0 ready, needs >=5; 0% named, needs >=70%; 0% dated, needs >=100% | held: needs your review 8, no contact found yet 6
+
+definitions:
+  ready: companies (one per domain or normalised name) the product shows ready (lib/outreach/lead-hold.ts, the rule Home and Leads use); staging counts leads with no review reason
+  domain %: of the leads the scan listed, those with a company website on the lead
+  named/email/dated/match %: of the leads the scan listed (not of ready ones); named = a person on the lead or on the company's own site; email = the lead's named buyer (its own named person, else the people on the company's site) with their own address on the company's own domain: printed on its site under their name, or carrying their name (first name, or first name or initial with surname; a bare surname, a role word or a guess never counts); guess% = a named person with only a pattern guess; role% = a role inbox only, no guess (both shown, never counted); dated = a proven event day (event_date_proof) with a source URL; match = a place AND a category keyword in the lead's text (a proxy: staging opens the source pages)
+  usd: settled model and paid-vendor calls (refused calls excluded); TinyFish search/fetch inside its free allowance is priced at 0 and is not in it
+  icp: inferred by the runner from the query (staging runs with the profile reviewed in the UI), so queries can differ from a staging run
+  contacts: this run gave each case a run budget (max_usd), which switches the paid contact pass OFF, so Apollo/PDL contacts never appear here; named/email come from the lead, the company site and people search only. Run with --contacts to measure the contact pass

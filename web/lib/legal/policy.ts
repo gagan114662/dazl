@@ -39,7 +39,7 @@ export const FREE_BETA_TERMS = "dazl is free during the beta. We don't charge yo
 export const OWNER_PLACEHOLDERS = {
   legalName: 'Mathematricks - F.Z.E',
   companyRegistration: 'a Free Zone Establishment with limited liability in the Ajman Free Zone, United Arab Emirates (licence and registration no. 47839, first issued 23 July 2025; authorized capital AED 100,000), with its premises at Office C1-1F-SF11592, Ajman Free Zone C1 Building, Ajman, United Arab Emirates',
-  lastUpdated: '23 November 2026',        // the privacy policy
+  lastUpdated: '14 December 2026',        // the privacy policy (unsubscribes became global across dazl customers, Quest's decision 2026-12-14)
   termsLastUpdated: '23 November 2026',   // the terms of service
   privacyContact: 'privacy@dazl.ai',
   systemMailProvider: 'Resend',   // production's SYSTEM_MAIL_SMTP_URL host is smtp.resend.com (checked 2026-11-22)
@@ -94,10 +94,17 @@ export const API_HOSTS: Record<string, { name: string; role: HostRole; off?: key
   'api.hubapi.com': { name: 'HubSpot', role: 'customer_provider' },
   'api.pipedrive.com': { name: 'Pipedrive', role: 'customer_provider' },
   'api.github.com': { name: 'GitHub', role: 'public_source' },
+  'boards.greenhouse.io': { name: 'Greenhouse job posting pages', role: 'public_source' }, // board URLs use boards-api.greenhouse.io; posting URLs are fetched directly only for cited-email verification
+  'job-boards.greenhouse.io': { name: 'Greenhouse job posting pages', role: 'public_source' }, // posting URLs use boards-api.greenhouse.io; fetched directly only for cited-email verification
+  'jobs.lever.co': { name: 'Lever job posting pages', role: 'public_source' }, // posting URLs use api.lever.co; fetched directly only for cited-email verification
+  'jobs.eu.lever.co': { name: 'Lever job posting pages', role: 'public_source' }, // posting URLs use api.eu.lever.co; fetched directly only for cited-email verification
+  'jobs.ashbyhq.com': { name: 'Ashby job posting pages', role: 'public_source' }, // posting URLs use api.ashbyhq.com; fetched directly only for cited-email verification
   'boards-api.greenhouse.io': { name: 'Greenhouse job boards', role: 'public_source' },
   'api.lever.co': { name: 'Lever job boards', role: 'public_source' },
   'api.eu.lever.co': { name: 'Lever job boards', role: 'public_source' }, // EU-hosted Lever boards (lib/sources/ats-board-api.ts)
+  'apply.workable.com': { name: 'Workable job boards', role: 'public_source' }, // Reads public job postings to confirm posting dates.
   'api.ashbyhq.com': { name: 'Ashby job boards', role: 'public_source' },
+  'api.smartrecruiters.com': { name: 'SmartRecruiters job boards', role: 'public_source' }, // Reads public job postings to confirm posting dates.
   'api.gdeltproject.org': { name: 'GDELT news index', role: 'public_source' },
   'data.brreg.no': { name: 'Brønnøysundregistrene (Norway business register API)', role: 'public_source' },
   'api.company-information.service.gov.uk': { name: 'Companies House (UK company register API)', role: 'public_source' },
@@ -111,6 +118,11 @@ export const API_HOSTS: Record<string, { name: string; role: HostRole; off?: key
   'www.wikidata.org': { name: 'Wikidata (company official website)', role: 'public_source' }, // #1122 lib/connectors/free-site-finder.ts: the lead's company NAME only
   'nominatim.openstreetmap.org': { name: 'OpenStreetMap Nominatim (business website tag)', role: 'public_source' }, // #1122 lib/connectors/free-site-finder.ts: the lead's company name and the request's place only
   'html.duckduckgo.com': { name: 'DuckDuckGo HTML search (company website lookup)', role: 'public_source' }, // #1122 lib/connectors/free-site-finder.ts last step: the lead's company name and the request's place only
+  // 40ecda72 lib/search/free-buyer-lanes.ts osmBuyerListings: public Overpass API servers for OpenStreetMap data, tried in
+  // order; each receives a map bounding box and business-category tags only (no lead, account or customer data).
+  'overpass.private.coffee': { name: 'OpenStreetMap Overpass servers (mapped businesses in an area)', role: 'public_source' },
+  'overpass.kumi.systems': { name: 'OpenStreetMap Overpass servers (mapped businesses in an area)', role: 'public_source' },
+  'maps.vk.com': { name: 'OpenStreetMap Overpass servers (mapped businesses in an area)', role: 'public_source' },
 }
 
 // Hosts the code names but NEVER calls, each with the reason. test/legal-policy.test.ts fails on any https://host
@@ -129,17 +141,13 @@ export const NON_REQUEST_HOSTS: Record<string, string> = {
   'www.gdeltproject.org': 'citation link GDELT terms require; the API host is api.gdeltproject.org',
   'blog.gdeltproject.org': 'documentation link in a comment',
   'www.linkedin.com': 'constructed profile/company links; LinkedIn pages are read only in the customer\'s own browser by the dazl Connect extension, never by this server',
+  'wa.me': 'WhatsApp click-to-chat link the customer opens and sends from their own WhatsApp, one at a time; dazl requests nothing there',
   'www.youtube.com': 'evidence links to videos; data comes from the YouTube Data API (www.googleapis.com)',
   'news.ycombinator.com': 'evidence and directory links; search goes through hn.algolia.com',
-  'boards.greenhouse.io': 'board URLs are parsed and translated to boards-api.greenhouse.io, never fetched',
-  'job-boards.greenhouse.io': 'posting URLs are parsed and translated to boards-api.greenhouse.io, never fetched',
-  'jobs.lever.co': 'board and posting URLs are parsed and translated to api.lever.co (EU boards: jobs.eu.lever.co -> api.eu.lever.co), never fetched',
-  'jobs.ashbyhq.com': 'board and posting URLs are parsed and translated to api.ashbyhq.com, never fetched',
   'cal.com': 'booking-link detection pattern, never fetched',
   'calendly.com': 'booking-link detection pattern, never fetched',
   'www.crtc.gc.ca': 'guidance link in a comment',
   'acme.com': 'documentation example',
-  'example.com': 'documentation example',
   'www.google.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'www.yelp.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'www.yellowpages.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
@@ -191,6 +199,7 @@ export const NON_REQUEST_HOSTS: Record<string, string> = {
   'aitoolsdirectory.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'botw.org': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'techcrunch.com': 'static publication-list data (lib/scan/source-quality.ts), never fetched',
+  'yourcompany.com': 'example address in the Website-field hint (lib/business-site-read.ts), never fetched',
 }
 
 // Every source the capability matrix ships (lib/sources/capability-matrix.ts) mapped to the name the policy text
@@ -201,7 +210,7 @@ export const PUBLIC_SOURCES: Record<string, string> = {
   web: 'company websites and public pages',
   v2ex: 'V2EX',
   youtube: 'YouTube',
-  jobboards: 'job boards (Greenhouse, Lever, Ashby)',
+  jobboards: 'job boards (Greenhouse, Lever, Ashby, Workable, SmartRecruiters)',
   'sec-form-d': 'SEC EDGAR',
   brreg: 'Brønnøysundregistrene',
   careers: 'careers pages on company websites',
@@ -256,7 +265,7 @@ export const PRIVACY: Section[] = [
   { heading: 'Service providers', paragraphs: [
     `Google (sign-in, and sending the messages you approve from your Gmail), Anthropic (AI models, including the web searches and page reads its models make for your searches, and the free trial when it is enabled), Cloudflare (the dazl.ai domain name service, and routing of email sent to our dazl.ai addresses), and PostHog (product analytics: which steps of dazl an account reaches, such as signing up, connecting Gmail, starting a search and sending a message, with counts such as how many leads a search showed; never the names or email addresses of prospects). Hosting and backups: ${FACTS.hostingProvider}. Account emails such as password resets are sent through ${P.systemMailProvider}.`,
     `Providers you choose and connect with your own account or key: Anthropic (AI models, on your own key), and ${crm} (lead export to your CRM, only when you connect one in Settings). Their use of the data is governed by your agreement with them.`,
-    'Public sources dazl queries receive the search terms it sends - a company or industry name, for the Norwegian business register and UK Companies House a place and industry filter, and for SEC EDGAR a city, state and date range (a term can be personal data when it names a person, such as the name or address of a sole trader) - and no account data: company websites and public pages, GitHub, job boards (Greenhouse, Lever, Ashby), the GDELT news index, Hacker News search, SEC EDGAR, the Norwegian business register (Brønnøysundregistrene), careers pages on company websites, Companies House (UK), RSS/Atom feeds you supply, YouTube (through the YouTube Data API), V2EX topics (read directly and through the sov2ex search service), public job feeds such as We Work Remotely, and, to find a company\'s own website, Wikidata (the company name) OpenStreetMap\'s Nominatim search (the company name and the requested place) and, as a last step, DuckDuckGo\'s HTML search (the company name and the requested place).',
+    'Public sources dazl queries receive the search terms it sends - a company or industry name, for the Norwegian business register and UK Companies House a place and industry filter, and for SEC EDGAR a city, state and date range (a term can be personal data when it names a person, such as the name or address of a sole trader) - and no account data: company websites and public pages, GitHub, job boards (Greenhouse, Lever, Ashby, Workable, SmartRecruiters), the GDELT news index, Hacker News search, SEC EDGAR, the Norwegian business register (Brønnøysundregistrene), careers pages on company websites, Companies House (UK), RSS/Atom feeds you supply, YouTube (through the YouTube Data API), V2EX topics (read directly and through the sov2ex search service), public job feeds such as We Work Remotely, and, to find a company\'s own website, Wikidata (the company name) OpenStreetMap\'s Nominatim search (the company name and the requested place) and, as a last step, DuckDuckGo\'s HTML search (the company name and the requested place), and, to list businesses mapped in a requested area, OpenStreetMap\'s Nominatim search (the requested place) and public OpenStreetMap Overpass servers (that area\'s map boundary and the business categories searched). dazl reads public job postings on these boards to confirm posting dates.',
     'Error reports go to an error-monitoring service or, through Telegram, to the dazl team. Both carry only the error type, code locations and a request id: never messages, account identifiers, request bodies or personal data. The server\'s own error log keeps the fuller scrubbed record, including the scrubbed message.',
     'We do not sell personal information, and we do not share it for advertising. We pass it only to the service providers listed here, to do the jobs described.',
   ] },
@@ -276,7 +285,7 @@ export const PRIVACY: Section[] = [
   ] },
   { heading: 'Outbound email and opting out', paragraphs: [
     'Every outreach message sent to a prospect through dazl ends with the sender\'s name, a mailing address and an unsubscribe link, and carries a one-click List-Unsubscribe header. dazl refuses to send to a prospect until the sender has saved a name and a mailing address.',
-    'An unsubscribe works at once, with no login: the address is added to that sender\'s opt-out list, and any drafts or approved messages to it are skipped. It is never emailed again by that sender through dazl. A bounce is handled the same way.',
+    'An unsubscribe works at once, with no login: the address is added to dazl\'s opt-out list, and that sender\'s drafts and approved messages to it are skipped. From then on dazl refuses to send to that address for every dazl customer, not only the sender it came from. A bounce stops that sender from emailing the address again.',
     'If you received a message through dazl and want your data removed from the sender\'s workspace, ask the sender, or contact us at ' + `${P.privacyContact}.`,
     'You are responsible for following the email and privacy laws that apply to you and to the people you contact, such as CAN-SPAM, CASL, PECR and GDPR. The features above help with that; they do not make a message compliant by themselves.',
   ] },

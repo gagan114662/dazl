@@ -1,6 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import type { CompletionUsage, DetailedCompletion, Provider } from './provider.ts'
+import { readProviderOutcome, reportProviderOutcome } from './provider-outcome.ts'
+import type { DetailedCompletion, Provider } from './provider.ts'
 import type { SharedPool } from './spend-pool.ts'
+import { completionCost, INPUT_MARGIN_TOKENS, PRICES_USD_PER_M } from './spend-pricing.ts'
+
+export { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, completionCost, INPUT_MARGIN_TOKENS, priceOf, PRICES_USD_PER_M } from './spend-pricing.ts'
+export type { CompletionCost } from './spend-pricing.ts'
 
 // A run-scoped spend guard. It RESERVES the worst case of every paid call before the call is made and refuses a call
 // that would pass the limit. It is a bound from what the code sends and allows, not a bill:
@@ -9,13 +14,6 @@ import type { SharedPool } from './spend-pool.ts'
 //  - output is bounded by the max_tokens the call passes;
 //  - only models with a known price are allowed; an unknown or unreadable model refuses everything;
 //  - the web-search research call is refused: its search-result tokens are not bounded by anything dazl sends.
-// Prices are USD per million tokens from the vendor's published page, keyed by the exact model id.
-export const PRICES_USD_PER_M: Record<string, { in: number; out: number }> = {
-  'claude-sonnet-4-5': { in: 3, out: 15 }, // https://docs.anthropic.com/en/docs/about-claude/pricing
-  'claude-haiku-4-5': { in: 1, out: 5 },   // same page; the research engine's page reading and company research (MISSION v2, Hermes 15 Nov 02:15)
-}
-export const INPUT_MARGIN_TOKENS = 1000
-
 export class SpendRefused extends Error {
   reason: string
   constructor(reason: string) { super(`spend_refused:${reason}`); this.reason = reason }
@@ -25,32 +23,6 @@ export class SpendRefused extends Error {
 // Every guard of the call counts as refused, so no later call goes through it.
 export class SpendAccountingFailed extends Error {
   constructor(cause: unknown) { super(`spend_accounting_failed:${cause instanceof Error ? cause.message.slice(0, 120) : 'unknown'}`) }
-}
-
-// A served model id with a release date (claude-sonnet-4-5-20250929) is priced as its listed alias; anything else must
-// match exactly. Unlisted: null.
-export function priceOf(model: string | null | undefined): { in: number; out: number } | null {
-  if (!model) return null
-  return PRICES_USD_PER_M[model] ?? PRICES_USD_PER_M[model.replace(/-\d{8}$/, '')] ?? null
-}
-// Cache pricing as multiples of the input price (https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching):
-// reads 0.1x; writes 1.25x for the 5-minute cache and 2x for the 1-hour cache. The usage dazl keeps does not say which,
-// so writes are priced at 2x, the higher of the two (an upper bound, by choice).
-export const CACHE_WRITE_FACTOR = 2
-export const CACHE_READ_FACTOR = 0.1
-export type CompletionCost = { usd: number } | { unknown: 'no_usage' | 'unpriced_model' | 'invalid_usage' }
-// What a completion cost from what the vendor reported: the SERVED model's price, input and output tokens, cache writes
-// and cache reads (Anthropic's input_tokens excludes both). No usage at all: 'no_usage'; a usage report with no priced
-// served model or without valid input/output counts: unknown.
-export function completionCost(servedModel: string | null | undefined, usage: CompletionUsage | undefined): CompletionCost {
-  if (!usage) return { unknown: 'no_usage' }
-  const price = priceOf(servedModel)
-  if (!price) return { unknown: 'unpriced_model' }
-  const ok = (v: number | undefined, required: boolean) => v === undefined ? !required : Number.isFinite(v) && v >= 0
-  if (!ok(usage.input_tokens, true) || !ok(usage.output_tokens, true) || !ok(usage.cache_creation_input_tokens, false) || !ok(usage.cache_read_input_tokens, false)) return { unknown: 'invalid_usage' }
-  const usd = (usage.input_tokens! * price.in + usage.output_tokens! * price.out
-    + (usage.cache_creation_input_tokens ?? 0) * price.in * CACHE_WRITE_FACTOR + (usage.cache_read_input_tokens ?? 0) * price.in * CACHE_READ_FACTOR) / 1e6
-  return { usd }
 }
 
 export class SpendGuard {
@@ -74,27 +46,34 @@ export class SpendGuard {
   }
   // A refused guard stays refused (no usage reported, an unrecorded cost, an overrun), even with room under its cap.
   checkUsd(usd: number): void {
-    if (this.prepaidUsd > 0 && !this.refused && Number.isFinite(usd) && usd >= 0 && usd <= this.prepaidUsd) return   // Qodo #1555: reserveAll checks first; a prepaid call is covered
+    if (this.coveredByPrepaid(usd)) return   // Qodo #1555: reserveAll checks first; a prepaid call is covered
     if (this.refused || !(this.reservedUsd + usd <= this.limitUsd)) { this.refused = true; throw new SpendRefused(this.label) }
   }
   reserve(model: string | undefined, promptBytes: number, maxOut: number): void {
     this.reserveUsd(this.cost(model, promptBytes, maxOut))
   }
   // A paid step priced in dollars up front (a search-provider call, a research call's worst case).
-  // (4)A, run af02437c: one post-finish call (buyer-fit) is paid from an amount reserved and saved while the run still owned its job. The
-  // call draws on it without a new write (the row is 'done' then, and nothing new may be reserved after finish); a larger call, or a second
-  // one, takes the normal path and is refused there. What the call does not use stays counted: the saved total over-counts, never under.
-  private prepaidUsd = 0
+  // (4)A, run af02437c: a post-finish call (buyer-fit) is paid from an amount reserved and saved while the run still owned its job. The
+  // call draws on it without a new write (the row is 'done' then, and nothing new may be reserved after finish); a larger call, or one
+  // more than were prepaid, takes the normal path and is refused there. What a call does not use stays counted: the saved total
+  // over-counts, never under. #2198 (docs/SPEC.md rule 3): each prepay() pays for exactly ONE call, so a run that checks more leads
+  // prepays one per batch, each reserved against the limit; one prepay still pays one call, as before.
+  private prepaid: number[] = []
   private prepaidOpen = false
+  private coveredByPrepaid(usd: number): boolean { return this.prepaid.length > 0 && !this.refused && Number.isFinite(usd) && usd >= 0 && usd <= this.prepaid[0] }
   // Qodo #1555: a prepayment that does not fit is refused WITHOUT latching the guard: the run is not cut short (or a trial held) for an
   // optional call; the buyer-fit gate then fails closed for lack of a reservation.
   prepay(usd: number): void {
     if (this.refused || !(Number.isFinite(usd) && usd >= 0 && this.reservedUsd + usd <= this.limitUsd)) throw new SpendRefused(this.label)
-    this.reserveUsd(usd); this.calls--
-    this.prepaidUsd += usd
+    if (this.prepaid.length) {   // the normal path, never an earlier prepaid call's amount, reserves this one
+      const queued = this.prepaid; this.prepaid = []
+      try { this.reserveUsd(usd) } finally { this.prepaid = queued }
+    } else this.reserveUsd(usd)
+    this.calls--
+    this.prepaid.push(usd)
   }
   reserveUsd(usd: number): void {
-    if (this.prepaidUsd > 0 && !this.refused && Number.isFinite(usd) && usd >= 0 && usd <= this.prepaidUsd) { this.prepaidUsd = 0; this.prepaidOpen = true; this.calls++; return }
+    if (this.coveredByPrepaid(usd)) { this.prepaid.shift(); this.prepaidOpen = true; this.calls++; return }
     this.checkUsd(usd)
     const next = this.reservedUsd + usd
     if (this.persist) {
@@ -243,7 +222,8 @@ export const anthropicCountTokens: TokenCounter = async (apiKey, model, prompt, 
       body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }] }), signal: AbortSignal.timeout(20_000),
     })
   } catch { throw new SpendRefused('count_failed') }
-  if (!res.ok) throw new SpendRefused('count_failed')
+  // a refused key is recorded for the deep health check; a count that works is not proof the key can pay (lib/ops/model-credential.ts)
+  if (!res.ok) { reportProviderOutcome(await readProviderOutcome(res), { refusalsOnly: true }); throw new SpendRefused('count_failed') }
   try {
     const n = ((await res.json()) as { input_tokens?: unknown }).input_tokens
     if (typeof n === 'number' && Number.isFinite(n) && n >= 0) return n

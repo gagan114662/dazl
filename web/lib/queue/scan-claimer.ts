@@ -32,6 +32,7 @@ import { parkPendingReservedJobs } from '../scan/store-db.ts'
 import { DbQueue } from './db.ts'
 import { instanceId } from '../ops/instance.ts'
 import { isStaging } from '../staging.ts'
+import { isLiveRelease, ownBuild } from '../ops/release-role.ts'
 
 // Off unless DAZL_SCAN_SHARED_QUEUE is exactly 1. Any other set value (a typo, ' 1', 'true') stays off, today's
 // in-process claimer, and is reported once so the operator sees the flag did not take.
@@ -95,11 +96,14 @@ export interface SharedScanDeps<J extends ClaimedScan> {
   // id /api/health reports. log: one line per claim and per settle; default the process log (the service journal).
   owner?: string
   log?: (line: string) => void
+  // Which searches this release may run (lib/ops/release-role.ts); default: read from this process.
+  role?: { live: boolean; build: string | null }
   // the staging-only pause before a claimed scan runs; default stagingScanHoldMs() (0 outside staging)
   holdMs?: number
 }
 
 import { settleReapedTrial } from '../billing/trial-reap.ts'
+import { reportReapedScans } from '../scan/failure-report.ts'
 import { SETTLE_FREE_ORPHANS_STALE_SQL, STALE_SCANS_SQL } from '../scan/free-orphans.ts'
 const nowS = () => Math.floor(Date.now() / 1000)
 
@@ -109,13 +113,16 @@ const nowS = () => Math.floor(Date.now() / 1000)
 export async function reapStaleScans(domain: Db, leaseSeconds: number, now: number): Promise<number> {
   // #1157: a free (US$0) call left reserved is not 'maybe billed'. Stale scans via scan_jobs' status index, then each scan's rows by (user_id, scan_job_id).
   for (const j of await domain.all<{ id: string; user_id: string }>(STALE_SCANS_SQL, [now - leaseSeconds])) await domain.run(SETTLE_FREE_ORPHANS_STALE_SQL, [now, j.user_id, j.id, j.id, j.user_id, now - leaseSeconds])
-  const changes = (await domain.run(
+  const reaped = await domain.all<{ id: string; attempts: number | string; status: string; error: string | null }>(
     `UPDATE scan_jobs SET status = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') OR attempts >= ? THEN 'failed' ELSE 'pending' END,
        error = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') THEN 'accounting_uncertain' WHEN attempts >= ? THEN 'timeout' ELSE error END,
        finished_at = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') OR attempts >= ? THEN ? ELSE finished_at END,
        claimed_at = NULL
-     WHERE status = 'running' AND claimed_at < ?`,
-    [MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, now, now - leaseSeconds])).changes
+     WHERE status = 'running' AND claimed_at < ?
+     RETURNING id, attempts, status, error`,
+    [MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, now, now - leaseSeconds])
+  const changes = reaped.length
+  reportReapedScans(reaped) // GetFoolish/dazl-qa#32: a scan the reaper ended is reported as the runner reports its own endings
   if (changes > 0) await settleReapedTrial(domain, now)
   return changes
 }
@@ -181,23 +188,29 @@ export async function kickSharedScanQueue<J extends ClaimedScan>(d: SharedScanDe
   await reapStaleScans(d.domain, lease, clock())
   await mirrorScans(d.domain, q, clock())
   await renewScanLeases(d.queue, d.domain, lease)
+  const role = d.role ?? { live: isLiveRelease(), build: ownBuild() }
   while (d.slots.available()) {
+    // Only this release's own searches: the live release runs every ordinary search and those tagged for its build; any other
+    // release runs only those tagged for its build. So a candidate under test never takes a customer's search, and the
+    // live release never takes a candidate's test search.
+    const notMine = await d.domain.all<{ id: string }>(
+      "SELECT id FROM scan_jobs WHERE status = 'pending' AND ((run_on IS NULL AND ? = 0) OR (run_on IS NOT NULL AND run_on <> ?)) ORDER BY created_at DESC LIMIT 500", [role.live ? 1 : 0, role.build ?? ''])
     // Fair service (#355). Round-robin: a free slot goes to the tenant served longest ago. Per-tenant limit: a tenant
     // with perTenant scans claimed gets no more until one settles, so one tenant's backlog or slow provider cannot hold
     // every slot while another tenant's scan waits. The scan lane: only scan claims count against these caps, so
     // runtime-worker items (lib/workers) never take a scan's place, nor scans theirs. No global cap beyond this
     // instance's run slots.
-    const claim = await q.claim({ kinds: ['scan'], lane: true, leaseSeconds: lease, now: clock(), perTenantInFlight: perTenant, maxInFlight: 1_000_000, order: 'round_robin', owner })
+    const claim = await q.claim({ kinds: ['scan'], lane: true, leaseSeconds: lease, now: clock(), perTenantInFlight: perTenant, maxInFlight: 1_000_000, order: 'round_robin', owner, exceptIds: notMine.map(r => r.id) })
     if (!claim) return
     // The bind is scoped to the item's tenant as well as its id: an item whose tenant is not the scan's owner (a
     // corrupted or hand-made row) binds nothing and completes, so the per-tenant limit is never charged to the wrong
     // tenant and the scan is re-mirrored under its owner on the next kick.
     const job = await d.domain.get<J>(
-      `UPDATE scan_jobs SET status = 'running', attempts = attempts + 1, claimed_at = ?
-       WHERE id = ? AND user_id = ? AND status = 'pending'
+      `UPDATE scan_jobs SET status = 'running', attempts = attempts + 1, claimed_at = ?, ran_on = ?
+       WHERE id = ? AND user_id = ? AND status = 'pending' AND (run_on = ? OR (? = 1 AND run_on IS NULL))
          AND NOT EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')
        RETURNING ${JOB_COLUMNS}`,
-      [clock(), claim.item.id, claim.item.tenantId])
+      [clock(), role.build, claim.item.id, claim.item.tenantId, role.build ?? '', role.live ? 1 : 0])
     if (!job) {
       const row = await d.domain.get<{ status: string }>('SELECT status FROM scan_jobs WHERE id = ? AND user_id = ?', [claim.item.id, claim.item.tenantId])
       // No scan was started under this claim; the journal says why, so a queue item that ends without a "claimed" line is
@@ -216,7 +229,7 @@ export async function kickSharedScanQueue<J extends ClaimedScan>(d: SharedScanDe
     const token = claim.token
     // The journal's side of the claim record (#836): scan id, the scan's attempt, the fencing token and this instance.
     // No tenant id and nothing of the scan's content.
-    log(`[shared-queue] claimed scan=${bound.id} attempt=${bound.attempts} token=${token} instance=${owner}`)
+    log(`[shared-queue] claimed scan=${bound.id} attempt=${bound.attempts} token=${token} instance=${owner} build=${role.build?.slice(0, 8) ?? 'unknown'} live=${role.live}`)
     const untrack = d.track?.(bound, token)
     const hold = d.holdMs ?? stagingScanHoldMs()
     if (hold > 0) log(`[shared-queue] staging hold scan=${bound.id} attempt=${bound.attempts} ms=${hold} instance=${owner} (test-only: no paid request until it ends)`)
@@ -224,7 +237,10 @@ export async function kickSharedScanQueue<J extends ClaimedScan>(d: SharedScanDe
       .catch(e => { d.onCrash(bound, e); return 'failed' as const })
       .then(async outcome => {
         // applied=false: the token no longer owned the item (handed back, reaped or re-claimed), so nothing changed
-        const applied = outcome === 'done' ? await q.complete(token)
+        // A search the person stopped is not work that died: its item is completed, never left as a dead letter.
+        const stopped = outcome === 'failed' && await d.domain.get<{ error: string | null }>('SELECT error FROM scan_jobs WHERE id = ? AND user_id = ?', [bound.id, bound.user_id])
+          .then(r => r?.error === 'cancelled' || r?.error === 'stopped_early').catch(() => false)
+        const applied = outcome === 'done' || stopped ? await q.complete(token)
           : (await q.fail(token, { retryable: outcome === 'retry', error: outcome === 'retry' ? 'executor_retry' : 'executor_failed' })) !== 'stale'
         log(`[shared-queue] settled scan=${bound.id} attempt=${bound.attempts} token=${token} outcome=${outcome} applied=${applied} instance=${owner}`)
       })

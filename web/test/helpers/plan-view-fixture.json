@@ -19,5 +19,5 @@
    null
   ]
  },
- "note": "Shared by test/targeting-plan-view.test.ts (proves the REAL compiler produces this) and test/ui/plan-view.ui.mjs (the built page compiles it itself; nothing is stubbed)."
+ "note": "Read by test/targeting-plan-view.test.ts (proves the REAL compiler produces this). The plan card that rendered it left with the Leads search form (GetFoolish/dazl-qa#6)."
 }

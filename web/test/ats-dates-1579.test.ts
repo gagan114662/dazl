@@ -100,7 +100,7 @@ test('DATES the list fails closed: no entry, no date, two days for one posting, 
   const { atsListDate } = await import('../lib/discover/ats-dates.ts')
   const index = 'https://brightloop.workable.com/'
   const posting = 'https://apply.workable.com/brightloop/j/1A2B3C4D5E'
-  const api = 'https://apply.workable.com/api/v1/accounts/brightloop/jobs?details=true'
+  const api = 'https://apply.workable.com/api/v1/widget/accounts/brightloop?details=true'
   assert.equal(await atsListDate(index, posting, stub({ [api]: { body: { jobs: [{ shortcode: 'OTHER', published_on: '2026-11-19' }] } } }).f, NOW), null, 'no entry for this posting')
   assert.equal(await atsListDate(index, posting, stub({ [api]: { body: { jobs: [{ shortcode: '1A2B3C4D5E' }] } } }).f, NOW), null, 'entry carries no date')
   assert.equal(await atsListDate(index, posting, stub({ [api]: { body: { jobs: [{ shortcode: '1A2B3C4D5E', published_on: '2026-11-19' }, { shortcode: '1A2B3C4D5E', published_on: '2026-11-20' }] } } }).f, NOW), null, 'two days for one posting is not a fact')
@@ -141,5 +141,90 @@ test('DATES board index pages date postings for any industry and country, and ne
   // the fail-closed half: a different board's index cannot date this posting, even when it lists postings
   const other = atsList('https://boards.greenhouse.io/northlinecare')!
   assert.equal(await atsListDate('https://boards.greenhouse.io/northlinecare', boards[3].posting, stub({ [other.apiUrl]: { body: boards[0].body } }).f, NOW), null, 'a posting from another board is not dated here')
+})
+
+// Diagnosis on a live Workable board (2026-11-26): the single record is /api/v1/accounts/<board>/jobs/<shortcode> and prints the day as
+// `published`; the list record is the account widget, /api/v1/widget/accounts/<board>?details=true, with jobs[].published_on. The
+// guessed /api/v1/accounts/<board>/jobs?details=true answers 400. Workable also serves a locale-prefixed path.
+test('DATES Workable: the account widget is the list record and a locale prefix still names the posting', async () => {
+  const { atsList, atsListDate, atsPosting } = await import('../lib/discover/ats-dates.ts')
+  const index = 'https://apply.workable.com/degura/'
+  const rec = atsList(index)
+  assert.equal(rec?.apiUrl, 'https://apply.workable.com/api/v1/widget/accounts/degura?details=true', 'the list is the account widget')
+  const localised = 'https://apply.workable.com/en/degura/j/B48FCABF70'
+  const single = atsPosting(localised)
+  assert.equal(single?.platform, 'workable')
+  assert.equal(single?.apiUrl, 'https://apply.workable.com/api/v1/accounts/degura/jobs/B48FCABF70')
+  const own = await atsDate(localised, stub({ [single!.apiUrl]: { body: { shortcode: 'B48FCABF70', published: '2026-11-19T00:00:00.000Z' } } }).f, NOW)
+  assert.equal(own?.date, '2026-11-19', 'the record prints the day as published')
+  const listed = await atsListDate(index, localised, stub({ [rec!.apiUrl]: { body: { jobs: [{ shortcode: 'B48FCABF70', url: 'https://apply.workable.com/j/B48FCABF70', published_on: '2026-11-19' }] } } }).f, NOW)
+  assert.equal(listed?.date, '2026-11-19', 'the widget list dates the same posting')
+
+})
+
+// A fifth board, verified before the code: a SmartRecruiters posting page is /<company>/<id>-<slug>, and the platform serves the same
+// posting at api.smartrecruiters.com/v1/companies/<company>/postings/<id> with the day in `releasedDate`. The body below is the real
+// record fetched on 2026-11-26; the company, its name and its id stay here and out of product code.
+const SR = {
+  id: '744000158320111',
+  name: 'Senior / Lead Engineering Operations Manager',
+  releasedDate: '2026-10-28T15:14:43.941Z',
+  postingUrl: 'https://jobs.smartrecruiters.com/smartrecruiters/744000158320111-senior-lead-engineering-operations-manager',
+}
+const SR_PAGE = 'https://jobs.smartrecruiters.com/SmartRecruiters/744000158320111-senior-lead-engineering-operations-manager'
+const SR_API = 'https://api.smartrecruiters.com/v1/companies/SmartRecruiters/postings/744000158320111'
+
+test('DATES SmartRecruiters: a posting page dates itself from its company record', async () => {
+  const { atsPosting } = await import('../lib/discover/ats-dates.ts')
+  assert.equal(atsPosting(SR_PAGE)?.platform, 'smartrecruiters')
+  assert.equal(atsPosting(SR_PAGE)?.apiUrl, SR_API)
+  const d = await atsDate(SR_PAGE, stub({ [SR_API]: { body: SR } }).f, NOW)
+  assert.deepEqual(d, { date: '2026-10-28', sourceUrl: SR_API, platform: 'smartrecruiters' })
+})
+
+test('DATES SmartRecruiters fails closed: no releasedDate, a future day, a stale day', async () => {
+  const noDate = Object.fromEntries(Object.entries(SR).filter(([k]) => k !== 'releasedDate'))
+  assert.equal(await atsDate(SR_PAGE, stub({ [SR_API]: { body: noDate } }).f, NOW), null, 'no releasedDate means no date')
+  assert.equal(await atsDate(SR_PAGE, stub({ [SR_API]: { body: { ...SR, releasedDate: '2027-03-01T00:00:00Z' } } }).f, NOW), null, 'a future day is refused')
+  assert.equal(await atsDate(SR_PAGE, stub({ [SR_API]: { body: { ...SR, releasedDate: '2019-01-02T00:00:00Z' } } }).f, NOW), null, 'a day outside the window is refused')
+})
+
+test('DATES SmartRecruiters control: the other four boards are untouched by the new branch', async () => {
+  const gh = 'https://boards.greenhouse.io/northlinecare/jobs/4466'
+  const ghApi = 'https://boards-api.greenhouse.io/v1/boards/northlinecare/jobs/4466'
+  const d = await atsDate(gh, stub({ [ghApi]: { body: { id: 4466, first_published: '2026-11-17T00:00:00Z' } } }).f, NOW)
+  assert.equal(d?.date, '2026-11-17')
+  assert.equal((await import('../lib/discover/ats-dates.ts')).atsPosting('https://jobs.smartrecruiters.com/')?.platform ?? null, null, 'a board root is not a posting')
+})
+
+// Live shape check: Greenhouse's current board host is job-boards.greenhouse.io, and its list entries link absolute_url on that host.
+// Verified against the real board on 2026-11-26 (list and single record agree: 2026-10-14).
+test('DATES a job-boards.greenhouse.io board and posting are the same board', async () => {
+  const { atsList, atsListDate, atsPosting } = await import('../lib/discover/ats-dates.ts')
+  const index = 'https://job-boards.greenhouse.io/northlinecare'
+  const posting = 'https://job-boards.greenhouse.io/northlinecare/jobs/4466'
+  assert.equal(atsList(index)?.apiUrl, 'https://boards-api.greenhouse.io/v1/boards/northlinecare/jobs')
+  assert.equal(atsPosting(posting)?.apiUrl, 'https://boards-api.greenhouse.io/v1/boards/northlinecare/jobs/4466')
+  const d = await atsListDate(index, posting, stub({ 'https://boards-api.greenhouse.io/v1/boards/northlinecare/jobs': { body: { jobs: [{ id: 4466, absolute_url: posting, first_published: '2026-11-17T00:00:00Z' }] } } }).f, NOW)
+  assert.deepEqual(d, { date: '2026-11-17', sourceUrl: 'https://boards-api.greenhouse.io/v1/boards/northlinecare/jobs', platform: 'greenhouse' })
+})
+
+// Two readers exist for the same postings: lib/sources/ats-posting.ts (the verifier's, #460/#533) and lib/discover/ats-dates.ts
+// (mine). They must name the same day for the same body, or a lead is dated two ways depending on which path saw it. The
+// `updated_at` control is the reason: both readers must ignore it and read the platform's first-published field.
+test('DATES parity: both readers name the same day, and neither falls back to updated_at', async () => {
+  const dates = await import('../lib/discover/ats-dates.ts')
+  const { atsPostingRef, atsRecord } = await import('../lib/sources/ats-posting.ts')
+  const cases = [
+    { page: 'https://boards.greenhouse.io/northlinecare/jobs/4466', body: { id: 4466, title: 't', first_published: '2026-11-17T00:00:00Z', updated_at: '2026-11-24T00:00:00Z' }, day: '2026-11-17' },
+    { page: 'https://jobs.lever.co/leverdemo/ad208490-4052-4f91-a57e-433f2d1e484b', body: { id: 'ad208490-4052-4f91-a57e-433f2d1e484b', text: 't', createdAt: 1756512000000, updatedAt: 1764115200000 }, day: '2025-08-30' },
+    { page: 'https://jobs.ashbyhq.com/northlinecare/0f0a1f8e-2f9b-4c54-9d3f-1a2b3c4d5e6f', body: { jobs: [{ id: '0f0a1f8e-2f9b-4c54-9d3f-1a2b3c4d5e6f', title: 't', isListed: true, jobUrl: 'https://jobs.ashbyhq.com/northlinecare/0f0a1f8e-2f9b-4c54-9d3f-1a2b3c4d5e6f', publishedAt: '2026-11-18T12:00:00Z', updatedAt: '2026-11-25T12:00:00Z' }] }, day: '2026-11-18' },
+  ]
+  for (const c of cases) {
+    const mine = await dates.atsDate(c.page, stub({ [dates.atsPosting(c.page)!.apiUrl]: { body: c.body } }).f, NOW, 3650)
+    const theirs = atsRecord(c.body, atsPostingRef(c.page)!) as { posted: string | null } | null
+    assert.equal(mine?.date, c.day, `discover reader: ${c.page}`)
+    assert.equal(theirs?.posted, c.day, `verifier reader: ${c.page}`)
+  }
 })
 

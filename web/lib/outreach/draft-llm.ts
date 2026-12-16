@@ -7,7 +7,9 @@ import { ownerGuarded, spendRefused } from '../llm/owner-guard.ts'
 import { defaultVendor, getKey } from '../llm/key-store.ts'
 import type { Vendor } from '../llm/vendors.ts'
 import { providers, type Provider, type DetailedCompletion } from '../llm/provider.ts'
+import { subscriptionLink, subscriptionProvider } from '../llm/subscription-provider.ts'
 import { operatorKey } from '../scan/trial.ts'
+import { credentialStore, setModelKeyOwner, withModelKeyOwner } from '../ops/model-credential.ts'
 import { getMasterKey } from '../secrets.ts'
 import { draftOffer } from '../scan/play-offer-text.ts'
 import { playOfferRow } from './service.ts'
@@ -61,6 +63,12 @@ function recordRefusal(db: Database.Database, tenantId: string, messageId: strin
 }
 
 function pickProvider(db: Database.Database, tenantId: string, deps: LlmDeps, allowPlatform = false): { provider: Provider; key: string; vendor: Vendor; purpose: PolishPurpose } | null {
+  // The operator's subscription link, when configured, writes every draft and follow-up (lib/llm/subscription-provider.ts): no API
+  // key is read or sent, for an account with a saved key as much as for one without. Test doubles (deps.providers) are left alone.
+  if (!deps.providers && subscriptionLink()) {
+    setModelKeyOwner('platform')
+    return { provider: ownerGuarded(db, tenantId, subscriptionProvider), key: '', vendor: 'anthropic', purpose: 'polish_platform' }
+  }
   let vendor: ReturnType<typeof defaultVendor> = null
   try { vendor = defaultVendor(db, tenantId) } catch { return null } // key table may predate this deploy
   let key = vendor ? getKey(db, tenantId, vendor, deps.master ?? getMasterKey()) : null
@@ -70,6 +78,7 @@ function pickProvider(db: Database.Database, tenantId: string, deps: LlmDeps, al
     if (platform) {
       ({ vendor, key } = platform)
       purpose = 'polish_platform'
+      setModelKeyOwner('platform') // the operator's key, not the workspace's (lib/ops/model-credential.ts)
     }
   }
   if (!vendor || !key) return null
@@ -100,7 +109,7 @@ signal (the source's claim): ${JSON.stringify(lead.signal)}
 evidence quote (the source's words): ${JSON.stringify(lead.evidence_excerpt ?? '')}
 source: ${JSON.stringify(lead.source_url)}
 
-The signal and evidence are the source's claim, NOT a verified fact. Refer to it as something you saw reported ("I saw ... reported", "noticed the posting"), never as confirmed truth. Never congratulate them on funding, a raise, a round or any event the evidence does not itself state as certain.
+The signal and evidence are the source's claim, NOT a verified fact. Refer to it as something you saw reported ("I saw ... reported", "noticed the posting"), never as confirmed truth. Never congratulate them on anything - not a move, an opening, a hire, funding, a raise or a round - and do not use the word "congratulations" or "congrats": state what you saw reported, plainly.
 Use the seller context to say what the seller does. If the seller context does not describe what the seller sells, do not invent a product, service or offer - keep the email to the observation and a plain question.
 Write a concise, plain email (80-140 words) from the seller to this lead. Reference the evidence once, naturally. End with a soft ask for a short call. Match the seller's tone when one is given. No flattery, no hype, no invented facts or numbers, no claims about other vendors' pricing or typical response rates.
 Format: first line "Subject: <under 80 characters>", then a blank line, then the body. Close with just "Thanks," - the sender footer is added later.`
@@ -132,7 +141,13 @@ export async function polishDraft(db: Database.Database, tenantId: string, messa
 }
 // The same, also returning the words it wrote (autopilot binds them to tell its own polish from an owner edit, #929).
 // baseRev: the words revision the caller bound (autopilot's inserted template); the polish starts only from that revision.
-export async function polishDraftWithWords(db: Database.Database, tenantId: string, messageId: string, businessName: string, deps: LlmDeps = {}, baseRev?: number, allowPlatform = false): Promise<PolishResult & { words?: { subject: string; body: string } }> {
+// Whose key the model call uses is recorded for the deep health check (lib/ops/model-credential.ts): a workspace's saved key is the
+// customer's; pickProvider names the operator's key 'platform' when it falls back to it. Set here, not inherited, because a draft can
+// be written from inside a scan that runs on another key.
+export function polishDraftWithWords(db: Database.Database, tenantId: string, messageId: string, businessName: string, deps: LlmDeps = {}, baseRev?: number, allowPlatform = false): Promise<PolishResult & { words?: { subject: string; body: string } }> {
+  return withModelKeyOwner({ owner: 'customer', db: credentialStore(db) }, () => polishWithWords(db, tenantId, messageId, businessName, deps, baseRev, allowPlatform))
+}
+async function polishWithWords(db: Database.Database, tenantId: string, messageId: string, businessName: string, deps: LlmDeps, baseRev: number | undefined, allowPlatform: boolean): Promise<PolishResult & { words?: { subject: string; body: string } }> {
   const p = pickProvider(db, tenantId, deps, allowPlatform)
   if (!p) { recordRefusal(db, tenantId, messageId, null, 'no_key'); return { rewritten: false, reason: 'no_key' } }
   const msg = db.prepare("SELECT m.id, m.words_rev, m.lead_id, l.company, l.name, l.signal, l.source_url, l.evidence_excerpt FROM outreach_messages m JOIN leads l ON l.id = m.lead_id WHERE m.id = ? AND m.tenant_id = ? AND m.status = 'draft'").get(messageId, tenantId) as { lead_id: string; words_rev: number } & LeadCtx & { id: string } | undefined
@@ -200,7 +215,10 @@ Match the seller's tone when given. No invented facts or numbers. Reply with the
 }
 
 // LLM follow-up body on the tenant's key with Memory; null means "use the template".
-export async function llmFollowupText(db: Database.Database, tenantId: string, step: number, lead: LeadCtx & { lead_id?: string }, businessName: string, bookingUrl: string | null | undefined, deps: LlmDeps = {}): Promise<string | null> {
+export function llmFollowupText(db: Database.Database, tenantId: string, step: number, lead: LeadCtx & { lead_id?: string }, businessName: string, bookingUrl: string | null | undefined, deps: LlmDeps = {}): Promise<string | null> {
+  return withModelKeyOwner({ owner: 'customer', db: credentialStore(db) }, () => followupText(db, tenantId, step, lead, businessName, bookingUrl, deps))
+}
+async function followupText(db: Database.Database, tenantId: string, step: number, lead: LeadCtx & { lead_id?: string }, businessName: string, bookingUrl: string | null | undefined, deps: LlmDeps = {}): Promise<string | null> {
   const p = pickProvider(db, tenantId, deps)
   if (!p) return null
   try {

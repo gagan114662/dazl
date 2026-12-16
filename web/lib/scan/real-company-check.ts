@@ -91,6 +91,6 @@ export function deleteRealCompanyChecks(db: Database.Database, tenantId: string)
       db.prepare('DELETE FROM scan_source_runs WHERE job_id = ?').run(j.id)
       db.prepare('DELETE FROM scan_jobs WHERE id = ? AND user_id = ?').run(j.id, tenantId)
     }
-  })()
+  }).immediate()
   return { deleted: jobs.length }
 }

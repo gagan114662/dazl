@@ -12,18 +12,19 @@ import { readFileSync } from 'node:fs'
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
 
 test('#1705: hero, steps and OG text describe the same single first step: say who you want to reach', () => {
-  const page = read('app/page.tsx'), layout = read('app/layout.tsx'), leads = read('app/app/leads/leads-client.tsx')
-  // The app's real first screen asks this; the landing hero and step 1 say the same thing.
-  assert.match(leads, />Who do you want to reach\?</)
+  const page = read('app/page.tsx'), layout = read('app/layout.tsx')
+  // The landing hero and step 1 say the same thing. (The signed-in app no longer has a search box of its own: GetFoolish/dazl-qa#6.)
   assert.match(page, /Say who you want to reach\./)
   // The meta/OG description is the same first step, not a third pitch, and it does not overclaim proof:
-  // dazl does not open every source page (#1716), so it shows the dated public proof for each lead.
+  // A published announcement is not proof of purchase intent, and not every lead has a date.
   // Both the homepage (publicMeta argument) and the layout fallback set this wording explicitly, and the
   // OG image says the same (edited under Gagan's #1705 scope approval on PR #1731). The shared
   // SITE_DESCRIPTION default in lib/site.ts still carries the old wording: outside the approved scope.
-  const honest = /Say who you want to reach\. dazl finds buyers showing intent and shows the dated public proof for each lead\./
-  assert.match(page, honest)
-  assert.match(read('app/opengraph-image.tsx'), honest)
+  const honest = /Say who you want to reach\. dazl finds companies that fit, shows you the source, and drafts an email you can edit\./
+  for (const surface of [page, layout, read('app/opengraph-image.tsx')]) {
+    assert.doesNotMatch(surface, /buyers showing intent|dated public proof for each lead/i)
+    assert.match(surface, honest)
+  }
   assert.match(page, /publicMeta\('\/', SITE_TITLE, LANDING_DESCRIPTION\)/)
   assert.match(layout, /description: LANDING_DESCRIPTION/)
   assert.doesNotMatch(page, /verifies each lead against its source/)

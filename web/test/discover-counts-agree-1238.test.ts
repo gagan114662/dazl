@@ -22,23 +22,24 @@ import { leadCardSummary } from '../lib/scan/lead-card.ts'
 
 const T = 'A', J = 'a'.repeat(24)
 // What every page must report for the search below.
-const WANT: DiscoverCounts = { found: 9, ready: 2, ready_email: 1, ready_linkedin: 1, no_contact: 2, review: 2, research: 2, rejected: 1 }
+// #2198 (owner decision): Ready needs a date, so the undated LinkedIn lead is research again (08e04d2b had counted it ready_linkedin)
+const WANT: DiscoverCounts = { found: 9, ready: 2, ready_email: 1, ready_linkedin: 1, ready_request: 0, no_contact: 2, review: 2, research: 2, rejected: 1 }
 
 function build() {
   const db = new Database(':memory:')
   migrateAllSqlite(db)
   db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, status, candidates, created_at) VALUES (?, ?, 'x', '(from request)', '-', 'B2B SaaS founders hiring their first salesperson', 'running', 9, 1000)").run(J, T)
   const lead = (id: string, o: { date?: string | null; review?: string | null; fit?: number | null; intent?: number | null; name?: string; rejected?: boolean } = {}) =>
-    db.prepare(`INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, confidence, evidence_excerpt, review_reason, event_date, fit, intent, company_domain, source_kind, quarantined_at)
-      VALUES (?, ?, ?, ?, 'hiring a first salesperson', ?, 85, 'is hiring its first salesperson', ?, ?, ?, ?, ?, 'discover', ?)`)
-      .run(id, J, o.name ?? '', `Co ${id}`, `https://jobs.example/${id}`, o.review ?? null, o.date === undefined ? '2026-11-10' : o.date, o.fit === undefined ? 4 : o.fit, o.intent === undefined ? 4 : o.intent, `${id}.example`, o.rejected ? 5 : null)
-  const row = (id: string, kind: string, value: string, page = `https://${id}.example/team`) => addEnrichment(db, T, id, { connector: 'discover', kind, value, label: 'x', confidence: null, source_url: page, source_date: '2026-11-22', retrieved_at: 1 })
+    db.prepare(`INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, confidence, evidence_excerpt, review_reason, event_date, event_date_proof, fit, intent, company_domain, source_kind, quarantined_at)
+      VALUES (?, ?, ?, ?, 'hiring a first salesperson', ?, 85, 'is hiring its first salesperson', ?, ?, ?, ?, ?, ?, 'discover', ?)`)
+      .run(id, J, o.name ?? '', `Co ${id}`, `https://jobs.example/${id}`, o.review ?? null, o.date === undefined ? '2026-11-10' : o.date, o.date === null || o.review ? null : 'page_bound', o.fit === undefined ? 4 : o.fit, o.intent === undefined ? 4 : o.intent, `${id}.example`, o.rejected ? 5 : null)
+  const row = (id: string, kind: string, value: string, page = `https://${id}.example/team`) => addEnrichment(db, T, id, { connector: 'discover', kind, value, label: kind === 'email' ? 'email verified on source page' : 'x', confidence: null, source_url: page, source_date: '2026-11-22', retrieved_at: 1 })
   const person = (id: string) => row(id, 'person', 'Dana Ruiz, Founder')
   const ownEmail = (id: string) => row(id, 'email', `dana.ruiz@${id}.example`)
   const profile = (id: string) => row(id, 'linkedin', 'https://www.linkedin.com/in/dana-ruiz/')
 
   lead('email'); person('email'); ownEmail('email')                                    // ready by email: Approve is on
-  lead('linkedin'); person('linkedin'); profile('linkedin')                             // ready on LinkedIn: named person, own profile, no own address
+  lead('linkedin'); person('linkedin'); profile('linkedin')                             // manual LinkedIn action, with no email for Ready
   lead('nobody')                                                                        // no contact: dated proof, nobody named
   lead('inbox'); person('inbox'); row('inbox', 'email', 'info@inbox.example'); row('inbox', 'linkedin', 'https://www.linkedin.com/company/inbox/')   // no contact: a shared inbox and a company page reach nobody
   lead('unsure', { review: 'source_review_required' }); person('unsure'); ownEmail('unsure')   // review: proof page not confirmed, although an address is stored
@@ -89,7 +90,7 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
   assert.equal(card.discovery.leads, WANT.found)
   assert.deepEqual([card.qualification.sourceChecked + card.qualification.confirmedByYou, card.qualification.needsReview, card.qualification.research, card.qualification.noContact, card.qualification.rejected, card.qualification.unverified, card.qualification.held],
     [WANT.ready, WANT.review, WANT.research, WANT.no_contact, WANT.rejected, 0, 0], 'Campaigns list: the same leads in the funnel\'s own columns')
-  assert.equal(card.contact.withContact, WANT.ready, '"with a contact" means ready by email or on LinkedIn, nothing else')
+  assert.equal(card.contact.withContact, WANT.ready, '"with a contact" means ready by email')
   assert.equal(card.contact.readyWithContact, WANT.ready)
   assert.deepEqual(qualificationLines(card.qualification, card.discovery.leads), ['2 ready (1 by email, 1 on LinkedIn)', '2 with no contact yet, 2 need your review, 2 research only, 1 rejected'])
 
@@ -102,7 +103,7 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
   const q = currentQual(detail.leads)
   assert.deepEqual(q.discover, WANT, 'Campaign page')
   assert.deepEqual([q.sourceChecked + q.confirmedByYou, q.needsReview, q.research, q.noContact, q.rejected, q.unverified], [WANT.ready, WANT.review, WANT.research, WANT.no_contact, WANT.rejected, 0])
-  const page = currentRun(runStatusOf(recorded as never), q, 'q')
+  const page = currentRun(runStatusOf(recorded as never), q)
 
   // One sentence for the search, the same on all three.
   const line = '9 leads found: 2 ready (1 by email, 1 on LinkedIn), 2 with no contact yet, 2 need your review, 2 research only, 1 rejected'
@@ -119,7 +120,7 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
     const s = discoverState(l as never), c = leadCardSummary(l as never)
     assert.equal(s, detail.leads.find(x => x.id === l.id)!.discover_state, `${l.id}: the server's state is the browser's state`)
     assert.equal(c.approve.ok, s === 'ready_email', `${l.id}: Approve is on exactly when it is ready by email`)
-    assert.equal(!!c.linkedin && !c.approve.ok, s === 'ready_linkedin', `${l.id}: Message on LinkedIn is the action exactly when it is ready on LinkedIn`)
+    assert.equal(!!c.linkedin && !c.approve.ok, l.id === 'linkedin', `${l.id}: the manual LinkedIn action never becomes an email approval`)
   }
 })
 

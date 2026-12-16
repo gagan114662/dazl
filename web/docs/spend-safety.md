@@ -20,6 +20,7 @@ says what that code does. It is not a pricing page and makes no billing claim.
 | Per-run (per play) `max_usd` | the scan's `run_budget` | that scan job's LLM calls | hard dollars, saved on the job row per call |
 | Trial scan reserve | `DAZL_TRIAL_SCAN_RESERVE_USD` | a trial scan's LLM and TinyFish steps | hard dollars (lib/billing/trial-budget.ts) |
 | Trial account total, global daily | `DAZL_TRIAL_ACCOUNT_TOTAL_USD`, `DAZL_TRIAL_GLOBAL_DAILY_USD` | trial admission | hard dollars, checked at admission |
+| New trial accounts per email domain per day (dazl-qa#1) | `DAZL_TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY`: a whole number above 0; unset, 0 or anything else = 3 | accounts starting on the trial (first free scan or website read) at one email domain that is neither a listed consumer mailbox provider nor a company domain with a used trial | **count cap, not dollars**: past it a new account at that domain is refused `global_daily_cap` until the next UTC day; an account that already started is not (lib/billing/trial-budget.ts `domainStartsBooked`) |
 | Acceptance account (#1579) | `DAZL_TRIAL_QA_EXEMPT`: exact account addresses, comma-separated, no wildcards; unset = nobody | a listed account's free scans and website reads | lifts the limits that count one account or one network; the global daily ceiling still bounds the day's trial spend exactly as before. See "The acceptance account" below (lib/billing/trial-budget.ts `trialQaExempt`) |
 | TinyFish counts | `searchesPerScan`, per tenant per day, global per day, per minute (lib/search/tinyfish.ts) | every TinyFish search/fetch | **count caps, not dollars** (priced only for trial scans) |
 | Apollo / PDL counts | `MAX_LEADS = 5`, `MAX_CONTACTS = 5` per scan (lib/enrich/index.ts); 50 companies per commenter batch | BYOK enrichment, one pass | **count caps, not dollars** |
@@ -29,7 +30,7 @@ says what that code does. It is not a pricing page and makes no billing claim.
 entry with a `*` or without an `@` is ignored; a `+tag` or dotted variant of a listed address is another account and is not exempt).
 Unset or empty, nothing changes for anyone. For a listed account:
 
-- Lifted: the Google sign-in requirement (`google_required`), one trial per company domain (`domain_used`), the three scan
+- Lifted: the Google sign-in requirement (`google_required`), one trial per company domain (`domain_used`), the new accounts per domain per day, the three scan
   attempts (`attempts_cap`, `account_cap`), the account's dollar total (`account_total_cap`), a password account's one-scan
   allowance, the per-network scans per day (`ip_throttle`, answered `trial_exhausted`), the plan's monthly scan quota on
   `POST /api/scan` (`quota_exceeded`), the account's three website reads per 30 days (`site_reads_used`), the per-network website
@@ -107,6 +108,22 @@ paths keep the guards above.
 3. **Settle once**, after the call, to the vendor-reported cost (`settled`); a replay changes nothing. A failed call, or
    one with no usable cost, keeps its full worst case (`kept`). A crash between reserve and settle leaves `reserved` at the
    worst case, which every later attempt of the scan still counts: never released.
+   One exception, by proof (GetFoolish/dazl-qa#48, `lib/llm/provider-refusal.ts` over the one reading of a provider answer in
+   `lib/llm/provider-outcome.ts`): a model request the provider **refused before running anything** settles at USD 0.
+   Proof is an HTTP status together with the provider's own error envelope, classed `key_rejected` (401 / 403),
+   `out_of_credit` (402, a billing error type, or the provider's "credit balance is too low" sentence, which arrives
+   with a 400) or `request_rejected`, AND one of these exact status and error type pairs: 400 `invalid_request_error`,
+   404 `not_found_error`, 413 `request_too_large`, 422 `invalid_request_error`, 401 `authentication_error`,
+   403 `permission_error`, and for credit 400 `invalid_request_error`, 400 `billing_error` or 402 `billing_error`.
+   Any other pair (a server-fault type on a 4xx, a word that is not the provider's, a 409) is held. A 429 is released
+   only under the existing rate-limit proof (`isProvenRateLimitRefusal`). Reading a scan releases nothing by itself
+   (`lib/billing/trial-reap.ts`): a `kept` row always stays counted. In the discovery step it
+   also needs that no other request of the search was accepted or left unanswered. A 5xx, a timeout, a dropped
+   connection, an error after the stream opened, a bare status with no envelope and a refusal after an accepted request
+   all keep the rule above. The same function decides at every model settle site (the discovery search and its
+   people and evidence steps, the direct web search, model completions) and gives the failure log its status and
+   error type. Searches held before this rule existed are released by `scripts/correct-refused-calls.mts`
+   (`lib/ops/refused-call-correction.ts`: the rule, a dry run by default, the operator's evidence, a saved record).
 4. **The cap**: `DAZL_SCAN_CAP_CAD` (default and hard ceiling 5; higher values are clamped) over
    `DAZL_SCAN_CAP_FX_CAD_PER_USD` (default and floor 1.50 CAD per USD; lower values are clamped), so USD 3.3333 at most;
    the column's CHECK holds the same bound. The scan's own `run_budget.max_usd` only lowers it, and the first cap a scan
@@ -218,7 +235,7 @@ Afterwards the row is settled to the vendor-reported cost. The failure classes a
 
 | Outcome of the request | Row | What happens |
 | --- | --- | --- |
-| Vendor answered a documented rejection (400, 401/403, 404, 413, 429) | settled/kept | The vendor docs name these rejections but do NOT say they are unbilled, so dazl does not claim 'uncharged' and does NOT retry automatically. The scan ends `provider_rejected` / `provider_rate_limited` (key errors stay `key_rejected`); no further model request in that attempt; the owner starts a new scan on purpose. The call stays counted. |
+| Vendor answered a documented rejection (400, 401/403, 404, 413, 429) | settled/kept | The vendor docs name these rejections but do NOT say they are unbilled, so dazl does not claim 'uncharged' and does NOT retry automatically. The scan ends `provider_rejected` / `provider_rate_limited` (key errors stay `key_rejected`); no further model request in that attempt; the owner starts a new scan on purpose. The call stays counted (`kept`), unless the answer is on the proven-refusal allow-list of step 3 above, which settles it at USD 0. |
 | Timeout or dropped connection after send, 5xx, an unreadable 200 | stays 'reserved' | May have been billed. The scan ends `accounting_uncertain`; no further paid request of ANY vendor (model, TinyFish, Apollo, PDL, render) in that attempt - a process-local flag on the attempt's context, set where the row is left reserved; parallel healthy in-flight calls are not refused; no automatic retry. |
 | Process died (crash, restart, shutdown) with a row still 'reserved' | 'reserved' | Every re-claim path (stale reaper on both engines, queue-mode reaper, queue bind, PG status read, shutdown handoff) ends the job `accounting_uncertain` instead of re-running it. |
 | Process died before the request was sent | 'reserved' | Indistinguishable from the line above, so it is treated the same: a conservative false positive. The copy says "may have been billed", never "was billed". |

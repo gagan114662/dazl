@@ -10,10 +10,11 @@ import { confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplac
 import { auditAt, autopilotAvailable, CONSENT_VERSION, DEFAULT_DAILY, getState, pause } from './autopilot.ts'
 import { hasConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, recipientAllowed, testFixtureSend, unsubToken, type Deps, type DomainReviewStatus } from './service.ts'
+import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, recipientAllowed, testFixtureSend, unsubToken, type Deps, type DomainReviewStatus } from './service.ts'
 import { llmFollowupText } from './draft-llm.ts'
 import { getMasterKey } from '../secrets.ts'
 import { displayStopReason } from './lifecycle.ts'
+import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 
 // Follow-ups only for people who replied with interest (a ledger row) and only fill silence.
 // At most 2, 3 and 5 days after the last activity in the thread. A newer reply from them stops the
@@ -61,6 +62,9 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
     if (cur.paused || !cur.enabled || !autopilotAvailable(flags) || !followupsEnabled(db, tenantId)) return stop('paused')
     if (tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND lead_id = ?").get(tenantId,t.lead_id)) continue // sequence enrollment owns this thread; never layer warm automation on it
     const skip = (why: string) => { out.skipped++; auditAt(db, tenantId, 'followup_skipped', why, t.lead_id, undefined, now) }
+    // A likely email is only ever sent to by a person's own click: no automatic follow-up, even after a reply.
+    if (likelyRecipientState(db,tenantId,t.lead_id,t.to_email) === 'unreadable') { skip('review_unreadable'); continue }   // a retryable fault: skip this round, no stop
+    if (likelyRecipient(db,tenantId,t.lead_id,t.to_email)) { skip(LIKELY_NEEDS_CLICK); continue }
     if (leadHeld(db,tenantId,t.lead_id) || !recipientAllowed(db,tenantId,t.to_email)) { skip(leadHeld(db,tenantId,t.lead_id) ? leadHoldCode(db,tenantId,t.lead_id) : 'personal_email'); continue }
     // A withdrawn lead confirmation stops the thread for good before any warm follow-up
     // quotes the revoked signal; re-confirming the lead does not resurrect a stopped thread.
@@ -224,6 +228,7 @@ async function capReached(db: Db, tenantId: string, now: number): Promise<boolea
     + await count("SELECT count(*) AS n FROM followup_messages WHERE tenant_id = ? AND status IN ('sent','sending','uncertain') AND created_at >= ?")
     + await count("SELECT count(*) AS n FROM sequence_steps WHERE tenant_id = ? AND step > 1 AND status IN ('sent','sending','uncertain') AND COALESCE(claimed_at,sent_at,created_at) >= ?")
     + await count("SELECT count(*) AS n FROM reopen_messages WHERE tenant_id = ? AND status IN ('sent','approved') AND COALESCE(sent_at,created_at) >= ?")
+    + await count('SELECT count(*) AS n FROM outreach_messages WHERE tenant_id = ? AND followup_sent_manually_at >= ?') // copy-out follow-ups (Refs #2198)
   const cap = Number((await db.get<{ c: number }>('SELECT daily_cap AS c FROM autopilot_settings WHERE tenant_id = ?', [tenantId]))?.c ?? DEFAULT_DAILY)
   return n >= Math.min(ACCOUNT_SEND_CAP, cap)
 }
@@ -231,7 +236,7 @@ async function threadHold(db: Db, tenantId: string, t: { lead_id: string; to_ema
   if (await exists(db, 'SELECT 1 FROM sequences WHERE tenant_id = ? AND lead_id = ?', [tenantId, t.lead_id])) return 'sequence'
   // a reply after our last follow-up: the runner stops the thread and leaves it for the user
   if (t.last_followup_at && Number(t.last_lead_reply_at) > Number(t.last_followup_at)) return 'replied_again'
-  if (await exists(db, 'SELECT 1 FROM suppressions WHERE tenant_id = ? AND email = ?', [tenantId, norm(t.to_email)])) return 'suppressed'
+  if (await exists(db, OPTED_OUT_SQL, optedOutParams(tenantId, norm(t.to_email)))) return 'suppressed'
   if (!(await exists(db, "SELECT 1 FROM consent_ledger WHERE tenant_id = ? AND contact = ? AND channel = 'email' AND scope = 'followup' AND revoked_at IS NULL AND expires_at > ?", [tenantId, norm(t.to_email), now]))) return 'no_consent'
   return null
 }

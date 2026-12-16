@@ -142,7 +142,7 @@ test('B: the reason a user reads is a plain sentence', () => {
 
 // ---- C (#1583) ----
 const person = { connector: 'discover', kind: 'person', value: 'Dana Ruiz, Practice Owner', label: 'named on a public page', source_url: 'https://northwind-dental.example/team' }
-const email = { connector: 'discover', kind: 'email', value: 'dana@northwind-dental.example', label: 'published on a public page', source_url: 'https://northwind-dental.example/contact' }
+const email = { connector: 'discover', kind: 'email', value: 'dana@northwind-dental.example', label: 'email verified on source page', source_url: 'https://northwind-dental.example/contact' }
 const linkedin = { connector: 'discover', kind: 'linkedin', value: 'https://www.linkedin.com/in/dana-ruiz/', label: 'linked from a public page', source_url: 'https://northwind-dental.example/team' }
 function discoverDb() {
   process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
@@ -150,10 +150,10 @@ function discoverDb() {
   return db
 }
 let seq = 0
-function discoverLead(db: Database.Database, jobId: string, rows: (typeof person)[], o: { date?: string | null } = {}) {
+function discoverLead(db: Database.Database, jobId: string, rows: (typeof person)[], o: { date?: string | null; fit?: number | null } = {}) {
   if (!db.prepare('SELECT 1 FROM scan_jobs WHERE id = ?').get(jobId)) db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, query, seller, created_at) VALUES (?, 'T', 'b', 'i', 'l', 'running', 'Dental clinics opening a new location', 'Clinic fit-out contractor', ?)").run(jobId, 1000 + ++seq)
   const id = randomBytes(12).toString('hex')
-  db.prepare("INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, score, evidence_excerpt, event_date, date_status, confidence, fit, intent, why, source_kind, company_domain) VALUES (?, ?, 'Dana Ruiz', 'Northwind Dental', 'Opening a second clinic', 'https://news.example/northwind', 85, 'Northwind Dental will open its second clinic', ?, 'verified', 85, 4, 4, 'expanding', 'discover', 'northwind-dental.example')").run(id, jobId, o.date === undefined ? '2026-10-14' : o.date)
+  db.prepare("INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, score, evidence_excerpt, event_date, date_status, confidence, fit, intent, why, source_kind, company_domain) VALUES (?, ?, 'Dana Ruiz', 'Northwind Dental', 'Opening a second clinic', 'https://news.example/northwind', 85, 'Northwind Dental will open its second clinic', ?, 'verified', 85, ?, 4, 'expanding', 'discover', 'northwind-dental.example')").run(id, jobId, o.date === undefined ? '2026-10-14' : o.date, o.fit === undefined ? 4 : o.fit)
   for (const r of rows) addEnrichment(db, 'T', id, { ...r, confidence: null, source_date: '2026-11-22', retrieved_at: Math.floor(Date.now() / 1000) })
   return id
 }
@@ -208,7 +208,8 @@ test('C: only the person\'s LinkedIn profile is known: Campaigns and Home both n
 
 test('C: LinkedIn is not offered when the proof does not hold or the link is a company page; Approve comes first when both exist', () => {
   const db = discoverDb()
-  discoverLead(db, 'jn', [person, linkedin], { date: null })                                               // undated: the card offers no LinkedIn button
+  // 4fb339bc (#2197): a date is no longer part of the proof READY needs, so the proof that fails here is the fit grade
+  discoverLead(db, 'jn', [person, linkedin], { fit: null })                                                // ungraded: the card offers no LinkedIn button
   discoverLead(db, 'jn', [person, { ...linkedin, value: 'https://www.linkedin.com/company/northwind/' }])  // a company page is not a person
   finish(db, 'jn')
   const n = listCampaigns(db, 'T').find(x => x.id === 'jn')!
@@ -243,7 +244,7 @@ test('E (#1721): Settings no longer has an AI key panel; the inline key prompt s
   const inline = src('app/app/key-inline.tsx')
   assert.doesNotMatch(inline.replace(/^\s*\/\/.*$/gm, ''), /platform\.openai\.com|OpenAI/, 'nothing the user sees offers an OpenAI key')
   assert.match(inline, /return null/, 'KeyInline renders nothing (#1703)')
-  for (const p of ['app/app/first-run.tsx', 'app/app/readiness.tsx']) assert.doesNotMatch(src(p), /Anthropic or OpenAI key/, p)
+  for (const p of ['app/app/readiness.tsx']) assert.doesNotMatch(src(p), /Anthropic or OpenAI key/, p)
 })
 
 test('A (#1620): Outreach offers no automatic sequences and Settings shows no Autopilot link or card while autopilot is not available', () => {
@@ -252,7 +253,10 @@ test('A (#1620): Outreach offers no automatic sequences and Settings shows no Au
   assert.match(offer, /data\.auto_policy\.available!==false&&\(data\.auto_policy\.accepted/, 'the offer sits behind the availability the server reports')
   assert.match(seq, /scheduler==='configured_on'&&data\.sequences\.some\(s=>s\.status==='approved'\|\|s\.status==='active'\)/, 'the scheduler line shows only beside a sequence that is scheduled')
   const page = src('app/app/settings/page.tsx')
-  assert.match(page, /SECTIONS\.filter\(\(\[id\]\) => id !== 'autopilot' \|\| autopilotAvailable\(\)\)/)
+  // Settings has no row of section links any more (three sections, 2026-12-12): nothing on the page links to Autopilot, and the
+  // panel alone decides whether it shows.
+  assert.doesNotMatch(page, /href=["'{`]+#autopilot/)
+  assert.match(page, /<div id="autopilot" className="scroll-mt-6"><AutopilotPanel \/><\/div>/)
   const panel = src('app/app/settings/autopilot-panel.tsx')
   assert.ok(panel.indexOf('if (!i.available && !s.enabled) return null') > 0 && panel.indexOf('if (!i.available && !s.enabled) return null') < panel.indexOf('if (!i.available) return ('))
 })

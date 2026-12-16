@@ -40,13 +40,14 @@ export function skipNote(raw: string): string | null {
   const m = /^skipped_no_place(?::([a-z]+)(?::(.*))?)?$/i.exec(raw); if (!m) return null
   const t = (m[2] ?? '').trim()
   switch (m[1]) {
-    case 'region': return `'${t}' is a region. Job postings need a city, e.g. 'Berlin, Germany'.`
-    case 'country': return `'${t}' is a whole country. Job postings need a city, e.g. 'Toronto, Canada'.`
-    case 'province': return `'${t}' is a province. Job postings need a city, e.g. 'Toronto, ${t}'.`
-    case 'ambiguous': return `'${t}' could be more than one place. Add the state or country, e.g. '${t}, IL' or '${t}, UK'.`
-    case 'city': return `Job postings could not place '${t}'. Add its state or country, e.g. '${t}, Canada'.`
+    // docs/SPEC.md: the advice names no example city or country; it shows the shape with the person's own words.
+    case 'region': return `'${t}' is a region. Job postings need a city, written with its country ('city, country').`
+    case 'country': return `'${t}' is a whole country. Job postings need a city in it, written as 'city, ${t}'.`
+    case 'province': return `'${t}' is a province. Job postings need a city in it, written as 'city, ${t}'.`
+    case 'ambiguous': return `'${t}' could be more than one place. Add its state or country, as '${t}, region'.`
+    case 'city': return `Job postings could not place '${t}'. Add its state or country, as '${t}, region'.`
     case 'several': return `Your search names more than one place (${t}). Job postings search one city at a time.`
-    default: return 'No place in the search or your profile. Add a city, e.g. \'in Austin, TX\'.'
+    default: return 'No place in the search or your profile. Add a city with its country, as \'in city, country\'.'
   }
 }
 // "partial:1_of_3" -> "1 of 3 requests failed"; "partial:malformed" / a bare "partial" -> some of it could not be read.
@@ -118,8 +119,37 @@ export function sourceFindings(rows: SourceRunRow[], jobStatus: string, searchEm
   return { evidence_sources, unknown_sources }
 }
 
-export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: string): { failed_sources: string[]; reject_reasons: Record<string, number> | null; search_hits: number | null; partial_sources: string[]; stop_refusal_reason: string | null; stop_room?: { left_usd: number; needed_usd: number } } & SourceFindings {
-  const rep = (report && typeof report === 'object' ? report : {}) as { funnel?: { review_reasons?: Record<string, number>; drop_reasons?: Record<string, number> }; search?: { hits_unique_urls?: number | null; hits_raw?: number | null; ok?: number | null; attempted?: number | null } | null; stop?: { spend_refusal_reason?: string | null; room?: { left_usd?: unknown; needed_usd?: unknown } | null } | null }
+// How a discovery run that was cut short is described to the person. The run's own end states (lib/discover/agent.ts) that mean it
+// did not finish its answer; 'end_turn' and a search limit reached with enough leads are ordinary ends and say nothing.
+const DISCOVER_STOP_WORDS: Record<string, string> = Object.assign(Object.create(null), {
+  max_tokens: 'its answer was cut off before it finished',
+  pause_turn: 'it was still working when its turn limit was reached',
+  refusal: 'the model declined part of the request',
+  unknown: 'it ended without saying why',
+})
+// The ways lib/discover/run.ts records a run stopping short of what it set out to do.
+const DISCOVER_CUT_SHORT_WORDS: Record<string, string> = Object.assign(Object.create(null), {
+  second_pass_no_room: 'the spending limit left no room for a second search',
+  second_pass_refused: 'a second search was refused by the spending limit',
+  second_pass_max_tokens: "a second search's answer was cut off before it finished",
+  second_pass_pause_turn: 'a second search was still working when its turn limit was reached',
+  second_pass_refusal: 'the model declined part of a second search',
+  second_pass_unknown: 'a second search ended without saying why',
+  search_cap_short: 'it reached its search limit with fewer leads than asked for',
+  people_pass_no_room: 'the spending limit left no room to look up people and contacts',
+  people_pass_partial_room: 'the spending limit left room to look up people and contacts for only some of the leads',
+  people_pass_capped: "people and contacts were looked up for only some of the leads, as this search's own limit allows",
+  people_pass_refused: 'looking up people and contacts was refused by the spending limit',
+  engine_incomplete: 'the research was cut short before it finished',
+  engine_stopped: 'the search was stopped before it finished',
+  engine_deadline: 'the search ran out of time and was stopped',
+  engine_spend_limit: 'the search reached its spending limit and was stopped',
+  companies_unchecked: 'some companies could not be checked, so the search finished with the leads it had',
+  spend_limit: 'the search reached its spending limit, so it finished with the companies it had already checked',
+  account_spend_limit: "the account reached its daily or monthly AI limit, so the search finished with the companies it had already checked",
+})
+export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: string): { failed_sources: string[]; reject_reasons: Record<string, number> | null; search_hits: number | null; partial_sources: string[]; stop_refusal_reason: string | null; provider_refusal?: 'service' | 'own_key' | 'own_key_credit' | 'request'; empty_reason?: string; stop_room?: { left_usd: number; needed_usd: number } } & SourceFindings {
+  const rep = (report && typeof report === 'object' ? report : {}) as { discover?: { stop?: string; searches?: number; returned?: number; shown?: number; cut_short?: unknown; people_not_looked_up?: unknown } | null; funnel?: { review_reasons?: Record<string, number>; drop_reasons?: Record<string, number> }; search?: { hits_unique_urls?: number | null; hits_raw?: number | null; ok?: number | null; attempted?: number | null } | null; stop?: { spend_refusal_reason?: string | null; room?: { left_usd?: unknown; needed_usd?: unknown } | null } | null }
   const partial = new Map(rows.map(r => [String(r.collector ?? ''), /^error_partial:(\d+)_of_(\d+)/.exec(String(r.status ?? ''))] as const))
   const failed = progressOf(rows, jobStatus).filter(p => p.status === 'failed').map(p => { const m = partial.get(p.source); return m ? `${p.source} (${m[1]} of ${m[2]} requests failed)` : p.note ? `${p.source} (${p.note})` : p.source })
   const search = rep.search ?? null
@@ -133,13 +163,41 @@ export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: 
   const hits = typeof search?.hits_unique_urls === 'number' ? search.hits_unique_urls : typeof search?.hits_raw === 'number' ? search.hits_raw : null
   const searchEmptyOk = attempted > 0 && ok === attempted && hits === 0   // a clean zero from TinyFish: clears TinyFish's own 'unavailable' row, no other source's
   const partial_sources = progressOf(rows, jobStatus).filter(p => p.status === 'partial').map(p => `${p.source} (${p.note})`)
+  // A finished discovery run that ended before it had done what it set out to do is partial, and says why in ordinary words. Only
+  // causes this code knows are shown: an unrecognised value in a saved report adds nothing and breaks nothing.
+  const cutShort = jobStatus === 'done' && rep.discover ? [
+    ...(typeof rep.discover.stop === 'string' && DISCOVER_STOP_WORDS[rep.discover.stop] ? [DISCOVER_STOP_WORDS[rep.discover.stop]] : []),
+    ...[...new Set(Array.isArray(rep.discover.cut_short) ? rep.discover.cut_short : [])].flatMap(c => typeof c === 'string' && DISCOVER_CUT_SHORT_WORDS[c] ? [DISCOVER_CUT_SHORT_WORDS[c]] : []),
+  ] : []
+  // docs/SPEC.md rule 3: how many leads the people pass did not reach is said with the cause, never left out.
+  const notLookedUp = rep.discover?.people_not_looked_up
+  if (cutShort.length && typeof notLookedUp === 'number' && Number.isSafeInteger(notLookedUp) && notLookedUp > 0) cutShort.push(`${notLookedUp} more lead${notLookedUp === 1 ? '' : 's'} not researched for people and contacts yet`)
+  if (cutShort.length) partial_sources.push(`search:claude_discover (${cutShort.join('; ')})`)
   // The stop block's exact refusal reason (null when not recorded): a legacy budget_stopped row must render neutrally.
   const stop_refusal_reason = rep.stop?.spend_refusal_reason ?? null
+  // GetFoolish/dazl-qa#48: what the person can do about a refusal the provider proved (runner.ts; the words are RefusalKind in
+  // lib/llm/provider-refusal.ts, repeated here because this file imports nothing). An unknown word in a saved report is ignored.
+  const pr = (rep.stop as { provider_refusal?: unknown } | null | undefined)?.provider_refusal
+  const provider_refusal = pr === 'service' || pr === 'own_key' || pr === 'own_key_credit' || pr === 'request' ? pr : null
   // #1435: a search that did not start because too little budget was left records what was left and the least a search needs.
   // Present only when recorded, so every other outcome's inputs are exactly what they were.
   const r = rep.stop?.room, amount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
   const stop_room = r && amount(r.left_usd) && amount(r.needed_usd) ? { left_usd: r.left_usd, needed_usd: r.needed_usd } : null
-  return { failed_sources: failed, partial_sources, reject_reasons: Object.keys(reasons).length ? reasons : null, search_hits: hits, stop_refusal_reason, ...(stop_room ? { stop_room } : {}), ...sourceFindings(rows, jobStatus, searchEmptyOk) }
+  const findings = sourceFindings(rows, jobStatus, searchEmptyOk)
+  // Discovery records searches in its report, rather than in the source row's evidence count.
+  const discover = rep.discover
+  const searches = discover?.searches
+  const discoverySource = 'search:claude_discover'
+  const searchedWithoutCandidates = jobStatus === 'done' && discover?.stop === 'end_turn' &&
+    discover.returned === 0 && discover.shown === 0 && typeof searches === 'number' &&
+    Number.isSafeInteger(searches) && searches > 0 &&
+    rows.some(row => row.collector === discoverySource && row.status === 'ok')
+  if (searchedWithoutCandidates) findings.unknown_sources = findings.unknown_sources.filter(source => source !== discoverySource)
+  return { failed_sources: failed, partial_sources, reject_reasons: Object.keys(reasons).length ? reasons : null, search_hits: hits, stop_refusal_reason,
+    ...(stop_room ? { stop_room } : {}),
+    ...(provider_refusal ? { provider_refusal } : {}),
+    ...(searchedWithoutCandidates ? { empty_reason: `Discovery ran ${searches} web ${searches === 1 ? 'search' : 'searches'} but returned no candidates. Try rewording the request with a clear buyer and one sign they need your service.` } : {}),
+    ...findings }
 }
 
 // #1157 line 2: what the running page says about when the scan last made progress. A scan that has been quiet for 90 s

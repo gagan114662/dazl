@@ -12,7 +12,9 @@ import { fileURLToPath } from 'node:url'
 import { loadPlaywright, startServer } from '../smoke/harness.mjs'
 
 const MIN = 44
-const PAGES = ['/app', '/app?known=1', '/app/plays', '/app/leads?job_id=' + 'b'.repeat(24) + '&passive=1', '/app/inbox', '/app/settings', '/sign-in', '/sign-up']
+// A new account's first page is the first-run setup (77016a45: Home sends an account that has saved nothing to /app/welcome),
+// so the new-account case is measured there; /app?known=1 (profile stubbed as a known business) is Home.
+const PAGES = ['/app/welcome', '/app?known=1', '/app/plays', '/app/leads?job_id=' + 'b'.repeat(24) + '&passive=1', '/app/inbox', '/app/settings', '/sign-in', '/sign-up']
 const VIEWPORT = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2, reducedMotion: 'reduce' }
 
 // Explicit exceptions (the #672 acceptance allows a written list with reasons). Each rule names what it matches.
@@ -29,7 +31,8 @@ const NAMED = [
 // Page-specific content that must be on screen before measuring: the shared header and sidebar alone would otherwise
 // let an unrendered page (empty fixture, API path or schema drift) pass with only the shared controls (#672 review).
 const MARKERS = {
-  '/app': '[data-testid="onboarding-screen"], #main h1',
+  '/app': '#main h1',
+  '/app/welcome': '#main h1',
   '/app/plays': '[data-testid="saved-play"]',
   '/app/leads': '[data-testid="lead-card"], [data-testid="leads-table"]',
   '/app/inbox': '[data-testid="inbox-thread"]',
@@ -38,7 +41,9 @@ const MARKERS = {
   '/sign-up': 'main form',
 }
 
-const MEASURE = () => {
+// root: measure only inside this element (the lead panel, which lies over the list); tag: a prefix for the ids, so a second
+// pass never reuses an id an element from an earlier pass still carries.
+const MEASURE = ({ root = null, tag = 't' } = {}) => {
   // Labels are not measured on their own: a label is part of its control's hit area (tapping it activates the control).
   const sel = 'a[href], button, input:not([type=hidden]), select, textarea, summary, [role="button"], [role="link"], [role="tab"], [tabindex]:not([tabindex="-1"])'
   const out = []
@@ -47,7 +52,7 @@ const MEASURE = () => {
   const visible = n => n.checkVisibility({ visibilityProperty: true, opacityProperty: false }) && (n.getBoundingClientRect().width > 1 || n.getBoundingClientRect().height > 1)
   const score = r => Math.min(r.width, r.height)
   let i = 0
-  for (const el of document.querySelectorAll(sel)) {
+  for (const el of (root ? document.querySelector(root) : document)?.querySelectorAll(sel) ?? []) {
     if (el.closest('[inert]') || el.classList.contains('skip-link')) continue
     // Closed <details> contents are not hit targets until opened.
     if (el.closest('details:not([open])') && !el.matches('summary')) continue
@@ -71,7 +76,7 @@ const MEASURE = () => {
       inline = !!bp && all.length > own.length + 1
     }
     const target = via ?? el
-    target.dataset.tt = `t${i++}`
+    target.dataset.tt = `${tag}${i++}`
     out.push({ id: target.dataset.tt, tag: el.tagName.toLowerCase() + (via ? ' (via label)' : ''), name: name(el) || name(target), w: Math.round(r0.width * 100) / 100, h: Math.round(r0.height * 100) / 100, inline })
   }
   return out
@@ -133,21 +138,27 @@ try {
     }
     const got = [...await page.evaluate(MEASURE)]
     await checkAll(got)
-    // /app/leads defaults to the table (#1038); the Cards view carries its own controls, so select it explicitly and measure it too.
+    // /app/leads is a one-line list since 1fe79dd6 (no Cards view): a lead's card, with every action, opens in a panel over the
+    // list. Open the first lead the way a person does, measure the panel's own controls, and close it again.
     if (path === '/app/leads') {
       try {
-        await page.getByTestId('view-cards').click()
-        await page.getByTestId('lead-card').first().waitFor({ state: 'visible', timeout: 15000 })
-        const more = [...await page.evaluate(MEASURE)]
+        await page.getByTestId('open-lead').first().click()
+        await page.getByTestId('lead-panel').getByTestId('lead-card').waitFor({ state: 'visible', timeout: 15000 })
+        const more = [...await page.evaluate(MEASURE, { root: '[data-testid="lead-panel"]', tag: 'p' })]
         await checkAll(more)
         got.push(...more)
-      } catch (e) { failures.push(`${path}: the Cards view could not be measured (${String(e.message).split('\n')[0].slice(0, 120)})`) }
+        await page.getByTestId('lead-panel-close').click()
+        await page.getByTestId('lead-panel').waitFor({ state: 'detached', timeout: 5000 })
+      } catch (e) { failures.push(`${path}: the lead panel could not be measured (${String(e.message).split('\n')[0].slice(0, 120)})`) }
     }
     // The app's nav lives behind the Menu label below md (hidden until the checkbox is on): open it the way a user does, so its
-    // rows are measured too (the closed-menu run missed 36px rows, #672 live review). Plain /app is the first-run onboarding
-    // screen, a fixed full-screen overlay that legitimately covers the shell, so it has no Menu to open; the returning-account
-    // Home (/app?known=1, profile stubbed as a known business) is measured with the Menu open instead.
-    if (route.startsWith('/app') && route !== '/app') {
+    // rows are measured too (the closed-menu run missed 36px rows, #672 live review). A new account starts on /app/welcome
+    // (77016a45); /app?known=1 (profile stubbed as a known business) is Home.
+    // The first-run setup is a focused page: signed-in-polish.css hides the app header and nav while [data-onboarding] is on
+    // the page, so there is no Menu to open there. Check it stays hidden rather than skipping the page silently.
+    if (path === '/app/welcome') {
+      if (await page.locator('label[for="navtoggle"]').isVisible()) failures.push(`${path}: the app Menu shows on the first-run setup, which hides the app header`)
+    } else if (route.startsWith('/app')) {
       try {
         await page.locator('label[for="navtoggle"]').click({ timeout: 15000 })
         await page.locator('nav[aria-label="Main"] a').first().waitFor({ state: 'visible', timeout: 15000 })
@@ -215,28 +226,26 @@ try {
     } catch (e) { failures.push(`${tag}: could not be measured (${String(e.message).split('\n')[0].slice(0, 200)})`) }
     await c.close()
   }
-  // Review (#1774, Qodo): entering the app by CLIENT navigation (sign-in does router.push('/app'), no document load) must keep the skip link
-  // working with the phone menu open. An inline <script> in the layout does not run on that path; MainFocus (a client component) does.
-  // Isolated: the harness's seeded session, with the sign-in POST answered in the browser (no real credentials).
+  // Review (#1774, Qodo): entering the app by CLIENT navigation (a next/link, no document load) must keep the skip link working
+  // with the phone menu open. An inline <script> in the layout does not run on that path; MainFocus (a client component) does.
+  // The entry is the Privacy page's "Open the app" link (app/privacy/page.tsx), signed in with the harness's seeded session:
+  // sign-in itself now leaves by a document load (GetFoolish/dazl-qa#6), so it no longer exercises this path.
   {
     const tag = 'menu-skip@client-nav'
     const c = await browser.newContext({ ...VIEWPORT, viewport: { width: 390, height: 844 } })
+    await c.addCookies([{ name: 'dazl_session', value: srv.token, url: srv.base }])
     await c.route('**/*', r => new URL(r.request().url()).origin === srv.base ? r.continue() : r.abort())
     const page = await c.newPage()
-    // A returning account (as for /app?known=1 above): the business is known, so the app opens on Home, not on the first-run overlay, which covers the header and its Menu label.
+    // A returning account (as for /app?known=1 above): the business is known, so Home shows its journey.
     await stubApis(page, '/app?known=1')
-    // The seeded user has no real password, so the answer to the sign-in POST is made here: the session cookie the real route would set, then {ok}.
-    await page.route('**/api/auth/signin', async r => { await c.addCookies([{ name: 'dazl_session', value: srv.token, url: srv.base }]); await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) }) })
     try {
-      await page.goto(srv.base + '/sign-in', { waitUntil: 'networkidle' })
+      await page.goto(srv.base + '/privacy', { waitUntil: 'networkidle' })
       await page.evaluate(() => { window.__noDocumentLoad = true })
-      await page.locator('input[name="email"]').fill('smoke@example.test')
-      await page.locator('input[name="password"]').fill('not-a-real-password')
-      await page.locator('form button[type="submit"]').first().click()
-      await page.waitForURL(/\/app(\?|#|$)/, { timeout: 20000 })
+      await page.getByRole('link', { name: 'Open the app', exact: true }).click()
+      await page.waitForURL(u => new URL(u).pathname === '/app', { timeout: 20000 })
       await page.locator('label[for="navtoggle"]').waitFor({ state: 'visible', timeout: 20000 })
       const clientNav = await page.evaluate(() => window.__noDocumentLoad === true)
-      if (!clientNav) failures.push(`${tag}: the sign-in reached /app with a full document load, so the client-navigation path was not exercised`)
+      if (!clientNav) failures.push(`${tag}: "Open the app" reached /app with a full document load, so the client-navigation path was not exercised`)
       await page.waitForTimeout(800)
       await page.locator('label[for="navtoggle"]').click({ timeout: 15000 })
       await page.locator('nav[aria-label="Main"] a').first().waitFor({ state: 'visible', timeout: 15000 })
@@ -244,7 +253,7 @@ try {
       await page.keyboard.press('Enter')
       await page.waitForTimeout(300)
       const skip = await page.evaluate(() => ({ checked: document.getElementById('navtoggle').checked, shown: getComputedStyle(document.querySelector('#main')).display !== 'none', focused: document.activeElement?.id === 'main' }))
-      if (skip.checked || !skip.shown || !skip.focused) failures.push(`${tag}: after a client-side sign-in, "Skip to content" with the menu open did not reach <main> (menu still open: ${skip.checked}, main shown: ${skip.shown}, main focused: ${skip.focused})`)
+      if (skip.checked || !skip.shown || !skip.focused) failures.push(`${tag}: after entering the app by client navigation, "Skip to content" with the menu open did not reach <main> (menu still open: ${skip.checked}, main shown: ${skip.shown}, main focused: ${skip.focused})`)
       console.log(`${failures.some(f => f.startsWith(tag)) ? 'FAIL' : 'ok  '} ${tag}: client navigation=${clientNav}, menu closed=${!skip.checked}, main shown=${skip.shown}, main focused=${skip.focused}`)
     } catch (e) {
       failures.push(`${tag}: could not be measured (${String(e.message).split('\n')[0].slice(0, 200)})`)
@@ -271,7 +280,7 @@ async function stubApis(page, route) {
   const WATCHES = [{ id: 'e'.repeat(24), query: 'Dental practices in Leeds opening a second location', icp: { summary: 'Independent dental practices', who: ['Practice owner'], where: ['Leeds, UK'], signals: ['opening a second location'] }, active: true, next_run_at: T + 7 * 86400, last_run_at: T, paused_reason: null, last_job_id: JOB, last_status: 'done', new_leads: 3 }]
   const MONITORS = [{ id: 'f'.repeat(24), query: 'Accounting firms in Bristol hiring payroll staff', icp: JSON.stringify({ summary: 'Accounting firms', where: ['Bristol, UK'], signals: ['hiring payroll staff'] }), interval_hours: 24, enabled: 1, paused_reason: null, last_run_at: null, next_run_at: T + 86400, last_new_count: null, run_count: 0, last_job_id: null }]
   const STUBS = {
-    // A returning account: the business is known, so Home shows the journey, not the first-run overlay.
+    // A returning account: the business is known, so Home shows the journey for a business it knows.
     '/app': { '/api/settings/profile': { website: 'https://harborledger.example', sells: 'Payment tooling for clinics', business_name: 'Harbor Ledger', buyer: null }, '/api/scan/jobs': { jobs: [] } },
     // #1471: Plays reads GET /api/plays (its repeating plays' rows ride along)
     '/app/plays': { '/api/plays': { plays: [...WATCHES.map(w => ({ key: `watch-${w.id}`, kind: 'watch', id: w.id, query: w.query, runs: [], last_job_id: w.last_job_id, last_run_at: w.last_run_at, last_status: null })), ...MONITORS.map(m => ({ key: `monitor-${m.id}`, kind: 'monitor', id: m.id, query: m.query, runs: [], last_job_id: m.last_job_id, last_run_at: m.last_run_at, last_status: null }))], watches: WATCHES, monitors: MONITORS, emails: false } },

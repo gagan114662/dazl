@@ -10,7 +10,7 @@ import { scanOutcome } from '../lib/scan/scan-outcome.ts'
 import { readTrialStatus } from '../lib/scan/trial.ts'
 import { bothEngines } from './helpers/engines.ts'
 
-const NOW = 1_800_000_000, DAY = trialDay(NOW)
+const NOW = 1_800_000_000, DAY = trialDay(NOW, 'UTC') // #2054: no saved zone on these accounts: the UTC fallback day
 const caps = { DAZL_TRIAL_SCAN_RESERVE_USD: '0.30', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '1', DAZL_TRIAL_GLOBAL_DAILY_USD: '10', TINYFISH_API_KEY: 'tf-fixture', DAZL_TRIAL_TINYFISH_SEARCH_USD: '0', DAZL_TRIAL_TINYFISH_FETCH_USD: '0', DAZL_TRIAL_ANTHROPIC_KEY: 'sk-fixture' }
 const mkUser = async (db: Db, id: string, email: string) => {
   await db.run("INSERT INTO users (id, email, name, business_name, password_hash, salt) VALUES (?, ?, 'n', 'b', 'x', 'y')", [id, email])
@@ -43,7 +43,8 @@ test('(c) ledger: every other ending keeps its place (controls)', () => {
   assert.equal(one({ settled_at: null, settled_attempt: null }), 1, 'a stop whose run has not settled holds it')
   assert.equal(one({ settled_attempt: 0 }), 1, "an earlier attempt's settle does not release it")
   assert.equal(one({ status: 'running', settled_at: null, settled_attempt: null }), 1, 'running holds it')
-  assert.equal(one({ status: 'failed', error: 'budget_stopped', spend_reserved_usd: 0.12 }), 1, 'a paid failure still holds it (unchanged)')
+  assert.equal(one({ status: 'failed', error: 'budget_stopped', spend_reserved_usd: 0.12 }), 0, 'a failure gives its place back even after paid work: owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts)')
+  assert.equal(one({ status: 'failed', error: 'cancelled', spend_reserved_usd: 0.12 }), 1, 'a search the person stopped holds it')
   assert.equal(one({ status: 'done', error: null }), 1, 'a finished scan holds it')
 })
 bothEngines('(c) admission: three empty trial stops leave all three free scans, the first check and the counter agree, and the $1 total still binds', async ({ db }) => {

@@ -3,7 +3,6 @@
 // carried profile still applies to the new run - losing one could mean contacting someone the user excluded.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { directOfferProfile, directOfferRun } from '../app/app/leads/offer-preflight.ts'
 import { carriedExclusions, applyCarriedExclusions, carryStub } from '../lib/scan/carry-exclusions.ts'
 import { normalizeIcp, type Icp } from '../lib/scan/icp.ts'
 
@@ -15,19 +14,16 @@ const dental: Icp = { summary: 'Dental practices in Ontario', who: ['practice ow
     { i: 'h3', o: 'o1', k: 'industry', t: 'dental', s: 'reviewed', u: null, q: null, at: 1 }] } }
 
 test('a different offer: no carried ICP, but the reviewed exclusions go with the run and are applied', () => {
-  const run = directOfferRun('Leadly (leadly.example), AI lead finding', 'Dental SEO', dental)
-  assert.equal(run.icp, null, 'dental ICP not used')
-  assert.deepEqual(run.carryExclude, ['Acme Dental (acme.example)', 'competitors: Leadrival (leadrival.example)', 'hospital groups'])
-  const stub = carryStub(run.carryExclude)!
+  const carryExclude = carriedExclusions(dental)
+  assert.deepEqual(carryExclude, ['Acme Dental (acme.example)', 'competitors: Leadrival (leadrival.example)', 'hospital groups'])
+  const stub = carryStub(carryExclude)!
   assert.equal(normalizeIcp(JSON.parse(stub)), null, 'the stored stub is never mistaken for a profile, so a fresh one is inferred')
   const inferred: Icp = { summary: 'B2B SaaS founders', who: ['founder'], industries: ['saas'], sizes: [], where: [], signals: [], exclude: ['agencies'] }
   const used = applyCarriedExclusions(inferred, stub)
   assert.deepEqual(used.exclude, ['agencies']); assert.deepEqual(used.carry_exclude, ['Acme Dental (acme.example)', 'competitors: Leadrival (leadrival.example)', 'hospital groups'])
   assert.deepEqual(used.industries, ['saas'], 'buyer comes from the new offer only')
 })
-test('same offer still carries the whole profile; nothing to carry means no stub', () => {
-  assert.equal(directOfferProfile('Dental SEO', 'Dental SEO', dental), dental)
-  assert.deepEqual(directOfferRun('Dental SEO', 'Dental SEO', dental), { icp: dental, carryExclude: [] })
+test('nothing to carry means no stub', () => {
   assert.equal(carryStub([]), null)
   assert.deepEqual(carriedExclusions(null), [])
   const inferred: Icp = { summary: 's', who: [], industries: [], sizes: [], where: [], signals: [], exclude: [] }

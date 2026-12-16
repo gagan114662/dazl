@@ -1,14 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { autopilotInBeta } from '../beta.ts'
 import type Database from 'better-sqlite3'
-import { drainVerifiedPendingLifecycle, LIFECYCLE_NOT_CONVERTED } from './lifecycle.ts'
+import { drainVerifiedPendingLifecycle, growthTenantId, LIFECYCLE_NOT_CONVERTED } from './lifecycle.ts'
 import { PUBLISHED_RECIPIENT_CANDIDATE_SQL } from './published-email.ts'
 import { draftClaimContextFor } from './service.ts'
 import { publishedContact } from './published-email.ts'
 import { gmailStatus } from '../gmail/oauth.ts'
 import { createDraftWithWords, approve, getSettings, isSuppressed, OutreachError, playOfferRow, sendMessage, suppress, type Deps } from './service.ts'
 import { readTenantOffer } from './play-memory.ts'
-import { tableExists } from './send-budget.ts'
+import { columnExists, tableExists } from './send-budget.ts'
 import { draftOffer } from '../scan/play-offer-text.ts'
 import { captureError } from '../ops/errors.ts'
 import { ENRICH_STALE_S } from '../scan/enrichment.ts'
@@ -260,6 +260,7 @@ function accountCapDueAt(db: Database.Database, tenantId: string, now: number): 
   if (tableExists(db, 'followup_messages')) take((db.prepare("SELECT MIN(created_at) AS t FROM followup_messages WHERE tenant_id = ? AND status IN ('sent','sending','uncertain') AND created_at >= ?").get(tenantId, now - 86400) as { t: number | null }).t)
   if (tableExists(db, 'sequence_steps')) take((db.prepare("SELECT MIN(COALESCE(claimed_at,sent_at,created_at)) AS t FROM sequence_steps WHERE tenant_id = ? AND step > 1 AND status IN ('sent','sending','uncertain') AND COALESCE(claimed_at,sent_at,created_at) >= ?").get(tenantId, now - 86400) as { t: number | null }).t)
   if (tableExists(db, 'reopen_messages')) take((db.prepare("SELECT MIN(COALESCE(sent_at,created_at)) AS t FROM reopen_messages WHERE tenant_id = ? AND status IN ('sent','approved') AND COALESCE(sent_at,created_at) >= ?").get(tenantId, now - 86400) as { t: number | null }).t)
+  if (columnExists(db, 'outreach_messages', 'followup_sent_manually_at')) take((db.prepare('SELECT MIN(followup_sent_manually_at) AS t FROM outreach_messages WHERE tenant_id = ? AND followup_sent_manually_at >= ?').get(tenantId, now - 86400) as { t: number | null }).t) // copy-out follow-ups (Refs #2198)
   return (oldest ?? now) + 86400
 }
 
@@ -362,9 +363,9 @@ const AUTHORITY_RETURNS = new Set(['autopilot_off', 'consent_required'])
 // again and reads it afresh.
 const AUTHORITY_ENDED = new Set(['autopilot_unavailable', 'reservation_lost', 'authority_unreadable'])
 // The new-lead query (step 2 of a pass). Parameters: tenant, now - ENRICH_STALE_S, MIN_CONFIDENCE, tenant (sitecrawl),
-// tenant, tenant, now - SKIP_ERROR_S, now - SKIP_RETRY_S. A lead whose own contact is absent or not an email is admitted
+// growthTenantId() ?? '' (the conversion exclusion), tenant, tenant, now - SKIP_ERROR_S, now - SKIP_RETRY_S. A lead whose own contact is absent or not an email is admitted
 // when its sitecrawl recorded a published email; createDraft picks that address with the same checks a manual draft
-// passes. A converted prospect is never a candidate (LIFECYCLE_NOT_CONVERTED, #417). Only leads of finished scans whose post-finish enrichment (buyer fit, the
+// passes. A converted prospect is never a candidate of dazl's own growth tenant (LIFECYCLE_NOT_CONVERTED, #417); other tenants are unaffected. Only leads of finished scans whose post-finish enrichment (buyer fit, the
 // required sales/hiring gate) is not running: the runner marks the scan done before that stage and records the gate in
 // it, so a tick during a running scan or its enrichment must not read a gate not yet run as a refusal. An enrichment
 // that never finished (a crash) stops holding its leads after ENRICH_STALE_S, the store's own staleness rule. Never a
@@ -743,7 +744,7 @@ export async function runAutopilot(db: Database.Database, tenantId: string, busi
       + exclusions.domains.map(() => " AND (l.contact IS NULL OR (lower(l.contact) NOT LIKE ? ESCAPE '\\' AND lower(l.contact) NOT LIKE ? ESCAPE '\\'))").join('')
     scopeArgs = [...audience.playIds, ...exclusions.emails, ...exclusions.domains.flatMap(d => [like(d), '%@%.' + d.trim().toLowerCase().replace(/[\\%_]/g, c => '\\' + c)])]
   }
-  const leads = db.prepare(newLeadsSql(scopeSql)).all(tenantId, now - ENRICH_STALE_S, MIN_CONFIDENCE, tenantId, tenantId, tenantId, now - SKIP_ERROR_S, now - SKIP_RETRY_S, ...scopeArgs) as { id: string; contact: string }[]
+  const leads = db.prepare(newLeadsSql(scopeSql)).all(tenantId, now - ENRICH_STALE_S, MIN_CONFIDENCE, tenantId, growthTenantId() ?? '', tenantId, tenantId, now - SKIP_ERROR_S, now - SKIP_RETRY_S, ...scopeArgs) as { id: string; contact: string }[]
 
   for (const l of leads) {
     // re-read state each time so a pause or kill takes effect between sends

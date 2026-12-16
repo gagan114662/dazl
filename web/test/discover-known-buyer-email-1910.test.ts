@@ -47,3 +47,13 @@ test('a different proposed person cannot supply an address for an existing buyer
   assert.equal(result.person, lead.person)
   assert.equal(result.email, null)
 })
+
+test('a published initial and surname cannot transfer between two different buyers', async () => {
+  const lead = known('example.test', 'Casey Olsen', 'Operations Director')
+  const result = await enrich(lead, 'https://example.test/team', 'Cameron Olsen: colsen@example.test',
+    'colsen@example.test', 'Cameron Olsen')
+  assert.equal(result.person, lead.person)
+  assert.equal(result.person_source_url, lead.person_source_url)
+  assert.equal(result.email, null)
+  assert.equal(result.email_source_url, null)
+})

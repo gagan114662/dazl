@@ -42,19 +42,18 @@ export const ipHash = (ip: string): string =>
 export type TrialDeny = 'not_configured' | 'account_cap' | 'ip_throttle'
 export interface TrialState { funded: boolean; reason?: TrialDeny; used: number; remaining: number }
 
-// A trial scan keeps its slot once it could have cost dazl money: a failed scan that reserved any paid step is one of
-// the three, like a cancelled one (provider work may already have run on the operator key). Only a scan that failed
-// before any cost (no spend reserved) gives the slot back, and so does a scan that STOPPED AFTER AN INTERRUPTION
-// (failed accounting_uncertain) once its run has settled and saved no leads, and so does a free scan that stopped at its spending limit before finding any company (done trial_budget_reached, 0 candidates): the person got nothing (owner decisions 2026-11-11). Admission
-// enforces the same count under its lock (lib/billing/trial-budget.ts releasedBeforeCost, pinned equal by
+// Which trial searches count as used. Owner rule (2026-12-12): a search that FAILED is never charged, so it is not a used one
+// once its run has settled, whatever it had spent or saved; one that failed before any cost is given back at once. A search the
+// person stopped ('cancelled') keeps its slot, and so does every finished one, except a free search that stopped at its spending
+// limit before finding any company (done trial_budget_reached, 0 candidates). Admission enforces the same count under its lock
+// (lib/billing/trial-budget.ts releasedBeforeCost, pinned equal by test/failed-search-not-charged.test.ts and
 // test/trial-interrupted-attempt.test.ts); this one drives the free-scans counter and the first check.
 const TRIAL_USED_SQL = `SELECT count(*) AS n FROM trial_scans t JOIN scan_jobs j ON j.id = t.job_id
      LEFT JOIN trial_reservations r ON r.job_id = j.id AND r.tenant_id = t.tenant_id AND r.kind = 'scan'
      WHERE t.tenant_id = ?
-       AND CASE WHEN j.status = 'failed' AND j.error = 'accounting_uncertain' THEN
-         NOT (r.settled_at IS NOT NULL AND COALESCE(r.settled_attempt = j.attempts, FALSE)
-           AND NOT EXISTS (SELECT 1 FROM leads l WHERE l.scan_job_id = j.id))
-       ELSE (j.status != 'failed' OR j.error = 'cancelled' OR COALESCE(j.spend_reserved_usd, 0) > 0) END
+       AND (j.status != 'failed' OR COALESCE(j.error, '') = 'cancelled'
+         OR (COALESCE(j.error, '') = 'accounting_uncertain' OR COALESCE(j.spend_reserved_usd, 0) > 0)
+           AND NOT (r.settled_at IS NOT NULL AND COALESCE(r.settled_attempt = j.attempts, FALSE)))
        AND NOT (j.status = 'done' AND COALESCE(j.error, '') = 'trial_budget_reached' AND COALESCE(j.candidates, -1) = 0 AND r.settled_at IS NOT NULL AND r.settled_attempt = j.attempts)`
 const TRIAL_IP_SQL = 'SELECT count(*) AS n FROM trial_scans WHERE ip_hash = ? AND created_at >= ?'
 const dayStartS = (now: Date) => Math.floor(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 1000)

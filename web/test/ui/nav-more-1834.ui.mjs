@@ -1,10 +1,12 @@
 // Rendered check, fully stubbed (no server, db, network or key). Run: cd web && NODE_PATH=<dir with esbuild and playwright> node test/ui/nav-more-1834.ui.mjs
-// #1834 + Ziggy's changes on PR #1878: the phone menu's 'More' toggle is a button (role + aria-expanded), the user can
-// toggle it on the page they are on, and navigating away from a More page collapses it again (the first version kept
-// it open forever, because the open state only ever latched on). Real Nav in Chromium; next/navigation is stubbed to
-// a path the harness drives, so a "navigation" re-renders the same Nav instance with a new route, as the app layout
-// does. NOT RUN (exit 0) without esbuild/playwright; the web-preview browser job greps for NOT RUN, so there it
-// must really run.
+// #1834 (PR #1878): an open part of the phone menu must not stay open after the person navigates (the first version kept
+// the More section open forever). The sidebar is now four places and nothing else (94bc2f43, owner decision 2026-12-12:
+// "No group headings, no More"; its static test nav-more-button-1834.test.ts was removed there), so what this checks is
+// the same promise on the menu that remains: there is no More toggle or collapsible group left that could latch open, the
+// four places render in order with aria-current following the route, and an open phone menu (the layout's CSS-only
+// checkbox, app/app/nav-toggle.ts) closes when the route changes (#674). Real Nav in Chromium; next/navigation is stubbed
+// to a path the harness drives, so a "navigation" re-renders the same Nav instance with a new route, as the app layout
+// does. NOT RUN (exit 0) without esbuild/playwright; the browser job greps for NOT RUN, so there it must really run.
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -28,12 +30,13 @@ const bundle = await esbuild.build({
     import { createRoot } from 'react-dom/client'
     import Nav from '@/app/app/nav'
     function Harness() {
-      const [path, setPath] = useState('/app/seo')
+      const [path, setPath] = useState('/app/settings')
       globalThis.__PATH__ = path
       return <div>
+        <input id="navtoggle" type="checkbox" aria-label="Menu" />
         <Nav />
         <button data-testid="go-home" onClick={() => setPath('/app')}>home</button>
-        <button data-testid="go-seo" onClick={() => setPath('/app/seo')}>seo</button>
+        <button data-testid="go-leads" onClick={() => setPath('/app/leads')}>leads</button>
       </div>
     }
     createRoot(document.getElementById('root')).render(<Harness />)
@@ -57,34 +60,31 @@ await page.route('**/*', async route => {
   if (u.pathname === '/bundle.js') return route.fulfill({ contentType: 'text/javascript', body: js })
   return route.fulfill({ status: 204, body: '' })
 })
-await page.goto('http://dazl.test/app/seo')
-const toggle = page.getByRole('button', { name: 'More' })
-await toggle.waitFor({ timeout: 10000 })
+await page.goto('http://dazl.test/app/settings')
+const nav = page.getByRole('navigation', { name: 'Main' })
+await nav.getByRole('link').first().waitFor({ timeout: 10000 })
 assert.deepEqual(pageErrors, [], 'the bundle runs without page errors')
-const expanded = () => toggle.getAttribute('aria-expanded')
-const detailsOpen = () => page.locator('details').first().evaluate(el => el.open)
-// The summary's onClick must preventDefault: without it the browser ALSO toggles the details natively, so the
-// open attribute and aria-expanded end up opposite once the click settles. Asserting the two agree after a
-// settle is what catches that mutant - either value alone can look right mid-flight.
-const assertAgreement = async (when) => {
-  await page.waitForTimeout(120)
-  const ex = await expanded(); const open = await detailsOpen()
-  assert.equal(open, ex === 'true', `${when}: details.open (${open}) and aria-expanded (${ex}) agree`)
-}
-assert.equal(await expanded(), 'true', 'on a More page the toggle starts expanded')
-assert.equal(await detailsOpen(), true, 'on a More page the section starts open')
-await assertAgreement('on load')
-await toggle.click()
-assert.equal(await expanded(), 'false', 'clicking the toggle collapses it on the same page')
-assert.equal(await detailsOpen(), false)
-await assertAgreement('after collapsing')
-await toggle.click()
-assert.equal(await expanded(), 'true', 'clicking again reopens it')
-await assertAgreement('after reopening')
+// Nothing left that can latch open: no More toggle, no collapsible group in the menu.
+assert.equal(await page.getByRole('button', { name: 'More' }).count(), 0, 'no More toggle (94bc2f43: four places, no More)')
+assert.equal(await nav.locator('details, summary, [aria-expanded]').count(), 0, 'no collapsible group inside the menu')
+assert.deepEqual((await nav.getByRole('link').allInnerTexts()).map(t => t.trim()), ['Search', 'Leads', 'Inbox', 'Settings'])
+const current = async () => (await nav.locator('a[aria-current="page"]').allInnerTexts()).map(t => t.trim())
+assert.deepEqual(await current(), ['Settings'], 'the page you are on is marked, and only it')
+const menu = page.locator('#navtoggle')
+const menuOpen = () => menu.evaluate(el => el.checked)
+// Open the phone menu on this page, then navigate: the menu closes and the new page is the marked one.
+await menu.check()
+assert.equal(await menuOpen(), true, 'the menu opens on the page you are on')
+await page.waitForTimeout(120)
+assert.equal(await menuOpen(), true, 'and stays open while you stay there')
 await page.getByTestId('go-home').click()
-assert.equal(await expanded(), 'false', 'navigating away from the More page collapses it (the reported bug)')
-assert.equal(await detailsOpen(), false, 'the section is closed after navigation')
-await page.getByTestId('go-seo').click()
-assert.equal(await expanded(), 'true', 'navigating back to a More page opens it again')
+await page.waitForFunction(() => document.getElementById('navtoggle')?.checked === false, null, { timeout: 2000 })
+assert.deepEqual(await current(), ['Search'], 'after navigating, Search is marked')
+// Again from another page: every route change closes it, not only the first.
+await menu.check()
+await page.getByTestId('go-leads').click()
+await page.waitForFunction(() => document.getElementById('navtoggle')?.checked === false, null, { timeout: 2000 })
+assert.deepEqual(await current(), ['Leads'])
+assert.deepEqual(pageErrors, [], 'no page errors while navigating')
 await browser.close()
-console.log('nav-more-1834: toggle, navigation reset and collapse all render as specified')
+console.log('nav-more-1834: no More toggle left to latch open; the four places mark the current route; an open phone menu closes on navigation')

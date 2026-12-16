@@ -290,7 +290,7 @@ bothEngines('guard count: every guarded table has an INSERT and an UPDATE guard,
   const want = guardTriggers(scope).map(g => g.name).sort()
   const accountCols = Object.entries(ACCOUNT_COLUMNS).filter(([t]) => scope.some(s => s.table === t)).reduce((n, [, cs]) => n + cs.length, 0)
   assert.equal(want.length, 2 * (scope.length + 2 + accountCols), `${scope.length} guarded tables, users and organizations, ${accountCols} account column(s): two guards each`)
-  assert.equal(want.length, 232) // Previous230 plus INSERT/UPDATE guards for scan_native_search_calls.
+  assert.equal(want.length, 240) // Adds INSERT and UPDATE guards for tenant-scoped phone opt-outs (0090).
   // The static Postgres migrations must carry exactly this generated set, not the fork's: only the sqlite path derives
   // its guards from the live schema, so a stale migration leaves post-fork tables unguarded on pg (#554 review). Tables
   // added after 0039 carry their own guards in their own migration (migrations are immutable once applied): 0040 guards
@@ -298,7 +298,7 @@ bothEngines('guard count: every guarded table has an INSERT and an UPDATE guard,
   // 0043 guards the three onboarding tables (#417; renumbered from 0042 after #513 landed first), 0044 guards lead_feedback (#385), 0045 guards worker_grants and worker_runs (runtime workers, #355; renumbered from 0051 to close the gap against main),
   // 0046 guards the three monitor event-detection tables (#387; renumbered from 0045 after #623 landed first), 0048 guards scan_spend_calls (#377; 0047 is ALTER-only), 0049 guards first_party_withdrawals (#618; placeholder number, reassigned to main's highest + 1 at merge time),
   // 0052 guards lead_need_evidence (#401/#379; 0050 and 0051 predate it and carry no guards, 0053/0054 are ALTER-only),
-  // 0055 guards crawl_pages (#871), 0059 guards adv_budget_lock and adv_requests (#192 shared request budget), 0060 adds the words_rev trigger (#929; no tomb_ guards), 0061 guards work_email_lookups (#1036), 0068 guards play_alerts (#883).
+  // 0055 guards crawl_pages (#871), 0059 guards adv_budget_lock and adv_requests (#192 shared request budget), 0060 adds the words_rev trigger (#929; no tomb_ guards), 0061 guards work_email_lookups (#1036), 0068 guards play_alerts (#883), 0090 guards phone_suppressions (contact depth).
   const pgNames = [
     '0039_tenant_lifecycle.sql', '0040_scan_traces.sql', '0041_audit_events.sql',
     '0042_bounce_scan.sql', '0043_onboarding_policy.sql', '0044_lead_feedback.sql',
@@ -306,7 +306,8 @@ bothEngines('guard count: every guarded table has an INSERT and an UPDATE guard,
     '0049_first_party_withdrawals.sql', '0052_lead_need_evidence.sql', '0055_crawl_pages.sql',
     '0059_adv_request_budget.sql', '0060_words_rev.sql', '0061_work_email_lookups.sql',
     '0068_play_alerts.sql', '0070_published_work_email_display.sql', '0071_company_first_published_email_display.sql',
-    '0072_li_extension_tasks.sql', '0073_scan_native_search_calls.sql',
+    '0072_li_extension_tasks.sql', '0073_scan_native_search_calls.sql', '0075_apollo_credit_ledger.sql',
+    '0080_plan_interest.sql', '0086_mailbox_connections.sql', '0090_whatsapp_phone_optouts.sql',
   ]
     .flatMap(f => [...readFileSync(new URL(`../lib/db/migrations/pg/${f}`, import.meta.url), 'utf8').matchAll(/CREATE TRIGGER (tomb_\w+) BEFORE/g)].map(m => m[1])).sort()
   assert.deepEqual(pgNames, want, 'the static PG migrations drifted from the generated guard set')

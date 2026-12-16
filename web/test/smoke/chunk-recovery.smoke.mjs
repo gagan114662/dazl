@@ -6,6 +6,8 @@
 // directly loaded page renders but never becomes interactive, and client navigation into it throws ChunkLoadError.
 // The same is checked for client navigation into Leads (another /app route) and into /sign-in (outside /app, covered by
 // app/error.tsx): the boundary message with Reload shows instead of a blank page.
+// Scenario A navigates by the sidebar, which is four places since 94bc2f43 (Search, Leads, Inbox, Settings; Outreach is no
+// longer in it), so A removes Inbox's chunk and clicks Inbox; B still removes and revisits Outreach directly.
 // Isolation and NOT RUN handling: see harness.mjs.
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -22,18 +24,20 @@ try {
   const chunksWith = text => readdirSync(dir).filter(f => f.endsWith('.js') && readFileSync(path.join(dir, f), 'utf8').includes(text)).map(f => `/_next/static/chunks/${f}`)
   const missing = chunksWith('Create 3-step sequence (templates)')
   assert.ok(missing.length > 0, 'found chunks only /app/outreach needs')
+  const inboxGone = chunksWith('Could not load these conversations.')
+  assert.ok(inboxGone.length > 0, 'found chunks only /app/inbox needs')
 
-  async function scenario(name, { from, breakFirst }) {
+  async function scenario(name, { from, breakFirst, gone = missing, link = 'Outreach' }) {
     const ctx = await newContext(browser, srv)
     let broken = !!breakFirst
-    await ctx.route('**/_next/static/chunks/**', route => broken && missing.includes(new URL(route.request().url()).pathname) ? route.fulfill({ status: 404, body: '' }) : route.fallback())
+    await ctx.route('**/_next/static/chunks/**', route => broken && gone.includes(new URL(route.request().url()).pathname) ? route.fulfill({ status: 404, body: '' }) : route.fallback())
     const page = await ctx.newPage(); let docs = 0; const writes = []; const errors = []
     page.on('request', r => { if (r.resourceType() === 'document') docs++; if (!['GET', 'HEAD'].includes(r.method())) writes.push(`${r.method()} ${new URL(r.url()).pathname}`) })
     page.on('pageerror', e => errors.push(e.name))
     await page.goto(srv.base + from, { waitUntil: 'networkidle' }).catch(() => {})
     broken = true
     if (from === '/app/outreach') await page.reload().catch(() => {}) // the next visit of an already-open page after a deploy
-    else await page.locator('aside').getByRole('link', { name: 'Outreach', exact: true }).click()
+    else await page.locator('aside').getByRole('link', { name: link, exact: true }).click()
     await page.waitForTimeout(8000) // a looping page would keep loading documents here
     // The <head> script's notice is appended to <body>; the page's own error boundary (app/app/error.tsx) is in <main>.
     const notice = page.locator('body > [role="alert"]').filter({ hasText: 'dazl was updated' })
@@ -48,7 +52,7 @@ try {
   }
 
   // A: chunk gone before the tab opened (old HTML/new server): the first page itself fails, then the user navigates.
-  const a = await scenario('A missing from the start, then client navigation', { from: '/app/settings', breakFirst: true })
+  const a = await scenario('A missing from the start, then client navigation', { from: '/app/settings', breakFirst: true, gone: inboxGone, link: 'Inbox' })
   // B: chunk removed while the page was open, then the page is visited again.
   const b = await scenario('B direct visit', { from: '/app/outreach' })
   for (const [r, max] of [[a, 2], [b, 3]]) {
@@ -90,9 +94,10 @@ try {
     assert.ok(bodyText.length > 0, `${name}: never a blank page`)
     assert.deepEqual(writes, [], `${name}: nothing written`)
   }
-  await navInto('C Leads via client navigation', { gone: chunksWith('Who do you want to reach?'), from: '/app/settings', signedIn: true, click: p => p.locator('aside').getByRole('link', { name: 'Leads', exact: true }).click() })
+  // The Leads chunk is found by a sentence only leads-client.tsx says ('Manage in Plays', used before, left Leads in c03c8a25).
+  await navInto('C Leads via client navigation', { gone: chunksWith('Show older searches with ready leads'), from: '/app/settings', signedIn: true, click: p => p.locator('aside').getByRole('link', { name: 'Leads', exact: true }).click() })
   await navInto('D sign-in via client navigation (outside /app)', { gone: chunksWith('Enter your email to continue'), from: '/', signedIn: false, click: p => p.getByRole('link', { name: 'Sign in' }).first().click() })
-  console.log(`\nChunk-load recovery is bounded on the production build (${missing.length} chunk(s) removed).`)
+  console.log(`\nChunk-load recovery is bounded on the production build (${missing.length} Outreach and ${inboxGone.length} Inbox chunk(s) removed).`)
 } finally {
   await browser?.close(); srv.stop()
 }

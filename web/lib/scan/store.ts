@@ -1,4 +1,6 @@
 import { isCarryStub } from './carry-exclusions.ts'
+import { placeTerms } from '../connectors/sitecrawl.ts'
+import { queryProfileOrigin } from './request-target.ts'
 import { auditEventArgs, type AuditEvent } from '../audit.ts'
 import { migrateScanSpendCap } from './spend-cap.ts'
 import { LLM_TIMEOUT_MS } from '../llm/provider.ts'
@@ -80,7 +82,7 @@ export interface ScanInput {
   location: string
 }
 // Free-text request. The legacy columns stay filled (placeholders) so older workers keep working.
-export interface QueryInput { id?: string; query: string; icp?: string | null; sources?: string | null; seller?: string; offer?: string | null; watchId?: string; runBudget?: string | null; icpReviewed?: boolean }
+export interface QueryInput { id?: string; query: string; icp?: string | null; sources?: string | null; seller?: string; offer?: string | null; watchId?: string; runBudget?: string | null; icpReviewed?: boolean; icpFromQuery?: boolean; icpRetained?: boolean }
 
 // Schema notes for the external worker (Hermes). Everything is enforced in
 // SQLite itself, so a writer that bypasses the web app cannot corrupt state:
@@ -188,6 +190,20 @@ function addColumns(db: Database.Database): void {
   add('scan_jobs', 'run_budget', 'TEXT') // per-run budget controls (CSV company imports and POST /api/scan); null = current behavior
   add('scan_jobs', 'estimate', 'TEXT') // the price estimate shown at start (JSON: total range, rows, payer, cap); null for older jobs
   add('scan_jobs', 'spend_reserved_usd', 'REAL') // what this job has already RESERVED under max_usd, saved per call so a retry/restart continues from it
+  // GetFoolish/dazl-qa#24: the lead-engine search this scan started (lib/lead-engine), saved before the first poll so a retried or
+  // resumed scan polls that search and never starts a second one. NULL for every scan the engine did not answer. PG: migration 0078.
+  add('scan_jobs', 'engine_search_id', 'TEXT CHECK (engine_search_id IS NULL OR length(engine_search_id) <= 64)')
+  // which build a search is reserved for, and which build ran it (lib/ops/release-role.ts)
+  add('scan_jobs', 'run_on', 'TEXT CHECK (run_on IS NULL OR length(run_on) <= 40)')
+  add('scan_jobs', 'ran_on', 'TEXT CHECK (ran_on IS NULL OR length(ran_on) <= 40)')
+  // What a running search has found and is checking, before its first lead (lib/scan/live-progress.ts, JSON). NULL when not running.
+  add('scan_jobs', 'live_progress', 'TEXT CHECK (live_progress IS NULL OR length(live_progress) <= 6000)')
+  // GetFoolish/dazl-qa#43: the key a start request named itself with (Idempotency-Key, lib/scan/operation-key.ts) and a hash
+  // of what it asked for, so a repeated start returns this job instead of starting another. NULL for every start without a
+  // key. One job per (workspace, key): the unique index below. PG: migration 0079.
+  add('scan_jobs', 'operation_key', 'TEXT CHECK (operation_key IS NULL OR length(operation_key) BETWEEN 8 AND 128)')
+  add('scan_jobs', 'operation_hash', 'TEXT CHECK (operation_hash IS NULL OR length(operation_hash) = 64)')
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS scan_jobs_operation_key ON scan_jobs (user_id, operation_key) WHERE operation_key IS NOT NULL')
   add('scan_jobs', 'drop_reasons', 'TEXT')
   add('scan_jobs', 'verified', 'INTEGER')
   add('scan_jobs', 'query', 'TEXT CHECK (query IS NULL OR length(query) <= 600)')
@@ -257,6 +273,36 @@ function backfillKindTags(db: Database.Database): void {
   for (const r of rows) { const k = primarySignalKind(r.signals); if (k) upd.run(k, r.id) }
 }
 
+// Rebuild `table` as `createNewSql` (a CREATE TABLE for `${table}_new`), copy its rows with
+// `copySql`, and preserve every dependent schema object verbatim. SQLite cannot alter a column
+// CHECK, so a widened definition means a new table: create, copy, drop, rename. The rename is
+// the trap - SQLite reparses every trigger and view in the schema at RENAME, and refuses to
+// parse one that names a table that does not exist, and `table` does not exist between the
+// DROP and the RENAME: the tenant guard's triggers on other tables name `leads` in their
+// bodies, so a bare rebuild aborts the whole migration on any database that carries them.
+// Capture every dependent first - the table's own indexes and triggers (dropped with it) and
+// every trigger and view whose SQL names it - drop the ones on other tables inside the same
+// transaction, and recreate them all once the table is back: the database keeps exactly the
+// indexes, triggers and views it had, none invented and none lost.
+function rebuildTablePreservingDependents(db: Database.Database, table: string, createNewSql: string, copySql: string): void {
+  const dependents = (db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND type IN ('index', 'trigger', 'view')").all() as { type: string; name: string; tbl_name: string; sql: string }[])
+    .filter(o => o.tbl_name === table || new RegExp(`\\b${table}\\b`).test(o.sql))
+  const dropName = (o: { type: string; name: string }) => `DROP ${o.type.toUpperCase()} IF EXISTS "${o.name.replaceAll('"', '""')}"`
+  db.pragma('foreign_keys = OFF')
+  try {
+    db.transaction(() => {
+      for (const o of dependents) if (o.tbl_name !== table) db.exec(dropName(o))
+      db.exec(createNewSql)
+      db.exec(copySql)
+      db.exec(`DROP TABLE "${table}"`)
+      db.exec(`ALTER TABLE "${table}_new" RENAME TO "${table}"`)
+      for (const o of dependents) db.exec(o.sql)
+    })()
+  } finally {
+    db.pragma('foreign_keys = ON')
+  }
+}
+
 // Score reasoning grew from one sentence to 2-3 (cap 300 -> 600). SQLite cannot alter a
 // column CHECK, so databases that already carry the 300 cap get the leads table rebuilt
 // with the wider one. The rebuild preserves every row, index and trigger. No-op on
@@ -265,26 +311,7 @@ function widenWhyCap(db: Database.Database): void {
   const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'leads'").get() as { sql: string } | undefined
   if (!row || !row.sql.includes('length(why) <= 300)')) return
   const widened = row.sql.replace(/CREATE TABLE leads\b/, 'CREATE TABLE leads_new').replace('length(why) <= 300)', 'length(why) <= 600)')
-  db.pragma('foreign_keys = OFF')
-  try {
-    db.transaction(() => {
-      db.exec(widened)
-      db.exec('INSERT INTO leads_new SELECT * FROM leads')
-      db.exec('DROP TABLE leads')
-      db.exec('ALTER TABLE leads_new RENAME TO leads')
-    })()
-  } finally {
-    db.pragma('foreign_keys = ON')
-  }
-  // Indexes and triggers on leads were dropped with the old table; restore them.
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS leads_job ON leads (scan_job_id);
-    CREATE UNIQUE INDEX IF NOT EXISTS leads_dedup ON leads (scan_job_id, dedup_key) WHERE dedup_key IS NOT NULL;
-    CREATE TRIGGER IF NOT EXISTS leads_only_while_running
-    BEFORE INSERT ON leads
-    WHEN (SELECT status FROM scan_jobs WHERE id = NEW.scan_job_id) IS NOT 'running'
-    BEGIN SELECT RAISE(ABORT, 'leads can only be added to a running job'); END;
-  `)
+  rebuildTablePreservingDependents(db, 'leads', widened, 'INSERT INTO leads_new SELECT * FROM leads')
 }
 
 export function createJob(db: Database.Database, userId: string, input: ScanInput & { id?: string }, runBudget: string | null = null): string {
@@ -296,15 +323,25 @@ export function createJob(db: Database.Database, userId: string, input: ScanInpu
 }
 
 // icp is submitted JSON; presence does not prove human review or approval. null means infer it when the job runs.
-// icp_inferred: 0 = submitted from an explicit review flow (the request said reviewed: true), 3 = carried raw (an
+// icp_inferred: 2 = request-derived target, 0 = explicit reviewed submission, 3 = carried raw (an
 // autosaved, restored or repeated profile, NOT a review). 3 is durable: a reload or repeat reads it back as
 // 'carried' and never promotes. Legacy 0 rows predate this distinction and are NOT proof of review either.
-export function createQueryJob(db: Database.Database, userId: string, input: QueryInput): string {
+function requestedQueryPlace(icp: string | null | undefined, query: string): string {
+  let wherePresent = false
+  try {
+    const where = (JSON.parse(icp ?? 'null') as { where?: unknown } | null)?.where
+    wherePresent = Array.isArray(where) && where.some(x => typeof x === 'string' && x.trim().length > 0 && x.trim() !== '-')
+  } catch { /* absent ICP */ }
+  return wherePresent ? '-' : placeTerms([], query, '')[0]?.slice(0, 100) || '-'
+}
+
+export function createQueryJob(db: Database.Database, userId: string, input: QueryInput & { inheritedOffer?: string | null }): string {
   const id = input.id ?? randomBytes(12).toString('hex')   // a caller may fix the id first (a trial reservation is linked to it before the job exists)
   // run_budget is part of the INSERT, so a job is never visible to the runner without its budget.
-  const offer = (input.offer ?? '').replace(/\s+/g, ' ').trim().slice(0, 150) || null
-  db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, icp, icp_inferred, sources, seller, offer, offer_set_at, watch_id, run_budget) VALUES (?, ?, ?, '(from request)', '-', ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
-    id, userId, input.query.slice(0, 150) || '-', input.query, input.icp ?? null, input.icp && !isCarryStub(input.icp) ? (input.icpReviewed === true ? 0 : 3) : null, input.sources ?? null, (input.seller ?? '').trim().slice(0, 300) || null, offer, offer ? Math.floor(Date.now() / 1000) : null, input.watchId ?? null, input.runBudget ?? null,
+  const reviewedOffer = (input.offer ?? '').replace(/\s+/g, ' ').trim().slice(0, 150) || null
+  const offer = reviewedOffer ?? input.inheritedOffer ?? null
+  db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, icp, icp_inferred, sources, seller, offer, offer_set_at, watch_id, run_budget) VALUES (?, ?, ?, '(from request)', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    id, userId, input.query.slice(0, 150) || '-', requestedQueryPlace(input.icp, input.query), input.query, input.icp ?? null, input.icp && !isCarryStub(input.icp) ? queryProfileOrigin(input) : null, input.sources ?? null, (input.seller ?? '').trim().slice(0, 300) || null, offer, reviewedOffer ? Math.floor(Date.now() / 1000) : null, input.watchId ?? null, input.runBudget ?? null,
   )
   return id
 }
@@ -373,7 +410,8 @@ export function parkPendingReservedJobs(db: Database.Database): void {
     `UPDATE scan_jobs SET status = 'running', claimed_at = 0 WHERE status = 'pending' AND EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')`,
   ).run()
 }
-import { SETTLE_REAPED_TRIAL_SQL } from '../billing/trial-reap.ts'
+import { RELEASE_CREATION_RESERVE_SQL, RELEASE_REFUSAL_RESERVE_SQL, SETTLE_REAPED_TRIAL_SQL } from '../billing/trial-reap.ts'
+import { reportReapedScans } from './failure-report.ts'
 // #1036: a staging real-company check (lib/scan/real-company-check.ts) is inserted 'running' with no claim and finishes within its
 // 60 s crawl deadline. One still 'running' after STAGING_CHECK_DEAD_S lost its process (a restart mid-crawl): it is failed here, so
 // it stops counting as an active scan and can be removed. Never re-queued (it is not a scan a worker may run).
@@ -383,15 +421,17 @@ export function reapStaleRunningJobs(db: Database.Database): void {
   // #1157: a free (US$0) call left reserved is not 'maybe billed'. Stale scans via scan_jobs' status index, then each scan's rows by (user_id, scan_job_id).
   { const n = Math.floor(Date.now() / 1000), cut = n - STALE_RUNNING_S; for (const j of db.prepare(STALE_SCANS_SQL).all(cut) as { id: string; user_id: string }[]) db.prepare(SETTLE_FREE_ORPHANS_STALE_SQL).run(n, j.user_id, j.id, j.id, j.user_id, cut) }
   const cutoff = Math.floor(Date.now() / 1000) - STALE_RUNNING_S
-  db.prepare(
+  const reaped = db.prepare(
     `UPDATE scan_jobs SET status = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') OR attempts >= ? THEN 'failed' ELSE 'pending' END,
        error = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') THEN 'accounting_uncertain' WHEN attempts >= ? THEN 'timeout' ELSE error END,
        finished_at = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') OR attempts >= ? THEN CAST(strftime('%s','now') AS INTEGER) ELSE finished_at END,
        claimed_at = NULL
-     WHERE status = 'running' AND claimed_at < ?`,
-  ).run(MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, cutoff)
+     WHERE status = 'running' AND claimed_at < ?
+     RETURNING id, attempts, status, error`,
+  ).all(MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, cutoff) as { id: string; attempts: number; status: string; error: string | null }[]
+  reportReapedScans(reaped) // GetFoolish/dazl-qa#32: a scan the reaper ended is reported as the runner reports its own endings
   db.prepare(REAP_STAGING_CHECKS_SQL).run(Math.floor(Date.now() / 1000), Math.floor(Date.now() / 1000) - STAGING_CHECK_DEAD_S)
-  try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(Math.floor(Date.now() / 1000)) } catch { /* no trial table in this store */ } // a trial scan the reaper just failed is settled (its free scan is given back if interrupted)
+  try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(Math.floor(Date.now() / 1000)); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() } catch { /* no trial table in this store */ } // a trial scan the reaper just failed is settled (its free scan is given back if interrupted)
 }
 export function reapStaleJobs(db: Database.Database): void {
   parkPendingReservedJobs(db)
@@ -532,7 +572,9 @@ export function exportLeads(db: Database.Database, userId: string, jobId?: strin
 }
 
 
-export type CancelResult = { ok: true; was_running: boolean } | { ok: false; reason: 'not_found' | 'already_finished' | 'not_cancellable' }
+// kept_leads: the search had saved leads when it was stopped, so it finished as done ('stopped_early') and keeps them.
+export const STOPPED_EARLY = 'stopped_early'
+export type CancelResult = { ok: true; was_running: boolean; kept_leads?: number } | { ok: false; reason: 'not_found' | 'already_finished' | 'not_cancellable' }
 
 // Stop-requested, not provider-stopped. This only moves the job to its terminal failed
 // state ('cancelled'). Every later write by the runner is fenced on status='running' AND
@@ -540,16 +582,20 @@ export type CancelResult = { ok: true; was_running: boolean } | { ok: false; rea
 // already-awaited provider call is NOT interrupted and may still be billed.
 // Quota: a cancelled job keeps its monthly/trial charge (plans.ts and trial.ts only refund genuine failures),
 // because provider work may already have been billed. No schema change: pending jobs take the legal pending->running->failed path in one transaction.
-export function cancelJob(db: Database.Database, userId: string, id: string): CancelResult {
+export function cancelJob(db: Database.Database, userId: string, id: string, now = Math.floor(Date.now() / 1000)): CancelResult {
   return db.transaction((): CancelResult => {
     const j = db.prepare('SELECT status, csv_domain FROM scan_jobs WHERE id = ? AND user_id = ?').get(id, userId) as { status: string; csv_domain: string | null } | undefined
     if (!j) return { ok: false, reason: 'not_found' }
     if (j.status === 'done' || j.status === 'failed') return { ok: false, reason: 'already_finished' }
     if (j.csv_domain !== null) return { ok: false, reason: 'not_cancellable' }
     const wasRunning = j.status === 'running'
-    if (!wasRunning) db.prepare("UPDATE scan_jobs SET status='running', attempts = attempts + 1, claimed_at = CAST(strftime('%s','now') AS INTEGER) WHERE id = ? AND status='pending'").run(id)
-    const r = db.prepare("UPDATE scan_jobs SET status='failed', error='cancelled', claimed_at=NULL, finished_at=CAST(strftime('%s','now') AS INTEGER) WHERE id = ? AND user_id = ? AND status='running'").run(id, userId)
-    return r.changes === 1 ? { ok: true, was_running: wasRunning } : { ok: false, reason: 'already_finished' }
+    if (!wasRunning) db.prepare("UPDATE scan_jobs SET status='running', attempts = attempts + 1, claimed_at = ? WHERE id = ? AND status='pending'").run(now, id)
+    // Owner rule 2026-12-12: a search stopped after it saved leads is a finished search with a partial result, never a failed one.
+    const kept = (db.prepare('SELECT count(*) AS n FROM leads WHERE scan_job_id = ?').get(id) as { n: number }).n
+    const r = kept > 0
+      ? db.prepare("UPDATE scan_jobs SET status='done', error='stopped_early', claimed_at=NULL, finished_at=?, enrich_finished_at = CASE WHEN enrich_started_at IS NOT NULL AND enrich_finished_at IS NULL THEN ? ELSE enrich_finished_at END WHERE id = ? AND user_id = ? AND status='running'").run(now, now, id, userId)
+      : db.prepare("UPDATE scan_jobs SET status='failed', error='cancelled', claimed_at=NULL, finished_at=? WHERE id = ? AND user_id = ? AND status='running'").run(now, id, userId)
+    return r.changes === 1 ? { ok: true, was_running: wasRunning, ...(kept > 0 ? { kept_leads: kept } : {}) } : { ok: false, reason: 'already_finished' }
   }).immediate()
 }
 

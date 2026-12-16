@@ -9,12 +9,12 @@ export const metadata: Metadata = { ...publicMeta('/contact', 'Contact - dazl', 
 export default function Contact() {
   const email = OWNER_PLACEHOLDERS.privacyContact
   return (
-    <main id="main" className="max-w-2xl mx-auto px-6 py-16 text-[#555] text-sm leading-relaxed">
-      <h1 className="text-2xl font-semibold text-[#111] mb-4">Contact</h1>
-      <p className="mb-2">Questions about dazl, a problem to report, or help with your account: email <a className="text-[#111] underline underline-offset-2" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.</p>
-      <p className="mb-2">Requests about your data or your privacy: email <a className="text-[#111] underline underline-offset-2" href={`mailto:${email}`}>{email}</a>.</p>
+    <main id="main" className="max-w-2xl mx-auto px-6 py-16 text-dazl-muted text-sm leading-relaxed">
+      <h1 className="text-2xl font-semibold text-dazl-ink mb-4">Contact</h1>
+      <p className="mb-2">Questions about dazl, a problem to report, or help with your account: email <a className="text-dazl-ink underline underline-offset-2" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.</p>
+      <p className="mb-2">Requests about your data or your privacy: email <a className="text-dazl-ink underline underline-offset-2" href={`mailto:${email}`}>{email}</a>.</p>
       <p className="mb-2">dazl is a product of {OWNER_PLACEHOLDERS.legalName}.</p>
-      <p className="mt-6"><Link className="text-[#111] underline underline-offset-2" href="/">Back to dazl</Link> · <a className="text-[#111] underline underline-offset-2" href="/terms">Terms</a> · <a className="text-[#111] underline underline-offset-2" href="/privacy">Privacy</a></p>
+      <p className="mt-6"><Link className="text-dazl-ink underline underline-offset-2" href="/">Back to dazl</Link> · <a className="text-dazl-ink underline underline-offset-2" href="/terms">Terms</a> · <a className="text-dazl-ink underline underline-offset-2" href="/privacy">Privacy</a></p>
     </main>
   )
 }

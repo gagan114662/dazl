@@ -21,7 +21,7 @@ export const MICROS = 1_000_000
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 const roundedUp = (usd: number) => Math.ceil(usd * MICROS) / MICROS
 
-export type ClaudeSearchFailure = 'invalid_input' | 'count_failed' | 'reservation_missing' | 'request_uncertain' | 'rate_limited' | 'key_rejected' | 'usage_uncertain' | 'provider_limit_violation'
+export type ClaudeSearchFailure = 'invalid_input' | 'count_failed' | 'reservation_missing' | 'request_uncertain' | 'rate_limited' | 'provider_refused' | 'key_rejected' | 'usage_uncertain' | 'provider_limit_violation'
 export type ClaudeSearchUsageDiagnostic =
   | 'usage_envelope' | 'usage_model' | 'usage_geo' | 'usage_speed' | 'usage_tier'
   | 'usage_input_count' | 'usage_output_count' | 'usage_search_count' | 'usage_other_tool'
@@ -50,10 +50,13 @@ export type ClaudeUsageSnapshot = {
 type ClaudeSearchDiagnostic = 'transport' | 'timeout' | 'http_error' | 'response_unreadable' | ClaudeSearchUsageDiagnostic
 const claudeSearchFailure = Symbol('Claude search failure')
 // Keep our handling specific without adding a new externally reported error class.
+import type { ProviderOutcome } from './provider-outcome.ts'
 export class ClaudeSearchError {
   readonly code: ClaudeSearchFailure
   readonly diagnostic?: ClaudeSearchDiagnostic
   readonly usageSnapshot?: ClaudeUsageSnapshot
+  // What the provider's answer was, read once (lib/llm/provider-outcome.ts): set by the search call on a failed request.
+  outcome?: ProviderOutcome
   constructor(code: ClaudeSearchFailure, diagnostic?: ClaudeSearchDiagnostic, usageSnapshot?: ClaudeUsageSnapshot) {
     this.code = code
     return Object.assign(new Error(code), { code, diagnostic, ...(usageSnapshot ? { usageSnapshot } : {}), [claudeSearchFailure]: true })

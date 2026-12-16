@@ -2,18 +2,21 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-// #1814: /pricing has no page of its own; it sends the visitor to the homepage's pricing block. A redirect to a
-// fragment the homepage does not render lands on the top of the page instead, so both halves are held here: the
-// redirect's target, and the one element on the homepage that carries that id around the pricing copy.
+// #1814: a route that sends the visitor to the homepage's pricing block must land on it. A redirect to a fragment the
+// homepage does not render lands on the top of the page instead, so both halves are held here: the redirect's target,
+// and the one element on the homepage that carries that id around the pricing copy.
+// /pricing itself redirected here until 1b84be2f / 06caf3e3 ("add plain beta pricing and a menu link without live
+// payments"), which gave it its own page, linked from the app menu and Billing. /plans is the route that still sends the
+// visitor to the homepage block, so the redirect half is held on it; the last test holds /pricing to its own page.
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
 
 const redirectTarget = () => {
-  const m = /redirect\(\s*'([^']+)'\s*\)/.exec(read('../app/pricing/page.tsx'))
-  assert.ok(m, '/pricing redirects instead of rendering its own page')
+  const m = /redirect\(\s*'([^']+)'\s*\)/.exec(read('../app/plans/page.tsx'))
+  assert.ok(m, '/plans redirects instead of rendering its own page')
   return m![1]
 }
 
-test('#1814 /pricing sends the visitor to the homepage pricing block', () => {
+test('#1814 /plans sends the visitor to the homepage pricing block', () => {
   assert.equal(redirectTarget(), '/#pricing')
 })
 
@@ -36,4 +39,25 @@ test('#1814 that anchor sits on a <section> that holds the pricing copy', () => 
   assert.match(block, new RegExp(`<section id="${id}"`), `the anchor is the section's own id, not a child's`)
   assert.match(block, /Free during the beta/, 'the section holds the pricing heading')
   assert.match(block, /data-testid="free-beta-card"/, 'the section holds the pricing card')
+})
+
+test('06caf3e3: /pricing renders its own plain beta pricing page, with nothing to buy', () => {
+  const page = read('../app/pricing/page.tsx')
+  assert.doesNotMatch(page, /\bredirect\(/, '/pricing is a page, not a redirect')
+  assert.match(page, /<h1[^>]*>Plans and pricing<\/h1>/)
+  assert.match(page, /Free during beta\. No credit card required\./)
+  assert.match(page, /Payments are not available\. There is nothing to buy on this page\./)
+  assert.doesNotMatch(page, /checkout|stripe/i, 'no payment path on the page')
+})
+
+test('pricing connects the homepage, live allowance, beta terms', () => {
+  const home = read('../app/page.tsx')
+  const pricing = read('../app/pricing/page.tsx')
+  assert.ok(home.slice(home.indexOf('id="pricing"'), home.indexOf('<footer')).includes('href="/pricing"'))
+  assert.ok(pricing.includes('<PricingAllowance />'))
+  assert.ok(pricing.includes("readPublicTrialAllowance() || 'Free searches are currently unavailable.'"))
+  assert.ok(!read('./smoke/preview.mjs').includes("'/pricing': '/'"))
+  assert.ok(pricing.includes('{FREE_BETA_TERMS}'))
+  assert.ok(pricing.includes('href="/app"'))
+  assert.doesNotMatch(pricing, /PLAN_PRICE|Upgrade to Pro|US\$|\$49/)
 })

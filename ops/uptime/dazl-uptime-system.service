@@ -3,14 +3,15 @@
 # It only reads the public health endpoints, so it runs as a throwaway unprivileged user (DynamicUser) that owns
 # nothing but its state file. dazl-uptime.service in this directory is the same probe as a systemd USER unit.
 [Unit]
-Description=dazl uptime probe (prod health, prod scheduler and stalled workspaces, staging health)
+Description=dazl uptime probe (prod health, prod scheduler and stalled workspaces, staging health, deep health of the app and the lead engine)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 DynamicUser=yes
-# the alert destination (a secret when it is a Telegram bot URL): root-owned, mode 600, one line; systemd reads it as root
+# the alert destination (a secret when it is a Telegram bot URL): root-owned, mode 600; systemd reads it as root.
+# It may also hold UPTIME_ENGINE_DEEP_URL=<address|off> (dazl-qa#31: the lead engine's deep health check)
 EnvironmentFile=/etc/dazl-uptime/env
 # /var/lib/dazl-uptime: which checks are down and when each alert was last delivered
 StateDirectory=dazl-uptime

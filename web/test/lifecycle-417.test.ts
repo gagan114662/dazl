@@ -2,6 +2,8 @@
 // idempotently, with a terminal reason and attribution preserved - and future cold plays never pick them up.
 // An UNVERIFIED identity queues a durable pending event: it cancels nothing and excludes nothing until
 // ownership is proven (verification/reset link, Google sign-in). Ambiguous identity matches nothing.
+// Only dazl's own growth tenant's work stops: tenant 'A' plays it here (DAZL_GROWTH_TENANT_ID); other tenants
+// keep theirs (lifecycle-growth-scope.test.ts covers that and the unset case).
 // No sends: fixtures + stubbed transport.
 import { seedOffers } from './helpers/seed-offer.ts'
 import { test } from 'node:test'
@@ -22,6 +24,7 @@ import { startOAuth, completeOAuth } from '../lib/gmail/oauth.ts'
 import { saveSettings, createDraft, approve, sendMessage, type Deps } from '../lib/outreach/service.ts'
 
 const NOW = 1_800_000_000
+process.env.DAZL_GROWTH_TENANT_ID = 'A' // the growth workspace: the only tenant a conversion stops
 const genv = { GOOGLE_CLIENT_ID: 'cid.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'cs', PUBLIC_BASE_URL: 'https://app.test' }
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status })
 const idToken = (email: string) => 'x.' + Buffer.from(JSON.stringify({ email, email_verified: true })).toString('base64url') + '.y'
@@ -197,22 +200,22 @@ const USERS_DDL = 'CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT UNIQUE NO
 test('the send boundary fails closed on a PENDING conversion whose address is already verified', () => {
   const db = base()
   // No conversion at all: sends proceed.
-  assert.equal(conversionBlockedNow(db, 'free@corp.example'), false)
+  assert.equal(conversionBlockedNow(db, 'A', 'free@corp.example'), false)
   // Pending + unverified account: nothing proven, nothing blocked.
   db.exec(USERS_DDL)
   db.prepare("INSERT INTO users (id, email, email_verified_at) VALUES ('u1', 'pending@corp.example', NULL)").run()
   queuePendingLifecycle(db, 'signup', 'pending@corp.example', 'u1', NOW)
-  assert.equal(conversionBlockedNow(db, 'pending@corp.example'), false, 'unverified pending does not block')
+  assert.equal(conversionBlockedNow(db, 'A', 'pending@corp.example'), false, 'unverified pending does not block')
   // The account verifies but the activation drain is LOST: the boundary itself must still refuse the send.
   db.prepare("UPDATE users SET email_verified_at = 1 WHERE id = 'u1'").run()
-  assert.equal(conversionBlockedNow(db, 'pending@corp.example'), true, 'verified-but-undrained blocks the send')
+  assert.equal(conversionBlockedNow(db, 'A', 'pending@corp.example'), true, 'verified-but-undrained blocks the send')
   // Activated conversions block regardless.
   activateLifecycleFor(db, 'pending@corp.example', NOW)
-  assert.equal(conversionBlockedNow(db, 'pending@corp.example'), true)
+  assert.equal(conversionBlockedNow(db, 'A', 'pending@corp.example'), true)
   // A store without accounts cannot verify anything: pending does not block there.
   const bare = base()
   queuePendingLifecycle(bare, 'signup', 'bare@corp.example', 't', NOW)
-  assert.equal(conversionBlockedNow(bare, 'bare@corp.example'), false)
+  assert.equal(conversionBlockedNow(bare, 'A', 'bare@corp.example'), false)
 })
 
 test('a send pass completes a verified conversion itself when the boundary drain was lost', async () => {
@@ -281,14 +284,15 @@ test('sequence step: a conversion proven DURING the token refresh stops the step
   assert.deepEqual(db.prepare('SELECT status, claimed_at FROM sequence_steps WHERE sequence_id = ? AND step = 2').get(seqId), { status: 'approved', claimed_at: null }, 'step released inert, never sent')
 })
 
-test('the conversion is a transition: only a seller with an opted-in policy and stopped work enrolls; pending enrolls nothing', async () => {
+test('the conversion is a transition: only the growth seller, with an opted-in policy and stopped work, enrolls; pending enrolls nothing', async () => {
   const { optInOnboarding, withdrawOnboarding, onboardingSendAllowed } = await import('../lib/outreach/onboarding-policy.ts')
   const db = base()
   const held = (id: string, tenant: string, email: string) => {
     const lead = mkLead(db, tenant, email)
     db.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES (?, ?, ?, ?, 'hi', ?, 'draft', 'warmup_manual', ?)").run(id, tenant, lead, email, BODY, NOW + 100)
   }
-  optInOnboarding(db, 'A', 'owner-a', NOW) // A: opted in, has queued work
+  optInOnboarding(db, 'A', 'owner-a', NOW) // A (growth): opted in, has queued work
+  optInOnboarding(db, 'B', 'owner-b', NOW) // B: opted in with queued work, but not the growth tenant
   optInOnboarding(db, 'C', 'owner-c', NOW) // C: opted in, but never prospected this address
   optInOnboarding(db, 'D', 'owner-d', NOW); withdrawOnboarding(db, 'D', 'owner-d', NOW + 1) // D: withdrew
   held('ma', 'A', 'cust@corp.example'); held('mb', 'B', 'cust@corp.example'); held('md', 'D', 'cust@corp.example')
@@ -296,9 +300,10 @@ test('the conversion is a transition: only a seller with an opted-in policy and 
   // Pending (unverified) conversion: no stop, no transition.
   queuePendingLifecycle(db, 'signup', 'cust@corp.example', 'u', NOW)
   assert.deepEqual(enrolled(), [])
-  // Ownership proven: the stop and the transition land together.
-  assert.equal(activateLifecycleFor(db, 'cust@corp.example', NOW + 5), 3)
-  assert.deepEqual(enrolled(), [{ tenant_id: 'A', source: 'conversion:signup' }], 'A only: B has no policy, C never prospected, D withdrew')
+  // Ownership proven: the stop and the transition land together, for the growth tenant only.
+  assert.equal(activateLifecycleFor(db, 'cust@corp.example', NOW + 5), 1)
+  assert.deepEqual(enrolled(), [{ tenant_id: 'A', source: 'conversion:signup' }], 'A only: B and D are not the growth tenant, C never prospected')
+  assert.deepEqual((db.prepare("SELECT id, status FROM outreach_messages WHERE id IN ('mb','md') ORDER BY id").all()), [{ id: 'mb', status: 'draft' }, { id: 'md', status: 'draft' }], "other tenants' held first touches keep running")
   assert.equal(onboardingSendAllowed(db, 'A', 'cust@corp.example'), true)
   assert.equal(onboardingSendAllowed(db, 'B', 'cust@corp.example'), false)
   // A later payment conversion of the same customer, and replays, add nothing.

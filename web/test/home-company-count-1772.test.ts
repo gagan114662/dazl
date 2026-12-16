@@ -48,7 +48,8 @@ bothEngines('#1772: companies are counted the home-ready way - same domain or sa
   assert.equal(r.unnamed_leads, 1, 'the lead with no name and no domain is unnamed only, never a company')
 })
 
-test('#1772: the line under the by-signal table says leads from the same company count', () => {
+test('#1772: Home no longer prints the by-source table or its company line (2026-12-12); the count itself is still served', () => {
   const src = readFileSync(new URL('../app/app/home-results.tsx', import.meta.url), 'utf8')
-  assert.ok(src.includes('from ${r.companies}'), 'the by-signal line renders "leads from N companies" with the unified count')
+  for (const gone of ['by-signal', 'by_signal', 'from ${r.companies}', 'ready-held', 'held-line', 'Not ready'])
+    assert.equal(src.includes(gone), false, gone)
 })

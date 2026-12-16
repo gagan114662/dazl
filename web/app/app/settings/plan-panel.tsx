@@ -4,8 +4,10 @@ import { panelError } from './panel-error'
 import { trialSummary, unlimitedTrialDailyCap, type TrialBlock } from '@/lib/trial-copy'
 import { usageLine } from '@/lib/plan-usage-copy'
 import { BILLING_BETA_TEXT } from '@/lib/beta'
+import { offersPlanInterest, planInterestState } from '@/lib/plan-interest-copy'
+import PlanInterestBox from '../plan-interest-box'
 
-type Usage = { plan: string; scans_used: number; scan_limit: number | null; billing_status: string | null; trial: TrialBlock | null }
+type Usage = { finished_searches?: number; plan: string; scans_used: number; scan_limit: number | null; billing_status: string | null; trial: TrialBlock | null; plan_interest?: boolean; plan_interest_email?: string }
 
 // What the subscription's Stripe status means for the user (lib/billing/stripe.ts statusEffect decides the plan; this
 // only explains it). Statuses not listed need no note.
@@ -64,12 +66,17 @@ export default function PlanPanel({ billingAvailable = false }: { billingAvailab
           : 'No confirmed subscription yet. If you just finished checkout it can take a minute to show here; refresh this page. Your plan stays as shown until Stripe confirms it.'}</p>}
       {back === 'cancelled' && <p className="text-sm text-[#555] mb-2" data-testid="billing-return">{`Checkout was not completed. Your plan is still ${u.plan === 'pro' ? 'Pro' : 'Free'}.`}</p>}
       {note && <p className="text-sm mb-2" data-testid="billing-status">{note}</p>}
+
       {/* #1704: while a Free account is on its free searches its monthly quota (which leaves them out) is not shown beside
           them, so "0 of 50 used" never sits next to the free-search count. Pro keeps its unlimited line, without the trial aside. */}
       {(!u.trial || u.plan === 'pro') && <p className="text-[#555] text-sm mb-4" data-testid="plan-usage">{usageLine({ ...u, trial: null })}</p>}
       {/* The trial line follows the server's reason (lib/trial-copy.ts), the same words as Home and Plays: unavailable or throttled is never "used up". */}
-      {u.trial && (() => { const t = trialSummary(u.trial); return (
-        <p className="text-[#555] text-sm mb-4" data-testid="trial-status" data-state={t.state}>{t.text}</p>
+      {u.trial && (() => { const t = trialSummary(u.trial, billingAvailable); return (
+        <>
+          <p className="text-[#555] text-sm mb-4" data-testid="trial-status" data-state={t.state}>{t.text}</p>
+          {/* GetFoolish/dazl-qa#2 (owner decision 2026-12-08): no plan to buy yet, so the person can ask to be told when there is */}
+          <div className="mb-4 empty:hidden"><PlanInterestBox show={offersPlanInterest(t.text, billingAvailable)} state={planInterestState(u)} reason={u.trial.blocked} onChange={next => setU(x => x ? { ...x, plan_interest: next.registered, plan_interest_email: next.email } : x)} /></div>
+        </>
       ) })()}
       {trialDailyCap && <p className="text-[#555] text-sm mb-4" data-testid="trial-daily-cap">{trialDailyCap}</p>}
       {u.plan === 'pro'

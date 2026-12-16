@@ -90,11 +90,19 @@ bothEngines('thread holds: owned by a sequence, suppressed, or no valid follow-u
 bothEngines('tenant-scoped: another tenant\'s holds, consent and threads never change this tenant\'s schedule', async ({ db }) => {
   await ready(db, 'tc'); await ready(db, 'td')
   await db.run("UPDATE autopilot_settings SET paused = 1 WHERE tenant_id = 'td'")
-  await db.run("INSERT INTO suppressions (tenant_id, email, reason) VALUES ('td', 'sam1@buyer.example', 'unsubscribe')")
+  // a workspace's own do-not-contact entry stays with it (an unsubscribe does not: see the next test)
+  await db.run("INSERT INTO suppressions (tenant_id, email, reason) VALUES ('td', 'sam1@buyer.example', 'manual')")
   await db.run("UPDATE consent_ledger SET revoked_at = ? WHERE tenant_id = 'td'", [NOW - 1])
   const c = await view(db, 'tc'), d = await view(db, 'td')
   assert.deepEqual(c.threads.map(t => [t.thread_id, t.hold, t.next_due_at]), [['th-tc-1', null, due]])
   assert.deepEqual(d.threads.map(t => [t.thread_id, t.hold, t.next_due_at]), [['th-td-1', 'autopilot_paused', null]])
+})
+
+// Quest's decision (2026-12-14): an unsubscribe blocks every dazl customer from emailing that address.
+bothEngines('an unsubscribe recorded by another tenant holds this tenant\'s follow-up to that address too', async ({ db }) => {
+  await ready(db, 'tg'); await ready(db, 'th')
+  await db.run("INSERT INTO suppressions (tenant_id, email, reason) VALUES ('th', 'sam1@buyer.example', 'unsubscribe')")
+  assert.deepEqual((await view(db, 'tg')).threads.map(t => [t.thread_id, t.hold, t.next_due_at]), [['th-tg-1', 'suppressed', null]])
 })
 
 // Instinct's HOLD on e4f5b85: a follow-up claim left 'sending' past the runner's 600s boundary pauses the account in

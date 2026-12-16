@@ -116,6 +116,7 @@ export function migrateOutreach(db: Database.Database): void {
   addCol('outreach_messages', 'thread_id', 'TEXT')
   addCol('outreach_messages', 'test', 'INTEGER NOT NULL DEFAULT 0') // 1 = addressed to a tenant-allowlisted test inbox
   db.exec('CREATE INDEX IF NOT EXISTS outreach_messages_tenant_sent ON outreach_messages (tenant_id, sent_at)') // #1040 Home's 30-day results
+  db.exec('CREATE INDEX IF NOT EXISTS suppressions_email ON suppressions (email)') // an unsubscribe blocks every workspace (lib/outreach/opt-out-scope.ts)
   addCol('outreach_messages', 'hold_reason', 'TEXT') // why a first-touch draft is held; NULL = never held by the scheduler (legacy/manual)
   addCol('outreach_messages', 'hold_until', 'INTEGER') // earliest retry time (unix seconds); NULL = no scheduler retry
   addCol('outreach_messages', 'reply_checked_at', 'INTEGER') // #355: last time syncReplies read this thread without error (unix seconds); NULL = never
@@ -131,6 +132,25 @@ export function migrateOutreach(db: Database.Database): void {
     BEGIN SELECT RAISE(ABORT, 'words_rev not bumped'); END;`)
   addCol('outreach_messages', 'offer_hash', 'TEXT') // hash of the offer inputs the draft's words were created under
   addCol('outreach_settings', 'booking_url', 'TEXT')
+  addCol('outreach_messages', 'smtp_message_id', 'TEXT') // #2122: the Message-ID of a send that went out over the tenant's own SMTP mailbox; NULL for Gmail sends (gmail_id) and unsent rows
+  // Copy-out (Refs #2198): with no mailbox connected the person sends an approved email from their own email app and says so.
+  // sent_manually_at: when they recorded that first email as sent (status 'sent'; gmail_id and smtp_message_id stay NULL, so
+  // reply sync never reads it). followup_sent_manually_at: when they recorded its one follow-up as sent the same way.
+  addCol('outreach_messages', 'sent_manually_at', 'INTEGER')
+  addCol('outreach_messages', 'followup_sent_manually_at', 'INTEGER')
+  // Contact depth: whatsapp_to is the number (E.164) an approved email went to when the person sent it themselves on
+  // WhatsApp's click-to-chat instead of by email; NULL for every other send. phone_suppressions holds opt-outs by phone,
+  // under the same scope rule as suppressions (lib/outreach/opt-out-scope.ts): 'unsubscribe' blocks every workspace,
+  // 'manual' stays with the workspace that recorded it. Numbers are stored as digits only (E.164 without the +).
+  addCol('outreach_messages', 'whatsapp_to', 'TEXT')
+  db.exec(`CREATE TABLE IF NOT EXISTS phone_suppressions (
+    tenant_id  TEXT NOT NULL,
+    phone      TEXT NOT NULL CHECK (length(phone) BETWEEN 8 AND 15),
+    reason     TEXT NOT NULL CHECK (reason IN ('unsubscribe','manual')),
+    created_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)),
+    PRIMARY KEY (tenant_id, phone)
+  )`)
+  db.exec('CREATE INDEX IF NOT EXISTS phone_suppressions_phone ON phone_suppressions (phone)')
   // Idempotent upgrades for usage tables created before these columns existed.
   // Column presence is checked against the live schema; a genuinely failing
   // ALTER throws here at startup instead of being hidden by a broad catch.

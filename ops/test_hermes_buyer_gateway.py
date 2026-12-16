@@ -1,0 +1,323 @@
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+
+spec = importlib.util.spec_from_file_location('buyer_gateway', Path(__file__).with_name('hermes_buyer_gateway.py'))
+assert spec is not None and spec.loader is not None
+gateway = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gateway)
+
+class BoundedCompletion(unittest.TestCase):
+    def fixture(self, reply_error=False):
+        calls = []
+        def resolve(**kw):
+            calls.append(('resolve', kw))
+            return {'provider': 'anthropic', 'api_mode': 'anthropic_messages', 'api_key': 'fixture-only', 'base_url': 'https://api.anthropic.com'}
+        def create(**kw):
+            calls.append(('create', kw))
+            if reply_error:
+                raise TimeoutError('fixture timeout')
+            return SimpleNamespace(model='claude-sonnet-4-6', content=[SimpleNamespace(type='text', text='[]')], usage=SimpleNamespace(model_dump=lambda: {'input_tokens': 100, 'output_tokens': 20}))
+        def build(*args, **kw):
+            calls.append(('build', kw))
+            return SimpleNamespace(messages=SimpleNamespace(create=create), close=lambda: None)
+        def kwargs_for(**kw):
+            return {k: kw[k] for k in ('model', 'messages', 'max_tokens')}
+        return calls, {'resolve': resolve, 'build': build, 'kwargs_for': kwargs_for}
+
+    def test_the_standing_opening_of_a_prompt_is_marked_for_the_cache_and_the_text_sent_is_unchanged(self):
+        calls, deps = self.fixture()
+        prompt = 'Standing instructions. ' * 20 + 'BUYER: fixture'
+        cut = prompt.index('BUYER: ')
+        gateway.complete_once({'prompt': prompt, 'cache_prefix_chars': cut}, **deps)
+        content = [kw for name, kw in calls if name == 'create'][0]['messages'][0]['content']
+        self.assertEqual(''.join(b['text'] for b in content), prompt)
+        self.assertEqual(content[0]['cache_control'], {'type': 'ephemeral'})
+        self.assertNotIn('cache_control', content[1])
+        for bad in (0, -1, len(prompt), True, '5'):
+            with self.assertRaises(ValueError):
+                gateway.complete_once({'prompt': prompt, 'cache_prefix_chars': bad}, **deps)
+        calls.clear()
+        gateway.complete_once({'prompt': prompt}, **deps)
+        self.assertEqual([kw for name, kw in calls if name == 'create'][0]['messages'][0]['content'], prompt)
+
+    def test_exactly_one_bounded_native_call_returns_real_receipt(self):
+        calls, deps = self.fixture()
+        out = gateway.complete_once({'prompt': 'Fixture research only', 'max_tokens': 1024, 'model': 'claude-sonnet-4-6'}, **deps)
+        sent = [kw for name, kw in calls if name == 'create']
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]['max_tokens'], 1024)
+        self.assertNotIn('tools', sent[0])
+        self.assertEqual(out.get('model'), 'claude-sonnet-4-6')
+        self.assertEqual(out.get('usage'), {'input_tokens': 100, 'output_tokens': 20})
+
+    def test_invalid_budget_or_extra_tool_input_never_resolves_or_dispatches(self):
+        for extra in ({'max_tokens': 4097}, {'max_tokens': 0}, {'max_tokens': True}, {'tools': ['web_search']}, {'model': 'unpriced-model'}, {'prompt': 'x' * 32001}, {'response_kind': 'unknown'}, {'response_kind': []}):
+            calls, deps = self.fixture()
+            with self.assertRaises(ValueError):
+                gateway.complete_once({'prompt': 'fixture', 'max_tokens': 1024, 'model': 'claude-sonnet-4-6', **extra}, **deps)
+            self.assertEqual(calls, [])
+
+    def test_buyer_schema_is_enforced_by_native_provider_without_tools_or_retry(self):
+        calls, deps = self.fixture()
+        gateway.complete_once({'prompt': 'Fixture only', 'response_kind': 'buyer_candidates'}, **deps)
+        sent = [kw for name, kw in calls if name == 'create']
+        self.assertEqual(len(sent), 1)
+        fmt = sent[0].get('output_config', {}).get('format', {})
+        self.assertEqual(fmt.get('type'), 'json_schema')
+        self.assertFalse(fmt['schema']['additionalProperties'])
+        item = fmt['schema']['properties']['candidates']['items']
+        self.assertEqual(item['properties']['buyer_fit']['type'], 'boolean')
+        self.assertIn('is_competitor', item['required'])
+        self.assertIn('competitive_relation', item['required'])
+        self.assertEqual(item['properties']['competitive_relation']['enum'], ['end_buyer', 'same_category', 'close_substitute', 'unknown'])
+        self.assertNotIn('tools', sent[0])
+
+    def test_research_agent_has_an_enforced_action_and_record_schema(self):
+        import json
+        calls, deps = self.fixture()
+        gateway.complete_once({'prompt': 'Fixture agent turn', 'response_kind': 'buyer_research_turn'}, **deps)
+        sent = [kw for name, kw in calls if name == 'create'][0]
+        schema = sent['output_config']['format']['schema']
+        self.assertEqual(schema['properties']['action']['enum'], ['search', 'read', 'mx', 'finish'])
+        self.assertIn('evidence_quote', schema['properties']['record']['properties'])
+        self.assertLessEqual(len(json.dumps(schema).encode()), gateway.SCHEMA_MAX_BYTES)
+
+    def test_request_posts_and_the_buyer_kind_are_schema_enforced(self):
+        import json
+        SCHEMAS, SCHEMA_MAX_BYTES = gateway.SCHEMAS, gateway.SCHEMA_MAX_BYTES
+        plan = SCHEMAS['buyer_plan']
+        self.assertEqual(plan['properties']['buyer_kind']['enum'], ['organisations', 'individuals', 'both'])
+        self.assertIn('request_queries', plan['required'])
+        post = SCHEMAS['buyer_requests']['properties']['posts']['items']
+        self.assertEqual(post['properties']['role']['enum'], ['person_requesting', 'different_need', 'seller_advertising', 'business_hiring_staff', 'other'])
+        self.assertEqual(set(post['required']), {'poster', 'quote', 'post_url', 'date_printed', 'place', 'needed_on_printed', 'role', 'reply_contact'})
+        self.assertFalse(post['additionalProperties'])
+        self.assertIn('directory_or_list', SCHEMAS['buyer_candidates']['properties']['candidates']['items']['properties']['entity']['enum'])
+        venue = SCHEMAS['buyer_plan']['properties']['venues']['items']
+        self.assertEqual(set(venue['required']), {'name', 'domain', 'kind', 'search_query', 'listing_url'})
+        for schema in SCHEMAS.values():
+            self.assertLessEqual(len(json.dumps(schema).encode('utf-8')), SCHEMA_MAX_BYTES)
+
+    def test_the_plan_can_be_asked_as_two_questions_and_a_research_record_places_the_organisation(self):
+        SCHEMAS = gateway.SCHEMAS
+        self.assertEqual(set(SCHEMAS['buyer_company_plan']['required']), (set(SCHEMAS['buyer_plan']['required']) - {'venues'}) | {'rival_types', 'local_queries'})
+        self.assertEqual(SCHEMAS['buyer_venues']['required'], ['venues'])
+        self.assertEqual(SCHEMAS['buyer_venues']['properties']['venues'], SCHEMAS['buyer_plan']['properties']['venues'])
+        record = SCHEMAS['buyer_research_turn']['properties']['record']
+        self.assertIn('located_in', record['required'])
+        self.assertIn('area', record['required'])
+
+    def test_native_gateway_refuses_api_key_auth_before_client_creation(self):
+        import sys
+        from unittest.mock import patch
+        fake_runtime = SimpleNamespace(resolve_runtime_provider=lambda **kw: {'provider': 'anthropic', 'api_mode': 'anthropic_messages', 'api_key': 'fixture-api-key', 'base_url': 'https://api.anthropic.com'})
+        fake_adapter = SimpleNamespace(anthropic_route_is_oauth=lambda *a, **kw: False, build_anthropic_client=lambda *a, **kw: self.fail('API-key completion must not be dispatched'), build_anthropic_kwargs=lambda **kw: kw)
+        with patch.dict(sys.modules, {'hermes_cli.runtime_provider': fake_runtime, 'agent.anthropic_adapter': fake_adapter}):
+            with self.assertRaisesRegex(ValueError, 'subscription_auth_required'):
+                gateway.native_complete({'prompt': 'Fixture only'})
+
+    def test_uncertain_transport_is_never_retried(self):
+        calls, deps = self.fixture(reply_error=True)
+        with self.assertRaises(TimeoutError):
+            gateway.complete_once({'prompt': 'fixture', 'max_tokens': 1024, 'model': 'claude-sonnet-4-6'}, **deps)
+        self.assertEqual(len([x for x in calls if x[0] == 'create']), 1)
+
+class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
+    async def test_real_http_auth_precedes_dispatch_and_reports_bounded_contract(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        calls = []
+        def complete(payload):
+            calls.append(payload)
+            return {'response': '[]', 'model': gateway.MODEL, 'usage': {'input_tokens': 100, 'output_tokens': 20}}
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', complete)))
+        await client.start_server()
+        try:
+            unauthenticated = await client.post('/api/hermes/analyze', json={'prompt': 'fixture'})
+            self.assertEqual(unauthenticated.status, 401)
+            self.assertEqual(calls, [])
+            headers = {'Authorization': 'Bearer fixture-service-token'}
+            health = await client.get('/health', headers=headers)
+            self.assertEqual(health.status, 200)
+            contract = await health.json()
+            self.assertEqual(contract.get('completion_contract'), 'single-anthropic-v1')
+            self.assertEqual(contract.get('tool_calls'), False)
+            self.assertEqual(contract.get('retries'), 0)
+            self.assertIs(contract.get('subscription_auth'), False)
+            result = await client.post('/api/hermes/analyze', headers=headers, json={'prompt': 'fixture', 'model': gateway.MODEL, 'max_tokens': 1024})
+            self.assertEqual(result.status, 200)
+            self.assertEqual((await result.json()).get('model'), gateway.MODEL)
+            self.assertEqual(len(calls), 1)
+        finally:
+            await client.close()
+
+class ConcurrentResearch(unittest.IsolatedAsyncioTestCase):
+    async def test_eight_authenticated_research_agents_are_not_rejected_as_busy(self):
+        import asyncio, threading
+        from aiohttp.test_utils import TestClient, TestServer
+        entered = 0
+        lock, release, all_entered = threading.Lock(), threading.Event(), threading.Event()
+        def complete(payload):
+            nonlocal entered
+            with lock:
+                entered += 1
+                if entered >= 8:
+                    all_entered.set()
+            release.wait(2)
+            return {'response': '{}', 'model': gateway.MODEL, 'usage': {'input_tokens': 100, 'output_tokens': 20}}
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', complete)))
+        await client.start_server()
+        async def send():
+            return await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'}, json={'prompt': 'Fixture research only'})
+        tasks = [asyncio.create_task(send()) for _ in range(8)]
+        try:
+            self.assertTrue(await asyncio.to_thread(all_entered.wait, 0.3), 'eight research agents must reach the native provider concurrently')
+            ninth = asyncio.create_task(send())
+            tasks.append(ninth)
+            await asyncio.sleep(0.02)
+            self.assertFalse(ninth.done(), 'discovery beside eight agents must wait instead of receiving a poisoning 429')
+        finally:
+            release.set()
+            responses = await asyncio.gather(*tasks)
+            await client.close()
+        self.assertEqual([r.status for r in responses], [200] * 9)
+
+class CodexTestRoute(unittest.TestCase):
+    """The operator's own ChatGPT test route: one `codex exec` run per request, read-only, schema-bound, no secrets passed on."""
+    def setUp(self):
+        import os
+        real = gateway.user_uid
+        self.addCleanup(setattr, gateway, 'user_uid', real)
+        users = {'dazl-codex': 4242, 'root': 0, 'gateway-self': os.geteuid()}
+        gateway.user_uid = lambda name: real(name) if name.startswith('#') else users.get(name)
+    def run_codex(self, payload, stdout='{"ok": true}', code=0, stderr='', environ=None):
+        import json, os
+        seen = {}
+        def run(command, **kw):
+            seen['command'], seen['kw'] = command, kw
+            if '--output-schema' in command:
+                with open(os.path.join(kw['cwd'], command[command.index('--output-schema') + 1])) as f:
+                    seen['schema'] = json.load(f)
+                seen['mode'] = os.stat(kw['cwd']).st_mode & 0o777
+            return SimpleNamespace(returncode=code, stdout=stdout, stderr=stderr)
+        env = {'PATH': '/usr/bin', 'HOME': '/home/gw', 'DAZL_HERMES_GATEWAY_TOKEN': 'secret-token', 'ANTHROPIC_API_KEY': 'k', 'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex'}
+        env.update(environ or {})
+        return gateway.codex_complete(payload, run=run, environ=env), seen
+
+    def test_one_read_only_run_with_the_schema_and_no_secrets(self):
+        import subprocess
+        kind = sorted(gateway.SCHEMAS)[0]
+        result, seen = self.run_codex({'prompt': 'Fixture page text', 'max_tokens': 1024, 'response_kind': kind})
+        command = seen['command']
+        self.assertEqual(command[:9], ['sudo', '-n', '-H', '-u', 'dazl-codex', 'codex', 'exec', '--skip-git-repo-check', '--sandbox'])
+        self.assertEqual(command[9], 'read-only')
+        self.assertEqual(seen['kw']['timeout'], gateway.CODEX_TIMEOUT_S)
+        self.assertLess(gateway.CODEX_TIMEOUT_S, 120, 'the answer lands before the app stops waiting')
+        self.assertEqual(seen['schema'], gateway.SCHEMAS[kind])
+        self.assertEqual(command[-2], '--')
+        self.assertTrue(command[-1].endswith('Fixture page text'))
+        self.assertEqual(seen['kw']['env'], {'PATH': '/usr/bin'}, 'no token, no HOME, no login reaches Codex')
+        self.assertIs(seen['kw']['stdin'], subprocess.DEVNULL)
+        self.assertEqual(seen['mode'], 0o755)
+        self.assertEqual(result['model'], 'chatgpt-codex')
+        self.assertEqual(result['usage'], {'input_tokens': 0, 'output_tokens': 0})
+        self.assertEqual(result['response'], '{"ok": true}')
+
+    def test_the_model_comes_from_the_environment_and_the_timeout_never_passes_the_apps(self):
+        _, seen = self.run_codex({'prompt': 'x'}, stdout='plain', environ={'DAZL_CODEX_MODEL': 'gpt-5-codex', 'DAZL_CODEX_TIMEOUT_S': '600'})
+        self.assertIn('--model', seen['command'])
+        self.assertNotIn('--output-schema', seen['command'])
+        self.assertEqual(seen['kw']['timeout'], gateway.CODEX_TIMEOUT_S)
+
+    def test_codex_never_runs_as_the_gateways_own_user(self):
+        import os
+        me = os.geteuid()
+        for command in ('codex', '', 'sudo -u dazl-codex codex', 'sudo -n -u root codex', 'sudo -n -u gateway-self codex', f"sudo -n -H -u #{me} codex",
+                        'sudo -n -H -u #0 codex', 'sudo -n -u no-such-user codex', 'sudo -n -E -u dazl-codex codex', 'sudo -n -u dazl-codex', 'doas -n -u dazl-codex codex'):
+            with self.assertRaises(gateway.CodexFailed, msg=command):
+                self.run_codex({'prompt': 'x'}, environ={'DAZL_CODEX_COMMAND': command})
+        self.assertEqual(gateway.codex_runs_as(['sudo', '-n', '-H', '-u', 'dazl-codex', 'codex'], me), 'dazl-codex')
+        self.assertEqual(gateway.codex_runs_as(['sudo', '-n', '-H', '-u', '#4242', 'codex'], me), '#4242', 'a uid of another user is fine')
+
+    def test_a_run_that_takes_too_long_is_a_502(self):
+        import subprocess
+        def run(command, **kw):
+            raise subprocess.TimeoutExpired(command, kw['timeout'])
+        with self.assertRaises(gateway.CodexFailed) as late:
+            gateway.codex_complete({'prompt': 'x'}, run=run, environ={'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex'})
+        self.assertEqual(late.exception.status_code, 502)
+
+    def test_a_used_up_plan_reads_as_429_and_anything_else_as_502(self):
+        with self.assertRaises(gateway.CodexFailed) as limit:
+            self.run_codex({'prompt': 'x'}, code=1, stderr="You've hit your usage limit.")
+        self.assertEqual(limit.exception.status_code, 429)
+        with self.assertRaises(gateway.CodexFailed) as other:
+            self.run_codex({'prompt': 'x'}, code=1, stderr='not logged in')
+        self.assertEqual(other.exception.status_code, 502)
+        with self.assertRaises(gateway.CodexFailed) as bad:
+            self.run_codex({'prompt': 'x', 'response_kind': sorted(gateway.SCHEMAS)[0]}, stdout='not json')
+        self.assertEqual(bad.exception.status_code, 502)
+
+    def test_bad_requests_never_start_codex(self):
+        for payload in ({'prompt': ''}, {'prompt': 'x', 'tools': []}, {'prompt': 'x', 'max_tokens': 0}, {'prompt': 'x', 'response_kind': 'nope'}, {'prompt': 'x' * 40000}):
+            with self.assertRaises(ValueError):
+                gateway.codex_complete(payload, run=lambda *a, **k: self.fail('codex started'), environ={'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex'})
+
+    def test_off_unless_switched_on(self):
+        self.assertFalse(gateway.codex_available({'PATH': '/usr/bin:/bin'}))
+        self.assertFalse(gateway.codex_available({'DAZL_CODEX_TEST': '1', 'DAZL_CODEX_COMMAND': 'no-such-sudo -n -H -u dazl-codex codex', 'PATH': '/usr/bin:/bin'}))
+        self.assertFalse(gateway.codex_available({'DAZL_CODEX_TEST': '1', 'DAZL_CODEX_COMMAND': 'codex', 'PATH': '/usr/bin:/bin'}), 'never as the gateway user')
+        import os, shutil, tempfile
+        bin_dir = tempfile.mkdtemp()
+        os.symlink(shutil.which('true'), os.path.join(bin_dir, 'sudo'))
+        self.assertTrue(gateway.codex_available({'DAZL_CODEX_TEST': '1', 'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex', 'PATH': bin_dir}))
+        self.assertFalse(gateway.codex_available({'DAZL_CODEX_TEST': '1', 'DAZL_CODEX_COMMAND': f'sudo -n -H -u #{os.geteuid()} codex', 'PATH': bin_dir}), 'not by uid either')
+
+class CodexRouting(unittest.IsolatedAsyncioTestCase):
+    async def serve(self, ready):
+        from aiohttp.test_utils import TestClient, TestServer
+        calls = []
+        def complete(payload):
+            calls.append(('native', payload))
+            return {'response': '[]', 'model': gateway.MODEL, 'usage': {'input_tokens': 1, 'output_tokens': 1}}
+        def codex(payload):
+            calls.append(('codex', payload))
+            return {'response': '[]', 'model': 'chatgpt-codex', 'usage': {'input_tokens': 0, 'output_tokens': 0}}
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', complete, codex=codex, codex_ready=ready)))
+        await client.start_server()
+        return client, calls
+
+    async def test_only_a_marked_request_reaches_codex_and_only_when_it_is_on(self):
+        headers = {'Authorization': 'Bearer fixture-service-token'}
+        client, calls = await self.serve(True)
+        try:
+            self.assertIs((await (await client.get('/health', headers=headers)).json()).get('codex_test'), True)
+            self.assertEqual((await client.post('/api/hermes/analyze', headers=headers, json={'prompt': 'a'})).status, 200)
+            self.assertEqual((await client.post('/api/hermes/analyze', headers=headers, json={'prompt': 'b', 'transport': 'codex'})).status, 200)
+            self.assertEqual((await client.post('/api/hermes/analyze', headers=headers, json={'prompt': 'c', 'transport': 'other'})).status, 400)
+        finally:
+            await client.close()
+        self.assertEqual(calls, [('native', {'prompt': 'a'}), ('codex', {'prompt': 'b'})])
+        client, calls = await self.serve(False)
+        try:
+            self.assertIs((await (await client.get('/health', headers=headers)).json()).get('codex_test'), False)
+            self.assertEqual((await client.post('/api/hermes/analyze', headers=headers, json={'prompt': 'b', 'transport': 'codex'})).status, 400)
+        finally:
+            await client.close()
+        self.assertEqual(calls, [])
+
+    async def test_a_used_up_plan_comes_back_as_429(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        def codex(payload):
+            raise gateway.CodexFailed(429)
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', lambda p: {}, codex=codex, codex_ready=True)))
+        await client.start_server()
+        try:
+            r = await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'}, json={'prompt': 'x', 'transport': 'codex'})
+            self.assertEqual(r.status, 429)
+        finally:
+            await client.close()
+
+if __name__ == '__main__':
+    unittest.main()

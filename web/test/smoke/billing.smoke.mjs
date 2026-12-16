@@ -60,6 +60,24 @@ try {
   browser = await chromium.launch()
   const ctx = await newContext(browser, srv)
   const page = await ctx.newPage()
+  const originalSize = page.viewportSize()
+  for (const width of [375, 1280]) {
+    await page.setViewportSize({ width, height: 850 })
+    await page.goto(srv.base + '/pricing', { waitUntil: 'networkidle' })
+    await page.getByRole('heading', { name: 'Plans and pricing' }).waitFor()
+    const allowance = await page.getByTestId('pricing-allowance').innerText()
+    assert.ok(allowance.trim() && !allowance.includes('Checking search limits'))
+    assert.equal(await page.getByRole('link', { name: 'Get started' }).getAttribute('href'), '/app')
+    await page.locator('summary').filter({ hasText: 'Will I be charged when beta ends?' }).click()
+    const pricing = await page.locator('main').innerText()
+    assert.match(pricing, /at least 30 days' notice/)
+    assert.doesNotMatch(pricing, /Upgrade to Pro|US\$49|Stripe test mode/)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+    const file = `pricing-${width}.png`
+    await page.screenshot({ path: path.join(out, file), fullPage: true })
+    shots.push({ file, label: `Public beta pricing at ${width}px` })
+  }
+  await page.setViewportSize(originalSize || { width: 1280, height: 850 })
   const step = async (n, label, url = '/app/settings') => {
     await page.goto(srv.base + url, { waitUntil: 'networkidle' })
     const panel = page.getByTestId('plan-panel')

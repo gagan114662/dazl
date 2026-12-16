@@ -19,6 +19,9 @@ process.env.BILLING_AVAILABLE = '1' // the beta switch (lib/beta.ts): these chec
 process.env.STRIPE_PRICE_PRO = 'price_fixture_pro'
 process.env.STRIPE_WEBHOOK_SECRET = 'whsec_fixture_' + randomBytes(8).toString('hex')
 process.env.PUBLIC_BASE_URL = 'https://dazl.test'
+// dazl's own growth workspace: a paying account's conversion stops only the queued outreach dazl itself sends from here (lib/outreach/lifecycle.ts)
+const GROWTH = 'g'.repeat(24)
+process.env.DAZL_GROWTH_TENANT_ID = GROWTH
 
 const { getDb, setDb, pgDb } = await import('../../lib/db/client.ts')
 const { runPgMigrations } = await import('../../lib/db/migrate-pg.ts')
@@ -128,20 +131,22 @@ async function scenario(engine: string) {
   // Postgres store itself - the same boundary production runs (app/api/billing/webhook/route.ts -> getDb()).
   const C = { TENANT: 'c'.repeat(28) + id(), CUSTOMER: 'cus_C' + id(), SUBSCRIPTION: 'sub_C' + id() }
   await db.run("INSERT INTO users (id, email, password_hash, salt, email_verified_at) VALUES (?, 'c-owner@example.test', 'x', 'y', 100)", [C.TENANT])
-  await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES ('mc1', ?, 'lc1', 'c-owner@example.test', 'hi', 'bodybodybodybodybodybody', 'draft', 'warmup_manual', 1800000100)", [C.TENANT])
-  await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES ('mc2', ?, 'lc2', 'bystander@example.test', 'hi', 'bodybodybodybodybodybody', 'draft', 'warmup_manual', 1800000100)", [C.TENANT])
+  await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES ('mc1', ?, 'lc1', 'c-owner@example.test', 'hi', 'bodybodybodybodybodybody', 'draft', 'warmup_manual', 1800000100)", [GROWTH])
+  await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES ('mc2', ?, 'lc2', 'bystander@example.test', 'hi', 'bodybodybodybodybodybody', 'draft', 'warmup_manual', 1800000100)", [GROWTH])
+  await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES ('mc3', ?, 'lc3', 'c-owner@example.test', 'hi', 'bodybodybodybodybodybody', 'draft', 'warmup_manual', 1800000100)", [B.TENANT])
   const cEvent = fixture('checkout.session.completed', C, 'evt_c_co_' + id())
     .replace('"customer":', '"customer_details": { "email": "bystander@example.test" }, "customer":') // buyer-typed email names a bystander
   assert.deepEqual(await deliver(cEvent), { status: 200, result: 'applied' })
   assert.equal((await db.get<{ status: string }>("SELECT status FROM outreach_messages WHERE id = 'mc1'"))!.status, 'skipped', 'verified paying account: its queued work stops')
   assert.equal((await db.get<{ error: string }>("SELECT status, error FROM outreach_messages WHERE id = 'mc1'"))!.error, 'policy_stop')
   assert.equal((await db.get<{ status: string }>("SELECT status FROM outreach_messages WHERE id = 'mc2'"))!.status, 'draft', 'the buyer-typed Stripe email is never used: the bystander keeps their queued work')
+  assert.equal((await db.get<{ status: string }>("SELECT status FROM outreach_messages WHERE id = 'mc3'"))!.status, 'draft', 'another customer\'s own outreach to that address is not dazl\'s and keeps going')
   assert.equal(await db.get("SELECT 1 AS x FROM lifecycle_events WHERE kind = 'payment' AND email = 'c-owner@example.test' AND activated_at IS NOT NULL") !== undefined, true)
 
   // Unverified account email: nothing cancels; a durable pending conversion waits for verification.
   const D = { TENANT: 'd'.repeat(28) + id(), CUSTOMER: 'cus_D' + id(), SUBSCRIPTION: 'sub_D' + id() }
   await db.run("INSERT INTO users (id, email, password_hash, salt, email_verified_at) VALUES (?, 'd-owner@example.test', 'x', 'y', NULL)", [D.TENANT])
-  await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES ('md1', ?, 'ld1', 'd-owner@example.test', 'hi', 'bodybodybodybodybodybody', 'draft', 'warmup_manual', 1800000100)", [D.TENANT])
+  await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES ('md1', ?, 'ld1', 'd-owner@example.test', 'hi', 'bodybodybodybodybodybody', 'draft', 'warmup_manual', 1800000100)", [GROWTH])
   assert.deepEqual(await deliver(fixture('checkout.session.completed', D, 'evt_d_co_' + id())), { status: 200, result: 'applied' })
   assert.equal((await db.get<{ status: string }>("SELECT status FROM outreach_messages WHERE id = 'md1'"))!.status, 'draft', 'unverified account: nothing canceled')
   assert.equal(await db.get("SELECT 1 AS x FROM lifecycle_events WHERE kind = 'payment' AND email = 'd-owner@example.test' AND activated_at IS NULL") !== undefined, true, 'a durable pending conversion waits for verification')
@@ -168,7 +173,7 @@ async function scenario(engine: string) {
   }
   const E = { TENANT: 'e'.repeat(28) + id(), CUSTOMER: 'cus_E' + id(), SUBSCRIPTION: 'sub_E' + id() }
   await db.run("INSERT INTO users (id, email, password_hash, salt, email_verified_at) VALUES (?, 'e-owner@example.test', 'x', 'y', 100)", [E.TENANT])
-  await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES ('me1', ?, 'le1', 'e-owner@example.test', 'hi', 'bodybodybodybodybodybody', 'draft', 'warmup_manual', 1800000100)", [E.TENANT])
+  await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until) VALUES ('me1', ?, 'le1', 'e-owner@example.test', 'hi', 'bodybodybodybodybodybody', 'draft', 'warmup_manual', 1800000100)", [GROWTH])
   await injectLifecycleFailure()
   const eEvent = fixture('checkout.session.completed', E, 'evt_e_co_' + id())
   const failed = await deliver(eEvent)

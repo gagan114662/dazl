@@ -148,7 +148,7 @@ function gmail(threads: Record<string, unknown[]>, calls: string[]) {
 const stopped = (db: Database.Database, t: string, thread: string) => (db.prepare('SELECT stopped FROM followup_threads WHERE tenant_id = ? AND thread_id = ?').get(t, thread) as { stopped: string | null } | undefined)?.stopped ?? null
 const cls = (db: Database.Database, t: string, id: string) => (db.prepare('SELECT classification FROM inbound_messages WHERE tenant_id = ? AND gmail_id = ?').get(t, id) as { classification: string } | undefined)?.classification
 
-test('sync, two tenants: HTML unsubscribe suppresses and stops only A\'s thread; an unclear reply blocks B\'s thread for review and revokes consent without suppressing; positives grant only in their own tenant', async () => {
+test('sync, two tenants: HTML unsubscribe stops only A\'s thread and blocks the address for every customer; an unclear reply blocks B\'s thread for review and revokes consent without suppressing; positives grant only in their own tenant', async () => {
   const db = new Database(':memory:'); migrateScan(db); migrateOutreach(db); migrateConnectors(db); migrateAutopilot(db); migrateLedger(db); migrateReplies(db)
   await tenant(db, 'A', 'me@a-seller.example'); await tenant(db, 'B', 'me@b-seller.example')
   // the same person was contacted by both tenants
@@ -170,8 +170,10 @@ test('sync, two tenants: HTML unsubscribe suppresses and stops only A\'s thread;
   // A: the HTML-only unsubscribe (German) stops the thread and suppresses the address for A's future sends
   assert.equal(cls(db, 'A', 'a1-r'), 'opt_out'); assert.equal(stopped(db, 'A', a1.thread), 'opt_out')
   assert.equal(isSuppressed(db, 'A', 'sam@buyer.example'), true)
-  // ...but not for B, whose thread with the same person is governed only by B's own reply
-  assert.equal(isSuppressed(db, 'B', 'sam@buyer.example'), false)
+  // ...and for every other dazl customer too (an unsubscribe is global, Quest's decision 2026-12-14). The row stays A's:
+  // B's own thread state below is still decided only by B's own reply.
+  assert.equal(isSuppressed(db, 'B', 'sam@buyer.example'), true)
+  assert.deepEqual(db.prepare("SELECT tenant_id FROM suppressions WHERE email = 'sam@buyer.example'").all(), [{ tenant_id: 'A' }])
   // B: the malformed reply blocks the thread for review and revokes B's earlier consent, without suppressing anyone
   assert.equal(cls(db, 'B', 'b1-r'), 'uncertain'); assert.equal(stopped(db, 'B', b1.thread), 'review')
   assert.equal(hasConsent(db, 'B', 'sam@buyer.example', 'email', 'followup', NOW), false)

@@ -58,8 +58,8 @@ async function linkFrom(here: string) {
 }
 
 for (const [where, here] of [
-  ['onboarding (Home first-run steps)', '/app?setup=brain'],
-  ['a search on Leads', '/app/leads?q=Small%20marketing%20and%20creative%20agencies%20in%20Toronto%2C%20Ontario%20-%20hiring%20an%20SDR'],
+  ['Your business', '/app/business'],
+  ['a search open on Leads', '/app/leads?job_id=0123456789abcdef01234567'],
 ] as const) {
   test(`#1319 item 3: Google account taken, started from ${where}: back to that exact page, with no 'taken' in the address`, async () => {
     const r = await linkFrom(here)
@@ -77,11 +77,11 @@ for (const [where, here] of [
   })
 }
 
-test('#1319 item 3: a search whose query cannot travel as the return page (too long, or characters refused) still returns to that page, not Settings', async () => {
+test('#1319 item 3: a page whose query cannot travel as the return page (too long, or characters refused) still returns to that page, not Settings', async () => {
   const long = `/app/leads?q=${encodeURIComponent(`Independent agencies (design, brand & web) in Toronto that posted an SDR role - ${'x'.repeat(200)}`)}`
   const r = await linkFrom(long)
   const loc = new URL(r.headers.get('location')!)
-  assert.equal(loc.pathname, '/app/leads', 'the Leads page the search was on (its search is restored from the saved pending search)')
+  assert.equal(loc.pathname, '/app/leads', 'the Leads page the link was started on, without the query that could not travel')
   assert.doesNotMatch(r.headers.get('location')!, /settings|taken|google=/)
 })
 

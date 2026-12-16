@@ -7,7 +7,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type Database from 'better-sqlite3'
 import { leadPerson } from '../lib/people/lead-person.ts'
-import { findPeople, MAX_COMPANIES } from '../lib/people/people-search.ts'
+import { findPeople } from '../lib/people/people-search.ts'
 import { HELD_ICP as ICP, HELD_WHO as WHO, HELD_RESULTS as RESULTS, env, setup, stub, type Row } from './helpers/people-held-fixture.ts'
 import { runFixture, type Fixture } from './helpers/acceptance-harness.ts'
 import { planObject } from './helpers/request-plan-stub.ts'
@@ -48,8 +48,13 @@ test('#1037 held leads: a lead held for review gets a people search too; its res
 test('#1037 held leads: ready leads are searched first whatever their score, and held ones only take what is left of the SAME cap', async () => {
   const { db, job } = setup(JOB); const s = stub()
   await findPeople(db, 'A', job, { env, fetchImpl: s.f })
-  assert.equal(MAX_COMPANIES, 5)
-  assert.deepEqual(s.companies, ['Freightwise', 'Surveyhive', 'Corvane', 'Pagewake', 'Meshgate'], 'ready first (by score), then held by score; Helpwell is the sixth lead and gets no search: the cap is still 5')
+  // docs/SPEC.md rule 3 (#2198): the ordinary pass searches every company found, so Helpwell, the sixth lead, is searched too (it used to
+  // be dropped by a fixed cap of 5). The order is unchanged: ready first (by score), then held by score.
+  assert.deepEqual(s.companies, ['Freightwise', 'Surveyhive', 'Corvane', 'Pagewake', 'Meshgate', 'Helpwell'], 'ready first (by score), then held by score')
+  // An operator's ceiling of 5 keeps the same order and leaves the sixth unsearched - counted, not dropped silently.
+  { const { db, job } = setup(JOB); const s = stub(); const stats = newPeopleStats() as ReturnType<typeof newPeopleStats> & { not_searched?: number }
+    await findPeople(db, 'A', job, { env: { ...env, PEOPLE_SEARCH_MAX_COMPANIES: '5' }, fetchImpl: s.f, stats })
+    assert.deepEqual(s.companies, ['Freightwise', 'Surveyhive', 'Corvane', 'Pagewake', 'Meshgate']); assert.equal(stats.not_searched, 1) }
   // A cap of 2 is used up by the two ready leads: no held lead is searched.
   { const { db, job } = setup(JOB); const s = stub(); await findPeople(db, 'A', job, { env, fetchImpl: s.f, maxCompanies: 2, skipNamed: true }); assert.deepEqual(s.companies, ['Freightwise', 'Surveyhive']) }
   // The operator's own per-scan limit still binds the whole pass.
@@ -69,11 +74,12 @@ const RUN_SHAPE: Row[] = [
 test('#1037 a run shaped like the staging one: no search goes to a lead graded out of the list (fit 0-1, hidden); the rows the page shows get the searches', async () => {
   const { db, job } = setup(RUN_SHAPE); const s = stub(); const stats = newPeopleStats()
   await findPeople(db, 'A', job, { env, fetchImpl: s.f, stats })
-  assert.deepEqual(s.companies, ['Arden Systems', 'Helpwell', 'Suds Ledger POS', 'Voxline US Inc.', 'Tallyworks'], 'the five best visible rows; none of the 7 hidden leads')
+  // docs/SPEC.md rule 3 (#2198): every visible row is searched now (it was the five best); still none of the 7 hidden leads.
+  assert.deepEqual(s.companies, ['Arden Systems', 'Helpwell', 'Suds Ledger POS', 'Voxline US Inc.', 'Tallyworks', 'Corvane', 'Payrollo', 'Deskflow', 'Zaplink'], 'every visible row, best first; none of the 7 hidden leads')
   assert.equal(stats.eligible, 9, 'the 9 rows /api/leads returns for this job (hidden_count 7)'); assert.equal(stats.held, 9)
   // A graded-in ready lead still goes first.
   { const { db, job } = setup([...RUN_SHAPE, ['r17', 'Freightwise Cargo', null, 10, false, 4]]); const s = stub(); await findPeople(db, 'A', job, { env, fetchImpl: s.f })
-    assert.equal(s.companies[0], 'Freightwise Cargo'); assert.equal(s.companies.length, 5) }
+    assert.equal(s.companies[0], 'Freightwise Cargo'); assert.equal(s.companies.length, 10, 'the ready lead first, then the 9 visible held rows (#2198: no fixed cap of 5)') }
   // fit 2 is in the list (only 0-1 is hidden); fit 1 is not.
   { const { db, job } = setup([['a', 'Meshgate', null, 50, false, 2], ['b', 'Corvane', null, 60, false, 1]]); const s = stub(); await findPeople(db, 'A', job, { env, fetchImpl: s.f }); assert.deepEqual(s.companies, ['Meshgate']) }
 })
@@ -156,7 +162,10 @@ test('#1037 THROUGH THE RUNNER (review finding 3): a people search that no longe
   assert.equal(queries.length, 0, 'nothing was sent')
   const st = stage(r)
   assert.equal(st?.status, 'attempted_no_result', JSON.stringify(st))
-  assert.equal(st?.reason, "the people search stopped at this scan's spend cap (the next search did not fit, so it was not sent); 0 person(s) stored before it stopped")
+  // docs/SPEC.md rule 3 (#2198): the company the stop left unsearched is now counted (detail.not_searched) and named after the stop
+  // (the trace keeps the first 160 characters of a reason, so the count is read from the detail).
+  assert.ok(st?.reason?.startsWith("the people search stopped at this scan's spend cap (the next search did not fit, so it was not sent); 0 person(s) stored before it stopped; 1 more company"), st?.reason ?? '')
+  assert.equal(st?.detail?.not_searched, 1)
   assert.equal(st?.detail?.search_failed_spend_cap, 1); assert.equal(st?.detail?.stopped, 'spend_cap'); assert.equal(st?.detail?.results, 0)
   const refused = r.db.prepare("SELECT kind, status, reason FROM scan_spend_calls WHERE status = 'refused'").all()
   assert.deepEqual(refused, [{ kind: 'tinyfish.search', status: 'refused', reason: 'over_cap' }])

@@ -6,14 +6,16 @@ import { getDb } from '@/lib/db/client'
 import { sameOriginJson } from '@/lib/same-origin'
 import { rateLimit } from '@/lib/rate-limit'
 import { validateEmail } from '@/lib/validate'
-import { emailStatus, requestEmailChange } from '@/lib/email-ownership'
+import { accountName, emailStatus, requestEmailChange } from '@/lib/email-ownership'
 import { stale } from '@/lib/workspace-access'
 
 // The signed-in account's email, whether it is verified, and whether it signs in with Google.
 export async function GET() {
   const user = await requireUser()
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
-  return NextResponse.json(await emailStatus(await getDb(), user.actorId))
+  const db = await getDb(), status = await emailStatus(db, user.actorId)
+  // name: for the first-run greeting only (lib/welcome.ts firstName)
+  return NextResponse.json(status ? { ...status, name: await accountName(db, user.actorId) } : status)
 }
 
 // Change the account's email: { email }. Needs a recent sign-in. A confirmation link goes to the new address and a

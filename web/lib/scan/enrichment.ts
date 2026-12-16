@@ -8,6 +8,13 @@ import type Database from 'better-sqlite3'
 // so the page never waits forever. Well above the post-finish budget (90 s default) plus people search and buyer-fit.
 export const ENRICH_STALE_S = 10 * 60
 
+// Inline proof/contact work runs before persistence; attach its actual times only
+// after this attempt successfully finishes. This does not confirm any lead.
+export function recordInlineVerification(db:Database.Database,job:string,tenant:string,attempt:number,start:number,end:number):number{
+ if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<=0||end<start)return 0
+ return db.prepare("UPDATE scan_jobs SET enrich_started_at=?,enrich_finished_at=? WHERE id=? AND user_id=? AND status='done' AND attempts=? AND enrich_started_at IS NULL").run(start,end,job,tenant,attempt).changes
+}
+
 export interface EnrichFields { status: string; enrich_started_at?: number | null; enrich_finished_at?: number | null }
 export type EnrichState = 'none' | 'running' | 'finished' | 'interrupted'
 

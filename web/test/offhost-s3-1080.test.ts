@@ -34,7 +34,7 @@ const KEY_ID = 'AKIAIOSFODNN7EXAMPLE', SECRET = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYE
 const DEST = `s3:${BUCKET}/prod`
 const s3dir = path.join(T, 's3'), s3log = s3dir + '.log'
 let server: ChildProcess | null = null, endpoint = ''
-const s3env = () => ({ AWS_ACCESS_KEY_ID: KEY_ID, AWS_SECRET_ACCESS_KEY: SECRET, AWS_REGION: 'ca-central-1', S3_ENDPOINT: endpoint, S3_TIMEOUT_S: '20' })
+const s3env = () => ({ AWS_ACCESS_KEY_ID: KEY_ID, AWS_SECRET_ACCESS_KEY: SECRET, AWS_REGION: 'us-east-2', S3_ENDPOINT: endpoint, S3_TIMEOUT_S: '20' })
 test.before(async () => {
   mkdirSync(s3dir)
   server = spawn(process.execPath, [...NODE, path.join(web, 'test/helpers/fake-s3.mts'), s3dir], { env: { PATH: process.env.PATH!, FAKE_S3_ACCESS_KEY: KEY_ID, FAKE_S3_SECRET: SECRET } as unknown as NodeJS.ProcessEnv, stdio: ['ignore', 'pipe', 'inherit'] })
@@ -293,7 +293,7 @@ test('aws-setup.sh: the dry run makes no call; a first run makes the bucket, the
   // dry run: every call printed, none made, nothing written, and the policy is exactly put + list on this bucket
   let r = setup(['--dry-run']); assert.equal(r.code, 0, r.out)
   assert.deepEqual(calls(), [], 'the AWS CLI was not called'); assert.ok(!existsSync(keys) && !existsSync(state))
-  for (const c of ['sts get-caller-identity', 's3api create-bucket --bucket dazl-prod-backups-ACCOUNT_ID --region ca-central-1 --create-bucket-configuration LocationConstraint=ca-central-1', 's3api put-public-access-block', 's3api put-bucket-encryption', 's3api put-bucket-versioning --bucket dazl-prod-backups-ACCOUNT_ID --versioning-configuration Status=Enabled', 's3api put-bucket-lifecycle-configuration', 'iam create-user --user-name dazl-backup-writer', 'iam put-user-policy', 'iam create-access-key']) assert.ok(r.stdout.includes('  aws ' + c), c)
+  for (const c of ['sts get-caller-identity', 's3api create-bucket --bucket dazl-prod-backups-ACCOUNT_ID --region us-east-2 --create-bucket-configuration LocationConstraint=us-east-2', 's3api put-public-access-block', 's3api put-bucket-encryption', 's3api put-bucket-versioning --bucket dazl-prod-backups-ACCOUNT_ID --versioning-configuration Status=Enabled', 's3api put-bucket-lifecycle-configuration', 'iam create-user --user-name dazl-backup-writer', 'iam put-user-policy', 'iam create-access-key']) assert.ok(r.stdout.includes('  aws ' + c), c)
   const printed = (name: string) => JSON.parse(r.stdout.split(`--- ${name}.json\n`)[1].split('\n--- ')[0])
   const policy = printed('policy')
   assert.deepEqual(policy.Statement.map((s: { Effect: string; Action: string; Resource: string }) => [s.Effect, s.Action, s.Resource]), [['Allow', 's3:PutObject', 'arn:aws:s3:::dazl-prod-backups-ACCOUNT_ID/prod/*'], ['Allow', 's3:ListBucket', 'arn:aws:s3:::dazl-prod-backups-ACCOUNT_ID']])
@@ -310,19 +310,19 @@ test('aws-setup.sh: the dry run makes no call; a first run makes the bucket, the
   // the first real run
   r = setup(['--yes']); assert.equal(r.code, 0, r.out)
   assert.match(r.out, /AWS account 123456789012, signed in as arn:aws:iam::123456789012:user\/owner/)
-  assert.match(r.out, /2\. bucket dazl-prod-backups-123456789012: created in ca-central-1; public access blocked, encryption on, versioning on, 30-day lifecycle; all read back/)
+  assert.match(r.out, /2\. bucket dazl-prod-backups-123456789012: created in us-east-2; public access blocked, encryption on, versioning on, 30-day lifecycle; all read back/)
   assert.match(r.out, /3\. IAM user dazl-backup-writer: created; its one policy/); assert.match(r.out, /4\. access key AKIAFAKE000000000001: made; its secret is in .*\.s3\.env \(mode 600\) and was not shown/)
   assert.ok(!r.out.includes(NEW_SECRET), 'the secret access key is never printed'); assert.ok(!/AGE-SECRET-KEY/.test(r.out), 'nor the age private key')
   assert.ok(calls().every(c => !c.includes(NEW_SECRET)), 'nor passed as an argument')
   const s = st()
-  assert.deepEqual([s.bucket.region, s.bucket.ver, s.bucket.pab.BlockPublicPolicy, s.bucket.enc.Rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm, s.bucket.life.Rules[0].Expiration.Days], ['ca-central-1', 'Enabled', true, 'AES256', 30])
+  assert.deepEqual([s.bucket.region, s.bucket.ver, s.bucket.pab.BlockPublicPolicy, s.bucket.enc.Rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm, s.bucket.life.Rules[0].Expiration.Days], ['us-east-2', 'Enabled', true, 'AES256', 30])
   assert.deepEqual(Object.keys(s.user.policies), ['dazl-backup-put-only'])
   assert.deepEqual(s.user.policies['dazl-backup-put-only'].Statement.map((x: { Action: string; Resource: string }) => [x.Action, x.Resource]), [['s3:PutObject', `arn:aws:s3:::${BUCKET}/prod/*`], ['s3:ListBucket', `arn:aws:s3:::${BUCKET}`]])
   const credFile = path.join(keys, `${BUCKET}.s3.env`), idFile = path.join(keys, 'dazl-offhost-identity.txt')
   assert.deepEqual([mode(keys), mode(credFile), mode(idFile)], ['700', '600', '600'])
   const cred = Object.fromEntries(readFileSync(credFile, 'utf8').split('\n').filter(l => /^[A-Z_]+=/.test(l)).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]))
   const pub = spawnSync('age-keygen', ['-y', idFile], { encoding: 'utf8' }).stdout.trim()
-  assert.deepEqual(cred, { AWS_ACCESS_KEY_ID: 'AKIAFAKE000000000001', AWS_SECRET_ACCESS_KEY: NEW_SECRET, AWS_REGION: 'ca-central-1', DAZL_BACKUP_BUCKET: BUCKET, DAZL_BACKUP_PREFIX: 'prod', DAZL_BACKUP_AGE_RECIPIENT: pub })
+  assert.deepEqual(cred, { AWS_ACCESS_KEY_ID: 'AKIAFAKE000000000001', AWS_SECRET_ACCESS_KEY: NEW_SECRET, AWS_REGION: 'us-east-2', DAZL_BACKUP_BUCKET: BUCKET, DAZL_BACKUP_PREFIX: 'prod', DAZL_BACKUP_AGE_RECIPIENT: pub })
   assert.match(r.out, new RegExp(`OFFHOST_DEST=s3:${BUCKET}/prod`)); assert.match(r.out, /install-prod-offhost\.sh" --credentials/)
 
   // run again: nothing is created, no key is made, the files are the same
@@ -345,7 +345,7 @@ test('aws-setup.sh: the dry run makes no call; a first run makes the bucket, the
   tamper(x => { x.bucket.objects = 0 })
   r = setup(['--yes', '--configure-empty-bucket']); assert.equal(r.code, 0, r.out); assert.match(r.out, /existed and was EMPTY: the four settings were applied/); assert.deepEqual([st().bucket.ver, st().bucket.life.Rules[0].Expiration.Days], ['Enabled', 30])
   // other defaults that must be refused: no encryption, a KMS key, another region
-  for (const [f, re] of [[(x: ReturnType<typeof st>) => { x.bucket.enc = null }, /default encryption is not set/], [(x: ReturnType<typeof st>) => { x.bucket.enc = { Rules: [{ ApplyServerSideEncryptionByDefault: { SSEAlgorithm: 'aws:kms' } }] } }, /default encryption is \['aws:kms'\]/], [(x: ReturnType<typeof st>) => { x.bucket.region = 'us-east-2' }, /region is us-east-2, wanted ca-central-1/]] as [(x: ReturnType<typeof st>) => void, RegExp][]) {
+  for (const [f, re] of [[(x: ReturnType<typeof st>) => { x.bucket.enc = null }, /default encryption is not set/], [(x: ReturnType<typeof st>) => { x.bucket.enc = { Rules: [{ ApplyServerSideEncryptionByDefault: { SSEAlgorithm: 'aws:kms' } }] } }, /default encryption is \['aws:kms'\]/], [(x: ReturnType<typeof st>) => { x.bucket.region = 'eu-west-1' }, /region is eu-west-1, wanted us-east-2/]] as [(x: ReturnType<typeof st>) => void, RegExp][]) {
     const keep = readFileSync(state, 'utf8'); tamper(f)
     r = setup(['--yes']); assert.equal(r.code, 1, r.out); assert.match(r.out, re); writeFileSync(state, keep)
   }
@@ -374,7 +374,7 @@ test('aws-setup.sh: the dry run makes no call; a first run makes the bucket, the
 
 test('install-prod-offhost.sh: the dry run changes nothing and shows no secret; a credentials file that is incomplete or readable by others is refused', () => {
   const cred = path.join(T, 'box.s3.env'), root = path.join(T, 'dry-root')
-  const body = `# SECRET\nAWS_ACCESS_KEY_ID=${KEY_ID}\nAWS_SECRET_ACCESS_KEY=${SECRET}\nAWS_REGION=ca-central-1\nDAZL_BACKUP_BUCKET=${BUCKET}\nDAZL_BACKUP_PREFIX=prod\nDAZL_BACKUP_AGE_RECIPIENT=age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqs3290gq\n`
+  const body = `# SECRET\nAWS_ACCESS_KEY_ID=${KEY_ID}\nAWS_SECRET_ACCESS_KEY=${SECRET}\nAWS_REGION=us-east-2\nDAZL_BACKUP_BUCKET=${BUCKET}\nDAZL_BACKUP_PREFIX=prod\nDAZL_BACKUP_AGE_RECIPIENT=age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqs3290gq\n`
   writeFileSync(cred, body, { mode: 0o600 })
   const appEnv = path.join(T, 'dry-app.env'); writeFileSync(appEnv, 'OPS_ALERT_WEBHOOK_URL=https://alerts.example/hook?token=TOPSECRETTOKEN\n')
   let r = sh('install-prod-offhost.sh', ['--credentials', cred, '--root', root, '--app-env', appEnv, '--dry-run']); assert.equal(r.code, 0, r.out)
@@ -403,7 +403,7 @@ test('install-prod-offhost.sh on a stand-in box: key file, timers, one backup no
   const appEnv = path.join(T, 'box-app.env'); writeFileSync(appEnv, `DAZL_TOMBSTONE_LEDGER=${ledger}\nOPS_ALERT_WEBHOOK_URL=https://alerts.example/hook?token=TOPSECRETTOKEN\n`)
   mkdirSync(path.dirname(ledger), { recursive: true }); writeFileSync(ledger, '')   // on the box install-prod.sh creates it; under --root it is created inside the root
   const cred = path.join(T, 'box-real.s3.env')
-  writeFileSync(cred, `AWS_ACCESS_KEY_ID=${KEY_ID}\nAWS_SECRET_ACCESS_KEY=${SECRET}\nAWS_REGION=ca-central-1\nDAZL_BACKUP_BUCKET=${BUCKET}\nDAZL_BACKUP_PREFIX=prod\nDAZL_BACKUP_AGE_RECIPIENT=${pub}\n`, { mode: 0o600 })
+  writeFileSync(cred, `AWS_ACCESS_KEY_ID=${KEY_ID}\nAWS_SECRET_ACCESS_KEY=${SECRET}\nAWS_REGION=us-east-2\nDAZL_BACKUP_BUCKET=${BUCKET}\nDAZL_BACKUP_PREFIX=prod\nDAZL_BACKUP_AGE_RECIPIENT=${pub}\n`, { mode: 0o600 })
   const env = { LIVE_CADDYFILE: caddy, LIVE_PORTCONF_DIR: ports, S3_ENDPOINT: endpoint }
   // under --root the jobs are run directly and S3_ENDPOINT (the stand-in bucket) is passed through to them
   // under --root the installer writes below the root; the jobs read the real paths, so the test puts the same public key there
@@ -416,7 +416,7 @@ test('install-prod-offhost.sh on a stand-in box: key file, timers, one backup no
   assert.ok(!r.out.includes(SECRET) && !r.out.includes('TOPSECRETTOKEN'), 'no secret in the output')
   const s3envFile = path.join(root, 'etc/dazl-backup/s3.env')
   assert.deepEqual([mode(s3envFile), mode(path.join(root, 'etc/dazl-backup/env'))], ['640', '640'])
-  assert.match(readFileSync(s3envFile, 'utf8'), new RegExp(`^AWS_ACCESS_KEY_ID=${KEY_ID}\\nAWS_SECRET_ACCESS_KEY=.+\\nAWS_REGION=ca-central-1$`, 'm'))
+  assert.match(readFileSync(s3envFile, 'utf8'), new RegExp(`^AWS_ACCESS_KEY_ID=${KEY_ID}\\nAWS_SECRET_ACCESS_KEY=.+\\nAWS_REGION=us-east-2$`, 'm'))
   assert.equal(readFileSync(path.join(root, recipients), 'utf8').trim(), pub)
   const envFile = readFileSync(path.join(root, 'etc/dazl-backup/env'), 'utf8')
   assert.match(envFile, new RegExp(`^OFFHOST_DEST=s3:${BUCKET}/prod$`, 'm')); assert.match(envFile, /^OFFHOST_REQUIRED=1$/m); assert.match(envFile, /^OPS_ALERT_WEBHOOK_URL=https:\/\/alerts\.example\/hook\?token=TOPSECRETTOKEN$/m)

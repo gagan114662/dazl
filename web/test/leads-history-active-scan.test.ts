@@ -108,7 +108,8 @@ test('background polling reads without reaping and recovers a completed job from
   const requests: string[] = []
   let callback!: () => Promise<void>
   let listed: string | null = ACTIVE
-  clientEffect('controller.abort()').runInNewContext({
+  // the effect that watches the other running search, named by its read-only status read (the leads refresh effect also aborts a controller)
+  clientEffect('&readonly=1').runInNewContext({
     AbortController, AbortSignal,
     otherActiveJobId: ACTIVE,
     fetch: async (url: string) => {

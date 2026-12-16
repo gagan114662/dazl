@@ -1,8 +1,13 @@
 import { LLM_TIMEOUT_MS } from './provider.ts'
+import { noteModelOutcome } from '../ops/model-credential.ts'
+import { readProviderOutcome, UNCERTAIN_OUTCOME, type ProviderOutcome } from './provider-outcome.ts'
 import { reserveNativeScanSearches } from '../discover/search-budget.ts'
+import { ranNothing } from './provider-refusal.ts'
 import { CLAUDE_SEARCH_MODEL, claudeSearchMaxUses, CLAUDE_SEARCH_MAX_OUTPUT, USD_PER_SEARCH, MICROS, ClaudeSearchError, claudeSearchEstimate, type ClaudeSearchEstimate, type ClaudeSearchUsageDiagnostic, type ClaudeUsageSnapshot } from './claude-web-search-estimate.ts'
 export { CLAUDE_SEARCH_MODEL, CLAUDE_SEARCH_MAX_USES, CLAUDE_SEARCH_MAX_OUTPUT, CLAUDE_SEARCH_ASSUMED_INPUT_PER_SEARCH, CLAUDE_COMPANY_FIRST_ASSUMED_INPUT_PER_SEARCH, CLAUDE_COMPANY_FIRST_MAX_CALLS, CLAUDE_COMPANY_FIRST_MAX_USES, COMPANY_FIRST_MAX_PUBLISHER_READS, claudeSearchMaxUses, ClaudeSearchError, claudeSearchEstimate, type ClaudeSearchEstimate, type ClaudeSearchFailure } from './claude-web-search-estimate.ts'
 
+// a failure of the request itself, carrying what the provider answered (read once)
+const failed = (code: ConstructorParameters<typeof ClaudeSearchError>[0], diagnostic: ConstructorParameters<typeof ClaudeSearchError>[1], outcome: ProviderOutcome) => Object.assign(new ClaudeSearchError(code, diagnostic), { outcome })
 const CLAUDE_SEARCH_TIMEOUT_MS = Math.min(150_000, LLM_TIMEOUT_MS)
 // #1157: the call streams, and a STALL - no bytes from the provider for this long - ends it in seconds. A healthy multi-search call
 // keeps sending events (pings, blocks) and runs on up to CLAUDE_SEARCH_TIMEOUT_MS, which still bounds the whole call (the stale-scan
@@ -14,6 +19,7 @@ const MAX_STREAM_BYTES = 4 * 1024 * 1024
 const MESSAGE = 'https://api.anthropic.com/v1/messages'
 const MAX_PROMPT_BYTES = 24_000
 import { count, obj, arr, projectedObject, projectedCount, projectedEnum } from './claude-response-shape.ts'
+import { isProvenRateLimitRefusal, sendWithProviderRetry, type ProviderRetryOptions } from './provider-retry.ts'
 export interface ClaudeSearchUsage {
   inputTokens: number; outputTokens: number; cacheReadTokens: number
   cacheWrite5mTokens: number; cacheWrite1hTokens: number; searches: number; usd: number
@@ -107,7 +113,8 @@ export function parseClaudeSearchUsage(response: unknown): ClaudeSearchUsage | n
 export interface ClaudeSearchHold {
   settle(actualUsd: number, usage: ClaudeSearchUsage): Promise<void> | void
   uncertain(): Promise<void> | void
-  rejected(status: number): Promise<void> | void
+  // ranNothing: the answer proved the request did not run (lib/llm/provider-refusal.ts); the reservation is given back
+  rejected(status: number, ranNothing?: boolean): Promise<void> | void
 }
 // The pinned direct-search tool's six documented error codes. Unknown provider bytes never escape.
 function resultErrorCode(value: unknown) {
@@ -238,11 +245,13 @@ export interface ClaudeSearchResult {
 }
 
 // A caller supplies one reservation spanning every applicable scan/account cap. A reservation failure means zero paid sends.
-// Once sent, any unknown billing keeps the hold and returns no candidate URLs. Neither transport nor response starts a second request.
+// Once sent, any unknown billing keeps the hold and returns no candidate URLs. A transport failure or an unknown answer never starts a
+// second request. GetFoolish/dazl-qa#36: only the provider's own 429 rate-limit refusal (not processed, not billed) is waited out and the
+// same request sent again, up to 3 times, under the same single reservation and inside the same overall time limit.
 export async function runClaudeWebSearch(
   apiKey: string, prompt: string,
   reserve: (estimate: ClaudeSearchEstimate) => Promise<ClaudeSearchHold | null> | ClaudeSearchHold | null,
-  fetchImpl: typeof fetch = fetch, policy?: 'company_first',
+  fetchImpl: typeof fetch = fetch, policy?: 'company_first', retry: ProviderRetryOptions = {},
 ): Promise<ClaudeSearchResult> {
   if (!apiKey.trim() || !prompt.trim() || Buffer.byteLength(prompt) > MAX_PROMPT_BYTES) throw new ClaudeSearchError('invalid_input')
   const headers = { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
@@ -255,8 +264,12 @@ export async function runClaudeWebSearch(
     let input: unknown
     try {
       const r = await fetchImpl(MESSAGE + '/count_tokens', { method: 'POST', headers, body: JSON.stringify(countPayload), signal: AbortSignal.timeout(20_000), redirect: 'error' })
-      if (r.status === 401 || r.status === 403) throw new ClaudeSearchError('key_rejected')
-      if (!r.ok) throw new ClaudeSearchError('count_failed')
+      if (!r.ok) {
+        // read once (lib/llm/provider-outcome.ts). A refused key is recorded for deep health; a count that works proves nothing about credit.
+        const outcome = await readProviderOutcome(r)
+        noteModelOutcome(outcome, { refusalsOnly: true })
+        throw failed(r.status === 401 || r.status === 403 ? 'key_rejected' : 'count_failed', undefined, outcome)
+      }
       input = obj(await r.json()).input_tokens
     } catch (e) { if (e instanceof ClaudeSearchError) throw e; throw new ClaudeSearchError('count_failed') }
     if (!count(input)) throw new ClaudeSearchError('count_failed')
@@ -275,50 +288,59 @@ export async function runClaudeWebSearch(
   const signal = AbortSignal.any([stall.signal, AbortSignal.timeout(CLAUDE_SEARCH_TIMEOUT_MS)])
   alive()
   try {
-    r = await fetchImpl(MESSAGE, {
-      // The estimate/parser only support standard rates; the API default can select legacy Priority.
-      method: 'POST', headers, body: JSON.stringify({ ...countPayload, tools, max_tokens: CLAUDE_SEARCH_MAX_OUTPUT, service_tier: 'standard_only', stream: true }),
-      signal, redirect: 'error',
-    })
+    // The estimate/parser only support standard rates; the API default can select legacy Priority.
+    const body = JSON.stringify({ ...countPayload, tools, max_tokens: CLAUDE_SEARCH_MAX_OUTPUT, service_tier: 'standard_only', stream: true })
+    // The stall window counts silence from the provider, not the wait before sending again: it is paused for that wait and restarted
+    // for the next send. The overall limit (`signal`) keeps running through every wait.
+    r = await sendWithProviderRetry(() => fetchImpl(MESSAGE, { method: 'POST', headers, body, signal, redirect: 'error' }), signal,
+      { ...retry, onWait: phase => { if (phase === 'start') clearTimeout(stallTimer); else alive(); retry.onWait?.(phase) } })
   } catch {
     clearTimeout(stallTimer)
     await hold.uncertain()
-    throw new ClaudeSearchError('request_uncertain', signal.aborted ? 'timeout' : 'transport')
+    throw failed('request_uncertain', signal.aborted ? 'timeout' : 'transport', UNCERTAIN_OUTCOME)
   }
   alive()
+  // The answer is read ONCE (lib/llm/provider-outcome.ts): a refused body is consumed there, a 2xx stream is left for below. A 429's
+  // body is read by the rate-limit proof below instead, which decides its outcome. The outcome goes to the deep health record
+  // (lib/ops/model-credential.ts: in memory, never waits on the store) and rides on the thrown error.
+  const outcome: ProviderOutcome | null = r.status === 429 ? null : await readProviderOutcome(r)
+  if (outcome) noteModelOutcome(outcome)
   // a non-OK answer's error body is read under the same 20 s stall window (Qodo on #1526): headers without a finished body
   // never wait for the 150 s cap
+  // GetFoolish/dazl-qa#48: an answer that proves nothing ran (lib/llm/provider-refusal.ts ranNothing: the provider's own envelope refusing
+  // the key, the account's credit or the request, e.g. 400 "credit balance is too low", 402, 404, 413) gives the reservation back, as
+  // a proven 429 does below. An answer without the envelope, or any other status, is handled as before.
+  if (ranNothing(outcome)) {
+    clearTimeout(stallTimer)
+    await searches?.settle(0)
+    await hold.rejected(r.status, true)
+    throw failed(r.status === 401 || r.status === 403 ? 'key_rejected' : 'provider_refused', undefined, outcome!)
+  }
   if (r.status === 401 || r.status === 403) {
     clearTimeout(stallTimer)
-    // Authentication/permission refusal is known, but that does not mean the vendor billed zero.
+    // Authentication/permission refusal is known, but without the provider's own envelope that does not mean the vendor billed zero.
     await hold.rejected(r.status)
-    throw new ClaudeSearchError('key_rejected')
+    throw failed('key_rejected', undefined, outcome!)
   }
   if (r.status === 429) {
     // Anthropic documents this HTTP status (returned before any event is streamed) as a request rejection.
-    // Match its error envelope + request ID, not a proxy's bare status or an in-band tool error.
+    // Match its error envelope + request ID, not a proxy's bare status or an in-band tool error. The same rule decides whether the
+    // request was sent again (lib/llm/provider-retry.ts): an answer that is not sent again is never one that gives the hold back, or the reverse.
     let limited = false
-    try {
-      const body = obj(await r.json()), err = obj(body.error), requestId = r.headers.get('request-id')
-      const reason = obj(err.details).error_code
-      limited = body.type === 'error' && err.type === 'rate_limit_error' &&
-        typeof err.message === 'string' && !!err.message && !('usage' in body) && !('content' in body) &&
-        (reason === undefined || reason === 'ramp_limit_exceeded') &&
-        !!requestId && /^req_[a-zA-Z0-9]+$/.test(requestId) && body.request_id === requestId
-    } catch { /* unreadable error still may have been billed */ }
+    try { limited = isProvenRateLimitRefusal(await r.json(), r.headers.get('request-id')) } catch { /* unreadable error still may have been billed */ }
     clearTimeout(stallTimer)
     if (limited) {
       await searches?.settle(0)
       await hold.rejected(429)
-      throw new ClaudeSearchError('rate_limited')
+      throw failed('rate_limited', undefined, { status: 429, errorType: 'rate_limit_error', class: 'rate_limited' })
     }
     await hold.uncertain()
-    throw new ClaudeSearchError('request_uncertain', signal.aborted ? 'timeout' : 'http_error')
+    throw failed('request_uncertain', signal.aborted ? 'timeout' : 'http_error', { status: 429, errorType: null, class: 'uncertain' })
   }
   if (!r.ok) {
     clearTimeout(stallTimer)
     await hold.uncertain()
-    throw new ClaudeSearchError('request_uncertain', 'http_error')
+    throw failed('request_uncertain', 'http_error', outcome!)
   }
   let json: unknown
   try {

@@ -12,7 +12,7 @@ import { heldState } from '../lead-state.ts'
 export function emptyLeadsMessage(status: string, visibleCount: number, hiddenCount: number, needsReviewCount?: number | null, repeatCount = 0, pastScansWithLeads = 0): string | null {
   if (visibleCount > 0) return null
   if (status === 'pending') return 'This scan is queued and has not started yet. Leads appear here after it runs.'
-  if (status === 'running') return 'This scan is still running. Leads appear here when it finishes.'
+  if (status === 'running') return 'This scan is still running. Each lead shows up here as soon as its research confirms it.'
   if (status === 'enriching') return 'This scan is finishing contact and fit checks. Ready leads will appear here when those checks finish.'
   if (status === 'loading') return 'Loading this scan...'
   if (status === 'failed') return 'This scan ended without leads. See the message above.'
@@ -22,6 +22,18 @@ export function emptyLeadsMessage(status: string, visibleCount: number, hiddenCo
   // An all-review scan shows its cards below - 'no leads' would contradict them.
   if ((needsReviewCount ?? 0) > 0) return `No leads passed verification. ${needsReviewCount} need${needsReviewCount === 1 ? 's' : ''} your review below.`
   return 'The scan finished with no leads.'
+}
+
+// How often the leads page re-reads a scan. While it runs, leads are saved one by one as each company's research confirms it,
+// so the page looks every 2.5 s to show the first one quickly; a queued or finishing scan changes slowly and is read every 5 s.
+export function scanPollMs(status: string): number {
+  return status === 'running' ? 2500 : 5000
+}
+
+// How many status reads in a row may fail before the page shows the status-load error. Counted against the poll interval so a short
+// outage gets the same ~15 s grace at the faster running poll as it had at the old 5 s poll (3 reads), and the page keeps polling meanwhile.
+export function statusFailLimit(status: string): number {
+  return Math.ceil(15000 / scanPollMs(status))
 }
 
 // The ready list (#1238). Leads already shown in an earlier scan (seen_before) are tucked behind a toggle so a re-run surfaces what is NEW -
@@ -48,9 +60,9 @@ export function visibleReadyLeads<T extends ReadyRow>(leads: T[], showSeen: bool
 // live trigger was confirmed - and the raw relevance score is only shown, labelled as such, for ungraded leads.
 export function scoreLabel(score: number, fit: number | null, intent?: number | null, sourceKind?: string | null): string {
   if (fit == null && (sourceKind === 'hiring_feed' || sourceKind === 'manual_source' || sourceKind === 'first_party')) return 'not graded'
-  if (fit === 0) return intent == null ? 'scoring failed' : 'not a fit'
-  if (fit == null) return `relevance ${score} (not graded)`
-  return `fit ${fit}/5${intent == null ? '' : intent === 0 ? ', no live trigger confirmed' : `, timing ${intent}/5`}`
+  if (fit === 0) return intent == null ? 'match check failed' : 'not a match'
+  if (fit == null) return `possible match ${score} (not checked)`
+  return `match ${fit}/5${intent == null ? '' : intent === 0 ? ', no reason to contact now confirmed' : `, reason to contact now ${intent}/5`}`
 }
 
 // A literal page check that found the quote is a real stored fact; only its meaning, date and need stay unverified.
@@ -83,9 +95,9 @@ export function reviewTimingCopy(reason: string, note?: string | null): string {
 // Read-time copy for the saved rationale (leads API). "No saved grade" must not be shown next to a saved fit/intent/action
 // grade: a grade can exist without a written rationale (#198 live acceptance finding).
 export function savedGradeWhy(l: { why?: string | null; fit?: number | null; intent?: number | null; action?: number | null }, t?: { timing: 'proof_backed' | 'unconfirmed'; reason?: import('./scoreboard.ts').TimingUnconfirmedReason | null }): string {
-  if (l.why) return `${timingHeadline(t)} Saved grades are historical, not a currentness verdict.`
-  const parts = [['fit', l.fit], ['intent', l.intent], ['action', l.action]].filter(([, v]) => v != null).map(([k, v]) => `${k} ${v}`)
-  return parts.length ? `A saved grade exists (${parts.join(', ')}) but no written rationale was saved. ${timingHeadline(t)}` : `This lead has no saved grade. ${timingHeadline(t)}`
+  if (l.why) return `${timingHeadline(t)} Earlier ratings are not proof of a current need.`
+  const parts = [['company match', l.fit], ['reason to contact now', l.intent], ['contact readiness', l.action]].filter(([, v]) => v != null).map(([k, v]) => `${k} ${v}`)
+  return parts.length ? `Earlier ratings exist (${parts.join(', ')}) but no written explanation was saved. ${timingHeadline(t)}` : `This lead has not been rated. ${timingHeadline(t)}`
 }
 
 // The watch list on the Leads page (#1579). It is the whole account's list and is the same on every search's page, where it sits

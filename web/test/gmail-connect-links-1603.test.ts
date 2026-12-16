@@ -18,8 +18,8 @@ test('#1603 no page links straight to the Gmail connect start except the explain
   assert.deepEqual(direct, ['app/connect-gmail/page.tsx'])
 })
 
-test('#1603 the Connect and Reconnect links on Settings and onboarding go to the explainer page', () => {
-  for (const [rel, n] of [['app/settings/gmail-panel.tsx', 2], ['app/settings/replies-panel.tsx', 2], ['app/onboarding/first-review.tsx', 1]] as const) {
+test('#1603 the Connect and Reconnect links on Settings go to the explainer page', () => {
+  for (const [rel, n] of [['app/settings/gmail-panel.tsx', 2], ['app/settings/replies-panel.tsx', 2]] as const) {
     const src = pages.find(p => p.rel === rel)!.src
     assert.equal(src.split('href={GMAIL_EXPLAINER_PATH}').length - 1, n, `${rel}: ${n} link(s) to the explainer`)
   }

@@ -29,7 +29,7 @@
 // recovery plan re-applies it (scripts/tenant-lifecycle.mts --reapply; docs/TENANT-LIFECYCLE.md, docs/RECOVERY.md).
 //
 // No retention policy is decided here: deleteTenant() takes the policy as an argument and refuses to run without an
-// explicit decision on opt-outs (suppressions). The owner's decisions are listed in docs/TENANT-LIFECYCLE.md.
+// explicit decision on opt-outs (suppressions, and phone_suppressions with them). The owner's decisions are listed in docs/TENANT-LIFECYCLE.md.
 import { asDb, type DbLike, type Param, type Tx, type TxBody } from '../db/client.ts'
 import { classify, type Scope } from './scope.ts'
 import { foreignKeys, tableColumns, UNGUARDED } from '../db/tenant-guard.ts'
@@ -39,10 +39,10 @@ import { displayAuditDetail } from '../outreach/stop-reason.ts'
 export type DeletionState = 'requested' | 'revoked' | 'cancelled' | 'erased' | 'completed'
 const ORDER: DeletionState[] = ['requested', 'revoked', 'cancelled', 'erased', 'completed']
 // Credentials and sign-in state: removed first, so nothing can act as the tenant while the rest is erased.
-export const CREDENTIAL_TABLES = ['sessions', 'oauth_states', 'oauth_identities', 'gmail_accounts', 'tenant_llm_keys', 'tenant_connectors']
+export const CREDENTIAL_TABLES = ['sessions', 'oauth_states', 'oauth_identities', 'gmail_accounts', 'mailbox_connections', 'tenant_llm_keys', 'tenant_connectors']
 // Left out of an export entirely (token material, no value to the tenant) and redacted columns.
 export const EXPORT_EXCLUDED: Record<string, string> = { sessions: 'session tokens (hashed); never exported', oauth_states: 'one-time OAuth state and PKCE verifiers; never exported' }
-export const REDACTED_COLUMN = /^(password_hash|salt|ciphertext|refresh_ct|token_hash|claim_token)$|secret/
+export const REDACTED_COLUMN = /^(password_hash|salt|ciphertext|refresh_ct|token_hash|claim_token|smtp_password_encrypted|imap_password_encrypted)$|secret/
 // Kept whatever the policy: append-only audit records that hold no tenant content (lib/scan/evidence-copies.ts: who
 // purged evidence, why, and counts). Reported on the tombstone as retained, like any policy retention.
 export const ALWAYS_RETAINED: Record<string, string> = {
@@ -241,7 +241,7 @@ export async function deleteTenant(d: DbLike, tenant: string, o: { policy?: Dele
     // the policy and retention checks read the schema only; the shared-workspace check reads data, so it runs in the
     // tombstone's own transaction below
     const policy = validPolicy(o.policy, scope)
-    const keep = new Set([...(policy.retainTables ?? []), ...(policy.suppressions === 'retain' ? ['suppressions'] : []), ...Object.keys(ALWAYS_RETAINED)].filter(x => scope.has(x)))
+    const keep = new Set([...(policy.retainTables ?? []), ...(policy.suppressions === 'retain' ? ['suppressions', 'phone_suppressions'] : []), ...Object.keys(ALWAYS_RETAINED)].filter(x => scope.has(x)))
     const unsatisfiable = retentionProblems(scope, await foreignKeys(db), keep)
     if (unsatisfiable.length) throw new Error(`retention policy cannot be honoured: ${unsatisfiable.join('; ')}`)
     if (!o.requestedBy) throw new Error('requestedBy is required (who asked, for the audit record)')
@@ -264,7 +264,7 @@ export async function deleteTenant(d: DbLike, tenant: string, o: { policy?: Dele
     t = (await tombstone(db, tenant))!
   }
   const policy = JSON.parse(t.policy) as DeletionPolicy
-  const retain = new Set([...(policy.retainTables ?? []), ...(policy.suppressions === 'retain' ? ['suppressions'] : []), ...Object.keys(ALWAYS_RETAINED)])
+  const retain = new Set([...(policy.retainTables ?? []), ...(policy.suppressions === 'retain' ? ['suppressions', 'phone_suppressions'] : []), ...Object.keys(ALWAYS_RETAINED)])
   const has = (x: string) => scope.has(x)
   // One step: its statements and the state change commit together, or not at all. On Postgres a write for this tenant
   // that passed the guard before the tombstone committed can still be open when a step runs (READ COMMITTED waits for

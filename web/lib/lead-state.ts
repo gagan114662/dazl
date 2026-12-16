@@ -5,9 +5,25 @@
 // time-window hold (undated or older than the window), someone else's customer, a different place, a closed opening, a
 // required check that could not run - is "research": kept for reading, never counted as reviewable, and never offered a
 // "widen the window" fix unless a dated lead was only too old. Unknown reasons fail closed to research.
-import { heldReason, NO_OWN_BUYER, type PreviewLead } from './journey.ts'
+import { heldReason, NO_OWN_BUYER, NO_PUBLISHED_EMAIL, type PreviewLead } from './journey.ts'
 import { reviewCanNameBuyer } from './people/buyer-reach.ts'
-import { discoverReady, discoverState, isDiscoverLead } from './discover/card.ts'
+import { discoverDateHold, discoverReady, discoverState, isDiscoverLead } from './discover/card.ts'
+
+// A discovery lead is placed by the card's own date rule (lib/discover/card.ts discoverDateHold, #2198: Ready needs a date), not by
+// the older timing flag, so the Leads page's Research list holds exactly the discovery leads the counts call research for their date.
+export function isUnconfirmedTimingResearch(lead: {
+  source_kind?: string | null
+  timing?: string | null
+  review_reason?: string | null
+  quarantined_at?: unknown
+  human_confirmed_at?: number | null
+  event_date?: string | null
+  timing_note?: string | null
+  reason_max_age_days?: number | null
+}): boolean {
+  if (lead.source_kind === 'discover') return !lead.review_reason && !lead.quarantined_at && discoverDateHold(lead) !== null
+  return lead.timing === 'unconfirmed' && !lead.review_reason && !lead.quarantined_at && lead.human_confirmed_at == null
+}
 
 export type HeldState = 'review' | 'research' | 'rejected'
 // unfit, contact: discovery leads only (lib/discover/card.ts discoverState 'research' not for its date, and 'no_contact')
@@ -25,7 +41,10 @@ export type ResearchCause = 'undated' | 'older' | 'customer' | 'place' | 'closed
 export const REVIEWABLE: ReadonlySet<string> = new Set(['quote_unconfirmed', 'blocked_by_site', 'needs_javascript', 'login_required', 'location_unconfirmed',
   'no_event_evidence', 'no_sales_hiring_evidence', 'source_review_required', 'self_description', 'trial_budget_reached', 'legacy_currentness_review',
   'event_timing_unconfirmed', 'event_date_bad_date', 'event_date_future_date', 'event_date_stale', 'research_unverified',
-  'first_party_signal']) // #390: the tenant's own signed, consented event; the owner reviews it like any held lead (other gates still apply)
+  'first_party_signal',
+  // GetFoolish/dazl-qa#15: a small model read the quoted evidence as contradicting a condition of the request. It can be wrong, so the
+  // person sees the lead in their review list with the condition named, and can accept it.
+  'condition_contradicted']) // #390: the tenant's own signed, consented event; the owner reviews it like any held lead (other gates still apply)
 // A REQUIRED check that could not run (lib/scan/held-state.ts requiredGateHeld): no confirmation clears it, only the check running again and passing.
 export const REQUIRED_GATE_REASONS: ReadonlySet<string> = new Set(['sales_hiring_check_failed'])
 const CAUSE: Record<string, ResearchCause> = {
@@ -60,7 +79,9 @@ export function researchCause(l: PreviewLead & { review_reason?: string | null }
   // machine, and no confirmation by the user). It stays research, as the Leads card says ("Quote-backed research only"); only its words change.
   if (l.currentness_held) return 'need'
   // #1037: dated, sourced and otherwise ready; only the buyer the company's own site must name is missing - the rest of the lead is not confirmed yet
-  if (heldReason(l) === NO_OWN_BUYER) return 'need'
+  const reason = heldReason(l)
+  if (reason === NO_OWN_BUYER) return 'need'
+  if (reason === NO_PUBLISHED_EMAIL) return 'contact'
   return 'unsupported'
 }
 
@@ -74,14 +95,16 @@ export function reviewIsActionable(l: { review_reason?: unknown; window_held?: u
   return typeof r === 'string' && REVIEWABLE.has(r) && !l.window_held && !l.gate_held && !l.buyer_unreachable
 }
 
-export function heldState(l: PreviewLead & { review_reason?: string | null }): { state: HeldState; cause: ResearchCause | null } | null {
+export function heldState(l: PreviewLead & { review_reason?: string | null; human_confirmed_from?: string | null }): { state: HeldState; cause: ResearchCause | null } | null {
   // A discovery lead has ONE state (lib/discover/card.ts discoverState); the rules below are the older engine's and are not read for it.
   // The cause only picks the words shown beside a held lead; it decides nothing.
   if (isDiscoverLead(l as { source_kind?: string | null })) {
     const s = discoverState(l as never)
     if (discoverReady(s)) return null
     if (s === 'rejected' || s === 'review') return { state: s, cause: null }
-    return { state: 'research', cause: s === 'no_contact' ? 'contact' : !l.event_date ? 'undated' : l.gate_held ? 'unsupported' : 'unfit' }
+    if (s === 'no_contact') return { state: 'research', cause: 'contact' }
+    const confirmedHold = uncheckableCause(l.human_confirmed_from)
+    return { state: 'research', cause: confirmedHold ?? (!l.event_date ? 'undated' : l.gate_held ? 'unsupported' : 'unfit') }
   }
   const why = heldReason(l)
   if (!why) return null

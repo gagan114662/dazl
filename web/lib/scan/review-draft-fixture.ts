@@ -27,7 +27,7 @@ export function createReviewDraftFixture(db: Database.Database, tenantId: string
     db.prepare("INSERT INTO suppressions(tenant_id,email,reason) VALUES(?,?,'manual')").run(tenantId,email)
     db.prepare("UPDATE scan_jobs SET status='done' WHERE id=?").run(jobId)
     return {jobId,leadId,messageId,sequenceId,created:true}
-  })()
+  }).immediate()
 }
 
 export function deleteReviewDraftFixtures(db:Database.Database,tenantId:string) {

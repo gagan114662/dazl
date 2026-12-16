@@ -1,7 +1,10 @@
 // Buyer-fit gate (Instinct finding 3). A job posting proves the company is hiring, not that it is a buyer for the
 // seller's offer, and the scan grades fit from that posting alone. For a hiring-signal lead graded fit >= 4 this asks
 // one extra question against SEPARATE evidence: the company's own home page (only when the contact crawl already
-// confirmed that site names the company). One batched model call per scan, at most MAX_LEADS leads.
+// confirmed that site names the company). One batched model call per BATCH_LEADS leads (docs/SPEC.md rule 3: every such lead is
+// checked, in as many calls as it takes; it used to be one call for the first 5 and the rest were capped unchecked). How many calls
+// may run is what the run paid for before finish (deps.calls, the runner's prepaid count under its cap); a lead past that is capped
+// with the reason named and counted (notChecked), never dropped silently.
 //
 // Fail closed: a hiring lead keeps fit >= 4 only when the model answers "yes" AND its quote is found verbatim on that
 // home page. No site, a blocked page, "no", "unknown", a quote not on the page, or a failed call caps fit at
@@ -14,9 +17,13 @@ import { ICP_JSON_BUDGET, MAX_QUERY, type Icp } from './icp.ts'
 import { OFFER_MAX, WHY_MAX } from './score.ts'
 import { isPublicSectorBody } from '../non-buyer.ts'
 import { HIRING } from '../search/direct-queries.ts'
+import { BUYER_FIT_LEADS_PER_CALL } from './run-budget.ts'
 
-export const MAX_LEADS = 5
+// Leads per call: the prompt's BUYER_FIT_PROMPT_BYTES is shared by the home pages of one call, so a call stays small and priced.
+export const BATCH_LEADS = BUYER_FIT_LEADS_PER_CALL
 export const FIT_CAP = 3
+// The calls a run of `n` hiring leads needs (one per BATCH_LEADS): what the runner reserves before finish.
+export const buyerFitCalls = (n: number): number => Number.isSafeInteger(n) && n > 0 ? Math.ceil(n / BATCH_LEADS) : 0
 const PAGE_CHARS = 2500
 // Qodo #1555: the whole prompt stays within the bytes the prepaid worst case prices (the estimate's buyer_fit row: 6K input tokens, priced
 // per prompt byte by the guard). Long home pages (Uare.ai: ~582KB) are cut to share what is left, never refused.
@@ -103,10 +110,11 @@ export function confirmsFit(a: FitAnswer | undefined, homepage: string): boolean
 }
 
 type LeadRow = { id: string; company: string; signal: string; source_url: string; fit: number | null; why: string | null; company_domain: string | null }
-export interface BuyerFitDeps { fetchPage?: (url: string) => Promise<Page | FetchFail | null>; fetchImpl?: typeof fetch }
+// calls: how many batched calls may run (the runner's prepaid count); omitted, every batch runs, each through the provider's own guards.
+export interface BuyerFitDeps { fetchPage?: (url: string) => Promise<Page | FetchFail | null>; fetchImpl?: typeof fetch; calls?: number }
 
 // Returns how many leads were capped. Never throws: a failure caps (fail closed) and is reported in why.
-export async function applyBuyerFitGate(db: Database.Database, jobId: string, provider: Provider, apiKey: string, icpText: BuyerFitTarget, deps: BuyerFitDeps = {}): Promise<{ checked: number; confirmed: number; capped: number; noAnswer: number; noAnswerCause?: string }> {
+export async function applyBuyerFitGate(db: Database.Database, jobId: string, provider: Provider, apiKey: string, icpText: BuyerFitTarget, deps: BuyerFitDeps = {}): Promise<{ checked: number; confirmed: number; capped: number; noAnswer: number; noAnswerCause?: string; notChecked?: number }> {
   const rows = db.prepare('SELECT id, company, signal, source_url, fit, why, company_domain FROM leads WHERE scan_job_id = ? AND review_reason IS NULL').all(jobId) as LeadRow[]
   const hold = db.prepare("UPDATE leads SET fit = CASE WHEN COALESCE(fit, 0) > ? THEN ? ELSE COALESCE(fit, 0) END, review_reason = 'public_sector_non_buyer', why = ? WHERE id = ? AND review_reason IS NULL")
   const offer = typeof icpText === 'string' ? icpText : icpText.offer
@@ -125,22 +133,32 @@ export async function applyBuyerFitGate(db: Database.Database, jobId: string, pr
   const fetchPage = deps.fetchPage ?? fetchPageDetailed
   const items: (FitItem & { lead: LeadRow })[] = []
   let capped = publicSectorCapped
-  for (const [i, l] of hiring.entries()) {
-    if (i >= MAX_LEADS) { capWith(l, 'not checked (over the per-scan limit).'); capped++; continue }
+  // The leads the paid calls can hold, best fit first; the rest are capped with the reason and counted.
+  const calls = deps.calls === undefined ? Infinity : Number.isSafeInteger(deps.calls) && deps.calls > 0 ? deps.calls : 0
+  const room = calls * BATCH_LEADS
+  let notChecked = 0
+  for (const l of hiring) {
+    if (items.length >= room) { capWith(l, `not checked: this scan's spending limit had room for ${calls} fit check call(s) (${room} lead(s)).`); capped++; notChecked++; continue }
     if (!l.company_domain) { capWith(l, 'the company\'s own site was not found or did not name the company.'); capped++; continue }
     const page = await fetchPage(`https://${l.company_domain}/`).catch(() => null)
     if (!page || isFail(page) || page.text.trim().length < 100) { capWith(l, 'the company\'s home page could not be read.'); capped++; continue }
     items.push({ n: items.length + 1, company: l.company, homepage: page.text, lead: l })
   }
-  if (items.length === 0) return { checked, confirmed: 0, capped, noAnswer: 0 }
+  const more = notChecked ? { notChecked } : {}
+  if (items.length === 0) return { checked, confirmed: 0, capped, noAnswer: 0, ...more }
   // Run e1334435: a call that fails or returns no readable line for a company is asked once more, for the unanswered companies only.
   // An answer that still never comes fails closed below, counted and named (noAnswer / noAnswerCause), never silently.
+  // Every batch gets its first call before any rerun, so a rerun never takes a call another batch was paid for.
   const answers = new Map<number, FitAnswer>()
   let cause: string | undefined
   let reran = false, held = false
-  for (let attempt = 0; attempt < 2 && !held; attempt++) {
-    const ask = items.filter(i => !answers.has(i.n))
-    if (!ask.length) break
+  const batches: (typeof items)[] = []
+  for (let k = 0; k < items.length; k += BATCH_LEADS) batches.push(items.slice(k, k + BATCH_LEADS))
+  const asks = [...batches.map(b => ({ b, attempt: 0 })), ...batches.map(b => ({ b, attempt: 1 }))]
+  for (const { b, attempt } of asks) {
+    if (held) break
+    const ask = b.filter(i => !answers.has(i.n))
+    if (!ask.length) continue
     const renum = ask.map((i, k) => ({ ...i, n: k + 1 }))
     try {
       if (!provider.complete) throw new Error('no completion')
@@ -169,7 +187,7 @@ export async function applyBuyerFitGate(db: Database.Database, jobId: string, pr
       capped++
     }
   }
-  return { checked, confirmed, capped, noAnswer, ...(noAnswer ? { noAnswerCause: `${cause ?? 'no line for this company'}${reran ? ', after a rerun' : ', not rerun'}` } : {}) }
+  return { checked, confirmed, capped, noAnswer, ...(noAnswer ? { noAnswerCause: `${cause ?? 'no line for this company'}${reran ? ', after a rerun' : ', not rerun'}` } : {}), ...more }
 }
 
 // The gate itself failed before it could cap anything (a database error, not a model answer): every hiring lead still graded fit >= 4 is capped below the qualified bar.

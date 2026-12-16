@@ -13,7 +13,7 @@ db.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)').ru
 const recent = new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10)
 let t = Math.floor(Date.now() / 1000) - 10_000
 const job = (user: string, id: string, query: string) => db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, icp, status, candidates, verified, needs_review, dropped, created_at) VALUES (?, ?, 'x', '(from request)', '-', ?, ?, 'running', 5, 0, 2, 3, ?)")
-  .run(id, user, query, JSON.stringify({ window_days: 90 }), t += 100)
+  .run(id, user, query, JSON.stringify({ summary: query, who: [], industries: [], sizes: [], where: [], signals: [], exclude: [], window_days: 90 }), t += 100)
 const lead = (jobId: string, id: string, company: string, review: string, date: string | null, signal: string) =>
   db.prepare("INSERT INTO leads (id, scan_job_id, company, signal, source_url, confidence, evidence_excerpt, review_reason, event_date) VALUES (?, ?, ?, ?, 'https://news.example/x', NULL, NULL, ?, ?)")
     .run(id, jobId, company, signal, review, date)

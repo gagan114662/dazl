@@ -305,7 +305,7 @@ test('#1205 review F2: "in Europe": runner -> SourceRunLedger.write -> readRunRe
   const skip = saved?.at(-1)?.source_skips?.find(s => s.source === 'adapter:jobboards')
   assert.ok(skip, `the saved run report has the board skip: ${JSON.stringify(saved?.at(-1)?.source_skips)}`)
   assert.equal(skip!.status, 'skipped_no_place:region:Europe')
-  assert.match(skip!.reason, /Europe/); assert.match(skip!.reason, /is a region/); assert.match(skip!.reason, /need a city, e\.g\. 'Berlin, Germany'/)
+  assert.match(skip!.reason, /Europe/); assert.match(skip!.reason, /is a region/); assert.match(skip!.reason, /need a city, written with its country/)   // #2198 docs/SPEC.md: no example city in the copy
   const st = await readScanStatus(sqliteDb(x.db), 'A', jobId) as { run_report: { source_skips?: { source: string; reason: string }[] }[] }
   assert.match(st.run_report.at(-1)?.source_skips?.find(s => s.source === 'adapter:jobboards')?.reason ?? '', /'Europe' is a region\. Job postings need a city/)
 })

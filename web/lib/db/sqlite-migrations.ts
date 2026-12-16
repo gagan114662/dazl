@@ -56,6 +56,11 @@ import { migrateTraceStore } from '../evals/trace-tables.ts'
 import { migrateWorkers } from '../workers/store.ts'
 import { migrateFirstParty } from '../signals/first-party.ts'
 import { migrateNeedEvidence } from '../scan/need-evidence.ts'
+import { migratePlanInterest } from '../plan-interest.ts'
+import { migrateSmtpMailboxes } from '../email/smtp-store.ts'
+
+import { sqliteTransaction } from './client.ts'
+import { APOLLO_CREDIT_LEDGER_SCHEMA, APOLLO_CREDIT_TOTAL_SCHEMA } from '../enrich/apollo-credit-ledger.ts'
 
 export function migrateAllSqlite(db: Database.Database): void {
   migrateAuth(db)
@@ -69,13 +74,23 @@ export function migrateAllSqlite(db: Database.Database): void {
     migrateTinyfish, migrateThreadReplies, migrateEvents, migrateAdvanced, migrateCompetitors,
     migrateQualify, migrateModelUsage, migrateSourceStats, migrateSourceReview, migratePlayResearch, migrateHiringFeed, migrateEmailGuess, migrateWorkEmail, migratePublishedDisplay,
     migrateTrialBudget, migrateSchedulerRuns, migratePreviewClaim, migrateTraceStore, migrateWorkers,
-    migrateFirstParty, migrateNeedEvidence, migrateLiTasks,
+    migrateFirstParty, migrateNeedEvidence, migrateLiTasks, migratePlanInterest, migrateSmtpMailboxes,
   ]
   for (const m of migrates) m(db)
   // The queue adapter owns its tables and creates them in its constructor.
   new SqliteQueue(db)
   // Last: it adds a column to tables the migrations above create.
   migrateInsertionOrder(db)
+  sqliteTransaction(db, function* (tx) {
+    const total = yield* tx.get('PRAGMA table_info(apollo_credit_total)')
+    if (!total) {
+      // Older ledgers may have lost tenant receipts. An unknown total refuses all admission.
+      const legacy = yield* tx.get('PRAGMA table_info(apollo_credit_ledger)')
+      yield* tx.run(APOLLO_CREDIT_TOTAL_SCHEMA)
+      if (legacy) yield* tx.run('INSERT INTO apollo_credit_total (singleton, used) VALUES (1, NULL)')
+    }
+    yield* tx.run(APOLLO_CREDIT_LEDGER_SCHEMA)
+  })
   // After every table exists: the deleted-tenant guard is a trigger on each tenant-scoped table.
   migrateTenantLifecycle(db)
 }

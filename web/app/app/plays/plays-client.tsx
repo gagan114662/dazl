@@ -5,9 +5,11 @@ import { dayOf, playsPageItems, type OncePlay, type PlaysAnswer, type SavedPlay 
 import type { PlayRun, PlayRuns } from '@/lib/play-runs'
 import type { PlayNew } from '@/lib/play-now'
 import { newLabel, playStatusLabel, readSeen, runEnded, runNowMessage, RUN_POLL_MAX, RUN_POLL_MS, writeSeen, type RunNowAnswer } from '@/lib/play-new-view'
-import { trialSummary, type TrialBlock } from '@/lib/trial-copy'
+import { trialSummary, TRIAL_REFUSAL_COPY, type TrialBlock } from '@/lib/trial-copy'
+import { offersPlanInterest, planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
+import PlanInterestBox from '../plan-interest-box'
+import NewSearchLink from '../new-search-link'
 import { runNewLabel } from '@/lib/run-new-label'
-import { Icon } from '../ui/icons'
 import { Pill, type Tone } from '../ui/bits'
 
 // Plays: the searches you saved to repeat, with who each looks for, the signal, schedule, last and next run (to the
@@ -35,6 +37,11 @@ export default function PlaysClient() {
   const [ran, setRan] = useState<Record<string, { ok: boolean; text: string }>>({})
   // #1704: the account's free searches (GET /api/usage, null for an account on its own key), said as Settings and Home say them
   const [trial, setTrial] = useState<TrialBlock | null>(null)
+  // GetFoolish/dazl-qa#2: whether a plan can be bought (GET /api/usage billing_available); false until known
+  const [billing, setBilling] = useState(false)
+  // GetFoolish/dazl-qa#2 (owner decision 2026-12-08): whether this account already asked to be told when plans open, and the
+  // address the box names, from the same usage read; null until it answers
+  const [planInterest, setPlanInterest] = useState<PlanInterestState | null>(null)
   async function toggleRuns(p: SavedPlay) {
     const k = keyOf(p)
     if (k in runs) { setRuns(r => { const rest = { ...r }; delete rest[k]; return rest }); return }
@@ -68,6 +75,8 @@ export default function PlaysClient() {
     const usage = await fetch('/api/usage').then(r => r.ok ? r.json() : null).catch(() => null)
     if (alive.current && request === usageRequest.current && usage) {
       setTrial(usage.has_key ? null : (usage.trial ?? null) as TrialBlock | null)
+      setBilling(usage.billing_available === true)
+      setPlanInterest(planInterestState(usage))
     }
   }, [])
   const loadOnMount = useRef(load)
@@ -117,7 +126,7 @@ export default function PlaysClient() {
     setBusy(p.id); setRan(r => { const rest = { ...r }; delete rest[k]; return rest })
     const r = await fetch(`/api/plays/${p.kind}/${p.id}/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => null)
     const j = r ? await r.json().catch(() => null) as RunNowAnswer : null
-    setRan(x => ({ ...x, [k]: runNowMessage(r?.status ?? 0, j) }))
+    setRan(x => ({ ...x, [k]: runNowMessage(r?.status ?? 0, j, undefined, billing) }))
     setBusy(null)
     if (r?.status === 202 && j && 'job_id' in j && /^[0-9a-f]{24}$/.test(j.job_id)) {
       // the route already dispatched the scan; follow it so the page shows its new leads when it ends
@@ -145,9 +154,10 @@ export default function PlaysClient() {
           <h1 className="text-3xl font-bold tracking-tight">Plays</h1>
           <p className="text-[var(--ink-2)] text-sm mt-1" data-testid="plays-intro">Your searches: the ones that run again on their schedule and keep finding new leads, and the ones you ran once. Nothing is sent to anyone without your OK. Every run&apos;s leads are in <Link className="underline" href="/app/leads?latest=1">Leads</Link>.</p>
         </div>
-        <Link href="/app/leads" className="btn-primary btn-sm shrink-0" data-testid="new-play"><Icon name="plays" className="w-4 h-4" />New play</Link>
+        <NewSearchLink className="btn-primary btn-sm shrink-0" testid="new-play" />
       </div>
-      {trial && <p className="text-sm mb-4 text-[var(--ink-2)]" data-testid="plays-trial">{trialSummary(trial).text}</p>}
+      {trial && <p className="text-sm mb-4 text-[var(--ink-2)]" data-testid="plays-trial">{trialSummary(trial, billing).text}</p>}
+      <div className="mb-4 empty:hidden"><PlanInterestBox show={!!trial && offersPlanInterest(trialSummary(trial, billing).text, billing)} state={planInterest} reason={trial?.blocked} onChange={setPlanInterest} /></div>
       {err && <p className="text-sm mb-4 text-[#a3173f]" role="alert" data-testid="plays-error">{err}</p>}
       {/* A list that did not load is never shown as "no plays". */}
       {answer === 'failed' ? <p className="text-sm mb-4" role="alert" data-testid="plays-unavailable">Could not load your plays. Refresh to retry.</p>
@@ -155,8 +165,8 @@ export default function PlaysClient() {
         : items.length === 0 ? (
           <div className="card p-6 text-sm" data-testid="plays-empty">
             <p className="font-semibold">No plays yet</p>
-            <p className="text-[var(--ink-2)] mt-1">Run your first search in Leads. When it finishes, dazl sets it to search again every day by itself and shows only companies you have not seen. You can also choose <b>Watch this weekly</b> on any search.</p>
-            <Link href="/app/leads" className="btn-ghost btn-sm mt-3 inline-flex">Start a play</Link>
+            <p className="text-[var(--ink-2)] mt-1">Run your first search from the dazl home page. When it finishes, dazl sets it to search again every day by itself and shows only companies you have not seen. You can also choose <b>Watch this weekly</b> on any search.</p>
+            <NewSearchLink className="btn-ghost btn-sm mt-3 inline-flex" testid="start-play" />
           </div>
         ) : (
           <div className="grid gap-3">
@@ -193,6 +203,7 @@ export default function PlaysClient() {
                     <button type="button" className="btn-ghost btn-sm" disabled={busy === p.id} onClick={() => void act(p, 'delete')} data-testid="play-delete">Delete</button>
                   </div>
                   {answer && <p className={`text-sm mt-3 ${answer.ok ? '' : 'text-[#a3173f]'}`} role={answer.ok ? 'status' : 'alert'} data-testid="play-run-now-result">{answer.text}{!answer.ok && answer.text.includes('Settings') && <> <Link className="underline" href="/app/settings">Open Settings</Link></>}</p>}
+                  {answer && <PlanInterestBox show={offersPlanInterest(answer.text, billing)} state={planInterest} reason={answer.text.includes(TRIAL_REFUSAL_COPY.domain_used.text) ? 'domain_used' : 'trial_used'} onChange={setPlanInterest} />}
                   {f === 'failed' && <p className="text-xs text-[var(--ink-3)] mt-3" data-testid="play-new-failed">Could not check this play for new leads. Refresh to retry.</p>}
                   {nf && nf.total === 0 && <p className="text-xs text-[var(--ink-3)] mt-3" data-testid="play-new-none">{newLabel(0, nf.checked)}</p>}
                   {openNew[k] && nf && <NewList data={nf} kind={p.kind} onSeen={() => markSeen(p)} />}
@@ -202,7 +213,7 @@ export default function PlaysClient() {
             })}
           </div>
         )}
-      <p className="text-xs text-[var(--ink-3)] mt-6">Each run, scheduled or started with Find leads now, is a real scan. On your own AI key it counts toward your monthly scans; your first play&apos;s daily repeat can use your free searches while you have some left. On the free plan that repeat runs at most 1 search a day (skipped on a day another search already ran), and its runs on your free searches are held to $0.30. Find leads now moves the next scheduled run earlier; it does not add one. A search you ran once is listed here too, with its leads in <Link className="underline" href="/app/leads?latest=1">Leads</Link>; each search&apos;s funnel is in <Link className="underline" href="/app/campaigns">Campaigns</Link>.</p>
+      <p className="text-xs text-[var(--ink-3)] mt-6">Each run, scheduled or started with Find leads now, is a real scan. Your first play&apos;s daily repeat can use your free searches while you have some left. On the free plan that repeat runs at most 1 search a day (skipped on a day another search already ran), and its runs on your free searches are held to $0.30. Find leads now moves the next scheduled run earlier; it does not add one. A search you ran once is listed here too, with its leads in <Link className="underline" href="/app/leads?latest=1">Leads</Link>; each search&apos;s funnel is in <Link className="underline" href="/app/campaigns">Campaigns</Link>.</p>
     </div>
   )
 }

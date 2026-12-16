@@ -5,27 +5,33 @@
 // A record is a claim with its proof attached (evidence_url, signal_date). lib/discover/check.ts then reads the proof page
 // itself and labels the record; it never hides one.
 import Anthropic from '@anthropic-ai/sdk'
+import { classifyProviderFailure } from '../llm/provider-refusal.ts'
+import type { SearchMarket } from '../scan/search-market.ts'
+import { profileMarketLines } from './profile-market.ts'
+import { intentSearchPlan } from './intent-search-plan.ts'
 import { DISCOVERY_SONNET_MODEL, DISCOVERY_SONNET_PRICE as PRICE } from './pricing.ts'
 import { configuredSearchAllowance, createSearchBudget, searchAllowance, type SearchBudget } from './search-budget.ts'
+import { parseDropCounts, missingParserField, type ParseDropCounts } from './parse-drop-counts.ts'
+import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
 
 export const DISCOVER_MODEL = process.env.DAZL_DISCOVER_MODEL?.trim() || DISCOVERY_SONNET_MODEL
 const MAX_SEARCHES = process.env.DAZL_DISCOVER_SEARCHES
 const MAX_FETCHES = Number(process.env.DAZL_DISCOVER_FETCHES || 12)
 const MAX_CONTINUATIONS = 4
 
-export interface DiscoverInput { query: string; offer?: string | null; today?: Date; maxLeads?: number; maxSearches?: number; maxFetches?: number; exclude?: string[]; profile?: DiscoverProfile | null; profileCarried?: boolean }
+export interface DiscoverInput { query: string; offer?: string | null; today?: Date; maxLeads?: number; maxSearches?: number; maxFetches?: number; exclude?: string[]; profile?: DiscoverProfile | null; profileCarried?: boolean; market?: SearchMarket }
 // The customer's saved buyer profile for this play, in their own words. One they reviewed for THIS search narrows the request; the
 // request's own words win where they differ. One carried over unreviewed from an earlier search (profileCarried, #1579) is background
 // only: a new typed request for other buyers ran beside "Toronto agencies hiring an SDR" on production and found nothing, twice.
-export interface DiscoverProfile { summary?: string; who?: string[]; industries?: string[]; sizes?: string[]; where?: string[]; exclude?: string[] }
+export interface DiscoverProfile { summary?: string; who?: string[]; industries?: string[]; sizes?: string[]; where?: string[]; country?: string; language?: string; exclude?: string[]; carry_exclude?: string[] }
 // Whether a job's profile was carried into the search unreviewed (scan_jobs.icp_inferred: 0 = the person reviewed it for this search).
 // A saved play's repeat run keeps its own profile as the play's.
-export const discoverProfileCarried = (icpInferred: number | null | undefined, watchId: string | null | undefined): boolean => !watchId && icpInferred !== 0
+export const discoverProfileCarried = (icpInferred: number | null | undefined, watchId: string | null | undefined): boolean => !watchId && icpInferred !== 0 && icpInferred !== 4
 export const CARRIED_PROFILE_HEAD = "Background only, NOT a filter: the seller's usual buyers, saved from an earlier search. Use it only for what the request leaves unsaid, and ignore every part of it that differs from the request:"
-export function profileLines(p: DiscoverProfile | null | undefined, carried = false): string[] {
+export function profileLines(p: DiscoverProfile | null | undefined, carried = false, market?: SearchMarket): string[] {
   if (!p) return []
   const list = (label: string, v: unknown) => { const xs = Array.isArray(v) ? v.map(x => str(x, 120)).filter(Boolean).slice(0, 8) : []; return xs.length ? `${label}: ${xs.join('; ')}` : '' }
-  const lines = [p.summary ? `Who they sell to: ${str(p.summary, 400)}` : '', list('Buyer roles', p.who), list('Industries', p.industries), list('Company sizes', p.sizes), list(carried ? 'Usual locations (apply only if the request names no place)' : 'Locations (only companies in these places, unless the request names another place)', p.where), list('Leave out', p.exclude)].filter(Boolean)
+  const lines = [p.summary ? `Who they sell to: ${str(p.summary, 400)}` : '', list('Buyer roles', p.who), list('Industries', p.industries), list('Company sizes', p.sizes), list(carried ? 'Usual locations (apply only if the request names no place)' : 'Locations (only companies in these places, unless the request names another place)', p.where), ...(market ? [] : profileMarketLines(p)), list('Leave out', p.exclude)].filter(Boolean)
   return lines.length ? [carried ? CARRIED_PROFILE_HEAD : "The seller's saved buyer profile:", ...lines] : []
 }
 export interface DiscoveredLead {
@@ -48,8 +54,8 @@ export interface DiscoveredLead {
 export interface DiscoverUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; searches: number; requests: number; usd: number }
 // A page Claude's own tools returned during the run: a search result (title, and the page's age when the index knows it) or a page it
 // opened (its text). check.ts uses these to tell a proof URL the run really saw from one the model made up.
-export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null }
-export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[] }
+export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
+export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
 const SYSTEM = `You find sales leads for a seller. You are given what the seller sells and who they want to find.
 
@@ -58,12 +64,13 @@ A lead is a real company (or a named person at one) that matches the request AND
 How to work:
 - You have a limited number of searches and page reads. Spend roughly the first half finding companies with the signal and the rest finding the person and website for the best ones. Stop searching and answer before you run out.
 - Search for the signal first, in the place and industry the request names. Dated pages make the best proof: news items, press releases, dated blog or social posts, job postings, permit and registry records. Search in the local language too when the place calls for it.
+${intentSearchPlan()}
 - For each candidate, open the page that proves the signal. Use the date printed on that page for the event. A company's own page often announces something without a date: then look for a dated page about the same event and use that as the proof. If no page prints a date, set signal_date to null; never estimate one. When a page gives an age instead of a date ("Posted 4 days ago"), work the calendar date out from today's date and use it. For a job posting use the date it was posted. For a news item or press release that is itself the announcement, its printed publication date is the date.
 - A lead with a dated proof page is worth far more to the seller than one without. Prefer companies whose signal you can date, and spend a search on dating a strong candidate before adding an undated one.
 - evidence_url must be a page you opened or one that appeared in your search results, and the company's name must be on it.
 - evidence_quote is the sentence on the proof page that states the event itself, copied word for word, 300 characters at most. A job posting usually has no such sentence: there, evidence_quote is the posting's own title line exactly as the page prints it (the role, with the place when it stands on the same line), never a sentence of your own such as "X is hiring a Y". A line that only describes the company (its services, its address, its opening hours) is not a quote for the event. Write signal as one short line that says what that sentence says, keeping the sentence's own words for what happened and its numbers and names. Leave out of signal any detail the proof page does not state.
 - The proof page must be about this one company: a single job posting, one news item, a press release, the company's own page. A search-results page, a job-board listing or a directory that shows many companies is not proof, even when the company appears in it. When a listing page shows a promising company, open that company's own posting or careers page and use that as the proof; if you cannot reach one, leave the company out.
-- For hiring, prefer a readable employer careers page or the employer's own posting. If a job board requires sign-in, blocks the read, or returns no posting text, use your existing searches and reads to open a source that proves the same opening. Prefer the employer's own page, then another readable page about the same opening. Cite only text actually read. If keeping a job-board citation and you also read an alternative, return alternate_evidence with its URL, its own literal quote and its own printed event date (or null). Otherwise set alternate_evidence to null.
+- For hiring, prefer a readable employer careers page or the employer's own posting. If a job board requires sign-in, blocks the read, or returns no posting text, use your existing searches and reads to open a source that proves the same opening. Prefer the employer's own page, then another readable page about the same opening. Cite only text actually read. When an Indeed, ZipRecruiter or Talent posting cannot be read, use the employer name, exact role and city from the result in your next search within the existing allowance. Open the exact opening on the employer careers site or their ATS posting. Prefer that posting as evidence. If you keep the aggregator citation and have the employer-side URL and a literal quote from that opening, return alternate_evidence as that URL, quote and its own printed posting date (or null).
 - Prefer signals from the last 90 days unless the request gives its own time window. Skip anything clearly older.
 - Every qualifier in the request is a requirement, not a hint: "first" (a first sales hire means no sales team yet), "new", a funding stage, a size, an industry, a place. When the page shows the company does not meet one (it already has a sales team, it is a different industry), it is not a lead: leave it out.
 - Then find the person the seller should contact at that company: look at the proof page first, then the company's own team, about or contact page. Give a name and title only when a page prints them. Give the person's own LinkedIn profile address (it contains /in/) only when a page links it or a search result shows it for this name at this company; never build one. If you cannot find a person, leave the person fields null and still return the lead.
@@ -93,18 +100,24 @@ const host = (v: unknown): string | null => {
 
 // The model's final text -> lead records. Anything that is not a company with a signal and a proof URL is dropped here,
 // because without those three there is nothing to show or check.
-export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]; note: string | null } {
+export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]; note: string | null; parse_counts?: ParseDropCounts } {
   const m = /<json>([\s\S]*?)<\/json>/.exec(text)
   let raw: unknown
   try { raw = JSON.parse(m ? m[1] : text) } catch { return { leads: [], note: 'unreadable answer' } }
   const o = (raw && typeof raw === 'object' ? raw : {}) as { leads?: unknown; note?: unknown }
   const out: DiscoveredLead[] = [], seen = new Set<string>()
-  for (const item of Array.isArray(o.leads) ? o.leads : []) {
+  const items = Array.isArray(o.leads) ? o.leads : []
+  // Raw includes any entries past the existing accepted-lead cap, where parsing stops.
+  const parse_counts = parseDropCounts(items.length)
+  for (const item of items) {
     const l = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
     const company = str(l.company, 150), signal = str(l.signal, 500), evidence_url = httpUrl(l.evidence_url)
-    if (!company || !signal || !evidence_url) continue
+    if (!company || !signal || !evidence_url) {
+      parse_counts[missingParserField(company, signal)]++
+      continue
+    }
     const key = company.toLowerCase()
-    if (seen.has(key)) continue
+    if (seen.has(key)) { parse_counts.duplicate++; continue }
     seen.add(key)
     const person = str(l.person, 120) || null
     const linkedin = httpUrl(l.linkedin_url)
@@ -121,7 +134,8 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
     })
     if (out.length >= max) break
   }
-  return { leads: out, note: str(o.note, 300) || null }
+  parse_counts.accepted = out.length
+  return { leads: out, note: str(o.note, 300) || null, parse_counts }
 }
 
 export function usd(u: Omit<DiscoverUsage, 'usd'>): number {
@@ -130,21 +144,29 @@ export function usd(u: Omit<DiscoverUsage, 'usd'>): number {
 
 // What the engine is asked, as one message. With a carried profile the request is named as the whole search before the background.
 export function userMessage(input: DiscoverInput, today: string, max: number): string {
-  const profile = profileLines(input.profile, input.profileCarried === true)
+  const profile = profileLines(input.profile, input.profileCarried === true, input.market)
+  const marketHint = [
+    input.market?.country ? `Search market country ${input.market.country}. The request's specific places take precedence.` : '',
+    input.market?.language ? `Prefer sources in language ${input.market.language} when relevant to the request.` : '',
+  ].filter(Boolean).join(' ')
   return [`Today is ${today}.`, input.offer ? `The seller sells: ${str(input.offer, 600)}` : '', `Find: ${str(input.query, 1000)}`,
     input.profileCarried === true && profile.length ? 'The request above is the whole search: it decides who to look for, where, and which signal.' : '',
-    ...profile,
+    ...profile, marketHint,
+    input.profile?.carry_exclude?.length ? `Mandatory exclusions (apply even when the profile above is background): ${input.profile.carry_exclude.map(c => str(c, 200)).filter(Boolean).join('; ')}` : '',
     // a play that runs again: the companies it already found are not leads this time
     input.exclude?.length ? `Already found, do not return these companies again: ${input.exclude.slice(0, 80).map(c => str(c, 80)).filter(Boolean).join('; ')}` : '',
     `Return up to ${max} leads.`].filter(Boolean).join('\n')
 }
 
-export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget }): Promise<DiscoverResult> {
+export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget; retry?: ProviderRetryOptions }): Promise<DiscoverResult> {
   const max = Math.min(Math.max(input.maxLeads ?? 10, 1), 20)
   if (DISCOVER_MODEL !== 'claude-sonnet-5-5') throw new Error('Discovery requires the supported Sonnet cost policy')
   const allowance = Math.min(searchAllowance(input.maxSearches), configuredSearchAllowance(MAX_SEARCHES))
   const searches = deps.searchBudget ?? createSearchBudget(allowance)
-  const client = new Anthropic({ apiKey: deps.apiKey, fetch: deps.fetch, maxRetries: 0 })
+  // GetFoolish/dazl-qa#36: a rate-limit (429) answer the provider did not process is waited out and sent again,
+  // inside the one request below: the turn's search allowance and the run's spending reservation are made once, before it, and
+  // cover whichever send is answered. The SDK's own retries stay off: they would also resend a 500 or a timeout, which may have been billed.
+  const client = new Anthropic({ apiKey: deps.apiKey, fetch: retryingProviderFetch(deps.fetch, deps.retry), maxRetries: 0 })
   const today = (input.today ?? new Date()).toISOString().slice(0, 10)
   const user = userMessage(input, today, max)
   const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: user }]
@@ -162,7 +184,10 @@ export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string
     const system = finalAnswer
       ? SYSTEM + '\nThe search allowance is exhausted. Return the final JSON now with every supported company you already found. Do not call tools or invent results.'
       : SYSTEM
-    const res = await client.beta.messages.stream({
+    // GetFoolish/dazl-qa#48: an error this call throws with the provider's own refusal on it (lib/llm/provider-refusal.ts) is read by
+    // the callers as "nothing ran, nothing to hold". That is only true of the FIRST request: an earlier turn of this same call was
+    // answered and its cost is counted nowhere once the call throws, so a refusal after it is thrown as a plain error (still uncertain).
+    const res: Anthropic.Beta.BetaMessage = await (async (): Promise<Anthropic.Beta.BetaMessage> => { try { return await client.beta.messages.stream({
       model: DISCOVER_MODEL, max_tokens: 16000, service_tier: 'standard_only',
       output_config: { effort: 'medium' },
       // Caching is what keeps this loop affordable: every search adds its results to the prompt, and without a cache point the whole
@@ -175,7 +200,12 @@ export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string
         { type: 'web_fetch_20250910', name: 'web_fetch', max_uses: Math.max(1, input.maxFetches ?? MAX_FETCHES), max_content_tokens: 6000 },
       ],
       messages,
-    }, { signal: deps.signal }).finalMessage()
+    }, { signal: deps.signal }).finalMessage() } catch (e) {
+      if (classifyProviderFailure(e).ran !== 'no') throw e
+      if (usage.requests > 0) throw new Error('Discovery was refused after an answered request; reservation retained')
+      await reservation.settle(0)   // the refused request ran no search
+      throw e
+    } })()
     if (![res.usage.input_tokens, res.usage.output_tokens, res.usage.cache_read_input_tokens, res.usage.cache_creation_input_tokens]
       .every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)) {
       throw new Error('Discovery usage is unavailable; reservation retained')

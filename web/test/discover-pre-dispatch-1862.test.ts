@@ -77,10 +77,11 @@ test('#1862 a discovery preflight failure spends zero against the run, daily and
   })
 })
 
-test('#1862 a discovery request whose dispatch begins retains its uncertain charge', async () => {
+test('#1862 a discovery request whose dispatch begins retains its uncertain charge on the job and the day-wide ceiling, never on the account', async () => {
   const r = await runTrial(true)
   assert.deepEqual(r, {
     state: { error: 'accounting_uncertain', run: 0.75, cap: 0.75 },
-    history: 0.75, allowance: 0, daily: 'global_daily_cap', account: 'account_total_cap',
+    // owner rule 2026-12-12: a failed search is never charged to the account (test/failed-search-not-charged.test.ts)
+    history: 0.75, allowance: 0.75, daily: 'global_daily_cap', account: null,
   })
 })

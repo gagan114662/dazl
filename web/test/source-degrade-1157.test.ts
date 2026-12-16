@@ -80,9 +80,13 @@ test('the current-job view shows the outcome\'s own words when they name the fai
   for (const error of ['source_error', 'unbounded_fallback_hold', 'scan_timeout']) assert.equal(outcomeOwnCopy(scanOutcome({ ...rec, error } as never)), null, error)
   assert.equal(outcomeOwnCopy(scanOutcome({ ...rec, failed_sources: [], error: 'no_discovery' } as never)), null, 'nothing failed: the fixed copy stays')
   for (const junk of [null, undefined, 'x', { accounts_for_failed_source: true }, { accounts_for_failed_source: 'yes', label: 'x' }]) assert.equal(outcomeOwnCopy(junk), null)
-  // the view reads it from the status payload's outcome for a failed job, and shows it ahead of every fixed error copy
+  // Reports can still use the outcome helper. The customer-facing failure panel is deliberately one plain recovery
+  // message: source names and internal stop classifications do not leak into that panel.
   const { readFileSync } = await import('node:fs')
   const src = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
-  assert.ok(src.includes("setFailedOwnCopy(s.status === 'failed' ? outcomeOwnCopy(s.outcome) : null)"), 'set from the status payload')
-  assert.match(src, /data-testid="scan-failed-copy">\{failedOwnCopy \? failedOwnCopy : jobError === 'accounting_uncertain'/)
+  const failed = readFileSync(new URL('../app/app/leads/failed-search.tsx', import.meta.url), 'utf8')
+  assert.match(src, /status === 'failed' && <FailedSearch/)
+  assert.doesNotMatch(src, /setFailedOwnCopy|outcomeOwnCopy/)
+  assert.match(failed, /This search did not finish/)
+  assert.doesNotMatch(failed, /source_error|failed_sources|search:news/)
 })

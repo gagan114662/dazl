@@ -11,11 +11,11 @@ import { trialRefusalNotice, TRIAL_REFUSAL_COPY, ACCOUNT_LOAD_FAILED, noticeAcco
 import { estimateRun, estimatePayerLine } from '../lib/scan/price-estimate.ts'
 import { safeNext, linkGoogleHref, googleLinkResultCopy, GOOGLE_LINK_RESULTS } from '../lib/google-link.ts'
 
-const RAW = /\b(trial_unavailable|google_required|domain_used|attempts_cap|account_total_cap|global_daily_cap|not_configured)\b/
+const RAW = /\b(trial_unavailable|google_required|domain_used|attempts_cap|account_total_cap|global_daily_cap|not_configured|released_attempts_cap)\b/
 
 // #1704: the account's own key is no longer a way forward (BYOK is being removed, #1703). Google is the one step that opens
 // more free searches; a daily limit says when to come back; every other refusal is said in words with nothing to press.
-const NEXT: Record<string, string[]> = { google_required: ['link_google'], domain_used: [], attempts_cap: [], account_total_cap: [], global_daily_cap: [], not_configured: [] }
+const NEXT: Record<string, string[]> = { google_required: ['link_google'], domain_used: [], attempts_cap: [], account_total_cap: [], global_daily_cap: [], not_configured: [], released_attempts_cap: [] }
 test('#1095: every TrialRefusal member has plain-English copy and its exact next step; a new member without copy fails here', () => {
   assert.deepEqual(Object.keys(TRIAL_REFUSAL_COPY).sort(), [...TRIAL_REFUSALS].sort())
   assert.deepEqual(Object.keys(NEXT).sort(), [...TRIAL_REFUSALS].sort(), 'every reason has its expected step here too')
@@ -78,7 +78,8 @@ test('#1095: every link result the callback can return has copy; linked and alre
 test('#1095: Settings offers "Add Google sign-in" to an unconfirmed account too (the link confirms the address); no confirm-first gate', async () => {
   const { readFileSync } = await import('node:fs')
   const panel = readFileSync(new URL('../app/app/settings/account-panel.tsx', import.meta.url), 'utf8')
-  const link = /\{([^{}]*)&&\s*<a[^>]*href="\/api\/auth\/google\?link=1"/.exec(panel)
+  // Settings asks to come back to itself (next=/app/settings): a link with no return page now lands on the home page form
+  const link = /\{([^{}]*)&&\s*<a[^>]*href=\{linkGoogleHref\('\/app\/settings'\)\}>Add Google sign-in</.exec(panel)
   assert.ok(link, 'the Add Google sign-in link is rendered under a condition')
   assert.equal(link![1].trim(), '!s.google', 'shown whenever Google is not linked yet, confirmed or not')
 })
@@ -114,9 +115,9 @@ test('#1095 / #1648 / #1704: sign-up says the first search is free on both paths
   assert.equal(on, 'dazl is free during the beta. A search is one run that looks for businesses that need what you sell. Your first search is free, whether you sign up with Google or with email. No card needed.')
   assert.doesNotMatch(on, /AI key/, '#1704: no key mentioned where the free first search can run')
   assert.doesNotMatch(on, /New accounts may get 3 trial scans/)
-  // Where no free search can run, the line says what a search needs here and promises no free one.
+  // Where no free search can run, the line says so and promises no free one.
   const off = signUpPlanLine(false)
-  assert.equal(off, 'dazl is free during the beta. A search is one run that looks for businesses that need what you sell. On this site a search runs on your own Anthropic key, which you add in Settings.')
+  assert.equal(off, "dazl is free during the beta. A search is one run that looks for businesses that need what you sell. Free searches aren't available on this site right now.") // GetFoolish/dazl-qa#2: no key can be saved any more (#1703)
   assert.doesNotMatch(off, /first search is free/)
   // #1648: the page told two stories (intro: Google or link it later; caption: needs Google sign-in). One rule now, the one
   // the code enforces since #1630: a first free search on either path, up to TRIAL_SCANS_PER_ACCOUNT with Google.

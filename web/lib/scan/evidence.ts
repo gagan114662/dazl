@@ -1,4 +1,5 @@
 import { isRecruitingInbox } from '../recruiting-inbox.ts'
+import { reasonLimitDays } from '../discover/reason-dates.ts'
 import type { Page } from './fetch-page.ts'
 import { classifySource } from './source-quality.ts'
 
@@ -11,7 +12,7 @@ export interface Candidate {
   score: number
   excerpt: string
   event_date: string | null
-  event_date_proof?: 'page_bound' | 'ats_structured' | null // how a surviving event_date was established (#460); NULL/undefined: unproven, fail closed
+  event_date_proof?: 'page_bound' | 'ats_structured' | 'page_structured' | null // how a surviving event_date was established (#460); NULL/undefined: unproven, fail closed
   event_date_proof_note?: string | null // the short sanitized reason for the proof (<= 200 chars); never a page quote or user text
   published_at?: string | null // the page's publication day (label only; never the event date)
   timing_note?: string | null // how the date was read from the page, or a season/"soon" label with no date (scan/page-timing.ts)
@@ -23,7 +24,8 @@ export type Verdict =
   | { ok: true; confidence: number; contact: string | null; dateStatus: 'verified' | 'unverified' | 'undated'; retrievedAt: number; passage: string; judgeAttribution?: JudgeAttribution }
   | { ok: false; reason: string }
 
-export const MAX_AGE_DAYS = Number(process.env.SCAN_MAX_AGE_DAYS || 365)
+// The one reason-age limit (lib/discover/reason-dates.ts) unless this older engine's own setting says otherwise.
+export const MAX_AGE_DAYS = Number(process.env.SCAN_MAX_AGE_DAYS || reasonLimitDays())
 export const MIN_CONFIDENCE = 55
 
 // Letters, their combining marks and digits of ANY script are kept (Devanagari, Arabic, Han, kana, Cyrillic, Greek ... as well as Latin with its accents folded). Before, everything outside a-z was erased, so a Hindi,

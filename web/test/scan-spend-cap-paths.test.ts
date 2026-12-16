@@ -47,9 +47,16 @@ const NATIVE_SEARCH = {
   gate: 'lib/scan/native-search-reserve.ts', kind: 'llm.anthropic.web_search' as const,
 }
 const inventoriedNativeSearch = (endpoint: string, rel: string) => endpoint === NATIVE_SEARCH.endpoint && rel === NATIVE_SEARCH.file
+// The lead engine (GetFoolish/dazl-qa#24): a paid search service reached through one client module. That module makes
+// the requests but holds no money logic; the scan runner reserves on the scan cap before the engine is asked for
+// anything, under the web-search kind (the same hold the built-in finder would have used). Scoped to exactly this
+// (endpoint, file) pair: any other file naming the setting is still `unknown` below.
+const LEAD_ENGINE = { endpoint: 'env:LEAD_ENGINE_URL', file: 'lib/lead-engine/client.ts', gate: 'lib/scan/runner.ts', kind: 'llm.anthropic.web_search' as const }
+const inventoriedLeadEngine = (endpoint: string, rel: string) => endpoint === LEAD_ENGINE.endpoint && rel === LEAD_ENGINE.file
 // Files that may NAME a paid endpoint without calling it (labels, not requests).
 const NAMES_ONLY: Record<string, string> = {
   'lib/evals/trace.ts': 'maps recorded request URLs to labels for trace capture; makes no request',
+  'lib/search/hermes-search.ts': 'routes through hermes-search adapter which proxies to local Hermes; the adapter handles all billing and recording',
 }
 // A paid endpoint also called by a SEPARATE, narrowly-scoped runner that is never scan work and is never routed through
 // the scan spend cap: it has its own pre-send reservation, a persisted ledger and an owner-approved one-run claim gate
@@ -69,9 +76,14 @@ const FREE: Record<string, string> = {
   'https://api.github.com/search/repositories': 'GitHub search: free, rate-limited',
   'https://api.company-information.service.gov.uk': 'Companies House API with the deployment\'s free key: no per-call charge (lib/sources/companies-house.ts)',
   'https://api.ashbyhq.com/posting-api/job-board/': 'public job board API: free',
+  'https://api.lever.co': 'reads public job postings to confirm posting dates: free and no API key',
+  'https://api.eu.lever.co': 'reads EU-hosted public job postings to confirm posting dates: free and no API key',
+  'https://apply.workable.com/api/v1/accounts/': 'reads public job postings to confirm posting dates: free and no API key',
+  'https://apply.workable.com/api/v1/widget/accounts/': 'reads the public account widget to confirm posting dates: free and no API key',
   'https://api.lever.co/v0/postings/': 'public job board API: free',
   'https://api.eu.lever.co/v0/postings/': 'public job board API (EU-hosted Lever boards): free',
   'https://boards-api.greenhouse.io/v1/boards/': 'public job board API: free',
+  'https://api.smartrecruiters.com/v1/companies/': 'reads public job postings to confirm posting dates: free and no API key',
   'https://r.jina.ai': 'Jina Reader without a key: free (lib/scrape/jina.ts)',
   'https://r.jina.ai/': 'Jina Reader without a key: free (lib/sources/jina.ts)',
   'https://www.googleapis.com/youtube/v3/search': 'YouTube Data API: quota units, no per-call charge',
@@ -100,6 +112,9 @@ const FREE: Record<string, string> = {
   'env:PUBLIC_BASE_URL': "dazl's own public URL, not a provider",
   'env:NEXT_PUBLIC_POSTHOG_HOST': 'PostHog capture host for the funnel events (#1616, lib/analytics/track.ts): not a scan path; free plan with billing limits at $0',
   'env:NEXT_PUBLIC_DAZL_CONNECT_EXTENSION_URL': 'a link the user opens to install the dazl Connect extension (#1037): dazl requests nothing there',
+  'env:HERMES_GATEWAY_URL': 'operator-run Hermes gateway: proxies to local Hermes instance, no per-call charge',
+  'env:HERMES_SEARCH_URL': 'operator-run hermes-search container: free web search via local Hermes',
+  'env:DAZL_SCAN_HOURLY_QA_EXEMPT': 'a list of account ids exempt from the hourly search limit, not an endpoint (the name matches only because "HOURLY" contains "URL")',
 }
 
 function files(dir: string): string[] {
@@ -110,7 +125,7 @@ function files(dir: string): string[] {
   })
 }
 const SOURCES = [...files(join(ROOT, 'lib')), ...files(join(ROOT, 'app'))].map(p => ({ rel: relative(ROOT, p).split('\\').join('/'), text: readFileSync(p, 'utf8') }))
-const ENDPOINT = /https:\/\/[a-z0-9.-]*(?:api[a-z0-9.-]*|googleapis\.com|r\.jina\.ai)[^'"`\s?$)]*/g
+const ENDPOINT = /https:\/\/(?:apply\.workable\.com\/api\/|[a-z0-9.-]*(?:api[a-z0-9.-]*|googleapis\.com|r\.jina\.ai))[^'"`\s?$)]*/g
 const ENV_ENDPOINT = /\benv\.([A-Z0-9_]*(?:URL|ENDPOINT|BASE|HOST)[A-Z0-9_]*)/g
 
 // Pure so the narrow-scoping (a second, unexpected file naming a CLAIM_GATED endpoint must still fail) can be proved
@@ -123,7 +138,7 @@ function classify(sources: { rel: string; text: string }[]): { unknown: string[]
     for (const e of found) {
       if (rel === 'lib/scan/spend-cap.ts') continue // the gate's own documentation
       if (PAID[e]) { if (PAID[e].file !== rel && CLAIM_GATED[e]?.file !== rel && !inventoriedNativeSearch(e, rel) && !NAMES_ONLY[rel]) misplaced.push(`${e} in ${rel}`) }
-      else if (!FREE[e]) unknown.push(`${e} in ${rel}`)
+      else if (!FREE[e] && !inventoriedLeadEngine(e, rel)) unknown.push(`${e} in ${rel}`)
     }
   }
   return { unknown, misplaced }
@@ -133,6 +148,22 @@ test('inventory: every API endpoint and env-configured endpoint in lib/ and app/
   const { unknown, misplaced } = classify(SOURCES)
   assert.deepEqual(unknown, [], 'classify each new endpoint here: PAID needs a reserveScanSpend gate in its transport')
   assert.deepEqual(misplaced, [], 'a paid endpoint may only be called from an explicitly inventoried scan transport or claim-gated runner')
+})
+
+test('inventory: the lead engine is reached only through its client, and the runner holds scan spend before asking it', () => {
+  // a second file reading the setting is not covered by the inventory
+  assert.deepEqual(classify([{ rel: LEAD_ENGINE.file, text: 'env.LEAD_ENGINE_URL' }, { rel: 'lib/other/thing.ts', text: 'env.LEAD_ENGINE_URL' }]).unknown, [`${LEAD_ENGINE.endpoint} in lib/other/thing.ts`])
+  // only the runner builds a client: no other module names the client module or its constructor
+  const users = SOURCES.filter(s => s.rel !== LEAD_ENGINE.file && /leadEngineClient\(/.test(s.text))
+  assert.deepEqual(users.map(s => s.rel), [LEAD_ENGINE.gate])
+  // in the runner: the hold is taken (on the scan cap, or through the guarded reserve) before the engine is run
+  const runner = SOURCES.find(s => s.rel === LEAD_ENGINE.gate)!.text
+  // A Hermes run reserves per completion at its transport and skips this hold, but never when the engine is asked.
+  const hold = runner.indexOf('const hold = hermesSearchEnabled() && !viaEngine ? null : await reserve()'), ask = runner.indexOf('runLeadEngine(leadEngineClient(')
+  assert.ok(runner.includes(`await reserveScanSpend('${LEAD_ENGINE.kind}', () => reserveUsd)`), 'the engine lane reserves on the scan cap')
+  assert.ok(hold > 0 && ask > hold, 'the hold is taken before the engine is asked')
+  assert.equal([...runner.matchAll(/runLeadEngine\(/g)].length, 1, 'one place runs the engine')
+  assert.equal([...runner.matchAll(/leadEngineClient\(/g)].length, 2, 'the runner builds a client twice: to run a search, and to stop a saved one')
 })
 
 test('inventory: a claim-gated endpoint stays narrowly scoped - a second, unexpected file naming it still fails', () => {
@@ -187,7 +218,7 @@ test('inventory: each gated module reserves its kind before its request, and daz
   assert.match(runner, /const claudeOnly = qaClaudeOnlyJob\(job\.run_budget\)/, 'restricted mode is derived from the saved job policy')
   assert.match(runner, /const requested = job\.csv_domain \? null : parseRunBudget\(job\.run_budget\)\?\.max_usd \?\? null/, 'ordinary requested ceilings and CSV behavior are unchanged')
   assert.match(runner, /const requestMaxUsd = claudeOnly \? Math\.min\(requested \?\? QA_SPEND_MAX_USD, QA_SPEND_MAX_USD\) : requested/, 'strict adds only a lower ceiling; ordinary requests keep their existing limit')
-  assert.match(runner, /return runWithScanSpend\(\{ db, jobId: job\.id, tenantId: job\.user_id, attempt: job\.attempts, cap: scanCapConfig\(\), requestMaxUsd, claudeOnly, nativeSearch: .+?, accountLimits: pooledByRunner \? null : accountLimits\(job\.user_id\) \}, \(\) => runJobCapped\(db, job, deps\)\)/)
+  assert.match(runner, /return runWithScanSpend\(\{ db, jobId: job\.id, tenantId: job\.user_id, attempt: job\.attempts, cap: scanCapConfig\(\), requestMaxUsd, claudeOnly, nativeSearch: .+?, accountLimits: hermesSearchEnabled\(\) \? \(ownerLimits\(job\.user_id\) \?\? accountLimits\(job\.user_id\)\) : pooledByRunner \? null : accountLimits\(job\.user_id\) \}, \(\) => runJobCapped\(db, job, deps\)\)/, 'a Hermes search counts every completion on the owner\'s day/month windows at the transport (never no limits); otherwise unchanged')
   // XHawk on #1154: CSV jobs of a named account take the same PooledGuard (its unsettled-accounting marker stops them too)
   assert.match(runner, /const pooledByRunner = ownerLimits\(job\.user_id\) !== null/)
   assert.match(runner, /const owner = ownerLimits\(job\.user_id\)\n/)

@@ -55,7 +55,9 @@ test('#917: source order: the scan route refuses a lossy profile before offers, 
   const src = readFileSync(new URL('../app/api/scan/route.ts', import.meta.url), 'utf8')
   const at = src.indexOf("error: 'profile_lossy'")
   assert.ok(at > 0)
-  for (const later of ['readSellerLine(', 'budgetedIcp(', 'trialPrincipal(', 'normalizeScanBudget(']) assert.ok(src.indexOf(later) > at, later)
+  // 60516c47 reads who the trial principal is before this, only to lift the hourly rate limit for the listed QA account; that
+  // admits and reserves nothing. The trial principal for admission, and admission itself, still come after the refusal.
+  for (const later of ['readSellerLine(', 'budgetedIcp(', 'principal = await trialPrincipal(', 'admitTrialScan(', 'normalizeScanBudget(']) assert.ok(src.indexOf(later) > at, later)
   const preview = readFileSync(new URL('../app/api/scan/icp/route.ts', import.meta.url), 'utf8')
   assert.match(preview, /const coverage = previewCoverage\(query, out\)/)
 })

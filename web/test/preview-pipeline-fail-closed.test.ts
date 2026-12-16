@@ -175,7 +175,8 @@ test('inline: every UI harness esbuild shim contents parses as its own module wi
       checked++
     }
   }
-  assert.ok(checked >= 8, `expected the 8 known shimmed harnesses, checked ${checked}`)
+  // 7 since GetFoolish/dazl-qa#6 removed the budget, lossy-profile and window-edit harnesses with the Leads search form (10 before)
+  assert.ok(checked >= 7, `expected the 7 known shimmed harnesses, checked ${checked}`)
 })
 
 const hasBash = spawnSync('bash', ['--version']).status === 0

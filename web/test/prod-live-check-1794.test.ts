@@ -16,7 +16,7 @@ const redirects = new Map([
 ])
 const pages = ['/', '/pricing', '/privacy', '/terms', '/sign-in', '/sign-up']
 
-async function fixture(broken: boolean) {
+async function fixture(broken: boolean, heading = 'Find leads worth <span>writing to.</span>') {
   const seen: string[] = []
   const server = createServer((req, res) => {
     const path = req.url ?? ''
@@ -35,7 +35,7 @@ async function fixture(broken: boolean) {
     }
     res.writeHead(broken && path === '/pricing' ? 503 : 200, { 'Content-Type': 'text/html' })
     res.end(path === '/'
-      ? `<h1 class="lp-h1">${broken ? 'Welcome' : 'Say who you want to reach.'}</h1>`
+      ? `<h1>${broken ? 'Welcome' : heading}</h1><p>Say who you want to reach.</p>`
       : `<p>${broken && path === '/privacy' ? 'DRAFT' : 'Published page'}</p>`)
   })
   server.listen(0, '127.0.0.1')
@@ -71,6 +71,15 @@ test('#1794 reports independent defects and exits nonzero', async () => {
     assert.match(result.stdout, /^FAIL .*\/signup/m)
     assert.match(result.stdout, /^FAIL .*\/login/m)
     assert.match(result.stdout, /^PASS .*\/app/m)
+    return true
+  })
+})
+test('#1794 rejects a stale homepage even on the expected healthy commit', async () => {
+  await assert.rejects(fixture(false, 'Say who you want to reach.'), (error: unknown) => {
+    const result = error as { code: number; stdout: string }
+    assert.equal(result.code, 1)
+    assert.match(result.stdout, /^PASS \/api\/health commit/m)
+    assert.match(result.stdout, /^FAIL \/ h1/m)
     return true
   })
 })

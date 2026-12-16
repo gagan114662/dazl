@@ -9,6 +9,8 @@
 //   - getJob does not run the stale reaper as a side effect: reapStaleJobs is its own call.
 // The status-transition and running-job triggers stay in the schema on both engines; nothing here bypasses them.
 import { isCarryStub } from './carry-exclusions.ts'
+import { placeTerms } from '../connectors/sitecrawl.ts'
+import { queryProfileOrigin } from './request-target.ts'
 import { randomBytes } from 'node:crypto'
 import type { Db, Param, Tx, TxBody } from '../db/client.ts'
 import { CANCEL_HOLD_S, MAX_ATTEMPTS, REAP_STAGING_CHECKS_SQL, STAGING_CHECK_DEAD_S, STALE_RUNNING_S, type QueryInput, type ScanInput, type CancelResult, type JobSummary } from './store.ts'
@@ -25,10 +27,19 @@ export async function createJob(db: Db, userId: string, input: ScanInput, runBud
 
 // icp is a JSON string the user already saw; null means "infer it when the job runs". run_budget is part of the
 // INSERT, so a job is never visible to a runner without its budget.
-const QUERY_JOB_SQL = "INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, icp, icp_inferred, sources, seller, offer, offer_set_at, watch_id, run_budget, created_at) VALUES (?, ?, ?, '(from request)', '-', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+const QUERY_JOB_SQL = "INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, icp, icp_inferred, sources, seller, offer, offer_set_at, watch_id, run_budget, created_at) VALUES (?, ?, ?, '(from request)', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+function requestedQueryPlace(icp: string | null | undefined, query: string): string {
+  let wherePresent = false
+  try {
+    const where = (JSON.parse(icp ?? 'null') as { where?: unknown } | null)?.where
+    wherePresent = Array.isArray(where) && where.some(x => typeof x === 'string' && x.trim().length > 0 && x.trim() !== '-')
+  } catch { /* absent ICP */ }
+  return wherePresent ? '-' : placeTerms([], query, '')[0]?.slice(0, 100) || '-'
+}
+
 const queryJobParams = (id: string, userId: string, input: QueryInput, now: number): Param[] => {
   const offer = (input.offer ?? '').replace(/\s+/g, ' ').trim().slice(0, 150) || null
-  return [id, userId, input.query.slice(0, 150) || '-', input.query, input.icp ?? null, input.icp && !isCarryStub(input.icp) ? (input.icpReviewed === true ? 0 : 3) : null, input.sources ?? null, (input.seller ?? '').trim().slice(0, 300) || null, offer, offer ? now : null, input.watchId ?? null, input.runBudget ?? null, now]
+  return [id, userId, input.query.slice(0, 150) || '-', requestedQueryPlace(input.icp, input.query), input.query, input.icp ?? null, input.icp && !isCarryStub(input.icp) ? queryProfileOrigin(input) : null, input.sources ?? null, (input.seller ?? '').trim().slice(0, 300) || null, offer, offer ? now : null, input.watchId ?? null, input.runBudget ?? null, now]
 }
 export async function createQueryJob(db: Db, userId: string, input: QueryInput, now = nowS()): Promise<string> {
   const id = randomBytes(12).toString('hex')
@@ -71,17 +82,21 @@ export async function parkPendingReservedJobs(db: Db): Promise<void> {
 // attempt's reserved (sent, unsettled, possibly billed) call ends the job closed - an unsettled call of a dead EARLIER
 // attempt is exactly the maybe-billed case (attempt correlation would re-queue it to be billed twice).
 import { settleReapedTrial } from '../billing/trial-reap.ts'
+import { reportReapedScans } from './failure-report.ts'
 import { SETTLE_FREE_ORPHANS_STALE_SQL, STALE_SCANS_SQL } from './free-orphans.ts'
 export async function reapStaleRunningJobs(db: Db, now = nowS()): Promise<number> {
   // #1157: a free (US$0) call left reserved is not 'maybe billed'. Stale scans via scan_jobs' status index, then each scan's rows by (user_id, scan_job_id).
   for (const j of await db.all<{ id: string; user_id: string }>(STALE_SCANS_SQL, [now - STALE_RUNNING_S])) await db.run(SETTLE_FREE_ORPHANS_STALE_SQL, [now, j.user_id, j.id, j.id, j.user_id, now - STALE_RUNNING_S])
-  const changes = (await db.run(
+  const reaped = await db.all<{ id: string; attempts: number | string; status: string; error: string | null }>(
     `UPDATE scan_jobs SET status = CASE WHEN ${RESERVED_CALL} OR attempts >= ? THEN 'failed' ELSE 'pending' END,
        error = CASE WHEN ${RESERVED_CALL} THEN 'accounting_uncertain' WHEN attempts >= ? THEN 'timeout' ELSE error END,
        finished_at = CASE WHEN ${RESERVED_CALL} OR attempts >= ? THEN ? ELSE finished_at END,
        claimed_at = NULL
-     WHERE status = 'running' AND claimed_at < ?`,
-    [MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, now, now - STALE_RUNNING_S])).changes
+     WHERE status = 'running' AND claimed_at < ?
+     RETURNING id, attempts, status, error`,
+    [MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, now, now - STALE_RUNNING_S])
+  const changes = reaped.length
+  reportReapedScans(reaped) // GetFoolish/dazl-qa#32: a scan the reaper ended is reported as the runner reports its own endings
   await db.run(REAP_STAGING_CHECKS_SQL, [now, now - STAGING_CHECK_DEAD_S]) // #1036: a staging check that lost its process
   if (changes > 0) await settleReapedTrial(db, now) // a trial scan the reaper just failed is settled (its free scan is given back if interrupted)
   return changes
@@ -211,8 +226,12 @@ export function cancelJob(db: Db, userId: string, id: string, now = nowS()): Pro
     if (j.csv_domain !== null) return { ok: false, reason: 'not_cancellable' }
     const wasRunning = j.status === 'running'
     if (!wasRunning) yield* t.run("UPDATE scan_jobs SET status = 'running', attempts = attempts + 1, claimed_at = ? WHERE id = ? AND status = 'pending'", [now, id])
-    const r = yield* t.run("UPDATE scan_jobs SET status = 'failed', error = 'cancelled', claimed_at = NULL, finished_at = ? WHERE id = ? AND user_id = ? AND status = 'running'", [now, id, userId])
-    return r.changes === 1 ? { ok: true, was_running: wasRunning } : { ok: false, reason: 'already_finished' }
+    // Owner rule 2026-12-12: a search stopped after it saved leads is a finished search with a partial result, never a failed one.
+    const kept = Number((yield* t.get<{ n: number }>('SELECT count(*) AS n FROM leads WHERE scan_job_id = ?', [id]))?.n ?? 0)
+    const r = kept > 0
+      ? yield* t.run("UPDATE scan_jobs SET status = 'done', error = 'stopped_early', claimed_at = NULL, finished_at = ?, enrich_finished_at = CASE WHEN enrich_started_at IS NOT NULL AND enrich_finished_at IS NULL THEN ? ELSE enrich_finished_at END WHERE id = ? AND user_id = ? AND status = 'running'", [now, now, id, userId])
+      : yield* t.run("UPDATE scan_jobs SET status = 'failed', error = 'cancelled', claimed_at = NULL, finished_at = ? WHERE id = ? AND user_id = ? AND status = 'running'", [now, id, userId])
+    return r.changes === 1 ? { ok: true, was_running: wasRunning, ...(kept > 0 ? { kept_leads: kept } : {}) } : { ok: false, reason: 'already_finished' }
   })
 }
 

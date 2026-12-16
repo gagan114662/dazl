@@ -13,3 +13,5 @@
    and rolls back automatically on failure; then a separate page smoke, then `ops/acceptance/run-batch.mjs` runs each issue's own check from the `manifest` input. Only issues whose own check passed get a PASS line; Quest closes only those
    batch's issues with "Quest live check (prod <sha>): PASS". Needs repo secrets PROD_SSH_KEY, PROD_HOST, PROD_USER,
    PROD_KNOWN_HOSTS (optional PROD_DEPLOY_CMD, default `sudo /home/ubuntu/dazl-ops/ops/prod/deploy-prod.sh`).
+   Optional repo variables PROD_DEPLOY_ROLE_ARN and PROD_SSH_GROUP_ID: when set, the job opens port 22 to its own
+   runner for the run and closes it after (`ops/aws/prod-deploy-ssh-role.md`); unset, nothing changes.

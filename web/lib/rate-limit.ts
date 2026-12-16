@@ -50,6 +50,7 @@ export const DEGRADED: Record<string, Degraded> = {
   lookalike: 'local',         // #386 lookalike features from a supplied cohort: pure computation, no provider call, nothing stored
   'audit-denied': 'local',    // only spaces out the audit trail's own refusal events; the refusal itself never waits on it
   send: 'local', draft: 'local', reopen: 'local', sequences: 'local', 'ranking-fixture': 'local', 'verification-fixture': 'local',
+  'plan-interest': 'local',   // GetFoolish/dazl-qa#2 "Tell me when plans open": one row of the caller's own, idempotent; no provider, no mail
   'inbox-fixture': 'local',   // test-only inbox fixture (#369): the designated test tenant's own rows; no provider or send
   'tech-fixture': 'local',    // test-only staging technology fixture (#769): a local page and the caller's own fixture rows; no provider
 }

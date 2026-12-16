@@ -14,7 +14,7 @@ import { setErrorSinks, type ErrorRecord } from '../lib/ops/errors.ts'
 import type { MailCheck, DeletionCheck } from '../lib/ops/launch-checks.ts'
 import { mailSettings, mailCheck, mailCheckSettled, deletionCheck, launchRequired, resetMailCheck, smtpVerify, MAIL_VERIFY_TTL_S, MAIL_VERIFY_FAIL_TTL_S } from '../lib/ops/launch-checks.ts'
 
-const FROM = { SYSTEM_MAIL_FROM: 'dazl <leads@notify.example.test>' }
+const FROM = { SYSTEM_MAIL_FROM: 'dazl <leads@notify.example.test>', DAZL_SMTP_PROBE_ENABLED: '1' }
 
 test('mail settings: both values, a real smtp(s) URL, and never port 25', () => {
   assert.deepEqual(mailSettings({}), { ok: false, reason: 'not_configured' })

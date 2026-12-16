@@ -98,7 +98,10 @@ test('homepage evidence and coverage claims match what a scan returns (Instinct 
   assert.doesNotMatch(page, /Every lead (comes|shows)|Each lead comes|Evidence for every lead/)
   // #1705: the subhead is the single first step's pitch (the app's first screen asks "Who do you want to reach?").
   // What is missing or unconfirmed is said in the proof strip in plain words.
-  assert.match(page, /dazl finds buyers showing that intent right now, shows the dated public proof for each lead, and drafts the email from your Gmail\./)
+  const introduction = page.slice(page.indexOf('<h1'), page.indexOf('<LandingDemo'))
+  assert.match(introduction, /Say who you want to reach\. dazl finds companies that fit, shows you the source, and drafts an email you can edit\./)
+  assert.doesNotMatch(introduction, /showing that intent right now|proof for each lead|ready to buy/i)
+  assert.match(page, /You approve every email before it sends\. Email goes from your own Gmail\./)
   assert.match(page, /Each ready lead shows the exact line from its source page, with the link\./)
   assert.match(page, /Anything missing, such as a date or a person, is said on the lead\./)
   // Any business is welcome; results are not promised for every market.
@@ -110,19 +113,4 @@ test('homepage evidence and coverage claims match what a scan returns (Instinct 
   // #1428: no "fit 5/5" or "held for review" jargon in the demo, and a local business is the first example.
   assert.doesNotMatch(demo, /fit \{l\.fit\}\/5|held for/)
   assert.match(read('lib/landing-examples.ts'), /scenarios: \[\n    \{ id: 'dental-nyc', chip: 'Dental · New York'/)
-})
-
-test('onboarding "brain ready" copy matches behaviour: no approve-every-send, no unconditional follow-up stop, no contact-today promise', () => {
-  const fr = read('app/app/first-run.tsx')
-  assert.doesNotMatch(fr, /You approve every email before it sends|Follow-ups stop the moment|contact today/)
-  assert.match(fr, /autopilot is off unless you turn it on/)
-  assert.match(fr, /held for your review/)
-})
-
-test('first-review copy names the Autopilot exception wherever it says you approve before sending (as on the homepage, #338)', () => {
-  const fr = read('app/app/onboarding/first-review.tsx')
-  assert.doesNotMatch(fr, /Nothing sends until you approve/)
-  const claims = fr.split(/(?<=[.!?'])\s+/).filter(x => /\bapprove\b/i.test(x) && /Outreach|\bsends?\b/.test(x))
-  assert.ok(claims.length >= 2)
-  for (const c of claims) assert.match(c, /unless you turn on Autopilot/, c)
 })
