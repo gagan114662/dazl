@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dropReasonText, dropReasonsLine } from '../lib/leads/drop-reasons-copy.ts'
 import { heldCandidateReasonText } from '../lib/scan/leads-view.ts'
+import { RESEARCH_REASONS, REVIEWABLE } from '../lib/lead-state.ts'
 
 // #1715 (prod live check, 222420af): 'Dropped: 1 page no longer exists.' / 'Dropped: 4 page no longer exists.'
 // - the count and the phrase disagreed. Every drop reason renders as a complete, plural-correct plain phrase.
@@ -74,6 +75,22 @@ test('#2256: held evidence explains contact, timing and access gaps without leak
   for (const reason of ['provider_error_1234', 'constructor', '__proto__', '']) {
     assert.equal(heldCandidateReasonText(reason), 'We could not verify enough evidence to show this as a lead.')
   }
+})
+
+test('#2256: every supported stored and final-check reason has its own held-list explanation', () => {
+  const fallback = heldCandidateReasonText('unknown_reason')
+  const finalReasons = [
+    'outside_requested_window', 'event_date_unproven', 'required_gate_failed', 'no_named_buyer_with_contact_route',
+    'company_domain_unconfirmed', 'no_company_domain', 'no_date_window', 'timing_proof_not_recorded',
+    'not_machine_verified', 'needs_review', 'no_lead', 'quarantined', 'held_by_final_checks',
+  ]
+  for (const reason of [...REVIEWABLE, ...RESEARCH_REASONS, ...finalReasons]) {
+    const text = heldCandidateReasonText(reason)
+    assert.notEqual(text, fallback, reason)
+    assert.doesNotMatch(text, /\b(?:approve|accept)\b/i, reason)
+  }
+  assert.match(heldCandidateReasonText('needs_javascript'), /JavaScript/)
+  assert.match(heldCandidateReasonText('job_closed'), /closed/)
 })
 
 test('#1715b: the play research intro says the same honest thing in plain words', () => {

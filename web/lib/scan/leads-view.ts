@@ -2,6 +2,7 @@
 import { listQual, type ListQual } from '../run-status.ts'
 import { heldState } from '../lead-state.ts'
 
+// These rows are read-only. The review list has its own instructions for actions it can offer.
 const HELD_CANDIDATE_REASONS: Record<string, string> = {
   no_sales_hiring_evidence: 'We found no dated public job posting for the requested role at this company.',
   no_named_buyer_with_contact_route: 'We could not confirm a named buyer and a way to reach them.',
@@ -13,8 +14,36 @@ const HELD_CANDIDATE_REASONS: Record<string, string> = {
   timing_proof_not_recorded: 'No evidence confirming when the event happened was saved.',
   required_gate_failed: 'We could not confirm that the evidence meets a requirement of this search.',
   blocked_by_site: 'The site blocked access, so we could not check the evidence.',
+  needs_javascript: 'The source needs JavaScript to display its content, so we could not check the evidence.',
   login_required: 'The source requires sign-in, so we could not check the evidence.',
   quote_unconfirmed: 'We could not find the saved quote in the source.',
+  source_review_required: 'We could not confirm what happened from the source page.',
+  location_unconfirmed: 'The source does not confirm that the company is in the requested location.',
+  location_mismatch: 'The source names a different location from the one requested.',
+  no_event_evidence: 'The source does not show the additional event requested in this search.',
+  self_description: 'The source is the company’s own description and does not show the requested event.',
+  trial_budget_reached: 'The free search reached its limit before this result could be checked.',
+  legacy_currentness_review: 'An earlier review did not confirm a current buying need.',
+  event_timing_unconfirmed: 'We found the quote but could not confirm when the event happened.',
+  event_date_bad_date: 'We could not read a valid event date from the evidence.',
+  event_date_future_date: 'The evidence dates the event in the future.',
+  event_date_stale: 'The event date is older than the search allows.',
+  research_unverified: 'The source quotes the event, but its date or a named decision-maker is still unconfirmed.',
+  first_party_signal: 'Your site recorded activity for this company without identifying a person or confirming a buying need.',
+  condition_contradicted: 'The evidence appears to conflict with a condition in your search.',
+  outside_window: 'The event is older than the time window you requested.',
+  outside_window_undated: 'No event date was found, so we could not place it in the requested time window.',
+  public_sector_non_buyer: 'The evidence identifies a public-sector organization outside the intended buyers for this offer.',
+  counterparty_signal: 'The source names this company as someone else’s customer and gives no evidence of its own buying need.',
+  job_closed: 'The source says applications for this opening are closed.',
+  posting_not_specific: 'The source lists or discusses jobs without confirming a specific opening.',
+  job_role_mismatch: 'The posting names a different role from the one requested.',
+  sales_hiring_check_failed: 'We could not complete the check for a public sales job posting.',
+  not_machine_verified: 'The result has not passed the automated evidence check.',
+  needs_review: 'The saved evidence has not passed verification for this result.',
+  no_lead: 'The saved result was unavailable when we checked its evidence.',
+  quarantined: 'This result was removed from the leads list.',
+  held_by_final_checks: 'The result did not pass the final checks for this search.',
 }
 
 export function heldCandidateReasonText(reason: string): string {
