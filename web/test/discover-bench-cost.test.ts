@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'provider rejection', 'model refusal']) {
+for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'provider rejection', 'model refusal', 'second_pass_refused', 'people_pass_refused', 'second_pass_refusal', 'bare status']) {
   test(`#2249 discovery benchmark stops dispatching on ${outcome}`, () => {
     const dir = mkdtempSync(join(tmpdir(), 'discover-bench-test-'))
     try {
@@ -25,9 +25,11 @@ for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'p
           if (target && outcome === 'exception') throw new Error('private fixture detail')
           if (target && outcome === 'budget refusal') throw new SpendRefused('private fixture detail')
           if (target && outcome === 'provider rejection') throw { status: 400, error: { error: { type: 'billing_error', message: 'private fixture detail' } } }
+          if (target && outcome === 'bare status') throw { status: 401 }
+          const cut_short = target && outcome.includes('_pass_') ? [outcome] : []
           const uncertain = target && outcome === 'reported uncertainty'
           const stop = uncertain ? 'accounting_uncertain' : target && outcome === 'model refusal' ? 'refusal' : 'end_turn'
-          return { leads: [], usd: target ? 0.09 : 0.12, stop, accountingUncertain: uncertain,
+          return { leads: [], cut_short, usd: target ? 0.09 : 0.12, stop, accountingUncertain: uncertain,
             model: 'fixture', searches: 0, requests: 1, passes: 1, enriched: 0, note: null }
         }
       `)
@@ -49,12 +51,13 @@ for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'p
       assert.equal(run.status, 1, run.stdout + run.stderr)
       assert.deepEqual(run.stderr.match(/fixture-attempt \w+/g), ['fixture-attempt settled', 'fixture-attempt uncertain'])
       assert.match(run.stdout, /2\/3 prompts attempted/)
-      const unknown = outcome === 'reported uncertainty' || outcome === 'exception'
+      const charged = outcome === 'model refusal' || outcome.includes('_pass_')
+      const unknown = outcome === 'reported uncertainty' || outcome === 'exception' || outcome === 'bare status'
       if (unknown) {
         assert.match(run.stdout, /total cost unknown \(US\$0\.12 recorded\)/)
         assert.match(run.stdout, /uncertain\s+accounting_uncertain.*\s\?\s/)
       } else {
-        assert.match(run.stdout, outcome === 'model refusal' ? /US\$0\.21 total/ : /US\$0\.12 total/)
+        assert.match(run.stdout, charged ? /US\$0\.21 total/ : /US\$0\.12 total/)
         assert.match(run.stdout, /A refusal stopped the benchmark/)
         assert.doesNotMatch(run.stdout, /Reconcile the unknown cost/)
       }
@@ -62,7 +65,7 @@ for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'p
       assert.equal(readFileSync(join(output, readdirSync(output)[0]), 'utf8'), run.stdout)
       const saved = JSON.parse(readFileSync(join(privateOutput, readdirSync(privateOutput)[0]), 'utf8'))
       assert.equal(saved.settled.usage.usd, 0.12)
-      assert.equal(saved.uncertain.usage.usd, unknown ? null : outcome === 'model refusal' ? 0.09 : 0)
+      assert.equal(saved.uncertain.usage.usd, unknown ? null : charged ? 0.09 : 0)
       assert.equal(saved.unstarted, undefined)
     } finally {
       rmSync(dir, { recursive: true, force: true })
