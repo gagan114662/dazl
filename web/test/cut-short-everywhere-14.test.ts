@@ -68,6 +68,9 @@ test('dazl-qa#14 every list built from that record says the result is partial an
   const o = scanOutcome(job)
   assert.equal(o.kind, 'leads', 'still a result with leads')
   assert.match(o.partial ?? '', WHY)
+  assert.match(o.partial ?? '', /^Finding leads and checking their proof/)
+  assert.doesNotMatch(o.partial ?? '', /search:claude_discover/)
+  assert.match(job.partial_sources[0], /^search:claude_discover/)
   assert.match(o.detail ?? '', /Partial: /)
   assert.equal(scanOutcome(ok).partial, undefined)
   assert.match(runStatusOf(job).partial ?? '', WHY)
@@ -100,8 +103,16 @@ test('dazl-qa#14 the email after a repeating play\'s run says when that run was 
   const base = { userId: 'A', to: 'a@example.com', jobId: 'a'.repeat(24), query: 'Find roofers', total: 1, leads: [{ company: 'Acme', signal: 'hiring' }], base: 'https://dazl.ai' }
   const mail = composePlayRunMail({ ...base, partial: ['search:claude_discover (its answer was cut off before it finished)'] })
   assert.match(mail.text, /This run's result is partial: .*cut off before it finished.* - the result may be incomplete\./)
+  assert.doesNotMatch(mail.text, /search:claude_discover/)
   assert.match(mail.text, /- Acme: hiring/, 'the leads it kept are still listed')
   for (const partial of [undefined, null, []]) assert.doesNotMatch(composePlayRunMail({ ...base, partial }).text, /partial/)
   // one line: a cause can never break the message into headers
   assert.doesNotMatch(composePlayRunMail({ ...base, partial: ['x\r\nBcc: someone@example.com'] }).text, /\nBcc:/)
+})
+
+test('partial-search notices use a generic source name for unknown step identifiers', () => {
+  const o = scanOutcome({ id: 'scan', status: 'done', error: null, candidates: 1, verified: 1,
+    partial_sources: ['collector:private_step (internal diagnostic)', 'search:tinyfish (1 of 3 requests failed)'] })
+  assert.match(o.partial ?? '', /A search source; Web search \(1 of 3 requests failed\)/)
+  assert.doesNotMatch(o.partial ?? '', /private_step|internal diagnostic|tinyfish/)
 })

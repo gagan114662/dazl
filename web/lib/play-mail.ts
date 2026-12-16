@@ -34,6 +34,7 @@ import { createHash } from 'node:crypto'
 import { LeaseLost, StaleLeaseWrite } from './shared/lease.ts'
 import { captureError } from './ops/errors.ts'
 import { isFirstPlayRepeatStep } from './play-funding.ts'
+import { partialSourceText } from './source-progress-copy.ts'
 
 export const MAIL_WINDOW_S = 86400
 export const MAIL_LIST_MAX = 10
@@ -83,7 +84,7 @@ export function composePlayRunMail(o: { userId: string; to: string; jobId: strin
     `Your play "${name}" ran again and found ${n} new lead${s} you have not been shown before:`, '',
     ...lines, ...(more > 0 ? [`...and ${more} more.`] : []), '',
     // dazl-qa#14: a run that was cut short says so here too, in the words its Leads page uses
-    ...(o.partial?.length ? [`This run's result is partial: ${oneLine(o.partial.join('; '), 600)} - the result may be incomplete.`, ''] : []),
+    ...(o.partial?.length ? [`This run's result is partial: ${oneLine(o.partial.map(partialSourceText).join('; '), 600)} - the result may be incomplete.`, ''] : []),
     `See them in Leads: ${base}/app/leads?job_id=${o.jobId}`,
     `Your plays: ${base}/app/plays`, '',
     `This play runs again every ${o.daily ? 'day' : 'week'}. To stop its runs and these emails, pause it on the Plays page.`,

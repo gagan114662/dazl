@@ -1,5 +1,6 @@
 import { enrichState } from './enrichment.ts'
 import { CLAUDE_KEY_REQUIRED_COPY } from '../error-copy.ts'
+import { partialSourceText } from '../source-progress-copy.ts'
 
 // What a past scan ended as, read only from what the scan job row records (status, error and the counts the runner
 // writes when it finishes), with one next step each. Used by the Leads history, the Home plays and the campaign page so
@@ -140,7 +141,7 @@ export function outcomeOwnCopy(o: unknown): string | null {
 export function scanOutcome(j: ScanRecord): ScanOutcome {
   const o = baseOutcome(j), partial = j.partial_sources ?? []
   if (partial.length === 0 || !PARTIAL_KINDS.includes(o.kind)) return o
-  const cause = `${partial.join('; ')} - the result may be incomplete.`
+  const cause = `${partial.map(partialSourceText).join('; ')} - the result may be incomplete.`
   const note = `Partial: ${cause}`
   // A partial source can never leave an empty result reading as "the sources returned nothing".
   if (o.kind === 'zero_match') return { kind: 'none_extracted', label: 'No candidates - a source answered only in part', detail: `${note} The other sources returned nothing, which does not show that no company matches.`, next: o.next, partial: cause }

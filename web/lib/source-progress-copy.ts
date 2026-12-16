@@ -13,6 +13,14 @@ export function sourceName(source: string): string {
   return bare ? bare[0].toUpperCase() + bare.slice(1) : source
 }
 
+// The run report stores a source ID followed by a generated explanation. Keep the
+// explanation for recognized sources and use neutral copy for unidentified steps.
+export function partialSourceText(value: string): string {
+  const match = /^([a-z0-9:_-]+)( \([^\r\n]+\))?$/.exec(value)
+  if (!match || !Object.hasOwn(NAMES, match[1])) return 'A search source'
+  return NAMES[match[1]] + (match[2] ?? '')
+}
+
 // The state word on the right of a row.
 export function stateText(p: SourceProgress): string {
   if (p.state === 'queued') return 'Waiting'
