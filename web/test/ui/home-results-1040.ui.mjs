@@ -1,7 +1,7 @@
 // #1040 rendered check: Home's "Last 30 days" on the REAL production build and CSS, with a session and every /api/* call
 // answered from a stub. It proves, at 1280 and 390 px: the four tiles show the counts and link to Leads / Outreach / Inbox;
-// the by-signal table's replied column adds up to the Replied tile; the latest leads and replies are listed; a new
-// workspace sees zeros and one next step (the "New search" link to the home page's form); a failed read says so (never a row of zeros); no
+// latest leads and replies remain accessible, including filtered lists of held leads. Empty workspaces show the search
+// form alone, never a row of zeros. Failed reads are explicit. No
 // horizontal scroll. NOT part of `npm test`. Run:  cd web && npm run build && node test/ui/home-results-1040.ui.mjs
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
@@ -86,20 +86,16 @@ try {
     assert.equal(await tile('ready'), '3Ready leads', 'the Leads page\'s ready count (acceptance 1)'); assert.match(await page.getByTestId('new-leads').textContent(), /^\(25 new companies\)$/, 'the count beside Latest leads is the companies the ready read judged (ready + not ready), not lead rows'); assert.equal(await tile('contacted'), '4Contacted'); assert.equal(await tile('replied'), '2Replied'); assert.equal(await tile('interested'), '1Interested')
     assert.equal(await page.getByTestId('tile-replied').getAttribute('href'), `/app/inbox?status=all&sent_since=${FULL.since}`)
     assert.equal(await page.getByTestId('tile-contacted').getAttribute('href'), '/app/outreach')
-    // the hold breakdown under the tiles: counts in plain words, adding up, each line opening where its leads are
-    assert.equal((await page.getByTestId('ready-held').textContent()).replace(/\s+/g, ' ').trim(), 'Not ready yet (22 of 25 companies checked): 12 need your review (in 2 scans), 9 held by a required check, 1 no verified date')
-    assert.deepEqual(await page.getByTestId('held-line').evaluateAll(a => a.map(x => x.getAttribute('href'))), ['/app/leads/checked?why=needs%20your%20review', '/app/leads/checked?why=a%20required%20check%20has%20not%20passed', '/app/leads/checked?why=no%20verified%20date'], 'every line opens the list of the leads it counts')
+    assert.equal(await page.locator('[data-testid=ready-held],[data-testid=held-line]').count(), 0, 'hold details belong on the checked list')
     assert.equal(await page.getByTestId('tile-ready').getAttribute('href'), '/app/leads/checked?why=ready', 'the tile opens the list of its 3 ready leads')
     assert.equal(await page.getByTestId('tile-interested').getAttribute('href'), `/app/inbox?status=all&class=positive&sent_since=${FULL.since}`)
-    const rows = await page.getByTestId('by-signal').locator('tbody tr').evaluateAll(trs => trs.map(tr => [...tr.children].map(td => td.textContent.trim())))
-    assert.deepEqual(rows, [['Hiring', '2', '2', '1'], ['Raised funding', '1', '2', '1'], ['No signal type', '1', '0', '0']])
-    assert.equal(rows.reduce((n, r) => n + Number(r[3]), 0), 2, 'the replied column adds up to the Replied tile')
+    assert.equal(await page.getByTestId('by-signal').count(), 0, 'no second breakdown under the tiles')
     assert.match(await page.getByTestId('latest-leads').textContent(), /Bright Smile Dental/)
     assert.match(await page.getByTestId('latest-replies').textContent(), /Lakeview Dental Group Interested/)
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${width}: no horizontal scroll`)
     assert.deepEqual(writes, [], 'Home writes nothing')
     if (process.env.SHOTS) await sec.screenshot({ path: path.join(process.env.SHOTS, `home-results-${width}.png`) })
-    out.push(`${width}: tiles 4/4/2/1, by signal adds up`)
+    out.push(`${width}: ready and activity links, latest leads and replies`)
     if (width === 1280) {   // Interested opens Inbox filtered to interested replies (the API's class filter), with a way back to all
       await page.getByTestId('tile-interested').click()
       await page.getByTestId('class-filter').waitFor({ timeout: 20000 })
@@ -125,28 +121,26 @@ try {
     await ctx.close()
   }
   { const { ctx, page } = await open(1280, ZERO)
-    await page.getByTestId('results-empty').waitFor({ timeout: 20000 })
-    assert.match(await page.getByTestId('results-empty').textContent(), /Start a search with New search, above\./)
-    assert.equal(await page.getByTestId('results-empty').getByRole('link').count(), 0, 'the empty state has no search link of its own')
-    assert.equal(await page.getByTestId('new-search').first().getAttribute('href'), '/app/leads#new-search', 'the one New search link goes to the search box on Leads')
-    out.push('nothing in 30 days (business saved, no plays): zeros + New search'); await ctx.close() }
+    assert.equal(await page.getByTestId('home-results').count(), 0)
+    assert.equal(await page.locator('[data-testid^=tile-]').count(), 0)
+    assert.ok(await page.getByTestId('app-search-start').getByRole('button', { name: 'Start search' }).isEnabled())
+    assert.equal(await page.getByTestId('new-search').count(), 0)
+    out.push('empty workspace: one search form, no empty tiles'); await ctx.close() }
   { const { ctx, page } = await open(390, OFF)
     await page.getByTestId('reading-off').waitFor({ timeout: 20000 })
     assert.match(await page.getByTestId('reading-off').textContent(), /unknown, not zero/)
     assert.equal(await page.getByTestId('reading-off').getByRole('link').getAttribute('href'), '/app/settings#gmail')
     for (const id of ['replied', 'interested']) assert.match(await page.getByTestId(`tile-${id}`).textContent(), /unknown/, `${id}: unknown, not a number`)
     assert.equal(await page.getByTestId('tile-contacted').textContent(), '4Contacted')
-    assert.match(await page.getByTestId('by-signal').textContent(), /unknown/)
+    assert.equal(await page.getByTestId('by-signal').count(), 0)
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, '390: no horizontal scroll')
     out.push('reply reading off: Replied and Interested unknown, with the way to turn it on'); await ctx.close() }
-  // Review (Hermes-PC) at 14037ed4, finding 1: a line whose leads are in several scans opens a LIST of exactly those leads
+  // Check bookmarked hold filters directly. The simplified Home no longer lists hold reasons.
   for (const width of [1280, 390]) { const { ctx, page } = await open(width, FULL)
-    await page.getByTestId('ready-held').waitFor({ timeout: 20000 })
-    // a line whose leads are all in ONE scan opens the list too: 9 rows for "9", not that scan's 10 leads
-    await page.getByTestId('held-line').nth(1).click(); await page.getByTestId('checked-list').waitFor({ timeout: 20000 })
+    await page.goto(base + '/app/leads/checked?why=a%20required%20check%20has%20not%20passed')
+    await page.getByTestId('checked-list').waitFor({ timeout: 20000 })
     assert.equal(await page.getByTestId('checked-title').textContent(), '9 leads: held by a required check'); assert.equal(await page.getByTestId('checked-row').count(), 9)
-    await page.goto(base + '/app', { waitUntil: 'networkidle' }); await page.getByTestId('ready-held').waitFor({ timeout: 20000 })
-    await page.getByTestId('held-line').first().click()
+    await page.goto(base + '/app/leads/checked?why=needs%20your%20review')
     await page.getByTestId('checked-list').waitFor({ timeout: 20000 })
     assert.equal(await page.getByTestId('checked-title').textContent(), '12 leads: need your review')
     assert.equal(await page.getByTestId('checked-row').count(), 12, 'as many rows as the line said')
@@ -154,7 +148,7 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${width}: no horizontal scroll on the list`)
     if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `checked-review-${width}.png`) })
     await ctx.close() }
-  out.push('a line spanning scans opens a list with as many rows as its number')
+  out.push('checked lists select only the held rows for each reason across scans')
   // ready leads in two scans: the tile opens the list of ready leads; 7 rows for "7"
   { const two = mk({ scans_checked: 2, scans_in_window: 2, scans: [{ job_id: JA, ready: 4 }, { job_id: JB, ready: 3 }], held: [], companies: [...co(4, JA, ''), ...co(3, JB, '')] })
     const { ctx, page } = await open(390, FULL, two)
@@ -192,20 +186,20 @@ try {
     const { ctx, page } = await open(1280, FULL, cut)
     await page.getByTestId('ready-partial').waitFor({ timeout: 20000 })
     assert.equal((await page.getByTestId('tile-ready').textContent()).replace(/\s+/g, ' '), '2 or moreReady leadsFirst 600 of 1000 leads checked, newest scans first')
-    assert.equal((await page.getByTestId('ready-held').textContent()).replace(/\s+/g, ' ').trim(), 'Not ready so far (3 of the 5 companies in the first 600 of 1000 leads checked): 3 need your review', 'held counts under a limit are never called "or more": one may still turn out ready')
-    out.push('limit reached: ready "or more", held "so far", "First 600 of 1000 leads checked"'); await ctx.close() }
-  // the real state on prod today: 0 ready, and the breakdown says why; the tile opens every checked lead
+    assert.equal(await page.getByTestId('ready-held').count(), 0)
+    out.push('limit reached: ready or more and exact scope'); await ctx.close() }
+  // Zero Ready never produces a misleading tile. The checked list must still contain every held lead.
   { const zero = mk({ scans_checked: 3, scans_in_window: 3, scans: [], held: [{ reason: 'needs your review', count: 12, job_id: null, scans: 3 }, { reason: 'a required check has not passed', count: 1, job_id: JC, scans: 1 }], companies: [...co(6, JA, 'needs your review'), ...co(6, JB, 'needs your review'), ...co(1, JC, 'a required check has not passed')] })
     const { ctx, page } = await open(390, FULL, zero)
-    await page.getByTestId('ready-held').waitFor({ timeout: 20000 })
-    assert.match(await page.getByTestId('tile-ready').textContent(), /^0Ready leads$/)
-    assert.equal((await page.getByTestId('ready-held').textContent()).replace(/\s+/g, ' ').trim(), 'Not ready yet (13 of 13 companies checked): 12 need your review (in 3 scans), 1 held by a required check')
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, '390: no horizontal scroll with the breakdown')
+    await page.getByTestId('home-results').waitFor()
+    assert.equal(await page.getByTestId('tile-ready').count(), 0)
+    assert.equal(await page.getByTestId('ready-held').count(), 0)
+    assert.equal(await page.getByTestId('tile-contacted').textContent(), '4Contacted')
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, '390: no horizontal scroll')
     if (process.env.SHOTS) await page.getByTestId('home-results').screenshot({ path: path.join(process.env.SHOTS, 'home-ready-zero-390.png') })
-    assert.equal(await page.getByTestId('tile-ready').getAttribute('href'), '/app/leads/checked')
-    await page.getByTestId('tile-ready').click(); await page.getByTestId('checked-list').waitFor({ timeout: 20000 })
+    await page.goto(base + '/app/leads/checked'); await page.getByTestId('checked-list').waitFor({ timeout: 20000 })
     assert.equal(await page.getByTestId('checked-title').textContent(), '13 leads checked'); assert.equal(await page.getByTestId('checked-row').count(), 13)
-    out.push('0 ready: the breakdown says why, and the tile opens the 13 checked leads'); await ctx.close() }
+    out.push('0 ready: empty tile hidden; all 13 checked leads remain accessible by URL'); await ctx.close() }
   { const { ctx, page } = await open(1280, FULL, 'fail')
     await page.getByTestId('ready-unread').waitFor({ timeout: 20000 })
     assert.equal(await page.getByTestId('ready-held').count(), 0, 'no breakdown when the check failed')
