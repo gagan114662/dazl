@@ -14,6 +14,7 @@
 //                one lead that is not rejected, not in review and has a verified event date. A key entry, a profile or
 //                a scan start is not activation; a claimed preview is someone else's run and is not activation either.
 //                The read-time holds of the Home preview (time window, currentness, domain review) are not reapplied.
+//   completion   first own search with a recorded finish after signup, including searches with zero usable results.
 //   setup state  exactly one of: abandoned_setup (no own play started), runs_failed (plays started, none finished),
 //                zero_result (plays finished, none usable), activated.
 //   repeat use   a second usable own play finished at least REPEAT_GAP_S after the activating one, within the window.
@@ -70,6 +71,7 @@ export interface CohortRow {
   signups: number
   attribution: Record<Attribution, number>
   setup: Record<SetupState, number>
+  first_completed_search: Windowed // within ACTIVATION_DAYS of signup, among accounts with an elapsed window
   activated: Windowed      // within ACTIVATION_DAYS of signup
   first_draft_decision: Windowed // recorded approve, approve-copy or skip within ACTIVATION_DAYS of signup
   repeat_use: Windowed     // within REPEAT_DAYS of activation, among activated
@@ -244,7 +246,7 @@ async function load(db: Db, growth: string): Promise<Data> {
 
 interface Customer {
   email: string; signup_at: number; cohort: string; attribution: Attribution; tenants: Set<string>
-  setup: SetupState; activated_at: number | null; repeat_at: number | null
+  setup: SetupState; first_completed_at: number | null; activated_at: number | null; repeat_at: number | null
   paid_at: number | null; paid_source: 'audit' | 'lifecycle_fallback' | null
   payment_failed: boolean; refunded_at: number | null; partial_refund: boolean; churned_at: number | null; lapsed_at: number | null
   proAt: ((t: number) => boolean | null) | null
@@ -279,7 +281,7 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
     if (opts.staging || syntheticEmail(u.email)) { excluded.synthetic_accounts++; continue }
     if (d.invited.has(u.id)) { excluded.invited_members++; continue }
     customers.set(u.id, { email: u.email, signup_at: u.created_at, cohort: month(u.created_at), attribution: 'unattributed', tenants: new Set([u.id]),
-      setup: 'abandoned_setup', activated_at: null, repeat_at: null, paid_at: null, paid_source: null, payment_failed: false, refunded_at: null, partial_refund: false, churned_at: null, lapsed_at: null, proAt: null })
+      setup: 'abandoned_setup', first_completed_at: null, activated_at: null, repeat_at: null, paid_at: null, paid_source: null, payment_failed: false, refunded_at: null, partial_refund: false, churned_at: null, lapsed_at: null, proAt: null })
   }
   for (const t of ownersOf.keys()) { const a = accountOf(t); if (a && customers.has(a)) customers.get(a)!.tenants.add(t) }
   const byTenant = (t: string) => { const a = accountOf(t); return a ? customers.get(a) ?? null : null }
@@ -291,17 +293,17 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
   }
 
   // setup, activation and repeat use from the account's own plays
-  const runs = new Map<string, { started: boolean; finished: boolean; usable: number[] }>()
+  const runs = new Map<string, { firstCompletion: number | null; usable: number[] }>()
   for (const j of d.jobs) {
     if (testRun(j)) { excluded.test_runs++; continue }
     if (!j.query || j.csv_domain) continue
     const c = byTenant(j.user_id)
-    if (!c) continue
-    const r = runs.get(c.email) ?? { started: false, finished: false, usable: [] }
-    r.started = true
-    if (j.status === 'done') {
-      r.finished = true
-      if ((j.verified ?? 0) >= 1 && j.usable >= 1) r.usable.push(j.finished_at ?? j.created_at)
+    if (!c || j.created_at < c.signup_at || j.created_at > now) continue
+    const r = runs.get(c.email) ?? { firstCompletion: null, usable: [] }
+    const finished = j.finished_at
+    if (j.status === 'done' && finished !== null && finished >= j.created_at && finished <= now) {
+      if (r.firstCompletion === null || finished < r.firstCompletion) r.firstCompletion = finished
+      if ((j.verified ?? 0) >= 1 && j.usable >= 1) r.usable.push(finished)
     }
     runs.set(c.email, r)
   }
@@ -309,7 +311,8 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
     const r = runs.get(c.email)
     if (!r) continue
     const u = [...r.usable].sort((a, b) => a - b)
-    c.setup = u.length ? 'activated' : r.finished ? 'zero_result' : 'runs_failed'
+    c.first_completed_at = r.firstCompletion
+    c.setup = u.length ? 'activated' : r.firstCompletion !== null ? 'zero_result' : 'runs_failed'
     if (u.length) {
       c.activated_at = u[0]
       c.repeat_at = u.find(t => t >= u[0] + REPEAT_GAP_S) ?? null
@@ -376,6 +379,7 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
     const setup = { abandoned_setup: 0, runs_failed: 0, zero_result: 0, activated: 0 } as Record<SetupState, number>
     for (const c of cs) { att[c.attribution]++; setup[c.setup]++ }
     const actElig = cs.filter(c => c.signup_at + ACTIVATION_DAYS * DAY <= now)
+    const completed = actElig.filter(c => c.first_completed_at !== null && c.first_completed_at <= c.signup_at + ACTIVATION_DAYS * DAY)
     const activated = actElig.filter(activatedInWindow)
     const repElig = cs.filter(c => activatedInWindow(c) && c.activated_at! + REPEAT_DAYS * DAY <= now)
     const repeat = repElig.filter(c => c.repeat_at !== null && c.repeat_at <= c.activated_at! + REPEAT_DAYS * DAY)
@@ -388,6 +392,7 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
     }
     return {
       cohort, signups: cs.length, attribution: att, setup,
+      first_completed_search: win(actElig.length, completed.length),
       activated: win(actElig.length, activated.length), repeat_use: win(repElig.length, repeat.length),
       first_draft_decision: win(actElig.length, actElig.filter(c => decidedDrafts.has(c)).length),
       paid: paying.length, activated_paying: paying.filter(activatedInWindow).length,
@@ -440,6 +445,7 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
     environment: opts.staging ? 'staging' : 'production',
     definitions: {
       customer: 'one account per normalized email; invited members are excluded',
+      first_completed_search: `first own search with a recorded finish within ${ACTIVATION_DAYS} days of signup, including empty results; denominator is signups with a fully elapsed window`,
       activation: `first own play finished with >= 1 source-checked lead and >= 1 lead not rejected, not in review, with a verified event date; within ${ACTIVATION_DAYS} days of signup`,
       first_draft_decision: `approved, approved to copy, or skipped a non-test message while recorded as an owner, within ${ACTIVATION_DAYS} days of signup. Denominator is signups with a fully elapsed window. Decisions without a recorded role or a retained message are excluded`,
       repeat_use: `a second usable own play finished >= ${REPEAT_GAP_S / 3600} h after activation, within ${REPEAT_DAYS} days`,
