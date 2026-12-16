@@ -54,13 +54,12 @@ export function installChunkRecovery(w: any, buildId: string): void {
           // Remove only our fallback if a late render supplies the page.
           if (w.MutationObserver) {
             const observer = new w.MutationObserver(() => {
-              if (panel.isConnected && main.innerText.trim() === panel.innerText.trim()
+              if (panel.isConnected && path === w.location.pathname && main.innerText.trim() === panel.innerText.trim()
                 && !main.querySelector('form,input,textarea,select,[contenteditable]')) return
               observer.disconnect()
               panel.remove()
             })
             observer.observe(main, { childList: true, subtree: true, characterData: true })
-            w.setTimeout(() => observer.disconnect(), 30000)
           }
         }, 1200)
       }

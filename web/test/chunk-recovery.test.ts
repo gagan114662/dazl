@@ -7,7 +7,7 @@ import { chunkRecoveryScript } from '../lib/chunk-recovery.ts'
 // browser); listeners, DOM and flags are per page. The code under test is the exact serialized <head> script.
 class MemStorage { m = new Map<string, string>(); getItem(k: string) { return this.m.get(k) ?? null } setItem(k: string, v: string) { this.m.set(k, String(v)) } }
 type L = (e: unknown) => void
-function tab(opts: { storage?: () => unknown; main?: object; later?: (fn: () => void) => void } = {}) {
+function tab(opts: { storage?: () => unknown; main?: object; observer?: unknown; later?: (fn: () => void) => void } = {}) {
   const storage = new MemStorage()
   const t = { storage, reloads: 0, path: '/app' }
   function mount(build = 'build-A') {
@@ -17,6 +17,7 @@ function tab(opts: { storage?: () => unknown; main?: object; later?: (fn: () => 
     const location = { get pathname() { return t.path }, reload: () => { t.reloads++ } }
     const window: Record<string, unknown> = {
       addEventListener: (n: string, f: L) => { (win[n] ??= []).push(f) },
+      MutationObserver: opts.observer,
       setTimeout: opts.later,
       document: { querySelector: () => opts.main, body, createElement: el, addEventListener: (n: string, f: L) => { (doc[n] ??= []).push(f) } },
       location,
@@ -153,4 +154,44 @@ test('missing route JavaScript leaves an inline recovery action only on a still-
     }
     assert.equal(t.reloads, 1)
   }
+})
+
+test('a late workspace removes only the inline panel, regardless of the time it took', () => {
+  let changed: () => void = () => { throw Error('no observer installed') }
+  let disconnected = false
+  const later: Array<() => void> = []
+  class Observer {
+    constructor(fn: () => void) { changed = fn }
+    observe() {}
+    disconnect() { disconnected = true }
+  }
+  type Panel = { innerText: string; isConnected: boolean; remove: () => void }
+  const children: Panel[] = []
+  const main = {
+    get innerText() { return children.map(child => child.innerText).join(' ') },
+    querySelector: () => null,
+    appendChild(panel: Panel) {
+      panel.innerText = 'Reload'
+      panel.remove = () => {
+        panel.isConnected = false
+        children.splice(children.indexOf(panel), 1)
+      }
+      children.push(panel)
+    },
+  }
+  const { t, mount } = tab({ main, observer: Observer, later: fn => later.push(fn) })
+  mount().rejects(chunkErr())
+  mount().rejects(chunkErr())
+  later.shift()!()
+  assert.equal(main.innerText, 'Reload')
+  changed()
+  assert.equal(children.length, 1)
+  for (const timer of later) timer()
+  assert.equal(disconnected, false, 'elapsed time alone must not suppress cleanup')
+  const content = { innerText: 'Inbox', isConnected: true, remove() { throw Error('removed workspace') } }
+  children.push(content)
+  changed()
+  assert.equal(disconnected, true)
+  assert.deepEqual(children, [content])
+  assert.equal(t.reloads, 1)
 })
