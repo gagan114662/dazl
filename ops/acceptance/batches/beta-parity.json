@@ -1,0 +1,3 @@
+[
+  { "issue": 2253, "check": "ops/acceptance/checks/beta-parity.mjs" }
+]
