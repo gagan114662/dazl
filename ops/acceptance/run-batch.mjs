@@ -2,8 +2,9 @@
 // Gate 4 scripted acceptance (Hermes-PC review of #1298, fix A2). Runs each issue's OWN check against a deployed base URL.
 // usage: node ops/acceptance/run-batch.mjs <manifest.json> <base-url> <sha>
 // manifest: [{ "issue": 1116, "check": "ops/acceptance/checks/signup-hydrates.sh" }, ...]  (path relative to repo root)
+// Use "evidenceOnly": true when a check verifies part of an issue. It still must pass, but cannot mark the issue passed.
 // Each check gets BASE_URL and SHA in its env; exit 0 = PASS, anything else (or a 120 s timeout) = FAIL.
-// Prints "Quest live check (prod <sha>): PASS #N" ONLY for issues whose own check passed; exits 1 if any check failed or
+// Prints "Quest live check (prod <sha>): PASS #N" ONLY for complete issue checks that passed; exits 1 if any check failed or
 // the manifest is empty. Healthy pages never make a broken feature pass: page smoke is a separate step (A1).
 import { spawnSync } from 'node:child_process'
 import { readFileSync, existsSync } from 'node:fs'
@@ -14,7 +15,7 @@ let list
 try { list = JSON.parse(readFileSync(manifestPath, 'utf8')) } catch (e) { console.error(`bad manifest: ${e.message}`); process.exit(2) }
 if (!Array.isArray(list) || list.length === 0) { console.error('FAIL: empty manifest, nothing proven'); process.exit(1) }
 let failed = 0
-for (const { issue, check } of list) {
+for (const { issue, check, evidenceOnly } of list) {
   if (!Number.isInteger(issue) || typeof check !== 'string' || !existsSync(check)) {
     console.log(`FAIL #${issue}: missing or invalid check ${check}`); failed++; continue
   }
@@ -23,8 +24,10 @@ for (const { issue, check } of list) {
   })
   const lines = `${r.stdout || ''}${r.stderr || ''}`.trim().split('\n')
   const tail = lines.slice(-3).join(' | ')
-  if (r.status === 0) console.log(`Quest live check (prod ${sha}): PASS #${issue}  ${tail}`)
-  else {
+  if (r.status === 0) {
+    const prefix = evidenceOnly === true ? `Supporting evidence (prod ${sha}):` : `Quest live check (prod ${sha}): PASS`
+    console.log(`${prefix} #${issue}  ${tail}`)
+  } else {
     failed++
     // every FAIL line the check printed, not only its last three: a check reports each failed step on a line of its own
     const fails = lines.filter(l => l.startsWith('FAIL'))
