@@ -102,3 +102,27 @@ test('a scan that is still running, or one that failed, is left to its own words
 test('an unknown code in a saved report is not shown and does not break the page', () => {
   assert.deepEqual(told(report('end_turn', ['something_new', 42 as unknown as string])).oi.partial_sources, [])
 })
+
+test('second search distinguishes a provider rejection from an unknown completion', async () => {
+  for (const rejected of [false, true]) {
+    let calls = 0
+    const run = await runDiscovery({ query: 'q' }, { maxUsd: 1 }, deps(async () => {
+      if (++calls === 1) return result([lead('A Co')], 0.3)
+      if (rejected) throw { status: 401, error: { error: { type: 'authentication_error' } } }
+      return result([], 0.1, 'unknown')
+    }))
+    assert.equal(calls, 2)
+    assert.ok(run.cut_short?.includes('second_pass_unknown'))
+    assert.equal(run.providerRefused === true, rejected)
+    assert.equal(run.accountingUncertain, false)
+  }
+})
+
+test('a rejected contact lookup signals a stop without discarding known spend', async () => {
+  const run = await runDiscovery({ query: 'q' }, { maxUsd: 1 }, deps(async () => result(five, 0.3), async () => {
+    throw { status: 401, error: { error: { type: 'authentication_error' } } }
+  }))
+  assert.equal(run.providerRefused, true)
+  assert.ok(run.usd >= 0.3)
+  assert.equal(run.accountingUncertain, false)
+})

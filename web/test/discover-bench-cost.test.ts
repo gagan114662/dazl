@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'provider rejection', 'model refusal', 'second_pass_refused', 'people_pass_refused', 'second_pass_refusal', 'bare status', 'private write']) {
+for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'provider rejection', 'model refusal', 'second_pass_refused', 'people_pass_refused', 'second_pass_refusal', 'bare status', 'later provider rejection', 'private write']) {
   test(`#2249 discovery benchmark stops dispatching on ${outcome}`, () => {
     const dir = mkdtempSync(join(tmpdir(), 'discover-bench-test-'))
     try {
@@ -31,7 +31,7 @@ for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'p
           const cut_short = target && outcome.includes('_pass_') ? [outcome] : []
           const uncertain = target && outcome === 'reported uncertainty'
           const stop = uncertain ? 'accounting_uncertain' : target && outcome === 'model refusal' ? 'refusal' : 'end_turn'
-          return { leads: [], cut_short, usd: target ? 0.09 : 0.12, stop, accountingUncertain: uncertain,
+          return { leads: [], cut_short, providerRefused: target && outcome === 'later provider rejection', usd: target ? 0.09 : 0.12, stop, accountingUncertain: uncertain,
             model: 'fixture', searches: 0, requests: 1, passes: 1, enriched: 0, note: null }
         }
       `)
@@ -60,7 +60,7 @@ for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'p
         assert.ok(!(run.stdout + run.stderr).includes(privateOutput))
         return
       }
-      const charged = outcome === 'model refusal' || outcome.includes('_pass_')
+      const charged = outcome === 'later provider rejection' || outcome === 'model refusal' || outcome.includes('_pass_')
       const unknown = outcome === 'reported uncertainty' || outcome === 'exception' || outcome === 'bare status'
       if (unknown) {
         assert.match(run.stdout, /total cost unknown \(US\$0\.12 recorded\)/)

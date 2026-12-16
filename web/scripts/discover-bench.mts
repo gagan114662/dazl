@@ -47,7 +47,7 @@ for (const c of cases) {
     const run = await runDiscovery({ query: c.query, offer: c.offer, maxLeads }, { maxUsd: Number(opt('max-usd') ?? 1), ...(opt('enrich-leads') ? { enrichLeads: Number(opt('enrich-leads')) } : {}), ...(opt('searches') ? { maxSearches: Number(opt('searches')) } : {}), ...(opt('fetches') ? { maxFetches: Number(opt('fetches')) } : {}) }, { apiKey: key, signal: AbortSignal.timeout(900_000), ...(argv.includes('--no-enrich') ? { enrich: null } : {}) })
     const leads = run.leads
     const unknownCost = run.accountingUncertain || run.stop === 'accounting_uncertain' || !Number.isFinite(run.usd) || run.usd < 0
-    refused = run.stop === 'refusal' || (run.cut_short?.some(reason => reason.endsWith('_refused') || reason.endsWith('_refusal')) ?? false)
+    refused = run.providerRefused === true || run.stop === 'refusal' || (run.cut_short?.some(reason => reason.endsWith('_refused') || reason.endsWith('_refusal')) ?? false)
     const stop = refused ? 'refusal' : run.stop
     const r = { stop: unknownCost ? 'accounting_uncertain' : stop, model: run.model, note: run.note, usage: { usd: unknownCost ? null : run.usd, searches: run.searches, requests: run.requests, passes: run.passes, enriched: run.enriched } }
     const s = leads.filter(isShown)
