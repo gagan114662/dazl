@@ -31,6 +31,11 @@ for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', '
     // request's worst case (lib/search/hermes-search.ts analyze reserves modelCostUsd(MODEL, prompt + 4096 chars, 4096)).
     let modelCalls = 0, searchCalls = 0
     const claimed = new Set<string>(), kinds: string[] = [], problems: string[] = []
+    // The paired dispatches have both entered fetch before either one fails.
+    // Hold both simulated replies until both asynchronous ledger reads finish.
+    // Otherwise a late PG read can observe the other call's later settlement.
+    let releasePair!: () => void
+    const pairRead = new Promise<void>(resolve => { releasePair = resolve })
     globalThis.fetch = async (input, init) => {
       const url = new URL(String(input))
       if (url.pathname === '/health') return Response.json(gatewayContract)
@@ -46,6 +51,10 @@ for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', '
       if (rows.filter(r => r.status === 'kept').length) problems.push(`${body.response_kind}: unknown billing must stop before another call, but this was sent after a call was held as uncertain`)
       modelCalls++
       kinds.push(body.response_kind)
+      if (mode === 'unknown-usage' || mode === 'transport-uncertain') {
+        if (modelCalls === 2) releasePair()
+        await pairRead
+      }
       if(mode==='transport-uncertain')throw new TypeError('connection lost')
       const usage = mode === 'unknown-usage' ? {} : { usage: { prompt_tokens: 100, completion_tokens: 20 } }
       return Response.json({ model: 'claude-sonnet-4-6', ...usage, response: JSON.stringify(answer(body)) })
