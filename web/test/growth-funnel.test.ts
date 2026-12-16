@@ -15,6 +15,35 @@ const T0 = Date.UTC(2026, 5, 1) / 1000 // 2026-06-01
 const NOW = T0 + 200 * DAY
 const G = 'growth-ws' // dazl's own growth workspace (a personal workspace: its id is the founder's users.id)
 
+bothEngines('#2254 counts one recorded draft decision per eligible owner in their own workspace', async ({ db }) => {
+  const names = ['approved', 'skipped', 'test-draft', 'denied', 'outside-window', 'other-workspace', 'immature']
+  for (const name of names) {
+    await user(db, name, `${name}@dazl-fixture.co`, name === 'immature' ? NOW - DAY : T0)
+  }
+  await member(db, 'team', 'approved', 'owner')
+  const auditDraft = async (actor: string, tenant: string, action: string, at: number, test = false, decision: 'allowed' | 'denied' = 'allowed') => {
+    const id = `draft-${++seq}`
+    await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, test, created_at) VALUES (?, ?, ?, 'buyer@fixture.test', 'Synthetic draft', 'A short synthetic first touch body.', ?, ?)",
+      [id, tenant, `lead-${id}`, test ? 1 : 0, at])
+    await record(db, { tenantId: tenant, actorId: actor, action: `outreach.${action}`, resourceType: 'message', resourceId: id, decision }, at)
+  }
+  await auditDraft('approved', 'team', 'approve_copy', T0)
+  await auditDraft('approved', 'approved', 'approve', T0 + DAY)
+  await auditDraft('skipped', 'skipped', 'skip', T0 + ACTIVATION_DAYS * DAY)
+  await auditDraft('test-draft', 'test-draft', 'approve', T0 + DAY, true)
+  await auditDraft('denied', 'denied', 'approve', T0 + DAY, false, 'denied')
+  await auditDraft('outside-window', 'outside-window', 'approve', T0 - 1)
+  await auditDraft('outside-window', 'outside-window', 'approve', T0 + ACTIVATION_DAYS * DAY + 1)
+  await auditDraft('other-workspace', 'team', 'approve', T0 + DAY)
+  await auditDraft('immature', 'immature', 'approve', NOW - 1)
+  const report = await funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'production' } })
+  assert.deepEqual(report.totals.first_draft_decision, { eligible: 6, count: 2, rate: 2 / 6 })
+  assert.deepEqual(report.cohorts[0].first_draft_decision, report.totals.first_draft_decision)
+  assert.equal(report.totals.activated.count, 0)
+  const staging = await funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'staging' } })
+  assert.deepEqual(staging.totals.first_draft_decision, { eligible: 0, count: 0, rate: null })
+})
+
 async function user(db: Db, id: string, email: string, at: number) {
   await db.run('INSERT INTO users (id, email, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)', [id, email, 'h', 's', at])
 }
