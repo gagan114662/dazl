@@ -63,7 +63,19 @@ async function scenario(engine: string) {
 
   // 1. Checkout: tenant A starts a session; the tenant goes in client_reference_id and the subscription metadata
   setUser({ id: A.TENANT, business_name: 'Co', email: 'a@example.test' } as never)
-  const co = await checkout.POST(new NextRequest('https://dazl.test/api/billing/checkout', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json', host: 'dazl.test', origin: 'https://dazl.test' } }))
+  const startCheckout = () => checkout.POST(new NextRequest('https://dazl.test/api/billing/checkout', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json', host: 'dazl.test', origin: 'https://dazl.test' } }))
+  const sandboxKey = process.env.STRIPE_SECRET_KEY!
+  try {
+    const previousCalls = checkoutCalls.length
+    for (const key of ['sk_live_fixture', 'rk_live_fixture', 'unknown_fixture']) {
+      process.env.STRIPE_SECRET_KEY = key
+      assert.equal((await startCheckout()).status, 503)
+      assert.equal(checkoutCalls.length, previousCalls, 'unsafe checkout must never reach Stripe')
+    }
+  } finally {
+    process.env.STRIPE_SECRET_KEY = sandboxKey
+  }
+  const co = await startCheckout()
   assert.equal(co.status, 200)
   assert.equal((await co.json()).url, 'https://checkout.stripe.test/c/pay/cs_test_fixture')
   const form = checkoutCalls.at(-1)!

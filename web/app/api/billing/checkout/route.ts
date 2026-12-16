@@ -18,10 +18,12 @@ export async function POST(req: NextRequest) {
   const old = stale(user); if (old) return old
 
   if (!sameOriginJson(req)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
-  // Beta rule (owner, 2026-11-23): dazl is free during the beta. No checkout is started, whatever the page shows, unless the operator
-  // sets BILLING_AVAILABLE=1 (lib/beta.ts). Stripe is never called on this path.
+  // The public beta is free. Even with billing enabled for QA, checkout may use only a Stripe test key.
   if (!billingAvailable()) return NextResponse.json({ error: BILLING_BETA_TEXT, code: 'billing_unavailable' }, { status: 403 })
-  if (!process.env.STRIPE_SECRET_KEY?.trim() || !process.env.STRIPE_PRICE_PRO?.trim() || !process.env.STRIPE_WEBHOOK_SECRET?.trim()) return NextResponse.json({ error: 'Billing is not available yet' }, { status: 503 })
+  const hasTestKey = /^(sk|rk)_test_[A-Za-z0-9]+$/.test(process.env.STRIPE_SECRET_KEY ?? '')
+  if (!hasTestKey || !process.env.STRIPE_PRICE_PRO?.trim() || !process.env.STRIPE_WEBHOOK_SECRET?.trim()) {
+    return NextResponse.json({ error: 'Billing is not available yet' }, { status: 503 })
+  }
   if (!(await rateLimit(`checkout:${user.tenantId}`, 10, 60 * 60 * 1000)).ok) return NextResponse.json({ error: 'Too many attempts' }, { status: 429 })
   const db = await getDb()
   if (await readPlan(db, user.tenantId) === 'pro') return NextResponse.json({ error: 'Already on Pro' }, { status: 409 })
