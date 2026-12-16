@@ -79,7 +79,14 @@ async function scenario(engine: string, jobs: Database.Database) {
   // 2. Checkout: a test-mode session for A's Pro price; the tenant rides in client_reference_id and the subscription
   //    metadata; returning from Stripe lands on the staging URL. Paying happens on Stripe: nothing changes yet.
   as(A.TENANT)
-  const co = await checkout.POST(new NextRequest('https://staging.dazl.test/api/billing/checkout', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json', host: 'staging.dazl.test', origin: 'https://staging.dazl.test' } }))
+  const openCheckout = () => checkout.POST(new NextRequest('https://staging.dazl.test/api/billing/checkout', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json', host: 'staging.dazl.test', origin: 'https://staging.dazl.test' } }))
+  const signingSecret = process.env.STRIPE_WEBHOOK_SECRET!
+  try {
+    delete process.env.STRIPE_WEBHOOK_SECRET
+    assert.equal((await openCheckout()).status, 503, 'cannot accept a subscription when fulfillment is disabled')
+    assert.equal(checkoutCalls.length, calls0)
+  } finally { process.env.STRIPE_WEBHOOK_SECRET = signingSecret }
+  const co = await openCheckout()
   assert.equal(co.status, 200)
   const form = checkoutCalls.at(-1)!
   assert.deepEqual([form.get('mode'), form.get('client_reference_id'), form.get('subscription_data[metadata][tenant_id]'), form.get('line_items[0][price]'), form.get('success_url')],
@@ -98,6 +105,17 @@ async function scenario(engine: string, jobs: Database.Database) {
   ]
   for (const [body, sig] of refused) assert.equal((await post(body, sig)).status, 400)
   assert.deepEqual(await account(A.TENANT), FREE, 'a refused delivery changes nothing')
+  const wrongMode = JSON.parse(completed)
+  wrongMode.livemode = true
+  assert.equal((await deliver(JSON.stringify(wrongMode))).status, 400)
+  assert.deepEqual(await account(A.TENANT), FREE, 'live events must never grant sandbox access')
+  for (const payment_status of ['unpaid', undefined]) {
+    const pending = JSON.parse(completed)
+    pending.id = 'evt_wait_' + id()
+    pending.data.object.payment_status = payment_status
+    assert.deepEqual(await deliver(JSON.stringify(pending)), { status: 200, result: 'ignored' })
+    assert.deepEqual(await account(A.TENANT), FREE, 'a signed completion alone cannot unlock Pro')
+  }
   assert.deepEqual(await deliver(completed), { status: 200, result: 'applied' })
   assert.deepEqual(await account(A.TENANT), PRO('active'))
   const s1 = await startScan(A.TENANT)
@@ -118,6 +136,13 @@ async function scenario(engine: string, jobs: Database.Database) {
   assert.deepEqual([s3.status, s3.error], [402, 'quota_exceeded'])
 
   // B, another tenant on the same store, was never touched by any of A's events
+  assert.deepEqual(await account(B), FREE)
+  const C = { TENANT: 'c'.repeat(28) + id(), CUSTOMER: 'cus_C' + id(), SUBSCRIPTION: 'sub_C' + id() }
+  const later = JSON.parse(event('checkout.session.completed', C, 'evt_later_' + id()))
+  later.type = 'checkout.session.async_payment_succeeded'
+  assert.deepEqual(await deliver(JSON.stringify(later)), { status: 200, result: 'applied' })
+  assert.deepEqual(await deliver(JSON.stringify(later)), { status: 200, result: 'duplicate' })
+  assert.deepEqual(await account(C.TENANT), PRO('active'))
   assert.deepEqual(await account(B), FREE)
   assert.equal(checkoutCalls.length - calls0, 1, 'one checkout request to the Stripe stub, nothing else left the process')
   console.log('STRIPE_FLOW_OK', engine)
