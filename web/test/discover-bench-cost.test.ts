@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'provider rejection', 'model refusal', 'second_pass_refused', 'people_pass_refused', 'second_pass_refusal', 'bare status']) {
+for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'provider rejection', 'model refusal', 'second_pass_refused', 'people_pass_refused', 'second_pass_refusal', 'bare status', 'private write']) {
   test(`#2249 discovery benchmark stops dispatching on ${outcome}`, () => {
     const dir = mkdtempSync(join(tmpdir(), 'discover-bench-test-'))
     try {
@@ -17,11 +17,13 @@ for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'p
       const privateOutput = join(dir, 'private')
       const spendGuard = new URL('../lib/llm/spend-guard.ts', import.meta.url)
       writeFileSync(stub, `
+        import { renameSync } from 'node:fs'
         import { SpendRefused } from ${JSON.stringify(spendGuard.href)}
         export async function runDiscovery({ query }) {
           process.stderr.write('fixture-attempt ' + query + '\\n')
           const target = query === 'uncertain'
           const outcome = ${JSON.stringify(outcome)}
+          if (target && outcome === 'private write') renameSync(${JSON.stringify(privateOutput)}, ${JSON.stringify(privateOutput + '-moved')})
           if (target && outcome === 'exception') throw new Error('private fixture detail')
           if (target && outcome === 'budget refusal') throw new SpendRefused('private fixture detail')
           if (target && outcome === 'provider rejection') throw { status: 400, error: { error: { type: 'billing_error', message: 'private fixture detail' } } }
@@ -51,6 +53,13 @@ for (const outcome of ['reported uncertainty', 'exception', 'budget refusal', 'p
       assert.equal(run.status, 1, run.stdout + run.stderr)
       assert.deepEqual(run.stderr.match(/fixture-attempt \w+/g), ['fixture-attempt settled', 'fixture-attempt uncertain'])
       assert.match(run.stdout, /2\/3 prompts attempted/)
+      if (outcome === 'private write') {
+        assert.match(run.stdout, /Private results could not be saved/)
+        assert.match(run.stdout, /US\$0\.21 total/)
+        assert.equal(readFileSync(join(output, readdirSync(output)[0]), 'utf8'), run.stdout)
+        assert.ok(!(run.stdout + run.stderr).includes(privateOutput))
+        return
+      }
       const charged = outcome === 'model refusal' || outcome.includes('_pass_')
       const unknown = outcome === 'reported uncertainty' || outcome === 'exception' || outcome === 'bare status'
       if (unknown) {

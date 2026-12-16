@@ -40,6 +40,7 @@ interface Row { id: string; status: string; leads: number; shown: number; datedP
 const displayUsd = (usd: Row['usd']) => usd === null ? '?' : usd.toFixed(3)
 const rows: Row[] = [], priv: Record<string, unknown> = {}
 let refused = false
+let privateWriteFailed = false
 for (const c of cases) {
   const t0 = Date.now()
   try {
@@ -59,10 +60,13 @@ for (const c of cases) {
     rows.push({ id: c.id, status: refused ? 'refusal' : 'accounting_uncertain', leads: 0, shown: 0, datedProof: 0, printedDate: 0, domain: 0, named: 0, email: 0, dated: 0, usd, secs: Math.round((Date.now() - t0) / 1000), model: '-', note })
     priv[c.id] = { usage: { usd }, note, leads: [] }
   }
-  if (privFile) writeFileSync(privFile, JSON.stringify(priv, null, 2))
+  if (privFile) {
+    try { writeFileSync(privFile, JSON.stringify(priv, null, 2)) }
+    catch { privateWriteFailed = true }
+  }
   const x = rows[rows.length - 1]
   console.error(`${x.id}: ${x.status} leads=${x.leads} shown=${x.shown} dated_proof=${x.datedProof} named=${x.named}% usd=${displayUsd(x.usd)} (${x.secs}s)`)
-  if (x.usd === null || refused) break
+  if (x.usd === null || refused || privateWriteFailed) break
 }
 
 const cols = ['prompt', 'status', 'leads', 'shown', 'dated proof', 'date on page', 'domain%', 'named%', 'email%', 'dated%', 'usd', 'secs']
@@ -72,11 +76,14 @@ const line = (cells: string[]) => cells.map((c, i) => c.padEnd(w[i])).join('  ')
 const at5 = rows.filter(r => r.shown >= 5).length, totalShown = rows.reduce((n, r) => n + r.shown, 0), knownUsd = rows.reduce((n, r) => n + (r.usd ?? 0), 0)
 const unknownCost = rows.some(r => r.usd === null)
 const cost = unknownCost ? `total cost unknown (US$${knownUsd.toFixed(2)} recorded)` : `US$${knownUsd.toFixed(2)} total`
-const stopNote = unknownCost ? 'Reconcile the unknown cost before continuing.' : 'A refusal stopped the benchmark.'
+const stopNote = [
+  unknownCost ? 'Reconcile the unknown cost before continuing.' : refused ? 'A refusal stopped the benchmark.' : '',
+  privateWriteFailed ? 'Private results could not be saved.' : '',
+].filter(Boolean).join(' ')
 const date = new Date().toISOString().slice(0, 16).replace('T', ' ')
 const table = [
   `DISCOVER loop @ ${commit} ${date} UTC, model ${DISCOVER_MODEL}${argv.includes('--no-enrich') ? '' : ` + ${ENRICH_MODEL} for people`}: ${at5}/${cases.length} prompts with 5+ shown; ${totalShown} shown in all; ${cost}`,
-  ...(unknownCost || refused ? [`Benchmark stopped after ${rows.length}/${cases.length} prompts attempted. ${stopNote}`] : []),
+  ...(unknownCost || refused || privateWriteFailed ? [`Benchmark stopped after ${rows.length}/${cases.length} prompts attempted. ${stopNote}`] : []),
   line(cols), line(w.map(n => '-'.repeat(n))), ...body.map(line), '',
   'definitions:',
   '  leads: records the loop returned with a company, a signal and a proof URL',
@@ -89,4 +96,4 @@ console.log(table)
 const stamp = runStamp
 const out = opt('out')
 if (out) { mkdirSync(path.resolve(out), { recursive: true }); writeFileSync(path.join(path.resolve(out), `${stamp}.txt`), table + '\n') }
-if (unknownCost || refused) process.exitCode = 1
+if (unknownCost || refused || privateWriteFailed) process.exitCode = 1
