@@ -15,6 +15,45 @@ const T0 = Date.UTC(2026, 5, 1) / 1000 // 2026-06-01
 const NOW = T0 + 200 * DAY
 const G = 'growth-ws' // dazl's own growth workspace (a personal workspace: its id is the founder's users.id)
 
+bothEngines('#2254 counts one recorded draft decision per eligible owner in their own workspace', async ({ db }) => {
+  const names = ['approved', 'skipped', 'test-draft', 'denied', 'outside-window', 'promoted', 'legacy', 'immature']
+  for (const name of names) {
+    const signup = name === 'immature' ? NOW - DAY : name === 'approved' ? T0 - DAY : T0
+    await user(db, name, `${name}@dazl-fixture.co`, signup)
+  }
+  await member(db, 'team', 'approved', 'owner')
+  const auditDraft = async (actor: string, tenant: string, action: string, at: number, o: { test?: boolean; decision?: 'allowed' | 'denied'; role?: 'operator' | 'owner' | null } = {}) => {
+    const id = `draft-${++seq}`
+    await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, test, created_at) VALUES (?, ?, ?, 'buyer@fixture.test', 'Synthetic draft', 'A short synthetic first touch body.', ?, ?)",
+      [id, tenant, `lead-${id}`, o.test ? 1 : 0, at])
+    await record(db, { tenantId: tenant, actorId: actor, action: `outreach.${action}`, resourceType: 'message', resourceId: id, decision: o.decision, summary: o.role === null ? {} : { actor_role: o.role ?? 'owner' } }, at)
+  }
+  await auditDraft('approved', 'team', 'approve_copy', T0)
+  await auditDraft('approved', 'team', 'approve', T0 + DAY)
+  await auditDraft('skipped', 'skipped', 'skip', T0 + ACTIVATION_DAYS * DAY)
+  await auditDraft('test-draft', 'test-draft', 'approve', T0 + DAY, { test: true })
+  await auditDraft('denied', 'denied', 'approve', T0 + DAY, { decision: 'denied' })
+  await auditDraft('outside-window', 'outside-window', 'approve', T0 - 1)
+  await auditDraft('outside-window', 'outside-window', 'approve', T0 + ACTIVATION_DAYS * DAY + 1)
+  await auditDraft('promoted', 'team', 'approve', T0 + DAY, { role: 'operator' })
+  await auditDraft('legacy', 'legacy', 'approve', T0 + DAY, { role: null })
+  await auditDraft('immature', 'immature', 'approve', NOW - 1)
+  await db.run("UPDATE memberships SET role = 'operator' WHERE tenant_id = 'team' AND member_id = 'approved'")
+  await member(db, 'team', 'promoted', 'owner')
+  const report = await funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'production' } })
+  assert.deepEqual(report.totals.first_draft_decision, { eligible: 7, count: 2, rate: 2 / 7 })
+  assert.deepEqual(report.cohorts[0].first_draft_decision, { eligible: 1, count: 1, rate: 1 })
+  assert.deepEqual(report.cohorts[1].first_draft_decision, { eligible: 6, count: 1, rate: 1 / 6 })
+  // One decision survives demotion and the other skipped at the cohort boundary.
+  // Without event-time roles, the newly promoted owner and legacy event could be counted.
+  await db.run("DELETE FROM memberships WHERE tenant_id = 'team' AND member_id = 'approved'")
+  const afterRemoval = await funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'production' } })
+  assert.deepEqual(afterRemoval.totals.first_draft_decision, report.totals.first_draft_decision)
+  assert.equal(report.totals.activated.count, 0)
+  const staging = await funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'staging' } })
+  assert.deepEqual(staging.totals.first_draft_decision, { eligible: 0, count: 0, rate: null })
+})
+
 async function user(db: Db, id: string, email: string, at: number) {
   await db.run('INSERT INTO users (id, email, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)', [id, email, 'h', 's', at])
 }
@@ -376,6 +415,28 @@ bothEngines('windows: activation within exactly 14 days, repeat within 30, reten
   assert.deepEqual(await at(paid + 30 * DAY), { d30: { eligible: 1, count: 1, rate: 1 }, d90: { eligible: 0, count: 0, rate: null } })
   assert.deepEqual(await at(paid + 90 * DAY - 1), { d30: { eligible: 1, count: 1, rate: 1 }, d90: { eligible: 0, count: 0, rate: null } })
   assert.deepEqual(await at(paid + 90 * DAY), { d30: { eligible: 1, count: 1, rate: 1 }, d90: { eligible: 1, count: 1, rate: 1 } })
+})
+
+bothEngines('first completed search has its own denominator and requires a recorded completion after signup', async ({ db }) => {
+  for (const id of ['empty', 'ready', 'no-time', 'before', 'late', 'recent']) {
+    await user(db, id, `${id}@fixture-company.co`, id === 'recent' ? NOW - DAY : T0)
+  }
+  await play(db, 'empty', T0 + 1)
+  await play(db, 'ready', T0 + 1, { verified: 1, usable: 1 })
+  const unrecorded = await play(db, 'no-time', T0 + 1, { verified: 1, usable: 1 })
+  await db.run('UPDATE scan_jobs SET finished_at = NULL WHERE id = ?', [unrecorded])
+  await play(db, 'before', T0 - DAY, { verified: 1, usable: 1 })
+  await play(db, 'late', T0 + (ACTIVATION_DAYS + 1) * DAY, { verified: 1, usable: 1 })
+  await play(db, 'recent', NOW - DAY + 1, { verified: 1, usable: 1 })
+
+  const r = await funnelReport(db, G, { now: NOW, env: ENV })
+  assert.deepEqual(r.totals.first_completed_search, { eligible: 5, count: 2, rate: 0.4 })
+  assert.deepEqual(r.totals.activated, { eligible: 5, count: 1, rate: 0.2 })
+  assert.equal(r.totals.observed_activations, 2)
+  assert.equal(r.cohorts[0].observed_activations, 1)
+  assert.equal(r.cohorts.at(-1)?.observed_activations, 1)
+  assert.deepEqual(r.cohorts.at(-1)?.activated, { eligible: 0, count: 0, rate: null })
+  assert.deepEqual(r.cohorts.at(-1)?.first_completed_search, { eligible: 0, count: 0, rate: null })
 })
 
 test('reserved test domains are synthetic; ordinary domains are not', () => {

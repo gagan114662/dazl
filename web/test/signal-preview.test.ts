@@ -11,8 +11,9 @@ test('an unreadable signal or its negative never looks like a successful reading
 test('recognised hiring, negation and original line numbers stay distinct', () => {
   const rows = previewSignals('hiring SDRs\r\n\r\nnot hiring SDRs\nWir stellen SDRs ein')
   assert.deepEqual(rows.map(r => r.line), [1, 3, 4])
-  assert.match(rows[0].message, /^C1 hiring SDRs/)
-  assert.match(rows[1].message, /^NOT C1 hiring SDRs/)
+  assert.match(rows[0].message, /^hiring SDRs/)
+  assert.match(rows[1].message, /^NOT hiring SDRs/)
+  assert.doesNotMatch(previewSignals('hiring SDRs or hiring engineers')[0].message, /\bC\d+\b/)
   assert.match(rows[2].message, /Keep any exclusions/)
 })
 
