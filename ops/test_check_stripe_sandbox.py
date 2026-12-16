@@ -9,6 +9,7 @@ class SandboxTests(unittest.TestCase):
         self.env = dict(STRIPE_SECRET_KEY="sk_test_example", STRIPE_PRICE_PRO="price_Test",
                         STRIPE_WEBHOOK_SECRET="whsec_example", PUBLIC_BASE_URL="https://staging.dazl.ai")
         self.price = dict(id="price_Test", livemode=False, active=True, currency="usd", unit_amount=4900,
+                          type="recurring", billing_scheme="per_unit", transform_quantity=None, custom_unit_amount=None,
                           recurring=dict(interval="month", interval_count=1, usage_type="licensed"),
                           product=dict(name="dazl Pro", active=True))
         self.endpoint = dict(url="https://staging.dazl.ai/api/billing/webhook", status="enabled",
@@ -75,6 +76,21 @@ class SandboxTests(unittest.TestCase):
                        dict(livemode=True), dict(enabled_events=["checkout.session.completed"])]:
             with self.assertRaises(ValueError):
                 check(self.env, Mock(side_effect=[self.price, dict(data=[{**self.endpoint, **change}])]))
+
+    def test_rejects_pricing_rules_that_can_change_the_checkout_amount(self):
+        # Checkout sends quantity=1. Stripe can round that down before applying the displayed unit amount.
+        changes = [
+            dict(transform_quantity=dict(divide_by=2, round="down")),
+            dict(custom_unit_amount=dict(preset=4900)),
+            dict(billing_scheme="tiered"),
+            dict(type="one_time"),
+        ]
+        for change in changes:
+            with self.subTest(change=change):
+                get = Mock(side_effect=[{**self.price, **change}, dict(data=[self.endpoint])])
+                with self.assertRaisesRegex(ValueError, "Expected active sandbox dazl Pro"):
+                    check(self.env, get)
+                self.assertEqual(get.call_count, 1)
 
 
 if __name__ == "__main__":
