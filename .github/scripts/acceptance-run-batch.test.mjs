@@ -20,7 +20,7 @@ test('healthy pages plus a broken feature FAILS the batch, and the broken issue 
   assert.match(r.stdout, /FAIL #2/)
 })
 test('all checks passing exits 0 with a PASS line per issue', () => {
-  const r = run([{ issue: 1, check: ok }, { issue: 3, check: ok }])
+  const r = run([{ issue: 1, check: ok }, { issue: 3, check: ok, evidenceOnly: false }])
   assert.equal(r.status, 0)
   assert.match(r.stdout, /PASS #1\b/); assert.match(r.stdout, /PASS #3\b/)
 })
@@ -39,6 +39,26 @@ test('a failing evidence-only check still fails the batch', () => {
   assert.equal(r.status, 1)
   assert.match(r.stdout, /FAIL #2253/)
   assert.doesNotMatch(r.stdout, /Supporting evidence/)
+})
+test('invalid evidence flags stop the batch before any check runs', () => {
+  for (const evidenceOnly of ['true', 'false', null, 1]) {
+    const r = run([{ issue: 3, check: ok }, { issue: 2253, check: ok, evidenceOnly }])
+    assert.equal(r.status, 1)
+    assert.match(r.stdout, /FAIL #2253: evidenceOnly must be a boolean/)
+    assert.doesNotMatch(r.stdout, /PASS #|pages 200/)
+  }
+})
+test('duplicate issue entries stop the batch before a passing check can mask a failure', () => {
+  const r = run([{ issue: 2253, check: ok }, { issue: 2253, check: broken }])
+  assert.equal(r.status, 1)
+  assert.match(r.stdout, /FAIL #2253: duplicate issue/)
+  assert.doesNotMatch(r.stdout, /PASS #|pages 200/)
+})
+test('a malformed row stops the batch without running an earlier valid entry', () => {
+  const r = run([{ issue: 3, check: ok }, null])
+  assert.equal(r.status, 1)
+  assert.match(r.stdout, /FAIL entry 2: expected an object/)
+  assert.doesNotMatch(r.stdout, /PASS #|pages 200/)
 })
 test('empty manifest FAILS (nothing proven)', () => { assert.equal(run([]).status, 1) })
 test('missing check script FAILS that issue', () => {

@@ -3,6 +3,7 @@
 // usage: node ops/acceptance/run-batch.mjs <manifest.json> <base-url> <sha>
 // manifest: [{ "issue": 1116, "check": "ops/acceptance/checks/signup-hydrates.sh" }, ...]  (path relative to repo root)
 // Use "evidenceOnly": true when a check verifies part of an issue. It still must pass, but cannot mark the issue passed.
+// Each issue has one entry. Validate the entire manifest before running any check or reporting a PASS.
 // Each check gets BASE_URL and SHA in its env; exit 0 = PASS, anything else (or a 120 s timeout) = FAIL.
 // Prints "Quest live check (prod <sha>): PASS #N" ONLY for complete issue checks that passed; exits 1 if any check failed or
 // the manifest is empty. Healthy pages never make a broken feature pass: page smoke is a separate step (A1).
@@ -14,11 +15,29 @@ if (!manifestPath || !base || !sha) { console.error('usage: run-batch.mjs <manif
 let list
 try { list = JSON.parse(readFileSync(manifestPath, 'utf8')) } catch (e) { console.error(`bad manifest: ${e.message}`); process.exit(2) }
 if (!Array.isArray(list) || list.length === 0) { console.error('FAIL: empty manifest, nothing proven'); process.exit(1) }
+
+function refuseManifest(reason) {
+  console.log(`FAIL ${reason}`)
+  process.exit(1)
+}
+
+const seenIssues = new Set()
+for (const [index, entry] of list.entries()) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    refuseManifest(`entry ${index + 1}: expected an object`)
+  }
+  const { issue, check, evidenceOnly } = entry
+  if (!Number.isSafeInteger(issue) || issue < 1) refuseManifest(`entry ${index + 1}: invalid issue number`)
+  if (seenIssues.has(issue)) refuseManifest(`#${issue}: duplicate issue`)
+  if (typeof check !== 'string' || !existsSync(check)) refuseManifest(`#${issue}: missing or invalid check`)
+  if (evidenceOnly !== undefined && typeof evidenceOnly !== 'boolean') {
+    refuseManifest(`#${issue}: evidenceOnly must be a boolean`)
+  }
+  seenIssues.add(issue)
+}
+
 let failed = 0
 for (const { issue, check, evidenceOnly } of list) {
-  if (!Number.isInteger(issue) || typeof check !== 'string' || !existsSync(check)) {
-    console.log(`FAIL #${issue}: missing or invalid check ${check}`); failed++; continue
-  }
   const r = spawnSync(check.endsWith('.mjs') ? process.execPath : 'bash', [check], {
     env: { ...process.env, BASE_URL: base, SHA: sha }, encoding: 'utf8', timeout: 120_000,
   })
