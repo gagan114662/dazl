@@ -60,6 +60,12 @@ test('a malformed row stops the batch without running an earlier valid entry', (
   assert.match(r.stdout, /FAIL entry 2: expected an object/)
   assert.doesNotMatch(r.stdout, /PASS #|pages 200/)
 })
+test('a directory is not runnable as a check and stops the batch before any PASS', () => {
+  const r = run([{ issue: 3, check: ok }, { issue: 2253, check: dir }])
+  assert.equal(r.status, 1)
+  assert.match(r.stdout, /FAIL #2253: missing or invalid check/)
+  assert.doesNotMatch(r.stdout, /PASS #|pages 200/)
+})
 test('empty manifest FAILS (nothing proven)', () => { assert.equal(run([]).status, 1) })
 test('missing check script FAILS that issue', () => {
   const r = run([{ issue: 4, check: join(dir, 'nope.sh') }]); assert.equal(r.status, 1); assert.doesNotMatch(r.stdout, /PASS #4/)

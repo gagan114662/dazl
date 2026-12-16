@@ -8,7 +8,7 @@
 // Prints "Quest live check (prod <sha>): PASS #N" ONLY for complete issue checks that passed; exits 1 if any check failed or
 // the manifest is empty. Healthy pages never make a broken feature pass: page smoke is a separate step (A1).
 import { spawnSync } from 'node:child_process'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 
 const [manifestPath, base, sha] = process.argv.slice(2)
 if (!manifestPath || !base || !sha) { console.error('usage: run-batch.mjs <manifest.json> <base-url> <sha>'); process.exit(2) }
@@ -21,6 +21,15 @@ function refuseManifest(reason) {
   process.exit(1)
 }
 
+function isCheckFile(check) {
+  if (typeof check !== 'string') return false
+  try {
+    return statSync(check).isFile()
+  } catch {
+    return false
+  }
+}
+
 const seenIssues = new Set()
 for (const [index, entry] of list.entries()) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -29,7 +38,7 @@ for (const [index, entry] of list.entries()) {
   const { issue, check, evidenceOnly } = entry
   if (!Number.isSafeInteger(issue) || issue < 1) refuseManifest(`entry ${index + 1}: invalid issue number`)
   if (seenIssues.has(issue)) refuseManifest(`#${issue}: duplicate issue`)
-  if (typeof check !== 'string' || !existsSync(check)) refuseManifest(`#${issue}: missing or invalid check`)
+  if (!isCheckFile(check)) refuseManifest(`#${issue}: missing or invalid check`)
   if (evidenceOnly !== undefined && typeof evidenceOnly !== 'boolean') {
     refuseManifest(`#${issue}: evidenceOnly must be a boolean`)
   }
