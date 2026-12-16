@@ -172,13 +172,17 @@ export function priceModelRows(rows: readonly ModelRow[]): Record<ModelPurpose, 
 // 2026-10-23 read as zero. The proof column narrows the read in SQL; the trigger compatibility is checked per lead.
 // A lead whose required check failed (the scan:gate marker) is not usable; requiredGateHeld's default-deny and report holds need a per-tenant read
 // and are not counted here, so this operator metric can read a little high for a sales-hiring request, never low.
+type LeadEvidence = { event_date: string | null; event_date_proof: string | null; signal: string | null; signal_kind: string | null }
+const usableLeadFields = 'l.event_date, l.event_date_proof, l.signal, l.signal_kind'
+const usableLeadFilter = `l.quarantined_at IS NULL AND l.review_reason IS NULL AND l.event_date IS NOT NULL AND l.event_date_proof IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM lead_enrichments h WHERE h.lead_id = l.id AND h.connector = 'scan:gate' AND h.kind = 'gate_failed')`
+
 // Optional jobId narrows the read to one run (the operator check, app/api/internal/usable-check); the rule is the same.
 export async function usableLeadsByJob(db: Db, jobId?: string): Promise<Map<string, number>> {
   const usableByJob = new Map<string, number>()
-  for (const l of await db.all<{ scan_job_id: string; event_date: string; event_date_proof: string; signal: string | null; signal_kind: string | null }>(
-    "SELECT scan_job_id, event_date, event_date_proof, signal, signal_kind FROM leads WHERE quarantined_at IS NULL AND review_reason IS NULL AND event_date IS NOT NULL AND event_date_proof IS NOT NULL"
-    + " AND NOT EXISTS (SELECT 1 FROM lead_enrichments h WHERE h.lead_id = leads.id AND h.connector = 'scan:gate' AND h.kind = 'gate_failed')"
-    + (jobId === undefined ? '' : ' AND scan_job_id = ?'), jobId === undefined ? [] : [jobId])) {
+  for (const l of await db.all<LeadEvidence & { scan_job_id: string }>(
+    `SELECT l.scan_job_id, ${usableLeadFields} FROM leads l WHERE ${usableLeadFilter}`
+    + (jobId === undefined ? '' : ' AND l.scan_job_id = ?'), jobId === undefined ? [] : [jobId])) {
     if (eventDayVerified(l)) usableByJob.set(l.scan_job_id, (usableByJob.get(l.scan_job_id) ?? 0) + 1)
   }
   return usableByJob
@@ -189,13 +193,24 @@ async function load(db: Db, growth: string): Promise<Data> {
     .map(u => ({ id: u.id, email: normEmail(u.email), created_at: n(u.created_at) ?? 0 }))
   const owners = await db.all<{ tenant_id: string; member_id: string; role: string }>('SELECT tenant_id, member_id, role FROM memberships')
   const invited = new Set((await db.all<{ accepted_by: string }>('SELECT accepted_by FROM invitations WHERE accepted_at IS NOT NULL AND accepted_by IS NOT NULL')).map(r => r.accepted_by))
-  const usableByJob = await usableLeadsByJob(db)
-  const jobs = (await db.all<Record<string, unknown>>(
-    `SELECT j.id, j.user_id, j.status, j.query, j.csv_domain, j.industry, j.location, j.finished_at, j.created_at, j.verified
-     FROM scan_jobs j`)).map(j => ({
-    user_id: String(j.user_id), status: String(j.status), query: (j.query as string | null) ?? null, csv_domain: (j.csv_domain as string | null) ?? null,
-    industry: String(j.industry), location: String(j.location), finished_at: n(j.finished_at), created_at: n(j.created_at) ?? 0, verified: n(j.verified), usable: usableByJob.get(String(j.id)) ?? 0,
-  }))
+  // Read jobs and their lead evidence in one statement so a completion cannot land between the two reads.
+  const jobsById = new Map<string, Data['jobs'][number]>()
+  const jobRows = await db.all<LeadEvidence & Record<string, unknown>>(
+    `SELECT j.id, j.user_id, j.status, j.query, j.csv_domain, j.industry, j.location, j.finished_at, j.created_at, j.verified, ${usableLeadFields}
+     FROM scan_jobs j LEFT JOIN leads l ON l.scan_job_id = j.id AND ${usableLeadFilter}`)
+  for (const j of jobRows) {
+    const id = String(j.id)
+    let job = jobsById.get(id)
+    if (!job) {
+      job = {
+        user_id: String(j.user_id), status: String(j.status), query: (j.query as string | null) ?? null, csv_domain: (j.csv_domain as string | null) ?? null,
+        industry: String(j.industry), location: String(j.location), finished_at: n(j.finished_at), created_at: n(j.created_at) ?? 0, verified: n(j.verified), usable: 0,
+      }
+      jobsById.set(id, job)
+    }
+    if (eventDayVerified(j)) job.usable++
+  }
+  const jobs = [...jobsById.values()]
   const draftDecisions = (await db.all<{ actor_id: string; summary: string; at: unknown }>(
     `SELECT a.actor_id, a.summary, a.at FROM audit_events a
      JOIN outreach_messages m ON m.id = a.resource_id AND m.tenant_id = a.tenant_id
