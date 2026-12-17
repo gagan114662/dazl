@@ -473,3 +473,64 @@ test('one unavailable classification batch is skipped while later source evidenc
   assert.equal(r.stop,'end_turn',r.note??'');assert.equal(rejected,2);assert.ok(saved.length>0,'a later batch still publishes verified buyers');assert.ok(saved.every(name=>!docs.slice(0,6).some(d=>d.title===name)),'the unavailable batch is not guessed or published')
  }finally{globalThis.fetch=real}
 })
+
+test('multibyte pages are classified once each inside the gateway byte limit', async () => {
+  const real = globalThis.fetch
+  const pages = Array.from({ length: 6 }, (_, i) => ({ title: 'Atelier ' + i, url: 'https://atelier.fixture.test/' + i, snippet: 'Atelier' }))
+  const classified: string[] = []
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input))
+    if (u.pathname === '/health') return Response.json(contract)
+    if (u.pathname === '/') return new Response(null)
+    const body = JSON.parse(String(init?.body))
+    if (u.hostname === 'search.fixture.test') return Response.json(Object.fromEntries(body.queries.map((q: string) => [q, pages])))
+    if (body.response_kind === 'buyer_company_plan') return Response.json({text:JSON.stringify({
+      seller_category: 'office equipment', buyer_types: ['studios'], buyer_contacts: ['Manager'], location: 'Paris', search_queries:['studio offices Paris'],
+    })})
+    if (body.response_kind === 'buyer_candidates') {
+      assert.ok(Buffer.byteLength(body.prompt) <= 32000)
+      classified.push(...JSON.parse(body.prompt.split('EVIDENCE: ')[1]).map((row: { url: string }) => row.url))
+    }
+    return Response.json({text:'{"candidates":[]}'})
+  }
+  try {
+    const result = await runWithoutAccountSpend('test', () => runHermesDiscovery({ query:'Studios in Paris', offer:'Office equipment' }, {
+      apiKey:'fixture', readPage:async url=>({ url, title:'Atelier', text:'資料'.repeat(100) + '"studio" '.repeat(340), page_age:null }),
+    }))
+    assert.equal(result.stop, 'end_turn', result.note ?? '')
+    assert.deepEqual(classified.sort(), pages.map(p => p.url).sort())
+  } finally { globalThis.fetch = real }
+})
+
+test('a personal Codex batch is attempted only once when the search service declines', async () => {
+  const { withChatgptTest } = await import('../lib/llm/chatgpt-test.ts')
+  const real = globalThis.fetch
+  const settings = { DAZL_CHATGPT_TEST_USERS:'private', HERMES_SEARCH_SINGLE_ATTEMPT:'1', HERMES_SEARCH_RETRY_MS:'1', HERMES_SEARCH_BACKOFF_MS:'1', DAZL_SEARCH_QUERIES:'3' }
+  const prior = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]))
+  Object.assign(process.env, settings)
+  let attempts = 0
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input))
+    if (u.pathname === '/health') return Response.json({ ...contract, codex_test: true })
+    if (u.pathname === '/') return new Response(null)
+    if (u.hostname === 'search.fixture.test') {
+      attempts++
+      return new Response(null, { status: 503 })
+    }
+    const body = JSON.parse(String(init?.body))
+    assert.equal(body.transport, 'codex')
+    return Response.json({model:'chatgpt-codex',text:JSON.stringify({
+      seller_category:'office equipment', buyer_types:['studios'], buyer_contacts:['Manager'], location:'Paris', search_queries:['studio offices Paris'],
+    })})
+  }
+  try {
+    await withChatgptTest('private', () => runWithoutAccountSpend('test', () => runHermesDiscovery({query:'Studios in Paris',offer:'Office equipment'}, {apiKey:'fixture',readPage:async()=>null})))
+    assert.equal(attempts, 1)
+  } finally {
+    globalThis.fetch = real
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
