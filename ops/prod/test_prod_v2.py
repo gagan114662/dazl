@@ -49,7 +49,7 @@ PINNED = {
     # Dec 15 2026: a disk preflight stops the deploy before the backup or the download when the backup and a second release would not
     # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
     # #2253: this pin is the proposed checker that requires a healthy response for release promotion and rollback.
-    'deploy-prod.sh': 'ad6f8ef5a45fad601c38d4af10be7913f6eb18086d7cd61354811ab1b9fb3975',
+    'deploy-prod.sh': 'dbefa8cac554226b01af07df6f3b498d1350e05fce611dc06771ec4d77ed8f77',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -181,7 +181,7 @@ bridge_check() { echo "bridge:$1:$2"; }
 stop_port() { echo "stop:$1"; }
 '''
         for old_sha, response in (('', f'{A} previous-instance'), (A, '- -'),
-                                  (A, f'{"c" * 40} previous-instance'), (A, f'{A} restarted-instance'),
+                                  (A, f'{"c" * 40} previous-instance'),
                                   (A, f'{A} -')):
             with self.subTest(old_sha=old_sha, response=response):
                 result = subprocess.run(['bash', '-c', script + fail_back + '\nfail_back "public smoke failed"',
@@ -193,22 +193,77 @@ stop_port() { echo "stop:$1"; }
                 self.assertNotIn('stop:', result.stdout)
                 self.assertIn('rollback target', result.stdout)
                 self.assertNotIn('was rolled back', result.stdout)
-        for public_ready in ('0', '1'):
-            with self.subTest(public_ready=public_ready):
+        for public_ready, instance in (('0', 'previous-instance'), ('1', 'previous-instance'),
+                                       ('1', 'restarted-instance')):
+            with self.subTest(public_ready=public_ready, instance=instance):
                 result = subprocess.run(['bash', '-c', script + fail_back + '\nfail_back "public smoke failed"',
                                          'test', A, 'b' * 40],
-                                        env={'PATH': os.environ['PATH'], 'HEALTH': f'{A} previous-instance',
+                                        env={'PATH': os.environ['PATH'], 'HEALTH': f'{A} {instance}',
                                              'PUBLIC_READY': public_ready},
                                         capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn('switch:3104', result.stdout)
-                self.assertIn(f'smoke:{A}:previous-instance', result.stdout)
+                self.assertIn(f'smoke:{A}:{instance}', result.stdout)
                 if public_ready == '1':
                     self.assertIn('stop:3105', result.stdout)
                     self.assertIn('was rolled back', result.stdout)
                 else:
                     self.assertNotIn('stop:', result.stdout)
                     self.assertNotIn('was rolled back', result.stdout)
+
+    def test_spare_startup_and_public_smoke_require_healthy_matching_release(self):
+        src = (HERE / 'deploy-prod.sh').read_text()
+        health = src[src.index('health() {'):src.index('health_sha()')]
+        smoke_start = src.index('public_smoke() {')
+        smoke = src[smoke_start:src.index('\n}\n', smoke_start) + 3]
+        startup = src[src.index('# --- 6. start the supervised unit'):src.index('# --- 7. local smoke on the spare')]
+        switch_start = src.index('switch_caddy "$NEW" ||')
+        switch = src[switch_start:src.index('\n', switch_start)]
+        stubs = r'''
+set -euo pipefail
+PORTCONF=$1
+DIR=/fixture-release
+NEW=3105
+LIVE=3104
+SHA=$2
+PUBLIC_URL=https://fixture.invalid
+SMOKE_PATHS="/ /pricing"
+PROD_HEALTH_TRIES=1
+T0=0
+curl() {
+  case "${!#}" in
+    "http://127.0.0.1:$NEW/api/health"|"$PUBLIC_URL/api/health")
+      printf '%s\n%s' "$HEALTH_BODY" "$HEALTH_STATUS" ;;
+    *) return 1 ;;
+  esac
+}
+http_code() { echo 200; }
+systemctl() { echo 123; }
+journalctl() { :; }
+port_pids() { echo 123; }
+unit_of() { echo "dazl-prod@$NEW.service"; }
+log() { echo "$*"; }
+die() { log "$*"; exit 1; }
+sleep() { :; }
+stop_port() { echo "stop:$1"; }
+switch_caddy() { echo "switch:$1"; }
+'''
+        with tempfile.TemporaryDirectory() as portconf:
+            for status, ok in ((503, False), (200, False), (503, True), (200, True)):
+                env = {'PATH': os.environ['PATH'], 'HEALTH_STATUS': str(status),
+                       'HEALTH_BODY': json.dumps({'ok': ok, 'commit': A, 'instance': 'expected'})}
+                ready = status == 200 and ok
+                for phase, code in (('startup', startup + switch),
+                                    ('public smoke', smoke + '\npublic_smoke "$SHA" expected')):
+                    with self.subTest(status=status, ok=ok, phase=phase):
+                        result = subprocess.run(['bash', '-c', stubs + health + code, 'test', portconf, A],
+                                                env=env, capture_output=True, text=True, timeout=30)
+                        self.assertEqual(result.returncode, 0 if ready else 1, result.stdout + result.stderr)
+                        if phase == 'startup':
+                            self.assertEqual('switch:3105' in result.stdout, ready, result.stdout)
+                            self.assertEqual('stop:3105' in result.stdout, not ready, result.stdout)
+                        else:
+                            self.assertEqual('public smoke ok:' in result.stdout, ready, result.stdout)
 
     def test_a_box_with_no_home_page_bridge_is_not_asked_and_an_installed_one_still_is(self):
         # Dec 2026: dazl.ai/ is this app's own page now, and the box may have no dazl-next-compat at all: every deploy then failed the bridge

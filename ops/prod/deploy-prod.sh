@@ -537,13 +537,14 @@ fail_back() {
   log "AUTO-ROLLBACK: $reason"
   if ! read -r rollback_sha rollback_inst < <(health "http://127.0.0.1:$LIVE" ready) ||
      [ -z "$OLD_SHA" ] || [ "$rollback_sha" != "$OLD_SHA" ] ||
-     [ -z "$OLD_INST" ] || [ "$OLD_INST" = - ] || [ "$rollback_inst" != "$OLD_INST" ]; then
-    die "deploy of $SHA failed after the switch ($reason); rollback target :$LIVE did not report the expected healthy commit and instance. Leaving Caddy on :$NEW and both releases running. Check: deploy-prod.sh --status"
+     [ -z "$rollback_inst" ] || [ "$rollback_inst" = - ]; then
+    die "deploy of $SHA failed after the switch ($reason); rollback target :$LIVE did not report the expected healthy commit and a current instance. Leaving Caddy on :$NEW and both releases running. Check: deploy-prod.sh --status"
   fi
-  if ! switch_caddy "$LIVE" || ! public_smoke "$OLD_SHA" "$OLD_INST"; then
+  # A supervised restart changes the instance ID without changing the release.
+  if ! switch_caddy "$LIVE" || ! public_smoke "$OLD_SHA" "$rollback_inst"; then
     die "deploy of $SHA failed after the switch ($reason); switching back to :$LIVE did not verify. Leaving both releases running. Check: deploy-prod.sh --status"
   fi
-  log "dazl.ai is back on :$LIVE ($OLD_SHA, instance $OLD_INST)"
+  log "dazl.ai is back on :$LIVE ($OLD_SHA, instance $rollback_inst)"
   bridge_check "$OLD_SHA" "$LIVE" || log "CRITICAL: dazl.ai is back on :$LIVE but home-page searches do not reach it. Check: deploy-prod.sh --status"
   stop_port "$NEW" "failed after the switch; Caddy is back on :$LIVE" || true
   die "deploy of $SHA failed after the switch and was rolled back ($reason)"
