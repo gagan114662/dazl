@@ -73,6 +73,7 @@ export interface CohortRow {
   attribution: Record<Attribution, number>
   setup: Record<SetupState, number>
   first_completed_search: Windowed // within ACTIVATION_DAYS of signup, among accounts with an elapsed window
+  observed_first_completions: number // within ACTIVATION_DAYS of signup, including signups still in the window
   activated: Windowed      // within ACTIVATION_DAYS of signup
   observed_activations: number // within ACTIVATION_DAYS of signup, including signups still in the window
   first_draft_decision: Windowed // recorded approve, approve-copy or skip within ACTIVATION_DAYS of signup
@@ -272,6 +273,7 @@ interface Customer {
 const month = (s: number) => new Date(s * 1000).toISOString().slice(0, 7)
 const rate = (c: number, e: number): number | null => e > 0 ? c / e : null
 const win = (eligible: number, count: number): Windowed => ({ eligible, count, rate: rate(count, eligible) })
+const completedInWindow = (c: Customer) => c.first_completed_at !== null && c.first_completed_at <= c.signup_at + ACTIVATION_DAYS * DAY
 // Activation is the first usable result WITHIN ACTIVATION_DAYS of signup. A later first result still sets the setup state
 // (the account did get value) but is not an activation, so it never feeds repeat use, activated-paying or cost per activated.
 const activatedInWindow = (c: Customer) => c.activated_at !== null && c.activated_at <= c.signup_at + ACTIVATION_DAYS * DAY
@@ -402,7 +404,7 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
     const setup: Record<SetupState, number> = { abandoned_setup: 0, search_in_progress: 0, runs_failed: 0, zero_result: 0, activated: 0 }
     for (const c of cs) { att[c.attribution]++; setup[c.setup]++ }
     const actElig = cs.filter(c => c.signup_at + ACTIVATION_DAYS * DAY <= now)
-    const completed = actElig.filter(c => c.first_completed_at !== null && c.first_completed_at <= c.signup_at + ACTIVATION_DAYS * DAY)
+    const completed = actElig.filter(completedInWindow)
     const activated = actElig.filter(activatedInWindow)
     const repElig = cs.filter(c => activatedInWindow(c) && c.activated_at! + REPEAT_DAYS * DAY <= now)
     const repeat = repElig.filter(c => c.repeat_at !== null && c.repeat_at <= c.activated_at! + REPEAT_DAYS * DAY)
@@ -416,6 +418,7 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
     return {
       cohort, signups: cs.length, attribution: att, setup,
       first_completed_search: win(actElig.length, completed.length),
+      observed_first_completions: cs.filter(completedInWindow).length,
       activated: win(actElig.length, activated.length),
       observed_activations: cs.filter(activatedInWindow).length,
       first_draft_decision: win(actElig.length, actElig.filter(c => decidedDrafts.has(c)).length),
@@ -472,6 +475,7 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
       search_in_progress: 'an account has a queued or running search of its own and has yet to complete a search',
       customer: 'one account per normalized email; invited members are excluded',
       first_completed_search: `first own search with a recorded finish within ${ACTIVATION_DAYS} days of signup, including empty results; denominator is signups with a fully elapsed window`,
+      observed_first_completions: `count of first completed searches observed within ${ACTIVATION_DAYS} days of signup, including signups still in their observation window and searches with empty results`,
       activation: `first own play finished with >= 1 source-checked lead and >= 1 lead not rejected, not in review, with a verified event date; within ${ACTIVATION_DAYS} days of signup`,
       observed_activations: `count of qualifying activations observed so far within ${ACTIVATION_DAYS} days of signup, including accounts still in their observation window`,
       first_draft_decision: `approved, approved to copy, or skipped a non-test message while recorded as an owner, within ${ACTIVATION_DAYS} days of signup. Denominator is signups with a fully elapsed window. Decisions without a recorded role or a retained message are excluded`,

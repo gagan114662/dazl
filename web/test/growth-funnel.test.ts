@@ -418,8 +418,8 @@ bothEngines('windows: activation within exactly 14 days, repeat within 30, reten
 })
 
 bothEngines('first completed search has its own denominator and requires a recorded completion after signup', async ({ db }) => {
-  for (const id of ['empty', 'ready', 'no-time', 'before', 'late', 'recent']) {
-    await user(db, id, `${id}@fixture-company.co`, id === 'recent' ? NOW - DAY : T0)
+  for (const id of ['empty', 'ready', 'no-time', 'before', 'late', 'recent-ready', 'recent-empty']) {
+    await user(db, id, `${id}@fixture-company.co`, id.startsWith('recent-') ? NOW - DAY : T0)
   }
   await play(db, 'empty', T0 + 1)
   await play(db, 'ready', T0 + 1, { verified: 1, usable: 1 })
@@ -427,10 +427,14 @@ bothEngines('first completed search has its own denominator and requires a recor
   await db.run('UPDATE scan_jobs SET finished_at = NULL WHERE id = ?', [unrecorded])
   await play(db, 'before', T0 - DAY, { verified: 1, usable: 1 })
   await play(db, 'late', T0 + (ACTIVATION_DAYS + 1) * DAY, { verified: 1, usable: 1 })
-  await play(db, 'recent', NOW - DAY + 1, { verified: 1, usable: 1 })
+  await play(db, 'recent-ready', NOW - DAY + 1, { verified: 1, usable: 1 })
+  await play(db, 'recent-empty', NOW - DAY + 1)
 
   const r = await funnelReport(db, G, { now: NOW, env: ENV })
   assert.deepEqual(r.totals.first_completed_search, { eligible: 5, count: 2, rate: 0.4 })
+  assert.equal(r.totals.observed_first_completions, 4)
+  assert.equal(r.cohorts[0].observed_first_completions, 2)
+  assert.equal(r.cohorts.at(-1)?.observed_first_completions, 2)
   assert.deepEqual(r.totals.activated, { eligible: 5, count: 1, rate: 0.2 })
   assert.equal(r.totals.observed_activations, 2)
   assert.equal(r.cohorts[0].observed_activations, 1)
@@ -439,7 +443,7 @@ bothEngines('first completed search has its own denominator and requires a recor
   assert.deepEqual(r.cohorts.at(-1)?.first_completed_search, { eligible: 0, count: 0, rate: null })
 })
 
-bothEngines('production replay credits a search still running at the first poll', async ({ db }) => {
+bothEngines('#2254 production replay counts the first completion only after the recorded finish', async ({ db }) => {
   // #1157 comment 6885847972: the production scan was running with zero leads at +23 s
   // and its stored finish was +83 s. Replay that poll with a synthetic account and shifted clock.
   const createdAt = T0 + 1
@@ -459,10 +463,13 @@ bothEngines('production replay credits a search still running at the first poll'
   assert.equal(beforeFinish.setup.search_in_progress, 1)
   assert.equal(beforeFinish.setup.runs_failed, 0)
   assert.equal(beforeFinish.setup.zero_result, 0)
+  assert.equal(beforeFinish.observed_first_completions, 0)
 
   const atFinish = (await funnelReport(db, G, { now: finishedAt, env: ENV })).totals
   assert.equal(atFinish.setup.search_in_progress, 0)
   assert.equal(atFinish.setup.zero_result, 1)
+  assert.equal(atFinish.observed_first_completions, 1)
+  assert.deepEqual(atFinish.first_completed_search, { eligible: 0, count: 0, rate: null })
 })
 
 bothEngines('setup separates active searches from failed searches without changing completion or activation', async ({ db }) => {
