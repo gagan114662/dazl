@@ -39,6 +39,13 @@ const root = path.resolve(import.meta.dirname, '..', '..')
 const expand = (p: string) => p.replace(/^~(?=\/|$)/, os.homedir())
 const refuse = (msg: string): never => { console.error(msg); process.exit(2) }
 
+// npm run bench defaults to the personal CLI. --chatgpt explicitly chooses the private remote gateway.
+const localCodex = flag('codex') && !flag('chatgpt')
+const chatgpt = localCodex || flag('chatgpt')
+if (localCodex && (flag('env-file') || process.env.MATRIX_ENV_FILE || process.env.CI || process.env.DATABASE_URL ||
+    flag('contacts') || flag('apollo-budget') || flag('apollo-plan-db') || flag('apollo-plan-input'))) {
+  refuse('Local Codex needs a private shell without env files, CI, external databases or contact passes.')
+}
 const envFile = opt('env-file') ?? process.env.MATRIX_ENV_FILE
 if (envFile) {
   const p = expand(envFile)
@@ -65,15 +72,25 @@ const timeoutS = Number(opt('timeout') ?? 300)
 if (!Number.isFinite(timeoutS) || timeoutS <= 0) refuse('--timeout must be a number of seconds above 0. Not running.')
 const thresholds: MatrixThresholds = { ...matrix.thresholds, per_case_confirm_cap_usd: cap }
 
-const anthropic = flag('chatgpt') ? '' : (process.env.MATRIX_ANTHROPIC_KEY || process.env.SCOREBOARD_ANTHROPIC_KEY || process.env.DAZL_TRIAL_ANTHROPIC_KEY || '').trim()
-const tinyfish = flag('chatgpt') ? '' : (process.env.TINYFISH_API_KEY || '').trim()
+const anthropic = chatgpt ? '' : (process.env.MATRIX_ANTHROPIC_KEY || process.env.SCOREBOARD_ANTHROPIC_KEY || process.env.DAZL_TRIAL_ANTHROPIC_KEY || '').trim()
+const tinyfish = chatgpt ? '' : (process.env.TINYFISH_API_KEY || '').trim()
 const commit = (() => { try { return execSync('git rev-parse --short HEAD', { cwd: root }).toString().trim() } catch { return 'unknown' } })()
 const date = new Date().toISOString().slice(0, 16).replace('T', ' ')
 
 const contacts = flag('contacts')
-const chatgpt = flag('chatgpt')
+
 if (chatgpt && (contacts || process.env.DATABASE_URL)) refuse('ChatGPT QA requires the isolated local store and no contact pass.')
 const { chatgptRoute, chatgptReady, subscriptionOnly } = await import('./matrix-chatgpt.mts')
+let personal: ReturnType<typeof import('./codex-local.mts').personalTransport> | undefined
+if (localCodex) {
+  const { signedIn, cliTurn, personalTransport } = await import('./codex-local.mts')
+  if (!await signedIn().catch(() => false)) refuse('Sign in to Codex with ChatGPT. No API fallback.')
+  try {
+    personal = personalTransport(cliTurn())
+    Object.assign(process.env, personal.env)
+  } catch { refuse('Local Codex requires Python 3 and the Dazl completion schemas.') }
+  console.error('Private Codex CLI · ChatGPT login · no provider keys or paid contact passes')
+}
 const route = chatgpt ? chatgptRoute(process.env) : null
 if (chatgpt) {
   process.env.DAZL_HERMES_SEARCH = '1'
@@ -153,8 +170,9 @@ if (flag('dry')) {
 let unexpectedModel = false
 if (chatgpt) {
   const configured = route ?? refuse('ChatGPT QA gateway and search service must be configured. No model calls made.')
-  if (!await chatgptReady(configured, fetch)) refuse('ChatGPT QA or search service unavailable. No model calls made.')
-  globalThis.fetch = subscriptionOnly(configured, fetch, () => { unexpectedModel = true })
+  const transport = personal?.send ?? fetch
+  if (!await chatgptReady(configured, transport)) refuse('ChatGPT QA or search service unavailable. No model calls made.')
+  globalThis.fetch = subscriptionOnly(configured, transport, () => { unexpectedModel = true })
 }
 if (!chatgpt && !anthropic) refuse('No model key: set MATRIX_ANTHROPIC_KEY (or SCOREBOARD_ANTHROPIC_KEY / DAZL_TRIAL_ANTHROPIC_KEY), or pass --env-file. Not running.')
 if (!chatgpt && !tinyfish) refuse('TINYFISH_API_KEY is required: without it the scans use the model web search, which no cap can bound. Not running.')
@@ -227,11 +245,16 @@ for await (const r of runMatrixCases(cases, async c => {
       console.error('Apollo evidence collection incomplete. No snapshot written.')
     }
   }
+  if (personal?.stopped() || (personal && r.error)) {
+    crashed = true
+    return { ...r, pass: false, status: 'INCOMPLETE', error: r.error ?? 'codex_stopped' } as CaseResult
+  }
   if (unexpectedModel) return { ...r, pass: false, status: 'INCOMPLETE', error: 'unexpected_model', usd: null, cost_unsettled: true } as CaseResult
   return r
 })) {
   results.push(r)
   console.error(`${r.id}: ${r.status}${r.error ? ` (${r.error})` : ''} cand=${r.candidates} leads=${r.leads} ready=${r.ready} usd=${r.usd == null ? '?' : r.usd.toFixed(3)} (${r.seconds}s)`)
+  if (crashed || (personal && !r.pass && r.status !== 'done')) break
 }
 
 const costUnsettled = results.some(r => r.cost_unsettled)
@@ -241,8 +264,8 @@ const outDir = path.resolve(expand(opt('out') ?? process.env.MATRIX_OUT ?? path.
 mkdirSync(outDir, { recursive: true })
 const stamp = `${new Date().toISOString().slice(0, 10)}-${commit}-${Date.now().toString(36)}`
 writeFileSync(path.join(outDir, `${stamp}.txt`), table + '\n')
-if (flag('json') || costUnsettled) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, mode: chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(costUnsettled ? { stopped: 'cost_unsettled' } : {}), results }, null, 2))
+if (flag('json') || costUnsettled || localCodex) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, mode: localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(costUnsettled ? { stopped: 'cost_unsettled' } : {}), results }, null, 2))
 console.log(`engine: ${engine}`)
 console.log(table)
 console.error(`written: ${path.join(outDir, `${stamp}.txt`)}`)
-process.exit(crashed || costUnsettled ? 1 : 0)
+process.exit(crashed || costUnsettled || (localCodex && results.some(r => !r.pass)) ? 1 : 0)

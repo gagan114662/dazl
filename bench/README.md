@@ -10,10 +10,10 @@ The one measure of progress: how many good leads a real request returns.
 ```
 cd web && npm run bench                 # all 22, at most US$1 each
 cd web && npm run bench -- --cases toronto-dental-expanding,london-fintech-funding
-cd web && npm run bench -- --dry        # no network, shows the plan and missing keys
+cd web && npm run bench -- --dry        # no network, checks the plan and login
 ```
 
-It runs every prompt through the real scan path (`createQueryJob -> runJob`) on a throwaway in-memory store, with real search and model calls. Keys: `TINYFISH_API_KEY` and one of `MATRIX_ANTHROPIC_KEY`, `SCOREBOARD_ANTHROPIC_KEY`, `DAZL_TRIAL_ANTHROPIC_KEY`.
+It runs every prompt through the real scan path (`createQueryJob -> runJob`) on a throwaway in-memory store, with real search and model calls. The default uses the local Codex CLI signed into ChatGPT, Python 3 for the existing response schemas, and Codex web search. No provider keys, remote gateway, paid enrichment or API fallback. Use a trusted checkout on your own machine. A dry run checks login and schemas only. A failed turn stops the run. The JSON report names this mode `codex-cli`. Compare only runs made in the same mode. Subscription limits apply.
 
 ## Personal ChatGPT QA
 
