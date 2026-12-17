@@ -1,13 +1,6 @@
-// Rendered check for the lead cards after a scan: what each card shows, and what Approve and Reject visibly do. NOT part
-// of `npm test`.  Run:  cd web && npm run build && node test/ui/lead-flow.ui.mjs   (SHOTS=<dir> saves screenshots)
-// Real production build, throwaway database, server under test/helpers/net-fence.ts, EVERY /api/* call answered from a
-// stub in the browser: no scan, no draft is really created, nothing is sent. It proves:
-//   1. the cards open on "To decide" with counts on the tabs; each card shows company, contact name + role, one line of
-//      why, source + date, and Approve / Reject; no caveat paragraph is on screen (the limits sit behind (i));
-//   2. Approve sends exactly one POST /api/outreach { lead_id }; the card leaves To decide for Approved, and a one-line
-//      result says the draft was created with a link to review it (this play's Outreach);
-//   3. Reject with a reason sends the existing quarantine POST ("Rejected: <reason>"); the card leaves the list, the result
-//      line says so, and Undo (its DELETE) brings it back; nothing else is written.
+// Production UI using a throwaway session, a network-fenced server and browser API fixtures.
+// Open a lead in the panel, create one editable draft, reject another lead, and undo the rejection.
+// Run from web after npm run build: node test/ui/lead-flow.ui.mjs (SHOTS=<dir> saves screenshots).
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -51,6 +44,7 @@ const LEADS = [
   lead(C, 'Lakeside Smiles'),
 ]
 const writes = []; const drafts = []
+const DRAFT = { id: 'f'.repeat(24), to_email: LEADS[0].contact, subject: 'A note for Bright Dental', body: 'Hello, would a short call about scheduling be useful?', status: 'draft', error: null, created_at: 1, sent_at: null }
 const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 1280, height: 900 } })
 await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
 await ctx.route('**/*', async route => {
@@ -62,88 +56,149 @@ await ctx.route('**/*', async route => {
   if (p === '/api/scan/status') return json({ status: 'done', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location', quality: { candidates: 5, passed: 3, needs_review: 0, dropped: 2, drop_reasons: { stale: 2 } } })
   if (p === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: LEADS })
   if (p === '/api/scan/jobs') return json({ jobs: [] })
-  if (p === `/api/campaigns/${JOB}`) return json({ job: { id: JOB }, leads: [], messages: drafts.map((lead_id, i) => ({ id: `m${i}`, lead_id, to_email: 'x@y.example', subject: 'Hi', status: 'draft', created_at: 1, sent_at: null })) })
-  if (p === '/api/outreach' && m === 'POST') { drafts.push(JSON.parse(req.postData()).lead_id); return json({ ok: true, message_id: 'm1' }) }
+  if (p === '/api/settings/profile') return json({ sells: 'Dental scheduling software' })
+  if (p === '/api/leads/play-research') return json({ research: [] })
+  if (p === '/api/monitors') return json({ monitors: [] })
+  if (p === `/api/campaigns/${JOB}`) return json({ job: { id: JOB }, leads: [], messages: drafts })
+  if (p === '/api/outreach/sequences') return json({ sequences: [] })
+  if (p === '/api/outreach/settings') return json({ sender: null, gmail: null, mailbox: null })
+  if (p === '/api/outreach' && m === 'GET') return json({ messages: drafts, autopilot_available: false })
+  if (p === '/api/outreach' && m === 'POST') {
+    drafts.push({ ...DRAFT, lead_id: JSON.parse(req.postData()).lead_id })
+    return json({ id: DRAFT.id }, 201)
+  }
   if (/^\/api\/leads\/[a-f0-9]{24}\/quarantine$/.test(p)) return json({ quarantined: m === 'POST' })
   return json({}, 404)
 })
 const page = await ctx.newPage()
+const errors = []
+page.on('pageerror', error => errors.push(error.message))
 const shot = async name => { if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`) }) }
-const cards = () => page.getByTestId('lead-card')
-const card = name => cards().filter({ hasText: name })
+const rows = page.getByTestId('leads-row')
+const panel = page.getByTestId('lead-panel')
+const open = async company => {
+  await rows.filter({ hasText: company }).getByTestId('open-lead').click()
+  const card = panel.getByTestId('lead-card').filter({ hasText: company })
+  await card.waitFor()
+  return card
+}
+const close = async () => {
+  await panel.getByTestId('lead-panel-close').click()
+  await panel.waitFor({ state: 'detached' })
+}
 const tab = t => page.getByTestId(`tab-${t}`)
-try {
-  await page.goto(`${base}/app/leads?job_id=${JOB}&passive=1`, { waitUntil: 'networkidle' })
-  await cards().first().waitFor({ timeout: 15000 })
-  if (process.env.BEFORE_ONLY) { await cards().first().scrollIntoViewIfNeeded(); await page.locator('main').evaluate(m => m.scrollBy(0, -140)); await shot('before'); console.log('before shot'); process.exit(0) }
-  // 1. What a card shows, and no caveat paragraphs.
-  assert.equal(await tab('review').getAttribute('aria-selected'), 'true', 'opens on To decide')
-  assert.deepEqual(await Promise.all(['review', 'approved', 'rejected'].map(t => tab(t).textContent())), ['To decide 3', 'Approved 0', 'Rejected 0'])
-  assert.equal(await cards().count(), 3)
-  const bright = card('Bright Dental')
+const checkRows = async (filter, ids) => {
+  assert.equal(await tab(filter).getAttribute('aria-selected'), 'true', filter)
+  assert.deepEqual((await rows.evaluateAll(rs => rs.map(r => r.dataset.leadId))).sort(), ids.slice().sort(), filter)
+}
+const leadsUrl = `${base}/app/leads?job_id=${JOB}&passive=1`
+const write = card => card.getByRole('button', { name: 'Write a message', exact: true })
+async function checkFlow() {
+  await page.goto(leadsUrl, { waitUntil: 'networkidle' })
+  await rows.first().waitFor({ timeout: 15000 })
+  // The tabs now label filters. Verify counts and membership against the actual rows.
+  await checkRows('review', [A, M, C])
+  assert.deepEqual(await page.getByTestId('lead-tabs').getByRole('tab').allTextContents(), ['To decide', 'Approved', 'Rejected'])
+  if (process.env.BEFORE_ONLY) {
+    await rows.first().scrollIntoViewIfNeeded(); await shot('before')
+    return
+  }
+  for (const filter of ['approved', 'rejected']) {
+    await tab(filter).click()
+    await checkRows(filter, [])
+  }
+  await tab('review').click()
+  const held = await open('Lakeside Smiles')
+  assert.equal(await write(held).count(), 0)
+  assert.match(await held.getByTestId('approve-hold').innerText(), /No published email address to draft to yet/)
+  await close()
+  const bright = await open('Bright Dental')
   const t = await bright.textContent()
   assert.match(await bright.getByTestId('lead-person').innerText(), /Dana Smith\s*·\s*Practice owner/, 'contact name and role')
   assert.match(t, /hello@brightdental\.example/, 'published address')
+  assert.match(await bright.getByTestId('contact-person-route').innerText(), /shared company inbox/)
   assert.equal(await bright.getByRole('link', { name: 'Email source', exact: true }).getAttribute('href'), LEADS[0].source_url)
   assert.match(t, /Bright Dental just opened a second Ohio office and is hiring front-desk staff\./); assert.doesNotMatch(t, /More detail follows/, 'one line of why')
-  assert.match(t, /daytondailynews\.example · claimed event date 12 Oct 2026/, 'source and date')
-  assert.equal(await bright.getByRole('button', { name: 'Approve' }).isEnabled(), true); assert.equal(await bright.getByRole('button', { name: 'Reject' }).isEnabled(), true)
-  assert.equal(await card('Lakeside Smiles').getByRole('button', { name: 'Approve', exact: true }).count(), 0)
-  assert.equal(await card('Lakeside Smiles').getByTestId('approve-hold').isVisible(), true, 'a held lead says it cannot be approved yet; the reason is behind its (i)')
+  assert.match(t, /daytondailynews\.example\s*·\s*claimed event date 12 Oct 2026/, 'source and date')
+  assert.equal(await write(bright).isEnabled(), true)
+  assert.equal(await bright.getByRole('button', { name: 'Reject' }).isEnabled(), true)
   const visibleText = await page.locator('main').innerText()
   for (const caveat of [/approving a card makes a draft/i, /Kept with its evidence/, /Reject this lead\?/, /To approve:/, /Cards shown below/]) assert.doesNotMatch(visibleText, caveat, `no caveat paragraph on screen: ${caveat}`)
-  await page.locator('main').evaluate(m => m.scrollBy(0, -10000)); await cards().first().scrollIntoViewIfNeeded(); await page.locator('main').evaluate(m => m.scrollBy(0, -140))
   await shot('after')
-  // 2. Approve -> draft, card moves to Approved, one-line result.
-  await bright.getByRole('button', { name: 'Approve' }).click()
-  const result = page.getByTestId('card-result')
-  await result.waitFor()
-  assert.equal(await result.getAttribute('data-kind'), 'approved')
-  assert.match(await result.innerText(), /Bright Dental: draft created\./)
-  assert.equal(await result.getByRole('link', { name: 'Review draft' }).getAttribute('href'), `/app/outreach?job_id=${JOB}`)
-  await page.waitForFunction(() => ![...document.querySelectorAll('[data-testid=lead-card]')].some(c => c.textContent.includes('Bright Dental')))
-  assert.deepEqual(await Promise.all(['review', 'approved'].map(t => tab(t).textContent())), ['To decide 2', 'Approved 1'])
+  assert.deepEqual(writes, [], 'opening, filtering and reading leads does not write')
+
+  // Write a message opens the draft in Outreach, scoped to this scan. No mailbox is connected.
+  await write(bright).click()
+  await page.waitForURL(u => u.pathname === '/app/outreach' && u.searchParams.get('job_id') === JOB && u.searchParams.get('message_id') === DRAFT.id)
+  for (const [name, value] of [['Subject', DRAFT.subject], ['Message', DRAFT.body]]) {
+    const field = page.getByRole('textbox', { name, exact: true })
+    assert.equal(await field.inputValue(), value)
+    assert.equal(await field.isEditable(), true)
+  }
+  await page.getByText(/^No mailbox is connected/).waitFor()
+  assert.equal(await page.getByText(`To ${DRAFT.to_email}`, { exact: true }).isVisible(), true)
   await shot('after-approve')
+  await page.getByRole('link', { name: 'Back to its leads', exact: true }).click()
+  await page.waitForURL(u => u.pathname === '/app/leads' && u.searchParams.get('job_id') === JOB, { waitUntil: 'networkidle' })
+  await checkRows('review', [M, C])
   await tab('approved').click()
-  const approvedCards = await cards().allTextContents()
-  assert.equal(approvedCards.length, 1); assert.match(approvedCards[0], /Bright Dental Approved/, 'the approved card is under Approved, marked Approved')
+  await checkRows('approved', [A])
+  const approved = await open('Bright Dental')
+  assert.match(await approved.textContent(), /Bright Dental Approved/)
+  await close()
   await tab('review').click()
-  // 3. Reject -> leaves the list, Undo brings it back.
-  const maple = card('Maple Family Dentistry')
+
+  // Reject with a reason. Check the row moved to Rejected and the result's Undo restores it.
+  const maple = await open('Maple Family Dentistry')
   await maple.getByRole('button', { name: 'Reject' }).click()
   await maple.getByTestId('reject-reason').getByRole('button', { name: 'Not useful' }).click()
   await maple.getByRole('button', { name: 'Confirm reject' }).click()
-  await page.waitForFunction(() => document.querySelector('[data-testid=card-result]')?.getAttribute('data-kind') === 'rejected')
+  const result = page.getByTestId('card-result')
+  await result.waitFor()
+  await close()
+  assert.equal(await result.getAttribute('data-kind'), 'rejected')
   assert.match(await result.innerText(), /Maple Family Dentistry \(Not useful\) left the list\./)
-  assert.equal(await card('Maple Family Dentistry').count(), 0, 'the rejected card leaves the list')
-  assert.deepEqual(await Promise.all(['review', 'rejected'].map(t => tab(t).textContent())), ['To decide 1', 'Rejected 1'])
+  await checkRows('review', [C])
+  await tab('rejected').click()
+  await checkRows('rejected', [M])
   await shot('after-reject')
+  await tab('review').click()
   await result.getByRole('button', { name: 'Undo' }).click()
-  await card('Maple Family Dentistry').waitFor()
-  assert.equal(await page.getByTestId('card-result').count(), 0, 'Undo clears the result')
+  await result.waitFor({ state: 'detached' })
+  await checkRows('review', [M, C])
+  await tab('rejected').click()
+  await checkRows('rejected', [])
+
+  // At 390px the actions stack under the identity: a long company name, its email and the role warning get the card's width.
+  const L = 'e'.repeat(24), LONG = 'Northern Kentucky Pediatric & Family Dental Associates of Greater Cincinnati'
+  LEADS.push(lead(L, LONG, { contact: 'frontdesk.scheduling@northernkentuckypediatricdental.example', enrichments: companySite('northernkentuckypediatricdental.example', 'Alexandra Montgomery-Whitfield, Practice owner and clinical director', 'alexandra-montgomery-whitfield-example') }))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.reload({ waitUntil: 'networkidle' })
+  await checkRows('review', [M, C, L])
+  const long = await open(LONG)
+  const box = await long.boundingBox(), text = await long.locator('.min-w-0.break-words').boundingBox()
+  const acts = await long.getByTestId('card-actions').boundingBox()
+  assert.ok(text.width >= box.width - 60, `identity column uses the card width at 390px (${Math.round(text.width)} of ${Math.round(box.width)})`)
+  assert.ok(acts.y >= text.y + text.height - 1, 'Draft and reject sit below the identity and contact')
+  assert.doesNotMatch(await long.getByTestId('contact-status').innerText(), /current role not verified|Role as listed/, 'PM #1540: no hedge copy on the card')
+  for (const name of ['Write a message', 'Reject']) { const btn = long.getByRole('button', { name }); assert.equal(await btn.isVisible(), true); const bb = await btn.boundingBox(); assert.ok(bb.x >= box.x && bb.x + bb.width <= box.x + box.width, `${name} fits inside the card`) }
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'no horizontal scroll')
+  if (process.env.SHOTS) { await long.scrollIntoViewIfNeeded(); await long.screenshot({ path: path.join(process.env.SHOTS, 'after-390-long.png') }) }
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await close()
+  const desktop = await open('Maple Family Dentistry')
+  const dbox = await desktop.getByTestId('card-actions').boundingBox(), didb = await desktop.locator('.min-w-0.break-words').boundingBox()
+  assert.ok(Math.abs(dbox.y - didb.y) < 30, 'desktop keeps the actions beside the identity')
+  assert.deepEqual(errors, [], 'the lead and outreach pages rendered without runtime errors')
   assert.deepEqual(writes.map(w => [w.m, w.p, w.body]), [
     ['POST', '/api/outreach', { lead_id: A }],
     ['POST', `/api/leads/${M}/quarantine`, { reason: 'Rejected: Not useful', feedback_reason: 'not_useful' }],
     ['DELETE', `/api/leads/${M}/quarantine`, {}],
   ], 'only the existing draft and quarantine actions are written')
-  // 4. At 390px the actions stack under the identity: a long company name, its email and the role warning get the card's width.
-  const L = 'e'.repeat(24), LONG = 'Northern Kentucky Pediatric & Family Dental Associates of Greater Cincinnati'
-  LEADS.push(lead(L, LONG, { contact: 'frontdesk.scheduling@northernkentuckypediatricdental.example', enrichments: companySite('northernkentuckypediatricdental.example', 'Alexandra Montgomery-Whitfield, Practice owner and clinical director', 'alexandra-montgomery-whitfield-example') }))
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.reload({ waitUntil: 'networkidle' })
-  const long = card(LONG); await long.waitFor()
-  const box = await long.boundingBox(), text = await long.locator('.min-w-0.break-words').boundingBox()
-  const acts = await long.getByTestId('card-actions').boundingBox()
-  assert.ok(text.width >= box.width - 60, `identity column uses the card width at 390px (${Math.round(text.width)} of ${Math.round(box.width)})`)
-  assert.ok(acts.y >= text.y + text.height - 1, 'Approve/Reject sit below the identity and contact')
-  assert.doesNotMatch(await long.getByTestId('contact-status').innerText(), /current role not verified|Role as listed/, 'PM #1540: no hedge copy on the card')
-  for (const name of ['Approve', 'Reject']) { const btn = long.getByRole('button', { name }); assert.equal(await btn.isVisible(), true); const bb = await btn.boundingBox(); assert.ok(bb.x >= box.x && bb.x + bb.width <= box.x + box.width, `${name} fits inside the card`) }
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'no horizontal scroll')
-  if (process.env.SHOTS) { await long.scrollIntoViewIfNeeded(); await long.screenshot({ path: path.join(process.env.SHOTS, 'after-390-long.png') }) }
-  await page.setViewportSize({ width: 1280, height: 900 })
-  const dbox = await card('Maple Family Dentistry').getByTestId('card-actions').boundingBox(), didb = await card('Maple Family Dentistry').locator('.min-w-0.break-words').boundingBox()
-  assert.ok(Math.abs(dbox.y - didb.y) < 30, 'desktop keeps the actions beside the identity')
-  console.log('lead flow UI check passed: cards show company, contact name + role, one-line why, source + date; Approve -> draft + moves to Approved; Reject -> leaves the list with Undo; no caveat paragraphs')
+  console.log('lead flow UI check passed: review details, create an editable draft, reject and undo, phone and desktop layouts')
+}
+try {
+  await checkFlow()
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
 }
