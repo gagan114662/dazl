@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compares the production deploy scripts INSTALLED on the box with the copies in this repository (ops/prod/), by sha256.
-# Read-only: it changes nothing and installs nothing. Exit 0 = every file is identical; exit 1 = a file differs or is
-# missing, and it says which; exit 2 = bad usage. Run it on the box (or give it a directory of copies to check):
+# Read-only: it changes nothing and installs nothing. Exit 0 = every file matches and the two direct entry points are
+# executable; exit 1 names a discrepant file; exit 2 = bad usage. Run it on the box (or give it a directory to check):
 #
 #   ops/prod/check-installed.sh                 # compares /usr/local/lib/dazl-prod/* with this checkout's ops/prod/*
 #   ops/prod/check-installed.sh /some/dir       # compares /some/dir/* instead
@@ -25,6 +25,9 @@ compare() {  # $1 = file name, $2 = the directory it is installed in
   want=$(sha256sum -- "$REPO_DIR/$f" | cut -c1-64)
   if [ ! -f "$dir/$f" ] || [ -L "$dir/$f" ]; then
     echo "$f: MISSING in $dir (repo $want)"; bad=1; return 0
+  fi
+  if [[ ( $f == deploy-prod.sh || $f == run-release.sh ) && ! -x "$dir/$f" ]]; then
+    echo "$f: NOT EXECUTABLE in $dir"; bad=1; return 0
   fi
   have=$(sha256sum -- "$dir/$f" | cut -c1-64)
   if [ "$have" = "$want" ]; then echo "$f: installed = repo ($want)"

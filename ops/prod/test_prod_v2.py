@@ -387,7 +387,9 @@ class CheckInstalled(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.d = Path(self.tmp.name)
         for name in PINNED:
-            (self.d / name).write_bytes((HERE / name).read_bytes())
+            source, destination = HERE / name, self.d / name
+            destination.write_bytes(source.read_bytes())
+            destination.chmod(source.stat().st_mode & 0o777)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -414,6 +416,21 @@ class CheckInstalled(unittest.TestCase):
         (self.d / 'run-release.sh').unlink()
         r = self.check(str(self.d))
         self.assertEqual(r.returncode, 1); self.assertIn('run-release.sh: MISSING', r.stdout)
+
+    def test_identical_but_nonexecutable_direct_entrypoints_fail(self):
+        # The release operator invokes the deploy driver directly, and systemd ExecStart invokes the runner directly.
+        for name in ('deploy-prod.sh', 'run-release.sh'):
+            with self.subTest(name=name):
+                path = self.d / name
+                path.chmod(0o644)
+                self.assertEqual(sha(path), PINNED[name])
+                r = self.check(str(self.d))
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(f'{name}: NOT EXECUTABLE', r.stdout)
+                path.chmod(0o755)
+        # The deploy driver invokes this helper with bash, so it only needs to be readable.
+        (self.d / 'pull-release.sh').chmod(0o644)
+        self.assertEqual(self.check(str(self.d)).returncode, 0)
 
     def test_a_symlink_in_place_of_a_file_fails(self):
         (self.d / 'pull-release.sh').unlink(); (self.d / 'pull-release.sh').symlink_to(HERE / 'pull-release.sh')
