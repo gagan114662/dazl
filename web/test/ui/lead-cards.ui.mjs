@@ -67,6 +67,8 @@ const LEADS = [
 let outreachMode = 'ok'
 let heldMode = false; const retryCalls = []
 // writes: every non-GET /api call made from the Leads page (the Outreach page a successful draft opens is not counted).
+const feedbackPath = '/api/leads/' + 'c'.repeat(24) + '/feedback'
+LEADS[1].useful_feedback_id = null
 const writes = []; const outreachBodies = []; const quarantineCalls = []
 const drafted = [] // leads with a draft made from them: the campaign record Leads reads its Approved tab from
 const DRAFT_ID = 'e'.repeat(24)
@@ -81,6 +83,19 @@ const routeApi = async route => {
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
   let from = ''; try { from = new URL(req.frame().url()).pathname } catch { /* no frame: not the Leads page */ }
   if (m !== 'GET' && from === '/app/leads') writes.push(`${m} ${u.pathname}`)
+  if (u.pathname === feedbackPath) {
+    const body = JSON.parse(req.postData())
+    assert.equal(body.useful, true)
+    if (m === 'POST') {
+      assert.equal(body.verdict, 'accept')
+      LEADS[1].useful_feedback_id = 'mark1'
+      return json({ feedback: { id: 'mark1' } }, 201)
+    }
+    assert.equal(m, 'DELETE')
+    assert.equal(body.id, 'mark1')
+    LEADS[1].useful_feedback_id = null
+    return json({ reset: true })
+  }
   if (u.pathname === '/api/scan/status') return json({ status: 'done', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location' })
   if (u.pathname === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: LEADS })
   if (u.pathname === '/api/scan/jobs') return json({ jobs: [] })
@@ -229,6 +244,20 @@ try {
   await page.waitForFunction(() => ![...document.querySelectorAll('[data-testid=leads-row]')].some(r => r.textContent.includes('Bright Dental')))
   await page.getByTestId('tab-approved').click()
   assert.match(await (await open(page, 'Bright Dental')).textContent(), /^BDBright Dental Approved/)
+  await closePanel(page)
+
+  // A personal usefulness mark and undo survive navigation without approving any message.
+  const previous = writes.length
+  await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
+  await open(page, 'Lakeside Smiles')
+  const mark = page.getByRole('button', { name: 'Mark useful for Lakeside Smiles' })
+  const undo = page.getByRole('button', { name: 'Undo useful mark for Lakeside Smiles' })
+  await mark.click()
+  await undo.waitFor({ timeout: 5000 })
+  await page.reload({ waitUntil: 'networkidle' })
+  await undo.click({ timeout: 5000 })
+  await mark.waitFor({ timeout: 5000 })
+  assert.deepEqual(writes.slice(previous), [`POST ${feedbackPath}`, `DELETE ${feedbackPath}`])
   await closePanel(page)
 
   // 5. A HELD (interrupted) enrichment lookup surfaces with its exact cost wording; the owner's Retry posts once and the notice clears.
