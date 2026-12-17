@@ -6,7 +6,7 @@ import { rateLimit } from '@/lib/rate-limit'
 import { audit } from '@/lib/audit-route'
 import { denied } from '@/lib/workspace-access'
 import type { Action } from '@/lib/workspaces'
-import { explainAccount, FeedbackError, recordFeedback, resetFeedback } from '@/lib/scan/feedback'
+import { explainAccount, FeedbackError, markUseful, recordFeedback, resetFeedback, undoUseful } from '@/lib/scan/feedback'
 
 // Reasoned feedback on one lead (#385, lib/scan/feedback.ts). GET explains every verdict (active and reset) that applies
 // to this lead's account; POST records an explicit ACCEPT (a rejection goes through POST /quarantine with a
@@ -48,8 +48,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ lea
   if (g.res) return g.res
   if (g.body.verdict !== 'accept') return NextResponse.json({ error: 'invalid_verdict', detail: 'POST records an acceptance; reject through /quarantine with a feedback_reason' }, { status: 400 })
   try {
-    const row = await recordFeedback(await getDb(), g.user!.tenantId, lead, { verdict: 'accept', note: g.body.note, actorId: g.user!.actorId })
-    await audit(g.user!, req, { action: 'pipeline.accepted', resource: 'lead', id: lead, summary: { version: row.version } })
+    const db = await getDb()
+    const { row, created } = g.body.useful === true
+      ? await markUseful(db, g.user!.tenantId, lead, g.user!.actorId)
+      : { row: await recordFeedback(db, g.user!.tenantId, lead, { verdict: 'accept', note: g.body.note, actorId: g.user!.actorId }), created: true }
+    if (created) await audit(g.user!, req, { action: 'pipeline.accepted', resource: 'lead', id: lead, summary: { version: row.version } })
     return NextResponse.json({ feedback: { id: row.id, version: row.version, verdict: row.verdict, level: row.level } })
   } catch (e) {
     if (e instanceof FeedbackError) return NextResponse.json({ error: e.code === 'not_found' ? 'Not found' : e.code, detail: e.message }, { status: e.code === 'not_found' ? 404 : 400 })
@@ -64,7 +67,9 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ l
   if (!(await ownLead(g.user!.tenantId, lead))) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (typeof g.body.id !== 'string' || !g.body.id) return NextResponse.json({ error: 'id_required' }, { status: 400 })
   try {
-    const ok = await resetFeedback(await getDb(), g.user!.tenantId, g.body.id, g.body.reason)
+    const ok = g.body.useful === true
+      ? await undoUseful(await getDb(), g.user!.tenantId, lead, g.user!.actorId, g.body.id)
+      : await resetFeedback(await getDb(), g.user!.tenantId, g.body.id, g.body.reason, Date.now(), { actorId: g.user!.actorId, leadId: lead })
     if (!ok) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     await audit(g.user!, req, { action: 'pipeline.feedback_reset', resource: 'lead', id: lead })
     return NextResponse.json({ reset: true })

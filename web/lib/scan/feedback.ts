@@ -134,6 +134,31 @@ export async function recordFeedback(db: Db, tenantId: string, leadId: string, i
   }))
 }
 
+// #2254: one active mark per member and lead. A lost response or simultaneous clicks from
+// two tabs must not double-train source preferences. Serialize before checking for a mark.
+export async function markUseful(db: Db, tenantId: string, leadId: string, actorId: string, now = Date.now()) {
+  return withRetry(() => db.tx(function* (t) {
+    const lead = yield* t.get<LeadRow>(LEAD_SQL + " AND j.status = 'done' AND l.quarantined_at IS NULL" +
+      (t.kind === 'pg' ? ' FOR UPDATE OF l' : ''), [leadId, tenantId])
+    if (!lead) throw new FeedbackError('not_found', 'no such lead')
+    const existing = yield* t.get<FeedbackRow>(`SELECT ${COLS} FROM lead_feedback
+      WHERE tenant_id = ? AND lead_id = ? AND actor_id = ? AND job_id = ?
+        AND verdict = 'accept' AND reset_at IS NULL AND note IS NULL ORDER BY version DESC LIMIT 1`,
+      [tenantId, leadId, actorId, lead.scan_job_id])
+    if (existing) return { row: num(existing), created: false }
+    const row = yield* insertRow(t, buildRow(tenantId, lead, { verdict: 'accept', actorId }, now))
+    return { row, created: true }
+  }))
+}
+
+// Match the exact mark seen by this member. A stale Undo cannot clear a newer decision.
+export async function undoUseful(db: Db, tenantId: string, leadId: string, actorId: string, id: string, now = Date.now()): Promise<boolean> {
+  return (await db.run(`UPDATE lead_feedback SET reset_at = ?, reset_reason = 'Unmarked useful'
+    WHERE tenant_id = ? AND lead_id = ? AND actor_id = ? AND id = ?
+      AND verdict = 'accept' AND reset_at IS NULL AND note IS NULL`,
+    [Math.floor(now / 1000), tenantId, leadId, actorId, id])).changes === 1
+}
+
 // Reject = quarantine + reasoned feedback, in ONE transaction: everything is validated before anything is written, and
 // a failed insert leaves the lead unquarantined. 'not_found' for another tenant's lead.
 export async function rejectLead(db: Db, tenantId: string, leadId: string, input: { reason: unknown; note?: unknown; person?: unknown; quarantineReason?: string; actorId?: string | null }, now = Date.now()): Promise<{ status: 'not_found' } | { status: 'rejected'; feedback: FeedbackRow }> {
@@ -160,10 +185,13 @@ export async function releaseLead(db: Db, tenantId: string, leadId: string, now 
 }
 
 // Reverses one verdict; the row is kept with why. Only the owning tenant can.
-export async function resetFeedback(db: Db, tenantId: string, id: string, reason: unknown, now = Date.now()): Promise<boolean> {
+export async function resetFeedback(db: Db, tenantId: string, id: string, reason: unknown, now = Date.now(), caller?: { actorId: string; leadId: string }): Promise<boolean> {
   const why = clean(reason, 200)
   if (!why) throw new FeedbackError('reset_reason_required', 'a reset says why')
-  return (await db.run('UPDATE lead_feedback SET reset_at = ?, reset_reason = ? WHERE id = ? AND tenant_id = ? AND reset_at IS NULL', [Math.floor(now / 1000), why, id, tenantId])).changes === 1
+  // A card mark is personal even if a client submits the general account-feedback form.
+  const scope = caller ? " AND (verdict <> 'accept' OR actor_id IS NULL OR note IS NOT NULL OR (actor_id = ? AND lead_id = ?))" : ''
+  return (await db.run('UPDATE lead_feedback SET reset_at = ?, reset_reason = ? WHERE id = ? AND tenant_id = ? AND reset_at IS NULL' + scope,
+    [Math.floor(now / 1000), why, id, tenantId, ...(caller ? [caller.actorId, caller.leadId] : [])])).changes === 1
 }
 
 export async function listFeedback(db: Db, tenantId: string, opts: { activeOnly?: boolean; limit?: number } = {}): Promise<FeedbackRow[]> {

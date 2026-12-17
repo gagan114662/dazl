@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { companyLineRows } from '@/lib/discover/company-lines'
 import { visibleLeadChannels } from '@/lib/outreach/company-phone-visibility'
 import { getScanDb, requireUser } from '@/lib/scan/service'
+import { can } from '@/lib/workspaces'
 import { workEmailPageRead } from '@/lib/people/work-email'
 import { sqliteLeadsRead } from '@/lib/db/leads-read'
 import { rankLeads } from '@/lib/events/prioritize'
@@ -128,7 +129,18 @@ export async function GET(req: NextRequest) {
   // #385: the tenant's own explicit verdicts on the same source and signal kind order leads inside a fit lane (shown as
   // `learned`, with why). Ordering only: a store that cannot be read gives no preference, never a drop or a gate.
   let yields: SourceYield[] = []
-  try { yields = sourceYield(await listFeedback(await getDb(), user.tenantId, { activeOnly: true })) } catch { /* no preference */ }
+  let useful: Map<string, string> | undefined
+  try {
+    const active = await listFeedback(await getDb(), user.tenantId, { activeOnly: true })
+    yields = sourceYield(active)
+    if (job.status === 'done' && can(user.role, 'operate')) {
+      useful = new Map()
+      for (const row of active) {
+        if (row.job_id === job.id && row.actor_id === user.actorId && row.verdict === 'accept' &&
+            row.note === null && row.lead_id && !useful.has(row.lead_id)) useful.set(row.lead_id, row.id)
+      }
+    }
+  } catch { /* No preference or mark control when feedback cannot be read. */ }
   const learned = new Map<string, Learned>(leads.map(l => [l.id, learnedPreference(yields, l)]))
   const ranked = rankLeads(safeLeads, pri, Object.fromEntries([...learned].map(([id, p]) => [id, p.delta]))).sort((a,b) => discoverHeatRank({ ...a, enrichments: enr[a.id] ?? [] }) - discoverHeatRank({ ...b, enrichments: enr[b.id] ?? [] }))
   const sourceReviews = await latestLeadSourceReviews(sqliteDb(scanDb), user.tenantId, job.id, ranked.map(lead => lead.id))
@@ -143,5 +155,6 @@ export async function GET(req: NextRequest) {
           : e.connector === 'signals:funding-round'
             ? (() => { const m = /^(.*) \(reported \d{4}-\d{2}-\d{2}\)$/.exec(e.label ?? '')
                 return m ? classifyEntityMatch(l.company, m[1]) : 'unconfirmed' })()
-          : null })), events: (evts[l.id] ?? []).map(ev => ({ ...ev, entity_status: qualifyEvent(l.company, l.company_domain, ev, l.event_date ?? null) })), priority: pri[l.id] ?? null, lookalike: look.get(l.id) ?? null, learned: learned.get(l.id) ?? null })) })
+          : null })), events: (evts[l.id] ?? []).map(ev => ({ ...ev, entity_status: qualifyEvent(l.company, l.company_domain, ev, l.event_date ?? null) })), priority: pri[l.id] ?? null, lookalike: look.get(l.id) ?? null, learned: learned.get(l.id) ?? null,
+          useful_feedback_id: useful ? useful.get(l.id) ?? null : undefined })) })
 }

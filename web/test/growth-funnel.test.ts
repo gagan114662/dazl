@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import type { Db, Param } from '../lib/db/client.ts'
 import { record } from '../lib/audit.ts'
+import { markUseful, undoUseful } from '../lib/scan/feedback.ts'
 import { applyStripeEvent } from '../lib/billing/stripe.ts'
 import { ACTIVATION_DAYS, jsonUsage, MAX_CALL_TOKENS, priceModelRows, REPEAT_DAYS, RETENTION_DAYS, funnelReport, syntheticEmail, usageOf } from '../lib/growth/funnel.ts'
 import { bothEngines } from './helpers/engines.ts'
@@ -557,6 +558,23 @@ bothEngines('#1176 usable leads: a retired verified status without proof, a post
   // Asymmetric on purpose: two proven accounts and one that is not. On main (reading the retired status) the roles swap, 1 activated and 2 zero_result,
   // so a totals check that passed with the roles swapped cannot pass there.
   assert.deepEqual(t.setup, { abandoned_setup: 0, search_in_progress: 0, runs_failed: 0, zero_result: 1, activated: 2 })
+})
+
+bothEngines('#2254 repeated useful clicks count once and undo removes the owner acceptance', async ({ db }) => {
+  const owner = 'saved-owner'
+  await user(db, owner, 'saved@dazl-fixture.co', T0)
+  const job = await play(db, owner, T0, { verified: 1, usable: 1 })
+  const lead = job + '-u0'
+  const totals = async () => (await funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'production' } })).totals
+  const mark = () => markUseful(db, owner, lead, owner, (T0 + 700) * 1000)
+  const clicks = await Promise.all([mark(), mark()])
+  assert.equal(clicks.filter(c => c.created).length, 1)
+  assert.equal(clicks[0].row.id, clicks[1].row.id)
+  const saved = await totals()
+  assert.equal(saved.first_lead_accepted.count, 1)
+  assert.equal(saved.first_draft_decision.count, 0)
+  assert.equal(await undoUseful(db, owner, lead, owner, clicks[0].row.id, (T0 + 800) * 1000), true)
+  assert.equal((await totals()).first_lead_accepted.count, 0)
 })
 
 bothEngines('#2254 explicit owner acceptance is separate from a usable result or draft review', async ({ db }) => {
