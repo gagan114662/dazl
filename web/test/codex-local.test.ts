@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { publicQaPage, personalTransport, settings, parseTurn, cliFailure } from '../scripts/codex-local.mts'
 import { chatgptReady, chatgptRoute, subscriptionOnly } from '../scripts/matrix-chatgpt.mts'
+import { atsDate, atsList, atsPosting } from '../lib/discover/ats-dates.ts'
+import { fetchPublicHtml } from '../lib/net/public-fetch.ts'
 
 test('personal CLI pins ChatGPT login and disables tools for completions', () => {
   for (const search of [false, true]) {
@@ -151,4 +153,73 @@ test('private QA can read plain board text only through the existing public read
     assert.deepEqual(options, { followRedirects: false })
     return { html: '<p>Page</p>', finalUrl: url, status: 200 }
   })
+})
+
+test('private QA reads the date APIs used for job listings and individual postings', async () => {
+  const id = '1734499c-2282-4616-bc70-7c7b15ce7159'
+  const postings = [
+    'https://boards.greenhouse.io/widgets/jobs/123',
+    `https://jobs.lever.co/widgets/${id}`,
+    `https://jobs.eu.lever.co/widgets/${id}`,
+    `https://jobs.ashbyhq.com/widgets/${id}`,
+    'https://apply.workable.com/widgets/j/1A2B3C4D5E',
+    'https://jobs.smartrecruiters.com/Widgets/123456789-engineer',
+  ]
+  const boards = ['boards.greenhouse.io', 'jobs.lever.co', 'jobs.eu.lever.co', 'jobs.ashbyhq.com', 'apply.workable.com']
+  const urls = [...postings.map(url => atsPosting(url)!.apiUrl), ...boards.map(host => atsList(`https://${host}/widgets`)!.apiUrl)]
+  for (const url of urls) {
+    const answer = await publicQaPage(new Request(url, { headers: { accept: 'application/json', cookie: 'private', authorization: 'secret' } }),
+      async (target, options) => {
+        assert.equal(target, url)
+        assert.equal(options?.acceptHeader, 'application/json')
+        assert.equal(options?.accept?.test('application/json; charset=utf-8'), true)
+        assert.equal(options?.accept?.test('application/jsonp'), false)
+        assert.equal(options?.accept?.test('text/html'), false)
+        assert.equal(options?.headers, undefined)
+        assert.equal(options?.followRedirects, false)
+        assert.equal(options?.maxBytes, 12_000_000)
+        return { html: '{"ok":true}', finalUrl: target, status: 200 }
+      })
+    assert.equal(answer.headers.get('content-type'), 'application/json')
+    assert.deepEqual(await answer.json(), { ok: true })
+  }
+})
+
+test('date verification accepts only a JSON response on the first permitted hop', async () => {
+  const posting = 'https://boards.greenhouse.io/widgets/jobs/123'
+  const json = '{"first_published":"2026-12-01"}'
+  const now = new Date('2026-12-02T00:00:00Z')
+  for (const [status, contentType, body, expected] of [
+    [200, 'application/json', json, '2026-12-01'],
+    [302, 'application/json', json, null],
+    [200, 'text/html', json, null],
+    [200, 'application/json', '<html>not a job record</html>', null],
+  ] as const) {
+    const hits: string[] = []
+    const send: typeof fetch = async (input, init) => publicQaPage(new Request(input, init), (url, options) =>
+      fetchPublicHtml(url, { ...options, lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetchImpl: async target => {
+          hits.push(String(target))
+          return new Response(body, { status, headers: { 'Content-Type': contentType, Location: '/v1/boards/widgets/jobs/456' } })
+        },
+      }))
+    assert.equal((await atsDate(posting, send, now))?.date ?? null, expected)
+    assert.deepEqual(hits, ['https://boards-api.greenhouse.io/v1/boards/widgets/jobs/123'])
+  }
+})
+
+test('private QA denies JSON requests outside the fixed public date endpoints before dispatch', async () => {
+  const api = 'https://boards-api.greenhouse.io/v1/boards/widgets/jobs/123'
+  for (const url of [
+    api.replace('https:', 'http:'), api.replace('.io/', '.io:444/'), api.replace('.io/', '.io.example.org/'),
+    api + '/extra', api + '?key=secret', api + '#other', api.replace('widgets', 'a%2Fb'),
+    'https://api.lever.co/v0/postings/widgets/invalid', 'https://api.lever.co/v0/postings/widgets?mode=json&x=1',
+    'https://api.ashbyhq.com/posting-api/job-board/widgets/private', 'https://apply.workable.com/api/v1/accounts/widgets',
+    'https://api.smartrecruiters.com/v1/companies/widgets/postings/abc', 'https://example.org/open',
+  ]) {
+    const req = new Request(url, { headers: { accept: 'application/json' } })
+    assert.equal((await publicQaPage(req, async () => assert.fail('disallowed JSON request'))).status, 400)
+  }
+  const post = new Request(api, { method: 'POST', headers: { accept: 'application/json' } })
+  assert.equal((await publicQaPage(post, async () => assert.fail('must be GET'))).status, 400)
 })

@@ -77,9 +77,33 @@ export function cliTurn(luna = false) {
   }
 }
 
-// The request-board reader returns plain text. Keep ordinary page reads
-// restricted to HTML and never forward caller headers or follow redirects.
+// The date verifier (lib/discover/ats-dates.ts) reads individual postings and
+// public board lists. Match each complete API URL, including its query.
+const board = '[A-Za-z0-9][A-Za-z0-9_.-]{0,63}'
+const uuid = '[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+const dateApis = [
+  new RegExp(String.raw`^https://boards-api\.greenhouse\.io/v1/boards/${board}/jobs(?:/\d{1,15})?$`),
+  new RegExp(String.raw`^https://api\.(?:eu\.)?lever\.co/v0/postings/${board}(?:/${uuid}|\?mode=json)$`),
+  new RegExp(String.raw`^https://api\.ashbyhq\.com/posting-api/job-board/${board}$`),
+  new RegExp(String.raw`^https://apply\.workable\.com/api/v1/accounts/${board}/jobs/[A-Za-z0-9_-]{1,64}$`),
+  new RegExp(String.raw`^https://apply\.workable\.com/api/v1/widget/accounts/${board}\?details=true$`),
+  new RegExp(String.raw`^https://api\.smartrecruiters\.com/v1/companies/${board}/postings/\d{6,32}$`),
+]
+
+// Keep ordinary page reads restricted to HTML. Never forward caller headers
+// or follow redirects, including when a date verifier asks to follow them.
 export async function publicQaPage(req: Request, read: typeof fetchPublicHtml): Promise<Response> {
+  if (req.method !== 'GET') return new Response(null, { status: 400 })
+  if (req.headers.get('accept') === 'application/json') {
+    if (!dateApis.some(pattern => pattern.test(req.url))) return new Response(null, { status: 400 })
+    const page = await read(req.url, {
+      followRedirects: false, acceptHeader: 'application/json', accept: /^application\/json(?:\s*;|$)/i,
+      maxBytes: 12_000_000, // Same cap as fetch-page.ts, since Ashby returns the whole board.
+    })
+    if ('error' in page) return new Response(null, { status: 404 })
+    try { JSON.parse(page.html) } catch { return new Response(null, { status: 502 }) }
+    return new Response(page.html, { headers: { 'Content-Type': 'application/json' } })
+  }
   const reader = 'https://r.jina.ai/'
   const text = req.url.startsWith(reader)
   if (text && (req.headers.get('accept') !== 'text/plain' || !publicAddress(req.url.slice(reader.length)))) {
