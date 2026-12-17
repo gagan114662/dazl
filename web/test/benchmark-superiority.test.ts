@@ -15,12 +15,12 @@ const SET = (n = 12): TaskSet => ({ version: 'synthetic-sup-1', frozen_at: '2026
 // Grades by the invented domain's prefix: good-* passes, bad-* has an unknown date, contra-* a contradicted date.
 const evaluator: BlindEvaluator = { name: 'synthetic-prefix-labels', version: '1', independent: true, judge: async items => Object.fromEntries(items.map(i => [i.blind_id, { identity: 'pass', constraints: 'pass', contact: 'pass', event_date: i.domain!.startsWith('good-') ? 'pass' : i.domain!.startsWith('contra-') ? 'contradicted' : 'unknown' }])) }
 // A stub system: per task (and repetition), `good` validated companies and `bad` unvalidated ones; `fail` tasks throw.
-const system = (name: string, shape: (b: Brief, rep: number) => { good: number; bad: number; contra?: number; fail?: boolean; interventions?: number }, rep: number): Adapter => ({
+const system = (name: string, shape: (b: Brief, rep: number) => { good: number; bad: number; contra?: number; fail?: boolean; interventions?: number; stopped?: AdapterResult['stopped']; cost?: number | null }, rep: number): Adapter => ({
   system: name, origin: 'synthetic', available: { ok: true }, config: { product: name, product_version: 'stub', model: null, sources: [], paid: false },
   run: async b => {
     const s = shape(b, rep); if (s.fail) throw new Error('synthetic outage')
     const mk = (p: string, k: number) => Array.from({ length: k }, (_, j) => ({ company: `${p} ${name} ${b.task_id} ${j}`, domain: `${p}-${name}-${b.task_id}-${j}.example` }))
-    return { items: [...mk('good', s.good), ...mk('contra', s.contra ?? 0), ...mk('bad', s.bad)], cost_usd: 0.2, seconds: 10, interventions: s.interventions ?? 0 } satisfies AdapterResult
+    return { items: [...mk('good', s.good), ...mk('contra', s.contra ?? 0), ...mk('bad', s.bad)], cost_usd: s.cost === undefined ? 0.2 : s.cost, seconds: 10, interventions: s.interventions ?? 0, stopped: s.stopped } satisfies AdapterResult
   },
 })
 const batches = async (cand: Parameters<typeof system>[1], base: Parameters<typeof system>[1], reps = 3, set = SET()): Promise<BatchResult[]> => {
@@ -92,6 +92,23 @@ test('a task one side did not complete is a missing pair, never a zero', async (
   assert.ok(s.missing_pairs.every(p => p.candidate_complete && !p.baseline_complete))
   assert.equal(s.metrics[0].pairs, 30)
   assert.equal(s.metrics.find(m => m.metric === 'failure_rate')!.pairs, 36)          // failures themselves are measured, as a rate
+})
+
+test('an interrupted candidate attempt contributes its spend or leaves the cost ceiling unproven', async () => {
+  const plan: Prereg = { ...PLAN, cost_ceiling_usd_per_validated: 0.05 }
+  for (const cost of [null, 0.75]) {
+    // Quest observed an interrupted production search with a USD 0.75 billed step (#1910).
+    // The null variant represents an interrupted attempt without a settled receipt.
+    const input = await batches(
+      b => b.task_id === 't01' ? { good: 0, bad: 0, stopped: 'timeout', cost } : { good: 5, bad: 0 },
+      () => ({ good: 1, bad: 4 }),
+      1,
+    )
+    const report = run(input, plan)
+    assert.equal(report.metrics[0].decision, 'win')
+    assert.equal(report.floors.find(f => f.id === 'cost_ceiling')!.ok, cost === null ? null : false)
+    assert.equal(report.overall.decision, cost === null ? 'inconclusive' : 'no_winner_floor_failed')
+  }
 })
 
 test('coverage is measured over every task, overall and per market, never only over the tasks both completed', async () => {

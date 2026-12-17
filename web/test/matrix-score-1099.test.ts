@@ -11,7 +11,7 @@ import { migrateScan, createQueryJob } from '../lib/scan/store.ts'
 import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import { migrateConnectors } from '../lib/connectors/store.ts'
 import { measureCase, verdict, matrixTable, DEFINITIONS, CONTACTS_LINE, type CaseResult, type MatrixCase, type MatrixThresholds } from '../scripts/matrix-score.mts'
-import { runCase, spentUsd, sellerLineFor } from '../scripts/matrix-run.mts'
+import { runCase, runMatrixCases, spentUsd, sellerLineFor } from '../scripts/matrix-run.mts'
 import { parseEnvFile } from '../scripts/matrix-env.mts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { heldReason } from '../lib/journey.ts'
@@ -201,6 +201,46 @@ function keyed(tenant: string) {
   const db = new Database(':memory:'); migrateAllSqlite(db); saveKey(db, tenant, 'anthropic', 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', master)
   return { db, master }
 }
+
+test('runCase does not report an unresolved hold as settled spend', async () => {
+  for (const status of ['reserved', 'kept']) {
+    const { db, master } = keyed('matrix-x')
+    const run: typeof runJob = async (_, job) => {
+      db.prepare("INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, status, created_at) VALUES ('hold', 'matrix-x', ?, 1, 'llm', 0.25, ?, ?)").run(job.id, status, NOW)
+      db.prepare("UPDATE scan_jobs SET status = 'failed', error = 'accounting_uncertain' WHERE id = ?").run(job.id)
+      return 'failed'
+    }
+    const r = await runCase(db, caseX, { tenant: 'matrix-x', cap: 0.5, timeoutS: 5, thresholds: T, deps: { master }, run })
+    assert.equal(r.error, 'accounting_uncertain')
+    assert.equal(r.status, 'INCOMPLETE')
+    assert.equal(r.usd, null, `${status} spend is unknown`)
+    assert.equal(r.cost_unsettled, true)
+    assert.equal(spentUsd(db, (db.prepare('SELECT id FROM scan_jobs').get() as { id: string }).id), 0.25, 'the reserve is retained')
+    db.close()
+  }
+})
+
+test('the benchmark stops before dispatching a third case when the second has an unsettled cost', async () => {
+  const { db, master } = keyed('matrix-x')
+  const attempted: string[] = []
+  const results: CaseResult[] = []
+  try {
+    const cases = ['settled', 'unsettled', 'after'].map(id => ({ ...caseX, id }))
+    for await (const result of runMatrixCases(cases, c => {
+      attempted.push(c.id)
+      return runCase(db, c, { tenant: 'matrix-x', cap: 0.5, timeoutS: 5, thresholds: T, deps: { master }, run: async (_, job) => {
+        const isSettled = c.id === 'settled'
+        db.prepare("INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, actual_usd, status, created_at) VALUES (?, 'matrix-x', ?, 1, 'llm', 0.25, ?, ?, ?)").run(c.id, job.id, isSettled ? 0.12 : null, isSettled ? 'settled' : 'kept', NOW)
+        db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(job.id)
+        return 'done'
+      } })
+    })) results.push(result)
+    assert.deepEqual(attempted, ['settled', 'unsettled'])
+    assert.deepEqual(results.map(r => [r.status, r.usd, r.cost_unsettled]), [
+      ['done', 0.12, undefined], ['INCOMPLETE', null, true],
+    ])
+  } finally { db.close() }
+})
 
 test('runCase: a job left running or pending when the run returns is INCOMPLETE and cannot pass (a retry that never came)', async () => {
   for (const left of ['running', 'pending'] as const) {

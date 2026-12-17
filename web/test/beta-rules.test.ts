@@ -225,10 +225,12 @@ test('C: LinkedIn is not offered when the proof does not hold or the link is a c
 })
 
 // ---- D / E: the switches and sentences the pages read ----
-test('D: billing is off unless BILLING_AVAILABLE is exactly 1; the sentence is the terms\' own', () => {
+test('D: billing opens only in staging with BILLING_AVAILABLE set to 1', () => {
   assert.equal(billingAvailable({}), false)
-  assert.equal(billingAvailable({ BILLING_AVAILABLE: 'yes' }), false)
-  assert.equal(billingAvailable({ BILLING_AVAILABLE: '1' }), true)
+  assert.equal(billingAvailable({ BILLING_AVAILABLE: '1' }), false)
+  assert.equal(billingAvailable({ DAZL_ENV: 'production', BILLING_AVAILABLE: '1' }), false)
+  assert.equal(billingAvailable({ DAZL_ENV: 'staging', BILLING_AVAILABLE: 'yes' }), false)
+  assert.equal(billingAvailable({ DAZL_ENV: 'staging', BILLING_AVAILABLE: '1' }), true)
   assert.equal(BILLING_BETA_TEXT, 'dazl is free during the beta. We don\'t charge you anything.')
   const panel = src('app/app/settings/plan-panel.tsx')
   assert.match(panel, /: billingAvailable \? <button[^\n]*Upgrade to Pro/, 'the upgrade button is shown only when the server says billing is available')

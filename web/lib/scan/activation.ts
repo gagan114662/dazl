@@ -80,26 +80,26 @@ export function activationOf(tenant: string, at: Record<Stage, number | null>, r
 }
 
 const VERIFIED = `SELECT min(l.created_at) AS t FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
-  WHERE j.user_id = ? AND l.confidence IS NOT NULL AND l.review_reason IS NULL AND l.quarantined_at IS NULL AND NOT (coalesce(l.fit, -1) = 0 AND l.intent IS NULL)
+  WHERE j.user_id = ? AND l.created_at < ? AND l.confidence IS NOT NULL AND l.review_reason IS NULL AND l.quarantined_at IS NULL AND NOT (coalesce(l.fit, -1) = 0 AND l.intent IS NULL)
     AND NOT EXISTS (SELECT 1 FROM lead_enrichments h WHERE h.lead_id = l.id AND h.connector = 'scan:gate' AND h.kind = 'gate_failed')`
 
 // One workspace's journey. app: the store holding organizations, users and audit_events (getDb()); scan: the store
 // holding scan_jobs and leads (the same one unless scans still run on SQLite while the app reads Postgres). Any read
 // that fails makes the whole answer unknown (and is reported), never a partial journey that would read as a drop-off.
-export async function readActivation(app: Db, scan: Db, tenant: string): Promise<ActivationRead> {
+// The report cutoff bounds stage timestamps. Lead eligibility still comes from the current stored row.
+export async function readActivation(app: Db, scan: Db, tenant: string, until = Number.MAX_SAFE_INTEGER): Promise<ActivationRead> {
   if (typeof tenant !== 'string' || !tenant || tenant.length > 80) return { tenant: String(tenant).slice(0, 80), unknown: true, where: 'tenant' }
   let where = 'signup'
   try {
-    const org = await app.get<{ t: unknown }>('SELECT created_at AS t FROM organizations WHERE id = ?', [tenant])
-    const signed = num(org?.t) ?? num((await app.get<{ t: unknown }>('SELECT created_at AS t FROM users WHERE id = ?', [tenant]))?.t)
+    const org = await app.get<{ t: unknown }>('SELECT created_at AS t FROM organizations WHERE id = ? AND created_at < ?', [tenant, until])
+    const signed = num(org?.t) ?? num((await app.get<{ t: unknown }>('SELECT created_at AS t FROM users WHERE id = ? AND created_at < ?', [tenant, until]))?.t)
     where = 'audit'
-    // Keep the historical read_site stage key for reports. Both paths introduce the seller.
-    const reads = await app.all<{ at: unknown; summary: unknown }>('SELECT at, summary FROM audit_events WHERE tenant_id = ? AND action IN (?, ?) ORDER BY at, seq, id', [tenant, SITE_READ_ACTION, DESCRIPTION_ACTION])
-    const offer = await app.get<{ t: unknown }>("SELECT min(at) AS t FROM audit_events WHERE tenant_id = ? AND action = 'settings.changed' AND resource_type = 'profile'", [tenant])
+    const reads = await app.all<{ at: unknown; summary: unknown }>('SELECT at, summary FROM audit_events WHERE tenant_id = ? AND action IN (?, ?) AND at < ? ORDER BY at, seq, id', [tenant, SITE_READ_ACTION, DESCRIPTION_ACTION, until])
+    const offer = await app.get<{ t: unknown }>("SELECT min(at) AS t FROM audit_events WHERE tenant_id = ? AND action = 'settings.changed' AND resource_type = 'profile' AND at < ?", [tenant, until])
     where = 'scans'
-    const scanAt = await scan.get<{ t: unknown }>('SELECT min(created_at) AS t FROM scan_jobs WHERE user_id = ?', [tenant])
+    const scanAt = await scan.get<{ t: unknown }>('SELECT min(created_at) AS t FROM scan_jobs WHERE user_id = ? AND created_at < ?', [tenant, until])
     where = 'leads'
-    const lead = await scan.get<{ t: unknown }>(VERIFIED, [tenant])
+    const lead = await scan.get<{ t: unknown }>(VERIFIED, [tenant, until])
     return activationOf(tenant, {
       signed_up: signed, read_site: num(reads[0]?.at), saved_offer: num(offer?.t), started_scan: num(scanAt?.t), verified_lead: num(lead?.t),
     }, reads.map(r => parseRead(r.summary)))
@@ -138,12 +138,13 @@ export function summarize(rows: ActivationRead[], since: number, until: number, 
   return out
 }
 
-// Every workspace created in [since, until), oldest first, at most REPORT_MAX (truncated says so). Read-only.
+// Every workspace created in [since, until), oldest first, at most REPORT_MAX (truncated says so).
+// Stage timestamps must also precede until. Read-only.
 export async function activationReport(app: Db, scan: Db, o: { since: number; until: number }): Promise<ActivationReport> {
   if (!Number.isInteger(o.since) || !Number.isInteger(o.until) || o.since < 0 || o.until <= o.since) throw new RangeError('activationReport: since/until must be integer seconds with since < until')
   const ids = await app.all<{ id: string }>('SELECT id FROM organizations WHERE created_at >= ? AND created_at < ? ORDER BY created_at, id LIMIT ?', [o.since, o.until, REPORT_MAX + 1])
   const rows: ActivationRead[] = []
-  for (const { id } of ids.slice(0, REPORT_MAX)) rows.push(await readActivation(app, scan, id))
+  for (const { id } of ids.slice(0, REPORT_MAX)) rows.push(await readActivation(app, scan, id, o.until))
   return summarize(rows, o.since, o.until, ids.length > REPORT_MAX)
 }
 

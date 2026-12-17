@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import type { Db } from '../lib/db/client.ts'
+import type { Db, Param } from '../lib/db/client.ts'
 import { record } from '../lib/audit.ts'
 import { applyStripeEvent } from '../lib/billing/stripe.ts'
 import { ACTIVATION_DAYS, jsonUsage, MAX_CALL_TOKENS, priceModelRows, REPEAT_DAYS, RETENTION_DAYS, funnelReport, syntheticEmail, usageOf } from '../lib/growth/funnel.ts'
@@ -14,6 +14,45 @@ const DAY = 86400
 const T0 = Date.UTC(2026, 5, 1) / 1000 // 2026-06-01
 const NOW = T0 + 200 * DAY
 const G = 'growth-ws' // dazl's own growth workspace (a personal workspace: its id is the founder's users.id)
+
+bothEngines('#2254 counts one recorded draft decision per eligible owner in their own workspace', async ({ db }) => {
+  const names = ['approved', 'skipped', 'test-draft', 'denied', 'outside-window', 'promoted', 'legacy', 'immature']
+  for (const name of names) {
+    const signup = name === 'immature' ? NOW - DAY : name === 'approved' ? T0 - DAY : T0
+    await user(db, name, `${name}@dazl-fixture.co`, signup)
+  }
+  await member(db, 'team', 'approved', 'owner')
+  const auditDraft = async (actor: string, tenant: string, action: string, at: number, o: { test?: boolean; decision?: 'allowed' | 'denied'; role?: 'operator' | 'owner' | null } = {}) => {
+    const id = `draft-${++seq}`
+    await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, test, created_at) VALUES (?, ?, ?, 'buyer@fixture.test', 'Synthetic draft', 'A short synthetic first touch body.', ?, ?)",
+      [id, tenant, `lead-${id}`, o.test ? 1 : 0, at])
+    await record(db, { tenantId: tenant, actorId: actor, action: `outreach.${action}`, resourceType: 'message', resourceId: id, decision: o.decision, summary: o.role === null ? {} : { actor_role: o.role ?? 'owner' } }, at)
+  }
+  await auditDraft('approved', 'team', 'approve_copy', T0)
+  await auditDraft('approved', 'team', 'approve', T0 + DAY)
+  await auditDraft('skipped', 'skipped', 'skip', T0 + ACTIVATION_DAYS * DAY)
+  await auditDraft('test-draft', 'test-draft', 'approve', T0 + DAY, { test: true })
+  await auditDraft('denied', 'denied', 'approve', T0 + DAY, { decision: 'denied' })
+  await auditDraft('outside-window', 'outside-window', 'approve', T0 - 1)
+  await auditDraft('outside-window', 'outside-window', 'approve', T0 + ACTIVATION_DAYS * DAY + 1)
+  await auditDraft('promoted', 'team', 'approve', T0 + DAY, { role: 'operator' })
+  await auditDraft('legacy', 'legacy', 'approve', T0 + DAY, { role: null })
+  await auditDraft('immature', 'immature', 'approve', NOW - 1)
+  await db.run("UPDATE memberships SET role = 'operator' WHERE tenant_id = 'team' AND member_id = 'approved'")
+  await member(db, 'team', 'promoted', 'owner')
+  const report = await funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'production' } })
+  assert.deepEqual(report.totals.first_draft_decision, { eligible: 7, count: 2, rate: 2 / 7 })
+  assert.deepEqual(report.cohorts[0].first_draft_decision, { eligible: 1, count: 1, rate: 1 })
+  assert.deepEqual(report.cohorts[1].first_draft_decision, { eligible: 6, count: 1, rate: 1 / 6 })
+  // One decision survives demotion and the other skipped at the cohort boundary.
+  // Without event-time roles, the newly promoted owner and legacy event could be counted.
+  await db.run("DELETE FROM memberships WHERE tenant_id = 'team' AND member_id = 'approved'")
+  const afterRemoval = await funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'production' } })
+  assert.deepEqual(afterRemoval.totals.first_draft_decision, report.totals.first_draft_decision)
+  assert.equal(report.totals.activated.count, 0)
+  const staging = await funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'staging' } })
+  assert.deepEqual(staging.totals.first_draft_decision, { eligible: 0, count: 0, rate: null })
+})
 
 async function user(db: Db, id: string, email: string, at: number) {
   await db.run('INSERT INTO users (id, email, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)', [id, email, 'h', 's', at])
@@ -151,7 +190,7 @@ bothEngines('funnel: one count per customer, distinct setup/payment states, firs
   assert.deepEqual(r.excluded, { staging_environment: false, synthetic_accounts: 2, internal_accounts: 2, invited_members: 1, test_runs: 1, test_messages: 1 })
   assert.deepEqual(t.attribution, { direct: 1, assisted: 2, unattributed: 6, unknown_opted_out: 1 })
   assert.equal(r.attribution.causal, 'not_established')
-  assert.deepEqual(t.setup, { abandoned_setup: 5, runs_failed: 1, zero_result: 1, activated: 3 })
+  assert.deepEqual(t.setup, { abandoned_setup: 5, search_in_progress: 0, runs_failed: 1, zero_result: 1, activated: 3 })
   assert.deepEqual(t.activated, { eligible: 9, count: 3, rate: 3 / 9 })
   assert.deepEqual(t.repeat_use, { eligible: 3, count: 1, rate: 1 / 3 })
   assert.equal(t.paid, 4)
@@ -378,6 +417,106 @@ bothEngines('windows: activation within exactly 14 days, repeat within 30, reten
   assert.deepEqual(await at(paid + 90 * DAY), { d30: { eligible: 1, count: 1, rate: 1 }, d90: { eligible: 1, count: 1, rate: 1 } })
 })
 
+bothEngines('first completed search has its own denominator and requires a recorded completion after signup', async ({ db }) => {
+  for (const id of ['empty', 'ready', 'no-time', 'before', 'late', 'recent-ready', 'recent-empty']) {
+    await user(db, id, `${id}@fixture-company.co`, id.startsWith('recent-') ? NOW - DAY : T0)
+  }
+  await play(db, 'empty', T0 + 1)
+  await play(db, 'ready', T0 + 1, { verified: 1, usable: 1 })
+  const unrecorded = await play(db, 'no-time', T0 + 1, { verified: 1, usable: 1 })
+  await db.run('UPDATE scan_jobs SET finished_at = NULL WHERE id = ?', [unrecorded])
+  await play(db, 'before', T0 - DAY, { verified: 1, usable: 1 })
+  await play(db, 'late', T0 + (ACTIVATION_DAYS + 1) * DAY, { verified: 1, usable: 1 })
+  await play(db, 'recent-ready', NOW - DAY + 1, { verified: 1, usable: 1 })
+  await play(db, 'recent-empty', NOW - DAY + 1)
+
+  const r = await funnelReport(db, G, { now: NOW, env: ENV })
+  assert.deepEqual(r.totals.first_completed_search, { eligible: 5, count: 2, rate: 0.4 })
+  assert.equal(r.totals.observed_first_completions, 4)
+  assert.equal(r.cohorts[0].observed_first_completions, 2)
+  assert.equal(r.cohorts.at(-1)?.observed_first_completions, 2)
+  assert.deepEqual(r.totals.activated, { eligible: 5, count: 1, rate: 0.2 })
+  assert.equal(r.totals.observed_activations, 2)
+  assert.equal(r.cohorts[0].observed_activations, 1)
+  assert.equal(r.cohorts.at(-1)?.observed_activations, 1)
+  assert.deepEqual(r.cohorts.at(-1)?.activated, { eligible: 0, count: 0, rate: null })
+  assert.deepEqual(r.cohorts.at(-1)?.first_completed_search, { eligible: 0, count: 0, rate: null })
+})
+
+bothEngines('#2254 production replay counts the first completion only after the recorded finish', async ({ db }) => {
+  // #1157 comment 6885847972: the production scan was running with zero leads at +23 s
+  // and its stored finish was +83 s. Replay that poll with a synthetic account and shifted clock.
+  const createdAt = T0 + 1
+  await user(db, 'sample', 'sample@fixture-company.co', T0)
+  const job = await play(db, 'sample', createdAt, { status: 'running' })
+  await db.run('UPDATE scan_jobs SET finished_at = NULL WHERE id = ?', [job])
+
+  const { totals } = await funnelReport(db, G, { now: createdAt + 23, env: ENV })
+  assert.equal(totals.setup.search_in_progress, 1)
+  assert.equal(totals.setup.runs_failed, 0)
+  assert.equal(totals.observed_activations, 0)
+
+  // The search can finish after the report takes its timestamp but before the query reads the row.
+  const finishedAt = createdAt + 83
+  await db.run("UPDATE scan_jobs SET status = 'done', finished_at = ? WHERE id = ?", [finishedAt, job])
+  const beforeFinish = (await funnelReport(db, G, { now: createdAt + 23, env: ENV })).totals
+  assert.equal(beforeFinish.setup.search_in_progress, 1)
+  assert.equal(beforeFinish.setup.runs_failed, 0)
+  assert.equal(beforeFinish.setup.zero_result, 0)
+  assert.equal(beforeFinish.observed_first_completions, 0)
+
+  const atFinish = (await funnelReport(db, G, { now: finishedAt, env: ENV })).totals
+  assert.equal(atFinish.setup.search_in_progress, 0)
+  assert.equal(atFinish.setup.zero_result, 1)
+  assert.equal(atFinish.observed_first_completions, 1)
+  assert.deepEqual(atFinish.first_completed_search, { eligible: 0, count: 0, rate: null })
+})
+
+bothEngines('setup separates active searches from failed searches without changing completion or activation', async ({ db }) => {
+  for (const id of ['queued', 'running', 'retry', 'failed-only', 'empty-then-retry', 'activated-then-retry']) {
+    await user(db, id, `${id}@fixture-company.co`, T0)
+  }
+  await play(db, 'queued', T0 + 1, { status: 'pending' })
+  await play(db, 'running', T0 + 1, { status: 'running' })
+  await play(db, 'retry', T0 + 1, { status: 'failed' })
+  await play(db, 'retry', T0 + DAY, { status: 'pending' })
+  await play(db, 'failed-only', T0 + 1, { status: 'failed' })
+  await play(db, 'empty-then-retry', T0 + 1)
+  await play(db, 'empty-then-retry', T0 + DAY, { status: 'pending' })
+  await play(db, 'activated-then-retry', T0 + 1, { verified: 1, usable: 1 })
+  await play(db, 'activated-then-retry', T0 + DAY, { status: 'pending' })
+  await db.run("UPDATE scan_jobs SET finished_at = NULL WHERE status IN ('pending', 'running')")
+
+  const { totals } = await funnelReport(db, G, { now: NOW, env: ENV })
+  assert.deepEqual(totals.setup, { abandoned_setup: 0, search_in_progress: 3, runs_failed: 1, zero_result: 1, activated: 1 })
+  assert.deepEqual(totals.first_completed_search, { eligible: 6, count: 2, rate: 2 / 6 })
+  assert.equal(totals.observed_activations, 1)
+})
+
+bothEngines('a search committed as the report reads jobs includes its usable leads', async ({ db }) => {
+  // The same production timing receipt reports a successful finish at +83 seconds and one source-checked lead.
+  await user(db, 'finishing', 'finishing@fixture-company.co', T0)
+  const createdAt = T0 + 1
+  const finishedAt = createdAt + 83
+  let committed = false
+  const duringCompletion: Db = {
+    ...db,
+    async all<T>(sql: string, params?: Param[]) {
+      if (!committed && sql.includes('FROM scan_jobs j')) {
+        const job = await play(db, 'finishing', createdAt, { verified: 1, usable: 1 })
+        await db.run('UPDATE scan_jobs SET finished_at = ? WHERE id = ?', [finishedAt, job])
+        committed = true
+      }
+      return db.all<T>(sql, params)
+    },
+  }
+  const { totals } = await funnelReport(duringCompletion, G, { now: finishedAt, env: ENV })
+  assert.equal(committed, true)
+  assert.equal(totals.setup.zero_result, 0)
+  assert.equal(totals.setup.activated, 1)
+  assert.equal(totals.observed_activations, 1)
+})
+
 test('reserved test domains are synthetic; ordinary domains are not', () => {
   for (const e of ['a@example.com', 'a@sub.example.org', 'a@x.test', 'a@x.example', 'a@x.invalid', 'a@localhost.localhost', 'nobody']) assert.equal(syntheticEmail(e), true, e)
   for (const e of ['a@quillfeather.co', 'a@examples.com', 'a@testing.io']) assert.equal(syntheticEmail(e), false, e)
@@ -417,5 +556,5 @@ bothEngines('#1176 usable leads: a retired verified status without proof, a post
   const t = (await funnelReport(db, G, { now: NOW, env: ENV })).cohorts[0]
   // Asymmetric on purpose: two proven accounts and one that is not. On main (reading the retired status) the roles swap, 1 activated and 2 zero_result,
   // so a totals check that passed with the roles swapped cannot pass there.
-  assert.deepEqual(t.setup, { abandoned_setup: 0, runs_failed: 0, zero_result: 1, activated: 2 })
+  assert.deepEqual(t.setup, { abandoned_setup: 0, search_in_progress: 0, runs_failed: 0, zero_result: 1, activated: 2 })
 })
