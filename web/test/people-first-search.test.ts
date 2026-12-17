@@ -109,3 +109,18 @@ test('a people request searches profiles first, asks about the employers, and re
   for(const [,s] of people){assert.match(s.person??'',/^Pat Person[A-D]$/);assert.match(s.linkedin_url??'',/^https:\/\/www\.linkedin\.com\/in\/person-\d$/)}
  }finally{globalThis.fetch=real}
 })
+
+test('#2249 a vacancy or appointment describes the company event, not the buyer to look up', () => {
+  for (const query of [
+    'Companies hiring a head of operations',
+    'Organisations that recently posted an office manager job',
+    'Businesses that appointed a new managing partner',
+    'Companies with a new CEO, COO or head of operations',
+  ]) assert.deepEqual(rolesIn(query), [], query)
+  assert.deepEqual(rolesIn('Founders at companies hiring a head of sales'), ['Founder'])
+  assert.deepEqual(rolesIn('Companies hiring an office manager. Contact their founders.'), ['Founder'])
+  assert.deepEqual(rolesIn('Businesses with new products, contact their CEOs'), ['CEO'])
+  assert.deepEqual(rolesIn('New heads of sales who started in the past month'), ['head of sales'])
+  assert.deepEqual(rolesIn('Newly appointed CEOs of small companies'), ['CEO'])
+  assert.deepEqual(rolesIn('Founders posting that they are hiring an office manager'), ['Founder'])
+})

@@ -14,7 +14,7 @@ const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-so
 
 // A launch check returned no company URLs. Its two categories both contained
 // hiring clauses, and two searches also required a second role and an email.
-async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown software businesses "hiring SDRs"', pageText = '') {
+async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown software businesses "hiring SDRs"', pageText = '', query = 'Software companies hiring SDRs in Anytown') {
   const searches: string[] = [], prompts: string[] = [], stats: unknown[] = []
   const original = globalThis.fetch, info = console.info
   console.info = (line: unknown) => {
@@ -45,7 +45,7 @@ async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown soft
   }
   try {
     const result = await runWithoutAccountSpend('test', () => runHermesDiscovery(
-      { query: 'Software companies hiring SDRs in Anytown', offer: 'Sales training' },
+      { query, offer: 'Sales training' },
       { apiKey: 'fixture', readPage: async url => pageText ? { url, title: 'Fixture listings', text: pageText, page_age: null } : null },
     ))
     assert.equal(result.stop, 'end_turn', result.note ?? '')
@@ -88,4 +88,13 @@ test('#2249 a page header cannot displace the original search context or turn it
   assert.equal(entries[0].snippet, 'Accept cookies to continue')
   assert.equal(entries[0].search_snippet, 'Named local businesses')
   assert.match(prompts[0], /search_snippet is an indexed clue only/)
+})
+
+test('#2249 profile searches for an open position cannot displace the employer and its event', async () => {
+  const event = 'Anytown employers "hiring an office manager"'
+  const { searches, prompts } = await run(['Studios','Agencies','Retailers'], event, event, '',
+    'Companies in Anytown hiring an office manager')
+  assert.equal(searches.length, 3)
+  assert.ok(searches.includes(event))
+  assert.equal(prompts.length, 1)
 })

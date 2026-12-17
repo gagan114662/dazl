@@ -33,7 +33,18 @@ const folded = (t: string) => t.toLowerCase().normalize('NFKD').replace(/[\u0300
 // The roles a request describes its people by, in the request's own words where it uses one of the known shapes, most
 // specific first. Empty when the request names no people: the search then stays company-first.
 export function rolesIn(brief: string): string[] {
-  const query = positiveBrief(brief)
+  // A role in an employer's hiring or appointment clause describes what
+  // happened. Searching profiles of the vacancy holder can use up every
+  // query slot before we ever look for the company or its announcement.
+  // Keep earlier people targets and leading participles ("newly appointed …").
+  const intent = positiveBrief(brief)
+  const query = intent.split(/(?:[.!?;]|\n)+/u).map(clause => {
+    const vacancy = /\s+(?:hiring|recruiting\s+for|(?:posted|advertised)\b(?=.*\b(?:vacanc(?:y|ies)|jobs?|positions?|openings?|roles?)\b))\b/iu.exec(clause)
+    const change = /\s+(?:(?:appointed|named|hired)\s+(?:an?|their|its|new|first)|with\s+(?:an?\s+)?(?:new|first))\s+/iu.exec(clause)
+    const following = change && clause.slice(change.index + change[0].length).replace(/^(?:new|first)\s+/i, '')
+    const appointment = following && ROLE_PHRASES.some(([role]) => following.search(role) === 0)
+    return clause.slice(0, Math.min(vacancy?.index ?? Infinity, appointment && change ? change.index : Infinity))
+  }).join(' ')
   const out: string[] = []
   for (const [shape, label] of ROLE_PHRASES) {
     const m = shape.exec(query)
