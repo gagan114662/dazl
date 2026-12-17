@@ -60,41 +60,44 @@
   .app-ui.app-shell :is(.btn-primary, .btn-accent, .btn-ghost) { min-height: 44px; }
 }
 
-/* Signed-in search. The form stays usable with images disabled. */
-.app-shell .search-home { max-width: 1000px; padding: clamp(32px, 5vw, 70px) clamp(20px, 4vw, 48px) 64px; margin: auto; }
-.app-shell #app-search-heading span { color: var(--rust); display: inline-block; transform: skewX(-10deg); transform-origin: 50% 70%; }
-.app-shell .search-home #app-search-heading { font-size: clamp(40px, 5.15vw, 72px); margin: 0 0 26px; }
-.app-shell .search-home .search-scene {
-  padding: clamp(24px, 3.35vw, 48px); border-radius: 18px; background: #483e31 url(/stories/crossing.webp) center 38% / cover;
-}
+/* The signed-in search is a workspace control. Keep the user's brief and saved offer together. */
+.app-shell .search-home { max-width: 1032px; padding: clamp(36px, 5vw, 68px) clamp(24px, 5vw, 70px) 60px; margin: auto; }
+.app-shell #app-search-heading span { color: var(--rust); display: inline-block; transform: skewX(-9deg); }
+.app-shell .search-home #app-search-heading { font-size: clamp(38px, 4vw, 54px); margin: 0 0 12px; }
+.app-shell .search-home .search-hint { color: var(--ink-2); font-size: 16px; line-height: 1.55; margin-bottom: 24px; text-wrap: pretty; }
 .app-shell .search-home .search-composer {
-  padding: 21px 24px; margin-left: auto; width: min(60%, 480px); min-width: min(365px, 100%);
-  border-radius: 14px; background: var(--panel); box-shadow: 0 5px 22px #211d1a1f;
+  position: relative; padding: 23px 22px 16px; border: 1px solid var(--line-2); border-radius: 18px;
+  background: #fff; box-shadow: 0 1px 2px #32251308, 0 6px 24px #493c2908;
 }
-.app-shell .search-home .search-composer:focus-within { outline: 3px solid var(--rust); outline-offset: 3px; }
-.app-shell .search-home .search-hint { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 13px; font-weight: 550; color: var(--ink-2); }
-.app-shell .search-home .search-hint::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--rust); }
+.app-shell .search-home .search-composer:focus-within { border-color: var(--rust); box-shadow: 0 0 0 3px var(--pink-bg); }
+.app-shell .search-home .composer-icon { position: absolute; top: 26px; left: 22px; width: 21px; height: 21px; color: var(--ink-3); }
 .app-shell .search-home #app-search-query {
-  background: transparent; color: var(--ink); border: 0; border-radius: 0; padding: 0; outline: none; box-shadow: none;
-  display: block; font-size: clamp(18px, 1.5vw, 22px); letter-spacing: -.025em; line-height: 1.32; font-weight: 480;
-  resize: vertical; min-height: 80px; max-height: 40vh;
+  background: transparent; color: var(--ink); border: 0; border-radius: 0; padding: 0 0 0 34px; outline: none; box-shadow: none;
+  display: block; font-size: 18px; letter-spacing: -.018em; line-height: 1.5; font-weight: 430;
+  resize: none; field-sizing: content; min-height: 74px; max-height: 38vh;
 }
-.app-shell .search-home #app-search-query::placeholder { color: #706961; opacity: 1; }
-.app-shell .search-home .search-actions { justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 16px; }
+.app-shell .search-home #app-search-query::placeholder { color: #78736c; opacity: 1; }
+.app-shell .search-home .search-actions { justify-content: flex-end; align-items: center; border-top: 1px solid #edeae5; padding-top: 14px; }
 .app-shell .search-home .search-actions > p { order: -1; flex: 1 0 100%; }
-.app-shell .search-home .search-actions .btn-primary { gap: 14px; font-size: 15px; min-height: 44px; }
+.app-shell .search-home .search-offer { min-width: 0; display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink-2); padding: 8px 0; margin-right: auto; flex: 0 1 auto; max-width: min(65%, calc(100% - 175px)); }
+.app-shell .search-home .search-offer > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app-shell .search-home .search-offer svg { flex-shrink: 0; color: var(--rust); }
+.app-shell .search-home .search-offer:hover { color: var(--rust); text-decoration: underline; text-underline-offset: 4px; }
+.app-shell .search-home .search-actions small { color: var(--ink-3); font-size: 13px; }
+.app-shell .search-home .search-actions .btn-primary, .app-shell .welcome .welcome-actions .btn-primary { background: var(--rust); gap: 14px; font-size: 15px; min-height: 44px; border-radius: 11px; }
+.app-shell .search-home .search-actions .btn-primary:hover, .app-shell .welcome .welcome-actions .btn-primary:hover { background: #932807; }
 .app-shell .search-actions .btn-primary::after { content: ''; width: 16px; height: 16px; background: currentColor; clip-path: polygon(0 44%,75% 44%,43% 12%,52% 3%,100% 50%,52% 97%,43% 88%,75% 56%,0 56%); }
-@media (max-width: 960px) and (min-width: 768px), (max-width: 650px) {
-  .app-shell .search-home .search-scene { background-position: 28% 22%; padding: 102px 12px 12px; }
-  .app-shell .search-home .search-composer { width: 100%; padding: 18px; }
-  .app-shell .search-home #app-search-heading { margin-bottom: 20px; }
-}
-@media (max-width: 520px) {
-  .app-shell .search-home { padding: 26px 16px 44px; }
-  .app-shell .search-home #app-search-heading { font-size: clamp(36px, 10.2vw, 50px); }
+@media (max-width: 640px) {
+  .app-shell .search-home { padding: 28px 18px 48px; }
+  .app-shell .search-home #app-search-heading { font-size: clamp(34px, 8.9vw, 44px); max-width: 15ch; }
+  .app-shell .search-home .search-hint { margin-bottom: 18px; font-size: 15px; }
+  .app-shell .search-home .search-composer { padding: 16px 14px 14px; }
+  .app-shell .search-home .composer-icon { top: 20px; left: 14px; width: 18px; height: 18px; }
+  .app-shell .search-home #app-search-query { font-size: 16px; padding-left: 26px; min-height: 90px; }
+  .app-shell .search-home .search-offer { max-width: 100%; padding: 4px 0; }
+  .app-shell .search-home .search-actions { padding-top: 8px; gap: 8px; }
   .app-shell .search-home .search-actions .btn-primary { width: 100%; justify-content: space-between; }
 }
-
 /* LISTS, NOT CARDS: one 34px line per lead, truncated, a hairline between rows, no buttons on a row. */
 /* Fixed layout: the columns keep the widths the table gives them and long cells shorten with an ellipsis. With an automatic
    layout a long signal made the table several screens wide and pushed email and status out of sight. */
@@ -134,9 +137,9 @@
 
 /* Onboarding uses one column. The profile is presented for review before
    the action that saves it and starts a search. */
-.app-shell .welcome { max-width: 644px; padding: clamp(24px, 5vh, 54px) 24px 56px; }
-.app-shell .welcome-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: clamp(36px, 8vh, 86px); }
-.app-shell .welcome[data-step="site"] .welcome-top { margin-bottom: clamp(52px, 13vh, 132px); }
+.app-shell .welcome { max-width: 628px; padding: clamp(24px, 4.5vh, 48px) 24px 56px; }
+.app-shell .welcome-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: clamp(24px, 5vh, 56px); }
+.app-shell .welcome[data-step="site"] .welcome-top { margin-bottom: clamp(42px, 11vh, 112px); }
 .app-shell .welcome-step { font-size: 14px; color: var(--ink-2); display: flex; align-items: center; gap: 12px; }
 .app-shell .welcome-step::before { content: ""; width: 60px; height: 4px; border-radius: 3px; background: var(--rust); }
 .app-shell .welcome:is([data-step="site"], [data-step="reading"]) .welcome-step::before { background: linear-gradient(to right, var(--rust) 50%, var(--line) 50%); }
@@ -144,7 +147,19 @@
 .app-shell .welcome h1 { margin-bottom: 16px; font-size: clamp(39px, 5vw, 60px); }
 .app-shell .welcome h1 span { display: inline-block; color: var(--rust); transform: skewX(-10deg); }
 .app-shell .welcome-sub { margin-bottom: 28px; color: var(--ink-2); font-size: 17px; line-height: 1.55; max-width: 56ch; }
-.app-shell .welcome .field { padding: 16px 18px; font-size: 17px; line-height: 1.5; resize: vertical; min-height: 104px; display: block; border-radius: 12px; }
+.app-shell .welcome .field { padding: 16px 18px; font-size: 17px; line-height: 1.5; resize: none; field-sizing: content; min-height: 96px; display: block; border-radius: 12px; }
+.app-shell .welcome-input { position: relative; }
+.app-shell .welcome-input > svg { width: 20px; height: 20px; position: absolute; top: 20px; left: 18px; color: var(--rust); pointer-events: none; }
+.app-shell .welcome-input #welcome-site { padding: 17px 16px 17px 48px; line-height: 1.5; background: white; min-height: 88px; max-height: 32vh; box-shadow: 0 2px 5px #33240905; }
+/* The preview title is announced on step change. Only interactive controls need a keyboard ring. */
+.app-shell #welcome-review[tabindex="-1"]:focus { outline: none; }
+.app-shell .welcome-business { display: flex; gap: 12px; align-items: center; margin: 0 0 20px; }
+.app-shell .welcome-business > svg { color: var(--rust); width: 20px; height: 20px; flex-shrink: 0; }
+.app-shell .welcome-business > div { min-width: 0; flex: 1; }
+.app-shell .welcome-business > div > span, .app-shell .welcome-customer { font-size: 14px; font-weight: 540; color: var(--ink-2); }
+.app-shell .welcome-customer { color: var(--rust); margin-bottom: 7px; }
+.app-shell .welcome-business button { font-size: 14px; font-weight: 520; color: var(--ink-2); text-decoration: underline; text-underline-offset: 4px; min-height: 44px; }
+.app-shell .welcome .welcome-preview { box-shadow: 0 3px 16px #211d1a06; background: white; }
 .app-shell .welcome-preview { border-radius: 16px; border: 1px solid var(--line); background: var(--panel); padding: 24px 26px 10px; }
 .app-shell .welcome-audience { font-size: clamp(21px, 2vw, 26px); font-weight: 560; line-height: 1.25; letter-spacing: -.036em; }
 .app-shell .welcome-summary { margin-top: 12px; color: var(--ink-2); line-height: 1.55; }
@@ -171,11 +186,14 @@
 }
 @keyframes dazl-reading { to { transform: translateX(150%); } }
 @media (max-width: 520px) {
-  .app-shell .welcome { padding-inline: 18px; }
+  .app-shell .welcome { padding: 22px 18px 36px; }
+  .app-shell .welcome[data-step="site"] .welcome-top { margin-bottom: clamp(44px, 9vh, 80px); }
+  .app-shell .welcome h1 { margin-bottom: 12px; }
+  .app-shell .welcome-business { gap: 10px; margin-bottom: 14px; }
   .app-shell .welcome-actions .btn-primary { width: 100%; order: -1; justify-content: space-between; }
   .app-shell .welcome-actions > button:first-child { margin-inline: auto; }
   .app-shell .welcome-preview { padding: 18px 16px 6px; }
-  .app-shell .welcome-criteria { grid-template-columns: 1fr; gap: 4px; }
+  .app-shell .welcome-criteria { grid-template-columns: 72px 1fr; gap: 6px; }
   .app-shell .welcome-sub { font-size: 16px; margin-bottom: 20px; }
   .app-shell .welcome-links { gap: 0 14px; }
 }

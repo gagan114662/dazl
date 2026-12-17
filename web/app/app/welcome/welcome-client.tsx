@@ -1,6 +1,7 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
+import { Icon } from '../ui/icons'
 import { takeIntroduction } from '@/lib/landing-intro'
 import { firstName, firstSearchBrief, readFailure, savedWelcomeBuyer, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
 import { normalizeWebsite } from '@/lib/onboarding'
@@ -14,6 +15,7 @@ function go(to: string) { window.location.assign(to) }
 
 export default function WelcomeClient() {
   const active = useRef(false)
+  const previewHeading = useRef<HTMLHeadingElement>(null)
   const [name, setName] = useState('')
   const [step, setStep] = useState<Step>('site')
   const [input, setInput] = useState('')
@@ -44,6 +46,9 @@ export default function WelcomeClient() {
     return () => clearInterval(t)
   }, [step])
 
+  useEffect(() => {
+    if (step === 'review') previewHeading.current?.focus({ preventScroll: true })
+  }, [step])
   const working = step === 'reading' || step === 'starting'
   const seller = sellerInput(input)
   const typed = 'description' in seller
@@ -139,9 +144,13 @@ export default function WelcomeClient() {
       {step === 'site' && <form onSubmit={e => void infer(e)} id="welcome-form">
         {name && <p className="welcome-greeting">Hi {name}</p>}
         <h1>What do you <span>sell?</span></h1>
-        <p className="welcome-sub">Share a website or a sentence about your business. You’ll review who to look for before the search starts.</p>
+        <p className="welcome-sub">Share your website or a short description. You’ll choose who to reach next.</p>
         <label htmlFor="welcome-site" className="block text-sm font-semibold mb-2">Website or short introduction</label>
-        <textarea id="welcome-site" className="field w-full" rows={3} value={input} autoComplete="off" onChange={e => { setInput(e.target.value); setError(''); setManual(false) }} placeholder="yourcompany.com or a sentence about what you offer" />
+        <div className="welcome-input">
+          <Icon name={'url' in seller ? 'link' : 'spark'} />
+          <textarea id="welcome-site" className="field w-full" rows={2} value={input} autoComplete="off" onChange={e => { setInput(e.target.value); setError(''); setManual(false) }} placeholder="yourcompany.com or “We help small teams manage payroll”" />
+        </div>
+        {typed && input.trim().length >= 120 && <p className="text-sm mt-2" aria-live="polite">{150 - seller.description.length} characters left</p>}
       </form>}
       {working && <div role="status" data-testid="welcome-working">
         <h1>{step === 'starting' ? 'Starting your first search' : typed ? 'Finding your audience' : 'Reading your website'}</h1>
@@ -149,13 +158,15 @@ export default function WelcomeClient() {
         <div className="welcome-progress" aria-hidden="true" />
       </div>}
       {step === 'review' && read && <section aria-labelledby="welcome-review">
-        <h1 id="welcome-review">Your first <span>search</span></h1>
-        <p className="welcome-sub"><span className="block text-sm font-semibold">What you sell</span>{read.sells}</p>
+        <h1 ref={previewHeading} tabIndex={-1} id="welcome-review">Your first <span>search</span></h1>
+        <div className="welcome-business"><Icon name={typed ? 'spark' : 'link'} /><div>
+          <span>What you sell</span><p>{read.sells}</p>
+        </div><button type="button" onClick={() => { setError(''); setRefused(null); setStep('site') }}>Change<span className="sr-only"> introduction</span></button></div>
         <div className="welcome-preview">
           {editing ? <><label htmlFor="welcome-query" className="block font-semibold mb-2">First search</label>
             <textarea id="welcome-query" className="field w-full" rows={4} value={query} maxLength={600} autoFocus onChange={e => { setQuery(e.target.value); setError(''); setRefused(null)
               if (welcomeSearch(e.target.value) === welcomeQuery(read)) setKeep({ signals: false, exclude: false }) }} /></>
-            : <p className="welcome-audience" data-testid="welcome-audience">{query}</p>}
+            : <><div className="welcome-customer">{changed ? 'Your audience' : 'Suggested audience'}</div><p className="welcome-audience" data-testid="welcome-audience">{query}</p></>}
           {changed && (read.signals.length > 0 || read.exclude.length > 0) && <fieldset className="welcome-options">
             <legend>Keep any of these filters?</legend>
             {(['signals', 'exclude'] as const).map(key => read[key].length > 0 && <label key={key}>
@@ -172,10 +183,13 @@ export default function WelcomeClient() {
           </>}
           <div className="welcome-links">
             <button type="button" onClick={() => setEditing(v => !v)}>{editing ? 'Done editing' : 'Edit search'}</button>
-            <button type="button" onClick={() => { setError(''); setRefused(null); setStep('site') }}>Change introduction</button>
+            {changed && <button type="button" onClick={() => {
+              setQuery(welcomeQuery(read) ?? ''); setKeep({ signals: false, exclude: false })
+              setError(''); setRefused(null); setEditing(false)
+            }}>Restore suggestion</button>}
           </div>
         </div>
-        {typed && <p className="text-sm text-[var(--ink-2)] mt-4">Starting this search saves your introduction in place of any previous website.</p>}
+        {typed && <p className="text-sm text-[var(--ink-2)] mt-4">Your introduction will replace any saved website.</p>}
       </section>}
       {step === 'unconfirmed' && <h1>Check your leads</h1>}
       {message && <p role="alert" className="text-sm mt-4" data-testid="welcome-error">{message}</p>}

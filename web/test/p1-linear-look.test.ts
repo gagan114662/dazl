@@ -11,18 +11,19 @@ test('signed-in headings and body text follow the landing hierarchy', () => {
   assert.match(rules, /font: 15px\/1\.5 var\(--font-dazl-body\)/)
   assert.match(rules, /\.app-ui\.app-shell \.text-sm \{ font-size: 14px;/)
   assert.match(rules, /#app-search-heading span \{ color: var\(--rust\);/)
-  assert.match(rules, /\.search-home #app-search-heading \{ font-size: clamp\(40px, 5\.15vw, 72px\)/)
-  assert.match(rules, /\.search-home \.search-composer:focus-within \{ outline: 3px solid var\(--rust\)/)
+  assert.match(rules, /\.search-home #app-search-heading \{ font-size: clamp\(38px, 4vw, 54px\)/)
+  assert.match(rules, /\.search-home \.search-composer:focus-within \{ border-color: var\(--rust\)/)
 })
 
-test('workspace uses the landing brand, photograph and warm palette without restyling public pages', () => {
+test('workspace uses the landing brand and warm palette without restyling public pages', () => {
   const landing = read('app/landing.css')
   for (const color of ['#211d1a', '#544f48', '#dedad2', '#b83610', '#fcfbf7']) {
     assert.ok(landing.includes(color) && rules.includes(color), color)
   }
   assert.equal(read('app/app/layout.tsx').split('dazl<span aria-hidden="true">✳</span>').length, 3)
   assert.ok(read('app/page.tsx').includes('/stories/crossing.webp'))
-  assert.match(rules, /\.search-home \.search-scene \{[^}]*url\(\/stories\/crossing\.webp\)/)
+  assert.doesNotMatch(rules, /\.search-home [^{]*\{[^}]*url\(/)
+  assert.match(rules, /\.search-home \.search-offer > span \{[^}]*text-overflow: ellipsis/)
   assert.doesNotMatch(rules, /\.front-landing/)
 })
 

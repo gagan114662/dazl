@@ -23,8 +23,8 @@ function component(path: string, imports: Record<string, unknown>) {
 const button = component('leads/retry-search.tsx', {})
 const empty = { since: 100, window_days: 30, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, latest_leads: [], latest_replies: [] }
 const failure = (i: number) => ({ id: String(i).repeat(24), created_at: 100 + i, status: 'failed', query: 'Request ' + i, error: 'provider_rejected' })
-function render(jobs: unknown[], results: unknown = empty) {
-  const state = [results, { ready: 0, judged: 1 }, jobs]
+function render(jobs: unknown[], results: unknown = empty, ready: unknown = { ready: 0, judged: 1 }) {
+  const state = [results, ready, jobs]
   const panel = component('home-results.tsx', {
     react: { useState: () => [state.shift()], useEffect: () => {} },
     'next/link': { default: 'a' },
@@ -72,4 +72,38 @@ test('Spending limits lead to support, uncertain charges and missing requests to
 
 test('An empty workspace, cancellations and old failures stay quiet', () => {
   assert.equal(render([{ ...failure(1), error: 'cancelled' }, { ...failure(2), created_at: 99 }]), '')
+})
+
+test('latest leads show readiness only for the exact checked lead and search, and reply status stays distinct', () => {
+  const job = 'a'.repeat(24)
+  const rows = ['a', 'b', 'c'].map(id => ({ id, job_id: job, company: 'Same name', created_at: 101 }))
+  const html = render([], {
+    ...empty, tiles: { leads: 3, contacted: 1, replied: 1, interested: 1 },
+    latest_leads: rows, latest_replies: [{ thread_id: 'r', company: 'Another firm', classification: 'positive', received_at: 104 }],
+  }, { ready: 2, judged: 3, scans: [{ job_id: job, ready: 2 }], companies: [
+    { lead_id: 'a', job_id: job, ready: true },
+    { lead_id: 'b', job_id: job, ready: false },
+    { lead_id: 'c', job_id: 'b'.repeat(24), ready: true },
+  ] })
+  const leads = html.match(/data-testid="latest-leads">(.*?)<\/ul>/)?.[1].match(/<li>.*?<\/li>/g) ?? []
+  assert.equal(leads.length, 3)
+  assert.match(leads[0], />Ready<\/span>/)
+  for (const row of leads.slice(1)) assert.doesNotMatch(row, />Ready<\/span>/)
+  for (const row of leads) {
+    assert.ok(row.includes(`href="/app/leads?job_id=${job}"`))
+    assert.match(row, /<time [^>]+>Added /)
+  }
+  assert.match(html, /data-testid="latest-replies">.*href="\/app\/inbox\?status=all".*Another firm.*Interested.*<time [^>]+>Received /)
+  assert.match(html, /Each company counts once across all searches in the last 30 days/)
+})
+
+test('a partial ready check with no ready leads retains the coverage warning and duplicate boundary without a zero tile', () => {
+  const html = render([], {
+    ...empty, tiles: { ...empty.tiles, leads: 4 },
+    latest_leads: [{ id: 'a', job_id: 'b'.repeat(24), company: 'Example Offices', created_at: 104 }],
+  }, { ready: 0, judged: 2, capped: true, leads_checked: 2, leads_in_window: 4 })
+  assert.doesNotMatch(html, /tile-ready|>Ready<\/span>/)
+  assert.match(html, /data-testid="ready-partial">First 2 of 4 leads checked, newest scans first/)
+  assert.match(html, /href="\/app\/leads\/checked">View checked leads/)
+  assert.match(html, /4 found, counting a company once for each search that found it/)
 })

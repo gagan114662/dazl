@@ -11,7 +11,20 @@ import { unfinishedRuns, type UnfinishedRun } from '@/lib/scan/unfinished-runs'
 import './home-results.css'
 
 const REPLY_WORD: Record<string, string> = { positive: 'Interested', negative: 'Not interested', other: 'Replied', opt_out: 'Opted out', uncertain: 'Replied' }
-const day = (s: number) => new Date(s * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+
+function ActivityDate({ event, seconds }: { event: 'Added' | 'Received'; seconds: number }) {
+  const at = new Date(seconds * 1000)
+  if (!Number.isFinite(at.getTime())) return null
+  return <time dateTime={at.toISOString()} title={at.toLocaleString()}>
+    {event} {at.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
+  </time>
+}
+
+function MetricArrow() {
+  return <svg className="home-metric-arrow" aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M3 10h13m-5-5 5 5-5 5" />
+  </svg>
+}
 
 function UnfinishedSearches({ runs, jobs }: { runs: UnfinishedRun[]; jobs: unknown[] }) {
   // Use only the workspace's search text and the customer-safe outcome. Never print raw failure details.
@@ -90,17 +103,22 @@ export default function HomeResultsPanel() {
   const t = r.tiles
   const unfinished: UnfinishedRun[] = jobs ? unfinishedRuns(jobs, r.since) : []
   const readyScans = ready && ready !== 'failed' ? ready.scans ?? [] : []
-  // The tile and every line open the list of checked leads (/app/leads/checked), which shows exactly the rows the number
-  // counts, one company each, whether they sit in one scan or several. Each row there opens its own scan.
+  // The verdict belongs to one winning lead per company. A later search can find the same company
+  // without clearing its checks, so a company name alone must never authorize a readiness label.
+  const checked = ready && ready !== 'failed' ? ready : null
+  const isReady = (lead: HomeResults['latest_leads'][number]) => checked && checked.ready > 0 && Array.isArray(checked.companies) &&
+    checked.companies.some(c => c.ready === true && c.lead_id === lead.id && c.job_id === lead.job_id)
+  const partial = checked?.capped && <span data-testid="ready-partial">First {checked.leads_checked} of {checked.leads_in_window} leads checked, newest scans first</span>
   const readyHref = readyScans.length > 0 ? '/app/leads/checked?why=ready' : '/app/leads/checked'
   // nothing at all in the window: no counts AND nothing to list (a stored reply is never hidden behind the empty state)
   const empty = t.leads === 0 && t.contacted === 0 && !t.replied && r.latest_leads.length === 0 && r.latest_replies.length === 0
   // null = unknown (reply reading is off): a dash read out as "unknown", never a 0 nobody observed
   // A tile with nothing in it is not shown (owner decision 2026-12-12): a row of zeros says nothing. Unknown (null) is not zero.
-  const tile = (label: string, n: number | null, href: string, id: string) => n === 0 ? null : (
-    <Link href={href} className="home-metric" data-testid={`tile-${id}`}>
+  const tile = (label: string, n: number | null, href: string, id: string, detail: string) => n === 0 ? null : (
+    <Link href={href} className="home-metric" data-testid={`tile-${id}`} title={detail}>
       <span className="home-value">{n === null ? <><span aria-hidden="true">–</span><span className="sr-only">unknown</span></> : n}</span>
-      <span>{label}</span>
+      <span className="home-label">{label}</span>
+      <MetricArrow />
     </Link>)
   // Nothing found, sent or failed yet: Home is the search field alone, with no headings, tiles or small print.
   if (empty && unfinished.length === 0) return null
@@ -111,22 +129,24 @@ export default function HomeResultsPanel() {
         <h2 id="h-results" className="home-heading">{homeWindowHeading(r.window_days)}</h2>
         <p className="home-scope" data-testid="results-scope">{homeWindowScope(r.window_days)}</p>
         <div className="home-metrics">
-          {!noneReady && <Link href={readyHref} className="home-metric home-ready" data-testid="tile-ready">
+          {!noneReady && <Link href={readyHref} className="home-metric home-ready" data-testid="tile-ready" title={readyScans.length ? 'View leads that passed the readiness checks' : 'View checked leads'}>
             {/* The count can only increase as checks finish. A failed read never means zero. */}
             <span className="home-value">
               {ready === null ? <><span aria-hidden="true">...</span><span className="sr-only">checking</span></>
                 : ready === 'failed' ? <><span aria-hidden="true">–</span><span className="sr-only">could not be checked</span></>
                 : <>{ready.ready}{ready.capped && <span className="home-atLeast"> or more</span>}</>}
             </span>
-            <span>Ready leads</span>
+            <span className="home-label">Ready leads</span>
+            <MetricArrow />
             {ready === 'failed' && <small data-testid="ready-unread">Could not check. Refresh to retry.</small>}
             {readyScans.length > 1 && <small data-testid="ready-scans">In {readyScans.length} scans</small>}
-            {ready && ready !== 'failed' && ready.capped && <small data-testid="ready-partial">First {ready.leads_checked} of {ready.leads_in_window} leads checked, newest scans first</small>}
+            {partial && <small>{partial}</small>}
           </Link>}
-          {tile('Contacted', t.contacted, '/app/outreach', 'contacted')}
-          {tile('Replied', t.replied, `/app/inbox?status=all&sent_since=${r.since}`, 'replied')}
-          {tile('Interested', t.interested, `/app/inbox?status=all&class=positive&sent_since=${r.since}`, 'interested')}
+          {tile('Contacted', t.contacted, '/app/outreach', 'contacted', 'First emails sent during this period')}
+          {tile('Replied', t.replied, `/app/inbox?status=all&sent_since=${r.since}`, 'replied', 'Conversations with a reply to those emails')}
+          {tile('Interested', t.interested, `/app/inbox?status=all&class=positive&sent_since=${r.since}`, 'interested', 'Conversations whose latest reply shows interest')}
         </div>
+        {noneReady && partial && <p className="home-notice" role="status">{partial}. <Link href={readyHref}>View checked leads</Link></p>}
         {t.replied === null && <p className="home-notice" role="status" data-testid="reading-off">Gmail reply reading is off. Your reply counts are unknown, not zero. <Link href="/app/settings#gmail">Turn it on in Settings</Link>.</p>}
         <div className="home-activity">
           {r.latest_leads.length > 0 && <div className="home-column">
@@ -134,7 +154,9 @@ export default function HomeResultsPanel() {
             <ul data-testid="latest-leads">
               {r.latest_leads.map(l => <li key={l.id}>
                 <Link className="home-entry" href={`/app/leads?job_id=${l.job_id}`}>
-                  <span>{l.company}</span> <time>{day(l.created_at)}</time>
+                  <span className="home-company">{l.company}</span>{' '}
+                  {isReady(l) && <><span className="home-status home-positive">Ready</span>{' '}</>}
+                  <ActivityDate event="Added" seconds={l.created_at} />
                 </Link>
               </li>)}
             </ul>
@@ -144,8 +166,9 @@ export default function HomeResultsPanel() {
             <ul data-testid="latest-replies">
               {r.latest_replies.map((x, i) => <li key={`${x.thread_id}-${i}`}>
                 <Link className="home-entry" href="/app/inbox?status=all">
-                  <span>{x.company} <span className="home-reply">{REPLY_WORD[x.classification] ?? 'Replied'}</span></span>
-                  <time>{day(x.received_at)}</time>
+                  <span className="home-company">{x.company}</span>{' '}
+                  <span className={x.classification === 'positive' ? 'home-status home-positive' : 'home-status'}>{REPLY_WORD[x.classification] ?? 'Replied'}</span>{' '}
+                  <ActivityDate event="Received" seconds={x.received_at} />
                 </Link>
               </li>)}
             </ul>
