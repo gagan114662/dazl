@@ -14,7 +14,7 @@ export const holdWords = (reason: string, count: number): string => (WORDS[reaso
 // #1620: Home's "Last N days" tiles count every search of the account, one line per company. Beside one search's own numbers (its page,
 // its play card, the checklist) that read as a disagreement (Quest on prod, 2026-11-23: 7 against 2). The heading and one line say the scope.
 export const homeWindowHeading = (days: number): string => `Last ${days} days, all your searches`
-export const homeWindowScope = (days: number): string => `These numbers add up every search you ran in the last ${days} days, one count per company. A single search shows its own, smaller numbers on its page.`
+export const homeWindowScope = (days: number): string => `Each company counts once across all searches in the last ${days} days. Open a search for its own totals.`
 
 // The count beside Home's "Latest leads". It printed the lead ROWS found in the window (lib/outreach/home-results.ts tiles.leads: a company
 // found by two searches, or found again by a repeat, counts each time) as "N new", under a scope line that says "one count per company" and

@@ -14,6 +14,19 @@ import { activationOf, activationReport, formatActivation, readActivation, REPOR
 
 const at = (o: Partial<Record<Stage, number | null>>) => Object.fromEntries(STAGES.map(s => [s, o[s] ?? null])) as Record<Stage, number | null>
 
+test('description refusals retain the trial reason without counting a refused call as funded', () => {
+  const refusal = (trial?: unknown, ineligible = false) => siteReadOutcome({ error: 'draft_unavailable', trial }, { keyed: false, ineligible })
+  for (const reason of ['not_in_allowlist', 'account_total_cap', 'site_reads_used', 'site_reads_busy', 'spend_unavailable', 'limit_unavailable']) {
+    assert.deepEqual(refusal(reason), { path: 'free', result: 'error', reason })
+  }
+  assert.deepEqual(refusal(undefined, true), { path: 'free', result: 'error', reason: 'workspace_not_eligible' })
+  assert.deepEqual(refusal(), { path: 'free', result: 'error', reason: 'not_configured' })
+  assert.deepEqual(refusal('read_failed'), { path: 'trial', result: 'error', reason: 'read_failed' })
+  for (const bad of ['private text', 'x'.repeat(41), { reason: 'read_failed' }]) {
+    assert.deepEqual(refusal(bad), { path: 'free', result: 'error', reason: 'unknown' })
+  }
+})
+
 test('siteReadOutcome: every answer of the read maps to a path, a result and a reason code; malformed answers are errors with reason unknown', () => {
   assert.deepEqual(siteReadOutcome({ icp: {}, source: 's', sells: 'x', funded: 'own' }, { keyed: true }), { path: 'own_key', result: 'profile', reason: null })
   assert.deepEqual(siteReadOutcome({ icp: {}, source: 's', sells: 'x', funded: 'trial' }, { keyed: false }), { path: 'trial', result: 'profile', reason: null })

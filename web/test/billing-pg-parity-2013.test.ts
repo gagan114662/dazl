@@ -128,6 +128,6 @@ bothEngines('#2013 parity: the trial and Stripe tables expose the same columns o
   }
   // SQLite: migrateTrialBudget's DDL + its kind/spent_usd ALTERs. Postgres: 0012_trial_budget + 0037_trial_site_reads.
   assert.deepEqual(await cols('trial_reservations'), ['created_at', 'day', 'id', 'job_id', 'kind', 'reserve_usd', 'settled_at', 'settled_attempt', 'spent_usd', 'tenant_id'])
-  // SQLite: migrateBilling's DDL. Postgres: 0001_baseline.
-  assert.deepEqual(await cols('stripe_events'), ['id', 'processed_at', 'type'])
+  // SQLite: migrateBilling's DDL. Postgres: 0001_baseline and 0091_live_checkout.
+  assert.deepEqual(await cols('stripe_events'), ['id', 'pending_at', 'pending_status', 'pending_subscription', 'processed_at', 'type'])
 })

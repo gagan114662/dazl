@@ -973,7 +973,7 @@ export default function LeadsClient() {
   )
 
   return (
-    <div className="p-4 sm:p-8 max-w-6xl mx-auto flex flex-col">
+    <div className="leads-screen p-4 sm:p-8 max-w-6xl mx-auto flex flex-col">
       {/* A scan's own page reads like a conversation: its progress and leads first, the next ask at the bottom. */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div>

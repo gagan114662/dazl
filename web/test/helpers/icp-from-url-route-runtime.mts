@@ -28,21 +28,50 @@ const DRAFT = { draft: { summary: 'Families and working professionals in Columbu
   sizes: [], where: ['Columbus, Ohio'], signals: ['new move to Columbus', 'tooth pain emergency'], exclude: [] },
   sells: 'Family dental care, implants and same-day crowns', offers: [], items: [] }
 
+let lastModelBody = ''
+let webRequests = 0
 let modelCalls = 0
 let seenKey: string | null = null
 globalThis.fetch = (async (u: unknown, init?: { headers?: Record<string, string> }) => {
   const url = String(u)
   if (url.endsWith('/v1/messages/count_tokens')) return new Response(JSON.stringify({ input_tokens: 100 }), { status: 200, headers: { 'content-type': 'application/json' } })
   if (url.includes('api.anthropic.com/v1/messages')) {
+    lastModelBody = String((init as RequestInit)?.body)
     modelCalls++; seenKey = init?.headers?.['x-api-key'] ?? null
     return new Response(JSON.stringify({ id: 'msg_fixture', content: [{ type: 'text', text: JSON.stringify(DRAFT) }],
       usage: { input_tokens: 100, output_tokens: 60 }, stop_reason: 'end_turn' }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
+  webRequests++
   if (url.startsWith('https://acme.example/')) return new Response(HTML, { status: 200, headers: { 'content-type': 'text/html' } })
   if (url.startsWith('https://thin.example/')) return new Response(THIN, { status: 200, headers: { 'content-type': 'text/html' } })
   if (url.startsWith('https://down.example/')) return new Response('upstream down', { status: 503 })
   return new Response('not found', { status: 404 })
 }) as unknown as typeof fetch
+
+test('a seller description infers buyers without a website, borrowing credentials or saving a search', async () => {
+  const db = setup()
+  setUser({ id: 'plain', business_name: 'Dental' })
+  saveKey(db, 'plain', 'anthropic', 'sk-ant-' + 'k'.repeat(90) + 'AAAA')
+  const description = 'I run a dental practice in Columbus, Ohio'
+  webRequests = 0
+  const res = await post({ description })
+  assert.equal(res.status, 200)
+  const body = await res.json()
+  assert.equal(body.sells, description, 'keep their own words, not the generated offer')
+  assert.deepEqual(body.icp.who, DRAFT.draft.who)
+  assert.ok(!body.source && !body.website_draft_receipt && !body.icp.research)
+  assert.ok(lastModelBody.includes(description))
+  assert.equal(db.prepare('SELECT * FROM scan_jobs').all().length, 0)
+  setUser({ id: 'plain-validation', business_name: 'Validation' })
+  for (const bad of [false, '  ', 'a'.repeat(151), [description]]) assert.equal((await post({ description: bad })).status, 400)
+  assert.equal((await post({ description, url: 'https://acme.example' })).status, 400)
+  setUser({ id: 'other-plain', business_name: 'Different' })
+  const other = await post({ description, tenantId: 'plain' })
+  assert.ok(!(await other.json()).icp)
+  assert.equal(webRequests, 0)
+  assert.equal(modelCalls, 1)
+  db.close()
+})
 
 function setup() {
   // migrateAuth too: the route's trialPrincipal joins organizations/users (no rows inserted here = no trial

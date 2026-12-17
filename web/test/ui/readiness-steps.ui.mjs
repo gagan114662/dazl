@@ -28,7 +28,7 @@ await checkHome([1280, 390], async ({ page, visit, state, writes, shot }) => {
   state.read = () => ({json:{ sells: '', website: '' }})
   await visit()
   await page.waitForURL('**/app/welcome')
-  assert.equal(await page.locator('#welcome-form input').count(), 1)
+  assert.equal(await page.locator('#welcome-form').getByRole('textbox', { name: 'Website or short introduction' }).count(), 1)
   await page.getByRole('button', { name: 'Skip for now' }).click()
   await page.waitForURL('**/app/settings#account')
   await page.getByTestId('sells-panel').waitFor()

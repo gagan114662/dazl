@@ -56,7 +56,7 @@ test('homepage claims match behaviour (Instinct #326, #1042, #1428): example dem
   assert.match(pricing, /Free during the beta/)
   // The card's one sentence about price is the terms' own (lib/legal/policy.ts FREE_BETA_TERMS): no amount anywhere.
   assert.match(pricing, /\{FREE_BETA_TERMS\}/)
-  assert.match(read('lib/legal/policy.ts'), /FREE_BETA_TERMS = "dazl is free during the beta\. We don't charge you anything\./)
+  assert.match(read('lib/legal/policy.ts'), /FREE_BETA_TERMS = "The beta plan stays free unless you choose to subscribe\./)
   assert.doesNotMatch(page, /PLAN_PRICE_USD_MONTHLY|PRICE_DISCLOSURE|>Pro<|Fair-use|own (AI )?key|upgrade|\$\d|\/mo\b/i)
   assert.doesNotMatch(page, /no overages/i)
   // The free card says what a lead's contact is, as the owner defined it: the person's own details, never a shared inbox.
@@ -96,10 +96,10 @@ test('homepage evidence and coverage claims match what a scan returns (Instinct 
   const page = read('app/page.tsx'), demo = read('app/landing-demo.tsx')
   // Undated, unconfirmed or blocked candidates stay held for review: only ready leads carry the checked evidence.
   assert.doesNotMatch(page, /Every lead (comes|shows)|Each lead comes|Evidence for every lead/)
-  // #1705: the subhead is the single first step's pitch (the app's first screen asks "Who do you want to reach?").
+  // The subhead matches the two ways to introduce a business.
   // What is missing or unconfirmed is said in the proof strip in plain words.
   const introduction = page.slice(page.indexOf('<h1'), page.indexOf('<LandingDemo'))
-  assert.match(introduction, /Say who you want to reach\. dazl finds companies that fit, shows you the source, and drafts an email you can edit\./)
+  assert.match(introduction, /Share your website or describe your business\. dazl suggests who to reach, finds leads and shows you the sources\./)
   assert.doesNotMatch(introduction, /showing that intent right now|proof for each lead|ready to buy/i)
   assert.match(page, /You approve every email before it sends\. Email goes from your own Gmail\./)
   assert.match(page, /Each ready lead shows the exact line from its source page, with the link\./)

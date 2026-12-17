@@ -22,7 +22,7 @@ test('Home is one question, one field and Start search; what you sell and the se
   for (const gone of ['NewSearchLink', 'Welcome to dazl', 'ReadyCard', 'Journey', 'Readiness', 'FeatureDiscovery', 'setup-details', '<details'])
     assert.equal(page.includes(gone), false, gone)
   const box = code('app/app/leads/app-search-start.tsx')
-  assert.match(box, /<h1 [^>]*><label htmlFor="app-search-query">Who do you want to reach\?<\/label><\/h1>/)
+  assert.match(box, /<h1 [^>]*><label htmlFor="app-search-query">Who do you want to <span>reach\?<\/span><\/label><\/h1>/)
   assert.equal((box.match(/<(?:input|textarea)\b/g) ?? []).length, 1, 'one field')
   assert.match(box, /'Start search'/)
   for (const gone of ['What you sell', 'Save what you sell', 'app-search-offer', 'New search'])
@@ -35,7 +35,7 @@ test('Home shows nothing under the field until there is something to show, and n
   assert.match(results, /=> n === 0 \? null : \(/)
   assert.match(results, /\{!noneReady && <Link href=\{readyHref\}/)
   assert.equal(results.includes('results-empty'), false, 'no "Nothing yet" line')
-  assert.match(results, /\{r\.latest_replies\.length > 0 && <div className="card p-4"><h3[^>]*>Latest replies/)
+  assert.match(results, /\{r\.latest_replies\.length > 0 && <div className="home-column">\s*<h3[^>]*>Latest replies/)
 })
 
 test('Settings is three sections: Plan, Account, Connect your email; every other panel sits inside one of them, closed', () => {

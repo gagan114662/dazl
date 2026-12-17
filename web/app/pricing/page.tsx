@@ -2,6 +2,8 @@ import { Suspense } from 'react'
 import Link from 'next/link'
 import { publicMeta, SITE_BASE, SUPPORT_EMAIL } from '@/lib/site'
 import { FREE_BETA_TERMS } from '@/lib/legal/policy'
+import { liveBillingAvailable } from '@/lib/beta'
+import { PLAN_PRICE_USD_MONTHLY, PRICE_DISCLOSURE } from '@/lib/plans'
 import { connection } from 'next/server'
 import { readPublicTrialAllowance } from '../trial-allowance'
 
@@ -13,6 +15,20 @@ export const metadata = {
 async function PricingAllowance() {
   await connection()
   return readPublicTrialAllowance() || 'Free searches are currently unavailable.'
+}
+
+async function ProOffer({ compact = false }: { compact?: boolean }) {
+  await connection()
+  if (!liveBillingAvailable()) return compact ? 'Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance.' : null
+  if (compact) return <Link className="underline" href="/app/billing">Review the optional Pro plan</Link>
+  return (
+    <section className="mt-6 rounded-3xl bg-dazl-ink p-8 text-dazl-canvas" aria-label="Optional Pro plan">
+      <h2 className="text-3xl font-semibold">Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month</h2>
+      <p className="mt-3">Remove the monthly search count limit. {PRICE_DISCLOSURE} Usage budgets still apply.</p>
+      <p className="mt-2">Renews monthly until canceled. Your free plan stays free unless you subscribe.</p>
+      <Link className="mt-4 inline-flex min-h-11 items-center underline" href="/app/billing">Review Pro in Dazl</Link>
+    </section>
+  )
 }
 
 const benefits = [
@@ -59,12 +75,13 @@ export default function Pricing() {
             </ul>
           </div>
         </section>
+        <Suspense fallback={null}><ProOffer /></Suspense>
         <section aria-labelledby="questions" className="mx-auto mt-12 max-w-2xl">
           <h2 id="questions" className="mb-4 font-[family-name:var(--font-dazl-display)] text-3xl">Pricing questions</h2>
           {[
             ['Will I be charged when beta ends?', <p key="terms">{FREE_BETA_TERMS}</p>],
             ['Why does a search show a dollar amount?', 'Dazl covers the provider cost shown on free searches. Your search budgets and account limits still apply. If you connect your own AI provider, its usage charges are separate.'],
-            ['Can I buy more searches?', 'Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance.'],
+            ['Can I buy more searches?', <Suspense key="pro" fallback={null}><ProOffer compact /></Suspense>],
           ].map(([question, answer]) => (
             <details key={String(question)} className="group border-t border-dazl-line">
               <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 py-3 font-medium">{question}<span aria-hidden="true" className="text-xl text-dazl-accent group-open:rotate-45">+</span></summary>

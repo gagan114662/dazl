@@ -218,3 +218,40 @@ test('a delayed route can clear the old content after the first recovery check',
     assert.equal(t.reloads, 1)
   }
 })
+
+test('a second broken route reuses the notice and checks the new workspace without reloading', () => {
+  const timers: Array<() => void> = []
+  const panels: unknown[] = []
+  const main = { innerText: 'Settings', querySelector: () => null, appendChild: (el: unknown) => panels.push(el) }
+  const { t, mount } = tab({ main, later: fn => timers.push(fn) })
+  t.path = '/app/settings'
+  mount().scriptFails()
+  const page = mount()
+  page.scriptFails()
+  t.path = '/app/inbox'
+  main.innerText = ''
+  page.rejects(chunkErr())
+  page.rejects(chunkErr())
+  while (timers.length) timers.shift()!()
+  assert.equal(panels.length, 1)
+  assert.equal(t.reloads, 1)
+  assert.equal(page.alerts.length, 1)
+})
+
+test('a second chunk fails before the destination URL commits', () => {
+  const timers: Array<() => void> = []
+  const panels: unknown[] = []
+  const main = { innerText: 'Settings', querySelector: () => null, appendChild: (el: unknown) => panels.push(el) }
+  const { t, mount } = tab({ main, later: fn => timers.push(fn) })
+  t.path = '/app/settings'
+  mount().scriptFails()
+  const page = mount()
+  page.scriptFails()
+  page.rejects(chunkErr())
+  t.path = '/app/inbox'
+  main.innerText = ''
+  while (timers.length) timers.shift()!()
+  assert.equal(panels.length, 1)
+  assert.equal(t.reloads, 1)
+  assert.equal(page.alerts.length, 1)
+})

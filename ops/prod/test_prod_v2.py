@@ -48,7 +48,8 @@ PINNED = {
     # Dec 2026: that skip also fails closed when ss itself fails. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
     # Dec 15 2026: a disk preflight stops the deploy before the backup or the download when the backup and a second release would not
     # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
-    'deploy-prod.sh': '9a30e5c306a34b44920844aa1770236fa62cdc79f83635ee721d574f3d694434',
+    # #2253: read-only status and healthy promotion and rollback targets. Repository copy only.
+    'deploy-prod.sh': '150f6a5ea30aaeb9166570495ba1a77f97ad86e188cb035d65fb2d3242061dc4',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -157,6 +158,201 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
         # --status shows it and decides nothing
         st = src[src.index('status() {'):src.index('[ "${1:-}" = --status ]')]
         self.assertIn('python3 -I "$BRIDGE" "$BRIDGE_URL" --show', st)
+
+    def test_switch_refuses_file_failures_before_reload(self):
+        # #2253: callers test switch_caddy with || or !, which suppresses bash errexit inside it.
+        src = (HERE / 'deploy-prod.sh').read_text()
+        switch = src[src.index('caddy_port_of() {'):src.index('port_pids() {')]
+        script = r'''
+set -euo pipefail
+CADDY=$1
+CADDY_SITE=fixture.test
+CADDY_RELOAD=reload
+fault=$2
+log() { echo "$*"; }
+cp() { [ "$fault" != backup ] && command cp "$@"; }
+chown() { [ "$fault" != owner ]; }
+chmod() { [ "$fault" != mode ]; }
+mv() { [ "$fault" != replace ] && command mv "$@"; }
+xargs() { [ "$fault" != prune ] || return 123; command xargs "$@"; }
+caddy() { return 0; }
+reload() { echo reload >> "$CADDY.calls"; }
+'''
+        original = 'fixture.test {\n  reverse_proxy localhost:3104\n}\n'
+        for fault in ('backup', 'owner', 'mode', 'replace', 'prune', 'none'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / 'Caddyfile'
+                path.write_text(original)
+                run = subprocess.run(['bash', '-c', script + switch + '\nswitch_caddy 3105 || exit 41',
+                                      'test', str(path), fault], capture_output=True, text=True, timeout=15)
+                # Once Caddy has switched, failing to remove old backups must not skip public smoke.
+                ok = fault in ('prune', 'none')
+                self.assertEqual(run.returncode, 0 if ok else 41, run.stderr)
+                self.assertEqual('could not prune old Caddy backups' in run.stdout, fault == 'prune')
+                self.assertEqual(path.read_text(), original.replace('3104', '3105') if ok else original)
+                self.assertEqual(Path(str(path) + '.calls').exists(), ok)
+                self.assertFalse(Path(str(path) + '.next').exists())
+
+    def test_unverified_caddy_restore_keeps_both_releases_running(self):
+        src = (HERE / 'deploy-prod.sh').read_text()
+        switch = src[src.index('caddy_port_of() {'):src.index('port_pids() {')]
+        promote = src[src.index('switch_caddy "$NEW" ||'):src.index('TSW=$(date')]
+        script = r'''
+set -euo pipefail
+CADDY=$1
+CADDY_SITE=fixture.test
+CADDY_RELOAD=reload
+LIVE=3104
+NEW=3105
+fault=$2
+log() { echo "$*"; }
+die() { log "$*"; exit 1; }
+stop_port() { echo "stop:$1"; }
+cp() {
+  if [[ "$fault" = restore && "$2" == "$CADDY".bak-* ]]; then return 1; fi
+  command cp "$@"
+}
+mv() {
+  if [ "$fault" = replace-backup ] && [ -f "$CADDY.calls" ]; then return 1; fi
+  command mv "$@"
+}
+chown() { :; }
+chmod() { :; }
+caddy() { :; }
+reload() {
+  echo reload >> "$CADDY.calls"
+  [ "$fault" != reload ] && [ "$(live_port)" = "$LIVE" ]
+}
+'''
+        original = 'fixture.test {\n  reverse_proxy localhost:3104\n}\n'
+        for fault in ('restore', 'replace-backup', 'reload', 'recovered'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / 'Caddyfile'
+                path.write_text(original)
+                run = subprocess.run(['bash', '-c', script + switch + '\n' + promote,
+                                      'test', str(path), fault], capture_output=True, text=True, timeout=15)
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertEqual('stop:3105' in run.stdout, fault == 'recovered', run.stdout)
+                self.assertEqual('previous config restored' in run.stdout, fault == 'recovered', run.stdout)
+                self.assertEqual(len(Path(str(path) + '.calls').read_text().splitlines()), 1 if fault in ('restore', 'replace-backup') else 2)
+                self.assertEqual(path.read_text(), original.replace('3104', '3105') if fault in ('restore', 'replace-backup') else original)
+                self.assertFalse(Path(str(path) + '.next').exists())
+
+    def test_auto_rollback_only_switches_to_the_healthy_previous_instance(self):
+        src = (HERE / 'deploy-prod.sh').read_text()
+        fail_back = src[src.index('fail_back() {'):src.index('switch_caddy "$NEW" ||')]
+        script = r'''
+set -euo pipefail
+LIVE=3104
+NEW=3105
+OLD_SHA=$1
+OLD_INST=previous-instance
+SHA=$2
+log() { echo "$*"; }
+die() { log "$*"; exit 1; }
+health() {
+  [ "$1 $2" = "http://127.0.0.1:3104 ready" ] || return 1
+  printf '%s\n' "$HEALTH"
+}
+write_state() { echo "state:$1:$2:$3:$4"; }
+switch_caddy() { echo "switch:$1"; [ "$SWITCH_OK" = 1 ]; }
+public_smoke() { echo "smoke:$1:$2"; [ "$PUBLIC_READY" = 1 ]; }
+bridge_check() { echo "bridge:$1:$2"; }
+stop_port() { echo "stop:$1"; }
+'''
+        for old_sha, response in (('', f'{A} previous-instance'), (A, '- -'),
+                                  (A, f'{"c" * 40} previous-instance'),
+                                  (A, f'{A} -')):
+            with self.subTest(old_sha=old_sha, response=response):
+                result = subprocess.run(['bash', '-c', script + fail_back + '\nfail_back "public smoke failed"',
+                                         'test', old_sha, 'b' * 40],
+                                        env={'PATH': os.environ['PATH'], 'HEALTH': response, 'SWITCH_OK': '1',
+                                             'PUBLIC_READY': '1'},
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertNotIn('switch:', result.stdout)
+                self.assertNotIn('stop:', result.stdout)
+                self.assertIn('rollback target', result.stdout)
+                self.assertNotIn('was rolled back', result.stdout)
+                if old_sha:
+                    self.assertIn(f'state:3104:{old_sha}:{"b" * 40}:3105', result.stdout)
+                else:
+                    self.assertNotIn('state:', result.stdout)
+        for switch_ok, public_ready, instance in (('0', '1', 'previous-instance'),
+                                                   ('1', '0', 'previous-instance'),
+                                                   ('1', '1', 'previous-instance'),
+                                                   ('1', '1', 'restarted-instance')):
+            with self.subTest(switch_ok=switch_ok, public_ready=public_ready, instance=instance):
+                result = subprocess.run(['bash', '-c', script + fail_back + '\nfail_back "public smoke failed"',
+                                         'test', A, 'b' * 40],
+                                        env={'PATH': os.environ['PATH'], 'HEALTH': f'{A} {instance}',
+                                             'SWITCH_OK': switch_ok, 'PUBLIC_READY': public_ready},
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('switch:3104', result.stdout)
+                self.assertEqual(f'smoke:{A}:{instance}' in result.stdout, switch_ok == '1')
+                if switch_ok == public_ready == '1':
+                    self.assertIn(f'bridge:{A}:3104', result.stdout)
+                    self.assertIn('stop:3105', result.stdout)
+                    self.assertIn('was rolled back', result.stdout)
+                else:
+                    self.assertNotIn('bridge:', result.stdout)
+                    self.assertNotIn('stop:', result.stdout)
+                    self.assertNotIn('was rolled back', result.stdout)
+
+    def test_spare_startup_and_public_smoke_require_healthy_matching_release(self):
+        src = (HERE / 'deploy-prod.sh').read_text()
+        health = src[src.index('health() {'):src.index('health_sha()')]
+        smoke_start = src.index('public_smoke() {')
+        smoke = src[smoke_start:src.index('\n}\n', smoke_start) + 3]
+        startup = src[src.index('# --- 6. start the supervised unit'):src.index('# --- 7. local smoke on the spare')]
+        switch_start = src.index('switch_caddy "$NEW" ||')
+        switch = src[switch_start:src.index('TSW=$(date', switch_start)]
+        stubs = r'''
+set -euo pipefail
+PORTCONF=$1
+DIR=/fixture-release
+NEW=3105
+LIVE=3104
+SHA=$2
+PUBLIC_URL=https://fixture.invalid
+SMOKE_PATHS="/ /pricing"
+PROD_HEALTH_TRIES=1
+T0=0
+curl() {
+  case "${!#}" in
+    "http://127.0.0.1:$NEW/api/health"|"$PUBLIC_URL/api/health")
+      printf '%s\n%s' "$HEALTH_BODY" "$HEALTH_STATUS" ;;
+    *) return 1 ;;
+  esac
+}
+http_code() { echo 200; }
+systemctl() { echo 123; }
+journalctl() { :; }
+port_pids() { echo 123; }
+unit_of() { echo "dazl-prod@$NEW.service"; }
+log() { echo "$*"; }
+die() { log "$*"; exit 1; }
+sleep() { :; }
+stop_port() { echo "stop:$1"; }
+switch_caddy() { echo "switch:$1"; }
+'''
+        with tempfile.TemporaryDirectory() as portconf:
+            for status, ok in ((503, False), (200, False), (503, True), (200, True)):
+                env = {'PATH': os.environ['PATH'], 'HEALTH_STATUS': str(status),
+                       'HEALTH_BODY': json.dumps({'ok': ok, 'commit': A, 'instance': 'expected'})}
+                ready = status == 200 and ok
+                for phase, code in (('startup', startup + switch),
+                                    ('public smoke', smoke + '\npublic_smoke "$SHA" expected')):
+                    with self.subTest(status=status, ok=ok, phase=phase):
+                        result = subprocess.run(['bash', '-c', stubs + health + code, 'test', portconf, A],
+                                                env=env, capture_output=True, text=True, timeout=30)
+                        self.assertEqual(result.returncode, 0 if ready else 1, result.stdout + result.stderr)
+                        if phase == 'startup':
+                            self.assertEqual('switch:3105' in result.stdout, ready, result.stdout)
+                            self.assertEqual('stop:3105' in result.stdout, not ready, result.stdout)
+                        else:
+                            self.assertEqual('public smoke ok:' in result.stdout, ready, result.stdout)
 
     def test_a_box_with_no_home_page_bridge_is_not_asked_and_an_installed_one_still_is(self):
         # Dec 2026: dazl.ai/ is this app's own page now, and the box may have no dazl-next-compat at all: every deploy then failed the bridge
@@ -475,6 +671,17 @@ mode=$(stat -c %a -- "$6") || exit 2
 
 
 STUBS = {k: V1_STUBS[k] for k in ('curl', 'git')}
+STUBS['curl'] = STUBS['curl'].replace('case "$url" in', r'''health_json() {
+  emit "$1"
+  [ "$has_w" = 0 ] || printf '\n%s' "${2:-200}"
+}
+case "$url" in''', 1).replace(r'emit "{\"commit\":', r'health_json "{\"ok\":true,\"commit\":').replace(
+    '    [ -f "$FAKE_T/health/$p" ] || exit 7\n',
+    r'''    [ -f "$FAKE_T/health/$p" ] || exit 7
+    if [ "$p" = "${FAKE_UNHEALTHY_PORT:-}" ]; then
+      health_json "{\"ok\":${FAKE_HEALTH_OK:-false},\"commit\":\"$(cat "$FAKE_T/health/$p")\"}" "${FAKE_HEALTH_STATUS:-200}"; exit 0
+    fi
+''', 1)
 STUBS.update({
     # ss -l -t -n -p -H "sport = :PORT" (v2's argument style): one line per fake listener (port file -> pid)
     'ss': '#!/usr/bin/env bash\nwant=; for a in "$@"; do case "$a" in "sport = :"*) want=${a##*:};; esac; done\nfor f in "$FAKE_T"/listen/*; do [ -f "$f" ] || continue; p=${f##*/}; [ -z "$want" ] || [ "$want" = "$p" ] || continue; echo "LISTEN 0 511 *:$p *:* users:((\\"node\\",pid=$(cat "$f"),fd=20))"; done\n',
@@ -705,12 +912,45 @@ class V2Refusals(unittest.TestCase):
         (self.t / 'ops' / 'prod-state').write_text(f'PREV_PORT=3104\nPREV_SHA={A}\nNEW_SHA={A}\nNEW_PORT=3105\n')
         r = self.run_deploy('--rollback'); self.assertIn('dazl.ai already points at :3104', r.stdout + r.stderr)
 
+    def test_rollback_refuses_unhealthy_target_even_with_the_recorded_commit(self):
+        previous = 'c' * 40
+        state = self.t / 'ops' / 'prod-state'
+        recorded = f'PREV_PORT=3105\nPREV_SHA={previous}\nNEW_SHA={A}\nNEW_PORT=3104\n'
+        caddy = self.t / 'Caddyfile'
+        live_config = caddy.read_text()
+        (self.t / 'health' / '3105').write_text(previous)
+        (self.t / 'assets').mkdir(); (self.t / 'assets' / 'ok').write_text('ok')
+        # /api/health includes the expected commit even when a database check returns 503.
+        for status, ok in [(503, 'false'), (200, 'false'), (503, 'true')]:
+            with self.subTest(status=status, ok=ok):
+                state.write_text(recorded)
+                caddy.write_text(live_config)
+                (self.t / 'systemctl.log').write_text('')
+                r = self.run_deploy('--rollback', PROD_SMOKE_PATHS='/ok', PROD_BRIDGE_CHECK='off',
+                                    FAKE_UNHEALTHY_PORT='3105', FAKE_HEALTH_STATUS=status, FAKE_HEALTH_OK=ok)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('previous port 3105', r.stdout)
+                self.assertEqual(state.read_text(), recorded)
+                self.assertEqual(caddy.read_text(), live_config)
+                self.assertNotRegex(self.log('systemctl.log'), r'\breload\b')
+
     def test_status_is_read_only(self):
         r = self.run_deploy('--status')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('live port (Caddy dazl.ai, www.dazl.ai): 3104', r.stdout)
         self.assertIn(f'health=[{A} -]', r.stdout)
         self.assertNotRegex(self.log('systemctl.log'), r'\b(start|stop|enable|disable|reload)\b')
+
+    def test_status_does_not_create_release_directories(self):
+        # The production runbook tells operators to use --status to investigate the live and rollback slots.
+        ops = self.t / 'new-ops'
+        portconf = self.t / 'new-config' / 'ports'
+        r = self.run_deploy('--status', PROD_OPS_DIR=str(ops), PROD_PORTCONF_DIR=str(portconf))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('state: none', r.stdout)
+        self.assertIn(f'health=[{A} -]', r.stdout)
+        self.assertFalse(ops.exists(), 'status created the operations directory')
+        self.assertFalse(portconf.parent.exists(), 'status created the port configuration directories')
 
     def test_a_second_deploy_at_the_same_time_is_refused(self):
         import fcntl

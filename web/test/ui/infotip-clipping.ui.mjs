@@ -45,7 +45,8 @@ await ctx.route('**/*', async route => {
   if (!p.startsWith('/api/')) return route.continue()
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
   if (m !== 'GET') return json({ error: 'not stubbed' }, 400)
-  if (p === '/api/settings/profile') return json({ business_name: 'Brightsmile', sells: 'Online booking for dental practices', website: 'https://brightsmile.example', buyer: null })
+  if (p === '/api/settings/profile') return json({ business_name: 'Brightsmile', sells: 'Online booking for dental practices', website: 'https://brightsmile.example', buyer: null, skip_kinds: '' })
+  if (p === '/api/settings/memory') return json({ memory: null })
   if (p === '/api/usage') return json({ plan: 'pro', scans_used: 1, scan_limit: 10, has_key: true, trial: null })
   if (p === '/api/settings/advanced') return json({ available: true, version: '1', platforms: [] })
   if (p === '/api/settings/llm-key') return json({ keys: [], rejection: null })
@@ -87,9 +88,13 @@ try {
     await page.goto(base + '/app/settings', { waitUntil: 'load' })
     await page.waitForTimeout(1500)
     assert.deepEqual(hydrationErrors, [], `${tag}: zero hydration errors (got ${JSON.stringify(hydrationErrors)})`)
-    for (const drawer of await page.locator('details:not([open])').filter({ has: page.getByTestId('infotip') }).all()) {
-      await drawer.locator('summary').first().click()
-    }
+    // Use a stable group selector. Opening a drawer changes the indices of
+    // every subsequent details:not([open]) locator.
+    const tools = page.getByTestId('settings-more-tools')
+    if (!await tools.evaluate(el => el.open)) await tools.locator(':scope > summary').click()
+    await page.locator('#memory [data-testid="infotip"] button').first().waitFor()
+    await page.locator('#connectors [data-testid="infotip"] button').first().waitFor()
+    await page.locator('#gmail-connection [data-testid="infotip"] button').first().waitFor()
     const buttons = await page.locator('[data-testid="infotip"] button').all()
     assert.ok(buttons.length >= 2, `${tag}: the settings page mounts tooltips (saw ${buttons.length})`)
     // Every tooltip, both open paths, fully inside the visible bound. The pre-fix component fails this on the

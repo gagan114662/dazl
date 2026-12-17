@@ -39,7 +39,7 @@ async function SettingsBody() {
   // Three sections and nothing else on the surface (owner decision 2026-12-12): Plan, Account, Connect your email. Everything
   // that used to be its own tab is still here, inside the closed group of the section it belongs to.
   return (
-    <div className="p-4 sm:p-8 max-w-2xl" data-testid="settings-page">
+    <div className="p-4 sm:p-8 max-w-2xl [overflow-wrap:anywhere]" data-testid="settings-page">
       <h1 className="text-3xl font-bold tracking-tight mb-6">Settings</h1>
       <OpenOnHash />
       <ReauthGate />
@@ -53,7 +53,7 @@ async function SettingsBody() {
         <SellsPanel />
         <AccountPanel />
         <details className="drawer card mb-4" data-testid="settings-more-account">
-          <summary>Team, devices and your data</summary>
+          <summary>Team, devices, search region and data</summary>
           <div className="px-5 pb-5 pt-4 border-t border-[var(--line)]">
             <div id="team" className="scroll-mt-6"><TeamPanel /></div>
             <div id="devices" className="scroll-mt-6"><SessionsPanel /></div>
@@ -63,10 +63,10 @@ async function SettingsBody() {
           </div>
         </details>
         <details className="drawer card mb-4" data-testid="settings-more-tools">
-          <summary>What dazl knows and other tools</summary>
+          <summary>Business profile, recurring searches and integrations</summary>
           <div className="px-5 pb-5 pt-4 border-t border-[var(--line)]">
-            <p className="text-sm mb-4" data-testid="business-link"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/business">See and edit everything dazl knows about your business</a></p>
-            <p className="text-sm mb-4" data-testid="plays-link"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/plays">Searches that repeat on their own: pause, resume or delete them</a></p>
+            <p className="text-sm" data-testid="business-link"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/business">Edit your business profile</a></p>
+            <p className="text-sm mb-4" data-testid="plays-link"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/plays">Pause, resume or delete recurring searches</a></p>
             <div id="memory" className="scroll-mt-6"><MemoryPanel /></div>
             <CompetitorsPanel />
             <UsagePanel />

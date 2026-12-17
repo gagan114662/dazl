@@ -1050,7 +1050,7 @@ CREATE TABLE stripe_events (
       id TEXT PRIMARY KEY,
       type TEXT NOT NULL,
       processed_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER))
-    );
+    , pending_subscription TEXT, pending_status TEXT, pending_at INTEGER);
 
 CREATE TABLE suppressions (
       tenant_id  TEXT NOT NULL,
@@ -1120,7 +1120,7 @@ CREATE TABLE tenant_plans (
       plan TEXT NOT NULL DEFAULT 'free' CHECK (plan IN ('free','pro')),
       stripe_customer_id TEXT,
       stripe_subscription_id TEXT
-    , stripe_event_at INTEGER, stripe_reconcile_at INTEGER, subscription_status TEXT);
+    , stripe_event_at INTEGER, stripe_reconcile_at INTEGER, subscription_status TEXT, checkout_key TEXT, checkout_started_at INTEGER, checkout_session_id TEXT);
 
 CREATE TABLE tenant_spend_pools (
     tenant_id TEXT NOT NULL, period TEXT NOT NULL CHECK (length(period) <= 12),
@@ -1477,6 +1477,8 @@ CREATE UNIQUE INDEX sessions_public_id ON sessions (public_id);
 CREATE INDEX sessions_user ON sessions (user_id);
 
 CREATE INDEX source_reviews_tenant ON source_reviews(tenant_id,lead_id);
+
+CREATE INDEX stripe_pending ON stripe_events (pending_subscription, pending_at) WHERE pending_subscription IS NOT NULL;
 
 CREATE INDEX suppressions_email ON suppressions (email);
 

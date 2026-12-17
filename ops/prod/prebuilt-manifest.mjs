@@ -10,8 +10,21 @@ import path from 'node:path'
 const [dir, sha, lock] = process.argv.slice(2)
 if (!dir || !/^[0-9a-f]{40}$/.test(sha ?? '') || !lock) { console.error('usage: prebuilt-manifest.mjs <dir> <sha> <package-lock.json>'); process.exit(2) }
 const hash = (f) => new Promise((ok, no) => { const h = createHash('sha256'); createReadStream(f).on('data', (d) => h.update(d)).on('end', () => ok(h.digest('hex'))).on('error', no) })
-// the sum of the archive's regular-file sizes (`tar -tvzf`: the size is column 3)
-const unpacked = (f) => execFileSync('tar', ['-tvzf', f], { maxBuffer: 1 << 30 }).toString().split('\n').filter((l) => l.startsWith('-')).reduce((n, l) => n + Number(l.trim().split(/\s+/)[2] || 0), 0)
+// Numeric owners keep names and spaces out of the size columns. GNU tar prints
+// uid/gid together, BSD tar emits a link count followed by uid and gid.
+const unpacked = (file) => {
+  const listing = execFileSync('tar', ['--numeric-owner', '-tvzf', file], { encoding: 'utf8', maxBuffer: 1 << 30 })
+  let total = 0
+  for (const line of listing.split('\n')) {
+    if (!line.startsWith('-')) continue
+    const fields = line.match(/^-\S+\s+(?:\d+\/\d+|\d+\s+\d+\s+\d+)\s+(\d+)\s/)
+    if (!fields) throw new Error('Unrecognized archive size field')
+    total += Number(fields[1])
+    if (!Number.isSafeInteger(total)) throw new Error('Archive size overflow')
+  }
+  if (!total) throw new Error('Release archive contains no data')
+  return total
+}
 const entry = async (file) => { const p = path.join(dir, file); return { file, sha256: await hash(p), bytes: statSync(p).size, unpacked_bytes: unpacked(p) } }
 const m = {
   commit: sha,

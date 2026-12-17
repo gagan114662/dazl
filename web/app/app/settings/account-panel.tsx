@@ -50,28 +50,29 @@ export default function AccountPanel() {
   if (!s) return null
   return (
     <div className="card p-6 mb-4">
-      <h2 className="font-semibold mb-1">Account</h2>
-      <p className="text-sm text-[#555]">{s.email} · {s.verified ? 'confirmed' : 'not confirmed yet'}{s.google ? ' · signs in with Google' : ''}</p>
+      <h3 className="font-semibold mb-1">Sign-in details</h3>
+      <p className="text-sm text-[var(--ink-2)]">{s.email} · {s.verified ? 'confirmed' : 'not confirmed yet'}{s.google ? ' · Google sign-in' : ''}</p>
       <div className="flex flex-wrap gap-3 mt-3 text-sm">
         {!s.verified && <button className="btn-primary" onClick={() => void post('/api/auth/email/send-verification', {}, j => j.sent ? `We sent a link to ${s.email}. It works for 24 hours.` : 'Already confirmed.')}>Send confirmation link</button>}
         {/* #1095: an unconfirmed account can link too (the link confirms the address) */}
         {!s.google && <a className="underline underline-offset-2 inline-flex items-center min-h-[44px]" href={linkGoogleHref('/app/settings')}>Add Google sign-in</a>}
       </div>
-      <div className="flex flex-wrap gap-2 mt-3 text-sm">
-        <input className="field max-sm:basis-full sm:flex-1 sm:min-w-[12rem]" type="email" placeholder="New email address" value={next} onChange={e => setNext(e.target.value)} />
+      <label className="block mt-4 text-sm font-medium" htmlFor="account-new-email">New email address</label>
+      <div className="flex flex-wrap gap-2 mt-1 text-sm">
+        <input className="field max-sm:basis-full sm:flex-1 sm:min-w-[12rem]" type="email" placeholder="New email address" id="account-new-email" value={next} onChange={e => setNext(e.target.value)} />
         <button className="btn-primary max-sm:w-full" disabled={!next.trim()} onClick={() => void post('/api/auth/email', { email: next }, j => { setNext(''); return j.message ?? 'Check the new address for a link.' })}>Change email</button>
       </div>
       {zone !== undefined && (
-        <div className="mt-3 text-sm">
+        <div className="mt-4 text-sm">
+          <label className="block font-medium mb-1" htmlFor="account-timezone">Time zone</label>
           <div className="flex flex-wrap gap-2 items-center">
-            <label className="text-[#555]" htmlFor="account-timezone">Time zone</label>
             <input id="account-timezone" className="field max-sm:basis-full sm:flex-1 sm:min-w-[12rem]" type="text" placeholder="America/Toronto" value={tzInput} onChange={e => setTzInput(e.target.value)} />
             <button className="btn-primary max-sm:w-full" disabled={!tzInput.trim()} onClick={() => void saveZone()}>Save time zone</button>
           </div>
-          <p className="text-xs text-[#555] mt-1">Your day for send caps, trial counts and reset times.</p>
+          <p className="text-xs text-[var(--ink-2)] mt-1">Daily sending and trial limits reset at midnight in your saved time zone.{!zone && ' Until you save a time zone, dazl uses UTC.'}</p>
         </div>
       )}
-      {msg && <p className="text-sm text-[#555] mt-2">{msg}</p>}
+      {msg && <p role="status" className="text-sm text-[var(--ink-2)] mt-2">{msg}</p>}
     </div>
   )
 }

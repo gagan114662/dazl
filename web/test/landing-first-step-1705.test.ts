@@ -1,26 +1,21 @@
-// #1705 (found by Quest's prod audit 2026-11-25; assignment comment on the issue, owner Instinct): the landing
-// hero, the OG text and the app's real first screen must describe the same single first step: saying who you want
-// to reach. The app's first screen after Google sign-in asks "Who do you want to reach?" (app/app/leads/leads-client.tsx).
-// Prod findings behind this: the hero pitched "Paste your website", the OG text was a third pitch, the demo box
-// looked like a real input (it typed a URL behind a cursor), the page promised "Your first Play runs again every
-// day" while prod plays show "Ran once, does not repeat" (#1713; the auto-repeat feature stays with #1593), and
-// /pricing said only "Free during the beta" while runs showed dollar amounts.
+// First-run input must agree with the hero, metadata and social preview. The demo shows the suggested search, not a required input.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
 
-test('#1705: hero, steps and OG text describe the same single first step: say who you want to reach', () => {
+test('#1705: hero, steps and OG text describe the same single first step: website or business description', () => {
   const page = read('app/page.tsx'), layout = read('app/layout.tsx')
   // The landing hero and step 1 say the same thing. (The signed-in app no longer has a search box of its own: GetFoolish/dazl-qa#6.)
-  assert.match(page, /Say who you want to reach\./)
+  assert.match(page, /Share your website or describe your business\./)
+  assert.doesNotMatch(page, /Describe your ideal customer|Say who you want to reach/i)
   // The meta/OG description is the same first step, not a third pitch, and it does not overclaim proof:
   // A published announcement is not proof of purchase intent, and not every lead has a date.
   // Both the homepage (publicMeta argument) and the layout fallback set this wording explicitly, and the
   // OG image says the same (edited under Gagan's #1705 scope approval on PR #1731). The shared
   // SITE_DESCRIPTION default in lib/site.ts still carries the old wording: outside the approved scope.
-  const honest = /Say who you want to reach\. dazl finds companies that fit, shows you the source, and drafts an email you can edit\./
+  const honest = /Share your website or describe your business\. dazl suggests who to reach, finds leads and shows you the sources\./
   for (const surface of [page, layout, read('app/opengraph-image.tsx')]) {
     assert.doesNotMatch(surface, /buyers showing intent|dated public proof for each lead/i)
     assert.match(surface, honest)
@@ -29,16 +24,14 @@ test('#1705: hero, steps and OG text describe the same single first step: say wh
   assert.match(layout, /description: LANDING_DESCRIPTION/)
   assert.doesNotMatch(page, /verifies each lead against its source/)
   assert.doesNotMatch(layout, /verifies each lead against its source/)
-  // The old website-first pitch is gone: nothing tells people to paste a website, and no "only thing you type"
-  // (that claim may return only if the first screen ever asks for a website).
-  assert.doesNotMatch(page, /Paste your website|only thing you type/i)
+  assert.match(page, /Tell us about your business/)
   assert.doesNotMatch(read('app/landing-demo.tsx'), /Your website/)
 })
 
 test('#1705: the demo box does not look like a text input: it types the ask, with no cursor, labelled an example', () => {
   const demo = read('app/landing-demo.tsx')
   assert.doesNotMatch(demo, /lp-caret/, 'no blinking cursor: the box is an animation, not an input')
-  assert.match(demo, />Who do you want to reach\?</, 'the box types the same ask the app starts with')
+  assert.match(demo, />Suggested search</, 'a search is suggested by the app, not required from the customer')
   assert.match(demo, /data-testid="demo-label">Illustrative example</, 'labelled an example, without the "made-up" wording')
   const ex = read('lib/landing-examples.ts')
   assert.match(ex, /real: false/)
