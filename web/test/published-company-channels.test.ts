@@ -53,7 +53,8 @@ test('only published company numbers can appear, with their source, even beside 
 
 import Database from 'better-sqlite3'
 import { crawlJob, type Get } from '../lib/connectors/sitecrawl.ts'
-import { enrichmentsForLeads } from '../lib/connectors/store.ts'
+import { addEnrichment, enrichmentsForLeads } from '../lib/connectors/store.ts'
+import { COMPANY_INBOX_LABEL } from '../lib/discover/card.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { createJob } from '../lib/scan/store.ts'
 
@@ -79,10 +80,17 @@ test('company crawl stores both channels and a phone refresh preserves the prove
       const body = u.origin === origin ? pages[u.pathname] : undefined
       return { status: body ? 200 : 404, body: body ?? '', finalUrl: raw }
     }
+    // Simulate a prior discovery pass that had already copied an old shared
+    // inbox from this website. This revision no longer publishes that inbox.
+    for (const [connector, kind, label] of [['sitecrawl', 'company_route', 'company route'], ['discover', 'email', COMPANY_INBOX_LABEL]]) {
+      addEnrichment(db, 'tenant', 'lead', { connector, kind, value: 'hello@cedarworks.co.uk', label,
+        source_url: origin + '/', source_date: '2026-12-14', retrieved_at: 1, confidence: null })
+    }
     for (const refresh of [false, true]) {
       if (refresh) number = '+44 20 7946 0101'
       await crawlJob(db, 'tenant', job, { get, gapMs: 0, env: {}, companyFirstContacts: true, phoneOnlyIds: new Set(refresh ? ['lead'] : []) })
       const rows = enrichmentsForLeads(db, 'tenant', ['lead']).lead ?? []
+      assert.equal(rows.some(r => r.value === 'hello@cedarworks.co.uk'), false, 'a full refresh withdraws the obsolete inbox and its discovery copy')
       assert.deepEqual(rows.filter(r => r.kind === 'email').map(r => r.value), ['emma.green@cedarworks.co.uk'])
       assert.deepEqual(rows.filter(r => r.kind === 'person').map(r => r.value), ['Emma Green, Managing Director'])
       assert.deepEqual(rows.filter(r => r.kind === 'company_phone').map(r => [r.value,r.source_url]), [[number, origin + '/']])

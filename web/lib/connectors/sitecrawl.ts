@@ -1,3 +1,4 @@
+import { COMPANY_INBOX_LABEL } from '../discover/card.ts'
 import { contactPageOnSite } from '../discover/company-lines.ts'
 export { contactPageOnSite }
 import { COMPANY_FIRST_ROLE_LABEL, recordCompanyFirstPublishedDisplay, withdrawCompanyFirstPublishedDisplay } from '../people/company-first-published-display.ts'
@@ -785,29 +786,28 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   const add = (f: Found) => { if (!out.has(f.kind + f.value)) out.set(f.kind + f.value, f) }
   // mailto: links and addresses in visible text (lib/scan/emails-in-html.ts, one bounded pass); JSON-LD and
   // deobfuscation cover the two forms that misses. The filters below decide what is kept.
-  const encoded: string[] = []
-  for (const a of body.matchAll(/<a\b[^>]{0,2000}?\shref\s*=\s*["']mailto:([^?"'\s<>]{1,320})(?:\?[^"']*)?["']/gi)) {
-    if (!/%40/i.test(a[1])) continue
-    try {
-      const address = decodeURIComponent(a[1])
-      if (/^[a-z0-9._+-]+@[a-z0-9.-]+$/i.test(address)) encoded.push(address)
-    } catch { continue }
-  }
-  const emails: string[] = [...emailsInHtml(mailtoTargetsPlain(body)), ...encoded, ...jsonLdEmails(html), ...deobfuscatedEmails(body)]
+  const emails: string[] = [...emailsInHtml(mailtoTargetsPlain(body)), ...jsonLdEmails(html), ...deobfuscatedEmails(body)]
   for (const e of emails) {
     const m = /^([^@\s]+)@([^@\s]+)$/.exec(e.trim().toLowerCase()); if (!m) continue
     // the role test reads the mailbox's base name: separators and a +tag are part of the address, not of
     // the role word ("info+site" is the info mailbox; "jane+news" is still a personal mailbox)
     if (!sameSite(m[2], site) || !(ROLE.test(m[1].replace(/\+.*$/, '').replace(/[._-]/g, '')) || GENERAL_DESK.test(m[1]))) continue
     if (/\.(png|jpe?g|gif|svg|webp)$/i.test(m[2])) continue
-    add({ kind: 'email', value: `${m[1]}@${m[2]}`, label: contextLabel(contactContext(html, `${m[1]}@${m[2]}`,pageUrl)), url: pageUrl })
+    const value = `${m[1]}@${m[2]}`
+    if (!out.has('email' + value)) add({ kind: 'email', value, label: contextLabel(contactContext(html, value, pageUrl)), url: pageUrl })
+    if (out.size === 6) break // no more than six inboxes can survive the page limit
   }
+  // A large directory may contain thousands of tel links. Never walk every
+  // previous number for each link or collect more than can fit on the card.
+  const numbers = new Set<string>()
   const addPhone = (raw: string) => {
+    if (numbers.size === 6) return
     const value = raw.trim().replace(/^tel:/i, '').replace(/;ext=\d{1,8}$/i, '').trim()
     if (!/^\+?[\d() .-]{8,40}$/.test(value)) return
     const digits = value.replace(/\D/g, '')
     if (digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits)) return
-    if ([...out.values()].some(f => f.kind === 'phone' && f.value.replace(/\D/g, '') === digits)) return
+    if (numbers.has(digits)) return
+    numbers.add(digits)
     add({ kind: 'phone', value, label: 'phone published on the company site', url: pageUrl })
   }
   for (const m of body.matchAll(/<a\b[^>]{0,2000}?\shref\s*=\s*["']tel:([^"<>']{1,100})["']/gi)) {
@@ -826,11 +826,14 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   // again in another format.
   const text = body.replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
   const PHONE_LABEL = /(?:^|[^\p{L}])(?:t[eé]l[eé]?(?:f|ph)?[\p{L}]*|phone|call(?:\s+us)?|mobile|cell|whats\s?app)\.?\s*(?:\([^)\d]{1,12}\))?\s*(?:(?:on|at)\s+)?[:.\-–]?\s*(\+?\s?\(?\+?\d[\d\s().\-]{6,18}\d)(?![\p{L}\p{N}])/giu
-  const seen = () => [...out.values()].filter(f => f.kind === 'phone').map(f => f.value.replace(/\D/g, '').slice(-9))
+  const suffixes = new Set([...numbers].map(digits => digits.slice(-9)))
   for (const m of text.matchAll(PHONE_LABEL)) {
+    if (numbers.size === 6) break
     const v = m[1].replace(/\s+/g, ' ').trim()
     const digits = v.replace(/\D/g, '')
-    if (digits.length < 8 || digits.length > 15 || seen().includes(digits.slice(-9))) continue
+    if (digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits) || suffixes.has(digits.slice(-9))) continue
+    numbers.add(digits)
+    suffixes.add(digits.slice(-9))
     add({ kind: 'phone', value: v.slice(0, 40), label: 'phone published on the company site', url: pageUrl })
   }
   return contactSlots([...out.values()])
@@ -2193,7 +2196,11 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         await withdrawCompanyFirstPublishedDisplay(db, tenantId, l.id)
         // A selected refresh withdraws stale role/mail proof even when this
         // visit is withheld or cannot re-read the company page.
-        db.prepare("DELETE FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'sitecrawl' AND kind IN ('person', 'email', 'phone', 'contact', 'company_phone')").run(tenantId, l.id)
+        // A previous run may also have copied the old shared inbox onto the
+        // discovery card. Withdraw both copies before checking the site again.
+        db.prepare(`DELETE FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND (
+          (connector = 'sitecrawl' AND kind IN ('person', 'email', 'phone', 'contact', 'company_phone', 'company_route'))
+          OR (connector = 'discover' AND kind = 'email' AND label = ?))`).run(tenantId, l.id, COMPANY_INBOX_LABEL)
       }
       // A lead held because its evidence page blocked us (or needs JavaScript) never has that page fetched again here:
       // the block is known, re-hitting it is pressure on a refusing site, and the answer would be the same. Identity is
