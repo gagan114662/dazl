@@ -1,5 +1,5 @@
 // Private CLI only. Never install this guard in the customer app.
-export function chatgptRoute(env: NodeJS.ProcessEnv) {
+export function chatgptRoute(env: Record<string, string | undefined>) {
   const endpoint = (raw?: string) => {
     const u = new URL(raw || '')
     if (u.username || u.password || u.hash || u.search ||

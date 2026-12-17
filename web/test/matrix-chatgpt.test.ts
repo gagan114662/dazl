@@ -53,7 +53,7 @@ test('private matrix dry run needs no provider keys and refuses paid contacts', 
   const run = (...args: string[]) => spawnSync(process.execPath, [
     '--experimental-strip-types', '--no-warnings', 'scripts/matrix-local.mts', '--matrix', 'test/fixtures/matrix-1099.json',
     '--chatgpt', '--dry', ...args,
-  ], { cwd: new URL('../', import.meta.url), env: { PATH: process.env.PATH, ...env, DAZL_HERMES_GATEWAY_TOKEN: 'secret-for-matrix' }, encoding: 'utf8', timeout: 15000 })
+  ], { cwd: new URL('../', import.meta.url), env: { NODE_ENV: 'test', PATH: process.env.PATH, ...env, DAZL_HERMES_GATEWAY_TOKEN: 'secret-for-matrix' }, encoding: 'utf8', timeout: 15000 })
   const result = run()
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /ChatGPT QA configured/)
