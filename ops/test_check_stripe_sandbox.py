@@ -6,7 +6,8 @@ from check_stripe_sandbox import check, EVENTS
 
 class SandboxTests(unittest.TestCase):
     def setUp(self):
-        self.env = dict(STRIPE_SECRET_KEY="sk_test_example", STRIPE_PRICE_PRO="price_Test",
+        self.env = dict(DAZL_ENV="staging", BILLING_AVAILABLE="1",
+                        STRIPE_SECRET_KEY="sk_test_example", STRIPE_PRICE_PRO="price_Test",
                         STRIPE_WEBHOOK_SECRET="whsec_example", PUBLIC_BASE_URL="https://staging.dazl.ai")
         self.price = dict(id="price_Test", livemode=False, active=True, currency="usd", unit_amount=4900,
                           type="recurring", billing_scheme="per_unit", transform_quantity=None, custom_unit_amount=None,
@@ -36,6 +37,28 @@ class SandboxTests(unittest.TestCase):
         self.run_check()
         self.endpoint["enabled_events"] = ["*"]
         self.run_check()
+
+    def test_staging_inventory_reports_checkout_switch_without_changing_it(self):
+        # The app's staging-only checkout uses the exact switch documented in the staging runbook.
+        for flag, expected in [(None, False), ("0", False), ("true", False), ("1", True)]:
+            with self.subTest(flag=flag):
+                env = {key: value for key, value in self.env.items() if key != "BILLING_AVAILABLE"}
+                if flag is not None:
+                    env["BILLING_AVAILABLE"] = flag
+                get = Mock(side_effect=[self.price, dict(data=[self.endpoint])])
+                self.assertIs(check(env, get), expected)
+                self.assertEqual(get.call_count, 2)
+
+    def test_non_staging_runtime_refuses_before_inventory_reads(self):
+        for runtime in (None, "production", "Staging"):
+            with self.subTest(runtime=runtime):
+                env = {key: value for key, value in self.env.items() if key != "DAZL_ENV"}
+                if runtime is not None:
+                    env["DAZL_ENV"] = runtime
+                get = Mock(side_effect=[self.price, dict(data=[self.endpoint])])
+                with self.assertRaisesRegex(ValueError, "Expected the staging runtime"):
+                    check(env, get)
+                get.assert_not_called()
 
     def test_staging_alias_on_next_page(self):
         self.endpoint["url"] = "https://staging.dazl.ai/api/stripe"

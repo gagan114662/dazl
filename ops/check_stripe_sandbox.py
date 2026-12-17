@@ -25,6 +25,9 @@ def stripe_get(path, key):
 
 
 def check(env, get=stripe_get):
+    """Verify the sandbox inventory and report whether the supplied staging settings enable checkout."""
+    if env.get("DAZL_ENV") != "staging":
+        raise ValueError("Expected the staging runtime (DAZL_ENV=staging).")
     key = env.get("STRIPE_SECRET_KEY", "")
     price_id = env.get("STRIPE_PRICE_PRO", "")
     if not re.fullmatch(r"(sk|rk)_test_[a-zA-Z0-9]+", key):
@@ -64,7 +67,7 @@ def check(env, get=stripe_get):
             if (endpoint.get("url") in (ORIGIN + "/api/billing/webhook", ORIGIN + "/api/stripe")
                     and endpoint.get("status") == "enabled"
                     and endpoint.get("livemode") is False and ("*" in events or EVENTS.issubset(events))):
-                return
+                return env.get("BILLING_AVAILABLE") == "1"
         if not page.get("has_more") or not page["data"]:
             raise ValueError("Missing enabled staging sandbox webhook with all required billing events.")
         cursor = page["data"][-1]["id"]
@@ -76,9 +79,13 @@ def check(env, get=stripe_get):
 
 if __name__ == "__main__":
     try:
-        check(os.environ)
+        checkout_enabled = check(os.environ)
     except (OSError, http.client.HTTPException, KeyError, TypeError, AttributeError, json.JSONDecodeError):
         sys.exit("Stripe check failed. Check network access and response format.")
     except ValueError as exc:
         sys.exit(str(exc))
-    print("Sandbox price and destination match. Still verify signed delivery with a test checkout.")
+    print("Sandbox price and destination match.")
+    if checkout_enabled:
+        print("The supplied staging settings enable test checkout. Verify signed delivery separately.")
+    else:
+        print("Test checkout is disabled in the supplied staging settings.")
