@@ -1,4 +1,6 @@
 'use client'
+import { plainRun } from '@/lib/plain-problem'
+import RetrySearch from '../../leads/retry-search'
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import { isJobId } from '@/lib/outreach/scan-drafts'
@@ -11,6 +13,8 @@ import type { CampaignDetail } from '@/lib/outreach/campaign-detail'
 import type { PlayOffer } from '@/lib/scan/play-offer-text'
 import { PlayOfferCard } from '../../play-offer'
 import { CompanyFirstResultSummary } from '../../company-first-result-summary'
+import { PartialMark } from '../../leads/scan-done-notice'
+import GoLink from '../../ui/go-link'
 
 // One campaign (= one scan): its play, every lead with where it stands, and its drafts and sends. Read-only: reviewing,
 // approving, drafting and sending stay on Leads and Outreach with their checks; this page only reports and links.
@@ -42,20 +46,23 @@ export default function CampaignView({ id }: { id: string }) {
       {/* What this play sells (lib/scan/play-offer.ts): the same offer Home and its drafts use; a contested one is chosen here. */}
       {data && typeof data === 'object' && <div className="my-3" data-testid="campaign-offer"><PlayOfferCard jobId={id} offer={data.offer ?? null} onChange={o => setData(d => d && typeof d === 'object' ? { ...d, offer: o } : d)} /></div>}
       {job && typeof job === 'object' && (() => {
-        if (counts !== undefined && effectiveStatus(job) === 'done') return <p className="text-[#555] text-sm mb-1" data-testid="campaign-status" data-outcome="done">
+        // dazl-qa#14: a finished scan that was cut short says so here, with the cause (the other branch shows it in the outcome's detail)
+        if (counts !== undefined && effectiveStatus(job) === 'done') return <><p className="text-[#555] text-sm mb-1" data-testid="campaign-status" data-outcome="done">
           Scan finished{job.created_at ? ` - started ${new Date(job.created_at * 1000).toLocaleDateString()}` : ''}.
-        </p>
+        </p><PartialMark cause={scanOutcome({ ...job, lead_count: Array.isArray(leads) ? leads.length : null }).partial} className="mb-1" /></>
         // The same recorded outcome and next step as the Leads history (lib/scan/scan-outcome.ts), restated from the
         // leads as they stand now (the Campaigns card does the same), so a run whose leads were all rejected says none passed.
         const o = scanOutcome({ ...job, ...(counts !== undefined ? { needs_review: 0, verified: counts?.ready ?? 0 } : {}), empty_reason: (job as { empty_reason?: string | null }).empty_reason ?? null, lead_count: Array.isArray(leads) ? leads.length : null })
         const recorded = runStatus(o, Array.isArray(leads) ? leads.length : null)
-        const run = Array.isArray(leads) ? currentRun(recorded, currentQual(leads), job.query) : recorded
+        const run = plainRun(Array.isArray(leads) ? currentRun(recorded, currentQual(leads)) : recorded)
         return <><span className={`pill mb-2 ${run.group === 'technical' ? 'pill-pink' : run.group === 'results' ? 'pill-mint' : run.group === 'running' ? 'pill-peach' : ''}`} data-testid="run-tag" data-group={run.group}>{run.tag}</span>
         <p className="text-[#555] text-sm mb-1" data-testid="campaign-status" data-outcome={o.kind}>
           Scan: {run.label}{job.created_at ? ` - started ${new Date(job.created_at * 1000).toLocaleDateString()}` : ''}
-          {run.next && <>. <Link className="underline" href={run.next.href} data-testid="next-step">{run.next.text}</Link></>}
+          {run.next && (run.next.rerun ? <RetrySearch jobId={job.id} label={run.next.text} className="underline" wrap="inline-block ml-1" testid="next-step" /> : <>. <GoLink className="underline" href={run.next.href} testid="next-step">{run.next.text}</GoLink></>)}
           {run.detail && <span className="block text-xs mt-1" data-testid="outcome-detail">{run.detail}</span>}
-        </p></>
+        </p>
+        {/* the restated run replaces the detail when every lead is rejected or research only: the cause is then shown on its own line */}
+        {!run.detail?.includes('Partial: ') && <PartialMark cause={run.partial} className="mb-1" />}</>
       })()}
       <p className="text-[#555] text-sm mb-6">Review, approve, draft and send on <Link className="underline" href={`/app/leads?job_id=${id}`}>Leads</Link> and <Link className="underline" href={`/app/outreach?job_id=${id}`}>Outreach</Link>; this page only shows where each lead stands. Sent is not delivered.</p>
 

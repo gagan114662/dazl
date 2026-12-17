@@ -55,7 +55,7 @@ export function readinessRows(i: ReadinessInput): Row[] {
   const b = p?.buyer
   const brain: Row = !p ? { id: 'brain', label: BRAIN, state: 'unknown', detail: 'could not check - your profile did not load', fix: null }
     : b && ((b.who?.length ?? 0) > 0 || !!b.summary?.trim()) ? { id: 'brain', label: BRAIN, state: 'done', detail: b.summary?.trim() || (b.who ?? []).join(', '), fix: null }
-    : { id: 'brain', label: BRAIN, state: 'todo', detail: 'not built yet: dazl drafts it from your website, you edit it', fix: { kind: 'link', href: '/app?setup=brain', label: 'Build' } }
+    : { id: 'brain', label: BRAIN, state: 'todo', detail: 'not built yet: add who buys from you on Your business', fix: { kind: 'link', href: '/app/business', label: 'Build' } }
   // Any search the account wrote itself counts, whatever it found; imports and test fixtures are not plays.
   // Instinct #288: the jobs list is the newest 20. Its contents prove a play or a finished scan exists; its silence
   // proves nothing when it is full, so absence comes from the complete totals, or is "?" when they are missing.
@@ -162,7 +162,7 @@ export function capNotice(o: ReadinessInput['outreach']): string | null {
   return `Today's ${cap}-email limit is used up (${used} sent in the last 24 hours). Sending resumes as those sends pass 24 hours old.`
 }
 
-export interface JobRow { id: string; status: string; error: string | null; query: string | null; csv_domain: string | null; created_at: number; lead_count: number; funded_by?: string | null; candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; test_only?: boolean }
+export interface JobRow { id: string; status: string; error: string | null; partial_sources?: string[] | null; query: string | null; csv_domain: string | null; created_at: number; lead_count: number; funded_by?: string | null; candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; test_only?: boolean }
 export interface Play { id: string; query: string; outcome: string }
 
 type CampaignSummary = NonNullable<ReadinessInput['campaigns']>[number]
@@ -198,16 +198,19 @@ export function homePlays(plays: ListedPlay[], jobs: JobRow[] | null, campaigns?
 }
 
 function outcomeOf(j: JobRow, c?: CampaignSummary): string {
+  // dazl-qa#14: a finished scan that was cut short is never listed as an ordinary result
+  const words = outcomeWords(j, c)
+  return scanOutcome(j).partial ? `${words}; partial result` : words
+}
+function outcomeWords(j: JobRow, c?: CampaignSummary): string {
   // The same recorded outcome as the Leads history and the campaign page (lib/scan/scan-outcome.ts), in short words.
   const o = scanOutcome(j)
   if (o.kind === 'running') return 'running'
   if (o.kind === 'enriching') return 'finishing'
-  if (o.kind === 'stopped') return j.error === 'cancelled' ? 'cancelled' : 'stopped'
+  if (o.kind === 'stopped') return j.error === 'cancelled' ? 'cancelled' : o.spend_limit ? 'hit your spending limit' : 'hit a problem'
   if (o.kind === 'failed') {
     // A rejected key says whose it was, exactly as the history and campaign page do (funded_by from the scan record).
-    if (j.error === 'trial_key_invalid' || (j.error === 'key_rejected' && j.funded_by === 'trial')) return 'failed: free-search key trouble'
-    if (j.error === 'key_rejected') return 'failed: AI key rejected'
-    return 'failed'
+    return 'hit a problem'
   }
   if (o.kind === 'none_extracted') return 'no candidates extracted'
   // Older records never stored the check counts: say so, and never call what they found "leads".

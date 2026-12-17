@@ -4,7 +4,8 @@
 //   2. a source-backed item links to its page ("from your site: ..."); a flat profile field says "saved in your profile";
 //      an empty section says "dazl did not find this";
 //   3. editing the profile POSTs the changed field and KEEPS the stored research block;
-//   4. a suggested play opens Leads with the search filled in and starts nothing (no POST /api/scan);
+//   4. the page suggests no plays and has no search link of its own (GetFoolish/dazl-qa#6: a search is typed on the
+//      home page's form only);
 //   5. no horizontal scroll.
 // NOT part of `npm test`. Run:  cd web && npm run build && node test/ui/business-1043.ui.mjs   (SHOTS=<dir> saves screenshots)
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
@@ -66,10 +67,15 @@ try {
       return json({}, 404)
     })
     const page = await ctx.newPage()
-    await page.goto(base + '/app/business', { waitUntil: 'networkidle' })
+    await page.goto(base + '/app/settings#account', { waitUntil: 'networkidle' })
+    const tools = page.getByTestId('settings-more-tools')
+    assert.equal(await tools.evaluate(d => d.open), false)
+    await tools.locator('summary').click()
+    const business = tools.getByTestId('business-link').getByRole('link')
+    assert.equal(await business.getAttribute('href'), '/app/business')
+    await business.click()
+    await page.waitForURL('**/app/business')
     await page.getByRole('heading', { name: 'Your business', level: 1 }).waitFor({ timeout: 20000 })
-    // 1. nav + sections
-    if (width >= 1024) assert.ok(await page.getByRole('link', { name: 'Your business' }).first().isVisible(), 'the nav has Your business')
     for (const id of ['company', 'customer', 'roles', 'signals', 'competitors', 'objections', 'voice']) assert.ok(await page.getByTestId(`section-${id}`).isVisible(), `${width}: section ${id}`)
     // 2. provenance and empty sections
     const roles = page.getByTestId('section-roles')
@@ -90,38 +96,13 @@ try {
     const save = posts.find(x => x.p === '/api/settings/profile' && x.m === 'POST')
     assert.deepEqual(save?.body?.buyer?.who, ['Practice owner', 'Office manager'])
     assert.deepEqual(save?.body?.buyer?.research, research, 'the stored research is kept')
-    // 4. a play opens Leads with the search filled in and starts nothing
-    assert.match(await page.getByTestId('play-label').first().textContent(), /fills in the search on Leads, starts nothing/, 'the play says what it does')
+    // 4. no suggested plays, and nothing here links to a prefilled search (GetFoolish/dazl-qa#6)
+    assert.equal(await page.getByTestId('plays').count() + await page.getByTestId('play').count(), 0, 'no Suggested plays section')
+    assert.equal(await page.locator('main a[href*="/app/leads?q="]').count(), 0, 'no prefilled-search link')
     { const txt = await page.locator('body').innerText(), site = await page.getByText(/^from your site:/).count()
       assert.equal(/has not read your website yet/.test(txt), site === 0, 'the no-site-read sentence shows exactly when no item has a site source')
       assert.equal(/Items from your website link to the page/.test(txt), site > 0, 'the link claim shows only when site sources exist') }
-    const play = page.getByTestId('play').first()
-    const q = (await play.textContent()).trim()
-    const before = posts.length
-    await play.click()
-    await page.waitForURL(/\/app\/leads\?q=.*&fresh=1/, { timeout: 20000 })
-    await page.waitForFunction(v => document.querySelector('#play')?.value === v, q, { timeout: 20000 }).catch(() => {})
-    assert.equal(await page.locator('#play').inputValue(), q, 'Leads opens with the play filled in')
-    await page.waitForTimeout(500)
-    assert.deepEqual(posts.slice(before).filter(x => x.m !== 'GET'), [], 'opening the play writes nothing and starts nothing (no scan, estimate or profile call)')
-    // pressing Find leads for the play: the estimate is asked with the play's own sentence, never the older reviewed profile
-    await page.getByRole('button', { name: /Find leads/ }).first().click()
-    await page.waitForTimeout(800)
-    const est = posts.slice(before).find(x => x.p === '/api/scan/estimate')
-    assert.ok(est, 'Find leads asked for the estimate')
-    assert.equal(est.body.query, q)
-    assert.notEqual(est.body.icp?.summary, 'OLD REVIEWED PROFILE', 'the older reviewed play profile is not carried onto the new sentence')
-    // every OTHER ?q= link (Home's widen/recover paths) still carries the reviewed profile, as before
-    if (width === 1280) {
-      const mark = posts.length
-      await page.goto(`${base}/app/leads?q=${encodeURIComponent('An older dental play')}`, { waitUntil: 'networkidle' })
-      await page.waitForFunction(v => document.querySelector('#play')?.value === v, 'An older dental play', { timeout: 20000 })
-      await page.getByRole('button', { name: /Find leads/ }).first().click()
-      await page.waitForTimeout(800)
-      const est2 = posts.slice(mark).find(x => x.p === '/api/scan/estimate')
-      assert.equal(est2?.body?.icp?.summary, 'OLD REVIEWED PROFILE', 'a plain ?q= link keeps carrying the reviewed profile')
-    }
-    out.push(`${width}: 7 sections, site link, empty sections, save keeps research, play prefilled "${q}"`)
+    out.push(`${width}: 7 sections, site link, empty sections, save keeps research, no suggested plays`)
     await ctx.close()
   }
   {
@@ -141,7 +122,6 @@ try {
     const page = await ctx.newPage()
     await page.goto(base + '/app/business', { waitUntil: 'networkidle' })
     await page.getByTestId('load-failed').waitFor({ timeout: 20000 })
-    assert.match(await page.getByTestId('no-plays').textContent(), /Could not load your profile/)
     for (const id of ['company', 'customer', 'roles', 'signals']) {
       const sec = page.getByTestId(`section-${id}`)
       assert.match(await sec.textContent(), /Could not load your profile/); assert.doesNotMatch(await sec.textContent(), /dazl did not find this/)
@@ -280,6 +260,7 @@ try {
     assert.match(await page.getByTestId('section-voice').textContent(), /Could not load Memory/)
     assert.equal(await page.getByTestId('section-voice').getByRole('button', { name: /^Edit / }).count(), 0)
     await page.goto(base + '/app/settings', { waitUntil: 'networkidle' })
+    await page.getByTestId('settings-more-tools').locator('summary').click()
     await page.getByTestId('memory-unread').waitFor({ timeout: 20000 })
     await page.getByTestId('competitors-unread').waitFor({ timeout: 20000 })
     assert.equal(await page.getByRole('button', { name: /Save memory/i }).count(), 0, 'Settings: no Memory form after a failed read')

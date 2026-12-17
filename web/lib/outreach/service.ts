@@ -1,3 +1,4 @@
+import { isPublicSectorBody } from '../non-buyer.ts'
 import {contactPurposeRestricted} from './contact-purpose-db.ts'
 import { carriedExcluded } from '../scan/carry-gate.ts'
 import { evidenceStateOf, type EvidenceState } from './evidence-state.ts'
@@ -6,6 +7,8 @@ import {requiredGateHeld} from '../scan/held-state.ts'
 import { messageProvenance } from './provenance.ts'
 import { snapshotSignalContext } from './attribution.ts'
 import { accountSendCount, ACCOUNT_SEND_CAP, anyUncertainSend, manualSendCap, sendDayStart, tableExists } from './send-budget.ts'
+import { readAccountZone } from '../account-zone.ts'
+import { asDb } from '../db/client.ts'
 import { conversionBlockedNow, displayStopReason } from './lifecycle.ts'
 import { composeDraftCopy, DraftCopyError } from './draft-copy.ts'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -13,18 +16,23 @@ import type Database from 'better-sqlite3'
 import { getMasterKey } from '../secrets.ts'
 import { captureError } from '../ops/errors.ts'
 import { buildMime, EMAIL_RE, toBase64Url } from '../gmail/mime.ts'
-import { GmailError, GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, gmailStatus, isConnectionReplaced, type OAuthDeps } from '../gmail/oauth.ts'
+import { GmailError, GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, type OAuthDeps } from '../gmail/oauth.ts'
 import { norm, replySafetyStale } from './store.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked } from './contact-route.ts'
 import { classifyPurpose, pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
-import { discoverContact, emailOnCompanySite } from '../discover/card.ts'
+import { discoverContact, discoverLikelyEmail, emailOnCompanySite, discoverProofHold } from '../discover/card.ts'
 import { isGenericInbox } from './generic-inbox.ts'
 import { undeliverableAddress } from './undeliverable-address.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
 import { isMissingSchema, draftOffer } from '../scan/play-offer-text.ts'
 import { readTenantOffer } from './play-memory.ts'
 import { recheckSendAuthority } from './send-authority.ts'
+import { countryOfSite, phoneKey, toE164 } from './phone.ts'
+import { revokeAll } from './ledger.ts'
+import { readAccountMarket } from '../settings/search-market-store.ts'
+import { sendingMailbox, smtpCredentials, smtpSenderStillCurrent, type SendingMailbox } from './mailbox.ts'
+import { sendSmtpMessage, SmtpDeliveryError } from '../email/smtp-connect.ts'
 
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { domainRelationship } from '../signals/domain-basis.ts'
@@ -32,6 +40,7 @@ import { COMPANY_FIRST_ROLE_LABEL } from '../people/company-first-published-disp
 import { isNamedOwnMailbox } from '../connectors/strict-own-contacts.ts'
 import { contextLabel } from './contact-context.ts'
 import { onCompanySite, isFounderRoute, siteIdentity } from '../scan/site-contact.ts'
+import { OPTED_OUT_SQL, optedOutParams, OPTED_OUT_SCOPE, PHONE_OPTED_OUT_SQL } from './opt-out-scope.ts'
 
 export const DAILY_CAP = Math.min(ACCOUNT_SEND_CAP, Number(process.env.OUTREACH_DAILY_CAP || 20))
 export const SENDING_STALE_S = 10 * 60
@@ -60,11 +69,13 @@ export const isInboxFixtureAddress = (email: string): boolean => {
 // nothing is addressable for that tenant. Other tenants are unaffected. Code gate only.
 const isDesignatedTestTenant = (tenantId: string): boolean =>
   !!process.env.OUTREACH_TEST_TENANT_ID && process.env.OUTREACH_TEST_TENANT_ID === tenantId
-export const recipientAllowed = (db: Database.Database, tenantId: string, email: string): boolean => {
+const recipientAllowedWith = (tenantId: string, email: string, testApproved: () => boolean): boolean => {
   if (isInboxFixtureAddress(email)) return false
-  if (isDesignatedTestTenant(tenantId)) return testRecipientApproved(db, tenantId, email)
-  return !CONSUMER.has(norm(email).split('@')[1]) || testRecipientApproved(db,tenantId,email)
+  if (!isDesignatedTestTenant(tenantId) && !CONSUMER.has(norm(email).split('@')[1])) return true
+  return norm(email) === TEST_INBOX && testApproved()
 }
+export const recipientAllowed = (db: Database.Database, tenantId: string, email: string): boolean =>
+  recipientAllowedWith(tenantId, email, () => testRecipientApproved(db, tenantId, email))
 // Mirrors sequences.ts testAddresses (that module owns the allowlist; read directly here to
 // avoid a service -> sequences import cycle). Table may not exist on older databases.
 const isAllowlistedTestRecipient = (db: Database.Database, tenantId: string, email: string): boolean => {
@@ -126,7 +137,9 @@ export const testFixtureSend = (db: Database.Database, tenantId: string, m: { to
 // authorize: the caller's own authority, re-read synchronously as the last check before the message is handed to Gmail
 // (after every await of the send path); a returned code refuses the send, known not sent. Autopilot passes one (on,
 // not paused, current consent, operator flag, its reserved slot); a manual send passes none and is unchanged.
-export interface Deps extends OAuthDeps { baseUrl?: string; sendFn?: typeof gmailSend; expectSender?: string; authorize?: () => string | null }
+// smtp: the SMTP handoff's DNS lookup and transport (lib/email/smtp-connect.ts), replaced only by tests; production resolves and
+// connects for real.
+export interface Deps extends OAuthDeps { baseUrl?: string; sendFn?: typeof gmailSend; expectSender?: string; authorize?: () => string | null; smtp?: Omit<Parameters<typeof sendSmtpMessage>[2], 'assertAuthorized'> }
 const nowS = (d: Deps) => d.now ?? Math.floor(Date.now() / 1000)
 const baseUrl = (d: Deps) => (d.baseUrl ?? process.env.PUBLIC_BASE_URL ?? 'https://dazl.ai').replace(/\/$/, '')
 
@@ -143,7 +156,7 @@ export function readUnsubToken(token: string, master = getMasterKey()): string |
 }
 
 export function isSuppressed(db: Database.Database, tenantId: string, email: string): boolean {
-  return !!db.prepare('SELECT 1 FROM suppressions WHERE tenant_id = ? AND email = ?').get(tenantId, norm(email))
+  return !!db.prepare(OPTED_OUT_SQL).get(...optedOutParams(tenantId, norm(email)))
 }
 
 export function suppress(db: Database.Database, tenantId: string, email: string, reason: 'unsubscribe' | 'manual' | 'bounce'): void {
@@ -161,10 +174,76 @@ export function suppress(db: Database.Database, tenantId: string, email: string,
 export function unsubscribeByToken(db: Database.Database, token: string, master = getMasterKey()): boolean {
   const id = readUnsubToken(token, master)
   if (!id) return false
-  const m = db.prepare('SELECT tenant_id, to_email FROM outreach_messages WHERE id = ?').get(id) as { tenant_id: string; to_email: string } | undefined
+  const m = db.prepare('SELECT tenant_id, to_email, whatsapp_to FROM outreach_messages WHERE id = ?').get(id) as { tenant_id: string; to_email: string; whatsapp_to: string | null } | undefined
   if (!m) return false
-  suppress(db, m.tenant_id, m.to_email, 'unsubscribe')
+  // the link is in the text whether it went by email or on WhatsApp: either way the person has opted out of both
+  recordOptOut(db, m.tenant_id, { email: m.to_email, phone: m.whatsapp_to }, 'unsubscribe')
   return true
+}
+
+// One person asked to stop, on any channel (contact depth): their email address (suppress also stops sequences and skips
+// anything waiting) and the number they were contacted on, together, so they are not emailed, called or sent a WhatsApp
+// message again.
+export function recordOptOut(db: Database.Database, tenantId: string, who: { email?: string | null; phone?: string | null }, reason: 'unsubscribe' | 'manual'): void {
+  db.transaction(() => {
+    if (who.email) suppress(db, tenantId, who.email, reason)
+    if (who.phone) suppressPhone(db, tenantId, who.phone, reason)
+  }).immediate()
+}
+
+// "They asked me to stop" (contact depth): the person was contacted outside dazl's view (a WhatsApp chat, a call, or a reply
+// in a mailbox dazl doesn't read) and asked not to be contacted again. Recorded as an unsubscribe for the message's address
+// and the number it went to on WhatsApp, if any, so no channel reaches them again. Tenant-scoped; a repeat changes nothing.
+export function markAskedToStop(db: Database.Database, tenantId: string, id: string): 'recorded' {
+  const m = db.prepare('SELECT to_email, whatsapp_to FROM outreach_messages WHERE id = ? AND tenant_id = ?').get(id, tenantId) as { to_email: string; whatsapp_to: string | null } | undefined
+  if (!m) throw new OutreachError('not_found')
+  recordOptOut(db, tenantId, { email: m.to_email, phone: m.whatsapp_to }, 'unsubscribe')
+  return 'recorded'
+}
+
+
+// ---------- contact depth: published phone numbers and opt-outs by phone ----------
+// The business numbers a lead's company publishes on its own website (contact depth), each in E.164 form. Only numbers the
+// site crawl read from the company's own pages count (lead_enrichments, connector 'sitecrawl', kind 'phone'). A number
+// printed the national way is read with the country of the company's own website address, or else the account's own
+// market country; with neither it is left out, so no WhatsApp link is ever built on a guess.
+export interface LeadPhone { e164: string; printed: string; source_url: string }
+
+export function leadPhones(db: Database.Database, tenantId: string, leadId: string, accountCountry?: string | null): LeadPhone[] {
+  if (!tableExists(db, 'lead_enrichments')) return []
+  const rows = db.prepare("SELECT kind, value, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'sitecrawl' AND kind IN ('phone','domain') ORDER BY retrieved_at, id")
+    .all(tenantId, leadId) as { kind: string; value: string; source_url: string }[]
+  const siteCountry = rows.filter(r => r.kind === 'domain').map(r => countryOfSite(r.value.split('|')[0])).find(Boolean) ?? null
+  const out: LeadPhone[] = []
+  for (const r of rows) {
+    if (r.kind !== 'phone') continue
+    let pageCountry: string | null = null
+    try { pageCountry = countryOfSite(new URL(r.source_url).hostname) } catch { pageCountry = null }
+    const e164 = toE164(r.value, pageCountry ?? siteCountry ?? accountCountry ?? null)
+    if (e164 && !out.some(p => p.e164 === e164)) out.push({ e164, printed: r.value, source_url: r.source_url })
+  }
+  return out
+}
+
+// Opt-outs by phone number (contact depth). Email opt-outs stay in suppressions; numbers go in phone_suppressions under the
+// same scope rule (opt-out-scope.ts). recordOptOut below writes both sides together, so a person who asks not to be
+// contacted is not emailed, called or sent a WhatsApp message again, whichever channel they asked on.
+
+const digitsOf = (e164: string | null | undefined): string | null => {
+  const d = e164 ? phoneKey(toE164(e164) ?? '') : ''
+  return /^[1-9]\d{7,14}$/.test(d) ? d : null
+}
+
+export function phoneOptedOut(db: Database.Database, tenantId: string, e164: string | null | undefined): boolean {
+  const d = digitsOf(e164)
+  return !!d && !!db.prepare(PHONE_OPTED_OUT_SQL).get(...optedOutParams(tenantId, d))
+}
+
+export function suppressPhone(db: Database.Database, tenantId: string, e164: string, reason: 'unsubscribe' | 'manual'): void {
+  const d = digitsOf(e164)
+  if (!d) return
+  db.prepare('INSERT INTO phone_suppressions (tenant_id, phone, reason) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(tenantId, d, reason)
+  try { revokeAll(db, tenantId, `+${d}`, `phone_${reason}`) } catch { /* ledger not created yet */ }
 }
 
 // ---------- sender identity ----------
@@ -184,8 +263,18 @@ export function saveSettings(db: Database.Database, tenantId: string, s: Setting
   const booking_url = cleanBookingUrl(s.booking_url)
   db.prepare('INSERT INTO outreach_settings (tenant_id, sender_name, postal_address, booking_url) VALUES (?, ?, ?, ?) ON CONFLICT(tenant_id) DO UPDATE SET sender_name = excluded.sender_name, postal_address = excluded.postal_address, booking_url = excluded.booking_url').run(tenantId, sender_name, postal_address, booking_url || null)
 }
-export const getSettings = (db: Database.Database, tenantId: string) =>
+// What the account typed on the Outreach settings form, exactly as stored (the form edits this).
+export const storedSettings = (db: Database.Database, tenantId: string) =>
   db.prepare('SELECT sender_name, postal_address, booking_url FROM outreach_settings WHERE tenant_id = ?').get(tenantId) as Settings | undefined
+// The identity a message is sent under: the saved settings, with the name taken from the business profile when the
+// account has one (the name the draft signs with), so the footer never carries a different name than the profile.
+export const getSettings = (db: Database.Database, tenantId: string): Settings | undefined => {
+  const s = storedSettings(db, tenantId)
+  if (!s) return s
+  let business = ''
+  try { business = ((db.prepare('SELECT business_name FROM users WHERE id = ?').get(tenantId) as { business_name?: string | null } | undefined)?.business_name ?? '').replace(ctl, ' ').trim() } catch { /* a store without the profile keeps the saved name */ }
+  return business && !/^dazl$/i.test(business) ? { ...s, sender_name: business.slice(0, 100) } : s
+}
 
 // ---------- drafts ----------
 const hash = (to: string, subject: string, body: string) => createHash('sha256').update(JSON.stringify([to, subject, body])).digest('hex')
@@ -302,9 +391,32 @@ export const domainHoldCode = (db: Database.Database, tenantId: string, leadId: 
   return s === 'quarantined' ? 'lead_quarantined' : s === 'unreadable' ? 'review_unreadable' : 'domain_unconfirmed'
 }
 
-export function createDraft(db: Database.Database, tenantId: string, leadId: string, businessName: string, o: { manual?: boolean } = {}): string {
-  return db.transaction(() => createDraftInner(db, tenantId, leadId, businessName, o.manual === true)).immediate()
+// likely: the person explicitly asked for a draft to the lead's LIKELY email (worked out, not verified). Only with manual; the
+// Approve button, autopilot and calibration never pass it.
+export function createDraft(db: Database.Database, tenantId: string, leadId: string, businessName: string, o: { manual?: boolean; likely?: boolean } = {}): string {
+  return db.transaction(() => createDraftInner(db, tenantId, leadId, businessName, o.manual === true, o.manual === true && o.likely === true)).immediate()
 }
+// Owner decision 2026-12-12: a likely email may be drafted to when a person asks, and is sent only by that person's own click.
+// Whether a message's recipient is a likely address is read from the lead's own record every time (never a flag an edit could
+// lose): the address is stored as the lead's likely email and no page-verified email row carries it. Every automatic sender asks.
+// A record that cannot be read is 'unreadable', never "not likely": the scheduled rounds skip the step and retry next round
+// (no stop, no send), and every other caller refuses as for a likely address (likelyRecipient below fails closed).
+export function likelyRecipientState(db: Database.Database, tenantId: string, leadId: string, toEmail: string): 'likely' | 'not' | 'unreadable' {
+  const to = norm(toEmail)
+  if (!to) return 'not'
+  let rows: { kind: string; value: string | null }[]
+  try {
+    rows = db.prepare("SELECT kind, value FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('likely_email', 'email')").all(tenantId, leadId) as { kind: string; value: string | null }[]
+  } catch (e) {
+    captureError(e, { source: 'worker', where: 'likelyRecipient', tenantId })
+    return 'unreadable'
+  }
+  return rows.some(r => r.kind === 'likely_email' && norm(r.value ?? '') === to) && !rows.some(r => r.kind === 'email' && norm(r.value ?? '') === to) ? 'likely' : 'not'
+}
+export function likelyRecipient(db: Database.Database, tenantId: string, leadId: string, toEmail: string): boolean {
+  return likelyRecipientState(db, tenantId, leadId, toEmail) !== 'not'
+}
+export const LIKELY_NEEDS_CLICK = 'likely_recipient_needs_click'
 // The same, also returning the exact words it inserted, read inside the creating transaction (#929): autopilot binds
 // these as its own authority, never a later re-read that another process's edit could have reached first.
 export function createDraftWithWords(db: Database.Database, tenantId: string, leadId: string, businessName: string): { id: string; words: { subject: string; body: string; words_rev: number } } {
@@ -328,11 +440,22 @@ export function createDraftWithWords(db: Database.Database, tenantId: string, le
 // "not refused": the card keeps Approve off and says so, and the failure is recorded for the operator instead of being dropped.
 // The address a discovery lead is drafted to: the named person's own, as the card decides it (lib/discover/card.ts discoverContact).
 // One read, used by the draft check and by the card's recipient verdict, so both judge the same address.
-const discoverOwnEmail = (db: Database.Database, tenantId: string, leadId: string, name: string | null) =>
-  discoverContact({ source_kind: 'discover', name, enrichments: db.prepare("SELECT kind, connector, value, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin') ORDER BY retrieved_at, id").all(tenantId, leadId) as { kind: string; connector: string; value: string; source_url: string }[] })?.email ?? null
-export function discoverRecipientRefusal(db: Database.Database, tenantId: string, leadId: string): 'personal_email' | 'suppressed' | 'unreadable' | null {
+type DiscoveryRecipientLead = { id: string; name: string | null; company_domain: string | null }
+type DiscoveryContactEvidence = { kind: string; connector: string; value: string; label: string | null; source_url: string }
+type RecipientRefusal = 'personal_email' | 'suppressed' | 'unreadable' | null
+
+const discoveryEmailFromEvidence = (lead: Omit<DiscoveryRecipientLead, 'id'>, enrichments: DiscoveryContactEvidence[]) =>
+  discoverContact({ ...lead, source_kind: 'discover', enrichments })?.email ?? null
+
+const discoverOwnEmail = (db: Database.Database, tenantId: string, leadId: string, name: string | null, companyDomain: string | null) =>
+  discoveryEmailFromEvidence({ name, company_domain: companyDomain }, db.prepare("SELECT kind, connector, value, label, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin') ORDER BY retrieved_at, id").all(tenantId, leadId) as DiscoveryContactEvidence[])
+
+export function discoverRecipientRefusal(db: Database.Database, tenantId: string, leadId: string): RecipientRefusal {
   try {
-    const to = norm(discoverOwnEmail(db, tenantId, leadId, (db.prepare('SELECT name FROM leads WHERE id = ?').get(leadId) as { name: string | null } | undefined)?.name ?? '')?.address ?? '')
+    const lead = db.prepare('SELECT l.name, l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?')
+      .get(leadId, tenantId) as { name: string | null; company_domain: string | null } | undefined
+    if (!lead) return null
+    const to = norm(discoverOwnEmail(db, tenantId, leadId, lead.name, lead.company_domain)?.address ?? '')
     if (!EMAIL_RE.test(to)) return null
     return !recipientAllowed(db, tenantId, to) ? 'personal_email' : isSuppressed(db, tenantId, to) ? 'suppressed' : null
   } catch (e) {
@@ -340,16 +463,73 @@ export function discoverRecipientRefusal(db: Database.Database, tenantId: string
     return 'unreadable'
   }
 }
-function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead, leadId: string) {
+
+// Display-only projection. The caller supplies the visible leads read from this owned job.
+export function discoverRecipientRefusalsForJob(
+  db: Database.Database, tenantId: string, jobId: string, leads: readonly DiscoveryRecipientLead[],
+): Map<string, RecipientRefusal> {
+  const verdicts = new Map<string, RecipientRefusal>()
+  if (!leads.length) return verdicts
+
+  const keys = (values: Iterable<string>) => JSON.stringify(Object.fromEntries(Array.from(values, value => [value, true])))
+  try {
+    const evidence = db.prepare(`SELECT lead_id, kind, connector, value, label, source_url
+      FROM lead_enrichments
+      WHERE tenant_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin')
+        AND lead_id IN (SELECT l.id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
+          WHERE j.user_id = ? AND j.id = ? AND l.id IN (SELECT key FROM json_each(?)))
+      ORDER BY retrieved_at, id`).all(tenantId, tenantId, jobId, keys(leads.map(lead => lead.id))) as (DiscoveryContactEvidence & { lead_id: string })[]
+    const byLead = new Map<string, DiscoveryContactEvidence[]>()
+    for (const row of evidence) {
+      const existing = byLead.get(row.lead_id)
+      if (existing) existing.push(row)
+      else byLead.set(row.lead_id, [row])
+    }
+
+    const allowedAddresses = new Map<string, string>()
+    let testApproved: boolean | undefined
+    const approvedTestRecipient = () => testApproved ??= testRecipientApproved(db, tenantId, TEST_INBOX)
+    for (const lead of leads) {
+      const email = norm(discoveryEmailFromEvidence(lead, byLead.get(lead.id) ?? [])?.address ?? '')
+      if (!EMAIL_RE.test(email)) verdicts.set(lead.id, null)
+      else if (!recipientAllowedWith(tenantId, email, approvedTestRecipient)) verdicts.set(lead.id, 'personal_email')
+      else allowedAddresses.set(lead.id, email)
+    }
+    if (allowedAddresses.size) {
+      const rows = db.prepare(`SELECT email FROM suppressions
+        WHERE ${OPTED_OUT_SCOPE} AND email IN (SELECT key FROM json_each(?))`)
+        .all(tenantId, keys(allowedAddresses.values())) as { email: string }[]
+      const suppressed = new Set(rows.map(row => row.email))
+      for (const [id, email] of allowedAddresses) verdicts.set(id, suppressed.has(email) ? 'suppressed' : null)
+    }
+  } catch (e) {
+    captureError(e, { source: 'route', where: '/api/leads', tenantId })
+    for (const lead of leads) if (!verdicts.has(lead.id)) verdicts.set(lead.id, 'unreadable')
+  }
+  return verdicts
+}
+
+function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null }, leadId: string, likely = false) {
   if (requiredGateHeld(db, tenantId, leadId)) throw new OutreachError('sales_hiring_check_failed')
   const state = db.prepare('SELECT review_reason, company_domain FROM leads WHERE id = ?').get(leadId) as { review_reason: string | null; company_domain: string | null } | undefined
   if (state?.review_reason || evidenceStateOf(lead) === 'unverified') throw new OutreachError('lead_not_verified')
+  // Ready needs a date (#2198): the same date rule the card reads, said as the timing hold it is.
   if (currentnessHeld(db, tenantId, leadId)) throw new OutreachError('lead_currentness_unconfirmed')
+  // The rest of the card's proof rule (4fb339bc: a fit grade and a specific reason), read here too so draftable agrees with Ready.
+  if (discoverProofHold({ ...lead, review_reason: state?.review_reason })) throw new OutreachError('lead_not_verified')
   if (lead.fit === 0 && lead.intent === null) throw new OutreachError('lead_ungraded')
   // #1250: a shared inbox (info@, sales@, reception@ ...) is not a contact and is never drafted to; the first address that is not one is used
   // and the address must be the named person's own, as the card decides it (lib/discover/card.ts discoverContact): one rule, read here too
-  const mine = discoverOwnEmail(db, tenantId, leadId, lead.name)
-  const row = mine ? { value: mine.address, source_url: mine.source } : undefined
+  const mine = discoverOwnEmail(db, tenantId, leadId, lead.name, state?.company_domain ?? null)
+  let row = mine ? { value: mine.address, source_url: mine.source } : undefined
+  // Asked for by a person, and only when no verified address exists: the lead's likely email, by the card's own rule (a named
+  // person, the company's own domain, the person's name in the address, never a shared inbox). Every recipient check below still applies.
+  if (!row && likely) {
+    const enrichments = db.prepare("SELECT kind, connector, value, label, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin', 'likely_email') ORDER BY retrieved_at, id").all(tenantId, leadId) as DiscoveryContactEvidence[]
+    const guess = discoverLikelyEmail({ name: lead.name, company_domain: state?.company_domain ?? null, source_kind: 'discover', enrichments } as never)
+    const from = guess ? enrichments.find(e => e.kind === 'likely_email' && norm(e.value ?? '') === norm(guess.address)) : undefined
+    if (guess && from?.source_url) row = { value: guess.address, source_url: from.source_url }
+  }
   // a press, support or privacy inbox keeps its own refusal, as before
   if (!mine && (db.prepare("SELECT value FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind = 'email'").all(tenantId, leadId) as { value: string }[]).some(r => classifyPurpose(norm(r.value)).purpose === 'non-sales')) throw new OutreachError('not_sales_contact')
   const to = norm(row?.value ?? '')
@@ -365,17 +545,17 @@ function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead
   return { lead, to, addressUrl: row!.source_url, test }
 }
 
-function draftChecks(db: Database.Database, tenantId: string, leadId: string, manual = false) {
+function draftChecks(db: Database.Database, tenantId: string, leadId: string, manual = false, likely = false) {
   const lead = db.prepare(
-    `SELECT l.id, l.company, l.name, l.contact, l.signal, l.source_url, l.evidence_excerpt, l.confidence, l.fit, l.intent, l.human_confirmed_at, l.review_reason, l.event_date, l.event_date_proof, l.signal_kind
+    `SELECT l.id, l.company, l.name, l.contact, l.signal, l.source_url, l.evidence_excerpt, l.confidence, l.fit, l.intent, l.human_confirmed_at, l.review_reason, l.event_date, l.event_date_proof, l.signal_kind, l.company_domain
      FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?`,
-  ).get(leadId, tenantId) as Lead | undefined
+  ).get(leadId, tenantId) as (Lead & { company_domain: string | null }) | undefined
   if (!lead) throw new OutreachError('not_found')
   // A test-only inbox fixture contact (#369) is never drafted to, whatever else holds the lead.
   if (isInboxFixtureAddress(lead.contact ?? '')) throw new OutreachError('fixture_recipient')
   if (leadCarryExcluded(db, tenantId, leadId)) throw new OutreachError('lead_excluded')
   if (isQuarantined(db, leadId)) throw new OutreachError('lead_quarantined')
-  if (manual && (db.prepare('SELECT source_kind FROM leads WHERE id = ?').get(leadId) as { source_kind: string | null } | undefined)?.source_kind === 'discover') return discoverDraftChecks(db, tenantId, lead, leadId)
+  if (manual && (db.prepare('SELECT source_kind FROM leads WHERE id = ?').get(leadId) as { source_kind: string | null } | undefined)?.source_kind === 'discover') return discoverDraftChecks(db, tenantId, lead, leadId, likely)
   if (requiredGateHeld(db,tenantId,leadId)) throw new OutreachError('sales_hiring_check_failed')   // confirming the lead or its domain never clears a failed required check
   if (currentnessHeld(db,tenantId,leadId)) throw new OutreachError('lead_currentness_unconfirmed')
   // Verified by dazl (quote confirmed on the cited page) OR confirmed by the user
@@ -449,8 +629,8 @@ export function playOfferRow(db: Database.Database, tenantId: string, leadId: st
   } catch (e) { if (isMissingSchema(e)) return null; throw e }
 }
 
-function createDraftInner(db: Database.Database, tenantId: string, leadId: string, businessName: string, manual = false): string {
-  const { lead, to, test } = draftChecks(db, tenantId, leadId, manual)
+function createDraftInner(db: Database.Database, tenantId: string, leadId: string, businessName: string, manual = false, likely = false): string {
+  const { lead, to, test } = draftChecks(db, tenantId, leadId, manual, likely)
   // What this lead's play sells (lib/scan/play-offer-text.ts draftOffer): the offer reviewed for the play, else the one
   // it was created with, else the tenant's own context: the Memory positioning or, after onboarding only, the profile
   // offer (users.sells), so nobody needs a second hidden form to explain their offer. No default offer is fabricated,
@@ -461,6 +641,9 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
   const r = draftOffer(play, tenant)
   if (r.refuse) throw new OutreachError(r.refuse)
   const positioning = r.offer ?? ''
+  if (isPublicSectorBody({ company: lead.company, domain: lead.company_domain, offer: positioning }).nonBuyer) {
+    throw new OutreachError('public_sector_non_buyer')
+  }
   let t: ReturnType<typeof composeDraftCopy>
   try {
     t = composeDraftCopy(lead, businessName, positioning)
@@ -481,7 +664,7 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
   return id
 }
 
-interface Msg { id: string; tenant_id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; approved_hash: string | null; attempts: number; claimed_at: number | null; sent_at: number | null; error: string | null; created_at: number; test: number }
+interface Msg { id: string; tenant_id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; approved_hash: string | null; attempts: number; claimed_at: number | null; sent_at: number | null; error: string | null; created_at: number; test: number; words_rev: number; sent_manually_at: number | null }
 const getMsg = (db: Database.Database, tenantId: string, id: string) =>
   db.prepare('SELECT * FROM outreach_messages WHERE id = ? AND tenant_id = ?').get(id, tenantId) as Msg | undefined
 
@@ -521,15 +704,22 @@ export function skip(db: Database.Database, tenantId: string, id: string): void 
   if (r.changes !== 1) throw new OutreachError(getMsg(db, tenantId, id) ? 'not_skippable' : 'not_found')
 }
 
+// A mailbox an approved email can go out from now: an active Gmail connection, or the tenant's own SMTP mailbox. The error
+// code keeps its name (gmail_not_connected) for every caller and page that already reads it; it means no mailbox.
+const mailboxReady = (m: SendingMailbox | null): boolean => m?.kind === 'smtp' || m?.status === 'active'
+
 // Every check approve makes before its write transaction, in the same order. Throws OutreachError on the first refusal.
-function approveChecks(db: Database.Database, tenantId: string, id: string, sequenceSet: boolean, skipAccount = false) {
+// copyOut (Refs #2198): the person will send this email themselves from their own email app, so approval does not need a
+// connected mailbox. Every other check, the sender details included (the footer and unsubscribe line go into the copied
+// email), still runs.
+function approveChecks(db: Database.Database, tenantId: string, id: string, sequenceSet: boolean, skipAccount = false, copyOut = false) {
   if (!sequenceSet && tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status NOT IN ('stopped','done')").get(tenantId, id)) throw new OutreachError('approve_sequence_set')
   const m = getMsg(db, tenantId, id)
   if (!m) throw new OutreachError('not_found')
   if (m.status !== 'draft') throw new OutreachError('not_a_draft')
   if (leadCarryExcluded(db, tenantId, m.lead_id)) throw new OutreachError('lead_excluded')
   if (!skipAccount && !getSettings(db, tenantId)) throw new OutreachError('sender_identity_missing')
-  if (!skipAccount && gmailStatus(db, tenantId)?.status !== 'active') throw new OutreachError('gmail_not_connected')
+  if (!skipAccount && !copyOut && !mailboxReady(sendingMailbox(db, tenantId))) throw new OutreachError('gmail_not_connected')
   if (isSuppressed(db, tenantId, m.to_email)) throw new OutreachError('suppressed')
   if (contactPurposeRestricted(db,tenantId,m.lead_id,m.to_email)) throw new OutreachError('not_sales_contact')
   if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
@@ -540,16 +730,16 @@ function approveChecks(db: Database.Database, tenantId: string, id: string, sequ
 // Read-only: why approve would refuse this message right now (its error code), or null. The same approveChecks plus the
 // identity hold approve re-reads under its write lock. skipAccount leaves out only the account-wide checks (sender details,
 // Gmail) so a view can tell "fix your setup" apart from a hold on the lead itself; approve never skips them.
-export function approveBlockReason(db: Database.Database, tenantId: string, id: string, o: { skipAccount?: boolean } = {}): string | null {
+export function approveBlockReason(db: Database.Database, tenantId: string, id: string, o: { skipAccount?: boolean; copyOut?: boolean } = {}): string | null {
   try {
-    const m = approveChecks(db, tenantId, id, false, !!o.skipAccount)
+    const m = approveChecks(db, tenantId, id, false, !!o.skipAccount, !!o.copyOut)
     if (!testFixtureSend(db, tenantId, m) && domainReviewHeld(db, tenantId, m.lead_id, m.to_email)) return domainHoldCode(db, tenantId, m.lead_id, m.to_email)
     return null
   } catch (e) { if (e instanceof OutreachError) return e.code; throw e }
 }
 
-export function approve(db: Database.Database, tenantId: string, id: string, sequenceSet = false): void {
-  const m = approveChecks(db, tenantId, id, sequenceSet)
+export function approve(db: Database.Database, tenantId: string, id: string, sequenceSet = false, o: { copyOut?: boolean } = {}): void {
+  const m = approveChecks(db, tenantId, id, sequenceSet, false, !!o.copyOut)
   db.transaction(() => {
     if (leadCarryExcluded(db, tenantId, m.lead_id)) throw new OutreachError('lead_excluded')
     if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
@@ -575,7 +765,10 @@ export function resolveUncertain(db: Database.Database, tenantId: string, id: st
 }
 
 export function composeBody(body: string, s: Settings, unsubUrl: string): string {
-  return `${body.trim()}\n\n--\n${s.sender_name}\n${s.postal_address}\n\nIf you would rather not get emails like this, unsubscribe here: ${unsubUrl}\n`
+  // The name once (a draft that already signs with it is not signed twice), and the postal address only when one is saved.
+  const text = body.trim(), name = s.sender_name.trim(), address = (s.postal_address ?? '').trim()
+  const lines = [...(name && text.split('\n').pop()?.trim() !== name ? [name] : []), ...(address ? [address] : [])]
+  return `${text}\n\n${lines.length ? `--\n${lines.join('\n')}\n\n` : ''}If you would rather not get emails like this, unsubscribe here: ${unsubUrl}\n`
 }
 
 // What the send path appends after the saved words (same composeBody): name, mailing address, unsubscribe line.
@@ -585,9 +778,12 @@ export function sendFooter(body: string, s: Settings | undefined): string | null
   return composeBody(body, s, '[your unsubscribe link, added when sent]').slice(body.trim().length).trim()
 }
 
-// #1618: every send and in-flight claim of the account since midnight in Toronto, and the cap a person's own sends are held to.
-export const sentToday = (db: Database.Database, tenantId: string, now: number): number => accountSendCount(db, tenantId, now, sendDayStart(now))
-export const sendCapToday = (db: Database.Database, tenantId: string, now = Math.floor(Date.now() / 1000)) => ({ cap: manualSendCap(db, tenantId, now), sent_today: sentToday(db, tenantId, now) })
+// #1618: every send and in-flight claim of the account since midnight in the account's own zone (#2054), and the
+// cap a person's own sends are held to. These read the raw store synchronously, so the zone is an argument: an
+// async caller resolves it with readAccountZone (lib/account-zone.ts) and passes it in; without one the count
+// runs on the UTC day.
+export const sentToday = (db: Database.Database, tenantId: string, now: number, zone?: string | null): number => accountSendCount(db, tenantId, now, sendDayStart(now, zone))
+export const sendCapToday = (db: Database.Database, tenantId: string, now = Math.floor(Date.now() / 1000), zone?: string | null) => ({ cap: manualSendCap(db, tenantId, now), sent_today: sentToday(db, tenantId, now, zone) })
 
 export function sentLast24h(db: Database.Database, tenantId: string, d: Deps = {}): number {
   return (db.prepare("SELECT count(*) AS n FROM outreach_messages WHERE tenant_id = ? AND status IN ('sent','sending','uncertain') AND claimed_at >= ?").get(tenantId, nowS(d) - 86400) as { n: number }).n
@@ -601,6 +797,8 @@ export async function sendMessage(db: Database.Database, tenantId: string, id: s
   const pre = getMsg(db, tenantId, id)
   if (!pre) throw new OutreachError('not_found')
   if (pre.status === 'sent') return 'sent' // idempotent retry
+  // An automatic sender (autopilot, its drain: the only callers that pass an authority) never sends to a likely email.
+  if (d.authorize && likelyRecipient(db, tenantId, pre.lead_id, pre.to_email)) throw new OutreachError(LIKELY_NEEDS_CLICK)
   sendPreChecks(db, tenantId, pre)
   return sendClaimed(db, tenantId, id, pre, d)
 }
@@ -625,7 +823,7 @@ function sendPreChecks(db: Database.Database, tenantId: string, pre: StoredMsg):
 // Read-only: why sendMessage would refuse this approved message right now (its error code), or null. The pre-claim checks
 // above plus the account checks it makes after claiming (exact words still approved, sender identity, Gmail connected,
 // the shared daily cap). Gmail itself can still fail at send time; this never claims or sends.
-export function sendBlockReason(db: Database.Database, tenantId: string, id: string, o: { skipAccount?: boolean; now?: number } = {}): string | null {
+export function sendBlockReason(db: Database.Database, tenantId: string, id: string, o: { skipAccount?: boolean; now?: number; zone?: string | null } = {}): string | null {
   const now = o.now ?? Math.floor(Date.now() / 1000)
   const m = getMsg(db, tenantId, id)
   if (!m) return 'not_found'
@@ -634,9 +832,93 @@ export function sendBlockReason(db: Database.Database, tenantId: string, id: str
   if (m.approved_hash !== hash(m.to_email, m.subject, m.body)) return 'changed_since_approval'
   // skipAccount skips only the sender and Gmail checks; the shared daily cap is never skipped.
   if (!o.skipAccount && !getSettings(db, tenantId)) return 'sender_identity_missing'
-  if (!o.skipAccount && !db.prepare('SELECT 1 FROM gmail_accounts WHERE tenant_id = ?').get(tenantId)) return 'gmail_not_connected'
-  if (sentToday(db, tenantId, now) + 1 > manualSendCap(db, tenantId, now)) return 'daily_cap'
+  if (!o.skipAccount && !sendingMailbox(db, tenantId)) return 'gmail_not_connected'
+  if (sentToday(db, tenantId, now, o.zone) + 1 > manualSendCap(db, tenantId, now)) return 'daily_cap'
   return null
+}
+
+// ---------- copy-out: the person sends an approved email themselves (Refs #2198) ----------
+// With no mailbox connected dazl cannot send, so an approved email can be copied out (or opened in the person's own email
+// app), sent by them, and then recorded with "I sent it". dazl sends nothing on this path. Every guard a Send runs before
+// it would hand the email over still decides whether the email may be copied out and whether it may be recorded: approval
+// and the exact approved words, suppression, contact purpose, the lead holds (grading, exclusions, the ready-needs-a-dated-
+// reason rule, evidence, website review), an unresolved send, pause, reply freshness for an address emailed before, a
+// conversion, the sender details (the footer goes into the copied email) and the day's limit. A message that starts a
+// sequence is not copied out: its later steps send from a mailbox on a timer.
+function copyOutChecks(db: Database.Database, tenantId: string, m: StoredMsg, now: number, zone?: string | null): string | null {
+  try { sendPreChecks(db, tenantId, m) } catch (e) { if (e instanceof OutreachError) return e.code; throw e }
+  if (isSuppressed(db, tenantId, m.to_email)) return 'suppressed'
+  if (m.approved_hash !== hash(m.to_email, m.subject, m.body)) return 'changed_since_approval'
+  if (tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status NOT IN ('stopped','done')").get(tenantId, m.id)) return 'copy_out_sequence'
+  if (!getSettings(db, tenantId)) return 'sender_identity_missing'
+  if (!testFixtureSend(db, tenantId, m) && conversionBlockedNow(db, tenantId, m.to_email)) return 'converted'
+  if (sentToday(db, tenantId, now, zone) + 1 > manualSendCap(db, tenantId, now)) return 'daily_cap'
+  return null
+}
+
+// Read-only: why this message may not be copied out and recorded as sent by the person right now (its code), or null.
+export function copyOutBlockReason(db: Database.Database, tenantId: string, id: string, o: { now?: number; zone?: string | null } = {}): string | null {
+  const m = getMsg(db, tenantId, id)
+  if (!m) return 'not_found'
+  return copyOutChecks(db, tenantId, m, o.now ?? Math.floor(Date.now() / 1000), o.zone)
+}
+
+// The email exactly as a Send would put it in the body: the approved words, then the sender's name, mailing address and the
+// message's own unsubscribe link (the same link a Send adds, so an unsubscribe from it is honoured). words_rev names the
+// words copied, so "I sent it" records those words and no later edit. null when there is nothing to copy.
+export function copyOutEmail(db: Database.Database, tenantId: string, id: string, d: Deps = {}): { to: string; subject: string; body: string; words_rev: number } | null {
+  const m = getMsg(db, tenantId, id)
+  const s = getSettings(db, tenantId)
+  if (!m || !s) return null
+  const unsubUrl = `${baseUrl(d)}/api/unsubscribe?t=${unsubToken(m.id, d.master ?? getMasterKey())}`
+  return { to: m.to_email, subject: m.subject, body: composeBody(m.body, s, unsubUrl), words_rev: Number(m.words_rev) }
+}
+
+// Why this approved email may not go to this number on WhatsApp (a code), or null (contact depth). The copy-out checks run
+// first, on the email itself: an address that opted out covers the person's phone too. Then the number: one the company
+// publishes on its own website (lead-phones.ts), not opted out, and not a test message.
+export function whatsappBlockReason(db: Database.Database, tenantId: string, m: { lead_id: string; to_email: string; test?: number | null }, e164: string, accountCountry: string | null): string | null {
+  if (Number(m.test ?? 0) === 1) return 'fixture_recipient'
+  if (isSuppressed(db, tenantId, m.to_email)) return 'suppressed'
+  if (!leadPhones(db, tenantId, m.lead_id, accountCountry).some(p => p.e164 === e164)) return 'phone_not_published'
+  if (phoneOptedOut(db, tenantId, e164)) return 'phone_opted_out'
+  return null
+}
+
+// "I sent it": records an approved email the person sent from their own email app. The message becomes 'sent' (so the
+// lead's state, the counts and the day's limit see the contact) with sent_manually_at set; gmail_id and smtp_message_id
+// stay empty, so reply sync never reads it and no automatic follow-up is built on it. Idempotent: a repeat, or a message
+// already sent, records nothing and answers already_sent. wordsRev must name the words that were copied: an edit since
+// (which also drops the approval) refuses with changed_since_approval. A draft that was never approved is refused
+// (not_approved). The checks and the write are one write transaction, so a withdrawal or an edit cannot land between them.
+export async function markSentManually(db: Database.Database, tenantId: string, id: string, o: { wordsRev: number; now?: number; whatsapp?: string }): Promise<'recorded' | 'already_sent'> {
+  const pre = getMsg(db, tenantId, id)
+  if (!pre) throw new OutreachError('not_found')
+  if (pre.status === 'sent') return 'already_sent'
+  const now = o.now ?? Math.floor(Date.now() / 1000)
+  // #2054: the day's limit is counted in the account's own zone, read on the Db layer before the synchronous transaction
+  const zone = await readAccountZone(asDb(db), tenantId)
+  const country = o.whatsapp === undefined ? null : (await readAccountMarket(asDb(db), tenantId))?.country ?? null
+  return db.transaction((): 'recorded' | 'already_sent' => {
+    const m = getMsg(db, tenantId, id)
+    if (!m) throw new OutreachError('not_found')
+    if (m.status === 'sent') return 'already_sent'
+    const why = copyOutChecks(db, tenantId, m, now, zone)
+    if (why) throw new OutreachError(why)
+    if (Number(m.words_rev) !== o.wordsRev) throw new OutreachError('changed_since_approval')
+    // Sent on WhatsApp instead (contact depth): only to a number the company publishes on its own website, never to one
+    // that opted out, and never for a test message.
+    let whatsappTo: string | null = null
+    if (o.whatsapp !== undefined) {
+      const why2 = whatsappBlockReason(db, tenantId, m, o.whatsapp, country)
+      if (why2) throw new OutreachError(why2)
+      whatsappTo = o.whatsapp
+    }
+    const r = db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, claimed_at = ?, sent_manually_at = ?, whatsapp_to = ?, error = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved' AND approved_hash = ? AND words_rev = ?")
+      .run(now, now, now, whatsappTo, id, tenantId, m.approved_hash, o.wordsRev)
+    if (r.changes !== 1) throw new OutreachError('not_approved')
+    return 'recorded'
+  }).immediate()
 }
 
 async function sendClaimed(db: Database.Database, tenantId: string, id: string, pre: StoredMsg, d: Deps): Promise<'sent' | 'uncertain'> {
@@ -645,7 +927,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
     if (!testFixtureSend(db, tenantId, pre) && domainReviewHeld(db, tenantId, pre.lead_id, pre.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, pre.lead_id, pre.to_email))
     // #417: a converted recipient fails closed AT THE CLAIM, atomically with it: an activated conversion, or a
     // pending one whose address is already verified (a lost activation drain must never allow a send).
-    if (!testFixtureSend(db, tenantId, pre) && conversionBlockedNow(db, pre.to_email)) throw new OutreachError('converted')
+    if (!testFixtureSend(db, tenantId, pre) && conversionBlockedNow(db, tenantId, pre.to_email)) throw new OutreachError('converted')
     return db.prepare("UPDATE outreach_messages SET status = 'sending', attempts = attempts + 1, claimed_at = ?, error = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved'").run(nowS(d), id, tenantId)
   }).immediate()
   if (claim.changes !== 1) throw new OutreachError('already_sending')
@@ -677,12 +959,113 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   }
   const settings = getSettings(db, tenantId)
   if (!settings) release('sender_identity_missing')
-  const acct = db.prepare('SELECT email FROM gmail_accounts WHERE tenant_id = ?').get(tenantId) as { email: string } | undefined
-  if (!acct) release('gmail_not_connected')
-  // This claim counts itself. #1618: a person's own send is held to the cap for the account's age, counted per Toronto day.
+  // #2122: the mailbox this message goes out from, chosen once here (lib/outreach/mailbox.ts): an active Gmail connection,
+  // else the tenant's own SMTP mailbox, else a Gmail connection that needs reconnecting. The handoff re-proves it is still
+  // that mailbox after every await.
+  const via = sendingMailbox(db, tenantId)
+  if (!via) release('gmail_not_connected')
+  // This claim counts itself. #1618: a person's own send is held to the cap for the account's age, counted per
+  // account day. #2054: the account's zone is resolved here, on the Db layer - this function is async, so the
+  // synchronous count below takes it as an argument (an authorized send never reads it: it keeps the fixed
+  // rolling-24h cap).
   // A send an automated caller authorizes (d.authorize: autopilot, the first-touch drain) keeps the fixed rolling-24h cap.
-  if (d.authorize ? accountSendCount(db, tenantId, nowS(d)) > DAILY_CAP : sentToday(db, tenantId, nowS(d)) > manualSendCap(db, tenantId, nowS(d))) release('daily_cap')
+  const zone = d.authorize ? null : await readAccountZone(asDb(db), tenantId)
+  if (d.authorize ? accountSendCount(db, tenantId, nowS(d)) > DAILY_CAP : sentToday(db, tenantId, nowS(d), zone) > manualSendCap(db, tenantId, nowS(d))) release('daily_cap')
 
+  // The last checks before the message is handed over, run synchronously after every await of the path (the token refresh
+  // for Gmail; the relay's DNS lookup for SMTP). A recheck that cannot run (a read fails) is a refusal, not an unknown
+  // outcome: nothing has left yet, the message goes back to approved with that reason and the caller decides (fail closed).
+  // senderCheck re-proves the sending identity for the transport in use; authority adds that transport's connection
+  // generation to the shared recheck (send-authority.ts).
+  const handoffRecheck = (senderCheck: () => void, authority: { sender: string; expectRefreshCt?: string; smtpConnectionId?: string }): void => {
+    try {
+      senderCheck()
+      // #413: safety ingest can also fall behind during the await - release and hold, never send.
+      if (!testFixtureSend(db, tenantId, m) && replySafetyStale(db, tenantId, m.to_email, nowS(d), m.id)) release('reply_sync_stale')
+      // #417: a conversion proven during the refresh stops the send terminally - never released back to approved,
+      // where it could linger past an activation that skips only draft/approved rows.
+      if (!testFixtureSend(db,tenantId,m) && conversionBlockedNow(db, tenantId, m.to_email)) {
+        db.prepare("UPDATE outreach_messages SET status = 'skipped', error = 'converted', claimed_at = NULL WHERE id = ? AND status = 'sending'").run(id)
+        throw new OutreachError('converted')
+      }
+      if (contactPurposeRestricted(db,tenantId,m.lead_id,m.to_email)) release('not_sales_contact')
+      if (!recipientAllowed(db,tenantId,m.to_email)) release('personal_email')
+      if (leadHeld(db,tenantId,m.lead_id)) release(leadHoldCode(db,tenantId,m.lead_id))
+      if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) release('lead_currentness_unconfirmed')
+      if (!testFixtureSend(db,tenantId,m) && !leadEvidenceEligible(db,tenantId,m.lead_id)) release('lead_evidence_withdrawn')
+      if (!testFixtureSend(db,tenantId,m) && domainReviewHeld(db,tenantId,m.lead_id,m.to_email)) release(domainHoldCode(db,tenantId,m.lead_id,m.to_email))
+      if (isSuppressed(db,tenantId,m.to_email)) release('suppressed')
+      { const why = recheckSendAuthority(db, tenantId, { to: m.to_email, now: nowS(d), ...authority }); if (why) release(why) } // the shared recheck (send-authority.ts); the first-touch set above stays
+      const final = getMsg(db,tenantId,id)!
+      if (final.approved_hash !== hash(final.to_email,final.subject,final.body) || final.body !== m.body || final.subject !== m.subject || final.to_email !== m.to_email) release('changed_since_approval')
+      if (tableExists(db,'sequences')) {
+        const set = db.prepare('SELECT status FROM sequences WHERE tenant_id = ? AND message_id = ?').get(tenantId,id) as {status:string} | undefined
+        if (set && set.status !== 'approved') release('approve_sequence_set')
+      }
+      if (hadSettings && !tableExists(db,'autopilot_settings')) release('stop_check_unavailable')
+      if (tableExists(db,'autopilot_settings') && (db.prepare('SELECT paused FROM autopilot_settings WHERE tenant_id = ?').get(tenantId) as {paused:number}|undefined)?.paused) release('paused')
+      if (d.authorize) {
+        // The caller's own final check is separate from the service's reads above: when it cannot answer the refusal
+        // keeps the service's name for an unreadable caller authority.
+        let why: string | null
+        try { why = d.authorize() } catch (e) { captureError(e, { source: 'worker', where: 'outreach:send:recheck', tenantId }); release('authority_unreadable') }
+        if (why!) release(why!)
+      }
+    } catch (e) {
+      if (e instanceof OutreachError) throw e
+      captureError(e, { source: 'worker', where: 'outreach:send:recheck', tenantId })
+      release(hadLaunch ? 'stop_check_unavailable' : 'authority_unreadable')
+    }
+  }
+  // The message may have gone out (a network error, a timeout, a 5xx, a dropped relay connection). Never retried blindly:
+  // the person decides (resolveUncertain), and autopilot pauses.
+  const uncertain = (): 'uncertain' => {
+    db.prepare("UPDATE outreach_messages SET status = 'uncertain', error = 'send_outcome_unknown' WHERE id = ? AND status = 'sending'").run(id)
+    if (tableExists(db,'autopilot_settings')) db.prepare("UPDATE autopilot_settings SET paused = 1, pause_reason = 'uncertain_send' WHERE tenant_id = ?").run(tenantId)
+    return 'uncertain'
+  }
+  const unsubscribeUrl = (master: Buffer) => `${baseUrl(d)}/api/unsubscribe?t=${unsubToken(id, master)}`
+
+  if (via!.kind === 'smtp') {
+    // #2122: the tenant's own mailbox over SMTP (app password). From and the envelope sender are that mailbox's address;
+    // the Message-ID is dazl's own, recorded on the row so a later message can thread under it (In-Reply-To, References).
+    const smtp = via!
+    const senderCheck = () => {
+      const why = smtpSenderStillCurrent(db, tenantId, smtp)
+      if (why) release(why)
+      if (d.expectSender !== undefined && d.expectSender.toLowerCase() !== smtp.email.toLowerCase()) release('sender_changed')
+    }
+    const master = d.master ?? getMasterKey()
+    const unsubUrl = unsubscribeUrl(master)
+    let creds: ReturnType<typeof smtpCredentials>
+    try { creds = smtpCredentials(db, tenantId, smtp.connectionId, master) } catch (e) {
+      captureError(e, { source: 'worker', where: 'outreach:send:smtp_credentials', tenantId })
+      return release('smtp_unavailable')
+    }
+    if (!creds) return release('connection_replaced')
+    const messageId = `dazl.${id}@${smtp.email.split('@')[1]}`
+    const raw = Buffer.from(buildMime({
+      fromName: settings!.sender_name, fromEmail: smtp.email, to: m.to_email, subject: m.subject,
+      body: composeBody(m.body, settings!, unsubUrl), messageId, unsubscribeUrl: unsubUrl, date: new Date(nowS(d) * 1000),
+    }), 'utf8')
+    try {
+      await sendSmtpMessage(creds, { envelope: { from: smtp.email, to: m.to_email }, raw }, {
+        ...d.smtp,
+        assertAuthorized: () => handoffRecheck(senderCheck, { sender: smtp.email, smtpConnectionId: smtp.connectionId }),
+      })
+    } catch (e) {
+      if (e instanceof OutreachError) throw e // a refusal at the handoff: already released (or stopped), nothing left
+      if (e instanceof SmtpDeliveryError && e.outcome === 'sign_in') return release('smtp_sign_in_failed')
+      if (e instanceof SmtpDeliveryError && e.outcome === 'not_sent') return release('smtp_rejected')
+      if (e instanceof SmtpDeliveryError && e.outcome === 'unreachable') return release('smtp_unavailable')
+      return uncertain()
+    }
+    if (m.test) console.log('outreach TEST MODE send', id, m.to_email)
+    db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, smtp_message_id = ?, error = NULL WHERE id = ? AND status = 'sending'").run(nowS(d), messageId, id)
+    return 'sent'
+  }
+
+  const acct = { email: via!.email }
   let token: string
   let tokenGen: string
   try {
@@ -693,54 +1076,16 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
 
   // Token refresh is asynchronous. Recheck authorization and suppression after it,
   // immediately before handing the immutable MIME bytes to Gmail.
-  // A recheck that cannot run (a read fails) is a refusal, not an unknown outcome: nothing has left yet, the message goes
-  // back to approved with that reason and the caller decides (fail closed).
-  try {
   // The sending identity first: the account may have been disconnected or reconnected to another address meanwhile. The
   // message goes out only from the address read before the refresh (and, when given, the one the caller authorized).
-  const sender = db.prepare('SELECT email FROM gmail_accounts WHERE tenant_id = ?').get(tenantId) as { email: string } | undefined
-  if (!sender || sender.email.toLowerCase() !== acct!.email.toLowerCase() || (d.expectSender !== undefined && d.expectSender.toLowerCase() !== sender.email.toLowerCase())) release('sender_changed')
-  // #413: safety ingest can also fall behind during the await - release and hold, never send.
-  if (!testFixtureSend(db, tenantId, m) && replySafetyStale(db, tenantId, m.to_email, nowS(d), m.id)) release('reply_sync_stale')
-  // #417: a conversion proven during the refresh stops the send terminally - never released back to approved,
-  // where it could linger past an activation that skips only draft/approved rows.
-  if (!testFixtureSend(db,tenantId,m) && conversionBlockedNow(db, m.to_email)) {
-    db.prepare("UPDATE outreach_messages SET status = 'skipped', error = 'converted', claimed_at = NULL WHERE id = ? AND status = 'sending'").run(id)
-    throw new OutreachError('converted')
-  }
-  if (contactPurposeRestricted(db,tenantId,m.lead_id,m.to_email)) release('not_sales_contact')
-  if (!recipientAllowed(db,tenantId,m.to_email)) release('personal_email')
-  if (leadHeld(db,tenantId,m.lead_id)) release(leadHoldCode(db,tenantId,m.lead_id))
-  if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) release('lead_currentness_unconfirmed')
-  if (!testFixtureSend(db,tenantId,m) && !leadEvidenceEligible(db,tenantId,m.lead_id)) release('lead_evidence_withdrawn')
-  if (!testFixtureSend(db,tenantId,m) && domainReviewHeld(db,tenantId,m.lead_id,m.to_email)) release(domainHoldCode(db,tenantId,m.lead_id,m.to_email))
-  if (isSuppressed(db,tenantId,m.to_email)) release('suppressed')
-  { const why = recheckSendAuthority(db, tenantId, { to: m.to_email, sender: acct!.email, now: nowS(d), expectRefreshCt: tokenGen }); if (why) release(why) } // the shared recheck (send-authority.ts); the first-touch set above stays
-  const final = getMsg(db,tenantId,id)!
-  if (final.approved_hash !== hash(final.to_email,final.subject,final.body) || final.body !== m.body || final.subject !== m.subject || final.to_email !== m.to_email) release('changed_since_approval')
-  if (tableExists(db,'sequences')) {
-    const set = db.prepare('SELECT status FROM sequences WHERE tenant_id = ? AND message_id = ?').get(tenantId,id) as {status:string} | undefined
-    if (set && set.status !== 'approved') release('approve_sequence_set')
-  }
-  if (hadSettings && !tableExists(db,'autopilot_settings')) release('stop_check_unavailable')
-  if (tableExists(db,'autopilot_settings') && (db.prepare('SELECT paused FROM autopilot_settings WHERE tenant_id = ?').get(tenantId) as {paused:number}|undefined)?.paused) release('paused')
-  if (d.authorize) {
-    // The caller's own final check is separate from the service's reads above: when it cannot answer the refusal
-    // keeps the service's name for an unreadable caller authority.
-    let why: string | null
-    try { why = d.authorize() } catch (e) { captureError(e, { source: 'worker', where: 'outreach:send:recheck', tenantId }); release('authority_unreadable') }
-    if (why!) release(why!)
-  }
-  } catch (e) {
-    if (e instanceof OutreachError) throw e
-    captureError(e, { source: 'worker', where: 'outreach:send:recheck', tenantId })
-    release(hadLaunch ? 'stop_check_unavailable' : 'authority_unreadable')
-  }
-  const master = d.master ?? getMasterKey()
-  const unsubUrl = `${baseUrl(d)}/api/unsubscribe?t=${unsubToken(id, master)}`
+  handoffRecheck(() => {
+    const sender = db.prepare('SELECT email FROM gmail_accounts WHERE tenant_id = ?').get(tenantId) as { email: string } | undefined
+    if (!sender || sender.email.toLowerCase() !== acct.email.toLowerCase() || (d.expectSender !== undefined && d.expectSender.toLowerCase() !== sender.email.toLowerCase())) release('sender_changed')
+  }, { sender: acct.email, expectRefreshCt: tokenGen })
+  const unsubUrl = unsubscribeUrl(d.master ?? getMasterKey())
   const raw = toBase64Url(buildMime({
-    fromName: settings!.sender_name, fromEmail: acct!.email, to: m.to_email, subject: m.subject,
-    body: composeBody(m.body, settings!, unsubUrl), messageId: `dazl.${id}@${acct!.email.split('@')[1]}`, unsubscribeUrl: unsubUrl, date: new Date(nowS(d) * 1000),
+    fromName: settings!.sender_name, fromEmail: acct.email, to: m.to_email, subject: m.subject,
+    body: composeBody(m.body, settings!, unsubUrl), messageId: `dazl.${id}@${acct.email.split('@')[1]}`, unsubscribeUrl: unsubUrl, date: new Date(nowS(d) * 1000),
   }))
   try {
     const out = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl))
@@ -758,8 +1103,6 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
       if (e.status === 429) return release('gmail_rate_limited')
     }
     // Network error, timeout or 5xx: the message may have gone out. Do not retry blindly.
-    db.prepare("UPDATE outreach_messages SET status = 'uncertain', error = 'send_outcome_unknown' WHERE id = ? AND status = 'sending'").run(id)
-    if (tableExists(db,'autopilot_settings')) db.prepare("UPDATE autopilot_settings SET paused = 1, pause_reason = 'uncertain_send' WHERE tenant_id = ?").run(tenantId)
-    return 'uncertain'
+    return uncertain()
   }
 }

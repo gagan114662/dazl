@@ -110,7 +110,8 @@ test('a qualified or same-word commercial-term withdrawal is refused at creation
     const ok = await scan(t, { query: q, offer: 'Bookkeeping for agencies' })
     assert.equal(ok.status, 202, JSON.stringify(ok))
     assert.equal(row(ok.job_id as string).offer, 'Bookkeeping for agencies')
-    assert.equal((db.prepare('SELECT sells FROM users WHERE id = ?').get(t) as { sells: string }).sells, saved, 'the profile is unchanged')
+    // The offer written for an admitted search becomes the profile's line (076a8e16).
+    assert.equal((db.prepare('SELECT sells FROM users WHERE id = ?').get(t) as { sells: string }).sells, 'Bookkeeping for agencies', 'the profile takes the written offer')
   }
   // a named replacement is offered as the stated choice
   assert.deepEqual(await scan(A, { query: `We no longer sell ${DENTAL}, we now sell ${CRM}.` }), { status: 409, error: 'offer_conflict', stated: CRM, saved: DENTAL, withdrawn: DENTAL })

@@ -9,6 +9,7 @@ import { measureCase, verdict, type CaseResult, type MatrixCase, type MatrixThre
 
 // A scan that did not finish cleanly is INCOMPLETE and never passes, whatever it had found by then.
 const INCOMPLETE = new Set(['budget_stopped', 'scan_timeout', 'key_rejected', 'key_unreadable', 'no_api_key', 'accounting_uncertain', 'not_claimed', 'cap_not_enforced'])
+const UNSETTLED = new Set(['accounting_uncertain', 'accounting_failed', 'accounting_unsettled', 'native_search_accounting_pending'])
 
 // The seller line as staging builds it (lib/auth-db.ts sellerLine): what the seller sells, then its website. A matrix case has an
 // offer and no website, so the line is the offer; the brand name is not part of it.
@@ -18,6 +19,14 @@ export const sellerLineFor = (c: MatrixCase): string => (c.offer ?? c.seller ?? 
 // refused was never sent, so its recorded worst case is not spend
 export function spentUsd(db: Database.Database, jobId: string): number {
   return (db.prepare("SELECT round(sum(coalesce(actual_usd, reserve_usd)), 4) AS usd FROM scan_spend_calls WHERE scan_job_id = ? AND status <> 'refused'").get(jobId) as { usd: number | null }).usd ?? 0
+}
+
+export async function* runMatrixCases(cases: readonly MatrixCase[], run: (c: MatrixCase) => Promise<CaseResult>) {
+  for (const c of cases) {
+    const result = await run(c)
+    yield result
+    if (result.cost_unsettled) return
+  }
 }
 
 // Two ways to hold a case to its cap:
@@ -55,15 +64,18 @@ export async function runCase(db: Database.Database, c: MatrixCase, o: { tenant:
         // while the next case runs, and what is measured below is final
         stop('scan_timeout')
       }
-    } catch (e) { error = `crashed: ${String((e as Error)?.message ?? e).slice(0, 120)}`; crashed = true }
+    } catch (e) { error = `crashed: ${String((e as Error)?.message ?? e).slice(0, 120)}`; crashed = true; stop('accounting_uncertain') }
     finally { if (timer) clearTimeout(timer); if (watchdog) clearInterval(watchdog) }
   }
   const j = db.prepare('SELECT status, error FROM scan_jobs WHERE id = ?').get(id) as { status: string; error: string | null }
   error = error ?? j.error
-  const usd = job ? spentUsd(db, id) : null   // a case that never ran has no measured cost: the table prints ?, never 0
+  const costUnsettled = crashed || (error !== null && UNSETTLED.has(error)) || Boolean(db.prepare(
+    "SELECT 1 FROM scan_spend_calls WHERE scan_job_id = ? AND user_id = ? AND status IN ('reserved', 'kept') LIMIT 1",
+  ).get(id, o.tenant))
+  const usd = job && !costUnsettled ? spentUsd(db, id) : null
   const m = measureCase(db, o.tenant, id, c, o.now)
   const v = verdict(m, o.thresholds)
   // done and failed are the only finished states: pending/running (a retry that never came, a stopped run) are INCOMPLETE too
-  const incomplete = crashed || (error !== null && INCOMPLETE.has(error)) || (j.status !== 'done' && j.status !== 'failed')
-  return { id: c.id, label: c.label, status: incomplete ? 'INCOMPLETE' : j.status, error, ...m, seconds: Math.round((Date.now() - t0) / 1000), usd, pass: v.pass && !incomplete && j.status === 'done', why: v.why }
+  const incomplete = costUnsettled || (error !== null && INCOMPLETE.has(error)) || (j.status !== 'done' && j.status !== 'failed')
+  return { id: c.id, label: c.label, status: incomplete ? 'INCOMPLETE' : j.status, error, ...m, seconds: Math.round((Date.now() - t0) / 1000), usd, ...(costUnsettled ? { cost_unsettled: true } : {}), pass: v.pass && !incomplete && j.status === 'done', why: v.why }
 }

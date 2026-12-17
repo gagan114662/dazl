@@ -1,3 +1,4 @@
+import { searchCapByUser } from './search-cap.ts'
 import { qaClaudeOnlyTransport } from './qa-provider-policy.ts'
 import { scanSpendSchemaSql } from './spend-schema.ts'
 // Hard per-scan spend cap (#377 / #533 closure blocker 1). Every paid provider call a scan can make reserves its
@@ -26,11 +27,11 @@ import { scanSpendSchemaSql } from './spend-schema.ts'
 //     settle changes nothing. A call that failed, or reported no usable cost, keeps its full worst case ('kept').
 //     A crash between reserve and settle leaves the row 'reserved' at its worst case, forever: never released.
 //
-// The cap: DAZL_SCAN_CAP_CAD (default and hard ceiling CAD 5; a higher value is clamped to 5, so no setting can raise
-// it) divided by DAZL_SCAN_CAP_FX_CAD_PER_USD (default and floor 1.50 CAD per USD, an all-in rate that includes card
-// FX fees, chosen above every Bank of Canada daily rate since 2000; a lower value is clamped up, so no setting can
-// raise the USD cap either). Hard ceiling: CAD 5 / 1.50 = USD 3.3333; the column's CHECK holds the same bound in the
-// store. A request's own run_budget.max_usd can only lower it. A malformed setting refuses every paid call of the
+// The cap: DAZL_SCAN_CAP_CAD (default CAD 5; hard ceiling CAD 187.50, a higher value is clamped to it, so no setting
+// can pass the ceiling) divided by DAZL_SCAN_CAP_FX_CAD_PER_USD (default and floor 1.50 CAD per USD, an all-in rate that
+// includes card FX fees, chosen above every Bank of Canada daily rate since 2000; a lower value is clamped up, so no
+// setting can raise the USD cap that way either). Hard ceiling: CAD 187.50 / 1.50 = USD 125; the column's CHECK holds the
+// same bound in the store. A request's own run_budget.max_usd can only lower it. A malformed setting refuses every paid call of the
 // scan (recorded). Prices are in USD because every vendor bills in USD.
 //
 // Prices (worst case per call, before the call). Defaults are public list prices; each is env-overridable:
@@ -66,11 +67,17 @@ import { accountLimits, ownerLimits, OWNER_POOL_LIMIT_REASON, poolWindowsFull, r
 
 type Env = Record<string, string | undefined>
 
-export const HARD_CAP_CAD = 5
+// The ceiling no setting can pass: one search may be held to at most US$125 (CAD 187.50 at the 1.50 floor). A search the
+// account pays for may spend 80% of its cap (lib/scan/runner.ts), so the ceiling allows at most US$100 a search.
+// DAZL_SCAN_CAP_CAD sets the cap under that ceiling (CAD 46.875 is US$31.25, which is US$25 a search); unset, it is CAD 5.
+export const HARD_CAP_CAD = 187.5
+export const DEFAULT_CAP_CAD = 5
 export const MIN_FX_CAD_PER_USD = 1.5
 export const HARD_CAP_USD = HARD_CAP_CAD / MIN_FX_CAD_PER_USD
-// The bound the store's CHECK holds spend_cap_usd to (HARD_CAP_USD rounded up in the 4th decimal).
-export const STORE_CAP_BOUND_USD = 3.3334
+// The bound the store's CHECK holds spend_cap_usd to (HARD_CAP_USD).
+export const STORE_CAP_BOUND_USD = 125
+// The bounds older databases were created with; migrateScanSpendCap widens either in place.
+const OLD_STORE_CAP_BOUNDS_USD = ['3.3334', '12.5']
 // Rounding guard: amounts are doubles; a reservation that fits to within a nano-dollar fits.
 const EPS = 1e-9
 // A plain decimal: digits, an optional fraction. No sign, exponent, hex, spaces, commas or unicode digits.
@@ -84,7 +91,7 @@ export function scanCapConfig(env: Env = process.env): CapConfig {
     const v = Number(raw)
     return Number.isFinite(v) && v > 0 ? v : null
   }
-  const cad = num(env.DAZL_SCAN_CAP_CAD, HARD_CAP_CAD)
+  const cad = num(env.DAZL_SCAN_CAP_CAD, DEFAULT_CAP_CAD)
   const fx = num(env.DAZL_SCAN_CAP_FX_CAD_PER_USD, MIN_FX_CAD_PER_USD)
   if (cad === null || fx === null) return { ok: false, reason: 'cap_config_invalid' }
   const capCad = Math.min(cad, HARD_CAP_CAD), fxCadPerUsd = Math.max(fx, MIN_FX_CAD_PER_USD)
@@ -248,7 +255,8 @@ const isModel = (kind: string) => kind === 'llm.anthropic' || kind === 'llm.anth
 // already counts it for an operator-named account, so it is never counted twice). Every OTHER priced step (TinyFish search / fetch past the
 // free allowance, render, the BYOK Apollo / PDL lookups): the same windows, or the named account's own entry when the runner guards its
 // models itself (the PooledGuard counts models only). A free step (US$0) moves no window.
-const windowsFor = (ctx: ScanSpendCtx, kind: string): PoolLimits | null => (isModel(kind) ? ctx.accountLimits : ctx.accountLimits ?? tenantLimits(ctx.tenantId))
+const subscriptionResearchAI=(ctx:ScanSpendCtx,kind:string):boolean=>kind==='llm.anthropic'&&ctx.nativeSearch===true&&process.env.DAZL_HERMES_SEARCH==='1'&&((process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS??'').split(',').some(id=>id.trim()===ctx.tenantId&&id.trim()!=='*')||searchCapByUser(ctx.tenantId)!==null)
+const windowsFor = (ctx: ScanSpendCtx, kind: string): PoolLimits | null => subscriptionResearchAI(ctx,kind)?null:(isModel(kind) ? ctx.accountLimits : ctx.accountLimits ?? tenantLimits(ctx.tenantId))
 // Runs fn with the scan's spend context: every gated paid call inside it (awaited or not) reserves on this scan.
 export function runWithScanSpend<T>(ctx: ScanSpendCtx, fn: () => Promise<T>): Promise<T> { return store.run(ctx, fn) }
 export function scanSpendContext(): ScanSpendCtx | undefined { return store.getStore() }
@@ -398,8 +406,8 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
           `UPDATE scan_jobs SET spend_cap_usd = CASE WHEN spend_cap_usd IS NOT NULL AND spend_cap_usd < ? THEN spend_cap_usd ELSE ? END,
              spend_cap_reserved_usd = spend_cap_reserved_usd + ?, claimed_at = ${dbClock}
            WHERE id = ? AND user_id = ? AND attempts = ? AND status IN ('running', 'done')
-             AND spend_cap_reserved_usd + ? <= (CASE WHEN spend_cap_usd IS NOT NULL AND spend_cap_usd < ? THEN spend_cap_usd ELSE ? END) + ?`,
-          [cap!, cap!, usd, ctx.jobId, ctx.tenantId, attempt, usd, cap!, cap!, EPS])
+             AND (? = 1 OR spend_cap_reserved_usd + ? <= (CASE WHEN spend_cap_usd IS NOT NULL AND spend_cap_usd < ? THEN spend_cap_usd ELSE ? END) + ?)`,
+          [cap!, cap!, usd, ctx.jobId, ctx.tenantId, attempt, subscriptionResearchAI(ctx,kind)?1:0, usd, cap!, cap!, EPS])
         if (r.changes === 1) {
           yield* t.run("INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, actual_usd, status, reason, created_at, settled_at) VALUES (?, ?, ?, ?, ?, ?, NULL, 'reserved', NULL, ?, NULL)",
             [id, ctx.tenantId, ctx.jobId, attempt, kind, usd, at])
@@ -562,11 +570,39 @@ export async function scanSpendCalls(d: DbLike, jobId: string, tenantId: string)
   return rows.map(r => ({ id: String(r.id), scan_job_id: String(r.scan_job_id), attempt: Number(r.attempt), kind: String(r.kind), reserve_usd: Number(r.reserve_usd), actual_usd: r.actual_usd === null ? null : Number(r.actual_usd), status: String(r.status), reason: r.reason === null ? null : String(r.reason), created_at: Number(r.created_at) }))
 }
 
+// A database made when the cap was lower carries that number inside the column's CHECK, and SQLite has no ALTER for a CHECK.
+// Widening a CHECK changes no stored row, so the table's definition text is edited in place (the procedure SQLite documents for
+// this case), inside one transaction, and only when the old bound is found exactly once. The schema is re-read and checked after.
+function widenStoredCapBound(db: Database.Database): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'scan_jobs'").get() as { sql: string } | undefined
+  if (!row) return
+  for (const old of OLD_STORE_CAP_BOUNDS_USD) {
+    const before = `spend_cap_usd <= ${old})`, after = `spend_cap_usd <= ${STORE_CAP_BOUND_USD})`
+    if (row.sql.split(before).length !== 2) continue
+    const version = Number(db.pragma('schema_version', { simple: true }))
+    db.unsafeMode(true)
+    try {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        db.pragma('writable_schema = ON')
+        db.prepare("UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE type = 'table' AND name = 'scan_jobs'").run(before, after)
+        db.pragma(`schema_version = ${version + 1}`)
+        db.pragma('writable_schema = OFF')
+        db.exec('COMMIT')
+      } catch (e) { db.pragma('writable_schema = OFF'); db.exec('ROLLBACK'); throw e }
+    } finally { db.unsafeMode(false) }
+    const check = db.pragma('integrity_check', { simple: true })
+    if (check !== 'ok') throw new Error('scan_jobs cap bound: integrity check failed after widening: ' + String(check))
+    return
+  }
+}
+
 // SQLite side; Postgres uses the checked-in migrations.
 export function migrateScanSpendCap(db: Database.Database): void {
   const has = (c: string) => (db.prepare('PRAGMA table_info(scan_jobs)').all() as { name: string }[]).some(r => r.name === c)
   if (!has('spend_cap_usd')) db.exec(`ALTER TABLE scan_jobs ADD COLUMN spend_cap_usd REAL CHECK (spend_cap_usd IS NULL OR (spend_cap_usd > 0 AND spend_cap_usd <= ${STORE_CAP_BOUND_USD}))`)
   if (!has('spend_cap_reserved_usd')) db.exec('ALTER TABLE scan_jobs ADD COLUMN spend_cap_reserved_usd REAL NOT NULL DEFAULT 0 CHECK (spend_cap_reserved_usd >= 0)')
   if (!has('spend_cap_refusals')) db.exec('ALTER TABLE scan_jobs ADD COLUMN spend_cap_refusals INTEGER NOT NULL DEFAULT 0')
+  widenStoredCapBound(db)
   db.exec(scanSpendSchemaSql())
 }

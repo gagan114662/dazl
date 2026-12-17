@@ -44,7 +44,9 @@ try {
   await page.fill('input[name=email]', DEMO_EMAIL)
   await page.fill('input[name=password]', PASSWORD)
   await page.click('button[type=submit]')
-  await page.waitForURL(u => new URL(u).pathname.startsWith('/app'), { timeout: 15000 })
+  // signing in lands on the app: staging has no home page site in front of it (HOME_SEARCH_FORM is set on production only,
+  // where the landing is that site's search form, GetFoolish/dazl-qa#6)
+  await page.waitForURL(u => new URL(u).pathname === '/app', { timeout: 15000 })
   console.log('ok   the demo account signs in through the form')
 
   for (const route of appRoutes()) {

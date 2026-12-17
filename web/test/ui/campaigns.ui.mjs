@@ -2,15 +2,14 @@
 // Run:  cd web && npm run build && node test/ui/campaigns.ui.mjs   (SHOTS=<dir> also saves screenshots)
 // Real production build and the REAL /api/campaigns route over a seeded throwaway SQLite file (campaigns-seed.mts);
 // the server runs under test/helpers/net-fence.ts and every other /api/* call is stubbed in the browser. It proves:
-//   1. the nav has Campaigns; the page shows one card per own search (newest first), never another tenant's;
+//   1. Main keeps its four destinations; Campaigns shows every own search (newest first), never another tenant's;
 //   2. each card shows discovery, qualification, contact, outreach, sequence and replies counts as stored;
 //   2b. qualification uses the server's evidence states: a legacy row (confidence, contact, no excerpt) is unverified
 //      and never offered as ready to draft;
 //   3. the next action follows the pipeline (review before drafts, drafts before sending) and links to the page where
 //      that step and its checks live;
 //   3b. a run that produced no leads says how it ended, in the same words as its page and the Leads history: Austin
-//      extracted nothing (not "failed") and offers "See what the scan read"; Leeds is a technical failure (key
-//      rejected) and offers "Check your AI key in Settings";
+//      extracted nothing (not "failed") and offers "See what the scan read"; Leeds offers a retry without exposing provider details;
 //   4. loading the page writes nothing.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
@@ -53,7 +52,8 @@ try {
   const cards = page.getByTestId('campaign')
   await cards.first().waitFor({ timeout: 15000 })
   if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'campaigns.png'), fullPage: true })
-  assert.equal(await page.locator('aside').getByRole('link', { name: 'Campaigns' }).getAttribute('href'), '/app/campaigns')
+  const nav = page.getByRole('navigation', { name: 'Main' }).getByRole('link')
+  assert.deepEqual(await nav.allTextContents(), ['Search','Leads','Inbox','Settings'])
   assert.equal(await cards.count(), 6)
   assert.doesNotMatch(await page.locator('main').textContent(), /B-ONLY SEARCH/, "another tenant's search never shows")
   const [dental, leeds, legacy, austin, nyc, ohio] = [cards.nth(0), cards.nth(1), cards.nth(2), cards.nth(3), cards.nth(4), cards.nth(5)]
@@ -66,8 +66,10 @@ try {
   assert.equal(await austin.getByTestId('next-action').textContent(), 'See what the scan read')
   assert.equal(await austin.getByTestId('next-action').getAttribute('href'), `/app/leads?job_id=${'c'.repeat(24)}`)
   assert.equal(await leeds.getByTestId('run-tag').textContent(), 'Technical failure')
-  assert.equal(await leeds.getByTestId('run-label').textContent(), 'Failed - the AI provider rejected the key this scan used')
-  assert.equal(await leeds.getByTestId('next-action').textContent(), 'Check your AI key in Settings')
+  assert.equal(await leeds.getByTestId('run-label').textContent(), 'This search hit a problem. Try again')
+  assert.equal(await leeds.getByTestId('next-action').textContent(), 'Try again')
+  assert.equal(await leeds.getByTestId('next-action').evaluate(el => el.tagName), 'BUTTON')
+  assert.doesNotMatch(await leeds.textContent(), /AI provider|rejected your key/)
   assert.equal(await ohio.getByTestId('run-tag').textContent(), 'Leads found (counts not recorded)', 'an older run that saved leads but not its check counts')
   assert.equal(await ohio.getByTestId('run-label').count(), 0, 'a run with results keeps the pipeline\'s next action, no extra line')
   // NYC's two stored drafts are for leads whose timing is not confirmed: the approve gate refuses them, so the card
@@ -115,7 +117,7 @@ try {
     assert.equal(await text(d, 'discovery'), 'Discovery1 foundfrom 1 candidates')
     assert.equal(await text(d, 'qualification'), 'QualificationNone passed: 1 rejected0 timing not confirmed, 0 research only, 0 unverified, 1 rejected', 'funnel')
     assert.equal(await d.getByTestId('next-action').textContent(), 'Try a broader search', 'next step')
-    assert.equal(await d.getByTestId('next-action').getAttribute('href'), `/app/leads?q=${encodeURIComponent('Dental practices in a big city - opening a new location')}`)
+    assert.equal(await d.getByTestId('next-action').getAttribute('href'), '/app/leads') // Leads links to the home page's search form (GetFoolish/dazl-qa#6); no prefilled search
     assert.doesNotMatch(await d.textContent(), /Leads found|Nothing waiting on you/)
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `no horizontal scroll at ${w}px`)
     if (process.env.SHOTS) await d.screenshot({ path: path.join(process.env.SHOTS, `none-passed-card-${w > 500 ? 'desktop' : 'mobile'}.png`) })

@@ -112,7 +112,7 @@ test('rejecting the last lead turns the card into "none passed" on every surface
   assert.deepEqual([after.run?.group, after.run?.tag], ['no_match', 'None passed'], 'status')
   assert.equal(after.run?.label, 'None passed: you rejected the 1 lead this search found', 'tooltip: never the scan-time "1 source-checked"')
   assert.deepEqual([after.discovery.leads, after.qualification.sourceChecked, after.qualification.rejected, after.contact.withContact], [1, 0, 1, 0], 'funnel')
-  assert.deepEqual(after.next, { label: 'Try a broader search', href: `/app/leads?q=${encodeURIComponent('Dental practices in a big city - opening a new location')}` }, 'next step')
+  assert.deepEqual(after.next, { label: 'Try a broader search', href: '/app/leads' }, 'next step')
   // Without a history record the row still says none passed, from its own counts.
   assert.equal(listCampaigns(db, 'A')[0].next.label, 'None passed: every lead was rejected. Try a broader search')
   // Releasing it brings the run back.
@@ -230,33 +230,59 @@ test('a discovery lead with a published address counts as a lead with a contact;
   job(db, 'A', 'jd', 'dental clinics in Toronto')
   lead(db, 'jd', 'd-mail'); lead(db, 'jd', 'd-none'); lead(db, 'jd', 'old-mail')
   db.prepare("UPDATE leads SET source_kind = 'discover', name = 'Dana Ruiz' WHERE id IN ('d-mail', 'd-none')").run()
-  const mail = (tenant: string, leadId: string) => addEnrichment(db, tenant, leadId, { connector: 'discover', kind: 'email', value: 'dana.ruiz@co.example', label: 'published on a public page', confidence: null, source_url: 'https://co.example/contact', source_date: '2026-11-22', retrieved_at: 1 })
+  const mail = (tenant: string, leadId: string) => addEnrichment(db, tenant, leadId, { connector: 'discover', kind: 'email', value: 'dana.ruiz@co.example', label: 'email verified on source page', confidence: null, source_url: 'https://co.example/contact', source_date: '2026-11-22', retrieved_at: 1 })
   mail('A', 'd-mail')
   mail('A', 'old-mail')            // the discovery connector's row on a lead that is not a discovery lead
   mail('B', 'd-none')              // a row carrying another workspace
   finish(db, 'jd')
   const c = listCampaigns(db, 'A').find(x => x.id === 'jd')!
-  // #1238: "with a contact" means the lead is ready by email or on LinkedIn (lib/discover/card.ts discoverState), as the Leads card decides it.
+  // #1238: "with a contact" means the lead is ready by email (lib/discover/card.ts discoverState), as the Leads card decides it.
   // With no date and no website its Approve is off, so the card counted "1 with a contact" beside a lead no action was offered for.
   assert.equal(c.contact.withContact, 0, 'an address stored on a lead its proof still holds is not a contact yet')
   assert.equal(c.contact.readyWithContact, 0, 'with no confirmed date it is timing-held, as a lead with a stored contact is: a contact, not a ready one')
-  // dated, and the address is printed on the company's own website: now it is one, and only that lead
-  db.prepare("UPDATE leads SET event_date = '2026-11-10', company_domain = 'co.example' WHERE scan_job_id = 'jd'").run()
+  // dated, graded, with a specific reason, and the address is printed on the company's own website: now it is one, and only that
+  // lead. 4fb339bc (#2197): READY needs the fit grade and a reason of 20+ characters (the date only makes it HOT), so the
+  // proof that held it above is the missing grade and reason as much as the date.
+  db.prepare("UPDATE leads SET event_date = '2026-11-10', company_domain = 'co.example', fit = 4, why = 'Co opened a second office downtown this month.' WHERE scan_job_id = 'jd'").run()
   const ready = listCampaigns(db, 'A').find(x => x.id === 'jd')!
   assert.equal(ready.contact.withContact, 1, 'only the discovery lead with its own published address')
   assert.equal(ready.contact.readyWithContact, 1)
 })
 
-// Owner decision 2026-11-23: a named person with their own LinkedIn profile is a contact when no personal email is published.
-test('a discovery lead whose named person has a LinkedIn profile counts as a lead with a contact; a company page or a profile with no person does not', () => {
+// A profile alone does not count as a Ready email contact.
+test('discovery leads with only a personal or company LinkedIn profile do not count as Ready', () => {
   const db = setup()
   job(db, 'A', 'jl', 'dental clinics in Toronto')
   lead(db, 'jl', 'l-profile'); lead(db, 'jl', 'l-company'); lead(db, 'jl', 'l-noperson')
   db.prepare("UPDATE leads SET source_kind = 'discover', event_date = '2026-11-10' WHERE scan_job_id = 'jl'").run()   // dated: an undated lead is held whatever its contact (#1238)
-  const row = (leadId: string, kind: string, value: string) => addEnrichment(db, 'A', leadId, { connector: 'discover', kind, value, label: 'x', confidence: null, source_url: 'https://co.example/team', source_date: '2026-11-22', retrieved_at: 1 })
+  const row = (leadId: string, kind: string, value: string) => addEnrichment(db, 'A', leadId, { connector: 'discover', kind, value, label: kind === 'email' ? 'email verified on source page' : 'x', confidence: null, source_url: 'https://co.example/team', source_date: '2026-11-22', retrieved_at: 1 })
   row('l-profile', 'person', 'Dana Ruiz, Practice Owner'); row('l-profile', 'linkedin', 'https://www.linkedin.com/in/dana-ruiz/')
   row('l-company', 'person', 'Sam Patel, Owner'); row('l-company', 'linkedin', 'https://www.linkedin.com/company/co/')
   row('l-noperson', 'linkedin', 'https://www.linkedin.com/in/someone/')
   finish(db, 'jl')
-  assert.equal(listCampaigns(db, 'A').find(x => x.id === 'jl')!.contact.withContact, 1)
+  assert.equal(listCampaigns(db, 'A').find(x => x.id === 'jl')!.contact.withContact, 0)
+})
+
+test('#2012 checklist counts eligible published email, including crawled contacts', () => {
+  const db = setup()
+  try {
+    job(db, 'A', 'email-check', 'Businesses opening a new office')
+    lead(db, 'email-check', 'restricted', { confirmed: 5, contact: 'support@one.example' })
+    lead(db, 'email-check', 'refused', { confirmed: 5, contact: 'buyer@two.example' })
+    lead(db, 'email-check', 'published', { confirmed: 5 })
+    lead(db, 'email-check', 'also-published', { confirmed: 5, contact: 'buyer@four.example' })
+    const evidence = { label: null, confidence: null, source_date: '2026-11-20', retrieved_at: 1 }
+    addEnrichment(db, 'A', 'refused', {
+      ...evidence, connector: 'scan:deliverability', kind: 'deliverability',
+      value: 'buyer@two.example|rejected', source_url: 'https://two.example/contact',
+    })
+    addEnrichment(db, 'A', 'published', {
+      ...evidence, connector: 'sitecrawl', kind: 'email',
+      value: 'buyer@three.example', source_url: 'https://three.example/contact',
+    })
+    finish(db, 'email-check')
+    assert.equal(listCampaigns(db, 'A')[0].contact.readyWithContact, 2)
+  } finally {
+    db.close()
+  }
 })

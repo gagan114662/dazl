@@ -1,17 +1,34 @@
 'use client'
 // #1043: "Your business". Reads the stored business profile, Memory and Competitors (the same records every search and
 // draft reads), shows them as sections with where each item came from, and edits them in place: the profile with the
-// form below, Memory and Competitors with their own Settings editors. Suggested plays open Leads with the search filled
-// in; nothing runs or is charged until the user presses Find leads there and sees the cost.
-import Link from 'next/link'
+// form below, Memory and Competitors with their own Settings editors. This is where the business profile is edited
+// now that Home has no setup steps (GetFoolish/dazl-qa#6); a search is typed on the home page's form.
 import { useCallback, useEffect, useState } from 'react'
-import { businessPlays, businessSections, profilePayload, type BrainMemory, type BrainProfile, type BrainSection, type Source } from '@/lib/business-brain'
+import { businessSections, profilePayload, type BrainMemory, type BrainProfile, type BrainSection, type Source } from '@/lib/business-brain'
 import type { Icp } from '@/lib/scan/icp'
+import { siteReadAddress, siteReadFill } from '@/lib/business-site-read'
+import { previewSignals } from '@/lib/signal-preview'
 import MemoryPanel from '../settings/memory-panel'
 import CompetitorsPanel from '../settings/competitors-panel'
 
 type Load = { profile: BrainProfile | null; memory: BrainMemory | null; competitors: string[] | null; failed: string[] }
 const getJson = async (u: string) => { const r = await fetch(u); if (!r.ok) throw new Error(String(r.status)); return r.json() }
+function SignalPreview({ value }: { value: string }) {
+  const [rows, setRows] = useState<ReturnType<typeof previewSignals> | null>(null)
+  if (!value.trim()) return null
+  return <div className="mb-3 text-sm">
+    <button className="btn-ghost btn-sm" type="button" onClick={() => setRows(previewSignals(value))}>Check signal wording</button>
+    <div role="status" className="break-words">
+      {rows && <>
+        <p className="mt-2">These are the conditions Dazl recognized. Check for missing locations, dates and exclusions before saving. This check does not save or run a search.</p>
+        <ul className="mt-1 space-y-1">{rows.map(row => <li key={row.line}>
+          {row.line > 0 && <strong>Line {row.line} · </strong>}{row.message}
+        </li>)}</ul>
+      </>}
+    </div>
+  </div>
+}
+
 const lines = (v: string) => v.split('\n').map(x => x.trim()).filter(Boolean)
 
 function SourceTag({ s }: { s: Source }) {
@@ -27,6 +44,22 @@ function ProfileEditor({ profile, onSaved }: { profile: BrainProfile | null; onS
   const b: Icp = profile?.buyer ?? { summary: '', who: [], industries: [], sizes: [], where: [], signals: [], exclude: [] }
   const [f, setF] = useState({ business_name: profile?.business_name ?? '', sells: profile?.sells ?? '', website: profile?.website ?? '', summary: b.summary, who: b.who.join('\n'), industries: b.industries.join('\n'), sizes: b.sizes.join('\n'), where: b.where.join('\n'), signals: b.signals.join('\n'), exclude: b.exclude.join('\n') })
   const [msg, setMsg] = useState(''); const [busy, setBusy] = useState(false); const [ok, setOk] = useState(false)
+  const [reading, setReading] = useState(false); const [readMsg, setReadMsg] = useState(''); const [readOk, setReadOk] = useState(false)
+  // Read from my website: fills this form from the site in the Website field. Nothing is saved until Save is pressed.
+  async function readSite() {
+    setReadMsg(''); setMsg('')
+    const address = siteReadAddress(f.website)
+    if ('error' in address) { setReadOk(false); setReadMsg(address.error); return }
+    setReading(true)
+    const r = await fetch('/api/scan/icp-from-url', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: address.url }) }).catch(() => null)
+    const j = await r?.json().catch(() => null)
+    setReading(false)
+    // filled into the form as it is now, so anything typed while the site was being read is kept where the site says nothing
+    const status = r?.status ?? 0
+    setF(now => siteReadFill(now, status, j).form)
+    const done = siteReadFill(f, status, j)
+    setReadOk(done.ok); setReadMsg(done.message)
+  }
   const input = 'w-full border border-black/15 rounded-lg px-3 py-2 text-sm bg-white'
   async function save() {
     setMsg('')
@@ -50,10 +83,18 @@ function ProfileEditor({ profile, onSaved }: { profile: BrainProfile | null; onS
     </label>)
   return (
     <div className="mt-3 border-t border-black/10 pt-3" data-testid="profile-editor">
-      {row('business_name', 'Company')}{row('sells', 'What you sell')}{row('website', 'Website (https://...)')}{row('summary', 'Who you sell to')}
+      {row('business_name', 'Company')}{row('website', 'Website (https://...)')}
+      <div className="mb-3">
+        <button type="button" className="btn-ghost btn-sm" disabled={reading || busy} onClick={() => void readSite()} data-testid="read-site">{reading ? 'Reading your site...' : 'Read from my website'}</button>
+        <span className="text-xs text-[#555] ml-2">Fills the fields below from your site. You can change anything before you save.</span>
+        {readMsg && <p className="text-sm mt-2" role={readOk ? 'status' : 'alert'} data-testid="read-site-result">{readMsg}</p>}
+      </div>
+      {row('sells', 'What you sell')}{row('summary', 'Who you sell to')}
       {row('who', 'Buyer roles', true)}{row('industries', 'Industries', true)}{row('sizes', 'Company sizes', true)}{row('where', 'Where', true)}
-      {row('signals', 'Buying signals', true)}{row('exclude', 'Not a fit', true)}
-      <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={() => void save()}>{busy ? 'Saving...' : 'Save'}</button>
+      {row('signals', 'Buying signals', true)}
+      <SignalPreview key={f.signals} value={f.signals} />
+      {row('exclude', 'Not a fit', true)}
+      <button type="button" className="btn-primary btn-sm" disabled={busy || reading} onClick={() => void save()}>{busy ? 'Saving...' : 'Save'}</button>
       {msg && <p className="text-sm mt-2" role={ok ? 'status' : 'alert'}>{msg}</p>}
     </div>)
 }
@@ -111,19 +152,12 @@ export default function BusinessClient() {
   useEffect(() => { queueMicrotask(() => void load()) }, [load])
   if (!data) return <div className="p-8 max-w-2xl"><p className="text-sm text-[#555]">Loading what dazl knows about your business...</p></div>
   const sections = businessSections(data.profile, data.memory, data.competitors)
-  const plays = businessPlays(data.profile, data.competitors)
   const hasSite = sections.some(x => x.items.some(i => i.source.kind === 'site'))
   return (
     <div className="p-4 sm:p-8 max-w-2xl">
       <h1 className="text-2xl font-semibold mb-1">Your business</h1>
       <p className="text-sm text-[#555] mb-5">What dazl knows about your business. Every search and draft starts from it; change anything that is wrong. {hasSite ? 'Items from your website link to the page they came from.' : 'dazl has not read your website yet, so nothing here links back to a page on it.'}</p>
       {data.failed.length > 0 && <p className="text-sm mb-4" role="alert" data-testid="load-failed">Could not load your {data.failed.join(', ')}. Those sections may be incomplete; refresh to retry.</p>}
-      <section className="card p-5 mb-6" aria-labelledby="h-plays" data-testid="plays">
-        <h2 id="h-plays" className="font-semibold mb-2">Suggested plays</h2>
-        {plays.length === 0 ? <p className="text-sm text-[#555]" data-testid="no-plays">{data.failed.includes('profile') ? 'Could not load your profile, so no plays yet. Refresh to retry.' : 'Add buyer roles and a buying signal below and dazl will suggest plays from them.'}</p>
-          : <><ul className="space-y-2">{plays.map(p => <li key={p.query}><Link className="underline break-words" href={`/app/leads?q=${encodeURIComponent(p.query)}&fresh=1`} data-testid="play">{p.query}</Link><span className="text-xs text-[#555]" data-testid="play-label"> <span aria-hidden="true">{'\u2192'}</span> fills in the search on Leads, starts nothing</span></li>)}</ul>
-            <p className="text-xs text-[#555] mt-2">Opens Leads with this search filled in. Nothing runs until you press Find leads and see the cost.</p></>}
-      </section>
       {sections.map(s => <Section key={s.id} s={s} data={data} onSaved={() => void load()} open={openId === s.id} setOpen={v => setOpenId(v ? s.id : null)} />)}
     </div>)
 }

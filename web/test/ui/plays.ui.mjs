@@ -8,7 +8,9 @@
 //      status, and links to its last run's leads in Leads;
 //   3. Pause / Resume / Delete send only the existing route actions, and Delete asks first (cancel sends nothing);
 //   4. no saved plays: an empty state that says how to make one; a list that did not load is never shown as "none";
-//   5. the bare Leads page is headed "Find leads" (not "Plays") and links back to Plays from its weekly watches;
+//   5. the bare Leads page is headed "Leads" (not "Plays") and links back to Plays from its weekly watches; a new
+//      search starts from the "New search" link (to the search box on Leads here; to the home page form, /#app, where that
+//      site is in front of the app: lib/search-entry.ts), on Plays and in its empty state;
 //   6. no horizontal scroll at 390px;
 //   8. (#1042) each play says how many new leads it found since this browser last checked, lists them (each opening
 //      its run in Leads), "Mark as seen" clears the count across a reload; "Find leads now" shows on live plays only and
@@ -149,7 +151,7 @@ try {
     assert.equal(await cards.nth(0).getByTestId('play-results').getAttribute('href'), `/app/leads?job_id=${RUN}`, "results are in Leads")
     assert.equal(await cards.nth(1).getByTestId('play-results').count(), 0, 'no run to link: no link')
     assert.deepEqual(await cards.evaluateAll(cs => cs.map(c => c.querySelector('[data-testid=play-toggle]').textContent)), ['Pause', 'Resume', 'Pause'])
-    assert.equal(await page.getByTestId('new-play').getAttribute('href'), '/app/leads')
+    assert.equal(await page.getByTestId('new-play').getAttribute('href'), '/app/leads#new-search', 'New search goes to the search box on Leads (no home page site in front of this server)')
     await noScroll(page, width)
     for (const c of await cards.all()) assert.ok((await c.getByTestId('play-name').boundingBox()).width >= Math.min(240, width - 100), `the play name keeps its width at ${width}px (a long status wraps below)`)
     await shot(page, `plays-${tag}`)
@@ -229,9 +231,9 @@ try {
         ['POST', '/api/watch', { action: 'pause', id: W }], ['POST', '/api/watch', { action: 'resume', id: W2 }],
         ['PATCH', `/api/monitors/${M}`, { enabled: false }], ['DELETE', `/api/monitors/${M}`, null],
       ], 'pause/resume/delete only, through the existing routes; a cancelled delete sends nothing')
-      // 5. The bare Leads page is "Find leads" and links back to Plays from its weekly watches.
+      // 5. The bare Leads page is "Leads" and links back to Plays from its weekly watches.
       await page.goto(`${base}/app/leads`, { waitUntil: 'networkidle' })
-      assert.equal(await page.locator('h1').last().textContent(), 'Find leads')
+      assert.equal(await page.locator('h1').last().textContent(), 'Leads')
       assert.equal(await page.getByTestId('manage-plays').getAttribute('href'), '/app/plays')
       assert.equal(await page.locator('aside').getByRole('link', { name: 'Leads' }).getAttribute('aria-current'), 'page')
     }
@@ -243,6 +245,7 @@ try {
     await page.goto(`${base}/app/plays`, { waitUntil: 'networkidle' })
     await page.getByTestId('plays-empty').waitFor({ timeout: 10000 })
     assert.match(await page.getByTestId('plays-empty').innerText(), /No plays yet[\s\S]*Watch this weekly/)
+    assert.equal(await page.getByTestId('plays-empty').getByTestId('start-play').getAttribute('href'), '/app/leads#new-search', 'the empty state starts a search at the search box on Leads')
     await noScroll(page, width); await shot(page, `plays-empty-${tag}`)
     assert.deepEqual(writes, [])
     await ctx.close()

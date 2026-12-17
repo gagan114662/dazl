@@ -22,9 +22,11 @@ export interface SavedPlay {
 
 // the reasons the scheduler pauses a play with (lib/watch.ts runDueWatches, lib/monitors.ts runDueMonitors)
 const PAUSED: Record<string, string> = {
-  no_key: 'Paused: no AI key to run it', no_api_key: 'Paused: no AI key to run it',
+  // GetFoolish/dazl-qa#2: the scheduler still pauses a play it has nothing to run on (lib/watch.ts, lib/monitors.ts), but no
+  // AI key can be saved any more (#1703), so the label names no key and asks for none.
+  no_key: "Paused: it can't run for this workspace right now", no_api_key: "Paused: it can't run for this workspace right now",
   quota: "Paused: this month's scans are used up", quota_exceeded: "Paused: this month's scans are used up",
-  trial_used: 'Paused: your free searches are used up. Add your AI key in Settings to keep it running',
+  trial_used: 'Paused: your free searches are used up',
 }
 function pauseLabel(reason: string | null, trialExempt: boolean): string {
   return reason && !(trialExempt && reason === 'trial_used') ? PAUSED[reason] ?? 'Paused' : 'Paused'

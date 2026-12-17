@@ -4,8 +4,10 @@ import { panelError } from './panel-error'
 import { trialSummary, unlimitedTrialDailyCap, type TrialBlock } from '@/lib/trial-copy'
 import { usageLine } from '@/lib/plan-usage-copy'
 import { BILLING_BETA_TEXT } from '@/lib/beta'
+import { offersPlanInterest, planInterestState } from '@/lib/plan-interest-copy'
+import PlanInterestBox from '../plan-interest-box'
 
-type Usage = { plan: string; scans_used: number; scan_limit: number | null; billing_status: string | null; trial: TrialBlock | null }
+type Usage = { finished_searches?: number; plan: string; scans_used: number; scan_limit: number | null; billing_status: string | null; trial: TrialBlock | null; plan_interest?: boolean; plan_interest_email?: string }
 
 // What the subscription's Stripe status means for the user (lib/billing/stripe.ts statusEffect decides the plan; this
 // only explains it). Statuses not listed need no note.
@@ -21,6 +23,8 @@ const STATUS_NOTE: Record<string, string> = {
 // billingAvailable: the server's BILLING_AVAILABLE switch (lib/beta.ts), read by the Settings page. False during the beta: no upgrade is offered.
 export default function PlanPanel({ billingAvailable = false }: { billingAvailable?: boolean }) {
   const [u, setU] = useState<Usage | null>(null)
+  const [opening, setOpening] = useState(false)
+  const [failed, setFailed] = useState(false)
   const [msg, setMsg] = useState('')
   // The return from Stripe Checkout (lib/billing/stripe.ts success_url / cancel_url). The URL is not evidence of a
   // payment (anyone can type it): what the panel says comes only from the plan the server holds, which only a signed
@@ -33,25 +37,32 @@ export default function PlanPanel({ billingAvailable = false }: { billingAvailab
     let tries = 0, stop = false
     // after a successful checkout the plan changes when Stripe's webhook arrives: re-read for a short while
     const load = () => void fetch('/api/usage').then(r => (r.ok ? r.json() : null)).then((j: Usage | null) => {
-      if (stop || !j) return
+      if (stop) return
+      if (!j) { setFailed(true); setChecking(false); return }
       setBack(ret); setU(j)
       const again = ret === 'success' && j.plan !== 'pro' && ++tries < 10
       setChecking(again)
       if (again) setTimeout(load, 2000)
-    }).catch(() => {})
+    }).catch(() => { if (!stop) { setFailed(true); setChecking(false) } })
     load()
     return () => { stop = true }
   }, [])
 
   async function go(path: string) {
+    if (opening) return
+    setOpening(true)
     setMsg('')
-    const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
-    const j = await r.json()
-    if (r.ok && j.url) window.location.href = j.url
-    else setMsg(panelError(j.error, 'Something went wrong'))
+    try {
+      const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+      const j = await r.json()
+      if (r.ok && j.url) { window.location.href = j.url; return }
+      setMsg(panelError(j.error, 'Could not open Stripe. Please try again.'))
+    } catch { setMsg('Could not reach Stripe. Check your connection and try again.') }
+    setOpening(false)
   }
 
-  if (!u) return null
+  if (failed) return <p role="alert">Could not confirm your plan. <button className="btn-ghost" onClick={() => window.location.reload()}>Reload plan</button></p>
+  if (!u) return <p role="status">Loading plan…</p>
   const note = u.billing_status ? STATUS_NOTE[u.billing_status] : undefined
   const trialDailyCap = u.trial && unlimitedTrialDailyCap(u.trial)
   return (
@@ -64,19 +75,24 @@ export default function PlanPanel({ billingAvailable = false }: { billingAvailab
           : 'No confirmed subscription yet. If you just finished checkout it can take a minute to show here; refresh this page. Your plan stays as shown until Stripe confirms it.'}</p>}
       {back === 'cancelled' && <p className="text-sm text-[#555] mb-2" data-testid="billing-return">{`Checkout was not completed. Your plan is still ${u.plan === 'pro' ? 'Pro' : 'Free'}.`}</p>}
       {note && <p className="text-sm mb-2" data-testid="billing-status">{note}</p>}
+
       {/* #1704: while a Free account is on its free searches its monthly quota (which leaves them out) is not shown beside
           them, so "0 of 50 used" never sits next to the free-search count. Pro keeps its unlimited line, without the trial aside. */}
       {(!u.trial || u.plan === 'pro') && <p className="text-[#555] text-sm mb-4" data-testid="plan-usage">{usageLine({ ...u, trial: null })}</p>}
       {/* The trial line follows the server's reason (lib/trial-copy.ts), the same words as Home and Plays: unavailable or throttled is never "used up". */}
-      {u.trial && (() => { const t = trialSummary(u.trial); return (
-        <p className="text-[#555] text-sm mb-4" data-testid="trial-status" data-state={t.state}>{t.text}</p>
+      {u.trial && (() => { const t = trialSummary(u.trial, billingAvailable); return (
+        <>
+          <p className="text-[#555] text-sm mb-4" data-testid="trial-status" data-state={t.state}>{t.text}</p>
+          {/* GetFoolish/dazl-qa#2 (owner decision 2026-12-08): no plan to buy yet, so the person can ask to be told when there is */}
+          <div className="mb-4 empty:hidden"><PlanInterestBox show={offersPlanInterest(t.text, billingAvailable)} state={planInterestState(u)} reason={u.trial.blocked} onChange={next => setU(x => x ? { ...x, plan_interest: next.registered, plan_interest_email: next.email } : x)} /></div>
+        </>
       ) })()}
       {trialDailyCap && <p className="text-[#555] text-sm mb-4" data-testid="trial-daily-cap">{trialDailyCap}</p>}
       {u.plan === 'pro'
-        ? <button onClick={() => go('/api/billing/portal')} className="btn-ghost">Manage billing</button>
-        : billingAvailable ? <button onClick={() => go('/api/billing/checkout')} className="btn-primary">Upgrade to Pro</button>
+        ? <button disabled={opening} onClick={() => go('/api/billing/portal')} className="btn-ghost">Manage billing</button>
+        : billingAvailable ? <button disabled={opening} onClick={() => go('/api/billing/checkout')} className="btn-primary">Upgrade to Pro</button>
           : <p className="text-sm text-[#555]" data-testid="beta-free">{BILLING_BETA_TEXT}</p>}
-      {msg && <p className="text-sm text-[#555] mt-3">{msg}</p>}
+      {msg && <p role="alert" className="text-sm text-[#555] mt-3">{msg}</p>}
     </div>
   )
 }

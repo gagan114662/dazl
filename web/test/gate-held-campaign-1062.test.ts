@@ -88,7 +88,7 @@ bothEngines('#1062 campaign page: a DEFAULT-DENY gate-held lead reads research o
   const q = currentQual(d.leads)
   assert.equal(q.sourceChecked, 2, 'only the leads with a recorded pass (and no hold) count as source-checked')
   assert.equal(q.research, 6); assert.equal(q.needsReview, 1)
-  const run = currentRun(runStatusOf({ id: 'js', status: 'done', error: null, candidates: 9, verified: 7, needs_review: 2, dropped: 0, lead_count: 9 } as never), q, SALES)
+  const run = currentRun(runStatusOf({ id: 'js', status: 'done', error: null, candidates: 9, verified: 7, needs_review: 2, dropped: 0, lead_count: 9 } as never), q)
   assert.equal(run.label, '9 leads found: 2 source-checked, 0 confirmed by you, 1 needs your review, 6 research only, 0 rejected')
   // A plain request is never default-denied; another tenant's scan is not readable at all.
   assert.deepEqual((await campaignDetail(db, 'A', 'jp'))!.leads.map(l => l.gate_held), [false])

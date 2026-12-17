@@ -29,6 +29,7 @@ const planRow = t => { const d = db(); try { return d.prepare('SELECT plan, subs
 const srv = await startServer({
   env: {
     NODE_OPTIONS: `--experimental-strip-types --import ${path.join(root, 'test/helpers/net-fence.ts')} --import ${path.join(root, 'test/smoke/stripe-test-env.mjs')}`,
+    DAZL_ENV: 'staging',
     SMOKE_STRIPE_WHSEC: WHSEC, SMOKE_STRIPE_SK: 'sk_test_smoke', BILLING_AVAILABLE: '1', STRIPE_PRICE_PRO: 'price_smoke',
   },
   prepare: async p => {
@@ -60,6 +61,24 @@ try {
   browser = await chromium.launch()
   const ctx = await newContext(browser, srv)
   const page = await ctx.newPage()
+  const originalSize = page.viewportSize()
+  for (const width of [375, 1280]) {
+    await page.setViewportSize({ width, height: 850 })
+    await page.goto(srv.base + '/pricing', { waitUntil: 'networkidle' })
+    await page.getByRole('heading', { name: 'Plans and pricing' }).waitFor()
+    const allowance = await page.getByTestId('pricing-allowance').innerText()
+    assert.ok(allowance.trim() && !allowance.includes('Checking search limits'))
+    assert.equal(await page.getByRole('link', { name: 'Get started' }).getAttribute('href'), '/app')
+    await page.locator('summary').filter({ hasText: 'Will I be charged when beta ends?' }).click()
+    const pricing = await page.locator('main').innerText()
+    assert.match(pricing, /at least 30 days' notice/)
+    assert.doesNotMatch(pricing, /Upgrade to Pro|US\$49|Stripe test mode/)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+    const file = `pricing-${width}.png`
+    await page.screenshot({ path: path.join(out, file), fullPage: true })
+    shots.push({ file, label: `Public beta pricing at ${width}px` })
+  }
+  await page.setViewportSize(originalSize || { width: 1280, height: 850 })
   const step = async (n, label, url = '/app/settings') => {
     await page.goto(srv.base + url, { waitUntil: 'networkidle' })
     const panel = page.getByTestId('plan-panel')
@@ -76,6 +95,23 @@ try {
   assert.equal(s.badge, 'Free'); assert.match(s.text, /Upgrade to Pro/)
   assert.equal(planRow(A), null, 'tenant A has no plan row yet')
 
+  s = await step('plan-free', 'Billing page offers checkout in test mode', '/app/billing')
+  assert.equal(s.badge, 'Free')
+  assert.match(s.text, /Upgrade to Pro/)
+  assert.match(await page.getByTestId('billing-plan-page').innerText(), /US\$49 per month/)
+  assert.match(await page.getByTestId('billing-plan-page').innerText(), /Stripe test mode/)
+  await page.route('**/api/billing/checkout', route => route.abort())
+  await page.getByRole('button', { name: 'Upgrade to Pro' }).click()
+  await page.getByRole('alert').filter({ hasText: 'Could not reach Stripe' }).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Upgrade to Pro' }).isEnabled(), true)
+  await page.unroute('**/api/billing/checkout')
+  await page.route('**/api/auth/reauth', route => route.fulfill({ json: { method: 'password' } }))
+  await page.route('**/api/billing/checkout', route => route.fulfill({ status: 403, json: { error: 'reauth_required' } }))
+  await page.getByRole('button', { name: 'Upgrade to Pro' }).click()
+  await page.getByRole('alertdialog', { name: 'Confirm it is you' }).getByPlaceholder('Your password').waitFor()
+  await page.unroute('**/api/billing/checkout')
+  await page.unroute('**/api/auth/reauth')
+  assert.equal(planRow(A), null, 'reauthentication did not start a payment')
   // the return URL alone, before any payment or webhook: never claims a payment
   const NEVER = /Payment received|payment received|Nothing was charged|You are on Pro|Pro plan is active/
   s = await step('1b', 'Typed ?billing=success with no payment: checking only', '/app/settings?billing=success')
@@ -94,6 +130,10 @@ try {
   const checkout = event('checkout.session.completed', 'evt_smoke_checkout_' + randomBytes(6).toString('hex'), created)
   assert.deepEqual(await deliver(checkout), { status: 200, result: 'applied' })
   assert.deepEqual(await deliver(checkout), { status: 200, result: 'duplicate' }, 'a replay is a no-op')
+  s = await step('plan-paid', 'Billing page reflects the confirmed plan', '/app/billing')
+  assert.equal(s.badge, 'Pro')
+  assert.match(s.text, /Manage billing/)
+  assert.doesNotMatch(s.text, /Upgrade to Pro|Payments are not available/)
   s = await step(2, 'After checkout.session.completed: Pro')
   assert.equal(s.badge, 'Pro'); assert.match(s.text, /Manage billing/); assert.match(s.text, /unlimited/)
   assert.deepEqual(planRow(A), { plan: 'pro', subscription_status: 'active', stripe_customer_id: 'cus_smoke_a', stripe_subscription_id: 'sub_smoke_a' })

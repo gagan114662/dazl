@@ -21,11 +21,12 @@ const ctx = (db: Db, jobId: string, tenantId: string, o: Partial<ScanSpendCtx> =
 const refusedWith = (reason: string) => (e: unknown) => e instanceof SpendRefused && e.reason === reason
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
 
-test('cap setting: CAD 5 default and hard ceiling, FX floor 1.50; malformed values refuse, never fall back', () => {
+test('cap setting: CAD 5 default, CAD 187.50 hard ceiling, FX floor 1.50; malformed values refuse, never fall back', () => {
   assert.deepEqual(scanCapConfig({}), { ok: true, capCad: 5, fxCadPerUsd: 1.5, capUsd: 5 / 1.5 })
-  assert.ok(near(HARD_CAP_USD, 5 / 1.5))
+  assert.ok(near(HARD_CAP_USD, 187.5 / 1.5))
   const cap = (env: Record<string, string | undefined>) => { const c = scanCapConfig(env); return c.ok ? c.capUsd : c.reason }
-  assert.ok(near(cap({ DAZL_SCAN_CAP_CAD: '50' }) as number, 5 / 1.5), 'a higher cap is clamped to CAD 5')
+  assert.ok(near(cap({ DAZL_SCAN_CAP_CAD: '500' }) as number, 187.5 / 1.5), 'a higher cap is clamped to the ceiling')
+  assert.ok(near(cap({ DAZL_SCAN_CAP_CAD: '46.875' }) as number, 31.25), 'a cap under the ceiling is taken as it is')
   assert.ok(near(cap({ DAZL_SCAN_CAP_CAD: '3' }) as number, 2), 'a lower cap lowers it')
   assert.ok(near(cap({ DAZL_SCAN_CAP_FX_CAD_PER_USD: '1.1' }) as number, 5 / 1.5), 'a lower FX rate is clamped up to the 1.50 floor')
   assert.ok(near(cap({ DAZL_SCAN_CAP_FX_CAD_PER_USD: '2' }) as number, 2.5), 'a higher FX rate only lowers the USD cap')
@@ -190,7 +191,7 @@ bothEngines("scan spend cap: the request's max_usd and a lower setting only lowe
   assert.ok(await runWithScanSpend(ctx(db, 'j2', A, { cap: low }), () => reserveScanSpend('apollo.org', () => 0.9)))
   await assert.rejects(runWithScanSpend(ctx(db, 'j2', A), () => reserveScanSpend('apollo.org', () => 0.2)), refusedWith('over_cap'), 'the default setting does not raise the stored USD 1')
   // the store itself refuses a cap above the hard ceiling
-  await assert.rejects(db.run('UPDATE scan_jobs SET spend_cap_usd = 4 WHERE id = ?', ['j2']))
+  await assert.rejects(db.run('UPDATE scan_jobs SET spend_cap_usd = ? WHERE id = ?', [HARD_CAP_USD + 1, 'j2']))
   await assert.rejects(db.run('UPDATE scan_jobs SET spend_cap_reserved_usd = -1 WHERE id = ?', ['j2']))
 })
 

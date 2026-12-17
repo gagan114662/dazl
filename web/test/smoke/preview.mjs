@@ -22,9 +22,8 @@ function pages(dir, route) {
   return found
 }
 const routes = pages(path.join(root, 'app'), '/').sort()
-// renamed pages, as in app-pages.smoke.mjs; /pricing and /plans redirect to the homepage's #pricing section (#534),
-// /about to its "How it works" section (#1428)
-const REDIRECTS = { '/app/replies': '/app/social', '/pricing': '/', '/plans': '/', '/about': '/', '/signup': '/sign-up', '/register': '/sign-up', '/signin': '/sign-in', '/login': '/sign-in' }
+// A new workspace starts at setup. Pricing has its own page.
+const REDIRECTS = { '/app/replies': '/app/social', '/app': '/app/welcome', '/plans': '/', '/about': '/', '/signup': '/sign-up', '/register': '/sign-up', '/signin': '/sign-in', '/login': '/sign-in' }
 const EXPECTED_REDIRECTS = { '/signup': '/sign-up', '/register': '/sign-up', '/signin': '/sign-in', '/login': '/sign-in' }
 const VIEWPORTS = { desktop: { width: 1280, height: 800 }, mobile: { width: 390, height: 844 } }
 const file = (route, vp) => `${route === '/' ? 'home' : route.slice(1).replaceAll('/', '_')}.${vp}.png`
@@ -47,6 +46,15 @@ try {
       if (!res || res.status() >= 400) errs.push(`HTTP ${res?.status()}`)
       const landed = new URL(page.url()).pathname
       if (landed !== (REDIRECTS[route] ?? route)) errs.push(`landed on ${landed}`)
+      if (route === '/app' && !await page.getByLabel('Your website', { exact: true }).isVisible()) errs.push('first-run input missing')
+      if (route === '/pricing' && !await page.getByRole('heading', { name: 'Plans and pricing', level: 1 }).isVisible()) errs.push('pricing heading missing')
+      if (route === '/app/billing') {
+        const plan = page.getByTestId('billing-plan-page')
+        await plan.getByTestId('plan-panel').waitFor({ timeout: 10000 })
+        const copy = await plan.innerText()
+        if (!copy.includes('Free during beta. No credit card required.') || !copy.includes('Payments are not available')) errs.push('missing beta disclosure')
+        if (/Upgrade to Pro|Manage billing|Stripe test mode|US\$49/i.test(copy)) errs.push('paid controls in free beta')
+      }
       if (EXPECTED_REDIRECTS[route]) {
         if (!redirectRes || redirectRes.status() !== 308) errs.push(`expected HTTP 308 redirect, got ${redirectRes?.status() ?? 'no response'}`)
         else if (new URL(redirectRes.headers()['location'] ?? '', srv.base).pathname !== EXPECTED_REDIRECTS[route]) errs.push(`redirect location ${redirectRes.headers()['location'] ?? '(missing)'}`)

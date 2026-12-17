@@ -75,7 +75,7 @@ Nothing in staging uses production data or keys: a fresh master key, test-mode S
    - Stripe, in the Stripe dashboard switched to **Test mode**:
      - `STRIPE_SECRET_KEY` is the `sk_test_` key;
      - `STRIPE_PRICE_PRO` is the test-mode Pro price;
-     - `STRIPE_WEBHOOK_SECRET` is the signing secret of a test-mode webhook endpoint `https://staging.dazl.ai/api/stripe`, with events `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted` and `invoice.payment_failed`.
+     - `STRIPE_WEBHOOK_SECRET` is the signing secret of a test-mode webhook endpoint `https://staging.dazl.ai/api/stripe`, with events `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed` and `charge.refunded`.
    - `STAGING_DEMO_PASSWORD`: generate it on the host (`openssl rand -base64 18`) and give it to Gagan privately. It's never in the repo or a PR.
    - `SENTRY_DSN` and `NEXT_PUBLIC_SENTRY_DSN`: from Hermes, or leave empty until they arrive.
    - Then check it. This exits 0 with `env ok` only if it's a staging file; it never prints a value:
@@ -179,7 +179,8 @@ Staging takes test-mode Stripe only: `deploy.sh --check-env` refuses any `sk_liv
 |---|---|---|
 | `STRIPE_SECRET_KEY` | `sk_test_…`, or a restricted `rk_test_…` key | Developers → API keys. A restricted key needs: Checkout Sessions **write**, Customer portal **write**, Subscriptions **read**. These are the only three calls the app makes: `POST /v1/checkout/sessions`, `POST /v1/billing_portal/sessions`, `GET /v1/subscriptions/:id`. |
 | `STRIPE_PRICE_PRO` | `price_…` | Product catalog → the Pro product → its recurring price, created in test mode. |
-| `STRIPE_WEBHOOK_SECRET` | `whsec_…` | Developers → Webhooks → Add endpoint `https://staging.dazl.ai/api/stripe`, with the events `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted` and `invoice.payment_failed`. Then reveal its signing secret. |
+| `STRIPE_WEBHOOK_SECRET` | `whsec_…` | Developers → Webhooks → Add endpoint `https://staging.dazl.ai/api/stripe`, with the events `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed` and `charge.refunded`. Then reveal its signing secret. |
+| `STRIPE_VERIFY_KEY` | Optional `rk_test_…` for the operator only | Run `python3 ops/check_stripe_sandbox.py` with the staging settings and a separate test key from the same sandbox with read access to Prices, Products and Webhook Endpoints. Supply it only to the checker. Keep the runtime key restricted. Without this variable the checker uses the runtime key, which may lack read access. Never commit either key. |
 | `PUBLIC_BASE_URL` | `https://staging.dazl.ai` | Already set. Checkout returns to `…/app/settings?billing=success` (or `=cancelled`), and the portal returns to `…/app/settings`. |
 
 | `BILLING_AVAILABLE` | `1` | The beta switch (`web/lib/beta.ts`). dazl is free during the beta, so without it Settings shows no "Upgrade to Pro" and `POST /api/billing/checkout` answers 403 before Stripe is called. Set it on staging only to exercise checkout; production leaves it unset during the beta. |

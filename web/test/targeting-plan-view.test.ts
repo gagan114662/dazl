@@ -37,7 +37,7 @@ test('the view reports whatever the compiler compiled: every condition word come
     }
   }
 })
-test('the fixture the rendered check uses is what the REAL compiler produces (same JSON file feeds test/ui/plan-view.ui.mjs)', () => {
+test('the recorded plan-view fixture is what the REAL compiler produces', () => {
   const f = JSON.parse(readFileSync(new URL('./helpers/plan-view-fixture.json', import.meta.url), 'utf8')) as { query: string; expect: { groups: string[]; kinds: string[]; windows: (string | null)[] } }
   const icp = JSON.stringify({ summary: 'x', who: ['Founder'], industries: [], sizes: [], where: [], signals: [], exclude: [] })
   const v = planView(compileTargeting(f.query, icp))

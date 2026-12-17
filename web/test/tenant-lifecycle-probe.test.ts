@@ -214,7 +214,7 @@ bothEngines('probe: state machine: request twice with a different policy, until 
   // resume without any policy
   const t3 = await deleteTenant(c.db, A)
   assert.equal(t3.state, 'completed')
-  assert.deepEqual(JSON.parse(t3.retained!), { audit_events: 4, evidence_purge_audit: 1, onboarding_audit: 1, suppressions: 1 }) // audit_events: the seeded fixture row + the deletion's own three closing events
+  assert.deepEqual(JSON.parse(t3.retained!), { audit_events: 4, evidence_purge_audit: 1, onboarding_audit: 1, phone_suppressions: 1, suppressions: 1 }) // audit_events: the seeded fixture row + the deletion's own three closing events
   assert.equal(await n(c, 'SELECT count(*) AS n FROM suppressions WHERE tenant_id = ?', [A]), 1, 'retained')
   // re-request with erase after completion: refused, nothing changes (no silent widening)
   await assert.rejects(deleteTenant(c.db, A, { policy: { suppressions: 'erase' }, requestedBy: 'later', now: NOW + 9 }), /different policy/)

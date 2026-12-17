@@ -2,6 +2,7 @@ import PlanPanel from './plan-panel'
 import AdvancedPanel from './advanced-panel'
 import LinkedInExtensionPanel from './linkedin-extension-panel'
 import GmailPanel from './gmail-panel'
+import SmtpForm from './email/smtp-form'
 import AutopilotPanel from './autopilot-panel'
 import RepliesPanel from './replies-panel'
 import CrmPanel from './crm-panel'
@@ -15,15 +16,15 @@ import TeamPanel from './team-panel'
 import SessionsPanel from './sessions-panel'
 import ReauthGate from './reauth-gate'
 import AccountPanel from './account-panel'
+import SearchMarketPanel from './search-market-panel'
 import AuditPanel from './audit-panel'
+import SellsPanel from './sells-panel'
+import OpenOnHash from './open-on-hash'
 import { Suspense } from 'react'
 import { connection } from 'next/server'
 import { requireUser } from '@/lib/scan/service'
 import { can } from '@/lib/workspaces'
 import { billingAvailable } from '@/lib/beta'
-import { autopilotAvailable } from '@/lib/outreach/autopilot'
-
-const SECTIONS = [['plan', 'Plan'], ['account', 'Account'], ['team', 'Team'], ['devices', 'Devices'], ['memory', 'Memory'], ['connectors', 'Connectors'], ['enrichment', 'Email checks'], ['gmail', 'Gmail'], ['autopilot', 'Autopilot'], ['replies', 'Replies']]
 
 // cacheComponents: the session read is request-time data, so it sits inside its own Suspense boundary (same pattern as
 // the claimed preview page).
@@ -35,32 +36,61 @@ async function SettingsBody() {
   // the audit trail is for owners and admins; nobody else's page load asks for it (a refused read is a recorded event)
   await connection() // #988: the session check reads the clock; request time first, so the prerender never sees Date.now()
   const user = await requireUser()
+  // Three sections and nothing else on the surface (owner decision 2026-12-12): Plan, Account, Connect your email. Everything
+  // that used to be its own tab is still here, inside the closed group of the section it belongs to.
   return (
-    <div className="p-8 max-w-2xl">
-      <h1 className="text-2xl font-semibold tracking-tight mb-1">Settings</h1>
-      <p className="text-[#555] text-sm mb-4">Your plan, your team and the tools you connect.</p>
-      <nav aria-label="Settings sections" className="flex flex-wrap gap-x-5 mb-6 text-xs font-mono uppercase tracking-wider">
-        {SECTIONS.filter(([id]) => id !== 'autopilot' || autopilotAvailable()).map(([id, label]) => <a key={id} href={`#${id}`} className="inline-flex items-center justify-center min-h-11 min-w-11 underline underline-offset-4 text-[#111]">{label}</a>)}
-      </nav>
-      <p className="text-sm mb-4" data-testid="business-link"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/business">See and edit everything dazl knows about your business</a></p>
+    <div className="p-4 sm:p-8 max-w-2xl" data-testid="settings-page">
+      <h1 className="text-3xl font-bold tracking-tight mb-6">Settings</h1>
+      <OpenOnHash />
       <ReauthGate />
-      <div id="plan" className="scroll-mt-6"><PlanPanel billingAvailable={billingAvailable()} /></div>
-      <div id="account" className="scroll-mt-6"><AccountPanel /></div>
-      <div id="team" className="scroll-mt-6"><TeamPanel /></div>
-      <div id="devices" className="scroll-mt-6"><SessionsPanel /></div>
-      <div id="memory" className="scroll-mt-6"><MemoryPanel /></div>
-      <UsagePanel />
-      <LifecyclePanel />
-      <CompetitorsPanel />
-      <LinkedInExtensionPanel />
-      <div id="social" className="scroll-mt-6"><AdvancedPanel /></div>
-      <div id="gmail" className="scroll-mt-6"><GmailPanel /></div>
-      <div id="autopilot" className="scroll-mt-6"><AutopilotPanel /></div>
-      <div id="replies" className="scroll-mt-6"><RepliesPanel /></div>
-      <div id="crm" className="scroll-mt-6"><CrmPanel /></div>
-      <CalcomPanel />
-      <div id="enrichment" className="scroll-mt-6"><EnrichmentPanel /></div>
-      {user && can(user.role, 'members') && <AuditPanel />}
+      <section id="plan" className="scroll-mt-6 mb-10" aria-labelledby="h-plan">
+        <h2 id="h-plan" className="text-xl font-bold mb-3">Plan</h2>
+        <PlanPanel billingAvailable={billingAvailable()} />
+        <p className="text-sm"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/billing" data-testid="plans-link">See plans and pricing</a></p>
+      </section>
+      <section id="account" className="scroll-mt-6 mb-10" aria-labelledby="h-account">
+        <h2 id="h-account" className="text-xl font-bold mb-3">Account</h2>
+        <SellsPanel />
+        <AccountPanel />
+        <details className="drawer card mb-4" data-testid="settings-more-account">
+          <summary>Team, devices and your data</summary>
+          <div className="px-5 pb-5 pt-4 border-t border-[var(--line)]">
+            <div id="team" className="scroll-mt-6"><TeamPanel /></div>
+            <div id="devices" className="scroll-mt-6"><SessionsPanel /></div>
+            <SearchMarketPanel />
+            <LifecyclePanel />
+            {user && can(user.role, 'members') && <AuditPanel />}
+          </div>
+        </details>
+        <details className="drawer card mb-4" data-testid="settings-more-tools">
+          <summary>What dazl knows and other tools</summary>
+          <div className="px-5 pb-5 pt-4 border-t border-[var(--line)]">
+            <p className="text-sm mb-4" data-testid="business-link"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/business">See and edit everything dazl knows about your business</a></p>
+            <p className="text-sm mb-4" data-testid="plays-link"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/plays">Searches that repeat on their own: pause, resume or delete them</a></p>
+            <div id="memory" className="scroll-mt-6"><MemoryPanel /></div>
+            <CompetitorsPanel />
+            <UsagePanel />
+            <LinkedInExtensionPanel />
+            <div id="social" className="scroll-mt-6"><AdvancedPanel /></div>
+            <div id="crm" className="scroll-mt-6"><CrmPanel /></div>
+            <CalcomPanel />
+            <div id="enrichment" className="scroll-mt-6"><EnrichmentPanel /></div>
+          </div>
+        </details>
+      </section>
+      <section id="gmail" className="scroll-mt-6 mb-10" aria-labelledby="h-email">
+        <h2 id="h-email" className="text-xl font-bold mb-3">Connect your email</h2>
+        {user && can(user.role, 'configure') && <SmtpForm />}
+        <GmailPanel />
+        <details className="drawer card mb-4" data-testid="settings-more-email">
+          <summary>Replies and follow-ups</summary>
+          <div className="px-5 pb-5 pt-4 border-t border-[var(--line)]">
+            <div id="replies" className="scroll-mt-6"><RepliesPanel /></div>
+            {/* the panel decides for itself: hidden while autopilot is unavailable, unless it is on and needs an off switch */}
+            <div id="autopilot" className="scroll-mt-6"><AutopilotPanel /></div>
+          </div>
+        </details>
+      </section>
     </div>
   )
 }

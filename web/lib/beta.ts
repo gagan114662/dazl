@@ -3,10 +3,15 @@
 //
 //   AUTOPILOT_AVAILABLE=1  autopilot may be offered and may run (it still needs AUTOPILOT_ENABLED=1 and no AUTOPILOT_KILL;
 //                          lib/outreach/autopilot.ts autopilotAvailable is the one place that reads all three).
-//   BILLING_AVAILABLE=1    the paid upgrade may be offered and a checkout may be started.
+//   BILLING_AVAILABLE=1    staging may offer a Stripe test checkout. The public beta stays free.
+import { isStaging } from './staging.ts'
+
 type Env = Record<string, string | undefined>
 export const autopilotInBeta = (env: Env = process.env): boolean => env.AUTOPILOT_AVAILABLE === '1'
-export const billingAvailable = (env: Env = process.env): boolean => env.BILLING_AVAILABLE === '1'
+export const billingAvailable = (env: Env = process.env): boolean => isStaging(env) && env.BILLING_AVAILABLE === '1'
+export const stripeTestCheckoutConfigured = (env: Env = process.env): boolean =>
+  /^(sk|rk)_test_[A-Za-z0-9]+$/.test(env.STRIPE_SECRET_KEY ?? '') &&
+  Boolean(env.STRIPE_PRICE_PRO?.trim() && env.STRIPE_WEBHOOK_SECRET?.trim())
 
 export const AUTOPILOT_BETA_TEXT = 'Autopilot is not available during the beta. Every message is reviewed and sent by you.'
 export const BILLING_BETA_TEXT = 'dazl is free during the beta. We don\'t charge you anything.'

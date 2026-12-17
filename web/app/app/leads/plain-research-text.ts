@@ -1,0 +1,6 @@
+// A display boundary, never a buyer-qualification or storage change.
+export function plainResearchText(value: string | null | undefined): string | null {
+  const text = value?.trim()
+  if (!text || /[{}\[\]]/.test(text) || /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/.test(text)) return null
+  return text
+}

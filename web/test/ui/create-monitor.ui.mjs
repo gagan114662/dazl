@@ -2,9 +2,11 @@
 // NOT part of `npm test`.  Run:  cd web && npm run build && node test/ui/create-monitor.ui.mjs
 // Real production build, throwaway database, EVERY /api/* call answered from a stub in the browser: no scan or monitor
 // actually runs. It proves, at 390px after hydration settles:
-//   1. with no monitors and no search typed, the Continuous Monitors block is absent;
-//   2. typing a search shows a visible "Monitor this search" button with a >= 44x44 hit area;
-//   3. clicking it sends exactly one POST /api/monitors carrying the typed query, then shows a success status and the
+// Leads has no search box (GetFoolish/dazl-qa#6: searches are typed on the home page's form), so "this search" is the
+// account's last search, which Leads restores from GET /api/scan/latest.
+//   1. with no monitors and no earlier search, the Continuous Monitors block is absent;
+//   2. with an earlier search there is a visible "Monitor this search" button with a >= 44x44 hit area;
+//   3. clicking it sends exactly one POST /api/monitors carrying that search, then shows a success status and the
 //      refreshed list contains the new monitor;
 //   4. a plan-limit refusal (monitor_limit) shows the plan message and no success status.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
@@ -33,7 +35,7 @@ for (let i = 0; i < 150; i++) { try { await fetch(base + '/sign-in'); break } ca
 
 const QUERY = 'dental clinics in Ontario opening a second location'
 const b = await chromium.launch()
-async function open(mode) {
+async function open(mode, last = QUERY) {
   const posts = []; let monitors = []
   const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
   await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
@@ -44,6 +46,7 @@ async function open(mode) {
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
     if (p === '/api/usage') return json({ plan: 'pro', scans_used: 1, scan_limit: 10, has_key: true, trial: null })
     if (p === '/api/scan/jobs') return json({ jobs: [] })
+    if (p === '/api/scan/latest') return last ? json({ query: last, icp: null }) : json({}, 404)
     if (p === '/api/monitors' && m === 'GET') return json({ monitors })
     if (p === '/api/monitors' && m === 'POST') {
       posts.push(JSON.parse(req.postData() || '{}'))
@@ -60,9 +63,10 @@ async function open(mode) {
 }
 try {
   {
+    const none = await open('ok', null)
+    assert.equal(await none.page.getByTestId('monitors').count(), 0, 'no monitors block without a search or a monitor')
+    await none.ctx.close()
     const { ctx, page, posts } = await open('ok')
-    assert.equal(await page.getByTestId('monitors').count(), 0, 'no monitors block before a search is typed')
-    await page.locator('#play').fill(QUERY)
     const btn = page.getByTestId('create-monitor')
     await btn.waitFor({ state: 'visible' })
     const box = await btn.boundingBox()
@@ -70,14 +74,13 @@ try {
     await btn.click()
     await page.getByTestId('monitor-created').waitFor()
     assert.equal(posts.length, 1, 'exactly one POST /api/monitors')
-    assert.equal(posts[0].query, QUERY, 'the typed search is what gets monitored')
+    assert.equal(posts[0].query, QUERY, 'the last search is what gets monitored')
     await page.getByTestId('monitors').getByText(QUERY).first().waitFor()
     assert.equal(await page.getByTestId('monitor-error').count(), 0, 'no error on success')
     await ctx.close()
   }
   {
     const { ctx, page, posts } = await open('limit')
-    await page.locator('#play').fill(QUERY)
     await page.getByTestId('create-monitor').click()
     await page.getByTestId('monitor-error').waitFor()
     assert.match(await page.getByTestId('monitor-error').textContent(), /Your plan allows 3 monitors\./)

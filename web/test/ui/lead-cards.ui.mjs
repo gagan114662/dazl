@@ -1,20 +1,24 @@
-// Rendered check for the compact lead cards on Leads. NOT part of `npm test`.
+// Rendered check for the Leads list and the lead card it opens. NOT part of `npm test`.
 // Run:  cd web && npm run build && node test/ui/lead-cards.ui.mjs   (SHOTS=<dir> also saves screenshots)
 // Real production build, throwaway database, server under test/helpers/net-fence.ts, and EVERY /api/* CALL ANSWERED
 // FROM A STUB in the browser: no scan, no draft is really created, nothing is sent. Off-host requests are aborted.
-// It proves, on the rendered page:
-//   0. viewing a scan, Leads links to that scan's campaign page;
-//   1. each card shows company, contact, one line of why, source link + date, and Approve / Reject; Details is closed;
-//   1b. the contact's uncertainty is visible beside it on the collapsed card: name-guessed website (Instinct's repro),
+// Leads is one line per lead (1fe79dd6); a lead's card opens in the panel beside the list. It proves, on the rendered page:
+//   1. the card shows company, contact, one line of why, source link + date, and its actions; "Why we picked them" is
+//      closed and, opened, holds the reason with its source and date only (c83cebdc), never a high-intent claim;
+//   1b. the contact's uncertainty is visible beside it on the card: name-guessed website (Instinct's repro),
 //      conflicting websites, restricted inbox, past-title people; only cited/own-site/user-checked reads "Confirmed";
-//   2. Approve on an eligible lead sends one POST /api/outreach { lead_id } per attempt (the existing draft action),
-//      even on a double click against a slow server; after a failure it can be retried; nothing else is written;
-//   3. Held leads omit Approve and show the reason (no email, window, timing);
-//   4. Reject opens an optional-reason step (presets, free text, Cancel/Escape writes nothing); Confirm reject sends the
-//      existing quarantine POST with "Rejected: <reason>" (or just "Rejected" with none); the card leaves To decide, the
-//      result line says so and the card shows its reason under Rejected; Undo (on the card or the result) sends its DELETE;
+//   2. "Write a message" on an eligible lead sends one POST /api/outreach { lead_id } per attempt (the existing draft
+//      action), even on a double click against a slow server; after a failure it can be retried; a made draft opens in
+//      Outreach (a11287f4) and the lead is under Approved back on Leads; nothing else is written;
+//   3. held leads omit the draft action and show the reason (no email, window, timing);
+//   4. Reject opens an optional-reason step (presets, free text, Cancel/Escape writes nothing and Escape leaves the lead
+//      open); Confirm reject sends the existing quarantine POST with "Rejected: <reason>" (or just "Rejected" with none);
+//      the lead leaves To decide, the result line says so and the card shows its reason under Rejected; Undo (on the card
+//      or the result) sends its DELETE;
 //   5. an interrupted (HELD) enrichment lookup surfaces with its exact cost wording; the owner's Retry posts
-//      /api/leads/<id>/enrich-retry once, and the notice clears when nothing is held.
+//      /api/leads/<id>/enrich-retry once, and the notice clears when nothing is held;
+//   and the list itself (#1038): dense rows, sort that survives a reload, a lead opened from its own address, and a
+//   390px phone where neither the list nor the opened card widens the page.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
 const UNVERIFIED_COST = 'Retry unavailable: what this lookup costs on your Apollo account has not been verified, so it stays held and no new lookup is made. Whether the earlier interrupted attempt was already billed is not known. Apollo documents contact search as 0 credits on current plans, but older plans can differ. It can be retried once the cost on your account is confirmed.'
@@ -42,7 +46,7 @@ for (let i = 0; i < 150; i++) { try { await fetch(base + '/sign-in'); break } ca
 
 const JOB = 'b'.repeat(24)
 const ICP = { summary: 'Growing dental practices', who: ['Practice owner'], industries: ['Dental'], sizes: [], where: ['Ohio'], signals: ['new location'], exclude: [] }
-const lead = (id, company, over = {}) => ({ id, name: '', company, contact: null, signal: `${company} opened a second office`, source_url: `https://www.news.example/${id.slice(0, 4)}`, score: 70, evidence_excerpt: `${company} opened a second office`, event_date: '2026-10-01', date_status: 'unverified', confidence: 80, review_reason: null, company_domain: null, human_confirmed_at: null, human_confirmed_from: null, fit: 4, intent: 3, action: 3, why: `${company} is a two-location practice that matches your dental owner profile. More detail follows.`, signals: null, icp_match: null, enrichments: [], events: [], ...over })
+const lead = (id, company, over = {}) => ({ id, name: '', company, contact: null, signal: `${company} opened a second office`, source_url: `https://www.news.example/${id.slice(0, 4)}`, score: 70, evidence_excerpt: over.contact ? `${company} opened a second office. Contact ${over.contact}.` : `${company} opened a second office`, event_date: '2026-10-01', date_status: 'unverified', confidence: 80, review_reason: null, company_domain: null, human_confirmed_at: null, human_confirmed_from: null, fit: 4, intent: 3, action: 3, why: `${company} is a two-location practice that matches your dental owner profile. More detail follows.`, signals: null, icp_match: null, enrichments: [], events: [], ...over })
 const dom = (site, token, url = 'https://www.news.example/x') => ({ connector: 'sitecrawl', kind: 'domain', value: `${site}|${token}`, label: `domain-basis-v1:${token}`, source_url: url, source_date: '2026-10-20', confidence: null })
 const row = (kind, value) => ({ connector: 'sitecrawl', kind, value, label: null, source_url: 'https://name-guessed.example/team', source_date: '2026-10-20', confidence: null })
 const LEADS = [
@@ -52,14 +56,20 @@ const LEADS = [
   // Instinct's repro: website guessed from the name, crawled address on it, a listed person.
   lead('e'.repeat(24), 'Pico Dental', { contact: 'hello@name-guessed.example', enrichments: [dom('name-guessed.example', 'name_probe', 'https://name-guessed.example/'), row('email', 'hello@name-guessed.example'), row('person', 'Dana Smith, Practice owner')] }),
   lead('f'.repeat(24), 'Twin Dental', { contact: 'hello@a-dental.example', enrichments: [dom('a-dental.example', 'name_probe'), dom('b-dental.example', 'evidence_link_domain_label'), row('email', 'hello@a-dental.example')] }),
-  lead('1'.repeat(24), 'Quiet Dental', { contact: 'privacy@quietdental.example' }),
+  lead('1'.repeat(24), 'Quiet Dental', {
+    contact: 'privacy@quietdental.example', evidence_excerpt: 'Quiet Dental opened a second office',
+    enrichments: [{ ...row('email', 'privacy@quietdental.example'), source_url: 'https://quietdental.example/privacy' }],
+  }),
   lead('2'.repeat(24), 'Former Dental', { contact: 'hello@formerdental.example', enrichments: [row('person', 'Pat Lee, Former practice owner')] }),
   // #1837: the full three-action row (Approve held - no email; Message on LinkedIn; Reject) under a long one-line summary.
   lead('3'.repeat(24), 'Northgate Dental', { signal: 'Northgate Dental opened a second office in Columbus, OH and is expanding its front-desk team across both locations this quarter', why: null, source_kind: 'discover', enrichments: [{ connector: 'discover', kind: 'person', value: 'Dana Ruiz, Practice Owner', label: null, source_url: 'https://northgate.example/team', source_date: '2026-10-20', confidence: null }, { connector: 'discover', kind: 'linkedin', value: 'https://www.linkedin.com/in/dana-ruiz', label: 'linked from a public page', source_url: 'https://northgate.example/team', source_date: '2026-10-20', confidence: null }] }),
 ]
 let outreachMode = 'ok'
 let heldMode = false; const retryCalls = []
+// writes: every non-GET /api call made from the Leads page (the Outreach page a successful draft opens is not counted).
 const writes = []; const outreachBodies = []; const quarantineCalls = []
+const drafted = [] // leads with a draft made from them: the campaign record Leads reads its Approved tab from
+const DRAFT_ID = 'e'.repeat(24)
 const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 1280, height: 1000 } })
 await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
 // One API stub for every context in this file: register it on each new context (a context without it
@@ -69,15 +79,18 @@ const routeApi = async route => {
   if (u.origin !== base) return route.abort()
   if (!u.pathname.startsWith('/api/')) return route.continue()
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
-  if (m !== 'GET') writes.push(`${m} ${u.pathname}`)
+  let from = ''; try { from = new URL(req.frame().url()).pathname } catch { /* no frame: not the Leads page */ }
+  if (m !== 'GET' && from === '/app/leads') writes.push(`${m} ${u.pathname}`)
   if (u.pathname === '/api/scan/status') return json({ status: 'done', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location' })
   if (u.pathname === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: LEADS })
   if (u.pathname === '/api/scan/jobs') return json({ jobs: [] })
+  if (u.pathname === `/api/campaigns/${JOB}`) return json({ job: { id: JOB }, leads: [], messages: drafted.map((lead_id, i) => ({ id: `${i}`.padStart(24, 'f'), lead_id, to_email: 'hello@brightdental.example', subject: 'Hi', status: 'draft', created_at: 1, sent_at: null })) })
   if (u.pathname === '/api/outreach' && m === 'POST') {
-    outreachBodies.push(JSON.parse(req.postData()))
+    const body = JSON.parse(req.postData()); outreachBodies.push(body)
     await new Promise(res => setTimeout(res, 800)) // a slow server: a double click lands while the first request is in flight
     if (outreachMode === 'fail') { outreachMode = 'ok'; return json({ error: 'Could not create the draft right now' }, 500) }
-    return json({ ok: true, message_id: 'm1' })
+    drafted.push(body.lead_id)
+    return json({ id: DRAFT_ID }, 201) // POST /api/outreach answers the new draft's id (app/api/outreach/route.ts)
   }
   const q = /^\/api\/leads\/([a-f0-9]{24})\/quarantine$/.exec(u.pathname)
   if (q) { quarantineCalls.push({ method: m, lead: q[1], body: req.postData() ? JSON.parse(req.postData()) : null }); return json({ quarantined: m === 'POST' }) }
@@ -87,92 +100,75 @@ const routeApi = async route => {
   return json({}, 404)
 }
 await ctx.route('**/*', routeApi)
+const LEADS_URL = `${base}/app/leads?job_id=${JOB}&passive=1`
 const page = await ctx.newPage()
 const shot = async name => { if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`), fullPage: true }) }
+// Leads is a one-line list (1fe79dd6, owner decision 2026-12-12: lists, not cards). A lead's whole card - proof, contact
+// and every action - opens in the panel beside the list when its row is opened, one lead at a time.
+const rowsOf = p => p.getByTestId('leads-row')
+const rowOf = (p, name) => rowsOf(p).filter({ hasText: name })
+const panelCard = (p, name) => p.getByTestId('lead-panel').getByTestId('lead-card').filter({ hasText: name })
+const open = async (p, name) => { await rowOf(p, name).getByTestId('open-lead').click(); const card = panelCard(p, name); await card.waitFor({ timeout: 15000 }); return card }
+const closePanel = async p => { await p.getByTestId('lead-panel-close').click(); await p.getByTestId('lead-panel').waitFor({ state: 'detached', timeout: 5000 }) }
 try {
-  await page.goto(`${base}/app/leads?job_id=${JOB}&passive=1`, { waitUntil: 'networkidle' })
-  // Card-content checks: select the Cards view explicitly - the default view is the table (#1038).
-  await page.getByTestId('view-cards').click()
-  const cards = page.getByTestId('lead-card')
-  await cards.first().waitFor({ timeout: 15000 })
-  assert.equal(await cards.count(), 8)
-  assert.equal(await page.getByTestId('campaign-page-link').getAttribute('href'), `/app/campaigns/${JOB}`, 'Leads links the scan being viewed to its campaign page')
-  await page.locator('main').evaluate(m => m.scrollTo(0, m.scrollHeight)); await shot('cards')
+  await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
+  await rowsOf(page).first().waitFor({ timeout: 15000 })
+  assert.equal(await rowsOf(page).count(), 8, 'every lead to decide is one row')
+  assert.equal(await page.getByTestId('view-cards').count(), 0, 'no Cards view toggle: the list is always one line per lead')
+  await shot('rows')
 
-  const bright = cards.filter({ hasText: 'Bright Dental' })
+  // 1. The card, opened beside the list: company, contact, one line of why, source link + date, the actions.
+  const bright = await open(page, 'Bright Dental')
   assert.match(await bright.textContent(), /hello@brightdental\.example/)
   assert.equal(await bright.getByTestId('contact-status').textContent(), 'Confirmed: address printed on the cited page.')
-
-  // Contact uncertainty is on the collapsed card, beside the contact, not only in Details.
-  const statusOf = name => cards.filter({ hasText: name }).getByTestId('contact-status')
-  const pico = cards.filter({ hasText: 'Pico Dental' })
-  // #1037: a person on a site only guessed by name is never presented as the buyer: the card shows the address and names nobody
-  assert.match(await pico.textContent(), /hello@name-guessed\.example/)
-  assert.doesNotMatch(await pico.textContent(), /Dana Smith/)
-  assert.equal(await statusOf('Pico Dental').isVisible(), true)
-  assert.equal(await statusOf('Pico Dental').textContent(), 'Unconfirmed - name match only: name-guessed.example: found by name search, not linked from the source. No buyer named on the company\'s own site.')
-  assert.equal(await pico.getByRole('button', { name: 'Approve', exact: true }).count(), 0)
-  assert.equal(await pico.getByTestId('approve-hold').isVisible(), true)
-  assert.match(await statusOf('Twin Dental').textContent(), /^Unconfirmed - name match only: several websites recorded \(a-dental\.example, b-dental\.example\); which one is theirs is not settled\./)
-  assert.match(await statusOf('Quiet Dental').textContent(), /Restricted inbox \(privacy\): not a sales contact\./)
-  assert.doesNotMatch(await cards.filter({ hasText: 'Former Dental' }).textContent(), /Pat Lee/)
-  assert.match(await statusOf('Former Dental').textContent(), /Listed people have past, negated or assistant titles; no current buyer named\./)
   assert.match(await bright.textContent(), /Bright Dental is a two-location practice that matches your dental owner profile\./)
   assert.doesNotMatch(await bright.textContent(), /More detail follows/, 'one line of why, not the whole rationale')
   assert.match(await bright.textContent(), /news\.example · claimed event date 1 Oct 2026/)
-  // The card's Details disclosure is its following sibling (the card div closes at the hold/approve line).
-  const brightDetails = bright.locator('xpath=following-sibling::details[1]')
-  await brightDetails.getByText('Details', { exact: true }).click()
-  await brightDetails.getByText("Hiring for Senior Sales Ops Manager. This may relate to your offer; buying need isn't verified.", { exact: true }).waitFor()
-  // AC5: the matched posting's title and its own board date sit beside the qualified line
-  await brightDetails.getByText(/posting date 2026-10-01/).waitFor()
-  // AC3: generic GTM hiring that never matched the requested role is labeled generic, never role-qualified
-  await brightDetails.getByText('Hiring activity only. A requested-role match and buying need are not verified.', { exact: true }).waitFor()
-  await brightDetails.getByText(/checked 2026-10-20; original posting date unknown/).waitFor()
-  // AC5: a hiring signal alone never produces a high-intent-style claim
-  assert.equal(await page.getByText(/high.intent/i).count(), 0, 'no high-intent-style claim anywhere on the page')
-  // direct-career render arm: the careers-page role match renders the same qualified line with the clean posting title,
-  // and its date arm is unambiguous - the check day is labeled checked, the original posting date is honestly unknown
-  await brightDetails.getByText("Hiring for CRM Administrator. This may relate to your offer; buying need isn't verified.", { exact: true }).waitFor()
-  await brightDetails.getByText(/checked 2026-10-28; original posting date unknown/).waitFor()
-  // #533 AC4 careers->ATS: a careers link to a public ATS posting renders the clean title and the posting's own first-published date
-  await brightDetails.getByText("Hiring for RevOps Lead. This may relate to your offer; buying need isn't verified.", { exact: true }).waitFor()
-  await brightDetails.getByText(/posting date 2026-10-15/).waitFor()
-  // long-open: shown with its own old date and the long-open label, never as a qualified hiring line
-  await brightDetails.getByText(/Long-open: first published 2026-03-01/).waitFor()
-  assert.equal(await brightDetails.getByText(/Hiring for Sales Ops Lead/).count(), 0, 'a long-open posting is never rendered as current hiring')
-  // an audit title whose posting date was never read renders as date unknown, never as a dated sighting
-  await brightDetails.getByText(/checked 2026-10-21; posting date unknown/).waitFor()
-  await shot('hiring-provenance')
-  await brightDetails.getByText('Details', { exact: true }).click()
   assert.equal(await bright.getByRole('link', { name: 'news.example' }).getAttribute('href'), 'https://www.news.example/aaaa')
-  assert.equal(await page.getByText('Reported event: Bright Dental opened a second office').isVisible(), false, 'Details are closed by default')
+  assert.equal(await bright.getByRole('button', { name: 'Write a message', exact: true }).isEnabled(), true, 'an eligible lead offers the draft action')
+  await shot('panel')
+  // The card's "Why we picked them" disclosure is its following sibling. c83cebdc reduced lead details to customer proof:
+  // the reason, its source and its date. The research payloads behind it (enrichment rows, hiring provenance) are not
+  // shown, and nothing on the page makes a high-intent-style claim from a hiring signal.
+  const brightDetails = bright.locator('xpath=following-sibling::details[1]')
+  const reason = brightDetails.getByTestId('why-picked-reason')
+  assert.equal(await reason.isVisible(), false, 'the disclosure is closed by default')
+  await brightDetails.getByText('Why we picked them', { exact: true }).click()
+  await reason.waitFor()
+  assert.equal(await reason.textContent(), 'Bright Dental is a two-location practice that matches your dental owner profile — source: news.example, date: claimed event date 1 Oct 2026.')
+  assert.equal(await reason.getByRole('link', { name: 'news.example' }).getAttribute('href'), 'https://www.news.example/aaaa')
+  assert.equal(await brightDetails.getByText(/Senior Sales Ops Manager/).first().isVisible(), false, 'enrichment payloads stay out of the details')
+  assert.equal(await page.getByText(/high.intent/i).count(), 0, 'no high-intent-style claim anywhere on the page')
+  assert.equal(await page.getByText(/Hiring for Sales Ops Lead/).count(), 0, 'a long-open posting is never rendered as current hiring')
+  await shot('why-picked')
+  await brightDetails.getByText('Why we picked them', { exact: true }).click()
+  assert.equal(await reason.isVisible(), false)
 
-  // Held leads omit Approve and explain the hold on the card.
-  const lakeside = cards.filter({ hasText: 'Lakeside Smiles' })
-  assert.equal(await lakeside.getByRole('button', { name: 'Approve', exact: true }).count(), 0)
-  assert.match(await lakeside.textContent(), /No contact found yet[\s\S]*Can't approve yet\. No published email address to draft to yet/)
-  const old = cards.filter({ hasText: 'Old Town Dental' })
-  assert.equal(await old.getByRole('button', { name: 'Approve', exact: true }).count(), 0)
+  // 1b. The contact's uncertainty is on the card beside the contact.
+  const pico = await open(page, 'Pico Dental')
+  // #1037: a person on a site only guessed by name is never presented as the buyer: the card shows the address and names nobody
+  assert.match(await pico.textContent(), /hello@name-guessed\.example/)
+  assert.doesNotMatch(await pico.textContent(), /Dana Smith/)
+  assert.equal(await pico.getByTestId('contact-status').isVisible(), true)
+  assert.equal(await pico.getByTestId('contact-status').textContent(), 'Unconfirmed - name match only: name-guessed.example: found by name search, not linked from the source. No buyer named on the company\'s own site.')
+  assert.equal(await pico.getByRole('button', { name: 'Write a message', exact: true }).count(), 0)
+  assert.equal(await pico.getByTestId('approve-hold').isVisible(), true)
+  assert.match(await (await open(page, 'Twin Dental')).getByTestId('contact-status').textContent(), /^Unconfirmed - name match only: several websites recorded \(a-dental\.example, b-dental\.example\); which one is theirs is not settled\./)
+  assert.match(await (await open(page, 'Quiet Dental')).getByTestId('contact-status').textContent(), /Restricted inbox \(privacy\): not a sales contact\./)
+  const former = await open(page, 'Former Dental')
+  assert.doesNotMatch(await former.textContent(), /Pat Lee/)
+  assert.match(await former.getByTestId('contact-status').textContent(), /Listed people have past, negated or assistant titles; no current buyer named\./)
+
+  // 3. Held leads omit the draft action and explain the hold on the card.
+  const old = await open(page, 'Old Town Dental')
+  assert.equal(await old.getByRole('button', { name: 'Write a message', exact: true }).count(), 0)
   assert.match(await old.textContent(), /Can't approve yet\. Outside the time window/)
+  const lakeside = await open(page, 'Lakeside Smiles')
+  assert.equal(await lakeside.getByRole('button', { name: 'Write a message', exact: true }).count(), 0)
+  assert.match(await lakeside.textContent(), /No contact found yet[\s\S]*Can't approve yet\. No published email address to draft to yet/)
+  assert.deepEqual(writes, [], 'nothing written by loading the page and opening leads')
 
-  assert.deepEqual(writes, [], 'nothing written by loading the page')
-  // First attempt fails: the button comes back for a retry. A double click while in flight sends one request.
-  outreachMode = 'fail'
-  await bright.getByRole('button', { name: 'Approve' }).dblclick()
-  await bright.getByText('Could not create the draft right now').waitFor()
-  assert.equal(outreachBodies.length, 1, 'a double click while the request is in flight sends one request')
-  assert.equal(await bright.getByRole('button', { name: 'Approve' }).isEnabled(), true, 'retry is possible after a failure')
-  await bright.getByRole('button', { name: 'Approve' }).dblclick()
-  // Success: a one-line result, and the card moves from To decide to Approved (it is a draft now).
-  await page.getByTestId('card-result').getByText(/Bright Dental: draft created/).waitFor()
-  assert.deepEqual(outreachBodies, [{ lead_id: 'a'.repeat(24) }, { lead_id: 'a'.repeat(24) }], 'one request per attempt: the failed one and the retry')
-  await page.waitForFunction(() => ![...document.querySelectorAll('[data-testid=lead-card]')].some(c => c.textContent.includes('Bright Dental')))
-  await page.getByTestId('tab-approved').click()
-  assert.equal(await bright.getByRole('button', { name: 'Approve' }).isDisabled(), true, 'cannot approve again after success')
-  await page.getByTestId('tab-review').click()
-
-  // Reject asks for an optional reason; Cancel and Escape write nothing.
+  // 4. Reject asks for an optional reason; Cancel and Escape write nothing (Escape cancels the reject step, not the panel).
   await lakeside.getByRole('button', { name: 'Reject' }).click()
   const reasonRow = lakeside.getByTestId('reject-reason'); await reasonRow.waitFor()
   assert.deepEqual(await reasonRow.getByRole('button').allTextContents(), ['i', 'Wrong industry', 'Wrong location', 'Wrong timing', 'Competitor', 'Already a customer', 'Not useful', 'Confirm reject', 'Cancel']) // the (i) holds what rejecting does; no person on this lead, so no 'Wrong person'
@@ -181,42 +177,63 @@ try {
   await lakeside.getByRole('button', { name: 'Reject' }).click()
   await lakeside.getByLabel('Reason (optional)').press('Escape')
   assert.equal(await lakeside.getByTestId('reject-reason').count(), 0)
+  assert.equal(await lakeside.isVisible(), true, 'Escape in the reason box leaves the lead open')
   assert.deepEqual(quarantineCalls, [], 'cancelling writes nothing')
   // A preset reason.
   await lakeside.getByRole('button', { name: 'Reject' }).click()
   await lakeside.getByTestId('reject-reason').getByRole('button', { name: 'Wrong industry' }).click()
   await shot('reject-reason')
   await lakeside.getByRole('button', { name: 'Confirm reject' }).click()
-  // The rejected card leaves the list; the result line says so, and the card is under Rejected with its reason.
+  // The rejected lead leaves To decide; the result line says so, and the lead is under Rejected with its reason.
   const result = page.getByTestId('card-result')
   await result.getByText(/Lakeside Smiles \(Wrong industry\) left the list\./).waitFor()
-  assert.equal(await lakeside.count(), 0)
+  assert.equal(await rowOf(page, 'Lakeside Smiles').count(), 0, 'the rejected lead left To decide')
   await page.getByTestId('tab-rejected').click()
+  await rowOf(page, 'Lakeside Smiles').waitFor()
   assert.match(await lakeside.textContent(), /^LSLakeside Smiles Rejected[\s\S]*Rejected: Wrong industryiKept with its evidence; it will not be drafted, sent or exported\./)
-  await shot('after-actions')
+  await shot('after-reject')
   await lakeside.getByRole('button', { name: 'Undo' }).click()
   await page.getByTestId('tab-review').click()
+  await rowOf(page, 'Lakeside Smiles').waitFor()
   await lakeside.getByRole('button', { name: 'Reject' }).waitFor()
-  // No reason at all: just "Rejected" (Enter in the box confirms); Undo from the result line.
+  // No reason at all: just "Rejected" (Enter in the box confirms); Undo from the result line, with the panel closed.
   await lakeside.getByRole('button', { name: 'Reject' }).click()
   await lakeside.getByLabel('Reason (optional)').press('Enter')
   await result.getByText(/^Lakeside Smiles left the list\./).waitFor()
+  await closePanel(page)
   await result.getByRole('button', { name: 'Undo' }).click()
-  await lakeside.getByRole('button', { name: 'Reject' }).waitFor()
+  await rowOf(page, 'Lakeside Smiles').waitFor()
+  assert.equal(await (await open(page, 'Lakeside Smiles')).getByRole('button', { name: 'Reject' }).isVisible(), true)
   const C = 'c'.repeat(24)
   assert.deepEqual(quarantineCalls, [
     { method: 'POST', lead: C, body: { reason: 'Rejected: Wrong industry', feedback_reason: 'wrong_industry' } }, { method: 'DELETE', lead: C, body: {} },
     { method: 'POST', lead: C, body: { reason: 'Rejected' } }, { method: 'DELETE', lead: C, body: {} },
   ])
-  assert.deepEqual(writes, ['POST /api/outreach', 'POST /api/outreach', `POST /api/leads/${C}/quarantine`, `DELETE /api/leads/${C}/quarantine`, `POST /api/leads/${C}/quarantine`, `DELETE /api/leads/${C}/quarantine`], 'no other writes')
 
-  await page.getByTestId('tab-approved').click() // Bright Dental is under Approved now
-  await page.locator('summary:not([data-testid=caveat] summary)', { hasText: 'Details' }).first().click() // a lead's Details, not a page caveat's
-  assert.equal(await page.getByText('Reported event: Bright Dental opened a second office').isVisible(), true, 'everything else is still there under Details')
+  // 2. "Write a message" on an eligible lead sends one POST /api/outreach { lead_id } per attempt (the existing draft
+  //    action), even on a double click against a slow server; after a failure it can be retried. A draft that is made opens
+  //    in Outreach for review (a11287f4): nothing is sent.
+  const brightAgain = await open(page, 'Bright Dental')
+  outreachMode = 'fail'
+  await brightAgain.getByRole('button', { name: 'Write a message', exact: true }).dblclick()
+  await brightAgain.getByText('Could not create the draft right now').waitFor()
+  assert.equal(outreachBodies.length, 1, 'a double click while the request is in flight sends one request')
+  assert.equal(await brightAgain.getByRole('button', { name: 'Write a message', exact: true }).isEnabled(), true, 'retry is possible after a failure')
+  await brightAgain.getByRole('button', { name: 'Write a message', exact: true }).dblclick()
+  await page.waitForURL(url => url.pathname === '/app/outreach' && url.searchParams.get('message_id') === DRAFT_ID && url.searchParams.get('job_id') === JOB, { timeout: 15000 })
+  assert.deepEqual(outreachBodies, [{ lead_id: 'a'.repeat(24) }, { lead_id: 'a'.repeat(24) }], 'one request per attempt: the failed one and the retry')
+  assert.deepEqual(writes, [`POST /api/leads/${C}/quarantine`, `DELETE /api/leads/${C}/quarantine`, `POST /api/leads/${C}/quarantine`, `DELETE /api/leads/${C}/quarantine`, 'POST /api/outreach', 'POST /api/outreach'], 'no other writes')
+  // Back on Leads, the lead with a draft is under Approved, not To decide.
+  await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
+  await rowsOf(page).first().waitFor({ timeout: 15000 })
+  await page.waitForFunction(() => ![...document.querySelectorAll('[data-testid=leads-row]')].some(r => r.textContent.includes('Bright Dental')))
+  await page.getByTestId('tab-approved').click()
+  assert.match(await (await open(page, 'Bright Dental')).textContent(), /^BDBright Dental Approved/)
+  await closePanel(page)
 
   // 5. A HELD (interrupted) enrichment lookup surfaces with its exact cost wording; the owner's Retry posts once and the notice clears.
   heldMode = true
-  await page.reload({ waitUntil: 'networkidle' })
+  await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
   const heldSection = page.getByTestId('enrich-held')
   await heldSection.waitFor()
   assert.match(await heldSection.textContent(), /Contact enrichment needs attention/)
@@ -227,21 +244,18 @@ try {
   assert.equal(await retryBtn.isDisabled(), true, 'with the account cost unverified the retry action is disabled')
   assert.deepEqual(retryCalls, [], 'nothing was posted')
   heldMode = false // the retry cleared it
-  await page.reload({ waitUntil: 'networkidle' })
+  await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
   assert.equal(await page.getByTestId('enrich-held').count(), 0, 'the notice clears once nothing is held')
-  // #1837: at 390x844 the full action row (Approve / Message on LinkedIn / Reject) and the summary text stay inside
-  // the phone - the row wraps instead of forcing the centered column wider than the viewport (prod clipped the row's
-  // right edge and the summary's left edge with no sideways scroll).
+  // #1837: at 390x844 the full action row (draft held - no email; Message on LinkedIn; Reject) and the summary text stay
+  // inside the phone - the row wraps instead of forcing the column wider than the viewport (prod clipped the row's
+  // right edge and the summary's left edge with no sideways scroll). On a phone the lead opens over the list.
   const ctx390 = await b.newContext({ viewport: { width: 390, height: 844 } })
   await ctx390.addCookies([{ name: 'dazl_session', value: token, url: base }])
   await ctx390.route('**/*', routeApi)
   const p390 = await ctx390.newPage()
-  await p390.goto(`${base}/app/leads?job_id=${JOB}&passive=1`, { waitUntil: 'networkidle' })
-  // Card layout is what this scenario asserts: select the Cards view explicitly where the view toggle exists
-  // (#1038 makes the table the default; the toggle is absent on bases before it, where cards are the only view).
-  if (await p390.getByTestId('view-cards').count()) await p390.getByTestId('view-cards').click()
-  const north = p390.getByTestId('lead-card').filter({ hasText: 'Northgate Dental' })
-  await north.waitFor({ timeout: 15000 })
+  await p390.goto(LEADS_URL, { waitUntil: 'networkidle' })
+  await rowsOf(p390).first().waitFor({ timeout: 15000 })
+  const north = await open(p390, 'Northgate Dental')
   assert.equal(await p390.evaluate(() => document.documentElement.scrollWidth <= 390), true, 'the page never grows wider than a 390px phone')
   const actions = north.getByTestId('card-actions')
   await actions.getByRole('link', { name: 'Message on LinkedIn' }).waitFor()
@@ -253,11 +267,11 @@ try {
   const wr = await north.getByText(whyText, { exact: true }).boundingBox()
   const cr = await north.boundingBox()
   assert.ok(wr && cr && wr.x >= cr.x - 0.5 && wr.x + wr.width <= cr.x + cr.width + 0.5, `the summary line stays inside its card: ${JSON.stringify({ wr, cr })}`)
-  if (process.env.SHOTS) { await north.scrollIntoViewIfNeeded(); await p390.screenshot({ path: path.join(process.env.SHOTS, 'cards-390.png') }) }
+  if (process.env.SHOTS) await p390.screenshot({ path: path.join(process.env.SHOTS, 'panel-390.png') })
   await ctx390.close()
 
-  // #1038: the table is the default Leads view - 16 dense rows, fit/date sort that survives a reload, cards behind
-  // a toggle, and a 390px phone gets the same table with the page itself never widening (it scrolls inside).
+  // #1038: the list - 16 dense rows, fit/date sort that survives a reload, a lead that opens from its own address, and a
+  // 390px phone gets the same list with the page itself never widening (it scrolls inside).
   // A scenario-local /api/leads override seeds 16 rows; the shared 8-lead fixture above is untouched.
   const tblLeads = Array.from({ length: 16 }, (_, k) => {
     const i = k + 1
@@ -270,10 +284,9 @@ try {
   const tblMatch = u => u.pathname === '/api/leads'
   await ctx.route(tblMatch, tblRoute)
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.getByTestId('view-table').click()
-  await page.reload({ waitUntil: 'networkidle' })
+  await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
   await page.getByTestId('leads-table').waitFor()
-  const trows = page.getByTestId('leads-row')
+  const trows = rowsOf(page)
   assert.equal(await trows.count(), 16, 'every lead is a table row')
   let fullyVisible = 0
   for (const r of await trows.all()) { const bb = await r.boundingBox(); if (bb && bb.y >= 0 && bb.y + bb.height <= 900) fullyVisible++ }
@@ -290,18 +303,20 @@ try {
   await page.getByTestId('sort-date').click()
   assert.equal(await firstRowId(), 'v'.repeat(24), 'date sort toggled: oldest first (2026-10-01 is lead v)')
   if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'leads-table-1440.png') })
-  await page.getByTestId('view-cards').click()
-  await page.getByTestId('lead-card').first().waitFor()
+  // A lead has its own address (?lead=<id>): opening a row puts it in the address, and a reload opens the same lead.
+  await trows.first().getByTestId('open-lead').click() // date sort, oldest first: lead v, Table Co 16
+  await panelCard(page, 'Table Co 16').waitFor()
+  assert.equal(new URL(page.url()).searchParams.get('lead'), 'v'.repeat(24), 'the opened lead is in the address')
   await page.reload({ waitUntil: 'networkidle' })
-  assert.equal(await page.getByTestId('lead-card').count() > 0, true, 'the cards choice survives a reload')
-  await page.getByTestId('view-table').click()
-  await page.getByTestId('leads-table').waitFor()
+  await panelCard(page, 'Table Co 16').waitFor({ timeout: 15000 })
+  await closePanel(page)
+  assert.equal(new URL(page.url()).searchParams.get('lead'), null, 'closing the lead takes it out of the address')
   const ctx390b = await b.newContext({ viewport: { width: 390, height: 844 } })
   await ctx390b.addCookies([{ name: 'dazl_session', value: token, url: base }])
   await ctx390b.route('**/*', routeApi)
   await ctx390b.route(tblMatch, tblRoute)
   const p390b = await ctx390b.newPage()
-  await p390b.goto(`${base}/app/leads?job_id=${JOB}&passive=1`, { waitUntil: 'networkidle' })
+  await p390b.goto(LEADS_URL, { waitUntil: 'networkidle' })
   await p390b.getByTestId('leads-table').waitFor()
   assert.equal(await p390b.evaluate(() => document.documentElement.scrollWidth <= 390), true, 'at 390px the page never widens; the table scrolls inside')
   if (process.env.SHOTS) { await p390b.getByTestId('leads-table').scrollIntoViewIfNeeded(); await p390b.screenshot({ path: path.join(process.env.SHOTS, 'leads-table-390.png') }) }

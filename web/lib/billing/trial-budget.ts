@@ -13,7 +13,9 @@
 //     bounded by their prompt's UTF-8 bytes plus a margin, and their max_tokens. Failed calls and retries keep their
 //     reservation; a re-claimed attempt starts from what the job already reserved (scan_jobs.spend_reserved_usd).
 //   - per trial account, in total across all days (DAZL_TRIAL_ACCOUNT_TOTAL_USD), and
-//   - globally per day, Toronto time (DAZL_TRIAL_GLOBAL_DAILY_USD; #1621, see trialDay and globalDailyCapUsd): checked at admission, in one transaction every admission takes
+//   - globally per day (DAZL_TRIAL_GLOBAL_DAILY_USD; #1621, and #2054 as corrected on review: the day is the platform's
+//     UTC day for every account - the ceiling is platform money and keeps ONE day; an account's own zone governs
+//     per-account limits and shown reset times, never this ceiling. See trialDay and globalDailyCapUsd): checked at admission, in one transaction every admission takes
 //     in turn (the trial_budget_lock row), so concurrent workers and instances cannot admit against the same room. A
 //     scan counts as its full reserve until ALL its paid work has ended - the scan, then its enrichment (buyer fit is
 //     a guarded model call after the scan reads 'done') - which the runner records as the reservation's settled_at at
@@ -26,8 +28,9 @@
 // admission under the same lock: a failed or cancelled scan keeps its place once any paid step was reserved; only a
 // scan that failed before any cost releases it (releasedBeforeCost).
 // Admission (admitTrialScan) also requires a verified Google account (#1095: except a confirmed password account's first
-// scan, see PASSWORD_TRIAL_SCANS), and one trial per company email domain (consumer
-// mailboxes count per account). Owner-funded calls outside a scan are off: the search-profile preview of a trial
+// scan, see PASSWORD_TRIAL_SCANS), and one trial per company email domain: a domain with evidence that it is one
+// company's own (companyDomainUsed). Every other domain counts per account, with a few new accounts a day per domain
+// that is not a listed mailbox provider (DAZL_TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY, domainStartsBooked). Owner-funded calls outside a scan are off: the search-profile preview of a trial
 // account returns the plain profile with no model call (lib/scan/runner.ts previewIcp). "Fill the profile from my
 // website" may run on the trial key for a keyless account (#409, lib/scan/trial-site-read.ts): it is paid work in this
 // same wallet, a 'site_read' reservation of TRIAL_SITE_READ_RESERVE_USD admitted under the same lock and ceilings
@@ -44,7 +47,9 @@ import { randomBytes } from 'node:crypto'
 import { captureError } from '../ops/errors.ts'
 import { asDb, type Db, type DbLike, type Tx, type TxBody } from '../db/client.ts'
 import { operatorKey, TRIAL_SCANS_PER_ACCOUNT } from '../scan/trial.ts'
+import { FALLBACK_ZONE, dateInZone, dayNumber, dayStartUnix } from '../account-zone.ts'
 import { trialIdentity } from '../auth/email-identity.ts'
+import { registrable } from '../verifier/text.ts'
 
 export function migrateTrialBudget(db: Database.Database): void {
   db.exec(`
@@ -116,29 +121,74 @@ export function trialWalletCaps(env: Record<string, string | undefined> = proces
 export const trialFundable = (env: NodeJS.ProcessEnv = process.env): boolean => !!operatorKey(env) && trialCaps(env) !== null
 
 // Mailbox providers anyone can sign up to: the one-trial-per-domain rule would lock out everyone else on them, so these
-// count per account only (a verified Google account each).
+// count per account only (a verified Google account each). This list is only the fast path: it can never name every
+// regional provider, webmail service and university, so a domain that is not on it is NOT taken for a company by that
+// alone (companyDomainUsed below asks for evidence).
 export const CONSUMER_DOMAINS = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'yahoo.com', 'ymail.com',
   'icloud.com', 'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.de', 'web.de', 'mail.com', 'zoho.com', 'yandex.com',
   'yandex.ru', 'mail.ru', 'qq.com', '163.com', '126.com', 'naver.com', 'rediffmail.com', 'hotmail.co.uk', 'yahoo.co.uk', 'yahoo.co.in', 'outlook.in'])
 export const emailDomain = (email: string) => email.trim().toLowerCase().split('@')[1] ?? ''
+// GetFoolish/dazl-qa#1: national and regional mailbox and internet providers, and the regional spellings of the big ones. They are
+// public mailboxes exactly like the list above, so for the free search they count per account in the same way. Without this, such a
+// provider falls under the rules for an unknown domain (domainStartsBooked: three new accounts a day; companyDomainUsed: one trial once
+// two accounts saved a page under the provider's name), which is right for a domain nobody knows and wrong for a provider with millions
+// of unrelated users. Kept apart from CONSUMER_DOMAINS because that list is also read by lead finding (lib/signals/first-party.ts),
+// which this must not change. Only a provider whose addresses anyone can get belongs here: never a disposable-mail service, never a
+// forwarding service that hands one person any number of addresses, and never a domain a company's own staff use.
+export const REGIONAL_MAILBOX_DOMAINS = new Set<string>([
+  // Google, Microsoft, Yahoo, Apple, Proton, GMX, Zoho and other worldwide services, regional spellings
+  'yahoo.fr', 'yahoo.de', 'yahoo.it', 'yahoo.es', 'yahoo.ca', 'yahoo.com.br', 'yahoo.com.ar', 'yahoo.com.mx', 'yahoo.com.au', 'yahoo.co.jp', 'yahoo.co.id', 'yahoo.in', 'yahoo.ro', 'rocketmail.com', 'hotmail.fr', 'hotmail.de', 'hotmail.it', 'hotmail.es', 'hotmail.com.br', 'hotmail.ca', 'outlook.fr', 'outlook.de', 'outlook.es', 'outlook.it', 'outlook.com.br', 'live.co.uk', 'live.fr', 'live.de', 'live.it', 'live.nl', 'live.ca', 'live.com.mx', 'windowslive.com', 'pm.me', 'protonmail.ch', 'gmx.net', 'gmx.at', 'gmx.ch', 'gmx.fr', 'gmx.co.uk', 'gmx.us', 'zohomail.com', 'fastmail.com', 'fastmail.fm', 'tutanota.com', 'tutamail.com', 'tuta.io', 'hey.com', 'email.com', 'usa.com',
+  // Russia, Ukraine and neighbours
+  'ya.ru', 'yandex.ua', 'yandex.by', 'yandex.kz', 'bk.ru', 'list.ru', 'inbox.ru', 'internet.ru', 'rambler.ru', 'ukr.net', 'i.ua', 'meta.ua',
+  // China, Korea, Japan
+  'vip.qq.com', 'foxmail.com', 'yeah.net', 'vip.163.com', 'sina.com', 'sina.cn', 'vip.sina.com', 'sohu.com', '139.com', '189.cn', 'aliyun.com', 'daum.net', 'hanmail.net', 'nate.com', 'kakao.com', 'docomo.ne.jp', 'ezweb.ne.jp', 'softbank.ne.jp', 'nifty.com',
+  // Italy
+  'libero.it', 'virgilio.it', 'tiscali.it', 'alice.it', 'tin.it', 'fastwebnet.it', 'inwind.it', 'iol.it', 'email.it',
+  // France
+  'orange.fr', 'wanadoo.fr', 'free.fr', 'sfr.fr', 'laposte.net', 'neuf.fr', 'bbox.fr', 'numericable.fr',
+  // Germany, Austria, Switzerland
+  't-online.de', 'freenet.de', 'arcor.de', 'posteo.de', 'mailbox.org', 'kabelmail.de', 'aon.at', 'chello.at', 'bluewin.ch',
+  // Poland, Czechia, Slovakia, Hungary, Bulgaria, the Baltics
+  'wp.pl', 'o2.pl', 'onet.pl', 'onet.eu', 'op.pl', 'interia.pl', 'interia.eu', 'poczta.onet.pl', 'poczta.fm', 'tlen.pl', 'gazeta.pl', 'seznam.cz', 'email.cz', 'post.cz', 'centrum.cz', 'volny.cz', 'atlas.cz', 'azet.sk', 'centrum.sk', 'zoznam.sk', 'freemail.hu', 'citromail.hu', 'abv.bg', 'mail.bg', 'inbox.lv',
+  // Brazil, Portugal, Spain
+  'uol.com.br', 'bol.com.br', 'terra.com.br', 'ig.com.br', 'sapo.pt', 'iol.pt', 'clix.pt', 'telefonica.net',
+  // Netherlands, Belgium
+  'ziggo.nl', 'kpnmail.nl', 'planet.nl', 'home.nl', 'hetnet.nl', 'xs4all.nl', 'telenet.be', 'skynet.be',
+  // United Kingdom and Ireland
+  'btinternet.com', 'btopenworld.com', 'virginmedia.com', 'ntlworld.com', 'blueyonder.co.uk', 'talktalk.net', 'tiscali.co.uk', 'sky.com', 'eircom.net',
+  // United States and Canada
+  'comcast.net', 'verizon.net', 'att.net', 'sbcglobal.net', 'bellsouth.net', 'cox.net', 'charter.net', 'earthlink.net', 'optonline.net', 'juno.com', 'shaw.ca', 'rogers.com', 'sympatico.ca', 'telus.net', 'videotron.ca',
+  // Australia, New Zealand, Israel, Turkey
+  'bigpond.com', 'bigpond.net.au', 'optusnet.com.au', 'xtra.co.nz', 'walla.co.il', 'walla.com', 'mynet.com',
+])
+// Whether anyone can get an address at this exact domain (a sub-domain or a look-alike is another domain).
+export const isMailboxProvider = (domain: string) => CONSUMER_DOMAINS.has(domain) || REGIONAL_MAILBOX_DOMAINS.has(domain)
 
-// #1621: the shared daily allowance starts again at midnight in Toronto (dazl's day), not at midnight UTC (which is 7pm or 8pm
-// there, the middle of the evening). A day is numbered by its Toronto calendar date (days since 1970-01-01), so it is the same
-// number a UTC day had, and rows written before this keep their meaning but for the few hours between the two midnights.
-export const TRIAL_ZONE = 'America/Toronto'
-const zoneDate = new Intl.DateTimeFormat('en-CA', { timeZone: TRIAL_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' })
-// The Toronto calendar date at this moment, as YYYY-MM-DD.
-export function trialDate(nowS: number): string {
-  const p = Object.fromEntries(zoneDate.formatToParts(new Date(nowS * 1000)).map(x => [x.type, x.value]))
-  return `${p.year}-${p.month}-${p.day}`
+// #2054, corrected on review (Ziggy): the shared daily allowance is platform money, so its day is ONE platform
+// day - the UTC day - for every account. The day bucket written on a reservation, the ledger's 'today' sums and
+// globalDailyCapUsd's day are all this platform day; if each account's day were its own zone's, the buckets would
+// split by zone and the day's total spend could pass the global ceiling. An account's own zone still governs what
+// is genuinely the account's (lib/scan/trial.ts's per-account scan count, the send day in
+// lib/outreach/send-budget.ts, and every shown reset time) - never this ceiling.
+// (#1621 before this: the day was Toronto's for every account; the first #2054 build made it the admitting
+// account's own, which is what the correction above reverses for the global ceiling only.)
+// trialDate / trialDay / trialDayStart stay zone-parameterized: they are the general day math
+// (lib/account-zone.ts) other surfaces use with the zone that owns the day in question. This wallet only ever
+// passes the platform zone (UTC, FALLBACK_ZONE). A day is numbered by its calendar date in the zone (days since
+// 1970-01-01).
+// The calendar date at this moment in the given zone, as YYYY-MM-DD.
+export function trialDate(nowS: number, zone: string): string {
+  return dateInZone(nowS, zone)
 }
-export const trialDay = (nowS: number) => Math.floor(Date.parse(`${trialDate(nowS)}T00:00:00Z`) / 86_400_000)
-// The moment (unix seconds) that day starts in Toronto: 04:00 UTC in summer, 05:00 UTC in winter.
-export function trialDayStart(day: number): number {
-  for (const h of [4, 5]) { const s = day * 86400 + h * 3600; if (trialDay(s) === day && trialDay(s - 1) === day - 1) return s }
-  return day * 86400 + 5 * 3600
+export const trialDay = (nowS: number, zone: string) => dayNumber(nowS, zone)
+// The moment (unix seconds) that day starts in the given zone, exact on clock-change days too.
+export function trialDayStart(day: number, zone: string): number {
+  return dayStartUnix(day, zone)
 }
-// #1621 (owner): on launch day, Friday 2026-11-27 Toronto time, the shared daily allowance of $13.33 is $40; from midnight it is
+// The platform day: the UTC day number of an instant, and the unix second a platform day starts (its UTC midnight).
+const platformDay = (nowS: number) => trialDay(nowS, FALLBACK_ZONE)
+const platformDayStart = (day: number) => trialDayStart(day, FALLBACK_ZONE)
+// #1621 (owner): on launch day, Friday 2026-11-27 (the platform day, UTC - #2054 as corrected: the lift is a property of the platform day, not of any account's local date), the shared daily allowance of $13.33 is $40; from midnight it is
 // $13.33 again, with nothing to switch by hand. The built-in rule lifts exactly that configured amount (LAUNCH_DAY.fromUsd) and no
 // other: a deployment (or a test) configured with any other DAZL_TRIAL_GLOBAL_DAILY_USD keeps its own ceiling on that date too.
 // DAZL_TRIAL_GLOBAL_DAILY_BY_DATE replaces the rule with dates that apply whatever the configured amount
@@ -157,7 +207,7 @@ export const TRIAL_BUDGET_REASON = 'trial_budget_reached'
 
 // Every reason a free-trial scan can be refused. The copy for each (lib/trial-copy.ts TRIAL_REFUSAL_COPY) is checked
 // against this list, so a new reason cannot ship without words a customer can read (#1095).
-export const TRIAL_REFUSALS = ['not_configured', 'google_required', 'domain_used', 'attempts_cap', 'account_total_cap', 'global_daily_cap'] as const
+export const TRIAL_REFUSALS = ['not_configured', 'google_required', 'domain_used', 'attempts_cap', 'account_total_cap', 'global_daily_cap', 'released_attempts_cap'] as const
 export type TrialRefusal = typeof TRIAL_REFUSALS[number]
 // #402: the account setup every free-trial run (scan or website read) needs before admission, as the product truth record's
 // `requires` tokens (lib/product-truth.ts). refusal() below enforces exactly this list, so the record and the gate cannot drift.
@@ -186,7 +236,8 @@ export type Admission = { ok: true; reservation: string } | { ok: false; reason:
 //     (refused google_required, which the screens answer with Link Google). The first search counts toward the usual three.
 //   - the address must be confirmed (users.email_verified_at): a sign-up made where dazl can send mail cannot sign in before that.
 //   - one per mailbox: a +tag alias, or a Gmail address that differs only by dots or googlemail.com, of a mailbox that already drew
-//     on the trial is refused; one trial per company domain (below) covers every other domain, throwaway ones included.
+//     on the trial is refused, on every domain that is not a company domain with a used trial (dazl-qa#1: before, only on the listed
+//     consumer domains); one trial per company domain (companyDomainUsed) covers those.
 //   - every money ceiling (per scan, per account, per day) and the per-network daily throttle (lib/scan/trial.ts) are unchanged,
 //     so the most this can cost dazl in a day is the same DAZL_TRIAL_GLOBAL_DAILY_USD as before.
 // DAZL_TRIAL_PASSWORD_FIRST_SCAN=0 switches it off (every free scan needs Google again).
@@ -200,7 +251,7 @@ export const canonicalMailbox = trialIdentity
 // with a * or without an @ is ignored; unset or empty = nobody, and nothing here changes for anyone). A listed account is not stopped by
 // the limits that count one account or one network, for a free scan or a free website read:
 //   - here (refusal, trialScanAllowance): the Google sign-in (a confirmed address is still required, as for every password account),
-//     one trial per company domain, the scan attempts, the account's dollar total, the one-scan allowance of a password account;
+//     one trial per company domain, the new accounts per domain per day (DAZL_TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY), the scan attempts, the account's dollar total, the one-scan allowance of a password account;
 //   - lib/scan/trial.ts: the account's scan count and the per-network scans per day;
 //   - lib/scan/trial-site-read.ts: the account's three website reads per 30 days, the per-network reads per day, and the allowlist
 //     (a listed account counts as on it);
@@ -223,16 +274,92 @@ export async function trialQaExemptAccount(db: Db, userId: string, env: Record<s
   return !!u && trialQaExempt(String(u.email), env)
 }
 const VERIFIED_SQL = 'SELECT 1 AS x FROM users WHERE id = ? AND email_verified_at IS NOT NULL'
+// One trial per COMPANY domain (owner, 2026-12-07; GetFoolish/dazl-qa#1). Whether this account's email domain is one company's own
+// domain whose trial another account already drew on (a scan, or a website read). An address at a domain that is not in
+// CONSUMER_DOMAINS used to be taken for a company address by that alone, so unrelated people on the same regional mailbox provider,
+// webmail service or university were refused once one of them had used a free search. Now the domain is held to one trial only on
+// evidence, from BOTH accounts, that it is one company's:
+//   - the account asking AND an account at the domain that already drew on the trial each saved a business website (users.website,
+//     Settings and onboarding) on the email domain, compared by registrable domain (www, sub-domains and paths do not matter). One
+//     account's website alone proves nothing: a page hosted under a mailbox provider's name, or a university's site saved by a
+//     student address, is ordinary, and must not close the provider to everyone else or to that account; or
+//   - the account asking shares a workspace (memberships) with an account at the domain that drew on the trial.
+// An account that already holds a reservation of its own is never refused here: the website is saved after the trial starts, so
+// evidence can appear later, and it must not take a started trial away (so only accounts that drew BEFORE the asker's first
+// reservation count, and a new starter has none).
+// With no evidence the domain counts per account, like a listed consumer domain: passwordPathOpen holds it to one free search per
+// mailbox on the password path, and domainStartsBooked to a few new accounts a day. A listed consumer domain is never a company
+// domain, whatever website is saved.
+// The registrable domain of a saved website or an email domain; null when there is none. Both go through the same URL parsing, so
+// an international name compares equal in either spelling.
+const siteDomain = (v: string | null | undefined) => {
+  const raw = String(v ?? '').trim().toLowerCase()
+  return raw ? registrable(/^https?:\/\//.test(raw) ? raw : `https://${raw}`) : null
+}
+const onDomain = (website: string | null | undefined, domain: string) => {
+  const site = siteDomain(website)
+  return site !== null && site === (siteDomain(domain) ?? domain)
+}
+// Every address at exactly this domain, as a LIKE pattern for lower(u.email): a % or _ in the domain is matched literally.
+const DOMAIN_LIKE = "lower(u.email) LIKE ? ESCAPE '\\'"
+const domainLike = (domain: string) => `%@${domain.replace(/[\\%_]/g, c => `\\${c}`)}`
+const HOLDS_SQL = 'SELECT 1 AS x FROM trial_reservations WHERE tenant_id = ? LIMIT 1'
+// At most this many saved websites of the domain's earlier accounts are read for the evidence check. Past it (a very large
+// provider) evidence can be missed, which admits the account: the money ceilings and the daily starters rule still bind it.
+const EVIDENCE_SITES_MAX = 500
+function* companyDomainUsed(t: Tx, user: { id: string; email: string }): TxBody<boolean> {
+  const domain = emailDomain(user.email)
+  if (!domain || isMailboxProvider(domain)) return false
+  if (yield* t.get(HOLDS_SQL, [user.id])) return false
+  const like = domainLike(domain)
+  // Another account on this domain already drew on the trial: a scan, or a website read (#409). A read is paid
+  // trial work on dazl's key for that company, so it claims the company's one trial like a scan does; the trial then
+  // belongs to the account that started it (its reads and scans), not to a colleague. Flagged for the owner in #444.
+  // Pinned by test/trial-site-read.test.ts ("a founder's read claims the company domain").
+  if (!(yield* t.get(`SELECT 1 AS x FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
+    WHERE u.id <> ? AND ${DOMAIN_LIKE} LIMIT 1`, [user.id, like]))) return false
+  if (yield* t.get(`SELECT 1 AS x FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
+    JOIN memberships theirs ON theirs.member_id = u.id JOIN memberships mine ON mine.tenant_id = theirs.tenant_id AND mine.member_id = ?
+    WHERE u.id <> ? AND ${DOMAIN_LIKE} LIMIT 1`, [user.id, user.id, like])) return true
+  const me = yield* t.get<{ website: string | null }>('SELECT website FROM users WHERE id = ?', [user.id])
+  if (!onDomain(me?.website, domain)) return false
+  const sites = yield* t.all<{ website: string | null }>(`SELECT DISTINCT u.website AS website FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
+    WHERE u.id <> ? AND ${DOMAIN_LIKE} AND u.website IS NOT NULL AND u.website <> '' LIMIT ${EVIDENCE_SITES_MAX}`, [user.id, like])
+  return sites.some(s => onDomain(s.website, domain))
+}
+// OPERATOR SWITCH (dazl-qa#1): DAZL_TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY, how many accounts at one email domain may START on the trial
+// (their first reservation: a scan or a website read) in one platform day. A whole number above 0; unset, 0 or anything else means 3.
+// It applies to a domain that is neither a listed consumer provider nor a company domain with a used trial (companyDomainUsed, which
+// refuses first). Such a domain used to have one trial in total, which also bounded a domain whose owner can make any number of
+// confirmed addresses (catch-all mail, a disposable-mail service); per account, nothing did. This puts a bound back: past the number,
+// a NEW account at the domain is refused global_daily_cap ("today's free searches are fully booked", true for its domain) until the
+// next platform day - the same UTC day as the global ceiling. An account that already holds a reservation is never refused by it, and
+// neither is the acceptance account (DAZL_TRIAL_QA_EXEMPT).
+export const TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY = 3
+export function trialNewAccountsPerDomainDay(env: Record<string, string | undefined> = process.env): number {
+  const v = (env.DAZL_TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY ?? '').trim()
+  return /^[1-9]\d{0,8}$/.test(v) ? Number(v) : TRIAL_NEW_ACCOUNTS_PER_DOMAIN_DAY
+}
+function* domainStartsBooked(t: Tx, user: { id: string; email: string }, day: number, env: Record<string, string | undefined>): TxBody<boolean> {
+  const domain = emailDomain(user.email)
+  if (!domain || isMailboxProvider(domain)) return false
+  if (yield* t.get(HOLDS_SQL, [user.id])) return false
+  // the other accounts at the domain whose first reservation is today's (trial_reservations.day is the platform day it was admitted)
+  const started = yield* t.get<{ n: number | string }>(`SELECT COUNT(*) AS n FROM (SELECT r.tenant_id FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
+    WHERE u.id <> ? AND ${DOMAIN_LIKE} GROUP BY r.tenant_id HAVING MIN(r.day) = ?) s`, [user.id, domainLike(domain), day])
+  return Number(started?.n ?? 0) >= trialNewAccountsPerDomainDay(env)
+}
 // Whether this account, which has no Google sign-in, may run a free scan on the password path: confirmed address, and no other
-// account of the same mailbox has drawn on the trial. (Company domains are held to one trial by the domain rule in refusal.)
+// account of the same mailbox has drawn on the trial. A company domain whose trial is used is left to the domain rule in refusal
+// (domain_used); every other domain, listed as a consumer provider or not, is held to one free search per mailbox here.
 function* passwordPathOpen(t: Tx, user: { id: string; email: string }): TxBody<boolean> {
   if (!(yield* t.get(VERIFIED_SQL, [user.id]))) return false
   const domain = emailDomain(user.email)
-  if (!CONSUMER_DOMAINS.has(domain)) return true
+  if (!isMailboxProvider(domain) && (yield* companyDomainUsed(t, user))) return true
   const me = canonicalMailbox(user.email)
   for (const d of GMAIL.includes(domain) ? GMAIL : [domain]) {
     const others = yield* t.all<{ email: string }>(`SELECT DISTINCT u.email AS email FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
-      WHERE u.id <> ? AND lower(u.email) LIKE ?`, [user.id, `%@${d}`])
+      WHERE u.id <> ? AND ${DOMAIN_LIKE}`, [user.id, domainLike(d)])
     if (others.some(o => canonicalMailbox(String(o.email)) === me)) return false
   }
   return true
@@ -278,7 +405,7 @@ export const reservationCost = (r: LedgerRow) => isRead(r)
   ? (readSettled(r) ? Math.max(0, Number(r.spent_usd)) : Number(r.reserve_usd))
   : settled(r) ? Math.max(0, recordedJobCostUsd(r.spend_reserved_usd, r.spend_cap_reserved_usd) ?? Number(r.reserve_usd)) : Number(r.reserve_usd)
 const countsToday = (r: LedgerRow, day: number) => Number(r.day) === day
-  || (Number(r.day) < day && (isRead(r) ? readEndedAt(r) >= trialDayStart(day) : (!settled(r) || Number(r.settled_at) >= trialDayStart(day))))
+  || (Number(r.day) < day && (isRead(r) ? readEndedAt(r) >= platformDayStart(day) : (!settled(r) || Number(r.settled_at) >= platformDayStart(day))))
 // A trial attempt released before any cost: its scan failed (not cancelled: a cancelled scan may have paid for work
 // already under way), recorded no spend at all, and its current attempt has settled. Every other admission keeps its
 // place among the account's TRIAL_SCANS_PER_ACCOUNT attempts: running, queued for a retry, linked to no scan, or
@@ -291,17 +418,37 @@ const countsToday = (r: LedgerRow, day: number) => Number(r.day) === day
 // Only the attempt COUNT: its recorded spend still counts as money (reservationCost), so the $0.30 / $1 / $10 caps are unchanged. A stop that
 // kept any candidate, or whose candidate count was never recorded (null), keeps its place. Mirrored by lib/scan/trial.ts TRIAL_USED_SQL.
 const stoppedEmpty = (r: LedgerRow) => r.status === 'done' && r.error === TRIAL_BUDGET_REASON && r.candidates !== null && r.candidates !== undefined && Number(r.candidates) === 0
-export const releasedBeforeCost = (r: LedgerRow) => !isRead(r) && settled(r) && (stoppedEmpty(r) || (r.status === 'failed'
-  && (r.error === 'accounting_uncertain'
-    ? r.has_saved_leads === false || r.has_saved_leads === 0
-    : r.error !== 'cancelled' && Number(r.spend_reserved_usd ?? 0) === 0)))
+// Owner rule (2026-12-12): a search that FAILED is never charged. Once its run has settled it gives its place back and counts
+// nothing against the account's allowance (failedUncharged, used by ledger below), whether or not it had paid for work or saved
+// leads before it failed. A search the person stopped ('cancelled') is their own choice, not a failure: it keeps its place and
+// its cost. What was really spent still counts toward the day-wide ceiling, which protects dazl, not the person's allowance.
+// Repeated failures are bounded by RELEASED_ATTEMPTS_PER_DAY below. Mirrored by lib/scan/trial.ts TRIAL_USED_SQL.
+export const failedUncharged = (r: LedgerRow) => !isRead(r) && settled(r) && r.status === 'failed' && r.error !== 'cancelled'
+export const releasedBeforeCost = (r: LedgerRow) => !isRead(r) && settled(r) && (stoppedEmpty(r) || failedUncharged(r))
+// GetFoolish/dazl-qa#48: a search that was refused before it ran gives its place and its reserve back (releasedBeforeCost), so
+// nothing above ever stops it being started again. This is its own limit: once the account's last RELEASED_ATTEMPTS_PER_DAY
+// free searches admitted today were ALL given back at no cost, the next one is refused until the next platform day
+// ('released_attempts_cap'). In a row only: a search that ran to an end in between starts the count again; one still in flight is skipped.
+// An interruption that kept its spend is not counted here: its money already counts toward the account total.
+export const RELEASED_ATTEMPTS_PER_DAY = 3
+export function releasedInARowToday(rows: LedgerRow[], tenantId: string, day: number): number {
+  const mine = rows.filter(r => r.tenant_id === tenantId && !isRead(r) && Number(r.day) === day).sort((a, b) => Number(b.created_at ?? 0) - Number(a.created_at ?? 0))
+  let n = 0
+  for (const r of mine) {
+    // still in flight (not linked to a search yet, queued, running, or ended but not settled): neither a break nor part of the row.
+    // Counting it as a break let searches started side by side step past the limit.
+    if (!settled(r)) continue
+    if (r.status === 'failed' && r.error !== 'accounting_uncertain' && releasedBeforeCost(r)) n++; else break
+  }
+  return n
+}
 export function ledger(rows: LedgerRow[], tenantId: string, day: number): { account: number; today: number; attempts: number } {
   let account = 0, today = 0, attempts = 0
   for (const r of rows) {
     // website reads are money in the wallet, not scan attempts
     if (r.tenant_id === tenantId && !isRead(r) && !releasedBeforeCost(r)) attempts++
     const cost = reservationCost(r)
-    if (r.tenant_id === tenantId) account += cost
+    if (r.tenant_id === tenantId && !failedUncharged(r)) account += cost
     if (countsToday(r, day)) today += cost
   }
   return { account, today, attempts }
@@ -327,22 +474,19 @@ function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet,
     if (!(req === 'google_account' && passwordTrialOn(env) && (yield* passwordPathOpen(t, user)))) return check.refusal
     attemptsCap = PASSWORD_TRIAL_SCANS
   }
-  const domain = emailDomain(user.email)
-  if (!exempt && domain && !CONSUMER_DOMAINS.has(domain)) {
-    // Another account on this company domain already drew on the trial: a scan, or a website read (#409). A read is paid
-    // trial work on dazl's key for that company, so it claims the company's one trial like a scan does; the trial then
-    // belongs to the account that started it (its reads and scans), not to a colleague. Flagged for the owner in #444.
-    // Pinned by test/trial-site-read.test.ts ("a founder's read claims the company domain").
-    const other = yield* t.get(`SELECT 1 AS x FROM trial_reservations r JOIN users u ON u.id = r.tenant_id
-      WHERE u.id <> ? AND lower(u.email) LIKE ? LIMIT 1`, [user.id, `%@${domain}`])
-    if (other) return 'domain_used'
-  }
-  const l = ledger(yield* t.all<LedgerRow>(LEDGER_SQL, [user.id, day, day, trialDayStart(day), trialDayStart(day)]), user.id, day)
+  // one trial per company domain: only a domain with evidence that it is one company's (companyDomainUsed, dazl-qa#1)
+  if (!exempt && (yield* companyDomainUsed(t, user))) return 'domain_used'
+  // a few new accounts a day per domain that is neither a listed mailbox provider nor such a company (domainStartsBooked)
+  if (!exempt && (yield* domainStartsBooked(t, user, day, env))) return 'global_daily_cap'
+  const rows = yield* t.all<LedgerRow>(LEDGER_SQL, [user.id, day, day, platformDayStart(day), platformDayStart(day)])
+  const l = ledger(rows, user.id, day)
   // a small tolerance for float sums (0.1 + 0.2), far below a cent
   // three admitted attempts that can cost dazl money per account, paid failures and cancellations included
   // (#1095: one without Google; past it the answer is to link Google, which opens the rest)
   if (!exempt && l.attempts >= attemptsCap) return attemptsCap < TRIAL_SCANS_PER_ACCOUNT ? 'google_required' : 'attempts_cap'
   if (!exempt && l.account + reserveUsd > caps.accountTotalUsd + 1e-9) return 'account_total_cap'
+  // dazl-qa#48: searches that keep being refused at no cost are not an unlimited loop (releasedInARowToday)
+  if (!exempt && releasedInARowToday(rows, user.id, day) >= RELEASED_ATTEMPTS_PER_DAY) return 'released_attempts_cap'
   if (l.today + reserveUsd > globalDailyCapUsd(caps.globalDailyUsd, day, env) + 1e-9) return 'global_daily_cap'
   return null
 }
@@ -350,7 +494,9 @@ function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet,
 export async function admitTrialScan(db: Db, user: { id: string; email: string }, o: { now?: number; env?: Record<string, string | undefined> } = {}): Promise<Admission> {
   const caps = trialCaps(o.env)
   if (!caps) return { ok: false, reason: 'not_configured' }
-  const now = o.now ?? Math.floor(Date.now() / 1000), day = trialDay(now)
+  const now = o.now ?? Math.floor(Date.now() / 1000)
+  // #2054 (as corrected): the reservation's day bucket is the platform (UTC) day, the same for every account
+  const day = platformDay(now)
   return db.tx(function* (t: Tx): TxBody<Admission> {
     // every admission takes this row first (created by the first admission, so a freshly migrated store stays empty), so
     // two instances cannot both admit against the same remaining budget: the upsert locks the row until this commits
@@ -369,7 +515,9 @@ export async function admitTrialScan(db: Db, user: { id: string; email: string }
 export async function admitTrialSiteReadBudget(db: Db, user: { id: string; email: string }, o: { now?: number; env?: Record<string, string | undefined> } = {}): Promise<Admission> {
   const caps = trialWalletCaps(o.env)
   if (!caps) return { ok: false, reason: 'not_configured' }
-  const now = o.now ?? Math.floor(Date.now() / 1000), day = trialDay(now)
+  const now = o.now ?? Math.floor(Date.now() / 1000)
+  // #2054 (as corrected): the reservation's day bucket is the platform (UTC) day, the same for every account
+  const day = platformDay(now)
   return db.tx(function* (t: Tx): TxBody<Admission> {
     yield* t.run('INSERT INTO trial_budget_lock (id, n) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = trial_budget_lock.n + 1')
     const why = yield* refusal(t, user, caps, day, TRIAL_SITE_READ_RESERVE_USD, o.env ?? process.env)
@@ -397,7 +545,8 @@ export async function trialRefusal(db: Db, user: { id: string; email: string }, 
   const read = o.kind === 'site_read'
   const caps = read ? trialWalletCaps(o.env) : trialCaps(o.env)
   if (!caps) return 'not_configured'
-  const day = trialDay(o.now ?? Math.floor(Date.now() / 1000))
+  // #2054 (as corrected): the day checked is the platform (UTC) day, the same for every account
+  const day = platformDay(o.now ?? Math.floor(Date.now() / 1000))
   const reserveUsd = o.reserveUsd ?? (read ? TRIAL_SITE_READ_RESERVE_USD : (caps as TrialCaps).reserveUsd)
   return db.tx(t => refusal(t, user, caps, day, reserveUsd, o.env ?? process.env))
 }
@@ -409,21 +558,24 @@ export async function trialRefusal(db: Db, user: { id: string; email: string }, 
 export async function trialAllowanceLeft(db: Db, tenantId: string, o: { now?: number; env?: Record<string, string | undefined> } = {}): Promise<{ left_usd: number; total_usd: number } | null> {
   const caps = trialWalletCaps(o.env)
   if (!caps) return null
-  const day = trialDay(o.now ?? Math.floor(Date.now() / 1000))
   try {
+    // #2054 (as corrected): the ledger's day is the platform (UTC) day; the account sum itself runs over every day,
+    // so the allowance shown is the account's own figure and does not depend on any zone
+    const day = platformDay(o.now ?? Math.floor(Date.now() / 1000))
     // #1579: the account total does not bind the operator's acceptance account, so there is no "left" to show: no line
     if (await trialQaExemptAccount(db, tenantId, o.env ?? process.env)) return null
-    const l = ledger(await db.all<LedgerRow>(LEDGER_SQL, [tenantId, day, day, trialDayStart(day), trialDayStart(day)]), tenantId, day)
+    const l = ledger(await db.all<LedgerRow>(LEDGER_SQL, [tenantId, day, day, platformDayStart(day), platformDayStart(day)]), tenantId, day)
     if (!Number.isFinite(l.account)) return null
     return { left_usd: Math.min(caps.accountTotalUsd, Math.max(0, caps.accountTotalUsd - l.account)), total_usd: caps.accountTotalUsd }
   } catch { return null }
 }
 
-// The customer-facing outcome must only promise an attempt refund if the current trial attempt settled without saved leads.
+// The customer-facing outcome promises the free search back only once it is back: the search failed (not stopped by the person)
+// and its current attempt has settled (failedUncharged, as SQL).
 export async function interruptedTrialAttemptRestored(db: Db, tenantId: string, jobId: string): Promise<boolean> {
   const row = await db.get(`SELECT 1 FROM trial_reservations r JOIN scan_jobs j ON j.id = r.job_id AND j.user_id = r.tenant_id
     WHERE r.tenant_id = ? AND r.job_id = ? AND r.kind = 'scan'
-      AND j.status = 'failed' AND j.error = 'accounting_uncertain' AND ${SETTLED_SQL} AND NOT ${HAS_SAVED_LEADS_SQL}`,
+      AND j.status = 'failed' AND COALESCE(j.error, '') <> 'cancelled' AND ${SETTLED_SQL}`,
     [tenantId, jobId]).catch(() => undefined)
   return row != null
 }

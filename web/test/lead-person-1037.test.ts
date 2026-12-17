@@ -8,7 +8,7 @@ import Database from 'better-sqlite3'
 import { leadPerson, leadPersonLine, NO_BUYER } from '../lib/people/lead-person.ts'
 import { identityOf } from '../lib/scan/opportunity.ts'
 import { tiedLabel } from '../lib/people/company-tie.ts'
-import { LABEL, findPeople, firstPlayPeopleCap, peopleTraceMessage, peopleTraceStatus, FIRST_PLAY_MAX, MAX_COMPANIES } from '../lib/people/people-search.ts'
+import { LABEL, findPeople, firstPlayPeopleCap, peopleTraceMessage, peopleTraceStatus, FIRST_PLAY_MAX } from '../lib/people/people-search.ts'
 import { migrateScan, createJob } from '../lib/scan/store.ts'
 import { migrateConnectors, addEnrichment } from '../lib/connectors/store.ts'
 import { migrateTinyfish, resetTinyfishState } from '../lib/search/tinyfish.ts'
@@ -122,8 +122,10 @@ test('first play cap is clamped: above FIRST_PLAY_MAX -> FIRST_PLAY_MAX; zero, n
     const { db, job } = setup(3); const s = stub()
     assert.equal(await findPeople(db, 'A', job, { env, fetchImpl: s.f, maxCompanies: bad, skipNamed: true }), 0, String(bad)); assert.equal(s.queries.length, 0, String(bad))
   }
-  // the ordinary (non-first-play) pass keeps its own cap
-  { const { db, job } = setup(14); const s = stub(); await findPeople(db, 'A', job, { env, fetchImpl: s.f }); assert.equal(s.queries.length, MAX_COMPANIES) }
+  // the ordinary (non-first-play) pass is not clamped by the first-play cap: docs/SPEC.md rule 3 (#2198), it searches all 14 companies
+  // (it was a fixed 5), and an operator's PEOPLE_SEARCH_MAX_COMPANIES lowers it
+  { const { db, job } = setup(14); const s = stub(); await findPeople(db, 'A', job, { env, fetchImpl: s.f }); assert.equal(s.queries.length, 14) }
+  { const { db, job } = setup(14); const s = stub(); await findPeople(db, 'A', job, { env: { ...env, PEOPLE_SEARCH_MAX_COMPANIES: '6' }, fetchImpl: s.f }); assert.equal(s.queries.length, 6) }
 })
 
 test('first play skips a lead that already names its person, but still searches one whose only person is historical or former', async () => {
@@ -288,7 +290,7 @@ test('review: the first-play pass searches only leads the first play lists (fit 
 })
 
 test('review: an operator-set TINYFISH_SEARCHES_PER_SCAN still binds (it can only lower the people cap)', async () => {
-  for (const [opts, want] of [[{}, MAX_COMPANIES], [{ maxCompanies: 10, skipNamed: true }, 2]] as const) {
+  for (const [opts, want] of [[{}, 12], [{ maxCompanies: 10, skipNamed: true }, 2]] as const) {   // {}: every company (#2198), still lowered to 2
     const { db, job } = setup(12); const s = stub()
     await findPeople(db, 'A', job, { env: { ...env, TINYFISH_SEARCHES_PER_SCAN: '2' }, fetchImpl: s.f, ...opts })
     assert.equal(s.queries.length, Math.min(want, 2), JSON.stringify(opts))

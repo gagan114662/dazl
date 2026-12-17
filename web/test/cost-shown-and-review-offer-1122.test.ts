@@ -1,14 +1,12 @@
-// #1122 copy bugs. (1) The Leads page's cost line said "per lead ... across N leads" with N = the scan's verified counter,
-// which still counts leads the final checks hold off the page; N is now the leads the page shows. (2) "Review profile first"
-// on a request naming the workspace ("Find leads for <workspace>") against a different saved offer showed no
-// "Use: <workspace>" choice (the direct run and the website review had it) and silently pre-filled the saved offer.
+// #1122 copy bug (1): the Leads page's cost line said "per lead ... across N leads" with N = the scan's verified counter,
+// which still counts leads the final checks hold off the page; N is now the leads the page shows. (Part (2), the
+// "Review profile first" offer choice, left with the Leads search form: GetFoolish/dazl-qa#6.)
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { costPerShownLead } from '../lib/scan/cost-per-verification-pass.ts'
-import { reviewOffer, websiteReviewOffer } from '../app/app/leads/website-review-offer.ts'
 
 const page = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
 
@@ -31,41 +29,14 @@ test('#1122 (1) costPerShownLead: running, unrecorded cost and zero shown stay n
   assert.equal(costPerShownLead({ model_usd: 0.2, scanEnded: true, leads: [], showSeen: false, leadsRead: false }), null)
 })
 
-test('#1122 (1) the page renders the shown-lead count, not the verified counter', () => {
-  assert.match(page, /costPerShownLead\(\{ model_usd: cost\?\.actual\?\.model_usd \?\? null, scanEnded: status === 'done' \|\| status === 'failed', leads: readyCandidates, showSeen, leadsRead: currentView !== null \}\)/)
+// Owner decision 2026-12-12: the Leads screen shows no cost line at all (the per-lead line this test pinned is gone on purpose).
+// What still matters here: the leads the page lists are the shown ones, and no cost wording of either kind is on the page.
+test('#1122 (1) the page lists the shown leads and renders no cost line, neither per shown lead nor per verified lead', () => {
   assert.match(page, /visibleReadyLeads\(readyCandidates, showSeen\)/)
   assert.match(page, /const readyCandidates = leads\.filter\(l => !unconfirmedIds\.has\(l\.id\)\)/)
-  // PM 2026-11-22 (changed): no per-lead line at all when the model cost is not known
-  assert.match(page, /\{cost\?\.per_verification_pass && perLead && perLead\.unavailable !== 'model cost not recorded' && \(status === 'done' \|\| status === 'failed'\) && \(/)
-  // no hedge text for an unread list: none in the cost function's strings, none in the per-lead line
+  assert.doesNotMatch(page, /costPerShownLead|perLead|scan-cost-per-pass|scan-cost/)
+  assert.doesNotMatch(page, /across \{cost\.per_verification_pass\.verified\}|per_verification_pass\.(?:verified|usd)/)
+  assert.doesNotMatch(page, /\{cost\??\.(?:actual|estimate)/, 'nothing read from the scan cost is rendered')
+  // no hedge text for an unread list in the cost function's strings (the API still returns the figure)
   assert.doesNotMatch(readFileSync(new URL('../lib/scan/cost-per-verification-pass.ts', import.meta.url), 'utf8'), /['"`][^'"`\n]*not read[^'"`\n]*['"`]/)
-  const line = page.slice(page.indexOf('data-testid="scan-cost-per-pass"'), page.indexOf('</p>', page.indexOf('data-testid="scan-cost-per-pass"')))
-  assert.doesNotMatch(line, /not read/)
-  assert.doesNotMatch(page, /across \{cost\.per_verification_pass\.verified\}/)
-  assert.match(page, /across \{perLead\.shown\} \{perLead\.shown === 1 \? 'lead' : 'leads'\} shown\./)
-})
-
-const saved = { offer: 'Appointment scheduling for dental clinics', business: 'dazl', seller: 'Appointment scheduling for dental clinics' }
-test('#1122 (2) review: "Find leads for <workspace>" against a different saved offer offers "Use: <workspace>" (prod wording, Quest 2026-11-21)', () => {
-  const r = reviewOffer('Find leads for dazl', saved)
-  assert.equal(r.conflict?.stated, 'dazl'); assert.equal(r.conflict?.recorded, saved.offer); assert.equal(r.conflict?.freshTarget, true)
-  // the same choice the website review already made, so the two review paths agree
-  assert.deepEqual(r.conflict, websiteReviewOffer('Find leads for dazl', saved, '').conflict)
-})
-
-test('#1122 (2) controls: no workspace name, another business name, a stated offer conflict and the same offer keep their old results', () => {
-  assert.deepEqual(reviewOffer('Find operations leaders', saved), { offer: saved.offer, conflict: null })
-  assert.equal(reviewOffer('Find leads for Other Business', saved).conflict, null)
-  assert.equal(reviewOffer('Find operations leaders; Seller: Fixture Systems, reviewed outreach', saved).conflict?.stated, 'Fixture Systems, reviewed outreach')
-  assert.equal(reviewOffer('Find leads for dazl', { ...saved, offer: null }).conflict, null)   // nothing saved: nothing to carry
-})
-
-test('#1122 (2) the review chooser asks what the play sells; only a direct run offers the targeting choice', () => {
-  assert.match(page, /const targeting = c\.freshTarget && !onWrite/)
-  assert.match(page, /\{targeting \? 'Keep saved targeting' : `Use: \$\{c\.saved\}`\}/)
-})
-
-test('#1122 (2) the plain "Review profile first" path uses the shared review choice', () => {
-  const start = page.slice(page.indexOf('async function startOffer('), page.indexOf('// Extra sources this page asked the run for'))
-  assert.match(start, /reviewOffer\(q, base\)/)
 })

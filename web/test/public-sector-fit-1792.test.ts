@@ -39,7 +39,8 @@ function build() {
       .run(id, r.company, `https://${r.domain}/news`, `${r.company} is replacing its finance system`, r.domain)
     for (const e of [
       { connector: 'discover', kind: 'person', value: 'Dana Ruiz, Finance Lead', label: 'named on a public page', source_url: `https://${r.domain}/team` },
-      { connector: 'discover', kind: 'email', value: `dana@${r.mailDomain}`, label: 'published on a public page', source_url: `https://${r.domain}/contact` },
+      // 4fb339bc: Ready by email needs the address verified on its source page
+      { connector: 'discover', kind: 'email', value: `dana@${r.mailDomain}`, label: 'email verified on source page', source_url: `https://${r.domain}/contact` },
     ]) addEnrichment(db, 'T', id, { ...e, confidence: null, source_date: '2026-11-22', retrieved_at: Math.floor(Date.now() / 1000) })
   }
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'J'").run()
@@ -77,3 +78,27 @@ for (const r of RECS) {
     }
   })
 }
+
+test('#1792: an existing municipality without a recorded fit hold cannot get a manual draft', () => {
+  const { db, ids } = build()
+  try {
+    assert.equal(refusal(() => createDraft(db, 'T', ids.town, 'Ledgerly', { manual: true })), 'public_sector_non_buyer')
+    const drafts = db.prepare('SELECT COUNT(*) FROM outreach_messages WHERE lead_id = ?').pluck()
+    assert.equal(drafts.get(ids.town), 0)
+  } finally { db.close() }
+})
+
+test('#1792: a private buyer without a recorded fit hold remains draftable', () => {
+  const { db, ids } = build()
+  try {
+    assert.ok(createDraft(db, 'T', ids['private buyer: logistics'], 'Ledgerly', { manual: true }))
+  } finally { db.close() }
+})
+
+test('#1792: an explicitly public-sector offer can still draft to a municipality', () => {
+  const { db, ids } = build()
+  try {
+    db.prepare('UPDATE scan_jobs SET seller = ? WHERE id = ?').run('Budgeting software for municipalities', 'J')
+    assert.ok(createDraft(db, 'T', ids.town, 'Ledgerly', { manual: true }))
+  } finally { db.close() }
+})

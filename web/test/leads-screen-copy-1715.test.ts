@@ -5,11 +5,6 @@ import * as leadsView from '../lib/scan/leads-view.ts'
 
 const page = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
 
-test('#1715 saved profile copy points to Review profile first', () => {
-  assert.doesNotMatch(page, /Review it in Build/)
-  assert.match(page, /Use Review profile first to build a new one from your sentence/)
-})
-
 test('#1715 research reasons and timing notes read as separate sentences', () => {
   assert.match(page, /\{reviewTimingCopy\(/)
   const reason = 'Literal source checks do not verify buying need or consent'
@@ -24,10 +19,12 @@ test('#1715 Ready cards render one plain timing message from the saved timing st
   assert.doesNotMatch(page, /data-testid="timing-proof"|\(timing proof-backed\)/)
 })
 
-test('#1715 Leads renders customer-facing labels for source review, reported events and a saved profile', () => {
+test('#1715 Leads renders customer-facing labels for source review and a saved profile, and no "Reported event" label', () => {
   assert.doesNotMatch(page, /Manually supplied claim|Saved signal claim|carried from a saved profile/i)
   assert.match(page, /source_review_required: 'Review the source\./)
-  assert.match(page, /Reported event:/)
+  // #2197: the "Reported event:" prefix was dropped on purpose; the event reads as its own plain sentence, with a plain fallback
+  assert.doesNotMatch(page, /Reported event:/)
+  assert.match(page, /\{plainResearchText\(l\.signal\) \?\? 'The event details need checking\.'\}/)
   assert.match(page, /from your saved profile\. Approval for this search isn’t recorded/)
 })
 

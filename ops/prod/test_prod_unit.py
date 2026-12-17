@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 UNIT = HERE / 'dazl-prod@.service'
-SCRIPTS = ('deploy-prod.sh', 'pull-release.sh', 'run-release.sh', 'check-pages.py', 'check-hydration.mjs')
+SCRIPTS = ('deploy-prod.sh', 'pull-release.sh', 'run-release.sh', 'check-pages.py', 'check-hydration.mjs', 'check-bridge.py')
 
 
 def unit_settings():
@@ -78,7 +78,7 @@ class CheckInstalledKnowsTheUnit(unittest.TestCase):
         self.lib, self.units = Path(self.tmp.name) / 'lib', Path(self.tmp.name) / 'units'
         self.lib.mkdir(); self.units.mkdir()
         for name in SCRIPTS:
-            (self.lib / name).write_bytes((HERE / name).read_bytes())
+            shutil.copy(HERE / name, self.lib / name)
         (self.units / UNIT.name).write_bytes(UNIT.read_bytes())
 
     def tearDown(self):

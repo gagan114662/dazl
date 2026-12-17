@@ -1,14 +1,14 @@
-// Rendered check for scan outcomes in scan history (Leads "Past scans"), Home ("Your plays") and the campaign page.
+// Rendered check for Past scans, Home unfinished runs and the campaign page.
 // NOT part of `npm test`. Run:  cd web && npm run build && node test/ui/scan-outcomes.ui.mjs   (SHOTS=<dir> saves screenshots;
 // BEFORE_ONLY=1 only takes the screenshots, for a build without this change).
 // Real production build, throwaway database, server under test/helpers/net-fence.ts, and EVERY /api/* CALL ANSWERED
 // FROM A STUB in the browser: no scan runs, nothing is drafted or sent. Off-host requests are aborted. It proves:
 //   1. a failed scan, a none-extracted scan (never called "no matches"; the recorded diagnostic kept, so pages read but
 //      nothing extracted differs from no search hits), an all-dropped scan, a budget stop, an older scan without
-//      counts, an interrupted enrichment and a rejected key (known free-search key vs. neutral otherwise) each read as
-//      their own outcome in Past scans, each with one next-step link;
-//   2. the campaign page shows the same outcome, next step and diagnostic, including a scan still enriching (#254);
-//   3. Home's plays use short words for the same outcomes (key rejections worded the same way);
+//      counts, interrupted enrichment and a rejected key keep distinct recorded outcomes; a technical failure offers
+//      one plain retry, never a provider diagnostic or an invitation to change the budget;
+//   2. the campaign page shows the same action and distinction, including an enriching scan;
+//   3. Home shows unfinished runs only. Internal costs are never displayed as a customer bill.
 //   4. nothing is written.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
@@ -19,7 +19,6 @@ import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { pickUiPort } from '../helpers/ui-port.mjs'
-import { oncePlaysAnswer } from '../helpers/plays-stub.mjs'
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const require = createRequire(path.join(dir, 'package.json'))
 const notRun = reason => { console.log(`NOT RUN${process.env.SMOKE_ALLOW_SKIP === '1' ? ' (allowed by SMOKE_ALLOW_SKIP=1)' : ''}: ${reason}`); process.exit(process.env.SMOKE_ALLOW_SKIP === '1' ? 0 : 2) }
@@ -60,8 +59,7 @@ const ALL = {
   unknownKey: job('9', 'Tailors in Lyon', { status: 'failed', error: 'key_rejected', funded_by: null }),
   enriching: job('2', 'Vets in Cork adding a clinic', { status: 'enriching', candidates: 5, verified: 2, needs_review: 0, dropped: 3, lead_count: 2 }),
   interrupted: job('3', 'Opticians in Bath hiring', { status: 'done', candidates: 5, verified: 2, needs_review: 0, dropped: 3, lead_count: 2, enrich_started_at: STALE }),
-  // Stop-class contract: a source failure with the fallback held is never a budget stop, an in-scope empty search
-  // never claims nothing exists, and an unbounded paid fallback hold names itself. Copy from lib/scan/scan-outcome.ts.
+  // These causes remain distinct in records but are technical stops in the signed-in customer view.
   sourceErr: job('g', 'Plumbers in Reno expanding crews', { status: 'failed', error: 'source_error', failed_sources: ['News'] }),
   noDisc: job('h', 'Bookbinders in Ghent', { status: 'failed', error: 'no_discovery' }),
   holdErr: job('i', 'Chandlers in York', { status: 'failed', error: 'unbounded_fallback_hold' }),
@@ -84,7 +82,9 @@ await ctx.route('**/*', async route => {
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
   if (m !== 'GET') writes.push(`${m} ${u.pathname}`)
   if (u.pathname === '/api/scan/jobs') return json({ jobs: JOBS })
-  if (u.pathname === '/api/plays') return json(oncePlaysAnswer(JOBS))   // #1471: Home's plays list
+  if (u.pathname === '/api/settings/profile') return json({ sells: 'Business software', website: '' })
+  if (u.pathname === '/api/home/results') return json({ since: 1761000000, window_days: 30, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, latest_leads: [], latest_replies: [] })
+  if (u.pathname === '/api/home/ready') return json({ ready: 0, scans: [] })
   // Single-scan status read (deep link): the failed source-error scan also carries the QA-shaped cost state - one
   // model call recorded with reported tokens but no settleable USD, plus a spend-cap reservation. The summary string
   // is exactly what compareActual (lib/scan/price-estimate.ts) produces for that input: unknown cost is named
@@ -102,8 +102,7 @@ await ctx.route('**/*', async route => {
     if (id === ALL.poolStop.id) return json({ status: 'failed', error: 'budget_stopped', provider_issues: [], stop_refusal_reason: 'owner_pool_limit' })
     if (id === ALL.hardCap.id) return json({ status: 'failed', error: 'budget_stopped', provider_issues: [], stop_refusal_reason: 'over_cap' })
   }
-  // #683 round 3: Home now prefers this list's qualification over the job's own recorded verified/needs_review, so
-  // each row here must carry the job's current counts or the "N source-checked, N need your review" words below break.
+  // History can also read a list of the current lead counts.
   if (u.pathname === '/api/campaigns') return json({ campaigns: JOBS.map(j => ({ id: j.id, qualification: { rejected: 0, sourceChecked: j.verified ?? 0, confirmedByYou: 0, needsReview: j.needs_review ?? 0, research: 0, unverified: 0, held: 0, heldResearch: 0, heldResearchSourceChecked: 0 } })) })
   const one = Object.values(ALL).find(j => u.pathname === `/api/campaigns/${j.id}`)
   // The campaign read: stored status (never 'enriching') plus the enrichment marks, and the server's empty_reason.
@@ -113,26 +112,20 @@ await ctx.route('**/*', async route => {
 const page = await ctx.newPage()
 const shot = async name => { if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`), fullPage: true }) }
 const before = process.env.BEFORE_ONLY === '1'
+const problem = kind => [kind, /This search hit a problem\. Try again/, 'Try again', null]
 const EXPECT = {
   leads: ['leads', /9 found: 4 source-checked, 1 needs your review, 2 dropped/, null, null],
   dropped: ['all_dropped', /6 found, all dropped by the checks/, 'See why they were dropped', `/app/leads?job_id=${J('b')}`],
   readNone: ['none_extracted', /No candidates were extracted/, 'See what the scan read', `/app/leads?job_id=${J('c')}`],
   noHits: ['none_extracted', /No candidates were extracted/, 'See what the scan read', `/app/leads?job_id=${J('1')}`],
-  budget: ['stopped', /Stopped by its budget - not an empty search/, 'Run it again with a larger budget', '/app/leads'],
-  failed: ['failed', /Failed/, 'Try again', '/app/leads'],
-  old: ['unrecorded', /did not record whether nothing matched or everything was dropped/, 'Run the search again', '/app/leads'],
-  // The jobs read never reports 'user' (it is the column default, not proof); even if it did, the wording stays neutral.
-  ownKey: ['failed', /Failed - the AI provider rejected the key this scan used/, 'Check your AI key in Settings', '/app/settings'],
-  trialKey: ['failed', /Failed - the free-search key had trouble \(not your key\)/, 'Try again later', '/app/leads'],
-  unknownKey: ['failed', /Failed - the AI provider rejected the key this scan used/, 'Check your AI key in Settings', '/app/settings'],
+  budget: problem('stopped'),
+  failed: problem('failed'),
+  old: ['unrecorded', /did not record whether nothing matched or everything was dropped/, 'Run the search again', null],
+  ownKey: problem('failed'), trialKey: problem('failed'), unknownKey: problem('failed'),
   enriching: ['enriching', /Finishing - finding contacts and checking fit/, null, null],
   interrupted: ['leads', /5 found: 2 source-checked, 0 need your review, 3 dropped; contacts and fit checks did not finish/, null, null],
-  sourceErr: ['failed', /Failed - News had an error/, 'Try again', '/app/leads'],
-  noDisc: ['stopped', /Nothing found in the sources this run could use/, 'Run a broader search', '/app/leads'],
-  holdErr: ['stopped', /Stopped - the free sources could not conclude/, 'Try again', '/app/leads'],
-  legacyBudget: ['stopped', /Stopped before it could conclude/, 'Run the search again', '/app/leads'],
-  poolStop: ['stopped', /Stopped by the shared account spending limit - not an empty search/, 'Try again later', '/app/leads'],
-  hardCap: ['stopped', /Stopped by its spending cap - not an empty search/, 'View search options', '/app/leads'],
+  sourceErr: problem('failed'), noDisc: problem('stopped'), holdErr: problem('stopped'),
+  legacyBudget: problem('stopped'), poolStop: problem('stopped'), hardCap: problem('stopped'),
 }
 try {
   // An enriching scan is the active one (#254): Leads opens its progress instead of the history, so the history is
@@ -148,6 +141,11 @@ try {
       if (k === 'enriching') continue
       const r = rows.find(x => x.q === ALL[k].query); assert.ok(r, k)
       assert.equal(r.kind, kind, k); assert.match(r.text, label, k); assert.equal(r.next, next, k); assert.equal(r.href, href, k)
+      if (next && href === null) {
+        const row = page.getByTestId('past-scan').filter({ has: page.getByText(ALL[k].query, { exact: true }) })
+        assert.ok(await row.getByRole('button', { name: next, exact: true }).isEnabled(), k)
+        assert.equal(r.detail, null, k)
+      }
     }
     const row = k => rows.find(x => x.q === ALL[k].query)
     assert.equal(row('readNone').detail, READ_NONE, 'the recorded diagnostic is kept: pages were read, nothing extracted')
@@ -157,7 +155,7 @@ try {
     // captures only the first cards. Each new-class card is scrolled into view and captured as a full element
     // shot - the actual rendered card, whole, for inspection.
     if (process.env.SHOTS) for (const k of ['budget', 'legacyBudget', 'poolStop', 'hardCap', 'noDisc', 'holdErr', 'sourceErr']) {
-      const card = page.locator('[data-testid=past-scan]', { hasText: ALL[k].query }).first()
+      const card = page.getByTestId('past-scan').filter({ has: page.getByText(ALL[k].query, { exact: true }) })
       await card.scrollIntoViewIfNeeded()
       await card.screenshot({ path: path.join(process.env.SHOTS, `history-${k}.png`) })
     }
@@ -171,61 +169,41 @@ try {
     const [kind, label, next, href] = EXPECT[k]
     assert.equal(await st.getAttribute('data-outcome'), kind, k)
     assert.match(await st.textContent(), label, k)
-    if (next) { assert.equal(await st.getByTestId('next-step').textContent(), next, k); assert.equal(await st.getByTestId('next-step').getAttribute('href'), href, k) } else assert.equal(await st.getByTestId('next-step').count(), 0, k)
+    if (next) {
+      const action = st.getByTestId('next-step')
+      assert.equal(await action.textContent(), next, k); assert.equal(await action.getAttribute('href'), href, k)
+      if (href === null) assert.ok(await st.getByRole('button', { name: next, exact: true }).isEnabled(), k)
+    } else assert.equal(await st.getByTestId('next-step').count(), 0, k)
     if (k === 'readNone' || k === 'noHits') assert.equal(await st.getByTestId('outcome-detail').textContent(), ALL[k].empty_reason, k)
   }
-  // Home: short words for the same outcomes, newest five plays at a time.
-  const home = async (keys, words) => {
+  // A finished search should not displace a failed one. Home shows the three most recent failures at most.
+  for (const keys of [['leads', 'dropped', 'budget', 'failed', 'interrupted'], ['ownKey', 'trialKey', 'unknownKey', 'enriching'], ['sourceErr', 'noDisc', 'holdErr', 'legacyBudget', 'poolStop', 'hardCap']]) {
     JOBS = keys.map(k => ALL[k])
     await page.goto(`${base}/app`, { waitUntil: 'networkidle' })
-    await page.getByTestId('setup-details').evaluate(d => { d.open = true }, null, { timeout: 15000 }) // "Your plays" is secondary, under Setup details
-    await page.getByTestId('play-campaign-link').first().waitFor({ timeout: 15000 })
-    if (!before) for (const t of words) await page.locator('main').getByRole('link', { name: t, exact: true }).first().waitFor({ timeout: 5000 })
+    const unfinished = page.getByTestId('unfinished-runs')
+    await unfinished.waitFor({ timeout: 10000 })
+    const n = Math.min(3, JOBS.filter(j => j.status === 'failed').length)
+    assert.equal(await unfinished.getByRole('listitem').count(), n)
+    assert.equal(await unfinished.getByRole('button', { name: 'Try again' }).count(), n)
+    for (const item of await unfinished.getByRole('listitem').all()) assert.match(await item.innerText(), /This search hit a problem/)
+    assert.doesNotMatch(await unfinished.innerText(), /AI provider|key rejected|spending cap|unbounded|\$/i)
+    await shot(`home-${keys[0]}`)
   }
-  await home(['readNone', 'budget', 'dropped', 'failed', 'interrupted'], ['no candidates extracted', 'stopped', '6 found, all dropped by the checks', 'failed', '2 source-checked, 0 need your review'])
-  await page.getByTestId('play-campaign-link').first().scrollIntoViewIfNeeded()
-  await shot('home-plays')
-  await home(['ownKey', 'trialKey', 'unknownKey', 'enriching', 'noHits'], ['failed: AI key rejected', 'failed: free-search key trouble', 'failed: AI key rejected', 'finishing', 'no candidates extracted'])
-  await page.getByTestId('play-campaign-link').first().scrollIntoViewIfNeeded()
-  await shot('home-plays-keys')
-  // Home short words for the stop classes (lib/readiness.ts outcomeOf over scanOutcome): source error is 'failed',
-  // in-scope-empty and the unbounded fallback hold are 'stopped' - never 'stopped by budget' words.
-  await home(['sourceErr', 'noDisc', 'holdErr', 'legacyBudget', 'poolStop', 'hardCap'], ['failed', 'stopped'])
-  await page.getByTestId('play-campaign-link').first().scrollIntoViewIfNeeded()
-  await shot('home-plays-stop-classes')
-  // Deep links: the long per-class copy (leads-client.tsx) and the cost states. sourceErr carries the QA-shaped
-  // unsettled cost plus the spend-cap reservation; holdErr/noDisc have no cost record, so no cost line renders.
-  await page.goto(`${base}/app/leads?job_id=${ALL.sourceErr.id}`, { waitUntil: 'networkidle' })
-  const costEl = page.getByTestId('scan-cost'); await costEl.waitFor({ timeout: 15000 })
-  await page.getByText(/A source this run depends on failed, so the run stopped before it could conclude/).waitFor({ timeout: 15000 })
-  await shot('deep-source-error-cost')
-  if (!before) {
-    assert.equal(await costEl.getAttribute('data-within'), 'unknown', 'cache usage is not stored: the component is never placed in the range')
-    assert.equal((await costEl.textContent()).trim(), "Estimated $0.00 - $0.01 at start. Final cost $0.01. Actual model cost at least $0.0022 from the tokens the provider reported; cache token usage was not recorded, so this is the recorded-token component, not the full cost, against the model-request estimate of $0.00-$0.01. Not an invoice.", 'the QA cost truth, verbatim: the final cost first (#1517), then the priced dated model as at-least component, cache unknown')
-    await page.goto(`${base}/app/leads?job_id=${ALL.holdErr.id}`, { waitUntil: 'networkidle' })
-    await page.getByText(/the broader paid research step has no price bound, so the run stopped instead of starting it/).waitFor({ timeout: 15000 })
-    const holdCost = page.getByTestId('scan-cost')
-    assert.equal(await holdCost.getAttribute('data-within'), 'unknown', 'a genuinely unlisted model stays unknown')
-    assert.match((await holdCost.textContent()) ?? '', /no listed price.*unknown, not \$0/s, 'unknown is named, never $0')
-    await shot('deep-unbounded-hold')
-    await page.goto(`${base}/app/leads?job_id=${ALL.noDisc.id}`, { waitUntil: 'networkidle' })
-    await page.getByText(/The sources this run was allowed to use searched and found nothing, and broader paid research was out of scope/).waitFor({ timeout: 15000 })
-    await shot('deep-no-discovery')
-    // Legacy vs typed budget stops in the long copy: typed over_limit names the per-run control; legacy stays neutral.
-    await page.goto(`${base}/app/leads?job_id=${ALL.budget.id}`, { waitUntil: 'networkidle' })
-    await page.getByText(/its per-run budget refused the next paid step/).waitFor({ timeout: 15000 })
-    await page.goto(`${base}/app/leads?job_id=${ALL.legacyBudget.id}`, { waitUntil: 'networkidle' })
-    await page.getByText(/recorded as a budget stop, but its exact reason was not kept/).waitFor({ timeout: 15000 })
-    await shot('deep-legacy-budget-neutral')
-    await page.goto(`${base}/app/leads?job_id=${ALL.poolStop.id}`, { waitUntil: 'networkidle' })
-    await page.getByText(/shared account spending limit \(its day\/month pool\) refused the next paid step/).waitFor({ timeout: 15000 })
-    await shot('deep-pool-limit')
-    await page.goto(`${base}/app/leads?job_id=${ALL.hardCap.id}`, { waitUntil: 'networkidle' })
-    await page.getByText(/recorded spending cap refused the next paid step/).waitFor({ timeout: 15000 })
-    await shot('deep-hard-cap')
+  // The simplified product deliberately excludes cost internals, even when the status carries a reservation
+  // or unknown price. Check all stop classes, preserving the original refusal and cost fixtures.
+  for (const k of ['sourceErr', 'holdErr', 'noDisc', 'budget', 'legacyBudget', 'poolStop', 'hardCap']) {
+    await page.goto(`${base}/app/leads?job_id=${ALL[k].id}`, { waitUntil: 'networkidle' })
+    const failed = page.getByTestId('scan-failure')
+    await failed.waitFor({ timeout: 10000 })
+    assert.match(await failed.innerText(), /This search did not finish/)
+    assert.match(await failed.innerText(), /Try again runs the same search/)
+    assert.ok(await failed.getByRole('button', { name: 'Try again' }).isEnabled())
+    assert.equal(await page.getByTestId('scan-cost').count(), 0)
+    assert.doesNotMatch(await page.locator('main').innerText(), /\$0\.0|cost at least|model call recorded|spend-cap reservation|unbounded_fallback|owner_pool_limit/i)
+    await shot(`deep-${k}`)
   }
   assert.deepEqual(writes, [], 'loading writes nothing')
-  console.log(before ? 'screenshots taken (BEFORE_ONLY)' : 'scan outcomes UI check passed: failed, none-extracted (read-but-none vs no hits, diagnostic kept), all-dropped, stopped, unrecorded, enriching/interrupted and key-rejected (own/trial/unknown) scans are distinct in Past scans, on the campaign page and on Home, each with one next step; the stop classes (source error, in-scope empty, unbounded fallback hold) read as themselves in all three views, never as budget stops; the deep-link cost line names an unsettled known-call cost as unknown (never $0) and a spend-cap reservation as a reservation (never an invoice); no writes')
+  console.log(before ? 'screenshots taken (BEFORE_ONLY)' : 'scan outcomes UI check passed: scan records, campaign details, unfinished runs, retry buttons, internal costs hidden and no writes')
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
 }

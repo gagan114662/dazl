@@ -1,6 +1,9 @@
+import { publicPeople } from '../contacts/public-schema.ts'
 import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
 import { scanLookupAll, scanLookupCb } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import https from 'node:https'
+import { emailsInHtml } from './emails-in-html.ts'
+import { revealEmails } from '../people/email-reveal.ts'
 import { isIP } from 'node:net'
 import { brregRecordRef, renderBrregRecord } from '../sources/brreg-record.ts'
 import { atsPageText, atsPostingRef, atsRecord, atsRecordUrl, isAtsRecordUrl, type BoardIdentity } from '../sources/ats-posting.ts'
@@ -10,7 +13,7 @@ import { withAtsReadSlot } from './ats-read-slots.ts' // #1127: at most ATS_RECO
 // page is a public ATS board's own API record for exactly this posting URL (lib/sources/ats-posting.ts): the board's
 // first-published day for it, the posting's own structured publish date (#460).
 // board: set only for a posting read through its board's API record (#1126); the identity the verifier matches instead of the title
-export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity }
+export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 
 // True only for addresses on the public internet. Everything private, loopback,
 // link-local, cloud-metadata, CGNAT, multicast or reserved is refused.
@@ -65,7 +68,6 @@ export const RENDER_TIMEOUT_MS = 35_000
 export function once(url: URL, timeoutMs = TIMEOUT_MS, lookup: typeof guardedLookup = guardedLookup, signal?: AbortSignal): Promise<{ status: number; location?: string; type: string; body: string }> {
   if (signal?.aborted) return Promise.reject(new Error('aborted'))   // cancelled before it started: no connection is made
   return new Promise((resolveRaw, rejectRaw) => {
-    let hard: NodeJS.Timeout | undefined
     const onAbort = () => { req.destroy(new Error('aborted')); reject(new Error('aborted')) }   // a cancelled / timed-out caller destroys the socket: nothing keeps running behind it
     const resolve = (v: { status: number; location?: string; type: string; body: string }) => { clearTimeout(hard); signal?.removeEventListener('abort', onAbort); resolveRaw(v) }
     const reject = (e: unknown) => { clearTimeout(hard); signal?.removeEventListener('abort', onAbort); rejectRaw(e) }
@@ -99,7 +101,7 @@ export function once(url: URL, timeoutMs = TIMEOUT_MS, lookup: typeof guardedLoo
       },
     )
     req.on('timeout', () => req.destroy(new Error('timeout')))
-    hard = setTimeout(() => { req.destroy(new Error('timeout')); reject(new Error('timeout')) }, timeoutMs)
+    const hard = setTimeout(() => { req.destroy(new Error('timeout')); reject(new Error('timeout')) }, timeoutMs)
     req.on('error', reject)
     if (signal?.aborted) return onAbort()
     signal?.addEventListener('abort', onAbort, { once: true })
@@ -194,16 +196,42 @@ export function ldJsonBlocks(html: string): string[] {
   for (const m of html.slice(0, 600_000).matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) { if (m[1].length <= 40_000) out.push(m[1]); if (out.length >= 8) break }
   return out
 }
-export function htmlToText(html: string): { text: string; title: string; published: string | null; structured: string[] } {
+// Only discovered public-site navigation, not arbitrary external URLs or guessed paths.
+export function buyerNavigationLinks(html:string,base:string):string[]{
+ const origin=new URL(base),out=new Set<string>()
+ const clean=html.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi,' ').replace(/<!--[\s\S]*?-->/g,' ')
+ for(const a of clean.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)){
+  const href=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(' '+a[1])
+  if(!href)continue
+  try{
+   const u=new URL(decode(href[1]??href[2]??href[3]),origin)
+   if(u.protocol!=='https:'||u.username||u.password||u.port&&u.port!=='443'||u.hostname.replace(/^www\./,'')!==origin.hostname.replace(/^www\./,''))continue
+   if(!/staff|team|people|leadership|contact|about|news|press|blog|career|jobs|vacanc|events|project|portfolio|case.stud/i.test(u.pathname+' '+a[2]))continue
+   out.add(u.href);if(out.size>=24)break
+  }catch{ /* a malformed navigation target is not a request */ }
+ }
+ return [...out]
+}
+
+export function htmlToText(html: string, includeEmailLinks = false): { text: string; title: string; published: string | null; structured: string[] } {
   const title = decode(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
-  const text = decode(
-    html
-      .replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ')
-      .replace(/<!--[\s\S]*?-->/g, ' ')
-      .replace(/<[^>]+>/g, ' '),
-  )
-    .replace(/\s+/g, ' ')
-    .trim()
+  const body = html
+    .replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+  const content = includeEmailLinks ? revealEmails(body).replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi,(whole,attributes:string,label:string)=>{
+    const attrs=' '+attributes
+    if([...attrs.matchAll(/\shref\s*=/gi)].length!==1)return whole
+    const target=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs)
+    const raw=target?.[1]??target?.[2]??target?.[3]??''
+    if(!/^mailto:/i.test(raw))return whole
+    try{
+      const address=decodeURIComponent(decode(raw.replace(/^mailto:/i,'').split('?')[0]))
+      if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(address))return whole
+      return whole.replace(label,label+' '+address)
+    }catch{return whole}
+  }) : body
+  const readable = decode(content.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
+  const text = includeEmailLinks ? [readable, ...emailsInHtml(content)].join(' ') : readable
   return { text, title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html) }
 }
 
@@ -258,9 +286,34 @@ export async function renderViaService(rawUrl: string, fetchImpl: typeof fetch =
 }
 
 // Fetches a public https page and says why when it cannot. Private addresses are never contacted.
-export async function fetchPageDetailed(rawUrl: string, render: (url: string) => Promise<string | null> = renderViaService, signal?: AbortSignal, hopPolicy?: { allow: (url: URL) => boolean; blocked: (url: URL) => void }): Promise<Page | FetchFail> {
-  // #533: a posting on a public ATS board is read from the board's own API record, never from the posting page
+type HopPolicy = {
+  allow: (url: URL) => boolean
+  blocked: (url: URL) => void
+  includeEmailLinks?: boolean
+  includeNavigationLinks?: boolean
+  preferLiteralAts?: boolean
+}
+
+export async function fetchPageDetailed(rawUrl: string, render: (url: string) => Promise<string | null> = renderViaService, signal?: AbortSignal, hopPolicy?: HopPolicy): Promise<Page | FetchFail> {
   const posting = atsPostingRef(rawUrl)
+  // This includes EU Lever postings at https://jobs.eu.lever.co, whose records use the EU API.
+  if (posting && hopPolicy?.preferLiteralAts) {
+    const literal = await fetchPageRead(rawUrl, render, signal, hopPolicy, null)
+    if ('text' in literal || signal?.aborted) return literal
+    const recordUrl = atsRecordUrl(posting)
+    return fetchPageRead(rawUrl, render, signal, {
+      ...hopPolicy,
+      allow: next => next.href === recordUrl,
+    }, posting)
+  }
+  // Ordinary ATS evidence uses the board's own API record.
+  return fetchPageRead(rawUrl, render, signal, hopPolicy, posting)
+}
+
+async function fetchPageRead(
+  rawUrl: string, render: (url: string) => Promise<string | null>, signal: AbortSignal | undefined,
+  hopPolicy: HopPolicy | undefined, posting: ReturnType<typeof atsPostingRef>,
+): Promise<Page | FetchFail> {
   try {
     let url = new URL(posting ? atsRecordUrl(posting) : rawUrl)
     for (let i = 0; i <= MAX_REDIRECTS; i++) {
@@ -278,7 +331,7 @@ export async function fetchPageDetailed(rawUrl: string, render: (url: string) =>
         continue
       }
       let thin: 'blocked' | 'js_required' | null = null
-      let html = r.body
+      const html = r.body
       if (r.status === 401 || r.status === 403 || r.status === 429) thin = 'blocked'
       else if (r.status === 404 || r.status === 410) return { fail: 'not_found' }
       else if (r.status < 200 || r.status >= 300) return { fail: 'error' }
@@ -300,9 +353,9 @@ export async function fetchPageDetailed(rawUrl: string, render: (url: string) =>
         try { rec = ref ? renderBrregRecord(JSON.parse(html), ref.id) : null } catch { rec = null }
         return rec ? { text: rec.text, title: rec.title, retrievedAt: Math.floor(Date.now() / 1000), published: null, structured: [] } : { fail: 'error' }
       } else {
-        const t = htmlToText(html)
+        const t = htmlToText(html, hopPolicy?.includeEmailLinks)
         thin = classifyThin(html, t.text)
-        if (!thin) return t.text ? { ...t, retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
+        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(html,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
       }
       if (thin === 'blocked') hopPolicy?.blocked(url)
       // a board API that refused the record is a refusal: never sent to the rendering service
@@ -310,8 +363,8 @@ export async function fetchPageDetailed(rawUrl: string, render: (url: string) =>
       // blocked or JavaScript-only: try the rendering service if one is configured
       const rendered = await render(url.toString())
       if (rendered) {
-        const t = htmlToText(rendered)
-        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, retrievedAt: Math.floor(Date.now() / 1000) }
+        const t = htmlToText(rendered, hopPolicy?.includeEmailLinks)
+        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(rendered,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) }
       }
       return { fail: thin }
     }

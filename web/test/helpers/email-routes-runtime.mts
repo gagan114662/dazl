@@ -75,7 +75,8 @@ test('forgot password reveals nothing; a reset link works once and signs out eve
   await createPasswordUser({ id: 'Q', email: 'quinn@example.test', name: 'Q', business_name: 'Q', password_hash: 'h'.repeat(128), salt: 's'.repeat(32) })
   const tq = await createSession('Q')
   const status = async () => (await withJar(new Map([['dazl_session', tq]]), () => email.GET())).json()
-  assert.deepEqual(await status(), { email: 'quinn@example.test', verified: false, google: false })
+  // 77016a45: the status also names the account (the name it was created with), for the first-run greeting
+  assert.deepEqual(await status(), { email: 'quinn@example.test', verified: false, google: false, name: 'Q' })
   const sent = await withJar(new Map([['dazl_session', tq]]), () => sendVerification.POST(req('/api/auth/email/send-verification', {})))
   assert.deepEqual(await sent.json(), { ok: true, sent: true })
   // an account made under the requirement: its session reaches nothing until the link it was sent is opened
@@ -87,11 +88,11 @@ test('forgot password reveals nothing; a reset link works once and signs out eve
   assert.equal((await withJar(new Map([['dazl_session', tr]]), () => sendVerification.POST(req('/api/auth/email/send-verification', {})))).status, 400)
   assert.equal(await sendVerificationLink(await getDb(), 'R'), true)
   assert.equal((await verify.POST(req('/api/auth/verify', { token: link('R', 'verify')! }))).status, 200)
-  assert.deepEqual(await (await withJar(new Map([['dazl_session', tr]]), () => email.GET())).json(), { email: 'rae@example.test', verified: true, google: false })
+  assert.deepEqual(await (await withJar(new Map([['dazl_session', tr]]), () => email.GET())).json(), { email: 'rae@example.test', verified: true, google: false, name: 'R' })
   const v = link('Q', 'verify')!
   assert.equal((await verify.POST(req('/api/auth/verify', { token: v }))).status, 200)
   assert.equal((await verify.POST(req('/api/auth/verify', { token: v }))).status, 410, 'replay')
-  assert.deepEqual(await status(), { email: 'quinn@example.test', verified: true, google: false })
+  assert.deepEqual(await status(), { email: 'quinn@example.test', verified: true, google: false, name: 'Q' })
   console.log('EMAIL ROUTES ok')
 })
 

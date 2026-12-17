@@ -18,7 +18,7 @@ import { contactSearchNote } from '../lib/outreach/published-email.ts'
 const PROFILE = 'https://www.linkedin.com/in/dana-ruiz/'
 const person = { connector: 'discover', kind: 'person', value: 'Dana Ruiz, Co-founder', label: 'named on a public page', source_url: 'https://news.example/northwind-raises' }
 const linkedin = { connector: 'discover', kind: 'linkedin', value: PROFILE, label: 'linked from a public page', source_url: 'https://news.example/northwind-raises' }
-const email = { connector: 'discover', kind: 'email', value: 'dana@northwind.example', label: 'published on a public page', source_url: 'https://northwind.example/contact' }
+const email = { connector: 'discover', kind: 'email', value: 'dana@northwind.example', label: 'email verified on source page', source_url: 'https://northwind.example/contact' }
 const recent = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10)
 // the lead as Quest saw it: no date on the signal
 const lead = (o: Record<string, unknown> = {}) => ({ id: 'b'.repeat(24), company: 'Northwind', name: 'Dana Ruiz', signal: 'Hiring a founding SDR', source_url: 'https://jobs.example/northwind/sdr', evidence_excerpt: 'Northwind is hiring a founding SDR.',
@@ -44,8 +44,8 @@ test('#1579 the row and Details say the same thing about a person the new engine
   const jane = leadPerson(own, 'Head of Sales', Date.now(), site)
   if (jane) { assert.equal(jane.current, true); assert.equal(personBasis(jane), 'verified current') }
   assert.equal(personBasis({ name: 'A B', title: 'T', linkedin: null, source: null, via: 'the company website (listed with this title)', current: true }), 'verified current')
-  // both places that print the row use the one rule
-  for (const f of ['../app/app/leads/leads-client.tsx', '../app/app/first-run.tsx']) {
+  // the place that prints the row uses the one rule
+  for (const f of ['../app/app/leads/leads-client.tsx']) {
     assert.ok(src(f).includes('{personBasis(p)}'), `${f} prints the shared basis`)
     assert.equal(src(f).includes("p.current ? 'verified current'"), false, `${f} no longer decides the words itself`)
   }
@@ -53,10 +53,16 @@ test('#1579 the row and Details say the same thing about a person the new engine
 
 test('#1579 the next step in Details follows the same rule as the "Message on LinkedIn" button', () => {
   // no date on the signal: no button, and the next step is the reason it is held, not "Message ... on LinkedIn"
+  // (#2198, owner decision: Ready needs a date, so dea8308e's undated-ready expectation is reversed)
   const undated = lead()
   assert.equal(leadCardSummary(undated as never).linkedin, null)
   assert.equal(opportunityCard(undated as never).next, 'The signal has no date, so its timing is unknown. Open the proof to check it.')
   assert.equal(opportunityCard(undated as never).next, discoverProofHold(undated))
+  // no specific reason to contact them (4fb339bc): held, no button, and the next step is that reason
+  const noReason = lead({ event_date: recent, why: '', signal: '' })
+  assert.equal(leadCardSummary(noReason as never).linkedin, null)
+  assert.equal(opportunityCard(noReason as never).next, 'A specific reason to contact this buyer is still needed.')
+  assert.equal(opportunityCard(noReason as never).next, discoverProofHold(noReason))
   // a required check that has not passed, and a lead graded not a fit: the same
   for (const o of [{ event_date: recent, gate_held: true }, { event_date: recent, fit: 0, intent: null }]) {
     const l = lead(o)
@@ -73,7 +79,7 @@ test('#1579 the next step in Details follows the same rule as the "Message on Li
   assert.equal(leadCardSummary(companyPage as never).linkedin, null)
   assert.equal(opportunityCard(companyPage as never).next, 'Find a way to reach Dana Ruiz.')
   // every case: "Message ... on LinkedIn" is the next step exactly when the button is shown
-  for (const l of [undated, dated, companyPage, lead({ event_date: recent, enrichments: [person] }), lead({ event_date: recent, review_reason: 'unconfirmed' }), lead({ event_date: recent, quarantined_at: 1 })])
+  for (const l of [undated, noReason, dated, companyPage, lead({ event_date: recent, enrichments: [person] }), lead({ event_date: recent, review_reason: 'unconfirmed' }), lead({ event_date: recent, quarantined_at: 1 })])
     assert.equal(/on LinkedIn/.test(opportunityCard(l as never).next), leadCardSummary(l as never).linkedin !== null)
   // unchanged: a lead that can be approved by email still says to draft a message
   assert.match(opportunityCard(lead({ event_date: recent, enrichments: [person, linkedin, email] }) as never).next, /^Draft a first message to Dana Ruiz/)

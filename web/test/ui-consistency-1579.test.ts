@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { emptyLeadsMessage, repeatingSearchesCopy } from '../lib/scan/leads-view.ts'
 import { nextAction, type Campaign } from '../lib/outreach/campaigns.ts'
 import { currentPlay, journey, type JourneyJob } from '../lib/journey.ts'
+import { SEARCH_FORM_HREF } from '../lib/search-entry.ts'
 
 // Four page inconsistencies Quest found on production 145d2eba (#1579, #1238).
 const leadsPage = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
@@ -19,13 +20,13 @@ test('Leads with no scan open never says "No leads yet" when past scans hold lea
   assert.equal(emptyLeadsMessage('', 0, 0, 0, 0, 0), 'No leads yet. Run a scan.')
   assert.equal(emptyLeadsMessage('', 0, 0), 'No leads yet. Run a scan.')
   assert.equal(emptyLeadsMessage('done', 0, 0, 0, 0, 3), 'The scan finished with no leads.')
-  assert.equal(emptyLeadsMessage('running', 0, 0, 0, 0, 3), 'This scan is still running. Leads appear here when it finishes.')
+  assert.equal(emptyLeadsMessage('running', 0, 0, 0, 0, 3), 'This scan is still running. Each lead shows up here as soon as its research confirms it.')
   // the page passes the past scans that saved leads, and says nothing until that list has been read
   assert.match(leadsPage, /pastJobs\.filter\(j => j\.lead_count > 0\)\.length/)
   assert.match(leadsPage, /!jobId && !pastJobs \? null/)
 })
 
-// 2. Campaigns: a search that still has leads that passed sent its next step to a new search (?q=) instead of to its own leads.
+// 2. Campaigns: a search that still has leads that passed sent its next step to a new search instead of to its own leads.
 const campaign = (q: Partial<Campaign['qualification']>): Omit<Campaign, 'next'> => ({
   id: 'e'.repeat(24), query: 'Dental practices in Ohio - opening a new location', status: 'done', error: null, created_at: 0,
   discovery: { candidates: 7, leads: 7 },
@@ -34,7 +35,7 @@ const campaign = (q: Partial<Campaign['qualification']>): Omit<Campaign, 'next'>
   outreach: { drafts: 0, approved: 0, sent: 0, draftsReady: 0, draftsSetup: 0, draftsHeld: 0, approvedReady: 0, approvedSetup: 0, approvedHeld: 0 },
   sequence: { active: 0, stopped: 0 }, reply: { replied: 0, interested: 0, bounced: 0, optOuts: 0 },
 })
-test('Campaigns next step: a search with leads that passed opens that search (job_id), never a new search (q)', () => {
+test('Campaigns next step: a search with leads that passed opens that search (job_id), never the way to a new search', () => {
   const open = `/app/leads?job_id=${'e'.repeat(24)}`
   // the production shape: 2 source-checked, 5 research only
   const mixed = nextAction(campaign({ sourceChecked: 2, research: 5 }), 0)
@@ -45,10 +46,12 @@ test('Campaigns next step: a search with leads that passed opens that search (jo
   // a source-checked lead that is itself held as research has not passed: nothing passed, so the step is still a new search
   const heldOnly = nextAction(campaign({ sourceChecked: 1, held: 1, heldResearch: 1, heldResearchSourceChecked: 1 }), 0)
   assert.match(heldOnly.label, /Change the search$/)
-  assert.match(heldOnly.href!, /^\/app\/leads\?q=/)
+  // signed-in customers search inside the app (#2197): the form's address is /app#new-search, no longer the root page's /#app
+  assert.equal(SEARCH_FORM_HREF, '/app#new-search')
+  assert.equal(heldOnly.href, SEARCH_FORM_HREF, 'the search form (lib/search-entry.ts SEARCH_FORM_HREF; GoLink renders the one that exists, GetFoolish/dazl-qa#6), never this search\'s own job_id')
   // nothing passed: "Change the search" still starts a new search on purpose (#352/#683), unchanged
   const none = nextAction(campaign({ research: 5 }), 0)
-  assert.deepEqual(none, { label: '5 research-only leads: checking them cannot make them ready. Change the search', href: `/app/leads?q=${encodeURIComponent('Dental practices in Ohio - opening a new location')}` })
+  assert.deepEqual(none, { label: '5 research-only leads: checking them cannot make them ready. Change the search', href: SEARCH_FORM_HREF })
 })
 
 // 3. Home's play box showed a repeating play but linked to a later hand-run search of the same sentence, not the play's own last run.
@@ -76,13 +79,13 @@ test('Home play box uses the play\'s own last run, the run the Plays page links 
 })
 
 // 4. The account-wide "Repeating searches" list sat on every search's page, right under "Settings for this play", and read as that search's own setting.
-test('Leads: the repeating-searches list is labelled as the whole account\'s, on every search\'s page', () => {
+// Owner decision 2026-12-12: Leads has no repeating-searches box at all, so nothing there can be read as this search's setting.
+test('Leads: no repeating-searches list on the page, labelled or not', () => {
+  assert.doesNotMatch(leadsPage, /Repeating searches|repeating searches|repeatingSearchesCopy|data-testid="repeating-scope"/)
+  // the wording itself is kept for wherever the list is shown: it is the whole account's, never one search's
   const onSearch = repeatingSearchesCopy(true), bare = repeatingSearchesCopy(false)
   assert.equal(onSearch.heading, 'Your repeating searches (all searches)')
   assert.equal(bare.heading, 'Your repeating searches (all searches)')
   assert.match(onSearch.scope!, /not a setting of the search open on this page/)
   assert.equal(bare.scope, null, 'no search is open on the bare Leads page')
-  assert.doesNotMatch(leadsPage, />Repeating searches </, 'the unlabelled heading is gone')
-  assert.match(leadsPage, /repeatingSearchesCopy\(!!jobId\)/)
-  assert.match(leadsPage, /data-testid="repeating-scope"/)
 })

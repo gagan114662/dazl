@@ -3,10 +3,13 @@
 // own people. It runs on the small model, in parallel, and only fills fields that are empty. It never changes the signal,
 // its date or its proof, and never replaces a person the first pass already found.
 import Anthropic from '@anthropic-ai/sdk'
-import { isGenericInbox, nameBound } from '../outreach/generic-inbox.ts'
+import { classifyProviderFailure } from '../llm/provider-refusal.ts'
+import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
 import { isPersonName } from '../people/job-title-name.ts'
 import { configuredSearchAllowance, createSearchBudget, type SearchBudget } from './search-budget.ts'
 import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
+import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
+import { isPeoplePageExact } from '../search/people-pages.ts'
 
 export const ENRICH_MODEL = process.env.DAZL_DISCOVER_ENRICH_MODEL?.trim() || 'claude-haiku-5-5'
 // US$ per million tokens for the default small model, and per web search.
@@ -16,7 +19,7 @@ const MAX_FETCHES = Number(process.env.DAZL_DISCOVER_ENRICH_FETCHES || 2)
 
 const SYSTEM = `You are given one company and what a seller wants to sell to it. Find these on the open web:
 1. the company's own website domain;
-2. the person at that company the seller should contact: the owner, founder or the leader of the team that would buy this. For clinics, prefer the owner, a dentist or the practice manager. Read the business's team or about page first. A public registry can establish the person's name and current role at this exact business. Give a name and title only when a page prints them, with that page's URL. If the request says "Person already found", keep that person and do not look for another.
+2. the person at that company the seller should contact: the owner, founder or the leader of the team that would buy this. Whatever the kind of business, prefer the role its own pages show running it or buying for it. Read the business's team or about page first. A public registry can establish the person's name and current role at this exact business. Give a name and title only when a page prints them, with that page's URL. If the request says "Person already found", keep that person and do not look for another.
 
 3. that person's own LinkedIn profile. Search for the person's full name with the company name and the word LinkedIn. Give the profile address (it contains /in/) only when a search result or a page shows it with this same name and this company. A company page (/company/) is not a profile. Never build or guess a profile address.
 4. that person's own work email address, only if a page you opened on the business's own website prints that exact address next to their name. The address must use that same business domain. Prioritize reading that page before looking for LinkedIn. A shared inbox (info@, sales@, hello@, contact@, reception@ and the like) is not a contact: leave email null rather than give one. Never build an address from a name.
@@ -33,11 +36,25 @@ const host = (v: unknown): string | null => {
   const s = str(v, 253).toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/[/?#].*$/, '').replace(/^www\./, '')
   return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/.test(s) ? s : null
 }
-// A person's own profile: a LinkedIn host and a path /in/<name>. A company page, a post or a search page is not one.
-const isProfileUrl = (url: string): boolean => { try { const u = new URL(url); return /(^|\.)linkedin\.com$/.test(u.hostname) && /^\/in\/[^/]{2,}\/?$/.test(u.pathname) } catch { return false } }
-const profileKey = (url: string): string | null => { try { const u = new URL(url); return isProfileUrl(url) ? decodeURIComponent(u.pathname).toLowerCase().replace(/\/$/, '') : null } catch { return null } }
+// A person's own profile: a LinkedIn host and a path /in/<name>, optionally followed by the language of the copy a search engine
+// indexed (/in/<name>/fr). A company page, a post or a search page is not one. The same profile in two languages is one profile.
+const PROFILE_PATH = /^\/in\/([^/]{2,})(?:\/[a-z]{2}(?:-[a-z]{2})?)?\/?$/i
+const isProfileUrl = (url: string): boolean => { try { const u = new URL(url); return /(^|\.)linkedin\.com$/.test(u.hostname) && PROFILE_PATH.test(u.pathname) } catch { return false } }
+const profileKey = (url: string): string | null => { try { const u = new URL(url); const m = /(^|\.)linkedin\.com$/.test(u.hostname) ? PROFILE_PATH.exec(u.pathname) : null; return m ? '/in/' + decodeURIComponent(m[1]).toLowerCase() : null } catch { return null } }
 // The same person: the same first and last name, ignoring case, accents, spacing, a title (Dr.) and middle names or initials.
 const nameParts = (n: string | null): string[] => (n ?? '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/\b(?:dr|mr|mrs|ms|prof)\.?\s/g, ' ').match(/[a-z]{2,}/g) ?? []
+// A mailbox named for a role or a desk is not a person's address, in any trade (docs/SPEC.md: no industry special cases). Function
+// desks, the clientele a business serves (customers@, clients@, members@ ...) and any word of the person's own title (the role inbox a
+// title like "Head Chef" or "Practice Manager" suggests) are read alike; isGenericInbox covers the shared desks.
+const DESK_MAILBOX = /^(?:support|billing|accounts|careers|jobs|hr|noreply|donotreply|webmaster|helpdesk|service|manager|owner|customers?|clients?|patients?|guests?|members?|students?|parents?|tenants?|residents?|visitors?)$/
+export function roleMailbox(mailbox: string, title: string | null | undefined): boolean {
+  const m = mailbox.toLowerCase().replace(/[^a-z]/g, '')
+  if (!m) return false
+  if (DESK_MAILBOX.test(m)) return true
+  const words = (title ?? '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/[a-z]{3,}/g) ?? []
+  return words.some(w => m === w || m === `${w}s`)
+}
+export const HONORIFIC_MAILBOX = /^(?:dr|prof)[._-]?/
 export const samePerson = (a: string | null, b: string | null): boolean => { const x = nameParts(a), y = nameParts(b); return x.length >= 2 && y.length >= 2 && x[0] === y[0] && x[x.length - 1] === y[y.length - 1] }
 // #1037: a profile address is kept only when the run saw it (a search result or a page it opened). One it never saw may be made up.
 // `seen` is what THIS lead's lookup saw, never the whole batch's: a same-named person at another company must not lend their profile.
@@ -75,6 +92,26 @@ const fold = (s: string | null | undefined): string => (s ?? '').toLowerCase().n
 export const companyWords = (company: string | null | undefined): string[] => (fold(company).replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').match(/[a-z0-9]{3,}/g) ?? []).filter(w => !COMPANY_FILLER.includes(w)).slice(0, 2)
 const OVER = /\b(?:ex|former|formerly|previously|past)\b/
 const LEGAL_FORM = ['inc', 'llc', 'ltd', 'limited', 'corp', 'corporation', 'gmbh', 'plc', 'pty', 'llp', 'co', 'company']
+/** Join only an explicit indexed employer field to a role-only profile headline.
+ * This remains search metadata, never a fetched biography, email or date proof. */
+function observedProfileHeadline(page:SeenPage|undefined,company:string):string{
+ let title=(page?.search_title??page?.title??'').replace(/\s*[|\-–—]\s*linkedin\s*$/i,'')
+ const snippet=page?.search_snippet??''
+ // A search engine cuts a long title short ("... at Halton District ...") and prints the same headline in full at the start of the
+ // snippet. The full headline is taken from there only when it continues the visible part of the title word for word.
+ const shown=title.replace(/\s*(?:\.{3}|…)\s*$/,'')
+ if(shown!==title){
+  const visible=shown.match(/^.*?\s[-–—|]\s([\s\S]*)$/)?.[1]?.trim(),full=(snippet.split(/\s*[·•\n]\s*/)[0]??'').trim()
+  if(visible&&visible.length>=8&&full.length>visible.length&&fold(full).startsWith(fold(visible)))title=shown.slice(0,shown.length-visible.length)+full
+ }
+ const rest=title.match(/^.*?\s[-–—|]\s([\s\S]*)$/)?.[1]
+ if(!rest||/\b(?:at|with)\s|@|\s[-–—|]\s/i.test(rest)||/\b(?:ex|former|formerly|previously|past|retired|emeritus|assistant to)\b/i.test(snippet))return title
+ const employer=snippet.match(/(?:^|[·•\n])\s*Experience:\s*([^·•\n]+)/i)?.[1]?.trim()
+ const canonical=(s:string)=>{const w=fold(s).match(/[a-z0-9]+/g)??[];while(w.length&&LEGAL_FORM.includes(w.at(-1)!))w.pop();if(w[0]==='the')w.shift();return w.join(' ')}
+ return employer&&canonical(employer)===canonical(company)?title+' - '+employer:title
+}
+// Letters after a name that are not part of it: dotted abbreviations (b.ed., ph.d, p.eng.) and common designations, at the end only.
+const CREDENTIALS = /(?:\s+(?:(?:[a-z]{1,4}\.){1,3}[a-z]{0,4}\.?|mba|cpa|cfa|phd|pmp|rece|cga|cma|ca|msc|bsc|ba|ma|md|jd|llb|llm|peng|cfp|crp|sres|abr|csc)(?=\s|$))+\s*$/
 export function pickSeenProfile(person: string | null, company: string | null, seen: ReadonlyMap<string, SeenPage>): string | null {
   const who = nameParts(person), firm = companyWords(company)
   if (who.length < 2 || !firm.length) return null
@@ -91,10 +128,15 @@ export function pickSeenProfile(person: string | null, company: string | null, s
   for (const [url, page] of seen) {
     const key = profileKey(url)
     if (!key) continue
-    const title = fold(page.title).replace(/\s*[|\-–—]\s*linkedin\s*$/, '')
+    const title = fold(observedProfileHeadline(page,company!))
     const cut = title.search(/\s[-–—|]\s|\|/)
     if (cut < 0) continue
-    const owner = nameParts(title.slice(0, cut))
+    // Letters after the name (", CITP", ", MBA, PMP") are credentials, not part of it: the name is what stands before the first comma.
+    // The same letters are often written without the comma ("Lucy Jeffrey B.Ed.", "Sam Okafor MBA"): a dotted abbreviation or a
+    // known designation at the end of the name is dropped the same way.
+    // Never when that would leave a single word: "Amadou Ba" is a name.
+    const written = title.slice(0, cut).split(',')[0], bare = nameParts(written.replace(CREDENTIALS, ' '))
+    const owner = bare.length >= 2 ? bare : nameParts(written)
     if (owner.length < 2 || owner[0] !== who[0] || owner[owner.length - 1] !== who[who.length - 1]) continue
     const rest = title.slice(cut), m = phrase.exec(rest)
     // a job that is over is not this company's person, whether it says so before the name ("ex Northwind") or after ("Northwind (former)")
@@ -156,53 +198,307 @@ function* aroundName(text: string, name: string, radius: number) {
   }
 }
 
-function addressBesideName(text: string, name: string, email: string): boolean {
+// A profile card puts a biography between a person's name and their address. Within one person's block the address is theirs
+// when it is the first address after the name (or the last one before it), no further than a card is long, and its local part
+// spells their name. Another address in between means another person's card began; far away is another part of the page.
+// So does another person's name label ("Another Person: ...") standing between the name and the address.
+const PERSON_BLOCK = 1200
+// A line that starts with another person's name and a colon: their entry in a list, not this person's.
+const OTHER_NAME_LABEL = /(?:^|[\n;|])\s*(?:[\p{Lu}][\p{L}'’-]+ +){1,3}[\p{Lu}][\p{L}'’-]+\s*:/u
+function addressInPersonBlock(text: string, name: string, email: string): boolean {
+  if (!nameBound(email.split('@')[0], name)) return false
+  const addressPattern = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g
+  for (const { before, after } of aroundName(text, name, PERSON_BLOCK)) {
+    const next = [...after.toLowerCase().matchAll(addressPattern)][0]
+    if (next?.[0] === email && !OTHER_NAME_LABEL.test(after.slice(0, next.index))) return true
+    const previous = [...before.toLowerCase().matchAll(addressPattern)].at(-1)
+    if (previous?.[0] === email && !OTHER_NAME_LABEL.test(before.slice(previous.index + email.length))) return true
+  }
+  return false
+}
+// Mailboxes anyone can open: an address there says nothing about where a person works.
+const CONSUMER_MAIL = /^(?:gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton|protonmail|pm|gmx|mail|zoho|yandex|rogers|bell|sympatico|shaw|telus|cogeco|comcast|verizon|att|btinternet)\.(?:[a-z]{2,}|co\.[a-z]{2})$/
+export function addressBesideName(text: string, name: string, email: string): boolean {
   // A compact directory can show multiple addresses within 200 characters. In
   // that case the address must also match this person's name, never a neighbour's.
   const addressPattern = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g
-  const otherNameLabel = /(?:^|[\n;|])\s*(?:[\p{Lu}][\p{L}'’-]+ +){1,3}[\p{Lu}][\p{L}'’-]+\s*:/u
   for (const { before, after } of aroundName(text, name, 200)) {
     const addresses = new Set(`${before} ${after}`.toLowerCase().match(addressPattern))
-    if (!addresses.has(email) || (addresses.size > 1 && !nameBound(email.split('@')[0], name))) continue
+    if (!addresses.has(email)) continue
+    const local = email.split('@')[0]
+    // In a staff directory (several addresses close together) an address that does not spell the name is this person's only when
+    // it is the first address after their name and carries their surname or initials (MoroM@ after "Kathleen Moro Principal").
+    if (addresses.size > 1 && !nameBound(local, name)) {
+      const surname = (name.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/[a-z]+/g) ?? []).at(-1) ?? ''
+      const carries = (surname.length >= 3 && local.replace(/[^a-z]/g, '').includes(surname)) || (local.replace(/[^a-z]/g, '').length <= 4 && tiedToName(local, name))
+      const next = after.toLowerCase().match(addressPattern)?.[0]
+      if (!carries || next !== email || after.toLowerCase().indexOf(email) > 120) continue
+    }
     for (const side of [before, after]) {
       for (const match of side.toLowerCase().matchAll(addressPattern)) {
         if (match[0] !== email) continue
         const between = side === after ? side.slice(0, match.index) : side.slice(match.index + email.length)
-        if (!otherNameLabel.test(between)) return true
+        if (!OTHER_NAME_LABEL.test(between)) return true
       }
     }
   }
   return false
 }
 
-function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: ReadonlyMap<string, SeenPage>): Enriched {
+// A company listed under initials ("CMB Weddings & Events") often has its spelled-out name as its website (creativemindbox.ca).
+// When the established website's own label is exactly a run of two to five words some observed text prints ("Creative Mind Box"),
+// that run is the company's name spelled out, and a word of the listed name that is those words' initials stands for it. Only for the
+// domain the checks already accepted as the company's own; a label under eight letters says too little to be used.
+function spelledOutNames(company:string,domain:string|null,seen:ReadonlyMap<string,SeenPage>):string[]{
+ if(!domain)return []
+ const labels=domain.toLowerCase().replace(/^www\./,'').split('.')
+ const label=((labels.length>=3&&labels.at(-1)!.length===2&&labels.at(-2)!.length<=3?labels.at(-3):labels.at(-2))??'').replace(/[^a-z0-9]/g,'')
+ if(label.length<8)return []
+ for(const page of seen.values())for(const text of [page.search_title,page.title,page.search_snippet]){
+  const tokens=fold(text).match(/[a-z0-9]+/g)??[]
+  for(let i=0;i<tokens.length;i++)for(let n=2;n<=5&&i+n<=tokens.length;n++){
+   const run=tokens.slice(i,i+n)
+   if(run.join('')!==label)continue
+   const initials=run.map(w=>w[0]).join(''),spelled=run.join(' ')
+   const listed=new RegExp('(^|[^\\p{L}\\p{N}])'+initials+'(?=$|[^\\p{L}\\p{N}])','iu')
+   return listed.test(company)?[spelled,company.replace(listed,(_m,before:string)=>before+spelled)]:[spelled]
+  }
+ }
+ return []
+}
+
+// A company is often listed under one name ("Rock Star Brokerage") while its people write another on LinkedIn ("Rock Star Real
+// Estate Inc."). An employer written on a LinkedIn result this lookup saw is the same company when both names are the same once
+// legal forms and kind-of-business words are taken off (two words or more must remain: one word, often a place, says too little),
+// or when the company's own established website prints that employer name and it starts with the same word. A job that is over
+// never counts.
+const BUSINESS_KIND=['brokerage','realty','real','estate','group','holdings','enterprises','associates','partners','services','solutions','agency','team']
+const coreName=(s:string):string[]=>(fold(s).replace(/\([^)]*\)|\[[^\]]*\]/g,' ').match(/[a-z0-9]+/g)??[]).filter(w=>w!=='the'&&w!=='and'&&!LEGAL_FORM.includes(w)&&!BUSINESS_KIND.includes(w))
+function employerAliases(company:string,domain:string|null,seen:ReadonlyMap<string,SeenPage>,established:boolean):string[]{
+ const core=coreName(company),out:string[]=[]
+ if(!core.length)return out
+ for(const [url,page] of seen){
+  if(!profileKey(url))continue
+  const headline=(page.search_title??page.title??'').replace(/\s*[|\-–—]\s*linkedin\s*$/i,'')
+  // A title the search engine cut short ends in the middle of a name: its last part is never taken as an employer.
+  const parts=headline.replace(/\s*(?:\.{3}|…)\s*$/,'').split(/\s[-–—|]\s|\|/).slice(1).flatMap(x=>x.split(/\s+(?:at|with)\s+|\s*@\s*/i)).map(x=>x.trim())
+  if(/(?:\.{3}|…)\s*$/.test(headline))parts.pop()
+  for(const part of parts){
+   const c=coreName(part)
+   if((part.match(/[\p{L}\p{N}]+/gu)??[]).length<2||!c.length||OVER.test(fold(part)))continue
+   const sameCore=core.length>=2&&c.length===core.length&&c.every((w,i)=>w===core[i])
+   const printed=established&&!!domain&&c[0]===core[0]&&[...seen.values()].some(own=>host(own.url)===domain&&!!own.text&&containsPhrase(own.text,part))
+   if(sameCore||printed)out.push(part)
+  }
+ }
+ return out
+}
+
+// Directory labels can append a place to a trading name. Accept a shorter name
+// only from a read homepage title, with every original label word on that homepage.
+// The role a person's own LinkedIn search result states for them at this company, read from the result's title in LinkedIn's
+// own forms ("Name - Role - Company", "Name - Role at Company"). Nothing is inferred: the result must be the one profile that
+// names this person and this company (pickSeenProfile), the role must be the words between the name and the company, and the
+// caller still passes it through the usual check. null when there is no such role, more than one profile, or a job that is over.
+export function profileRole(person:string,companies:string[],seen:ReadonlyMap<string,SeenPage>):{title:string;url:string}|null{
+ const found=new Map<string,{title:string;url:string}>()
+ const plain=(v:string)=>{const w=fold(v).replace(/&/g,' and ').match(/[a-z0-9]+/g)??[];while(w.length&&LEGAL_FORM.includes(w.at(-1)!))w.pop();if(w[0]==='the')w.shift();return w.join(' ')}
+ for(const company of companies){
+  const url=pickSeenProfile(person,company,seen),key=url?profileKey(url):null,page=url?seen.get(url):undefined
+  if(!url||!key||!page)continue
+  const headline=observedProfileHeadline(page,company).replace(/\s*[|\-–—]\s*linkedin\s*$/i,'')
+  if(/\b(?:former|formerly|previously|ex|past|retired|emeritus|assistant to)\b/i.test(`${headline} ${page.search_snippet??''}`))continue
+  const rest=headline.match(/^.*?\s[-–—|]\s([\s\S]*)$/)?.[1]?.trim()??''
+  const split=/^(.{2,80}?)(?:\s+(?:at|@)\s+|\s*@\s*|\s+[-–—|]\s+)(.+)$/i.exec(rest)
+  if(!split||plain(split[2])!==plain(company))continue
+  const title=split[1].trim().replace(/[\s,;:]+$/,'')
+  if(!title||title.split(/\s+/).length>8||plain(title)===plain(company)||!/\p{L}{3}/u.test(title))continue
+  found.set(key,{title,url})
+ }
+ return found.size===1?[...found.values()][0]:null
+}
+export function verifiedCompanyNames(company:string,domain:string|null,seen:ReadonlyMap<string,SeenPage>,established=true):string[]{
+ // established=false: the caller is still deciding whether this domain is the company's own, so its label proves nothing yet.
+ const names=[company,...(established?spelledOutNames(company,domain,seen):[]),...employerAliases(company,domain,seen,established)],words=company.match(/[\p{L}\p{N}]+/gu)??[]
+ if(!domain||words.length<3)return [...new Set(names)]
+ for(const page of seen.values()){
+  let root=false
+  try{root=new URL(page.url).pathname==='/'}catch{continue}
+  if(!root||host(page.url)!==domain||!page.text||!page.title||!words.every(w=>containsPhrase(page.text!,w)))continue
+  for(let n=words.length-1;n>=2;n--){
+   const alias=words.slice(0,n).join(' ')
+   if(containsPhrase(page.title,alias)){names.push(alias);break}
+  }
+ }
+ return [...new Set(names)]
+}
+
+function profileRoleAtEmployer(headline:string, role:string, company:string, prose=false):boolean {
+  const words=(s:string)=>fold(s).replace(/&/g,' and ').match(/[a-z0-9]+/g)??[]
+  const firm=words(company), position=words(role)
+  while(firm.length&&LEGAL_FORM.includes(firm.at(-1)!))firm.pop()
+  if(firm[0]==='the')firm.shift()
+  if(!firm.length||!position.length||/\b(?:former|formerly|previously|ex|past|retired|emeritus|assistant to)\b/i.test(headline))return false
+  const r=position.join('[^a-z0-9]+'),c=firm.join('[^a-z0-9]+')
+  // In a sentence of prose the role must be tied to the employer by a word ("President of X", "Manager at X"): a comma or a dash
+  // between them, enough in a headline, could join two unrelated things there.
+  const join=prose?'\\s+(?:of|at|with|for)\\s+(?:the\\s+)?':'(?:\\s+(?:at|with)\\s+|\\s*[-–—|,@]\\s*)'
+  if(prose)return new RegExp(`\\b${r}${join}${c}\\b`,'i').test(fold(headline).replace(/&/g,' and '))
+  return new RegExp(`\\b(?:${r}${join}${c}|${c}${join}${r})\\b`,'i').test(fold(headline).replace(/&/g,' and '))
+}
+
+// A page that was read on the proposed site establishes it as the company's own when it names the company: the name as given,
+// or the name without a bracketed note or legal suffix (as one phrase: its words scattered over a page prove nothing). A site whose own address IS the whole name
+// (mosaicevents.ca for Mosaic Events) is the company's once one of its pages has been read. One shared word never is enough.
+export function siteNamesCompany(company: string, domain: string, text: string): boolean {
+  if (containsPhrase(text, company)) return true
+  const words = fold(company).replace(/\([^)]*\)?/g, ' ').replace(/&/g, ' and ').match(/[a-z0-9]+/g) ?? []
+  while (words.length > 1 && LEGAL_FORM.includes(words.at(-1)!)) words.pop()
+  if (!words.length) return false
+  const core = words.join(' ')
+  if (core !== fold(company) && words.join('').length >= 4 && containsPhrase(text, core)) return true
+  // A name given with a branch or a description at its end ("Royal LePage Realty Plus Oakville, Brokerage") is named by a page
+  // that prints the rest as one phrase of three or more words and prints each left-out word somewhere too.
+  for (const drop of [1, 2]) {
+    const head = words.slice(0, -drop), tail = words.slice(-drop)
+    if (head.length >= 3 && containsPhrase(text, head.join(' ')) && tail.every(word => word.length >= 4 && containsPhrase(text, word))) return true
+  }
+  const labels = domain.toLowerCase().replace(/^www\./, '').split('.')
+  const label = (labels.length >= 3 && labels.at(-1)!.length === 2 && labels.at(-2)!.length <= 3 ? labels.at(-3) : labels.at(-2)) ?? ''
+  const compact = label.replace(/[^a-z0-9]/g, '')
+  if (compact.length >= 6 && [words.join(''), words[0] === 'the' ? words.slice(1).join('') : 'the' + words.join('')].includes(compact)) return true
+  // A branch of a brand on the brand's own website ("Intelligent Office Oakville" on intelligentoffice.com): the website's name is
+  // the leading words of the company's name, the page prints those words as one phrase, and it prints each left-out word too.
+  for (const drop of [1, 2]) {
+    const head = words.slice(0, -drop), tail = words.slice(-drop)
+    if (head.length >= 2 && compact.length >= 8 && head.join('') === compact && containsPhrase(text, head.join(' ')) && tail.every(word => word.length >= 4 && containsPhrase(text, word))) return true
+  }
+  return false
+}
+
+export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: ReadonlyMap<string, SeenPage>): Enriched {
   const personPage = candidate.person_source_url ? seen.get(candidate.person_source_url)?.text : null
   const proposedDomain = candidate.domain
   const domain = lead.domain ?? (proposedDomain && [...seen.values()].some(page =>
-    host(page.url) === proposedDomain && page.text && containsPhrase(page.text, lead.company)) ? proposedDomain : null)
+    host(page.url) === proposedDomain && page.text && (siteNamesCompany(lead.company, proposedDomain, page.text) || verifiedCompanyNames(lead.company,proposedDomain,seen,false).length>1)) ? proposedDomain : null)
+  // The model may name the organisation's parent website (hcdsb.org) when the pages read are on a part of it (secondary.hcdsb.org):
+  // the part that was read and names the company is the established website.
+  const part = domain || !proposedDomain ? null : [...seen.values()].map(page => ({ h: host(page.url), page })).find(({ h, page }) => !!h && h.endsWith('.' + proposedDomain) && !!page.text && siteNamesCompany(lead.company, h, page.text))?.h ?? null
+  if (part) return verifyContact(lead, { ...candidate, domain: part }, seen)
   candidate = { ...candidate, domain }
   const ownPage = (url: string | null) => !!domain && !!url && host(url) === domain
   const person = candidate.person
   const title = candidate.title
   const entries = !personPage ? [] : ownPage(candidate.person_source_url)
     ? [personPage] : personPage.split(/\r?\n[ \t]*\r?\n/)
-  const verifiedPerson = person && isPersonName(person) && title && entries.some(entry => {
+  const schemaPeople=(url:string|null)=>url?seen.get(url)?.structured_contacts??[]:[]
+  const schemaEmployer=(employer:string|null,url:string|null)=>employer
+    ? verifiedCompanyNames(lead.company,domain,seen).some(name=>fold(name).replace(/[^a-z0-9]/g,'')===fold(employer).replace(/[^a-z0-9]/g,''))
+    : ownPage(url)&&isPeoplePageExact(url??'')
+  const schemaPerson=person&&isPersonName(person)&&title&&schemaPeople(candidate.person_source_url).some(record=>samePerson(person,record.name)&&record.role&&containsPhrase(record.role.replace(/&/g,' and '),title.replace(/&/g,' and '))&&!/\b(?:former|retired|emeritus|assistant to)\b/i.test(record.role)&&schemaEmployer(record.employer,candidate.person_source_url))
+  // A page on someone else's website whose own title opens with the company's name (its profile in a directory, an association's
+  // member page, a news item about it) is a page about this company: the people it names with a title are the company's, without
+  // the company's name having to stand beside each of them again. A host that carries many organisations' own posts is never such a page.
+  const personTitle = candidate.person_source_url ? seen.get(candidate.person_source_url)?.title ?? '' : ''
+  const opens = (text: string, name: string) => { const n = (v: string) => v.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/^the /, ''); return !!n(name) && (n(text) + ' ').startsWith(n(name) + ' ') }
+  const aboutCompany = !!personTitle && !/(?:^|\.)(?:linkedin|facebook|instagram|twitter|x|youtube|tiktok|reddit)\.com$/i.test(host(candidate.person_source_url ?? '') ?? '') && verifiedCompanyNames(lead.company, domain, seen).some(name => name.trim().split(/\s+/).length >= 2 && opens(personTitle, name))
+  // A page of the company's own website that is about this one person (their own profile page: the page's title or its address
+  // carries their name) may print the role anywhere on it, not only within a few words of the name: a profile opens with the
+  // name and gives the role further down. The role must still be printed on that page, and a past role is still refused.
+  const personUrl = candidate.person_source_url ?? ''
+  const slug = (() => { try { return decodeURIComponent(new URL(personUrl).pathname).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ') } catch { return '' } })()
+  const nameWords = person ? fold(person).match(/[a-z]+/g) ?? [] : []
+  const ownProfile = !!person && !!title && isPersonName(person) && ownPage(personUrl) && !!personPage && nameWords.length >= 2
+    && (containsPhrase(personTitle, person) || nameWords.every(w => w.length >= 2 && (' ' + fold(slug) + ' ').includes(' ' + w + ' ')))
+    && containsPhrase(personPage.replace(/&/g, ' and '), title.replace(/&/g, ' and '))
+    && [...aroundName(personPage, person, 60)].length > 0
+    && !new RegExp(`\\b(?:former|formerly|retired|emeritus|assistant to)\\b[^.]{0,40}${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i').test(personPage)
+  const verifiedPerson = schemaPerson || ownProfile || (person && isPersonName(person) && title && entries.some(entry => {
     for (const { before, after } of aroundName(entry, person, 300)) {
       const nearby = `${before} ${person} ${after}`
-      if (!containsPhrase(nearby, title) || (!ownPage(candidate.person_source_url) && !containsPhrase(nearby, lead.company))) continue
+      if (!containsPhrase(nearby.replace(/&/g, ' and '), title.replace(/&/g, ' and ')) || (!ownPage(candidate.person_source_url) && !containsPhrase(nearby, lead.company) && !aboutCompany)) continue
       if (!/\b(?:former|retired|emeritus|assistant to)\b/i.test(`${before.slice(-30)} ${person} ${after.slice(0, 50)}`)) return true
     }
     return false
-  })
-  const contact = verifiedPerson ? candidate : { ...candidate, person: null, title: null, person_source_url: null, linkedin_url: null }
+  }))
+  // LinkedIn often blocks body fetches. A unique profile observed by this lookup
+  // can still establish a manual contact when its public title matches the exact
+  // person, buying role and employer. This never verifies a guessed email.
+  const profiles=new Map<string,string>()
+  if(!verifiedPerson && person && isPersonName(person) && title){
+    for(const company of verifiedCompanyNames(lead.company,domain,seen)){
+      const url=pickSeenProfile(person,company,seen),key=url?profileKey(url):null
+      // The title may read only "Name - Company": the role then stands in the same result's own description, joined to this
+      // employer in one sentence ("President of DCM Event Management").
+      const described=(seen.get(url??'')?.search_snippet??'').split(/(?<=[.!?])\s+|\s[·•]\s/).some(sentence=>profileRoleAtEmployer(sentence,title,company,true))
+      if(url&&key&&(profileRoleAtEmployer(observedProfileHeadline(seen.get(url),company),title,company)||described))profiles.set(key,url)
+    }
+  }
+  const profile=profiles.size===1?[...profiles.values()][0]:null
+  const profilePerson=!!profile
+  // Owner decision 2026-12-12: a LinkedIn result that names this person and this company as the employer, with no role anywhere
+  // in it, is still a contact, shown as "contact found, role not confirmed". The same guards hold: exactly one such profile, the
+  // company as written (or a name verified as its own), never a job that is over, and never an assistant's line.
+  const roleless=(()=>{
+    if(verifiedPerson||profilePerson||!person||!isPersonName(person))return null
+    const found=new Map<string,string>()
+    for(const company of verifiedCompanyNames(lead.company,domain,seen)){
+      const url=pickSeenProfile(person,company,seen),key=url?profileKey(url):null,page=url?seen.get(url):undefined
+      if(!url||!key)continue
+      // Only LinkedIn's own "Name - Company" form: after the name stands the company and nothing else. A headline that says
+      // more (a role, another employer, "helping X") is judged by the role rule above, never here.
+      const headline=`${page?.search_title??page?.title??''}`.replace(/\s*[|\-–—]\s*linkedin\s*$/i,'')
+      const rest=headline.match(/^.*?\s[-–—|]\s([\s\S]*)$/)?.[1]??''
+      const plain=(v:string)=>{const w=fold(v).replace(/&/g,' and ').match(/[a-z0-9]+/g)??[];while(w.length&&LEGAL_FORM.includes(w.at(-1)!))w.pop();if(w[0]==='the')w.shift();return w.join(' ')}
+      if(!rest||plain(rest)!==plain(company))continue
+      if(/\b(?:former|formerly|previously|ex|past|retired|emeritus|assistant to)\b/i.test(`${headline} ${page?.search_snippet??''}`))continue
+      found.set(key,url)
+    }
+    return found.size===1?[...found.values()][0]:null
+  })()
+  // Owner decision 2026-12-11: with no verified role and no LinkedIn match, a person is still a contact when the company's own
+  // website prints an address that carries their own name. The role stays blank ("contact found, role not confirmed").
+  // The address must be printed on a page that was read on the company's own domain, be on that domain, and not be a shared or
+  // role inbox. Its local part must carry the surname (samina.sial@, ssial@); a first-name address (samina@) counts only when a
+  // page of the company's own site prints the full name. A guessed address is on no page, so it never passes.
+  const ownNameEmail = (() => {
+    if (verifiedPerson || profilePerson || !person || !isPersonName(person) || !candidate.email || !ownPage(candidate.email_source_url)) return null
+    const address = candidate.email.trim().toLowerCase(), [local, addressDomain] = address.split('@')
+    const source = seen.get(candidate.email_source_url!)?.text
+    if (!local || !addressDomain || !source || !source.toLowerCase().includes(address)) return null
+    // The company's own page may print a person's address on another business domain (a franchise's, a parent's, the person's
+    // own practice). It is theirs only when it stands right beside their name there; a consumer mailbox is never a work email.
+    if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address))) return null
+    const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
+    // A desk word anywhere in the address (harbour.team@, sales.oakville@) makes it a desk, whatever "name" it was given.
+    if (local.split(/[._+-]/).some(token => isGenericInbox(token + '@' + addressDomain))) return null
+    if (isGenericInbox(address) || roleMailbox(mailbox, candidate.title)) return null
+    // Owner decision 2026-12-12: an address that does not spell the name is still this person's when the company's own page
+    // prints it right beside their name, and no other address stands there.
+    if (!nameBound(local, person)) return addressBesideName(source, person, address) ? address : null
+    const parts = fold(person).match(/[a-z]+/g) ?? [], surname = parts[parts.length - 1] ?? ''
+    const carriesSurname = parts.length >= 2 && surname.length >= 3 && mailbox.includes(surname)
+    const namePrinted = [...seen.values()].some(p => ownPage(p.url) && !!p.text && containsPhrase(p.text, person))
+    return carriesSurname || namePrinted || addressDomain !== domain ? address : null
+  })()
+  if (ownNameEmail) return { ...candidate, title: null, person_source_url: candidate.email_source_url, linkedin_url: null, email: ownNameEmail }
+  const contact = verifiedPerson ? candidate : profilePerson
+    ? { ...candidate, person_source_url:profile, linkedin_url:profile }
+    : roleless ? { ...candidate, title: null, person_source_url: roleless, linkedin_url: roleless }
+    : { ...candidate, person: null, title: null, person_source_url: null, linkedin_url: null }
   const buyer = lead.person ?? contact.person
   const email = contact.email?.toLowerCase()
-  if (buyer && isPersonName(buyer) && (!person || samePerson(buyer, contact.person)) && email && ownPage(contact.email_source_url)) {
+  // Owner decision 2026-11-23: a named person's address at the company's own domain counts wherever it is printed. On a page that
+  // is not the company's own it must stand right beside their name and carry it.
+  const elsewhere = !!email && !!domain && !ownPage(contact.email_source_url) && email.split('@')[1] === domain
+  if (buyer && isPersonName(buyer) && (!person || samePerson(buyer, contact.person)) && email && (ownPage(contact.email_source_url) || elsewhere)) {
     const [local, addressDomain] = email.split('@')
+    if (elsewhere && !(nameBound(local, buyer) || tiedToName(local, buyer))) return { ...contact, email: null, email_source_url: null }
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     const source = seen.get(contact.email_source_url!)?.text
-    if (addressDomain === domain && !isGenericInbox(mailbox) && !/^(?:support|billing|careers|hr|noreply|webmaster|helpdesk|patients?|manager|owner|doctor|dentist)$/.test(mailbox) &&
-      source && addressBesideName(source, buyer, email)) return { ...contact, email }
+    const structuredEmail=schemaPeople(contact.email_source_url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&schemaEmployer(record.employer,contact.email_source_url))
+    if ((addressDomain === domain || !CONSUMER_MAIL.test(addressDomain ?? '')) && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
+      ((source && (addressBesideName(source, buyer, email) || (!elsewhere && addressDomain === domain && addressInPersonBlock(source, buyer, email)))) || structuredEmail)) return { ...contact, email }
   }
   return { ...contact, email: null, email_source_url: null }
 }
@@ -252,9 +548,14 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
   const buyerName = lead.person ?? verified.person
   const buyer = nameParts(buyerName).join(' ')
   const title = lead.person ? lead.title : verified.title
-  const doctor = /^dr\.?\s/i.test(buyerName ?? '') || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(title ?? '')
+  // An honorific may lead the address (dr.ruiz@, prof.ruiz@), in any trade: it is this person's when they go by it (the printed name or
+  // the title says so), or when the page that prints the address names nobody else with that honorific and this surname.
+  const parts = nameParts(buyerName), first = parts[0] ?? '', surname = parts[parts.length - 1] ?? ''
+  const source = verified.email_source_url ? seen.get(verified.email_source_url)?.text ?? allSeen.get(verified.email_source_url)?.text ?? '' : ''
+  const otherHolder = parts.length >= 2 && [...fold(source).matchAll(new RegExp(`\\b(?:dr|prof)\\.?\\s+((?:[a-z'-]+\\s+){0,2})${surname}\\b`, 'g'))].some(m => !m[1].includes(first))
+  const honorific = /^(?:dr|prof)\.?\s/i.test(buyerName ?? '') || /\b(?:doctor|professor)\b/i.test(title ?? '') || (parts.length >= 2 && !otherHolder)
   const mailbox = verified.email?.split('@')[0].replace(/\d+$/, '') ?? ''
-  const matchesBuyer = nameBound(mailbox, buyer) || (doctor && nameBound(mailbox.replace(/^dr[._-]?/, ''), buyer))
+  const matchesBuyer = nameBound(mailbox, buyer) || (honorific && nameBound(mailbox.replace(HONORIFIC_MAILBOX, ''), buyer))
   const kept = verified.email && !matchesBuyer
     ? { ...verified, email: null, email_source_url: null }
     : verified
@@ -266,25 +567,32 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
 }
 
 // Fills the empty person and website fields of the leads that need it. A lead whose call fails is returned unchanged.
-export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string | null; maxLeads?: number }, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget }, concurrency = 4): Promise<{ leads: DiscoveredLead[]; usage: DiscoverUsage; seen: SeenPage[]; enriched: number; accountingUncertain?: boolean }> {
+export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string | null; maxLeads?: number }, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget; retry?: ProviderRetryOptions }, concurrency = 4): Promise<{ leads: DiscoveredLead[]; usage: DiscoverUsage; seen: SeenPage[]; enriched: number; accountingUncertain?: boolean; providerRefused?: boolean }> {
   if (ENRICH_MODEL !== 'claude-haiku-5-5') throw new Error('Enrichment requires the supported small-model cost policy')
-  const client = new Anthropic({ apiKey: deps.apiKey, fetch: deps.fetch, maxRetries: 0 })
+  let next = 0, enriched = 0, accountingUncertain = false, refused = false
+  // GetFoolish/dazl-qa#36: a rate-limit 429 the provider did not process is waited out and sent again (lib/llm/provider-retry.ts). Nothing is
+  // sent again once another lookup's accounting became uncertain: unknown spending stops further paid work.
+  const client = new Anthropic({ apiKey: deps.apiKey, fetch: retryingProviderFetch(deps.fetch, { ...deps.retry, mayRetry: () => !accountingUncertain && (deps.retry?.mayRetry?.() ?? true) }), maxRetries: 0 })
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 0, requests: 0 }
   const seen = new Map<string, SeenPage>()
   const searchBudget = deps.searchBudget ?? createSearchBudget()
   const out = [...leads]
-  const todo = leads.map((l, i) => ({ l, i })).filter(x => needsEnrichment(x.l)).slice(0, o.maxLeads ?? 12)
-  let next = 0, enriched = 0, accountingUncertain = false
+  const todo = leads.map((l, i) => ({ l, i })).filter(x => needsEnrichment(x.l)).slice(0, o.maxLeads ?? leads.length)   // the caller's limit; with none, every lead that needs it (docs/SPEC.md rule 3)
   await Promise.all(Array.from({ length: Math.min(concurrency, todo.length) }, async () => {
     for (let k = next++; k < todo.length; k = next++) {
-      if (accountingUncertain) break
+      if (accountingUncertain || refused) break
       const { l, i } = todo[k]
       try {
         const merged = mergeEnriched(l, await enrichOne(client, l, o.offer ?? null, seen, usage, searchBudget, () => !accountingUncertain, deps.signal))
-        if (merged.person !== l.person || merged.domain !== l.domain || merged.linkedin_url !== l.linkedin_url) enriched++
+        if (merged.person !== l.person || merged.domain !== l.domain || merged.linkedin_url !== l.linkedin_url || merged.email !== l.email) enriched++
         out[i] = merged
-      } catch { accountingUncertain = true }
+      } catch (e) {
+        // GetFoolish/dazl-qa#48: a lookup the provider refused before running anything (lib/llm/provider-refusal.ts) cost nothing, and
+        // every answered turn before it is already in `usage`. The lead stays as it was and no further lookup is sent.
+        if (classifyProviderFailure(e).ran === 'no') refused = true
+        else accountingUncertain = true
+      }
     }
   }))
-  return { leads: out, usage: { ...usage, usd: usdOf(usage) }, seen: [...seen.values()], enriched, accountingUncertain }
+  return { leads: out, usage: { ...usage, usd: usdOf(usage) }, seen: [...seen.values()], enriched, accountingUncertain, ...(refused ? { providerRefused: true } : {}) }
 }

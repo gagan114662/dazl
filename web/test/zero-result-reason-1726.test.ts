@@ -9,18 +9,19 @@ const base: ZeroResultInput = {
 }
 const result = (overrides: Partial<ZeroResultInput> = {}): ZeroResultReason => zeroResultReason({ ...base, ...overrides })
 
+// docs/SPEC.md (#2198): the copy names no country (it said "the US and Canada") and no example place or industry.
 test('unsupported region copy', () => {
   assert.deepEqual(result({ stop: 'unsupported_region' }), {
     code: 'unsupported_region',
-    reason: 'dazl covers the US and Canada for now.',
-    nextStep: 'Search for companies in the US or Canada.',
+    reason: "This search's place could not be searched.",
+    nextStep: 'Name the place another way, or a wider area around it, and run it again.',
   })
 })
 test('non-commercial offer copy and action', () => {
   assert.deepEqual(result({ offer: 'I need a poem for personal use, not a business.' }), {
     code: 'non_saas_offer',
     reason: "We couldn't find companies showing that signal for this kind of offer.",
-    nextStep: "Name the buyer and a clear sign they need you, like 'dentists in Ohio opening a second office'.",
+    nextStep: 'Name the buyer and a clear sign they need you: the kind of company, the place, and what it just did.',
     action: { label: 'Edit search', href: '/app/leads' },
   })
 })

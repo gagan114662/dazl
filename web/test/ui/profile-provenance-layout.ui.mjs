@@ -149,7 +149,7 @@ try {
         assert.equal(await sum.evaluate(el => document.activeElement === el), true, `${label}: the summary is keyboard-focusable`)
         await page.keyboard.press('Enter')
         assert.equal(await isOpen(), true, `${label}: Enter opens`)
-        assert.ok(await page.getByText('Edit and run again').isVisible(), `${label}: the opened profile shows its actions`)
+        assert.ok(await page.getByText('Watch this weekly').isVisible(), `${label}: the opened profile shows its actions`)
         assertReadable(await geometry(page), `${label} (open)`)
         if (source === 'carried' && size === 'long') await shot(page, `profile-provenance-${tag}-long-open`)
         await page.keyboard.press(' ')

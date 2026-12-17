@@ -2,7 +2,7 @@
 // connectors vault (never returned by any API). Three targets: HubSpot (private-app
 // token), Pipedrive (API token), or a generic HTTPS webhook the tenant controls.
 // A push failure is reported to the caller, never swallowed silently.
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { getEnabledCredential, saveCredential, deleteCredential, audit } from '../connectors/store.ts'
 import { fetchPublicHtml, defaultLookup, type Lookup } from '../net/public-fetch.ts'
@@ -103,6 +103,22 @@ const pipedriveCheck = (id: string, lead: CrmLead, name: string): ReadBackCheck 
   return same(d.name, name) ? null : "it does not hold this lead's name"
 }
 
+// ---------- generic webhook: what is sent, and its idempotency key (GetFoolish/dazl-qa#36) ----------
+// The webhook takes no claim (see the push claims below), so the same lead can reach the endpoint more than once: a
+// second click, a send again after a timeout or a 5xx whose first POST did arrive. Every delivery therefore carries a
+// key the receiver can de-duplicate on, in the Idempotency-Key request header and as idempotency_key in the JSON body
+// (for receivers that cannot read headers). The key is the SHA-256 (64 lowercase hex) of the lead exactly as it is
+// sent: the same lead content gives the same key on every send, from any process, on any day; a different lead, or
+// the same lead after its content changed (a contact found since), gives a different one. The send time (`at`) is not
+// part of it. It holds nothing the payload does not already hold, and it goes only to the tenant's own endpoint.
+export const WEBHOOK_IDEMPOTENCY_HEADER = 'idempotency-key'
+const webhookLead = (lead: CrmLead) => ({ company: lead.company, name: lead.name, contact: lead.contact, signal: lead.signal, source_url: lead.source_url, fit: lead.fit ?? null, intent: lead.intent ?? null, why: lead.why ?? null })
+export function webhookIdempotencyKey(lead: CrmLead): string {
+  const l = webhookLead(lead)
+  // a JSON array in a fixed field order: field boundaries are kept and key order can never change the hash
+  return createHash('sha256').update(JSON.stringify(['dazl', 'lead.pushed', 1, l.company, l.name, l.contact, l.signal, l.source_url, l.fit, l.intent, l.why])).digest('hex')
+}
+
 // Pushes one lead. Returns what was created (or found) and its record id, after reading it back from the provider
 // (readBack); throws CrmPushError otherwise.
 export async function pushLead(cfg: CrmConfig, lead: CrmLead, fetchImpl?: typeof fetch, deps: { lookup?: Lookup } = {}): Promise<PushResult> {
@@ -156,12 +172,16 @@ export async function pushLead(cfg: CrmConfig, lead: CrmLead, fetchImpl?: typeof
   // Tenant-controlled URL, so the POST goes through the SSRF guard at push time (DNS can
   // be re-pointed after the URL was saved): public addresses only, pinned at connect time,
   // redirects are NOT followed (a redirecting webhook is reported as the 3xx it returns).
+  // Each delivery names itself (GetFoolish/dazl-qa#36): the Idempotency-Key header and the body's idempotency_key
+  // carry the same key, so an endpoint that sees a key twice can drop the repeat.
+  const payload = webhookLead(lead)
+  const idempotencyKey = webhookIdempotencyKey(lead)
   const r = await fetchPublicHtml(cfg.url!, {
     fetchImpl,
     lookup: deps.lookup ?? defaultLookup,
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'user-agent': 'dazl-crm-webhook/1.0' },
-    body: JSON.stringify({ source: 'dazl', event: 'lead.pushed', lead: { company: lead.company, name: lead.name, contact: lead.contact, signal: lead.signal, source_url: lead.source_url, fit: lead.fit ?? null, intent: lead.intent ?? null, why: lead.why ?? null }, at: new Date().toISOString() }),
+    headers: { 'content-type': 'application/json', 'user-agent': 'dazl-crm-webhook/1.0', [WEBHOOK_IDEMPOTENCY_HEADER]: idempotencyKey },
+    body: JSON.stringify({ source: 'dazl', event: 'lead.pushed', idempotency_key: idempotencyKey, lead: payload, at: new Date().toISOString() }),
     accept: null,
     maxBytes: 64_000,
     timeoutMs: TIMEOUT,

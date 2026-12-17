@@ -19,7 +19,7 @@ import { reapStaleRunningJobs } from '../lib/scan/store.ts'
 import { reapStaleRunningJobs as reapStaleRunningJobsDb } from '../lib/scan/store-db.ts'
 import { reapStaleScans } from '../lib/queue/scan-claimer.ts'
 
-const NOW = 1_800_000_000, DAY = trialDay(NOW)
+const NOW = 1_800_000_000, DAY = trialDay(NOW, 'UTC') // #2054: no saved zone on these accounts: the UTC fallback day
 const caps = { DAZL_TRIAL_SCAN_RESERVE_USD: '0.30', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '1', DAZL_TRIAL_GLOBAL_DAILY_USD: '10', TINYFISH_API_KEY: 'tf-fixture', DAZL_TRIAL_TINYFISH_SEARCH_USD: '0', DAZL_TRIAL_TINYFISH_FETCH_USD: '0' }
 const mkUser = async (db: Db, id: string, email: string) => {
   await db.run("INSERT INTO users (id, email, name, business_name, password_hash, salt) VALUES (?, ?, 'n', 'b', 'x', 'y')", [id, email])
@@ -45,13 +45,13 @@ const row = (o: Partial<LedgerRow>): LedgerRow => ({ tenant_id: 'T', kind: 'scan
 test('(A) ledger: a settled scan that stopped after an interruption restores the attempt while retaining the dollar cost', () => {
   const l = ledger([row({}), row({}), row({})], 'T', DAY)
   assert.equal(l.attempts, 0, 'three interrupted scans used no free scan')
-  assert.ok(Math.abs(l.account - 0.09) < 1e-9, 'the provider spend remains on the account total')
+  assert.equal(l.account, 0, 'nothing is charged to the account allowance: owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts)')
   assert.ok(Math.abs(l.today - 0.09) < 1e-9, 'the platform still accounts for the spend against the day')
 })
 test('(A) ledger: every other ending keeps its place (control: pins the existing rule)', () => {
   const one = (o: Partial<LedgerRow>) => ledger([row(o)], 'T', DAY).attempts
-  assert.equal(one({ has_saved_leads: true }), 1, 'an interrupted scan that saved a lead keeps its place')
-  assert.equal(one({ error: 'provider_error' }), 1, 'a paid failure keeps it')
+  assert.equal(one({ has_saved_leads: true }), 0, 'an interrupted scan gives its place back even when it saved a lead: owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts)')
+  assert.equal(one({ error: 'provider_error' }), 0, 'a paid failure gives it back')
   assert.equal(one({ error: 'cancelled', spend_reserved_usd: 0 }), 1, 'a cancellation keeps it')
   assert.equal(one({ status: 'done', error: null }), 1, 'a finished scan keeps it')
   assert.equal(one({ status: 'running', error: null, settled_at: null, settled_attempt: null }), 1, 'a running scan holds it')
@@ -65,7 +65,7 @@ test('(A) ledger: every other ending keeps its place (control: pins the existing
 test('#1172 ledger: a settled trial scan stopped by a spending limit with nothing spent is refunded; one that spent something keeps its place', () => {
   const one = (o: Partial<LedgerRow>) => ledger([row(o)], 'T', DAY).attempts
   assert.equal(one({ error: 'budget_stopped', spend_reserved_usd: 0 }), 0, 'nothing spent: the free scan is given back')
-  assert.equal(one({ error: 'budget_stopped', spend_reserved_usd: 0.09 }), 1, 'a scan that recorded spend keeps its place')
+  assert.equal(one({ error: 'budget_stopped', spend_reserved_usd: 0.09 }), 0, 'a failed scan that recorded spend gives its place back too: owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts)')
   assert.equal(one({ error: 'budget_stopped', spend_reserved_usd: 0, settled_at: null, settled_attempt: null }), 1, 'until its run has settled')
 })
 bothEngines('(A) admission: three interrupted scans release the attempts while both dollar caps still bind', async ({ db }) => {
@@ -75,7 +75,9 @@ bothEngines('(A) admission: three interrupted scans release the attempts while b
   // control: the same three as ordinary paid failures use the places up
   const v = await mkUser(db, 'b'.repeat(32), 'b@gmail.com')
   for (let i = 0; i < 3; i++) await ended(db, v, { status: 'failed', error: 'provider_error', spent: 0.03 })
-  assert.deepEqual(await admitTrialScan(db, v, { env: caps, now: NOW }), { ok: false, reason: 'attempts_cap' })
+  // owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts): the three places are back; three failures in a row pause free searches until tomorrow instead
+  assert.deepEqual(await admitTrialScan(db, v, { env: caps, now: NOW }), { ok: false, reason: 'released_attempts_cap' })
+  assert.equal((await admitTrialScan(db, v, { env: caps, now: NOW + 86400 })).ok, true, 'the next day they run again')
   // Those interruptions still reserve $0.90 against the platform day.
   const w = await mkUser(db, 'c'.repeat(32), 'c@gmail.com')
   await ended(db, w, { status: 'failed', error: 'accounting_uncertain', spent: 0.45 })
@@ -83,8 +85,8 @@ bothEngines('(A) admission: three interrupted scans release the attempts while b
   // Prior fixture users also incurred $0.18 today, so a $1.30 platform limit cannot admit another $0.30.
   assert.deepEqual(await admitTrialScan(db, w, { env: { ...caps, DAZL_TRIAL_GLOBAL_DAILY_USD: '1.30', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '3' }, now: NOW }),
     { ok: false, reason: 'global_daily_cap' })
-  assert.deepEqual(await admitTrialScan(db, w, { env: caps, now: NOW }), { ok: false, reason: 'account_total_cap' },
-    'the account total still binds when the platform has room')
+  assert.equal((await admitTrialScan(db, w, { env: caps, now: NOW })).ok, true,
+    'the two failures cost the account nothing, so it is admitted when the platform has room: owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts)')
 })
 
 // ---- (B)
@@ -148,7 +150,7 @@ test('the first check (trial.ts) and admission (ledger) count the same used scan
     for (const spent of [0, 0.03]) {
       const x = await account()
       await trialScan(x, { status: 'failed', error: 'accounting_uncertain', spent, settle: true, saved: true })
-      assert.deepEqual(await both(x), { first: 1, ledger: 1 }, 'both readers keep the saved-lead attempt')
+      assert.deepEqual(await both(x), { first: 0, ledger: 0 }, 'both readers give the attempt back, saved leads or not: owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts)')
     }
     const s = await account(); for (let i = 0; i < 3; i++) await trialScan(s, endings[0]![1])
     assert.deepEqual(await both(s), { first: 0, ledger: 0 }, 'three settled interruptions: nothing used, by both counts')

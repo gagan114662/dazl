@@ -7,12 +7,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { lastRunNewLabel, reviewListSplit } from '../lib/scan/leads-view.ts'
+import { reviewListSplit } from '../lib/scan/leads-view.ts'
 import { currentQual } from '../lib/run-status.ts'
 import { reviewCanNameBuyer } from '../lib/people/buyer-reach.ts'
 import { reviewAction } from '../lib/scan/review-action.ts'
 import { latestLeadsCount } from '../lib/outreach/hold-words.ts'
-import { newLabel } from '../lib/play-new-view.ts'
+import { isUnconfirmedTimingResearch } from '../lib/lead-state.ts'
 import type { PreviewLead } from '../lib/journey.ts'
 import { ownSiteBuyerRows } from './helpers/own-site-buyer.ts'
 
@@ -58,7 +58,13 @@ test('finding 1: a rejected lead with a reason and a lead without one are never 
 
 test('finding 1: the Leads page renders the two lists from that split, each under its own heading', () => {
   assert.match(leadsPage, /const reviewSplit = reviewListSplit\(leads\)/)
-  assert.match(leadsPage, /const unconfirmedTiming = leads\.filter\(l => l\.timing === 'unconfirmed' && !l\.review_reason && !l\.quarantined_at && l\.human_confirmed_at == null\)/)
+  assert.match(leadsPage, /const unconfirmedTiming = leads\.filter\(isUnconfirmedTimingResearch\)/)
+  const unconfirmed = { timing: 'unconfirmed', review_reason: null, quarantined_at: null, human_confirmed_at: null }
+  assert.equal(isUnconfirmedTimingResearch(unconfirmed), true)
+  assert.equal(isUnconfirmedTimingResearch({ ...unconfirmed, timing: 'proof_backed' }), false)
+  assert.equal(isUnconfirmedTimingResearch({ ...unconfirmed, review_reason: 'blocked_by_site' }), false)
+  assert.equal(isUnconfirmedTimingResearch({ ...unconfirmed, quarantined_at: 1 }), false)
+  assert.equal(isUnconfirmedTimingResearch({ ...unconfirmed, human_confirmed_at: 1 }), false)
   assert.match(leadsPage, /const researchLeads = \[\.\.\.reviewSplit\.research, \.\.\.unconfirmedTiming\]/)
   assert.match(leadsPage, /\[\['review', reviewSplit\.review\], \['research', researchLeads\]\] as const\)\.map\(\(\[part, rows\]\) => rows\.length > 0 && \(/)
   assert.doesNotMatch(leadsPage, /leads\.filter\(l => l\.review_reason\)\.map/, 'no single list of every lead with a reason')
@@ -79,13 +85,6 @@ test('finding 2: the count beside Latest leads on Home is the companies the read
   assert.doesNotMatch(homePanel, /\(\{t\.leads\} new\)/)
 })
 
-test('finding 3: the repeating-searches box says its count is the last run, beside the Plays pill that counts every run', () => {
-  assert.equal(lastRunNewLabel(4), 'last run: 4 new')
-  assert.equal(lastRunNewLabel(0), 'last run: nothing new')
-  assert.equal(newLabel(8, false), '8 new leads so far', 'the Plays pill (every finished run) is unchanged')
-  assert.match(leadsPage, /data-testid="watch-new">\{lastRunNewLabel\(w\.new_leads\)\}<\/a>/)
-  assert.doesNotMatch(leadsPage, /\{w\.new_leads\} new</, 'never a bare "N new" with no run named')
-})
 
 test('finding 4: a badge after a company name is separated from it by a space in the text', () => {
   // the decision card: new, Rejected and Approved badges each follow the name with a text space
@@ -98,6 +97,8 @@ test('finding 4: a badge after a company name is separated from it by a space in
   assert.doesNotMatch(leadsPage, /\{!!l\.watch_new && <span /)
 })
 
-test('finding 5: a repeating search\'s name is in the page\'s ink colour, not the near-white of the old dark theme', () => {
-  assert.match(leadsPage, /<span className="text-\[#111\] min-w-0 flex-1 truncate" title=\{w\.query\} data-testid="watch-query">\{w\.query\}<\/span>/)
+test('findings 3 and 5: the repeating-searches box is off the Leads page (2026-12-12); those searches are managed from Settings', () => {
+  for (const gone of ['watch-query', 'watch-new', 'repeating-heading', 'Manage in Plays'])
+    assert.equal(leadsPage.includes(gone), false, gone)
+  assert.match(readFileSync(new URL('../app/app/settings/page.tsx', import.meta.url), 'utf8'), /data-testid="plays-link"><a [^>]*href="\/app\/plays"/)
 })

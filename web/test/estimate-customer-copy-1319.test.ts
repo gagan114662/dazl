@@ -3,7 +3,6 @@
 // The estimate itself keeps the technical detail for the ack, the saved job estimate and logs.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { customerView, estimateRun } from '../lib/scan/price-estimate.ts'
 
 const FIRST5 = { first5: true }
@@ -37,12 +36,4 @@ test('#1319 item 2: a trial-eligible run shows a total clamped to the $0.30 cap 
   // own-key runs are not clamped and show no trial line
   const own = customerView(estimateRun({ budget: null, payer: 'you', trialReserveUsd: 0.3, env: {} }))
   assert.equal(own.trial_cap_line, null); assert.ok(own.total.max > 0.3)
-})
-
-test('#1319: the cost box renders the customer view, the clamped total and the trial line', () => {
-  const src = readFileSync(new URL('../app/app/leads/estimate-confirm.tsx', import.meta.url), 'utf8')
-  assert.match(src, /customerView\(est\)/)
-  assert.match(src, /view\.rows\.map/); assert.doesNotMatch(src, /est\.rows\.map/)
-  assert.match(src, /range\(view\.total\)/); assert.doesNotMatch(src, /range\(est\.total\)/)
-  assert.match(src, /data-testid="estimate-trial-cap"/)
 })

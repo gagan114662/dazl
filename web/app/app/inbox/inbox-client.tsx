@@ -104,8 +104,7 @@ export default function InboxClient() {
   if (!i) return failedKey === key ? <div className="p-8 text-sm" role="alert">Could not load your inbox. <button className="underline" onClick={() => { setFailedKey(null); setRetryTick(t => t + 1) }} data-testid="inbox-retry">Try again</button></div> : <div className="p-8 text-sm text-[#555]">Loading...</div>
   return (
     <div className="p-8 max-w-4xl">
-      <h1 className="text-2xl font-bold tracking-tight mb-1">Inbox</h1>
-      <p className="text-[#555] text-sm mb-6">Replies in the email threads dazl started for you, plus delivery-failure notices checked for those sends.</p>
+      <h1 className="text-2xl font-bold tracking-tight mb-4">Inbox</h1>
       <ConversionPanel />
       {sinceBad && <p className="text-sm mb-4" role="alert" data-testid="since-bad">This link&apos;s date filter is not valid, so every thread is shown. <button type="button" className="underline" onClick={showAll}>Clear it</button></p>}
       {(cls === 'positive' || since !== null) && <p className="text-sm mb-4" data-testid="class-filter">{since !== null
@@ -132,7 +131,7 @@ export default function InboxClient() {
         ? <p className="text-sm" role="alert">Could not load these conversations. <button className="underline" onClick={() => { setFailedKey(null); setRetryTick(t => t + 1) }} data-testid="inbox-retry">Try again</button></p>
         : <p className="text-sm text-[#555]" data-testid="inbox-loading">Loading...</p>)}
       {current && i.consent_accepted && i.read_granted && current.threads.length === 0 && (
-        <div className="card p-6 text-sm text-[#555]">{/* "No replies yet" only when nothing narrows the list: under Home's filters (?sent_since, ?class) an empty list is the filter's, not the workspace's */}
+        <div className="text-sm text-[#555]">{/* "No replies yet" only when nothing narrows the list: under Home's filters (?sent_since, ?class) an empty list is the filter's, not the workspace's */}
           <span data-testid="inbox-empty">{status === 'all' && !jobId && !cls && since === null ? 'No replies yet. When someone answers an outreach email, it shows up here.' : 'No conversations match this filter.'}</span></div>
       )}
       {current && current.threads.length > 0 && (

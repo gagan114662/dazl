@@ -38,6 +38,7 @@ import { GET as playRunsGET } from '../../app/api/plays/[kind]/[id]/runs/route.t
 import { GET as playNewGET } from '../../app/api/plays/[kind]/[id]/new/route.ts'
 import { POST as playRunPOST } from '../../app/api/plays/[kind]/[id]/run/route.ts'
 import { POST as cancelPOST } from '../../app/api/scan/cancel/route.ts'
+import { POST as retryPOST } from '../../app/api/scan/retry/route.ts'
 
 // Local synthetic fixture: two tenants, the real route handlers, session identity switched per call.
 // Any outbound fetch fails the test. Nothing here is live data or a real send.
@@ -47,6 +48,8 @@ const A = { id: 'A', business_name: 'Acme' }, B = { id: 'B', business_name: 'Bet
 const req = (path: string, method: string, body?: unknown) => new NextRequest(`http://localhost${path}`, {
   method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
 const ctx = <T extends object>(p: T) => ({ params: Promise.resolve(p) })
+const retryReq = (job_id: string) => new NextRequest('http://localhost/api/scan/retry', {
+  method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': 'retry-fixture' }, body: JSON.stringify({ job_id }) })
 const hex = () => randomBytes(12).toString('hex')
 
 function snapshot(db: Database.Database): string {
@@ -84,6 +87,13 @@ async function build() {
   db.prepare("INSERT INTO leads(id,scan_job_id,company,name,contact,signal,source_url,evidence_excerpt,confidence,human_confirmed_at,score) VALUES(?,?,?,'Pat',NULL,'Hiring','https://x.invalid/jobs3',?,80,1,70)").run(lead3, job, 'Synthetic A3 Co', 'Synthetic A3 Co is hiring')
   const draft3 = hex()
   db.prepare("INSERT INTO outreach_messages(id,tenant_id,lead_id,to_email,subject,body,status) VALUES(?,?,?,?,?,?,'draft')").run(draft3, 'A', lead3, 'info@a3.invalid', 'FIXTURE approve', 'Fixture body text long enough for the guard, twenty chars plus.')
+  // Copy-out (Refs #2198): an approved email of A's for the "I sent it" actions.
+  const lead5 = hex()
+  db.prepare("INSERT INTO leads(id,scan_job_id,company,name,contact,signal,source_url,evidence_excerpt,confidence,human_confirmed_at,score) VALUES(?,?,?,'Pat',NULL,'Hiring','https://x.invalid/jobs5',?,80,1,70)").run(lead5, job, 'Synthetic A5 Co', 'Synthetic A5 Co is hiring')
+  const approved5 = hex()
+  db.prepare("INSERT INTO outreach_messages(id,tenant_id,lead_id,to_email,subject,body,status) VALUES(?,?,?,?,?,?,'draft')").run(approved5, 'A', lead5, 'info@a5.invalid', 'FIXTURE copy out', 'Fixture body text long enough for the guard, twenty chars plus.')
+  const { approve } = await import('../../lib/outreach/service.ts')
+  approve(db, 'A', approved5)
   const lead4 = hex()
   db.prepare("INSERT INTO leads(id,scan_job_id,company,name,contact,signal,source_url,evidence_excerpt,confidence,human_confirmed_at,score) VALUES(?,?,?,'Pat',NULL,'Hiring','https://x.invalid/jobs4',?,80,1,70)").run(lead4, job, 'Synthetic A4 Co', 'Synthetic A4 Co is hiring')
   db.prepare("INSERT INTO outreach_messages(id,tenant_id,lead_id,to_email,subject,body,status,sent_at) VALUES(?,?,?,?,?,?,'sent',?)").run(hex(), 'A', lead4, 'info@a4.invalid', 'FIXTURE first', 'Hi Pat, first mail body here.', now - 86400 * 50)
@@ -96,11 +106,11 @@ async function build() {
   const { createWatch } = await import('../../lib/watch.ts')
   const watch = (await createWatch(sqliteDb(db), 'A', 'synthetic weekly play', '{"summary":"s"}')).watch!.id
   const pending = createJob(db, 'A', { business_name: 'Synthetic pending', industry: 'test', location: 'test' })
-  return { db, job, lead, draft, draft3, mon, watch, pending }
+  return { db, job, lead, draft, draft3, approved5, mon, watch, pending }
 }
 
 test('tenant B cannot read or change tenant A rows through the real route handlers; A controls succeed', async () => {
-  const { db, job, lead, draft, draft3, mon, watch, pending } = await build()
+  const { db, job, lead, draft, draft3, approved5, mon, watch, pending } = await build()
   const reopenStatus = () => (db.prepare("SELECT status FROM reopen_messages WHERE tenant_id='A' AND thread_id='tA'").get() as { status: string }).status
   assert.equal(reopenStatus(), 'draft', 'fixture: A has a reopen draft')
   const before = snapshot(db)
@@ -110,6 +120,9 @@ test('tenant B cannot read or change tenant A rows through the real route handle
   await hit('PATCH /api/outreach/[id]', () => outreachPATCH(req(`/api/outreach/${draft}`, 'PATCH', { subject: 'HIJACK', body: 'HIJACK body text long enough to pass the guard here.' }), ctx({ id: draft })), 404, 'not_found')
   await hit('POST /api/outreach/[id] skip', () => outreachPOST(req(`/api/outreach/${draft}`, 'POST', { action: 'skip' }), ctx({ id: draft })), 404, 'not_found')
   await hit('POST /api/outreach/[id] approve', () => outreachPOST(req(`/api/outreach/${draft3}`, 'POST', { action: 'approve' }), ctx({ id: draft3 })), 404, 'not_found')
+  await hit('POST /api/outreach/[id] approve_copy', () => outreachPOST(req(`/api/outreach/${draft3}`, 'POST', { action: 'approve_copy' }), ctx({ id: draft3 })), 404, 'not_found')
+  await hit('POST /api/outreach/[id] sent_manually', () => outreachPOST(req(`/api/outreach/${approved5}`, 'POST', { action: 'sent_manually', words_rev: 0 }), ctx({ id: approved5 })), 404, 'not_found')
+  await hit('POST /api/outreach/[id] followup_sent_manually', () => outreachPOST(req(`/api/outreach/${approved5}`, 'POST', { action: 'followup_sent_manually' }), ctx({ id: approved5 })), 404, 'not_found')
   await hit('POST /api/outreach/reopen skip', () => reopenPOST(req('/api/outreach/reopen', 'POST', { action: 'skip', thread_id: 'tA' })), 404, 'not_found')
   await hit('POST /api/outreach/reopen edit', () => reopenPOST(req('/api/outreach/reopen', 'POST', { action: 'edit', thread_id: 'tA4', body: 'HIJACK body long enough to pass.' })), 404, 'not_found')
   await hit('DELETE /api/leads/[lead]/confirm', () => confirmDELETE(req(`/api/leads/${lead}/confirm`, 'DELETE'), ctx({ lead })), 404, undefined)
@@ -123,6 +136,8 @@ test('tenant B cannot read or change tenant A rows through the real route handle
   await hit('POST /api/plays/[kind]/[id]/run', () => playRunPOST(req(`/api/plays/monitor/${mon}/run`, 'POST', {}), ctx({ kind: 'monitor', id: mon })), 404, 'not_found') // #1042
   await hit('POST /api/plays/[kind]/[id]/run (watch)', () => playRunPOST(req(`/api/plays/watch/${watch}/run`, 'POST', {}), ctx({ kind: 'watch', id: watch })), 404, 'not_found') // #1042
   await hit('POST /api/scan/cancel', () => cancelPOST(req('/api/scan/cancel', 'POST', { job_id: pending })), 404, undefined)
+  // POST /api/scan/retry (976a3694) reads the stored search by the job id in the body; B naming A's job is told it does not exist.
+  await hit('POST /api/scan/retry', () => retryPOST(retryReq(pending)), 404, 'Search not found')
   assert.equal(snapshot(db), before)
   // Positive controls for the two negative-only actions run on their own valid fixtures before the final checks below.
   // Unauthenticated is refused too.
@@ -139,6 +154,11 @@ test('tenant B cannot read or change tenant A rows through the real route handle
   const ap = await outreachPOST(req(`/api/outreach/${draft3}`, 'POST', { action: 'approve' }), ctx({ id: draft3 }))
   assert.equal(ap.status, 200, JSON.stringify(await ap.json().catch(() => ({}))))
   assert.equal((db.prepare('SELECT status FROM outreach_messages WHERE id=?').get(draft3) as { status: string }).status, 'approved')
+  const ms = await outreachPOST(req(`/api/outreach/${approved5}`, 'POST', { action: 'sent_manually', words_rev: 0 }), ctx({ id: approved5 }))
+  assert.equal(ms.status, 200, JSON.stringify(await ms.clone().json().catch(() => ({}))))
+  assert.deepEqual(await ms.json(), { result: 'recorded' })
+  assert.equal((db.prepare('SELECT status FROM outreach_messages WHERE id=?').get(approved5) as { status: string }).status, 'sent')
+  assert.ok((db.prepare('SELECT sent_manually_at FROM outreach_messages WHERE id=?').get(approved5) as { sent_manually_at: number | null }).sent_manually_at)
   const ed = await reopenPOST(req('/api/outreach/reopen', 'POST', { action: 'edit', thread_id: 'tA4', body: 'A edited reopen body, long enough to pass.' }))
   assert.equal(ed.status, 200, JSON.stringify(await ed.json().catch(() => ({}))))
   assert.equal((db.prepare("SELECT body FROM reopen_messages WHERE tenant_id='A' AND thread_id='tA4'").get() as { body: string }).body, 'A edited reopen body, long enough to pass.')
@@ -169,6 +189,8 @@ test('tenant B cannot read or change tenant A rows through the real route handle
   assert.equal((db.prepare('SELECT enabled FROM monitors WHERE id=?').get(mon) as { enabled: number }).enabled, 0)
   assert.equal((await monitorDELETE(req(`/api/monitors/${mon}`, 'DELETE'), ctx({ id: mon }))).status, 200)
   assert.equal(db.prepare('SELECT 1 FROM monitors WHERE id=?').get(mon), undefined)
+  // Retry control first, while A's job is still pending: A reaches its own stored search (still running, so nothing starts).
+  assert.equal((await retryPOST(retryReq(pending))).status, 409)
   assert.equal((await cancelPOST(req('/api/scan/cancel', 'POST', { job_id: pending }))).status, 200)
   assert.equal((db.prepare('SELECT status FROM scan_jobs WHERE id=?').get(pending) as { status: string }).status, 'failed')
   assert.equal(fetchCalls.length, 0, 'no network call')

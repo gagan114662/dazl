@@ -22,8 +22,9 @@ export function zeroResultReason(input: ZeroResultInput): ZeroResultReason {
   if (stop && /unsupported.?region|out.?of.?region|outside.?supported.?region/.test(stop)) {
     return {
       code: 'unsupported_region',
-      reason: 'dazl covers the US and Canada for now.',
-      nextStep: 'Search for companies in the US or Canada.',
+      // docs/SPEC.md: no country is assumed. The stop says the place could not be searched, not which places can.
+      reason: "This search's place could not be searched.",
+      nextStep: 'Name the place another way, or a wider area around it, and run it again.',
     }
   }
   if (stop && /provider.?rate.?limited|rate.?limited|\b429\b|http.?429/.test(stop)) {
@@ -65,7 +66,7 @@ export function zeroResultReason(input: ZeroResultInput): ZeroResultReason {
     return {
       code: 'non_saas_offer',
       reason: "We couldn't find companies showing that signal for this kind of offer.",
-      nextStep: "Name the buyer and a clear sign they need you, like 'dentists in Ohio opening a second office'.",
+      nextStep: 'Name the buyer and a clear sign they need you: the kind of company, the place, and what it just did.',
       action: { label: 'Edit search', href: '/app/leads' },
     }
   }

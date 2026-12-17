@@ -204,12 +204,13 @@ async function scenarios(out: string, master: Buffer): Promise<Scenario[]> {
     check('sent message carries a List-Unsubscribe link', !!token, link.slice(0, 60))
     check('the link unsubscribes', !!token && unsubscribeByToken(db, token, master))
     check('suppressed for that tenant', isSuppressed(db, A, to))
-    check('not suppressed for another tenant', !isSuppressed(db, B, to))
+    // an unsubscribe blocks every dazl customer from emailing that address (Quest's decision, 2026-12-14)
+    check('suppressed for every other tenant too', isSuppressed(db, B, to))
     const next = draft(db, A, to)
     const why = await rejects((async () => { approve(db, A, next.mid); return sendMessage(db, A, next.mid, deps(A)) })())
     check('next message to the address: not sent', sentTo(log, A).length === 1, why ?? status(db, next.mid).status)
-    const other = draft(db, B, to); approve(db, B, other.mid)
-    check('another tenant can still send to it', await sendMessage(db, B, other.mid, deps(B)) === 'sent' && sentTo(log, B).length === 1)
+    const whyB = await rejects((async () => { const other = draft(db, B, to); approve(db, B, other.mid); return sendMessage(db, B, other.mid, deps(B)) })())
+    check('another tenant cannot send to it either', sentTo(log, B).length === 0, whyB ?? 'no refusal')
   })
 
   await run('bounce', async check => {

@@ -30,6 +30,47 @@ export function installChunkRecovery(w: any, buildId: string): void {
       btn.setAttribute('style', 'background:#111;color:#fff;border:0;padding:8px 14px;font:inherit;cursor:pointer')
       btn.addEventListener('click', () => w.location.reload())
       box.appendChild(title); box.appendChild(body); box.appendChild(btn); d.body.appendChild(box)
+      // A missing route bundle can also prevent React's error boundary from
+      // mounting. Give it time first. Never replace a page, form or draft.
+      if (typeof w.setTimeout === 'function') {
+        const path = w.location.pathname
+        // A pending route can still show the previous screen at the first check,
+        // then clear it. Re-read the current main for a bounded transition window.
+        let remaining = 10
+        const check = () => {
+          if (path !== w.location.pathname || !box.isConnected) return
+          const main = d.querySelector('main')
+          if (!main || main.innerText.trim()
+            || main.querySelector('form,input,textarea,select,button,[contenteditable],[role="alert"]')) {
+            if (remaining-- > 0) w.setTimeout(check, 500)
+            return
+          }
+          const panel = d.createElement('section')
+          panel.setAttribute('role', 'alert')
+          panel.setAttribute('style', 'margin:32px auto;padding:20px;max-width:480px;font:16px/1.5 system-ui,sans-serif')
+          const message = d.createElement('p')
+          message.textContent = 'dazl was updated. This page could not open. Copy any unsaved work before reloading.'
+          const reload = d.createElement('button')
+          reload.type = 'button'
+          reload.textContent = 'Reload'
+          reload.setAttribute('style', 'padding:10px 18px;border:1px solid currentColor;border-radius:8px;cursor:pointer')
+          reload.addEventListener('click', () => w.location.reload())
+          panel.appendChild(message)
+          panel.appendChild(reload)
+          main.appendChild(panel)
+          // Remove only our fallback if a late render supplies the page.
+          if (w.MutationObserver) {
+            const observer = new w.MutationObserver(() => {
+              if (panel.isConnected && path === w.location.pathname && main.innerText.trim() === panel.innerText.trim()
+                && !main.querySelector('form,input,textarea,select,[contenteditable]')) return
+              observer.disconnect()
+              panel.remove()
+            })
+            observer.observe(main, { childList: true, subtree: true, characterData: true })
+          }
+        }
+        w.setTimeout(check, 1200)
+      }
       // #1116: the notice is fixed to the bottom of the window; on a phone it sat on top of the page's own submit button
       // (sign-up at 390px), which then could not be pressed. Leave room under the page so everything can scroll clear of it.
       try { d.body.style.paddingBottom = (box.offsetHeight + 32) + 'px' } catch { /* the notice still shows */ }

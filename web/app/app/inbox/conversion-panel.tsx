@@ -7,12 +7,13 @@ interface Report { reply_reading: boolean; rows: Row[] }
 export default function ConversionPanel() {
   const [rep, setRep] = useState<Report | null>(null)
   useEffect(() => { fetch('/api/outreach/conversion').then(r => r.ok ? r.json() : null).then(setRep).catch(() => setRep(null)) }, [])
-  if (!rep) return null
+  // nothing sent yet: no heading, no table and no fine print until there is something to show
+  if (!rep || rep.rows.length === 0) return null
   const unk = (n: number | null, seen: number) => n === null ? `unknown${seen > 0 ? ` (${seen} seen earlier)` : ''}` : String(n)
   return (
     <section className="mb-8" aria-label="Reply rate by signal">
       <h2 className="text-lg font-bold tracking-tight mb-1">Reply rate by signal</h2>
-      <p className="text-sm sm:text-xs text-[#555] mb-3">Sent emails only. Rates are observed among the replies dazl recorded: periods when reply reading was off or interrupted are not known, so this is not complete conversion data. Replied excludes auto-replies and bounces. Interested means the reply was classified as positive by rules, not confirmed by a person. Booked counts leads with a Cal.com booking received after the send, matched to that lead by email, that still stands: cancelled bookings drop out and a rescheduled one counts once. Held counts only meetings a person marked held in Settings (Cal.com does not confirm that a meeting happened). Cancelled counts leads whose bookings were all cancelled. Each lead gets one email, so one lead is never counted twice.</p>
+      <details className="mb-3"><summary className="text-xs text-[var(--ink-2)] cursor-pointer">How these are counted</summary><p className="text-sm sm:text-xs text-[#555] mt-2">Sent emails only. Rates are observed among the replies dazl recorded: periods when reply reading was off or interrupted are not known, so this is not complete conversion data. Replied excludes auto-replies and bounces. Interested means the reply was classified as positive by rules, not confirmed by a person. Booked counts leads with a Cal.com booking received after the send, matched to that lead by email, that still stands: cancelled bookings drop out and a rescheduled one counts once. Held counts only meetings a person marked held in Settings (Cal.com does not confirm that a meeting happened). Cancelled counts leads whose bookings were all cancelled. Each lead gets one email, so one lead is never counted twice.</p></details>
       {!rep.reply_reading && rep.rows.length > 0 && (
         <p className="text-sm font-medium border border-black p-2 mb-3">Gmail reply reading is not connected, so replies cannot be detected. Reply rates are unknown, not zero, and rows are ordered by emails sent.</p>
       )}

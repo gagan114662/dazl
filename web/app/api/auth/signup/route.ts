@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { homeFormPresent, signInLanding } from '@/lib/search-entry'
 import { createHash, randomBytes, scryptSync } from 'crypto'
 import { cookies } from 'next/headers'
 import { createPasswordUser, createSession, SESSION_TTL_S } from '@/lib/auth-db'
@@ -63,7 +64,10 @@ export async function POST(req: NextRequest) {
     const hash = scryptSync(String(body!.password), salt, 64).toString('hex')
     const id = randomBytes(16).toString('hex')
 
-    const made = await createPasswordUser({ id, email, name: cleanText(body!.name, 100), business_name: cleanText(body!.business_name, 150), password_hash: hash, salt, requireConfirmation: mail })
+    // #2054 follow-up: the browser's IANA zone, sent only by the hydrated form's JSON body. The native form post
+    // carries none (no script ran to read it) and an invalid one is dropped inside createPasswordUser - either way
+    // the account is made with no saved zone and the Settings capture can fill it later; sign-up never fails over it.
+    const made = await createPasswordUser({ id, email, name: cleanText(body!.name, 100), business_name: cleanText(body!.business_name, 150), password_hash: hash, salt, requireConfirmation: mail, timezone: typeof body?.timezone === 'string' ? body.timezone : null })
     if (made === 'exists') {
       if (!mail) {
         // Same response shape as other failures: do not reveal which emails exist.
@@ -90,7 +94,7 @@ export async function POST(req: NextRequest) {
     // cannot read) is resumed after a password sign-in too. Only an enum goes back; the claim route re-verifies the token.
     const resume = isClaimToken(req.cookies.get(PREVIEW_CLAIM_COOKIE)?.value) ? { resume: 'preview' as const } : {}
     if (form) return signUpFormRedirect(req, 'resume' in resume ? 'signed_in_claim' : 'signed_in')   // the session cookie is set above; the app (or the carried preview claim) opens
-    return NextResponse.json({ ok: true, redirect: '/app', ...resume })
+    return NextResponse.json({ ok: true, redirect: signInLanding({ homeForm: homeFormPresent(), fromHome: false, hasSearches: false }), ...resume })
   } catch (e) {
     captureError(e, { source: 'route', where: '/api/auth/signup', method: 'POST', requestId: requestIdOf(req) })
     return fail('failed', { error: 'Something went wrong. Try again.' }, 500)

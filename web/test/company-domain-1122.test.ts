@@ -245,7 +245,7 @@ test('#1122 council (reasons true in every path): a JavaScript-only own site is 
   assert.deepEqual(why(js), ['own_site_needs_javascript']); assert.deepEqual(js.searched, [])
   assert.equal(domainUnresolvedText(js.unresolved[0].label), 'the company\'s own website can only be read with JavaScript, which this check does not run')
   // checkable leads past the cap: the crawl reads the scan's top MAX_SITES_PER_SCAN (20 since #1037); the one after is told that, never that it is held
-  const many = Array.from({ length: sc.MAX_SITES_PER_SCAN }, (_, i) => ({ id: `M${i}`, company: `Filler Clinic ${String.fromCharCode(65 + i)}${String.fromCharCode(75 + (i % 10))}` }))
+  const many = Array.from({ length: sc.MAX_SITES_PER_SCAN }, (_, i) => ({ id: `M${i}`, company: `Filler Clinic ${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + (Math.floor(i / 26) % 26))}` }))
   const capped = await run({ company: 'Zed Dental Studio', evidenceUrl: BOARD, evidence: plain('x'), sites: {}, more: many })
   const codes = ['L1', ...many.map(m => m.id)].map(id => why(capped.lead(id))[0])
   assert.equal(codes.filter(c => c === 'probe_limit_reached').length, 1, JSON.stringify(codes)); assert.ok(!codes.includes('not_checked'))
@@ -363,7 +363,7 @@ test('#1122 review of #1219 (finding C2): siteHostOk refuses hex, octal and nume
 })
 
 test('#1334-F1 past the top-lead cap, every hold the crawl admits says "did not reach this company"; a hold it never admits says the check does not run', async () => {
-  const ready = Array.from({ length: sc.MAX_SITES_PER_SCAN - 1 }, (_, i) => ({ id: `M${i}`, company: `Filler Clinic ${String.fromCharCode(65 + i)}${String.fromCharCode(75 + (i % 10))}` }))
+  const ready = Array.from({ length: sc.MAX_SITES_PER_SCAN - 1 }, (_, i) => ({ id: `M${i}`, company: `Filler Clinic ${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + (Math.floor(i / 26) % 26))}` }))
   const held = [
     { id: 'H1', company: 'Old Hold Clinic', reviewReason: 'outside_window_undated' },
     { id: 'H2', company: 'War Room Review Co', reviewReason: 'source_review_required' },

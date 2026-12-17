@@ -16,7 +16,10 @@ import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import type { Provider } from '../lib/llm/provider.ts'
 import { reserveScanSpend } from '../lib/scan/spend-cap.ts'
 import { poolRows } from '../lib/llm/spend-pool.ts'
-import { scanSpendCalls, scanSpendRow, HARD_CAP_USD } from '../lib/scan/spend-cap.ts'
+import { scanSpendCalls, scanSpendRow, HARD_CAP_USD, DEFAULT_CAP_CAD, MIN_FX_CAD_PER_USD } from '../lib/scan/spend-cap.ts'
+// The cap an ordinary scan runs under when no cap is set (CAD 5 / 1.50). HARD_CAP_USD is now the ceiling no setting can pass
+// (US$125), no longer the same number as this default, so the default is named on its own.
+const DEFAULT_CAP_USD = DEFAULT_CAP_CAD / MIN_FX_CAD_PER_USD
 import { isPlanPrompt, planReply, PLACE } from './helpers/request-plan-stub.ts'
 
 const master = randomBytes(32)
@@ -89,8 +92,9 @@ test('runner: every paid request of an ordinary scan is preceded by its durable 
   assert.equal(x.calls.filter(c => c.status !== 'refused').length, x.paid.length, 'exactly one reservation per paid request')
   assert.ok(x.calls.every(c => c.status === 'settled'), 'each settled to the vendor-reported cost')
   assert.equal(x.ledger.spend_cap_refusals, 0)
-  assert.ok(x.ledger.spend_cap_reserved_usd <= HARD_CAP_USD)
-  assert.ok(Math.abs(x.ledger.spend_cap_usd! - HARD_CAP_USD) < 1e-9, 'an ordinary scan runs under CAD 5 / 1.50')
+  assert.ok(x.ledger.spend_cap_reserved_usd <= DEFAULT_CAP_USD, 'the ledger stays under the default cap')
+  assert.ok(Math.abs(x.ledger.spend_cap_usd! - DEFAULT_CAP_USD) < 1e-9, 'an ordinary scan runs under CAD 5 / 1.50')
+  assert.ok(DEFAULT_CAP_USD < HARD_CAP_USD, 'the default cap sits under the ceiling no setting can pass')
   assert.equal(x.row.status, 'done', 'an ordinary scan is not broken by the cap')
 })
 

@@ -4,9 +4,9 @@ import { useEffect, useRef, useState } from 'react'
 import KeyInline from './key-inline'
 import SenderInline, { SenderSavedNote } from './sender-inline'
 import { normalizeWebsite } from '@/lib/onboarding'
-import { Icon } from './ui/icons'
 import { Pill } from './ui/bits'
 import { loadReadinessInput } from './readiness-input'
+import { subscribeFocusRefresh } from '@/lib/focus-refresh'
 import { homePlays, readinessRows, type ReadinessInput, type HomePlay } from '@/lib/readiness'
 
 // Home after the first search: the steps left before a useful scan and send, each with its fix (in place, or a link to
@@ -34,11 +34,11 @@ export default function Readiness() {
   // untouched ones keep their empty initial state and a save posts that over the stored profile (data loss).
   const siteDirtyRef = useRef<Record<'website' | 'sells' | 'business_name', boolean>>({ website: false, sells: false, business_name: false })
   const editSite = (k: 'website' | 'sells' | 'business_name', v: string) => { siteDirtyRef.current[k] = true; setSite(cur => ({ ...cur, [k]: v })) }
-  async function load(refreshSite = true) {
+  async function load(refreshSite = true, epoch?: number) {
     // #1471: the plays are GET /api/plays, the same list the Plays page shows; each row's outcome comes from the jobs read
     // #1722: overlapping loads (mount vs wake) apply in start order - a slow earlier read must not revert a newer status.
     const seq = ++loadSeqRef.current
-    const [{ input: next, jobs }, listed] = await Promise.all([loadReadinessInput(), fetch('/api/plays').then(r => r.ok ? r.json() : null).catch(() => null)])
+    const [{ input: next, jobs }, listed] = await Promise.all([loadReadinessInput(epoch === undefined ? {} : { fresh: epoch }), fetch('/api/plays').then(r => r.ok ? r.json() : null).catch(() => null)])
     const profile = next.profile
     // The form seeds once from a profile read, and only over untouched input: a wake re-read (refreshSite=false)
     // can win the race and never seeds it, so a discarded older read still applies the seed - otherwise the form
@@ -61,13 +61,10 @@ export default function Readiness() {
   }
   useEffect(() => {
     void load()
-    const refresh = () => void load()
-    window.addEventListener('profile-updated', refresh) // the Home setup steps saved the business or buyer profile
     // #1722: the sender status can change in another tab (Outreach); re-read when this tab is used again.
-    const wake = () => { if (!document.hidden) void load(false) }
-    window.addEventListener('focus', wake)
-    document.addEventListener('visibilitychange', wake)
-    return () => { window.removeEventListener('profile-updated', refresh); window.removeEventListener('focus', wake); document.removeEventListener('visibilitychange', wake) }
+    // #1876/#1880: one shared listener for the page and one epoch per focus or save, so the panels share that read.
+    const offWake = subscribeFocusRefresh((epoch, kind) => void load(kind === 'saved', epoch)) // a save reseeds the site form
+    return () => { offWake() }
   }, [])
 
   async function saveSite(e: React.FormEvent) {
@@ -108,9 +105,7 @@ export default function Readiness() {
               {r.next && <span className="ml-auto shrink-0 hidden sm:inline" data-testid="next-step-tag"><Pill tone="lav">Next step</Pill></span>}
               {/* A done row has a fix only when part of it is still optional to set up (a lead source that is not available). */}
               {r.fix && (r.fix.kind === 'link'
-                // A same-page link with ?setup= must load the page (the setup steps read it once, on load).
-                ? r.fix.href.includes('?setup=') ? <a href={r.fix.href} className={`${r.next ? 'btn-primary' : 'btn-ghost'} btn-sm shrink-0`}>{r.fix.label}</a>
-                  : <Link href={r.fix.href} className={`${r.next ? 'btn-primary' : 'btn-ghost'} btn-sm shrink-0`}>{r.fix.label}</Link>
+                ? <Link href={r.fix.href} className={`${r.next ? 'btn-primary' : 'btn-ghost'} btn-sm shrink-0`}>{r.fix.label}</Link>
                 : <button type="button" className={`${r.next ? 'btn-primary' : 'btn-ghost'} btn-sm shrink-0`} aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? null : r.id)}>{r.fix.label}</button>)}
             </div>
             {open === r.id && r.id === 'site' && <form onSubmit={saveSite} className="mt-3 flex flex-col gap-2">
@@ -119,7 +114,7 @@ export default function Readiness() {
               <input className="field" aria-label="What you sell" required minLength={3} maxLength={150} placeholder="What you sell, in one line" value={site.sells} onChange={e => editSite('sells', e.target.value)} />
               <div className="flex gap-3 items-center"><button className="btn-primary text-xs px-3 py-1.5">Save</button>{siteMsg && <span className="text-xs" role="status">{siteMsg}</span>}</div>
             </form>}
-            {open === r.id && r.id === 'key' && <div className="mt-3"><KeyInline reason="Searches and website reads run on Claude, with your own Anthropic key." onSaved={() => { setOpen(null); void load() }} /></div>}
+            {open === r.id && r.id === 'key' && <div className="mt-3"><KeyInline reason="Searches and website reads run on dazl." onSaved={() => { setOpen(null); void load() }} /></div>}
             {open === r.id && r.id === 'sender' && <div className="mt-3"><SenderInline initial={input.outreach?.sender ?? null} onSaved={() => { setSenderSaved(true); setOpen(null); void load() }} /></div>}
             {r.id === 'sender' && senderSaved && <div className="mt-2"><SenderSavedNote /></div>}
           </li>
@@ -128,7 +123,7 @@ export default function Readiness() {
       </div>}
 
       {/* No plays yet: nothing to list (the First play row and the setup steps below point to the first one). */}
-      {(plays === null || plays.length > 0) && <div className={`flex items-center justify-between mb-3 ${done < rows.length || reopened ? 'mt-8' : ''}`}><h2 className="text-lg font-bold tracking-tight">Your plays</h2><Link className="btn-primary btn-sm" href="/app/leads"><Icon name="spark" className="w-3.5 h-3.5" />New play</Link></div>}
+      {(plays === null || plays.length > 0) && <div className={`flex items-center justify-between mb-3 ${done < rows.length || reopened ? 'mt-8' : ''}`}><h2 className="text-lg font-bold tracking-tight">Your plays</h2></div>}
       {plays === null ? <p className="text-sm text-[var(--ink-2)]">Could not load your searches. Reload to retry.</p>
         : plays.length === 0 ? null
         : <>

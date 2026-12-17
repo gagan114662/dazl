@@ -12,7 +12,7 @@ import { admitTrialScan, linkTrialReservation, releaseTrialReservation, settleTr
 import { bothEngines } from './helpers/engines.ts'
 
 const NOW = 1_800_000_000
-const DAY = trialDay(NOW)
+const DAY = trialDay(NOW, 'UTC') // #2054: the fixture accounts save no zone, so their day is the UTC fallback day
 const caps = { DAZL_TRIAL_SCAN_RESERVE_USD: '0.30', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '1', DAZL_TRIAL_GLOBAL_DAILY_USD: '10',
   TINYFISH_API_KEY: 'tf-fixture', DAZL_TRIAL_TINYFISH_SEARCH_USD: '0.004', DAZL_TRIAL_TINYFISH_FETCH_USD: '0.002' }
 const user = async (db: Db, id: string, email: string, google = true) => {
@@ -54,11 +54,14 @@ bothEngines('trial ceilings: off without every ceiling, whatever TinyFish is set
   assert.deepEqual(trialCaps({ ...caps, TINYFISH_ENABLED: '0' }), { reserveUsd: 0.3, accountTotalUsd: 1, globalDailyUsd: 10 }, 'TinyFish switched off does not switch free scans off')
   assert.equal(trialCaps({ ...caps, DAZL_TRIAL_USER_DAILY_USD: '1', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '' }), null, 'the old daily per-user cap is not an account ceiling')
   const a = await user(db, 'a'.repeat(32), 'ann@acme.example')
+  // dazl-qa#1: a domain is held to one trial on evidence that it is one company's: here both accounts saved the company's website
+  await db.run('UPDATE users SET website = ? WHERE id = ?', ['https://acme.example', a.id])
   assert.deepEqual(await admitTrialScan(db, a, { env: {}, now: NOW }), { ok: false, reason: 'not_configured' })
   const pw = await user(db, 'p'.repeat(32), 'pat@other.example', false)
   assert.deepEqual(await admit(db, pw), { ok: false, reason: 'google_required' })
   assert.equal((await admit(db, a)).ok, true)
   const a2 = await user(db, 'b'.repeat(32), 'bob@ACME.example')
+  await db.run('UPDATE users SET website = ? WHERE id = ?', ['https://www.acme.example', a2.id])
   assert.deepEqual(await admit(db, a2), { ok: false, reason: 'domain_used' })
   const g1 = await user(db, 'c'.repeat(32), 'one@gmail.com'), g2 = await user(db, 'd'.repeat(32), 'two@gmail.com')
   assert.equal((await admit(db, g1)).ok, true)
@@ -106,7 +109,7 @@ bothEngines('trial ceilings: $10 a day globally, including scans still running f
   for (let i = 0; i < 33; i++) ids.push(await scan(db, us[i].id, rs[i]))
   assert.deepEqual(await admit(db, last, tomorrow), { ok: false, reason: 'global_daily_cap' }, 'running, linked: still counted')
   // 30 of them end yesterday at their full reserve: no longer today's; 3 end today, after midnight, at $0.30: still today's
-  const midnight = trialDayStart(DAY + 1)
+  const midnight = trialDayStart(DAY + 1, 'UTC')
   for (let i = 0; i < 30; i++) await end(db, ids[i], 0.3, midnight - 60)
   for (let i = 30; i < 33; i++) await end(db, ids[i], 0.3, midnight + 60)
   // today: 0.90 from those three; 31 more fit (0.90 + 9.30 = 10.20 > 10, so 30: 0.90 + 9.00 = 9.90)
@@ -115,7 +118,7 @@ bothEngines('trial ceilings: $10 a day globally, including scans still running f
   let admitted = 0
   for (const u of fresh) if ((await admit(db, u, tomorrow)).ok) admitted++
   assert.equal(admitted, 30)
-  assert.equal(DAY + 1, trialDay(tomorrow))
+  assert.equal(DAY + 1, trialDay(tomorrow, 'UTC'))
 })
 
 bothEngines('trial ceilings: concurrent workers on separate Postgres pools never pass the global or the account ceiling', async ({ db, kind, url, schema }) => {
@@ -165,7 +168,7 @@ bothEngines('trial ceilings: a scan that reads done but is still enriching keeps
 bothEngines('trial ceilings: enrichment that crosses midnight counts on the day it settles; a retry counts in full again', async ({ db }) => {
   const day = { ...caps, DAZL_TRIAL_GLOBAL_DAILY_USD: '0.59' }
   const a = await user(db, 'a'.repeat(32), 'a@gmail.com'), b = await user(db, 'b'.repeat(32), 'b@gmail.com')
-  const midnight = trialDayStart(DAY + 1)
+  const midnight = trialDayStart(DAY + 1, 'UTC')
   // admitted and finished before midnight; its enrichment is still running after it
   const ja = await scan(db, a.id, reservation(await admitTrialScan(db, a, { env: day, now: midnight - 120 })))
   await finish(db, ja, 0.01, midnight - 60)
@@ -193,7 +196,7 @@ bothEngines('trial ceilings: enrichment that crosses midnight counts on the day 
 bothEngines('trial ceilings: a retry queued before midnight still counts in full on the next day', async ({ db }) => {
   const day = { ...caps, DAZL_TRIAL_GLOBAL_DAILY_USD: '0.59' }
   const a = await user(db, 'a'.repeat(32), 'a@gmail.com'), b = await user(db, 'b'.repeat(32), 'b@gmail.com')
-  const midnight = trialDayStart(DAY + 1)
+  const midnight = trialDayStart(DAY + 1, 'UTC')
   // A, admitted yesterday: attempt 1 records $0.01, fails and goes back to the queue; its run settles yesterday
   const ja = await scan(db, a.id, reservation(await admitTrialScan(db, a, { env: day, now: midnight - 600 })))
   await db.run("UPDATE scan_jobs SET attempts = 1, status = 'pending', spend_reserved_usd = 0.01 WHERE id = ?", [ja])
@@ -221,7 +224,7 @@ bothEngines('trial ceilings: the settle of an earlier attempt never releases a l
 bothEngines('trial ceilings: a retry done before midnight but enriching after it is selected for the new day despite the old settle', async ({ db }) => {
   const day = { ...caps, DAZL_TRIAL_GLOBAL_DAILY_USD: '0.59' }
   const a = await user(db, 'a'.repeat(32), 'a@gmail.com'), b = await user(db, 'b'.repeat(32), 'b@gmail.com')
-  const midnight = trialDayStart(DAY + 1)
+  const midnight = trialDayStart(DAY + 1, 'UTC')
   const ja = await scan(db, a.id, reservation(await admitTrialScan(db, a, { env: day, now: midnight - 900 })))
   await db.run("UPDATE scan_jobs SET attempts = 1, status = 'pending' WHERE id = ?", [ja]); await settle(db, ja, midnight - 800) // attempt 1 settles yesterday
   await claimAgain(db, ja); await finish(db, ja, 0.01, midnight - 60) // attempt 2 reads done yesterday, its enrichment runs past midnight
@@ -236,12 +239,17 @@ const fail = async (db: Db, jobId: string, error: string, spent: number) => {
   await settle(db, jobId)
 }
 
-bothEngines('trial attempts: three admitted attempts per account that can cost money, paid failures and cancellations included', async ({ db }) => {
+bothEngines('trial attempts: three admitted attempts per account; a failed search gives its place back, a cancellation keeps it', async ({ db }) => {
   const a = await user(db, 'a'.repeat(32), 'a@gmail.com')
   for (let i = 0; i < 3; i++) await fail(db, await scan(db, a.id, reservation(await admit(db, a))), 'provider_error', 0.02)
-  // $0.06 of $1 spent: the attempts run out, not the money; on later days too
-  assert.deepEqual(await admit(db, a), { ok: false, reason: 'attempts_cap' })
-  assert.deepEqual(await admit(db, a, NOW + 40 * 86400), { ok: false, reason: 'attempts_cap' })
+  // owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts): three paid failures leave all three places; three in a row pause free searches for the day only
+  assert.deepEqual(await admit(db, a), { ok: false, reason: 'released_attempts_cap' })
+  assert.equal((await admit(db, a, NOW + 40 * 86400)).ok, true, 'on a later day the account runs again')
+  // three searches the person stopped are used ones, on later days too
+  const c = await user(db, 'c'.repeat(32), 'c@gmail.com')
+  for (let i = 0; i < 3; i++) await fail(db, await scan(db, c.id, reservation(await admit(db, c))), 'cancelled', 0.02)
+  assert.deepEqual(await admit(db, c), { ok: false, reason: 'attempts_cap' })
+  assert.deepEqual(await admit(db, c, NOW + 40 * 86400), { ok: false, reason: 'attempts_cap' })
   // what keeps a place: a cancellation that reserved nothing, a reservation that never got its scan, a running scan,
   // a failure whose attempt has not settled yet; what gives it back: a failure before any cost, once settled
   const b = await user(db, 'b'.repeat(32), 'b@gmail.com')
@@ -254,13 +262,14 @@ bothEngines('trial attempts: three admitted attempts per account that can cost m
   const again = await scan(db, b.id, reservation(await admit(db, b)))                          // the released place, used again
   assert.deepEqual(await admit(db, b), { ok: false, reason: 'attempts_cap' }, 'running: holds the third place')
   await fail(db, again, 'provider_error', 0.01)
-  assert.deepEqual(await admit(db, b), { ok: false, reason: 'attempts_cap' }, 'a paid failure keeps it')
+  assert.equal((await admit(db, b)).ok, true, 'a paid failure gives its place back: owner rule 2026-12-12 (test/failed-search-not-charged.test.ts)')
 })
 
 bothEngines('trial attempts: concurrent admissions on separate Postgres pools never pass three', async ({ db, kind, url, schema }) => {
   if (kind !== 'pg') return // SQLite runs one transaction at a time in-process; the race is between Postgres connections
   const a = await user(db, 'a'.repeat(32), 'a@gmail.com')
-  for (let i = 0; i < 2; i++) await fail(db, await scan(db, a.id, reservation(await admit(db, a))), 'provider_error', 0.02)
+  // two used places: searches the person stopped keep theirs (a paid failure gives its place back since edd8ed62)
+  for (let i = 0; i < 2; i++) await fail(db, await scan(db, a.id, reservation(await admit(db, a))), 'cancelled', 0.02)
   const pools = Array.from({ length: 5 }, () => pgDb({ connectionString: url!, searchPath: schema, max: 1 }))
   try {
     const rs = await Promise.all(pools.map(p => admit(p, a)))

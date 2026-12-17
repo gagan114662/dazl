@@ -9,9 +9,9 @@ test('discovery points to existing CRM, competitors and Memory anchors',()=>{
   assert.ok(competitors.includes('id="competitors"'))
   assert.ok(src.includes('/app/settings#competitors'))
 })
-test('home includes discovery with honest setup and coverage limits',()=>{
+test('discovery keeps its honest setup and coverage limits; Home is the search field alone and no longer shows it',()=>{
   const page=readFileSync(new URL('../app/app/page.tsx',import.meta.url),'utf8')
-  assert.ok(page.includes('<FeatureDiscovery />'))
+  assert.equal(page.includes('FeatureDiscovery'),false)
   assert.ok(src.includes('coverage varies'))
   assert.ok(src.includes('Requires the Reddit connector and consent'))
   assert.ok(src.includes('It does not reply or post'))

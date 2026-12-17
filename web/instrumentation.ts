@@ -11,6 +11,9 @@ export async function register() {
   // #1463: a blocked event loop (a long synchronous scan step) holds every page; say so in the journal with the scans running
   const { installLoopStallWatch } = await import('./lib/ops/loop-stall.ts')
   installLoopStallWatch()
+  // A step that never yields: say where the app is stuck, and past 45 seconds start a fresh process (lib/ops/loop-guard.ts)
+  const { installLoopGuard } = await import('./lib/ops/loop-guard.ts')
+  installLoopGuard()
 }
 
 // Every uncaught error from a route handler, page or server action (lib/ops/request-error.ts).

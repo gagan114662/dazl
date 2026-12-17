@@ -2,13 +2,14 @@
 // the outcome travels as a short CODE in the address, never a field value (no email, name or password in any URL, log or
 // history entry). The page (app/sign-up/page.tsx) turns the code into the same words the scripted form shows.
 import { NextResponse, type NextRequest } from 'next/server'
+import { homeFormPresent, signInLanding } from './search-entry.ts'
 
 export type SignUpFormCode = 'sent' | 'signed_in' | 'signed_in_claim' | 'email' | 'password' | 'exists' | 'rate' | 'unavailable' | 'origin' | 'failed'
 
 // 303: the browser follows with a GET, so a reload never re-posts the form.
 export function signUpFormRedirect(req: NextRequest, code: SignUpFormCode): NextResponse {
   // signed_in_claim: this browser carries a preview claim (the JSON path's resume: 'preview'), so it goes on to claim it
-  const to = code === 'signed_in' ? '/app' : code === 'signed_in_claim' ? '/preview/claim' : code === 'sent' ? '/sign-up?sent=1' : `/sign-up?error=${code}`
+  const to = code === 'signed_in' ? signInLanding({ homeForm: homeFormPresent(), fromHome: false, hasSearches: false }) : code === 'signed_in_claim' ? '/preview/claim' : code === 'sent' ? '/sign-up?sent=1' : `/sign-up?error=${code}`
   // A RELATIVE Location: behind the proxy the server's own origin is an internal address, and the browser resolves a
   // relative one against the page it posted from.
   void req

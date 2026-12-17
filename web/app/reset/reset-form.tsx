@@ -30,21 +30,21 @@ export default function Reset({ mailAvailable }: { mailAvailable: boolean }) {
   return (
     <main id="main" className="min-h-screen flex items-center justify-center glow px-4 py-10">
       <div className="card p-8 sm:p-10 w-full max-w-sm">
-        <Link href="/" className="text-xl font-medium tracking-tight block text-center mb-6">dazl<span className="text-[#111]">.</span></Link>
+        <Link href="/" className="text-xl font-extrabold tracking-[-0.085em] block text-center mb-6">dazl<span className="text-dazl-accent">.</span></Link>
         <h1 className="text-2xl font-medium mb-1 text-center">{token ? 'Choose a new password' : 'Reset your password'}</h1>
-        <p className="text-[#555] text-sm mb-6 text-center">{token ? 'This signs your account out on every device.' : mailAvailable ? 'If an account uses that email, we will send it a link that works for 30 minutes.' : 'Email delivery is not available right now. Try again later.'}</p>
-        {msg && <p role="status" className="text-[#111] text-sm mb-4 text-center bg-[#f4f4f4] border border-black/40 rounded-lg px-3 py-2">{msg}</p>}
+        <p className="text-dazl-muted text-sm mb-6 text-center">{token ? 'This signs your account out on every device.' : mailAvailable ? 'If an account uses that email, we will send it a link that works for 30 minutes.' : 'Email delivery is not available right now. Try again later.'}</p>
+        {msg && <p role="status" className="text-dazl-ink text-sm mb-4 text-center bg-dazl-notice border border-dazl-notice-line rounded-dazl-notice px-3 py-2">{msg}</p>}
         <form method="post" onSubmit={submit} className="flex flex-col gap-3">
           {token
-            ? <label className="flex flex-col gap-1 text-sm text-[#333]">New password
+            ? <label className="flex flex-col gap-1 text-sm text-dazl-ink">New password
                 <input name="password" type="password" required minLength={10} autoComplete="new-password" placeholder="10+ characters, letters and numbers" className="field" />
               </label>
-            : <label className="flex flex-col gap-1 text-sm text-[#333]">Email
+            : <label className="flex flex-col gap-1 text-sm text-dazl-ink">Email
                 <input name="email" type="email" required autoComplete="email" placeholder="you@company.com" className="field" />
               </label>}
           <button type="submit" disabled={busy || (!token && !mailAvailable)} className="btn-primary btn-plain mt-1 !py-3">{busy ? 'Working...' : token ? 'Set password' : mailAvailable ? 'Send link' : 'Email unavailable'}</button>
         </form>
-        <p className="mt-4 text-sm text-[#666] text-center"><a href="/sign-in" className="text-[#111] underline underline-offset-2">Back to sign in</a></p>
+        <p className="mt-4 text-sm text-dazl-muted text-center"><a href="/sign-in" className="text-dazl-ink underline underline-offset-2">Back to sign in</a></p>
       </div>
     </main>
   )

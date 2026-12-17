@@ -172,7 +172,8 @@ test('#409 port: the worst-case bound is enforced, not arithmetic - only a price
   // Exactly one model carries a price; the guard refuses every other (unpriced) model before any call, so an operator
   // override of DAZL_ANTHROPIC_MODEL can never run an unbounded or mis-priced trial read.
   // MISSION v2 (Hermes 15 Nov 02:15) priced claude-haiku-4-5 for the research engine; the bound must hold for EVERY priced model.
-  assert.deepEqual(Object.keys(PRICES_USD_PER_M).sort(), ['claude-haiku-4-5', 'claude-sonnet-4-5'], 'the priced models: the only ones a trial read can ever run on')
+  // c19a33b1 priced claude-sonnet-4-6 (the model the search and the subscription link use) at its published price.
+  assert.deepEqual(Object.keys(PRICES_USD_PER_M).sort(), ['claude-haiku-4-5', 'claude-sonnet-4-5', 'claude-sonnet-4-6'], 'the priced models: the only ones a trial read can ever run on')
   // The guard's own pricing of the largest possible call (prompt priced in BYTES, never fewer than tokens; output
   // capped by the API at max_tokens) is under the read's reserve for each of them - and the SpendGuard would refuse anything over.
   for (const m of Object.keys(PRICES_USD_PER_M)) {
@@ -193,6 +194,25 @@ test('#409 port: a keyless account reads on the trial key, admitted only after a
   assert.deepEqual([calls.n, seen.keys, seen.max], [1, [OP], [TRIAL_SITE_READ_MAX_OUTPUT_TOKENS]], 'one admission, one bounded call on the admission\'s key')
   assert.ok(seen.bytes[0] <= TRIAL_SITE_READ_PROMPT_MAX_BYTES, `prompt under the byte bound: ${seen.bytes[0]}`)
   assert.deepEqual(settled, [COST], 'settled to the reported usage at the listed price')
+})
+
+// GetFoolish/dazl-qa#31 (review of PR #2193): the free website read runs on the operator's key. Its answer must be recorded as the
+// app's own key, or an empty account that only meets visitors' site reads leaves deep health green.
+test("whose key a website read uses is marked for the health record: the operator's on the free read, the customer's on their own", async () => {
+  const { modelKeyOwner } = await import('../lib/ops/model-credential.ts')
+  const owners: (string | null)[] = []
+  const spy = (p: Provider): Provider => ({
+    ...p,
+    ...(p.complete ? { complete: async (...a: Parameters<NonNullable<Provider['complete']>>) => { owners.push(modelKeyOwner()); return p.complete!(...a) } } : {}),
+    ...(p.completeDetailed ? { completeDetailed: async (...a: Parameters<NonNullable<Provider['completeDetailed']>>) => { owners.push(modelKeyOwner()); return p.completeDetailed!(...a) } } : {}),
+  })
+  const empty = new Database(':memory:'); migrateKeys(empty)
+  const seen = { keys: [] as string[], max: [] as number[], bytes: [] as number[] }
+  const free = await icpFromWebsite(empty, 'A', 'https://acme.example', { master, lookup: pubLookup, fetchImpl: f, providers: { anthropic: spy(trialProvider(seen)) }, trial: admitted({ n: 0 }, []) })
+  assert.ok('icp' in free && free.funded === 'trial', JSON.stringify(free))
+  const own = await icpFromWebsite(setup(), 'A', 'https://acme.example', { master, lookup: pubLookup, fetchImpl: f, providers: { anthropic: spy(goodProvider) }, trial: admitted({ n: 0 }) })
+  assert.ok('icp' in own && own.funded === 'own', JSON.stringify(own))
+  assert.deepEqual(owners, ['platform', 'customer'])
 })
 
 test('#409 port: with its own key the read never touches the trial, even when a trial path is offered', async () => {

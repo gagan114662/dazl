@@ -63,11 +63,19 @@ export function migrateAuth(d: Database.Database): void {
   // (app/api/auth/signup/route.ts). Every row that existed before the column gets 0 and keeps its sessions and password
   // sign-in as before; nothing is marked verified. PG: the numbered email_confirmation_required migration.
   try { d.exec('ALTER TABLE users ADD COLUMN email_confirmation_required INTEGER NOT NULL DEFAULT 0') } catch { /* exists */ }
+  // #2054 follow-up: the account's IANA time zone, saved at signup or later in Settings (lib/account-zone.ts reads
+  // it for the account's own day). Nullable, no default: rows that existed before it read NULL, which every reader
+  // treats as no saved zone (UTC fallback), the same shape as buyer_profile. PG: 0077_users_timezone.sql.
+  try { d.exec('ALTER TABLE users ADD COLUMN timezone TEXT') } catch { /* exists */ }
+  // The seller's own list of kinds of organisation not to approach (lib/search/skip-kinds.ts). Nullable, no default: rows
+  // that existed before it read NULL, which is an empty list. PG: 0082_users_skip_kinds.sql.
+  try { d.exec('ALTER TABLE users ADD COLUMN skip_kinds TEXT') } catch { /* exists */ }
   d.exec(EMAIL_TOKENS_DDL)
   d.exec(OUTBOX_DDL)
   // Durable audit trail (lib/audit.ts). PG: 0041_audit_events.sql.
   d.exec(AUDIT_DDL)
   d.exec(WORKSPACE_DDL)
+  try { d.exec('ALTER TABLE organizations ADD COLUMN search_market TEXT') } catch { /* exists */ }
   d.exec(INVITATIONS_DDL)
 
   d.transaction(() => { for (const s of BACKFILL_SQL) d.prepare(s).run() })()

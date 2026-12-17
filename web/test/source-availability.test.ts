@@ -86,12 +86,11 @@ for (const [name,key] of Object.entries({byok:{has_key:true},trial:{has_key:fals
     assert.equal(usableLabels(coreSources({...OFF,websites:true},key)!), '', 'website crawl enriches existing leads, not discovery')
   })
 }
-test('entry and progress bind discovery and enrichment separately, key requirement never inferred from research row',()=>{
+// GetFoolish/dazl-qa#6: the entry form (and its source list) left Leads with the search form; the progress line stays.
+test('progress binds discovery and enrichment separately, key requirement never inferred from research row',()=>{
   const ui=readFileSync(new URL('../app/app/leads/leads-client.tsx',import.meta.url),'utf8')
-  assert.match(ui,/analysisPrerequisite\(keyState\)/)
-  assert.match(ui,/Discovery sources a scan here can use/)
-  assert.match(ui,/Discovery sources this scan can use: \$\{\[usableLabels\(core\)/)
-  assert.match(ui,/enrichmentLabels\(core\)/)
+  assert.match(ui,/Discovery sources this scan can use: \$\{usableLabels\(core\) \|\| 'no usable primary discovery source'\}/)
+  assert.match(ui,/enrichmentLabels\(core\) \? ` After discovery: \$\{enrichmentLabels\(core\)\} \(enrichment only\)\.`/)
   assert.doesNotMatch(ui,/id === 'research'/)
   assert.match(ui,/Could not check which sources this scan can use/)
 })

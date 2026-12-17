@@ -57,6 +57,8 @@ bothEngines('#409 trial site read: the trial scan rules apply (Google sign-in, o
     const noGoogle = await user(db, uid(2), 'a@nogoogle.example', false)
     assert.deepEqual(await admitTrialSiteRead(db, noGoogle, '203.0.113.9', { env: ENV, limit: limiter() }), { ok: false, reason: 'google_required' })
     const first = await user(db, uid(3), 'one@samedomain.example'), second = await user(db, uid(4), 'two@samedomain.example')
+    // dazl-qa#1: a domain is held to one trial on evidence that it is one company's: here both accounts saved the company's website
+    for (const u of [first, second]) await db.run('UPDATE users SET website = ? WHERE id = ?', ['https://samedomain.example', u.id])
     assert.equal((await admitTrialScan(db, first, { env: ENV })).ok, true)
     assert.deepEqual(await admitTrialSiteRead(db, second, '203.0.113.9', { env: ENV, limit: limiter() }), { ok: false, reason: 'domain_used' })
     // Three admitted scan attempts (paid failures included) end the trial, site reads too: exhausted budget.
@@ -160,7 +162,7 @@ bothEngines('#409 wallet: a read counts its full reserve until it settles to the
 })
 
 bothEngines('#409 wallet: across midnight a pending read counts toward both days; one settled before midnight does not', async ({ db }) => {
-  const NOW = 1_800_000_000, DAY = trialDay(NOW), lastSecond = trialDayStart(DAY + 1) - 1, next = trialDayStart(DAY + 1) + 60
+  const NOW = 1_800_000_000, DAY = trialDay(NOW, 'UTC'), lastSecond = trialDayStart(DAY + 1, 'UTC') - 1, next = trialDayStart(DAY + 1, 'UTC') + 60 // #2054: no saved zone on these accounts: the UTC fallback day
   const env = wallet('10', '0.30')
   const a = await user(db, uid(440), 'mn1@gmail.com'), b = await user(db, uid(441), 'mn2@gmail.com'), c = await user(db, uid(442), 'mn3@gmail.com')
   const pending = await admitTrialSiteReadBudget(db, a, { env, now: lastSecond })
@@ -177,7 +179,7 @@ bothEngines('#409 wallet: across midnight a pending read counts toward both days
 // AT its reserve (null) and ends; a read that never settles (crash) ends for the day ceiling READ_GRACE_S after admission.
 // Either way the account keeps paying the reserve.
 bothEngines('#444 R2-1: a failed read ends at its reserve and a never-settled read expires for the day ceiling; the account keeps paying the reserve', async ({ db }) => {
-  const NOW = 1_800_000_000, DAY = trialDay(NOW), dayStart = trialDayStart(DAY)
+  const NOW = 1_800_000_000, DAY = trialDay(NOW, 'UTC'), dayStart = trialDayStart(DAY, 'UTC') // #2054: no saved zone: the UTC fallback day
   // The global day ceiling is exactly one scan reserve: any read still counting today refuses the scan.
   const env = { ...wallet('10', '0.30'), DAZL_TRIAL_SCAN_RESERVE_USD: '0.30' }
   const a = await user(db, uid(470), 'r21a@gmail.com'), probe = await user(db, uid(471), 'r21p@gmail.com')
@@ -251,6 +253,8 @@ bothEngines('#444 R1-3: an ineligible account (no Google, used domain, money cap
     const noGoogle = await user(db, uid(490), 'ng@gmail.com', false)
     assert.deepEqual(await admitTrialSiteRead(db, noGoogle, '203.0.113.100', { env: ENV, limit: lim }), { ok: false, reason: 'google_required' })
     const first = await user(db, uid(491), 'one@firm.example'), second = await user(db, uid(492), 'two@firm.example')
+    // dazl-qa#1: a domain is held to one trial on evidence that it is one company's: here both accounts saved the company's website
+    for (const u of [first, second]) await db.run('UPDATE users SET website = ? WHERE id = ?', ['https://firm.example', u.id])
     assert.equal((await admitTrialScan(db, first, { env: ENV })).ok, true, 'fixture: firm.example used its trial')
     assert.deepEqual(await admitTrialSiteRead(db, second, '203.0.113.101', { env: ENV, limit: lim }), { ok: false, reason: 'domain_used' })
     const poor = await user(db, uid(493), 'poor2@gmail.com')
@@ -266,6 +270,9 @@ bothEngines('#444 R1-3: an ineligible account (no Google, used domain, money cap
 bothEngines('#444 R3-2: a founder\'s website read claims the company domain\'s one trial; a colleague\'s scan and read are domain_used; the founder keeps both', async ({ db }) => {
   await withKey(OP, async () => {
     const founder = await user(db, uid(495), 'founder@corp2.example'), colleague = await user(db, uid(496), 'colleague@corp2.example')
+    // dazl-qa#1: a domain is held to one trial on evidence that it is one company's: here both accounts saved the company's website
+    await db.run('UPDATE users SET website = ? WHERE id = ?', ['https://www.corp2.example', founder.id])
+    await db.run('UPDATE users SET website = ? WHERE id = ?', ['https://corp2.example', colleague.id])
     const read = await admitTrialSiteRead(db, founder, '203.0.113.110', { env: ENV, limit: limiter() })
     assert.ok(read.ok)
     assert.deepEqual(await admitTrialScan(db, colleague, { env: ENV }), { ok: false, reason: 'domain_used' })

@@ -9,7 +9,6 @@ import { brregAdapter, brregCandidates, brregLimits, brregList, brregReject, brr
 import { brregRecordQuote, brregRecordRef, brregRecordUrl, renderBrregRecord } from '../lib/sources/brreg-record.ts'
 import { fetchPageDetailed, isFail } from '../lib/scan/fetch-page.ts'
 import { collectEvidenceReport, normalizeSources } from '../lib/sources/index.ts'
-import { buildSources } from '../lib/sources/ui-sources.ts'
 import { verifyLeads, type LeadDraft } from '../lib/scan/runner.ts'
 import type { HttpResult, SafeGet } from '../lib/sources/types.ts'
 
@@ -169,11 +168,8 @@ test('failures are reported, never an empty market: out of coverage, unreachable
   assert.deepEqual([r.items, r.notes, none.length], [[], ['budget'], 0])
 })
 
-test('wired into source selection: accepted by the validator and the form, reported per run, skipped out of coverage', async () => {
+test('wired into source selection: accepted by the validator, reported per run, skipped out of coverage', async () => {
   assert.deepEqual(normalizeSources({ adapters: ['brreg'] }), { adapters: ['brreg'], feeds: [], pages: [] })
-  const off = { github: false, youtube: false, v2ex: false, jobboards: false, feedText: '', pageText: '', advPick: [] as string[] }
-  assert.deepEqual(buildSources({ ...off, brreg: true }), { adapters: ['brreg'], feeds: [], pages: [], advanced: [] })
-  assert.equal(buildSources(off), null, 'nothing ticked still sends nothing: brreg is never a default')
   resetBrregState()
   const out = await collectEvidenceReport({ adapters: ['brreg'], feeds: [] }, 'dentists in London', recorded([]), 5_000, [])
   assert.deepEqual(out.runs, [{ collector: 'adapter:brreg', status: 'skipped_out_of_coverage', evidence: null }])

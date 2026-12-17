@@ -25,34 +25,22 @@ test('the reason carries the outcome detail when there is one', () => {
   assert.equal(noLeadsHelp(noneExtracted).reason, 'No candidates were extracted. Two sources returned items, none matched as candidates.')
 })
 
-test('with the query present: the outcome next step first, then one rerun of the same query, capped at two', () => {
-  const out = noLeadsHelp(zeroMatch, { query: 'roof replacement Calgary' })
-  assert.deepEqual(out.actions, [
-    { text: 'Widen the search', href: '/app/leads' },
-    { text: 'Run this search again', href: `/app/leads?q=${encodeURIComponent('roof replacement Calgary')}` },
-  ])
+test('the outcome next step is the action; no rerun link to a search box the app no longer has (GetFoolish/dazl-qa#6)', () => {
+  assert.deepEqual(noLeadsHelp(zeroMatch).actions, [{ text: 'Widen the search', href: '/app/leads' }])
 })
 
-test('no next step and no query still leaves one honest action, never zero', () => {
+// Signed-in customers search inside the app, so the search form is the app's own (1b84be2f: SEARCH_FORM_HREF is /app#new-search).
+test('no next step still leaves one honest action, never zero: the search form', () => {
   const out = noLeadsHelp({ kind: 'failed', label: 'Failed', detail: undefined, next: null })
-  assert.deepEqual(out.actions, [{ text: 'Start a new search', href: '/app/leads' }])
-})
-
-test('a next step that already reruns this same query is not duplicated', () => {
-  const q = 'roof replacement Calgary'
-  const out = noLeadsHelp({ kind: 'zero_match', label: 'Zero match', detail: undefined, next: { text: 'Widen the search', href: `/app/leads?q=${encodeURIComponent(q)}` } }, { query: q })
-  assert.deepEqual(out.actions, [{ text: 'Widen the search', href: `/app/leads?q=${encodeURIComponent(q)}` }])
-})
-
-test('whitespace-only query is ignored', () => {
-  assert.deepEqual(noLeadsHelp(zeroMatch, { query: '   ' }).actions.map(a => a.text), ['Widen the search'])
+  assert.deepEqual(out.actions, [{ text: 'New search', href: '/app#new-search' }])
 })
 
 test('the rendered block shows the reason and the actions (the component the page mounts)', () => {
-  const html = renderToStaticMarkup(h(NoLeadsHelp, { outcome: zeroMatch, query: 'roof replacement Calgary' }))
+  const html = renderToStaticMarkup(h(NoLeadsHelp, { outcome: zeroMatch }))
   assert.ok(html.includes('data-testid="no-leads-help"'))
   assert.ok(html.includes('Zero match.'))
   assert.ok(html.includes('Widen the search'))
-  assert.ok(html.includes(encodeURIComponent('roof replacement Calgary')))
+  assert.ok(html.includes('href="/app/leads"'), 'the action is a link to the outcome\'s own next step')
+  assert.ok(!html.includes('?q='), 'no rerun link into a search box')
   assert.ok(!html.includes('The scan finished with no leads.'))
 })

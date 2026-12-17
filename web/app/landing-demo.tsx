@@ -16,7 +16,19 @@ const TYPE_END = 4, CHECKS_END = TYPE_END + CHECKS.length, LEADS_AT = CHECKS_END
 
 const initials = (n: string) => n.split(' ').map(w => w[0]).join('').slice(0, 2)
 
+// Only mount the animation when asked: no timers behind the first screen,
+// and each visit starts with the first search rather than a random frame.
 export default function LandingDemo() {
+  const [open, setOpen] = useState(false)
+  return (
+    <details className="front-wrap front-examples" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>Explore five example searches</summary>
+      {open && <div className="mx-auto max-w-3xl py-8"><Walkthrough /></div>}
+    </details>
+  )
+}
+
+function Walkthrough() {
   // t: the step in the current run; sc: which business is shown. Each loop moves on to the next business.
   const [{ t, sc }, setRun] = useState({ t: 0, sc: 0 })
   const [still, setStill] = useState(false)
@@ -76,7 +88,7 @@ export default function LandingDemo() {
         </div>
       </div>
       <div className={`lp-card mt-3 p-4 flex items-center justify-between gap-3 lp-fade ${t >= PLAY_AT ? 'lp-in' : ''}`} data-testid="demo-play">
-        <div className="min-w-0"><div className="font-semibold">{S.play}</div><div className="text-sm text-[var(--ink-2)]">{S.where}</div></div>
+        <div className="min-w-0"><div className="font-semibold">{S.play}</div>{S.where ? <div className="text-sm text-[var(--ink-2)]">{S.where}</div> : null}</div>
         <span className="live-dot shrink-0">Saved as a Play</span>
       </div>
     </div>

@@ -2,6 +2,7 @@ import { readinessRows, type ReadinessInput, type Row } from './readiness.ts'
 import { coreSources, socialSources } from './scan/source-availability.ts'
 import { linkGoogleHref } from './google-link.ts'
 import { trialCountText } from './trial-copy.ts'
+import { SEARCH_FORM_HREF } from './search-entry.ts'
 
 // Home's setup checklist toward the first useful result: business profile -> search can run -> first search ->
 // qualified lead -> contact -> draft -> sender setup. Read from the same tenant responses and rows as the full setup
@@ -30,8 +31,8 @@ export function readyItems(i: ReadinessInput): ReadyItem[] {
   const profile: ReadyItem = site.state === 'unknown' || brainRow.state === 'unknown' ? unknown('profile', 'Business profile', site.detail)
     : !p?.website
       ? manual ? { id: 'profile', label: 'Business profile', state: 'done', detail: `saved by hand - ${p!.buyer!.summary?.trim() || (p!.buyer!.who ?? []).join(', ')}`, fix: null }
-      : { id: 'profile', label: 'Business profile', state: 'todo', detail: 'add your website so dazl can read who buys from you', fix: { href: '/app?setup=site', label: 'Add website' } }
-    : brainRow.state === 'todo' ? { id: 'profile', label: 'Business profile', state: 'todo', detail: `${host(p.website)} saved; who buys from you is not built yet`, fix: { href: '/app?setup=brain', label: 'Build profile' } }
+      : { id: 'profile', label: 'Business profile', state: 'todo', detail: 'add your website so dazl can read who buys from you', fix: { href: '/app/business', label: 'Add website' } }
+    : brainRow.state === 'todo' ? { id: 'profile', label: 'Business profile', state: 'todo', detail: `${host(p.website)} saved; who buys from you is not built yet`, fix: { href: '/app/business', label: 'Build profile' } }
     : { id: 'profile', label: 'Business profile', state: 'done', detail: `${host(p.website)} - ${brainRow.detail}`, fix: null }
 
   // 2. A search can run: a working AI key (or free searches) and the sources a scan here can use. Only usable ones named.
@@ -98,12 +99,11 @@ export function readyItems(i: ReadinessInput): ReadyItem[] {
   // The count and the link describe the SAME set (#352 review of #647): the leads of the one search the link opens.
   const reviewN = reviewCamp ? reviewable(reviewCamp) : 0
   const researchN = researchCamp ? researchOf(researchCamp) : 0
-  const researchQ = researchCamp?.query?.trim()
   const qualified: ReadyItem = qualifiedN > 0 ? { id: 'qualified', label: 'Qualified lead', state: 'done', detail: `${qualifiedN} source-checked or confirmed by you`, fix: null }
     : !campsComplete ? unknown('qualified', 'Qualified lead', campGap)
     : noSearchYet ? { id: 'qualified', label: 'Qualified lead', state: 'todo', detail: 'comes from your first search', fix: null }
     : reviewN > 0 ? { id: 'qualified', label: 'Qualified lead', state: 'todo', detail: `${reviewN} lead${reviewN === 1 ? '' : 's'} in this search ${reviewN === 1 ? 'needs' : 'need'} your review - open the list to see why each was held`, fix: { href: href(reviewCamp)!, label: 'Review leads' } }
-    : researchN > 0 ? { id: 'qualified', label: 'Qualified lead', state: 'todo', detail: `${researchN} lead${researchN === 1 ? '' : 's'} in this search ${researchN === 1 ? 'is' : 'are'} research only - checking ${researchN === 1 ? 'it' : 'them'} cannot make ${researchN === 1 ? 'it' : 'them'} ready. Search again with a different signal or source`, fix: { href: researchQ ? `/app/leads?q=${encodeURIComponent(researchQ)}` : '/app/leads', label: 'Change the search' } }
+    : researchN > 0 ? { id: 'qualified', label: 'Qualified lead', state: 'todo', detail: `${researchN} lead${researchN === 1 ? '' : 's'} in this search ${researchN === 1 ? 'is' : 'are'} research only - checking ${researchN === 1 ? 'it' : 'them'} cannot make ${researchN === 1 ? 'it' : 'them'} ready. Search again with a different signal or source`, fix: { href: SEARCH_FORM_HREF, label: 'Change the search' } }
     : { id: 'qualified', label: 'Qualified lead', state: 'todo', detail: 'no lead has passed the source check yet', fix: linkCamp ? { href: href(linkCamp)!, label: 'Review leads' } : null }
   const contactCamp = first(c => ready(c) > 0)
   const contact: ReadyItem = contactN > 0 ? { id: 'contact', label: 'Contact found', state: 'done', detail: `${contactN} qualified lead${contactN === 1 ? '' : 's'} with a contact`, fix: null }

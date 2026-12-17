@@ -80,7 +80,7 @@ test('#1201: the UNEDITED five-signal staging profile gives source-checked Ninja
     assert.match(why, /Your profile signal "Sales team expansion from zero" was used for matching only, not required: your request didn't ask for that event\./, `${b.name}: ${why}`)
     // rendered through the card's own component
     const html = renderToStaticMarkup(h(ResearchRationale, { why }))
-    assert.ok(html.startsWith('<div class="text-xs text-gray-300 mt-1">Research rationale: '), html)
+    assert.ok(html.startsWith('<div class="text-xs text-[var(--ink-2)] mt-1">Reason: '), html)
     assert.ok(html.includes('Your profile signal &quot;Sales team expansion from zero&quot; was used for matching only, not required'), html)
   }
   assert.equal(x.leads.filter(l => l.review_reason === 'no_event_evidence').length, 0, 'no lead is held for an event the user never asked for')

@@ -4,6 +4,7 @@ import { strictOwnContactCards } from './strict-own-contacts.ts'
 import { currentReviewedDomain, domainConfirmed, domainRelationship } from '../signals/domain-basis.ts'
 import { listedProfileLabel, listedProfileUrl, profileFromListedLabel } from '../people/site-profile.ts'
 import { looksLikeJobTitle } from '../people/job-title-name.ts'
+import { multilingualSeniority } from '../people/seniority.ts'
 import {contactContext,contextLabel} from '../outreach/contact-context.ts'
 import https from 'node:https'
 import zlib from 'node:zlib'
@@ -13,7 +14,7 @@ import { asDb } from '../db/client.ts'
 import robotsParser from 'robots-parser'
 import { getDomain, getDomainWithoutSuffix } from 'tldts'
 import { parse, type DefaultTreeAdapterMap } from 'parse5'
-import { social } from '@crawlee/utils'
+import { emailsInHtml } from '../scan/emails-in-html.ts'
 import { scanLookupAll } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import { isIP } from 'node:net'
 import { guardedLookup, isPublicIp } from '../scan/fetch-page.ts'
@@ -24,7 +25,7 @@ import { detectTech, observability, type Observability, type TechHit } from './t
 import { TECH_SCAN_KIND, TECH_CHANGE_KIND, encodeScan, decodeScan, techChanges, changeRow, scanOf, isScanDomain, type TechScan } from '../signals/tech-observations.ts'
 import { publishedDisplayCountry, recordPublishedDisplay, withdrawPublishedDisplay } from '../people/published-display.ts'
 import { qaClaudeOnlyJob } from '../scan/qa-provider-policy.ts'
-import { personalAddresses, publishedCandidateFor, recordEmailGuesses, usEvidence, type AddressContext } from '../people/email-pattern.ts'
+import { personalAddresses, publishedCandidateFor, recordEmailGuesses, type AddressContext } from '../people/email-pattern.ts'
 import { decodeEntities } from '../verifier/text.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { SEARCHABLE_HOLDS } from '../people/searchable-holds.ts'
@@ -35,6 +36,7 @@ import { isFounderRoute, OWN_POSTING_PERSON_LABEL, postingTopSales, postingOrgIs
 export { OWN_POSTING_PERSON_LABEL }
 import { atsGtmBoard } from '../signals/ats-gtm.ts'
 import { roleContradicted, roleEndedByDate, titleMatches } from '../people/rank.ts'
+import { findJobBankEmployerSite } from '../discover/jobbank-employer-site.ts'
 import { placeAgreement, cityScoped, geoTerms, ownProbePlace, US_STATES } from '../scan/place-agreement.ts'
 import { isCountryOrRegion, resolveSegment, regionOf, trimCanadianPostalTail } from '../scan/countries.ts'
 import { candidateDomainSuffixes, countryDomainHints } from './country-domain-hints.ts'
@@ -54,12 +56,16 @@ const MAX_BYTES = 800_000
 const TIMEOUT_MS = 10_000
 // #1037: 20 (was 8). With the leads read a few at a time (crawlConcurrency), 20 sites fit the same post-finish window that 8 used to fill
 // one after another; the 9th-and-later leads of a scan used to get no website check, so no named person, at all.
+// SITECRAWL_MAX_SITES sets how many companies of a search have their site read (production sets it above any search's size, so
+// the bound that matters there is time: the post-finish window). Site lookups by name follow the same number.
 export const MAX_SITES_PER_SCAN = Number(process.env.SITECRAWL_MAX_SITES || 20)
-// #1037: how many leads' sites are read at once. Bounded 1..6; an unparseable value is the default. 1 is the old one-after-another order.
-export const CRAWL_CONCURRENCY_DEFAULT = 4
+// #1037: how many leads' sites are read at once. Bounded 1..16; an unparseable value is the default. 1 is the old one-after-another order.
+// Contact depth (2026-12-14): 10 (was 4, capped at 6). Every site is a different host, so per-host politeness is unchanged; at 4 a
+// search of 28 companies ran out of the 90 s post-finish window before most sites got past their home page.
+export const CRAWL_CONCURRENCY_DEFAULT = 10
 export function crawlConcurrency(explicit?: number, fallback?: number, env: Record<string, string | undefined> = process.env): number {
   const raw = explicit ?? fallback ?? Number(env.SITECRAWL_CONCURRENCY ?? CRAWL_CONCURRENCY_DEFAULT)
-  return Number.isFinite(raw) && raw >= 1 ? Math.min(6, Math.floor(raw)) : CRAWL_CONCURRENCY_DEFAULT
+  return Number.isFinite(raw) && raw >= 1 ? Math.min(16, Math.floor(raw)) : CRAWL_CONCURRENCY_DEFAULT
 }
 const GAP_MS = Number(process.env.SITECRAWL_GAP_MS ?? 2000)
 // Intrinsic per-site crawl bound (#871): robots + home + up to MAX_PAGES pages under the polite gap must fit.
@@ -243,6 +249,47 @@ export function parseRobots(text: string, site = 'example.com'): Robots {
 
 // ---- finding the company's own site: a domain linked from the evidence page whose name matches the company ----
 const norm = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, 'and').replace(/\b(inc|ltd|llc|limited|gmbh|ag|sa|sl|corp|corporation|co|company|plc|pty|group|holdings|the)\b/g, ' ').replace(/[^a-z0-9]+/g, '')
+// #2145: the name the homepage identity check looks for. A lead's company can end in a professional-form word that a firm's own homepage drops
+// ("CompassTAX LLP" -> "CompassTAX"); norm() keeps llp/cpa, so the firm's correct site was refused. Trailing forms only, and a stem that folds to
+// fewer than 5 characters keeps the whole name. Used for the identity check alone: domain probes and slug matching keep norm().
+const FORM_TAIL = /[\s,.(-]+(?:llp|l\.l\.p|lp|pllc|p\.?c|cpas?|c\.p\.a|professional\s+(?:corporation|corp|association|services)|chartered\s+professional\s+accountants?|chartered\s+accountants?)[\s.,)]*$/i
+export function identityNorm(company: string): string {
+  let t = company.trim()
+  for (let i = 0; i < 3; i++) { const n = t.replace(FORM_TAIL, ''); if (n === t) break; t = n }
+  const stem = norm(t)
+  return stem.length >= 5 ? stem : norm(company)
+}
+// The page's own name fields (title, h1, og:site_name), uncapped by the 30k text cut. Used by the identity check, so a name that is only
+// mentioned in a bio or a testimonial is not the firm's name.
+// #2145: "L Bloxham" (initial + surname, suffix dropped) is the firm "Lesley Bloxham Professional Corporation" on its own homepage. A single-letter
+// initial matches a given name that starts with that letter only when the surname is 4+ characters and is the very next whole word, and only in
+// the page's own name fields (title, h1, og:site_name): a person named in a bio or testimonial on another firm's site is not this firm.
+const fold = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+export function homeHeading(rawHtml: string): string {
+  const html = visibleMarkup(rawHtml.slice(0, 400_000))
+  const parts: string[] = []
+  for (const m of html.slice(0, 400_000).matchAll(/<(title|h1)\b[^>]*>([\s\S]{0,300}?)<\/\1>/gi)) { if (parts.length < 6) parts.push(m[2].replace(/<[^>]+>/g, ' ')) }
+  for (const m of html.slice(0, 400_000).matchAll(/<meta\b[^>]*\bproperty\s*=\s*["']og:site_name["'][^>]*\bcontent\s*=\s*["']([^"']{1,200})["']/gi)) { if (parts.length < 8) parts.push(m[1]) }
+  return parts.join(' | ').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 2000)
+}
+export function nameOnPage(company: string, homeNorm: string, heading = ''): boolean {
+  if (homeNorm.includes(norm(company))) return true
+  const stem = identityNorm(company)
+  if (stem !== norm(company)) {
+    for (const seg of heading.split(/\s[|\u2013\u2014\u00b7:-]\s|[|\u2013\u2014\u00b7]/)) {
+      let t = seg.trim()
+      for (let i = 0; i < 3; i++) { const n = t.replace(FORM_TAIL, ''); if (n === t) break; t = n }
+      if (norm(t) === stem) return true
+    }
+  }
+  let t = company.trim()
+  for (let i = 0; i < 3; i++) { const n = t.replace(FORM_TAIL, ''); if (n === t) break; t = n }
+  const words = fold(t).split(/[^a-z0-9]+/).filter(Boolean)
+  if (words.length < 2 || words[0].length !== 1 || !/^[a-z]$/.test(words[0])) return false
+  const surname = words.slice(1).join('[\\s\'\u2019\u2010\u2011-]+')
+  if (words.slice(1).join('').length < 4 || words.slice(1).some(w => !/^[a-z]+$/.test(w))) return false
+  return new RegExp(`(?<![a-z0-9])${words[0]}[a-z]{1,}[\\s,.-]+${surname}(?![a-z0-9]|['\u2019\u2010\u2011-][a-z0-9])`).test(fold(heading))
+}
 const SOCIAL = /(^|\.)(facebook|instagram|linkedin|twitter|x|youtube|tiktok|wikipedia|google|bing|apple|medium|github|crunchbase|pitchbook|glassdoor|indeed|bloomberg|reuters|techcrunch|forbes|yelp|tripadvisor|eventbrite|wa|t|bit|goo|lnkd)\.[a-z.]+$/i
 
 const registrable = (host: string) => { const h = host.toLowerCase().replace(/^www\./, ''); return getDomain(h) ?? h }
@@ -359,6 +406,19 @@ export function recordNamedSites(text: string, company: string): string[] {
   return out
 }
 export type DomainBasis = 'evidence_own_domain' | 'evidence_link_domain_label' | 'evidence_link_text' | 'name_probe'
+function printedJobBankSite(html: string, sourceUrl: string): string | null {
+  const url = URL.parse(sourceUrl)
+  if (url?.protocol !== 'https:' || !/(^|\.)(?:jobbank|guichetemplois)\.gc\.ca$/i.test(url.hostname) ||
+    !/^\/jobsearch\/jobposting\/\d+\/?$/.test(url.pathname)) return null
+  try {
+    const host = findJobBankEmployerSite(html)
+    return host && ownSiteHost(`https://${host}/`) === host ? host : null
+  } catch {
+    // An invalid character reference in the publisher HTML must not stop the crawl.
+    return null
+  }
+}
+
 export function findCompanySitesWithBasis(company: string, evidenceHtml: string, evidenceUrl: string): { site: string; basis: DomainBasis; structured?: boolean }[] {
   const want = norm(company); if (want.length < 4) return []
   let base: URL; try { base = new URL(evidenceUrl) } catch { return [] }
@@ -381,9 +441,72 @@ export function findCompanySitesWithBasis(company: string, evidenceHtml: string,
   // refusal never stops the name guesses or the web search (crawlJob).
   const anchors = out.length
   for (const h of jsonLdCompanySites(company, evidenceHtml, own)) push(h, labelMatches(nameLabel(h), want) ? 'evidence_link_domain_label' : 'evidence_link_text')
+  // #2145: a site the posting page names for the employer, when no structured record gave one. Same standing as a structured site.
+  if (out.length === anchors) for (const h of postingNamedSites(company, evidenceHtml, own)) push(h, 'evidence_link_text')
   // main's cap of 2 applies to the page's own links; a structured-data site keeps its own slot after them (review of #1219: with 2 anchored
   // company-named links it was cut off), so a lead tries at most 2 linked sites and 1 structured one
   return [...out.slice(0, Math.min(anchors, 2)), ...out.slice(anchors, anchors + 1).map(o => ({ ...o, structured: true }))]
+}
+// #2145: only what a visitor can see. Drops comments, script/style/noscript/template/svg blocks and any element that is hidden (hidden attribute,
+// aria-hidden="true", display:none / visibility:hidden inline, hidden/d-none classes) with everything inside it. One linear pass over the tags.
+const VOID_TAG = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/
+export function visibleMarkup(html: string): string {
+  const src = html.slice(0, 2_000_000).replace(/<!--[\s\S]*?(?:-->|$)/g, ' ').replace(/<(script|style|noscript|template|svg)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
+  const out: string[] = []; const stack: Array<{ tag: string; hide: boolean }> = []
+  let hiddenDepth = 0, last = 0
+  const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
+  for (let m: RegExpExecArray | null; (m = tagRe.exec(src)); ) {
+    if (!hiddenDepth) out.push(src.slice(last, m.index))
+    last = m.index + m[0].length
+    const tag = m[2].toLowerCase()
+    if (m[1]) {
+      const i = stack.map(e => e.tag).lastIndexOf(tag)
+      if (i >= 0) { for (const e of stack.splice(i)) if (e.hide) hiddenDepth-- }
+      if (!hiddenDepth) out.push(m[0])
+      continue
+    }
+    const attrs = m[3]
+    const bare = attrs.replace(/(["'])[^"']*\1/g, ' ')
+    const val = (n: string) => new RegExp(`\\b${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs)
+    const ariaM = val('aria-hidden'), styleM = val('style'), classM = val('class')
+    const style = styleM ? (styleM[1] ?? styleM[2] ?? styleM[3] ?? '') : ''
+    const cls = classM ? (classM[1] ?? classM[2] ?? classM[3] ?? '') : ''
+    const hide = /(?:^|\s)hidden(?:\s|=|\/|$)/i.test(bare) || (!!ariaM && (ariaM[1] ?? ariaM[2] ?? ariaM[3] ?? '').trim().toLowerCase() === 'true') ||
+      /display\s*:\s*none|visibility\s*:\s*hidden/i.test(style) || /(?:^|\s)(?:hidden|d-none|invisible|sr-only|visually-hidden)(?:\s|$)/i.test(cls)
+    const selfClose = VOID_TAG.test(tag) || /\/\s*$/.test(attrs)
+    if (!selfClose) { stack.push({ tag, hide }); if (hide) hiddenDepth++ }
+    else if (hide) { /* a hidden void element carries no text */ continue }
+    if (!hiddenDepth) out.push(m[0])
+  }
+  if (!hiddenDepth) out.push(src.slice(last))
+  return out.join('')
+}
+// #2145: the site a posting page itself names for the employer, when the name label does not already make it a company link: a link
+// labelled as the employer's website ("Visit employer website"). A "Website:" sentence or a host in running text is NOT taken here (only a dt/dd or table-row field is): test/jobbank-printed-domain-crawl-1910 requires a printed site
+// to count only on an exact Job Bank posting read, and cited-homepage-identity refuses a bare mention. Only candidates: the caller marks one `structured`, so the homepage-name check and the
+// place check still decide and the name guesses still run. Social, directory, board, government and the page's own host are never one.
+const EMPLOYER_SITE_LABEL = /^(?:(?:visit|view|see|go to)\s+)?(?:the\s+)?(?:employer|company|organi[sz]ation|firm|our|their)(?:'s)?\s+(?:web\s?site|site|homepage|home page)$/i
+export function postingNamedSites(company: string, html: string, pageHost = ''): string[] {
+  const want = norm(company)
+  const out: string[] = []
+  const add = (raw: string, needsName: boolean) => {
+    let host: string; try { host = registrable(new URL(/^https?:\/\//i.test(raw) ? raw.replace(/&amp;/g, '&') : `https://${raw}`).hostname) } catch { return }
+    if (!host || !siteHostOk(host) || host === pageHost || SOCIAL.test(host) || NOT_OWN_SITE.has(nameLabel(host)) || NOT_A_COMPANY_TLD.test(host) || out.includes(host)) return
+    if (needsName && !(want.length >= 4 && labelMatches(nameLabel(host), want))) return
+    out.push(host)
+  }
+  const vis = visibleMarkup(html)
+  for (const m of vis.matchAll(/<a\b[^>]*\bhref\s*=\s*["'](https?:\/\/[^"'#]+)["'][^>]*>([\s\S]{0,120}?)<\/a>/gi)) {
+    if (EMPLOYER_SITE_LABEL.test(m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())) add(m[1], false)
+  }
+  // A template field of the posting, not poster-written text: <dt>Website</dt><dd>host</dd> or a table row <th|td>Website</th|td><td>host</td>.
+  for (const m of vis.matchAll(/<(dt|th|td)\b[^>]*>([\s\S]{0,80}?)<\/\1>\s*<(dd|td)\b[^>]*>([\s\S]{0,300}?)<\/\3>/gi)) {
+    if (!/^(?:employer\s+|company\s+)?web\s?site\s*:?$/i.test(m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())) continue
+    const href = /<a\b[^>]*\bhref\s*=\s*["'](https?:\/\/[^"']+)["']/i.exec(m[4])?.[1]
+    const value = m[4].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+    if (href) add(href, false); else if (/^(?:https?:\/\/)?[^\s/:]+\.[a-z]{2,}(?::\d{1,5})?(?:\/\S{0,200})?$/i.test(value) && value.length <= 250) add(value, false)
+  }
+  return out.slice(0, 1)
 }
 // The JSON-LD blocks of a page, found by a linear scan (never a backtracking pattern over the whole page: a page of unclosed "<script" tags
 // must not cost quadratic time). At most 20 blocks; a block is at most the page (the crawl caps a page at 800 KB).
@@ -574,7 +697,7 @@ export function probeDomains(company: string, where: string[] = []): string[] {
 }
 
 // Most leads per scan that get domain probes, so a big scan cannot turn into hundreds of fetches.
-export const MAX_PROBES_PER_SCAN = 20   // #1037: matches MAX_SITES_PER_SCAN, so every lead the crawl picks may have its site found by name
+export const MAX_PROBES_PER_SCAN = MAX_SITES_PER_SCAN   // #1037: matches MAX_SITES_PER_SCAN, so every lead the crawl picks may have its site found by name
 
 // ---- extraction ----
 export const ROLE = /^(info|hello|hi|contact|contactus|enquiries|enquiry|inquiries|inquiry|sales|business|office|admin|general|mail|team|support|help|press|media|partnerships|partners|bookings|booking|reservations|hola|contacto|kontakt|bonjour|ciao|ola|connect)$/i
@@ -610,14 +733,22 @@ function deobfuscatedEmails(body: string): string[] {
   return out
 }
 
+// A mailto href often carries a query (mailto:partners@site?subject=…). Crawlee's URL pass
+// validates the whole target as an address, query included, and drops it, so the address
+// never becomes a candidate. Strip the query from mailto targets in the copy the parser
+// reads: the address is then judged exactly as the same address in a plain mailto. (#2156)
+function mailtoTargetsPlain(body: string): string {
+  return body.replace(/mailto:([^?"'\s<>]+)\?[^"'\s<>]*/gi, 'mailto:$1')
+}
+
 export function extractContacts(html: string, pageUrl: string, site: string): Found[] {
   html = revealEmails(html) // #1036: Cloudflare-protected and [at]/[dot] addresses read as a visitor sees them
   const out = new Map<string, Found>()
   const body = html.replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ')
   const add = (f: Found) => { if (!out.has(f.kind + f.value)) out.set(f.kind + f.value, f) }
-  // Crawlee's parser finds mailto: links and addresses in visible text; JSON-LD and
-  // deobfuscation cover the two forms it misses. The filters below decide what is kept.
-  const emails: string[] = [...social.parseHandlesFromHtml(body).emails, ...jsonLdEmails(html), ...deobfuscatedEmails(body)]
+  // mailto: links and addresses in visible text (lib/scan/emails-in-html.ts, one bounded pass); JSON-LD and
+  // deobfuscation cover the two forms that misses. The filters below decide what is kept.
+  const emails: string[] = [...emailsInHtml(mailtoTargetsPlain(body)), ...jsonLdEmails(html), ...deobfuscatedEmails(body)]
   for (const e of emails) {
     const m = /^([^@\s]+)@([^@\s]+)$/.exec(e.trim().toLowerCase()); if (!m) continue
     if (!sameSite(m[2], site) || !ROLE.test(m[1].replace(/[._-]/g, '')) ) continue
@@ -627,6 +758,19 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   for (const m of body.matchAll(/href\s*=\s*["']tel:([^"'>\s]+)/gi)) {
     let v = ''; try { v = decodeURIComponent(m[1]) } catch { continue }
     const digits = v.replace(/\D/g, ''); if (digits.length >= 8 && digits.length <= 15) add({ kind: 'phone', value: v.replace(/[^\d+()\-.\s]/g, '').trim().slice(0, 40), label: 'phone published on the company site', url: pageUrl })
+  }
+  // Contact depth: a number printed as text after a phone label ("Tel: 021 555 0100", "Phone (+27) 21 555 0100",
+  // "WhatsApp 082 555 0100"), which many small businesses print without a tel: link. Only a labelled number counts, so
+  // dates, prices, references and registration numbers are left out. A number already read from a tel: link is not added
+  // again in another format.
+  const text = body.replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
+  const PHONE_LABEL = /(?:^|[^\p{L}])(?:t[eé]l[eé]?(?:f|ph)?[\p{L}]*|phone|call(?:\s+us)?|mobile|cell|whats\s?app)\.?\s*(?:\([^)\d]{1,12}\))?\s*(?:(?:on|at)\s+)?[:.\-–]?\s*(\+?\s?\(?\+?\d[\d\s().\-]{6,18}\d)(?![\p{L}\p{N}])/giu
+  const seen = () => [...out.values()].filter(f => f.kind === 'phone').map(f => f.value.replace(/\D/g, '').slice(-9))
+  for (const m of text.matchAll(PHONE_LABEL)) {
+    const v = m[1].replace(/\s+/g, ' ').trim()
+    const digits = v.replace(/\D/g, '')
+    if (digits.length < 8 || digits.length > 15 || seen().includes(digits.slice(-9))) continue
+    add({ kind: 'phone', value: v.slice(0, 40), label: 'phone published on the company site', url: pageUrl })
   }
   return [...out.values()].slice(0, 6)
 }
@@ -651,6 +795,7 @@ const EXEC = `c[a-z]o|chief [a-z]+ officer|(?:vp|svp|evp|vice president|head|dir
 export const PAGE_PEOPLE = 8
 const T = `(?:founder|co-?founder|owner|co-?owner|ceo|president|principal|proprietor|managing director|general manager|director|managing partner|partner|practice manager|office manager|broker|dentist|doctor|${EXEC})`
 const TITLE_FULL = new RegExp(`^${T}(?: (?:&|and) ${T})?$`, 'i')
+const isLeadershipTitle = (title: string) => TITLE_FULL.test(title) || multilingualSeniority(title) > 0
 const PEOPLE_PAGE = /(about|team|leadership|management|executives|people|staff|our-story|who-we-are|meet|contact|company|owner|doctor|dentist)/i
 // Qodo High #1532: words of site navigation and calls to action ("Contact Us", "Get Started", "Book a Demo") - a name made of any of
 // them only is interface text, never a person (a real name holding one word of it - "Maya A. Thornton", "Bill Read" - stays), whatever title sits beside it and whatever the page's prose shows.
@@ -658,7 +803,7 @@ const UI_WORDS = new Set(['contact', 'us', 'get', 'started', 'start', 'book', 'd
   'read', 'about', 'our', 'team', 'join', 'careers', 'home', 'menu', 'apply', 'pricing', 'blog', 'watch', 'see', 'view', 'schedule', 'talk', 'to', 'sales', 'call',
   'now', 'here', 'today', 'a', 'the', 'download', 'subscribe', 'explore', 'discover', 'meet', 'reach', 'out', 'support', 'help', 'privacy', 'terms', 'policy', 'cookie',
   'cookies', 'accept', 'close', 'open', 'next', 'previous', 'back', 'submit', 'send', 'search', 'shop', 'buy', 'order', 'news', 'press', 'events', 'resources', 'docs'])
-const isUiText = (name: string): boolean => name.toLowerCase().split(/[^a-z']+/).filter(Boolean).every(w => UI_WORDS.has(w))
+const isUiText = (name: string): boolean => name.toLowerCase().split(/[^\p{L}\p{M}']+/u).filter(Boolean).every(w => UI_WORDS.has(w))
 const SHORT_SURNAME_LINE = /^[A-Z][a-z'\u2019-]{2,20}\s+[A-Z][a-z]$/
 // Qodo High #1532: a person's name is made of name tokens. A grammar word (pronoun, determiner, preposition, particle) is never a name
 // token, and a token shaped like a past participle ("Started", "Connected") in the surname slot is a verb phrase. This is closed-class
@@ -675,6 +820,10 @@ function properNameTokens(name: string): boolean {
   return !/[a-z]{2,}ted$/.test(toks[toks.length - 1])
 }
 const NAME_LINE = /^(?:(?:Dr|Mr|Ms|Mrs)\.?\s+)?[A-Z][a-z'\u2019-]{1,20}(?:\s+[A-Z]\.?)?\s+[A-Z][A-Za-z'\u2019-]{2,24}$/ // both names 3+ letters: two-letter surnames (Li, Ng) are skipped on purpose, "Us" in "Contact Us" is not a surname
+// Retain the Latin name shape and its short-surname guard. For native scripts, keep bounded
+// letter tokens with script-appropriate casing (some scripts do not have case).
+const NATIVE_NAME_LINE = /^(?!.*\p{Script=Latin})(?:\p{Lu}[\p{Ll}\p{M}'’\-]{1,20}|\p{Lo}[\p{Lo}\p{M}]{0,20})(?:\s+(?:\p{Lu}[\p{Ll}\p{M}'’\-]{1,24}|\p{Lo}[\p{Lo}\p{M}]{0,24})){1,3}$/u
+const extractionName = (name: string): boolean => NAME_LINE.test(name) || NATIVE_NAME_LINE.test(name)
 // Remove balanced elements whose tag (blockquote/cite/q) or class/id (any element) marks quoted third-party content.
 // Returns null when a marked region is malformed (never closed): the page is then not judged at all.
 // #1183: a search/filter control (a datalist or dropdown of job titles) is page chrome, never a person card: its options are cut by CONTEXT, so an
@@ -756,7 +905,10 @@ export function reportsToBuyer(text: string, buyerRoles: string): { name: string
   return buyerTitle(title, buyerRoles) || topSales || founder ? { name, title } : null
 }
 export function buyerTitle(title: string, buyerRoles?: string): boolean {
-  if (!buyerRoles || roleContradicted(title, buyerRoles) || title.length > 60 || title.split(/\s+/).length > 6 || /,|\s(?:at|@|for|bei|chez|em|en|presso)\s/i.test(title)) return false
+  if (roleContradicted(title, buyerRoles) || title.length > 60 || title.split(/\s+/).length > 6 || /,|\s(?:at|@|for|bei|chez|em|en|presso)\s/i.test(title)) return false
+  if (!buyerRoles?.split(';').some(role => role.trim())) {
+    return isLeadershipTitle(title) && seniority(title) > 1 && !/^broker$/i.test(title)
+  }
   const t = titleNorm(title)
   if (buyerRoles.split(';').map(titleNorm).some(r => r.length >= 3 && (` ${t} `).includes(` ${r} `))) return true
   return titleMatches(title, buyerRoles).length >= 2
@@ -834,8 +986,8 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
     if (l.startsWith(HEAD_MARK)) {
       const level = Number(l[HEAD_MARK.length]), head = l.slice(HEAD_MARK.length + 1).trim()
       if (FORMER_SECTION.test(head)) { formerLevel = formerLevel === 0 ? level : Math.min(formerLevel, level) }
-      else if (formerLevel && level <= formerLevel && !NAME_LINE.test(head)) formerLevel = 0
-      if (!NAME_LINE.test(head) || FORMER_SECTION.test(head)) continue
+      else if (formerLevel && level <= formerLevel && !extractionName(head)) formerLevel = 0
+      if (!extractionName(head) || FORMER_SECTION.test(head)) continue
       lines.push(head); inFormer.push(formerLevel > 0); continue
     }
     lines.push(l); inFormer.push(formerLevel > 0)
@@ -843,11 +995,11 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
   // Email addresses are not prose: their lower-case local parts (dana.lee@...) would otherwise reject the very person
   // listed beside them, so they are removed before the lower-case word test.
   const body = lines.join(' ').replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, ' ')
-  const lowerWords = new Set(body.match(/\b[a-z][a-z'\u2019-]{1,}\b/g) ?? [])
+  const lowerWords = new Set(body.match(/(?<![\p{L}\p{M}])\p{Ll}[\p{Ll}\p{M}'\u2019-]+(?![\p{L}\p{M}])/gu) ?? [])
   const titleWords = new Set<string>()
   const addWords = (t: string) => { for (const w of titleNorm(t).split(' ')) if (w.length >= 4 && !TITLE_STOP.has(w)) titleWords.add(w) }
   for (const r of (buyerRoles ?? '').split(';')) addWords(r)
-  for (const l of lines) if (l.length < 45 && (TITLE_FULL.test(l) || buyerTitle(l, buyerRoles))) addWords(l)
+  for (const l of lines) if (l.length < 45 && (isLeadershipTitle(l) || buyerTitle(l, buyerRoles))) addWords(l)
   const reusesTitleWord = (name: string) => titleNorm(name).split(' ').some(w => titleWords.has(w))
   const add = (name: string, title: string, viaJson = false): boolean => {
     name = name.replace(/\s+/g, ' ').trim(); title = title.replace(/\s+/g, ' ').trim()
@@ -856,7 +1008,7 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
     // ("us"), so "Contact Us" stays out (Simple AI's CEO Catheryn Li, 2026-11-22).
     const shortSurname = SHORT_SURNAME_LINE.test(name) && (buyerTitle(title, buyerRoles) || /\b(?:co-?founder|founder|ceo|chief executive)\b/i.test(title))
     if (!isPersonName(name)) return false // Qodo High #1532: "Contact Us", "Sign In", "Learn More", "Get Started" are phrases, not names (one rule: isPersonName)
-    if (!(NAME_LINE.test(name) || shortSurname) || looksLikeJobTitle(name) || !(TITLE_FULL.test(title) || buyerTitle(title, buyerRoles))) return false // #1183: "Litigation Specialist" is a title, not a person
+    if (!(extractionName(name) || shortSurname) || looksLikeJobTitle(name) || !(isLeadershipTitle(title) || buyerTitle(title, buyerRoles))) return false // #1183: "Litigation Specialist" is a title, not a person
     if (!viaJson) {
       if (!PEOPLE_PAGE.test(path)) return false
       if (lowerWords.size < 15) return false // no prose on the page: nothing to judge a name-shaped phrase against, fail closed
@@ -867,7 +1019,7 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
     return true
   }
   for (const p of jsonLdPeople(clean)) add(p.name, p.title, true)
-  const isTitleLine = (l: string) => l.length < 45 && (TITLE_FULL.test(l) || buyerTitle(l, buyerRoles))
+  const isTitleLine = (l: string) => l.length < 45 && (isLeadershipTitle(l) || buyerTitle(l, buyerRoles))
   const paired: boolean[] = [] // paired[j]: line j was accepted as the title of the person on line j-1
   for (let i = 0; i < lines.length; i++) {
     const same = /^([^,\u2013\u2014|]{3,45}?)\s*(?:,|\u2013|\u2014|-|\|)\s*([^,\u2013\u2014|]{3,40})$/.exec(lines[i])
@@ -880,7 +1032,7 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
     if (shared) {
       const names = shared[1].split(/\s*,\s*(?:and\s+|&\s+)?|\s+(?:and|&)\s+/).map(s => s.trim()).filter(Boolean)
       const single = shared[2].replace(/s$/, '')
-      if (names.length >= 2 && names.length <= 4 && TITLE_FULL.test(single) && names.every(nm => NAME_LINE.test(nm) && !looksLikeJobTitle(nm))) for (const nm of names) add(nm, single)
+      if (names.length >= 2 && names.length <= 4 && isLeadershipTitle(single) && names.every(nm => extractionName(nm) && !looksLikeJobTitle(nm))) for (const nm of names) add(nm, single)
     }
     // #1183: an adjacent "Name" + "Title" pair is refused when the "name" reuses a word the page's OWN titles and the scan's buyer roles use
     // ("Managing Member" beside "Managing Partner"): that is an unmarked title list, whatever markup it sits in. Learned from the page, not a vocabulary.
@@ -898,6 +1050,8 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
 // Which listed person to keep when a page lists many: whoever can sign off on a purchase first. Pure ordering of what
 // extractPeople already accepted; it never adds or invents a person. Ties keep page order (stable sort).
 export function seniority(title: string): number {
+  const multilingual = multilingualSeniority(title)
+  if (multilingual) return multilingual
   const t = title.toLowerCase()
   if (/\b(founder|owner|proprietor|ceo|president|principal|managing (?:director|partner)|chief executive)\b/.test(t)) return 4
   if (/\b(c[a-z]o|chief|vp|svp|evp|vice president|head|general manager)\b/.test(t)) return 3
@@ -1040,7 +1194,7 @@ const sleepAbort = (ms: number, signal?: AbortSignal) => new Promise<boolean>((r
 const lastHit = new Map<string, number>()
 
 type LocationPage = { url: string; statements: string[]; offices: { heading: string; address: string; ownSection: boolean }[]; footerOffices: { heading: string; address: string }[]; hiringMarkets: { heading: string; employer: string }[] }
-type LocationProof = { url: string; excerpt: string }
+type LocationProof = { url: string; excerpt: string; posting?: true }
 
 function subpageLocationFacts(url: string, body: string): LocationPage {
   // Keep prose statements and office entries separate. A page can list several offices or quote a customer.
@@ -1142,6 +1296,28 @@ function publishedDisplayOffice(pages: LocationPage[], where: string[], company:
     p.offices.some(o => o.ownSection && officeHeading(o.heading, o.address) && office(o.address)))
 }
 
+function postingStatements(text: string): string[] {
+  return text.split(/(?<!\b(?:inc|ltd|corp|co)\.)(?<=[.!?])\s+/i)
+}
+
+function postingLocationConflicts(statements: string[], where: string[], company: string): boolean {
+  return statements.some(statement => placeAgreement(statement, where, company) === 'mismatch')
+}
+
+function contactOfficeConflicts(pages: LocationPage[], where: string[], company: string): boolean {
+  const key = norm(company)
+  const conflicts = (address: string) => ownAddressElsewhere(address, where) ||
+    placeAgreement(address, where, company) === 'mismatch'
+  return pages.some(({ statements, offices, footerOffices }) =>
+    statements.some(statement => {
+      const owner = /^([^,:]{3,160}),\s*\d/.exec(statement)?.[1]
+      return ((!!owner && norm(owner) === key) || FIRST_PERSON_OFFICE.test(statement)) &&
+        !FOREIGN_SUBJECT.test(statement) && conflicts(statement)
+    }) ||
+    offices.some(({ address, ownSection }) => ownSection && conflicts(address)) ||
+    footerOffices.some(({ address }) => conflicts(address)))
+}
+
 function siteLocationProof(pages: LocationPage[], where: string[], company: string, alternateOfficeOnly: boolean, guessed: boolean): LocationProof | undefined {
   if (!where.length) return undefined
   const key = norm(company)
@@ -1201,7 +1377,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
 // always finite and positive (crawlBudgetBound): invalid or non-positive inputs become CRAWL_BUDGET_MS, never an unbounded crawl.
 // The return names which bound stopped the crawl (stoppedBy); a budget stop before the homepage reads reason 'time_budget', a caller
 // abort reads reason 'aborted', and both are treated as unread.
-export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; withoutHint?: { url: string; found: Found[]; reason: string } }> {
+export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; withoutHint?: { url: string; found: Found[]; reason: string } }> {
   const origin = `https://${site}`
   const stopped = () => signal?.aborted ?? false
   const deadline = Date.now() + crawlBudgetBound(budgetMs)
@@ -1262,7 +1438,8 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
     const homeNorm = norm(homePlain)
     // Case-preserved text (capped) for the place-agreement check: an address like "Rome, NY 13440" needs its capitals.
     const homeText = homePlain.replace(/\s+/g, ' ').trim().slice(0, 30_000)
-    if (expectName && !homeNorm.includes(norm(expectName))) return { found: [], reason: 'name_mismatch', pages: 1, homeNorm, homeText }
+    const heading = homeHeading(home.body)
+    if (expectName && !nameOnPage(expectName, homeNorm, heading)) return { found: [], reason: 'name_mismatch', pages: 1, homeNorm, homeText, homeHeading: heading }
     // Qodo #1553: a home that lands on the site's own subdomain (uare.ai -> app.uare.ai/site) is crawled as that host: its own robots.txt
     // decides every later read, a login/app-shell landing is no company page, and later paths are requested on the landing origin.
     let crawlOrigin = origin
@@ -1400,7 +1577,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       return { found: [...contacts.slice(0, 6), ...people.sort(buyerRoles ? byBuyerThenSeniority(buyerRoles) : bySeniority).slice(0, 3)], reason: contacts.length ? 'ok' : 'none_published' }
     }
     const sb = stoppedBy ?? (timeStop ? 'time' as const : abortStop ? 'aborted' as const : undefined)
-    return { ...select(), ...(citedOnlyUrl ? { withoutHint: { url: citedOnlyUrl, ...select(citedOnlyUrl) } } : {}), buyerPages, pages, linkedinPeople: companyPeopleUrl(home.body), tech: detectTech(home.body), homeObs: observability(home.status, home.body), homeNorm, homeText, locationPages, ...(sb ? { stoppedBy: sb } : {}) }
+    return { ...select(), ...(citedOnlyUrl ? { withoutHint: { url: citedOnlyUrl, ...select(citedOnlyUrl) } } : {}), buyerPages, pages, linkedinPeople: companyPeopleUrl(home.body), tech: detectTech(home.body), homeObs: observability(home.status, home.body), homeNorm, homeText, homeHeading: heading, locationPages, ...(sb ? { stoppedBy: sb } : {}) }
   } finally {
     clearTimeout(deadlineTimer) // cleared on EVERY exit - return, throw or reject (#871 CI: a rejecting Get leaked the 45s budget timer and held the child past the 60s spawn timeout)
   }
@@ -1674,7 +1851,7 @@ export function crawlEligibleHolds(): string[] {
   return [...new Set(['outside_window_undated', ...SEARCHABLE_HOLDS])].filter(r => !EVENT_OVER_HOLDS.has(r))
 }
 
-export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string }[]; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[]) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
+export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string }[]; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
   try {
     if (!sitecrawlEnabled(deps.env)) return
     // Caller-supplied jobs and lead subsets are not an ownership boundary. Fail closed before any network or write.
@@ -1714,16 +1891,20 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     const leads = (supplied ?? (() => { try { return pick('id, company, source_url, review_reason, signal, evidence_excerpt') } catch { return pick('id, company, source_url') } })()) as { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]
     // The scan's geography, for the location check on guessed domains.
     let where: string[] = []
-    // Did the request name a place at all? The ICP's where, or (a legacy scan with no ICP) its stored location. Unknown counts as yes.
+    // Use the stored request location only for absent or request-derived profiles.
     let placeRequested = true
     try {
-      const j = db.prepare('SELECT icp FROM scan_jobs WHERE id = ? AND user_id = ?').get(jobId, tenantId) as { icp: string | null } | undefined
+      const j = db.prepare('SELECT * FROM scan_jobs WHERE id = ? AND user_id = ?').get(jobId, tenantId) as { icp?: string | null; icp_inferred?: number | null; location?: string | null; query?: string | null } | undefined
       const w = j?.icp ? (JSON.parse(j.icp) as { where?: unknown }).where : null
-      if (Array.isArray(w)) where = w.filter((x): x is string => typeof x === 'string')
-      if (where.some(x => x.trim())) placeRequested = true
-      else if (j?.icp) placeRequested = false
-      else {   // legacy scan without an ICP: its stored location is the request's place (a schema without the column: unknown = requested)
-        try { placeRequested = !!(db.prepare('SELECT location FROM scan_jobs WHERE id = ? AND user_id = ?').get(jobId, tenantId) as { location?: string | null } | undefined)?.location?.trim() } catch { placeRequested = true }
+      const usablePlace = (x: string) => !!x.trim() && x.trim() !== '-'
+      if (Array.isArray(w)) where = w.filter((x): x is string => typeof x === 'string' && usablePlace(x))
+      if (!where.length) {
+        if (j?.icp && j.icp_inferred !== 2) placeRequested = false
+        else if (j && j.location !== undefined) {
+          const location = j.location?.trim() ?? ''
+          placeRequested = usablePlace(location)
+          if (placeRequested && j.query?.trim()) where = [location]
+        }
       }
     } catch { /* no ICP: evidence places only */ }
     // The display-only importer is optional. A missing policy must not erase ordinary crawl geography.
@@ -1762,7 +1943,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         (sharedReads.get(cand)?.deadline ?? 0) > Date.now()
       if (c) {
         if (c.homeNorm === undefined) return c
-        if (!c.homeNorm.includes(norm(company))) return { found: [], reason: 'name_mismatch', pages: 0 }
+        if (!nameOnPage(company, c.homeNorm, c.homeHeading)) return { found: [], reason: 'name_mismatch', pages: 0 }
         if (c.reason !== 'name_mismatch' && !canReplay) return c
       }
       const locals = new Set<string>(); localsBySite.set(cand, locals)
@@ -1927,6 +2108,15 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // the bounded official-site lookup may still find this company elsewhere (#1122).
       let anchored = false; const structured: string[] = []
       if (ev) for (const o of findCompanySitesWithBasis(l.company, ev.body, ev.finalUrl)) { basisOf.set(o.site, o.basis); if (o.structured) structured.push(o.site); else { sites.push(o.site); anchored = true } }
+      if (ev?.status === 200 && ev.text === undefined && ev.finalUrl === l.source_url && where.length === 1) {
+        const city = where[0].split(',')[0].trim()
+        const host = city && !isCountryOrRegion(city) ? printedJobBankSite(ev.body, l.source_url) : null
+        // Treat the printed field as a candidate. The crawl must independently confirm the name and city.
+        if (host && !basisOf.has(host)) {
+          basisOf.set(host, 'name_probe')
+          structured.push(host)
+        }
+      }
       // Search citations are scan-wide hints, not lead attribution. A publisher may name a website in plain text
       // ("Full Company Name (company.example)") without linking it. Require that exact pairing in THIS lead's
       // stored verified excerpt and re-read the exact publisher source before treating a matching citation as a
@@ -2006,10 +2196,17 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // still decides. Never a guess: a record that names no such domain adds nothing (a company name written as a domain, "Uare.ai", is the record naming it).
       const ownPosting = atsPostingRef(l.source_url)
       const ownRef = !anchored ? ownPosting : null
+      const orgSite = ownPosting?.kind === 'ashby' && ev?.body ? ashbyOrgWebsite(ev.body, l.company) : null
+      const postingLocationProof = new Map<string, LocationProof>()
       if (ownRef && !deps.signal?.aborted) {
         let rec: ReturnType<typeof atsRecord> = null
         try { const page = await evidenceGet(atsRecordUrl(ownRef)); rec = page ? atsRecord(JSON.parse(page.body), ownRef) : null } catch { rec = null }
         const named = rec && rec !== 'missing' ? [...recordNamedSites(`${rec.header} ${rec.description}`, l.company), ...[recordCompanyDomain(rec.company, l.company)].filter((s): s is string => !!s)] : []
+        if (rec && rec !== 'missing' && rec.location && placeAgreement(rec.location, where, l.company) === 'agrees' &&
+            !postingLocationConflicts(postingStatements(rec.html ? plainText(visibleMarkup(rec.description)) : rec.description), where, l.company)) {
+          const employerSite = (ev?.status === 200 && ev.finalUrl === l.source_url ? orgSite : null) ?? recordCompanyDomain(rec.company, l.company)
+          if (employerSite) postingLocationProof.set(employerSite, { url: l.source_url, excerpt: rec.location, posting: true })
+        }
         for (const site of [...new Set(named)]) {
           if (!basisOf.has(site)) { basisOf.set(site, 'evidence_link_domain_label'); sourceOf.set(site, l.source_url) }
           if (!structured.includes(site) && !sites.includes(site)) structured.push(site)
@@ -2017,7 +2214,6 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       }
       // Qodo #1515: read whether or not the posting also links a site: a stale or dead company-labelled link must not hide the employer's
       // own setting. With a link it is tried after the linked sites (as structured data is above); the homepage name check decides either way.
-      const orgSite = ownPosting?.kind === 'ashby' && ev?.body ? ashbyOrgWebsite(ev.body, l.company) : null
       if (orgSite) {
         if (!basisOf.has(orgSite)) { basisOf.set(orgSite, 'evidence_link_domain_label'); sourceOf.set(orgSite, l.source_url) }
         if (anchored) { if (!sites.includes(orgSite)) sites.push(orgSite) }
@@ -2076,7 +2272,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         if (i >= sites.length) {
           lookupPending = false
           let found: string[] = []
-          try { found = await deps.findSites!(l.company, where) } catch { /* failed lookup: only local guesses remain */ }
+          try { found = await deps.findSites!(l.company, where, l.id) } catch { /* failed lookup: only local guesses remain */ }
           if (deps.signal?.aborted) return
           // A public record can supply new identity provenance for a host already probed. Re-evaluate it
           // against the cached homepage (no extra network), with recordSite now bound to this company.
@@ -2138,6 +2334,11 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // 1289-F4: the waiver is for a lead with NO place at all. When the lead's own evidence names a place ("Mercury in Austin, TX"), a same-name
         // public record is not enough: the homepage must still agree with that place, so a Chicago site is refused for an Austin lead.
         const recordNoGeo = where.length === 0 && places.length === 0 && basisOf.get(cand) === 'name_probe' && !!deps.findSites?.recordSite?.(cand, l.company)   // 1289-F2: only THIS company's own public record
+        // #2131: a lead sourced from a job board (Ashby, Greenhouse, Lever) with a domain explicitly named in the posting record
+        // (evidence_link_domain_label basis) is evidence the company is real. When there is no geography to confirm, the job board
+        // naming the domain is itself location evidence - bypass the location requirement for that specific domain.
+        // Name probes (name_probe basis) still require location confirmation even for job board leads.
+        const jobBoardRecordDomain = where.length === 0 && places.length === 0 && basisOf.get(cand) === 'evidence_link_domain_label' && !!r.homeText && !!atsPostingRef(l.source_url)
         const basis = basisOf.get(cand)
         const guessed = basis === 'name_probe'
         const vHome = r.homeText ? (guessed ? probeScopeAgreement(r.homeText, where, l.company) : placeAgreement(r.homeText, where, l.company)) : 'unconfirmed'
@@ -2146,10 +2347,26 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         locationProof = !unread(r) && basis !== 'evidence_own_domain' && (!homeLocationOk || vHome === 'mismatch' || homeElsewhere)
           ? siteLocationProof(r.locationPages ?? [], where, l.company, vHome === 'mismatch' || (vHome !== 'scope_unconfirmed' && (vHome !== 'unconfirmed' || !!firstPlaceLabel(r.homeText ?? ''))), guessed)
           : undefined
+        // The posting can supply location only for a site it explicitly names and whose
+        // homepage passes the identity check without contradicting that location.
+        if (!unread(r) && !guessed && !homeLocationOk && !locationProof && vHome === 'unconfirmed' && !homeElsewhere &&
+            !contactOfficeConflicts(r.locationPages ?? [], where, l.company)) {
+          locationProof = postingLocationProof.get(cand)
+          if (!locationProof && ev?.status === 200 && ev.finalUrl === l.source_url &&
+              postingNamedSites(l.company, ev.body, registrable(new URL(ev.finalUrl).hostname)).includes(cand)) {
+            const companyName = l.company.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+            const affirmativeHiring = new RegExp(`^\\s*${companyName}\\s+(?:is hiring|is recruiting|seeks)\\b`, 'iu')
+            const statements = visibleMarkup(ev.body).split(/<\/(?:p|li|h[1-6]|div|td|dd)\s*>/i)
+              .flatMap(block => postingStatements(plainText(block)))
+            const sentence = !postingLocationConflicts(statements, where, l.company) && statements.find(part => affirmativeHiring.test(part) && !/\b(?:not|never|no longer|except|excluding)\b/i.test(part) &&
+                placeAgreement(part, where, l.company) === 'agrees' && !ownAddressElsewhere(part, where))
+            if (sentence) locationProof = { url: ev.finalUrl, excerpt: sentence.trim(), posting: true }
+          }
+        }
         // A site the lead's evidence LINKS to, whose domain label is the company's name, is bound to the company by that link. With no
         // requested place there is nothing to compare it against: a place the evidence page happens to name is not the request's (prod
         // run df4f657f refused linked sites "vs the requested place"). Text-only links and guessed (name_probe) sites keep every check.
-        if (!unread(r) && !homeLocationOk && !locationProof && ((guessed && !recordNoGeo) || (!guessed && basis !== 'evidence_own_domain' && places.length > 0 && (placeRequested || basis !== 'evidence_link_domain_label')))) {
+        if (!unread(r) && !homeLocationOk && !locationProof && ((guessed && !recordNoGeo) || (!guessed && basis !== 'evidence_own_domain' && !jobBoardRecordDomain && places.length > 0 && (placeRequested || basis !== 'evidence_link_domain_label')))) {
           // Same name, but the homepage names none of the lead's places (or no place is known): not this company.
           audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: (locationRefusal(basisOf.get(cand) === 'name_probe', places.length > 0, r.homeText, where)).slice(0, 180), results: 0 })
           // a refusal is recorded on the lead only when a homepage was actually read (an unreachable probe is not a wrong-company record)
@@ -2209,7 +2426,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         const proofPage = locationProof && db.prepare('SELECT fetched_at FROM crawl_pages WHERE tenant_id = ? AND scan_job_id = ? AND site = ? AND url = ?')
           .get(tenantId, jobId, site, locationProof.url) as { fetched_at: number } | undefined
         const checkedAt = proofPage?.fetched_at ?? Math.floor((deps.now ?? Date.now()) / 1000)
-        const proofLabel = locationProof ? `identity-check-v2: first-party location evidence: ${locationProof.excerpt}` : 'identity-check-v2: homepage names the company and the place or address agrees'
+        const proofLabel = locationProof ? `identity-check-v2: ${locationProof.posting ? 'employer posting' : 'first-party'} location evidence: ${locationProof.excerpt}` : 'identity-check-v2: homepage names the company and the place or address agrees'
         addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'domain_check', value: `${site}|identity_checked`, label: proofLabel.slice(0, 200), confidence: null, source_url: locationProof?.url ?? `https://${site}/`, source_date: new Date(checkedAt * 1000).toISOString().slice(0, 10), retrieved_at: checkedAt })
       }
       for (const t of r.tech ?? []) {
@@ -2222,6 +2439,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // A guessed site passed the name AND location checks, but the evidence never linked it: say so on every contact.
       const guessed = (basisOf.get(site) ?? 'name_probe') === 'name_probe'
       let named = 0
+      let routeStored = false
       if (companyFirstContacts) {
         // The guarded crawl and old verifier still select this exact buyer.
         // Establishing a name/place-matched probe alone cannot authorize proof.
@@ -2281,11 +2499,18 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
             await recordCompanyFirstPublishedDisplay(db, tenantId, l.id, jobId, ownedJob.attempts, { domain: site,
               person: buyer.person, address: buyer.email, source_url: buyer.source, role_quote: buyer.quote, observed_at: buyer.at })
           }
-          // Leave the independent pre-existing sender eligibility unchanged.
-          if (buyer.email && usEvidence(r.homeText, where).us) {
+          // Exact own-site published addresses do not require US geography evidence.
+          if (buyer.email) {
             addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'email', value: buyer.email,
               label: contextLabel({ excerpt: buyer.name + ' | ' + buyer.email, source_url: buyer.source }), confidence: null, ...dated }); n++
           }
+        }
+        // Product call (Quest for the owner, 2026-12-14, contact depth): a small local business's own published inbox (info@, hello@,
+        // contact@ ...) counts as its contact when no named person's own address is published. Stored as the company route, from a
+        // site read for THIS lead (established or identity-confirmed) and printed on that site, never press, support, careers or billing.
+        if (allowed || confirmedSite) {
+          const row = companyRouteRow(r.found, site, Math.floor((deps.now ?? Date.now()) / 1000), today)
+          if (row) { addEnrichment(db, tenantId, l.id, row); n++; routeStored = true }
         }
         // #1122 step 3: still no buyer on a confirmed site that links exactly one LinkedIn company page -> one read of that page's People
         // list in the user's own browser (the dazl LinkedIn Reader), only when the workspace set it up. Nothing is fetched from LinkedIn here.
@@ -2316,7 +2541,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: `${b.name}, ${b.title}`.slice(0, 120), label: OWN_POSTING_PERSON_LABEL, confidence: null, source_url: l.source_url.slice(0, 500), source_date: today, retrieved_at: at }); n++; named++
           // PM (#1513 review): the site's own role mailbox is the COMPANY's contact route, never the buyer's email. It is stored under its own
           // kind (company_route), which no recipient, email count or actionability route reads.
-          if (companyFirstContacts) {
+          if (companyFirstContacts && !routeStored) {
             const row = companyRouteRow(r.found, site, at, today)
             if (row) { addEnrichment(db, tenantId, l.id, row); n++ }
           }

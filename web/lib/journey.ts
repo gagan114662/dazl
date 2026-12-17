@@ -2,15 +2,19 @@
 // Pure and read-only. It never loosens a gate: a lead enters the preview only when every existing check already passed
 // (identity confirmed or not in doubt, a dated source whose day the cited source proves (day_verified), inside the requested window, not held, rejected or in
 // review). Everything else is counted separately as "needs review / research" and never adds to the opportunity count.
+import { SEARCH_PROBLEM, SEARCH_PROBLEM_NEXT, SPEND_LIMIT, SPEND_LIMIT_NEXT } from './plain-problem.ts'
 import { discoverNotReady, isDiscoverLead } from './discover/card.ts'
 import { evidenceStateOf } from './outreach/evidence-state.ts'
-import { domainReviewFor } from './outreach/domain-review.ts'
-import { publishedEmail } from './outreach/published-email.ts'
+import { domainReviewFor } from './outreach/domain-review-view.ts'
+import { readContextLabel } from './outreach/contact-context.ts'
+import { recordedDeliverability } from './outreach/contact-route.ts'
+import { classifyPurpose, displayedEmailSource, PUBLISHED_EMAIL_RE, publishedEmail } from './outreach/published-email.ts'
 import { scanOutcome, type ScanOutcomeKind } from './scan/scan-outcome.ts'
 import type { CardLead } from './scan/opportunity.ts'
 import { heldState, type ResearchCause } from './lead-state.ts'
 import { leadPerson } from './people/lead-person.ts'
 import { identityOf } from './scan/opportunity.ts'
+import { SEARCH_FORM_HREF } from './search-entry.ts'
 
 // #1037: a ready lead names its buyer - a person the company's own website lists, with a title and the LinkedIn profile that page links
 // (lib/people/lead-person.ts). The row applies the same rule with the play's buyer roles; here no roles are passed, so a ready lead's row
@@ -18,7 +22,28 @@ import { identityOf } from './scan/opportunity.ts'
 export const NO_OWN_BUYER = 'no buyer named on the company\'s own site'
 const ownSiteBuyer = (l: PreviewLead) => leadPerson(l.enrichments ?? [], '', undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
 
-export type PreviewLead = CardLead & { id: string; seen_before?: number | boolean | null }
+export type PreviewLead = CardLead & { id: string; seen_before?: number | boolean | null; email_cannot_receive_mail?: boolean }
+
+export const NO_PUBLISHED_EMAIL = 'no published email'
+export const EMAIL_CANNOT_RECEIVE_MAIL = "email can't receive mail"
+
+export function publishedAddressRefused(lead: Pick<CardLead, 'contact' | 'source_url' | 'evidence_excerpt' | 'enrichments'>): boolean {
+  const email = publishedEmail(lead)
+  if (!email) return false
+  const verdict = (address: string) => recordedDeliverability(address, lead.enrichments ?? [])?.verdict
+  const primary = verdict(email)
+  if (primary !== 'rejected' && primary !== 'no_mx') return false
+  const crawledAddresses = (lead.enrichments ?? []).filter(row => row.connector === 'sitecrawl' && row.kind === 'email')
+  const restricted = new Set(crawledAddresses
+    .filter(row => classifyPurpose(row.value.trim().toLowerCase(), readContextLabel(row.label, row.source_url)).purpose === 'non-sales')
+    .map(row => row.value.trim().toLowerCase()))
+  return !crawledAddresses.some(row => {
+    const alternate = row.value.trim().toLowerCase()
+    return alternate !== email && PUBLISHED_EMAIL_RE.test(alternate) && !restricted.has(alternate)
+      && !!displayedEmailSource(lead, alternate) && verdict(alternate) === 'accepted'
+  })
+}
+
 
 // Why a lead is not an opportunity (first failing check), or null when it is one.
 export function heldReason(l: PreviewLead): string | null {
@@ -38,6 +63,8 @@ export function heldReason(l: PreviewLead): string | null {
   if (domainReviewFor({ id: l.id, contact: l.contact }, l.enrichments ?? []).state === 'required') return 'company website not confirmed'
   if (l.fit === 0 && l.intent === null) return 'not a fit'
   if (!ownSiteBuyer(l)) return NO_OWN_BUYER
+  if (l.email_cannot_receive_mail ?? publishedAddressRefused(l)) return EMAIL_CANNOT_RECEIVE_MAIL
+  if (!publishedEmail(l)) return NO_PUBLISHED_EMAIL
   return null
 }
 
@@ -70,7 +97,7 @@ export function previewSplit(leads: PreviewLead[]): PreviewSplit {
   return out
 }
 
-export interface JourneyJob { id: string; status: string; error: string | null; query: string | null; csv_domain: string | null; created_at: number; candidates: number | null; verified: number | null; needs_review: number | null; dropped: number | null; lead_count: number; test_only: boolean; empty_reason?: string | null }
+export interface JourneyJob { id: string; status: string; error: string | null; partial_sources?: string[] | null; query: string | null; csv_domain: string | null; created_at: number; finished_at?: number | null; candidates: number | null; verified: number | null; needs_review: number | null; dropped: number | null; lead_count: number; test_only: boolean; empty_reason?: string | null; funded_by?: string | null; spend_usd?: number | null; settled_usd?: number | null; spend_rows?: number | null; uncertain_usd?: number | null; uncertain_steps?: number | null; trial_attempt_restored?: boolean }
 export interface JourneyInput {
   profile: { website?: string; sells?: string; buyer?: unknown } | null   // null: could not load
   jobs: JourneyJob[] | null                                                // null: could not load
@@ -79,7 +106,8 @@ export interface JourneyInput {
   watches?: PlayRun[] | null                                               // the account's repeating plays (GET /api/watch); null or absent: not read
 }
 export type Stage = 'unknown' | 'no_profile' | 'no_play' | 'running' | 'failed' | 'zero' | 'all_held' | 'research_only' | 'no_contact' | 'useful'
-export interface Journey { stage: Stage; play: JourneyJob | null; split: PreviewSplit | null; action: { label: string; href: string } | null; line: string }
+// partial: the current play's finished scan did not do everything it set out to do; the cause in ordinary words (dazl-qa#14).
+export interface Journey { stage: Stage; play: JourneyJob | null; split: PreviewSplit | null; action: { label: string; href: string; rerun_job?: string } | null; line: string; partial?: string }
 
 const own = (j: JourneyJob) => !!j.query && !j.csv_domain && !j.test_only
 const ACTIVE = new Set(['pending', 'running', 'enriching'])
@@ -99,17 +127,27 @@ export function currentPlay(jobs: JourneyJob[], plays?: PlayRun[] | null): Journ
 }
 
 export function journey(i: JourneyInput): Journey {
+  const j = journeyOf(i)
+  // dazl-qa#14: a finished play whose scan was cut short says so on Home too, whatever its stage; a play still running says nothing yet.
+  if (!j.play || ACTIVE.has(j.play.status)) return j
+  const partial = scanOutcome({ ...j.play, empty_reason: j.play.empty_reason ?? null }).partial
+  return partial ? { ...j, partial } : j
+}
+function journeyOf(i: JourneyInput): Journey {
   const base = { play: null, split: null }
   if (!i.profile || !i.jobs) return { ...base, stage: 'unknown', action: null, line: 'Could not load your account. Reload to retry.' }
-  if (!i.profile.sells && !i.profile.website && !i.profile.buyer) return { ...base, stage: 'no_profile', action: { label: 'Tell dazl about your business', href: '/app?setup=site' }, line: 'Start with your website.' }
   const play = currentPlay(i.jobs, i.watches)
-  if (!play) return { ...base, stage: 'no_play', action: { label: 'Find your first leads', href: '/app/leads' }, line: 'Describe who you want to reach.' }
+  // GetFoolish/dazl-qa#6: a search is typed on the home page's form (Home's New search link); Home has no form of its own
+  if (!play) return { ...base, stage: 'no_play', action: null, line: 'No search yet. Start one with New search.' }
+  // a search exists but nothing is saved about the business: the profile is edited on Your business
+  if (!i.profile.sells && !i.profile.website && !i.profile.buyer) return { ...base, stage: 'no_profile', action: { label: 'Tell dazl about your business', href: '/app/business' }, line: 'Add what you sell and who buys it.' }
   const leadsHref = `/app/leads?job_id=${play.id}`
   if (ACTIVE.has(play.status)) return { ...base, play, stage: 'running', action: { label: 'See progress', href: leadsHref }, line: play.status === 'pending' ? 'Your play is queued.' : play.status === 'enriching' ? 'Your play is finishing.' : 'Your play is searching now.' }
   const o = scanOutcome({ ...play, empty_reason: play.empty_reason ?? null })
   const kind: ScanOutcomeKind = o.kind
   if (kind === 'running' || kind === 'enriching') return { ...base, play, stage: 'running', action: { label: 'See progress', href: leadsHref }, line: 'Your play is finishing.' }
-  if (kind === 'failed' || kind === 'stopped') return { ...base, play, stage: 'failed', action: o.next ? { label: o.next.text, href: o.next.href } : null, line: o.label }
+  if ((kind === 'failed' || kind === 'stopped') && o.spend_limit) return { ...base, play, stage: 'failed', action: { label: SPEND_LIMIT_NEXT.text, href: SPEND_LIMIT_NEXT.href }, line: SPEND_LIMIT }
+  if (kind === 'failed' || kind === 'stopped') return { ...base, play, stage: 'failed', action: { label: SEARCH_PROBLEM_NEXT.text, href: leadsHref, rerun_job: play.id }, line: SEARCH_PROBLEM }
   if (kind === 'none_extracted') return { ...base, play, stage: 'zero', action: { label: 'Try a broader play', href: '/app/leads' }, line: 'This play found 0 companies.' }
   // From here the scan saved leads (or recorded drops). The preview decides; a lead list that did not load is not a zero.
   if (!i.leads) return { ...base, play, stage: 'unknown', action: { label: 'Open its leads', href: leadsHref }, line: 'Could not load this play\'s leads.' }
@@ -123,9 +161,8 @@ export function journey(i: JourneyInput): Journey {
     // Proof found, nobody to reach yet, and nothing that is research only: the step is to open the leads, not to change the search.
     const k = split.noContact.length
     if (k > 0 && split.research.length === 0) return { ...base, play, split, stage: 'no_contact', action: { label: `Open ${k} lead${plural(k)} with no contact yet`, href: leadsHref }, line: `0 opportunities. ${k} lead${k === 1 ? ' has' : 's have'} proof but no contact found yet.` }
-    const q = play.query ? `/app/leads?q=${encodeURIComponent(play.query)}` : '/app/leads'
     const n = split.research.length
-    return { ...base, play, split, stage: 'research_only', action: { label: 'Change the search', href: q }, line: `0 opportunities. ${n} research-only lead${plural(n)}: checking ${n === 1 ? 'it' : 'them'} cannot make ${n === 1 ? 'it' : 'them'} ready.` }
+    return { ...base, play, split, stage: 'research_only', action: { label: 'Change the search', href: SEARCH_FORM_HREF }, line: `0 opportunities. ${n} research-only lead${plural(n)}: checking ${n === 1 ? 'it' : 'them'} cannot make ${n === 1 ? 'it' : 'them'} ready.` }
   }
   const n = split.opportunities.length
   // Drafts are read from this play's own campaign only; unknown drafts never borrow another campaign's count.

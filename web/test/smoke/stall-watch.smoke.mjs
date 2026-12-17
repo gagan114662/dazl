@@ -75,7 +75,7 @@ try {
   assert.equal(urlA, '/app/leads', 'A: the stalled navigation recovered to Leads within the stall window')
   assert.deepEqual(docs, ['/app/leads'], 'A: exactly one recovery load')
   // Qodo #1546: the recovered page actually rendered, the workspace fallback is gone
-  await page.getByText('Who do you want to reach?').first().waitFor({ timeout: 10000 })
+  await page.getByTestId('new-search-box').waitFor({ timeout: 10000 })
   assert.equal(await page.locator('#workspace-opening').count(), 0, 'A: no workspace fallback left on screen')
 
   // B

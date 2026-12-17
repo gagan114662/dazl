@@ -79,7 +79,7 @@ test('flag off (default, prod): no pattern and no guesses, but addresses the peo
 })
 
 // ---- part 2: US only (docs/DECISIONS.md 2026-10-26). Unknown country = not US. ----
-test('US-only: a US homepage address qualifies; Canada, a foreign scan geography or no address writes nothing', async () => {
+test('US-only eligibility remains for guessed addresses while crawl stores published addresses worldwide', async () => {
   assert.deepEqual(usEvidence('Visit us at 9 Elm St, Brooklyn, NY 11201'), { us: true, basis: 'homepage address: Brooklyn, NY 11201' })
   assert.equal(usEvidence('100 King St W, Toronto, ON M5X 1A9').us, false)
   assert.equal(usEvidence('Toronto, ON M5X 1A9 and Buffalo, NY 14202').us, false) // a Canadian address present: refuse, do not guess
@@ -89,7 +89,11 @@ test('US-only: a US homepage address qualifies; Canada, a foreign scan geography
   assert.equal(usEvidence('Springfield, ZZ 12345').us, false) // not a US state code
   for (const addr of ['100 King St W, Toronto, ON M5X 1A9', 'serving customers everywhere']) {
     const db = await crawlFixture({ EMAIL_GUESS_ENABLED: '1' }, addr)
-    assert.equal((db.prepare("SELECT count(*) n FROM sqlite_master WHERE name = 'email_candidates'").get() as { n: number }).n, 0, addr)
+    assert.deepEqual(db.prepare("SELECT address, tier FROM email_candidates ORDER BY address").all(), [
+      { address: 'ben.ortiz@acmelogistics.com', tier: 'published' },
+      { address: 'dana.lee@acmelogistics.com', tier: 'published' },
+    ], addr)
+    assert.equal(db.prepare('SELECT COUNT(*) FROM email_patterns').pluck().get(), 0, addr)
   }
 })
 
@@ -203,8 +207,10 @@ test('boundary: only the email finder module reads or writes the candidate table
   // #1036: the lead-deletion paths (and the staging real-company check's cleanup) also DELETE these rows with their leads (delete-only; they never read or write a candidate).
   // #1036: the finder's own module beside email-pattern.ts: verify-usage.ts (counts the mailbox checks the caps count). Neither is a contact
   // consumer: nothing under lib/outreach or app/ reads the table (legal-policy.test.ts), and a guess is never a draft recipient.
-  assert.deepEqual(hits.filter(h => !h.startsWith('lib/db/')).sort(), ['lib/people/email-pattern.ts', 'lib/people/verify-usage.ts', 'lib/scan/commenter-import.ts', 'lib/scan/real-company-check.ts', 'lib/signals/first-party.ts'])
-  for (const f of ['lib/scan/commenter-import.ts', 'lib/scan/real-company-check.ts', 'lib/signals/first-party.ts']) for (const m of readFileSync(join(root, f), 'utf8').matchAll(/[^\n]*(?:email_candidates|email_patterns)[^\n]*/g)) assert.match(m[0], /DELETE FROM|'email_candidates', 'email_patterns'|no such table|\/\//, `${f}: delete-only: ${m[0].trim()}`)
+  // 6ee95d8d / 3fb46750: the scan runner removes a bare discovery lead nobody acted on (removeBareLead, withdrawDiscoveryLead)
+  // and deletes its rows in these tables with it: another delete-only lead-deletion path.
+  assert.deepEqual(hits.filter(h => !h.startsWith('lib/db/')).sort(), ['lib/people/email-pattern.ts', 'lib/people/verify-usage.ts', 'lib/scan/commenter-import.ts', 'lib/scan/real-company-check.ts', 'lib/scan/runner.ts', 'lib/signals/first-party.ts'])
+  for (const f of ['lib/scan/commenter-import.ts', 'lib/scan/real-company-check.ts', 'lib/scan/runner.ts', 'lib/signals/first-party.ts']) for (const m of readFileSync(join(root, f), 'utf8').matchAll(/[^\n]*(?:email_candidates|email_patterns)[^\n]*/g)) assert.match(m[0], /DELETE FROM|'email_candidates', 'email_patterns'|no such table|\/\//, `${f}: delete-only: ${m[0].trim()}`)
 })
 
 // ---- free-first finder: published tier with provenance, pattern confidence, only high-confidence guesses checked ----
@@ -260,11 +266,12 @@ test('only high-confidence guesses are eligible for the mailbox check; published
   assert.ok((db.prepare("SELECT count(*) n FROM email_candidates WHERE confidence IN ('medium','low')").get() as { n: number }).n >= 2)
 })
 
-test('free-first still US-only and fail-closed: a non-US site records neither published nor guessed addresses', () => {
+test('free-first stores the published address and records no guesses on a non-US site', () => {
   const db = new Database(':memory:')
   const r = recordEmailGuesses(db, 'A', 'L1', 'acme.ca', ['dana.lee', 'ben.ortiz'], ['Dana Lee, CEO', 'Ben Ortiz, CFO'], { env: { EMAIL_GUESS_ENABLED: '1' }, homeText: '100 King St W, Toronto, ON M5X 1A9', seen: [{ address: 'dana.lee@acme.ca', url: 'https://acme.ca/team' }] })
-  assert.equal(r, null)
-  assert.equal((db.prepare("SELECT count(*) n FROM sqlite_master WHERE name = 'email_candidates'").get() as { n: number }).n, 0)
+  assert.deepEqual(r, { format: null, confidence: null, candidates: 0, published: 1, ambiguous: 0 })
+  assert.deepEqual(db.prepare('SELECT address, country_basis, tier FROM email_candidates').all(),
+    [{ address: 'dana.lee@acme.ca', country_basis: 'homepage states a Canadian address', tier: 'published' }])
 })
 
 // ---- ambiguity (Instinct review 2026-11-06): a printed address two named people could own is nobody's ----

@@ -8,6 +8,20 @@ CREATE TABLE advanced_consent (
     PRIMARY KEY (tenant_id, scope)
   );
 
+CREATE TABLE apollo_credit_ledger (
+  tenant_id TEXT NOT NULL,
+  lead_id TEXT NOT NULL,
+  scan_id TEXT NOT NULL,
+  credit INTEGER NOT NULL DEFAULT 1,
+  result TEXT NOT NULL DEFAULT 'reserved',
+  PRIMARY KEY (tenant_id, lead_id)
+);
+
+CREATE TABLE apollo_credit_total (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  used INTEGER CHECK (used >= 0)
+);
+
 CREATE TABLE app_leases (
       name TEXT PRIMARY KEY,
       owner TEXT NOT NULL,
@@ -118,7 +132,7 @@ CREATE TABLE commenter_rows (
       company     TEXT CHECK (company IS NULL OR length(company) <= 150),
       lead_id     TEXT REFERENCES leads(id) ON DELETE SET NULL,
       note        TEXT
-    );
+    , insert_seq INTEGER);
 
 CREATE TABLE company_events (
       id                 TEXT PRIMARY KEY,
@@ -469,6 +483,16 @@ CREATE TABLE mail_bounce_scan_consent (tenant_id TEXT PRIMARY KEY, version TEXT 
 
 CREATE TABLE mail_read_consent (tenant_id TEXT PRIMARY KEY, version TEXT NOT NULL, accepted_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)));
 
+CREATE TABLE mailbox_connections (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      provider TEXT NOT NULL CHECK (provider IN ('smtp', 'gmail', 'outlook')),
+      smtp_host TEXT, smtp_port INTEGER, smtp_username TEXT, smtp_password_encrypted TEXT,
+      imap_host TEXT, imap_port INTEGER, imap_username TEXT, imap_password_encrypted TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      UNIQUE (tenant_id, provider)
+    );
+
 CREATE TABLE memberships (
     tenant_id TEXT NOT NULL,
     member_id TEXT NOT NULL,
@@ -595,7 +619,7 @@ CREATE TABLE organizations (
     kind TEXT NOT NULL CHECK (kind IN ('personal', 'team')),
     created_by TEXT NOT NULL,
     created_at INTEGER NOT NULL
-  );
+  , search_market TEXT);
 
 CREATE TABLE outreach_llm_usage (
       id            INTEGER PRIMARY KEY,
@@ -632,7 +656,7 @@ CREATE TABLE outreach_messages (
       sent_at        INTEGER,
       gmail_id       TEXT,
       error          TEXT CHECK (error IS NULL OR length(error) <= 200),
-      created_at     INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)), thread_id TEXT, test INTEGER NOT NULL DEFAULT 0, reply_checked_at INTEGER, words_rev INTEGER NOT NULL DEFAULT 0, insert_seq INTEGER,
+      created_at     INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)), thread_id TEXT, test INTEGER NOT NULL DEFAULT 0, reply_checked_at INTEGER, words_rev INTEGER NOT NULL DEFAULT 0, smtp_message_id TEXT, sent_manually_at INTEGER, followup_sent_manually_at INTEGER, whatsapp_to TEXT, insert_seq INTEGER,
       UNIQUE (tenant_id, lead_id)
     );
 
@@ -655,6 +679,24 @@ CREATE TABLE outreach_signal_context (
     collectors_json TEXT,
     captured_at INTEGER NOT NULL
   );
+
+CREATE TABLE phone_suppressions (
+    tenant_id  TEXT NOT NULL,
+    phone      TEXT NOT NULL CHECK (length(phone) BETWEEN 8 AND 15),
+    reason     TEXT NOT NULL CHECK (reason IN ('unsubscribe','manual')),
+    created_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)),
+    PRIMARY KEY (tenant_id, phone)
+  );
+
+CREATE TABLE plan_interest (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL UNIQUE,
+      workspace_id TEXT NOT NULL,
+      email TEXT NOT NULL CHECK (length(email) BETWEEN 3 AND 320),
+      reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 40),
+      created_at INTEGER NOT NULL,
+      notified_at INTEGER
+    );
 
 CREATE TABLE play_alerts (
     tenant_id   TEXT NOT NULL,
@@ -769,7 +811,7 @@ CREATE TABLE scan_jobs (
       created_at    INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)),
       claimed_at    INTEGER,
       finished_at   INTEGER
-    , funded_by TEXT NOT NULL DEFAULT 'user', seller TEXT, offer TEXT CHECK (offer IS NULL OR length(offer) <= 150), offer_set_at INTEGER, watch_id TEXT, candidates INTEGER, needs_review INTEGER, dropped INTEGER, run_budget TEXT, estimate TEXT, spend_reserved_usd REAL, drop_reasons TEXT, verified INTEGER, query TEXT CHECK (query IS NULL OR length(query) <= 600), icp TEXT CHECK (icp IS NULL OR length(icp) <= 4000), icp_inferred INTEGER, sources TEXT CHECK (sources IS NULL OR length(sources) <= 2000), csv_domain TEXT CHECK (csv_domain IS NULL OR length(csv_domain) <= 253), batch_id TEXT, enrich_started_at INTEGER, enrich_finished_at INTEGER, insert_seq INTEGER, spend_cap_usd REAL CHECK (spend_cap_usd IS NULL OR (spend_cap_usd > 0 AND spend_cap_usd <= 3.3334)), spend_cap_reserved_usd REAL NOT NULL DEFAULT 0 CHECK (spend_cap_reserved_usd >= 0), spend_cap_refusals INTEGER NOT NULL DEFAULT 0);
+    , funded_by TEXT NOT NULL DEFAULT 'user', seller TEXT, offer TEXT CHECK (offer IS NULL OR length(offer) <= 150), offer_set_at INTEGER, watch_id TEXT, candidates INTEGER, needs_review INTEGER, dropped INTEGER, run_budget TEXT, estimate TEXT, spend_reserved_usd REAL, engine_search_id TEXT CHECK (engine_search_id IS NULL OR length(engine_search_id) <= 64), run_on TEXT CHECK (run_on IS NULL OR length(run_on) <= 40), ran_on TEXT CHECK (ran_on IS NULL OR length(ran_on) <= 40), live_progress TEXT CHECK (live_progress IS NULL OR length(live_progress) <= 6000), operation_key TEXT CHECK (operation_key IS NULL OR length(operation_key) BETWEEN 8 AND 128), operation_hash TEXT CHECK (operation_hash IS NULL OR length(operation_hash) = 64), drop_reasons TEXT, verified INTEGER, query TEXT CHECK (query IS NULL OR length(query) <= 600), icp TEXT CHECK (icp IS NULL OR length(icp) <= 4000), icp_inferred INTEGER, sources TEXT CHECK (sources IS NULL OR length(sources) <= 2000), csv_domain TEXT CHECK (csv_domain IS NULL OR length(csv_domain) <= 253), batch_id TEXT, enrich_started_at INTEGER, enrich_finished_at INTEGER, insert_seq INTEGER, spend_cap_usd REAL CHECK (spend_cap_usd IS NULL OR (spend_cap_usd > 0 AND spend_cap_usd <= 125)), spend_cap_reserved_usd REAL NOT NULL DEFAULT 0 CHECK (spend_cap_reserved_usd >= 0), spend_cap_refusals INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE scan_model_calls (
     tenant_id TEXT NOT NULL,
@@ -1136,7 +1178,7 @@ CREATE TABLE users (
       password_hash TEXT NOT NULL,
       salt TEXT NOT NULL,
       created_at INTEGER DEFAULT (unixepoch())
-    , buyer_profile TEXT, email_verified_at INTEGER, email_confirmation_required INTEGER NOT NULL DEFAULT 0);
+    , buyer_profile TEXT, email_verified_at INTEGER, email_confirmation_required INTEGER NOT NULL DEFAULT 0, timezone TEXT, skip_kinds TEXT);
 
 CREATE TABLE warm_user_paths (
       id           TEXT PRIMARY KEY,
@@ -1294,6 +1336,8 @@ CREATE INDEX commenter_batches_user ON commenter_batches (user_id, created_at);
 
 CREATE INDEX commenter_rows_batch ON commenter_rows (batch_id);
 
+CREATE INDEX commenter_rows_insert_seq_idx ON commenter_rows (insert_seq);
+
 CREATE INDEX company_events_company ON company_events (tenant_id, company_key);
 
 CREATE INDEX company_events_tenant ON company_events (tenant_id, last_seen_at);
@@ -1378,6 +1422,8 @@ CREATE INDEX outreach_messages_tenant_sent ON outreach_messages (tenant_id, sent
 
 CREATE INDEX outreach_tenant ON outreach_messages (tenant_id, status);
 
+CREATE INDEX phone_suppressions_phone ON phone_suppressions (phone);
+
 CREATE INDEX play_research_sources_play ON play_research_sources(tenant_id,job_id,created_at);
 
 CREATE INDEX preview_claim_events_claim ON preview_claim_events (claim_id);
@@ -1391,6 +1437,8 @@ CREATE INDEX reply_threads_tenant ON reply_threads (tenant_id, created_at);
 CREATE INDEX scan_jobs_enriching ON scan_jobs (enrich_started_at) WHERE enrich_finished_at IS NULL;
 
 CREATE INDEX scan_jobs_insert_seq_idx ON scan_jobs (insert_seq);
+
+CREATE UNIQUE INDEX scan_jobs_operation_key ON scan_jobs (user_id, operation_key) WHERE operation_key IS NOT NULL;
 
 CREATE INDEX scan_jobs_status ON scan_jobs (status, created_at);
 
@@ -1430,6 +1478,8 @@ CREATE INDEX sessions_user ON sessions (user_id);
 
 CREATE INDEX source_reviews_tenant ON source_reviews(tenant_id,lead_id);
 
+CREATE INDEX suppressions_email ON suppressions (email);
+
 CREATE INDEX system_mail_outbox_created ON system_mail_outbox (created_at);
 
 CREATE INDEX tenant_connections_tenant ON tenant_connections (tenant_id);
@@ -1466,6 +1516,8 @@ CREATE TRIGGER audit_events_no_delete BEFORE DELETE ON audit_events
     BEGIN SELECT RAISE(ABORT, 'audit events are append-only'); END;
 
 CREATE TRIGGER audit_events_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit events are append-only'); END;
+
+CREATE TRIGGER commenter_rows_insert_seq AFTER INSERT ON commenter_rows WHEN NEW.insert_seq IS NULL BEGIN UPDATE commenter_rows SET insert_seq = (SELECT coalesce(max(insert_seq), 0) + 1 FROM commenter_rows) WHERE rowid = NEW.rowid; END;
 
 CREATE TRIGGER connector_audit_insert_seq AFTER INSERT ON connector_audit WHEN NEW.insert_seq IS NULL BEGIN UPDATE connector_audit SET insert_seq = (SELECT coalesce(max(insert_seq), 0) + 1 FROM connector_audit) WHERE rowid = NEW.rowid; END;
 
@@ -1531,6 +1583,8 @@ CREATE TRIGGER tomb_adv_budget_lock BEFORE INSERT ON adv_budget_lock BEGIN SELEC
 CREATE TRIGGER tomb_adv_requests BEFORE INSERT ON adv_requests BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
 
 CREATE TRIGGER tomb_advanced_consent BEFORE INSERT ON advanced_consent BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
+
+CREATE TRIGGER tomb_apollo_credit_ledger BEFORE INSERT ON apollo_credit_ledger BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
 
 CREATE TRIGGER tomb_audit_events BEFORE INSERT ON audit_events BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) AND NOT EXISTS (SELECT 1 FROM audit_closing_gate WHERE tenant = NEW.tenant_id); END;
 
@@ -1622,6 +1676,8 @@ CREATE TRIGGER tomb_mail_bounce_scan_consent BEFORE INSERT ON mail_bounce_scan_c
 
 CREATE TRIGGER tomb_mail_read_consent BEFORE INSERT ON mail_read_consent BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
 
+CREATE TRIGGER tomb_mailbox_connections BEFORE INSERT ON mailbox_connections BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
+
 CREATE TRIGGER tomb_memberships BEFORE INSERT ON memberships BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
 
 CREATE TRIGGER tomb_memberships_member_id BEFORE INSERT ON memberships BEGIN SELECT NEW.member_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.member_id); END;
@@ -1659,6 +1715,10 @@ CREATE TRIGGER tomb_outreach_messages BEFORE INSERT ON outreach_messages BEGIN S
 CREATE TRIGGER tomb_outreach_settings BEFORE INSERT ON outreach_settings BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
 
 CREATE TRIGGER tomb_outreach_signal_context BEFORE INSERT ON outreach_signal_context BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
+
+CREATE TRIGGER tomb_phone_suppressions BEFORE INSERT ON phone_suppressions BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
+
+CREATE TRIGGER tomb_plan_interest BEFORE INSERT ON plan_interest BEGIN SELECT NEW.user_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.user_id); END;
 
 CREATE TRIGGER tomb_play_alerts BEFORE INSERT ON play_alerts BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
 
@@ -1747,6 +1807,8 @@ CREATE TRIGGER tomb_upd_adv_budget_lock BEFORE UPDATE OF tenant_id ON adv_budget
 CREATE TRIGGER tomb_upd_adv_requests BEFORE UPDATE OF tenant_id ON adv_requests BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
 CREATE TRIGGER tomb_upd_advanced_consent BEFORE UPDATE OF tenant_id ON advanced_consent BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
+
+CREATE TRIGGER tomb_upd_apollo_credit_ledger BEFORE UPDATE OF tenant_id ON apollo_credit_ledger BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
 CREATE TRIGGER tomb_upd_audit_events BEFORE UPDATE OF tenant_id ON audit_events BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
@@ -1838,6 +1900,8 @@ CREATE TRIGGER tomb_upd_mail_bounce_scan_consent BEFORE UPDATE OF tenant_id ON m
 
 CREATE TRIGGER tomb_upd_mail_read_consent BEFORE UPDATE OF tenant_id ON mail_read_consent BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
+CREATE TRIGGER tomb_upd_mailbox_connections BEFORE UPDATE OF tenant_id ON mailbox_connections BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
+
 CREATE TRIGGER tomb_upd_memberships BEFORE UPDATE OF tenant_id ON memberships BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
 CREATE TRIGGER tomb_upd_memberships_member_id BEFORE UPDATE OF member_id ON memberships BEGIN SELECT NEW.member_id; SELECT OLD.member_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.member_id IS NOT OLD.member_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.member_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.member_id))); END;
@@ -1875,6 +1939,10 @@ CREATE TRIGGER tomb_upd_outreach_messages BEFORE UPDATE OF tenant_id ON outreach
 CREATE TRIGGER tomb_upd_outreach_settings BEFORE UPDATE OF tenant_id ON outreach_settings BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
 CREATE TRIGGER tomb_upd_outreach_signal_context BEFORE UPDATE OF tenant_id ON outreach_signal_context BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
+
+CREATE TRIGGER tomb_upd_phone_suppressions BEFORE UPDATE OF tenant_id ON phone_suppressions BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
+
+CREATE TRIGGER tomb_upd_plan_interest BEFORE UPDATE OF user_id ON plan_interest BEGIN SELECT NEW.user_id; SELECT OLD.user_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.user_id IS NOT OLD.user_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.user_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.user_id))); END;
 
 CREATE TRIGGER tomb_upd_play_alerts BEFORE UPDATE OF tenant_id ON play_alerts BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 

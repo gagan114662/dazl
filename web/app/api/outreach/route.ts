@@ -1,7 +1,10 @@
 import { autopilotAvailable } from '@/lib/outreach/autopilot'
 import { NextRequest, NextResponse } from 'next/server'
 import { getScanDb, requireUser } from '@/lib/scan/service'
+import { readBusinessName } from '@/lib/auth-db'
+import { getDb } from '@/lib/db/client'
 import { createDraft, listMessages, OutreachError } from '@/lib/outreach/service'
+import { withCopyOut } from '@/lib/outreach/copy-out'
 import { draftFailure } from '@/lib/outreach/draft-error'
 import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
@@ -11,7 +14,7 @@ import { denied } from '@/lib/workspace-access'
 
 const MSG: Record<string, [number, string]> = {
   domain_unconfirmed: [409, 'Check that this website is the right company on Leads ("This website is the right company") before drafting. That check is not need, consent or a send approval.'],
-  seller_context_required: [422, 'Add your company name in Business before creating a draft.'],
+  seller_context_required: [422, 'Add your name or company name in Business before creating a draft.'],
   offer_unreadable: [503, 'What this play sells could not be read just now, so nothing was drafted. Try again in a moment.'],
   offer_conflict: [409, 'This play\'s request names a different offer than the one it was created with. Choose what this play sells on its campaign page (or Home) before drafting.'],
   seller_offer_required: [422, 'Add a short description of what you offer (Memory or onboarding) before creating a draft. dazl will not invent one.'],
@@ -38,8 +41,10 @@ export async function GET() {
   // #1711 (Qodo review): the messages list is capped at the newest 200, so a waiting count filtered from it
   // misses older drafts. The count is its own aggregate, independent of the list limit.
   const waiting = db.prepare("SELECT COUNT(*) AS n FROM outreach_messages WHERE tenant_id = ? AND status IN ('draft', 'approved')").get(user.tenantId) as { n: number }
-  // autopilot_available: false during the beta (lib/outreach/autopilot.ts autopilotAvailable); the page then offers no autopilot
-  return NextResponse.json({ messages: listMessages(db, user.tenantId), waiting_count: waiting.n, autopilot_available: autopilotAvailable() })
+  // autopilot_available: false during the beta (lib/outreach/autopilot.ts autopilotAvailable); the page then offers no autopilot.
+  // mailbox_ready and each message's copy_out / manual_followup: what the page offers when no mailbox can send (Refs #2198).
+  const { mailbox_ready, messages } = await withCopyOut(db, user.tenantId, listMessages(db, user.tenantId))
+  return NextResponse.json({ messages, waiting_count: waiting.n, autopilot_available: autopilotAvailable(), mailbox_ready })
 }
 
 export async function POST(req: NextRequest) {
@@ -51,7 +56,18 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null)
   if (typeof body?.lead_id !== 'string' || !/^[a-f0-9]{24}$/.test(body.lead_id)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
   try {
-    const id = createDraft(getScanDb(), user.tenantId, body.lead_id, user.business_name, { manual: true })
+    const db = await getDb()
+    let businessName = (await readBusinessName(db, user.tenantId)).trim()
+    if (!businessName) {
+      businessName = user.business_name.trim()
+      // A personal workspace can introduce the solo seller by name. A team
+      // member's account name cannot stand in for the workspace's identity.
+      if (!businessName && user.actorId === user.tenantId) {
+        businessName = (await db.get<{ name: string | null }>('SELECT name FROM users WHERE id = ?', [user.actorId]))?.name ?? ''
+      }
+    }
+    // likely: the person pressed "Draft to likely email" on the lead. Only that button sends it; Approve never does.
+    const id = createDraft(getScanDb(), user.tenantId, body.lead_id, businessName, { manual: true, likely: body.likely === true })
     // Drafts are template-only here: an LLM rewrite bills the tenant's provider key,
     // so it happens only via an explicit click on POST /api/outreach/polish.
     return NextResponse.json({ id }, { status: 201 })

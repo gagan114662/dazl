@@ -12,7 +12,7 @@ test('a new account: the steps in order, each to-do with its fix; Gmail goes to 
   assert.deepEqual(Object.keys(r), ['site', 'brain', 'key', 'sources', 'play', 'scan', 'review', 'gmail', 'sender', 'approved', 'limit'])
   assert.deepEqual(Object.values(r).map(x => x.state), ['todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'done'])
   assert.deepEqual(rows.filter(x => x.next).map(x => x.id), ['site'], 'exactly one next step: the first to-do')
-  assert.deepEqual(r.brain.fix, { kind: 'link', href: '/app?setup=brain', label: 'Build' })
+  assert.deepEqual(r.brain.fix, { kind: 'link', href: '/app/business', label: 'Build' })
   assert.equal(r.site.label, 'Website and business details', 'name, sells, and where the buyer profile comes from (website or a saved manual buyer profile)')
   assert.deepEqual(r.play.fix, { kind: 'link', href: '/app/leads', label: 'Write a play' })
   assert.equal(r.key.detail, 'free runs are used up')
@@ -65,7 +65,7 @@ test('plays: own searches newest first with their outcome; imports and fixtures 
   const p = recentPlays([j('1', 1), j('2', 3, { status: 'failed' }), j('3', 2, { lead_count: 1, verified: 1 }), j('4', 4, { csv_domain: 'acme.com' }), j('5', 5, { test_only: true }), j('6', 6, { status: 'running', query: null })])
   // No campaigns argument here: without a matching campaign row the job's own recorded counts are not shown (#683
   // round 2 - they can be stale), only that the campaign has current counts.
-  assert.deepEqual(p, [{ id: '2', query: 'q2', outcome: 'failed' }, { id: '3', query: 'q3', outcome: 'counts unavailable' }, { id: '1', query: 'q1', outcome: 'counts unavailable' }])
+  assert.deepEqual(p, [{ id: '2', query: 'q2', outcome: 'hit a problem' }, { id: '3', query: 'q3', outcome: 'counts unavailable' }, { id: '1', query: 'q1', outcome: 'counts unavailable' }])
 })
 
 // #683: a lead's review can be resolved or held after the scan finished, so a matching campaign row (already loaded
@@ -110,12 +110,12 @@ test('plays never present research-only leads as yield; old records and cancelle
   assert.equal(j({ verified: null, needs_review: null, lead_count: 0 }), 'counts unavailable')
   assert.equal(j({ status: 'failed', error: 'cancelled' }), 'cancelled')
   assert.equal(j({ status: 'failed', error: 'no_candidates' }), 'no candidates extracted', 'not a failure, and not proof of no matches')
-  assert.equal(j({ status: 'failed', error: 'key_rejected', funded_by: 'user' }), 'failed: AI key rejected', "'user' is the column default, not proof")
-  assert.equal(j({ status: 'failed', error: 'key_rejected', funded_by: 'trial' }), 'failed: free-search key trouble')
-  assert.equal(j({ status: 'failed', error: 'key_rejected' }), 'failed: AI key rejected', 'unknown funding: neutral, never a service outage')
+  assert.equal(j({ status: 'failed', error: 'key_rejected', funded_by: 'user' }), 'hit a problem', 'the customer reads one plain problem, never a provider cause')
+  assert.equal(j({ status: 'failed', error: 'key_rejected', funded_by: 'trial' }), 'hit a problem')
+  assert.equal(j({ status: 'failed', error: 'key_rejected' }), 'hit a problem', 'unknown funding: neutral, never a service outage')
   assert.equal(j({ status: 'enriching' }), 'finishing')
-  assert.equal(j({ status: 'failed', error: 'budget_stopped' }), 'stopped', 'a budget stop is not an empty search')
-  assert.equal(j({ status: 'failed', error: 'provider exploded' }), 'failed')
+  assert.equal(j({ status: 'failed', error: 'budget_stopped' }), 'hit a problem', 'a budget stop is not an empty search')
+  assert.equal(j({ status: 'failed', error: 'provider exploded' }), 'hit a problem')
 })
 
 // Instinct #246: a finished setup hid the checklist, and with it why sending had stopped.

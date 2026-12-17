@@ -37,11 +37,9 @@ test('#673 /app layout mounts MainFocus so focus survives loading/hydration swap
   assert.match(src, /<MainFocus \/>/)
 })
 
-test('#673 Home onboarding does not autofocus on load (the first Tab must reach the skip link)', () => {
-  const src = read('app/app/first-run.tsx')
-  const input = src.split('\n').find(l => l.includes('<input') && l.includes('aria-label="Your website"'))
-  assert.ok(input, 'first-run.tsx has no "Your website" input')
-  assert.doesNotMatch(input!, /\bautoFocus\b/)
+test('#673 Home does not autofocus on load (the first Tab must reach the skip link)', () => {
+  // The onboarding wizard and its "Your website" input are gone (GetFoolish/dazl-qa#6); Home itself takes no focus.
+  assert.doesNotMatch(read('app/app/page.tsx'), /\bautoFocus\b/)
 })
 
 test('#673 no /app page or component renders a second id="main" that would shadow the layout target', () => {

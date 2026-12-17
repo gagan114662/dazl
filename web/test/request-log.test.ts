@@ -40,7 +40,10 @@ test('encoded, malformed, double-encoded and unknown paths never reach the log; 
   assert.equal(routeTemplate('/api/leads/jane%40example.com/confirm'), '/api/leads/[lead]/confirm') // the template, not the value
   assert.equal(routeTemplate('/api/unknown/user.name%40company.example'), '/api/[unknown]')
   assert.equal(routeTemplate('/api/leads/jane%40example.com'), '/api/[unknown]') // no route at that depth
-  assert.equal(routeTemplate('/app/leads/jane'), '/app/[unknown]')
+  // 1fe79dd6 gave a lead its own address (app/app/leads/[id]), so this path is now a real route and logs as its template;
+  // an /app path that matches no route still logs as unknown.
+  assert.equal(routeTemplate('/app/leads/jane'), '/app/leads/[id]')
+  assert.equal(routeTemplate('/app/nowhere/jane'), '/app/[unknown]')
   // readability: every real route logs as itself, statics win over dynamics
   assert.equal(routeTemplate('/api/outreach/autopilot'), '/api/outreach/autopilot')
   assert.equal(routeTemplate('/api/outreach/0a1b2c3d4e5f60718293a4b5'), '/api/outreach/[id]')

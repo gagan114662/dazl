@@ -17,9 +17,10 @@ import { countedOnHome, type PreviewLead } from '@/lib/journey'
 import { companyKey } from '@/lib/scan/evidence'
 import { RESULTS_WINDOW_DAYS } from '@/lib/outreach/home-results'
 import { companyFirstShown, gateHoldReason, heldByChecksOf } from '@/lib/outreach/campaigns'
-import { discoverContact, emailOnCompanySite, isDiscoverLead } from '@/lib/discover/card'
+import { discoverContact, emailOnCompanySite, isDiscoverLead, discoverHeat } from '@/lib/discover/card'
 import { leadPerson } from '@/lib/people/lead-person'
 import { identityOf } from '@/lib/scan/opportunity'
+import { recordedDeliverability } from '@/lib/outreach/contact-route'
 import { publishedEmail } from '@/lib/outreach/published-email'
 import { leadContactContext, contactPurposeRestricted } from '@/lib/outreach/contact-purpose-db'
 import { isSuppressed, recipientAllowed } from '@/lib/outreach/service'
@@ -31,7 +32,7 @@ export const SCAN_READ_MAX = 500      // listLeads' own ceiling per scan
 
 // companies: every company judged, in the order met, with its verdict - what the breakdown lines and the tile open
 // (/app/leads/checked lists exactly these rows, so a line's number is the number of rows its link shows).
-export interface ReadyCompany { lead_id: string; company: string; job_id: string; ready: boolean; reason: string; details?: ReadyLeadDetails }
+export interface ReadyCompany { lead_id: string; company: string; job_id: string; ready: boolean; reason: string; heat?: 'HOT' | 'READY' | null; details?: ReadyLeadDetails }
 interface ReadyLeadDetails {
   signal: string | null
   event_date: string | null
@@ -42,20 +43,6 @@ interface ReadyLeadDetails {
   // #1833: the address exists but its recorded deliverability verdict is rejected / no_mx — the row says so
   // instead of showing the address as usable (approval and drafting already refuse it).
   email_undeliverable?: boolean
-}
-
-// The recorded deliverability format is lib/outreach/contact-route.ts's: a lead_enrichments row of kind
-// 'deliverability', value '<email>|<verdict>' (a '@<domain>' row speaks for the domain's verdicts only). The latest
-// applicable check wins; only 'rejected' and 'no_mx' mean the address cannot receive email.
-const DELIVERABILITY_VERDICTS = ['no_mx', 'mx_found', 'catch_all', 'accepted', 'rejected']
-const DOMAIN_VERDICTS = new Set(['no_mx', 'mx_found', 'catch_all'])
-function deliverabilityRefused(rows: { kind: string; value: string; retrieved_at?: number | null }[], email: string): boolean {
-  const e = email.toLowerCase(), domain = e.split('@')[1] ?? ''
-  const latest = rows.filter(r => r.kind === 'deliverability')
-    .map(r => { const [addr, verdict] = (r.value ?? '').toLowerCase().split('|'); return { addr, verdict, at: r.retrieved_at ?? 0 } })
-    .filter(r => DELIVERABILITY_VERDICTS.includes(r.verdict) && (r.addr === e || (r.addr === `@${domain}` && DOMAIN_VERDICTS.has(r.verdict))))
-    .sort((a, b) => b.at - a.at)[0]
-  return latest?.verdict === 'rejected' || latest?.verdict === 'no_mx'
 }
 
 function buyerRolesOf(raw: string | null): string {
@@ -81,7 +68,8 @@ function detailsOf(
     const address = discover
       ? published && emailOnCompanySite(published.address, published.source, lead.company_domain) ? published.address : null
       : publishedEmail({ ...lead, contact_context: leadContactContext(db, tenantId, lead.id) })
-    if (address && deliverabilityRefused(rows, address)) emailUndeliverable = true   // #1833: recorded rejected / no_mx
+    const verdict = address ? recordedDeliverability(address, rows)?.verdict : undefined
+    if (verdict === 'rejected' || verdict === 'no_mx') emailUndeliverable = true
     else if (address && recipientAllowed(db, tenantId, address) && !isSuppressed(db, tenantId, address)
       && !contactPurposeRestricted(db, tenantId, lead.id, address)) email = address
   } catch { /* Keep the ready details available if the address cannot be checked. */ }
@@ -130,7 +118,7 @@ export async function homeReady(tenantId: string, now: number = Math.floor(Date.
     const { id, n } = j, byChecks = heldByChecksOf(j, shown)
     const job = getJob(db, tenantId, id) as { id: string; query: string | null; icp: string | null } | undefined
     if (!job) continue
-    const timingOpts = timingOptsFor(job)
+    const timingOpts = timingOptsFor({ ...job, run_budget: j.run_budget })
     const buyerRoles = buyerRolesOf(job.icp)
     const leads = (listLeads(db, tenantId, id, perScan, true) as (PreviewLead & { created_at: number; seen_before?: number | null; source_kind?: string | null; name?: string | null; company_domain: string | null; company: string; quarantined_at?: unknown })[])
       .filter(l => countedOnHome(l) && Number(l.created_at) >= since && !l.seen_before && l.source_kind !== 'test' && !l.quarantined_at)   // rejected leads are not judged
@@ -147,7 +135,7 @@ export async function homeReady(tenantId: string, now: number = Math.floor(Date.
       const why = byChecks(l.id) ? gateHoldReason(j, shown) : leadHoldReason(db, tenantId, l as never, enr[l.id] ?? [], timingOpts, at)   // lib/outreach/lead-hold.ts: the one rule
       if (!v) { v = { lead_id: l.id, company: l.company || 'Unnamed company', job_id: id, ready: !why, reason: why ?? '' }; companies.push(v) }
       else if (!why) { v.ready = true; v.reason = ''; v.job_id = id; v.lead_id = l.id; v.company = l.company || v.company }   // held in a newer scan, ready in this one: ready wins
-      if (!why) v.details = detailsOf(db, tenantId, { ...l, enrichments: enr[l.id] ?? [] }, buyerRoles, at)
+      if (!why) { v.details = detailsOf(db, tenantId, { ...l, enrichments: enr[l.id] ?? [] }, buyerRoles, at); v.heat = discoverHeat({ ...l, enrichments: enr[l.id] ?? [] }, at) }
       for (const k of keys) byKey.set(k, v)
     }
     if (whole) checked++; else capped = true
@@ -164,5 +152,5 @@ export async function homeReady(tenantId: string, now: number = Math.floor(Date.
   const ready = companies.filter(v => v.ready).length
   return { window_days: RESULTS_WINDOW_DAYS, ready, judged: companies.length, scans_checked: checked, scans_in_window: jobs.length, capped,
     leads_checked: judgedLeads, leads_in_window: jobs.reduce((a, j) => a + Number(j.n), 0),
-    scans: [...scans].map(([job_id, n]) => ({ job_id, ready: n })), held: heldList, companies }
+    scans: [...scans].map(([job_id, n]) => ({ job_id, ready: n })), held: heldList, companies: companies.sort((a,b) => (a.heat === 'HOT' ? 0 : a.ready ? 1 : 2) - (b.heat === 'HOT' ? 0 : b.ready ? 1 : 2)) }
 }

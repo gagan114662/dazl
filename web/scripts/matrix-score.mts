@@ -19,7 +19,7 @@ export interface CaseMetrics {
   candidates: number; leads: number; ready: number; domain_pct: number; named_pct: number; email_pct: number; email_guess_pct: number; email_role_pct: number; dated_pct: number; match_pct: number
   held: Record<string, number>   // why the leads that are not ready are not: the product's own hold words, with counts
 }
-export interface CaseResult extends CaseMetrics { id: string; label: string; status: string; error: string | null; seconds: number; usd: number | null; pass: boolean; why: string[] }
+export interface CaseResult extends CaseMetrics { id: string; label: string; status: string; error: string | null; seconds: number; usd: number | null; cost_unsettled?: true; pass: boolean; why: string[] }
 
 const pct = (n: number, d: number) => (d === 0 ? 0 : Math.round((n / d) * 100))
 
@@ -69,6 +69,28 @@ function emailClass(l: LeadRow, e: Enrichment[], published: ReturnType<typeof pu
   return 'none'
 }
 
+// A short keyword ("eu", "uk", "usa") matches only as a whole word: "eu" is not in "Reuters" or "Deutsche" (#2106). A longer keyword keeps
+// the plain substring match. A plural "s" still counts as the word ("RFPs", "CIOs", #2048). A word edge is any character that is not a letter or a digit, so case and punctuation do not matter.
+const SHORT_KEYWORD = 4
+export function keywordIn(text: string, keyword: string): boolean {
+  const k = keyword.toLowerCase().trim()
+  if (!k) return false
+  if (k.length > SHORT_KEYWORD) return text.includes(k)
+  const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}s?(?![\\p{L}\\p{N}])`, 'u').test(text)
+}
+// The address with its host's last label removed ("https://tenders.example.eu/n/1" -> "tenders.example/n/1"); anything that is not a URL or a bare host stays as it is.
+export function withoutSuffix(address: string): string {
+  const a = address.trim()
+  if (!a) return ''
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(a) ? a : `https://${a}`)
+    const labels = u.hostname.split('.')
+    if (labels.length < 2) return a
+    return `${labels.slice(0, -1).join('.')}${/^[a-z][a-z0-9+.-]*:\/\//i.test(a) ? u.pathname + u.search : ''}`
+  } catch { return a }
+}
+
 // Percentages are of the leads the scan listed (the Leads page's own list: a poor fit is hidden, a review-lane lead is
 // counted, a rejected one is not), so a scan that found nothing reads 0%, never blank. Ready counts COMPANIES (one per
 // domain or normalised name, ready wins), like Home's tile.
@@ -93,8 +115,11 @@ export function measureCase(db: Database.Database, tenantId: string, jobId: stri
     const ec = emailClass(l, e, published[l.id], guessed[l.id] ?? [])
     if (ec === 'person') email++; else if (ec === 'guess') guess++; else if (ec === 'role') role++
     if (l.source_url && eventDayVerified({ event_date: l.event_date, event_date_proof: l.event_date_proof, signal: l.signal, signal_kind: l.signal_kind }, { now: at })) dated++
-    const text = `${l.company ?? ''} ${l.name ?? ''} ${l.signal ?? ''} ${l.evidence_excerpt ?? ''} ${l.source_url ?? ''} ${l.company_domain ?? ''}`.toLowerCase()
-    if (loc.some(k => text.includes(k)) && cat.some(k => text.includes(k))) match++
+    const words = `${l.company ?? ''} ${l.name ?? ''} ${l.signal ?? ''} ${l.evidence_excerpt ?? ''}`
+    const text = `${words} ${l.source_url ?? ''} ${l.company_domain ?? ''}`.toLowerCase()
+    // The place proxy leaves out a hostname's top-level suffix: a bare ".eu" or ".ca" says where a domain is registered, not where the buyer is (#2106).
+    const placeText = `${words} ${withoutSuffix(l.source_url ?? '')} ${withoutSuffix(l.company_domain ?? '')}`.toLowerCase()
+    if (loc.some(k => keywordIn(placeText, k)) && cat.some(k => keywordIn(text, k))) match++
     const keys = [l.company_domain ? `d:${l.company_domain.trim().toLowerCase()}` : '', company ? `n:${companyKey(company)}` : ''].filter(k => k.length > 2)
     if (!keys.length) keys.push(`id:${l.id}`)
     const why = leadHoldReason(db, tenantId, l, e, timing, at)
@@ -122,7 +147,7 @@ export const DEFINITIONS = [
   'ready: companies (one per domain or normalised name) the product shows ready (lib/outreach/lead-hold.ts, the rule Home and Leads use); staging counts leads with no review reason',
   'domain %: of the leads the scan listed, those with a company website on the lead',
   'named/email/dated/match %: of the leads the scan listed (not of ready ones); named = a person on the lead or on the company\'s own site; email = the lead\'s named buyer (its own named person, else the people on the company\'s site) with their own address on the company\'s own domain: printed on its site under their name, or carrying their name (first name, or first name or initial with surname; a bare surname, a role word or a guess never counts); guess% = a named person with only a pattern guess; role% = a role inbox only, no guess (both shown, never counted); dated = a proven event day (event_date_proof) with a source URL; match = a place AND a category keyword in the lead\'s text (a proxy: staging opens the source pages)',
-  'usd: settled model and paid-vendor calls (refused calls excluded); TinyFish search/fetch inside its free allowance is priced at 0 and is not in it',
+  'usd: settled model and paid-vendor calls (refused calls excluded); ? means no measured total. TinyFish search/fetch inside its free allowance is priced at 0 and is not in it',
   'icp: inferred by the runner from the query (staging runs with the profile reviewed in the UI), so queries can differ from a staging run',
 ]
 // The line a builder on contacts (root cause 4) must read: which mode ran, and whether Apollo/PDL contacts can appear at all.

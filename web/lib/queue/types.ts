@@ -110,6 +110,8 @@ export interface ClaimOptions {
   // other tenants stay queued but are never claimed - including ids removed
   // from the list after enqueue.
   tenants?: string[]
+  // Never claim these item ids (the scan lane: searches reserved for another release). They stay queued for their owner.
+  exceptIds?: string[]
   // A lane (#355): maxInFlight and perTenantInFlight count only items of `kinds`, so work in another lane (expensive
   // research) holding its slots never blocks this one (reply checks, suppression). Requires `kinds`. Default: the caps
   // count every claimed item (the original behaviour).
@@ -132,6 +134,8 @@ export interface QueueKindStats {
   pending: number
   claimed: number
   failed: number
+  // Failed items created in the last 24 hours: what the dead-letter alert reads. Older failures stay in `failed`.
+  failedRecent?: number
   // Seconds the oldest claimable pending item has waited past its not_before; 0 when none.
   oldestPendingAgeS: number
   // Claims whose lease ran out and are not reaped yet (a worker died or hung).

@@ -97,7 +97,7 @@ export async function spendCapsCheck(env: Env = process.env, opts: { tenant?: st
     const tenant = given ? opts.tenant! : SYN_A
     const named = ownerLimits(tenant, env) !== null
     const lim = accountLimits(tenant, env)
-    const fill = Math.min(lim.day, lim.month)
+    const fill = Math.min(lim.day ?? Infinity, lim.month)
     const one = 'spend-caps-check-account', other = 'spend-caps-check-other'
     // A named account's PooledGuard reports a pool refusal as owner_pool_limit (spend-guard.ts PooledGuard label): same here.
     const reserveAs = async (id: string, usd: number) => named
