@@ -16,6 +16,7 @@ export function installChunkRecovery(w: any, buildId: string): void {
   const key = 'dazl-chunk-reload:' + (buildId || 'unknown')
   let typed = false
   let done = false
+  let lastFailure = ''
   let checkRoute: (() => void) | undefined
   function notify() {
     if (done) return
@@ -34,27 +35,33 @@ export function installChunkRecovery(w: any, buildId: string): void {
       // A missing route bundle can also prevent React's error boundary from
       // mounting. Give it time first. Never replace a page, form or draft.
       if (typeof w.setTimeout === 'function') {
-        let pending: string | undefined
         let generation = 0
+        let queued = false
         checkRoute = () => {
-          const path = w.location.pathname
-          if (pending === path) return
-          pending = path
-          const current = ++generation
+          ++generation
+          if (queued) return
+          queued = true
+          // The initial notice belongs to the failed page. Subsequent errors may precede
+          // the router committing a destination, so read its path when the timer runs.
+          let path: string | undefined = generation === 1 ? w.location.pathname : undefined
+          let current = 0
           // A pending route can still show the previous screen at the first check,
           // then clear it. Re-read the current main for a bounded transition window.
           let remaining = 10
           const check = () => {
-            if (current !== generation) return
-            if (path !== w.location.pathname || !box.isConnected) { pending = undefined; return }
+            if (!current) {
+              queued = false
+              lastFailure = ''
+              current = generation
+              if (current > 1) path = w.location.pathname
+            }
+            if (current !== generation || path !== w.location.pathname || !box.isConnected) return
             const main = d.querySelector('main')
             if (!main || main.innerText.trim()
               || main.querySelector('form,input,textarea,select,button,[contenteditable],[role="alert"]')) {
               if (remaining-- > 0) w.setTimeout(check, 500)
-              else pending = undefined
               return
             }
-            pending = undefined
             const panel = d.createElement('section')
             panel.setAttribute('role', 'alert')
             panel.setAttribute('style', 'margin:32px auto;padding:20px;max-width:480px;font:16px/1.5 system-ui,sans-serif')
@@ -89,7 +96,10 @@ export function installChunkRecovery(w: any, buildId: string): void {
     }
     if (w.document.body) show(); else w.document.addEventListener('DOMContentLoaded', show)
   }
-  function recover() {
+  function recover(failure: string) {
+    const keyForRoute = w.location.pathname + '\n' + failure
+    if (lastFailure === keyForRoute) return
+    lastFailure = keyForRoute
     // A failed asset can show the notice before client navigation commits.
     // Only a fresh failure can arm a check on the destination. Never reload twice.
     if (done) { checkRoute?.(); return }
@@ -112,12 +122,12 @@ export function installChunkRecovery(w: any, buildId: string): void {
     if (t && t !== w && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
       const url = String(t.src || t.href || '')
       // Own build assets only; a failed prefetch of another page is not this page breaking.
-      if (url.indexOf('/_next/static/') !== -1 && /\.(js|css)(\?|$)/.test(url) && t.rel !== 'prefetch') recover()
+      if (url.indexOf('/_next/static/') !== -1 && /\.(js|css)(\?|$)/.test(url) && t.rel !== 'prefetch') recover(url)
       return
     }
-    if (isChunk(e.error) || isChunk(e.message)) recover()
+    if (isChunk(e.error) || isChunk(e.message)) recover(String(e.error?.message || e.message))
   }, true)
-  w.addEventListener('unhandledrejection', (e: any) => { if (isChunk(e.reason)) recover() })
+  w.addEventListener('unhandledrejection', (e: any) => { if (isChunk(e.reason)) recover(String(e.reason?.message || e.reason)) })
 }
 
 // The same test as the inline script's, for React error boundaries (app/app/error.tsx). Kept separate because the
