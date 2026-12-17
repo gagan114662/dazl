@@ -69,7 +69,7 @@ export default function PlanPanel({ billingAvailable = false }: { billingAvailab
   const trialDailyCap = u.trial && unlimitedTrialDailyCap(u.trial)
   return (
     <div className="card p-6 mb-4" data-testid="plan-panel">
-      <h2 className="font-semibold mb-1">Plan <span className="badge ml-2" data-testid="plan-badge">{u.plan === 'pro' ? 'Pro' : 'Free'}</span></h2>
+      <h3 className="font-semibold mb-2">Current plan <span className="badge ml-2" data-testid="plan-badge">{u.plan === 'pro' ? 'Pro' : 'Free'}</span></h3>
       {back === 'success' && <p className="text-sm mb-2" data-testid="billing-return">{u.plan === 'pro'
         ? 'Your Pro plan is active.'
         : checking

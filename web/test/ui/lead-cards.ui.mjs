@@ -99,6 +99,8 @@ const routeApi = async route => {
   if (u.pathname === '/api/scan/status') return json({ status: 'done', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location' })
   if (u.pathname === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: LEADS })
   if (u.pathname === '/api/scan/jobs') return json({ jobs: [] })
+  if (m === 'GET' && u.pathname === '/api/settings/profile') return json({ sells: 'Practice management software' })
+  if (m === 'GET' && u.pathname === '/api/monitors') return json({ monitors: [] })
   if (u.pathname === `/api/campaigns/${JOB}`) return json({ job: { id: JOB }, leads: [], messages: drafted.map((lead_id, i) => ({ id: `${i}`.padStart(24, 'f'), lead_id, to_email: 'hello@brightdental.example', subject: 'Hi', status: 'draft', created_at: 1, sent_at: null })) })
   if (u.pathname === '/api/outreach' && m === 'POST') {
     const body = JSON.parse(req.postData()); outreachBodies.push(body)
@@ -139,6 +141,10 @@ try {
   assert.match(await bright.textContent(), /Bright Dental is a two-location practice that matches your dental owner profile\./)
   assert.doesNotMatch(await bright.textContent(), /More detail follows/, 'one line of why, not the whole rationale')
   assert.match(await bright.textContent(), /news\.example · claimed event date 1 Oct 2026/)
+  assert.ok(await bright.getByRole('heading', { name: 'Bright Dental' }).isVisible())
+  const evidence = bright.getByRole('region', { name: 'Evidence' })
+  assert.match(await evidence.textContent(), /news\.example · claimed event date 1 Oct 2026/)
+  assert.equal(await evidence.getByRole('button', { name: 'Write a message' }).count(), 0)
   assert.equal(await bright.getByRole('link', { name: 'news.example' }).getAttribute('href'), 'https://www.news.example/aaaa')
   assert.equal(await bright.getByRole('button', { name: 'Write a message', exact: true }).isEnabled(), true, 'an eligible lead offers the draft action')
   await shot('panel')
@@ -325,6 +331,7 @@ try {
   assert.ok(fullyVisible >= 15, `15+ rows visible at 1440x900 without scrolling, got ${fullyVisible}`)
   const firstRowId = async () => trows.first().getAttribute('data-lead-id')
   assert.equal(await firstRowId(), 'v'.repeat(24), 'default sort: highest fit first')
+  assert.equal(await page.getByRole('columnheader').filter({ has: page.getByTestId('sort-fit') }).getAttribute('aria-sort'), 'descending')
   await page.getByTestId('sort-fit').click()
   assert.equal(await firstRowId(), 'g'.repeat(24), 'clicking fit reverses the order')
   await page.reload({ waitUntil: 'networkidle' })
@@ -334,6 +341,7 @@ try {
   assert.equal(await firstRowId(), 'g'.repeat(24), 'date sort: newest first (2026-10-16 is lead g)')
   await page.getByTestId('sort-date').click()
   assert.equal(await firstRowId(), 'v'.repeat(24), 'date sort toggled: oldest first (2026-10-01 is lead v)')
+  assert.equal(await page.getByRole('columnheader').filter({ has: page.getByTestId('sort-date') }).getAttribute('aria-sort'), 'ascending')
   if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'leads-table-1440.png') })
   // A lead has its own address (?lead=<id>): opening a row puts it in the address, and a reload opens the same lead.
   await trows.first().getByTestId('open-lead').click() // date sort, oldest first: lead v, Table Co 16

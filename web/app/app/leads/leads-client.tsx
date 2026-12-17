@@ -186,6 +186,17 @@ function LeadContactActions({ lead: l, visibleRecipient, companyFirst, pending, 
   </div>
 }
 
+function sourceReadStatus(status: string): string {
+  switch (status) {
+    case 'fetched': return 'Page read'
+    case 'blocked': return 'The site blocked access'
+    case 'not_found': return 'Page not found'
+    case 'js_required': return 'The page needs JavaScript to display its content'
+    case 'refused': return 'The address was unsafe or unsupported'
+    default: return 'Couldn’t read the page'
+  }
+}
+
 function ReviewCompanyWebsite({ lead }: { lead: Lead }) {
   const name = lead.company || lead.name
   if (!lead.company || lead.quarantined_at || !peopleSearchable(lead.review_reason)) return <div className="font-medium">{name}</div>
@@ -881,22 +892,13 @@ export default function LeadsClient() {
                   <div className="flex items-start gap-3 min-w-0">
                   <Avatar name={c.company} size={40} />
                   <div className="min-w-0 break-words">
-                    <div className="font-semibold text-base leading-tight">{l.company_domain ? <a className="hover:underline" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{c.company}</a> : c.company}{!!l.watch_new && <>{' '}<span className="ml-1"><Pill tone="mint">new</Pill></span></>}{l.quarantined_at && <>{' '}<span className="ml-1"><Pill tone="pink">Rejected</Pill></span></>}{!l.quarantined_at && (draftedLeads?.has(l.id) || approved[l.id]) && <>{' '}<span className="ml-1"><Pill tone="mint">Approved</Pill></span></>}</div>
+                    <h2 className="lead-company font-semibold text-base leading-tight">{l.company_domain ? <a className="hover:underline" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{c.company}</a> : c.company}{!!l.watch_new && <>{' '}<span className="ml-1"><Pill tone="mint">new</Pill></span></>}{l.quarantined_at && <>{' '}<span className="ml-1"><Pill tone="pink">Rejected</Pill></span></>}{!l.quarantined_at && (draftedLeads?.has(l.id) || approved[l.id]) && <>{' '}<span className="ml-1"><Pill tone="mint">Approved</Pill></span></>}</h2>
                     {/* #1037: the person to contact, on the row itself (name, title, LinkedIn or source), or plainly none yet. */}
                     {/* A public request post has no named buyer or work email to find: the row says how to answer the post instead. */}
                     {discoverRequestReply(l) ? <RequestReply lead={l} /> : <>
                     <PersonWithProvenance p={lp} signalSource={l.source_url} nameOnly={!lp && onlyNameOnlyRows(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '')} />
                     <div className="text-[var(--ink-2)] text-xs mt-0.5">{!lp || visibleLine !== `${lp.name}, ${lp.title}` ? visibleLine || (stillResearching(l.enrichments) ? STILL_RESEARCHING_LINE : 'No contact found yet') : null}{emailSource ? <> · <EmailSourceLink url={emailSource} /></> : !l.quarantined_at && (l.company_first_published_email?.display_only ? <PublishedEmailProvenance lead={l} /> : <div>Published work email unavailable</div>)}<LikelyEmailProvenance lead={l}/></div>
                     </>}
-                    {/* How far the contact is established (app/app/leads/contact-status.tsx). */}
-                    <CompanyPhones lead={l} />
-                    <ContactStatusLine status={c.contactStatus} />
-                    {/* #384: published where, deliverable or not, and whose route - three separate facts, never one "verified". */}
-                    {c.route && <ul data-testid="contact-route" className="text-xs text-[var(--ink-2)] mt-1 space-y-0.5">
-                      <li data-testid="contact-provenance">{c.route.provenance.text}</li>
-                      <li data-testid="contact-deliverability" className={c.route.emailReadiness === 'blocked' ? 'text-[#111] font-medium' : undefined}>{c.route.deliverability.text}</li>
-                      <li data-testid="contact-person-route">{c.route.personRoute.text}</li>
-                    </ul>}
                   </div>
                   </div>
                   {!l.quarantined_at && <div className="flex flex-wrap gap-2 min-w-0 pl-[52px] sm:pl-0 sm:shrink-0" data-testid="card-actions">
@@ -915,18 +917,34 @@ export default function LeadsClient() {
                     <button type="button" className="underline" onClick={() => setRejecting(null)}>Cancel</button>
                   </form>
                 </div>}
-                <p className="mt-3 font-semibold text-[15px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>
-                {timing && <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="card-timing">{timing}</p>}
-                <p className="text-xs mt-2 flex flex-wrap gap-2 items-center"><a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={c.sourceUrl} target="_blank" rel="noopener noreferrer nofollow"><Icon name="link" className="w-3 h-3" />Proof: {c.sourceHost}</a><span className="sr-only"> · </span><span className="pill pill-plain"><Icon name="calendar" className="w-3 h-3" />{c.date}</span><WebsiteProvenance lead={l} /></p>
-                {l.quarantined_at
-                  ? <div className="text-xs mt-2 flex items-center gap-2"><span>{isRejection(l.quarantine_reason) ? l.quarantine_reason : 'Not suitable for this search'}<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button className="btn-ghost btn-sm" onClick={() => quarantine(l.id, true)}>Undo</button></div>
-                  : drafted[l.id] ? <div className="text-xs mt-2 flex items-center gap-2" role="status"><span>{drafted[l.id]}</span>{drafted[l.id].startsWith('Draft created') && <a className="btn-ghost btn-sm" href={`/app/outreach?job_id=${jobId}`}>Review draft</a>}</div>
-                  : !approval.ok && discoverLikelyReady(l) ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="likely-ready"><LikelyEmailProvenance lead={l}/><p className="mt-1">This address was worked out from the format {c.company}&apos;s website uses. Nobody has confirmed it, so the email may not arrive. dazl will only ever send to it when you press Send yourself.</p><button type="button" className="btn-ghost btn-sm mt-2" data-testid="draft-likely" disabled={!!approving[l.id]} onClick={() => void approveLead(l.id, true)}>Draft to likely email</button></div>
-                  : !approval.ok && c.linkedin ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="linkedin-ready">Open {c.linkedin.name}&apos;s profile and send the first message yourself. Email draft unavailable. <span>{approval.reason}</span></div>
-                  : !approval.ok ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="approve-hold">Can&apos;t approve yet. <span>{approval.reason}</span></div> : null}
-                <LeadContactActions lead={l} visibleRecipient={emailSource && email.toLowerCase() === recipient?.toLowerCase() ? recipient : null}
-                  companyFirst={!!currentView?.marked} pending={!!contactPending[l.id]} message={contactMsg[l.id]}
-                  findContact={findContact} domainReview={domainReview} confirmReview={confirmReview} withdrawConfirm={withdrawConfirm} />
+                <div className="lead-contact-notes">
+                  {/* How far the contact is established (app/app/leads/contact-status.tsx). */}
+                  <CompanyPhones lead={l} />
+                  <ContactStatusLine status={c.contactStatus} />
+                  {/* #384: published where, deliverable or not, and whose route - three separate facts, never one "verified". */}
+                  {c.route && <ul data-testid="contact-route" className="text-xs text-[var(--ink-2)] mt-1 space-y-0.5">
+                    <li data-testid="contact-provenance">{c.route.provenance.text}</li>
+                    <li data-testid="contact-deliverability" className={c.route.emailReadiness === 'blocked' ? 'text-[#111] font-medium' : undefined}>{c.route.deliverability.text}</li>
+                    <li data-testid="contact-person-route">{c.route.personRoute.text}</li>
+                  </ul>}
+                </div>
+                <section className="lead-evidence" aria-label="Evidence">
+                  <h3>Evidence</h3>
+                  <p className="mt-3 font-semibold text-[15px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>
+                  {timing && <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="card-timing">{timing}</p>}
+                  <p className="text-xs mt-2 flex flex-wrap gap-2 items-center"><a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={c.sourceUrl} target="_blank" rel="noopener noreferrer nofollow"><Icon name="link" className="w-3 h-3" />Proof: {c.sourceHost}</a><span className="sr-only"> · </span><span className="pill pill-plain"><Icon name="calendar" className="w-3 h-3" />{c.date}</span><WebsiteProvenance lead={l} /></p>
+                </section>
+                <div className="lead-next">
+                  {l.quarantined_at
+                    ? <div className="text-xs mt-2 flex items-center gap-2"><span>{isRejection(l.quarantine_reason) ? l.quarantine_reason : 'Not suitable for this search'}<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button className="btn-ghost btn-sm" onClick={() => quarantine(l.id, true)}>Undo</button></div>
+                    : drafted[l.id] ? <div className="text-xs mt-2 flex items-center gap-2" role="status"><span>{drafted[l.id]}</span>{drafted[l.id].startsWith('Draft created') && <a className="btn-ghost btn-sm" href={`/app/outreach?job_id=${jobId}`}>Review draft</a>}</div>
+                    : !approval.ok && discoverLikelyReady(l) ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="likely-ready"><LikelyEmailProvenance lead={l}/><p className="mt-1">This address was worked out from the format {c.company}&apos;s website uses. Nobody has confirmed it, so the email may not arrive. dazl will only ever send to it when you press Send yourself.</p><button type="button" className="btn-ghost btn-sm mt-2" data-testid="draft-likely" disabled={!!approving[l.id]} onClick={() => void approveLead(l.id, true)}>Draft to likely email</button></div>
+                    : !approval.ok && c.linkedin ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="linkedin-ready">Open {c.linkedin.name}&apos;s profile and send the first message yourself. Email draft unavailable. <span>{approval.reason}</span></div>
+                    : !approval.ok ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="approve-hold">Can&apos;t approve yet. <span>{approval.reason}</span></div> : null}
+                  <LeadContactActions lead={l} visibleRecipient={emailSource && email.toLowerCase() === recipient?.toLowerCase() ? recipient : null}
+                    companyFirst={!!currentView?.marked} pending={!!contactPending[l.id]} message={contactMsg[l.id]}
+                    findContact={findContact} domainReview={domainReview} confirmReview={confirmReview} withdrawConfirm={withdrawConfirm} />
+                </div>
                 {!l.quarantined_at && l.useful_feedback_id !== undefined &&
                   <UsefulLead leadId={l.id} company={c.company} feedbackId={l.useful_feedback_id}
                     onChange={id => setLeads(rows => rows.map(row => row.id === l.id ? { ...row, useful_feedback_id: id } : row))} />}
@@ -1020,12 +1038,12 @@ export default function LeadsClient() {
   )
 
   return (
-    <div className="p-4 sm:p-8 max-w-6xl mx-auto flex flex-col">
+    <div className="leads-screen p-4 sm:p-8 max-w-6xl mx-auto flex flex-col">
       {/* A scan's own page reads like a conversation: its progress and leads first, the next ask at the bottom. */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Leads</h1>
-          <p className="text-[var(--ink-2)] text-sm mt-1">{jobId ? 'Approve the leads worth an email.' : 'Your searches and their leads.'}<InfoTip>Companies matching your search, with the signal and source for each. Match is a heuristic - review fit yourself.</InfoTip></p>
+          <p className="text-[var(--ink-2)] text-sm mt-1">{jobId ? 'Open a lead to check the source and choose how to reach out.' : 'Start a new search or return to a previous one.'}<InfoTip>Each lead includes a reason for the match and a source. Check the fit before contacting anyone.</InfoTip></p>
         </div>
         {showResultActions && <div className="flex gap-2 items-center">
           <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>
@@ -1303,7 +1321,6 @@ export default function LeadsClient() {
               <div key={j.id} className="card p-4 sm:p-5 flex flex-col" data-testid="past-scan" data-outcome={o.kind} data-current={pending ? 'pending' : h.current ? 'yes' : 'recorded'}>
                 <div className="flex items-start justify-between gap-3 mb-2">
                   <a href={`/app/leads?job_id=${j.id}`} className="block min-w-0">
-                    <span className="text-xs text-[var(--ink-3)]">Play</span>
                     <div className="font-semibold leading-snug line-clamp-2" data-testid="past-scan-title">
                       {j.test_only && <span className="text-[var(--ink-3)]">test only · </span>}
                       {j.query ?? (j.csv_domain ? `CSV import: ${j.csv_domain}` : j.business_name)}
@@ -1410,7 +1427,7 @@ export default function LeadsClient() {
       </div>
       {/* One lead, opened beside the list: everything about it and every action on it lives here, not on the row. */}
       {panelLead && <aside data-testid="lead-panel" aria-label={`${panelLead.company}: details`} className="lead-panel">
-        <div className="lead-panel-bar"><span className="truncate font-semibold">{panelLead.company}</span><button type="button" className="btn-ghost btn-sm" data-testid="lead-panel-close" onClick={() => openLeadPanel(null)}>Close</button></div>
+        <div className="lead-panel-bar"><span className="truncate font-semibold">Lead details</span><button type="button" className="btn-ghost btn-sm" data-testid="lead-panel-close" onClick={() => openLeadPanel(null)}>Close</button></div>
         {leadCard(panelLead)}
       </aside>}
       {status === 'done' && repeats.collapsible && (
@@ -1429,10 +1446,10 @@ export default function LeadsClient() {
         <div key={part} data-testid={`${part}-list`}>
           {part === 'review' ? <>
           <h2 className="text-sm font-semibold mt-8 mb-2">Needs your review</h2>
-          <p className="text-gray-500 text-xs mb-3">dazl could not confirm these leads, so they will not be emailed. Open the source and check them yourself - if a lead checks out, confirm it and it moves into your list as confirmed by you, never as source-checked.</p>
+          <p className="text-gray-500 text-xs mb-3">dazl couldn’t verify these leads and won’t email them. Open the source before confirming a lead. It will appear in your list as confirmed by you. The source remains unverified by dazl.</p>
           </> : <>
           <h2 className="text-sm font-semibold mt-8 mb-2" data-testid="research-heading">Research only</h2>
-          <p className="text-gray-500 text-xs mb-3" data-testid="research-intro">dazl could not verify a current, dated event of their own for these leads (no usable date, older than your time window, someone else&apos;s customer, a different place or a closed opening), so they will not be emailed, and checking their sources does not make them ready. Where dazl already searched other sources automatically, each row says so. To change the result, search again with a different signal or source.</p>
+          <p className="text-gray-500 text-xs mb-3" data-testid="research-intro">dazl couldn’t verify a recent event for these companies. They won’t receive emails, and checking their sources does not make them ready. Each lead shows the reason and any other searches dazl tried. Try a different event or source in a new search.</p>
           </>}
           <div className="card divide-y divide-white/5">
             {rows.map(l => (
@@ -1452,8 +1469,9 @@ export default function LeadsClient() {
                 {/* #1036: the buyer's work email does not wait for the review (lib/people/work-email-review-lane.ts): same targets, same lookup. */}
                 {(() => { const t = reviewLaneWorkEmailTargets(l, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''); return t.length > 0 ? <div data-testid="review-work-email"><WorkEmail leadId={l.id} initial={workEmailInitial(l.id)} targets={t} /></div> : null })()}
                 {l.source_check && <div className="text-xs text-[#333] border-l-2 border-black/30 pl-3 my-2">
-                  <p>Literal page check: {l.source_check.fetch_status}, checked {new Date(l.source_check.checked_at*1000).toISOString()}. Exact quote: {l.source_check.quote_match?'found':'not found'}. Company named with matching quote: {l.source_check.company_named?'yes':'no'}. Supplied email: {l.source_check.contact_match?'found on page':'not found or not supplied'}.</p>
-                  <p>{unconfirmedIds.has(l.id) && !l.day_verified ? 'Event date unconfirmed' : leadCardDateLine(l)}. No semantic signal verification, fit grade, named buyer, current need or consent.</p>
+                  <p><strong>{sourceReadStatus(l.source_check.fetch_status)}</strong> · <time dateTime={new Date(l.source_check.checked_at * 1000).toISOString()}>{new Date(l.source_check.checked_at * 1000).toLocaleString()}</time></p>
+                  {l.source_check.fetch_status === 'fetched' && <p>{l.source_check.quote_match ? (l.source_check.company_named ? 'The quote matched and the page named the company.' : 'The quote matched, but dazl couldn’t confirm the company name.') : 'The exact quote was missing.'} {l.source_check.contact_match ? 'The page listed the supplied email.' : 'No email was supplied or the page didn’t list it.'}</p>}
+                  <p>{unconfirmedIds.has(l.id) && !l.day_verified ? 'Event date unconfirmed' : leadCardDateLine(l)}. This check only compares text. It doesn’t verify the claim, fit, buyer, current need or consent.</p>
                 </div>}
                 <EvidenceRecheck leadId={l.id} />
                 {l.source_kind === 'hiring_feed' && <PageSignals leadId={l.id} />}
@@ -1481,8 +1499,8 @@ export default function LeadsClient() {
 
       {(monitors.length > 0 || query.trim().length >= 3) && (
         <div className="mt-6" data-testid="monitors">
-          <h2 className="text-sm font-semibold mb-2 text-gray-300">Continuous Monitors</h2>
-          <p className="text-gray-500 text-xs mb-2">Re-runs your search on a schedule. New companies show up here automatically.</p>
+          <h2 className="text-sm font-semibold mb-2 text-gray-300">Scheduled searches</h2>
+          <p className="text-gray-500 text-xs mb-2">Run a search on a schedule to see new companies here.</p>
           {query.trim().length >= 3 && (
             <button type="button" data-testid="create-monitor" onClick={() => void createMonitorFromSearch()} disabled={monBusy}
               className="btn-ghost text-xs px-3 min-h-11 min-w-11 mb-2 disabled:opacity-50">{monBusy ? 'Creating monitor…' : 'Monitor this search'}</button>
