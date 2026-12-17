@@ -1,3 +1,4 @@
+import { fetchPublicHtml } from '../net/public-fetch.ts'
 import { atsPostingRef } from '../sources/ats-posting.ts'
 // Reads a lead's proof page ourselves and labels the lead. It never hides one (launch brief, Step 3): a page we could not
 // read, or that does not name the company, lowers what we say about the lead and is shown to the user as such.
@@ -582,6 +583,19 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
         reader.signal_by || reader.date_certain === false || reader.contradicted_conditions?.length || !dayOnPage(lead.signal_date, hit.text)) {
       return fromPage(reader, null, u, fetchImpl, timeoutMs, now)
     }
+  }
+  // Never transfer proof from a redirect. Pin public DNS and bound this additional read.
+  if (reader && u) {
+    const page = await fetchPublicHtml(u.href, {
+      fetchImpl: fetchImpl === fetch ? undefined : fetchImpl, followRedirects: false, timeoutMs, maxBytes: 1_500_000,
+    })
+    if ('error' in page) {
+      if (page.status === 404 || page.status === 410) return { ...reader, proof: 'gone', proof_read_by: 'dazl', email: null, email_source_url: null }
+      return reader
+    }
+    const body = text(page.html)
+    const checked = await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now), body, ask)
+    return fromPage(checked, page.html, u, fetchImpl, timeoutMs, now)
   }
   // 2. dazl's own read of the page
   let denied = false
