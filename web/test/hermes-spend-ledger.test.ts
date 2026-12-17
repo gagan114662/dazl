@@ -21,6 +21,51 @@ const answer = (body: { response_kind: string; prompt: string }): unknown => {
     default: throw new Error('unexpected model question ' + body.response_kind)
   }
 }
+for (const mode of ['invalid-plan', 'abort', 'plan-budget'] as const) {
+  bothEngines(`Hermes joins the slower venue call before returning a planning error: ${mode}`, async ({ db }) => {
+    await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, tenant, 'Seller', 'food', 'Toronto'])
+    const realFetch = globalThis.fetch, controller = new AbortController()
+    const calls: string[] = []
+    let venueFinished = false
+    globalThis.fetch = async (input, init) => {
+      if (new URL(String(input)).pathname === '/health') return Response.json(gatewayContract)
+      const { response_kind: kind } = JSON.parse(String(init?.body))
+      calls.push(kind)
+      if (kind === 'buyer_venues') {
+        // The shorter company response has time to fail validation while the other reservation is still open.
+        await new Promise<void>(resolve => setImmediate(resolve))
+        venueFinished = true
+      }
+      if (mode === 'abort') {
+        controller.abort()
+        throw controller.signal.reason
+      }
+      return Response.json({ model: gatewayContract.model, usage: { prompt_tokens: 100, completion_tokens: 20 },
+        response: JSON.stringify(kind === 'buyer_venues' ? { venues: [] } : { ...plan, search_queries: [] }) })
+    }
+    try {
+      // A ceiling between the two prompt sizes admits the venue question but refuses the longer company question.
+      const maxUsd = mode === 'plan-budget' ? modelCostUsd(gatewayContract.model, 'x'.repeat(4096 + 3200), 4096) : 1
+      const result = await runWithScanSpend({ db, jobId: mode, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: 1 },
+        () => runHermesDiscovery({ query: 'bread seller Toronto' }, { apiKey: 'HERMES_FIXTURE', maxUsd, signal: controller.signal }))
+      assert.equal(venueFinished, true, 'no in-flight dispatch when the search returns')
+      assert.equal(result.stop, 'error')
+      assert.deepEqual(calls.sort(), mode === 'plan-budget' ? ['buyer_venues'] : ['buyer_company_plan', 'buyer_venues'])
+      const rows = await scanSpendCalls(db, mode, tenant)
+      assert.equal(rows.length, calls.length)
+      if (mode === 'abort') {
+        assert.equal(result.failure?.message, 'accounting_uncertain')
+        assert.ok(rows.every(row => row.status === 'kept' && row.actual_usd === null && row.reserve_usd > 0))
+      } else {
+        if (mode === 'invalid-plan') assert.equal(result.failure?.message, 'buyer_intent_unresolved')
+        else assert.equal((result.failure as { reason?: string }).reason, 'scan_spend_cap')
+        assert.ok(rows.every(row => row.status === 'settled' && row.actual_usd !== null && row.actual_usd > 0))
+        assert.equal(result.requests, calls.length)
+        assert.equal(result.usd, rows.reduce((sum, row) => sum + row.actual_usd!, 0))
+      }
+    } finally { globalThis.fetch = realFetch }
+  })
+}
 for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', 'transport-uncertain'] as const) {
   bothEngines(`Hermes model ledger: ${mode}`, async ({ db }) => {
     await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, tenant, 'Seller', 'food', 'Toronto'])

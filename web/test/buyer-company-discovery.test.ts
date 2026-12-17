@@ -98,3 +98,13 @@ test('#2249 profile searches for an open position cannot displace the employer a
   assert.ok(searches.includes(event))
   assert.equal(prompts.length, 1)
 })
+
+test('#2249 one repeated brief cannot discard the other discovery queries or change the audience', async () => {
+  const original = 'Software companies hiring SDRs in Anytown'
+  const hit = 'Software companies Anytown'
+  const { searches, prompts } = await run(['Software companies'], hit, original.toUpperCase().replace(' ', '   '), '', original)
+  assert.ok(searches.includes(hit))
+  assert.ok(searches.every(q => q.replace(/\s+/g, ' ').toLowerCase() !== original.toLowerCase()))
+  assert.equal(prompts.length, 1)
+  assert.ok(prompts[0].includes(original))
+})
