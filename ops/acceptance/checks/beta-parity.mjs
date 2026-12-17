@@ -24,8 +24,8 @@ export async function verifyParity(base, sha, request = fetch) {
     await verifyHealth(origin)
     const page = await (await get(origin + '/pricing')).text()
     const checker = fileURLToPath(new URL('./beta_pricing.py', import.meta.url))
-    // Only production may offer optional Pro. Keep the origin decision outside
-    // the HTML, and still require the complete free beta contract on both.
+    // Production must show optional Pro. Staging must stay free-only.
+    // Choose the expected offer from the origin, never the returned HTML.
     const args = origin === base ? [checker, '--production'] : [checker]
     const result = spawnSync('python3', args, { input: page, timeout: 5000 })
     assert.equal(result.status, 0, 'unexpected public pricing at ' + origin)
@@ -45,5 +45,5 @@ export async function verifyParity(base, sha, request = fetch) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await verifyParity(process.env.BASE_URL, process.env.SHA)
-  console.log('Staging and production report the requested revision, free beta access and approved pricing and a working signed-out app entry.')
+  console.log('Both sites serve the requested revision and redirect signed-out users to sign in. Staging offers free beta access. Production also offers optional Pro at US$49 per month.')
 }

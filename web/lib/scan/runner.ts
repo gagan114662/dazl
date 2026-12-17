@@ -4,6 +4,7 @@ import type { LiveProgress } from './live-progress.ts'
 import { tableExists } from '../outreach/send-budget.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
 import { onChatgptTest, withChatgptTestIn } from '../llm/chatgpt-test.ts'
+import { reviewedCriteria } from './brief-parts.ts'
 import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
 import { saveSearchBuyers } from './typed-offer.ts'
 import { searchCapByUser } from './search-cap.ts'
@@ -1647,6 +1648,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const sells = db.prepare('SELECT offer, seller, icp_inferred FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { offer: string | null; seller: string | null; icp_inferred: number | null } | undefined
   let profile = job.icp ? normalizeIcp(safeJson(job.icp)) : null
   const savedSource = sells?.icp_inferred
+  const criteria = reviewedCriteria(savedSource, job.watch_id, profile)
   let profileCarried = savedSource !== 1 && savedSource !== 2 && discoverProfileCarried(savedSource, job.watch_id)
   if (job.query && profile && profileCarried) {
     assertOwned(db, job)
@@ -1734,7 +1736,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // usedEngine: the engine answered (or may have started a search). engineRefused: the status with which it refused to start one.
   let usedEngine = viaEngine, engineRefused: number | null = null
   // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
-  const builtInRun = () => runDiscovery({ query: job.query!, ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
+  const builtInRun = () => runDiscovery({ query: job.query!, ...(criteria && profile?.signals.length ? { reviewedSignals: profile.signals } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
     { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
     { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
 
@@ -1743,7 +1745,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   let verificationStarted:number|null=null, verificationFinished:number|null=null
   const hermesRun = async (): Promise<DiscoveryRun> => {
     const result = await runHermesDiscovery(
-      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, market, skip: sellerSkipKinds(db, job.user_id) },
+      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, market, skip: sellerSkipKinds(db, job.user_id), criteria },
       { apiKey: key, signal: undefined, jobId: job.id, onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead), onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
         // A test hands in its own page reader (fetchPage), as every other step of a scan takes it; without one the search reads the web itself.
         ...(fetchPage ? { readPage: async (url: string) => { const page = await fetchPage(url); return page && 'text' in page ? seenPage(url, page) : null } } : {}) }
@@ -1769,7 +1771,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         }
       }
       try { run = await runLeadEngine(leadEngineClient(engineCfg, fetchImpl ?? fetch), {
-        customer: engineCustomer(job.user_id), request: engineRequest(job.query!, sells?.offer ?? sells?.seller ?? null), want: ENGINE_WANT,
+        customer: engineCustomer(job.user_id), request: engineRequest(job.query!, sells?.offer ?? sells?.seller ?? null) + criteria, want: ENGINE_WANT,
         maxUsd: reserveUsd * 0.8, deadlineAt: engineDeadlineAt, searchId: engineSearchId, idempotencyKey: job.id, owned, now: clockNow, ...(leadEngineSleep ? { sleep: leadEngineSleep } : {}),
         // Saved on the scan before the first poll, under the same fence as every other write of this attempt.
         onStarted: id => { if (db.prepare("UPDATE scan_jobs SET engine_search_id = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?").run(id, job.id, job.user_id, job.attempts).changes !== 1) throw new ScanStopped() },

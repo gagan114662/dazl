@@ -36,7 +36,12 @@ const code = (v: unknown): string | null => (typeof v === 'string' && /^[a-z][a-
 export function siteReadOutcome(out: unknown, o: { keyed: boolean; ineligible?: boolean }): SiteReadOutcome {
   const r = out && typeof out === 'object' && !Array.isArray(out) ? out as Record<string, unknown> : null
   if (!r) return { path: o.keyed ? 'own_key' : 'free', result: 'error', reason: 'unknown' }
-  if (r.error === 'draft_unavailable' && r.trial === 'read_failed') return { path: 'trial', result: 'error', reason: 'read_failed' }
+  // Descriptions have no website facts to return when trial admission fails.
+  // Only read_failed reached a funded call. Keep the same refusal code as a site read.
+  if (r.error === 'draft_unavailable' && !o.keyed) {
+    const reason = code(r.trial) ?? (o.ineligible ? 'workspace_not_eligible' : 'not_configured')
+    return { path: reason === 'read_failed' ? 'trial' : 'free', result: 'error', reason }
+  }
   if ('error' in r) return { path: o.keyed ? 'own_key' : 'free', result: 'error', reason: code(r.error) ?? 'unknown' }
   if (r.free === true) return { path: 'free', result: 'facts', reason: code(r.trial) ?? (o.ineligible ? 'workspace_not_eligible' : o.keyed ? 'unknown' : 'not_configured') }
   if (r.icp && typeof r.icp === 'object') return { path: r.funded === 'trial' ? 'trial' : r.funded === 'own' || o.keyed ? 'own_key' : 'trial', result: 'profile', reason: null }

@@ -8,3 +8,15 @@ export const SIGNAL_LABEL = 'Signs to look for: '
 export function beforeSkip(brief: string): string {
   return brief.split('. ' + SKIP_LABEL, 1)[0]
 }
+
+// A first search has an explicit audience and separate reviewed filters. Keep
+// those filters out of location/role extraction. Pass them as data to providers
+// that cannot read the structured profile used by the built-in finder.
+export function reviewedCriteria(origin: number | null | undefined, watch: string | null | undefined,
+  profile: { signals: string[]; exclude: string[] } | null): string {
+  if (origin !== 4 || watch || !profile) return ''
+  const parts = []
+  if (profile.signals.length) parts.push('\nREVIEWED SIGNALS TO LOOK FOR: ' + JSON.stringify(profile.signals))
+  if (profile.exclude.length) parts.push('\nREVIEWED EXCLUSIONS (never target these buyers or locations): ' + JSON.stringify(profile.exclude))
+  return parts.join('')
+}

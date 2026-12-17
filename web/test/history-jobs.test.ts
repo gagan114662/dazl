@@ -5,6 +5,7 @@ import Database from 'better-sqlite3'
 import { migrateScan, createJob } from '../lib/scan/store.ts'
 import { migrateRunReport } from '../lib/scan/run-report.ts'
 import { historyJobs } from '../lib/scan/history-jobs.ts'
+import { retrySearchBody } from '../lib/scan/retry-same-search.ts'
 import { campaignDetail } from '../lib/outreach/campaign-detail.ts'
 import { migrateOutreach } from '../lib/outreach/store.ts'
 import { scanOutcome } from '../lib/scan/scan-outcome.ts'
@@ -16,6 +17,36 @@ const fail = (db: Database.Database, id: string, error: string) => {
   db.prepare("UPDATE scan_jobs SET status='failed', error=? WHERE id=?").run(error, id)
 }
 const snap = (db: Database.Database) => JSON.stringify(db.prepare('SELECT * FROM scan_jobs ORDER BY id').all())
+
+test('history flags exactly the stored offers retry can use without exposing offer or seller text', async () => {
+  const db = new Database(':memory:')
+  migrateScan(db); migrateOutreach(db); migrateRunReport(db)
+  const store = sqliteDb(db)
+  const make = (tenant: string, offer: string | null, seller: string | null) => {
+    const id = createJob(db, tenant, { business_name: 'Example', industry: 'test', location: 'test' })
+    db.prepare("UPDATE scan_jobs SET query='Example search', offer=?, seller=? WHERE id=?").run(offer, seller, id)
+    fail(db, id, 'source_error')
+    return id
+  }
+  const modern = make('A', 'private offer', null)
+  const fallback = make('A', '', 'private seller')
+  const legacy = make('A', null, 'private seller')
+  const missing = make('A', null, null)
+  const empty = make('A', '', '')
+  make('B', 'private other tenant', null)
+  const jobs = await historyJobs(store, 'A')
+  assert.equal(jobs.length, 5)
+  for (const id of [modern, fallback, legacy, missing, empty]) {
+    const job = jobs.find(j => j.id === id)!
+    const eligible = id !== missing && id !== empty
+    assert.equal(job.has_retry_offer, eligible)
+    assert.ok(!('seller' in job) && !('offer' in job))
+    if (eligible) assert.ok((await retrySearchBody(store, 'A', id))?.offer)
+    else await assert.rejects(retrySearchBody(store, 'A', id), /original_offer_missing/)
+  }
+  assert.doesNotMatch(JSON.stringify(jobs), /private/)
+  db.close()
+})
 
 // Instinct #274 re-review: a legacy key_rejected row gets funded_by 'user' from the real migration's column default.
 test("a legacy rejected-key scan, migrated by the real migrateScan, is worded neutrally in history, campaign and Home", async () => {

@@ -123,9 +123,10 @@ test('#409 every website read is recorded with its path, result and reason; the 
   const ineligible = await founder(280, 'ineligible@example.org')
   const refused = await introduce()
   assert.equal(refused.status, 503)
+  assert.deepEqual(await refused.json(), { error: 'draft_unavailable', trial: 'not_in_allowlist' })
   const refusal = await db.get<{decision: string; summary: string}>("SELECT decision, summary FROM audit_events WHERE tenant_id = ? AND action = 'onboarding.description'", [ineligible])
   assert.equal(refusal?.decision, 'denied')
-  assert.deepEqual(JSON.parse(refusal!.summary), { path: 'free', result: 'error', reason: 'draft_unavailable' })
+  assert.deepEqual(JSON.parse(refusal!.summary), { path: 'free', result: 'error', reason: 'not_in_allowlist' })
   const charged = await founder(281, 'failed-introduction@gmail.com')
   next.outcome = 'call_failed'
   const failed = await introduce()

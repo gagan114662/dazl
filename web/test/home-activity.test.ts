@@ -22,7 +22,7 @@ function component(path: string, imports: Record<string, unknown>) {
 }
 const button = component('leads/retry-search.tsx', {})
 const empty = { since: 100, window_days: 30, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, latest_leads: [], latest_replies: [] }
-const failure = (i: number) => ({ id: String(i).repeat(24), created_at: 100 + i, status: 'failed', query: 'Request ' + i, error: 'provider_rejected' })
+const failure = (i: number) => ({ id: String(i).repeat(24), created_at: 100 + i, status: 'failed', query: 'Request ' + i, has_retry_offer: true, error: 'provider_rejected' })
 function render(jobs: unknown[], results: unknown = empty, ready: unknown = { ready: 0, judged: 1 }) {
   const state = [results, ready, jobs]
   const panel = component('home-results.tsx', {
@@ -68,6 +68,24 @@ test('Spending limits lead to support, uncertain charges and missing requests to
   assert.equal(html.match(/href="mailto:support@dazl.ai\?/g)?.length, 1)
   for (const i of [2, 3]) assert.ok(html.includes(`href="/app/leads?job_id=${failure(i).id}"`))
   assert.equal(html.match(/data-testid="unfinished-review"/g)?.length, 2)
+})
+
+test('Home requires an explicit original offer flag and never infers it from private text', () => {
+  const html = render([
+    { ...failure(1), has_retry_offer: false },
+    { ...failure(2), has_retry_offer: undefined, seller: 'private legacy seller', offer: 'private offer' },
+    { ...failure(3), has_retry_offer: 'true' },
+  ])
+  assert.doesNotMatch(html, /<button|Try again|private legacy seller|private offer/)
+  assert.equal(html.match(/data-testid="unfinished-review"/g)?.length, 3)
+  for (const i of [1, 2, 3]) assert.ok(html.includes(`href="/app/leads?job_id=${failure(i).id}"`))
+})
+
+test('Home keeps eligible searches retryable alongside a missing offer and an unresolved charge', () => {
+  const html = render([failure(1), { ...failure(2), has_retry_offer: false }, { ...failure(3), error: 'accounting_failed' }])
+  assert.equal(html.match(/data-testid="unfinished-rerun"/g)?.length, 1)
+  assert.equal(html.match(/data-testid="unfinished-review"/g)?.length, 2)
+  for (const i of [2, 3]) assert.ok(html.includes(`href="/app/leads?job_id=${failure(i).id}"`))
 })
 
 test('An empty workspace, cancellations and old failures stay quiet', () => {
