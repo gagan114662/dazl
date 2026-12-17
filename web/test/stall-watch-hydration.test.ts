@@ -6,7 +6,9 @@ const smoke = readFileSync(new URL('./smoke/stall-watch.smoke.mjs', import.meta.
 const settingsPlan = readFileSync(new URL('../app/app/settings/plan-panel.tsx', import.meta.url), 'utf8')
 
 test('the download anchor is inserted after the Settings Plan panel renders on the client', () => {
-  assert.match(settingsPlan, /if \(!u\) return null[\s\S]*data-testid="plan-panel"/)
+  assert.match(settingsPlan, /if \(!u\) return <p role="status">Loading plan…<\/p>[\s\S]*data-testid="plan-panel"/)
+  const beforeLoad = settingsPlan.slice(0, settingsPlan.indexOf('if (!u) return'))
+  assert.doesNotMatch(beforeLoad, /data-testid="plan-panel"/, 'the ready marker must not appear during loading or failure')
   const insertion = smoke.indexOf("a.id = 'plain-download'")
   assert.ok(insertion !== -1, 'step C still exercises the download anchor')
   const beforeInsertion = smoke.slice(0, insertion)

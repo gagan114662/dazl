@@ -58,12 +58,12 @@ const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
 const bin = path.join(T, 'bin'); mkdirSync(bin)
 const sent = path.join(T, 'sent.txt'), runsJson = path.join(T, 'runs.json'), jobsJson = path.join(T, 'jobs.json')
 const sh = (name: string, body: string) => { writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`); chmodSync(path.join(bin, name), 0o755) }
-// curl: a Telegram send is recorded (its text only) and answered 200; a loopback address goes to the real curl with a
+// curl: a Telegram send is recorded (its text only) and answered with a Telegram acknowledgment and HTTP 200; a loopback address goes to the real curl with a
 // short time limit; anything else is refused
 sh('curl', `text=; prev=; url=
 for a in "$@"; do case "$a" in https://api.telegram.org/*) url=tg ;; http://127.0.0.1:*) url=local ;; http*) url=other ;; esac
   if [ "$prev" = --data-urlencode ]; then case "$a" in text=*) text=\${a#text=} ;; esac; fi; prev=$a; done
-if [ "$url" = tg ]; then printf '%s\\n' "$text" >> ${sent}; printf 200; exit 0; fi
+if [ "$url" = tg ]; then printf '%s\\n' "$text" >> ${sent}; printf '{"ok":true}\\n200'; exit 0; fi
 [ "$url" = local ] || { echo "curl stand-in: refused" >&2; printf 000; exit 7; }
 args=(); skip=0
 for a in "$@"; do if [ $skip = 1 ]; then skip=0; continue; fi; case "$a" in --max-time|--connect-timeout) skip=1 ;; *) args+=("$a") ;; esac; done
@@ -133,6 +133,7 @@ for (const [target, body, words] of RED) {
     previous(allGreen)
     const r = await deep(target); assert.equal(r.code, 1, r.out); assert.equal(asked[p], 3, 'three tries')
     const s = sentNow().slice(before); assert.equal(s.length, 1, r.out)
+    assert.match(r.out, /alert accepted by Telegram/)
     assert.equal(s[0], `dazl ${target === 'app' ? 'app' : 'lead engine'} deep health is ${words} (10:07 UTC), three times in a minute, checked from outside the server.`)
     assert.ok(!r.out.includes(LEAK) && !s[0].includes(LEAK)); assert.ok(!/\bDOWN\b/.test(s[0])); assert.ok(!r.out.includes('botSTANDIN'), 'the destination is never printed')
   })
@@ -185,7 +186,7 @@ test('no alert destination: the red check still fails the run and says the messa
   const before = sentNow().length
   queue['/app'] = [{ status: 503, body: red(appGreen(), 'db_write', { reason: 'error' }) }]
   previous(allGreen)
-  const r = await deep('app', { OPS_ALERT_WEBHOOK_URL: '' }); assert.equal(r.code, 1, r.out); assert.match(r.out, /NOT sent/); assert.equal(sentNow().length, before)
+  const r = await deep('app', { OPS_ALERT_WEBHOOK_URL: '' }); assert.equal(r.code, 1, r.out); assert.match(r.out, /alert not confirmed \(configure a Telegram sendMessage URL with one chat_id\)/); assert.equal(sentNow().length, before)
 })
 
 // the health job reads how ITS OWN job ended last time: a red deep job must not make it say production is back

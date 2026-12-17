@@ -66,6 +66,12 @@ export interface TaskScore {
   false_alerts: number | null          // negative tasks: validated results where none should exist
   seconds: number | null; cost_usd: number | null
 }
+
+// Unsupported or skipped tasks only count when they report a cost.
+export function countsTowardRunCost(task: Pick<TaskScore, 'status' | 'cost_usd'>): boolean {
+  return task.cost_usd !== null || task.status === 'complete' || task.status === 'incomplete' || task.status === 'failed'
+}
+
 export function scoreTask(task: Task, run: TaskRun | undefined): TaskScore {
   const results = [...(run?.results ?? [])].sort((a, b) => a.rank - b.rank)
   const status: TaskStatus = run?.status ?? 'not_run'
@@ -191,8 +197,7 @@ export function scorecard(set: TaskSet, run: BenchmarkRun): Scorecard | InvalidS
   const all = run.tasks.flatMap(t => t.results)
   const entities = new Set(all.filter(validated).map(r => r.entity_key.trim().toLowerCase()))
   const sum = (xs: TaskScore[]) => xs.length && xs.every(t => t.cost_usd !== null) ? Math.round(xs.reduce((a, t) => a + t.cost_usd!, 0) * 1e6) / 1e6 : null
-  // an attempt incurred cost whether or not it finished; unsupported / not_run count only when they report a cost
-  const attempted = tasks.filter(t => ['complete', 'incomplete', 'failed'].includes(t.status) || t.cost_usd !== null)
+  const attempted = tasks.filter(countsTowardRunCost)
   const cost = sum(attempted)
   const secs = done.map(t => t.seconds).filter((s): s is number => s !== null).sort((a, b) => a - b)
   const group = (key: 'region' | 'sector') => {

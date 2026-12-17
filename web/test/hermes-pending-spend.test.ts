@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict'
+import { bothEngines } from './helpers/engines.ts'
+import { runWithScanSpend, scanCapConfig, scanSpendCalls } from '../lib/scan/spend-cap.ts'
+
+process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
+process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
+process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
+const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true }
+const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+const tenant = 'f'.repeat(32)
+
+for (const mode of ['pending-health', 'pending-retry', 'write-health', 'write-retry'] as const) {
+  bothEngines(`Hermes stops ${mode} while an uncertain settlement is in flight`, async ({ db }) => {
+    await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, tenant, 'Seller', 'food', 'Toronto'])
+    const writeFailure = mode.startsWith('write-')
+    const health = mode.endsWith('-health')
+    const realFetch = globalThis.fetch
+    let announce!: () => void, resume!: () => void
+    const settling = new Promise<void>(resolve => { announce = resolve })
+    const released = new Promise<void>(resolve => { resume = resolve })
+    let settlingCount = 0, probes = 0, calls = 0
+    // Both planner reservations precede health. Pause the first settlement until
+    // the other reservation is settled. No dependence on database or timer order.
+    const observed = Object.create(db) as typeof db
+    observed.tx = async (body, isolation) => {
+      if (calls) settlingCount++
+      if (writeFailure && calls && settlingCount <= 2) {
+        // Resume health after both writes reject and the attempt is marked uncertain.
+        if (settlingCount === 2) setImmediate(announce)
+        throw new Error('simulated ledger failure')
+      }
+      if (!writeFailure && settlingCount === 1) {
+        announce()
+        await released
+      } else if (settlingCount === 2) resume()
+      return db.tx(body, isolation)
+    }
+    globalThis.fetch = async input => {
+      const url = new URL(String(input))
+      if (url.pathname === '/health') {
+        if (++probes === 2 && health) await settling
+        return Response.json(gatewayContract)
+      }
+      calls++
+      if (!health && calls === 1) {
+        return Response.json({ error: 'completion_unavailable' }, { status: 502 })
+      }
+      if (writeFailure) return Response.json({ model: gatewayContract.model, usage: { prompt_tokens: 100, completion_tokens: 20 }, response: '{}' })
+      throw new TypeError('connection lost')
+    }
+    try {
+      const result = await runWithScanSpend({ db: observed, jobId: mode, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: 1 },
+        () => runHermesDiscovery({ query: 'bread seller Toronto' }, { apiKey: 'HERMES_FIXTURE', maxUsd: 1 }))
+      assert.equal(result.stop, 'error')
+      assert.equal(calls, health ? 1 : 2)
+      const rows = await scanSpendCalls(db, mode, tenant)
+      assert.equal(rows.length, 2)
+      assert.equal(rows.filter(r => r.status === (writeFailure ? 'reserved' : 'kept') && r.actual_usd === null).length, 1)
+      assert.equal(rows.filter(r => r.status === 'settled' && r.actual_usd === 0).length, 1)
+    } finally { resume(); globalThis.fetch = realFetch }
+  })
+}

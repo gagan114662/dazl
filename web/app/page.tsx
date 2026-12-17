@@ -148,6 +148,7 @@ export default function Home() {
           <p>{FREE_BETA_TERMS}</p>
           <p><span data-testid="landing-trial-allowance"><Suspense fallback={null}><PublicTrialAllowance /></Suspense></span> No card and no AI key needed to start. A dollar amount shown on a free run is the provider cost paid by dazl, not a charge to you.</p>
           <Suspense fallback={<a href="/api/auth/google" className="front-start">Start free</a>}><SessionCta className="front-start" /></Suspense>
+          <p><Link href="/pricing" className="underline underline-offset-4">See plan details and search limits</Link></p>
         </div>
         <div className="lp-card front-notes" data-testid="free-beta-card">
           <h3>What’s included</h3>

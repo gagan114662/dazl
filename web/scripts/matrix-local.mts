@@ -21,7 +21,7 @@
 // Cost cap: US$1.00 per case (--cap lowers it, never raises it): the case's own run budget (max_usd), enforced by the scan spend
 // ledger before every paid call; the table prints what each case cost. TinyFish calls are priced at US$0 while dazl's own daily
 // counters stay inside TinyFish's free allowance, so the US$ column leaves TinyFish out (the table says so).
-// Exit 0 prints the table; exit 2 = not run (missing keys, bad flags or matrix); exit 1 = a case crashed the runner itself.
+// Exit 0 prints the table; exit 2 means refused at preflight; exit 1 means a case crashed or spend needs reconciliation.
 import { randomBytes } from 'node:crypto'
 import { execSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -153,7 +153,7 @@ if (contacts) {
   process.env.DAZL_SCAN_CAP_CAD = (cap * 1.5).toFixed(4)
   delete process.env.DAZL_SCAN_CAP_FX_CAD_PER_USD
 }
-const { runCase } = await import('./matrix-run.mts')
+const { runCase, runMatrixCases } = await import('./matrix-run.mts')
 const { matrixTable } = await import('./matrix-score.mts')
 
 const db = new Database(':memory:')
@@ -172,7 +172,7 @@ if (contacts) {
 
 const results: CaseResult[] = []
 let crashed = false
-for (const c of cases) {
+for await (const r of runMatrixCases(cases, async c => {
   const tenantId = tenantOf(c)
   let scanId: string | undefined
   let candidates: Parameters<NonNullable<RunDeps['onApolloEvidence']>>[0] | undefined
@@ -195,18 +195,21 @@ for (const c of cases) {
       console.error('Apollo evidence collection incomplete. No snapshot written.')
     }
   }
-  if (r.error?.startsWith('crashed')) crashed = true
+  return r
+})) {
   results.push(r)
-  console.error(`${c.id}: ${r.status}${r.error ? ` (${r.error})` : ''} cand=${r.candidates} leads=${r.leads} ready=${r.ready} usd=${r.usd == null ? '?' : r.usd.toFixed(3)} (${r.seconds}s)`)
+  console.error(`${r.id}: ${r.status}${r.error ? ` (${r.error})` : ''} cand=${r.candidates} leads=${r.leads} ready=${r.ready} usd=${r.usd == null ? '?' : r.usd.toFixed(3)} (${r.seconds}s)`)
 }
 
-const table = matrixTable(results, thresholds, { commit, date, contacts: contacts ? savedContactKeys : null })
+const costUnsettled = results.some(r => r.cost_unsettled)
+const stopNote = costUnsettled ? `Benchmark stopped after ${results.length}/${cases.length} cases: reconcile unsettled spend before running more.\n\n` : ''
+const table = stopNote + matrixTable(results, thresholds, { commit, date, contacts: contacts ? savedContactKeys : null })
 const outDir = path.resolve(expand(opt('out') ?? process.env.MATRIX_OUT ?? path.join(root, '..', 'matrix-local-results')))
 mkdirSync(outDir, { recursive: true })
 const stamp = `${new Date().toISOString().slice(0, 10)}-${commit}-${Date.now().toString(36)}`
 writeFileSync(path.join(outDir, `${stamp}.txt`), table + '\n')
-if (flag('json')) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, mode: contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, results }, null, 2))
+if (flag('json')) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, mode: contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(costUnsettled ? { stopped: 'cost_unsettled' } : {}), results }, null, 2))
 console.log(`engine: ${engine}`)
 console.log(table)
 console.error(`written: ${path.join(outDir, `${stamp}.txt`)}`)
-process.exit(crashed ? 1 : 0)
+process.exit(crashed || costUnsettled ? 1 : 0)

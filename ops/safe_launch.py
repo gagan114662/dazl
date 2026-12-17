@@ -144,6 +144,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def health(port):
     try:
         with urllib.request.build_opener(NoRedirect()).open(f'http://127.0.0.1:{port}/api/ready', timeout=2) as r:
+            if r.status != 200:
+                return None
             data = json.load(r)
         return data.get('commit') if data.get('ok') is True else None
     except Exception:

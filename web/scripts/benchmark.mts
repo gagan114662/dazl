@@ -45,6 +45,11 @@ const scoredCard = (f: string): Scorecard => {
   const c = json<Scorecard | InvalidScorecard>(f)
   if (!isObj(c) || c.format !== 'dazl-benchmark-scorecard') return die(`invalid_input: ${f} is not a benchmark scorecard`)
   if (c.status !== 'scored') return die(`invalid_input: ${f} is not a scored card (status ${JSON.stringify(c.status)})`)
+  const expected = taskSet(c.task_set_version).tasks
+  const ids = new Set(Array.isArray(c.tasks) ? c.tasks.map(task => task?.task_id) : [])
+  if (!Array.isArray(c.tasks) || c.tasks.length !== expected.length || expected.some(task => !ids.has(task.id))) {
+    return die(`invalid_input: ${f} does not contain the complete frozen task inventory for v${c.task_set_version}`)
+  }
   return c
 }
 const cmd = process.argv[2]
@@ -73,8 +78,11 @@ if (cmd === 'scorecard') {
   writeFileSync(out, JSON.stringify(run, null, 2) + '\n')
   console.log(`benchmark: ${run.tasks.length} task(s) from ${path.basename(file)} -> ${out} (evaluator: pipeline self-report, not independent)`)
 } else if (cmd === 'compare') {
+  const tolerance = process.argv.includes('--tolerance') ? Number(arg('--tolerance')?.trim() || NaN) : 0
+  if (!Number.isFinite(tolerance) || tolerance < 0) die('invalid_input: --tolerance must be a finite non-negative number')
   const a = scoredCard(arg('--before') ?? die('--before is required')), b = scoredCard(arg('--after') ?? die('--after is required'))
-  const r = regressions(a, b, Number(arg('--tolerance') ?? 0))
+  if (a.task_set_version !== b.task_set_version) die('invalid_input: scorecards are for different task sets')
+  const r = regressions(a, b, tolerance)
   if (r.length) { console.log(`benchmark: ${r.length} regression(s)\n${r.map(x => `  ${x}`).join('\n')}`); process.exit(1) }
   console.log('benchmark: no regression')
 } else if (cmd === 'superiority') {
