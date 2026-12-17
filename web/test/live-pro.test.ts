@@ -150,7 +150,7 @@ bothEngines('#2252 two tabs cannot expose two live checkouts or overwrite an exi
         posts++
         keys.add(new Headers(options.headers).get('idempotency-key') ?? '')
       }
-      return Response.json({ id: 'cs_live_' + posts, status: options?.method === 'POST' ? 'open' : state, livemode: true, client_reference_id: 'workspace',
+      return Response.json({ id: 'cs_live_' + posts, status: options?.method === 'POST' ? 'open' : state, livemode: true, client_reference_id: 'workspace', subscription: 'sub_ended',
         metadata: { tenant_id: 'workspace', dazl_price: config.STRIPE_PRICE_PRO }, url: 'https://checkout.stripe.com/session' + posts })
     }
     const start = () => createCheckoutUrl(db, 'workspace', 'test@example.com', request)
@@ -162,10 +162,14 @@ bothEngines('#2252 two tabs cannot expose two live checkouts or overwrite an exi
     state = 'complete'
     await assert.rejects(start, /checkout_pending/)
     assert.equal(posts, 1)
-    state = 'expired'
+    await applyStripeEvent(db, { type: 'customer.subscription.deleted', id: 'evt_cancel_early', created: 1, livemode: true,
+      data: { object: { id: 'sub_ended', customer: 'cus_test', metadata: { tenant_id: 'workspace' } } } })
     await start()
     assert.equal(posts, 2)
     assert.equal(keys.size, 2)
+    state = 'expired'
+    await start()
+    assert.equal(posts, 3)
     const paid = (n: number) => ({ id: 'evt_paid' + n, type: 'checkout.session.completed', livemode: true, created: n,
       data: { object: { customer: 'cus_test', client_reference_id: 'workspace', mode: 'subscription',
         payment_status: 'paid', subscription: 'sub_' + n } } })
@@ -196,4 +200,27 @@ bothEngines('#2252 a newer unpaid update arriving before checkout survives repla
   assert.equal(await applyStripeEvent(db, { ...active, id: 'evt_oldactive', created: 25 }), 'stale')
   assert.equal(await applyStripeEvent(db, { ...active, created: 40 }), 'applied')
   assert.equal(await readPlan(db, 'ws'), 'pro')
+})
+
+bothEngines('#2252 conflicting subscription statuses in the checkout second require reconciliation', async ({ db }) => {
+  for (const order of [['active', 'incomplete'], ['incomplete', 'active']]) {
+    const tenant = order[0]
+    const id = 'sub_' + tenant, customer = 'cus_' + tenant
+    for (const status of order) {
+      await applyStripeEvent(db, { type: 'customer.subscription.updated', id: tenant + status,
+        livemode: true, created: 50, data: { object: { id, customer, status, metadata: { tenant_id: tenant } } } })
+    }
+    const paid = { id: tenant + 'paid', livemode: true, type: 'checkout.session.completed', created: 50,
+      data: { object: { customer, client_reference_id: tenant, mode: 'subscription', payment_status: 'paid', subscription: id } } }
+    assert.equal(await applyStripeEvent(db, paid, { subscriptionStatus: async () => { throw new Error('unavailable') } }), 'held')
+    assert.equal(await readPlan(db, tenant), 'free')
+    assert.equal(await applyStripeEvent(db, paid, { subscriptionStatus: async () => 'active' }), 'reconciled')
+    assert.equal(await readPlan(db, tenant), 'pro')
+    const canceled = { type: 'customer.subscription.deleted', id: tenant + 'end',
+      livemode: true, created: 60, data: { object: { id, customer, status: 'canceled' } } }
+    assert.equal(await applyStripeEvent(db, canceled), 'applied')
+    const unpaid = { ...canceled, type: 'customer.subscription.updated', id: tenant + 'late', data: { object: { id, customer, status: 'unpaid' } } }
+    assert.equal(await applyStripeEvent(db, unpaid), 'stale')
+    assert.equal(await readPlan(db, tenant), 'free')
+  }
 })
