@@ -49,7 +49,7 @@ PINNED = {
     # Dec 15 2026: a disk preflight stops the deploy before the backup or the download when the backup and a second release would not
     # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
     # #2253: read-only status and healthy promotion and rollback targets. Repository copy only.
-    'deploy-prod.sh': '9debdc7576e332c3b89c92340a3b592f0077c43aeddd9ff34f555d16a14b7065',
+    'deploy-prod.sh': '150f6a5ea30aaeb9166570495ba1a77f97ad86e188cb035d65fb2d3242061dc4',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -174,18 +174,21 @@ cp() { [ "$fault" != backup ] && command cp "$@"; }
 chown() { [ "$fault" != owner ]; }
 chmod() { [ "$fault" != mode ]; }
 mv() { [ "$fault" != replace ] && command mv "$@"; }
+xargs() { [ "$fault" != prune ] || return 123; command xargs "$@"; }
 caddy() { return 0; }
 reload() { echo reload >> "$CADDY.calls"; }
 '''
         original = 'fixture.test {\n  reverse_proxy localhost:3104\n}\n'
-        for fault in ('backup', 'owner', 'mode', 'replace', 'none'):
+        for fault in ('backup', 'owner', 'mode', 'replace', 'prune', 'none'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as d:
                 path = Path(d) / 'Caddyfile'
                 path.write_text(original)
                 run = subprocess.run(['bash', '-c', script + switch + '\nswitch_caddy 3105 || exit 41',
                                       'test', str(path), fault], capture_output=True, text=True, timeout=15)
-                ok = fault == 'none'
+                # Once Caddy has switched, failing to remove old backups must not skip public smoke.
+                ok = fault in ('prune', 'none')
                 self.assertEqual(run.returncode, 0 if ok else 41, run.stderr)
+                self.assertEqual('could not prune old Caddy backups' in run.stdout, fault == 'prune')
                 self.assertEqual(path.read_text(), original.replace('3104', '3105') if ok else original)
                 self.assertEqual(Path(str(path) + '.calls').exists(), ok)
                 self.assertFalse(Path(str(path) + '.next').exists())

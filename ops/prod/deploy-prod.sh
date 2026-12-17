@@ -224,7 +224,9 @@ switch_caddy() {  # $1 = port. Validate before replacing the live file.
   fi
   [ "$(live_port)" = "$1" ] || { log "Caddyfile does not point at :$1 after the switch"; return 2; }
   log "caddy: $CADDY_SITE -> localhost:$1 (validated, reloaded; backup $bak)"
-  ls -1t "$CADDY".bak-ops-* 2>/dev/null | tail -n +21 | xargs -r rm -f --
+  # Cleanup cannot undo the switch. Always continue to public smoke after a successful reload.
+  ls -1t "$CADDY".bak-ops-* 2>/dev/null | tail -n +21 | xargs -r rm -f -- || log "WARNING: could not prune old Caddy backups"
+  return 0
 }
 
 port_pids() { ss -l -t -n -p -H "sport = :$1" | grep -oP 'pid=\K[0-9]+' | sort -u || true; }

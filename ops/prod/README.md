@@ -73,9 +73,13 @@ kept sending searches to the previous release, which the deploy leaves running a
   or `--bridge-check=fatal|warn|off`) and leaves any other single argument as it came. `PROD_BRIDGE_CHECK=warn|off` in the script's own environment does the
   same (`off` does not ask at all: a box with no home page). `PROD_BRIDGE_URL` is the bridge's address,
   `http://127.0.0.1:<port>` only (default port 3110).
-- **Exit status of `--rollback`:** 0 done; 1 refused or failed (dazl.ai is where it was); **3 the rollback succeeded and
-  stands**, and the check after it failed: home-page searches do not reach the rolled-back release. Its log says
-  `ROLLED BACK: ...` first. Do not roll back again for a 3: look at `dazl-next-compat`.
+- **Exit status of `--rollback`**
+  - 0 means the rollback succeeded.
+  - 1 means the rollback was refused or failed. If Caddy could not restore or reload its configuration, either release
+    may still be serving. Leave both running. Compare `deploy-prod.sh --status` with the public `/api/health` response
+    before retrying.
+  - 3 means **the rollback succeeded and stands**, but home-page searches do not reach the rolled-back release.
+    Its log says `ROLLED BACK: ...` first. Do not roll back again for a 3. Check `dazl-next-compat`.
 - **The live line is read one way.** `caddy_port_of` here and the bridge's `live_port.py` use the same pattern: the site
   name starts its line, and the port is on the first line of the block that itself starts with `reverse_proxy localhost:`,
   so a commented-out copy placed first is passed over. `caddy-live-port-vectors.json` is the same file, byte for byte, as
