@@ -127,7 +127,7 @@ export function installChunkRecovery(w: any, buildId: string): void {
     }
     if (isChunk(e.error) || isChunk(e.message)) recover(String(e.error?.message || e.message))
   }, true)
-  w.addEventListener('unhandledrejection', (e: any) => { if (isChunk(e.reason)) recover(String(e.reason?.message || e.reason)) })
+  w.addEventListener('unhandledrejection', (e: PromiseRejectionEvent) => { if (isChunk(e.reason)) recover(String(e.reason?.message || e.reason)) })
 }
 
 // The same test as the inline script's, for React error boundaries (app/app/error.tsx). Kept separate because the
