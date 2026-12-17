@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { billingAvailable, liveBillingAvailable } from '../lib/beta.ts'
-import { applyStripeEvent, createCheckoutUrl, liveProSession } from '../lib/billing/stripe.ts'
+import { applyStripeEvent, createCheckoutUrl, createPortalUrl, liveProSession } from '../lib/billing/stripe.ts'
 import { readPlan } from '../lib/plans.ts'
 import { bothEngines } from './helpers/engines.ts'
 
@@ -222,5 +222,28 @@ bothEngines('#2252 conflicting subscription statuses in the checkout second requ
     const unpaid = { ...canceled, type: 'customer.subscription.updated', id: tenant + 'late', data: { object: { id, customer, status: 'unpaid' } } }
     assert.equal(await applyStripeEvent(db, unpaid), 'stale')
     assert.equal(await readPlan(db, tenant), 'free')
+  }
+})
+
+bothEngines('#2252 a customer shared by legacy workspaces cannot open a billing portal or checkout', async ({ db }) => {
+  const before = { ...process.env }
+  Object.assign(process.env, config)
+  try {
+    await db.run("INSERT INTO tenant_plans (tenant_id, stripe_customer_id, checkout_session_id) VALUES ('one', 'cus_shared', 'cs_old'), ('two', 'cus_shared', NULL)")
+    let calls = 0
+    const request: typeof fetch = async () => {
+      calls++
+      return Response.json({ url:'https://billing.stripe.com/ambiguous' })
+    }
+    for (const tenant of ['one','two']) {
+      await assert.rejects(createPortalUrl(db, tenant, request), /stripe_customer_conflict/)
+      await assert.rejects(createCheckoutUrl(db, tenant, 'test@example.com', request), /stripe_customer_conflict/)
+    }
+    assert.equal(calls, 0)
+  } finally {
+    for (const key of Object.keys(config)) {
+      if (before[key] === undefined) delete process.env[key]
+      else process.env[key] = before[key]
+    }
   }
 })

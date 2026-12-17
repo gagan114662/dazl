@@ -374,6 +374,17 @@ export async function liveProSession(event: StripeEvent, fetchImpl: typeof fetch
     sub.items.data?.length === 1 && sub.items.data[0]?.price?.id === process.env.STRIPE_PRICE_PRO
 }
 
+// A legacy link shared by multiple tenants must never grant portal or checkout access.
+// Read both the ID and its ownership in the same database snapshot.
+async function billingCustomer(db: Db, tenantId: string) {
+  const row = await db.get<{ stripe_customer_id: string | null; shared: number }>(
+    `SELECT p.stripe_customer_id, CASE WHEN EXISTS (
+       SELECT 1 FROM tenant_plans other WHERE other.stripe_customer_id = p.stripe_customer_id AND other.tenant_id <> p.tenant_id
+     ) THEN 1 ELSE 0 END AS shared FROM tenant_plans p WHERE p.tenant_id = ?`, [tenantId])
+  if (row?.shared) throw new Error('stripe_customer_conflict')
+  return row
+}
+
 // A row lock protects the claim across processes. Stripe I/O always happens outside the transaction.
 // A crashed creator cannot publish its URL after a newer claim has replaced it.
 async function claimCheckout(db: Db, tenantId: string, expired?: string) {
@@ -383,12 +394,16 @@ async function claimCheckout(db: Db, tenantId: string, expired?: string) {
       checkout_key: string | null; checkout_session_id: string | null; checkout_started_at: number | null }>(
       `SELECT plan, stripe_subscription_id, stripe_customer_id, checkout_key, checkout_session_id, checkout_started_at
        FROM tenant_plans WHERE tenant_id = ?${t.kind === 'pg' ? ' FOR UPDATE' : ''}`, [tenantId]))!
+    // A webhook may have linked a different customer while we were checking the price.
+    if (row.stripe_customer_id && (yield* t.get('SELECT 1 AS x FROM tenant_plans WHERE stripe_customer_id = ? AND tenant_id <> ?', [row.stripe_customer_id, tenantId]))) {
+      throw new Error('stripe_customer_conflict')
+    }
     if (row.plan === 'pro' || (row.stripe_subscription_id &&
         !(yield* t.get('SELECT 1 AS x FROM stripe_ended_subscriptions WHERE subscription_id = ?', [row.stripe_subscription_id])))) {
       throw new Error('subscription_exists')
     }
     if (expired && row.checkout_session_id !== expired) throw new Error('checkout_pending')
-    if (!expired && row.checkout_session_id) return { existing: row.checkout_session_id } as const
+    if (!expired && row.checkout_session_id) return { existing: row.checkout_session_id, customer: row.stripe_customer_id } as const
     const now = Math.floor(Date.now() / 1000)
     if (!expired && row.checkout_key && now - Number(row.checkout_started_at) < 60) throw new Error('checkout_pending')
     const key = randomUUID()
@@ -398,7 +413,7 @@ async function claimCheckout(db: Db, tenantId: string, expired?: string) {
 }
 
 export async function createCheckoutUrl(db: Db, tenantId: string, email: string, fetchImpl: typeof fetch = fetch): Promise<string> {
-  const row = await db.get<{ stripe_customer_id: string | null }>('SELECT stripe_customer_id FROM tenant_plans WHERE tenant_id = ?', [tenantId])
+  const row = await billingCustomer(db, tenantId)
   const live = liveBillingAvailable()
   const price = process.env.STRIPE_PRICE_PRO ?? ''
   if (live) {
@@ -444,7 +459,10 @@ export async function createCheckoutUrl(db: Db, tenantId: string, email: string,
       const session = await response.json()
       if (session?.id !== claim.existing || session.livemode !== true || session.client_reference_id !== tenantId ||
           session.metadata?.tenant_id !== tenantId) throw new Error('stripe_session_mismatch')
-      if (session.status === 'open' && session.metadata.dazl_price === price && session.url) return session.url
+      if (session.status === 'open' && session.metadata.dazl_price === price && session.url) {
+        if ((session.customer ?? null) !== claim.customer) throw new Error('stripe_session_mismatch')
+        return session.url
+      }
       // Completion can race a cancellation or an expired subscription before the first paid webhook.
       // A completed session alone is never permission to open another one.
       const ended = session.status === 'complete' && typeof session.subscription === 'string' &&
@@ -470,7 +488,7 @@ export async function createCheckoutUrl(db: Db, tenantId: string, email: string,
 }
 
 export async function createPortalUrl(db: Db, tenantId: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
-  const row = await db.get<{ stripe_customer_id: string | null }>('SELECT stripe_customer_id FROM tenant_plans WHERE tenant_id = ?', [tenantId])
+  const row = await billingCustomer(db, tenantId)
   if (!row?.stripe_customer_id) return null
   const out = await stripePost('billing_portal/sessions', new URLSearchParams({ customer: row.stripe_customer_id, return_url: `${baseUrl()}/app/settings` }), fetchImpl)
   return out.url ?? null
