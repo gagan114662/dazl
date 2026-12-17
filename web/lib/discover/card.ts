@@ -252,7 +252,6 @@ export function discoverProofHold(l: ProofLead, now: Date = new Date()): string 
   if (l.review_reason === 'source_review_required' && eventDayVerified(l, { now })) {
     return 'The signal date is verified, but the rest of the proof still needs checking. Open the cited source under Needs your review.'
   }
-  if (l.review_reason === 'quote_unconfirmed') return 'The proof page does not confirm the claimed signal. Check the source under Needs your review.'
   if (l.review_reason === CONDITION_CONTRADICTED) return 'The evidence appears to contradict a condition in your request. Check the source under Needs your review first.'
   if (l.review_reason) return 'dazl could not confirm this lead\'s proof page. Check the source under Needs your review first.'
   // Ready needs a date (owner decision 2026-12-13, #2198; reverses that part of 4fb339bc). The fit grade and the specific reason
@@ -272,11 +271,15 @@ export function discoverLinkedIn(l: ProofLead & { source_kind?: string | null; n
   const p = discoverContact(l)?.person
   return p?.name && p.linkedin && PROFILE.test(p.linkedin.trim()) ? { name: p.name, profile: p.linkedin.trim() } : null
 }
+// A calendar day cannot establish a missing claim. Keep rejection and other hard holds ahead of this explanation.
+const missingSignal = (l: ProofLead) => l.review_reason === 'quote_unconfirmed' && !l.quarantined_at && !l.gate_held && !l.human_confirmed_from
+const missingSignalReason = 'The proof page does not confirm the claimed signal'
 // Whether a person can approve a discovery lead (a draft email for them to review; nothing is sent), and if not, the one thing to do.
 // Same rules as lib/outreach/service.ts discoverDraftChecks. The inbox-purpose and deliverability rules are applied by the caller
 // (lib/scan/lead-card.ts), which already has them.
 export function discoverApprove(l: ProofLead & { company_domain?: string | null; source_kind?: string | null; name?: string | null; enrichments?: Row[]; recipient_refused?: string | null }, now: Date = new Date()): { ok: true } | { ok: false; reason: string } {
   const held = discoverProofHold(l, now)
+  if (held && missingSignal(l)) return { ok: false, reason: missingSignalReason + '. Find a dated source that confirms it.' }
   if (held) return { ok: false, reason: held }
   // A person who asked in a public post is answered on that post: there is no mailbox to approve, and none is missing.
   if (discoverRequestReply(l as Parameters<typeof discoverRequestReply>[0])) return { ok: false, reason: 'Reply on the post. This person asked publicly; open the post to answer them.' }
@@ -415,7 +418,8 @@ export function discoverNotReady(lead: DiscoverStateLead): string | null {
   const s = discoverState(lead)
   if (discoverReady(s)) return null
   if (s === 'rejected') return 'rejected'
-  if (s === 'review' && asSaved(lead).review_reason !== 'quote_unconfirmed') return 'needs your review'
+  if (missingSignal(lead)) return missingSignalReason.toLowerCase()
+  if (s === 'review') return 'needs your review'
   // ready_linkedin takes the no-contact words here: on the surfaces this reason feeds (Home, the checked list)
   // the lead is held, and what holds it is that no usable email contact exists — the same words it had before
   // the state learned to name its LinkedIn channel for the counts.

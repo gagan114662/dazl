@@ -394,6 +394,9 @@ test('DATES review: the full cited page can prove a dated signal missing from th
   assert.equal(proved.event_date_proof, 'page_bound')
   assert.equal(leadHoldReason(db, 'T', proved, stored[proved.id] ?? [], { windowDays: null, timingRequired: false }, new Date()), null)
   assert.equal(held.review_reason, 'quote_unconfirmed')
+  assert.deepEqual(discoverApprove({ ...held, review_reason: 'quote_unconfirmed' }), {
+    ok: false, reason: 'The proof page does not confirm the claimed signal. Find a dated source that confirms it.',
+  })
   assert.equal(held.event_date_proof, null, 'a page date does not prove an unsupported signal')
   assert.equal(leadHoldReason(db, 'T', held, stored[held.id] ?? [], { windowDays: null, timingRequired: false }, new Date()), 'the proof page does not confirm the claimed signal')
 })
