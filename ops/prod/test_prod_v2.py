@@ -49,7 +49,7 @@ PINNED = {
     # Dec 15 2026: a disk preflight stops the deploy before the backup or the download when the backup and a second release would not
     # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
     # #2253: read-only status and healthy promotion and rollback targets. Repository copy only.
-    'deploy-prod.sh': '7011d17da2aa2542e1c7947b8fd1ae36543359c9caa4fd6319d827406fc67c40',
+    'deploy-prod.sh': '3a3421431a606f51d5fc8165d49a2f2f591d2d4ced9e6be4eb0a924162fbd131',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -175,7 +175,8 @@ health() {
   [ "$1 $2" = "http://127.0.0.1:3104 ready" ] || return 1
   printf '%s\n' "$HEALTH"
 }
-switch_caddy() { echo "switch:$1"; }
+write_state() { echo "state:$1:$2:$3:$4"; }
+switch_caddy() { echo "switch:$1"; [ "$SWITCH_OK" = 1 ]; }
 public_smoke() { echo "smoke:$1:$2"; [ "$PUBLIC_READY" = 1 ]; }
 bridge_check() { echo "bridge:$1:$2"; }
 stop_port() { echo "stop:$1"; }
@@ -186,28 +187,37 @@ stop_port() { echo "stop:$1"; }
             with self.subTest(old_sha=old_sha, response=response):
                 result = subprocess.run(['bash', '-c', script + fail_back + '\nfail_back "public smoke failed"',
                                          'test', old_sha, 'b' * 40],
-                                        env={'PATH': os.environ['PATH'], 'HEALTH': response, 'PUBLIC_READY': '1'},
+                                        env={'PATH': os.environ['PATH'], 'HEALTH': response, 'SWITCH_OK': '1',
+                                             'PUBLIC_READY': '1'},
                                         capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertNotIn('switch:', result.stdout)
                 self.assertNotIn('stop:', result.stdout)
                 self.assertIn('rollback target', result.stdout)
                 self.assertNotIn('was rolled back', result.stdout)
-        for public_ready, instance in (('0', 'previous-instance'), ('1', 'previous-instance'),
-                                       ('1', 'restarted-instance')):
-            with self.subTest(public_ready=public_ready, instance=instance):
+                if old_sha:
+                    self.assertIn(f'state:3104:{old_sha}:{"b" * 40}:3105', result.stdout)
+                else:
+                    self.assertNotIn('state:', result.stdout)
+        for switch_ok, public_ready, instance in (('0', '1', 'previous-instance'),
+                                                   ('1', '0', 'previous-instance'),
+                                                   ('1', '1', 'previous-instance'),
+                                                   ('1', '1', 'restarted-instance')):
+            with self.subTest(switch_ok=switch_ok, public_ready=public_ready, instance=instance):
                 result = subprocess.run(['bash', '-c', script + fail_back + '\nfail_back "public smoke failed"',
                                          'test', A, 'b' * 40],
                                         env={'PATH': os.environ['PATH'], 'HEALTH': f'{A} {instance}',
-                                             'PUBLIC_READY': public_ready},
+                                             'SWITCH_OK': switch_ok, 'PUBLIC_READY': public_ready},
                                         capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn('switch:3104', result.stdout)
-                self.assertIn(f'smoke:{A}:{instance}', result.stdout)
-                if public_ready == '1':
+                self.assertEqual(f'smoke:{A}:{instance}' in result.stdout, switch_ok == '1')
+                if switch_ok == public_ready == '1':
+                    self.assertIn(f'bridge:{A}:3104', result.stdout)
                     self.assertIn('stop:3105', result.stdout)
                     self.assertIn('was rolled back', result.stdout)
                 else:
+                    self.assertNotIn('bridge:', result.stdout)
                     self.assertNotIn('stop:', result.stdout)
                     self.assertNotIn('was rolled back', result.stdout)
 

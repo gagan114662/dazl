@@ -537,6 +537,8 @@ fail_back() {
   if ! read -r rollback_sha rollback_inst < <(health "http://127.0.0.1:$LIVE" ready) ||
      [ -z "$OLD_SHA" ] || [ "$rollback_sha" != "$OLD_SHA" ] ||
      [ -z "$rollback_inst" ] || [ "$rollback_inst" = - ]; then
+    # Keep the known fallback available for a manual retry after it recovers.
+    if [ -n "$OLD_SHA" ]; then write_state "$LIVE" "$OLD_SHA" "$SHA" "$NEW"; fi
     die "deploy of $SHA failed after the switch ($reason); rollback target :$LIVE did not report the expected healthy commit and a current instance. Leaving Caddy on :$NEW and both releases running. Check: deploy-prod.sh --status"
   fi
   # A supervised restart changes the instance ID without changing the release.
