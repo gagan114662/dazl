@@ -57,3 +57,19 @@ test('a published initial and surname cannot transfer between two different buye
   assert.equal(result.email, null)
   assert.equal(result.email_source_url, null)
 })
+
+test('#2251 an established buyer cannot inherit a teammate’s initials address even when proposed under the buyer’s own name', async () => {
+  const lead = known('example.test', 'Casey Olsen', 'Operations Director')
+  const result = await enrich(lead, 'https://example.test/team', 'Cameron Olsen: colsen@example.test',
+    'colsen@example.test', 'Casey Olsen')
+  assert.deepEqual([result.person, result.email, result.email_source_url], [lead.person, null, null])
+})
+
+test('#2251 a proposed address must be the entire mailbox, never part of another address', async () => {
+  const lead = known('example.test', 'Casey Olsen', 'Operations Director')
+  for (const printed of ['xcolsen@example.test', 'colsen@example.test.org']) {
+    const result = await enrich(lead, 'https://example.test/team', 'Casey Olsen: ' + printed,
+      'colsen@example.test', 'Casey Olsen')
+    assert.deepEqual([result.person, result.email, result.email_source_url], [lead.person, null, null], printed)
+  }
+})

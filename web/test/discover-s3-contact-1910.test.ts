@@ -153,3 +153,13 @@ test('S3 counts a verified email added to a buyer who was already named', async 
   assert.equal(result.email, email)
   assert.equal(result.enriched, 1)
 })
+
+test('#2251 a first-name mailbox printed under a teammate with the same first name is not the buyer’s', async () => {
+  const result = await lookup({}, [page(team, 'Dana Ruiz, Practice Manager. Dana Lee, Accountant: dana@cedar.example')])
+  assert.deepEqual([result.person, result.email, result.email_source_url], [name, null, null])
+})
+
+test('#2251 a same-name coworker with a separate address does not block the directly attributed buyer', async () => {
+  const result = await lookup({}, [page(team, 'Dana Lee, Accountant: dana.lee@cedar.example. Dana Ruiz, Practice Manager: dana@cedar.example')])
+  assert.deepEqual([result.person, result.email, result.email_source_url], [name, email, team])
+})

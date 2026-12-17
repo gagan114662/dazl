@@ -218,6 +218,30 @@ function addressInPersonBlock(text: string, name: string, email: string): boolea
 }
 // Mailboxes anyone can open: an address there says nothing about where a person works.
 const CONSUMER_MAIL = /^(?:gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton|protonmail|pm|gmx|mail|zoho|yandex|rogers|bell|sympatico|shaw|telus|cogeco|comcast|verizon|att|btinternet)\.(?:[a-z]{2,}|co\.[a-z]{2})$/
+// An initial or a first name can fit two coworkers. A model repeating the
+// requested buyer's name is not proof when the directory assigns the address
+// to someone else. Match a whole mailbox, then inspect the nearest printed
+// directory entry. A second, unambiguous occurrence can still establish it.
+function printedForBuyer(source: string, buyer: string, email: string): boolean {
+  const local = email.split('@')[0].replace(/\d+$/, '')
+  const literal = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const mailbox = new RegExp(`(?<![a-z0-9._%+@-])${literal}(?![a-z0-9_%+@-]|\\.[a-z0-9])`, 'gi')
+  for (const match of source.matchAll(mailbox)) {
+    // htmlToText renders multi-recipient mail links inside brackets.
+    const left = source.slice(Math.max(0, match.index - 200), match.index)
+    const groupStart = left.lastIndexOf('[')
+    if (groupStart > left.lastIndexOf(']')) {
+      const rest = source.slice(match.index + email.length, match.index + email.length + 300)
+      if (left.slice(groupStart).includes('@') || /^\s*[,;]\s*[^\s\]]+@/.test(rest)) continue
+    }
+    const field = left.slice(left.lastIndexOf('@') + 1)
+    const names = field.matchAll(/(?:^|[\s;|.])([\p{Lu}][\p{L}’'-]+\s+[\p{Lu}][\p{L}’'-]+)\s*[,;:|–—]/gu)
+    const holder = [...names].findLast(m => nameBound(local, m[1]))?.[1]
+    if (!holder || samePerson(buyer, holder)) return true
+  }
+  return false
+}
+
 export function addressBesideName(text: string, name: string, email: string): boolean {
   // A compact directory can show multiple addresses within 200 characters. In
   // that case the address must also match this person's name, never a neighbour's.
@@ -470,7 +494,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     if (verifiedPerson || profilePerson || !person || !isPersonName(person) || !candidate.email || !ownPage(candidate.email_source_url)) return null
     const address = candidate.email.trim().toLowerCase(), [local, addressDomain] = address.split('@')
     const source = seen.get(candidate.email_source_url!)?.text
-    if (!local || !addressDomain || !source || !source.toLowerCase().includes(address)) return null
+    if (!local || !addressDomain || !source || !printedForBuyer(source, person, address)) return null
     // The company's own page may print a person's address on another business domain (a franchise's, a parent's, the person's
     // own practice). It is theirs only when it stands right beside their name there; a consumer mailbox is never a work email.
     if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address))) return null
@@ -503,7 +527,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const source = seen.get(contact.email_source_url!)?.text
     const structuredEmail=schemaPeople(contact.email_source_url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&schemaEmployer(record.employer,contact.email_source_url))
     if ((addressDomain === domain || !CONSUMER_MAIL.test(addressDomain ?? '')) && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
-      ((source && (addressBesideName(source, buyer, email) || (!elsewhere && addressDomain === domain && addressInPersonBlock(source, buyer, email)))) || structuredEmail)) return { ...contact, email }
+      ((source && printedForBuyer(source, buyer, email) && (addressBesideName(source, buyer, email) || (!elsewhere && addressDomain === domain && addressInPersonBlock(source, buyer, email)))) || structuredEmail)) return { ...contact, email }
   }
   return { ...contact, email: null, email_source_url: null }
 }
