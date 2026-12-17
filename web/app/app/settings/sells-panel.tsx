@@ -7,14 +7,27 @@ import { useEffect, useState } from 'react'
 export default function SellsPanel() {
   const [sells, setSells] = useState('')
   const [skip, setSkip] = useState('')
-  const [ready, setReady] = useState(false)
+  const [profile, setProfile] = useState<'loading' | 'failed' | 'ready'>('loading')
+  const ready = profile === 'ready'
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
   useEffect(() => {
+    if (profile !== 'loading') return
     let live = true
-    void fetch('/api/settings/profile', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(p => { if (live && typeof p?.sells === 'string') setSells(p.sells); if (live && typeof p?.skip_kinds === 'string') setSkip(p.skip_kinds) }).catch(() => {}).finally(() => { if (live) setReady(true) })
+    // Both fields are saved together. A partial response must never turn an
+    // existing exclusion list into an empty one on the next save.
+    void fetch('/api/settings/profile', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(p => {
+      if (!live) return
+      if (typeof p?.sells !== 'string' || typeof p?.skip_kinds !== 'string') {
+        setProfile('failed')
+        return
+      }
+      setSells(p.sells)
+      setSkip(p.skip_kinds)
+      setProfile('ready')
+    }).catch(() => { if (live) setProfile('failed') })
     return () => { live = false }
-  }, [])
+  }, [profile])
   async function save(e: React.FormEvent) {
     e.preventDefault()
     const value = sells.trim(), avoid = skip.replace(/\s+/g, ' ').trim()
@@ -26,7 +39,7 @@ export default function SellsPanel() {
       const r = await fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sells: value, skip_kinds: avoid }) })
       if (!r.ok) { setMsg(r.status === 403 ? 'You need permission to edit this business profile.' : 'Could not save what you sell. Try again.'); return }
       const back = await fetch('/api/settings/profile', { cache: 'no-store' }).then(x => x.ok ? x.json() : null).catch(() => null)
-      if (back?.sells !== value || (back?.skip_kinds ?? '') !== avoid) { setMsg('Could not confirm it was saved. Refresh and try again.'); return }
+      if (back?.sells !== value || back?.skip_kinds !== avoid) { setMsg('Could not confirm it was saved. Refresh and try again.'); return }
       window.dispatchEvent(new Event('profile-updated'))
       setMsg('Saved.')
     } catch { setMsg('Could not reach the server. Check your connection and try again.') } finally { setBusy(false) }
@@ -45,7 +58,10 @@ export default function SellsPanel() {
         <p className="text-xs text-right text-[var(--ink-2)] mt-1" id="settings-skip-count" data-testid="settings-skip-count">{skip.length} / 600</p>
       </div>
       <div className="flex flex-wrap items-center gap-3 mt-3">
-        <button className="btn-ghost" disabled={busy || !ready}>{busy ? 'Saving...' : 'Save'}</button>
+        {profile === 'failed' ? <>
+          <span className="text-sm" role="alert">We couldn’t load your offer and exclusions. Your saved details are unchanged.</span>
+          <button type="button" className="btn-ghost min-h-11" onClick={() => setProfile('loading')}>Try again</button>
+        </> : <button type="submit" className="btn-ghost" disabled={busy || !ready}>{busy ? 'Saving...' : ready ? 'Save' : 'Loading…'}</button>}
         {msg && <span className="text-sm" role="status">{msg}</span>}
       </div>
     </form>

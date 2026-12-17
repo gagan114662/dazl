@@ -79,7 +79,7 @@
 .app-shell .search-home #app-search-query::placeholder { color: #78736c; opacity: 1; }
 .app-shell .search-home .search-actions { justify-content: flex-end; align-items: center; border-top: 1px solid #edeae5; padding-top: 14px; }
 .app-shell .search-home .search-actions > p { order: -1; flex: 1 0 100%; }
-.app-shell .search-home .search-offer { min-width: 0; display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink-2); padding: 8px 0; margin-right: auto; flex: 0 1 auto; max-width: min(65%, calc(100% - 175px)); }
+.app-shell .search-home .search-offer { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink-2); padding: 8px 0; margin-right: auto; flex: 0 1 auto; max-width: min(65%, calc(100% - 175px)); }
 .app-shell .search-home .search-offer > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-shell .search-home .search-offer svg { flex-shrink: 0; color: var(--rust); }
 .app-shell .search-home .search-offer:hover { color: var(--rust); text-decoration: underline; text-underline-offset: 4px; }

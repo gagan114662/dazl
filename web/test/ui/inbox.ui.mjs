@@ -159,7 +159,24 @@ try {
     for (const text of READ_CONSENT_TEXT) assert.equal(await page.getByText(text, { exact: true }).count(), 0)
     assert.equal(await page.locator('a[href="/api/gmail/connect"]').count(), 0)
     await page.getByTestId('gmail-send-only').scrollIntoViewIfNeeded()
+    const gmail = page.getByRole('link', { name: /Open Gmail in a new tab/ })
+    assert.equal(await gmail.getAttribute('href'), 'https://mail.google.com/')
+    assert.match(await gmail.getAttribute('rel'), /noreferrer/)
+    assert.ok((await gmail.boundingBox()).height >= 44)
+    assert.equal(await page.getByRole('link', { name: 'Gmail setup and permissions' }).getAttribute('href'), '/app/connect-gmail')
     await shot(page, 'inbox-disconnected-mobile')
+    await page.route(base + '/api/outreach/replies', r => r.fulfill({ status: 503, json: {} }), { times: 1 })
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await gmail.waitFor()
+    await page.route(base + '/api/outreach/replies', r => r.fulfill({ json: {
+      available: true, read_granted: true, gmail_status: 'needs_reconnect', consent: { accepted: true }
+    } }))
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.getByRole('heading', { name: 'Gmail needs to reconnect' }).waitFor()
+    assert.equal(await page.getByRole('link', { name: 'Review Gmail permissions' }).getAttribute('href'), '/app/connect-gmail')
+    assert.equal(await page.locator('a[href="/api/gmail/connect"]').count(), 0)
+
     await ctx.close()
   }
   {

@@ -96,7 +96,7 @@ export default function FollowupsClient() {
       {error && <p className="text-[#111] text-sm border-l-2 border-[#111] pl-3" role="status">{error}</p>}
       {data && followupAsk(data) === 'connect' && (
         <div className="mb-6">
-          <GmailGate intro="Connect Gmail to unlock Inbox and Follow-ups. Follow-ups start only after Gmail is connected and the follow-ups switch is on in Settings." />
+          <GmailGate intro="Automatic follow-ups need reply access. New Gmail connections only allow sending." />
         </div>
       )}
       {data && followupAsk(data) === 'switch' && (

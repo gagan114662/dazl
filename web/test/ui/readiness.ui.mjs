@@ -2,14 +2,29 @@
 import assert from 'node:assert/strict'
 import { checkHome } from './signed-home-check.mjs'
 
-await checkHome([Number(process.env.WIDTH || 1280)], async ({ page, visit, state, writes, shot }) => {
+await checkHome(process.env.WIDTH ? [Number(process.env.WIDTH)] : [1280, 390], async ({ page, visit, state, writes, shot }) => {
   const panel = page.getByTestId('sells-panel')
   const offer = panel.getByLabel('What you sell')
   const avoid = panel.getByLabel("Don't approach")
   const save = panel.getByRole('button', { name: 'Save', exact: true })
   state.profile.skip_kinds = 'Existing customers'
+  state.read = () => ({ status: 503, json: { error: 'unavailable' } })
   await visit('/app/settings#account')
   await panel.waitFor()
+  const retry = panel.getByRole('button', { name: 'Try again' })
+  await retry.waitFor()
+  assert.ok(await offer.isDisabled())
+  assert.ok(await avoid.isDisabled())
+  assert.equal(await save.count(), 0)
+  state.read = () => ({ json: { sells: state.profile.sells } })
+  const partial = page.waitForResponse(r => new URL(r.url()).pathname === '/api/settings/profile')
+  await retry.click()
+  await partial
+  await retry.waitFor()
+  assert.ok(await avoid.isDisabled(), 'a missing exclusion list cannot be cleared by accident')
+  state.read = () => ({ json: state.profile })
+  await retry.click()
+  await save.waitFor()
   assert.equal(await offer.inputValue(), state.profile.sells)
   assert.equal(await avoid.inputValue(), state.profile.skip_kinds)
   assert.deepEqual(writes, [])
