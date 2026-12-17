@@ -324,7 +324,7 @@ function judge(lead: DiscoveredLead, body: string, by: 'reader' | 'dazl', page_a
   const quoteText = lead.evidence_quote ?? ''
   const explicit = !hiring && !lead.signal_date && named && said.length === 1 &&
     fold(said[0]) === fold(quoteText) && statesSignal(lead.signal, lead.company, said[0])
-    ? dayStatedForEvent(body, said[0], lead.company)?.day : null
+    ? dayStatedForEvent(body, said[0], lead.company, true)?.day : null
   const statedDay = hiring ? (posted.length === 1 ? posted[0] : null)
     : explicit && dayOnPage(explicit, body) ? explicit
     : dayOnPage(lead.signal_date, body) && eventDateBound(lead.signal_date, body, quoteText, lead.company).bound ? lead.signal_date : null

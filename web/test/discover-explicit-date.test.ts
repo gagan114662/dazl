@@ -43,3 +43,20 @@ test('never borrow a date from another event, a missing quote, a job, or a diffe
     await check('Northwind raised $5 million on November 18, 2026 and expanded on November 20, 2026.'),
   ]) assert.equal(result.date, null)
 })
+
+test('a leading day must introduce the company’s own single event', async () => {
+  const quote = 'On November 18, 2026, Northwind raised $5 million.'
+  assert.equal((await check(quote)).date, '2026-11-18')
+  for (const other of [
+    'November 18, 2026, Northwind raised $5 million.',
+    'Published on November 18, 2026, Northwind raised $5 million.',
+    'On November 18, 2026, investors in Northwind raised $5 million.',
+    'On November 18, 2026, Northwind raised $5 million and expanded.',
+    'On November 18, 2026, Northwind raised $5 million on November 17, 2026.',
+    'On November 18, 2026, Northwind raised $5 million?',
+    'On 11/10/2026, Northwind raised $5 million.',
+    'On November 18, 2026, Northwind raised $5 million last year.',
+  ]) assert.equal((await check(other)).date, null, other)
+  assert.equal((await check(quote, 'Published ' + quote)).date, null)
+  assert.equal((await check(quote, quote, 'Northwind raised $5 million', '2026-11-17')).date, null)
+})

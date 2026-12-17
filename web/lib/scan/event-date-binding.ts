@@ -245,10 +245,23 @@ function oneEventOnDay(q: string, company: string): string | null {
   const rest = toks.slice(verbAt + 1)
   return rest.every((w, i) => !CLAUSE_WORD.test(w) && !(PAST_VERB.test(w) && !(rest[i + 1] === 'by' && BACKER.test(w))) && !(/ing$/.test(w) && !ING_NOUN.test(w))) ? pos[0].day : null
 }
-export function dayStatedForEvent(pageText: string, quote: string, company: string): { day: string; why: string } | null {
+export function dayStatedForEvent(pageText: string, quote: string, company: string, allowLeadingDay = false): { day: string; why: string } | null {
   const q = normalise(quote)
   if (NOT_THIS_EVENT.test(q.replace(new RegExp(normalise(company).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), ' '))) return null   // the company's own name ("Apply Digital") is no cue
-  const day = oneEventOnDay(q, company)
+  let day = oneEventOnDay(q, company)
+  if (!day && allowLeadingDay && /^on /i.test(q)) {
+    const dates = datePositions(q)
+    const first = dates[0]
+    if (dates.length !== 1 || first.ambiguous || first.index !== 3) return null
+    const tail = q.slice(first.end)
+    if (!tail.startsWith(', ') || /[?!]/.test(tail)) return null
+    const clause = tail.slice(2).replace(/[.!]$/, '')
+    if (!clause.toLowerCase().startsWith(normalise(company).toLowerCase() + ' ')) return null
+    // Reuse the single-predicate grammar only. Bind the original, unedited
+    // sentence to the fetched page below, including any surrounding context.
+    day = oneEventOnDay(clause + ' on ' + q.slice(first.index, first.end), company)
+    if (day !== first.day) return null
+  }
   if (!day) return null
   if ([...q.matchAll(/\b(?:19|20)\d\d\b/g)].some(m => m[0] !== day.slice(0, 4))) return null   // another year named: the day may not be this event's
   const b = eventDateBound(day, pageText, quote, company)
