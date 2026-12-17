@@ -185,12 +185,12 @@ export async function applyStripeEvent(db: Db, event: StripeEvent, deps: StripeD
     const row = (yield* t.get<PlanRow>(
       `SELECT plan, stripe_subscription_id, stripe_event_at, stripe_reconcile_at FROM tenant_plans WHERE tenant_id = ?${t.kind === 'pg' ? ' FOR UPDATE' : ''}`, [tenantId]))!
     const current = row.stripe_subscription_id
-    // A subscription notification can precede payment. Only settled Checkout
-    // can first bind a live subscription to this workspace.
-    if (event.livemode === true && event.type.startsWith('customer.subscription.') && !eventFx.ends &&
-        (!current || current !== eventFx.subscription)) return 'ignored'
     // rules 1 and 2 first: they decide without asking Stripe
     if (eventFx.ends && eventFx.subscription) yield* t.run('INSERT INTO stripe_ended_subscriptions (subscription_id, tenant_id, ended_at) VALUES (?, ?, ?) ON CONFLICT (subscription_id) DO NOTHING', [eventFx.subscription, tenantId, created])
+    // An expired or canceled subscription stays ended, but it cannot bind a
+    // customer or advance this workspace's event clock before paid checkout.
+    if (event.livemode === true && event.type.startsWith('customer.subscription.') &&
+        (!current || current !== eventFx.subscription)) return 'ignored'
     if (eventFx.plan === 'pro' && eventFx.subscription && (yield* t.get('SELECT 1 AS x FROM stripe_ended_subscriptions WHERE subscription_id = ?', [eventFx.subscription]))) return 'stale'
     if (eventFx.plan === 'free' && current && eventFx.subscription && eventFx.subscription !== current) return 'ignored'
     let fx: { plan: 'pro' | 'free'; subscription?: string; ends: boolean; status?: string } = eventFx

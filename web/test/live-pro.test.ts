@@ -108,3 +108,28 @@ test('a paid checkout opened before deployment must match Stripe workspace, cust
     else process.env.STRIPE_SECRET_KEY = oldKey
   }
 })
+
+bothEngines('#2252 an expired checkout cannot bind a workspace or suppress its other paid checkout', async ({ db }) => {
+  // Two checkout tabs, delivered out of order. Preserve the ended-subscription
+  // record even when an unbound subscription ends before the paid session arrives.
+  const tenant = 'workspace'
+  const metadata = { tenant_id: tenant, dazl_price: config.STRIPE_PRICE_PRO }
+  const expired = { id: 'sub_expired', customer: 'cus_expired', metadata, status: 'incomplete_expired' }
+  const end = { id: 'evt_expired', type: 'customer.subscription.updated', livemode: true,
+    created: 30, data: { object: expired } }
+  const checkout = (id: string, subscription: string, customer: string, created: number) => ({
+    id, type: 'checkout.session.completed', livemode: true, created, data: { object: {
+      client_reference_id: tenant, subscription, customer, metadata, mode: 'subscription', payment_status: 'paid',
+    } },
+  })
+  assert.equal(await applyStripeEvent(db, end), 'ignored')
+  assert.equal(await applyStripeEvent(db, end), 'duplicate')
+  const row = await db.get('SELECT stripe_customer_id, stripe_subscription_id, stripe_event_at FROM tenant_plans WHERE tenant_id = ?', [tenant])
+  assert.deepEqual(row, { stripe_customer_id: null, stripe_subscription_id: null, stripe_event_at: null })
+  assert.equal(await applyStripeEvent(db, checkout('evt_old', expired.id, expired.customer, 20)), 'stale')
+  assert.equal(await readPlan(db, tenant), 'free')
+  assert.equal(await applyStripeEvent(db, checkout('evt_other', 'sub_paid', 'cus_paid', 25)), 'applied')
+  assert.equal(await readPlan(db, tenant), 'pro')
+  assert.equal(await applyStripeEvent(db, { ...end, id: 'evt_end_again', type: 'customer.subscription.deleted' }), 'ignored')
+  assert.equal(await readPlan(db, tenant), 'pro')
+})
