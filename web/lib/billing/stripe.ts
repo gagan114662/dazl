@@ -296,6 +296,26 @@ async function stripePost(path: string, form: URLSearchParams, fetchImpl: typeof
   return (await res.json()) as { url?: string }
 }
 
+// The previous live checkout set client_reference_id and subscription metadata,
+// but no session metadata. Verify the subscription on Stripe across the cutover.
+export async function liveProSession(event: StripeEvent, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  const o = event.data?.object
+  if (event.livemode !== true || !o?.client_reference_id || !o.customer || !o.subscription ||
+      !/^sub_[A-Za-z0-9]+$/.test(o.subscription) || !process.env.STRIPE_PRICE_PRO) return false
+  if (o.metadata?.tenant_id || o.metadata?.dazl_price) {
+    return o.metadata.tenant_id === o.client_reference_id && o.metadata.dazl_price === process.env.STRIPE_PRICE_PRO
+  }
+  const response = await fetchImpl(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(o.subscription)}`, {
+    headers: { authorization: 'Bearer ' + process.env.STRIPE_SECRET_KEY },
+    cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
+  })
+  if (!response.ok) throw new Error('stripe_subscription_unavailable')
+  const sub = await response.json()
+  return sub?.livemode === true && sub.id === o.subscription && sub.customer === o.customer &&
+    sub.metadata?.tenant_id === o.client_reference_id && sub.items?.has_more === false &&
+    sub.items.data?.length === 1 && sub.items.data[0]?.price?.id === process.env.STRIPE_PRICE_PRO
+}
+
 export async function createCheckoutUrl(db: Db, tenantId: string, email: string, fetchImpl: typeof fetch = fetch): Promise<string> {
   const row = await db.get<{ stripe_customer_id: string | null }>('SELECT stripe_customer_id FROM tenant_plans WHERE tenant_id = ?', [tenantId])
   const live = liveBillingAvailable()

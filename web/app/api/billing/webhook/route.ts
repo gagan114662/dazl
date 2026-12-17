@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { liveBillingConfigured } from '@/lib/beta'
 import { getDb } from '@/lib/db/client'
 import { paymentAccountForDb, queuePendingLifecycleDb, recordLifecycleEventDb } from '@/lib/outreach/lifecycle'
-import { applyStripeEvent, checkoutGrantedPro, verifyStripeSignature, type StripeEvent } from '@/lib/billing/stripe'
+import { applyStripeEvent, checkoutGrantedPro, liveProSession, verifyStripeSignature, type StripeEvent } from '@/lib/billing/stripe'
 import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
 
@@ -33,11 +33,6 @@ export async function POST(req: NextRequest) {
     if (!liveBillingConfigured() || event.livemode !== true) {
       return NextResponse.json({ error: 'Stripe environment mismatch' }, { status: 400 })
     }
-    const obj = event.data?.object
-    if (checkout && (!obj?.metadata?.tenant_id || obj.metadata.dazl_price !== process.env.STRIPE_PRICE_PRO ||
-        obj.client_reference_id !== obj.metadata.tenant_id)) {
-      return NextResponse.json({ result: 'ignored' })
-    }
   }
   if (checkout) {
     const session = event.data?.object
@@ -46,6 +41,9 @@ export async function POST(req: NextRequest) {
     }
   }
   try {
+    if (checkout && event.livemode === true && !(await liveProSession(event))) {
+      return NextResponse.json({ result: 'ignored' })
+    }
     const db = await getDb()
     const result = await applyStripeEvent(db, event)
     // #417: a paid subscription is a conversion - stop acquisition work queued for the paying ACCOUNT's email.

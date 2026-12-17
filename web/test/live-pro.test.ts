@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { billingAvailable, liveBillingAvailable } from '../lib/beta.ts'
-import { applyStripeEvent, createCheckoutUrl } from '../lib/billing/stripe.ts'
+import { applyStripeEvent, createCheckoutUrl, liveProSession } from '../lib/billing/stripe.ts'
 import { readPlan } from '../lib/plans.ts'
 import { bothEngines } from './helpers/engines.ts'
 
@@ -78,4 +78,33 @@ bothEngines('live subscription creation cannot grant Pro before paid checkout', 
   assert.equal(await readPlan(db, 'other'), 'free')
   await applyStripeEvent(db, { id: 'evt_cancel', livemode: true, type: 'customer.subscription.deleted', created: 3, data: { object: sub } })
   assert.equal(await readPlan(db, 'workspace'), 'free')
+})
+
+test('a paid checkout opened before deployment must match Stripe workspace, customer and price', async () => {
+  const old = process.env.STRIPE_PRICE_PRO
+  const oldKey = process.env.STRIPE_SECRET_KEY
+  process.env.STRIPE_PRICE_PRO = config.STRIPE_PRICE_PRO
+  process.env.STRIPE_SECRET_KEY = config.STRIPE_SECRET_KEY
+  try {
+    const obj = { client_reference_id: 'a', subscription: 'sub_abc', customer: 'cus_abc', payment_status: 'paid' }
+    const event = { id: 'evt_abc', type: 'checkout.session.completed', livemode: true, data: { object: obj } }
+    const sub = { id: obj.subscription, customer: obj.customer, livemode: true, metadata: { tenant_id: 'a' },
+      items: { has_more: false, data: [{ price: { id: config.STRIPE_PRICE_PRO } }] } }
+    const fetchSub = (changes: object): typeof fetch => async () => Response.json({ ...sub, ...changes })
+    assert.equal(await liveProSession(event, fetchSub({})), true)
+    for (const changes of [{ customer: 'cus_other' }, { metadata: { tenant_id: 'b' } }, { livemode: false },
+      { items: { has_more: false, data: [{ price: { id: 'price_other' } }] } }]) {
+      assert.equal(await liveProSession(event, fetchSub(changes)), false)
+    }
+    await assert.rejects(() => liveProSession(event, async () => new Response(null, { status: 503 })), /unavailable/)
+    const tagged = { ...obj, metadata: { tenant_id: 'a', dazl_price: config.STRIPE_PRICE_PRO } }
+    const noFetch = async (): Promise<never> => { throw new Error('unexpected fetch') }
+    assert.equal(await liveProSession({ ...event, data: { object: tagged } }, noFetch), true)
+    assert.equal(await liveProSession({ ...event, data: { object: { ...tagged, client_reference_id: 'b' } } }, noFetch), false)
+  } finally {
+    if (old === undefined) delete process.env.STRIPE_PRICE_PRO
+    else process.env.STRIPE_PRICE_PRO = old
+    if (oldKey === undefined) delete process.env.STRIPE_SECRET_KEY
+    else process.env.STRIPE_SECRET_KEY = oldKey
+  }
 })
