@@ -37,7 +37,7 @@ export function migrateBilling(db: Database.Database): void {
       ended_at INTEGER
     );
   `)
-  // 0092_live_checkout.sql. Leave existing workspaces and event receipts intact.
+  // 0091_live_checkout.sql. Leave existing workspaces and event receipts intact.
   const columns = (table: string) => new Set((db.pragma(`table_info(${table})`) as { name: string }[]).map(c => c.name))
   const plans = columns('tenant_plans')
   if (!plans.has('checkout_key')) db.exec('ALTER TABLE tenant_plans ADD COLUMN checkout_key TEXT')

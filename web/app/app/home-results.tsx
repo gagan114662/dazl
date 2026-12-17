@@ -34,8 +34,10 @@ function UnfinishedSearches({ runs, jobs }: { runs: UnfinishedRun[]; jobs: unkno
     if (!job || typeof job !== 'object' || !('id' in job) || typeof job.id !== 'string' || !('query' in job) || typeof job.query !== 'string') continue
     const query = job.query.trim().replace(/\s+/g, ' ')
     briefs.set(job.id, query.length > 120 ? query.slice(0, 117).trimEnd() + '…' : query)
-    // retrySearchBody refuses missing requests and unresolved charges. Offer a read-only review instead.
-    if (query && (!('error' in job) || (job.error !== 'accounting_uncertain' && job.error !== 'accounting_failed'))) retryable.add(job.id)
+    // Only the server knows whether the original offer or legacy seller is present.
+    // An older response without the flag still lets the member review the search.
+    if (job.query && 'has_retry_offer' in job && job.has_retry_offer === true &&
+        (!('error' in job) || (job.error !== 'accounting_uncertain' && job.error !== 'accounting_failed'))) retryable.add(job.id)
   }
   // Explain each remedy once. The newest affected group comes first.
   const action = (u: UnfinishedRun) => !u.retry ? 'limit' : retryable.has(u.id) ? 'retry' : 'review'

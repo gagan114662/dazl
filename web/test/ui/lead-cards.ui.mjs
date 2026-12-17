@@ -128,6 +128,66 @@ const panelCard = (p, name) => p.getByTestId('lead-panel').getByTestId('lead-car
 const open = async (p, name) => { await rowOf(p, name).getByTestId('open-lead').click(); const card = panelCard(p, name); await card.waitFor({ timeout: 15000 }); return card }
 const closePanel = async p => { await p.getByTestId('lead-panel-close').click(); await p.getByTestId('lead-panel').waitFor({ state: 'detached', timeout: 5000 }) }
 try {
+  // A completed search is distinct from a successful read of its saved leads.
+  // A retry is one GET, even on a double click. Failed refreshes keep this job’s rows.
+  {
+    const recovery = await ctx.newPage()
+    let mode = 'http'
+    const reads = []
+    let release
+    const pending = new Promise(resolve => { release = resolve })
+    await recovery.route(url => url.pathname === '/api/leads', async route => {
+      const req = route.request()
+      const params = new URL(req.url()).searchParams
+      reads.push([req.method(), params.get('job_id'), params.get('all')])
+      if (mode === 'http') return route.fulfill({ status: 503 })
+      if (mode === 'malformed') return route.fulfill({ contentType: 'application/json', body: '{"leads":' })
+      if (mode === 'other-job') return route.fulfill({ json: { job_id: 'd'.repeat(24), status: 'done', leads: [LEADS[1]] } })
+      if (mode === 'bad-row') return route.fulfill({ json: { job_id: JOB, status: 'done', leads: [null] } })
+      if (mode === 'slow') await pending
+      const all = params.has('all')
+      return route.fulfill({ json: { job_id: JOB, status: 'done', hidden_count: all ? 0 : 1, leads: LEADS.slice(0, all ? 2 : 1) } })
+    })
+    const alert = recovery.getByTestId('lead-read-error')
+    const retry = alert.getByRole('button', { name: 'Retry loading leads' })
+    const retryFailure = async () => {
+      const response = recovery.waitForResponse(r => new URL(r.url()).pathname === '/api/leads')
+      await retry.click()
+      await (await response).finished()
+      await retry.waitFor()
+    }
+    await recovery.goto(LEADS_URL, { waitUntil: 'networkidle' })
+    await retry.waitFor()
+    assert.equal(reads.length, 1, 'loading and done share the initial request')
+    assert.equal(await recovery.getByTestId('lead-total').count(), 0)
+    assert.equal(await recovery.getByTestId('zero-result-reason').count(), 0)
+    assert.doesNotMatch(await recovery.locator('body').innerText(), /no leads|0 leads ready/i)
+    mode = 'malformed'
+    await retryFailure()
+    assert.equal(await recovery.getByTestId('lead-total').count(), 0)
+    mode = 'slow'
+    await retry.evaluate(button => { button.click(); button.click() })
+    await alert.getByRole('button', { name: 'Loading…', disabled: true }).waitFor()
+    release()
+    await rowOf(recovery, 'Bright Dental').waitFor()
+    await alert.waitFor({ state: 'detached' })
+    mode = 'other-job'
+    await recovery.getByRole('button', { name: /Show 1 hidden lead/ }).click()
+    await retry.waitFor()
+    assert.match(await alert.innerText(), /Showing the last results/)
+    assert.equal(await rowOf(recovery, 'Lakeside Smiles').count(), 0)
+    assert.ok(await rowOf(recovery, 'Bright Dental').isVisible())
+    mode = 'bad-row'
+    await retryFailure()
+    assert.ok(await rowOf(recovery, 'Bright Dental').isVisible())
+    mode = 'ok'
+    await retry.click()
+    await rowOf(recovery, 'Lakeside Smiles').waitFor()
+    await alert.waitFor({ state: 'detached' })
+    assert.deepEqual(reads, [null, null, null, '1', '1', '1'].map(all => ['GET', JOB, all]))
+    assert.deepEqual(writes, [], 'no new search, enrichment or other write when reloading saved leads')
+    await recovery.close()
+  }
   await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
   await rowsOf(page).first().waitFor({ timeout: 15000 })
   assert.equal(await rowsOf(page).count(), 8, 'every lead to decide is one row')
@@ -142,9 +202,11 @@ try {
   assert.doesNotMatch(await bright.textContent(), /More detail follows/, 'one line of why, not the whole rationale')
   assert.match(await bright.textContent(), /news\.example · claimed event date 1 Oct 2026/)
   assert.ok(await bright.getByRole('heading', { name: 'Bright Dental' }).isVisible())
-  const evidence = bright.getByRole('region', { name: 'Evidence' })
-  assert.match(await evidence.textContent(), /news\.example · claimed event date 1 Oct 2026/)
-  assert.equal(await evidence.getByRole('button', { name: 'Write a message' }).count(), 0)
+  const rationale = bright.getByRole('region', { name: 'Why this matched' })
+  assert.ok(await rationale.getByRole('heading', { name: 'Why this matched' }).isVisible())
+  assert.equal(await bright.getByRole('heading', { name: 'Evidence' }).count(), 0)
+  assert.match(await rationale.textContent(), /news\.example · claimed event date 1 Oct 2026/)
+  assert.equal(await rationale.getByRole('button', { name: 'Write a message' }).count(), 0)
   assert.equal(await bright.getByRole('link', { name: 'news.example' }).getAttribute('href'), 'https://www.news.example/aaaa')
   assert.equal(await bright.getByRole('button', { name: 'Write a message', exact: true }).isEnabled(), true, 'an eligible lead offers the draft action')
   await shot('panel')

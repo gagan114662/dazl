@@ -154,15 +154,20 @@ def approved(html, production):
     normalized, count = ALLOWANCE.subn("{allowance}", text)
     if page.inside or count != 1:
         return False
-    if page.links == LINKS:
-        return any(normalized == COPY.format(allowance="{allowance}", terms=terms, offer="", faq=FREE_FAQ)
-                   for terms in (LEGACY_TERMS, BETA_TERMS))
-    return (production and page.links == LINKS[:3] + ["/app/billing", "/app/billing"] + LINKS[3:]
+    if not production:
+        return page.links == LINKS and any(
+            normalized == COPY.format(allowance="{allowance}", terms=terms, offer="", faq=FREE_FAQ)
+            for terms in (LEGACY_TERMS, BETA_TERMS))
+    # A missing production configuration renders free-only pricing. That must
+    # fail this release even if the build and free beta are healthy.
+    return (page.links == LINKS[:3] + ["/app/billing", "/app/billing"] + LINKS[3:]
             and page.billing_labels == ["Review Pro in Dazl", PRO_FAQ]
             and normalized == COPY.format(allowance="{allowance}", terms=BETA_TERMS, offer=PRO_OFFER, faq=PRO_FAQ))
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] not in ([], ["--production"]):
+        sys.exit("usage: beta_pricing.py [--production]")
     try:
         if not approved(sys.stdin.read(), sys.argv[1:] == ["--production"]):
             sys.exit("pricing text or destinations changed")

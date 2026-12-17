@@ -107,6 +107,13 @@ function CompanyPhones({ lead }: { lead: Lead }) {
 }
 
 interface Lead { useful_feedback_id?: string | null; signal_kind?: string | null; company_first_published_email?: { address: string; source_url: string; display_only: true } | null; timing?: 'proof_backed' | 'unconfirmed'; timing_reason?: string | null; day_verified?: boolean; window_missed?: boolean; timing_note?: string | null; evidence_copy_id?: string | null; evidence_purged_at?: number | null; evidence_origin?: string | null; own_fetch_failure?: string | null; discovered_via?: string | null; discovered_via_link?: string | null; quarantined_at?: number | null; quarantine_reason?: string | null; source_kind?: string | null; contact_context?: {excerpt:string;source_url:string}|null; currentness_held?: boolean; window_held?: boolean; gate_held?: boolean; stored_intent?: number | null; stored_why?: string | null; fit_rationale?: string | null; timing_proof_gap?: string | null; source_check?: {fetch_status:string;quote_match:boolean;company_named:boolean;contact_match:boolean;checked_at:number} | null; sequence?: { status: string; step: number; next_due_at: number | null; stop_reason: string | null } | null; id: string; name: string; company: string; contact: string | null; signal: string; source_url: string; score: number; evidence_excerpt: string | null; event_date: string | null; date_status: string | null; confidence: number | null; review_reason: string | null; company_domain: string | null; human_confirmed_at: number | null; human_confirmed_from: string | null; fit: number | null; intent: number | null; action: number | null; why: string | null; signals: string | null; icp_match: string | null; watch_new?: number; seen_before?: number; stage?: string | null; enrichments?: { connector: string; kind: string; value: string; label: string | null; confidence: number | null; source_url: string; source_date: string; retrieved_at?: number; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; events?: { id: string; event_type: string; summary: string; source_url: string; source_published_at: string | null; last_seen_at: number; fresh: boolean; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; priority?: { graded: boolean; fit: number | null; intent: number | null; action: number | null; evidence_score: number; reasons: string[]; uncounted: string[] } | null; lookalike?: { state: 'insufficient' | 'scored'; cohort_size: number; matches: number; matched_on: string[] } | null }
+// Reject a malformed page as a whole. Dropping a bad row could make a real result look empty.
+function validLeadRow(row: Lead): boolean {
+  return typeof row?.id === 'string' && !!row.id && typeof row.company === 'string' &&
+    typeof row.name === 'string' && typeof row.signal === 'string' && typeof row.source_url === 'string' &&
+    (row.enrichments == null || Array.isArray(row.enrichments)) && (row.events == null || Array.isArray(row.events))
+}
+
 interface Icp { summary: string; who: string[]; industries: string[]; sizes: string[]; where: string[]; signals: string[]; exclude: string[]; country?: string; language?: string; window_days?: number; research?: unknown }
 interface JobSummary { id: string; status: string; error: string | null; query: string | null; business_name: string; csv_domain: string | null; created_at: number; finished_at: number | null; candidates: number | null; verified: number | null; needs_review: number | null; dropped: number | null; lead_count: number; test_only: boolean }
 interface Watch { id: string; query: string; active: boolean; next_run_at: number | null; last_run_at: number | null; paused_reason: string | null; last_job_id: string | null; last_status: string | null; new_leads: number; auto?: boolean }
@@ -324,7 +331,7 @@ export default function LeadsClient() {
   const [attempt, setAttempt] = useState<[number, number] | null>(null)
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
   const [cancelNote, setCancelNote] = useState('')
-  const [leads, setLeads] = useState<Lead[]>([])
+  const [leadRows, setLeads] = useState<Lead[]>([])
   // #1082: the run was limited by the platform's share of the search budget (from the status read)
   // keyed to the job it was read for: a previous run's note never shows under another job
   const [marketNotice, setMarketNotice] = useState<{ job: string; text: string } | null>(null)
@@ -333,7 +340,9 @@ export default function LeadsClient() {
   const [heldView, setHeldView] = useState<{ jobId: string; items: { id: string; company: string; source_url: string; signal: string | null; event_date: string | null; hold_reason: string }[] } | null>(null)
   // a new scan never shows the previous scan's held candidates: the list is tied to the job it was read for
   const heldCandidates = heldView?.jobId === jobId ? heldView.items : []
-  const [resultView, setResultView] = useState<{ jobId: string; counts: CompanyFirstResultCounts | null; marked: boolean; discover?: DiscoverCounts | null } | null>(null)
+  const [resultView, setResultView] = useState<{ jobId: string; showHidden: boolean; partial: boolean; counts: CompanyFirstResultCounts | null; marked: boolean; discover?: DiscoverCounts | null } | null>(null)
+  const currentView = resultView?.jobId === jobId ? resultView : null
+  const leads = currentView ? leadRows : []
   const [, setCost] = useState<{ estimate: { total: { min: number; max: number }; trial_cap_line?: string | null }; actual: { summary: string; model_usd: number | null; within: string } | null; per_verification_pass?: CostPerVerificationPass; model_scope?: string } | null>(null)
   // Provider failures during THIS scan (rejected/rate-limited key etc.). null = audit store unreadable: not recorded, never read as 'no issues'.
   const [providerIssues, setProviderIssues] = useState<ProviderIssue[] | null>(null)
@@ -639,34 +648,82 @@ export default function LeadsClient() {
   const leadIdsRef = useRef<string[]>([])
   const jobIdRef = useRef<string | null>(null)
   useLayoutEffect(() => { jobIdRef.current = jobId; leadIdsRef.current = leads.map(l => l.id) })
-  // Memoised on what the request reads, so the refresh effect below re-runs exactly when the scan or the hidden filter changes.
-  const loadLeads = useCallback(async (signal?: AbortSignal) => {
-    if (!jobId) return
-    const l = await fetch(`/api/leads?job_id=${jobId}${showHidden ? '&all=1' : ''}`, { signal })
-    if (l.ok && !signal?.aborted) {
-      const j = await l.json()
-      if (signal?.aborted || jobIdRef.current !== jobId || j.job_id !== jobId || !Array.isArray(j.leads)) return false
-      trackClient('leads_shown', { count: j.leads.length, job_id: jobId })
-      setLeads(j.leads); setHeldView({ jobId: j.job_id, items: Array.isArray(j.held) ? j.held : [] }); setHiddenCount(j.hidden_count ?? 0); setWorkEmailPage(j.work_email ?? null)
-      setResultView({ jobId, counts: j.company_first_counts ?? null, marked: j.company_first === true || j.company_first_counts != null, discover: j.discover_counts ?? null })
-      return true
-    }
-    return false
-  }, [jobId, showHidden])
-  useEffect(() => {
+  // One request per job and filter, including the final poll, manual retries and
+  // post-action refreshes. A stale response must never replace another job’s rows.
+  const leadRead = useRef<{
+    jobId: string; showHidden: boolean; controller: AbortController
+    pending?: Promise<boolean>; outcome?: 'partial' | 'complete' | 'error'; finished?: boolean
+  } | null>(null)
+  const [leadReadError, setLeadReadError] = useState<{ jobId: string; showHidden: boolean; retrying: boolean } | null>(null)
+  useLayoutEffect(() => {
     if (!jobId) return
     const controller = new AbortController()
-    let busy = false
-    const tick = async () => {
-      if (busy) return
-      busy = true
-      try { await loadLeads(controller.signal) } catch { /* a failed refresh never erases saved leads */ }
-      finally { busy = false }
+    leadRead.current = { jobId, showHidden, controller }
+    return () => { controller.abort(); leadRead.current = null }
+  }, [jobId, showHidden])
+
+  const loadLeads = useCallback(async (reason: 'initial' | 'poll' | 'final' | 'retry' | 'change' = 'change'): Promise<boolean> => {
+    const read = leadRead.current
+    if (!jobId || read?.jobId !== jobId || read.showHidden !== showHidden) return false
+    const { signal } = read.controller
+    // A read that started before a contact change cannot confirm that change.
+    if (reason === 'change' && read.pending) await read.pending
+    if (signal.aborted) return false
+    if (read.pending) return read.pending
+    const fetchRows = async () => {
+      try {
+        const response = await fetch(`/api/leads?job_id=${jobId}${showHidden ? '&all=1' : ''}`, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+        })
+        if (!response.ok) throw new Error('lead read failed')
+        const j = await response.json()
+        if (signal.aborted) return false
+        if (j?.job_id !== jobId || !Array.isArray(j.leads) || !j.leads.every(validLeadRow) ||
+            (j.status != null && !['pending', 'running', 'enriching', 'done', 'failed'].includes(j.status)) ||
+            (j.hidden_count != null && (!Number.isInteger(j.hidden_count) || j.hidden_count < 0)) ||
+            (j.held != null && (!Array.isArray(j.held) || !j.held.every((row: { id?: unknown }) => typeof row?.id === 'string'))) ||
+            (j.work_email != null && !j.work_email.lookups)) throw new Error('invalid lead results')
+        const partial = j.status != null && j.status !== 'done' && j.status !== 'failed'
+        if (partial && (reason === 'final' || reason === 'retry' || (reason === 'change' && read.finished))) {
+          throw new Error('incomplete lead results')
+        }
+        read.outcome = partial ? 'partial' : 'complete'
+        setLeadReadError(null)
+        setLeads(j.leads); setHeldView({ jobId, items: j.held ?? [] }); setHiddenCount(j.hidden_count ?? 0); setWorkEmailPage(j.work_email ?? null)
+        setResultView({ jobId, showHidden, partial, counts: j.company_first_counts ?? null, marked: j.company_first === true || j.company_first_counts != null, discover: j.discover_counts ?? null })
+        trackClient('leads_shown', { count: j.leads.length, job_id: jobId })
+        return true
+      } catch {
+        if (!signal.aborted) {
+          read.outcome = reason === 'poll' ? 'partial' : 'error'
+          setLeadReadError({ jobId, showHidden, retrying: false })
+        }
+        return false
+      }
     }
-    void tick()
-    const timer = status !== 'done' && status !== 'failed' ? setInterval(tick, scanPollMs(status)) : null
-    return () => { controller.abort(); if (timer !== null) clearInterval(timer) }
-  }, [jobId, status, loadLeads])
+    read.pending = fetchRows().finally(() => { read.pending = undefined })
+    return read.pending
+  }, [jobId, showHidden])
+
+  useEffect(() => {
+    const read = leadRead.current
+    if (!read) return
+    if (status === 'done' || status === 'failed') {
+      read.finished = true
+      // A deep link reads status and leads together. Reuse a complete response
+      // and fetch again only if the first read was still an in-progress snapshot.
+      const finish = async () => {
+        if (read.pending) await read.pending
+        if (!read.controller.signal.aborted && (!read.outcome || read.outcome === 'partial')) await loadLeads('final')
+      }
+      void finish()
+      return
+    }
+    const tick = () => { void loadLeads(status === 'loading' ? 'initial' : 'poll') }
+    tick()
+    const timer = setInterval(tick, scanPollMs(status))
+    return () => clearInterval(timer)
+  }, [status, loadLeads])
   // Interrupted enrichment lookups (a rate limit or crash left the outcome unknown): nothing retried itself, so a
   // lookup that may have been charged is never re-billed on its own. The owner retries each one explicitly, with
   // the cost and limits stated next to the button (GET /api/enrich/held -> costText).
@@ -834,8 +891,8 @@ export default function LeadsClient() {
 
   const core = coreSources(serverSrc, keyState)
 
-  // #1238: repeats are collapsed only when something new remains (lib/scan/leads-view.ts visibleReadyLeads)
-  const currentView = resultView?.jobId === jobId ? resultView : null
+  const readError = leadReadError?.jobId === jobId && leadReadError.showHidden === showHidden ? leadReadError : null
+  const awaitingResults = !!jobId && status === 'done' && (!!readError || !currentView || currentView.partial || currentView.showHidden !== showHidden)
   const showResultActions = !jobId || (currentView !== null && leads.length > 0) || (!statusError && (status === 'done' || status === 'failed'))
   // #1238/#1062/#1620: an older-engine search's count line is its Campaigns card's split of the leads as they stand now (lib/scan/leads-view.ts
   // scanCountTags), read from the same GET /api/campaigns?view=history as the Leads history. null split = not read: the recorded funnel, marked.
@@ -853,6 +910,7 @@ export default function LeadsClient() {
   const unconfirmedTiming = leads.filter(isUnconfirmedTimingResearch)
   const unconfirmedIds = new Set(unconfirmedTiming.map(l => l.id))
   const readyCandidates = leads.filter(l => !unconfirmedIds.has(l.id))
+  // #1238: repeats are collapsed only when something new remains (lib/scan/leads-view.ts visibleReadyLeads)
   const visibleLeads = visibleReadyLeads(readyCandidates, showSeen).sort((a, b) => discoverHeatRank(a) - discoverHeatRank(b))
   // The one number the page leads with: a named person with a verified work email or LinkedIn profile (the same rule as the badge).
   const readyToContact = leads.filter(l => !l.quarantined_at && discoverHeat(l) !== null).length
@@ -928,8 +986,8 @@ export default function LeadsClient() {
                     <li data-testid="contact-person-route">{c.route.personRoute.text}</li>
                   </ul>}
                 </div>
-                <section className="lead-evidence" aria-label="Evidence">
-                  <h3>Evidence</h3>
+                <section className="lead-evidence" aria-label="Why this matched">
+                  <h3>Why this matched</h3>
                   <p className="mt-3 font-semibold text-[15px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>
                   {timing && <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="card-timing">{timing}</p>}
                   <p className="text-xs mt-2 flex flex-wrap gap-2 items-center"><a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={c.sourceUrl} target="_blank" rel="noopener noreferrer nofollow"><Icon name="link" className="w-3 h-3" />Proof: {c.sourceHost}</a><span className="sr-only"> · </span><span className="pill pill-plain"><Icon name="calendar" className="w-3 h-3" />{c.date}</span><WebsiteProvenance lead={l} /></p>
@@ -1247,7 +1305,7 @@ export default function LeadsClient() {
       {jobId && status === 'done' && enrichInterrupted && (
         <div className="card p-4 mb-4 text-sm" role="status" data-testid="enrich-interrupted">
           <div>Contacts and fit checks did not finish for this scan.</div>
-          <div className="text-gray-400 text-xs">The stage that finds contacts and checks fit stopped before it ended (for example a restart). {visibleLeads.length > 0 ? 'The leads below are real, but some may be missing contacts or fit grades.' : 'No leads are shown here yet.'} You can start a new scan.</div>
+          <div className="text-gray-400 text-xs">The stage that finds contacts and checks fit stopped before it ended (for example a restart). {visibleLeads.length > 0 ? 'Some leads may be missing contacts or fit grades.' : !awaitingResults && 'No leads are shown here yet.'} You can start a new scan.</div>
         </div>
       )}
       {jobId && status === 'enriching' && (
@@ -1270,7 +1328,7 @@ export default function LeadsClient() {
       {jobId && status === 'failed' && failedRefusal === 'own_key' && <p className="text-sm mb-4"><a className="underline" href="/app/settings" data-testid="scan-refused-key">Open Settings</a></p>}
       {jobId && marketNotice?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status">{marketNotice.text}</p>}
       {jobId && capacityNote?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status" data-testid="capacity-note">{capacityNote.text}</p>}
-      {jobId && status === 'done' && doneNote && (!zeroResultScan || visibleLeads.length > 0) && <ScanDoneNotice notice={doneNote} />}
+      {jobId && status === 'done' && !awaitingResults && doneNote && (!zeroResultScan || visibleLeads.length > 0) && <ScanDoneNotice notice={doneNote} />}
       {jobId && statusError && (
         <p className="text-gray-400 text-sm mb-4">{statusError === 'not_found'
           ? <>That scan was not found in this account. <Link className="underline text-[#111]" href="/app/leads">View your past scans</Link>.</>
@@ -1284,7 +1342,20 @@ export default function LeadsClient() {
           {providerIssues.map((i, k) => <p key={`${i.connector}:${i.status}:${k}`}>{providerIssueText(i)}</p>)}
         </div>
       )}
-      {currentView && status === 'done' && <p className="text-sm font-semibold mb-3" data-testid="lead-total">{readyToContact} {readyToContact === 1 ? 'lead' : 'leads'} ready to contact</p>}
+      {awaitingResults && (readError ? (
+        <div role="status" className="card p-4 mb-4 flex flex-wrap items-center gap-3 text-sm" data-testid="lead-read-error">
+          <p className="flex-1 min-w-[12rem]">{leads.length > 0
+            ? 'Couldn’t refresh these leads. Showing the last results we loaded for this search.'
+            : 'This search finished, but we couldn’t load its leads.'} Retrying won’t run the search again.</p>
+          <button type="button" className="btn-ghost btn-sm" disabled={readError.retrying} onClick={() => {
+            setLeadReadError({ ...readError, retrying: true })
+            void loadLeads('retry')
+          }}>
+            {readError.retrying ? 'Loading…' : 'Retry loading leads'}
+          </button>
+        </div>
+      ) : <p role="status" className="text-sm mb-3">Loading saved leads…</p>)}
+      {currentView && status === 'done' && (!awaitingResults || leads.length > 0) && <p className="text-sm font-semibold mb-3" data-testid="lead-total">{readyToContact} {readyToContact === 1 ? 'lead' : 'leads'} ready to contact</p>}
       {/* Not ready leads: listed apart, under the one count, never added to it. */}
       {currentView && status === 'done' && (roleUnconfirmed > 0 || likelyReady > 0) && <p className="text-xs text-[var(--ink-2)] -mt-2 mb-3" data-testid="lead-other-contacts">Not counted above: {roleUnconfirmed > 0 && <span data-testid="lead-role-unconfirmed-total">{roleUnconfirmed} with a contact who is not a confirmed buyer</span>}{roleUnconfirmed > 0 && likelyReady > 0 && ' · '}{likelyReady > 0 && <span data-testid="lead-likely-total">{likelyReady} with a likely email (not verified)</span>}</p>}
       {process.env.NEXT_PUBLIC_DAZL_STAGING === '1' && <VerificationFixture />}
@@ -1412,7 +1483,7 @@ export default function LeadsClient() {
         {visibleLeads.length === 0 ? (
           // Loading, failed and status-error states have their own truthful copy above.
           // #1579: with no scan open, nothing is said until the past scans have been read ("No leads yet" beside a list of them was false).
-          status === 'loading' || status === 'failed' || statusError ? null
+          status === 'loading' || status === 'failed' || statusError || awaitingResults ? null
             : !jobId && !pastJobs ? null
             : renderZeroResultReason(zeroResultScan, jobId) ?? <p className="p-10 text-center text-gray-500 text-sm">{unconfirmedTiming.length > 0
               ? 'Leads with unconfirmed timing are listed under Research only.'
@@ -1435,7 +1506,7 @@ export default function LeadsClient() {
           {showSeen ? 'Hide leads from earlier scans' : `Show ${repeats.repeats} lead${repeats.repeats === 1 ? '' : 's'} seen in your earlier scans`}
         </button>
       )}
-      {status === 'done' && (hiddenCount > 0 || showHidden) && (
+      {status === 'done' && currentView && (hiddenCount > 0 || showHidden) && (
         <button onClick={() => setShowHidden(v => !v)} className="text-gray-500 hover:text-white text-xs mt-2">
           {showHidden ? 'Hide hidden leads' : `Show ${hiddenCount} hidden lead${hiddenCount === 1 ? '' : 's'} (low fit or ungraded)`}
         </button>
