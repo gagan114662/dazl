@@ -1,3 +1,4 @@
+import { beforeSkip } from './brief-parts.ts'
 // #380: the request compiled into an explicit, typed targeting plan (AND / OR / NOT over named conditions, each with its own
 // clock), instead of flat signal/criteria arrays. Deterministic: read from the user's OWN request text, never from model output,
 // so a model can neither widen nor drop a condition. Pure (no db, no network): held-state.ts reaches this from the browser bundle.
@@ -15,7 +16,7 @@
 // they are listed on the plan as filters with the gate that owns them, not re-judged here.
 
 import { TECH_WORDS, techNameOf } from '../connectors/techstack.ts'
-import { endsInTitleNoun, ROLE_WORD, requestedHiringRoles, matchedHiringRole } from './hiring-role-match.ts'
+import { endsInTitleNoun, hiringSignalText, ROLE_WORD, requestedHiringRoles, matchedHiringRole } from './hiring-role-match.ts'
 // the same role, read with the gate's bounded matcher in either direction ("sales rep" ~ "first sales rep"; "sales rep" !~ "sales engineer")
 const sameRole = (x: string, y: string) => { const rx = requestedHiringRoles(`hiring ${x}`, null), ry = requestedHiringRoles(`hiring ${y}`, null); return rx.some(r => matchedHiringRole(y, [r]) !== null) || ry.some(r => matchedHiringRole(x, [r]) !== null) }
 
@@ -248,7 +249,8 @@ const COMPETITOR = /\b(?:competitors?|rivals?|competing\s+(?:companies|vendors|p
 const CATEGORY_WORDS = /\b(?:franchis\w*|agenc(?:y|ies)|consultanc(?:y|ies)|consultants?|resellers?|marketplaces?|directories|directory|recruiters?|staffing|non-?profits?|charit(?:y|ies)|government|public\s+sector|enterprises?|chains?|startups?|universit(?:y|ies)|schools?|hospitals?)\b/i
 
 export function compileTargeting(query: string | null | undefined, icp?: string | null): QueryPlan {
-  const q = (query ?? '').replace(/\s+/g, ' ').trim()
+  const q = hiringSignalText((query ?? '').replace(/\s+/g, ' ').trim())
+  const skip = beforeSkip(q).length
   const ambiguities: Ambiguity[] = []
   const atoms = findAtoms(q)
   // #876: a modal completed hire ("may have made their first sales hire") compiles to no condition (findAtoms); the plan says why.
@@ -318,10 +320,13 @@ export function compileTargeting(query: string | null | undefined, icp?: string 
     } else if (c.kind === 'hiring' || c.kind === 'hire_made') { c.within_days = 90; c.window_source = 'default' }   // the same 90-day default the sales-hiring gate applies
   }
   // Negation, then the connective between each pair of neighbouring conditions.
-  const negated = atoms.map((a, i) => !!a.neg || NEG_BEFORE.test(q.slice(i === 0 ? Math.max(0, a.start - 40) : Math.max(atoms[i - 1].end, a.start - 40), a.start)))
+  // Reviewed exclusions have their own list, including semicolon-separated
+  // clauses. Every trigger in that list is a hard NOT, never positive proof.
+  const negated = atoms.map((a, i) => a.start >= skip || !!a.neg || NEG_BEFORE.test(q.slice(i === 0 ? Math.max(0, a.start - 40) : Math.max(atoms[i - 1].end, a.start - 40), a.start)))
   const gaps = atoms.slice(1).map((a, i) => q.slice(atoms[i].end, a.start))
   const conn: ('and' | 'or')[] = []
   const connAt = (i: number): 'and' | 'or' => {
+    if (atoms[i + 1].start >= skip) return 'and'
     const t = gaps[i].replace(WINDOW_RE, ' ')
     if (/\band\s*\/\s*or\b/i.test(t)) { ambiguities.push({ text: `${conds[i].text} and/or ${conds[i + 1].text}`, readings: ['either condition', 'both conditions'], chosen: 'both conditions (and)' }); return 'and' }
     if (/\bnor\b/i.test(t)) return 'and'
@@ -403,7 +408,7 @@ function unprovenSignals(icp: string | null | undefined, conds: Condition[]): Un
   for (const raw of list) {
     if (typeof raw !== 'string' || !raw.trim()) continue
     const text = raw.replace(/\s+/g, ' ').trim()
-    const atoms = findAtoms(text)
+    const atoms = findAtoms(hiringSignalText(text))
     const kinds = [...new Set(atoms.map(a => a.kind))]
     const words = (r: string | undefined) => (r ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1 && !/^(?:a|an|the|its|their|our|first|new|founding|inaugural|for|of|and|or)$/.test(w))
     // A role-bearing signal is kept only if a condition of its kind names an overlapping role (or names none, so any role counts).
