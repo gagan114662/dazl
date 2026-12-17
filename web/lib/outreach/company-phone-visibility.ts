@@ -2,6 +2,8 @@ import type Database from 'better-sqlite3'
 import { countryOfSite, phoneKey, toE164 } from './phone.ts'
 import { OPTED_OUT_SCOPE } from './opt-out-scope.ts'
 
+const isPhone = (kind: string) => kind === 'company_phone' || kind === 'phone'
+
 type Channel = { kind: string; value: string; source_url?: string | null }
 
 // Filter before serializing leads, including the raw facts behind the card. An
@@ -13,10 +15,10 @@ export function visibleLeadChannels<T extends Channel>(
   const local = new Set<string>()
   const international = new Set<string>()
   for (const group of Object.values(rows)) for (const row of group) {
-    if (row.kind !== 'company_phone' || !row.source_url) continue
+    if (!isPhone(row.kind) || !row.source_url) continue
     try {
       const host = new URL(row.source_url).hostname
-      const text = row.value.trim().replace(/^(\+\d{1,3})\s*\(0\)/, '$1')
+      const text = row.value.trim()
       const full = toE164(text, countryOfSite(host))
       const digits = phoneKey(full ?? text)
       if (digits.length < 8 || digits.length > 15) continue
@@ -45,5 +47,5 @@ export function visibleLeadChannels<T extends Channel>(
     numbers.clear()
   }
   return Object.fromEntries(Object.entries(rows).map(([id, group]) => [id, group.filter(row =>
-    row.kind !== 'company_phone' || (numbers.has(row) && !blocked.has(numbers.get(row)!)))]))
+    !isPhone(row.kind) || (numbers.has(row) && !blocked.has(numbers.get(row)!)))]))
 }

@@ -184,7 +184,6 @@ const WRITE_FIRST_DEFERRED: Record<string, string[]> = {
   'lib/outreach/lifecycle.ts': ["const ins = db.prepare('INSERT INTO lifecycle_events (ev"],
   'lib/outreach/onboarding-policy.ts': ['db.prepare(OPT_IN_SQL)', 'changed = (db.prepare(WITHDRAW_SQL).run(now, tenantId) a'],
   'lib/outreach/sequences.ts': ['try {', 'db.prepare("INSERT INTO sequences (id, tenant_id, lead_i', "db.prepare('UPDATE sequence_steps SET subject = ?, body ", 'const first = steps.find(st => st.step === 1)!'],
-  'lib/outreach/service.ts': ["db.prepare('INSERT OR IGNORE INTO suppressions (tenant_i"],
   'lib/outreach/test-fixture.ts': ["db.prepare('INSERT INTO scan_jobs (id, user_id, business"],
   'lib/scan/commenter-import.ts': ['db.prepare("INSERT INTO scan_jobs (id, user_id, business', 'if (batch.job_id) {'],
   'lib/scan/csv-import.ts': ["db.prepare('INSERT INTO csv_batches (id, user_id, total,", 'db.prepare("INSERT INTO scan_jobs (id, user_id, business'],

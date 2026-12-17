@@ -161,13 +161,17 @@ export function isSuppressed(db: Database.Database, tenantId: string, email: str
 
 export function suppress(db: Database.Database, tenantId: string, email: string, reason: 'unsubscribe' | 'manual' | 'bounce'): void {
   db.transaction(() => {
-    db.prepare('INSERT OR IGNORE INTO suppressions (tenant_id, email, reason) VALUES (?, ?, ?)').run(tenantId, norm(email), reason)
+    // A local bounce or manual block must never swallow a later global unsubscribe.
+    // Preserve the first local reason and never downgrade an unsubscribe on replay.
+    db.prepare(`INSERT INTO suppressions (tenant_id, email, reason) VALUES (?, ?, ?)
+      ON CONFLICT (tenant_id, email) DO UPDATE SET reason = excluded.reason
+      WHERE excluded.reason = 'unsubscribe' AND suppressions.reason <> 'unsubscribe'`).run(tenantId, norm(email), reason)
     // an opt-out ends every kind of automated contact with this address
     try { db.prepare('UPDATE consent_ledger SET revoked_at = CAST(strftime(\'%s\',\'now\') AS INTEGER), revoke_reason = ? WHERE tenant_id = ? AND contact = ? AND revoked_at IS NULL').run(reason, tenantId, norm(email)) } catch { /* ledger not created yet */ }
     if (tableExists(db, 'sequences')) db.prepare("UPDATE sequences SET status = 'stopped', stop_reason = 'suppressed' WHERE tenant_id = ? AND to_email = ? AND status IN ('draft','approved','active')").run(tenantId,norm(email))
     // nothing waiting to go out to this address may go out
     db.prepare("UPDATE outreach_messages SET status = 'skipped', error = 'suppressed', approved_hash = NULL WHERE tenant_id = ? AND to_email = ? AND status IN ('draft','approved')").run(tenantId, norm(email))
-  })()
+  }).immediate()
 }
 
 // Public unsubscribe link: honored immediately, no login.
@@ -242,7 +246,9 @@ export function phoneOptedOut(db: Database.Database, tenantId: string, e164: str
 export function suppressPhone(db: Database.Database, tenantId: string, e164: string, reason: 'unsubscribe' | 'manual'): void {
   const d = digitsOf(e164)
   if (!d) return
-  db.prepare('INSERT INTO phone_suppressions (tenant_id, phone, reason) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(tenantId, d, reason)
+  db.prepare(`INSERT INTO phone_suppressions (tenant_id, phone, reason) VALUES (?, ?, ?)
+    ON CONFLICT (tenant_id, phone) DO UPDATE SET reason = excluded.reason
+    WHERE excluded.reason = 'unsubscribe' AND phone_suppressions.reason <> 'unsubscribe'`).run(tenantId, d, reason)
   try { revokeAll(db, tenantId, `+${d}`, `phone_${reason}`) } catch { /* ledger not created yet */ }
 }
 

@@ -48,3 +48,16 @@ test('every send gate checks opt-outs through the shared scope, never a per-work
   }
   assert.match(read('lib/db/migrations/pg/0089_suppressions_email.sql'), /CREATE INDEX IF NOT EXISTS suppressions_email ON suppressions \(email\)/)
 })
+
+for (const reason of ['manual', 'bounce'] as const) test(`#2258 an unsubscribe after a local ${reason} still blocks other workspaces`, () => {
+  const db = fresh()
+  try {
+    suppress(db, 'tA', 'Bo@North.test', reason)
+    assert.equal(isSuppressed(db, 'tB', 'bo@north.test'), false)
+    suppress(db, 'tA', 'bo@north.test', 'unsubscribe')
+    suppress(db, 'tA', 'bo@north.test', reason)
+    assert.equal(isSuppressed(db, 'tB', 'bo@north.test'), true)
+    assert.equal(plainSequenceStopReason(db, 'tB', 'bo@north.test', 'stopped', 'suppressed'), 'Unsubscribed')
+    assert.equal(isSuppressed(db, 'tB', 'other@north.test'), false)
+  } finally { db.close() }
+})

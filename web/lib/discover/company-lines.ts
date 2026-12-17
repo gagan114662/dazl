@@ -1,3 +1,5 @@
+import { toE164 } from '../outreach/phone.ts'
+
 // A hosted customer page on a vendor's subdomain can name someone else's number.
 // Limit saved phones to the company's own home, office, contact and people pages.
 export function contactPageOnSite(raw: string, site: string): boolean {
@@ -27,7 +29,7 @@ export function companyLines(lead: {
       const u = new URL(row.source_url)
       const number = row.value.trim()
       if (!/^\+?[\d() .-]{8,40}$/.test(number)) continue
-      const dial = number.replace(/^(\+\d{1,3})\s*\(0\)/, '$1').replace(/[^\d+]/g, '')
+      const dial = toE164(number) ?? number.replace(/[^\d+]/g, '')
       if (!/^\+?\d{8,15}$/.test(dial)) continue
       const href = 'tel:' + dial
       if (!result.some(r => r.href === href)) result.push({ number, href, source: u.href })
