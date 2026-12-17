@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { billingAvailable, liveBillingAvailable } from '../lib/beta.ts'
+import { billingAvailable, liveBillingAvailable, liveBillingConfigured, requiresLiveBilling, stripeTestCheckoutConfigured } from '../lib/beta.ts'
 import { applyStripeEvent, createCheckoutUrl, createPortalUrl, liveProSession } from '../lib/billing/stripe.ts'
 import { readPlan } from '../lib/plans.ts'
 import { bothEngines } from './helpers/engines.ts'
@@ -20,6 +20,27 @@ test('live Pro requires production, the billing switch, exact origin and complet
     { STRIPE_SECRET_KEY: 'sk_test_fixture' }, { STRIPE_PRICE_PRO: 'price_bad/path' }]) {
     assert.equal(liveBillingAvailable({ ...config, ...change }), false)
   }
+})
+
+test('production slots require live billing even when purchases are paused or sandbox credentials are present', () => {
+  const slot = { ...config, DAZL_ENV: undefined, DAZL_RELEASE: '/srv/releases/dazl-abcdef01-prod' }
+  const paused = { ...slot, BILLING_AVAILABLE: '0' }
+  assert.equal(billingAvailable(paused), false)
+  assert.equal(requiresLiveBilling(paused), true)
+  assert.equal(liveBillingConfigured(paused), true, 'portal and live cancellations remain available')
+  for (const DAZL_ENV of [undefined, 'production', 'staging', '']) {
+    for (const STRIPE_SECRET_KEY of ['sk_test_fixture', 'rk_test_fixture', undefined]) {
+      const env = { ...slot, DAZL_ENV, STRIPE_SECRET_KEY }
+      assert.equal(requiresLiveBilling(env), true)
+      assert.equal(liveBillingConfigured(env), false)
+      assert.equal(stripeTestCheckoutConfigured(env), false)
+      assert.equal(billingAvailable(env), false)
+    }
+  }
+  const sandbox = { ...config, DAZL_ENV: 'staging', STRIPE_SECRET_KEY: 'sk_test_fixture' }
+  assert.equal(requiresLiveBilling(sandbox), false)
+  assert.equal(stripeTestCheckoutConfigured(sandbox), true)
+  assert.equal(billingAvailable(sandbox), true)
 })
 
 bothEngines('live checkout checks the exact price before opening a customer session', async ({ db }) => {
@@ -57,6 +78,9 @@ bothEngines('live checkout checks the exact price before opening a customer sess
     assert.equal(sessions, 1)
     delete process.env.BILLING_AVAILABLE
     await assert.rejects(start, /live_checkout_disabled/)
+    process.env.STRIPE_SECRET_KEY = 'sk_test_fixture'
+    await assert.rejects(start, /live_checkout_disabled/)
+    await assert.rejects(createPortalUrl(db, 'workspace', request), /live_portal_disabled/)
     assert.equal(sessions, 1)
   } finally {
     for (const key of Object.keys(config)) {

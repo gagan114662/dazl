@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import type Database from 'better-sqlite3'
-import { liveBillingAvailable } from '../beta.ts'
+import { liveBillingAvailable, liveBillingConfigured, requiresLiveBilling } from '../beta.ts'
 import { PLAN_PRICE_USD_MONTHLY, writePlan } from '../plans.ts'
 import type { Db, Tx, TxBody } from '../db/client.ts'
 import { recordTx } from '../audit.ts'
@@ -483,7 +483,7 @@ export async function createCheckoutUrl(db: Db, tenantId: string, email: string,
         p.type !== 'recurring' || p.billing_scheme !== 'per_unit' || p.transform_quantity != null ||
         p.custom_unit_amount != null || p.recurring?.interval !== 'month' || p.recurring.interval_count !== 1 ||
         p.recurring.usage_type !== 'licensed') throw new Error('stripe_price_mismatch')
-  } else if (/^(sk|rk)_live_/.test(process.env.STRIPE_SECRET_KEY ?? '')) {
+  } else if (requiresLiveBilling()) {
     throw new Error('live_checkout_disabled')
   }
   const form = new URLSearchParams({
@@ -546,6 +546,7 @@ export async function createCheckoutUrl(db: Db, tenantId: string, email: string,
 }
 
 export async function createPortalUrl(db: Db, tenantId: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
+  if (requiresLiveBilling() && !liveBillingConfigured()) throw new Error('live_portal_disabled')
   const row = await billingCustomer(db, tenantId)
   if (!row?.stripe_customer_id) return null
   const out = await stripePost('billing_portal/sessions', new URLSearchParams({ customer: row.stripe_customer_id, return_url: `${baseUrl()}/app/settings` }), fetchImpl)

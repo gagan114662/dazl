@@ -147,7 +147,7 @@ export default function HomeResultsPanel() {
           {tile('Interested', t.interested, `/app/inbox?status=all&class=positive&sent_since=${r.since}`, 'interested', 'Conversations whose latest reply shows interest')}
         </div>
         {noneReady && partial && <p className="home-notice" role="status">{partial}. <Link href={readyHref}>View checked leads</Link></p>}
-        {t.replied === null && <p className="home-notice" role="status" data-testid="reading-off">Gmail reply reading is off. Your reply counts are unknown, not zero. <Link href="/app/settings#gmail">Turn it on in Settings</Link>.</p>}
+        {t.replied === null && <p className="home-notice" role="status" data-testid="reading-off">Reply counts are unknown. Check your inbox for replies. New Gmail connections allow sending only. <Link href="/app/settings#gmail">Review mailbox settings</Link>.</p>}
         <div className="home-activity">
           {r.latest_leads.length > 0 && <div className="home-column">
             <h3>Latest leads <span className="home-count" data-testid="new-leads">{latestLeadsCount(t.leads, ready)}</span></h3>

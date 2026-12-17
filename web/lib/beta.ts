@@ -8,10 +8,15 @@ import { isStaging } from './staging.ts'
 
 type Env = Record<string, string | undefined>
 export const autopilotInBeta = (env: Env = process.env): boolean => env.AUTOPILOT_AVAILABLE === '1'
+
+// run-release.sh validates DAZL_RELEASE. Existing production slots omit DAZL_ENV.
+// A contradictory explicit environment must never turn a production slot into a sandbox.
+const isBillingProduction = (env: Env): boolean =>
+  env.DAZL_ENV === 'production' || /^\/[A-Za-z0-9._/-]+\/dazl-[0-9a-f]{8}-prod$/.test(env.DAZL_RELEASE ?? '')
+export const requiresLiveBilling = (env: Env = process.env): boolean =>
+  isBillingProduction(env) || /^(sk|rk)_live_/.test(env.STRIPE_SECRET_KEY ?? '')
 export const liveBillingConfigured = (env: Env = process.env): boolean =>
-  // run-release.sh validates this path. Existing prod slots omit DAZL_ENV.
-  (env.DAZL_ENV === 'production' || (env.DAZL_ENV === undefined &&
-    /^\/[A-Za-z0-9._/-]+\/dazl-[0-9a-f]{8}-prod$/.test(env.DAZL_RELEASE ?? ''))) &&
+  isBillingProduction(env) && (env.DAZL_ENV === undefined || env.DAZL_ENV === 'production') &&
   /^https:\/\/dazl\.ai\/?$/.test(env.PUBLIC_BASE_URL ?? '') &&
   /^(sk|rk)_live_[A-Za-z0-9]+$/.test(env.STRIPE_SECRET_KEY ?? '') &&
   /^price_[A-Za-z0-9]+$/.test(env.STRIPE_PRICE_PRO ?? '') &&
@@ -21,9 +26,9 @@ export const liveBillingAvailable = (env: Env = process.env): boolean =>
   env.BILLING_AVAILABLE === '1' && liveBillingConfigured(env)
 
 export const billingAvailable = (env: Env = process.env): boolean =>
-  (isStaging(env) && env.BILLING_AVAILABLE === '1') || liveBillingAvailable(env)
+  (isStaging(env) && !isBillingProduction(env) && env.BILLING_AVAILABLE === '1') || liveBillingAvailable(env)
 export const stripeTestCheckoutConfigured = (env: Env = process.env): boolean =>
-  /^(sk|rk)_test_[A-Za-z0-9]+$/.test(env.STRIPE_SECRET_KEY ?? '') &&
+  !isBillingProduction(env) && /^(sk|rk)_test_[A-Za-z0-9]+$/.test(env.STRIPE_SECRET_KEY ?? '') &&
   Boolean(env.STRIPE_PRICE_PRO?.trim() && env.STRIPE_WEBHOOK_SECRET?.trim())
 
 export const AUTOPILOT_BETA_TEXT = 'Autopilot is not available during the beta. Every message is reviewed and sent by you.'

@@ -141,13 +141,13 @@ try {
     out.push('empty workspace: one search form, no empty tiles'); await ctx.close() }
   { const { ctx, page } = await open(390, OFF)
     await page.getByTestId('reading-off').waitFor({ timeout: 20000 })
-    assert.match(await page.getByTestId('reading-off').textContent(), /unknown, not zero/)
+    assert.match(await page.getByTestId('reading-off').textContent(), /Reply counts are unknown.*New Gmail connections allow sending only.*Review mailbox settings/)
     assert.equal(await page.getByTestId('reading-off').getByRole('link').getAttribute('href'), '/app/settings#gmail')
     for (const id of ['replied', 'interested']) assert.match(await page.getByTestId(`tile-${id}`).textContent(), /unknown/, `${id}: unknown, not a number`)
     assert.equal(await page.getByTestId('tile-contacted').textContent(), '4Contacted')
     assert.equal(await page.getByTestId('by-signal').count(), 0)
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, '390: no horizontal scroll')
-    out.push('reply reading off: Replied and Interested unknown, with the way to turn it on'); await ctx.close() }
+    out.push('reply reading off: Replied and Interested unknown, with a link to review mailbox permissions'); await ctx.close() }
   // Check bookmarked hold filters directly. The simplified Home no longer lists hold reasons.
   for (const width of [1280, 390]) { const { ctx, page } = await open(width, FULL)
     await page.goto(base + '/app/leads/checked?why=a%20required%20check%20has%20not%20passed')
