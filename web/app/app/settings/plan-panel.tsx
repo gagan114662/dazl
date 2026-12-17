@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
+import { PLAN_PRICE_USD_MONTHLY, PRICE_DISCLOSURE } from '@/lib/plans'
 import { panelError } from './panel-error'
 import { trialSummary, unlimitedTrialDailyCap, type TrialBlock } from '@/lib/trial-copy'
 import { usageLine } from '@/lib/plan-usage-copy'
@@ -88,6 +89,7 @@ export default function PlanPanel({ billingAvailable = false }: { billingAvailab
         </>
       ) })()}
       {trialDailyCap && <p className="text-[#555] text-sm mb-4" data-testid="trial-daily-cap">{trialDailyCap}</p>}
+      {billingAvailable && u.plan !== 'pro' && <p className="mb-3 text-sm">Dazl Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month. Renews monthly until canceled. {PRICE_DISCLOSURE} Review the total in Stripe before you subscribe. You can stay on Free.</p>}
       {u.plan === 'pro'
         ? <button disabled={opening} onClick={() => go('/api/billing/portal')} className="btn-ghost">Manage billing</button>
         : billingAvailable ? <button disabled={opening} onClick={() => go('/api/billing/checkout')} className="btn-primary">Upgrade to Pro</button>
