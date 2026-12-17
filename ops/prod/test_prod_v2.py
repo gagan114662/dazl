@@ -394,8 +394,8 @@ class CheckInstalled(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def check(self, *args):
-        return subprocess.run(['bash', str(HERE / 'check-installed.sh'), *args], capture_output=True, text=True, env={'PATH': os.environ['PATH']})
+    def check(self, *args, path=None):
+        return subprocess.run(['bash', str(HERE / 'check-installed.sh'), *args], capture_output=True, text=True, env={'PATH': path or os.environ['PATH']})
 
     def test_identical_files_pass(self):
         r = self.check(str(self.d))
@@ -431,6 +431,32 @@ class CheckInstalled(unittest.TestCase):
         # The deploy driver invokes this helper with bash, so it only needs to be readable.
         (self.d / 'pull-release.sh').chmod(0o644)
         self.assertEqual(self.check(str(self.d)).returncode, 0)
+
+    def test_root_checks_runner_access_as_the_systemd_user(self):
+        tools = self.d / 'bin'
+        tools.mkdir()
+        expected_user = re.search(r'^User=(\S+)$', (HERE / 'dazl-prod@.service').read_text(), re.M)[1]
+        # Stand in for a root operator and exercise what an unprivileged user can access on the installed copy.
+        for tool, script in {
+            'id': '#!/bin/sh\n[ "$1" = -u ] && echo 0\n',
+            'runuser': f'''#!/bin/bash
+[[ $1 == -u && $2 == {expected_user} && $3 == -- && $4 == test && $5 == -r && $7 == -a && $8 == -x && $6 == "$9" ]] || exit 2
+mode=$(stat -c %a -- "$6") || exit 2
+(( (8#$mode & 8#005) == 8#005 ))
+''',
+        }.items():
+            path = tools / tool
+            path.write_text(script)
+            path.chmod(0o755)
+        command_path = f'{tools}{os.pathsep}{os.environ["PATH"]}'
+        runner = self.d / 'run-release.sh'
+        runner.chmod(0o700)
+        self.assertEqual(sha(runner), PINNED[runner.name])
+        r = self.check(str(self.d), path=command_path)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f'run-release.sh: NOT ACCESSIBLE to {expected_user}', r.stdout)
+        runner.chmod(0o755)
+        self.assertEqual(self.check(str(self.d), path=command_path).returncode, 0)
 
     def test_a_symlink_in_place_of_a_file_fails(self):
         (self.d / 'pull-release.sh').unlink(); (self.d / 'pull-release.sh').symlink_to(HERE / 'pull-release.sh')
