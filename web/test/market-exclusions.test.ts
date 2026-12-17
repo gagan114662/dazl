@@ -28,3 +28,44 @@ test('excluded account and profile countries cannot leak in through locale fallb
   assert.equal(resolveSearchMarket('Companies not only in Canada').country, 'CA')
   assert.equal(resolveSearchMarket('Companies in Canada excluding franchises', ca).country, 'CA')
 })
+
+test('edited descriptions keep a negated destination out of the search market', () => {
+  const ca = { country: 'CA', language: 'fr' }
+  for (const [query, country] of [
+    ['Clinics in France but not Canada', 'FR'],
+    ['Cliniques en France mais pas au Canada', 'FR'],
+    ['Empresas en España pero no en Canadá', 'ES'],
+    ['Firmen in Deutschland aber nicht in Canada', 'DE'],
+    ['Cliniques en France, pas au Canada', 'FR'],
+    ['Businesses in France,not Canada', 'FR'],
+    ['Clinics outside of Canada', null],
+    ['Clinics not based in Canada', null],
+  ] as const) {
+    assert.equal(resolveSearchMarket(query, ca, ca).country, country, query)
+  }
+  assert.equal(resolveSearchMarket('Companies not only in Canada').country, 'CA')
+  assert.equal(resolveSearchMarket('Outside sales reps in France', ca).country, 'FR')
+  assert.equal(resolveSearchMarket('Companies hiring outside sales reps in Germany', ca).country, 'DE')
+})
+
+test('reviewed and edited exclusion lists block every excluded fallback, including the first country', () => {
+  const ca = { country: 'CA', language: 'fr' }
+  for (const query of [
+    'Clinics. Skip: firms in Canada or Germany',
+    'Clinics. Skip: in Canada and the US',
+    'Cliniques. Skip: entreprises au Canada et en France',
+    'Empresas. Skip: Canadá o España',
+    'Clinics excluding Canada and Germany',
+    'Clinics outside Canada or Germany',
+    'Firmen ohne Canada und Deutschland',
+  ]) {
+    assert.deepEqual(tinyfishMarket(resolveSearchMarket(query, ca, ca)), {}, query)
+    assert.deepEqual(tinyfishMarket(resolveSearchMarket(query, ca, { country: 'PT' })), { location: 'PT' }, query)
+  }
+})
+
+test('two positive markets in another language do not inherit a single-country filter', () => {
+  for (const query of ['Cliniques en France et en Belgique', 'Empresas en España y Portugal', 'Firmen in Deutschland und Österreich']) {
+    assert.equal(resolveSearchMarket(query, { country: 'CA' }).country, null, query)
+  }
+})
