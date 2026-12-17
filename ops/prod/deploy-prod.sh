@@ -136,12 +136,17 @@ bridge_check() {
   return 1
 }
 [[ ${PROD_HEALTH_MAX_TIME:-10} =~ ^[1-9][0-9]?$ ]] || { echo "PROD_HEALTH_MAX_TIME must be 1-99 seconds" >&2; exit 1; }
-# prints "<commit> <instance>" (empty fields when there is no answer). Every read is bounded.
-health() { { curl -s --connect-timeout 5 --max-time "${PROD_HEALTH_MAX_TIME:-10}" "$1/api/health" 2>/dev/null || true; } | python3 -c 'import sys,json
-try: d=json.load(sys.stdin)
-except Exception: d={}
-if not isinstance(d, dict): d={}
-print(d.get("commit","") or "-", d.get("instance","") or "-")' 2>/dev/null || echo "- -"; }
+# Prints "<commit> <instance>", or "- -" when the check fails. Identity reads can still report an unhealthy live build.
+health() {
+  local response
+  response=$(curl -s --connect-timeout 5 --max-time "${PROD_HEALTH_MAX_TIME:-10}" -w $'\n%{http_code}' "$1/api/health" 2>/dev/null) || response=''
+  python3 -c 'import sys,json
+body, _, status = sys.stdin.read().rstrip("\n").rpartition("\n")
+try: d=json.loads(body)
+except ValueError: d={}
+if not isinstance(d, dict) or (sys.argv[1] == "ready" and (status != "200" or d.get("ok") is not True)): d={}
+print(d.get("commit","") or "-", d.get("instance","") or "-")' "${2:-identity}" <<<"$response" 2>/dev/null || echo "- -"
+}
 health_sha() { health "$1" | cut -d" " -f1 | sed 's/^-$//'; }
 http_code() { curl -s -o /dev/null --connect-timeout 5 --max-time "${PROD_HEALTH_MAX_TIME:-10}" -w '%{http_code}' "$1" || echo 000; }
 
@@ -272,7 +277,7 @@ public_smoke() {
   local want=$1 inst=${2:-} pages=${3:-} t c i code pth ok
   for t in $(seq 1 10); do
     ok=1
-    read -r c i < <(health "$PUBLIC_URL")
+    read -r c i < <(health "$PUBLIC_URL" ready)
     [ "$c" = "$want" ] || ok=0
     [ -z "$inst" ] || [ "$i" = "$inst" ] || ok=0
     for pth in $SMOKE_PATHS; do code=$(http_code "$PUBLIC_URL$pth"); [ "$code" = 200 ] || { ok=0; log "smoke try $t: $PUBLIC_URL$pth -> $code"; }; done
@@ -319,7 +324,7 @@ case "${1:-}" in
     [[ $PREV_PORT =~ ^31[0-9]{2}$ ]] && [[ $PREV_SHA =~ ^[0-9a-f]{40}$ ]] || die "no rollback target recorded; deploy the commit you want instead"
     cur=$(live_port); [ -n "$cur" ] || die "cannot read the live port"
     [ "$cur" != "$PREV_PORT" ] || die "dazl.ai already points at :$PREV_PORT"
-    read -r got ginst < <(health "http://127.0.0.1:$PREV_PORT")
+    read -r got ginst < <(health "http://127.0.0.1:$PREV_PORT" ready)
     [ "$got" = "$PREV_SHA" ] || die "previous port $PREV_PORT answers '$got', not the recorded $PREV_SHA; refusing (nothing changed)"
     log "rollback: dazl.ai :$cur ($NEW_SHA) -> :$PREV_PORT ($PREV_SHA, instance $ginst)"
     switch_caddy "$PREV_PORT" || die "caddy switch failed; dazl.ai still on :$cur"
@@ -502,7 +507,7 @@ systemctl start "dazl-prod@$NEW.service" || { journalctl -u "dazl-prod@$NEW.serv
 MAINPID=; c=; NEW_INST=; ok=0
 for _ in $(seq 1 "${PROD_HEALTH_TRIES:-90}"); do
   MAINPID=$(systemctl show -p MainPID --value "dazl-prod@$NEW.service")
-  read -r c NEW_INST < <(health "http://127.0.0.1:$NEW")
+  read -r c NEW_INST < <(health "http://127.0.0.1:$NEW" ready)
   if [ "$c" = "$SHA" ]; then
     lp=$(port_pids "$NEW" | head -1)
     if [ -n "$lp" ] && [ "$(unit_of "$lp")" = "dazl-prod@$NEW.service" ]; then ok=1; break; fi

@@ -48,7 +48,8 @@ PINNED = {
     # Dec 2026: that skip also fails closed when ss itself fails. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
     # Dec 15 2026: a disk preflight stops the deploy before the backup or the download when the backup and a second release would not
     # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
-    'deploy-prod.sh': '9a30e5c306a34b44920844aa1770236fa62cdc79f83635ee721d574f3d694434',
+    # #2253: this pin is the proposed checker that requires a healthy response for release promotion and rollback.
+    'deploy-prod.sh': '515f9d3b68254cd75e77902060097efa2244e9ac272245b3422088fd9c12776b',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -432,6 +433,17 @@ class CheckInstalled(unittest.TestCase):
 
 
 STUBS = {k: V1_STUBS[k] for k in ('curl', 'git')}
+STUBS['curl'] = STUBS['curl'].replace('case "$url" in', r'''health_json() {
+  emit "$1"
+  [ "$has_w" = 0 ] || printf '\n%s' "${2:-200}"
+}
+case "$url" in''', 1).replace(r'emit "{\"commit\":', r'health_json "{\"ok\":true,\"commit\":').replace(
+    '    [ -f "$FAKE_T/health/$p" ] || exit 7\n',
+    r'''    [ -f "$FAKE_T/health/$p" ] || exit 7
+    if [ "$p" = "${FAKE_UNHEALTHY_PORT:-}" ]; then
+      health_json "{\"ok\":${FAKE_HEALTH_OK:-false},\"commit\":\"$(cat "$FAKE_T/health/$p")\"}" "${FAKE_HEALTH_STATUS:-200}"; exit 0
+    fi
+''', 1)
 STUBS.update({
     # ss -l -t -n -p -H "sport = :PORT" (v2's argument style): one line per fake listener (port file -> pid)
     'ss': '#!/usr/bin/env bash\nwant=; for a in "$@"; do case "$a" in "sport = :"*) want=${a##*:};; esac; done\nfor f in "$FAKE_T"/listen/*; do [ -f "$f" ] || continue; p=${f##*/}; [ -z "$want" ] || [ "$want" = "$p" ] || continue; echo "LISTEN 0 511 *:$p *:* users:((\\"node\\",pid=$(cat "$f"),fd=20))"; done\n',
@@ -661,6 +673,28 @@ class V2Refusals(unittest.TestCase):
         r = self.run_deploy('--rollback'); self.assertIn('no rollback target recorded', r.stdout + r.stderr)
         (self.t / 'ops' / 'prod-state').write_text(f'PREV_PORT=3104\nPREV_SHA={A}\nNEW_SHA={A}\nNEW_PORT=3105\n')
         r = self.run_deploy('--rollback'); self.assertIn('dazl.ai already points at :3104', r.stdout + r.stderr)
+
+    def test_rollback_refuses_unhealthy_target_even_with_the_recorded_commit(self):
+        previous = 'c' * 40
+        state = self.t / 'ops' / 'prod-state'
+        recorded = f'PREV_PORT=3105\nPREV_SHA={previous}\nNEW_SHA={A}\nNEW_PORT=3104\n'
+        caddy = self.t / 'Caddyfile'
+        live_config = caddy.read_text()
+        (self.t / 'health' / '3105').write_text(previous)
+        (self.t / 'assets').mkdir(); (self.t / 'assets' / 'ok').write_text('ok')
+        # /api/health includes the expected commit even when a database check returns 503.
+        for status, ok in [(503, 'false'), (200, 'false'), (503, 'true')]:
+            with self.subTest(status=status, ok=ok):
+                state.write_text(recorded)
+                caddy.write_text(live_config)
+                (self.t / 'systemctl.log').write_text('')
+                r = self.run_deploy('--rollback', PROD_SMOKE_PATHS='/ok', PROD_BRIDGE_CHECK='off',
+                                    FAKE_UNHEALTHY_PORT='3105', FAKE_HEALTH_STATUS=status, FAKE_HEALTH_OK=ok)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('previous port 3105', r.stdout)
+                self.assertEqual(state.read_text(), recorded)
+                self.assertEqual(caddy.read_text(), live_config)
+                self.assertNotRegex(self.log('systemctl.log'), r'\breload\b')
 
     def test_status_is_read_only(self):
         r = self.run_deploy('--status')
