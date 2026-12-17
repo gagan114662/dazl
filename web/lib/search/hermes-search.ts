@@ -13,6 +13,7 @@ import {interleaveBuyerResults} from './buyer-source-order.ts'
 import {collectBuyerEvidence} from './buyer-evidence-pool.ts'
 import {employerCategory,expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
 import {fetchPageDetailed,type Page} from '../scan/fetch-page.ts'
+import {atsPostingRef,atsRecordUrl} from '../sources/ats-posting.ts'
 import {researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
 import {searchPlace,areaOf,WIDE_AREA_PROMPT} from './wide-area.ts'
@@ -420,7 +421,17 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const readTally:Record<string,number>={}
     const tally=(k:string)=>{readTally[k]=(readTally[k]??0)+1}
     // A page that failed for no stated reason (a dropped connection, a slow answer) is asked once more; why pages stay unread is counted.
-    const fetchOnce=(url:string)=>fetchPageDetailed(url,async()=>null,AbortSignal.timeout(8000),{includeEmailLinks:true,includeNavigationLinks:true,allow:next=>new URL(next).hostname.replace(/^www\./,'')===new URL(url).hostname.replace(/^www\./,''),blocked:()=>{}})
+    const fetchOnce=(url:string)=>{
+      // The page reader translates supported postings before the first hop. Permit only
+      // that posting's public record, never a redirect to a different record on the API.
+      const posting=atsPostingRef(url)
+      const record=posting?atsRecordUrl(posting):null
+      return fetchPageDetailed(url,async()=>null,AbortSignal.timeout(8000),{
+        includeEmailLinks:true,includeNavigationLinks:true,
+        allow:next=>record?next.href===record:next.hostname.replace(/^www\./,'')===new URL(url).hostname.replace(/^www\./,''),
+        blocked:()=>{}
+      })
+    }
     const read=deps.readPage??(async (url:string)=>{let page=await fetchOnce(url);if(!('text' in page)&&page.fail==='error'&&!deps.signal?.aborted){tally('retried');page=await fetchOnce(url)}tally('text' in page?'read':page.fail);return 'text' in page?seenPage(url,page):null})
     // People and households ask in public instead of publishing a buyer: the request boards are read first when the buyers are
     // people only; otherwise after the company search has answered and alongside the company research, so a slow board never delays the first company lead.
