@@ -13,7 +13,7 @@ import { addEnrichment } from '../connectors/store.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
 import { companyKey } from '../scan/evidence.ts'
 import { titleMatches } from './rank.ts'
-import { PROFILE, PAST, NAME } from './profile-line.ts'
+import { PROFILE, PAST, NAME, headlineParts } from './profile-line.ts'
 import { leadPerson } from './lead-person.ts'
 import { identityOf } from '../scan/opportunity.ts'
 import { companyTie, companyTied, tiedLabel, type CompanyTie } from './company-tie.ts'
@@ -69,8 +69,7 @@ export function parseProfileHit(h: SearchHit, company: string): { name: string; 
 export type ProfileRefusal = 'not_profile' | 'unreadable' | 'past_role' | 'other_employer'
 export function profileHit(h: SearchHit, company: string): { name: string; title: string } | ProfileRefusal {
   if (!PROFILE.test(h.url.split('?')[0])) return 'not_profile'
-  const line = h.title.replace(/\s*[|·]\s*LinkedIn.*$/i, '').trim()
-  const parts = line.split(/\s+[-–—]\s+/)
+  const parts = headlineParts(h.title, h.snippet)
   if (parts.length < 2) return 'unreadable'
   const name = parts[0].trim()
   if (!NAME.test(name)) return 'unreadable'

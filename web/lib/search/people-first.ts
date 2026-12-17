@@ -12,7 +12,7 @@
 // confirmed the company from its own pages, like every other lead (owner decision 2026-12-12).
 import { positiveBrief } from '../scan/search-audience.ts'
 import type { CheckedLead } from '../discover/check.ts'
-import { NAME, PAST, PROFILE } from '../people/profile-line.ts'
+import { NAME, PAST, PROFILE, headlineParts } from '../people/profile-line.ts'
 import { companyKey } from '../scan/evidence.ts'
 
 // The roles a request can describe people by. Matched as whole words; "co-founder" reads as "co founder".
@@ -87,10 +87,9 @@ export interface ProfileLine { name: string; title: string; employer: string; ur
 export function profileLine(hit: { url: string; title: string; snippet?: string | null }): ProfileLine | null {
   const url = hit.url.split(/[?#]/)[0]
   if (!PROFILE.test(url)) return null
-  const line = hit.title.replace(/\s*[|·]\s*LinkedIn.*$/i, '').trim()
+  const parts = headlineParts(hit.title, hit.snippet)
   // A line that still holds a bar names two things in one role ("CEO - Acme | Beta"): not one buyer.
-  if (line.includes('|')) return null
-  const parts = line.split(/\s+[-–—]\s+/)
+  if (parts.some(part => part.includes('|'))) return null
   if (parts.length < 2 || parts.length > 3) return null
   const name = parts[0].trim()
   if (!NAME.test(name)) return null
@@ -142,14 +141,18 @@ export function employerFitPrompt(lines: ProfileLine[], ctx: { brief: string; of
 // URL it was not given, is not kept.
 export function fittingPeople(reply: unknown, lines: ProfileLine[]): ProfileLine[] {
   const raw = reply && typeof reply === 'object' && Array.isArray((reply as { candidates?: unknown }).candidates) ? (reply as { candidates: unknown[] }).candidates : []
-  const byUrl = new Map(lines.map(l => [l.url, l])), kept = new Map<string, ProfileLine>()
+  const byUrl = new Map<string, ProfileLine | null>(), seen = new Set<string>(), kept = new Set<string>()
+  for (const line of lines) byUrl.set(line.url, byUrl.has(line.url) ? null : line)
   for (const c of raw) {
     if (!c || typeof c !== 'object') continue
     const r = c as Record<string, unknown>
     const line = typeof r.evidence_url === 'string' ? byUrl.get(r.evidence_url.split(/[?#]/)[0]) : undefined
-    if (!line || kept.has(line.url)) continue
+    if (!line) continue
+    if (seen.has(line.url)) { kept.delete(line.url); continue }
+    seen.add(line.url)
+    if (typeof r.company !== 'string' || companyKey(r.company) !== companyKey(line.employer)) continue
     if (r.buyer_fit !== true || r.is_competitor !== false || r.competitive_relation !== 'end_buyer' || (r.entity !== undefined && r.entity !== 'single_organisation')) continue
-    kept.set(line.url, line)
+    kept.add(line.url)
   }
   return lines.filter(l => kept.has(l.url))
 }

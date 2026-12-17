@@ -124,3 +124,58 @@ test('#2249 a vacancy or appointment describes the company event, not the buyer 
   assert.deepEqual(rolesIn('Newly appointed CEOs of small companies'), ['CEO'])
   assert.deepEqual(rolesIn('Founders posting that they are hiring an office manager'), ['Founder'])
 })
+
+test('#2251 preserve identity and employer when a result includes qualifications or a multipart surname', async () => {
+ const {parseProfileHit}=await import('../lib/people/people-search.ts')
+ const hit=(line:string)=>({url:'https://www.linkedin.com/in/fixture-profile',title:line+' | LinkedIn',snippet:'',date:null})
+ for(const [label,name] of [
+  ['Mira Ortiz, MBA, CPA','Mira Ortiz'],
+  ['Mira Ortiz Ph.D.','Mira Ortiz'],
+  ['Mira Ortiz - MSc, MPH','Mira Ortiz'],
+  ['Mira van der Meer','Mira van der Meer'],
+  ['Daniel de Rossi, P.Eng.','Daniel de Rossi'],
+ ]) {
+  const row=hit(label+' — Founder — River Arts')
+  assert.equal(profileLine(row)?.name,name)
+  assert.deepEqual(parseProfileHit(row,'River Arts'),{name,title:'Founder'})
+  assert.equal(parseProfileHit(row,'Other Arts'),null)
+  assert.equal(peopleFrom([row],['Founder']).length,1)
+ }
+ for(const line of [
+  'Mira O., MBA - Founder at River Arts', 'Mira Ortiz, Lee Yu - CEO at River Arts',
+  'Mira Ortiz, Founder - CEO at River Arts', 'Mira Ortiz, MBA - Former CEO at River Arts',
+  'Mira Ortiz - Consultant - CEO - River Arts','Mira Ortiz - Founder at River Arts - Rose Arts',
+ ]) {
+  assert.equal(profileLine(hit(line)),null,line)
+  assert.equal(parseProfileHit(hit(line),'River Arts'),null,line)
+ }
+})
+
+test('#2251 a shortened result requires an exact employer and a current headline, never a history mention',async()=>{
+ const {parseProfileHit}=await import('../lib/people/people-search.ts')
+ const row=(snippet:string)=>({url:'https://www.linkedin.com/in/mira-ortiz',title:'Mira Ortiz - River Arts | LinkedIn',snippet,date:null})
+ const line=row('Co-Founder & CEO at River Arts · Experience: River Arts · Location: Leeds')
+ assert.deepEqual(parseProfileHit(line,'River Arts'),{name:'Mira Ortiz',title:'Co-Founder & CEO'})
+ assert.equal(peopleFrom([line],['Founder'])[0]?.employer,'River Arts')
+ assert.equal(peopleFrom([line],['CTO']).length,0)
+ for(const text of [
+  'CEO at River Arts Studios','Experience: CEO at River Arts','Former CEO at River Arts',
+  'Assistant to CEO at River Arts','Seeking CEO at River Arts','CEO at Rose Arts · Experience: River Arts',
+  'CEO at River Arts · Experience: Rose Arts','CEO at Rose Arts and founder at River Arts',
+  'CEO at River Arts · Owner at Rose Arts','CEO at River Arts | Other',
+ ]) {
+  assert.equal(profileLine(row(text)),null,text)
+  assert.equal(parseProfileHit(row(text),'River Arts'),null,text)
+ }
+})
+
+test('#2251 skip duplicate, disputed or incorrectly assigned employer decisions in either order',()=>{
+ const line=profileLine({url:'https://www.linkedin.com/in/mira-ortiz',title:'Mira Ortiz - CEO - River Arts'})!
+ const fit={company:'River Arts',evidence_url:line.url,buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer',entity:'single_organisation'}
+ const rejected={...fit,buyer_fit:false,evidence_url:line.url+'?from=search'}
+ assert.deepEqual(fittingPeople({candidates:[fit]},[line]),[line])
+ for(const candidates of [[fit,rejected],[rejected,fit],[fit,fit],[{...fit,company:'River Arts Consulting'}]]){
+  assert.deepEqual(fittingPeople({candidates},[line]),[])
+ }
+ assert.deepEqual(fittingPeople({candidates:[fit]},[line,{...line,employer:'Rose Arts'}]),[])
+})
