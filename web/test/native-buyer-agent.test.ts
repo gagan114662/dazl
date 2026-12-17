@@ -284,6 +284,49 @@ test('search sources that are all resting when a search starts are asked again a
   assert.equal(r.leads.filter(l=>l.proof==='confirmed').length,1)
  }finally{globalThis.fetch=real;delete process.env.HERMES_SEARCH_RETRY_MS}
 })
+test('a paced three-query reply arriving in 33 seconds is consumed once, with bounded retries if the bridge never answers',async()=>{
+ const real=globalThis.fetch, deadline=AbortSignal.timeout, warn=console.warn
+ const oldBackoff=process.env.HERMES_SEARCH_BACKOFF_MS;process.env.HERMES_SEARCH_BACKOFF_MS='1'
+ const limits=new WeakMap<AbortSignal,number>(), waits:number[][]=[[],[]], notices:string[]=[]
+ const targets:string[]=[]
+ // Model the elapsed wait without sleeping or making external requests. The discovery code still owns every deadline.
+ AbortSignal.timeout=(ms:number)=>{const s=deadline(ms);limits.set(s,ms);return s}
+ const combine=AbortSignal.any
+ AbortSignal.any=signals=>{const s=combine(signals);for(const source of signals)if(limits.has(source))limits.set(s,limits.get(source)!);return s}
+ console.warn=(...args:unknown[])=>{notices.push(args.join(' '))}
+ const receipt='A team of forty staff works at the test office.'
+ let consumed=false
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  if(u.pathname==='/')return new Response('',{status:404})
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test'){
+   const qs:string[]=b.queries,key=JSON.stringify(qs)
+   if(qs.length===3&&targets.length<2&&!targets.includes(key))targets.push(key)
+   const n=targets.indexOf(key)
+   if(n>=0){
+    const ms=limits.get(init!.signal!)??0;waits[n].push(ms)
+    if(n===1||ms<33000)throw new DOMException('Time expired','TimeoutError')
+   }
+   return Response.json(Object.fromEntries(qs.map(q=>[q,n===0?[{title:'Test Offices',url:'https://teams.fixture.test/people',snippet:receipt}]:[]])))
+  }
+  if(b.response_kind==='buyer_company_plan')return Response.json({text:JSON.stringify({seller_category:'bakery',buyer_types:['offices'],buyer_contacts:['Manager'],location:'Oakville',search_queries:Array.from({length:9},(_,i)=>`office buildings in district ${i} Oakville`)})})
+  if(b.response_kind==='buyer_candidates'){if(b.prompt.includes(receipt))consumed=true;return Response.json({text:'{"candidates":[]}'})}
+  return Response.json({text:'{"requests":[]}'})
+ }
+ try{
+  await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'Oakville offices',offer:'Office bakery catering'},{apiKey:'fixture',readPage:async()=>null}))
+  assert.equal(targets.length,2,'both multi-query requests dispatched')
+  assert.equal(waits[0].length,1,'an answer on the way must not be requeued')
+  assert.ok(consumed,'the late page reaches classification')
+  assert.equal(waits[1].length,5,'four retries for real timeouts')
+  assert.ok(waits[1].every(v=>v>0)&&waits[1].reduce((x,y)=>x+y,0)<=100000,'same total normal network wait')
+  assert.equal(notices.filter(x=>x.includes('buyer_search_batch_dropped')&&x.includes('timeout')).length,1)
+ }finally{
+  globalThis.fetch=real;AbortSignal.timeout=deadline;AbortSignal.any=combine;console.warn=warn
+  if(oldBackoff===undefined)delete process.env.HERMES_SEARCH_BACKOFF_MS;else process.env.HERMES_SEARCH_BACKOFF_MS=oldBackoff
+ }
+})
 test('a search batch that times out or cannot be reached is asked again with a pause instead of being lost',async()=>{
  const real=globalThis.fetch;process.env.HERMES_SEARCH_BACKOFF_MS='5'
  const doc={url:'https://retry.fixture.test/about',title:'Retry Offices',snippet:'Retry Offices operates an Oakville office for forty staff.'}

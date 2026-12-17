@@ -66,22 +66,22 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
   for(let i=next++;i<batches.length;i=next++){
    signal?.throwIfAborted();const batch=batches[i];usage.searches+=batch.length;await onProgress?.()
    try{
-    const ask=()=>fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(locale?{queries:batch,locale}:{queries:batch}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)})
+    const ask=(waitMs:number)=>fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(locale?{queries:batch,locale}:{queries:batch}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(waitMs)]):AbortSignal.timeout(waitMs)})
     // One attempt: an answer, or why there was none (the service did not answer in time, or could not be reached).
-    const once=async():Promise<Response|'timeout'|'unreachable'>=>{try{return await ask()}catch(error){if(signal?.aborted)throw error;return error instanceof Error&&error.name==='TimeoutError'?'timeout':'unreachable'}}
+    const once=async(waitMs:number):Promise<Response|'timeout'|'unreachable'>=>{try{return await ask(waitMs)}catch(error){if(signal?.aborted)throw error;return error instanceof Error&&error.name==='TimeoutError'?'timeout':'unreachable'}}
     const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
-    let response=await once()
+    let response=await once(batch.length>1?PACED_BATCH_MS:SEARCH_WAIT_MS)
     // Sources that all rest at once (a search that starts right after a heavy one) come back within minutes. Until one batch has
     // answered, a refused batch is asked again after a pause instead of the whole search failing in seconds.
     for(let again=0;typeof response!=='string'&&response.status===503&&!answered&&again<SOURCE_RETRIES;again++){
      await pause(Number(process.env.HERMES_SEARCH_RETRY_MS)||SOURCE_RETRY_MS);signal?.throwIfAborted();await onProgress?.()
-     if(!answered)response=await once()
+     if(!answered)response=await once(SEARCH_WAIT_MS)
     }
-    // A batch that timed out or was refused under load is asked again, twice, with a growing pause: the search service keeps
+    // A batch that timed out or was refused under load is asked again, with a growing pause: the search service keeps
     // working on a query after the caller gives up and remembers its answer, so the second ask is usually answered at once.
     for(let again=0;again<BATCH_RETRIES&&(typeof response==='string'||response.status===503||response.status===429);again++){
      await pause((Number(process.env.HERMES_SEARCH_BACKOFF_MS)||BATCH_BACKOFF_MS)*3**again);signal?.throwIfAborted();await onProgress?.()
-     response=await once()
+     response=await once(batch.length>1?PACED_RETRY_MS:SEARCH_WAIT_MS)
     }
     if(typeof response==='string')dropped(batch,response)
     else if(response.ok){const body=await response.json();answered++;const received:HermesSearchResponse={};for(const q of batch)data[q]=received[q]=Array.isArray(body[q])?body[q]:[];onBatch?.(received)}
@@ -99,6 +99,10 @@ const SOURCE_RETRIES = 8, SOURCE_RETRY_MS = 20000
 // Four asks more, 2, 6, 18 and 54 seconds apart: the search service rests a source that refused for a minute, and a batch
 // that only waited eight seconds was dropped while every source was resting (five batches on one bakery run).
 const BATCH_RETRIES = 4, BATCH_BACKOFF_MS = 2000
+// A multi-query batch can take >30s behind the source pacing gate. Let it finish before retrying;
+// take the extra time out of the four cache retries, not the overall wait or source recovery probes.
+const SEARCH_WAIT_MS = 20_000, PACED_BATCH_MS = 36_000
+const PACED_RETRY_MS = SEARCH_WAIT_MS - (PACED_BATCH_MS - SEARCH_WAIT_MS) / BATCH_RETRIES
 // People-first: the profile searches put ahead of the company searches, and the people whose employers are asked about at once.
 const PEOPLE_QUERIES = 24, PEOPLE_GROUP = 20
 // This many companies in a row breaking, with none researched, is the search itself failing, not one bad company.
