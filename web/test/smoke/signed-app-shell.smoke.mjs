@@ -18,7 +18,7 @@ const dbPath = path.join(dir, 'app.db')
 const token = randomBytes(32).toString('hex')
 const statusText = 'Opening your workspace…'
 const routes = [
-  ['/app', '<label for="app-search-query">Who do you want to reach?</label>'],
+  ['/app', '<textarea id="app-search-query"'],
   ['/app/business', '>Loading what dazl knows about your business...</p>'],
   ['/app/plays', '>Loading your plays...</p>'],
 ]
