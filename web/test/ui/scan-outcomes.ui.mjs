@@ -183,11 +183,24 @@ try {
     const unfinished = page.getByTestId('unfinished-runs')
     await unfinished.waitFor({ timeout: 10000 })
     const n = Math.min(3, JOBS.filter(j => j.status === 'failed').length)
+    const summary = unfinished.locator('summary')
+    assert.match(await summary.innerText(), new RegExp(`^${n} recent searches didn’t finish`))
+    assert.equal(await unfinished.getByRole('button', { name: 'Try again' }).count(), 0, 'retry requires opening the history first')
+    await summary.focus()
+    await page.keyboard.press('Enter')
     assert.equal(await unfinished.getByRole('listitem').count(), n)
     assert.equal(await unfinished.getByRole('button', { name: 'Try again' }).count(), n)
-    for (const item of await unfinished.getByRole('listitem').all()) assert.match(await item.innerText(), /This search hit a problem/)
+    assert.equal((await unfinished.innerText()).match(/A problem interrupted/g)?.length, 1)
+    const expected = JOBS.filter(j => j.status === 'failed').slice(0, n)
+    for (const [i, item] of (await unfinished.getByRole('listitem').all()).entries()) {
+      assert.ok((await item.innerText()).includes(expected[i].query))
+      assert.equal((await item.innerText()).match(/Try again/g)?.length, 1)
+      assert.equal(await item.locator('time[datetime]').count(), 1)
+    }
     assert.doesNotMatch(await unfinished.innerText(), /AI provider|key rejected|spending cap|unbounded|\$/i)
     await shot(`home-${keys[0]}`)
+    await summary.click()
+    assert.equal(await unfinished.getByRole('listitem').count(), 0)
   }
   // The simplified product deliberately excludes cost internals, even when the status carries a reservation
   // or unknown price. Check all stop classes, preserving the original refusal and cost fixtures.

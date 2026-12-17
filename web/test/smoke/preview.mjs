@@ -46,7 +46,7 @@ try {
       if (!res || res.status() >= 400) errs.push(`HTTP ${res?.status()}`)
       const landed = new URL(page.url()).pathname
       if (landed !== (REDIRECTS[route] ?? route)) errs.push(`landed on ${landed}`)
-      if (route === '/app' && !await page.getByLabel('Your website', { exact: true }).isVisible()) errs.push('first-run input missing')
+      if (route === '/app' && !await page.getByLabel('Website or short introduction', { exact: true }).isVisible()) errs.push('first-run input missing')
       if (route === '/pricing' && !await page.getByRole('heading', { name: 'Plans and pricing', level: 1 }).isVisible()) errs.push('pricing heading missing')
       if (route === '/app/billing') {
         const plan = page.getByTestId('billing-plan-page')

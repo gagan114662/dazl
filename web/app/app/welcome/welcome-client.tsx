@@ -1,41 +1,41 @@
 'use client'
-import { useEffect, useState } from 'react'
-import { firstName, readFailure, searchStartsAfter, startingPicks, welcomeBuyer, welcomeCards, welcomeQuery, welcomeRead, WELCOME_SKIPPED_KEY, type CardId, type Picks, type WelcomeCard, type WelcomeRead } from '@/lib/welcome'
-import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
+import { useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
+import { Icon } from '../ui/icons'
+import { takeIntroduction } from '@/lib/landing-intro'
+import { firstName, firstSearchBrief, readFailure, savedWelcomeBuyer, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
+import { normalizeWebsite } from '@/lib/onboarding'
+import { startRefusal } from '@/lib/scan/start-refusal'
+import PlanInterestBox from '../plan-interest-box'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
 import TrialRefusalNotice from '../trial-refusal-notice'
 
-// First-run setup (owner decision 2026-12-12): the website, then one card at a time with the site's own answers ticked,
-// then the first search. One field to type, one primary button on every step. Nothing is saved until the last card.
-type Step = 'site' | 'reading' | 'company' | 'cards' | 'starting'
-const PLAN = ['Read your website', 'Confirm your company', 'Confirm who buys from you', 'Find your first leads'] as const
-const planAt = (step: Step): number => step === 'site' || step === 'reading' ? 0 : step === 'company' ? 1 : step === 'cards' ? 2 : 3
-
+type Step = 'site' | 'reading' | 'review' | 'starting' | 'unconfirmed'
 function go(to: string) { window.location.assign(to) }
 
 export default function WelcomeClient() {
+  const active = useRef(false)
+  const previewHeading = useRef<HTMLHeadingElement>(null)
   const [name, setName] = useState('')
   const [step, setStep] = useState<Step>('site')
-  const [site, setSite] = useState('')
-  const [describe, setDescribe] = useState(false)   // no website: say what you sell instead
-  const [sells, setSells] = useState('')
-  const [editing, setEditing] = useState(false)
+  const [input, setInput] = useState('')
   const [read, setRead] = useState<WelcomeRead | null>(null)
-  const [cards, setCards] = useState<WelcomeCard[]>([])
-  const [at, setAt] = useState(0)
-  const [picks, setPicks] = useState<Picks>({ who: [], where: [], industries: [], sizes: [], signals: [] })
-  const [own, setOwn] = useState('')
+  const [query, setQuery] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [keep, setKeep] = useState({ signals: false, exclude: false })
   const [error, setError] = useState('')
+  const [manual, setManual] = useState(false)
   const [seconds, setSeconds] = useState(0)
-  const [busy, setBusy] = useState(false)
-  // the first search, once started ahead of the last card
-  const [early, setEarly] = useState<Promise<{ job: string } | { refused: StartRefusal } | { failed: string }> | null>(null)
-  const searching = early !== null
-  // A first search the free allowance refuses (for one, an account that has not linked Google yet) shows the same notice,
-  // with the same control, as the search field does. The answers are already saved by then.
-  const [refused, setRefused] = useState<StartRefusal | null>(null)
+  const [failure, setRefused] = useState<{ status: number; body: unknown } | null>(null)
   const [billing, setBilling] = useState(false)
   const [interest, setInterest] = useState<PlanInterestState | null>(null)
+  useEffect(() => {
+    // Prefill only. The seller still chooses whether to request a suggestion.
+    try {
+      const draft = takeIntroduction(sessionStorage)
+      if (draft) queueMicrotask(() => setInput(current => current || draft))
+    } catch { /* storage disabled */ }
+  }, [])
   useEffect(() => { void fetch('/api/usage').then(r => r.ok ? r.json() : null).then(j => { if (j) { setBilling(j.billing_available === true); setInterest(planInterestState(j)) } }).catch(() => {}) }, [])
 
   useEffect(() => { void fetch('/api/auth/email').then(r => r.ok ? r.json() : null).then(j => setName(firstName(j?.name))).catch(() => {}) }, [])
@@ -46,158 +46,162 @@ export default function WelcomeClient() {
     return () => clearInterval(t)
   }, [step])
 
-  function begin(next: WelcomeRead) {
-    const made = welcomeCards(next)
-    setRead(next); setSells(next.sells); setCards(made); setPicks(startingPicks(made)); setAt(0); setOwn(''); setStep('company')
-  }
-  async function readSite(e: React.FormEvent) {
+  useEffect(() => {
+    if (step === 'review') previewHeading.current?.focus({ preventScroll: true })
+  }, [step])
+  const working = step === 'reading' || step === 'starting'
+  const seller = sellerInput(input)
+  const typed = 'description' in seller
+  // Usage can finish after the scan request. Always use the current billing state.
+  const refused = failure && startRefusal(failure.status, failure.body, billing)
+  const message = refused?.notice === 'text' ? refused.text : error
+  const refusalAction = refused?.notice === 'text' ? refused.action : undefined
+  const showInterest = refusalAction === null
+  const followLink = refusalAction && 'href' in refusalAction ? refusalAction : null
+  const changed = read && welcomeSearch(query) !== welcomeQuery(read)
+
+  async function infer(e: React.FormEvent) {
     e.preventDefault()
-    if (busy) return
-    setError('')
-    if (describe) {
-      const typed = sells.replace(/\s+/g, ' ').trim()
-      if (typed.length < 3 || typed.length > 150) { setError('Describe what you sell in 3 to 150 characters.'); return }
-      begin({ sells: typed, summary: '', who: [], industries: [], sizes: [], where: [], signals: [], exclude: [], source: '' }); return
-    }
-    const url = site.trim()
-    if (url.length < 4 || !url.includes('.') || /\s/.test(url)) { setError('Type your website address, for example yourcompany.com.'); return }
-    setBusy(true); setSeconds(0); setStep('reading')
+    if (step !== 'site' || manual || active.current) return
+    if ('error' in seller) { setError(seller.error); return }
+    active.current = true
+    setError(''); setRefused(null); setSeconds(0); setStep('reading')
     try {
-      const r = await fetch('/api/scan/icp-from-url', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url }) })
+      const r = await fetch('/api/scan/icp-from-url', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(seller) })
       const j = await r.json().catch(() => null)
-      const got = r.ok ? welcomeRead(j) : null
-      if (got) begin(got)
-      else { setError(r.ok ? 'dazl read the site but could not tell what you sell from it. Describe what you sell instead.' : readFailure(r.status, j)); setStep('site') }
-    } catch { setError('Could not reach the server. Check your connection and try again.'); setStep('site') } finally { setBusy(false) }
+      const draft = r.ok ? welcomeRead(j) : null
+      const suggested = draft && welcomeQuery(draft)
+      if (!draft || !suggested || suggested.length < 3) {
+        const pending = j?.error === 'accounting_pending'
+        const unavailable = j?.error === 'draft_unavailable' || j?.free === true
+        const limited = ['spend_limit', 'model_unpriced', 'spend_unavailable'].includes(j?.error)
+        if (pending || limited || unavailable || j?.trial === 'read_failed') {
+          setManual(true)
+          setError(pending ? 'Your last request may have been billed. Suggestions are paused while we confirm the cost.'
+            : limited || j?.trial === 'read_failed' ? readFailure(r.status, j)
+            : 'Suggestions are unavailable right now. You can still set up your business profile manually.')
+          setStep('site'); return
+        }
+        const reason = r.status === 429 ? 'Too many attempts. Please wait before trying again.'
+          : r.ok ? 'I couldn’t work out who might buy from you. Try one sentence about the service or product you offer.'
+          : typed ? 'I couldn’t suggest customers just now. Try again later or use your website.' : readFailure(r.status, j)
+        setError(reason); setStep('site'); return
+      }
+      const source = typed ? '' : normalizeWebsite(draft.source || seller.url)
+      if (source.length > 200) { setError('That website address is too long to save. Try the homepage or describe your business.'); setStep('site'); return }
+      setRead(typed ? { ...draft, sells: seller.description, source } : { ...draft, source })
+      setQuery(suggested); setEditing(false); setKeep({ signals: false, exclude: false }); setStep('review')
+    } catch { setError('Could not reach dazl. Your introduction is still here.'); setStep('site') }
+    finally { active.current = false }
   }
-  const card = cards[at]
-  const chosen = card ? picks[card.id] : []
-  const toggle = (id: CardId, option: string) => setPicks(p => ({ ...p, [id]: p[id].includes(option) ? p[id].filter(x => x !== option) : [...p[id], option] }))
-  function addOwn() {
-    const typed = own.replace(/\s+/g, ' ').trim().slice(0, 120)
-    if (!card || typed.length < 2) return
-    if (!card.options.includes(typed)) setCards(cs => cs.map(c => c.id === card.id ? { ...c, options: [...c.options, typed] } : c))
-    if (!picks[card.id].includes(typed)) setPicks(p => ({ ...p, [card.id]: [...p[card.id], typed] }))
-    setOwn('')
+
+  function checkLeads() {
+    setError('Your profile is saved. The search may have started. Check Leads before starting another one.')
+    setStep('unconfirmed')
   }
-  type Began = { job: string } | { refused: StartRefusal } | { failed: string }
-  const saveAnswers = (r: WelcomeRead, p: Picks, query: string) => {
-    const website = r.source || site.trim()
-    return fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sells, ...(website ? { website } : {}), buyer: welcomeBuyer({ ...r, summary: r.summary || query }, p) }) })
-  }
-  // Saves the answers so far and starts the first search. It touches no screen state: the caller decides what to show.
-  async function startSearch(r: WelcomeRead, p: Picks, query: string): Promise<Began> {
-    try {
-      const save = await saveAnswers(r, p, query)
-      if (!save.ok) return { failed: save.status === 403 ? 'You need permission to edit this business profile.' : 'Could not save your answers. Try again.' }
-      window.dispatchEvent(new Event('profile-updated'))
-      const res = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: sells, query }) })
-      const j = await res.json().catch(() => ({}))
-      if (res.ok && typeof j.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) return { job: j.job_id }
-      return { refused: startRefusal(res.status, j, billing) }
-    } catch { return { failed: 'Could not reach the server. Check your connection and try again.' } }
-  }
+
   async function finish() {
-    const query = welcomeQuery(picks)
-    if (busy || !read || !query) return
-    setBusy(true); setError(''); setRefused(null); setSeconds(0); setStep('starting')
+    if (step !== 'review' || !read || active.current) return
+    const search = welcomeSearch(query)
+    if (search.length < 3) { setError('Use at least three characters for the search.'); return }
+    const brief = firstSearchBrief(read, search, keep)
+    if (!brief) { setError('Your search and filters exceed 600 characters. Shorten the search or remove a filter to continue.'); return }
+    active.current = true
+    setError(''); setRefused(null); setSeconds(0); setStep('starting')
+    const { sells, source } = read
+    let saved = false
     try {
-      // The search may already be running (it starts once the answers it is made of are confirmed): then only the last
-      // answers are saved. One that did not start then is tried again now, and says why if it still cannot.
-      let began = early ? await early : null
-      if (began && 'job' in began) { await saveAnswers(read, picks, query).catch(() => null); window.dispatchEvent(new Event('profile-updated')) }
-      else { setEarly(null); began = await startSearch(read, picks, query) }
-      if ('job' in began) { go(`/app/leads?job_id=${began.job}`); return }
-      if ('failed' in began) { setError(began.failed); setStep('cards'); return }
-      // Your answers are saved; only the search did not start. Say why.
-      setRefused(began.refused); setError(began.refused.notice === 'text' ? began.refused.text + ' Your answers are saved.' : ''); setStep('cards')
-    } finally { setBusy(false) }
-  }
-  function next() {
-    if (!card) return
-    if (card.required && picks[card.id].length === 0) { setError('Add at least one.'); return }
-    setError(''); setOwn('')
-    if (at + 1 >= cards.length) { void finish(); return }
-    // the answers the search is made of are in: start it now, and ask what is left while it runs
-    const query = welcomeQuery(picks)
-    if (read && query && !early && at === searchStartsAfter(cards)) setEarly(startSearch(read, picks, query))
-    setAt(at + 1)
+      const profile = { sells, website: source, buyer: welcomeBuyer(read, search, keep) }
+      const save = await fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(profile) })
+      const result = await save.json().catch(() => null)
+      if (!save.ok || result?.ok !== true || result.sells !== sells || result.website !== source || !savedWelcomeBuyer(result.buyer, profile.buyer)) {
+        setError(save.status === 403 ? 'You need permission to edit this business profile.' : 'I couldn’t confirm your profile was saved. No search started.')
+        setStep('review'); return
+      }
+      saved = true
+      window.dispatchEvent(new Event('profile-updated'))
+      // Send the confirmed audience separately from the reviewed filters. A place or title
+      // in an exclusion must never steer the existing search engine toward that buyer.
+      const res = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: sells, query: search, icp: profile.buyer, reviewed: true }) })
+      const j = await res.json().catch(() => null)
+      if (res.ok && typeof j?.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { go(`/app/leads?job_id=${j.job_id}`); return }
+      if (!j || res.ok || (res.status >= 500 && !j.error)) return checkLeads()
+      else {
+        setRefused({ status: res.status, body: j })
+      }
+    } catch {
+      if (saved) return checkLeads()
+      setError('I couldn’t confirm your profile was saved. No search started.')
+    } finally { active.current = false }
+    setStep('review')
   }
   function skip() { try { sessionStorage.setItem(WELCOME_SKIPPED_KEY, '1') } catch { /* asked again next visit */ } go('/app/settings#account') }
 
-  const working = step === 'reading' || step === 'starting'
-  // one primary button, whatever the step
-  const primary = step === 'site' ? { label: 'Start', onClick: undefined as (() => void) | undefined, submit: true }
-    : step === 'company' ? { label: 'Looks right', onClick: () => { if (sells.trim().length < 3) { setError('Describe what you sell in 3 to 150 characters.'); return } setError(''); setEditing(false); setStep('cards') }, submit: false }
-    : step === 'cards' && card ? { label: at + 1 < cards.length ? `Use selected · ${chosen.length}` : `Find my first leads · ${chosen.length}`, onClick: next, submit: false }
-    : null
   return (
-    <div className="welcome mx-auto w-full max-w-md px-4 py-10 sm:py-16" data-onboarding data-testid="welcome" data-step={step}>
-      {/* Nothing takes focus on load: a keyboard user's first Tab reaches the skip link (#673). A field mounted later by a
-          press (Describe instead, Edit) takes focus, because the person asked for it. */}
-      {step === 'site' && <form onSubmit={e => void readSite(e)} id="welcome-form">
-        <h1 className="text-3xl font-bold tracking-tight mb-2">{name ? `Hey ${name}.` : 'Welcome.'} Let&apos;s learn about your business</h1>
-        <p className="text-sm text-[var(--ink-2)] mb-8">{describe ? 'One line is enough. You confirm everything before dazl searches.' : 'Give dazl your website. You confirm what it learns before it searches.'}</p>
-        {describe
-          ? <><label htmlFor="welcome-sells" className="block text-sm font-semibold mb-1.5">What you sell</label>
-            <input id="welcome-sells" className="field w-full" value={sells} maxLength={150} onChange={e => setSells(e.target.value)} placeholder="Booking software for clinics" autoFocus /></>
-          : <><label htmlFor="welcome-site" className="block text-sm font-semibold mb-1.5">Your website</label>
-            <input id="welcome-site" className="field w-full" inputMode="url" autoComplete="url" value={site} onChange={e => setSite(e.target.value)} placeholder="example.com" /></>}
-        <p className="text-sm mt-2"><button type="button" className="min-h-11 inline-flex items-center underline underline-offset-4 text-[var(--ink-2)]" data-testid="welcome-describe" onClick={() => { setDescribe(d => !d); setError('') }}>{describe ? 'Use my website instead' : 'No website yet? Describe what you sell.'}</button></p>
-      </form>}
-
-      {working && <div role="status" data-testid="welcome-working">
-        <h1 className="text-2xl font-bold tracking-tight mb-6">{step === 'reading' ? `Reading ${site.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '')}` : 'Starting your first search'}</h1>
-        <ol className="space-y-3" data-testid="welcome-plan">
-          {PLAN.map((label, i) => {
-            const now = planAt(step), state = i < now ? 'done' : i === now ? 'now' : 'todo'
-            return <li key={label} className={`flex items-center gap-3 text-sm ${state === 'todo' ? 'text-[var(--ink-2)]' : ''}`}>
-              <span aria-hidden className={`inline-block w-2 h-2 rounded-full shrink-0 ${state === 'now' ? 'bg-[var(--pink)] step-live' : state === 'done' ? 'bg-[var(--ink)]' : 'border border-[var(--line-2)]'}`} />
-              <span className={state === 'now' ? 'font-semibold' : ''}>{label}</span>
-              {state === 'now' && <span className="ml-auto tabular-nums text-[var(--ink-2)]">{seconds}s</span>}
-            </li>
-          })}
-        </ol>
-        <p className="text-sm text-[var(--ink-2)] mt-6">{step === 'reading' ? 'This takes about fifteen seconds.' : 'Leads appear on the next screen as dazl confirms them, each with its proof.'}</p>
-      </div>}
-
-      {step === 'company' && read && <section aria-labelledby="welcome-company">
-        <h1 id="welcome-company" className="text-2xl font-bold tracking-tight mb-5">Confirm your company</h1>
-        {editing
-          ? <><label htmlFor="welcome-sells-edit" className="block text-sm font-semibold mb-1.5">What you sell</label>
-            <textarea id="welcome-sells-edit" className="field w-full" rows={3} maxLength={150} value={sells} onChange={e => setSells(e.target.value)} autoFocus /></>
-          : <p className="text-base font-semibold mb-3" data-testid="welcome-sells-line">{sells}</p>}
-        {read.summary && <p className="text-[15px] leading-relaxed text-[var(--ink-2)] mt-3" data-testid="welcome-summary">{read.summary}</p>}
-      </section>}
-
-      {step === 'cards' && card && <section aria-labelledby="welcome-card" data-testid={`welcome-card-${card.id}`}>
-        <div className="flex items-start justify-between gap-4 mb-1">
-          <h1 id="welcome-card" className="text-2xl font-bold tracking-tight">{card.title}</h1>
-          <span className="flex gap-1.5 mt-3 shrink-0" aria-label={`Question ${at + 1} of ${cards.length}`}>{cards.map((c, i) => <span key={c.id} aria-hidden className={`w-2 h-2 rounded-full ${i === at ? 'bg-[var(--ink)]' : 'border border-[var(--line-2)]'}`} />)}</span>
+    <div className="welcome mx-auto w-full [overflow-wrap:anywhere]" data-onboarding data-testid="welcome" data-step={step}>
+      <div className="welcome-top">
+        <span className="workspace-brand">dazl<span aria-hidden="true">✳</span></span>
+        <span className="welcome-step">Step {step === 'site' || step === 'reading' ? '1' : '2'} of 2</span>
+      </div>
+      {step === 'site' && <form onSubmit={e => void infer(e)} id="welcome-form">
+        {name && <p className="welcome-greeting">Hi {name}</p>}
+        <h1>What do you <span>sell?</span></h1>
+        <p className="welcome-sub">Share your website or a short description. You’ll choose who to reach next.</p>
+        <label htmlFor="welcome-site" className="block text-sm font-semibold mb-2">Website or short introduction</label>
+        <div className="welcome-input">
+          <Icon name={'url' in seller ? 'link' : 'spark'} />
+          <textarea id="welcome-site" className="field w-full" rows={2} value={input} autoComplete="off" onChange={e => { setInput(e.target.value); setError(''); setManual(false) }} placeholder="yourcompany.com or “We help small teams manage payroll”" />
         </div>
-        {card.note && <p className="text-sm text-[var(--ink-2)] mb-4">{card.note}</p>}
-        {searching && at > searchStartsAfter(cards) && <p className="text-sm text-[var(--ink-2)] mb-4" data-testid="welcome-searching">dazl is already searching while you answer this.</p>}
-        <ul className="mt-4 space-y-2">
-          {card.options.map(option => {
-            const on = chosen.includes(option)
-            return <li key={option}><label className={`welcome-option flex items-center gap-3 px-4 py-3 text-[15px] cursor-pointer border rounded-[var(--radius-dazl-card)] ${on ? 'border-[var(--ink)] bg-[var(--soft)]' : 'border-[var(--line)]'}`}>
-              <input type="checkbox" className="w-4 h-4 accent-[var(--pink)]" checked={on} onChange={() => toggle(card.id, option)} />{option}
-            </label></li>
-          })}
-          {card.placeholder && <li className="flex gap-2">
-            <input className="field flex-1 min-w-0" aria-label="Write your own" value={own} maxLength={120} onChange={e => setOwn(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addOwn() } }} placeholder={card.options.length ? 'Write your own' : card.placeholder} data-testid="welcome-own" />
-            <button type="button" className="btn-ghost" disabled={own.trim().length < 2} onClick={addOwn}>Add</button>
-          </li>}
-        </ul>
+        {typed && input.trim().length >= 120 && <p className="text-sm mt-2" aria-live="polite">{150 - seller.description.length} characters left</p>}
+      </form>}
+      {working && <div role="status" data-testid="welcome-working">
+        <h1>{step === 'starting' ? 'Starting your first search' : typed ? 'Finding your audience' : 'Reading your website'}</h1>
+        <p className="welcome-sub">{step === 'reading' ? 'Next, review your suggested search.' : 'Opening your leads.'} {seconds >= 10 && <span>Still working…</span>}</p>
+        <div className="welcome-progress" aria-hidden="true" />
+      </div>}
+      {step === 'review' && read && <section aria-labelledby="welcome-review">
+        <h1 ref={previewHeading} tabIndex={-1} id="welcome-review">Your first <span>search</span></h1>
+        <div className="welcome-business"><Icon name={typed ? 'spark' : 'link'} /><div>
+          <span>What you sell</span><p>{read.sells}</p>
+        </div><button type="button" onClick={() => { setError(''); setRefused(null); setStep('site') }}>Change<span className="sr-only"> introduction</span></button></div>
+        <div className="welcome-preview">
+          {editing ? <><label htmlFor="welcome-query" className="block font-semibold mb-2">First search</label>
+            <textarea id="welcome-query" className="field w-full" rows={4} value={query} maxLength={600} autoFocus onChange={e => { setQuery(e.target.value); setError(''); setRefused(null)
+              if (welcomeSearch(e.target.value) === welcomeQuery(read)) setKeep({ signals: false, exclude: false }) }} /></>
+            : <><div className="welcome-customer">{changed ? 'Your audience' : 'Suggested audience'}</div><p className="welcome-audience" data-testid="welcome-audience">{query}</p></>}
+          {changed && (read.signals.length > 0 || read.exclude.length > 0) && <fieldset className="welcome-options">
+            <legend>Keep any of these filters?</legend>
+            {(['signals', 'exclude'] as const).map(key => read[key].length > 0 && <label key={key}>
+              <input type="checkbox" checked={keep[key]} onChange={e => {
+                setKeep({ ...keep, [key]: e.target.checked }); setError(''); setRefused(null)
+              }} />
+              <span><strong>{key === 'signals' ? 'Look for' : 'Exclude'}</strong> {read[key].join(' · ')}</span>
+            </label>)}
+          </fieldset>}
+          {!changed && <>
+            {read.summary && read.summary.trim() !== query.trim() && <p className="welcome-summary" data-testid="welcome-summary">{read.summary}</p>}
+            {read.signals.length > 0 && <div className="welcome-criteria"><strong>Look for</strong><span>{read.signals.join(' · ')}</span></div>}
+            {read.exclude.length > 0 && <div className="welcome-criteria"><strong>Exclude</strong><span>{read.exclude.join(' · ')}</span></div>}
+          </>}
+          <div className="welcome-links">
+            <button type="button" onClick={() => setEditing(v => !v)}>{editing ? 'Done editing' : 'Edit search'}</button>
+            {changed && <button type="button" onClick={() => {
+              setQuery(welcomeQuery(read) ?? ''); setKeep({ signals: false, exclude: false })
+              setError(''); setRefused(null); setEditing(false)
+            }}>Restore suggestion</button>}
+          </div>
+        </div>
+        {typed && <p className="text-sm text-[var(--ink-2)] mt-4">Your introduction will replace any saved website.</p>}
       </section>}
-
-      {error && <p role="alert" className="text-sm mt-4" data-testid="welcome-error">{error}</p>}
-      {refused?.notice === 'trial' && step === 'cards' && <div className="mt-4" data-testid="trial-refusal"><p className="text-sm mb-2">Your answers are saved. One more step before the first search:</p><TrialRefusalNotice reason={refused.reason} billing={billing} planInterest={interest} onPlanInterest={setInterest} /></div>}
-      {primary && <div className="mt-8 flex items-center justify-end gap-5">
-        {step === 'site' && <button type="button" className="mr-auto min-h-11 inline-flex items-center text-sm text-[var(--ink-2)] underline underline-offset-4" onClick={skip} data-testid="welcome-skip">Skip for now</button>}
-        {step === 'company' && <button type="button" className="min-h-11 inline-flex items-center text-sm text-[var(--ink-2)]" onClick={() => setEditing(v => !v)}>{editing ? 'Done editing' : 'Edit'}</button>}
-        {step === 'cards' && !(searching && at === searchStartsAfter(cards) + 1) && <button type="button" className="min-h-11 inline-flex items-center text-sm text-[var(--ink-2)]" onClick={() => { setError(''); setOwn(''); if (at > 0) setAt(at - 1); else setStep('company') }}>Back</button>}
-        <button className="btn-primary" type={primary.submit ? 'submit' : 'button'} form={primary.submit ? 'welcome-form' : undefined} onClick={primary.onClick} data-testid="welcome-next">{primary.label}</button>
+      {step === 'unconfirmed' && <h1>Check your leads</h1>}
+      {message && <p role="alert" className="text-sm mt-4" data-testid="welcome-error">{message}</p>}
+      {step === 'unconfirmed' && <Link prefetch={false} className="btn-ghost mt-4 inline-flex" href="/app/leads">Check Leads</Link>}
+      {followLink && <Link prefetch={false} className="btn-ghost mt-4 inline-flex" href={followLink.href}>{followLink.label}</Link>}
+      {showInterest && <PlanInterestBox show state={interest} reason={refused?.reason} onChange={setInterest} />}
+      {refused?.notice === 'trial' && <div className="mt-4" data-testid="trial-refusal"><p className="text-sm mb-2">Your profile is saved. One more step before the first search:</p><TrialRefusalNotice reason={refused.reason} billing={billing} planInterest={interest} onPlanInterest={setInterest} /></div>}
+      {!working && step !== 'unconfirmed' && !followLink && !showInterest && <div className="welcome-actions">
+        {step === 'site' && !manual && <button type="button" className="mr-auto min-h-11 text-sm text-[var(--ink-2)] underline underline-offset-4" onClick={skip} data-testid="welcome-skip">Skip for now</button>}
+        <button className="btn-primary" type={step === 'site' && !manual ? 'submit' : 'button'} form={step === 'site' && !manual ? 'welcome-form' : undefined} onClick={manual ? skip : step === 'review' ? finish : undefined} data-testid="welcome-next">{manual ? 'Set up manually' : step === 'site' ? 'Suggest customers' : 'Find my first leads'}</button>
       </div>}
     </div>
   )

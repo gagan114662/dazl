@@ -111,9 +111,9 @@ test('/app/leads shows results; where it had a form it has the link, and its own
   const box = read('app/app/leads/app-search-start.tsx')
   assert.match(box, /fetch\('\/api\/scan', \{ method: 'POST'[^\n]*body: JSON\.stringify\(\{ offer, query: query\.trim\(\) \}\)/)
   assert.equal(box.includes('app-search-offer'), false)
-  assert.match(box, /if \(submitting\.current \|\| !profileReady \|\| needsOffer\) return/)
+  assert.match(box, /if \(submitting\.current \|\| reviewNeeded \|\| !profileReady \|\| needsOffer\) return/)
   assert.match(box, /data-testid="needs-offer"[^\n]*href={WELCOME_HREF}/)
-  assert.match(box, /<label htmlFor="app-search-query">Who do you want to reach\?<\/label>/)
+  assert.match(box, /<label htmlFor="app-search-query">Who do you want to <span>reach\?<\/span><\/label>/)
   assert.match(box, /<textarea id="app-search-query"[^>]*\brequired\b/)
   // "Change the search" reaches the form in one click, through the link that knows which form exists here
   assert.equal(journeyChange(), SEARCH_FORM_HREF)

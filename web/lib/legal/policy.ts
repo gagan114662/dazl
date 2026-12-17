@@ -5,14 +5,8 @@
 // This file is deliberately import-free (it is bundled into public pages): the values are copied here and the test
 // compares them with the real constants.
 //
-// Status: both texts are final. The privacy policy was finished for publication on the owner's instruction (2026-11-22).
-// The terms are the plain-English free-beta terms the owner approved on 2026-11-23 (#1428, decision recorded on #1579):
-// their wording is hers, so change a sentence only on a new owner decision. Neither text carries a draft label or a
-// bracketed placeholder (test/legal-policy.test.ts).
-// #1428 (owner decision on #1428 and #1579, 2026-11-23): the privacy policy names only the providers the service uses in
-// its launch configuration (Claude only, send-only Gmail, no autopilot, no billing). A provider the code can still call
-// behind an operator switch carries `off` in API_HOSTS below and is NOT named in the text; switch one on and the text
-// must name it first (test/legal-policy.test.ts holds both directions).
+// Optional Pro was approved on 17 December 2026. Keep the free plan opt-in protection.
+// Providers used for subscriptions must be disclosed even if new sales are paused.
 
 export const POLICY_STATUS = 'final' as const   // the terms of service
 export const PRIVACY_STATUS = 'final' as const
@@ -26,11 +20,10 @@ export const PRIVACY_REQUIRES_ENV = {
   TINYFISH_ENABLED: '',             // lib/search/tinyfish.ts tinyfishEnabled: TinyFish search and fetch
   DAZL_PAID_VENDORS: '',            // lib/paid-vendors.ts: OpenAI, Apollo, People Data Labs, ZeroBounce, Jina
   DAZL_DISCOVER_LANE: '',           // lib/scan/runner.ts laneSwitchedOn: '0' would run the older engine (TinyFish, Jina, key enrichment)
-  BILLING_AVAILABLE: '',            // lib/beta.ts: Stripe checkout
   AUTOPILOT_AVAILABLE: '',          // lib/beta.ts: sending without a person's approval
 } as const
 // The one sentence about price, used by the terms and by the homepage's free-beta card, so the two cannot differ.
-export const FREE_BETA_TERMS = "dazl is free during the beta. We don't charge you anything. We'll give at least 30 days' notice by email before any paid plan starts, and nothing will be charged without you choosing a plan."
+export const FREE_BETA_TERMS = "The beta plan stays free unless you choose to subscribe. We’ll give at least 30 days' notice by email before ending free beta access. Your account will never switch to a paid plan automatically."
 
 // Owner-supplied facts that are not in the code.
 // legalName, companyRegistration and privacyContact: owner-confirmed 2026-11-06 (#535) and checked against the
@@ -39,8 +32,8 @@ export const FREE_BETA_TERMS = "dazl is free during the beta. We don't charge yo
 export const OWNER_PLACEHOLDERS = {
   legalName: 'Mathematricks - F.Z.E',
   companyRegistration: 'a Free Zone Establishment with limited liability in the Ajman Free Zone, United Arab Emirates (licence and registration no. 47839, first issued 23 July 2025; authorized capital AED 100,000), with its premises at Office C1-1F-SF11592, Ajman Free Zone C1 Building, Ajman, United Arab Emirates',
-  lastUpdated: '14 December 2026',        // the privacy policy (unsubscribes became global across dazl customers, Quest's decision 2026-12-14)
-  termsLastUpdated: '23 November 2026',   // the terms of service
+  lastUpdated: '17 December 2026',
+  termsLastUpdated: '17 December 2026',   // the terms of service
   privacyContact: 'privacy@dazl.ai',
   systemMailProvider: 'Resend',   // production's SYSTEM_MAIL_SMTP_URL host is smtp.resend.com (checked 2026-11-22)
 } as const
@@ -80,7 +73,7 @@ export const API_HOSTS: Record<string, { name: string; role: HostRole; off?: key
   'oauth2.googleapis.com': { name: 'Google', role: 'provider' },
   'www.googleapis.com': { name: 'Google', role: 'provider' },
   'gmail.googleapis.com': { name: 'Google', role: 'provider' },
-  'api.stripe.com': { name: 'Stripe', role: 'provider', off: 'BILLING_AVAILABLE' },
+  'api.stripe.com': { name: 'Stripe', role: 'provider' },
   'api.anthropic.com': { name: 'Anthropic', role: 'provider' },
   'us.i.posthog.com': { name: 'PostHog', role: 'provider' }, // #1616 lib/analytics/track.ts: funnel step names with counts and internal ids only; off without NEXT_PUBLIC_POSTHOG_KEY
   'api.openai.com': { name: 'OpenAI', role: 'customer_provider', off: 'DAZL_PAID_VENDORS' },
@@ -128,6 +121,7 @@ export const API_HOSTS: Record<string, { name: string; role: HostRole; off?: key
 // Hosts the code names but NEVER calls, each with the reason. test/legal-policy.test.ts fails on any https://host
 // literal in lib/ or app/ that is in neither this list nor API_HOSTS - so every new host is classified explicitly.
 export const NON_REQUEST_HOSTS: Record<string, string> = {
+  'mail.google.com': 'Gmail inbox link opened by the user. Dazl sends no request or account details to this host.',
   'dazl.ai': 'own domain (user-agent string, links)',
   'staging.dazl.ai': 'own domain',
   'docs.github.com': 'documentation link',
@@ -263,6 +257,7 @@ export const PRIVACY: Section[] = [
     'To stop: pause or disconnect in dazl Settings, choose "Forget this browser" in the extension, or remove the extension.',
   ] },
   { heading: 'Service providers', paragraphs: [
+    'Stripe handles optional Pro subscriptions. When you start checkout, we send Stripe your account email or Stripe customer identifier, your workspace identifier and the selected plan. You enter payment details directly with Stripe. Stripe sends us customer and subscription identifiers, payment status and refund information so we can manage access and billing.',
     `Google (sign-in, and sending the messages you approve from your Gmail), Anthropic (AI models, including the web searches and page reads its models make for your searches, and the free trial when it is enabled), Cloudflare (the dazl.ai domain name service, and routing of email sent to our dazl.ai addresses), and PostHog (product analytics: which steps of dazl an account reaches, such as signing up, connecting Gmail, starting a search and sending a message, with counts such as how many leads a search showed; never the names or email addresses of prospects). Hosting and backups: ${FACTS.hostingProvider}. Account emails such as password resets are sent through ${P.systemMailProvider}.`,
     `Providers you choose and connect with your own account or key: Anthropic (AI models, on your own key), and ${crm} (lead export to your CRM, only when you connect one in Settings). Their use of the data is governed by your agreement with them.`,
     'Public sources dazl queries receive the search terms it sends - a company or industry name, for the Norwegian business register and UK Companies House a place and industry filter, and for SEC EDGAR a city, state and date range (a term can be personal data when it names a person, such as the name or address of a sole trader) - and no account data: company websites and public pages, GitHub, job boards (Greenhouse, Lever, Ashby, Workable, SmartRecruiters), the GDELT news index, Hacker News search, SEC EDGAR, the Norwegian business register (Brønnøysundregistrene), careers pages on company websites, Companies House (UK), RSS/Atom feeds you supply, YouTube (through the YouTube Data API), V2EX topics (read directly and through the sov2ex search service), public job feeds such as We Work Remotely, and, to find a company\'s own website, Wikidata (the company name) OpenStreetMap\'s Nominatim search (the company name and the requested place) and, as a last step, DuckDuckGo\'s HTML search (the company name and the requested place), and, to list businesses mapped in a requested area, OpenStreetMap\'s Nominatim search (the requested place) and public OpenStreetMap Overpass servers (that area\'s map boundary and the business categories searched). dazl reads public job postings on these boards to confirm posting dates.',
@@ -311,6 +306,7 @@ export const TERMS: Section[] = [
   ] },
   { heading: 'Plans and billing', paragraphs: [
     FREE_BETA_TERMS,
+    'Pro is optional. If you subscribe through Stripe, you pay US$49 per month starting when you confirm your subscription. It renews monthly until you cancel. To stop renewal, choose Manage billing in Settings. You keep access until the end of your paid period. Your AI provider bills usage on your own key separately.',
   ] },
   { heading: 'Liability and termination', paragraphs: [
     'During the beta the service is provided "as is", with no warranties.',

@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
+import { PLAN_PRICE_USD_MONTHLY, PRICE_DISCLOSURE } from '@/lib/plans'
 import { panelError } from './panel-error'
 import { trialSummary, unlimitedTrialDailyCap, type TrialBlock } from '@/lib/trial-copy'
 import { usageLine } from '@/lib/plan-usage-copy'
@@ -13,7 +14,7 @@ type Usage = { finished_searches?: number; plan: string; scans_used: number; sca
 // only explains it). Statuses not listed need no note.
 const STATUS_NOTE: Record<string, string> = {
   past_due: 'Your last payment failed. Stripe is retrying it - update your card in Manage billing to keep Pro.',
-  unpaid: 'Your subscription is unpaid, so the plan is back to Free. Upgrade again to restore Pro.',
+  unpaid: 'Your subscription is unpaid, so the plan is back to Free. Use Manage billing to update your payment method.',
   incomplete: 'Your payment did not complete, so the plan is still Free.',
   incomplete_expired: 'Your payment did not complete in time, so the plan is still Free.',
   paused: 'Your subscription is paused, so the plan is Free until it resumes.',
@@ -63,11 +64,12 @@ export default function PlanPanel({ billingAvailable = false }: { billingAvailab
 
   if (failed) return <p role="alert">Could not confirm your plan. <button className="btn-ghost" onClick={() => window.location.reload()}>Reload plan</button></p>
   if (!u) return <p role="status">Loading plan…</p>
+  const manage = u.plan === 'pro' || (!!u.billing_status && !['canceled', 'incomplete_expired'].includes(u.billing_status))
   const note = u.billing_status ? STATUS_NOTE[u.billing_status] : undefined
   const trialDailyCap = u.trial && unlimitedTrialDailyCap(u.trial)
   return (
     <div className="card p-6 mb-4" data-testid="plan-panel">
-      <h2 className="font-semibold mb-1">Plan <span className="badge ml-2" data-testid="plan-badge">{u.plan === 'pro' ? 'Pro' : 'Free'}</span></h2>
+      <h3 className="font-semibold mb-2">Current plan <span className="badge ml-2" data-testid="plan-badge">{u.plan === 'pro' ? 'Pro' : 'Free'}</span></h3>
       {back === 'success' && <p className="text-sm mb-2" data-testid="billing-return">{u.plan === 'pro'
         ? 'Your Pro plan is active.'
         : checking
@@ -88,7 +90,8 @@ export default function PlanPanel({ billingAvailable = false }: { billingAvailab
         </>
       ) })()}
       {trialDailyCap && <p className="text-[#555] text-sm mb-4" data-testid="trial-daily-cap">{trialDailyCap}</p>}
-      {u.plan === 'pro'
+      {billingAvailable && !manage && <p className="mb-3 text-sm">Dazl Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month. Renews monthly until canceled. {PRICE_DISCLOSURE} Review the total in Stripe before you subscribe. You can stay on Free.</p>}
+      {manage
         ? <button disabled={opening} onClick={() => go('/api/billing/portal')} className="btn-ghost">Manage billing</button>
         : billingAvailable ? <button disabled={opening} onClick={() => go('/api/billing/checkout')} className="btn-primary">Upgrade to Pro</button>
           : <p className="text-sm text-[#555]" data-testid="beta-free">{BILLING_BETA_TEXT}</p>}

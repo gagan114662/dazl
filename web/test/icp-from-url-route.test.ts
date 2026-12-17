@@ -9,9 +9,9 @@ test('icp-from-url route: tenant key drafts the icp, keyless gets the sourced fr
   const env = { ...process.env }
   delete env.NODE_TEST_CONTEXT
   const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--import', './test/helpers/net-fence.ts',
-    '--loader', './test/helpers/icp-from-url-route-loader.mjs', '--test', './test/helpers/icp-from-url-route-runtime.mts'],
+    '--loader', './test/helpers/icp-from-url-route-loader.mjs', '--test', '--test-reporter=tap', './test/helpers/icp-from-url-route-runtime.mts'],
   { cwd: fileURLToPath(new URL('../', import.meta.url)), env, encoding: 'utf8', timeout: 120000 })
   assert.equal(r.error, undefined)
   assert.equal(r.status, 0, r.stdout + r.stderr)
-  assert.match(r.stdout, /# pass 4/)
+  assert.match(r.stdout, /# pass 5/)
 })

@@ -28,6 +28,7 @@ const { runPgMigrations } = await import('../../lib/db/migrate-pg.ts')
 const { getAuthDb } = await import('../../lib/db/sqlite-store.ts')
 const stripe = await import('../../app/api/stripe/route.ts')
 const checkout = await import('../../app/api/billing/checkout/route.ts')
+const portal = await import('../../app/api/billing/portal/route.ts')
 const usage = await import('../../app/api/usage/route.ts')
 
 const subscriptionStatuses = new Map<string, string>()
@@ -80,6 +81,35 @@ async function scenario(engine: string) {
     }
   } finally {
     process.env.STRIPE_SECRET_KEY = sandboxKey
+  }
+  // A production release may omit DAZL_ENV. Even correctly signed sandbox events
+  // must be rejected before they can grant access or enter the event ledger.
+  const previousRelease = process.env.DAZL_RELEASE
+  try {
+    process.env.DAZL_RELEASE = '/srv/releases/dazl-abcdef01-prod'
+    const initialPlans = await plans()
+    const previousCalls = checkoutCalls.length
+    for (const mode of [undefined, 'production', 'staging']) {
+      if (mode === undefined) delete process.env.DAZL_ENV
+      else process.env.DAZL_ENV = mode
+      assert.equal((await startCheckout()).status, 403)
+      assert.equal(checkoutCalls.length, previousCalls)
+      const portalResponse = await portal.POST(new NextRequest('https://dazl.test/api/billing/portal', {
+        method: 'POST', body: '{}', headers: { 'content-type': 'application/json', host: 'dazl.test', origin: 'https://dazl.test' },
+      }))
+      assert.equal(portalResponse.status, 503)
+      for (const type of ['checkout.session.completed', 'customer.subscription.updated.cancel_at_period_end']) {
+        const eventId = 'evt_production_rejected_' + id()
+        const body = fixture(type, A, eventId)
+        assert.equal((await deliver(body)).status, 400)
+        assert.equal((await db.all('SELECT id FROM stripe_events WHERE id = ?', [eventId])).length, 0)
+      }
+      assert.deepEqual(await plans(), initialPlans)
+    }
+  } finally {
+    process.env.DAZL_ENV = 'staging'
+    if (previousRelease === undefined) delete process.env.DAZL_RELEASE
+    else process.env.DAZL_RELEASE = previousRelease
   }
   const co = await startCheckout()
   assert.equal(co.status, 200)

@@ -5,6 +5,7 @@ import { checkHome } from './signed-home-check.mjs'
 await checkHome([1280, 390], async ({ page, visit, state, writes, shot }) => {
   let release
   const slow = new Promise(resolve => { release = resolve })
+  state.profile.buyer = { summary:'Owners of independent practices in Leeds' }
   state.read = async () => { await slow; return { json: state.profile } }
   const reading = page.waitForRequest(r => new URL(r.url()).pathname === '/api/settings/profile')
   const loading = visit()
@@ -21,6 +22,8 @@ await checkHome([1280, 390], async ({ page, visit, state, writes, shot }) => {
   assert.equal(await field.inputValue(), 'Independent practices')
   assert.equal(await page.locator('[data-testid=journey],[data-testid=ready-card],[data-testid=setup-details],[data-testid=home-results]').count(), 0)
   assert.ok(await start.isEnabled())
+  assert.equal(await field.getAttribute('placeholder'),'Try “Owners of independent practices in Leeds”')
+  assert.equal(await form.locator('.search-offer').getAttribute('href'),'/app/settings#account')
   assert.deepEqual(writes, [])
   await shot('saved-without-site')
   state.scan = () => ({ status: 503, json: { error: 'unavailable' } })
@@ -41,4 +44,13 @@ await checkHome([1280, 390], async ({ page, visit, state, writes, shot }) => {
   await retry
   assert.equal(writes.length, 2)
   assert.deepEqual(writes[1], { method:'POST', path:'/api/scan', data:{offer:state.profile.sells,query:'Independent clinics'} })
+  state.scan = () => ({status:200, json:{}})
+  await field.press('Control+Enter')
+  const check = form.getByRole('link',{name:'Check Leads'})
+  await check.waitFor()
+  assert.equal(await check.getAttribute('href'),'/app/leads')
+  await field.press('Control+Enter')
+  assert.equal(await start.count(),0)
+  assert.equal(writes.length,3,'unconfirmed starts cannot submit again by shortcut')
+  assert.equal(await field.inputValue(),'Independent clinics')
 })

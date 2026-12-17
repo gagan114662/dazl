@@ -13,7 +13,7 @@
 //   models        lib/llm/vendors.ts VENDORS (the tenant's own key)
 //   enrichment    lib/enrich (Apollo, PDL): the tenant's own key only (DECISIONS 2026-10-26: no paid data APIs)
 //   features      trial scans (lib/billing/trial-budget.ts trialCaps), trial site reads (DAZL_TRIAL_SITE_READS_PER_DAY),
-//                 Stripe test checkout (lib/beta.ts), the API/MCP service (#392, not built)
+//                 Stripe checkout (lib/beta.ts), the API/MCP service (#392, not built)
 //   pricing       lib/plans.ts PLAN_LIMITS, PLAN_PRICE_USD_MONTHLY, PRICE_DISCLOSURE
 //   benchmarks    BENCHMARKS below: empty until a recorded #372 scorecard run is published
 //
@@ -29,7 +29,7 @@ import { TRIAL_SCANS_PER_ACCOUNT } from './scan/trial.ts'
 import { trialSiteReadsPerDay } from './scan/trial-site-read.ts'
 import { ACCOUNT_SEND_CAP } from './outreach/send-budget.ts'
 import { PLATFORM_SUPPORT } from './advanced/config.ts'
-import { billingAvailable, stripeTestCheckoutConfigured } from './beta.ts'
+import { billingAvailable, liveBillingAvailable, stripeTestCheckoutConfigured } from './beta.ts'
 
 export const PRODUCT_TRUTH_SCHEMA = 1
 
@@ -166,7 +166,7 @@ export function productTruth(env: Env = process.env, support: PlatformSupport = 
     pricing: {
       currency: 'USD',
       plans: (Object.keys(PLAN_LIMITS) as PlanId[]).map(id => ({ id, monthlyUsd: PLAN_PRICE_USD_MONTHLY[id], scansPerMonth: PLAN_LIMITS[id].scansPerMonth })),
-      checkoutAvailable: billingAvailable(env) && stripeTestCheckoutConfigured(env),
+      checkoutAvailable: liveBillingAvailable(env) || (billingAvailable(env) && stripeTestCheckoutConfigured(env)),
       ownAiKeyRequired: true,
       providerCostSeparate: true,
       disclosure: PRICE_DISCLOSURE,
