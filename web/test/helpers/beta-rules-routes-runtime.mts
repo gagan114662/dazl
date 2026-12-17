@@ -17,8 +17,9 @@ import { ATTESTATIONS, CONSENT_VERSION, enable, getState } from '../../lib/outre
 import { AUTOPILOT_BETA_TEXT, BILLING_BETA_TEXT } from '../../lib/beta.ts'
 
 process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
+process.env.STRIPE_WEBHOOK_SECRET = 'whsec_offline_fixture'
 Object.assign(process.env, { STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_PRICE_PRO: 'price_fixture_pro', PUBLIC_BASE_URL: 'https://dazl.test', GOOGLE_CLIENT_ID: 'cid.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'cs' })
-for (const k of ['AUTOPILOT_AVAILABLE', 'AUTOPILOT_ENABLED', 'AUTOPILOT_KILL', 'BILLING_AVAILABLE']) delete process.env[k]
+for (const k of ['AUTOPILOT_AVAILABLE', 'AUTOPILOT_ENABLED', 'AUTOPILOT_KILL', 'BILLING_AVAILABLE', 'DAZL_ENV']) delete process.env[k]
 
 const autopilot = await import('../../app/api/outreach/autopilot/route.ts')
 const checkout = await import('../../app/api/billing/checkout/route.ts')
@@ -90,7 +91,7 @@ test('A: the server refuses to turn autopilot on while it is not available, and 
   console.log('BETA_ROUTES autopilot')
 })
 
-test('D: no checkout is started while billing is not available', async () => {
+test('D: only explicitly enabled staging starts a sandbox checkout', async () => {
   await account()
   const u = await (await usage.GET(new NextRequest('https://dazl.test/api/usage'))).json() as { plan: string }
   assert.equal(u.plan, 'free')
@@ -102,11 +103,19 @@ test('D: no checkout is started while billing is not available', async () => {
 
   process.env.BILLING_AVAILABLE = '1'
   try {
+    process.env.DAZL_ENV = 'production'
+    assert.equal((await (await usage.GET(new NextRequest('https://dazl.test/api/usage'))).json()).billing_available, false)
+    const blocked = await checkout.POST(post('/api/billing/checkout', {}))
+    assert.equal(blocked.status, 403)
+    assert.deepEqual(stripeCalls, [], 'production never dispatches a checkout even when the flag is on')
+
+    process.env.DAZL_ENV = 'staging'
+    assert.equal((await (await usage.GET(new NextRequest('https://dazl.test/api/usage'))).json()).billing_available, true)
     const ok = await checkout.POST(post('/api/billing/checkout', {}))
     assert.equal(ok.status, 200, JSON.stringify(await ok.clone().json()))
     assert.equal((await ok.json()).url, 'https://checkout.stripe.test/c/pay/cs_test_fixture')
     assert.deepEqual(stripeCalls, ['/v1/checkout/sessions'])
-  } finally { delete process.env.BILLING_AVAILABLE }
+  } finally { delete process.env.BILLING_AVAILABLE; delete process.env.DAZL_ENV }
   console.log('BETA_ROUTES billing')
 })
 

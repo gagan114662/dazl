@@ -6,6 +6,20 @@ describes; when two open PRs both touch it, the second to merge takes main's cop
 
 Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8e8a73e7`).
 
+## #2260 · Public pricing and signed preview recovery
+
+- From main 60faa02e. The homepage pricing link goes to /pricing. It reads the deployed trial allowance and uses the current notice policy. No checkout or payment change. Verify the fee disclosure, terms, narrow screen and /app destination on staging. #2252 remains open for Stripe test delivery.
+- #2255 and #2256. The standalone form must stay disabled on unreadable profiles and offer a retry. Only a successful empty profile can trigger setup. Preview checks the current Home, Settings, Leads and Campaigns surfaces. The retired checklist is no longer a Home requirement. No suggestion, sourcing, qualification, send or account-limit change.
+- See #2259 for current versions. Reconcile overlapping tests and the profile guard with #2246 and #2247. Keep production on the free beta. Verify prebuilt assets, rollback and backup before promotion.
+
+## Homepage · first screen (Ziggy, branch `ziggy/landing-first-screen`)
+
+- Review corrections: search and social previews must match the hero, without guaranteeing buying intent or a date for every lead. The story button must be accessible by its displayed name in both directions. The stale metadata and return action each failed the new check on the earlier build.
+
+- Public landing only. One primary start action, three switchable editorial examples. A dated source and a sample email are separate views. Verify each quote and publication date in `web/content/landing-story.json` at the publisher. These are not engine results, endorsements or search inputs. Photo credits: `web/content/landing-photography.md`. Check both keyboard and touch, then run `web/scripts/prod-live-check.mjs` against the real candidate: its heading check must reject a stale homepage.
+- Recheck `web/test/ui/landing.ui.mjs` after a production build: phone and desktop should show the date and source without scrolling. The five-market walkthrough now mounts on demand. Check the mobile menu after client navigation and the signed-in Go to app path as well.
+- No change to search, eligibility, signup destinations, consent, sending or account limits. Not a claim of live search improvement or deployment.
+
 ## Published contact recovery — candidate, not deployed
 
 - Recover an omitted work email only with a unique, full-name address directly attributed to the checked person.

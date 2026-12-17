@@ -150,8 +150,19 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
     human_confirmed_at: lead.human_confirmed_at ?? null,
   }
   const excerpt = !lead.review_reason && evidenceStateOf(evidence) === 'machine' ? evidence.evidence_excerpt ?? '' : ''
-  const seen = cutProse(clean(excerpt, 400, true), 40).replace(/\.+$/, '')
-  const signalDay = seen && lead.event_date && eventDayVerified(lead)
+  // Never turn a truncated clause into an assertion. Allow room to detect
+  // truncation even when the excerpt is a single long token.
+  const raw = clean(excerpt, 401, true)
+  const short = raw.length <= 400 && raw.split(/\s+/).length <= 40
+  const budget = raw.slice(0, 400).split(/\s+/).slice(0, 40).join(' ')
+  const end = short ? undefined : [...budget.matchAll(/[.!?](?=\s|$)/g)].find(m =>
+    !NOT_SENTENCE_END.test(budget.slice(0, m.index! + 1)) && /\s/.test(raw[m.index! + 1] ?? ''))
+  const sentence = short ? raw : end ? budget.slice(0, end.index! + 1) : ''
+  const seen = sentence.includes('?') ? '' : sentence.replace(/[.!]+$/, '')
+  const title = raw.replace(/^(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},?\s+\d{4}[,:–—-]?\s+/i, '')
+  const headline = !!company && title.toLowerCase().startsWith(company.toLowerCase())
+    && /^\s+to\s+\p{L}/iu.test(title.slice(company.length))
+  const signalDay = raw && lead.event_date && eventDayVerified(lead)
     ? new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(lead.event_date))
     : null
   // A company name's first word is not proof of a sentence: "Staff Partners"
@@ -169,8 +180,10 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   // posting itself rather than inventing a title or claiming it is still open.
   const roleFragment = seen.split(/\s+/).length <= 20 && !/[.!?]/.test(seen)
     && !/\b(?:is|are|was|were|has|have|we|you|our|your|join|looking|seeking)\b/i.test(seen)
-  const opener = !seen
-    ? `I came across ${company || 'your company'} and thought it was worth writing directly.`
+  const opener = raw && company && lead.signal_kind === 'news' && !sentence.includes('?') && (headline || !seen)
+    ? `I saw the ${signalDay ? signalDay + ' ' : ''}news about ${company}.`
+    : !seen || headline
+      ? `I came across ${company || 'your company'} and thought it was worth writing directly.`
     : postingLine
       ? `I saw your job posting${roleFragment ? ` for ${seen}` : ''}${signalDay ? `, dated ${signalDay}` : ''}.`
     : signalDay

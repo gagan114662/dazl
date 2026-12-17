@@ -126,3 +126,30 @@ test('the drafting instructions forbid every congratulation, because the claim g
   const r = await polishDraft(db2, 'A', createDraft(db2, 'A', 'l1', 'Dazl'), 'Dazl', { master, fetchImpl: guarded.fetchImpl })
   assert.equal(r.rewritten, false); assert.equal('reason' in r && r.reason, 'blocked_claim', 'the guard still discards a draft that congratulates anyway')
 }))
+
+test('rewrite pairs the offer with checked evidence and only a supported event day', () => withLink(async () => {
+  for (const [proof, review, confidence, includeQuote, includeDay] of [
+    ['page_bound', null, 80, true, true],
+    [null, null, 80, true, false],
+    ['page_bound', 'check source', 80, false, false],
+    ['page_bound', null, null, false, false],
+  ] as const) {
+    const db = setup(false), { calls, fetchImpl } = link(DRAFT)
+    try {
+      const id = createDraft(db, 'A', 'l1', 'Dazl')
+      db.prepare("UPDATE leads SET evidence_excerpt = 'original page wording', event_date = '2025-11-12', event_date_proof = ?, review_reason = ?, confidence = ? WHERE id = 'l1'").run(proof, review, confidence)
+      await polishDraft(db, 'A', id, 'Dazl', { master, fetchImpl })
+      const prompt = String(calls.find(c => c.url === LINK)!.body!.prompt)
+      assert.match(prompt, /software that ramps new sales hires/)
+      assert.equal(prompt.includes('original page wording'), includeQuote)
+      assert.equal(prompt.includes('2025-11-12'), includeDay)
+      assert.equal(prompt.includes('hiring AEs'), includeQuote)
+      assert.equal(prompt.includes('https://n.com/a'), includeQuote)
+      if (!includeQuote) {
+        assert.match(prompt, /Do not tie the offer to an event/)
+        assert.doesNotMatch(prompt, /noticed the posting|Connect the offer to the reported event/)
+      } else if (!includeDay) assert.match(prompt, /verified event date: null/)
+      assert.match(prompt, /Never assume a purchase/)
+    } finally { db.close() }
+  }
+}))

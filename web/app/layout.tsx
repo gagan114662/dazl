@@ -13,7 +13,7 @@ const FIRST_PAINT = { backgroundColor: '#fdfcf4', color: '#221d1a' }
 // #1705: the fallback meta/OG description pitches the same single first step as the landing hero and the
 // app's first screen, with honest proof wording (dazl does not open every source page, #1716). Local because
 // the shared SITE_DESCRIPTION in lib/site.ts still carries the old overclaim and is outside this lane.
-const LANDING_DESCRIPTION = 'Say who you want to reach. dazl finds buyers showing intent and shows the dated public proof for each lead.'
+const LANDING_DESCRIPTION = 'Say who you want to reach. dazl finds companies that fit, shows you the source, and drafts an email you can edit.'
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_BASE),
