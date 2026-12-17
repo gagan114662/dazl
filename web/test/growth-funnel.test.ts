@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import type { Db } from '../lib/db/client.ts'
+import type { Db, Param } from '../lib/db/client.ts'
 import { record } from '../lib/audit.ts'
 import { applyStripeEvent } from '../lib/billing/stripe.ts'
 import { ACTIVATION_DAYS, jsonUsage, MAX_CALL_TOKENS, priceModelRows, REPEAT_DAYS, RETENTION_DAYS, funnelReport, syntheticEmail, usageOf } from '../lib/growth/funnel.ts'
@@ -451,6 +451,18 @@ bothEngines('production replay credits a search still running at the first poll'
   assert.equal(totals.setup.search_in_progress, 1)
   assert.equal(totals.setup.runs_failed, 0)
   assert.equal(totals.observed_activations, 0)
+
+  // The search can finish after the report takes its timestamp but before the query reads the row.
+  const finishedAt = createdAt + 83
+  await db.run("UPDATE scan_jobs SET status = 'done', finished_at = ? WHERE id = ?", [finishedAt, job])
+  const beforeFinish = (await funnelReport(db, G, { now: createdAt + 23, env: ENV })).totals
+  assert.equal(beforeFinish.setup.search_in_progress, 1)
+  assert.equal(beforeFinish.setup.runs_failed, 0)
+  assert.equal(beforeFinish.setup.zero_result, 0)
+
+  const atFinish = (await funnelReport(db, G, { now: finishedAt, env: ENV })).totals
+  assert.equal(atFinish.setup.search_in_progress, 0)
+  assert.equal(atFinish.setup.zero_result, 1)
 })
 
 bothEngines('setup separates active searches from failed searches without changing completion or activation', async ({ db }) => {
@@ -471,6 +483,30 @@ bothEngines('setup separates active searches from failed searches without changi
   const { totals } = await funnelReport(db, G, { now: NOW, env: ENV })
   assert.deepEqual(totals.setup, { abandoned_setup: 0, search_in_progress: 3, runs_failed: 1, zero_result: 1, activated: 1 })
   assert.deepEqual(totals.first_completed_search, { eligible: 6, count: 2, rate: 2 / 6 })
+  assert.equal(totals.observed_activations, 1)
+})
+
+bothEngines('a search committed as the report reads jobs includes its usable leads', async ({ db }) => {
+  // The same production timing receipt reports a successful finish at +83 seconds and one source-checked lead.
+  await user(db, 'finishing', 'finishing@fixture-company.co', T0)
+  const createdAt = T0 + 1
+  const finishedAt = createdAt + 83
+  let committed = false
+  const duringCompletion: Db = {
+    ...db,
+    async all<T>(sql: string, params?: Param[]) {
+      if (!committed && sql.includes('FROM scan_jobs j')) {
+        const job = await play(db, 'finishing', createdAt, { verified: 1, usable: 1 })
+        await db.run('UPDATE scan_jobs SET finished_at = ? WHERE id = ?', [finishedAt, job])
+        committed = true
+      }
+      return db.all<T>(sql, params)
+    },
+  }
+  const { totals } = await funnelReport(duringCompletion, G, { now: finishedAt, env: ENV })
+  assert.equal(committed, true)
+  assert.equal(totals.setup.zero_result, 0)
+  assert.equal(totals.setup.activated, 1)
   assert.equal(totals.observed_activations, 1)
 })
 
