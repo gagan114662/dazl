@@ -49,7 +49,7 @@ PINNED = {
     # Dec 15 2026: a disk preflight stops the deploy before the backup or the download when the backup and a second release would not
     # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
     # #2253: this pin is the proposed checker that requires a healthy response for release promotion and rollback.
-    'deploy-prod.sh': '515f9d3b68254cd75e77902060097efa2244e9ac272245b3422088fd9c12776b',
+    'deploy-prod.sh': 'ad6f8ef5a45fad601c38d4af10be7913f6eb18086d7cd61354811ab1b9fb3975',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -158,6 +158,57 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
         # --status shows it and decides nothing
         st = src[src.index('status() {'):src.index('[ "${1:-}" = --status ]')]
         self.assertIn('python3 -I "$BRIDGE" "$BRIDGE_URL" --show', st)
+
+    def test_auto_rollback_only_switches_to_the_healthy_previous_instance(self):
+        src = (HERE / 'deploy-prod.sh').read_text()
+        fail_back = src[src.index('fail_back() {'):src.index('switch_caddy "$NEW" ||')]
+        script = r'''
+set -euo pipefail
+LIVE=3104
+NEW=3105
+OLD_SHA=$1
+OLD_INST=previous-instance
+SHA=$2
+log() { echo "$*"; }
+die() { log "$*"; exit 1; }
+health() {
+  [ "$1 $2" = "http://127.0.0.1:3104 ready" ] || return 1
+  printf '%s\n' "$HEALTH"
+}
+switch_caddy() { echo "switch:$1"; }
+public_smoke() { echo "smoke:$1:$2"; [ "$PUBLIC_READY" = 1 ]; }
+bridge_check() { echo "bridge:$1:$2"; }
+stop_port() { echo "stop:$1"; }
+'''
+        for old_sha, response in (('', f'{A} previous-instance'), (A, '- -'),
+                                  (A, f'{"c" * 40} previous-instance'), (A, f'{A} restarted-instance'),
+                                  (A, f'{A} -')):
+            with self.subTest(old_sha=old_sha, response=response):
+                result = subprocess.run(['bash', '-c', script + fail_back + '\nfail_back "public smoke failed"',
+                                         'test', old_sha, 'b' * 40],
+                                        env={'PATH': os.environ['PATH'], 'HEALTH': response, 'PUBLIC_READY': '1'},
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertNotIn('switch:', result.stdout)
+                self.assertNotIn('stop:', result.stdout)
+                self.assertIn('rollback target', result.stdout)
+                self.assertNotIn('was rolled back', result.stdout)
+        for public_ready in ('0', '1'):
+            with self.subTest(public_ready=public_ready):
+                result = subprocess.run(['bash', '-c', script + fail_back + '\nfail_back "public smoke failed"',
+                                         'test', A, 'b' * 40],
+                                        env={'PATH': os.environ['PATH'], 'HEALTH': f'{A} previous-instance',
+                                             'PUBLIC_READY': public_ready},
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('switch:3104', result.stdout)
+                self.assertIn(f'smoke:{A}:previous-instance', result.stdout)
+                if public_ready == '1':
+                    self.assertIn('stop:3105', result.stdout)
+                    self.assertIn('was rolled back', result.stdout)
+                else:
+                    self.assertNotIn('stop:', result.stdout)
+                    self.assertNotIn('was rolled back', result.stdout)
 
     def test_a_box_with_no_home_page_bridge_is_not_asked_and_an_installed_one_still_is(self):
         # Dec 2026: dazl.ai/ is this app's own page now, and the box may have no dazl-next-compat at all: every deploy then failed the bridge
