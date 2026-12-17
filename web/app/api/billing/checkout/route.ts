@@ -31,6 +31,8 @@ export async function POST(req: NextRequest) {
     await audit(user, req, { action: 'billing.checkout_started', resource: 'plan', summary: { plan: 'pro' } })
     return NextResponse.json({ url })
   } catch (e) {
+    if (e instanceof Error && e.message === 'subscription_exists') return NextResponse.json({ error: 'Manage your existing subscription in Settings.' }, { status: 409 })
+    if (e instanceof Error && e.message === 'checkout_pending') return NextResponse.json({ error: 'Checkout is already in progress. Check your plan in Settings before trying again.' }, { status: 409 })
     captureError(e, { source: 'route', where: '/api/billing/checkout', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) })
     return NextResponse.json({ error: 'Could not start checkout' }, { status: 502 })
   }

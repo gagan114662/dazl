@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { liveBillingAvailable } from '../beta.ts'
 import { PLAN_PRICE_USD_MONTHLY, writePlan } from '../plans.ts'
@@ -37,6 +37,15 @@ export function migrateBilling(db: Database.Database): void {
       ended_at INTEGER
     );
   `)
+  // 0092_live_checkout.sql. Leave existing workspaces and event receipts intact.
+  for (const [table, additions] of Object.entries({
+    tenant_plans: ['checkout_key TEXT', 'checkout_started_at INTEGER', 'checkout_session_id TEXT'],
+    stripe_events: ['pending_subscription TEXT', 'pending_status TEXT', 'pending_at INTEGER'],
+  })) {
+    const columns = new Set((db.pragma(`table_info(${table})`) as { name: string }[]).map(c => c.name))
+    for (const column of additions) if (!columns.has(column.split(' ')[0])) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`)
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS stripe_pending ON stripe_events (pending_subscription, pending_at) WHERE pending_subscription IS NOT NULL')
 }
 
 interface StripeObject {
@@ -189,10 +198,24 @@ export async function applyStripeEvent(db: Db, event: StripeEvent, deps: StripeD
     if (eventFx.ends && eventFx.subscription) yield* t.run('INSERT INTO stripe_ended_subscriptions (subscription_id, tenant_id, ended_at) VALUES (?, ?, ?) ON CONFLICT (subscription_id) DO NOTHING', [eventFx.subscription, tenantId, created])
     // An expired or canceled subscription stays ended, but it cannot bind a
     // customer or advance this workspace's event clock before paid checkout.
+    const liveCheckout = event.livemode === true && event.type.startsWith('checkout.session.')
+    const pendingKey = createHash('sha256').update(JSON.stringify([tenantId, o.customer, eventFx.subscription])).digest('hex')
     if (event.livemode === true && event.type.startsWith('customer.subscription.') &&
-        (!current || current !== eventFx.subscription)) return 'ignored'
+        (!current || current !== eventFx.subscription)) {
+      // Keep the subscription-specific clock without letting a failed attempt affect another.
+      if (!eventFx.ends && eventFx.subscription && o.customer && eventFx.status && created !== null) {
+        yield* t.run('UPDATE stripe_events SET pending_subscription = ?, pending_status = ?, pending_at = ? WHERE id = ?',
+          [pendingKey, eventFx.status, created, event.id])
+      }
+      return 'ignored'
+    }
     if (eventFx.plan === 'pro' && eventFx.subscription && (yield* t.get('SELECT 1 AS x FROM stripe_ended_subscriptions WHERE subscription_id = ?', [eventFx.subscription]))) return 'stale'
     if (eventFx.plan === 'free' && current && eventFx.subscription && eventFx.subscription !== current) return 'ignored'
+    if (liveCheckout && current && current !== eventFx.subscription &&
+        !(yield* t.get('SELECT 1 AS x FROM stripe_ended_subscriptions WHERE subscription_id = ?', [current]))) {
+      // A legacy duplicate needs operator reconciliation. Never overwrite a billable subscription or acknowledge the delivery.
+      throw new Error('stripe_subscription_conflict')
+    }
     let fx: { plan: 'pro' | 'free'; subscription?: string; ends: boolean; status?: string } = eventFx
     const tie = isTie(eventFx, created, row)
     const settled = tie && authoritative !== undefined ? statusEffect(authoritative, eventFx.subscription) : null
@@ -210,12 +233,30 @@ export async function applyStripeEvent(db: Db, event: StripeEvent, deps: StripeD
       fx = { ...settled, status: authoritative }
       if (fx.ends) yield* t.run('INSERT INTO stripe_ended_subscriptions (subscription_id, tenant_id, ended_at) VALUES (?, ?, ?) ON CONFLICT (subscription_id) DO NOTHING', [fx.subscription!, tenantId, created])
     } else if (!fx.ends && created !== null && row.stripe_event_at != null && created < Number(row.stripe_event_at)) return 'stale'
+    let appliedAt = created
+    let reconciled = tie
+    if (liveCheckout && current !== fx.subscription) {
+      // A later paid checkout is the binding proof, but never discard a newer restriction.
+      // At the same second, prefer the restrictive status until the next authoritative update.
+      const pending = yield* t.get<{ pending_at: number; pending_status: string }>(
+        `SELECT pending_at, pending_status FROM stripe_events WHERE pending_subscription = ?
+         ORDER BY pending_at DESC, CASE WHEN pending_status IN ('unpaid', 'paused', 'incomplete') THEN 0 ELSE 1 END LIMIT 1`, [pendingKey])
+      if (pending && (created === null || Number(pending.pending_at) >= created)) {
+        const prior = statusEffect(pending.pending_status, fx.subscription)
+        if (prior) {
+          fx = { ...prior, status: pending.pending_status }
+          appliedAt = Number(pending.pending_at)
+          reconciled = true
+        }
+      }
+      yield* t.run('UPDATE tenant_plans SET checkout_session_id = NULL, checkout_started_at = NULL, checkout_key = NULL WHERE tenant_id = ?', [tenantId])
+    }
     yield* link(t, tenantId, o.customer, fx.subscription)
     yield* writePlan(t, tenantId, fx.plan)
     if (fx.status) yield* t.run('UPDATE tenant_plans SET subscription_status = ? WHERE tenant_id = ?', [fx.status, tenantId])
-    if (created !== null) yield* t.run('UPDATE tenant_plans SET stripe_event_at = ? WHERE tenant_id = ? AND (stripe_event_at IS NULL OR stripe_event_at < ?)', [created, tenantId, created])
-    yield* planEvent(t, tenantId, event, 'billing.plan_changed', { plan: fx.plan, previous: row.plan, status: fx.status ?? null, ends: fx.ends, reconciled: tie })
-    return tie ? 'reconciled' : 'applied'
+    if (appliedAt !== null) yield* t.run('UPDATE tenant_plans SET stripe_event_at = ? WHERE tenant_id = ? AND (stripe_event_at IS NULL OR stripe_event_at < ?)', [appliedAt, tenantId, appliedAt])
+    yield* planEvent(t, tenantId, event, 'billing.plan_changed', { plan: fx.plan, previous: row.plan, status: fx.status ?? null, ends: fx.ends, reconciled })
+    return reconciled ? 'reconciled' : 'applied'
   })
   // A verified event naming no tenant this store knows (no client_reference_id or metadata.tenant_id, and a customer id
   // no tenant has), or a tenant whose customer is another tenant's: nothing changes but the event's own processed record,
@@ -285,15 +326,15 @@ function baseUrl() {
   return (process.env.PUBLIC_BASE_URL || 'https://dazl.ai').replace(/\/$/, '')
 }
 
-async function stripePost(path: string, form: URLSearchParams, fetchImpl: typeof fetch): Promise<{ url?: string }> {
+async function stripePost(path: string, form: URLSearchParams, fetchImpl: typeof fetch, key?: string): Promise<{ id?: string; url?: string }> {
   const res = await fetchImpl(`https://api.stripe.com/v1/${path}`, {
     method: 'POST', redirect: 'error',
-    headers: { authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`, 'content-type': 'application/x-www-form-urlencoded' },
+    headers: { ...(key ? { 'Idempotency-Key': key } : {}), authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`, 'content-type': 'application/x-www-form-urlencoded' },
     body: form,
     signal: AbortSignal.timeout(15_000),
   })
   if (!res.ok) throw new Error(`stripe_${res.status}`)
-  return (await res.json()) as { url?: string }
+  return (await res.json()) as { id?: string; url?: string }
 }
 
 // The previous live checkout set client_reference_id and subscription metadata,
@@ -314,6 +355,29 @@ export async function liveProSession(event: StripeEvent, fetchImpl: typeof fetch
   return sub?.livemode === true && sub.id === o.subscription && sub.customer === o.customer &&
     sub.metadata?.tenant_id === o.client_reference_id && sub.items?.has_more === false &&
     sub.items.data?.length === 1 && sub.items.data[0]?.price?.id === process.env.STRIPE_PRICE_PRO
+}
+
+// A row lock protects the claim across processes. Stripe I/O always happens outside the transaction.
+// A crashed creator cannot publish its URL after a newer claim has replaced it.
+async function claimCheckout(db: Db, tenantId: string, expired?: string) {
+  return db.tx(function* (t) {
+    yield* t.run('INSERT INTO tenant_plans (tenant_id) VALUES (?) ON CONFLICT (tenant_id) DO NOTHING', [tenantId])
+    const row = (yield* t.get<{ plan: string; stripe_subscription_id: string | null; stripe_customer_id: string | null
+      checkout_key: string | null; checkout_session_id: string | null; checkout_started_at: number | null }>(
+      `SELECT plan, stripe_subscription_id, stripe_customer_id, checkout_key, checkout_session_id, checkout_started_at
+       FROM tenant_plans WHERE tenant_id = ?${t.kind === 'pg' ? ' FOR UPDATE' : ''}`, [tenantId]))!
+    if (row.plan === 'pro' || (row.stripe_subscription_id &&
+        !(yield* t.get('SELECT 1 AS x FROM stripe_ended_subscriptions WHERE subscription_id = ?', [row.stripe_subscription_id])))) {
+      throw new Error('subscription_exists')
+    }
+    if (expired && row.checkout_session_id !== expired) throw new Error('checkout_pending')
+    if (!expired && row.checkout_session_id) return { existing: row.checkout_session_id } as const
+    const now = Math.floor(Date.now() / 1000)
+    if (!expired && row.checkout_key && now - Number(row.checkout_started_at) < 60) throw new Error('checkout_pending')
+    const key = randomUUID()
+    yield* t.run('UPDATE tenant_plans SET checkout_key = ?, checkout_started_at = ?, checkout_session_id = NULL WHERE tenant_id = ?', [key, now, tenantId])
+    return { key, customer: row.stripe_customer_id } as const
+  })
 }
 
 export async function createCheckoutUrl(db: Db, tenantId: string, email: string, fetchImpl: typeof fetch = fetch): Promise<string> {
@@ -350,9 +414,36 @@ export async function createCheckoutUrl(db: Db, tenantId: string, email: string,
     form.set('subscription_data[metadata][dazl_price]', price)
     form.set('adaptive_pricing[enabled]', 'false')
   }
-  if (row?.stripe_customer_id) form.set('customer', row.stripe_customer_id)
+  let customer = row?.stripe_customer_id
+  let key: string | undefined
+  if (live) {
+    let claim = await claimCheckout(db, tenantId)
+    if (claim.existing) {
+      const response = await fetchImpl('https://api.stripe.com/v1/checkout/sessions/' + encodeURIComponent(claim.existing), {
+        headers: { authorization: 'Bearer ' + process.env.STRIPE_SECRET_KEY },
+        cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
+      })
+      if (!response.ok) throw new Error('stripe_session_unavailable')
+      const session = await response.json()
+      if (session?.id !== claim.existing || session.livemode !== true || session.client_reference_id !== tenantId ||
+          session.metadata?.tenant_id !== tenantId || session.metadata.dazl_price !== price) throw new Error('stripe_session_mismatch')
+      if (session.status === 'open' && session.url) return session.url
+      if (session.status !== 'expired') throw new Error('checkout_pending')
+      claim = await claimCheckout(db, tenantId, claim.existing)
+    }
+    if (!claim.key) throw new Error('checkout_pending')
+    key = claim.key
+    customer = claim.customer
+  }
+  if (customer) form.set('customer', customer)
   else form.set('customer_email', email)
-  const out = await stripePost('checkout/sessions', form, fetchImpl)
+  const out = await stripePost('checkout/sessions', form, fetchImpl, key)
+  if (key) {
+    if (!out.id || !out.url) throw new Error('stripe_session_unavailable')
+    const saved = await db.run('UPDATE tenant_plans SET checkout_session_id = ? WHERE tenant_id = ? AND checkout_key = ? AND checkout_session_id IS NULL',
+      [out.id, tenantId, key])
+    if (saved.changes !== 1) throw new Error('checkout_pending')
+  }
   if (!out.url) throw new Error('stripe_no_url')
   return out.url
 }

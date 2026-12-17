@@ -18,9 +18,9 @@ const panel = ts.transpileModule(source, {
 
 const qa: trialCopy.TrialBlock = { funded: true, remaining: 3, cap: 3, used: 29, exempt: true }
 
-function renderPlan(trial: trialCopy.TrialBlock | null) {
+function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false, plan = 'free', status: string | null = null) {
   const exports = {} as { default: (props: object) => React.ReactElement }
-  const usage = { plan: 'free', scans_used: 0, scan_limit: 50, billing_status: null, trial }
+  const usage = { plan, scans_used: 0, scan_limit: 50, billing_status: status, trial }
   vm.runInNewContext(panel, {
     exports,
     require(id: string) {
@@ -36,7 +36,7 @@ function renderPlan(trial: trialCopy.TrialBlock | null) {
       return require(id)
     },
   })
-  return renderToStaticMarkup(exports.default({}))
+  return renderToStaticMarkup(exports.default({ billingAvailable }))
 }
 
 test('#1780 Settings Plan shows the shared daily limit while QA searches are unlimited', () => {
@@ -51,4 +51,18 @@ test('#1780 the QA explanation does not appear for regular accounts or duplicate
   const blocked = renderPlan({ ...qa, funded: false, blocked: 'global_daily_cap' })
   assert.match(blocked, /free searches are fully booked/)
   assert.doesNotMatch(blocked, /trial-daily-cap/)
+})
+
+test('#2252 Settings discloses renewal and preserves management while access is restricted', () => {
+  const free = renderPlan(null, true)
+  assert.match(free, /US\$49 per month\. Renews monthly until canceled\./)
+  assert.ok(free.includes(plans.PRICE_DISCLOSURE))
+  assert.match(free, /Review the total in Stripe.*Upgrade to Pro/)
+  for (const status of ['active', 'unpaid', 'paused', 'incomplete', 'past_due']) {
+    const panel = renderPlan(null, true, status === 'active' ? 'pro' : 'free', status)
+    assert.match(panel, /Manage billing<\/button>/)
+    assert.doesNotMatch(panel, /Upgrade to Pro|Renews monthly/)
+  }
+  assert.match(renderPlan(null, true, 'free', 'canceled'), /Upgrade to Pro/)
+  assert.doesNotMatch(renderPlan(null, false), /Upgrade to Pro|Renews monthly/)
 })
