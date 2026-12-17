@@ -1597,14 +1597,24 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
       if (twin.name || !lead.person || !removeBareLead(db,job,twin.id)) return
     }
     if (!finish(db,job,'done',null,weak?{leads:[],review:[discoveryReviewLead(lead,now)],dropped:{}}:{leads:[discoveredLead(lead,now)],review:[],dropped:{}},null,undefined,true)) throw new ScanStopped()
-    const row=db.prepare('SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url=?').get(job.id,lead.company.slice(0,150),lead.evidence_url) as {id:string}|undefined
+    const final=discoveredLead(lead,now)
+    const row=db.prepare('SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url=? AND dedup_key=?')
+      .get(job.id,final.company,final.source_url,weak ? `review:${dedupKey(final)}` : dedupKey(final)) as {id:string}|undefined
     if (!row) return
     db.prepare("UPDATE leads SET source_kind='discover',company_domain=COALESCE(?,company_domain) WHERE id=?").run(lead.domain,row.id)
     // A company shown as soon as its proof page was read is the same lead when its research ends: the person found is put on it,
     // and the fully checked record's own words replace the early sentence. A name already stored is never overwritten.
-    const final=discoveredLead(lead,now)
     if (final.name) db.prepare("UPDATE leads SET name=? WHERE id=? AND COALESCE(name,'')=''").run(final.name,row.id)
-    if (lead.contact_research) db.prepare('UPDATE leads SET signal=?, evidence_excerpt=?, why=COALESCE(?,why) WHERE id=?').run(final.signal,final.excerpt,final.why??null,row.id)
+    // finish() ignores duplicates by company. Replacing a quote must replace its date and proof in the
+    // same write, including clearing a previous date when the new claim has none. Review rows keep the
+    // more restrictive date fields written by discoveryReviewLead.
+    if (lead.contact_research && !weak) {
+      db.prepare(`UPDATE leads SET signal=?, evidence_excerpt=?, why=COALESCE(?,why), event_date=?, date_status=?,
+        event_date_proof=?, event_date_proof_note=?, timing_note=?, intent=?
+        WHERE id=? AND review_reason IS NULL AND human_confirmed_at IS NULL AND quarantined_at IS NULL`)
+        .run(final.signal,final.excerpt,final.why??null,final.event_date,final.date_status,
+          final.event_date_proof??null,final.event_date_proof_note??null,final.timing_note??null,final.intent??null,row.id)
+    }
     if (hasCompanyFirstBudget(job.run_budget)) db.prepare("UPDATE scan_jobs SET run_budget=? WHERE id=? AND user_id=? AND attempts=? AND status='running'").run(unmarkCompanyFirstBudget(job.run_budget??null),job.id,job.user_id,job.attempts)
     const add=(kind:string,value:string,source:string,label:string)=>{
       const existing=db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind=? AND value=? AND source_url=?").get(job.user_id,row.id,kind,value.slice(0,254),source)

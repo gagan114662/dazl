@@ -635,6 +635,75 @@ test('a buyer whose proposed website is its chain\'s gets one search, and the lo
  assert.equal(got.person,'Dana Ruiz')
 })
 
+const directory='https://buyer.example/office/staff'
+const lateBuyer=async(mail:string,source=directory,named?:object)=>{
+ const proof={...page,text:'Buyer Offices. '+quote}
+ const listing={...page,url:source,text:'Buyer Offices. Dana Ruiz, Office Manager. '+mail}
+ const hit=profile('Dana Ruiz - Buyer Offices | LinkedIn')
+ const emitted:CheckedLead[]=[],reads:string[]=[]
+ let mx=0
+ const result=await researchBuyer!(seed,{location:'Oakville',offer:'Managed IT',roles:['Office Manager']},{
+  search:async qs=>qs.some(q=>q.includes('linkedin.com/in'))?[hit]:qs[0]==='"Dana Ruiz" "Buyer Offices"'?
+   [{...listing,text:null,search_snippet:'Dana Ruiz, Office Manager. '+record.email}]:[],
+  read:async u=>{reads.push(u);return u===url?proof:u===source?listing:null},mx:async()=>{mx++;return true},
+  fitCheck:async p=>({action:'finish',record:p.includes('current job title')?{title:record.title,person_source_url:source}:{competitive_relation:'end_buyer',area:'not_stated'}}),
+  ask:async()=>({action:'finish',record:named??{...noRoute,person:null,title:null,person_source_url:null}}),
+  publish:l=>{emitted.push(l)}
+ })
+ assert.equal(result.person,record.person)
+ assert.equal(result.title,record.title)
+ assert.equal(result.linkedin_url,hit.url)
+ assert.equal(result.evidence_url,url)
+ assert.equal(result.evidence_quote,quote)
+ assert.equal(result.proof,'confirmed')
+ assert.deepEqual(emitted,[result])
+ assert.deepEqual(reads,[url,source])
+ return {result,mx}
+}
+
+test('a buying role confirmed during profile lookup keeps its own printed email and source, subject to suppression',async()=>{
+ const {result,mx}=await lateBuyer(record.email)
+ assert.equal(result.email,record.email)
+ assert.equal(result.email_source_url,directory)
+ assert.equal(result.contact_research?.reason,'verified_work_email')
+ assert.equal(result.likely_email??null,null)
+ assert.equal(mx,0)
+ const {discoverApprove,discoverEmailLabel}=await import('../lib/discover/card.ts')
+ const now=new Date('2026-12-15T00:00:00Z')
+ const saved={source_kind:'discover',company_domain:result.domain,name:result.person,fit:4,why:result.why,event_date:'2026-12-14',date_status:'verified',enrichments:[
+  {connector:'discover',kind:'person',value:result.person+', '+result.title,source_url:result.person_source_url},
+  {connector:'discover',kind:'email',value:result.email,label:discoverEmailLabel(result.email,result.person,result.title),source_url:result.email_source_url},
+ ]}
+ assert.equal(discoverApprove(saved,now).ok,true)
+ assert.deepEqual(discoverApprove({...saved,recipient_refused:'suppressed'},now),{ok:false,reason:'This address is on your do-not-contact list.'})
+})
+
+test('a title confirmed after a roleless profile can recover an omitted address but never replace a refused one',async()=>{
+ const named={...noRoute,title:null}
+ const {result}=await lateBuyer(record.email,directory,named)
+ assert.equal(result.email,record.email)
+ assert.equal(result.email_source_url,directory)
+ assert.equal(result.contact_research?.reason,'verified_work_email')
+ const refused=await lateBuyer(record.email,directory,{...named,email:'guessed.ruiz@buyer.example',email_source_url:url})
+ assert.equal(refused.result.email,null)
+ assert.equal(refused.result.email_source_url,null)
+})
+
+test('late buyer lookup refuses other people, ambiguity, shared inboxes, search snippets and third-party email sources',async()=>{
+ for(const [mail,source] of [
+  ['Dana Lee, Accountant. '+record.email,directory],
+  [record.email+' or dana@buyer.example',directory],
+  ['support@buyer.example',directory],
+  ['No address published.',directory],
+  [record.email,'https://news.example/staff'],
+ ]){
+  const {result}=await lateBuyer(mail,source)
+  assert.equal(result.email,null)
+  assert.equal(result.email_source_url,null)
+  assert.equal(result.contact_research?.reason,'linkedin_only_no_verified_work_email')
+ }
+})
+
 test('a shown buyer with nobody named: employees are found by their profile headline, and one is taken only when a page prints a buying role right after their name',async()=>{
  const {restPeopleLookup,peopleLookupResting}=await import('../lib/search/buyer-research-agent.ts')
  restPeopleLookup(Date.now(),0)

@@ -4,6 +4,7 @@ import {sameWebsite,phonesIn,phonesBeside} from './buyer-candidate-filter.ts'
 import {seenUrl} from './seen-url.ts'
 import {isPeoplePage,peoplePageKind} from './people-pages.ts'
 import {companyKey,hasPhrase} from '../scan/evidence.ts'
+import {dateMentions,eventYears} from '../scan/date-in-text.ts'
 import {isShown,quoteOnPage,wholeStatementOnPage,type CheckedLead,type Qualification} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
 import {evidenceExcerpt,verifyBuyerEvidence} from './hermes-verify.ts'
@@ -159,6 +160,20 @@ export async function qualifyCompany(company:string,pages:SeenPage[],context:{lo
  const line=(v:unknown)=>typeof v==='string'&&v.trim()?v.replace(/\s+/g,' ').trim().slice(0,200):null
  return {verdict:r.verdict as Qualification['verdict'],score:Math.max(0,Math.min(100,Math.round(r.score))),quote:quote.slice(0,600),url:from.url,sells:line(r.sells),sells_to:line(r.sells_to)}
 }
+// A later contact lookup may quote a generic description instead of the event it already proved.
+// Keep the entire checked event. Only the independently verified contact comes from the new record.
+function retainDatedClaim(prior:CheckedLead|null, current:CheckedLead, proposedDate:unknown):CheckedLead {
+ if(!prior?.date || prior.date_source!=='page' || !(prior.date_on_page || (prior.date_proof==='ats_structured' && prior.date_record_url)))return current
+ if(prior.reason_age_days===undefined || prior.reason_age_days<0)return current
+ if(prior.company!==current.company || prior.domain!==current.domain || !sameWebsite(prior.domain,current.domain))return current
+ if([prior,current].some(l=>l.proof!=='confirmed'||!isShown(l)||!l.quote_on_page||l.buyer_excluded||l.proof_check||
+     l.unconfirmed_conditions?.length||l.date_certain===false||l.reason_stale))return current
+ if(current.date || current.signal_date || proposedDate || current.date_on_page || current.date_proof)return current
+ const claim=[current.signal,current.evidence_quote,current.why].join(' ')
+ if(dateMentions(claim).length || eventYears(claim).length)return current
+ const {person,title,person_source_url,email,email_source_url,linkedin_url}=current
+ return {...prior,person,title,person_source_url,email,email_source_url,linkedin_url}
+}
 export async function researchBuyer(lead:CheckedLead,context:{location:string;offer:string|null;roles:string[];customer_kinds?:string[];brief?:string;rival_kinds?:string[]},deps:ResearchDeps):Promise<CheckedLead>{
  const pages=new Map<string,SeenPage>((deps.initialEvidence??[]).map(p=>[p.url,{...p}]))
  const mx=new Map<string,boolean>(),done=new Map<string,string>(),finishes=new Map<string,number>(),unreadable=new Set<string>()
@@ -170,6 +185,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  // Proof first; then a person with a route to reach them; then a verified person alone (so the record that named them is the one kept).
  const rank=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?4:0)+(l.person&&(l.email||l.linkedin_url)?2:l.person?1:0)
  let qualification:Qualification|null=null
+ let previousClaim:CheckedLead|null=null
  let best=lead,bestRecord:Record<string,unknown>|null=null,routeSearched=false,roleSearched=false,peopleSearched=false
  // The last record whose proof passed and that named a person, verified or not: the one a LinkedIn search for that person re-checks.
  let personRecord:Record<string,unknown>|null=null
@@ -215,14 +231,19 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   // The proof already is the one the company was first shown with (taken over during the research): only the contact is still open.
   const standsOnEarly=!!early&&checked.proof==='confirmed'&&isShown(checked)&&!checked.buyer_excluded&&checked.company===early.company&&checked.evidence_url===early.evidence_url
   // Only after the research is finished: never cut short an ongoing search for a better route.
-  // Recheck the retained buyer, preserving their proof, role, profile and qualification.
-  if(routeRecord&&checked.person&&checked.title&&checked.domain&&!checked.email&&!checked.buyer_excluded&&checked.proof==='confirmed'&&isShown(checked)){
-   const verified=await verifyBuyerEvidence(lead,[...pages.values()],routeRecord,undefined,{narrowQuote:true,recoverPrintedMailbox:true})
-   if(verified.person===checked.person&&verified.title===checked.title&&verified.domain===checked.domain&&verified.email&&verified.email_source_url&&!verified.buyer_excluded){
+  // A later role check can read the first page that names the buyer and prints their email together.
+  // Reuse that check and never turn a refused address into an omitted one.
+  const verifyFinalContact=(record:Record<string,unknown>)=>verifyBuyerEvidence(lead,[...pages.values()],record,undefined,{narrowQuote:true,recoverPrintedMailbox:!(routeRecord??bestRecord)?.email})
+  const canRecoverMailbox=()=>checked.person&&checked.title&&checked.domain&&!checked.email&&!checked.buyer_excluded&&checked.proof==='confirmed'&&isShown(checked)
+  let lateContact:CheckedLead|undefined
+  const keepMailbox=(verified:CheckedLead)=>{
+   if(canRecoverMailbox()&&verified.company===checked.company&&verified.person===checked.person&&verified.title===checked.title&&
+      verified.domain===checked.domain&&verified.email&&verified.email_source_url&&!verified.buyer_excluded){
     checked={...checked,email:verified.email,email_source_url:verified.email_source_url}
     reason='verified_work_email'
    }
   }
+  if(routeRecord&&canRecoverMailbox())keepMailbox(await verifyFinalContact(routeRecord))
   if(!routeSearched&&routeRecord&&named&&((checked.proof==='confirmed'&&isShown(checked))||onEarlyProof)&&!checked.buyer_excluded&&!checked.email&&!checked.linkedin_url){
    routeSearched=true
    try{
@@ -231,10 +252,10 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     const found=await deps.search([...new Set(['"'+named+'" "'+checked.company+'" LinkedIn','site:linkedin.com/in "'+named+'" '+plain])]);searches++
     for(const p of found)if(webUrl(p.url)&&!pages.get(p.url)?.text)pages.set(p.url,p)
     // A person the pages did not verify is re-checked against the profile results alone: the same check decides, nothing is assumed.
-    const again=await verifyBuyerEvidence(lead,[...pages.values()],routeRecord,undefined,{narrowQuote:true})
-    if(again.proof==='confirmed'&&isShown(again)&&again.person&&(!checked.person||again.person===checked.person)&&again.linkedin_url&&!again.buyer_excluded){checked={...again,why:checked.why};reason='linkedin_only_no_verified_work_email'}
+    const again=await verifyFinalContact(routeRecord)
+    if(again.proof==='confirmed'&&isShown(again)&&again.person&&(!checked.person||again.person===checked.person)&&again.linkedin_url&&!again.buyer_excluded){checked={...again,why:checked.why};reason=again.email?(again.title?'verified_work_email':'own_name_email_role_unconfirmed'):'linkedin_only_no_verified_work_email'}
     // On the early proof only the verified person and their profile are taken; the proof stays the one already shown.
-    else if((onEarlyProof||standsOnEarly)&&again.person&&(!checked.person||again.person===checked.person)&&again.linkedin_url&&!again.buyer_excluded){checked={...checked,person:again.person,title:again.title,person_source_url:again.person_source_url,linkedin_url:again.linkedin_url};if(standsOnEarly)reason='linkedin_only_no_verified_work_email'}
+    else if((onEarlyProof||standsOnEarly)&&again.person&&(!checked.person||again.person===checked.person)&&again.linkedin_url&&!again.buyer_excluded){checked={...checked,person:again.person,title:again.title,person_source_url:again.person_source_url,linkedin_url:again.linkedin_url};lateContact=again;if(standsOnEarly)reason='linkedin_only_no_verified_work_email'}
    }catch{/* the search source was unavailable: the lead stands as it was */}
   }
   // Nobody is named for a buyer that is otherwise shown. Two steps, each on public pages only:
@@ -266,8 +287,9 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
      if(peopleLookupResting())break
      const printed=await timed(()=>rolePrinted(one.name,true))
      if(!printed)continue
-     const again=await verifyBuyerEvidence(lead,[...pages.values()],{...(bestRecord??{}),domain:checked.domain,person:one.name,title:printed.title,person_source_url:printed.from,linkedin_url:one.url,email:null,email_source_url:null},undefined,{narrowQuote:true})
+     const again=await verifyFinalContact({...(bestRecord??{}),domain:checked.domain,person:one.name,title:printed.title,person_source_url:printed.from,linkedin_url:one.url,email:null,email_source_url:null})
      if(again.person===one.name&&again.title&&!again.buyer_excluded){
+      lateContact=again
       checked={...checked,person:again.person,title:again.title,person_source_url:again.person_source_url,linkedin_url:again.linkedin_url??null}
       reason=again.linkedin_url?'linkedin_only_no_verified_work_email':'no_verified_email_or_linkedin'
       taken=true;break
@@ -289,8 +311,9 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     }
     const role=profileRole(checked.person,verifiedCompanyNames(checked.company,checked.domain??null,pages),pages)
     if(role){
-     const again=await verifyBuyerEvidence(lead,[...pages.values()],{...(routeRecord??bestRecord??{}),domain:checked.domain,person:checked.person,title:role.title,person_source_url:role.url,linkedin_url:role.url,email:checked.email,email_source_url:checked.email_source_url},undefined,{narrowQuote:true})
+     const again=await verifyFinalContact({...(routeRecord??bestRecord??{}),domain:checked.domain,person:checked.person,title:role.title,person_source_url:role.url,linkedin_url:role.url,email:checked.email,email_source_url:checked.email_source_url})
      if(again.person===checked.person&&again.title&&!again.buyer_excluded){
+      lateContact=again
       checked={...checked,title:again.title,person_source_url:again.person_source_url,linkedin_url:checked.linkedin_url??again.linkedin_url}
       if(reason==='own_name_email_role_unconfirmed')reason='verified_work_email'
       deps.note?.({role_from_profile:true})
@@ -300,8 +323,9 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     if(!checked.title){
      const printed=await rolePrinted(checked.person!,false)
      if(printed){
-      const again=await verifyBuyerEvidence(lead,[...pages.values()],{...(routeRecord??bestRecord??{}),domain:checked.domain,person:checked.person,title:printed.title,person_source_url:printed.from,linkedin_url:checked.linkedin_url,email:checked.email,email_source_url:checked.email_source_url},undefined,{narrowQuote:true})
+      const again=await verifyFinalContact({...(routeRecord??bestRecord??{}),domain:checked.domain,person:checked.person,title:printed.title,person_source_url:printed.from,linkedin_url:checked.linkedin_url,email:checked.email,email_source_url:checked.email_source_url})
       if(again.person===checked.person&&again.title&&!again.buyer_excluded){
+       lateContact=again
        checked={...checked,title:again.title,person_source_url:again.person_source_url,linkedin_url:checked.linkedin_url??again.linkedin_url}
        if(reason==='own_name_email_role_unconfirmed')reason='verified_work_email'
        deps.note?.({role_from_page:true})
@@ -317,6 +341,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    if(!standsOnEarly)checked={...early,...contact}
    reason=checked.person?(checked.email?(checked.title?'verified_work_email':'own_name_email_role_unconfirmed'):checked.linkedin_url?'linkedin_only_no_verified_work_email':'no_verified_email_or_linkedin'):'no_verified_buying_role_person'
   }
+  if(lateContact)keepMailbox(lateContact)
   // A named person with no printed address of their own: work out the likely one from the format the company's own pages show,
   // and keep it only when that domain takes mail. It is stored and shown as likely, never as a verified contact.
   if(checked.person&&!checked.email&&checked.domain&&!checked.buyer_excluded){
@@ -612,11 +637,13 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     deps.note?.({refused_as:elsewhere?'elsewhere':String(record.competitive_relation??'none').slice(0,24)})
     best=lead;checked={...checked,proof:'unseen',signal_seen:false};return finish(record.competitive_relation==='outside_area'||elsewhere?'outside_service_area':'buyer_fit_not_established')
    }
+   if(checked.proof==='confirmed'&&isShown(checked)&&typeof record.why==='string'&&record.why.trim()&&record.why.length<=1000)checked={...checked,why:record.why.trim()}
+   checked=retainDatedClaim(previousClaim,checked,record.signal_date)
+   previousClaim=checked
    if(rank(checked)>rank(best)){best=checked;bestRecord=record}
    if(checked.proof==='confirmed'&&isShown(checked)&&typeof record.person==='string'&&record.person.trim())personRecord=record
    let repairNow=false
    if(checked.proof==='confirmed'&&isShown(checked)){
-    if(typeof record.why==='string'&&record.why.trim()&&record.why.length<=1000)checked={...checked,why:record.why.trim()}
     if(checked.person&&(checked.email||checked.linkedin_url))return finish(checked.email?(checked.title?'verified_work_email':'own_name_email_role_unconfirmed'):'linkedin_only_no_verified_work_email')
     // A person was proposed and did not pass: say exactly why once, so a role copied from the wrong page can be corrected,
     // before the research ends with nobody.
