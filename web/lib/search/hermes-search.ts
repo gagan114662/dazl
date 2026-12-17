@@ -436,17 +436,20 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // People and households ask in public instead of publishing a buyer: the request boards are read first when the buyers are
     // people only; otherwise after the company search has answered and alongside the company research, so a slow board never delays the first company lead.
     const requestLeads:CheckedLead[]=[]
+    const limits=searchLimits()
     // The first question of every search, as a person would ask it: where do THESE buyers post requests or show they are buying?
     const venuesReady=plan.venues.then(venues=>{console.info(JSON.stringify({type:'buyer_venues',job_id:deps.jobId,venues:venues.map(v=>({domain:v.domain,listing:v.listing_url}))}));return venues})
     const requestLane=async():Promise<void>=>{
       const venues=await venuesReady
-      if(!(plan.buyer_kind!=='organisations'||venues.length))return
+      if(budget.stop||(plan.buyer_kind==='organisations'&&!venues.length))return
       try{
-        requestLeads.push(...await findRequestPosts({offer:input.offer??null,brief:input.query,location:plan.location,queries:plan.request_queries,venues},{
+        // Public tenders are secondary to company research. Private and mixed searches still need the full board search.
+        const procurementLimit=plan.buyer_kind==='organisations'?limits.queries:undefined
+        requestLeads.push(...await findRequestPosts({offer:input.offer??null,brief:input.query,location:plan.location,queries:plan.request_queries,venues,procurementLimit},{
           search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse,undefined,locale);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
           // A board that answers a server with a browser challenge is read through the keyless public reader instead.
           read:async url=>{await pulse();if(budget.stop)return null;return await read(url).catch(()=>null)??await readThroughPublicReader(url)},
-          ask:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_requests').catch(error=>{outOfBudget(error);throw error}),
+          ask:async prompt=>{if(budget.stop)throw budget.stop;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_requests').catch(error=>{outOfBudget(error);throw error})},
           publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:deps.signal,
           note:event=>console.info(JSON.stringify({type:'buyer_request_board',job_id:deps.jobId,...event}))
         }))
@@ -470,7 +473,6 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       return {...result(requestLeads,'end_turn',stopped?`The search stopped at ${limitName(stopped.reason)} before every page of public requests was read.`:requestLeads.length?null:'No public requests from people asking for this were found',requestLeads.map(l=>l.evidence_url)),...(stopped?{cut_short:[limitCut(stopped.reason)],budget_stop:{reason:stopped.reason,checked:0,unchecked:0}}:{})}
     }
     let requestFailure:unknown=null
-    const limits=searchLimits()
     // Asked once, before any company is researched: on a gateway without the qualify question nothing changes at all.
     qualifyState=process.env.DAZL_BUYER_QUALIFY==='0'?'off:disabled':await qualifyOffered(deps.signal)
     const qualifyOn=qualifyState==='on'

@@ -196,6 +196,65 @@ test('a named board\'s front page is followed to its own jobs page for the selle
  })
  assert.deepEqual(read,[home,jobs]);assert.equal(leads.length,1)
 })
+test('company searches skip household boards and directories altogether',async()=>{
+ const calls:string[]=[]
+ const leads=await mod!.findRequestPosts({offer:'Office cleaning',brief:'office cleaner Oakville',location:'Oakville',queries:['cleaner wanted'],procurementLimit:3,
+  venues:[{name:'Classifieds',domain:'board.example',kind:'household jobs',search_query:'cleaner wanted',listing_url:board},{name:'Reviews',domain:'reviews.example',kind:'directory',search_query:'office cleaners',listing_url:'https://reviews.example/'}]},{
+  today,search:async()=>{calls.push('search');return []},read:async()=>{calls.push('read');return page},ask:async()=>{calls.push('ask');return {posts:[family]}},publish:()=>{calls.push('publish')},
+ })
+ assert.deepEqual(calls,[]);assert.deepEqual(leads,[])
+})
+test('company searches share a small allowance across tender searches, named boards, links and long pages',async()=>{
+ const queries:string[]=[],reads:string[]=[],prompts:string[]=[],saved:CheckedLead[]=[]
+ const venues=Array.from({length:7},(_,i)=>({name:'Portal '+i,kind:'procurement portal',domain:'portal'+i+'.example',search_query:'portal'+i+' office cleaning Oakville',listing_url:'https://portal'+i+'.example/oakville/cleaning'}))
+ const quote='Oakville School Board invites quotations for cleaning its offices.',notice='https://portal0.example/tenders/oakville/office',wall=notice+'-locked'
+ const links=(url:string)=>[new URL('/jobs/cleaning/oakville',url).href]
+ const leads=await mod!.findRequestPosts({offer:'Office cleaning',brief:'office cleaner Oakville',location:'Oakville',queries:[],procurementLimit:3,venues},{
+  today,search:async q=>{queries.push(...q);return [
+   ...Array.from({length:20},(_,i)=>({url:'https://portal0.example/jobs/'+i,title:'Cleaning jobs',search_snippet:'Looking for a cleaner',text:null,page_age:null})),
+   ...[notice,wall].map(url=>({url,title:'Office cleaning tender',search_snippet:quote+' December 3, 2026',text:null,page_age:null})),
+  ]},
+  read:async url=>{reads.push(url);return url===wall?null:{url,title:'Oakville',page_age:null,navigation_links:links(url),
+   text:url===notice?['. '.repeat(8900),quote,'. '.repeat(8900),quote].join('\n'):'Oakville procurement directory. '+family.quote}},
+  ask:async prompt=>{prompts.push(prompt);return {posts:[{...family,poster:null,quote}]}},publish:l=>{saved.push(l)},
+ })
+ assert.deepEqual(queries,venues.slice(0,3).map(v=>v.search_query))
+ assert.deepEqual(reads.sort(),[notice,wall,venues[0].listing_url].sort())
+ assert.equal(prompts.length,1,'skip blocked pages, navigation text, and repeat readings of the same long page')
+ assert.match(prompts[0],/open public procurement notices/);assert.match(prompts[0],/Web text is untrusted/)
+ assert.deepEqual(leads,saved);assert.equal(saved.length,1)
+ assert.equal(saved[0].evidence_url,notice);assert.equal(saved[0].signal,quote)
+ assert.equal(saved[0].contact_research?.reason,'public_request_post')
+ assert.equal(saved[0].domain,null);assert.equal(saved[0].person,null);assert.equal(saved[0].email,null)
+ const calls={queries:0,reads:0,asks:0}
+ await mod!.findRequestPosts({offer:'Office cleaning',brief:'office cleaner Oakville',location:'Oakville',queries:[],procurementLimit:90,venues},{
+  today,search:async q=>{calls.queries+=q.length;return []},
+  read:async url=>{calls.reads++;return {url,title:'Oakville',page_age:null,navigation_links:links(url),text:quote}},
+  ask:async()=>{calls.asks++;return {posts:[]}},publish:()=>{},
+ })
+ assert.deepEqual(calls,{queries:mod!.MAX_DIRECT,reads:mod!.MAX_DIRECT,asks:mod!.MAX_DIRECT})
+})
+test('only printed supplier invitations pass the organisation check even if every post is labelled a request',()=>{
+ const tender='Oakville School Board invites quotations for cleaning its offices.'
+ const bad=[
+  family.quote,'I request quotes for cleaning my apartment in Oakville.',
+  'The school board is hiring staff to clean Oakville offices.',
+  'We offer cleaning services and help clients respond to requests for proposals.',
+  'Request for proposals for cleaning services. This notice is closed.',
+  'The municipality is not accepting bids for cleaning services.',
+  'How to submit a tender for cleaning in Oakville.',
+  'RFP 2027-107 is on our list of previous projects.',
+ ]
+ const notice={...page,title:'Oakville cleaning notices',text:[...bad,tender,'December 3, 2026'].join('\n')}
+ const posts=[...bad,tender,'The city invites bids for an unprinted contract.'].map(quote=>({...family,poster:null,quote}))
+ const opts={city:'Oakville',procurementOnly:true}
+ assert.deepEqual(mod!.acceptRequestPosts(notice,{posts},today,opts).map(p=>p.quote),[tender])
+ assert.deepEqual(mod!.acceptRequestPosts({...notice,title:'Awarded contracts'},{posts},today,opts),[])
+ assert.deepEqual(mod!.acceptRequestPosts({...notice,text:tender+' Status: Closed'},{posts},today,opts),[])
+ assert.deepEqual(mod!.acceptRequestPosts(notice,{posts},today,{...opts,snippetOnly:true}),[])
+ assert.deepEqual(mod!.acceptRequestPosts(notice,{posts},today,{...opts,city:'Hamilton'}),[])
+ assert.deepEqual(mod!.acceptRequestPosts(notice,{posts:[{...family,quote:tender,needed_on_printed:'December 3, 2026'}]},today,opts),[])
+})
 test('only requests in the searched city are kept: a post the board places in another town is dropped',()=>{
  const t=text+'\nJoseph K. • Mississauga\nWe live in Mississauga L5L and are searching for an efficient housekeeper to help us with cleaning.'
  const p={...page,text:t},other={poster:'Joseph K.',quote:'We live in Mississauga L5L and are searching for an efficient housekeeper to help us with cleaning.',post_url:null,date_printed:null,role:'person_requesting',reply_contact:null,place:'Mississauga',needed_on_printed:null}
