@@ -970,7 +970,8 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
   const linkText = new Set<string>()
   // A team grid can wrap a heading's entire name in a link to a profile.
   // Unwrap only a plain, same-origin page link. Buttons, nav and other actions still veto the label.
-  const controlText = visible.replace(/<(h[1-3])\b[^>]*>([\s\S]*?)<\/\1>/gi, (heading, _tag, inner: string) => {
+  const linkedProfiles = new Set<string>()
+  const controlText = visible.replace(/<(h[1-3])\b[^>]*>([\s\S]*?)<\/\1>/gi, (heading, _tag, inner: string, offset: number) => {
     const link = /^\s*<a\s+([^>]+)>([^<>]+)<\/a>\s*$/i.exec(inner)
     if (!link || /(?:^|\s)(?:role|onclick|download|aria-controls)\b/i.test(link[1])) return heading
     const href = /(?:^|\s)href\s*=\s*["']([^"']+)["']/i.exec(link[1])?.[1]
@@ -980,6 +981,17 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
       const page = new URL(pageUrl)
       if (!/^https?:$/.test(target.protocol) || target.origin !== page.origin ||
           target.pathname === '/' || target.pathname === page.pathname) return heading
+      // A self-contained profile card can restart a grid after a rejected control.
+      // Require its own name slug and a title immediately inside the same card.
+      const name = link[2].trim().replace(/\s+/g, ' ')
+      const slug = name.toLowerCase().replace(/\s+/g, '-')
+      const next = visible.slice(offset + heading.length, offset + heading.length + 256)
+      const title = /^\s*<h([2-4])\b[^>]*>([^<>]{1,44})<\/h\1>\s*<\/(?:div|li|article)>/i.exec(next)?.[2]
+      if (title && /^[a-z]+(?:-[a-z]+)+$/.test(slug) &&
+          /^\/(?:our-team|team|people|leadership)\/[^/]+\/?$/.test(target.pathname) &&
+          target.pathname.replace(/\/$/, '').endsWith('/' + slug)) {
+        linkedProfiles.add(name + '\n' + title.trim().replace(/\s+/g, ' '))
+      }
       return heading.replace(inner, () => link[2])
     } catch { return heading }
   })
@@ -1064,8 +1076,9 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
     // #1183 (multilingual): "Diretor Comercial" beside a buyer role "Gerente de Vendas" shares no word with any collected title, so the check above
     // cannot see it. Structure does: a title line that no accepted person precedes is an orphan, and a "name" straight after an orphan title is the next
     // item of a title list, not a person (on a real team page every title follows an accepted name). Fail closed: if the person before was dropped for
-    // another reason, the next one is dropped too (recall cost, never a fabricated person).
-    const afterOrphan = i >= 1 && isTitleLine(lines[i - 1]) && !paired[i - 1] && !inFormer[i - 1]
+    // another reason, only a separate same-site profile card with its own matching name and title can restart the grid.
+    const afterOrphan = i >= 1 && isTitleLine(lines[i - 1]) && !paired[i - 1] && !inFormer[i - 1] &&
+      !linkedProfiles.has(lines[i] + '\n' + lines[i + 1])
     if (i + 1 < lines.length && lines[i].length < 45 && lines[i + 1].length < 45 && !inFormer[i + 1] && !reusesTitleWord(lines[i]) && !afterOrphan && add(lines[i], lines[i + 1])) paired[i + 1] = true
   }
   // Up to PAGE_PEOPLE per page, most senior first; crawlSite makes the final choice of 3 (buyer roles first when known).

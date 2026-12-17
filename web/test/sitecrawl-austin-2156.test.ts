@@ -78,6 +78,11 @@ test('heading controls and off-site actions never become named team members', ()
 
 test('a button before the first title cannot supply a buyer name', () => {
   const page = TEAM_PAGE.replace('<a href="/our-team/barbara-cavness/">Barbara Cavness</a>', '<button>Barbara Cavness</button>')
-  // The existing orphan-title rule can withhold later entries. Never assign the role to the button.
-  assert.equal(people(page, 'https://www.uncommonlogic.com/about/our-team/').some(name => name.startsWith('Barbara Cavness,')), false)
+  const url = 'https://www.uncommonlogic.com/about/our-team/'
+  assert.deepEqual(people(page, url), ['Jim McKinley, Co-Founder', 'Jeff Hoogendam, Co-Founder'])
+  for (const href of ['/services/jim-mckinley/', '/our-team/different-name/', 'https://outside.example/our-team/jim-mckinley/']) {
+    assert.deepEqual(people(page.replace('/our-team/jim-mckinley/', href), url), ['Jeff Hoogendam, Co-Founder'])
+  }
+  const separated = page.replace('Jim McKinley</a></h2><h3>', 'Jim McKinley</a></h2></div><div><h3>')
+  assert.deepEqual(people(separated, url), ['Jeff Hoogendam, Co-Founder'])
 })
