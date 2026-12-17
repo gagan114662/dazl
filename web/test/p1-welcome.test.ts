@@ -16,7 +16,7 @@ test('the site read becomes something to confirm only when it wrote what the bus
   assert.equal(welcomeRead(null), null)
 })
 
-test('first search keeps the end of a valid exclusion in the saved buyer and the provider brief', async () => {
+test('first search keeps the end of a valid exclusion in the saved buyer and the validated brief', async () => {
   const { firstSearchBrief, savedWelcomeBuyer } = await import('../lib/welcome.ts')
   const rule = 'Companies already working with one of our sales training partners or receiving individual coaching through a referral from founders in Toronto'
   assert.ok(rule.length > 120 && rule.length <= 160)
@@ -90,7 +90,7 @@ test('a seller can search for the inferred buyers without an invented or require
   assert.ok(welcomeQuery(long)!.endsWith('Oakville, Ontario'), 'never truncate location to fit extra suggestions')
 })
 
-test('a query-only search sees the confirmed signals and exclusions; oversized constraints are never silently dropped', async () => {
+test('the full brief counts all confirmed signals and exclusions; oversized constraints are never silently dropped', async () => {
   const welcome = await import('../lib/welcome.ts')
   const read = welcomeRead(body)!
   const search = welcomeQuery(read)!

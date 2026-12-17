@@ -120,7 +120,9 @@ export default function WelcomeClient() {
       }
       saved = true
       window.dispatchEvent(new Event('profile-updated'))
-      const res = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: sells, query: brief, icp: profile.buyer, reviewed: true }) })
+      // Send the confirmed audience separately from the reviewed filters. A place or title
+      // in an exclusion must never steer the existing search engine toward that buyer.
+      const res = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: sells, query: search, icp: profile.buyer, reviewed: true }) })
       const j = await res.json().catch(() => null)
       if (res.ok && typeof j?.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { go(`/app/leads?job_id=${j.job_id}`); return }
       if (!j || res.ok || (res.status >= 500 && !j.error)) return checkLeads()

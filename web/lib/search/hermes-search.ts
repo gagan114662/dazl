@@ -310,11 +310,11 @@ export function rivalKinds(skip:string[],planned:string[]):string[]{
  for(const kind of [...skip,...planned.map(t=>t.trim()).filter(t=>t&&t.length<=80).slice(0,16)]){const key=kind.trim().toLowerCase();if(!key||seen.has(key))continue;seen.add(key);out.push(kind.trim())}
  return out.slice(0,Math.max(skip.length,24))
 }
-async function planBuyers(query: string, offer: string | null, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, trackVenues: (pending: BuyerPlan['venues']) => void, location?:string|null,market?:Partial<SearchMarket>,skip:string[]=[]): Promise<BuyerPlan> {
+async function planBuyers(query: string, offer: string | null, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, trackVenues: (pending: BuyerPlan['venues']) => void, location?:string|null,market?:Partial<SearchMarket>,skip:string[]=[],criteria = ''): Promise<BuyerPlan> {
   const country=regionName(market?.country)
   const language=localLanguageName(market?.country)
   const explicitLocation=storedPlace(location)
-  const brief = `\nBRIEF: ${JSON.stringify(query)}\nOFFER: ${JSON.stringify(offer)}\nLOCATION: ${JSON.stringify(explicitLocation||null)}\nSEARCH MARKET: ${JSON.stringify(market??null)}${language?'\nLOCAL LANGUAGE: '+JSON.stringify(language):''}${skip.length?'\\nNOT BUYERS, DO NOT APPROACH (the seller says so): '+JSON.stringify(skip):''}\nTODAY UTC: ${new Date().toISOString().slice(0,10)}`
+  const brief = `\nBRIEF: ${JSON.stringify(query)}\nOFFER: ${JSON.stringify(offer)}\nLOCATION: ${JSON.stringify(explicitLocation||null)}\nSEARCH MARKET: ${JSON.stringify(market??null)}${language?'\nLOCAL LANGUAGE: '+JSON.stringify(language):''}${skip.length?'\\nNOT BUYERS, DO NOT APPROACH (the seller says so): '+JSON.stringify(skip):''}${criteria}\nTODAY UTC: ${new Date().toISOString().slice(0,10)}`
   // The plan is asked as two questions at once. Listing the sites where these buyers post requests is the longer answer and only
   // the request boards need it, so the company search starts on the plan alone and never waits for that list.
   const together=askedTogether()
@@ -395,7 +395,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   return plan
 }
 
-export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; market?:Partial<SearchMarket>; skip?: string[] }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
+export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; market?:Partial<SearchMarket>; skip?: string[]; criteria?: string }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
   let pendingVenues: BuyerPlan['venues'] | undefined
   let progressFailure: unknown = null
   const locale = searchLocale(input.market?.country)
@@ -423,7 +423,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // When the search was picked up (against the job's creation time this gives the wait in the queue), and how long the plan took.
     const pickedUp=Date.now();console.info(JSON.stringify({type:'buyer_search_started',job_id:deps.jobId,at:new Date(pickedUp).toISOString()}))
     const plan = await planBuyers(input.query, input.offer ?? null, deps.signal, usage, deps.maxUsd ?? 1,
-      pending => { pendingVenues = pending }, input.location,input.market,(input.skip??[]).slice(0,24))
+      pending => { pendingVenues = pending }, input.location,input.market,(input.skip??[]).slice(0,24),input.criteria)
     // Who buys, as this search worked it out, for the business profile. Never a reason for the search to fail.
     try{await deps.onPlan?.({buyer_types:plan.buyer_types,buyer_contacts:plan.buyer_contacts,location:plan.location})}catch(error){console.warn(JSON.stringify({type:'buyer_profile_not_saved',job_id:deps.jobId,reason:error instanceof Error?error.message:'unknown'}))}
     console.info(JSON.stringify({type:'buyer_search_plan',job_id:deps.jobId,planning_ms:Date.now()-pickedUp,location:plan.location,buyer_types:plan.buyer_types,rival_types:plan.rival_types,queries:plan.search_queries}))

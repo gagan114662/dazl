@@ -151,7 +151,7 @@ try {
         assert.deepEqual(scan.data.icp.signals ?? [],[])
         assert.deepEqual(scan.data.icp.exclude,profile.exclude)
         assert.deepEqual(scan.data.icp.who ?? [],[])
-        assert.equal(scan.data.query,'Bookstores in Porto. Skip: Trade associations')
+        assert.equal(scan.data.query,'Bookstores in Porto')
         continue
       }
       if (width !== 320) {
@@ -160,7 +160,7 @@ try {
       } else assert.deepEqual(scan.data.icp, { summary: 'Tour companies in Porto' })
       assert.equal(scan.data.offer, isSite ? 'Translation studio' : value)
       const audience = local ? 'Independent retailers, Toronto' : 'Publishers'
-      assert.equal(scan.data.query, width === 320 ? 'Tour companies in Porto' : `${audience}. Signs to look for: Opening a new branch. Skip: Trade associations`, 'query-only discovery also sees every visible condition')
+      assert.equal(scan.data.query, width === 320 ? 'Tour companies in Porto' : audience, 'only the positive audience can set the location and role')
       if (width === 320) assert.ok(!JSON.stringify(save.data.buyer).includes('Publishers'))
       else assert.deepEqual(save.data.buyer.who,[buyer])
     } catch (e) { failures.push([width, e.stack.split('\n').filter(line => line.includes('welcome-audience.ui.mjs') || !line.trim().startsWith('at ')).join('\n').slice(0,380)]) } finally { releaseUsage(); await ctx.close() }
