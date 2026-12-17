@@ -22,11 +22,12 @@ export const ROLE_WORDS = ['founder', 'cofounder', 'owner', 'ceo', 'cfo', 'cmo',
 // matches verbatim and the headline has a single, explicit role attribution.
 // Never pull an employer or a role from the employment history.
 function headlineRole(snippet: string, employer: string): string | null {
-  if (!snippet || /[|·]|\s(?:at|@)\s/i.test(employer)) return null
   const [first, ...details] = snippet.trim().split(/\s*·\s*/)
-  const match = /^([\p{L} &,’'-]{2,80})\s+(?:at|@)\s+(.{2,80})$/iu.exec(first)
-  if (!match || match[2].trim().toLowerCase() !== employer.trim().toLowerCase()) return null
-  const role = match[1].trim()
+  const sections = first.split(/\s+(?:at|@|bei|chez|en|em|presso)\s+/i)
+  if (sections.length !== 2 || first.includes('|')) return null
+  const [role, workplace] = sections.map(part => part.trim())
+  if (!/^[\p{L} &,’'-]{2,80}$/u.test(role) || workplace.length < 2 || workplace.length > 80) return null
+  if (workplace.toLowerCase() !== employer.trim().toLowerCase()) return null
   if (/\b(?:at|was|as|seeking|hiring|looking|from|to|for|assistant|aspiring)\b/i.test(role) || /\s[-–—]\s/.test(role)) return null
   if (!role.toLowerCase().split(/[^a-z]+/).some(word => ROLE_WORDS.includes(word))) return null
   if (details.some(part => /\s(?:at|@)\s/i.test(part) || (/^experience\s*:/i.test(part) && part.split(':').slice(1).join(':').trim().toLowerCase() !== employer.trim().toLowerCase()))) return null
