@@ -48,7 +48,8 @@ PINNED = {
     # Dec 2026: that skip also fails closed when ss itself fails. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
     # Dec 15 2026: a disk preflight stops the deploy before the backup or the download when the backup and a second release would not
     # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
-    'deploy-prod.sh': '9a30e5c306a34b44920844aa1770236fa62cdc79f83635ee721d574f3d694434',
+    # #2253: --status exits before directory setup. This pin is the proposed repository copy.
+    'deploy-prod.sh': '6f5136af1a15fa7beb3552c59699758d0727b0f90368921280e1ca37a1a645a4',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -668,6 +669,17 @@ class V2Refusals(unittest.TestCase):
         self.assertIn('live port (Caddy dazl.ai, www.dazl.ai): 3104', r.stdout)
         self.assertIn(f'health=[{A} -]', r.stdout)
         self.assertNotRegex(self.log('systemctl.log'), r'\b(start|stop|enable|disable|reload)\b')
+
+    def test_status_does_not_create_release_directories(self):
+        # The production runbook tells operators to use --status to investigate the live and rollback slots.
+        ops = self.t / 'new-ops'
+        portconf = self.t / 'new-config' / 'ports'
+        r = self.run_deploy('--status', PROD_OPS_DIR=str(ops), PROD_PORTCONF_DIR=str(portconf))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('state: none', r.stdout)
+        self.assertIn(f'health=[{A} -]', r.stdout)
+        self.assertFalse(ops.exists(), 'status created the operations directory')
+        self.assertFalse(portconf.parent.exists(), 'status created the port configuration directories')
 
     def test_a_second_deploy_at_the_same_time_is_refused(self):
         import fcntl

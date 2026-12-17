@@ -284,7 +284,6 @@ public_smoke() {
 }
 
 [ ! -L "$OPS" ] || die "$OPS is a symlink; nothing done"
-install -d -m 700 "$OPS"; install -d -m 755 "$(dirname "$PORTCONF")"; install -d -m 755 "$PORTCONF"
 
 status() {
   local live p ports prev; live=$(live_port); echo "live port (Caddy $CADDY_SITE): ${live:-?}"
@@ -300,9 +299,9 @@ status() {
   free -m | sed -n 2p
 }
 [ "${1:-}" = --status ] && { status; exit 0; }   # read-only: no lock needed
+install -d -m 700 "$OPS"; install -d -m 755 "$(dirname "$PORTCONF")"; install -d -m 755 "$PORTCONF"
 exec 8>"$GLOBAL_LOCK"; flock -n 8 || die "another prod deploy/rollback is running (lock $GLOBAL_LOCK); nothing done"
 case "${1:-}" in
-  --status) status; exit 0 ;;
   --stop-port)
     P=${2:-}
     if ! { [ "$P" = "$PORT_A" ] || [ "$P" = "$PORT_B" ]; }; then
