@@ -968,17 +968,28 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
   // or a destination, never a person, wherever else the same words appear (a "Contact Us" button beside the CEO's title).
   const norm = (t: string) => t.replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
   const linkText = new Set<string>()
-  // A label carried inside a heading (h1-h3) is the page presenting its own content — a team grid prints
-  // each name as a linked heading — not a control, so control labels are collected with headings left
-  // out; the same words in a real control (a nav entry, a button) still reject the name.
-  const controlText = visible.replace(/<h[1-3]\b[^>]*>[\s\S]*?<\/h[1-3]>/gi, ' ')
+  // A team grid can wrap a heading's entire name in a link to a profile.
+  // Unwrap only a plain, same-origin page link. Buttons, nav and other actions still veto the label.
+  const controlText = visible.replace(/<(h[1-3])\b[^>]*>([\s\S]*?)<\/\1>/gi, (heading, _tag, inner: string) => {
+    const link = /^\s*<a\s+([^>]+)>([^<>]+)<\/a>\s*$/i.exec(inner)
+    if (!link || /(?:^|\s)(?:role|onclick|download|aria-controls)\b/i.test(link[1])) return heading
+    const href = /(?:^|\s)href\s*=\s*["']([^"']+)["']/i.exec(link[1])?.[1]
+    if (!href) return heading
+    try {
+      const target = new URL(href, pageUrl)
+      const page = new URL(pageUrl)
+      if (!/^https?:$/.test(target.protocol) || target.origin !== page.origin ||
+          target.pathname === '/' || target.pathname === page.pathname) return heading
+      return heading.replace(inner, () => link[2])
+    } catch { return heading }
+  })
   // Every control is matched on the whole page, nested in a nav or not; a nav's own entries split only at block/list boundaries, so
   // "Meet <b>Jane</b>" stays one label (Qodo #1542).
   for (const m of controlText.matchAll(/<(a|button|label|summary|option)\b[^>]*>([\s\S]*?)<\/\1>/gi)) linkText.add(norm(m[2]))
   for (const m of visible.matchAll(/<nav\b[^>]*>([\s\S]*?)<\/nav>/gi)) {
     for (const part of m[1].split(/<\/?(?:li|ul|ol|div|p|br|section|header|footer|h[1-6])\b[^>]*>/i)) { const t = norm(part); if (t) linkText.add(t) }
   }
-  for (const m of controlText.matchAll(/<([a-z]+)\b[^>]*\brole\s*=\s*["'](?:button|link|menuitem|tab)["'][^>]*>([\s\S]*?)<\/\1>/gi)) linkText.add(norm(m[2]))
+  for (const m of visible.matchAll(/<([a-z]+)\b[^>]*\brole\s*=\s*["'](?:button|link|menuitem|tab)["'][^>]*>([\s\S]*?)<\/\1>/gi)) linkText.add(norm(m[2]))
   // a hidden input is form data, not a shown control (Qodo #1542): it never removes a person named on the page
   for (const m of visible.matchAll(/<input\b[^>]*>/gi)) {
     if (/\btype\s*=\s*["']?hidden\b/i.test(m[0])) continue

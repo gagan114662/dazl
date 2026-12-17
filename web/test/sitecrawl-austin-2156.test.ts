@@ -61,3 +61,23 @@ test('control: the common name-and-title paragraph shape on an about page is unc
 <footer><a href="mailto:info@brightpathdental.example">info@brightpathdental.example</a></footer></body></html>`
   assert.deepEqual(people(about, 'https://brightpathdental.example/about'), ['Daniel Kim, Founder'])
 })
+
+test('heading controls and off-site actions never become named team members', () => {
+  const profile = '<a href="/our-team/jeff-hoogendam/">Jeff Hoogendam</a>'
+  for (const control of [
+    '<button>Jeff Hoogendam</button>',
+    '<span role="button">Jeff Hoogendam</span>',
+    '<a role="button" href="/action">Jeff Hoogendam</a>',
+    '<a href="https://outside.example/profile">Jeff Hoogendam</a>',
+    '<a href="#">Jeff Hoogendam</a>',
+  ]) {
+    const names = people(TEAM_PAGE.replace(profile, control), 'https://www.uncommonlogic.com/about/our-team/')
+    assert.deepEqual(names, ['Barbara Cavness, CEO', 'Jim McKinley, Co-Founder'], control)
+  }
+})
+
+test('a button before the first title cannot supply a buyer name', () => {
+  const page = TEAM_PAGE.replace('<a href="/our-team/barbara-cavness/">Barbara Cavness</a>', '<button>Barbara Cavness</button>')
+  // The existing orphan-title rule can withhold later entries. Never assign the role to the button.
+  assert.equal(people(page, 'https://www.uncommonlogic.com/about/our-team/').some(name => name.startsWith('Barbara Cavness,')), false)
+})
