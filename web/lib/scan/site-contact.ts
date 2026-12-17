@@ -52,7 +52,7 @@ export function onCompanySite(r: SiteRow, ld: string | null): boolean {
   return r.kind !== 'email' || emailIdentity(r.value) === ld
 }
 export const isFounderRoute = (r: SiteRow): boolean =>
-  r.kind === 'phone' || (r.kind === 'email' && emailIdentity(r.value) !== null && !isRecruitingInbox(r.value) && !NOT_A_FOUNDER_ROUTE.test(r.value.trim().split('@')[0].replace(/[._-]/g, '')))
+  r.kind === 'phone' || (r.kind === 'email' && emailIdentity(r.value) !== null && !isRecruitingInbox(r.value) && !NOT_A_FOUNDER_ROUTE.test(r.value.trim().split('@')[0].split('+')[0].replace(/[._-]/g, '')))
 
 // P0-2: LinkedIn profile as valid contact route (work email OR LinkedIn)
 export const isLinkedInRoute = (r: SiteRow): boolean =>

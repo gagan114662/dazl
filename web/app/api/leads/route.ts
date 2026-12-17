@@ -6,6 +6,7 @@ import { latestLeadSourceReviews } from '@/lib/db/lead-source-reviews'
 import { currentnessHeldFromRow, currentnessRowsForJob, windowHeld } from '@/lib/outreach/currentness'
 import {requiredGateHeld, requiredGateHeldForJob} from '@/lib/scan/held-state'
 import { NextRequest, NextResponse } from 'next/server'
+import { visibleLeadChannels } from '@/lib/outreach/company-phone-visibility'
 import { getScanDb, requireUser } from '@/lib/scan/service'
 import { workEmailPageRead } from '@/lib/people/work-email'
 import { sqliteLeadsRead } from '@/lib/db/leads-read'
@@ -78,7 +79,7 @@ export async function GET(req: NextRequest) {
   }
   const held = heldRows.map(l => ({ id: l.id, company: l.company, source_url: l.source_url, signal: l.signal ?? null, event_date: l.event_date, hold_reason: l.review_reason ?? finalCheckReason(l.id, l.event_date) }))
   const sequences = await db.sequenceStatusByLead(user.tenantId)
-  const enr = await db.enrichmentsForLeads(user.tenantId, leads.map(l => l.id))
+  const enr = visibleLeadChannels(scanDb, user.tenantId, await db.enrichmentsForLeads(user.tenantId, leads.map(l => l.id)))
   const mailboxRefusals = legacyMailboxRefusals(scanDb, user.tenantId, leads, enr)
   const evts = await db.eventsForLeads(user.tenantId, leads)
   const pri = await db.leadPriorities(user.tenantId, leads)

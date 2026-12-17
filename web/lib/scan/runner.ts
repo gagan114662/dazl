@@ -1860,6 +1860,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const tag = db.prepare('UPDATE leads SET source_kind = ?, company_domain = COALESCE(?, company_domain) WHERE id = ?')
   const forLinkedIn: LaneLead[] = []
   const needsContactCrawl: { id: string; company: string; source_url: string; signal: string; evidence_excerpt: string | null; person: string | null }[] = []
+  const phoneOnly: typeof needsContactCrawl = []
   const siteHints: { company: string; website: string }[] = []
   const jobBankDomainLookups = new Set<string>()
   for (const l of checked) {
@@ -1871,6 +1872,10 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         if (!l.domain && isJobBankPosting(l.evidence_url)) jobBankDomainLookups.add(row.id)
         needsContactCrawl.push({ ...row, signal: l.signal, evidence_excerpt: l.evidence_quote, person: l.person })
         if (l.domain) siteHints.push({ company: l.company, website: l.domain })
+      } else if (l.domain && !l.request_reply) {
+        // Keep existing name/email work first and use the same bounded website pass.
+        phoneOnly.push({ ...row, signal: l.signal, evidence_excerpt: l.evidence_quote, person: l.person })
+        siteHints.push({ company: l.company, website: l.domain })
       }
     }
     tag.run(DISCOVER_SOURCE_KIND, l.domain, row.id)
@@ -1901,7 +1906,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     if (l.likely_email && !l.email) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'likely_email', value: l.likely_email.slice(0, 254), label: LIKELY_EMAIL_LABEL, confidence: null,
       source_url: l.likely_email_source_url ?? l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
   }
-  if (needsContactCrawl.length && sitecrawlEnabled()) {
+  if ((needsContactCrawl.length || phoneOnly.length) && sitecrawlEnabled()) {
     beginEnrichment(db, job.id, job.attempts)
     const completedCrawlIds: string[] = []
     try {
@@ -1910,7 +1915,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         ? freeSiteFinderFor(db, job, { freeSiteFetch, crawlGet }, signal)
         : undefined
       await crawlJob(db, job.user_id, job.id, {
-        leads: needsContactCrawl,
+        leads: [...needsContactCrawl, ...phoneOnly],
+        phoneOnlyIds: new Set(phoneOnly.map(row => row.id)),
         textSites: siteHints,
         companyFirstContacts: true,
         signal,

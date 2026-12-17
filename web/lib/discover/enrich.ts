@@ -386,6 +386,11 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   const part = domain || !proposedDomain ? null : [...seen.values()].map(page => ({ h: host(page.url), page })).find(({ h, page }) => !!h && h.endsWith('.' + proposedDomain) && !!page.text && siteNamesCompany(lead.company, h, page.text))?.h ?? null
   if (part) return verifyContact(lead, { ...candidate, domain: part }, seen)
   candidate = { ...candidate, domain }
+  // Keep an established buyer's identity across enrichment. Initial + surname
+  // can match two people, even when the company really publishes the address.
+  if (lead.person && candidate.person && !samePerson(lead.person, candidate.person)) {
+    candidate = { ...candidate, email: null, email_source_url: null }
+  }
   const ownPage = (url: string | null) => !!domain && !!url && host(url) === domain
   const person = candidate.person
   const title = candidate.title
