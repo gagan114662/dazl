@@ -18,14 +18,14 @@ export const sellerLineFor = (c: MatrixCase): string => (c.offer ?? c.seller ?? 
 // what the scan really cost: settled calls at their vendor-reported cost, reserved ones at their worst case; a call the cap
 // refused was never sent, so its recorded worst case is not spend
 export function spentUsd(db: Database.Database, jobId: string): number {
-  return (db.prepare("SELECT round(sum(coalesce(actual_usd, reserve_usd)), 4) AS usd FROM scan_spend_calls WHERE scan_job_id = ? AND status <> 'refused'").get(jobId) as { usd: number | null }).usd ?? 0
+  return (db.prepare("SELECT round(sum(coalesce(actual_usd, reserve_usd)), 9) AS usd FROM scan_spend_calls WHERE scan_job_id = ? AND status <> 'refused'").get(jobId) as { usd: number | null }).usd ?? 0
 }
 
 export async function* runMatrixCases(cases: readonly MatrixCase[], run: (c: MatrixCase) => Promise<CaseResult>) {
   for (const c of cases) {
     const result = await run(c)
     yield result
-    if (result.cost_unsettled) return
+    if (result.cost_unsettled || result.cost_over_cap) return
   }
 }
 
@@ -73,9 +73,13 @@ export async function runCase(db: Database.Database, c: MatrixCase, o: { tenant:
     "SELECT 1 FROM scan_spend_calls WHERE scan_job_id = ? AND user_id = ? AND status IN ('reserved', 'kept') LIMIT 1",
   ).get(id, o.tenant))
   const usd = job && !costUnsettled ? spentUsd(db, id) : null
+  const costOverCap = usd !== null && usd > o.cap + 1e-9
   const m = measureCase(db, o.tenant, id, c, o.now)
   const v = verdict(m, o.thresholds)
+  if (costOverCap) v.why.push(`settled cost US$${usd} exceeded the US$${o.cap} case cap`)
   // done and failed are the only finished states: pending/running (a retry that never came, a stopped run) are INCOMPLETE too
   const incomplete = costUnsettled || (error !== null && INCOMPLETE.has(error)) || (j.status !== 'done' && j.status !== 'failed')
-  return { id: c.id, label: c.label, status: incomplete ? 'INCOMPLETE' : j.status, error, ...m, seconds: Math.round((Date.now() - t0) / 1000), usd, ...(costUnsettled ? { cost_unsettled: true } : {}), pass: v.pass && !incomplete && j.status === 'done', why: v.why }
+  return { id: c.id, label: c.label, status: incomplete ? 'INCOMPLETE' : j.status, error, ...m, seconds: Math.round((Date.now() - t0) / 1000), usd,
+    ...(costUnsettled ? { cost_unsettled: true } : {}), ...(costOverCap ? { cost_over_cap: true } : {}),
+    pass: v.pass && !incomplete && !costOverCap && j.status === 'done', why: v.why }
 }
