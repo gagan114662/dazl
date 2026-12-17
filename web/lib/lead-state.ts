@@ -103,7 +103,7 @@ export function heldState(l: PreviewLead & { review_reason?: string | null; huma
     if (discoverReady(s)) return null
     if (s === 'rejected' || s === 'review') return { state: s, cause: null }
     if (s === 'no_contact') return { state: 'research', cause: 'contact' }
-    const confirmedHold = uncheckableCause(l.human_confirmed_from)
+    const confirmedHold = uncheckableCause(l.human_confirmed_from) ?? uncheckableCause(l.review_reason)
     return { state: 'research', cause: confirmedHold ?? (!l.event_date ? 'undated' : l.gate_held ? 'unsupported' : 'unfit') }
   }
   const why = heldReason(l)

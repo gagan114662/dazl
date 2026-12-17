@@ -23,6 +23,25 @@ test('a verified date is acknowledged while the rest of the source proof awaits 
     reason: 'The signal date is verified, but the rest of the proof still needs checking. Open the cited source under Needs your review.',
   })
 
+  // #2256, launch walk: confirming the source cannot supply a missing date or change the fit grade.
+  for (const blocked of [
+    { ...lead, event_date: null, event_date_proof: null },
+    { ...lead, review_reason: 'location_mismatch' },
+    { ...lead, fit: 1 },
+    { ...lead, signal: '' },
+  ]) {
+    const confirmed = { ...blocked, review_reason: null, human_confirmed_from: blocked.review_reason }
+    assert.equal(discoverState(confirmed), 'research')
+    assert.equal(discoverState(blocked), 'research')
+    assert.deepEqual(discoverApprove(blocked), discoverApprove(confirmed))
+    assert.equal(discoverApprove(blocked).ok, false)
+  }
+
+  const profile = { ...lead, event_date: null, event_date_proof: null, qualification: 'MATCH 85/100: strong fit' }
+  assert.equal(discoverState(profile), 'review')
+  assert.equal(discoverApprove(profile).ok, false)
+  assert.equal(discoverState({ ...profile, review_reason: null }), 'ready_email')
+
   const complete = { ...lead, review_reason: null }
   assert.deepEqual(discoverApprove(complete), { ok: true })
   assert.equal(discoverState(complete), 'ready_email')
