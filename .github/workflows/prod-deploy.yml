@@ -1,8 +1,8 @@
 name: prod-deploy
 # Gate 4 (Gagan, approved 2026-11-16): deploy one GREEN commit to dazl.ai, then one acceptance pass. docs/CI-GATES.md.
 # ops/prod/deploy-prod.sh on the box does the DB backup (step 1), the prebuilt pull, the blue/green switch, the page +
-# hydration smoke and the automatic rollback on any failure. A PASS from this run is the live check for every issue in the
-# batch; Quest closes them with "Quest live check (prod <sha>): PASS".
+# hydration smoke and the automatic rollback on any failure. Quest closes issues only on a
+# "Quest live check (prod <sha>): PASS" line. Evidence-only entries are required checks that leave the issue open.
 on:
   workflow_dispatch:
     inputs:
@@ -10,7 +10,7 @@ on:
         description: 'Full 40-hex commit on main that carries the main-green status'
         required: true
       manifest:
-        description: 'Batch manifest: JSON list of {issue, check} (repo path, e.g. ops/acceptance/batches/<date>.json)'
+        description: 'Batch manifest path in the repo. Entries contain {issue, check}; set evidenceOnly: true for partial evidence that leaves the issue open.'
         required: true
       # GetFoolish/dazl-qa#49. The deploy asks the home page's bridge, after the switch, whether its searches reach the new release, and
       # rolls back when they do not. THE ESCAPE HATCH: when the bridge is down for a reason that has nothing to do with this deploy and the
@@ -137,7 +137,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Scripted acceptance, one check per issue (PASS lines only for issues whose own check passed)
+      - name: Scripted acceptance (PASS for complete issue checks, supporting evidence for partial checks)
         env:
           SHA: ${{ inputs.sha }}
           MANIFEST: ${{ inputs.manifest }}

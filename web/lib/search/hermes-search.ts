@@ -3,7 +3,7 @@
 import {isShown,type CheckedLead} from '../discover/check.ts'
 import type { DiscoverUsage } from '../discover/agent.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
-import { modelCostUsd, reserveScanSpend, servedCostUsd, scanModelPrice } from '../scan/spend-cap.ts'
+import { modelCostUsd, reserveScanSpend, servedCostUsd, scanModelPrice, spendAttemptUncertain } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
@@ -238,17 +238,18 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     const trial=responseKind==='buyer_research_turn'?process.env.DAZL_RESEARCH_MODEL:undefined
     const useModel=trial&&Array.isArray(contract.models)&&contract.models.includes(trial)&&scanModelPrice(trial)?trial:MODEL
     const useTokens=useModel===MODEL?MAX_TOKENS:1500
-    if (uncertainRuns.has(usage)) throw new Error('accounting_uncertain')  // not sent: the reservation is released at no cost below
-    dispatched = true
     let response:Response|null=null
     for(let attempt=0;attempt<2;attempt++){
+      // A sibling can lose its response during the health check or retry pause.
+      if (uncertainRuns.has(usage) || spendAttemptUncertain()) throw new Error('accounting_uncertain')
+      dispatched = true
       response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal })
       if(response.ok)break
       const gatewayError=await completionRefusal(response)
       if(gatewayError){
         const retry=attempt===0
         console.warn(JSON.stringify({type:'buyer_completion_rejected',stage:responseKind,status:response.status,gateway_error:gatewayError,retry}))
-        if(retry){await retryPause();continue}
+        if(retry){dispatched=false;await retryPause();continue}
         await hold?.settle(0);settled=true
         throw new CompletionRejected(response.status,gatewayError)
       }
@@ -262,9 +263,10 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     // Price the model actually served. Unknown billing holds the reservation and stops.
     // A Codex answer is on the operator's flat ChatGPT plan: it costs the search nothing.
     const cost = codex && data.model === CODEX_MODEL ? 0 : servedCostUsd(data.model, normalized)
+    if (hold && cost === null) uncertainRuns.add(usage)
     await hold?.settle(cost)
     settled = true
-    if (hold && cost === null) { uncertainRuns.add(usage); throw new Error('accounting_uncertain') }
+    if ((hold && cost === null) || spendAttemptUncertain()) throw new Error('accounting_uncertain')
     usage.requests++
     usage.input_tokens += normalized?.input_tokens ?? 0
     usage.output_tokens += normalized?.output_tokens ?? 0
@@ -280,6 +282,8 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     if (!settled) {
       // The operator's flat ChatGPT plan bills nothing per question, so a question that failed on it cost nothing for
       // certain: it settles at $0 and ends that one company, never the whole search as an uncertain charge.
+      // Close dispatch before awaiting the ledger write, including slow PostgreSQL commits.
+      if (dispatched && !flatPlan) uncertainRuns.add(usage)
       await hold?.settle(dispatched && !flatPlan ? null : 0)
       const status=(error as {status?:number})?.status
       if(dispatched && flatPlan && !signal?.aborted && (status===undefined || status>=500)){

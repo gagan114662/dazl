@@ -2,9 +2,8 @@
 // provider stubs. Default runs Playwright too. Use --http-only where Chromium
 // is unavailable; --same-brand uses the current brand with stale targeting.
 // Build the ordinary app first; no confirmed scan is sent.
-// Leads has no search form (GetFoolish/dazl-qa#6: a search is typed on the home page's form), so the offer
-// preflight is proven on the signed estimate route itself; the browser part only proves Leads offers the
-// New search link, has no form, and admits nothing.
+// In the standalone app, Leads has one authenticated search form. Exercise the signed
+// estimate route and prove that viewing the form never submits it or alters the profile.
 import { createRequire } from 'node:module'
 import { createHash,randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -91,7 +90,7 @@ try{
   assert.equal(latest.data.icp.summary,buyer.summary)
   const leads=await fetch(base+'/app/leads',{headers:{cookie:'dazl_session='+token},redirect:'manual'})
   assert.equal(leads.status,200)
-  assert.doesNotMatch(await leads.text(),/Who do you want to reach/,'Leads has no search form of its own')
+  assert.equal((await leads.text()).match(/<form\b[^>]*data-testid="app-search-start"/g)?.length,1,'one standalone search form in the signed page')
   const before=await request('/api/scan/estimate',{query,icp:latest.data.icp,reviewed:false})
   console.log('signed old-context quote status:',before.status,'same brand:',sameBrand)
   assert.equal(before.status,sameBrand?200:409,'only a different seller offer needs a choice')
@@ -120,10 +119,13 @@ try{
     await page.goto(base+'/app/leads',{waitUntil:'networkidle'})
     // This server has no home page site in front of it (HOME_SEARCH_FORM unset), so Leads carries the app's one search box
     // and no link to a form that is not there (lib/search-entry.ts).
-    const link=page.getByTestId('new-search-box').getByTestId('app-search-start')
-    await link.waitFor()
+    const form=page.getByTestId('new-search-box').getByTestId('app-search-start')
+    await form.waitFor()
     assert.equal(await page.getByTestId('new-search-box').getByTestId('new-search').count(),0)
-    assert.equal(await page.getByLabel('Who do you want to reach?').count(),0)
+    assert.equal(await page.getByLabel('Who do you want to reach?',{exact:true}).count(),1)
+    const field=form.getByRole('textbox',{name:'Who do you want to reach?',exact:true})
+    assert.equal(await field.inputValue(),'','the previous buyer search must not be prefilled')
+    assert.equal(await form.getByRole('button',{name:'Start search',exact:true}).count(),1)
     assert.equal(await page.getByRole('button',{name:'Find leads'}).count(),0)
     assert.deepEqual(admissions,[])
     for(const width of [1280,390]){

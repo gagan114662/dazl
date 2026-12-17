@@ -6,6 +6,12 @@ describes; when two open PRs both touch it, the second to merge takes main's cop
 
 Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8e8a73e7`).
 
+## #2260 · Public pricing and signed preview recovery
+
+- From main 60faa02e. The homepage pricing link goes to /pricing. It reads the deployed trial allowance and uses the current notice policy. No checkout or payment change. Verify the fee disclosure, terms, narrow screen and /app destination on staging. #2252 remains open for Stripe test delivery.
+- #2255 and #2256. The standalone form must stay disabled on unreadable profiles and offer a retry. Only a successful empty profile can trigger setup. Preview checks the current Home, Settings, Leads and Campaigns surfaces. The retired checklist is no longer a Home requirement. No suggestion, sourcing, qualification, send or account-limit change.
+- See #2259 for current versions. Reconcile overlapping tests and the profile guard with #2246 and #2247. Keep production on the free beta. Verify prebuilt assets, rollback and backup before promotion.
+
 ## Search queue · overlapping requests (Ziggy, branch `ziggy/search-recovery`, Refs #2242)
 
 - A matched private London run on the queue fix still timed out eight times. A 33-second batch replay reproduced five requests for a single late page. Multi-query calls now give the first answer more of the existing budget; single-query, cancellation, recovery probes and total normal wait remain unchanged. Recheck the same case with both the web code and the transport pinned, not just the web deployment. No benchmark or release claimed.

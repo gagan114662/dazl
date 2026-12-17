@@ -8,8 +8,9 @@ import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import { setErrorSinks, type ErrorRecord } from '../../lib/ops/errors.ts'
 import { newRequestId } from '../../lib/ops/request-log.ts'
 
+process.env.STRIPE_WEBHOOK_SECRET = 'whsec_offline_fixture'
 process.env.STRIPE_SECRET_KEY = 'sk_test_fixture'
-process.env.BILLING_AVAILABLE = '1' // the beta switch (lib/beta.ts): these checks start a checkout, so billing is on in this process only
+Object.assign(process.env, { DAZL_ENV: 'staging', BILLING_AVAILABLE: '1' })
 process.env.STRIPE_PRICE_PRO = 'price_fixture'
 const checkout = await import('../../app/api/billing/checkout/route.ts')
 const T = 'c'.repeat(32)

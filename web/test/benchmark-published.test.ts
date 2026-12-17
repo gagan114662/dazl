@@ -60,6 +60,16 @@ test('a live batch with an evaluator that is not independent says so', () => {
   assert.match(v.live!.evaluator, /NOT independent/)
 })
 
+test('the published batch labels held reserves as cap usage and keeps system spend unknown', () => {
+  const b = liveBatch()
+  b.spent_usd = 0.75
+  b.report.find(row => row.system === 'dazl')!.spend_usd = null
+  const view = scorecardView(pub(b), EX).live!
+  assert.match(view.meta, /\$0\.75 counted toward the cap, including any unsettled reservations/)
+  assert.doesNotMatch(view.meta, /spent \$0\.75/)
+  assert.equal(view.systems.find(row => row.system === 'dazl')!.facts.find(fact => fact.label === 'Spend')?.value, 'unknown')
+})
+
 test('one batch cannot show a win: without a repeated-run analysis the page says so', () => {
   const v = scorecardView(pub(liveBatch()), EX)
   assert.equal(v.superiority, null)
