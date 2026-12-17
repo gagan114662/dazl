@@ -223,3 +223,21 @@ test('private QA denies JSON requests outside the fixed public date endpoints be
   const post = new Request(api, { method: 'POST', headers: { accept: 'application/json' } })
   assert.equal((await publicQaPage(post, async () => assert.fail('must be GET'))).status, 400)
 })
+
+test('the shared CLI cap counts search batches and model turns and stops before dispatch', async () => {
+  let calls = 0
+  const local = personalTransport(async kind => { calls++; return kind === 'web_search' ? '[[],[]]' : '{}' })
+  const route = chatgptRoute(local.env)!
+  const complete = () => local.send(route.gateway, { method: 'POST', headers: { Authorization: 'Bearer ' + route.token },
+    body: JSON.stringify({ transport: 'codex', prompt: 'analysis', max_tokens: 32 }) })
+  const search = () => local.send(new URL('/search', route.search), { method: 'POST', body: JSON.stringify({ queries: ['a', 'b'] }) })
+  const before = local.usage()
+  assert.equal((await search()).status, 200)
+  for (let i = 0; i < 99; i++) assert.equal((await complete()).status, 200)
+  assert.deepEqual(before, { model_turns: 0, search_turns: 0 })
+  assert.equal((await search()).status, 400)
+  await assert.rejects(complete(), /codex_stopped/)
+  assert.equal(local.reason(), 'codex_turn_cap')
+  assert.deepEqual(local.usage(), { model_turns: 99, search_turns: 1 })
+  assert.equal(calls, 100)
+})

@@ -221,6 +221,7 @@ const results: CaseResult[] = []
 let crashed = false
 for await (const r of runMatrixCases(cases, async c => {
   const tenantId = tenantOf(c)
+  const before = personal?.usage()
   if (chatgpt) process.env.DAZL_CHATGPT_TEST_USERS = tenantId
   let scanId: string | undefined
   let candidates: Parameters<NonNullable<RunDeps['onApolloEvidence']>>[0] | undefined
@@ -236,7 +237,11 @@ for await (const r of runMatrixCases(cases, async c => {
   // runCase races its watchdog against the worker. A stopped SQL job prevents
   // later reservations, but an already-running Codex process also needs cancellation.
   if (personal && (r.error || r.status !== 'done' || r.cost_unsettled || r.cost_over_cap)) personal.cancel()
-  receipts.push({ id: c.id, ...(personal?.reason() ? { cli_error: personal.reason() } : {}), calls: db.prepare(
+  // Ledger rows track the app's reservations. CLI search turns can serve
+  // multiple queries and do not necessarily have a corresponding ledger row.
+  const after = personal?.usage()
+  const cli = before && after ? { search_turns: after.search_turns - before.search_turns, model_turns: after.model_turns - before.model_turns } : undefined
+  receipts.push({ id: c.id, cli, ...(personal?.reason() ? { cli_error: personal.reason() } : {}), calls: db.prepare(
     'SELECT status, COUNT(*) AS calls, SUM(actual_usd) AS actual_usd FROM scan_spend_calls WHERE user_id = ? GROUP BY status ORDER BY status'
   ).all(tenantId) })
   if (evidenceOutput) {
@@ -265,9 +270,10 @@ for await (const r of runMatrixCases(cases, async c => {
 
 const costUnsettled = results.some(r => r.cost_unsettled)
 const costOverCap = results.some(r => r.cost_over_cap)
-const stopped = costUnsettled ? 'cost_unsettled' : costOverCap ? 'cost_over_cap' : null
+const budgetStopped = results.some(r => r.error === 'budget_stopped')
+const stopped = costUnsettled ? 'cost_unsettled' : costOverCap ? 'cost_over_cap' : budgetStopped ? 'budget_stopped' : null
 const stopNote = stopped ? `Benchmark stopped after ${results.length}/${cases.length} cases: ${costUnsettled
-  ? 'reconcile unsettled spend before running more.' : 'settled spend exceeded the case cap.'}\n\n` : ''
+  ? 'reconcile unsettled spend before running more.' : costOverCap ? 'settled spend exceeded the case cap.' : 'the scan stopped at its spending limit.'}\n\n` : ''
 const table = stopNote + matrixTable(results, thresholds, { commit, date, contacts: contacts ? savedContactKeys : null })
 const outDir = path.resolve(expand(opt('out') ?? process.env.MATRIX_OUT ?? path.join(root, '..', 'matrix-local-results')))
 mkdirSync(outDir, { recursive: true })
