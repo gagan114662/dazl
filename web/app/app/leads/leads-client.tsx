@@ -21,7 +21,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import Link from 'next/link'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
-import { emptyLeadsMessage, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
+import { emptyLeadsMessage, heldCandidateReasonText, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
 import { eventTypeLabel } from '@/lib/events/labels'
 import { companySearchEligible, findContactOffered } from '@/lib/scan/find-contact-eligible'
 import { contactsFromEnrichments, onlyNameOnly, peopleSourceText, type RankedPerson } from '@/lib/people/rank'
@@ -416,11 +416,12 @@ export default function LeadsClient() {
   const [otherActiveJobId, setOtherActiveJobId] = useState<string | null>(null)
   const [otherActiveReadFailed, setOtherActiveReadFailed] = useState(false)
   const csvActive = !!csvBatch && ((csvBatch.counts.queued ?? 0) + (csvBatch.counts.running ?? 0) > 0)
+  const activeBatchId = csvActive ? csvBatch?.batch_id : null
   useEffect(() => {
-    if (!csvActive || !csvBatch) return
-    const t = setInterval(() => void pollCsv(csvBatch.batch_id), 5000)
+    if (!activeBatchId) return
+    const t = setInterval(() => void pollCsv(activeBatchId), 5000)
     return () => clearInterval(t)
-  }, [csvActive, csvBatch?.batch_id])
+  }, [activeBatchId])
 
   const [hiddenCount, setHiddenCount] = useState(0)
   // The page's stored Find work email answers, read once with the leads (#1182): no per-lead GET on load.
@@ -624,7 +625,7 @@ export default function LeadsClient() {
   const jobIdRef = useRef<string | null>(null)
   useLayoutEffect(() => { jobIdRef.current = jobId; leadIdsRef.current = leads.map(l => l.id) })
   const leadKey = leads.map(l => l.id).join(',')
-  useEffect(() => { if (leadKey) void loadScanDrafts() }, [leadKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (leadKey) void loadScanDrafts() }, [leadKey])
   useEffect(() => { fetch('/api/crm').then(r => r.ok ? r.json() : null).then(j => setCrmOn(!!j?.configured)).catch(() => {}) }, [])
   const loadWatches = async () => {
     const r = await fetch('/api/watch').catch(() => null)
@@ -747,12 +748,12 @@ export default function LeadsClient() {
   }, [otherActiveJobId])
   // Restore the last profile so a reload never loses it (item: ICP persistence).
   useEffect(() => {
-    if (jobId) return
+    if (viewedJob.current) return
     void fetch('/api/scan/latest').then(r => r.ok ? r.json() : null).then(j => {
       if (!j) return
       // Either order of responses: a job is being viewed (adopted, or named by the URL) => keep ITS query and profile.
       if (viewedJob.current || /^[a-f0-9]{24}$/.test(new URLSearchParams(window.location.search).get('job_id') ?? '')) return
-      if (j.query && !query) setQuery(q => q || j.query)
+      if (j.query) setQuery(q => q || j.query)
       if (j.icp) setIcp({ icp: j.icp, source: j.icp_source ?? 'user', query: typeof j.query === 'string' ? j.query : null })
     }).catch(() => {})
   }, [])
@@ -1299,15 +1300,15 @@ export default function LeadsClient() {
       {heldCandidates.length > 0 && (
         <section className="card p-4 mb-4 text-sm" aria-label="Held by checks" data-testid="held-candidates">
           <h2 className="font-medium mb-2">Held by checks ({heldCandidates.length})</h2>
-          <p className="text-[var(--ink-2)] mb-2">Found but not shown as leads, and not counted as needing your review. Each is held for the reason given. Read-only.</p>
+          <p className="text-[var(--ink-2)] mb-2">These results are here for reference. You can read the source when a link is available.</p>
           <ul className="space-y-1">
             {heldCandidates.map(h => (
               <li key={h.id} data-testid="held-candidate">
                 <span className="font-medium">{h.company}</span>
                 {h.signal ? <span className="text-[var(--ink-2)]"> · {h.signal}</span> : null}
                 {h.event_date ? <span className="text-[var(--ink-2)]"> · {h.event_date}</span> : null}
-                <span className="ml-1 rounded bg-[var(--bg-2,#f3f3f3)] px-1" data-testid="held-reason">{h.hold_reason.replace(/_/g, ' ')}</span>
-                {/^https:\/\//.test(h.source_url) ? <a className="ml-1 underline" href={h.source_url} target="_blank" rel="noopener noreferrer nofollow">source</a> : null}
+                <span className="ml-1 rounded bg-[var(--bg-2,#f3f3f3)] px-1" data-testid="held-reason">{heldCandidateReasonText(h.hold_reason)}</span>
+                {/^https:\/\//.test(h.source_url) ? <a className="ml-1 underline" href={h.source_url} target="_blank" rel="noopener noreferrer nofollow">Read source</a> : null}
               </li>
             ))}
           </ul>
@@ -1365,7 +1366,7 @@ export default function LeadsClient() {
               ? 'No leads passed the checks for review.'
               : status === 'done' && currentView?.marked && !currentView.counts
               ? 'Lead results could not be checked. Refresh to try again.'
-              : emptyLeadsMessage(status, 0, hiddenCount, currentView && !currentView.marked ? (currentView.discover ? quality?.needs_review : countLine?.needsReview) : 0, !showSeen && repeats.collapsible ? repeats.repeats : 0, !jobId && pastJobs ? pastJobs.filter(j => j.lead_count > 0).length : 0) ?? ''}</p>
+              : emptyLeadsMessage(status, 0, hiddenCount, currentView && !currentView.marked ? (currentView.discover ? reviewSplit.review.length : countLine?.needsReview) : 0, !showSeen && repeats.collapsible ? repeats.repeats : 0, !jobId && pastJobs ? pastJobs.filter(j => j.lead_count > 0).length : 0, currentView?.discover && !currentView.marked ? researchLeads.length : 0) ?? ''}</p>
         ) : (
           <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
         )}

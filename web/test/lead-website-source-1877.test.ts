@@ -23,6 +23,55 @@ async function renderWebsite(row: typeof crawl) {
   }))
 }
 
+// Anonymised live result: a discovery card has a first-party proof page but no
+// person, mailbox or domain enrichment. It should cite the page it actually read.
+async function renderDiscoverySource(overrides = {}) {
+  const { WebsiteProvenance } = await import('../app/app/leads/field-provenance.tsx')
+  const lead = {
+    company_domain: website, source_kind: 'discover', source_url: 'https://www.company.example/o-nas/',
+    evidence_excerpt: 'Our service team has been here for years.', confidence: 65, enrichments: [],
+    ...overrides,
+  }
+  return renderToStaticMarkup(createElement(WebsiteProvenance, { lead }))
+}
+
+test('#1877 cite the recorded company page when no separate contact source is stored', async () => {
+  const html = await renderDiscoverySource()
+  assert.match(html, /href="https:\/\/www\.company\.example\/o-nas\/"[^>]*>Website source<\/a>/)
+  assert.doesNotMatch(html, /source unavailable|verified/i)
+})
+
+test('#1877 never turn a directory, unsafe address or unsupported record into a company citation', async () => {
+  for (const change of [
+    { source_url: 'https://directory.example/companies/company.example' },
+    { source_url: 'https://company.example.unrelated.example/' },
+    { source_url: 'https://elsewhere.example@company.example/' },
+    { source_url: 'ftp://company.example/' }, { source_url: 'not a URL' },
+    { source_url: null }, { evidence_excerpt: '   ' }, { source_kind: 'import' },
+    { own_fetch_failure: 'unreadable' }, { review_reason: 'source_review_required' }, { quarantined_at: 1 },
+    { evidence_purged_at: 1 }, { confidence: null }, { confidence: undefined },
+    { source_check: { fetch_status: 'fetched', quote_match: false, company_named: true } },
+    { source_check: { fetch_status: 'fetched', quote_match: true, company_named: false } },
+    { source_check: { fetch_status: 'unreadable', quote_match: true, company_named: true } },
+  ]) assert.match(await renderDiscoverySource(change), /Website source unavailable/)
+})
+
+test('#1877 confirming a previously failed proof does not certify the website', async () => {
+  const confirmed = {
+    human_confirmed_from: 'source_review_required', review_reason: null, confidence: null,
+    timing_note: 'Proof could not be checked.',
+  }
+  assert.match(await renderDiscoverySource(confirmed), /Website source unavailable/)
+  assert.match(await renderDiscoverySource({ ...confirmed, timing_note: null }), /Website source unavailable/)
+  assert.match(await renderDiscoverySource({ ...confirmed, confidence: 65 }), /Website source unavailable/)
+  assert.match(await renderDiscoverySource({
+    ...confirmed, source_check: { quote_match: false, company_named: true },
+  }), /Website source unavailable/)
+  const independent = await renderDiscoverySource({ ...confirmed, enrichments: [crawl] })
+  assert.match(independent, /href="https:\/\/www\.company\.example\/about"[^>]*>Website source<\/a>/)
+  assert.doesNotMatch(independent, /o-nas/)
+})
+
 test('#1877 a saved company website shows its historical first-party crawl source', async () => {
   const html = await renderWebsite(crawl)
   assert.match(html, /href="https:\/\/www\.company\.example\/about"[^>]*>Website source<\/a>/)

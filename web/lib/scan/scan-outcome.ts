@@ -1,5 +1,6 @@
 import { enrichState } from './enrichment.ts'
 import { CLAUDE_KEY_REQUIRED_COPY } from '../error-copy.ts'
+import { sourceEntryText, sourceName } from '../source-progress-copy.ts'
 
 // What a past scan ended as, read only from what the scan job row records (status, error and the counts the runner
 // writes when it finishes), with one next step each. Used by the Leads history, the Home plays and the campaign page so
@@ -77,8 +78,8 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
 // What the empty result honestly is, given every recorded source. Evidence that yielded no candidates and unavailable sources are named; neither is a zero result.
 function emptyResult(j: ScanRecord, open: string): ScanOutcome {
   const ev = j.evidence_sources ?? [], unknown = j.unknown_sources ?? []
-  if (ev.length) return { kind: 'none_extracted', label: 'No candidates were extracted', detail: `${ev.map(e => `${e.source} returned ${plural(e.evidence, 'item')}`).join('; ')}, none matched as candidates.${unknown.length ? ` ${unknown.join(', ')} was unavailable or has no recorded counts.` : ''} This is not a zero-results scan and does not show that no matching companies exist.`, next: { text: 'See what the scan read', href: open } }
-  if (unknown.length) return { kind: 'none_extracted', label: 'No candidates - a source was unavailable', detail: `${unknown.join(', ')} was unavailable, not run or has no recorded counts (unknown, not zero), so the other sources returning nothing does not show that no company matches.`, next: { text: 'See what the scan read', href: open } }
+  if (ev.length) return { kind: 'none_extracted', label: 'No candidates were extracted', detail: `${ev.map(e => `${e.source} returned ${plural(e.evidence, 'item')}`).join('; ')}, none matched as candidates.${unknown.length ? ` ${unknown.join(', ')} did not report results.` : ''} This is not a zero-results scan and does not show that no matching companies exist.`, next: { text: 'See what the scan read', href: open } }
+  if (unknown.length) return { kind: 'none_extracted', label: 'No candidates - a source was unavailable', detail: `${unknown.join(', ')} did not report results. The source may have been unavailable or skipped. Other sources found nothing, so we cannot tell whether any companies match.`, next: { text: 'See what the scan read', href: open } }
   return j.search_hits === 0 ? ZERO_MATCH() : NONE_EXTRACTED(open, j.empty_reason)
 }
 const sourcesFailed = (j: ScanRecord) => (j.failed_sources ?? []).length > 0
@@ -138,9 +139,16 @@ export function outcomeOwnCopy(o: unknown): string | null {
 }
 
 export function scanOutcome(j: ScanRecord): ScanOutcome {
-  const o = baseOutcome(j), partial = j.partial_sources ?? []
+  // Translate only the fields we display. Retain original IDs and counters in the report.
+  const o = baseOutcome({
+    ...j,
+    failed_sources: j.failed_sources?.map(sourceEntryText),
+    unknown_sources: j.unknown_sources?.map(sourceName),
+    evidence_sources: j.evidence_sources?.map(e => ({ ...e, source: sourceName(e.source) })),
+  })
+  const partial = j.partial_sources ?? []
   if (partial.length === 0 || !PARTIAL_KINDS.includes(o.kind)) return o
-  const cause = `${partial.join('; ')} - the result may be incomplete.`
+  const cause = `${partial.map(sourceEntryText).join('; ')} - the result may be incomplete.`
   const note = `Partial: ${cause}`
   // A partial source can never leave an empty result reading as "the sources returned nothing".
   if (o.kind === 'zero_match') return { kind: 'none_extracted', label: 'No candidates - a source answered only in part', detail: `${note} The other sources returned nothing, which does not show that no company matches.`, next: o.next, partial: cause }

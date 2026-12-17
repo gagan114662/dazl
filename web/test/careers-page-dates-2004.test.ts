@@ -66,3 +66,11 @@ test('#2004 careers page: a rail node on the same path but a different posting (
   assert.equal(s?.day, '2026-11-12', "the page's own posting, not the same-path rail node")
   assert.equal(datesThisPosting(s!, 'Sales Development Representative. Account Executive. We are hiring.', new URL(url)), true)
 })
+
+test('#2250 a related job with the same printed title cannot date a different posting', async () => {
+  const quote = 'Northwind is hiring a Sales Development Representative.'
+  const body = page([posting(PAGE + '-other', '2026-11-20', 'Sales Development Representative')], quote)
+  const checked = await checkLead(lead(quote, quote), [], fetchOf(body), 5_000, NOW)
+  assert.equal(checked.signal_seen, true)
+  assert.equal(checked.date, null)
+})

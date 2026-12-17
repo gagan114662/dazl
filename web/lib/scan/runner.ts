@@ -1560,6 +1560,16 @@ const publicBuyerPersonLabel = (url:string|null|undefined):string => /^https?:\/
 // Owner decision 2026-12-12: the same for a person matched by name and employer on a LinkedIn result that prints no role.
 const buyerPersonLabel = (l:CheckedLead):string => !l.title&&((!!l.email&&!!l.email_source_url&&l.person_source_url===l.email_source_url)||(!!l.linkedin_url&&l.person_source_url===l.linkedin_url)) ? ROLE_NOT_CONFIRMED : publicBuyerPersonLabel(l.person_source_url)
 
+function discoveryReviewLead(l: CheckedLead, now: number): ReviewLead {
+  const missingQuote = l.proof === 'confirmed' && !l.signal_seen && !l.quote_on_page && !l.proof_check && !l.contradicted_conditions?.length && !!l.signal_date
+  return {
+    ...discoveredLead(l, now),
+    review_reason: l.contradicted_conditions?.length ? CONDITION_CONTRADICTED : missingQuote ? 'quote_unconfirmed' : 'source_review_required',
+    ...(missingQuote ? { event_date_proof: null, event_date_proof_note: null } : {}),
+    ...(l.proof_check ? { timing_note: l.proof_check === 'spend_cap' ? 'Proof not checked (spend cap).' : 'Proof could not be checked.' } : {}),
+  }
+}
+
 const RULED_OUT=new Set(['competitor_excluded','outside_service_area','buyer_fit_not_established','qualify_below_bar'])
 // What goes to the person's review when a search finishes: an unconfirmed lead they could confirm by reading the source. A
 // company the research ruled out, or one for which nothing readable was found, is dropped and counted, never listed.
@@ -1586,8 +1596,7 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
     if (twin) {
       if (twin.name || !lead.person || !removeBareLead(db,job,twin.id)) return
     }
-    const saved=discoveredLead(lead,now)
-    if (!finish(db,job,'done',null,weak?{leads:[],review:[{...saved,review_reason:'source_review_required'}],dropped:{}}:{leads:[saved],review:[],dropped:{}},null,undefined,true)) throw new ScanStopped()
+    if (!finish(db,job,'done',null,weak?{leads:[],review:[discoveryReviewLead(lead,now)],dropped:{}}:{leads:[discoveredLead(lead,now)],review:[],dropped:{}},null,undefined,true)) throw new ScanStopped()
     const row=db.prepare('SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url=?').get(job.id,lead.company.slice(0,150),lead.evidence_url) as {id:string}|undefined
     if (!row) return
     db.prepare("UPDATE leads SET source_kind='discover',company_domain=COALESCE(?,company_domain) WHERE id=?").run(lead.domain,row.id)
@@ -1832,9 +1841,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const out: VerifyOutcome = {
     leads: shown.map(l => discoveredLead(l, now)),
     // GetFoolish/dazl-qa#15: a lead whose proof contradicts a condition the request states is held under its own reason.
-    review: unconfirmed.map(l => ({ ...discoveredLead(l, now), review_reason: l.contradicted_conditions?.length ? CONDITION_CONTRADICTED : 'source_review_required',
-      ...(l.proof_check ? { timing_note: l.proof_check === 'spend_cap' ? 'Proof not checked (spend cap).' : 'Proof could not be checked.' } : {}),
-    })),
+    review: unconfirmed.map(l => discoveryReviewLead(l, now)),
     dropped: { ...(gone.length ? { page_not_found: gone.length } : {}), ...(ruledOut.length ? { ruled_out_by_research: ruledOut.length } : {}) },   // the Leads page's words for it: "page no longer exists"
   }
   // #1579: the lane's own account goes into the saved run report, so a search that returns nothing says why (which budget it ran

@@ -1,3 +1,4 @@
+import { sourceName } from '../source-progress-copy.ts'
 import { PAID_VENDOR_OFF } from '../paid-vendors.ts'
 // One plain sentence per recorded provider failure, for the scan view. Pure text: this module is
 // imported by the browser bundle, so it must never pull the data layer or any server-only import.
@@ -34,7 +35,7 @@ export interface ProviderIssue {
 }
 
 export function providerIssueText(issue: ProviderIssue): string {
-  const who = issue.connector === 'enrich:apollo' ? 'Apollo' : issue.connector === 'enrich:pdl' ? 'People Data Labs' : issue.connector
+  const who = sourceName(issue.connector)
   const n = issue.lookups_affected
   const affected = n === 1 ? '1 lookup affected' : `${n} lookups affected`
   switch (issue.status) {

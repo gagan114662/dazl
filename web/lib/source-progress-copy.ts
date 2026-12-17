@@ -6,11 +6,31 @@ const NAMES: Record<string, string> = {
   'search:tinyfish': 'Web search', 'search:claude_discover': 'Finding leads and checking their proof', 'search:news': 'News articles', 'search:anthropic': 'Web research with your AI key', 'search:openai': 'Web research with your AI key',
   'adapter:jobboards': 'Job postings', 'adapter:github': 'GitHub', 'adapter:youtube': 'YouTube', 'adapter:v2ex': 'V2EX', 'adapter:rss': 'Feeds', 'adapter:pages': 'Web pages', 'adapter:brreg': 'Norway business register', 'adapter:careers': 'Company careers pages', 'adapter:companies-house': 'UK Companies House',
   'adapter:reddit': 'Reddit', 'adapter:x': 'X posts', 'adapter:linkedin': 'LinkedIn', 'adapter:facebook': 'Facebook',
+  'fallback:news': 'News articles', 'enrich:apollo': 'Apollo', 'enrich:pdl': 'People Data Labs',
+  'ats:greenhouse': 'Greenhouse job postings', 'ats:lever': 'Lever job postings', 'ats:ashby': 'Ashby job postings',
 }
+const LABELS = new Set(Object.values(NAMES))
 export function sourceName(source: string): string {
-  if (NAMES[source]) return NAMES[source]
-  const bare = source.replace(/^[a-z]+:/, '').replace(/[_-]+/g, ' ')
-  return bare ? bare[0].toUpperCase() + bare.slice(1) : source
+  if (LABELS.has(source)) return source
+  if (Object.hasOwn(NAMES, source)) return NAMES[source]
+  switch (source.split(':', 1)[0]) {
+    case 'search': return 'Web search'
+    case 'adapter': return 'Another public source'
+    case 'enrich': return 'A contact provider'
+    case 'ats': return 'A job board'
+    case 'signals': return 'A public record source'
+    default: return 'A search source'
+  }
+}
+
+// The run report stores a source ID followed by a generated explanation. Keep the
+// explanation for recognized sources and use neutral copy for unidentified steps.
+export function sourceEntryText(value: string): string {
+  const match = /^([a-z0-9:_-]+)( \([^\r\n]+\))?$/.exec(value)
+  if (!match) return sourceName(value)
+  const [, source, note = ''] = match
+  if (!Object.hasOwn(NAMES, source) || /_|[a-z]+:[a-z]/i.test(note)) return sourceName(source)
+  return sourceName(source) + note
 }
 
 // The state word on the right of a row.

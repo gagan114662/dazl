@@ -1,3 +1,4 @@
+import { Resolver } from 'node:dns/promises'
 // The Claude discovery lane inside a real scan job (lib/scan/runner.ts runDiscoverLane): the leads the loop returns are stored, the
 // ones whose proof names the company are READY the way Home and the Leads page decide it, and the rest go to review. The loop itself
 // is replaced by a canned answer; invented companies only, no network.
@@ -8,9 +9,10 @@ import { randomBytes } from 'node:crypto'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { saveKey } from '../lib/llm/key-store.ts'
 import { createQueryJob, listLeads } from '../lib/scan/store.ts'
-import { claimKeyedJob, discoverLaneEnabled, runJob } from '../lib/scan/runner.ts'
+import { claimKeyedJob, discoverLaneEnabled, runJob, streamDiscoveryLeadProgress } from '../lib/scan/runner.ts'
 import { enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { leadHoldReason, timingOptsFor } from '../lib/outreach/lead-hold.ts'
+import { checkLead } from '../lib/discover/check.ts'
 import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
 import { COMPANY_INBOX_LABEL, discoverApprove, discoverContact, discoverEmailLabel } from '../lib/discover/card.ts'
 
@@ -34,7 +36,7 @@ test('the lane runs for an ordinary request on the workspace\'s own Anthropic ke
   assert.equal(discoverLaneEnabled({ ...job, watch_id: 'w1' }, 'anthropic', {}), true, 'a play that runs again uses the lane too')
 })
 
-test('a scan through the lane: confirmed leads are ready, an undated one too, an unconfirmed proof goes to review; the person and website are kept', async () => {
+test('a scan through the lane: undated leads stay in research even when their source also needs checking; the person and website are kept', async () => {
   const master = randomBytes(32)
   process.env.DAZL_MASTER_KEY = master.toString('base64')
   const db = new Database(':memory:')
@@ -74,7 +76,7 @@ test('a scan through the lane: confirmed leads are ready, an undated one too, an
   assert.equal(why('Northwind Dental'), 'no contact found yet', 'confirmed and dated, with a named person but no address or profile of theirs: not ready yet')
   // #2198 (owner decision): Ready needs a date, so the undated buyer is held for timing again (cb85356d had made it no_contact)
   assert.equal(why('Harbour Smiles'), 'the signal has no date, so its timing is unknown', 'no date: its Approve is off, so Home does not call it ready')
-  assert.equal(why('Ghost Dental'), 'needs your review', 'a proof page the run never saw and dazl could not read is not shown as ready')
+  assert.equal(why('Ghost Dental'), 'the signal has no date, so its timing is unknown', 'a proof page the run never saw and dazl could not read is not shown as ready')
   const nw = leads.find(l => l.company === 'Northwind Dental')!
   assert.deepEqual([nw.source_kind, nw.company_domain, nw.event_date, nw.event_date_proof, nw.name], ['discover', 'northwind-dental.example', '2026-10-14', 'page_bound', 'Dana Ruiz'])
   assert.deepEqual(enr[nw.id].filter(e => e.kind === 'person').map(e => [e.value, e.source_url]), [['Dana Ruiz, Practice Owner', 'https://northwind-dental.example/team']])
@@ -342,4 +344,131 @@ test('#1726 exhausted judge budget saves the held lead and its reason', async ()
   } finally {
     db.close()
   }
+})
+
+test('DATES review: the full cited page can prove a dated signal missing from the reader excerpt', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-15T12:00:00Z') })
+  const master = randomBytes(32)
+  process.env.DAZL_MASTER_KEY = master.toString('base64')
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  saveKey(db, 'T', 'anthropic', 'sk-ant-test', master)
+  const id = createQueryJob(db, 'T', { query: 'Dental clinics opening a new location', seller: 'Clinic fit-out contractor' })
+  const job = claimKeyedJob(db, id)
+  assert.ok(job)
+
+  t.mock.method(Resolver.prototype, 'resolve4', async () => ['93.184.216.34'])
+  t.mock.method(Resolver.prototype, 'resolve6', async () => [])
+  const source = 'https://news.example/northwind'
+  const unsupported = 'https://news.example/westfield'
+  const pageDate = '14 October 2026'
+  const canned: DiscoverResult = {
+    leads: [
+      lead({ evidence_url: source, email: 'dana.ruiz@northwind-dental.example', email_source_url: 'https://northwind-dental.example/team' }),
+      lead({ company: 'Westfield Dental', domain: 'westfield-dental.example', evidence_url: unsupported, evidence_quote: 'Westfield Dental will open its second clinic', email: 'dana.ruiz@westfield-dental.example', email_source_url: 'https://westfield-dental.example/team' }),
+    ],
+    seen: [
+      { url: 'https://northwind-dental.example/team', title: 'Team', page_age: null, text: 'Dana Ruiz, Practice Owner, Northwind Dental. dana.ruiz@northwind-dental.example' },
+      { url: source, title: 'Northwind Dental', page_age: null, text: `Northwind Dental news. Published ${pageDate}.` },
+      { url: unsupported, title: 'Westfield Dental', page_age: null, text: `Westfield Dental news. Published ${pageDate}.` },
+    ],
+    usage: { input_tokens: 1000, output_tokens: 500, cache_read_tokens: 0, cache_write_tokens: 0, searches: 2, requests: 1, usd: 0.04 },
+    stop: 'end_turn', model: 'claude-opus-5-5', note: null,
+  }
+  let first = true
+  const fetchImpl: typeof fetch = async url => {
+    if (String(url) === source) return new Response(`<p>On ${pageDate}, Northwind Dental will open its second clinic downtown.</p>`, { headers: { "content-type": "text/html" } })
+    if (String(url) === unsupported) return new Response(`<p>Published ${pageDate}. Westfield Dental has updated its privacy notice.</p>`, { headers: { "content-type": "text/html" } })
+    return proofJudgeYes(url)
+  }
+  assert.equal(await runJob(db, job, { master, fetchImpl, discover: true, enrichImpl: null, discoverImpl: async () => {
+    if (!first) return { ...canned, leads: [], seen: [] }
+    first = false
+    return canned
+  } }), 'done')
+
+  const rows = listLeads(db, 'T', id, 50, false) as (Record<string, unknown> & { id: string; company: string })[]
+  const stored = enrichmentsForLeads(db, 'T', rows.map(row => row.id))
+  const proved = rows.find(row => row.company === 'Northwind Dental')!
+  const held = rows.find(row => row.company === 'Westfield Dental')!
+  assert.equal(proved.review_reason, null, 'a source that names the company, proves the signal and prints the date clears review')
+  assert.equal(proved.event_date, '2026-10-14')
+  assert.equal(proved.event_date_proof, 'page_bound')
+  assert.equal(leadHoldReason(db, 'T', proved, stored[proved.id] ?? [], { windowDays: null, timingRequired: false }, new Date()), null)
+  assert.equal(held.review_reason, 'quote_unconfirmed')
+  assert.deepEqual(discoverApprove({ ...held, review_reason: 'quote_unconfirmed' }), {
+    ok: false, reason: 'The proof page does not confirm the claimed signal. Find a dated source that confirms it.',
+  })
+  assert.equal(held.event_date_proof, null, 'a page date does not prove an unsupported signal')
+  assert.equal(leadHoldReason(db, 'T', held, stored[held.id] ?? [], { windowDays: null, timingRequired: false }, new Date()), 'the proof page does not confirm the claimed signal')
+})
+
+test('DATES review: a missing quote never bypasses an inaccessible page or a refused proof check', async t => {
+  t.mock.method(Resolver.prototype, 'resolve4', async () => ['93.184.216.34'])
+  t.mock.method(Resolver.prototype, 'resolve6', async () => [])
+  const item = lead({ person: null, title: null, person_source_url: null })
+  const seen = (text: string) => [{ url: item.evidence_url, title: item.company, page_age: null, text }]
+  const excerpt = seen('Northwind Dental news. Published 14 October 2026.')
+  const now = new Date('2026-10-15T12:00:00Z')
+  let reads = 0
+  const denied: typeof fetch = async () => { reads++; return new Response(null, { status: 403 }) }
+  const held = await checkLead(item, excerpt, denied, 500, now)
+  assert.equal(held.signal_seen, false)
+  assert.equal(held.proof_read_by, 'reader')
+  assert.equal(reads, 1)
+  const gone = await checkLead(item, excerpt, async () => new Response(null, { status: 410 }), 500, now)
+  assert.equal(gone.proof, 'gone')
+  const full = seen('On 14 October 2026 Northwind Dental will open its second clinic downtown.')
+  const refused = await checkLead(item, full, denied, 500, now, async () => 'spend_cap' as const)
+  assert.equal(refused.proof_check, 'spend_cap')
+  assert.equal(refused.signal_seen, false)
+  assert.equal(reads, 1, 'no retry after refusal')
+  const undated = await checkLead(item, seen('Northwind Dental news.'), async () => new Response(full[0].text), 500, now)
+  assert.equal(undated.signal_seen, false, 'a metadata lookup alone cannot confirm the signal')
+})
+
+test('DATES private destinations and redirects cannot supply a missing quote in streamed results', async t => {
+  const item = lead({})
+  const excerpt = [{ url: item.evidence_url, title: item.company, page_age: null, text: 'Northwind Dental news. Published 14 October 2026.' }]
+  const now = new Date('2026-10-15T12:00:00Z')
+  let addresses = ['93.184.216.34', '10.0.0.1']
+  t.mock.method(Resolver.prototype, 'resolve4', async () => addresses)
+  t.mock.method(Resolver.prototype, 'resolve6', async () => [])
+  const redirects: string[] = []
+  const read: typeof fetch = async (_, init) => {
+    redirects.push(String(init?.redirect))
+    return Response.redirect('https://other.example/')
+  }
+  await checkLead(item, excerpt, read, 500, now)
+  assert.deepEqual(redirects, [])
+  addresses = ['93.184.216.34']
+  const held = await checkLead(item, excerpt, read, 500, now)
+  assert.deepEqual(redirects, ['manual'])
+  assert.equal(held.signal_seen, false)
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  saveKey(db, 'T', 'anthropic', 'sk-ant-test', randomBytes(32))
+  const id = createQueryJob(db, 'T', { query: 'Dental clinics opening a new location', seller: 'Clinic fit-out contractor' })
+  const job = claimKeyedJob(db, id)
+  assert.ok(job)
+  streamDiscoveryLeadProgress(db, job, { ...held, contact_research: { reason: 'no_match', pages_read: 1, team_pages_read: 0, linkedin_match: false } })
+  assert.deepEqual(db.prepare('SELECT review_reason, event_date_proof, event_date_proof_note FROM leads WHERE scan_job_id=?').get(id),
+    { review_reason: 'quote_unconfirmed', event_date_proof: null, event_date_proof_note: null })
+})
+
+test('DATES a publication day alone is insufficient for a venue opening', async t => {
+  // Anonymized from the Taste of Manchester opening report, 20 August 2026.
+  t.mock.method(Resolver.prototype, 'resolve4', async () => ['93.184.216.34'])
+  t.mock.method(Resolver.prototype, 'resolve6', async () => [])
+  const item = lead({ company: 'Example Gyros', domain: 'example-gyros.example', signal: 'New venue opening',
+    signal_date: '2026-08-20', evidence_url: 'https://news.example/venue', person: null, title: null, person_source_url: null,
+    evidence_quote: 'Example Gyros, will open its doors in the Food Court' })
+  const excerpt = 'Example Gyros to give away 100 free gyros next week. 20 August 2026.'
+  const seen = [{ url: item.evidence_url, title: item.company, page_age: null, text: excerpt }]
+  const read = (more: string) => checkLead(item, seen, async () => new Response('<p>' + excerpt + more + '</p>',
+    { headers: { 'content-type': 'text/html' } }), 500, new Date('2026-08-21T00:00:00Z'))
+  assert.equal((await read('')).signal_seen, false)
+  assert.equal((await read(' Independent street food spot, Example Gyros, will open its doors in the Food Court on Monday 24th August.')).quote_on_page, true)
 })

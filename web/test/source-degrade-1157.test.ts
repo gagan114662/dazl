@@ -59,13 +59,13 @@ test('a first play shows the same words: the allowance stop is not replaced by "
   const rec = { status: 'failed', candidates: 0, verified: 0, needs_review: 0, failed_sources: ['search:news (network)'] }
   const view = (error: string) => first5Of({ status: 'failed', leads: [], progress: progress as never, outcome: scanOutcome({ ...rec, error } as never) })
   const allowance = view('search_allowance_reached')
-  assert.match(allowance.message, /^Stopped - the web search allowance for today was used up: /); assert.match(allowance.message, /Also, search:news \(network\) had an error and gave nothing either\./)
+  assert.match(allowance.message, /^Stopped - the web search allowance for today was used up: /); assert.match(allowance.message, /Also, News articles \(network\) had an error and gave nothing either\./)
   assert.ok(!/^Failed/.test(allowance.message)); assert.notEqual(allowance.reason, 'failed'); assert.deepEqual(allowance.failed_sources, ['search:news'])
   const degraded = view('no_discovery')
-  assert.match(degraded.message, /^Nothing found - search:news \(network\) could not be searched: /); assert.notEqual(degraded.reason, 'failed')
+  assert.match(degraded.message, /^Nothing found - News articles \(network\) could not be searched: /); assert.notEqual(degraded.reason, 'failed')
   // the shortcut still applies where it was meant: a stop that does not account for the failed source
   const held = view('unbounded_fallback_hold')
-  assert.equal(held.message, 'Failed - search:news had an error. You can search wider.'); assert.equal(held.reason, 'failed')
+  assert.equal(held.message, 'Failed - News articles had an error. You can search wider.'); assert.equal(held.reason, 'failed')
 })
 
 // review at 7723d55f: the current-job view (leads-client.tsx) showed a fixed paragraph per error code, so the degraded stop read
@@ -74,9 +74,9 @@ test('the current-job view shows the outcome\'s own words when they name the fai
   const { outcomeOwnCopy } = await import('../lib/scan/scan-outcome.ts')
   const rec = { status: 'failed', candidates: 0, verified: 0, needs_review: 0, failed_sources: ['search:news (network)'] }
   const degraded = outcomeOwnCopy(scanOutcome({ ...rec, error: 'no_discovery' } as never))
-  assert.match(degraded ?? '', /^Nothing found - search:news \(network\) could not be searched\. One source had an error and was skipped/)
+  assert.match(degraded ?? '', /^Nothing found - News articles \(network\) could not be searched\. One source had an error and was skipped/)
   const allowance = outcomeOwnCopy(scanOutcome({ ...rec, error: 'search_allowance_reached' } as never))
-  assert.match(allowance ?? '', /^Stopped - the web search allowance for today was used up\. .*Also, search:news \(network\) had an error and gave nothing either\.$/)
+  assert.match(allowance ?? '', /^Stopped - the web search allowance for today was used up\. .*Also, News articles \(network\) had an error and gave nothing either\.$/)
   for (const error of ['source_error', 'unbounded_fallback_hold', 'scan_timeout']) assert.equal(outcomeOwnCopy(scanOutcome({ ...rec, error } as never)), null, error)
   assert.equal(outcomeOwnCopy(scanOutcome({ ...rec, failed_sources: [], error: 'no_discovery' } as never)), null, 'nothing failed: the fixed copy stays')
   for (const junk of [null, undefined, 'x', { accounts_for_failed_source: true }, { accounts_for_failed_source: 'yes', label: 'x' }]) assert.equal(outcomeOwnCopy(junk), null)

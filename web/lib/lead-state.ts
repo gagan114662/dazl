@@ -103,8 +103,10 @@ export function heldState(l: PreviewLead & { review_reason?: string | null; huma
     if (discoverReady(s)) return null
     if (s === 'rejected' || s === 'review') return { state: s, cause: null }
     if (s === 'no_contact') return { state: 'research', cause: 'contact' }
-    const confirmedHold = uncheckableCause(l.human_confirmed_from)
-    return { state: 'research', cause: confirmedHold ?? (!l.event_date ? 'undated' : l.gate_held ? 'unsupported' : 'unfit') }
+    const confirmedHold = uncheckableCause(l.human_confirmed_from) ?? uncheckableCause(l.review_reason)
+    // An index day is not an event date. It says nothing about the company's fit.
+    const timing = discoverDateHold(l)
+    return { state: 'research', cause: confirmedHold ?? (l.gate_held ? 'unsupported' : timing ? 'undated' : 'unfit') }
   }
   const why = heldReason(l)
   if (!why) return null
