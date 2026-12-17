@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { firstName, readFailure, SIZE_BANDS, startingPicks, welcomeBuyer, welcomeCards, welcomeQuery, welcomeRead } from '../lib/welcome.ts'
+import { sellerInput, firstName, readFailure, welcomeBuyer, welcomeQuery, welcomeRead } from '../lib/welcome.ts'
 
 const body = { sells: 'Wholesale bread and pastries for offices', source: 'https://crumb.example/', icp: { summary: 'Crumb sells to offices, venues and schools that order baked goods for staff and events.', who: ['Office managers', 'Event planners', 'Office managers'], industries: [], sizes: [], where: ['Oakville, Ontario'], signals: ['Hosting a staff event', 'Opening a new office'], exclude: ['Other bakeries'] } }
 const code = (p: string) => readFileSync(new URL('../' + p, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
@@ -16,23 +16,89 @@ test('the site read becomes something to confirm only when it wrote what the bus
   assert.equal(welcomeRead(null), null)
 })
 
-test('each card ticks only what the site said; who and where are always asked, an empty confirmation is left out', () => {
-  const cards = welcomeCards(welcomeRead(body)!)
-  assert.deepEqual(cards.map(c => c.id), ['who', 'where', 'sizes', 'signals'], 'no industries card: the site named none')
-  assert.deepEqual(cards[0].ticked, ['Office managers', 'Event planners'])
-  assert.deepEqual(cards[2].options, SIZE_BANDS); assert.deepEqual(cards[2].ticked, [], 'no size is ticked that the site did not give')
-  const bare = welcomeCards(welcomeRead({ ...body, icp: { summary: body.icp.summary } })!)
-  assert.deepEqual(bare.map(c => [c.id, c.required, c.ticked.length]), [['who', true, 0], ['where', true, 0], ['sizes', false, 0]])
-  assert.deepEqual(startingPicks(cards), { who: ['Office managers', 'Event planners'], where: ['Oakville, Ontario'], industries: [], sizes: [], signals: ['Hosting a staff event', 'Opening a new office'] })
+test('first search keeps the end of a valid exclusion in the saved buyer and the provider brief', async () => {
+  const { firstSearchBrief, savedWelcomeBuyer } = await import('../lib/welcome.ts')
+  const rule = 'Companies already working with one of our sales training partners or receiving individual coaching through a referral from founders in Toronto'
+  assert.ok(rule.length > 120 && rule.length <= 160)
+  const read = welcomeRead({ ...body, icp: { ...body.icp, exclude: [rule] } })!
+  const query = welcomeQuery(read)!
+  const buyer = welcomeBuyer(read, query)
+  assert.deepEqual(read.exclude, [rule])
+  assert.ok('exclude' in buyer)
+  assert.deepEqual(buyer.exclude, [rule])
+  assert.ok(!savedWelcomeBuyer({ ...buyer, exclude: [rule.slice(0, 120)] }, buyer))
+  assert.ok(firstSearchBrief(read, query)?.endsWith('. Skip: ' + rule))
 })
 
-test('the search sentence is the person\'s own ticks, and there is none until who and where are answered', () => {
-  const picks = { who: ['Office managers', 'Event planners'], where: ['Oakville, Ontario'], industries: ['Real estate', 'Schools'], sizes: ['11-50 employees'], signals: ['Hosting a staff event'] }
-  assert.equal(welcomeQuery(picks), 'Office managers and Event planners in Real estate and Schools, 11-50 employees, Oakville, Ontario')
-  assert.equal(welcomeQuery({ ...picks, industries: [], sizes: [] }), 'Office managers and Event planners, Oakville, Ontario')
-  assert.equal(welcomeQuery({ ...picks, where: [] }), null); assert.equal(welcomeQuery({ ...picks, who: [] }), null)
-  assert.ok(welcomeQuery({ ...picks, who: Array.from({ length: 4 }, (_, i) => 'x'.repeat(190) + i) })!.length <= 600)
-  assert.deepEqual(welcomeBuyer(welcomeRead(body)!, picks), { summary: body.icp.summary, who: picks.who, industries: picks.industries, sizes: picks.sizes, where: picks.where, signals: picks.signals, exclude: ['Other bakeries'] })
+test('the 600 character limit uses complete rules, even when clipping them would make a search fit', async () => {
+  const { firstSearchBrief } = await import('../lib/welcome.ts')
+  const draft = { ...body.icp, signals: [], where: [], who: ['Sales teams'], exclude: ['a', 'b', 'c', 'd'].map(s => s.repeat(144)) }
+  const read = welcomeRead({ ...body, icp: draft })!
+  const query = welcomeQuery(read)!
+  assert.equal((query + '. Skip: ' + draft.exclude.join('; ')).length, 601)
+  assert.equal(firstSearchBrief(read, query), null)
+  draft.exclude[3] = draft.exclude[3].slice(1)
+  assert.equal(firstSearchBrief(welcomeRead({ ...body, icp: draft })!, query)?.length, 600)
+})
+
+test('a website or a description, never both, and no credentials, private schemes or clipped offers', () => {
+  for (const url of ['example.com', 'https://example.com/product']) assert.deepEqual(sellerInput(url), { url })
+  const description = 'I run a translation studio.'
+  assert.deepEqual(sellerInput(description), { description })
+  for (const bad of [' ', 'ftp://example.com', 'me@example.com', 'https://a:***@example.com', 'a'.repeat(151)]) assert.ok('error' in sellerInput(bad))
+})
+
+test('reserve the protocol in saved URLs and disclose a counted trial failure', () => {
+  assert.ok('error' in sellerInput('example.com/' + 'a'.repeat(185)))
+  assert.ok('url' in sellerInput('example.com/' + 'a'.repeat(180)))
+  assert.match(readFailure(503,{trial:'read_failed'}), /counted.*trial/i)
+})
+
+test('no additional buyer, sector or size gets submitted behind the visible audience', () => {
+  const read = { ...welcomeRead(body)!, who: Array.from({length:3},(_,i)=>'w'.repeat(109)+i), industries: Array.from({length:4},(_,i)=>'i'.repeat(89)+i), where:['UK'] }
+  const visible = welcomeQuery(read)!
+  const buyer = welcomeBuyer(read,visible)
+  assert.ok(read.who.every(group=>visible.includes(group)), 'prioritize buyer groups over optional industry detail')
+  assert.ok('industries' in buyer)
+  assert.ok(buyer.industries.every(industry=>visible.includes(industry)))
+  assert.deepEqual(buyer.where,['UK'])
+  const large = { ...read, who: Array.from({length:6},(_,i)=>'w'.repeat(109)+i), sizes:['50 employees'] }
+  const shown = welcomeQuery(large)!
+  const accepted = welcomeBuyer(large,shown)
+  assert.ok('who' in accepted)
+  assert.ok(large.who.some(group=>!shown.includes(group)))
+  assert.deepEqual(accepted.who,large.who.filter(group=>shown.includes(group)))
+  assert.ok(!shown.includes(large.sizes[0]))
+  assert.deepEqual(accepted.sizes,[])
+  assert.ok(!read.industries.some(industry=>!visible.includes(industry)&&buyer.industries?.includes(industry)))
+})
+
+test('a seller can search for the inferred buyers without an invented or required location', () => {
+  const read = welcomeRead(body)!
+  assert.equal(welcomeQuery(read), 'Office managers and Event planners, Oakville, Ontario')
+  assert.equal(welcomeQuery({ ...read, where: [] }), 'Office managers and Event planners')
+  assert.equal(welcomeQuery({ ...read, who: [], industries: ['Event venues'] }), 'Event venues, Oakville, Ontario')
+  assert.equal(welcomeQuery({ ...read, who: [], industries: [] }), null, 'no search based on the seller alone')
+  const corrected = welcomeBuyer(read, 'Hospitals in Porto')
+  assert.deepEqual(corrected, {summary:'Hospitals in Porto'}, 'a correction replaces conflicting filters and summary')
+  assert.deepEqual(welcomeBuyer(read, 'Hospitals\n  in\tPorto'), corrected, 'match the profile response after whitespace normalization')
+  assert.deepEqual(welcomeBuyer(read, 'Office managers and Event planners,\nOakville, Ontario'), welcomeBuyer(read, welcomeQuery(read)!), 'whitespace alone must not erase the suggested filters')
+  const accepted = welcomeBuyer(read, welcomeQuery(read)!)
+  assert.deepEqual(accepted, {summary:body.icp.summary, who:read.who, where:read.where, signals:read.signals, sizes:[], industries:[], exclude:read.exclude})
+  const long = { ...read, who: Array.from({length:6}, (_, i) => 'x'.repeat(117) + i) }
+  assert.ok(welcomeQuery(long)!.length <= 600)
+  assert.ok(welcomeQuery(long)!.endsWith('Oakville, Ontario'), 'never truncate location to fit extra suggestions')
+})
+
+test('a query-only search sees the confirmed signals and exclusions; oversized constraints are never silently dropped', async () => {
+  const welcome = await import('../lib/welcome.ts')
+  const read = welcomeRead(body)!
+  const search = welcomeQuery(read)!
+  assert.equal(welcome.firstSearchBrief(read, search), search + '. Signs to look for: Hosting a staff event; Opening a new office. Skip: Other bakeries')
+  assert.equal(welcome.firstSearchBrief(read, '  Hospitals  in Porto '), 'Hospitals in Porto')
+  assert.equal(welcome.firstSearchBrief({ ...read, signals: [], exclude: [] }, search), search)
+  const long = { ...read, exclude: Array.from({ length: 6 }, (_, i) => 'x'.repeat(117) + i) }
+  assert.equal(welcome.firstSearchBrief(long, search), null)
 })
 
 test('the greeting uses the account\'s own first name or none; a failed read says why in plain words', () => {
@@ -44,17 +110,12 @@ test('the greeting uses the account\'s own first name or none; a failed read say
   assert.doesNotMatch(readFailure(502, { error: 'provider_failed' }), /provider_failed|502/)
 })
 
-test('the page: one field first, one card at a time, saves the profile then starts the search; Home sends a new account there', () => {
+test('one input and explicit search, with a refusal path; Home sends a new account there', () => {
   const page = code('app/app/welcome/welcome-client.tsx')
-  assert.match(page, /fetch\('\/api\/scan\/icp-from-url', \{ method: 'POST'/)
-  assert.match(page, /fetch\('\/api\/settings\/profile', \{ method: 'POST'[^\n]*buyer: welcomeBuyer\(\{ \.\.\.r, summary: r\.summary \|\| query \}, p\)/)
-  assert.match(page, /const save = await saveAnswers\(r, p, query\)\n\s+if \(!save\.ok\) return \{ failed:/, 'a search is never started on answers that were not saved')
-  assert.match(page, /fetch\('\/api\/scan', \{ method: 'POST'[^\n]*JSON\.stringify\(\{ offer: sells, query \}\)/)
-  assert.ok(page.indexOf("'/api/settings/profile'") < page.indexOf("fetch('/api/scan', {"), 'the profile is saved before the search starts')
-  assert.equal((page.match(/className="btn-primary/g) ?? []).length, 1, 'one primary button, whatever the step')
-  for (const banned of ['95% fit', '% fit', 'console.log']) assert.equal(page.includes(banned), false, banned)
-  // a first search the free allowance refuses shows the allowance's own notice and control, never a dead end
-  assert.match(page, /refused\?\.notice === 'trial' && step === 'cards' && <div[^\n]*<TrialRefusalNotice reason=\{refused\.reason\}/)
+  assert.ok(page.indexOf("'/api/settings/profile'") < page.indexOf("fetch('/api/scan', {"))
+  assert.equal((page.match(/className="btn-primary/g) ?? []).length, 1)
+  for (const banned of ['95% fit', '% fit', 'console.log', 'welcome-card-', 'setEarly(']) assert.equal(page.includes(banned), false, banned)
+  assert.match(page, /<TrialRefusalNotice reason=\{refused\.reason\}/)
   const box = code('app/app/leads/app-search-start.tsx')
   assert.match(box, /if \(needsOffer && sendToSetup && !skippedWelcome\(\)\) open\(WELCOME_HREF\)/)
   // Home sends a new account to the setup; Leads (results, and its box where the home page site is not in front) never
@@ -62,19 +123,4 @@ test('the page: one field first, one card at a time, saves the profile then star
   assert.match(code('app/app/home-search.tsx'), /<AppSearchStart [^\n]*\bsendToSetup \/>/)
   assert.doesNotMatch(code('app/app/leads/leads-client.tsx'), /sendToSetup/)
   assert.match(code('app/api/auth/email/route.ts'), /\{ \.\.\.status, name: await accountName\(db, user\.actorId\) \}/)
-})
-
-test('the first search starts once the answers it is made of are confirmed; what is left is asked while it runs', async () => {
-  const { searchStartsAfter, welcomeCards } = await import('../lib/welcome.ts')
-  const read = { sells: 'Bread', summary: '', who: ['office managers'], industries: ['property management'], sizes: [], where: ['Oakville'], signals: ['opening a new office'], exclude: [], source: '' }
-  const cards = welcomeCards(read)
-  assert.deepEqual(cards.map(c => c.id), ['who', 'where', 'industries', 'sizes', 'signals'])
-  assert.equal(searchStartsAfter(cards), 3, 'after the size card, with the signals card still to answer')
-  // nothing left to answer meanwhile: the search starts from the last card's own button, as before
-  assert.equal(searchStartsAfter(welcomeCards({ ...read, signals: [] })), -1)
-  const page = (await import('node:fs')).readFileSync(new URL('../app/app/welcome/welcome-client.tsx', import.meta.url), 'utf8')
-  assert.match(page, /!early && at === searchStartsAfter\(cards\)\) setEarly\(startSearch\(read, picks, query\)\)/)
-  // an answer the running search was made of cannot be changed behind its back
-  assert.match(page, /!\(searching && at === searchStartsAfter\(cards\) \+ 1\) && <button[^\n]*>Back<\/button>/)
-  assert.match(page, /data-testid="welcome-searching">dazl is already searching while you answer this\.</)
 })

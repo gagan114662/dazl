@@ -114,3 +114,20 @@
   .front-brief { font-size: 20px; }
   .front-links, .front-tools { font-size: 13px; }
 }
+.front-landing .front-compose { justify-content: center; align-items: center; min-height: clamp(440px, 45vw, 680px); padding: 32px 16px; }
+.front-prompt { width: min(800px, 84%); padding: 20px 16px 14px 22px; border-radius: 16px; background: #fffefb; color: var(--ink); box-shadow: 0 14px 50px #150e0733; }
+.front-prompt:focus-within { outline: 3px solid var(--rust); outline-offset: 3px; }
+.front-prompt textarea { display: block; resize: vertical; width: 100%; min-height: 56px; font: inherit; font-size: 19px; line-height: 1.4; background: transparent; border: 0; outline: none; }
+.front-prompt textarea::placeholder { color: #67625d; opacity: 1; }
+.front-prompt div { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 8px; }
+.front-prompt span, .front-prompt p { font-size: 14px; line-height: 1.4; color: var(--ink-2); }
+.front-prompt p { margin-block: 8px; color: var(--rust); }
+.front-prompt button { flex: none; width: 46px; height: 46px; justify-content: center; border-radius: 50%; color: white; background: var(--ink); cursor: pointer; }
+.front-prompt button:hover { background: var(--rust); }
+.front-evidence { margin-bottom: clamp(36px, 5vw, 80px); }
+@media (max-width: 767px) {
+  .front-landing .front-compose { padding: 12px; min-height: clamp(350px, 56svh, 525px); }
+  .front-prompt { width: 100%; padding: 16px 14px 12px; }
+  .front-prompt textarea { font-size: 17px; min-height: 72px; }
+  .front-prompt span { font-size: 13px; }
+}

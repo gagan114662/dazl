@@ -24,6 +24,7 @@ const LABEL: Record<string, string> = {
   'followups.enabled': 'Turned follow-ups on', 'followups.disabled': 'Turned follow-ups off',
   'monitor.created': 'Created a monitor', 'monitor.enabled': 'Resumed a monitor', 'monitor.disabled': 'Paused a monitor',
   'connector.enabled': 'Turned a channel on', 'connector.disabled': 'Turned a channel off', 'data.deleted': 'Deleted data', 'audit.read': 'Tried to read the audit trail',
+  'onboarding.description': 'Suggested customers from a business description',
   'onboarding.site_read': 'Read the website for a business profile',
   // Recorded actions the panel had been printing raw (#1955); each one verified at the route that writes it.
   'account.email_changed': 'Changed the account email', 'credential.device_paired': 'Paired a social account', 'credential.pairing_started': 'Started pairing a social account',

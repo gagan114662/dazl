@@ -20,6 +20,7 @@ import type { Db } from '../db/client.ts'
 import { captureError } from '../ops/errors.ts'
 
 export const SITE_READ_ACTION = 'onboarding.site_read'
+export const DESCRIPTION_ACTION = 'onboarding.description'
 export const STAGES = ['signed_up', 'read_site', 'saved_offer', 'started_scan', 'verified_lead'] as const
 export type Stage = typeof STAGES[number]
 // 'none': the read stopped before the page was fetched (a bad address, saved targeting that could not be read).
@@ -35,6 +36,7 @@ const code = (v: unknown): string | null => (typeof v === 'string' && /^[a-z][a-
 export function siteReadOutcome(out: unknown, o: { keyed: boolean; ineligible?: boolean }): SiteReadOutcome {
   const r = out && typeof out === 'object' && !Array.isArray(out) ? out as Record<string, unknown> : null
   if (!r) return { path: o.keyed ? 'own_key' : 'free', result: 'error', reason: 'unknown' }
+  if (r.error === 'draft_unavailable' && r.trial === 'read_failed') return { path: 'trial', result: 'error', reason: 'read_failed' }
   if ('error' in r) return { path: o.keyed ? 'own_key' : 'free', result: 'error', reason: code(r.error) ?? 'unknown' }
   if (r.free === true) return { path: 'free', result: 'facts', reason: code(r.trial) ?? (o.ineligible ? 'workspace_not_eligible' : o.keyed ? 'unknown' : 'not_configured') }
   if (r.icp && typeof r.icp === 'object') return { path: r.funded === 'trial' ? 'trial' : r.funded === 'own' || o.keyed ? 'own_key' : 'trial', result: 'profile', reason: null }
@@ -92,7 +94,7 @@ export async function readActivation(app: Db, scan: Db, tenant: string, until = 
     const org = await app.get<{ t: unknown }>('SELECT created_at AS t FROM organizations WHERE id = ? AND created_at < ?', [tenant, until])
     const signed = num(org?.t) ?? num((await app.get<{ t: unknown }>('SELECT created_at AS t FROM users WHERE id = ? AND created_at < ?', [tenant, until]))?.t)
     where = 'audit'
-    const reads = await app.all<{ at: unknown; summary: unknown }>('SELECT at, summary FROM audit_events WHERE tenant_id = ? AND action = ? AND at < ? ORDER BY at, seq, id', [tenant, SITE_READ_ACTION, until])
+    const reads = await app.all<{ at: unknown; summary: unknown }>('SELECT at, summary FROM audit_events WHERE tenant_id = ? AND action IN (?, ?) AND at < ? ORDER BY at, seq, id', [tenant, SITE_READ_ACTION, DESCRIPTION_ACTION, until])
     const offer = await app.get<{ t: unknown }>("SELECT min(at) AS t FROM audit_events WHERE tenant_id = ? AND action = 'settings.changed' AND resource_type = 'profile' AND at < ?", [tenant, until])
     where = 'scans'
     const scanAt = await scan.get<{ t: unknown }>('SELECT min(created_at) AS t FROM scan_jobs WHERE user_id = ? AND created_at < ?', [tenant, until])

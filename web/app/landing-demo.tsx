@@ -47,7 +47,7 @@ function Walkthrough() {
         {EXAMPLES.scenarios.map((x, i) => <button key={x.id} type="button" className="chip text-xs" aria-pressed={i === sc} onClick={() => setRun({ t: still ? PLAY_AT : 0, sc: i })}>{x.chip}</button>)}
       </div>
       <div className="lp-card p-4 sm:p-5" data-testid="demo-scenario" data-scenario={S.id}>
-        <div className="text-xs font-medium text-[var(--ink-2)] mb-2">Who do you want to reach?</div>
+        <div className="text-xs font-medium text-[var(--ink-2)] mb-2">Suggested search</div>
         <div className="lp-url">{typed}</div>
         <ul className="mt-4 grid sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
           {CHECKS.map((c, i) => {

@@ -1,3 +1,4 @@
+import { positiveBrief } from '../scan/brief-parts.ts'
 import { US_CITY_RANKS, US_COUNTY_SHORT_NAMES } from './us-city-ranks.ts'
 import { STATES } from './us-states.ts'
 import type { Evidence, SourceAdapter, SafeGet } from './types.ts'
@@ -260,7 +261,8 @@ export const profilePlaceText = (where: string, country?: string | null): string
 export function absorbStates(places: string[]): string[] {
   return places.filter(p => { const abbr = Object.keys(STATES).find(a => STATES[a] === p); return !(abbr && places.some(q => q !== p && q.endsWith(`, ${abbr}`))) })
 }
-export function placeIn(query: string): Place | null {
+export function placeIn(brief: string): Place | null {
+  const query = positiveBrief(brief)
   for (const c of CITY_PLACES) if (c.ask.test(query)) {
     const state = stateIn(c.name)
     const region = state ? regionOf(state) : null
@@ -430,7 +432,11 @@ const day = (v: unknown): string | null => typeof v === 'string' ? postingDay(v)
 type Note = (code: string) => void
 // `seen` reports how a BOARD LIST request went, for the per-board progress rows: 'answered' (200, or a plain 404 / 403 = no such board), 'failed' (no answer, 5xx / 429, cut, oversize, malformed).
 type Seen = (r: 'answered' | 'failed') => void
-const json = async (http: SafeGet, url: string, note?: Note, expect?: 'array' | 'jobs' | 'object', seen?: Seen): Promise<any> => {
+// The transport can return a top-level array (Lever) or an object. Read object fields only after narrowing.
+function jsonObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+const json = async (http: SafeGet, url: string, note?: Note, expect?: 'array' | 'jobs' | 'object', seen?: Seen): Promise<unknown> => {
   const r = await http(url, { accept: 'application/json' })
   if (!r) { note?.('unreachable'); seen?.('failed'); return null }
   if (r.status !== 200) { if (r.status >= 400 && !(r.status === 404 || r.status === 403 || r.status === 401 || r.status === 410)) note?.('http_error'); seen?.(r.status === 404 || r.status === 403 || r.status === 401 || r.status === 410 ? 'answered' : 'failed'); return null } // a missing or private board is normal, not a partial result
@@ -469,7 +475,9 @@ const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 
 // Current month only: the title month and the creation time must both be the current UTC month. Older or future threads give nothing.
 function currentThread(hits: unknown[]): string | null {
   const now = new Date()
-  for (const h of hits as any[]) {
+  for (const hit of hits) {
+    const h = jsonObject(hit)
+    if (!h || typeof h.created_at_i !== 'number') continue
     const m = typeof h?.title === 'string' ? h.title.match(/^Ask HN: Who is hiring\? \(([A-Za-z]+) (\d{4})\)$/i) : null
     if (!m || !/^\d+$/.test(String(h.objectID)) || !Number.isFinite(h.created_at_i)) continue
     const c = new Date(h.created_at_i * 1000)
@@ -480,12 +488,12 @@ function currentThread(hits: unknown[]): string | null {
 // Board links from this month's Hacker News "Who is hiring" thread (public Algolia API, no key: one story lookup, two comment pages = 3 requests).
 // Only top-level comments that name the state contribute boards. A link is where to look, never evidence: state, role and date are checked on the posting itself.
 export async function hnBoards(http: SafeGet, state: string | ((text: string) => boolean), note?: Note): Promise<string[]> {
-  const st = await json(http, 'https://hn.algolia.com/api/v1/search_by_date?tags=story,author_whoishiring&hitsPerPage=3', note)
+  const st = jsonObject(await json(http, 'https://hn.algolia.com/api/v1/search_by_date?tags=story,author_whoishiring&hitsPerPage=3', note))
   const id = currentThread(Array.isArray(st?.hits) ? st.hits : [])
   if (!id) return []
   const out: string[] = []
   for (const page of [0, 1]) {
-    const cm = await json(http, `https://hn.algolia.com/api/v1/search?tags=comment,story_${id}&hitsPerPage=200&page=${page}`, note)
+    const cm = jsonObject(await json(http, `https://hn.algolia.com/api/v1/search?tags=comment,story_${id}&hitsPerPage=200&page=${page}`, note))
     for (const h of Array.isArray(cm?.hits) ? cm.hits : []) {
       if (typeof h?.comment_text !== 'string' || String(h.parent_id) !== id) continue
       const text = unesc(h.comment_text)
@@ -591,7 +599,7 @@ export const jobBoardsAdapter: SourceAdapter = {
           push(b, { source: 'jobboards', url, title: `${j.text} (${loc ?? state})`.slice(0, 200), quote, date })
         }
       } else if (b.kind === 'ashby') {
-        const d = await json(http, `https://api.ashbyhq.com/posting-api/job-board/${b.token}`, note, 'jobs', seenFor(b))
+        const d = jsonObject(await json(http, `https://api.ashbyhq.com/posting-api/job-board/${b.token}`, note, 'jobs', seenFor(b)))
         for (const j of Array.isArray(d?.jobs) ? d.jobs : []) {
           if (j?.isListed !== true || typeof j.title !== 'string' || typeof j.jobUrl !== 'string' || !j.jobUrl.startsWith('https://')) continue
           if (!roleOk(j.title) || !place.ok(j.location, j.address?.postalAddress?.addressRegion)) continue
@@ -602,20 +610,21 @@ export const jobBoardsAdapter: SourceAdapter = {
           push(b, { source: 'jobboards', url: j.jobUrl, title: `${j.title} (${j.location ?? state})`.slice(0, 200), quote, date })
         }
       } else {
-        const d = await json(http, `https://boards-api.greenhouse.io/v1/boards/${b.token}/jobs`, note, 'jobs', seenFor(b))
+        const d = jsonObject(await json(http, `https://boards-api.greenhouse.io/v1/boards/${b.token}/jobs`, note, 'jobs', seenFor(b)))
         let n = 0
         for (const j of Array.isArray(d?.jobs) ? d.jobs : []) {
           if (n >= MAX_DETAIL) break
           if (!Number.isInteger(j?.id) || typeof j.title !== 'string' || !roleOk(j.title) || !place.ok(j.location?.name)) continue
           n++
           // The detail read is part of the board: a 5xx / timeout / malformed detail is a failed read (partial), never a healthy empty board.
-          const det = await json(http, `https://boards-api.greenhouse.io/v1/boards/${b.token}/jobs/${j.id}`, note, 'object', seenFor(b))
+          const det = jsonObject(await json(http, `https://boards-api.greenhouse.io/v1/boards/${b.token}/jobs/${j.id}`, note, 'object', seenFor(b)))
+          if (!det) continue
           const date = day(det?.first_published)
           const url = typeof det?.absolute_url === 'string' ? det.absolute_url : ''
           if (!fresh(date) || !url.startsWith('https://')) continue
           const quote = await quoteFor(url, det.content)
           if (!quote) continue
-          push(b, { source: 'jobboards', url, title: `${det.title} (${det.location?.name ?? state})`.slice(0, 200), quote, date, updated: day(det.updated_at) })
+          push(b, { source: 'jobboards', url, title: `${det.title} (${jsonObject(det.location)?.name ?? state})`.slice(0, 200), quote, date, updated: day(det.updated_at) })
         }
       }
     }

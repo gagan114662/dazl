@@ -6,7 +6,7 @@ import stories from '../content/landing-story.json'
 
 // Editorial examples only. No account data, search request, inference or send.
 export default function SourceStory() {
-  const [index, setIndex] = useState(0)
+  const [index, setIndex] = useState(1)
   const [showEmail, setShowEmail] = useState(false)
   const story = stories[index]
   function move(step: number) {
@@ -15,7 +15,7 @@ export default function SourceStory() {
   }
   return (
     <figure className="front-stage" id="examples" aria-label="Example searches">
-      <Image key={story.image} className="front-shot" src={story.image} alt="" fill unoptimized loading="eager" fetchPriority="high" />
+      <Image key={story.image} className="front-shot" src={story.image} alt="" fill unoptimized loading="lazy" />
       <div className="front-sheet">
         <div className="front-tools">
           <span>Example search</span>
