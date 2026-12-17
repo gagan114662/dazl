@@ -1,3 +1,14 @@
+// A hosted customer page on a vendor's subdomain can name someone else's number.
+// Limit saved phones to the company's own home, office, contact and people pages.
+export function contactPageOnSite(raw: string, site: string): boolean {
+  try {
+    const u = new URL(raw)
+    if (u.protocol !== 'https:' || u.hostname.replace(/^www\./, '') !== site.replace(/^www\./, '') ||
+        u.port || u.username || u.password || u.hash || u.search) return false
+    return /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:(?:contact(?:-us|o|ez-nous)?|kontakt|contato|impressum|nous-contacter|about(?:-us)?|offices?|locations?|(?:our-)?team|leadership|people|staff|management)(?:\/[^/]+){0,2}\/?)?$/i.test(u.pathname)
+  } catch { return false }
+}
+
 // A business line is never a person's direct dial or an email readiness signal.
 export function companyLines(lead: {
   quarantined_at?: number | string | null
@@ -7,12 +18,13 @@ export function companyLines(lead: {
   const result: { number: string; href: string; source: string }[] = []
   if (lead.quarantined_at != null) return result
   const host = lead.company_domain?.toLowerCase().replace(/^www\./, '')
+  if (!host || !lead.enrichments?.some(row => row.connector === 'sitecrawl' &&
+      row.kind === 'domain_check' && row.value?.toLowerCase() === host + '|identity_checked')) return result
   for (const row of lead.enrichments ?? []) {
     if (row.connector !== 'sitecrawl' || row.kind !== 'company_phone' || !row.source_url || !row.value) continue
+    if (!contactPageOnSite(row.source_url, host)) continue
     try {
       const u = new URL(row.source_url)
-      if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search || u.hash ||
-          (host && u.hostname !== host && !u.hostname.endsWith('.' + host))) continue
       const number = row.value.trim()
       if (!/^\+?[\d() .-]{8,40}$/.test(number)) continue
       const dial = number.replace(/^(\+\d{1,3})\s*\(0\)/, '$1').replace(/[^\d+]/g, '')

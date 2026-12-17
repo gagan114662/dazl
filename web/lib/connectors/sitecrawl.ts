@@ -1,3 +1,5 @@
+import { contactPageOnSite } from '../discover/company-lines.ts'
+export { contactPageOnSite }
 import { COMPANY_FIRST_ROLE_LABEL, recordCompanyFirstPublishedDisplay, withdrawCompanyFirstPublishedDisplay } from '../people/company-first-published-display.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { strictOwnContactCards } from './strict-own-contacts.ts'
@@ -751,17 +753,6 @@ function contactSlots(rows: Found[]): Found[] {
     if (extra) first[5] = extra
   }
   return first
-}
-
-// A hosted customer page on a vendor's subdomain can name someone else's number.
-// Limit saved phones to the company's own home, office, contact and people pages.
-export function contactPageOnSite(raw: string, site: string): boolean {
-  try {
-    const u = new URL(raw)
-    if (u.protocol !== 'https:' || u.hostname.replace(/^www\./, '') !== site.replace(/^www\./, '') ||
-        u.port || u.username || u.password || u.hash || u.search) return false
-    return /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:(?:contact(?:-us|o|ez-nous)?|kontakt|contato|impressum|nous-contacter|about(?:-us)?|offices?|locations?|(?:our-)?team|leadership|people|staff|management)(?:\/[^/]+){0,2}\/?)?$/i.test(u.pathname)
-  } catch { return false }
 }
 
 function officePhones(html: string, site: string): string[] {
@@ -2189,6 +2180,12 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     const readLead = async (l: (typeof leads)[number]): Promise<void> => {
       if (deps.signal?.aborted) return // post-processing deadline: stop starting new sites
       const phoneOnly = companyFirstContacts && deps.phoneOnlyIds?.has(l.id)
+      const currentPhoneHost = () => {
+        const row = db.prepare('SELECT company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.id = ? AND j.user_id = ?').get(l.id, jobId, tenantId) as { company_domain?: string | null } | undefined
+        return row?.company_domain?.toLowerCase().replace(/^www\./, '')
+      }
+      const phoneHost = phoneOnly ? currentPhoneHost() : undefined
+      if (phoneOnly && !phoneHost) return
       if (phoneOnly) {
         db.prepare("DELETE FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'sitecrawl' AND kind = 'company_phone'").run(tenantId, l.id)
       } else if (companyFirstContacts) {
@@ -2366,6 +2363,13 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           if (sites.length === 0 && !lookupPending) { audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: l.company, status: 'no_site_linked', results: 0 }); recordDomainUnresolved(db, tenantId, l, ownBlocked ? ownCode : 'no_site_linked', today, nowSec); return }
         }
       }
+      // The buyer already has a proven address. A phone refresh must not
+      // replace that domain with a name guess, redirect or other candidate.
+      if (phoneOnly) {
+        lookupPending = false
+        sites = sites.filter(candidate => candidate === phoneHost)
+        if (!sites.length) return
+      }
       let redirects = 0, asks = 0, robotsStopped = false, answered = false
       const followed = new Set<string>()   // hosts that are themselves forwarding targets: never followed further
       let r: Awaited<ReturnType<typeof crawlSite>> = { found: [], reason: 'name_mismatch', pages: 0 }; let site = sites[0]
@@ -2420,7 +2424,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // the company and the place must agree), and only when the target's own name is the company's (redirectTargetIsCompanys). Never from a
         // site the page linked, never from a target (no chains), never the host that refused the lead's page, never one already tried; at most
         // 3 lookups and 2 follows per lead; a host's answer is remembered for the rest of the scan.
-        if ((r.reason === 'site_unreachable' || r.reason === 'robots_unreachable') && basisOf.get(cand) === 'name_probe' && !followed.has(cand) && redirects < 2 && asks < 3 && !deps.signal?.aborted) {
+        if (!phoneOnly && (r.reason === 'site_unreachable' || r.reason === 'robots_unreachable') && basisOf.get(cand) === 'name_probe' && !followed.has(cand) && redirects < 2 && asks < 3 && !deps.signal?.aborted) {
           let to: string | null = null
           if (redirectSeen.has(cand)) to = redirectSeen.get(cand) ?? null
           else { asks++; try { to = await redirectOf(cand) } catch { to = null } redirectSeen.set(cand, to) }
@@ -2506,6 +2510,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       }
       // A deadline that fired during this crawl leaves a partial read: record nothing (no domain, tech, contacts or audit row) rather than a result that looks complete.
       if (deps.signal?.aborted) return
+      if (phoneOnly && (site !== phoneHost || currentPhoneHost() !== phoneHost)) return
       if (unread(r)) { recordDomainUnresolved(db, tenantId, l, r.reason === 'time_budget' ? 'time_budget' : robotsStopped && !answered && unresolved === 'not_confirmed' ? 'site_not_readable' : unresolved, today, nowSec); return }
       // The crawl's own time budget stopping it mid-read is the same class of partial read (#871): the pages actually
       // fetched stay recorded in crawl_pages (facts with their own times), but NO derived domain/tech/contact rows.
@@ -2514,7 +2519,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       if (r.reason !== 'ok' && r.reason !== 'none_published') recordDomainUnresolved(db, tenantId, l, r.reason === 'robots_disallow' ? 'site_not_readable' : 'site_not_read', today, nowSec)   // only rules that FORBID reading are a refusal; rules that could not be fetched are just an unread site
       // The homepage named the company: the domain is confirmed as the company's own site, whether
       // or not it publishes contacts. Record it so leads link out and later runs skip the search.
-      if (r.reason === 'ok' || r.reason === 'none_published') db.prepare('UPDATE leads SET company_domain = ? WHERE id = ? AND scan_job_id = ? AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ?)').run(site, l.id, jobId, jobId, tenantId)
+      if (!phoneOnly && (r.reason === 'ok' || r.reason === 'none_published')) db.prepare('UPDATE leads SET company_domain = ? WHERE id = ? AND scan_job_id = ? AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ?)').run(site, l.id, jobId, jobId, tenantId)
       if (r.reason === 'ok' || r.reason === 'none_published') { try { db.prepare('DELETE FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND connector = ? AND kind = ?').run(l.id, tenantId, 'sitecrawl', DOMAIN_UNRESOLVED_KIND) } catch { /* note only */ } }
       if (!companyFirstContacts && (r.reason === 'ok' || r.reason === 'none_published')) { try { recordEmailGuesses(db, tenantId, l.id, site, [...(localsBySite.get(site) ?? [])], r.found.filter(f => f.kind === 'person').map(f => f.value), { env: deps.env ?? process.env, homeText: r.homeText, where, seen: [...(seenBySite.get(site)?.values() ?? [])] }) } catch { /* never affects the crawl */ } }
       if (!companyFirstContacts && displayCountry && (r.reason === 'ok' || r.reason === 'none_published') && publishedDisplayOffice(r.locationPages ?? [], where, l.company, displayCountry)) {

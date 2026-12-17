@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { contactPageOnSite, extractContacts } from '../lib/connectors/sitecrawl.ts'
+import { companyRouteRow, contactPageOnSite, extractContacts } from '../lib/connectors/sitecrawl.ts'
 import { companyLines } from '../lib/discover/company-lines.ts'
 const host = 'agency.example'
 const url = 'https://agency.example/contact'
@@ -38,13 +38,17 @@ test('both contact types survive the per-page limit', () => {
 
 test('only published company numbers can appear, with their source, even beside an email', () => {
   const row = { connector: 'sitecrawl', kind: 'company_phone', value: '+1 (512) 555-0100', source_url: url }
-  const lead = { company_domain: host, enrichments: [row, row, { ...row, kind:'email', value:'info@agency.example' }] }
+  const check = { connector: 'sitecrawl', kind: 'domain_check', value: host + '|identity_checked' }
+  const lead = { company_domain: host, enrichments: [check, row, row, { ...row, kind:'email', value:'info@agency.example' }] }
   assert.deepEqual(companyLines(lead), [{ number: row.value, href: 'tel:+15125550100', source: url }])
-  for (const source_url of ['https://other.example/', 'javascript:void(0)', 'https://other.example@agency.example/']) {
-    assert.deepEqual(companyLines({ ...lead, enrichments: [{ ...row, source_url }] }), [])
+  assert.deepEqual(companyLines({ enrichments: [check, row] }), [])
+  assert.deepEqual(companyLines({ ...lead, enrichments: [row] }), [])
+  assert.deepEqual(companyLines({ ...lead, company_domain: 'another.example' }), [])
+  for (const source_url of ['https://app.agency.example/contact', 'https://agency.example/customers', 'https://other.example/', 'javascript:void(0)', 'https://other.example@agency.example/']) {
+    assert.deepEqual(companyLines({ ...lead, enrichments: [check, { ...row, source_url }] }), [])
   }
   assert.deepEqual(companyLines({ ...lead, quarantined_at: 1 }), [])
-  assert.deepEqual(companyLines({ ...lead, enrichments: [{ ...row, connector: 'apollo' }] }), [])
+  assert.deepEqual(companyLines({ ...lead, enrichments: [check, { ...row, connector: 'apollo' }] }), [])
 })
 
 import Database from 'better-sqlite3'
@@ -82,8 +86,20 @@ test('company crawl stores both channels and a phone refresh preserves the prove
       assert.deepEqual(rows.filter(r => r.kind === 'email').map(r => r.value), ['emma.green@cedarworks.co.uk'])
       assert.deepEqual(rows.filter(r => r.kind === 'person').map(r => r.value), ['Emma Green, Managing Director'])
       assert.deepEqual(rows.filter(r => r.kind === 'company_phone').map(r => [r.value,r.source_url]), [[number, origin + '/']])
+      const current = db.prepare("SELECT company_domain FROM leads WHERE id='lead'").get() as {company_domain: string}
+      assert.deepEqual(companyLines({ ...current, enrichments: rows }), [{ number, href: 'tel:' + number.replace(/ /g, ''), source: origin + '/' }])
       assert.deepEqual(enrichmentsForLeads(db, 'other', ['lead']), {})
     }
+    // A reviewed identity may change while a phone refresh is in progress.
+    const changed: Get = async raw => {
+      if (raw === origin + '/') db.prepare("UPDATE leads SET company_domain = 'new.example' WHERE id = 'lead'").run()
+      return get(raw)
+    }
+    await crawlJob(db, 'tenant', job, { get: changed, gapMs: 0, env: {}, companyFirstContacts: true, phoneOnlyIds: new Set(['lead']) })
+    assert.equal(db.prepare("SELECT company_domain FROM leads WHERE id='lead'").pluck().get(), 'new.example')
+    const saved = enrichmentsForLeads(db, 'tenant', ['lead']).lead ?? []
+    assert.equal(saved.some(r => r.kind === 'company_phone'), false)
+    assert.deepEqual(saved.filter(r => r.kind === 'email').map(r => r.value), ['emma.green@cedarworks.co.uk'])
   } finally { db.close() }
 })
 
@@ -93,4 +109,11 @@ test('a customer page cannot lend its contact details to the hosting platform', 
   assert.equal(contactPageOnSite('https://www.agency.example/en/contact/', host), true)
   assert.equal(contactPageOnSite('https://agency.example/our-team/consultant', host), true)
   assert.equal(contactPageOnSite('https://agency.example/press/news', host), false)
+})
+
+test('a tag on a restricted mailbox cannot turn it into an outreach address', () => {
+  for (const address of ['support+case', 'help+service', 'press+news', 'media+requests']) {
+    assert.equal(companyRouteRow(extract(address + '@' + host), host, 1, '2026-12-17'), null)
+  }
+  assert.equal(companyRouteRow(extract('sales+team@' + host), host, 1, '2026-12-17')?.value, 'sales+team@' + host)
 })
