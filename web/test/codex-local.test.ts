@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { personalTransport, settings, parseTurn } from '../scripts/codex-local.mts'
+import { personalTransport, settings, parseTurn, cliFailure } from '../scripts/codex-local.mts'
 import { chatgptReady, chatgptRoute, subscriptionOnly } from '../scripts/matrix-chatgpt.mts'
 
 test('personal CLI pins ChatGPT login and disables tools for completions', () => {
@@ -62,4 +62,44 @@ test('unmarked model requests and requests to external providers never dispatch'
       method: 'POST', headers: { Authorization: 'Bearer ' + route.token }, body: '{"prompt":"plan","max_tokens":20}' }))
     assert.equal(calls, 0)
   }
+})
+
+
+test('classify a refused CLI startup without publishing prompt or raw stderr', () => {
+  const error = { stderr: 'private input\nError: failed to initialize in-process app-server client: Operation not permitted (os error 1)' }
+  assert.equal(cliFailure(error), 'codex_startup_denied')
+  assert.equal(cliFailure({ stderr: 'private input' }), 'codex_turn_failed')
+  assert.equal(cliFailure({ killed: true, stderr: '' }), 'codex_timeout')
+})
+
+test('a case timeout cancels pending CLI calls and blocks any later dispatch', async () => {
+  const started = Promise.withResolvers<void>()
+  let count = 0
+  const local = personalTransport(async (_kind, _prompt, signal) => {
+    count++
+    started.resolve()
+    return new Promise<string>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true })
+    })
+  })
+  const route = chatgptRoute(local.env)!
+  const request = () => local.send(route.gateway, { method: 'POST', headers: { Authorization: 'Bearer ' + route.token },
+    body: JSON.stringify({ transport: 'codex', prompt: 'plan', max_tokens: 4096 }) })
+  const pending = request()
+  await started.promise
+  local.cancel()
+  await assert.rejects(pending, /codex_stopped/)
+  await assert.rejects(request(), /codex_stopped/)
+  assert.equal(local.reason(), 'codex_cancelled')
+  assert.equal(count, 1)
+})
+
+test('CLI startup failure survives a later search probe and stays private', async () => {
+  const local = personalTransport(async () => { throw new Error('codex_startup_denied') })
+  const route = chatgptRoute(local.env)!
+  const request = () => local.send(route.gateway, { method: 'POST', headers: { Authorization: 'Bearer ' + route.token },
+    body: JSON.stringify({ transport: 'codex', prompt: 'plan', max_tokens: 4096 }) })
+  await assert.rejects(request(), /codex_stopped/)
+  assert.equal((await local.send(new URL('/search', route.search), { method: 'POST' })).status, 400)
+  assert.equal(local.reason(), 'codex_startup_denied')
 })

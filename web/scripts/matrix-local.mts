@@ -232,7 +232,10 @@ for await (const r of runMatrixCases(cases, async c => {
     }
   }
   const r = await runCase(db, c, { tenant: tenantId, cap, timeoutS, thresholds, deps: { master }, contacts, run })
-  receipts.push({ id: c.id, calls: db.prepare(
+  // runCase races its watchdog against the worker. A stopped SQL job prevents
+  // later reservations, but an already-running Codex process also needs cancellation.
+  if (personal && (r.error || r.status !== 'done' || r.cost_unsettled)) personal.cancel()
+  receipts.push({ id: c.id, ...(personal?.reason() ? { cli_error: personal.reason() } : {}), calls: db.prepare(
     'SELECT status, COUNT(*) AS calls, SUM(actual_usd) AS actual_usd FROM scan_spend_calls WHERE user_id = ? GROUP BY status ORDER BY status'
   ).all(tenantId) })
   if (evidenceOutput) {
@@ -247,7 +250,9 @@ for await (const r of runMatrixCases(cases, async c => {
   }
   if (personal?.stopped() || (personal && r.error)) {
     crashed = true
-    return { ...r, pass: false, status: 'INCOMPLETE', error: r.error ?? 'codex_stopped' } as CaseResult
+    const cause = personal?.reason()
+    const error = cause && cause !== 'codex_cancelled' && !r.cost_unsettled ? cause : r.error ?? 'codex_stopped'
+    return { ...r, pass: false, status: 'INCOMPLETE', error } as CaseResult
   }
   if (unexpectedModel) return { ...r, pass: false, status: 'INCOMPLETE', error: 'unexpected_model', usd: null, cost_unsettled: true } as CaseResult
   return r
