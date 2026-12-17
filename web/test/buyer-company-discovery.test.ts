@@ -14,7 +14,7 @@ const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-so
 
 // A launch check returned no company URLs. Its two categories both contained
 // hiring clauses, and two searches also required a second role and an email.
-async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown software businesses "hiring SDRs"') {
+async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown software businesses "hiring SDRs"', pageText = '') {
   const searches: string[] = [], prompts: string[] = [], stats: unknown[] = []
   const original = globalThis.fetch, info = console.info
   console.info = (line: unknown) => {
@@ -46,7 +46,7 @@ async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown soft
   try {
     const result = await runWithoutAccountSpend('test', () => runHermesDiscovery(
       { query: 'Software companies hiring SDRs in Anytown', offer: 'Sales training' },
-      { apiKey: 'fixture', readPage: async () => null },
+      { apiKey: 'fixture', readPage: async url => pageText ? { url, title: 'Fixture listings', text: pageText, page_age: null } : null },
     ))
     assert.equal(result.stop, 'end_turn', result.note ?? '')
     assert.deepEqual(result.leads, [], 'a list of employers is only a source for classification')
@@ -79,4 +79,13 @@ test('#2249 planner job titles on careers pages do not require the word hiring',
   const { searches, prompts } = await run(['software businesses'], query, query)
   assert.ok(searches.includes(query), 'keep a source-native job search in the first batch')
   assert.equal(prompts.length, 1)
+})
+
+test('#2249 a page header cannot displace the original search context or turn it into proof', async () => {
+  const { prompts } = await run(['Studios'], 'Studios Anytown', undefined, 'Accept cookies to continue')
+  assert.equal(prompts.length, 1)
+  const entries = JSON.parse(prompts[0].split('EVIDENCE: ')[1])
+  assert.equal(entries[0].snippet, 'Accept cookies to continue')
+  assert.equal(entries[0].search_snippet, 'Named local businesses')
+  assert.match(prompts[0], /search_snippet is an indexed clue only/)
 })
