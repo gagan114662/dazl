@@ -239,9 +239,10 @@ function addColumns(db: Database.Database): void {
   // #460 how a surviving event_date was established: page_bound (the fetched page or its held copy ties the day to this
   // company and event) or ats_structured (a job board's structured publish date for exactly this posting URL - a hiring
   // posting day only, never funding or a general company event). NULL: unproven; consumers fail closed. No backfill.
-  add('leads', 'event_date_proof', "TEXT CHECK (event_date_proof IS NULL OR event_date_proof IN ('page_bound','ats_structured'))")
+  add('leads', 'event_date_proof', "TEXT CHECK (event_date_proof IS NULL OR event_date_proof IN ('page_bound','ats_structured','page_structured'))")
   add('leads', 'event_date_proof_note', 'TEXT CHECK (event_date_proof_note IS NULL OR length(event_date_proof_note) <= 200)')
   widenWhyCap(db)
+  widenEventDateProof(db)
   backfillKindTags(db)
 }
 
@@ -301,6 +302,18 @@ function rebuildTablePreservingDependents(db: Database.Database, table: string, 
   } finally {
     db.pragma('foreign_keys = ON')
   }
+}
+
+// The discovery writer already stores typed page dates under their own proof kind.
+function widenEventDateProof(db: Database.Database): void {
+  const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'leads'").pluck().get() as string
+  const previous = "event_date_proof IN ('page_bound','ats_structured')"
+  if (!sql.includes(previous)) return
+  if (db.inTransaction) throw new Error('The lead proof migration must run outside an enclosing transaction')
+  // SQLite quotes the table name after a previous cap migration renamed it.
+  const widened = sql.replace(/^CREATE TABLE (?:"leads"|leads)(?=\s*\()/i, 'CREATE TABLE leads_new')
+    .replace(previous, "event_date_proof IN ('page_bound','ats_structured','page_structured')")
+  rebuildTablePreservingDependents(db, 'leads', widened, 'INSERT INTO leads_new SELECT * FROM leads')
 }
 
 // Score reasoning grew from one sentence to 2-3 (cap 300 -> 600). SQLite cannot alter a
