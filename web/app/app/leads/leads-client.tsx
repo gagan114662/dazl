@@ -6,6 +6,7 @@ import type { HomeReady } from '@/lib/outreach/home-ready'
 import type { CompanyFirstResultCounts } from '@/lib/scan/company-first-results'
 import { CrmPush } from './crm-push'
 import { FieldSource, PublishedEmailProvenance, ResearchPublishedEmail, WebsiteProvenance, LikelyEmailProvenance, RequestReply } from './field-provenance'
+import { companyLines } from '@/lib/discover/company-lines'
 import { discoverRequestReply } from '@/lib/discover/card'
 import { windowNotice } from '@/lib/scan/window-notice'
 import { proNote } from '@/lib/trial-copy'
@@ -97,6 +98,13 @@ const presetsFor = (l: { name: string; contact: string | null; event_date: strin
   REJECT_PRESETS.filter(p => p.needs === 'person' ? !!(l.name.trim() || l.contact) : p.needs === 'date' ? /^\d{4}-\d{2}-\d{2}$/.test(l.event_date ?? '') : true)
 const rejectReason = (why: string) => { const t = why.replace(/\s+/g, ' ').trim().slice(0, 120); return t ? `Rejected: ${t}` : 'Rejected' }
 const isRejection = (r: string | null | undefined) => !!r && /^Rejected(:|$)/.test(r)
+function CompanyPhones({ lead }: { lead: Lead }) {
+  return <>{companyLines(lead).map(line => <div key={line.href} className="text-xs mt-1" data-testid="company-phone">
+    Company phone <a className="underline" href={line.href}>{line.number}</a>
+    {' · '}<a className="underline" href={line.source} target="_blank" rel="noopener noreferrer">Source</a>
+  </div>)}</>
+}
+
 interface Lead { signal_kind?: string | null; company_first_published_email?: { address: string; source_url: string; display_only: true } | null; timing?: 'proof_backed' | 'unconfirmed'; timing_reason?: string | null; day_verified?: boolean; window_missed?: boolean; timing_note?: string | null; evidence_copy_id?: string | null; evidence_purged_at?: number | null; evidence_origin?: string | null; own_fetch_failure?: string | null; discovered_via?: string | null; discovered_via_link?: string | null; quarantined_at?: number | null; quarantine_reason?: string | null; source_kind?: string | null; contact_context?: {excerpt:string;source_url:string}|null; currentness_held?: boolean; window_held?: boolean; gate_held?: boolean; stored_intent?: number | null; stored_why?: string | null; fit_rationale?: string | null; timing_proof_gap?: string | null; source_check?: {fetch_status:string;quote_match:boolean;company_named:boolean;contact_match:boolean;checked_at:number} | null; sequence?: { status: string; step: number; next_due_at: number | null; stop_reason: string | null } | null; id: string; name: string; company: string; contact: string | null; signal: string; source_url: string; score: number; evidence_excerpt: string | null; event_date: string | null; date_status: string | null; confidence: number | null; review_reason: string | null; company_domain: string | null; human_confirmed_at: number | null; human_confirmed_from: string | null; fit: number | null; intent: number | null; action: number | null; why: string | null; signals: string | null; icp_match: string | null; watch_new?: number; seen_before?: number; stage?: string | null; enrichments?: { connector: string; kind: string; value: string; label: string | null; confidence: number | null; source_url: string; source_date: string; retrieved_at?: number; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; events?: { id: string; event_type: string; summary: string; source_url: string; source_published_at: string | null; last_seen_at: number; fresh: boolean; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; priority?: { graded: boolean; fit: number | null; intent: number | null; action: number | null; evidence_score: number; reasons: string[]; uncounted: string[] } | null; lookalike?: { state: 'insufficient' | 'scored'; cohort_size: number; matches: number; matched_on: string[] } | null }
 interface Icp { summary: string; who: string[]; industries: string[]; sizes: string[]; where: string[]; signals: string[]; exclude: string[]; country?: string; language?: string; window_days?: number; research?: unknown }
 interface JobSummary { id: string; status: string; error: string | null; query: string | null; business_name: string; csv_domain: string | null; created_at: number; finished_at: number | null; candidates: number | null; verified: number | null; needs_review: number | null; dropped: number | null; lead_count: number; test_only: boolean }
@@ -817,6 +825,7 @@ export default function LeadsClient() {
                     <div className="text-[var(--ink-2)] text-xs mt-0.5">{!lp || visibleLine !== `${lp.name}, ${lp.title}` ? visibleLine || (stillResearching(l.enrichments) ? STILL_RESEARCHING_LINE : 'No contact found yet') : null}{emailSource ? <> · <EmailSourceLink url={emailSource} /></> : !l.quarantined_at && (l.company_first_published_email?.display_only ? <PublishedEmailProvenance lead={l} /> : <div>Published work email unavailable</div>)}<LikelyEmailProvenance lead={l}/></div>
                     </>}
                     {/* How far the contact is established (app/app/leads/contact-status.tsx). */}
+                    <CompanyPhones lead={l} />
                     <ContactStatusLine status={c.contactStatus} />
                     {/* #384: published where, deliverable or not, and whose route - three separate facts, never one "verified". */}
                     {c.route && <ul data-testid="contact-route" className="text-xs text-[var(--ink-2)] mt-1 space-y-0.5">
@@ -1392,7 +1401,7 @@ export default function LeadsClient() {
               <div key={l.id} className="p-4 text-sm" data-testid="review-row">
                 <ReviewCompanyWebsite lead={l} />
                 {!l.quarantined_at && peopleSearchable(l.review_reason) && <div className="text-xs"><WebsiteProvenance lead={l} />{part === 'review' && <PublishedEmailProvenance lead={l} />}</div>}
-                {part === 'research' && !l.quarantined_at && <ResearchPublishedEmail lead={l} />}
+                {part === 'research' && !l.quarantined_at && <><ResearchPublishedEmail lead={l} /><CompanyPhones lead={l} /></>}
                 <LikelyEmailProvenance lead={l}/>
                 <RequestReply lead={l} />
                 {/* #1037: a held lead names its person too (a labelled search result or site listing; it does not make the lead ready). No line when the
