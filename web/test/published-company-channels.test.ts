@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { extractContacts } from '../lib/connectors/sitecrawl.ts'
+import { contactPageOnSite, extractContacts } from '../lib/connectors/sitecrawl.ts'
 import { companyLines } from '../lib/discover/company-lines.ts'
 const host = 'agency.example'
 const url = 'https://agency.example/contact'
@@ -85,4 +85,12 @@ test('company crawl stores both channels and a phone refresh preserves the prove
       assert.deepEqual(enrichmentsForLeads(db, 'other', ['lead']), {})
     }
   } finally { db.close() }
+})
+
+test('a customer page cannot lend its contact details to the hosting platform', () => {
+  assert.equal(contactPageOnSite('https://app.agency.example/client-name', host), false)
+  assert.equal(contactPageOnSite('https://agency.example/customers/contact', host), false)
+  assert.equal(contactPageOnSite('https://www.agency.example/en/contact/', host), true)
+  assert.equal(contactPageOnSite('https://agency.example/our-team/consultant', host), true)
+  assert.equal(contactPageOnSite('https://agency.example/press/news', host), false)
 })

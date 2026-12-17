@@ -753,6 +753,17 @@ function contactSlots(rows: Found[]): Found[] {
   return first
 }
 
+// A hosted customer page on a vendor's subdomain can name someone else's number.
+// Limit saved phones to the company's own home, office, contact and people pages.
+export function contactPageOnSite(raw: string, site: string): boolean {
+  try {
+    const u = new URL(raw)
+    if (u.protocol !== 'https:' || u.hostname.replace(/^www\./, '') !== site.replace(/^www\./, '') ||
+        u.port || u.username || u.password || u.hash || u.search) return false
+    return /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:(?:contact(?:-us|o|ez-nous)?|kontakt|contato|impressum|nous-contacter|about(?:-us)?|offices?|locations?|(?:our-)?team|leadership|people|staff|management)(?:\/[^/]+){0,2}\/?)?$/i.test(u.pathname)
+  } catch { return false }
+}
+
 function officePhones(html: string, site: string): string[] {
   const numbers: string[] = []
   for (const block of html.matchAll(/<script[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
@@ -812,7 +823,7 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   }
   for (const number of officePhones(html, site)) addPhone(number)
   // Office pages often have a country code on its own line under each address.
-  if (/\/contact(?:-us)?\/?(?:$|[?#])/i.test(pageUrl)) {
+  if (contactPageOnSite(pageUrl, site)) {
     for (const line of body.replace(/<[^>]+>/g, '\n').split(/\r?\n/)) {
       if (/^\+\d{1,3}[ .-][()\d .-]{7,28}\d$/.test(line.trim())) addPhone(line)
     }
@@ -2557,7 +2568,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           // kind keeps a switchboard out of direct-contact and approval logic.
           const saved = new Set<string>()
           for (const f of r.found) {
-            if (f.kind !== 'phone' || !strictPages?.has(f.url) || f.url.length > 500) continue
+            if (f.kind !== 'phone' || !strictPages?.has(f.url) || f.url.length > 500 || !contactPageOnSite(f.url, site)) continue
             const key = f.value.replace(/\D/g, '')
             if (saved.has(key) || !/^\d{8,15}$/.test(key)) continue
             saved.add(key)
