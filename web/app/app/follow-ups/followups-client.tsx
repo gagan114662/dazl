@@ -36,6 +36,7 @@ const day = (t: number) => new Date(t * 1000).toLocaleDateString(undefined, { mo
 
 export default function FollowupsClient() {
   const [data, setData] = useState<Overview | null>(null)
+  const [now, setNow] = useState(0)
   const [error, setError] = useState('')
   const [warm, setWarm] = useState<Warm[]>([])
   const [reopens, setReopens] = useState<Warm[]>([])
@@ -76,9 +77,17 @@ export default function FollowupsClient() {
   useEffect(() => {
     void fetch('/api/outreach/followups').then(async r => {
       if (!r.ok) { setError(r.status === 401 ? 'Sign in first.' : 'Could not load follow-ups'); return }
-      setData(await r.json())
+      const result = await r.json()
+      setNow(Math.floor(Date.now() / 1000))
+      setData(result)
     }).catch(() => setError('Could not load follow-ups'))
   }, [])
+
+  useEffect(() => {
+    if (!data?.threads.some(t => !t.stopped && t.next_due_at)) return
+    const timer = window.setInterval(() => setNow(Math.floor(Date.now() / 1000)), 30_000)
+    return () => window.clearInterval(timer)
+  }, [data])
 
   const active = (data?.threads ?? []).filter(t => !t.stopped)
   const stopped = (data?.threads ?? []).filter(t => t.stopped)
@@ -118,7 +127,7 @@ export default function FollowupsClient() {
                 </div>
                 <div className={SIDE}>
                   {t.followups_sent} of 2 sent
-                  {t.next_due_at && <div>{t.next_due_at <= Math.floor(Date.now() / 1000) ? 'next one due now' : `next one ${day(t.next_due_at)}`}</div>}
+                  {t.next_due_at && <div>{t.next_due_at <= now ? 'next one due now' : `next one ${day(t.next_due_at)}`}</div>}
                   {!t.next_due_at && t.scheduled_at && t.hold && <div data-testid="thread-held">held: {HOLD[t.hold] ?? t.hold}<br /><span className="text-[#999]">schedule said {day(t.scheduled_at)}</span></div>}
                 </div>
               </div>
