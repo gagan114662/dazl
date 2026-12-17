@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
-  batchFromFile, canonicalize, contractEvaluator, contractVerdicts, CONTRACT_FIELDS, fixtureAdapter, freezeBriefs, memoryStore, runBatch, unavailableAdapter,
+  batchFromFile, batchMarkdown, canonicalize, contractEvaluator, contractVerdicts, CONTRACT_FIELDS, fixtureAdapter, freezeBriefs, memoryStore, runBatch, unavailableAdapter,
   BenchmarkRunError, type Adapter, type AdapterResult, type BatchFile, type BlindEvaluator, type BlindItem, type Brief, type Limits,
 } from '../lib/benchmark/runner.ts'
 
@@ -117,7 +117,7 @@ test('durable budget: the batch total is reserved before each task; a paid live 
   const r = await runBatch({ ...base(), budget: { usd_per_task: 2, seconds_per_task: 30, batch_usd: 5 }, adapters: [x.a], evaluator: allPass })
   assert.equal(x.calls.length, 2)
   assert.deepEqual(r.scorecards[0].tasks.map(t => t.status), ['complete', 'complete', 'not_run', 'not_run'])
-  assert.match(r.scorecards[0].tasks[2].reason!, /batch budget reached/)
+  assert.match(r.scorecards[0].tasks[2].reason!, /batch budget reached \(\$4\.00 of \$5 counted toward the cap\)/)
   assert.equal(r.spent_usd, 4)
   const paid: Adapter = { ...spy('live-paid').a, origin: 'live', config: { product: 'p', product_version: null, model: null, sources: [], paid: true } }
   const off = await runBatch({ ...base(), adapters: [paid], evaluator: allPass, committedSet: base().set })
@@ -163,6 +163,10 @@ test('paid batch stops on an unsettled interruption or provider refusal, includi
       assert.equal(firstPaid.tasks.filter(x => x.status === 'not_run').length, setup.set.tasks.length - 1)
       assert.equal(firstPaid.tasks.find(x => x.status === 'incomplete')?.cost_usd, result.cost_usd)
       assert.equal(first.spent_usd, result.cost_usd ?? setup.budget.usd_per_task)
+      const markdown = batchMarkdown(first)
+      assert.ok(markdown.includes(`$${first.spent_usd} counted toward the cap, including any unsettled reservations`))
+      assert.doesNotMatch(markdown, /\(spent \$/)
+      assert.match(markdown, result.cost_usd === null ? /\| paid \|.*\| unknown \|/ : /\| paid \|.*\| \$0 \|/)
 
       // Simulate a restart with the original receipt saved but before the skips were persisted.
       for (const [id, record] of store.runs) {

@@ -147,7 +147,8 @@ export interface SystemReport {
 }
 export interface BatchResult {
   manifest: { batch_id: string; task_set_version: string; as_of: string; briefs_hash: string; seed: number; budget: Budget; origin: AdapterOrigin; label: string; order: Record<string, string[]>; systems: { system: string; origin: AdapterOrigin; config: AdapterConfig; available: Adapter['available'] }[]; evaluator: { name: string; version: string; independent: boolean }; blinding: { identity_tokens: number; redactions: number } }
-  runs: BenchmarkRun[]; scorecards: Scorecard[]; report: SystemReport[]; spent_usd: number
+  runs: BenchmarkRun[]; scorecards: Scorecard[]; report: SystemReport[]
+  spent_usd: number // Legacy field name for cap usage, including reservations with no settled cost.
   evaluations: Evaluation[]     // every blind judgement mapped back to its system after judging, with its record
   interventions: Record<string, Record<string, number>>   // system -> task -> operator interventions
 }
@@ -229,7 +230,7 @@ export async function runBatch(o: BatchOptions): Promise<BatchResult> {
       if (paid && paidWorkStopped) { put({ task_id: brief.task_id, status: 'not_run', reason: 'paid work paused after unsettled cost or provider rate limiting', seconds: null, cost_usd: null }); continue }
       const sup = a.supports ? a.supports(brief) : true
       if (sup !== true) { put({ task_id: brief.task_id, status: 'unsupported', reason: `the system cannot express this task: ${sup}`, seconds: null, cost_usd: null }); continue }
-      if (spent + budget.usd_per_task > budget.batch_usd) { put({ task_id: brief.task_id, status: 'not_run', reason: `batch budget reached ($${spent.toFixed(2)} of $${budget.batch_usd} spent)`, seconds: null, cost_usd: null }); continue }
+      if (spent + budget.usd_per_task > budget.batch_usd) { put({ task_id: brief.task_id, status: 'not_run', reason: `batch budget reached ($${spent.toFixed(2)} of $${budget.batch_usd} counted toward the cap)`, seconds: null, cost_usd: null }); continue }
       let res: AdapterResult | 'timeout'
       try { res = await withTimeout(a.run(brief, { usd: budget.usd_per_task, seconds: budget.seconds_per_task }), budget.seconds_per_task * 1000) } catch (e) {
         spent += budget.usd_per_task // unknown cost: the whole task limit stays reserved
@@ -401,7 +402,7 @@ export function batchMarkdown(r: BatchResult): string {
   return [
     `# Benchmark batch ${r.manifest.batch_id}`, '',
     `**${r.manifest.label}.** Task set v${r.manifest.task_set_version}, as of ${r.manifest.as_of}, briefs ${r.manifest.briefs_hash.slice(0, 12)}, seed ${r.manifest.seed}.`,
-    `Equal budget per task: $${r.manifest.budget.usd_per_task} and ${r.manifest.budget.seconds_per_task}s; batch total $${r.manifest.budget.batch_usd} (spent $${r.spent_usd}). Evaluator: ${r.manifest.evaluator.name} v${r.manifest.evaluator.version} (blind to system).`, '',
+    `Equal budget per task: $${r.manifest.budget.usd_per_task} and ${r.manifest.budget.seconds_per_task}s. Batch cap $${r.manifest.budget.batch_usd} ($${r.spent_usd} counted toward the cap, including any unsettled reservations). Evaluator: ${r.manifest.evaluator.name} v${r.manifest.evaluator.version} (blind to system).`, '',
     '| system | status | complete / tasks | P@5 | P@10 | validated | unique actionable | seconds | spend | interventions |',
     '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
     ...r.report.map(s => `| ${s.system} | ${s.status === 'ran' ? 'ran' : `unavailable: ${s.reason}`} | ${s.complete} / ${s.tasks} | ${n(s.precision_at_5)} | ${n(s.precision_at_10)} | ${s.validated} | ${s.unique_actionable_yield} | ${s.seconds ?? 'n/a'} | ${s.status === 'unavailable' ? 'n/a' : s.spend_usd === null ? 'unknown' : `$${s.spend_usd}`} | ${s.interventions} |`),
