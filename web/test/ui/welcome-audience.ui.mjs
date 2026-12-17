@@ -9,7 +9,7 @@ let browser
 try {
   browser = await chromium.launch({ args: ['--no-sandbox'] })
   const failures = []
-  for (const [width, value, isSite] of [[1280, 'I run a bookkeeping firm in Toronto', false], [390, 'studio.example', true], [320, 'I run a translation studio', false], [360, 'I sell translation services', false], [412, 'I sell translation services', false], [768, 'I sell translation services', false]]) {
+  for (const [width, value, isSite] of [[1280, 'I run a bookkeeping firm in Toronto', false], [390, 'studio.example', true], [320, 'I run a translation studio', false], [360, 'I sell translation services', false], [412, 'I sell translation services', false], [768, 'I sell translation services', false], [375, 'I sell translation services', false], [380, 'I sell translation services', false], [384, 'studio.example', true]]) {
     const ctx = await newContext(browser, server)
     const page = await ctx.newPage()
     page.setDefaultTimeout(6000)
@@ -33,6 +33,8 @@ try {
       const data = req.postDataJSON()
       posts.push({ route, data })
       if (route === '/api/scan/icp-from-url') {
+        if (width === 380) return r.fulfill({ status: 503, json: {error:'accounting_pending'} })
+        if (width === 384) return ok({free:true, facts:[]})
         if (data.url === 'empty.example') return ok({ icp: {summary: 'Unclear', who: []}, sells: 'Studio' })
         return ok({ icp: profile, sells: isSite ? 'Translation studio' : value, ...(isSite ? { source: 'https://studio.example/' } : {}) })
       }
@@ -70,6 +72,15 @@ try {
       await page.waitForFunction(() => document.querySelector('[data-testid="welcome"]')?.dataset.step !== 'reading')
       assert.equal(posts.length, 1, 'one inference, no save or start before review')
       assert.deepEqual(posts[0].data, isSite ? {url:value} : {description:value})
+      if (width === 380 || width === 384) {
+        assert.equal(await input.inputValue(),value)
+        assert.match(await page.getByTestId('welcome-error').innerText(),width === 380 ? /may have been billed/ : /manually/)
+        const manual = page.getByRole('button',{name:'Set up manually'})
+        await manual.click()
+        await page.waitForURL('**/app/settings#account')
+        assert.equal(posts.length,1,'manual setup must not dispatch a second inference, write or search')
+        continue
+      }
       assert.match(await next.innerText(), /find.*leads/i, 'no mandatory targeting questions after inference')
       assert.ok((await page.locator('body').innerText()).includes(buyer))
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),false)
@@ -79,6 +90,23 @@ try {
         assert.equal(posts.length, 2, 'invalid save cannot dispatch a search'); badSave = false
         await page.getByRole('button',{name:'Edit search'}).click()
         await page.getByRole('textbox', { name: 'First search', exact: true }).fill('Tour companies\n  in\tPorto')
+      }
+      if (width === 375) {
+        await page.getByRole('button',{name:'Edit search'}).click()
+        const field = page.getByRole('textbox', { name: 'First search', exact: true })
+        await field.fill('Bookstores in Porto')
+        const exclude = page.getByRole('checkbox', {name:/Exclude Trade associations/})
+        assert.equal(await exclude.isChecked(),false)
+        await exclude.check()
+        await field.fill(buyer)
+        assert.equal(await page.getByTestId('welcome').getByRole('checkbox').count(),0, 'the original audience restores the original criteria')
+        await field.fill('Bookstores in Porto')
+        assert.equal(await exclude.isChecked(),false)
+        await exclude.check()
+        assert.equal(await page.getByRole('checkbox',{name:/Look for Opening/}).isChecked(),false)
+        await page.getByRole('button',{name:'Done editing'}).click()
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),false)
+        if (process.env.SHOTS) await page.screenshot({path:join(process.env.SHOTS, 'edited-375.png')})
       }
       if (width === 1280) {
         lostSkip = true
@@ -118,6 +146,14 @@ try {
       assert.equal(save.data.website, isSite ? 'https://studio.example/' : '', 'replace a stale website with no website for a description')
       assert.deepEqual(scan.data.icp, save.data.buyer, 'launch must include the same reviewed constraints that were saved')
       assert.equal(scan.data.reviewed, true, 'the confirmed first search is not an unrelated saved profile')
+      if (width === 375) {
+        assert.equal(scan.data.icp.summary,'Bookstores in Porto')
+        assert.deepEqual(scan.data.icp.signals ?? [],[])
+        assert.deepEqual(scan.data.icp.exclude,profile.exclude)
+        assert.deepEqual(scan.data.icp.who ?? [],[])
+        assert.equal(scan.data.query,'Bookstores in Porto. Skip: Trade associations')
+        continue
+      }
       if (width !== 320) {
         assert.deepEqual(scan.data.icp.signals, profile.signals)
         assert.deepEqual(scan.data.icp.exclude, profile.exclude)
@@ -127,7 +163,7 @@ try {
       assert.equal(scan.data.query, width === 320 ? 'Tour companies in Porto' : `${audience}. Signs to look for: Opening a new branch. Skip: Trade associations`, 'query-only discovery also sees every visible condition')
       if (width === 320) assert.ok(!JSON.stringify(save.data.buyer).includes('Publishers'))
       else assert.deepEqual(save.data.buyer.who,[buyer])
-    } catch (e) { failures.push([width, e.message.slice(0,200)]) } finally { releaseUsage(); await ctx.close() }
+    } catch (e) { failures.push([width, e.stack.split('\n').filter(line => line.includes('welcome-audience.ui.mjs') || !line.trim().startsWith('at ')).join('\n').slice(0,380)]) } finally { releaseUsage(); await ctx.close() }
   }
   assert.deepEqual(failures, [])
   console.log('Welcome audience UI passed: seller text, website, unlocated, corrections, invalid profile and save refusal')

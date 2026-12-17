@@ -69,32 +69,41 @@ export function welcomeQuery(read: WelcomeRead): string | null {
 // Match the profile writer: formatting pasted into the search field is not a change of audience.
 export const welcomeSearch = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()
 
+type KeepCriteria = { signals: boolean; exclude: boolean }
+
 /** Some search providers read only the brief. Give them the same visible constraints as the saved target. */
-export function firstSearchBrief(read: WelcomeRead, query: string): string | null {
+export function firstSearchBrief(read: WelcomeRead, query: string, keep?: KeepCriteria): string | null {
   const search = welcomeSearch(query)
+  const buyer = welcomeBuyer(read, search, keep)
   const parts = [search]
-  if (search === welcomeQuery(read)) {
-    if (read.signals.length) parts.push(SIGNAL_LABEL + read.signals.join('; '))
-    if (read.exclude.length) parts.push(SKIP_LABEL + read.exclude.join('; '))
-  }
+  if (buyer.signals?.length) parts.push(SIGNAL_LABEL + buyer.signals.join('; '))
+  if (buyer.exclude?.length) parts.push(SKIP_LABEL + buyer.exclude.join('; '))
   const brief = parts.join('. ')
   return brief.length <= 600 ? brief : null
 }
 
-/** A rewritten audience must never inherit targeting constraints for the old audience. */
-export function welcomeBuyer(read: WelcomeRead, query: string) {
+/** A rewritten audience keeps only criteria the seller explicitly selected for it. */
+export function welcomeBuyer(read: WelcomeRead, query: string, keep?: KeepCriteria) {
   const search = welcomeSearch(query)
   const preview = suggestion(read)
-  return preview && search === preview.query ? preview.buyer : { summary: search.slice(0, 300).trimEnd() }
+  if (preview && search === preview.query) return preview.buyer
+  // The display summary is bounded to 300 characters. The full edit can carry a location or exclusion at the end.
+  const summary = search.slice(0, 300).trimEnd()
+  return {
+    summary,
+    ...(summary !== search ? { request: search } : {}),
+    ...(keep?.signals === true ? { signals: read.signals } : {}),
+    ...(keep?.exclude === true ? { exclude: read.exclude } : {}),
+  }
 }
 
 /** Check the saved target, not merely its summary. The profile writer fills missing lists with []. */
 export function savedWelcomeBuyer(value: unknown, expected: ReturnType<typeof welcomeBuyer>): boolean {
   if (!value || typeof value !== 'object') return false
   const actual = value as Record<string, unknown>
-  if (actual.summary !== expected.summary) return false
+  if (actual.summary !== expected.summary || actual.request !== ('request' in expected ? expected.request : undefined)) return false
   for (const key of ['who', 'industries', 'sizes', 'where', 'signals', 'exclude'] as const) {
-    const wanted = 'who' in expected ? expected[key] : []
+    const wanted = key === 'signals' || key === 'exclude' ? expected[key] ?? [] : 'who' in expected ? expected[key] : []
     const stored = actual[key] === undefined ? [] : actual[key]
     if (!Array.isArray(stored) || stored.length !== wanted.length || stored.some((v, i) => v !== wanted[i])) return false
   }

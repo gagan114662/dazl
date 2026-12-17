@@ -151,6 +151,11 @@
 .app-shell .welcome-criteria { display: grid; grid-template-columns: 90px 1fr; align-items: baseline; gap: 12px; border-top: 1px solid var(--line); padding-block: 13px; }
 .app-shell .welcome-criteria:not(.welcome-criteria + .welcome-criteria) { margin-top: 20px; }
 .app-shell .welcome-criteria strong { font-size: 14px; font-weight: 530; color: var(--ink-2); }
+.app-shell .welcome-options { min-width: 0; margin-top: 18px; }
+.app-shell .welcome-options legend { font-size: 14px; color: var(--ink-2); padding-bottom: 8px; }
+.app-shell .welcome-options label { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; padding-block: 12px; min-height: 44px; border-top: 1px solid var(--line); }
+.app-shell .welcome-options input { accent-color: var(--rust); width: 18px; height: 18px; flex: none; margin-top: 3px; }
+.app-shell .welcome-options strong { font-weight: 560; }
 .app-shell .welcome-links, .app-shell .welcome-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 20px; }
 .app-shell .welcome-links { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 6px; }
 .app-shell .welcome-links button { font-size: 14px; font-weight: 550; min-height: 44px; }

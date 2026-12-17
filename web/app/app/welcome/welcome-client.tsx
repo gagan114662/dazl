@@ -20,7 +20,9 @@ export default function WelcomeClient() {
   const [read, setRead] = useState<WelcomeRead | null>(null)
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState(false)
+  const [keep, setKeep] = useState({ signals: false, exclude: false })
   const [error, setError] = useState('')
+  const [manual, setManual] = useState(false)
   const [seconds, setSeconds] = useState(0)
   const [failure, setRefused] = useState<{ status: number; body: unknown } | null>(null)
   const [billing, setBilling] = useState(false)
@@ -55,7 +57,7 @@ export default function WelcomeClient() {
 
   async function infer(e: React.FormEvent) {
     e.preventDefault()
-    if (step !== 'site' || active.current) return
+    if (step !== 'site' || manual || active.current) return
     if ('error' in seller) { setError(seller.error); return }
     active.current = true
     setError(''); setRefused(null); setSeconds(0); setStep('reading')
@@ -65,8 +67,17 @@ export default function WelcomeClient() {
       const draft = r.ok ? welcomeRead(j) : null
       const suggested = draft && welcomeQuery(draft)
       if (!draft || !suggested || suggested.length < 3) {
-        const reason = j?.trial === 'read_failed' ? readFailure(r.status, j)
-          : r.status === 429 ? 'Too many attempts. Please wait before trying again.'
+        const pending = j?.error === 'accounting_pending'
+        const unavailable = j?.error === 'draft_unavailable' || j?.free === true
+        const limited = ['spend_limit', 'model_unpriced', 'spend_unavailable'].includes(j?.error)
+        if (pending || limited || unavailable || j?.trial === 'read_failed') {
+          setManual(true)
+          setError(pending ? 'Your last request may have been billed. Suggestions are paused while we confirm the cost.'
+            : limited || j?.trial === 'read_failed' ? readFailure(r.status, j)
+            : 'Suggestions are unavailable right now. You can still set up your business profile manually.')
+          setStep('site'); return
+        }
+        const reason = r.status === 429 ? 'Too many attempts. Please wait before trying again.'
           : r.ok ? 'I couldn’t work out who might buy from you. Try one sentence about the service or product you offer.'
           : typed ? 'I couldn’t suggest customers just now. Try again later or use your website.' : readFailure(r.status, j)
         setError(reason); setStep('site'); return
@@ -74,7 +85,7 @@ export default function WelcomeClient() {
       const source = typed ? '' : normalizeWebsite(draft.source || seller.url)
       if (source.length > 200) { setError('That website address is too long to save. Try the homepage or describe your business.'); setStep('site'); return }
       setRead(typed ? { ...draft, sells: seller.description, source } : { ...draft, source })
-      setQuery(suggested); setEditing(false); setStep('review')
+      setQuery(suggested); setEditing(false); setKeep({ signals: false, exclude: false }); setStep('review')
     } catch { setError('Could not reach dazl. Your introduction is still here.'); setStep('site') }
     finally { active.current = false }
   }
@@ -88,14 +99,14 @@ export default function WelcomeClient() {
     if (step !== 'review' || !read || active.current) return
     const search = welcomeSearch(query)
     if (search.length < 3) { setError('Use at least three characters for the search.'); return }
-    const brief = firstSearchBrief(read, search)
-    if (!brief) { setError('The suggestion is too long. Edit the search to include the signs and exclusions you want to keep. Nothing was saved.'); return }
+    const brief = firstSearchBrief(read, search, keep)
+    if (!brief) { setError('Your search and filters exceed 600 characters. Shorten the search or remove a filter to continue.'); return }
     active.current = true
     setError(''); setRefused(null); setSeconds(0); setStep('starting')
     const { sells, source } = read
     let saved = false
     try {
-      const profile = { sells, website: source, buyer: welcomeBuyer(read, search) }
+      const profile = { sells, website: source, buyer: welcomeBuyer(read, search, keep) }
       const save = await fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(profile) })
       const result = await save.json().catch(() => null)
       if (!save.ok || result?.ok !== true || result.sells !== sells || result.website !== source || !savedWelcomeBuyer(result.buyer, profile.buyer)) {
@@ -130,7 +141,7 @@ export default function WelcomeClient() {
         <h1>What do you <span>sell?</span></h1>
         <p className="welcome-sub">Share a website or a sentence about your business. You’ll review who to look for before the search starts.</p>
         <label htmlFor="welcome-site" className="block text-sm font-semibold mb-2">Website or short introduction</label>
-        <textarea id="welcome-site" className="field w-full" rows={3} value={input} autoComplete="off" onChange={e => { setInput(e.target.value); setError('') }} placeholder="yourcompany.com or a sentence about what you offer" />
+        <textarea id="welcome-site" className="field w-full" rows={3} value={input} autoComplete="off" onChange={e => { setInput(e.target.value); setError(''); setManual(false) }} placeholder="yourcompany.com or a sentence about what you offer" />
       </form>}
       {working && <div role="status" data-testid="welcome-working">
         <h1>{step === 'starting' ? 'Starting your first search' : typed ? 'Finding your audience' : 'Reading your website'}</h1>
@@ -139,12 +150,21 @@ export default function WelcomeClient() {
       </div>}
       {step === 'review' && read && <section aria-labelledby="welcome-review">
         <h1 id="welcome-review">Your first <span>search</span></h1>
-        <p className="welcome-sub">{read.sells}</p>
+        <p className="welcome-sub"><span className="block text-sm font-semibold">What you sell</span>{read.sells}</p>
         <div className="welcome-preview">
           {editing ? <><label htmlFor="welcome-query" className="block font-semibold mb-2">First search</label>
-            <textarea id="welcome-query" className="field w-full" rows={4} value={query} maxLength={600} autoFocus onChange={e => { setQuery(e.target.value); setError(''); setRefused(null) }} /></>
+            <textarea id="welcome-query" className="field w-full" rows={4} value={query} maxLength={600} autoFocus onChange={e => { setQuery(e.target.value); setError(''); setRefused(null)
+              if (welcomeSearch(e.target.value) === welcomeQuery(read)) setKeep({ signals: false, exclude: false }) }} /></>
             : <p className="welcome-audience" data-testid="welcome-audience">{query}</p>}
-          {changed && <p className="text-sm mt-3">Only your edited search will be used. Include any signs or exclusions you want to keep.</p>}
+          {changed && (read.signals.length > 0 || read.exclude.length > 0) && <fieldset className="welcome-options">
+            <legend>Keep any of these filters?</legend>
+            {(['signals', 'exclude'] as const).map(key => read[key].length > 0 && <label key={key}>
+              <input type="checkbox" checked={keep[key]} onChange={e => {
+                setKeep({ ...keep, [key]: e.target.checked }); setError(''); setRefused(null)
+              }} />
+              <span><strong>{key === 'signals' ? 'Look for' : 'Exclude'}</strong> {read[key].join(' · ')}</span>
+            </label>)}
+          </fieldset>}
           {!changed && <>
             {read.summary && read.summary.trim() !== query.trim() && <p className="welcome-summary" data-testid="welcome-summary">{read.summary}</p>}
             {read.signals.length > 0 && <div className="welcome-criteria"><strong>Look for</strong><span>{read.signals.join(' · ')}</span></div>}
@@ -164,8 +184,8 @@ export default function WelcomeClient() {
       {showInterest && <PlanInterestBox show state={interest} reason={refused?.reason} onChange={setInterest} />}
       {refused?.notice === 'trial' && <div className="mt-4" data-testid="trial-refusal"><p className="text-sm mb-2">Your profile is saved. One more step before the first search:</p><TrialRefusalNotice reason={refused.reason} billing={billing} planInterest={interest} onPlanInterest={setInterest} /></div>}
       {!working && step !== 'unconfirmed' && !followLink && !showInterest && <div className="welcome-actions">
-        {step === 'site' && <button type="button" className="mr-auto min-h-11 text-sm text-[var(--ink-2)] underline underline-offset-4" onClick={skip} data-testid="welcome-skip">Skip for now</button>}
-        <button className="btn-primary" type={step === 'site' ? 'submit' : 'button'} form={step === 'site' ? 'welcome-form' : undefined} onClick={step === 'review' ? finish : undefined} data-testid="welcome-next">{step === 'site' ? 'Suggest customers' : 'Find my first leads'}</button>
+        {step === 'site' && !manual && <button type="button" className="mr-auto min-h-11 text-sm text-[var(--ink-2)] underline underline-offset-4" onClick={skip} data-testid="welcome-skip">Skip for now</button>}
+        <button className="btn-primary" type={step === 'site' && !manual ? 'submit' : 'button'} form={step === 'site' && !manual ? 'welcome-form' : undefined} onClick={manual ? skip : step === 'review' ? finish : undefined} data-testid="welcome-next">{manual ? 'Set up manually' : step === 'site' ? 'Suggest customers' : 'Find my first leads'}</button>
       </div>}
     </div>
   )
