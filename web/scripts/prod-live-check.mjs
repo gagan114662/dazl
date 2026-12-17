@@ -77,8 +77,9 @@ async function main() {
       check(!html.includes('DRAFT'), `${path} HTML`, 'contains DRAFT')
       if (path === '/') {
         const heading = /<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/i.exec(html)?.[1]
-        check(heading?.replace(/<!--.*?-->|<[^>]+>/gs, '').trim() === 'Say who you want to reach.',
-          '/ h1', 'expected “Say who you want to reach.”')
+        const expectedHeading = 'Find leads worth writing to.'
+        check(heading?.replace(/<!--.*?-->|<[^>]+>/gs, '').trim() === expectedHeading,
+          '/ h1', `expected “${expectedHeading}”`)
       }
     })
   }

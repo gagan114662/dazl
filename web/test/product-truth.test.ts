@@ -48,8 +48,21 @@ test('the record is derived from the code registries and flags, and its version 
   assert.equal(cap(truth, 'feature:trial_scans')?.state, 'unavailable')
   assert.equal(cap(trialOn, 'feature:trial_scans')?.state, 'available')
   assert.notEqual(trialOn.version, truth.version)
-  assert.equal(productTruth({ STRIPE_SECRET_KEY: 'sk', STRIPE_PRICE_PRO: 'price_1' }).pricing.checkoutAvailable, true)
   assert.equal(truth.pricing.checkoutAvailable, false)
+})
+
+test('checkout is only reported as available with a complete staging test configuration', () => {
+  const staging = { DAZL_ENV: 'staging', BILLING_AVAILABLE: '1', STRIPE_SECRET_KEY: 'sk_test_fixture',
+    STRIPE_PRICE_PRO: 'price_fixture', STRIPE_WEBHOOK_SECRET: 'whsec_fixture' }
+  assert.equal(productTruth(staging).pricing.checkoutAvailable, true)
+  assert.equal(productTruth({ ...staging, STRIPE_SECRET_KEY: 'rk_test_fixture' }).pricing.checkoutAvailable, true)
+  for (const entry of [
+    { DAZL_ENV: 'production' }, { DAZL_ENV: undefined }, { BILLING_AVAILABLE: '0' },
+    { STRIPE_SECRET_KEY: 'sk_live_fixture' }, { STRIPE_SECRET_KEY: 'not-a-stripe-key' },
+    { STRIPE_PRICE_PRO: ' ' }, { STRIPE_WEBHOOK_SECRET: '' },
+  ]) {
+    assert.equal(productTruth({ ...staging, ...entry }).pricing.checkoutAvailable, false, Object.keys(entry).join())
+  }
 })
 
 test('a claim of an unavailable sender, channel or integration is refused; a shipped one or a disclosed limitation passes', () => {

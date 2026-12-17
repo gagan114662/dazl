@@ -50,7 +50,7 @@ export function batchView(b: PublishedBatch): BatchView {
   const m = b.manifest
   return {
     label: m.label, origin: m.origin,
-    meta: `Task set ${m.task_set_version}, as of ${m.as_of}. Same budget for every system: ${usd(m.budget.usd_per_task)} and ${m.budget.seconds_per_task} s per task, ${usd(m.budget.batch_usd)} for the batch (spent ${usd(b.spent_usd)}).`,
+    meta: `Task set ${m.task_set_version}, as of ${m.as_of}. Same budget for every system: ${usd(m.budget.usd_per_task)} and ${m.budget.seconds_per_task} s per task, ${usd(m.budget.batch_usd)} for the batch (${usd(b.spent_usd)} counted toward the cap, including any unsettled reservations).`,
     evaluator: `Judged by ${b.evaluator.name} ${b.evaluator.version}, blind to which system produced each result${b.evaluator.independent ? '' : ' (NOT independent of the system under test, so no threshold can be met)'}.`,
     systems: [...b.report].sort((a, c) => Number(c.status === 'ran') - Number(a.status === 'ran') || a.system.localeCompare(c.system)).map(systemRow),
     note: 'A result counts as validated only when identity, constraints, event date and contact all pass. Unknown never counts as a pass.',

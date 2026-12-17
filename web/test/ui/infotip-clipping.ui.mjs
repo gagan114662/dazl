@@ -87,6 +87,9 @@ try {
     await page.goto(base + '/app/settings', { waitUntil: 'load' })
     await page.waitForTimeout(1500)
     assert.deepEqual(hydrationErrors, [], `${tag}: zero hydration errors (got ${JSON.stringify(hydrationErrors)})`)
+    for (const drawer of await page.locator('details:not([open])').filter({ has: page.getByTestId('infotip') }).all()) {
+      await drawer.locator('summary').first().click()
+    }
     const buttons = await page.locator('[data-testid="infotip"] button').all()
     assert.ok(buttons.length >= 2, `${tag}: the settings page mounts tooltips (saw ${buttons.length})`)
     // Every tooltip, both open paths, fully inside the visible bound. The pre-fix component fails this on the

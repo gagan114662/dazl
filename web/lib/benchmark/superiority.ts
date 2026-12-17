@@ -16,7 +16,7 @@
 //    from an opted-in pilot (#399) and are reported as not measured here. Synthetic batches are labelled as such and say
 //    nothing about any product.
 import { createHash } from 'node:crypto'
-import { validated } from './scorecard.ts'
+import { countsTowardRunCost, validated } from './scorecard.ts'
 import type { BatchResult, AdapterOrigin } from './runner.ts'
 
 // coverage: 1 when the system completed the task, else 0 (failed, incomplete, unsupported, not run); per market through
@@ -133,7 +133,7 @@ export interface LookLedger { plan_hash: string; looks: { at: string; batches: s
 
 // --- per (task, repetition) observations ----------------------------------------------------------------------------
 
-interface Obs { task_id: string; rep: number; region: string; sector: string; cluster: string; complete: boolean; m: Record<Metric, number | null>; validatedKeys: Set<string>; contradicted: number; false_alerts: number; cost: number | null }
+interface Obs { task_id: string; rep: number; region: string; sector: string; cluster: string; complete: boolean; m: Record<Metric, number | null>; validatedKeys: Set<string>; contradicted: number; false_alerts: number; cost: number | null; costAttempted: boolean }
 
 function observations(batches: BatchResult[], system: string, clusterBy: Prereg['cluster_by'], clusterOf: (task: string) => string): Obs[] {
   const out: Obs[] = []
@@ -148,7 +148,7 @@ function observations(batches: BatchResult[], system: string, clusterBy: Prereg[
       const complete = ts.status === 'complete'
       out.push({
         task_id: ts.task_id, rep, region: ts.region, sector: ts.sector, cluster: clusterBy === 'task' ? ts.task_id : clusterOf(ts.task_id), complete,
-        validatedKeys: keys, contradicted: ts.contradicted_results, false_alerts: ts.false_alerts ?? 0, cost: ts.cost_usd,
+        validatedKeys: keys, contradicted: ts.contradicted_results, false_alerts: ts.false_alerts ?? 0, cost: ts.cost_usd, costAttempted: countsTowardRunCost(ts),
         m: {
           precision_at_5: ts.precision_at_5, precision_at_10: ts.precision_at_10, validated: complete ? ts.validated : null,
           unique_actionable_yield: complete ? [...keys].filter(k => !others.has(`${ts.task_id}|${k}`)).length : null,
@@ -268,13 +268,13 @@ export function analyze(planIn: Prereg, registeredHash: string, ledgerIn: LookLe
 
   // Critical floors: the candidate's own accuracy, counted over every repetition.
   const contradicted = C.reduce((a, x) => a + x.contradicted, 0), falseAlerts = C.reduce((a, x) => a + x.false_alerts, 0)
-  const cCost = C.every(x => !x.complete || x.cost !== null) ? C.reduce((a, x) => a + (x.cost ?? 0), 0) : null
+  const cCost = C.some(x => x.costAttempted && x.cost === null) ? null : C.reduce((a, x) => a + (x.cost ?? 0), 0)
   const cValidated = C.reduce((a, x) => a + (x.complete ? x.validatedKeys.size : 0), 0)
   const floors: FloorResult[] = [
     { id: 'contradicted', ok: contradicted <= plan.critical.max_contradicted, detail: `${contradicted} contradicted result(s); registered maximum ${plan.critical.max_contradicted}` },
     { id: 'false_alerts', ok: falseAlerts <= plan.critical.max_false_alerts, detail: `${falseAlerts} false alert(s) on negative tasks; registered maximum ${plan.critical.max_false_alerts}` },
     { id: 'precision_floor', ok: targets.precision_floor.met, detail: targets.precision_floor.met === null ? 'inadequate sample for the precision floor' : `precision@10 interval ${JSON.stringify(targets.precision_floor.candidate_interval)} vs floor ${plan.precision_floor}` },
-    ...(plan.cost_ceiling_usd_per_validated === null ? [] : [{ id: 'cost_ceiling', ok: cCost === null || cValidated === 0 ? null : cCost / cValidated <= plan.cost_ceiling_usd_per_validated, detail: cCost === null ? 'cost unknown for a complete task: the ceiling cannot be shown met' : cValidated === 0 ? 'no validated result: no cost per validated' : `$${r4(cCost / cValidated)} per validated vs ceiling $${plan.cost_ceiling_usd_per_validated}` }]),
+    ...(plan.cost_ceiling_usd_per_validated === null ? [] : [{ id: 'cost_ceiling', ok: cCost === null || cValidated === 0 ? null : cCost / cValidated <= plan.cost_ceiling_usd_per_validated, detail: cCost === null ? 'cost unknown for an attempted task: the ceiling cannot be shown met' : cValidated === 0 ? 'no validated result: no cost per validated' : `$${r4(cCost / cValidated)} per validated vs ceiling $${plan.cost_ceiling_usd_per_validated}` }]),
   ]
 
   const segments: SegmentResult[] = plan.segments.flatMap(seg => [...new Set(both.map(x => x.c[seg]))].sort().map(value => ({ segment: seg, value, metrics: metricsFor(paired.filter(x => x.c[seg] === value), both.filter(x => x.c[seg] === value)) })))

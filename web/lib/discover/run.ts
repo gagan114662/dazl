@@ -26,7 +26,7 @@ const setting = (raw: string | undefined): number | null => raw !== undefined &&
 export const configuredEnrichLeads = (env: Record<string, string | undefined> = process.env): number | null => setting(env.DAZL_DISCOVER_ENRICH_LEADS)
 export const configuredWantShown = (env: Record<string, string | undefined> = process.env): number => setting(env.DAZL_DISCOVER_WANT_SHOWN) ?? DEFAULT_WANT_SHOWN
 // pages: every URL the run's searches and page reads returned (the scan lane looks for LinkedIn posts among them).
-export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: number; searches: number; requests: number; passes: number; enriched: number; emailDropped: number; stop: string; model: string; note: string | null; accountingUncertain?: boolean; discoveryUncertain?: boolean; parse_counts?: ParseDropCounts; cut_short?: CutShort[]; conditions?: string[]
+export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: number; searches: number; requests: number; passes: number; enriched: number; emailDropped: number; stop: string; model: string; note: string | null; accountingUncertain?: boolean; discoveryUncertain?: boolean; providerRefused?: boolean; parse_counts?: ParseDropCounts; cut_short?: CutShort[]; conditions?: string[]
   // The search ended at its own spending limit (lib/search/hermes-search.ts): the refusal that ended it ('scan_spend_cap', its budget;
   // 'over_cap', its cap in the ledger), how many companies it had checked by then and how many it had found and did not reach.
   budget_stop?: { reason: string; checked: number; unchecked: number }
@@ -188,7 +188,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   let stop = first.stop
   let passes = 1, note = first.note, accountingUncertain = judge?.usage.accountingUncertain === true
   // #2124: the paid discovery/enrich step (not the proof judge) may have been billed without a settleable cost - a distinct, terminal signal.
-  let discoveryUncertain = false
+  let discoveryUncertain = false, providerRefused = false
   const cutShort = new Set<CutShort>()
   let capped = first.stop === 'search_cap'
   // A second pass for different companies, when the first came up short and a pass of the same size still fits the budget.
@@ -218,7 +218,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       // GetFoolish/dazl-qa#48: so is a request the provider refused before running anything (its own error envelope, lib/llm/provider-refusal.ts):
       // it cost nothing, and the run keeps the cost it knows. The search did not happen, which is recorded as an interruption.
       if (e instanceof SpendRefused) cutShort.add('second_pass_refused')
-      else if (classifyProviderFailure(e).ran === 'no') cutShort.add('second_pass_unknown')
+      else if (classifyProviderFailure(e).ran === 'no') { providerRefused = true; cutShort.add('second_pass_unknown') }
       else { accountingUncertain = true; discoveryUncertain = true }
     }
   }
@@ -248,6 +248,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
     try {
       const e = await enrich(todo, { offer: input.offer ?? null, maxLeads }, api)
       add(e.usage)
+      providerRefused ||= e.providerRefused === true
       enriched = e.enriched
       accountingUncertain = e.accountingUncertain === true
       const byCompany = new Map(e.leads.map(l => [l.company, l]))
@@ -269,7 +270,8 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       // accounting_uncertain. Only a genuine failure (a request that may have been billed) marks the attempt uncertain.
       // GetFoolish/dazl-qa#48: nor is a request the provider refused before running anything (lib/llm/provider-refusal.ts).
       if (e instanceof SpendRefused) { cutShort.add('people_pass_refused'); notLookedUp = todo.length }
-      else if (classifyProviderFailure(e).ran !== 'no') { accountingUncertain = true; discoveryUncertain = true }
+      else if (classifyProviderFailure(e).ran === 'no') providerRefused = true
+      else { accountingUncertain = true; discoveryUncertain = true }
     }
   }
   if (judge) {
@@ -277,6 +279,6 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
     accountingUncertain ||= judge.usage.accountingUncertain === true
   }
   if (capped && leads.filter(isShown).length < want) cutShort.add('search_cap_short')
-  return { pages, leads, ...(conditions.length ? { conditions } : {}), ...(cutShort.size ? { cut_short: CUT_SHORT.filter(c => cutShort.has(c)) } : {}), ...(notLookedUp > 0 && cutShort.size ? { people_not_looked_up: notLookedUp } : {}), ...(parseCounts ? { parse_counts: parseCounts } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes, enriched, emailDropped, stop: accountingUncertain ? 'accounting_uncertain' : stop, model, ...(discoveryUncertain ? { discoveryUncertain: true } : {}),
+  return { pages, leads, ...(providerRefused ? { providerRefused: true } : {}), ...(conditions.length ? { conditions } : {}), ...(cutShort.size ? { cut_short: CUT_SHORT.filter(c => cutShort.has(c)) } : {}), ...(notLookedUp > 0 && cutShort.size ? { people_not_looked_up: notLookedUp } : {}), ...(parseCounts ? { parse_counts: parseCounts } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes, enriched, emailDropped, stop: accountingUncertain ? 'accounting_uncertain' : stop, model, ...(discoveryUncertain ? { discoveryUncertain: true } : {}),
     note: accountingUncertain ? 'Some research could not be accounted for. Earlier evidence is kept; the full spending reservation remains held.' : note, accountingUncertain }
 }

@@ -58,7 +58,7 @@ test('billing on: the sentence about Pro stays and the box is never offered', ()
   assert.equal(box.offersPlanInterest(copy.trialRefusedCopy('attempts_cap', false), true), false)
   // the plans link that exists with billing on is untouched: Settings > Plan offers the upgrade, and the refusal points there
   assert.equal(copy.trialCopy(block({ blocked: 'attempts_cap' }), true).next.href, '/app/settings#plan')
-  assert.match(src('app/app/settings/plan-panel.tsx'), /billingAvailable \? <button onClick=\{\(\) => go\('\/api\/billing\/checkout'\)\} className="btn-primary">Upgrade to Pro<\/button>/)
+  assert.match(src('app/app/settings/plan-panel.tsx'), /billingAvailable \? <button disabled=\{opening\} onClick=\{\(\) => go\('\/api\/billing\/checkout'\)\} className="btn-primary">Upgrade to Pro<\/button>/)
 })
 
 test('a refusal that resets or has its own step never offers the box', () => {

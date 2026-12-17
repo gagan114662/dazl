@@ -12,7 +12,7 @@
 //    `unsupported` (it is never bypassed), and an adapter error is `failed`. None of these is an empty market.
 //  - Durable budget. A batch total is reserved before each task (an unknown cost reserves the full task limit); once it
 //    would be exceeded the remaining tasks are `not_run`. A paid live adapter needs explicit authorization and a preset
-//    finite budget, or it does not run.
+//    finite budget, or it does not run. Unsettled spend or provider rate limiting stops later paid tasks.
 //  - Blind scoring. Outputs are canonicalised (raw kept), pooled per task across systems, given opaque ids and shuffled,
 //    then judged by the evaluator without the system, product, model or config. Verdicts are mapped back after. Any
 //    system, product or model name inside an item's text or contact is replaced with [system], and an evidence URL that
@@ -26,7 +26,7 @@
 //    to evaluate thresholds for synthetic data.
 import { createHash } from 'node:crypto'
 import { CONTRACT_FIELDS as SHARED_FIELDS, scorecardVerdicts } from '../evals/contract.ts'
-import { FIELDS, problemSummary, scorecard, validated, type BenchmarkRun, type Field, type Scorecard, type Task, type TaskRun, type TaskSet, type Verdict } from './scorecard.ts'
+import { countsTowardRunCost, FIELDS, problemSummary, scorecard, validated, type BenchmarkRun, type Field, type Scorecard, type Task, type TaskRun, type TaskSet, type Verdict } from './scorecard.ts'
 
 export type AdapterOrigin = 'live' | 'recorded' | 'synthetic'
 export interface Brief {
@@ -147,7 +147,8 @@ export interface SystemReport {
 }
 export interface BatchResult {
   manifest: { batch_id: string; task_set_version: string; as_of: string; briefs_hash: string; seed: number; budget: Budget; origin: AdapterOrigin; label: string; order: Record<string, string[]>; systems: { system: string; origin: AdapterOrigin; config: AdapterConfig; available: Adapter['available'] }[]; evaluator: { name: string; version: string; independent: boolean }; blinding: { identity_tokens: number; redactions: number } }
-  runs: BenchmarkRun[]; scorecards: Scorecard[]; report: SystemReport[]; spent_usd: number
+  runs: BenchmarkRun[]; scorecards: Scorecard[]; report: SystemReport[]
+  spent_usd: number // Legacy field name for cap usage, including reservations with no settled cost.
   evaluations: Evaluation[]     // every blind judgement mapped back to its system after judging, with its record
   interventions: Record<string, Record<string, number>>   // system -> task -> operator interventions
 }
@@ -159,6 +160,15 @@ const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T | 'timeout'> => {
 }
 const VERDICTS: Verdict[] = ['pass', 'fail', 'unknown', 'contradicted']
 const STOP_STATUS: Record<Stop, TaskRun['status']> = { budget: 'incomplete', timeout: 'incomplete', rate_limited: 'incomplete', login_required: 'unsupported', paywall: 'unsupported', feature_unavailable: 'unsupported' }
+
+const isPaidLive = (a: Adapter) => a.origin === 'live' && a.config.paid
+const knownCost = (cost: number | null) => cost !== null && Number.isFinite(cost) && cost >= 0 ? cost : null
+
+// Adapter stop codes are persisted as the first token of reason, including in older receipts.
+const adapterStopCode = (task: Omit<TaskRun, 'results'>) => task.reason?.split(/[: ]/, 1)[0] ?? ''
+const attempted = (task: Omit<TaskRun, 'results'>) => countsTowardRunCost(task) || Object.hasOwn(STOP_STATUS, adapterStopCode(task))
+const stopsPaidWork = (task: Omit<TaskRun, 'results'>) =>
+  adapterStopCode(task) === 'rate_limited' || (knownCost(task.cost_usd) === null && attempted(task))
 
 export async function runBatch(o: BatchOptions): Promise<BatchResult> {
   const { set, budget } = o
@@ -175,39 +185,59 @@ export async function runBatch(o: BatchOptions): Promise<BatchResult> {
   const store = o.store ?? memoryStore()
   const avail = new Map<string, Adapter['available']>(systems.map((a): [string, Adapter['available']] => {
     if (!a.available.ok) return [a.system, a.available]
-    if (a.origin === 'live' && a.config.paid && !(o.allowPaid && budget.batch_usd > 0)) return [a.system, { ok: false as const, reason: 'paid run needs explicit authorization and a preset batch budget' }]
+    if (isPaidLive(a) && !(o.allowPaid && budget.batch_usd > 0)) return [a.system, { ok: false as const, reason: 'paid run needs explicit authorization and a preset batch budget' }]
     return [a.system, a.available]
   }))
   const runnable = systems.filter(a => avail.get(a.system)!.ok)
   const order: Record<string, string[]> = {}
   let spent = 0
+  let paidWorkStopped = false
   const stored = new Map<string, StoredRun>() // `${system}|${task}`
+  const runId = (system: string, taskId: string) => sha(`${batch_id}|${system}|${taskId}`).slice(0, 24)
+
+  // Account for all saved receipts before sending anything on resume.
+  for (const brief of briefs) {
+    for (const a of systems) {
+      const prev = store.get(runId(a.system, brief.task_id))
+      if (!prev) continue
+      stored.set(`${a.system}|${brief.task_id}`, prev)
+      spent += knownCost(prev.task.cost_usd) ?? (attempted(prev.task) ? budget.usd_per_task : 0)
+      if (isPaidLive(a) && stopsPaidWork(prev.task)) paidWorkStopped = true
+    }
+  }
 
   for (const [i, brief] of briefs.entries()) {
     const shift = runnable.length ? (i + o.seed) % runnable.length : 0
     const rot = [...runnable.slice(shift), ...runnable.slice(0, shift)]
     order[brief.task_id] = rot.map(a => a.system)
     for (const a of systems) {
-      const run_id = sha(`${batch_id}|${a.system}|${brief.task_id}`).slice(0, 24)
-      const prev = store.get(run_id)
-      if (prev) { stored.set(`${a.system}|${brief.task_id}`, prev); spent += prev.task.cost_usd ?? (['complete', 'incomplete', 'failed'].includes(prev.task.status) ? budget.usd_per_task : 0); continue } // resumed: reserved exactly as the first time
+      if (stored.has(`${a.system}|${brief.task_id}`)) continue
+      const run_id = runId(a.system, brief.task_id)
       const av = avail.get(a.system)!
       if (!av.ok) { const r: StoredRun = { run_id, system: a.system, task_id: brief.task_id, task: { task_id: brief.task_id, status: 'unsupported', reason: `adapter unavailable: ${av.reason}`, seconds: null, cost_usd: null }, items: [], interventions: 0 }; store.put(r); stored.set(`${a.system}|${brief.task_id}`, r) }
     }
     for (const a of rot) {
       const key = `${a.system}|${brief.task_id}`
       if (stored.has(key)) continue
-      const run_id = sha(`${batch_id}|${a.system}|${brief.task_id}`).slice(0, 24)
-      const put = (task: Omit<TaskRun, 'results'>, items: CanonicalItem[] = [], interventions = 0) => { const r: StoredRun = { run_id, system: a.system, task_id: brief.task_id, task, items, interventions }; store.put(r); stored.set(key, r) }
+      const run_id = runId(a.system, brief.task_id)
+      const paid = isPaidLive(a)
+      const put = (task: Omit<TaskRun, 'results'>, items: CanonicalItem[] = [], interventions = 0) => {
+        const r: StoredRun = { run_id, system: a.system, task_id: brief.task_id, task, items, interventions }
+        store.put(r)
+        stored.set(key, r)
+        if (paid && stopsPaidWork(task)) paidWorkStopped = true
+      }
+      if (paid && paidWorkStopped) { put({ task_id: brief.task_id, status: 'not_run', reason: 'paid work paused after unsettled cost or provider rate limiting', seconds: null, cost_usd: null }); continue }
       const sup = a.supports ? a.supports(brief) : true
       if (sup !== true) { put({ task_id: brief.task_id, status: 'unsupported', reason: `the system cannot express this task: ${sup}`, seconds: null, cost_usd: null }); continue }
-      if (spent + budget.usd_per_task > budget.batch_usd) { put({ task_id: brief.task_id, status: 'not_run', reason: `batch budget reached ($${spent.toFixed(2)} of $${budget.batch_usd} spent)`, seconds: null, cost_usd: null }); continue }
+      if (spent + budget.usd_per_task > budget.batch_usd) { put({ task_id: brief.task_id, status: 'not_run', reason: `batch budget reached ($${spent.toFixed(2)} of $${budget.batch_usd} counted toward the cap)`, seconds: null, cost_usd: null }); continue }
       let res: AdapterResult | 'timeout'
       try { res = await withTimeout(a.run(brief, { usd: budget.usd_per_task, seconds: budget.seconds_per_task }), budget.seconds_per_task * 1000) } catch (e) {
         spent += budget.usd_per_task // unknown cost: the whole task limit stays reserved
         put({ task_id: brief.task_id, status: 'failed', reason: `adapter error: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`, seconds: null, cost_usd: null }); continue
       }
       if (res === 'timeout') { spent += budget.usd_per_task; put({ task_id: brief.task_id, status: 'incomplete', reason: `timeout after ${budget.seconds_per_task}s`, seconds: budget.seconds_per_task, cost_usd: null }); continue }
+      if (paid) res = { ...res, cost_usd: knownCost(res.cost_usd) }
       spent += res.cost_usd ?? budget.usd_per_task
       const items = canonicalize(res.items)
       if (res.stopped) { put({ task_id: brief.task_id, status: STOP_STATUS[res.stopped], reason: `${res.stopped}${STOP_STATUS[res.stopped] === 'unsupported' ? ' (never bypassed)' : ''}${res.detail ? `: ${res.detail}` : ''}`, seconds: res.seconds, cost_usd: res.cost_usd }, items, res.interventions); continue }
@@ -372,7 +402,7 @@ export function batchMarkdown(r: BatchResult): string {
   return [
     `# Benchmark batch ${r.manifest.batch_id}`, '',
     `**${r.manifest.label}.** Task set v${r.manifest.task_set_version}, as of ${r.manifest.as_of}, briefs ${r.manifest.briefs_hash.slice(0, 12)}, seed ${r.manifest.seed}.`,
-    `Equal budget per task: $${r.manifest.budget.usd_per_task} and ${r.manifest.budget.seconds_per_task}s; batch total $${r.manifest.budget.batch_usd} (spent $${r.spent_usd}). Evaluator: ${r.manifest.evaluator.name} v${r.manifest.evaluator.version} (blind to system).`, '',
+    `Equal budget per task: $${r.manifest.budget.usd_per_task} and ${r.manifest.budget.seconds_per_task}s. Batch cap $${r.manifest.budget.batch_usd} ($${r.spent_usd} counted toward the cap, including any unsettled reservations). Evaluator: ${r.manifest.evaluator.name} v${r.manifest.evaluator.version} (blind to system).`, '',
     '| system | status | complete / tasks | P@5 | P@10 | validated | unique actionable | seconds | spend | interventions |',
     '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
     ...r.report.map(s => `| ${s.system} | ${s.status === 'ran' ? 'ran' : `unavailable: ${s.reason}`} | ${s.complete} / ${s.tasks} | ${n(s.precision_at_5)} | ${n(s.precision_at_10)} | ${s.validated} | ${s.unique_actionable_yield} | ${s.seconds ?? 'n/a'} | ${s.status === 'unavailable' ? 'n/a' : s.spend_usd === null ? 'unknown' : `$${s.spend_usd}`} | ${s.interventions} |`),

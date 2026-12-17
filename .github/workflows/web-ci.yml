@@ -151,7 +151,8 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        image: postgres:16
+        # Same official postgres:16 digest as green main 0c26dbdb. Retry against the original registry if the cache misses.
+        image: ${{ github.run_attempt == '1' && 'mirror.gcr.io' || 'docker.io' }}/library/postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]

@@ -13,6 +13,7 @@ import { runPgMigrations } from '../../lib/db/migrate-pg.ts'
 import { PG_URL, pgSkip, freshSchema } from './pg-test.ts'
 
 process.env.DB_PATH = '/nonexistent-dazl-dir/app.db' // getAuthDb() cannot open: any raw access fails
+process.env.DAZL_ENV = 'staging'
 delete process.env.BILLING_AVAILABLE
 delete process.env.AUTOPILOT_TICK_SECRET
 const interest = await import('../../app/api/plan-interest/route.ts')
