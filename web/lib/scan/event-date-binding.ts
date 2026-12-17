@@ -254,8 +254,11 @@ export function dayStatedForEvent(pageText: string, quote: string, company: stri
     const first = dates[0]
     if (dates.length !== 1 || first.ambiguous || first.index !== 3) return null
     const tail = q.slice(first.end)
-    if (!tail.startsWith(', ') || /[?!]/.test(tail)) return null
-    const clause = tail.slice(2).replace(/[.!]$/, '')
+    // Day-first prose often omits the comma. Still require the entire
+    // unambiguous introduction and the company's name immediately after it.
+    const separator = tail.startsWith(', ') ? 2 : tail.startsWith(' ') ? 1 : 0
+    if (!separator || /[?!]/.test(tail)) return null
+    const clause = tail.slice(separator).replace(/[.!]$/, '')
     if (!clause.toLowerCase().startsWith(normalise(company).toLowerCase() + ' ')) return null
     // Reuse the single-predicate grammar only. Bind the original, unedited
     // sentence to the fetched page below, including any surrounding context.

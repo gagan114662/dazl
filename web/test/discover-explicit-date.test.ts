@@ -60,3 +60,23 @@ test('a leading day must introduce the company’s own single event', async () =
   assert.equal((await check(quote, 'Published ' + quote)).date, null)
   assert.equal((await check(quote, quote, 'Northwind raised $5 million', '2026-11-17')).date, null)
 })
+
+test('day-first opening reports can state a past event without a comma after the year', async () => {
+  // The day-first form in the DATES discovery fixtures. Date only an event that already happened.
+  const report = 'On 14 October 2026 Northwind opened its second clinic downtown.'
+  const signal = 'Northwind opened its second clinic downtown'
+  const verified = await check(report, report, signal)
+  assert.equal(verified.date, '2026-10-14')
+  assert.equal(verified.date_on_page, true)
+  assert.equal(verified.signal_seen, true)
+  for (const other of [
+    'Published on 14 October 2026 Northwind opened its second clinic downtown.',
+    'On 14 October 2026 a partner of Northwind opened its second clinic downtown.',
+    'On 14 October 2026 Northwind opened its second clinic downtown and hired staff.',
+    'On 14 October 2026 Northwind opened its second clinic downtown on 13 October 2026.',
+    'On 14 October 2026 Northwind opened its second clinic downtown?',
+    'On 10/11/2026 Northwind opened its second clinic downtown.',
+  ]) assert.equal((await check(other, other, signal)).date, null, other)
+  const planned = 'On 14 October 2026 Northwind will open its second clinic downtown.'
+  assert.equal((await check(planned, planned, 'Northwind will open its second clinic downtown')).date, null)
+})
