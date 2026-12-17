@@ -68,6 +68,26 @@ test('search results and other pages do not prove the email; a read of the exact
   }), lead)
 })
 
+test('email opt-in preserves position, never creating a second occurrence by the page footer', () => {
+  for (const published of [email, 'buyer&commat;example&period;com', `<a href="mailto:${email}">Email</a>`,
+    `<a href="mailto:${email}">a</a>`, `<a href="mailto:${email}"></a>`, `<a href="mailto:${email}">${email}</a>`]) {
+    const html = `<p>Press: ${published}</p><p>Staff directory</p><p>Last employee</p>`
+    const { text } = htmlToText(html, true)
+    assert.equal(text.split(email).length, 2, published)
+    assert.ok(text.indexOf(email) < text.indexOf('Staff directory'))
+    assert.ok(text.endsWith('Last employee'))
+  }
+})
+
+test('email opt-in keeps actual recipient lists in place and never uses addresses from the subject', () => {
+  const html = `<p>Group <a href="mailto:${email},office@buyer.example?subject=wrong@buyer.example">Write</a></p><p>Next person</p>`
+  const { text } = htmlToText(html, true)
+  assert.ok(text.includes(email) && text.includes('office@buyer.example'))
+  assert.ok(text.endsWith('Next person'))
+  assert.ok(!text.includes('wrong@buyer.example'))
+  assert.equal(htmlToText(html).text, 'Group Write Next person')
+})
+
 test('an incomplete snapshot falls back to the exact cited page and retains its mailto address', async () => {
   const lead = { email, email_source_url: url }
   const snapshot = { url, title: null, page_age: null, text: quote }

@@ -2,7 +2,6 @@ import { publicPeople } from '../contacts/public-schema.ts'
 import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
 import { scanLookupAll, scanLookupCb } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import https from 'node:https'
-import { emailsInHtml } from './emails-in-html.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { isIP } from 'node:net'
 import { brregRecordRef, renderBrregRecord } from '../sources/brreg-record.ts'
@@ -218,20 +217,26 @@ export function htmlToText(html: string, includeEmailLinks = false): { text: str
   const body = html
     .replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ')
-  const content = includeEmailLinks ? revealEmails(body).replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi,(whole,attributes:string,label:string)=>{
-    const attrs=' '+attributes
-    if([...attrs.matchAll(/\shref\s*=/gi)].length!==1)return whole
-    const target=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs)
-    const raw=target?.[1]??target?.[2]??target?.[3]??''
-    if(!/^mailto:/i.test(raw))return whole
-    try{
-      const address=decodeURIComponent(decode(raw.replace(/^mailto:/i,'').split('?')[0]))
-      if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(address))return whole
-      return whole.replace(label,label+' '+address)
-    }catch{return whole}
-  }) : body
-  const readable = decode(content.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
-  const text = includeEmailLinks ? [readable, ...emailsInHtml(content)].join(' ') : readable
+  // Keep each published address at its source. Appending a deduplicated list to the
+  // page invents a relationship between unrelated mailboxes and the last staff card.
+  const content = includeEmailLinks ? revealEmails(body).replace(/&commat;/gi, '@').replace(/&period;/gi, '.')
+    .replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi, (whole, attributes: string, label: string) => {
+      const attrs = ' ' + attributes
+      if ([...attrs.matchAll(/\shref\s*=/gi)].length !== 1) return whole
+      const target = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs)
+      const raw = target?.[1] ?? target?.[2] ?? target?.[3] ?? ''
+      if (!/^mailto:/i.test(raw)) return whole
+      try {
+        const recipients = decodeURIComponent(decode(raw.slice(7)).split('?')[0]).split(/[,;]/).map(s => s.trim())
+        if (!recipients.every(s => /^[a-z0-9._%+-]{1,64}@[a-z0-9.-]+\.[a-z]{2,}$/i.test(s))) return whole
+        // A group link is a list, not a single directly attributed recipient.
+        if (recipients.length > 1) return ` ${label} [${recipients.join(', ')}] `
+        const address = recipients[0]
+        if (decode(label.replace(/<[^>]+>/g, ' ')).trim().toLowerCase() === address.toLowerCase()) return whole
+        return ` ${label} ${address} `
+      } catch { return whole }
+    }) : body
+  const text = decode(content.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
   return { text, title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html) }
 }
 
