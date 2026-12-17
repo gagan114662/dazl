@@ -36,9 +36,17 @@ for (let i = 0; i < 150; i++) { try { await fetch(base + '/sign-in'); break } ca
 const JOB = 'b'.repeat(24)
 const ICP = { summary: 'Growing dental practices', who: ['Practice owner'], industries: ['Dental'], sizes: [], where: ['Ohio'], signals: ['new location'], exclude: [], window_days: 90 }
 const lead = (id, company, over = {}) => ({ id, name: '', company, contact: null, signal: `${company} opened a second office`, source_url: `https://www.news.example/${id.slice(0, 4)}`, score: 70, evidence_excerpt: `${company} opened a second office`, event_date: '2026-10-01', date_status: 'unverified', confidence: 80, review_reason: null, company_domain: null, human_confirmed_at: null, human_confirmed_from: null, fit: 4, intent: 3, action: 3, why: `${company} is a two-location practice that matches your dental owner profile. More detail follows.`, signals: null, icp_match: null, enrichments: [], events: [], ...over })
+// A source check is available only where the record already names a reachable buyer.
+const buyer = domain => ({
+  company_domain: domain, contact: 'mira.lane@' + domain,
+  enrichments: [
+    { connector: 'sitecrawl', kind: 'domain', value: domain + '|evidence_own_domain', label: 'domain-basis-v1:evidence_own_domain', source_url: 'https://' + domain + '/news' },
+    { connector: 'sitecrawl', kind: 'person', value: 'Mira Lane, Practice owner', label: 'sitecrawl-profile-v1: https://www.linkedin.com/in/mira-lane-fixture', source_url: 'https://' + domain + '/team', retrieved_at: Math.floor(Date.now() / 1000) },
+  ],
+})
 const LEADS = [
-  lead('1'.repeat(24), 'Quote Dental', { review_reason: 'quote_unconfirmed', source_url: 'https://news.example/quote' }),
-  lead('2'.repeat(24), 'Stale Dental', { review_reason: 'event_date_stale', event_date: '2026-09-15', source_url: 'https://news.example/stale' }),
+  lead('1'.repeat(24), 'Quote Dental', { review_reason: 'quote_unconfirmed', source_url: 'https://news.example/quote', ...buyer('quote.example') }),
+  lead('2'.repeat(24), 'Stale Dental', { review_reason: 'event_date_stale', event_date: '2026-09-15', source_url: 'https://news.example/stale', ...buyer('stale.example') }),
   lead('3'.repeat(24), 'Window Dental', { review_reason: 'outside_window', window_held: true, event_date: '2025-01-01', source_url: 'https://news.example/window' }),
   // The real undated research case (Instinct #271): no event date at all.
   lead('4'.repeat(24), 'Undated Juicebox', { review_reason: 'outside_window_undated', window_held: true, event_date: null, source_url: 'https://news.example/undated' }),
@@ -75,7 +83,7 @@ try {
   if (process.env.BEFORE_ONLY) { await page.getByText('Needs your review').waitFor({ timeout: 15000 }); await page.getByText('Needs your review').scrollIntoViewIfNeeded(); await shot('review'); console.log('before shot'); process.exit(0) }
   const actions = page.getByTestId('review-actions'); await actions.first().waitFor({ timeout: 15000 })
   assert.equal(await actions.count(), 5)
-  const rows = await actions.evaluateAll(els => els.map(e => [[...e.querySelectorAll('a,button')].map(x => x.textContent), e.querySelector('a').getAttribute('href'), e.querySelector('[data-testid=review-hint]').textContent]))
+  const rows = await actions.evaluateAll(els => els.map(e => [[...e.querySelectorAll('a,button')].map(x => x.textContent), e.querySelector('a').getAttribute('href'), e.querySelector('[data-testid=review-hint]')?.textContent ?? null]))
   assert.deepEqual(rows.map(r => r[0]), [['Open source', 'I checked the source - use it'], ['Open source', 'I checked the date - use it'], ['Open source', 'Keep as research'], ['Open source', 'Keep as research'], ['Open source', 'Keep as research']])
   assert.deepEqual(rows.map(r => r[1]), ['https://news.example/quote', 'https://news.example/stale', 'https://news.example/window', 'https://news.example/undated', 'https://news.example/future'])
   assert.match(rows[0][2], /Confirm only after checking the source yourself/)
@@ -91,6 +99,13 @@ try {
   await actions.nth(1).getByRole('button', { name: 'I checked the date - use it' }).click()
   await page.waitForTimeout(500)
   assert.deepEqual(writes, [`POST /api/leads/${'2'.repeat(24)}/confirm`], 'only the existing confirm request')
+  // The same source problem with no attributable buyer must never offer confirmation.
+  current = [{ ...LEADS[0], contact: null, company_domain: null, enrichments: [] }]
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('research-heading').waitFor({ timeout: 15000 })
+  assert.equal(await actions.count(), 1)
+  assert.equal(await actions.getByRole('button').count(), 0)
+  assert.equal(await actions.getByRole('link').getAttribute('href'), LEADS[0].source_url)
   // #352: with nothing a source check can settle, the section is research, not a review task: it never asks the user to check sources or confirm, and each row says what dazl already tried.
   current = RESEARCH_ONLY
   await page.reload({ waitUntil: 'networkidle' })
@@ -98,7 +113,7 @@ try {
   assert.equal(await page.getByText('Needs your review', { exact: true }).count(), 0, 'no review heading when nothing is reviewable')
   const intro = await page.getByTestId('research-intro').textContent()
   assert.doesNotMatch(intro, /check them yourself|confirm it/i); assert.match(intro, /checking their sources does not make them ready/)
-  const research = await page.getByTestId('review-actions').evaluateAll(els => els.map(e => [e.querySelector('button').textContent, e.querySelector('[data-testid=review-hint]').textContent]))
+  const research = await page.getByTestId('review-actions').evaluateAll(els => els.map(e => [e.querySelector('button').textContent, e.querySelector('[data-testid=review-hint]')?.textContent ?? null]))
   assert.deepEqual(research.map(r => r[0]), ['Keep as research', 'Keep as research', 'Keep as research'])
   assert.match(research[2][1], /evidence names a different place, which checking the source cannot change, so it stays out of drafting\./); assert.doesNotMatch(research[2][1], /can be drafted/)
   assert.deepEqual(await page.getByTestId('review-recovery').allTextContents(), ['dazl already searched other press for a source about the company itself; none verified.', 'dazl already searched other press for a dated source; none verified.'])
