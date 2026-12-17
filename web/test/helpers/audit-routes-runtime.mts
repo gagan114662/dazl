@@ -30,8 +30,9 @@ globalThis.fetch = (async (u: unknown) => {
   throw new Error(`Unexpected network call ${url}`)
 }) as typeof fetch
 process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
+process.env.STRIPE_WEBHOOK_SECRET = 'whsec_offline_fixture'
 process.env.STRIPE_SECRET_KEY = 'sk_test_synthetic'
-process.env.BILLING_AVAILABLE = '1' // the beta switch (lib/beta.ts): these checks start a checkout, so billing is on in this process only
+process.env.BILLING_AVAILABLE = '1'
 process.env.STRIPE_PRICE_PRO = 'price_synthetic'
 
 const raw = new Database(':memory:')
@@ -54,6 +55,16 @@ const req = (path: string, method: string, body?: unknown) => {
     method, body: body === undefined ? undefined : JSON.stringify(body),
     headers: { 'content-type': 'application/json', host: 'localhost', origin: 'http://localhost', 'x-request-id': lastId.v },
   })
+}
+async function checkoutInStaging() {
+  const env = process.env.DAZL_ENV
+  process.env.DAZL_ENV = 'staging'
+  try {
+    return await checkout.POST(req('/api/billing/checkout', 'POST'))
+  } finally {
+    if (env === undefined) delete process.env.DAZL_ENV
+    else process.env.DAZL_ENV = env
+  }
 }
 const as = <T,>(token: string, fn: () => Promise<T>) => withJar(new Map([['dazl_session', token]]), fn)
 const user = (id: string) => ({ id, email: `${id.toLowerCase()}@example.test`, name: id, business_name: `Biz ${id}`, password_hash: 'h'.repeat(128), salt: 's'.repeat(32) })
@@ -115,7 +126,7 @@ test("privileged requests leave attributable, redacted events; 'GET /api/workspa
   await step('monitor delete of an unknown id', t.A, () => monitor.DELETE(req('/api/monitors/ffffffffffffffffffffffff', 'DELETE'), { params: Promise.resolve({ id: 'ffffffffffffffffffffffff' }) }), 404)
   await step('connections deleted, none there', t.A, () => warm.DELETE(req('/api/warm/connections', 'DELETE')))
   raw.prepare("INSERT INTO tenant_plans (tenant_id, plan) VALUES ('A', 'pro') ON CONFLICT(tenant_id) DO UPDATE SET plan = 'pro'").run()
-  await step('checkout refused (already Pro)', t.A, () => checkout.POST(req('/api/billing/checkout', 'POST')), 409)
+  await step('checkout refused (already Pro)', t.A, checkoutInStaging, 409)
   raw.prepare("UPDATE tenant_plans SET plan = 'free' WHERE tenant_id = 'A'").run()
   seedExistingKey('A')
   const removed = await step('llm key removed', t.A, () => llmKey.DELETE(req('/api/settings/llm-key?vendor=anthropic', 'DELETE')))
@@ -141,7 +152,7 @@ test("privileged requests leave attributable, redacted events; 'GET /api/workspa
   await step('lead released again (not quarantined)', t.O, () => quarantine.DELETE(req(`/api/leads/${lead}/quarantine`, 'DELETE'), { params: Promise.resolve({ lead }) }))
   await step('connections imported', t.A, () => warm.POST(req('/api/warm/connections', 'POST', { csv: 'First Name,Last Name,URL,Connected On\nAda,Lovelace,https://linkedin.com/in/adalovelace,15 Mar 2024\n' })))
   await step('connections deleted', t.A, () => warm.DELETE(req('/api/warm/connections', 'DELETE')))
-  await step('checkout started', t.A, () => checkout.POST(req('/api/billing/checkout', 'POST')))
+  await step('checkout started', t.A, checkoutInStaging)
   // a viewer is refused by role (403) and nothing is deleted or recorded
   await step('viewer delete refused', t.V, () => warm.DELETE(req('/api/warm/connections', 'DELETE')), 403)
   await step('monitor deleted', t.A, () => monitor.DELETE(req(`/api/monitors/${mon}`, 'DELETE'), { params: Promise.resolve({ id: mon }) }))

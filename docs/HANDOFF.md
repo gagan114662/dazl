@@ -6,6 +6,12 @@ describes; when two open PRs both touch it, the second to merge takes main's cop
 
 Last updated: 2026-12-15 13:05 UTC, on branch `docs/handoff-1215b` (from main `8e8a73e7`).
 
+## #2260 · Public pricing and signed preview recovery
+
+- From main 60faa02e. The homepage pricing link goes to /pricing. It reads the deployed trial allowance and uses the current notice policy. No checkout or payment change. Verify the fee disclosure, terms, narrow screen and /app destination on staging. #2252 remains open for Stripe test delivery.
+- #2255 and #2256. The standalone form must stay disabled on unreadable profiles and offer a retry. Only a successful empty profile can trigger setup. Preview checks the current Home, Settings, Leads and Campaigns surfaces. The retired checklist is no longer a Home requirement. No suggestion, sourcing, qualification, send or account-limit change.
+- See #2259 for current versions. Reconcile overlapping tests and the profile guard with #2246 and #2247. Keep production on the free beta. Verify prebuilt assets, rollback and backup before promotion.
+
 ## First search · seller introduction (Ziggy, branch `ziggy/infer-audience`, Refs #2240)
 
 - Follow-up: signals and Skip stay in the full model brief. The market, fallback city, buyer conditions and people-first role readers use the audience only. Verify a later exclusion cannot become a positive constraint and a lost exclusion in the profile response blocks launch. The empty account goes to Welcome; pricing must render its own page. Retest both widths. An earlier preview result or a staging homepage pass is not approval for this head.

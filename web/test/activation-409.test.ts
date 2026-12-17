@@ -169,6 +169,35 @@ test('activationReport: workspaces in the window only, stage counts, drop-offs, 
   assert.equal(t.workspaces, REPORT_MAX); assert.equal(t.truncated, true); assert.equal(t.dropped_at.read_site, REPORT_MAX)
 })
 
+test('activationReport stops each stage and time-to-value at the exclusive report cutoff', async () => {
+  const app = store()
+  const scan = store()
+  const started = 1100
+  const poll = started + 23
+  const result = started + 83
+  app.ws('early-reader', 1000); app.ws('late-reader', 1001)
+  await app.read('early-reader', started - 2, { path: 'trial', result: 'profile' })
+  await app.read('late-reader', poll, { path: 'free', result: 'facts', reason: 'not_configured' })
+  await record(app.db, { tenantId: 'early-reader', actorId: 'early-reader', action: 'settings.changed', resourceType: 'profile' }, started - 1)
+  await record(app.db, { tenantId: 'late-reader', actorId: 'late-reader', action: 'settings.changed', resourceType: 'profile' }, poll + 1)
+  scan.job('first', 'early-reader', started)
+  scan.job('second', 'late-reader', poll + 2)
+  scan.lead('first', result)
+
+  const atPoll = await activationReport(app.db, scan.db, { since: 1000, until: poll })
+  assert.deepEqual(atPoll.reached, { signed_up: 2, read_site: 1, saved_offer: 1, started_scan: 1, verified_lead: 0 })
+  assert.equal(atPoll.dropped_at.read_site, 1)
+  assert.deepEqual(atPoll.first_read, { 'trial/profile/-': 1 })
+  assert.deepEqual(atPoll.ttv_s, { n: 0, median: null, p90: null })
+
+  const exactlyAtResult = await activationReport(app.db, scan.db, { since: 1000, until: result })
+  assert.equal(exactlyAtResult.reached.verified_lead, 0)
+  const afterResult = await activationReport(app.db, scan.db, { since: 1000, until: result + 1 })
+  assert.deepEqual(afterResult.reached, { signed_up: 2, read_site: 2, saved_offer: 2, started_scan: 2, verified_lead: 1 })
+  assert.deepEqual(afterResult.first_read, { 'trial/profile/-': 1, 'free/facts/not_configured': 1 })
+  assert.deepEqual(afterResult.ttv_s, { n: 1, median: result - 1000, p90: result - 1000 })
+})
+
 test('#409 the real routes record every website read (configured trial, missing operator key, exhausted budget, JS-only, fetch failure, a throw) and the journey reads back', () => {
   const env = { ...process.env }
   delete env.NODE_TEST_CONTEXT

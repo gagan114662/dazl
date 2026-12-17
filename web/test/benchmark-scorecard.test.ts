@@ -114,6 +114,36 @@ test('CLI: scorecard with thresholds, compare exits 1 on a regression, history p
   } finally { rmSync(T, { recursive: true, force: true }) }
 })
 
+test('#2249 compare refuses non-finite tolerance and incomplete or substituted frozen task inventories', () => {
+  const T = mkdtempSync(path.join(tmpdir(), 'bench-match-'))
+  try {
+    const web = path.join(root, 'web')
+    const before = path.join(T, 'before.json'), after = path.join(T, 'after.json')
+    const compare = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings',
+      'scripts/benchmark.mts', 'compare', '--before', before, '--after', after, ...args], { cwd: web, encoding: 'utf8' })
+    const attempt = { task_id: 'toronto-dental', status: 'complete' as const, seconds: 5, cost_usd: 0.1 }
+    const base = sc(set, run({ origin: 'synthetic' }, [{ ...attempt, results: [row(1, 'A')] }]))
+    const worse = sc(set, run({ origin: 'synthetic' }, [{ ...attempt, results: [row(1, 'A', { contact: 'fail' })] }]))
+    writeFileSync(before, JSON.stringify(base))
+    writeFileSync(after, JSON.stringify(worse))
+    for (const args of [['NaN'], ['Infinity'], ['-1'], []]) {
+      const result = compare('--tolerance', ...args)
+      assert.equal(result.status, 2, result.stdout + result.stderr)
+      assert.match(result.stderr, /invalid_input: .*tolerance/)
+    }
+
+    const tasks = base.tasks
+    for (const invalidTasks of [tasks.slice(1), [...tasks, tasks[0]], [{ ...tasks[0], task_id: 'substituted' }, ...tasks.slice(1)]]) {
+      writeFileSync(after, JSON.stringify({ ...base, tasks: invalidTasks }))
+      const result = compare()
+      assert.equal(result.status, 2, result.stdout + result.stderr)
+      assert.match(result.stderr, /invalid_input: .*frozen task inventory/)
+    }
+    writeFileSync(after, JSON.stringify({ ...base, tasks: [...tasks].reverse() }))
+    assert.equal(compare().status, 0, 'ordering does not affect matched input')
+  } finally { rmSync(T, { recursive: true, force: true }) }
+})
+
 // #459 review: a false-alert threshold cannot be met by a negative task that never ran, and failed/incomplete attempts'
 // spend belongs to the run.
 test('no-false-alerts needs every negative task complete: not run / incomplete -> insufficient_sample; complete -> meets or misses', () => {

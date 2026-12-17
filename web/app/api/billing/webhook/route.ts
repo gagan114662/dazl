@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getDb } from '@/lib/db/client'
 import { paymentAccountForDb, queuePendingLifecycleDb, recordLifecycleEventDb } from '@/lib/outreach/lifecycle'
-import { applyStripeEvent, verifyStripeSignature, type StripeEvent } from '@/lib/billing/stripe'
+import { applyStripeEvent, checkoutGrantedPro, verifyStripeSignature, type StripeEvent } from '@/lib/billing/stripe'
 import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
 
@@ -19,6 +19,20 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Bad payload' }, { status: 400 })
   }
   if (!event?.id || !event?.type) return NextResponse.json({ error: 'Bad payload' }, { status: 400 })
+  const key = process.env.STRIPE_SECRET_KEY ?? ''
+  if ((event.livemode === true && /^(sk|rk)_test_/.test(key)) ||
+      (event.livemode === false && /^(sk|rk)_live_/.test(key))) {
+    return NextResponse.json({ error: 'Stripe environment mismatch' }, { status: 400 })
+  }
+  // A signed Checkout completion can precede settlement. Wait for a paid
+  // subscription before changing access or recording a marketing conversion.
+  const checkout = event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded'
+  if (checkout) {
+    const session = event.data?.object
+    if (session?.mode !== 'subscription' || session.payment_status !== 'paid' || !session.subscription) {
+      return NextResponse.json({ result: 'ignored' })
+    }
+  }
   try {
     const db = await getDb()
     const result = await applyStripeEvent(db, event)
@@ -28,11 +42,12 @@ export async function POST(req: NextRequest) {
     // conversion that verification completes. After applyStripeEvent so a held tie records nothing twice; the
     // event itself is idempotent. A store failure answers 503: Stripe retries, the replayed event comes back as
     // 'duplicate' (not 'held'), and this block completes the conversion then.
-    if (result !== 'held' && event.type === 'checkout.session.completed') {
+    if (checkout && (result === 'applied' || result === 'duplicate' || result === 'reconciled')) {
       try {
         const o = (event.data?.object ?? {}) as { client_reference_id?: unknown; metadata?: { tenant_id?: unknown } }
         const tenantId = typeof o.client_reference_id === 'string' && o.client_reference_id ? o.client_reference_id : typeof o.metadata?.tenant_id === 'string' && o.metadata.tenant_id ? o.metadata.tenant_id : null
-        const account = tenantId ? await paymentAccountForDb(db, tenantId) : null
+        const granted = tenantId && (result === 'applied' || await checkoutGrantedPro(db, tenantId, event))
+        const account = tenantId && granted ? await paymentAccountForDb(db, tenantId) : null
         if (tenantId && account) {
           if (account.verified) await recordLifecycleEventDb(db, 'payment', account.email, tenantId)
           else await queuePendingLifecycleDb(db, 'payment', account.email, tenantId)

@@ -78,7 +78,7 @@ class CheckInstalledKnowsTheUnit(unittest.TestCase):
         self.lib, self.units = Path(self.tmp.name) / 'lib', Path(self.tmp.name) / 'units'
         self.lib.mkdir(); self.units.mkdir()
         for name in SCRIPTS:
-            (self.lib / name).write_bytes((HERE / name).read_bytes())
+            shutil.copy(HERE / name, self.lib / name)
         (self.units / UNIT.name).write_bytes(UNIT.read_bytes())
 
     def tearDown(self):
