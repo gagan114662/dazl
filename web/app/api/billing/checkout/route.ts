@@ -9,7 +9,7 @@ import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
 import { audit } from '@/lib/audit-route'
 import { denied, stale } from '@/lib/workspace-access'
-import { BILLING_BETA_TEXT, billingAvailable, stripeTestCheckoutConfigured } from '@/lib/beta'
+import { BILLING_BETA_TEXT, billingAvailable, liveBillingAvailable, stripeTestCheckoutConfigured } from '@/lib/beta'
 
 export async function POST(req: NextRequest) {
   const user = await requireUser()
@@ -18,9 +18,9 @@ export async function POST(req: NextRequest) {
   const old = stale(user); if (old) return old
 
   if (!sameOriginJson(req)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
-  // The public beta is free. Even with billing enabled for QA, checkout may use only a Stripe test key.
+  // Staging remains test-only. A production switch alone never opens checkout.
   if (!billingAvailable()) return NextResponse.json({ error: BILLING_BETA_TEXT, code: 'billing_unavailable' }, { status: 403 })
-  if (!stripeTestCheckoutConfigured()) {
+  if (!liveBillingAvailable() && !stripeTestCheckoutConfigured()) {
     return NextResponse.json({ error: 'Billing is not available yet' }, { status: 503 })
   }
   if (!(await rateLimit(`checkout:${user.tenantId}`, 10, 60 * 60 * 1000)).ok) return NextResponse.json({ error: 'Too many attempts' }, { status: 429 })

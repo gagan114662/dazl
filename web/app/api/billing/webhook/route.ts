@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { liveBillingConfigured } from '@/lib/beta'
 import { getDb } from '@/lib/db/client'
 import { paymentAccountForDb, queuePendingLifecycleDb, recordLifecycleEventDb } from '@/lib/outreach/lifecycle'
-import { applyStripeEvent, checkoutGrantedPro, verifyStripeSignature, type StripeEvent } from '@/lib/billing/stripe'
+import { applyStripeEvent, checkoutGrantedPro, liveProSession, verifyStripeSignature, type StripeEvent } from '@/lib/billing/stripe'
 import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
 
@@ -27,6 +28,12 @@ export async function POST(req: NextRequest) {
   // A signed Checkout completion can precede settlement. Wait for a paid
   // subscription before changing access or recording a marketing conversion.
   const checkout = event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded'
+  // Keep processing cancellations when new purchases are paused.
+  if (process.env.DAZL_ENV === 'production' || event.livemode === true || /^(sk|rk)_live_/.test(key)) {
+    if (!liveBillingConfigured() || event.livemode !== true) {
+      return NextResponse.json({ error: 'Stripe environment mismatch' }, { status: 400 })
+    }
+  }
   if (checkout) {
     const session = event.data?.object
     if (session?.mode !== 'subscription' || session.payment_status !== 'paid' || !session.subscription) {
@@ -34,6 +41,9 @@ export async function POST(req: NextRequest) {
     }
   }
   try {
+    if (checkout && event.livemode === true && !(await liveProSession(event))) {
+      return NextResponse.json({ result: 'ignored' })
+    }
     const db = await getDb()
     const result = await applyStripeEvent(db, event)
     // #417: a paid subscription is a conversion - stop acquisition work queued for the paying ACCOUNT's email.

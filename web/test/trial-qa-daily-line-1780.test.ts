@@ -5,6 +5,7 @@ import test from 'node:test'
 import vm from 'node:vm'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
+import * as plans from '../lib/plans.ts'
 import * as trialCopy from '../lib/trial-copy.ts'
 import { usageLine } from '../lib/plan-usage-copy.ts'
 import * as planInterestCopy from '../lib/plan-interest-copy.ts'
@@ -24,6 +25,7 @@ function renderPlan(trial: trialCopy.TrialBlock | null) {
     exports,
     require(id: string) {
       if (id === 'react') return { useState: (value: unknown) => [value === null ? usage : value], useEffect: () => {} }
+      if (id === '@/lib/plans') return plans
       if (id === '@/lib/trial-copy') return trialCopy
       if (id === '@/lib/plan-usage-copy') return { usageLine }
       if (id === '@/lib/beta') return { BILLING_BETA_TEXT: '' }

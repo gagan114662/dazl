@@ -149,7 +149,7 @@ try {
     })
     assert.deepEqual(inside, [], `proof text stays inside its card (${kind})`)
     if (process.env.SHOTS) await page.getByTestId('proof').screenshot({ path: path.join(process.env.SHOTS, `${kind}-proof.png`) })
-    assert.match(await page.locator('#pricing').innerText(), /Free during the beta[\s\S]*We don't charge you anything\.[\s\S]*You approve every one/)
+    assert.match(await page.locator('#pricing').innerText(), /Free during the beta[\s\S]*Your account will never switch to a paid plan automatically\.[\s\S]*You approve every one/)
     // #1705: pricing says starting needs no card and no AI key, and that a dollar amount on a free run is dazl's cost.
     assert.match(await page.locator('#pricing').innerText(), /No card and no AI key needed to start[\s\S]*paid by dazl, not a charge to you/)
     assert.match(await page.locator('#pricing').innerText(), /Made for any business, anywhere\. What it finds depends on the public evidence available for your market\./)

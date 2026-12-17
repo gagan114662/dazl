@@ -66,8 +66,8 @@ test('both policies are final, with no placeholder and no draft notice (privacy:
   }
   assert.doesNotMatch(read('lib/legal/policy.ts'), /DRAFT_NOTICE/)
   // Each text has its own date. The privacy policy's moved with its #1428 revision, then with global unsubscribes (2026-12-14).
-  assert.match(privacy, /^Last updated: 14 December 2026\./)
-  assert.match(terms, /^Last updated: 23 November 2026\./)
+  assert.match(privacy, /^Last updated: 17 December 2026\./)
+  assert.match(terms, /^Last updated: 17 December 2026\./)
   // every owner-supplied fact is shown somewhere in the text
   for (const v of Object.values(OWNER_PLACEHOLDERS)) assert.ok(privacy.includes(v) || terms.includes(v), `${v} is not shown`)
   // The approved terms, sentence by sentence (decision on #1579, 2026-11-23).
@@ -77,7 +77,8 @@ test('both policies are final, with no placeholder and no draft notice (privacy:
     'Autopilot is not available during the beta. Every message is reviewed and sent by you.',
     'You are responsible for any disclosure the law where your recipient lives requires.',
     'If you connect your own Anthropic key, usage is billed to you by Anthropic.',
-    "dazl is free during the beta. We don't charge you anything. We'll give at least 30 days' notice by email before any paid plan starts, and nothing will be charged without you choosing a plan.",
+    "The beta plan stays free unless you choose to subscribe. We’ll give at least 30 days' notice by email before ending free beta access. Your account will never switch to a paid plan automatically.",
+    'Pro is optional. If you subscribe through Stripe, you pay US$49 per month',
     'During the beta the service is provided "as is", with no warranties.',
     'Our liability to you is capped at the greater of the amounts you paid us in the last 12 months or US$100.',
     'You indemnify us for the messages you send.',
@@ -86,8 +87,8 @@ test('both policies are final, with no placeholder and no draft notice (privacy:
     'These terms are governed by the laws of Ontario, Canada. Disputes go to the courts in Toronto.',
   ]) assert.ok(terms.includes(s), `the terms must say: ${s}`)
   assert.ok(terms.includes(FREE_BETA_TERMS))
-  // Claude only: no other AI, data or CRM provider is named in the terms, and no payment processor or scan allowance.
-  assert.doesNotMatch(terms, /OpenAI|Apollo|People Data Labs|HubSpot|Pipedrive|\bCRM\b|Stripe|scans a month/)
+  // Claude only: no other AI, data or CRM provider is named in the terms, and no scan allowance.
+  assert.doesNotMatch(terms, /OpenAI|Apollo|People Data Labs|HubSpot|Pipedrive|\bCRM\b|scans a month/)
   for (const page of ['app/privacy/page.tsx', 'app/terms/page.tsx']) assert.ok(read(page).includes("from '@/lib/legal/policy'"), `${page} must render the checked policy text, not its own copy`)
   for (const page of ['app/privacy/page.tsx', 'app/terms/page.tsx']) assert.ok(!/DRAFT/.test(read(page)), `${page} renders no draft notice`)
   assert.ok(read('app/privacy/page.tsx').includes('PRIVACY.map'))
@@ -246,7 +247,10 @@ test('every third-party host the code names is disclosed or explicitly not a req
 // #1428 (owner decision on #1428 / #1579, 2026-11-23): the policy lists the providers the launch configuration really uses.
 // Each removed name is held to the switch that keeps the code from calling it; each listed name to where it is used.
 test('the privacy policy names only the providers in use: removed names are absent and switched off, real ones are present (#1428)', () => {
-  assert.doesNotMatch(privacy, /OpenAI|TinyFish|Apollo|People Data Labs|Jina|ZeroBounce|Stripe/)
+  assert.doesNotMatch(privacy, /OpenAI|TinyFish|Apollo|People Data Labs|Jina|ZeroBounce/)
+  assert.match(privacy, /Stripe handles optional Pro subscriptions/)
+  assert.match(terms, /renews monthly until you cancel/)
+  assert.match(terms, /will never switch to a paid plan automatically/)
   assert.doesNotMatch(privacy, /autopilot|sequence|follow-up|gmail\.readonly|replies dazl reads|Reading replies/i)
   assert.doesNotMatch(privacy, /\b[A-Z]{3,}(?:_[A-Z]{2,})+\b/, 'no setting names in the published text')
   for (const name of ['Google', 'Anthropic', 'Amazon Web Services', 'Resend', 'Cloudflare', 'PostHog']) assert.ok(privacy.includes(name), `the policy must name ${name}`)
@@ -263,10 +267,10 @@ test('the privacy policy names only the providers in use: removed names are abse
   const runner = read('lib/scan/runner.ts')
   assert.match(runner, /deps\.discover === true \|\| \(deps\.discover !== false && env\.DAZL_DISCOVER_LANE !== '0'\)/)
   assert.match(runner, /if \(laneSwitchedOn\(job, deps\)\) \{[\s\S]{0,900}?return await runDiscoverLane\(/)
-  // the other caller of the enrichment pass is the Pro-only commenter import, and no paid plan can be bought in the beta
+  // the other caller of the enrichment pass is the Pro-only commenter import, and paid vendors stay separately disabled
   assert.match(read('app/api/scan/commenters/route.ts'), /!== 'pro'\) return NextResponse\.json\(\{ error: 'pro_only' \}/)
   assert.deepEqual(PUBLISHED_ONLY_WORK_EMAIL_PROVIDERS, { apollo: false, pdl: false, pdlNeedsOptIn: false, mailboxCheck: false, publishedOnly: true })
-  for (const k of ['TINYFISH_ENABLED', 'DAZL_PAID_VENDORS', 'DAZL_DISCOVER_LANE', 'BILLING_AVAILABLE', 'AUTOPILOT_AVAILABLE'] as const) assert.equal(PRIVACY_REQUIRES_ENV[k], '', `${k} must stay unset in production`)
+  for (const k of ['TINYFISH_ENABLED', 'DAZL_PAID_VENDORS', 'DAZL_DISCOVER_LANE', 'AUTOPILOT_AVAILABLE'] as const) assert.equal(PRIVACY_REQUIRES_ENV[k], '', `${k} must stay unset in production`)
   // the discovery engine's model calls go to Anthropic with its own web search and page fetch tools
   assert.match(read('lib/discover/agent.ts'), /name: 'web_search'[\s\S]{0,200}name: 'web_fetch'/)
   assert.match(read('lib/system-mail.ts'), /SYSTEM_MAIL_SMTP_URL/)

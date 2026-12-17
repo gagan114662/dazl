@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import type Database from 'better-sqlite3'
-import { writePlan } from '../plans.ts'
+import { liveBillingAvailable } from '../beta.ts'
+import { PLAN_PRICE_USD_MONTHLY, writePlan } from '../plans.ts'
 import type { Db, Tx, TxBody } from '../db/client.ts'
 import { recordTx } from '../audit.ts'
 
@@ -46,7 +47,7 @@ interface StripeObject {
   status?: string
   mode?: string
   payment_status?: string
-  metadata?: { tenant_id?: string }
+  metadata?: { tenant_id?: string; dazl_price?: string }
   // charges: true once the whole amount is refunded
   refunded?: boolean
   // invoices: the subscription id moved under parent.subscription_details in API version 2025-03-31
@@ -186,6 +187,10 @@ export async function applyStripeEvent(db: Db, event: StripeEvent, deps: StripeD
     const current = row.stripe_subscription_id
     // rules 1 and 2 first: they decide without asking Stripe
     if (eventFx.ends && eventFx.subscription) yield* t.run('INSERT INTO stripe_ended_subscriptions (subscription_id, tenant_id, ended_at) VALUES (?, ?, ?) ON CONFLICT (subscription_id) DO NOTHING', [eventFx.subscription, tenantId, created])
+    // An expired or canceled subscription stays ended, but it cannot bind a
+    // customer or advance this workspace's event clock before paid checkout.
+    if (event.livemode === true && event.type.startsWith('customer.subscription.') &&
+        (!current || current !== eventFx.subscription)) return 'ignored'
     if (eventFx.plan === 'pro' && eventFx.subscription && (yield* t.get('SELECT 1 AS x FROM stripe_ended_subscriptions WHERE subscription_id = ?', [eventFx.subscription]))) return 'stale'
     if (eventFx.plan === 'free' && current && eventFx.subscription && eventFx.subscription !== current) return 'ignored'
     let fx: { plan: 'pro' | 'free'; subscription?: string; ends: boolean; status?: string } = eventFx
@@ -282,7 +287,7 @@ function baseUrl() {
 
 async function stripePost(path: string, form: URLSearchParams, fetchImpl: typeof fetch): Promise<{ url?: string }> {
   const res = await fetchImpl(`https://api.stripe.com/v1/${path}`, {
-    method: 'POST',
+    method: 'POST', redirect: 'error',
     headers: { authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`, 'content-type': 'application/x-www-form-urlencoded' },
     body: form,
     signal: AbortSignal.timeout(15_000),
@@ -291,17 +296,60 @@ async function stripePost(path: string, form: URLSearchParams, fetchImpl: typeof
   return (await res.json()) as { url?: string }
 }
 
+// The previous live checkout set client_reference_id and subscription metadata,
+// but no session metadata. Verify the subscription on Stripe across the cutover.
+export async function liveProSession(event: StripeEvent, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  const o = event.data?.object
+  if (event.livemode !== true || !o?.client_reference_id || !o.customer || !o.subscription ||
+      !/^sub_[A-Za-z0-9]+$/.test(o.subscription) || !process.env.STRIPE_PRICE_PRO) return false
+  if (o.metadata?.tenant_id || o.metadata?.dazl_price) {
+    return o.metadata.tenant_id === o.client_reference_id && o.metadata.dazl_price === process.env.STRIPE_PRICE_PRO
+  }
+  const response = await fetchImpl(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(o.subscription)}`, {
+    headers: { authorization: 'Bearer ' + process.env.STRIPE_SECRET_KEY },
+    cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
+  })
+  if (!response.ok) throw new Error('stripe_subscription_unavailable')
+  const sub = await response.json()
+  return sub?.livemode === true && sub.id === o.subscription && sub.customer === o.customer &&
+    sub.metadata?.tenant_id === o.client_reference_id && sub.items?.has_more === false &&
+    sub.items.data?.length === 1 && sub.items.data[0]?.price?.id === process.env.STRIPE_PRICE_PRO
+}
+
 export async function createCheckoutUrl(db: Db, tenantId: string, email: string, fetchImpl: typeof fetch = fetch): Promise<string> {
   const row = await db.get<{ stripe_customer_id: string | null }>('SELECT stripe_customer_id FROM tenant_plans WHERE tenant_id = ?', [tenantId])
+  const live = liveBillingAvailable()
+  const price = process.env.STRIPE_PRICE_PRO ?? ''
+  if (live) {
+    const response = await fetchImpl('https://api.stripe.com/v1/prices/' + price + '?expand%5B%5D=product', {
+      headers: { authorization: 'Bearer ' + process.env.STRIPE_SECRET_KEY },
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
+    })
+    if (!response.ok) throw new Error('stripe_price_unavailable')
+    const p = await response.json()
+    if (p?.id !== price || p.livemode !== true || p.active !== true || p.product?.active !== true ||
+        p.product.name !== 'dazl Pro' || p.currency !== 'usd' || p.unit_amount !== PLAN_PRICE_USD_MONTHLY.pro * 100 ||
+        p.type !== 'recurring' || p.billing_scheme !== 'per_unit' || p.transform_quantity != null ||
+        p.custom_unit_amount != null || p.recurring?.interval !== 'month' || p.recurring.interval_count !== 1 ||
+        p.recurring.usage_type !== 'licensed') throw new Error('stripe_price_mismatch')
+  } else if (/^(sk|rk)_live_/.test(process.env.STRIPE_SECRET_KEY ?? '')) {
+    throw new Error('live_checkout_disabled')
+  }
   const form = new URLSearchParams({
     mode: 'subscription',
-    'line_items[0][price]': process.env.STRIPE_PRICE_PRO ?? '',
+    'line_items[0][price]': price,
     'line_items[0][quantity]': '1',
     client_reference_id: tenantId,
     'subscription_data[metadata][tenant_id]': tenantId,
     success_url: `${baseUrl()}/app/settings?billing=success`,
     cancel_url: `${baseUrl()}/app/settings?billing=cancelled`,
   })
+  if (live) {
+    form.set('metadata[tenant_id]', tenantId)
+    form.set('metadata[dazl_price]', price)
+    form.set('subscription_data[metadata][dazl_price]', price)
+    form.set('adaptive_pricing[enabled]', 'false')
+  }
   if (row?.stripe_customer_id) form.set('customer', row.stripe_customer_id)
   else form.set('customer_email', email)
   const out = await stripePost('checkout/sessions', form, fetchImpl)

@@ -1,0 +1,135 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { billingAvailable, liveBillingAvailable } from '../lib/beta.ts'
+import { applyStripeEvent, createCheckoutUrl, liveProSession } from '../lib/billing/stripe.ts'
+import { readPlan } from '../lib/plans.ts'
+import { bothEngines } from './helpers/engines.ts'
+
+const config = { DAZL_ENV: 'production', PUBLIC_BASE_URL: 'https://dazl.ai', BILLING_AVAILABLE: '1',
+  STRIPE_SECRET_KEY: 'rk_live_fixture', STRIPE_PRICE_PRO: 'price_fixture',
+  STRIPE_WEBHOOK_SECRET: 'whsec_fixture' }
+
+test('live Pro requires production, the billing switch, exact origin and complete live configuration', () => {
+  assert.equal(billingAvailable(config), true)
+  const slot = { ...config, DAZL_ENV: undefined, DAZL_RELEASE: '/srv/releases/dazl-abcdef01-prod' }
+  assert.equal(liveBillingAvailable(slot), true)
+  assert.equal(liveBillingAvailable({ ...slot, DAZL_ENV: 'staging' }), false)
+  assert.equal(liveBillingAvailable({ ...slot, DAZL_RELEASE: undefined }), false)
+  for (const key of Object.keys(config)) assert.equal(liveBillingAvailable({ ...config, [key]: '' }), false, key)
+  for (const change of [{ DAZL_ENV: 'staging' }, { PUBLIC_BASE_URL: 'https://dazl.ai.example' },
+    { STRIPE_SECRET_KEY: 'sk_test_fixture' }, { STRIPE_PRICE_PRO: 'price_bad/path' }]) {
+    assert.equal(liveBillingAvailable({ ...config, ...change }), false)
+  }
+})
+
+bothEngines('live checkout checks the exact price before opening a customer session', async ({ db }) => {
+  const previous = { ...process.env }
+  Object.assign(process.env, config)
+  try {
+    const recurring = { interval: 'month', interval_count: 1, usage_type: 'licensed' }
+    const price = { id: 'price_fixture', active: true, livemode: true, product: { active: true, name: 'dazl Pro' },
+      type: 'recurring', currency: 'usd', unit_amount: 4900, billing_scheme: 'per_unit', recurring }
+    let override: object = {}
+    let sessions = 0
+    const request: typeof fetch = async (url, options) => {
+      assert.equal(options?.redirect, 'error')
+      if (String(url) === 'https://api.stripe.com/v1/prices/price_fixture?expand%5B%5D=product') return Response.json({ ...price, ...override })
+      assert.equal(String(url), 'https://api.stripe.com/v1/checkout/sessions')
+      sessions++
+      const form = new URLSearchParams(String(options?.body))
+      assert.equal(form.get('line_items[0][price]'), price.id)
+      assert.equal(form.get('metadata[tenant_id]'), 'workspace')
+      assert.equal(form.get('subscription_data[metadata][dazl_price]'), price.id)
+      assert.equal(form.get('success_url'), 'https://dazl.ai/app/settings?billing=success')
+      return Response.json({ url: 'https://checkout.stripe.com/fixture' })
+    }
+    const start = () => createCheckoutUrl(db, 'workspace', 'test@example.com', request)
+    for (override of [{ currency: 'cad' }, { unit_amount: 4999 }, { id: 'price_other' }, { active: false },
+      { livemode: false }, { product: null }, { recurring: { ...recurring, interval: 'year' } },
+      { recurring: { ...recurring, interval_count: 2 } }, { billing_scheme: 'tiered' }]) {
+      await assert.rejects(start, /stripe_price_mismatch/)
+    }
+    assert.equal(sessions, 0)
+    override = {}
+    await start()
+    assert.equal(sessions, 1)
+    delete process.env.BILLING_AVAILABLE
+    await assert.rejects(start, /live_checkout_disabled/)
+    assert.equal(sessions, 1)
+  } finally {
+    for (const key of Object.keys(config)) {
+      if (previous[key] === undefined) delete process.env[key]
+      else process.env[key] = previous[key]
+    }
+  }
+})
+
+bothEngines('live subscription creation cannot grant Pro before paid checkout', async ({ db }) => {
+  const meta = { tenant_id: 'workspace', dazl_price: 'price_fixture' }
+  const sub = { customer: 'cus_fixture', metadata: meta, id: 'sub_fixture', status: 'active' }
+  await applyStripeEvent(db, { id: 'evt_first', livemode: true, type: 'customer.subscription.created', created: 1, data: { object: sub } })
+  assert.equal(await readPlan(db, 'workspace'), 'free')
+  const paid = { id: 'evt_paid', livemode: true, type: 'checkout.session.completed', created: 2,
+    data: { object: { mode: 'subscription', payment_status: 'paid', subscription: sub.id, customer: sub.customer,
+      metadata: meta, client_reference_id: meta.tenant_id } } }
+  assert.equal(await applyStripeEvent(db, paid), 'applied')
+  assert.equal(await applyStripeEvent(db, paid), 'duplicate')
+  assert.equal(await readPlan(db, 'workspace'), 'pro')
+  assert.equal(await readPlan(db, 'other'), 'free')
+  await applyStripeEvent(db, { id: 'evt_cancel', livemode: true, type: 'customer.subscription.deleted', created: 3, data: { object: sub } })
+  assert.equal(await readPlan(db, 'workspace'), 'free')
+})
+
+test('a paid checkout opened before deployment must match Stripe workspace, customer and price', async () => {
+  const old = process.env.STRIPE_PRICE_PRO
+  const oldKey = process.env.STRIPE_SECRET_KEY
+  process.env.STRIPE_PRICE_PRO = config.STRIPE_PRICE_PRO
+  process.env.STRIPE_SECRET_KEY = config.STRIPE_SECRET_KEY
+  try {
+    const obj = { client_reference_id: 'a', subscription: 'sub_abc', customer: 'cus_abc', payment_status: 'paid' }
+    const event = { id: 'evt_abc', type: 'checkout.session.completed', livemode: true, data: { object: obj } }
+    const sub = { id: obj.subscription, customer: obj.customer, livemode: true, metadata: { tenant_id: 'a' },
+      items: { has_more: false, data: [{ price: { id: config.STRIPE_PRICE_PRO } }] } }
+    const fetchSub = (changes: object): typeof fetch => async () => Response.json({ ...sub, ...changes })
+    assert.equal(await liveProSession(event, fetchSub({})), true)
+    for (const changes of [{ customer: 'cus_other' }, { metadata: { tenant_id: 'b' } }, { livemode: false },
+      { items: { has_more: false, data: [{ price: { id: 'price_other' } }] } }]) {
+      assert.equal(await liveProSession(event, fetchSub(changes)), false)
+    }
+    await assert.rejects(() => liveProSession(event, async () => new Response(null, { status: 503 })), /unavailable/)
+    const tagged = { ...obj, metadata: { tenant_id: 'a', dazl_price: config.STRIPE_PRICE_PRO } }
+    const noFetch = async (): Promise<never> => { throw new Error('unexpected fetch') }
+    assert.equal(await liveProSession({ ...event, data: { object: tagged } }, noFetch), true)
+    assert.equal(await liveProSession({ ...event, data: { object: { ...tagged, client_reference_id: 'b' } } }, noFetch), false)
+  } finally {
+    if (old === undefined) delete process.env.STRIPE_PRICE_PRO
+    else process.env.STRIPE_PRICE_PRO = old
+    if (oldKey === undefined) delete process.env.STRIPE_SECRET_KEY
+    else process.env.STRIPE_SECRET_KEY = oldKey
+  }
+})
+
+bothEngines('#2252 an expired checkout cannot bind a workspace or suppress its other paid checkout', async ({ db }) => {
+  // Two checkout tabs, delivered out of order. Preserve the ended-subscription
+  // record even when an unbound subscription ends before the paid session arrives.
+  const tenant = 'workspace'
+  const metadata = { tenant_id: tenant, dazl_price: config.STRIPE_PRICE_PRO }
+  const expired = { id: 'sub_expired', customer: 'cus_expired', metadata, status: 'incomplete_expired' }
+  const end = { id: 'evt_expired', type: 'customer.subscription.updated', livemode: true,
+    created: 30, data: { object: expired } }
+  const checkout = (id: string, subscription: string, customer: string, created: number) => ({
+    id, type: 'checkout.session.completed', livemode: true, created, data: { object: {
+      client_reference_id: tenant, subscription, customer, metadata, mode: 'subscription', payment_status: 'paid',
+    } },
+  })
+  assert.equal(await applyStripeEvent(db, end), 'ignored')
+  assert.equal(await applyStripeEvent(db, end), 'duplicate')
+  const row = await db.get('SELECT stripe_customer_id, stripe_subscription_id, stripe_event_at FROM tenant_plans WHERE tenant_id = ?', [tenant])
+  assert.deepEqual(row, { stripe_customer_id: null, stripe_subscription_id: null, stripe_event_at: null })
+  assert.equal(await applyStripeEvent(db, checkout('evt_old', expired.id, expired.customer, 20)), 'stale')
+  assert.equal(await readPlan(db, tenant), 'free')
+  assert.equal(await applyStripeEvent(db, checkout('evt_other', 'sub_paid', 'cus_paid', 25)), 'applied')
+  assert.equal(await readPlan(db, tenant), 'pro')
+  assert.equal(await applyStripeEvent(db, { ...end, id: 'evt_end_again', type: 'customer.subscription.deleted' }), 'ignored')
+  assert.equal(await readPlan(db, tenant), 'pro')
+})
