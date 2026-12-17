@@ -69,3 +69,22 @@ test('two positive markets in another language do not inherit a single-country f
     assert.equal(resolveSearchMarket(query, { country: 'CA' }).country, null, query)
   }
 })
+
+test('#2257 localized country names steer the provider without making exclusions into a destination', () => {
+  const ca = { country: 'CA', language: 'en' }
+  for (const query of ['Cliniques en Allemagne sauf Canada', 'Empresas en Alemania excepto Canadá', 'Firmen in Deutschland außer Kanada', 'Cliniques, Allemagne. Skip: Canada']) {
+    assert.deepEqual(tinyfishMarket(resolveSearchMarket(query, ca)), { location: 'DE' }, query)
+  }
+  for (const query of ['Firmen außer Kanada', 'Firmen. Skip: Kanada', 'Clinics. Skip: firms in Canada with franchises', 'Clinics excluding Canada with at least 20 staff']) {
+    assert.deepEqual(tinyfishMarket(resolveSearchMarket(query, ca)), {}, query)
+  }
+  assert.deepEqual(tinyfishMarket(resolveSearchMarket('Empresas en Alemania y Francia', ca)), {})
+  assert.deepEqual(tinyfishMarket(resolveSearchMarket('Empresas en Alemania, Francia', ca)), {})
+  assert.deepEqual(tinyfishMarket(resolveSearchMarket('Companies in Toronto excluding Canada', ca)), {})
+})
+
+test('#2257 excluding a type of company within a country does not exclude the entire market', () => {
+  assert.equal(resolveSearchMarket('Firms in Canada excluding firms in Canada with franchises').country, 'CA')
+  assert.equal(resolveSearchMarket('Firms in Canada. Skip: local franchises in Canada').country, 'CA')
+  assert.equal(resolveSearchMarket('Lawyers in Georgia').country, 'US')
+})

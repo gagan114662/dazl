@@ -2,7 +2,9 @@
 // complete brief, but derive positive buyer attributes only from the actual audience.
 export const SKIP_LABEL = 'Skip: '
 export const SIGNAL_LABEL = 'Signs to look for: '
-export function positiveBrief(brief: string): string {
-  const audience = brief.split('. ' + SKIP_LABEL, 1)[0]
-  return audience.split('. ' + SIGNAL_LABEL, 1)[0]
+
+// The planner needs the entire brief. Positive job searches need the signals
+// as well as the audience, but never the roles listed under Skip.
+export function beforeSkip(brief: string): string {
+  return brief.split('. ' + SKIP_LABEL, 1)[0]
 }

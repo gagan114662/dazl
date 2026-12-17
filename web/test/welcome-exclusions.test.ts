@@ -41,3 +41,22 @@ test('the model and reviewed profile keep all exclusions, and correcting the aud
   assert.ok(brief.endsWith('. Skip: '+read.exclude.join('; ')))
   assert.equal(firstSearchBrief(read,'Independent tours in Toronto'),'Independent tours in Toronto')
 })
+
+test('#2257 edited exclusions stay out of board, people and evidence targeting', () => {
+  const edited = firstSearchBrief(read, 'Companies in Germany excluding founders in Toronto')!
+  assert.equal(edited, 'Companies in Germany excluding founders in Toronto')
+  assert.deepEqual(rolesIn(edited), [])
+  assert.notEqual(placeIn(edited)?.name, 'Toronto')
+  assert.deepEqual(requestConditions(edited), ['in Germany'])
+  assert.deepEqual(requestConditions('Firmen in Deutschland aber nicht in Kanada'), ['in Deutschland'])
+  assert.deepEqual(requestConditions('Firmen in Deutschland ohne Firmen in Kanada'), ['in Deutschland'])
+  assert.deepEqual(rolesIn('Founders in Toronto excluding franchises'), ['Founder'])
+})
+
+test('#2257 evidence checks receive requested markets together in the original language', () => {
+  assert.deepEqual(requestConditions('Cliniques en Allemagne sauf Canada'), ['en Allemagne'])
+  assert.deepEqual(requestConditions('Empresas en España y Portugal excepto Canadá'), ['en España y Portugal'])
+  assert.deepEqual(requestConditions('Firmen in Deutschland und Österreich aber nicht in Kanada'), ['in Deutschland und Österreich'])
+  assert.deepEqual(requestConditions('Cliniques en France ou en Belgique mais pas au Canada'), ['en France ou en Belgique'])
+  assert.deepEqual(requestConditions('Recrutement en Septembre'), [])
+})

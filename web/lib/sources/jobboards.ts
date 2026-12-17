@@ -1,4 +1,4 @@
-import { positiveBrief } from '../scan/brief-parts.ts'
+import { positiveBrief } from '../scan/search-audience.ts'
 import { US_CITY_RANKS, US_COUNTY_SHORT_NAMES } from './us-city-ranks.ts'
 import { STATES } from './us-states.ts'
 import type { Evidence, SourceAdapter, SafeGet } from './types.ts'
