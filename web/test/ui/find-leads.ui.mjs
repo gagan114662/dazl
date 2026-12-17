@@ -8,7 +8,8 @@
 //      secondary sources are not on screen until "More sources" is opened;
 //   2. inside it: Review a source and Companies posting roles; no source checkboxes (sources are chosen with the search);
 //   3. a free account does not see the Pro-only imports, only one line saying where they are; a Pro account does;
-//   4. opening the page and the drawers writes nothing.
+//   4. without a saved offer, search stays disabled and points to setup;
+//   5. opening the page and the drawers writes nothing.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -34,7 +35,7 @@ const srv = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'sta
 for (let i = 0; i < 150; i++) { try { await fetch(base + '/sign-in'); break } catch { await new Promise(r => setTimeout(r, 200)) } }
 
 const b = await chromium.launch()
-async function open(plan) {
+async function open(plan, sells = 'Commercial cleaning') {
   const writes = []
   const ctx = await b.newContext({ viewport: { width: 1280, height: 1000 } })
   await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
@@ -44,6 +45,7 @@ async function open(plan) {
     if (!p.startsWith('/api/')) return route.continue()
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
     if (m !== 'GET') writes.push(`${m} ${p}`)
+    if (p === '/api/settings/profile') return json({ sells })
     if (p === '/api/usage') return json({ plan, scans_used: 1, scan_limit: 10, has_key: true, trial: null })
     if (p === '/api/scan/jobs') return json({ jobs: [] })
     return json({}, 404)
@@ -63,7 +65,9 @@ try {
   const main = page.locator('main')
   assert.deepEqual((await main.locator('.btn-primary:visible').allTextContents()).map(t => t.trim()), ['Start search'], 'one primary action')
   const box = page.getByTestId('new-search-box').getByTestId('app-search-start')
-  assert.equal(await box.locator('textarea, input, select').count(), 2, 'the search box asks for what you sell and one sentence, nothing else')
+  assert.equal(await box.locator('textarea, input, select').count(), 1, 'a saved offer is not asked for again')
+  assert.ok(await box.getByRole('textbox', { name: 'Who do you want to reach?', exact: true }).isVisible())
+  assert.ok(await box.getByRole('button', { name: 'Start search' }).isEnabled(), 'a saved offer enables search')
   assert.equal(await page.getByTestId('new-search-box').getByTestId('new-search').count(), 0, 'no link to a home page form that is not in front of this server')
   assert.equal(await main.locator('#play').count(), 0, 'the removed search form is not on Leads')
   assert.equal(await page.getByRole('button', { name: 'Find leads' }).count(), 0, 'no Find leads button on Leads')
@@ -87,7 +91,16 @@ try {
   assert.equal(await more2.getByText('Import post commenters (Pro)').isVisible(), true)
   assert.equal(await more2.getByTestId('pro-sources-note').count(), 0)
   await shot(pro.page, 'more-sources-pro')
+  assert.deepEqual(pro.writes, [], 'opening Pro sources writes nothing')
   await pro.ctx.close()
+  const fresh = await open('free', '')
+  const form = fresh.page.getByTestId('app-search-start')
+  assert.ok(await form.getByRole('button', { name: 'Start search' }).isDisabled(), 'a missing offer blocks search')
+  const setup = form.getByTestId('needs-offer').getByRole('link', { name: 'Set it up' })
+  assert.ok(await setup.isVisible())
+  assert.equal(await setup.getAttribute('href'), '/app/welcome')
+  assert.deepEqual(fresh.writes, [], 'opening Leads without a saved offer writes nothing')
+  await fresh.ctx.close()
   console.log('leads entry UI check passed: one primary action (the search box), none of the removed form; More sources truthful for free and pro; nothing written')
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
