@@ -140,7 +140,7 @@ export const isTestRecipient = (db: Database.Database, tenantId: string, email: 
   !!process.env.OUTREACH_TEST_TENANT_ID && process.env.OUTREACH_TEST_TENANT_ID === tenantId && testAddresses(db, tenantId).includes(norm(email))
 
 // ---------- templates and LLM drafting for steps 2/3 (no-reply nudges) ----------
-export function sequenceStepText(step: 2 | 3, lead: { company: string; name: string; signal: string; source_url: string }, _businessName: string, bookingUrl?: string | null): string {
+export function sequenceStepText(step: 2 | 3, lead: { company: string; name: string | null; signal: string; source_url: string }, _businessName: string, bookingUrl?: string | null): string {
   return composeFollowupCopy(lead.name, false, step === 3, bookingUrl)
 }
 
