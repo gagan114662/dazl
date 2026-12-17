@@ -15,7 +15,7 @@ const lead = { company_domain: 'company.example', source_url: 'https://news.exam
 test('#1832 Research wires published email independently of the contact search gate and only keeps display-only actions', () => {
   const client = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
   const research = client.slice(client.indexOf('data-testid="research-heading"'), client.indexOf('data-testid="monitors"'))
-  assert.match(research, /part === 'research' && !l\.quarantined_at && <ResearchPublishedEmail lead=\{l\}/)
+  assert.match(research, /part === 'research' && !l\.quarantined_at && <><ResearchPublishedEmail lead=\{l\} \/><CompanyPhones lead=\{l\} \/><\/>/)
   assert.match(research, /part === 'review' \|\| a\.label === 'Keep as research' \|\| a\.label === 'Keep this signal'/)
   assert.match(research, /showAction && <button onClick=\{\(\) => confirmReview/)
   assert.doesNotMatch(research, /approveLead|Draft email/)
