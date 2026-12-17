@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { personalTransport, settings, parseTurn, cliFailure } from '../scripts/codex-local.mts'
+import { publicQaPage, personalTransport, settings, parseTurn, cliFailure } from '../scripts/codex-local.mts'
 import { chatgptReady, chatgptRoute, subscriptionOnly } from '../scripts/matrix-chatgpt.mts'
 
 test('personal CLI pins ChatGPT login and disables tools for completions', () => {
@@ -124,4 +124,31 @@ test('#2249 normal cancellation of leftover searches does not destroy completed 
   const url = new URL('/search', chatgptRoute(local.env)!.search)
   await assert.rejects(local.send(url, { method: 'POST', signal: controller.signal, body: JSON.stringify({ queries: ['query'] }) }), { name: 'AbortError' })
   assert.equal(local.stopped(), false)
+})
+
+test('private QA can read plain board text only through the existing public reader', async () => {
+  const request = (url: string) => new Request(url, { headers: { accept: 'text/plain', authorization: 'secret' } })
+  const reader = 'https://r.jina.ai/'
+  const answer = await publicQaPage(request(reader + 'https://example.org/open'), async (url, options) => {
+    assert.equal(options?.acceptHeader, 'text/plain')
+    assert.equal(options?.accept?.test('text/plain; charset=utf-8'), true)
+    assert.equal(options?.accept?.test('text/plaintext'), false)
+    assert.equal(options?.accept?.test('application/json'), false)
+    assert.equal(options?.headers, undefined)
+    assert.equal(options?.followRedirects, false)
+    return { html: 'Public posting', finalUrl: url, status: 200 }
+  })
+  assert.equal(answer.headers.get('content-type'), 'text/plain')
+  assert.equal(await answer.text(), 'Public posting')
+  for (const path of ['http://localhost/test', 'https://name:secret@example.org/', 'http://127.0.0.1/']) {
+    assert.equal((await publicQaPage(request(reader + path), async () => assert.fail('unsafe read'))).status, 400)
+  }
+  await publicQaPage(request('https://r.jina.ai.example.org/https://example.org'), async (_url, options) => {
+    assert.deepEqual(options, { followRedirects: false })
+    return { error: 'blocked' }
+  })
+  await publicQaPage(request('https://example.org/'), async (url, options) => {
+    assert.deepEqual(options, { followRedirects: false })
+    return { html: '<p>Page</p>', finalUrl: url, status: 200 }
+  })
 })

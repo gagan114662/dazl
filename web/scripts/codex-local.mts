@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { publicAddress } from '../lib/search/public-reader.ts'
+import type { fetchPublicHtml } from '../lib/net/public-fetch.ts'
 
 const model = 'https://codex-local.invalid'
 const sources = 'https://codex-search.invalid'
@@ -75,6 +77,23 @@ export function cliTurn(luna = false) {
   }
 }
 
+// The request-board reader returns plain text. Keep ordinary page reads
+// restricted to HTML and never forward caller headers or follow redirects.
+export async function publicQaPage(req: Request, read: typeof fetchPublicHtml): Promise<Response> {
+  const reader = 'https://r.jina.ai/'
+  const text = req.url.startsWith(reader)
+  if (text && (req.headers.get('accept') !== 'text/plain' || !publicAddress(req.url.slice(reader.length)))) {
+    return new Response(null, { status: 400 })
+  }
+  const page = await read(req.url, {
+    followRedirects: false,
+    ...(text ? { acceptHeader: 'text/plain', accept: /^text\/plain(?:\s*;|$)/i } : {}),
+  })
+  return 'html' in page
+    ? new Response(page.html, { headers: { 'Content-Type': text ? 'text/plain' : 'text/html' } })
+    : new Response(null, { status: 404 })
+}
+
 export function personalTransport(turn: ReturnType<typeof cliTurn>) {
   const token = randomBytes(32).toString('hex')
   const env = { HERMES_GATEWAY_URL: model, HERMES_SEARCH_URL: sources, DAZL_HERMES_GATEWAY_TOKEN: token,
@@ -92,8 +111,7 @@ export function personalTransport(turn: ReturnType<typeof cliTurn>) {
     if (req.method === 'GET' && ![model, sources].includes(new URL(req.url).origin)) {
       // Discard supplied credentials and use Dazl's bounded, public-only page reader.
       const { fetchPublicHtml } = await import('../lib/net/public-fetch.ts')
-      const page = await fetchPublicHtml(req.url, { followRedirects: false })
-      return 'html' in page ? new Response(page.html, { headers: { 'Content-Type': 'text/html' } }) : new Response(null, { status: 404 })
+      return publicQaPage(req, fetchPublicHtml)
     }
     const signal = AbortSignal.any([req.signal, stop.signal])
     signal.throwIfAborted()
