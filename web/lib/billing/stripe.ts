@@ -38,13 +38,15 @@ export function migrateBilling(db: Database.Database): void {
     );
   `)
   // 0092_live_checkout.sql. Leave existing workspaces and event receipts intact.
-  for (const [table, additions] of Object.entries({
-    tenant_plans: ['checkout_key TEXT', 'checkout_started_at INTEGER', 'checkout_session_id TEXT'],
-    stripe_events: ['pending_subscription TEXT', 'pending_status TEXT', 'pending_at INTEGER'],
-  })) {
-    const columns = new Set((db.pragma(`table_info(${table})`) as { name: string }[]).map(c => c.name))
-    for (const column of additions) if (!columns.has(column.split(' ')[0])) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`)
-  }
+  const columns = (table: string) => new Set((db.pragma(`table_info(${table})`) as { name: string }[]).map(c => c.name))
+  const plans = columns('tenant_plans')
+  if (!plans.has('checkout_key')) db.exec('ALTER TABLE tenant_plans ADD COLUMN checkout_key TEXT')
+  if (!plans.has('checkout_started_at')) db.exec('ALTER TABLE tenant_plans ADD COLUMN checkout_started_at INTEGER')
+  if (!plans.has('checkout_session_id')) db.exec('ALTER TABLE tenant_plans ADD COLUMN checkout_session_id TEXT')
+  const events = columns('stripe_events')
+  if (!events.has('pending_subscription')) db.exec('ALTER TABLE stripe_events ADD COLUMN pending_subscription TEXT')
+  if (!events.has('pending_status')) db.exec('ALTER TABLE stripe_events ADD COLUMN pending_status TEXT')
+  if (!events.has('pending_at')) db.exec('ALTER TABLE stripe_events ADD COLUMN pending_at INTEGER')
   db.exec('CREATE INDEX IF NOT EXISTS stripe_pending ON stripe_events (pending_subscription, pending_at) WHERE pending_subscription IS NOT NULL')
 }
 

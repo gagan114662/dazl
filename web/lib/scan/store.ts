@@ -241,8 +241,7 @@ function addColumns(db: Database.Database): void {
   // posting day only, never funding or a general company event). NULL: unproven; consumers fail closed. No backfill.
   add('leads', 'event_date_proof', "TEXT CHECK (event_date_proof IS NULL OR event_date_proof IN ('page_bound','ats_structured','page_structured'))")
   add('leads', 'event_date_proof_note', 'TEXT CHECK (event_date_proof_note IS NULL OR length(event_date_proof_note) <= 200)')
-  widenWhyCap(db)
-  widenEventDateProof(db)
+  widenLeadChecks(db)
   backfillKindTags(db)
 }
 
@@ -304,26 +303,17 @@ function rebuildTablePreservingDependents(db: Database.Database, table: string, 
   }
 }
 
-// The discovery writer already stores typed page dates under their own proof kind.
-function widenEventDateProof(db: Database.Database): void {
-  const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'leads'").pluck().get() as string
-  const previous = "event_date_proof IN ('page_bound','ats_structured')"
-  if (!sql.includes(previous)) return
-  if (db.inTransaction) throw new Error('The lead proof migration must run outside an enclosing transaction')
-  // SQLite quotes the table name after a previous cap migration renamed it.
-  const widened = sql.replace(/^CREATE TABLE (?:"leads"|leads)(?=\s*\()/i, 'CREATE TABLE leads_new')
-    .replace(previous, "event_date_proof IN ('page_bound','ats_structured','page_structured')")
-  rebuildTablePreservingDependents(db, 'leads', widened, 'INSERT INTO leads_new SELECT * FROM leads')
-}
-
-// Score reasoning grew from one sentence to 2-3 (cap 300 -> 600). SQLite cannot alter a
-// column CHECK, so databases that already carry the 300 cap get the leads table rebuilt
-// with the wider one. The rebuild preserves every row, index and trigger. No-op on
-// fresh databases and on databases already at 600.
-function widenWhyCap(db: Database.Database): void {
+// A previous release may carry either (or both) old CHECK constraints. Inspect the
+// actual schema and rebuild once, preserving dependent triggers, indexes and views.
+function widenLeadChecks(db: Database.Database): void {
   const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'leads'").get() as { sql: string } | undefined
-  if (!row || !row.sql.includes('length(why) <= 300)')) return
-  const widened = row.sql.replace(/CREATE TABLE leads\b/, 'CREATE TABLE leads_new').replace('length(why) <= 300)', 'length(why) <= 600)')
+  if (!row) return
+  const updated = row.sql.replace('length(why) <= 300)', 'length(why) <= 600)')
+    .replace("event_date_proof IN ('page_bound','ats_structured')", "event_date_proof IN ('page_bound','ats_structured','page_structured')")
+  if (updated === row.sql) return
+  if (db.inTransaction) throw new Error('The lead proof migration must run outside an enclosing transaction')
+  // SQLite may have quoted the table name on a previous rename.
+  const widened = updated.replace(/^CREATE TABLE (?:"leads"|leads)(?=\s*\()/i, 'CREATE TABLE leads_new')
   rebuildTablePreservingDependents(db, 'leads', widened, 'INSERT INTO leads_new SELECT * FROM leads')
 }
 
