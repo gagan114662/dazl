@@ -56,7 +56,7 @@ test('homepage claims match behaviour (Instinct #326, #1042, #1428): example dem
   assert.match(pricing, /Free during the beta/)
   // The card's one sentence about price is the terms' own (lib/legal/policy.ts FREE_BETA_TERMS): no amount anywhere.
   assert.match(pricing, /\{FREE_BETA_TERMS\}/)
-  assert.match(read('lib/legal/policy.ts'), /FREE_BETA_TERMS = "dazl is free during the beta\. We don't charge you anything\./)
+  assert.match(read('lib/legal/policy.ts'), /FREE_BETA_TERMS = "The beta plan stays free unless you choose to subscribe\./)
   assert.doesNotMatch(page, /PLAN_PRICE_USD_MONTHLY|PRICE_DISCLOSURE|>Pro<|Fair-use|own (AI )?key|upgrade|\$\d|\/mo\b/i)
   assert.doesNotMatch(page, /no overages/i)
   // The free card says what a lead's contact is, as the owner defined it: the person's own details, never a shared inbox.
