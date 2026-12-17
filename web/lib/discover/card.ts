@@ -243,6 +243,13 @@ function reasonDateHold(l: DatedLead, now: Date): string | null {
 // not graded a fit, no specific reason.
 // One list, read by Approve (email) and by the LinkedIn route below.
 type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
+// A missing assessment and a negative assessment both block outreach, but only the latter ruled the company out.
+export function discoverQualificationHold(l: ProofLead): 'ungraded' | 'unfit' | 'no_reason' | null {
+  if (l.fit == null) return 'ungraded'
+  if (l.fit < 2) return 'unfit'
+  const reason = [l.fit_rationale, l.why, l.icp_match, l.signal].find(s => typeof s === 'string' && s.trim().length >= 20 && !/[{}\[\]]/.test(s))
+  return reason ? null : 'no_reason'
+}
 // Holds that still apply after confirmLeadReview moves review_reason to human_confirmed_from.
 // Check them first so the card never promises that a source check can lift another hold.
 function persistentProofHold(l: ProofLead, now: Date): string | null {
@@ -255,10 +262,10 @@ function persistentProofHold(l: ProofLead, now: Date): string | null {
   // below are kept from 4fb339bc.
   const dateHold = discoverDateHold(l, now)
   if (dateHold) return dateHold
-  if (l.fit == null || l.fit < 2) return 'Graded as not a fit for your profile.'
-  const reason = [l.fit_rationale, l.why, l.icp_match, l.signal].find(s => typeof s === 'string' && s.trim().length >= 20 && !/[{}\[\]]/.test(s))
-  if (!reason) return 'A specific reason to contact this buyer is still needed.'
-  return null
+  const cause = discoverQualificationHold(l)
+  if (!cause) return null
+  const message = CAUSE_TEXT[cause]
+  return message.charAt(0).toUpperCase() + message.slice(1) + '.'
 }
 export function discoverProofHold(l: ProofLead, now: Date = new Date()): string | null {
   const remaining = persistentProofHold(l, now)

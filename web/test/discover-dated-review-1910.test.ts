@@ -1,6 +1,31 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { discoverApprove, discoverState } from '../lib/discover/card.ts'
+import { discoverApprove, discoverNotReady, discoverState } from '../lib/discover/card.ts'
+import { CAUSE_TEXT, heldState, researchHint, researchTip } from '../lib/lead-state.ts'
+
+test('#2256 missing assessments, poor fits and missing reasons are different research holds', () => {
+  const lead = {
+    id: 'one', source_kind: 'discover', company: 'Orchard', source_url: 'https://orchard.example/news',
+    signal: 'Orchard opened a second clinic location last week.', intent: 4, why: null, confidence: 65,
+    company_domain: null, contact: null, icp_match: null, evidence_excerpt: null, date_status: 'verified',
+    event_date: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10), review_reason: 'source_review_required',
+  }
+  for (const [blocked, cause] of [
+    [{ ...lead, fit: null }, 'ungraded'],
+    [{ ...lead, fit: 1 }, 'unfit'],
+    [{ ...lead, fit: 4, signal: '' }, 'no_reason'],
+  ] as const) {
+    const confirmed = { ...blocked, review_reason: null, human_confirmed_from: blocked.review_reason }
+    for (const row of [blocked, confirmed]) {
+      assert.deepEqual(heldState(row), { state: 'research', cause })
+      assert.equal(discoverNotReady(row), CAUSE_TEXT[cause])
+      assert.equal(discoverApprove(row).ok, false)
+    }
+    assert.ok(researchTip([cause]).toLowerCase().includes(CAUSE_TEXT[cause]))
+    assert.doesNotMatch(researchHint([cause]), /none has verified/i)
+  }
+  assert.doesNotMatch(researchHint(['ungraded', 'undated']), /graded as not a fit|none has verified/i)
+})
 
 test('a verified date is acknowledged while the rest of the source proof awaits review', () => {
   const lead = {
