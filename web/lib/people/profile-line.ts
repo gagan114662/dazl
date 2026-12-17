@@ -12,6 +12,11 @@ export const NAME = /^(?:(?:Dr|Mr|Ms|Mrs)\.?\s+)?[\p{Lu}][\p{L}'’-]{1,24}(?:\s
 const qualification = /^(?:BA|BS|BSc|BCom|BEng|BBA|MA|MS|MSc|MEng|MPH|MBA|EMBA|PhD|DPhil|MD|JD|CPA|CFA|CA|PMP|PEng|CharteredMCIPD|FRSA|CMA|CFP|ACCA|FCA|CTP|CIMA|CIPD|CISSP|CCNA|MEd|MFA|LLM)$/
 const qualifications = (value: string) => value.split(',').every(q => qualification.test(q.trim().replaceAll('.', '')))
 
+// Share the role vocabulary with the people-first pass. The final role match
+// still comes from the requested audience.
+export const ROLE_WORDS = ['founder', 'cofounder', 'owner', 'ceo', 'cfo', 'cmo', 'cto', 'coo', 'cro', 'president', 'chairman', 'chairwoman',
+  'chair', 'partner', 'principal', 'director', 'head', 'vp', 'chief', 'manager', 'lead', 'proprietor', 'executive']
+
 // Some search results abbreviate the title to "Name - Employer". Only
 // reconstruct the missing role from the leading headline when the employer
 // matches verbatim and the headline has a single, explicit role attribution.
@@ -23,7 +28,7 @@ function headlineRole(snippet: string, employer: string): string | null {
   if (!match || match[2].trim().toLowerCase() !== employer.trim().toLowerCase()) return null
   const role = match[1].trim()
   if (/\b(?:at|was|as|seeking|hiring|looking|from|to|for|assistant|aspiring)\b/i.test(role) || /\s[-–—]\s/.test(role)) return null
-  if (!/\b(?:founder|cofounder|owner|CEO|CTO|CFO|COO|CMO|president|director|manager|partner|chief|head|VP)\b/i.test(role)) return null
+  if (!role.toLowerCase().split(/[^a-z]+/).some(word => ROLE_WORDS.includes(word))) return null
   if (details.some(part => /\s(?:at|@)\s/i.test(part) || (/^experience\s*:/i.test(part) && part.split(':').slice(1).join(':').trim().toLowerCase() !== employer.trim().toLowerCase()))) return null
   return role
 }

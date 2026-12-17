@@ -12,12 +12,10 @@
 // confirmed the company from its own pages, like every other lead (owner decision 2026-12-12).
 import { positiveBrief } from '../scan/search-audience.ts'
 import type { CheckedLead } from '../discover/check.ts'
-import { NAME, PAST, PROFILE, headlineParts } from '../people/profile-line.ts'
+import { NAME, PAST, PROFILE, headlineParts, ROLE_WORDS } from '../people/profile-line.ts'
 import { companyKey } from '../scan/evidence.ts'
 
 // The roles a request can describe people by. Matched as whole words; "co-founder" reads as "co founder".
-const ROLE_WORDS = ['founder', 'cofounder', 'owner', 'ceo', 'cfo', 'cmo', 'cto', 'coo', 'cro', 'president', 'chairman', 'chairwoman',
-  'chair', 'partner', 'principal', 'director', 'head', 'vp', 'chief', 'manager', 'lead', 'proprietor', 'executive']
 const ROLE_PHRASES: Array<[RegExp, string]> = [
   [/\bco[- ]?founders?\b/i, 'Co-Founder'], [/\bfounders?\b/i, 'Founder'], [/\b(?:ceo|chief executive(?: officer)?)s?\b/i, 'CEO'],
   [/\bowners?\b/i, 'Owner'], [/\bmanaging directors?\b/i, 'Managing Director'], [/\bmanaging partners?\b/i, 'Managing Partner'],
