@@ -49,7 +49,7 @@ PINNED = {
     # Dec 15 2026: a disk preflight stops the deploy before the backup or the download when the backup and a second release would not
     # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
     # #2253: read-only status and healthy promotion and rollback targets. Repository copy only.
-    'deploy-prod.sh': '90a871929bddb647a00f98fafa02c4227b5dad211dec7edfca3a3c63af469cf4',
+    'deploy-prod.sh': '9debdc7576e332c3b89c92340a3b592f0077c43aeddd9ff34f555d16a14b7065',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -190,6 +190,51 @@ reload() { echo reload >> "$CADDY.calls"; }
                 self.assertEqual(Path(str(path) + '.calls').exists(), ok)
                 self.assertFalse(Path(str(path) + '.next').exists())
 
+    def test_unverified_caddy_restore_keeps_both_releases_running(self):
+        src = (HERE / 'deploy-prod.sh').read_text()
+        switch = src[src.index('caddy_port_of() {'):src.index('port_pids() {')]
+        promote = src[src.index('switch_caddy "$NEW" ||'):src.index('TSW=$(date')]
+        script = r'''
+set -euo pipefail
+CADDY=$1
+CADDY_SITE=fixture.test
+CADDY_RELOAD=reload
+LIVE=3104
+NEW=3105
+fault=$2
+log() { echo "$*"; }
+die() { log "$*"; exit 1; }
+stop_port() { echo "stop:$1"; }
+cp() {
+  if [[ "$fault" = restore && "$2" == "$CADDY".bak-* ]]; then return 1; fi
+  command cp "$@"
+}
+mv() {
+  if [ "$fault" = replace-backup ] && [ -f "$CADDY.calls" ]; then return 1; fi
+  command mv "$@"
+}
+chown() { :; }
+chmod() { :; }
+caddy() { :; }
+reload() {
+  echo reload >> "$CADDY.calls"
+  [ "$fault" != reload ] && [ "$(live_port)" = "$LIVE" ]
+}
+'''
+        original = 'fixture.test {\n  reverse_proxy localhost:3104\n}\n'
+        for fault in ('restore', 'replace-backup', 'reload', 'recovered'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / 'Caddyfile'
+                path.write_text(original)
+                run = subprocess.run(['bash', '-c', script + switch + '\n' + promote,
+                                      'test', str(path), fault], capture_output=True, text=True, timeout=15)
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertEqual('stop:3105' in run.stdout, fault == 'recovered', run.stdout)
+                self.assertEqual('previous config restored' in run.stdout, fault == 'recovered', run.stdout)
+                self.assertEqual(len(Path(str(path) + '.calls').read_text().splitlines()), 1 if fault in ('restore', 'replace-backup') else 2)
+                self.assertEqual(path.read_text(), original.replace('3104', '3105') if fault in ('restore', 'replace-backup') else original)
+                self.assertFalse(Path(str(path) + '.next').exists())
+
     def test_auto_rollback_only_switches_to_the_healthy_previous_instance(self):
         src = (HERE / 'deploy-prod.sh').read_text()
         fail_back = src[src.index('fail_back() {'):src.index('switch_caddy "$NEW" ||')]
@@ -259,7 +304,7 @@ stop_port() { echo "stop:$1"; }
         smoke = src[smoke_start:src.index('\n}\n', smoke_start) + 3]
         startup = src[src.index('# --- 6. start the supervised unit'):src.index('# --- 7. local smoke on the spare')]
         switch_start = src.index('switch_caddy "$NEW" ||')
-        switch = src[switch_start:src.index('\n', switch_start)]
+        switch = src[switch_start:src.index('TSW=$(date', switch_start)]
         stubs = r'''
 set -euo pipefail
 PORTCONF=$1

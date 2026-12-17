@@ -200,7 +200,8 @@ open(sys.argv[4], 'w').write(n)
 PY
 }
 live_port() { caddy_port_of "$CADDY" "$CADDY_SITE"; }
-switch_caddy() {  # $1 = port. Validated before it replaces the live file; a failed reload restores the old file.
+# Return 1 for a refused or restored switch, 2 if either slot may still be serving.
+switch_caddy() {  # $1 = port. Validate before replacing the live file.
   local bak; bak="$CADDY.bak-ops-$(date +%Y%m%dT%H%M%S)"
   # Callers use || and !, so errexit cannot protect these file operations.
   cp -a "$CADDY" "$bak" || { log "cannot back up $CADDY; switch refused"; return 1; }
@@ -210,8 +211,18 @@ switch_caddy() {  # $1 = port. Validated before it replaces the live file; a fai
     rm -f -- "$CADDY.next"; log "cannot preserve $CADDY permissions; switch refused"; return 1
   fi
   mv -f -- "$CADDY.next" "$CADDY" || { rm -f -- "$CADDY.next"; log "cannot replace $CADDY; switch refused"; return 1; }
-  if ! $CADDY_RELOAD >/dev/null 2>&1; then cp -a "$bak" "$CADDY"; $CADDY_RELOAD >/dev/null 2>&1 || true; log "caddy reload failed; previous config restored"; return 1; fi
-  [ "$(live_port)" = "$1" ] || { log "Caddyfile does not point at :$1 after the switch"; return 1; }
+  if ! $CADDY_RELOAD >/dev/null 2>&1; then
+    # A failed command may already have changed the running proxy. Never reload
+    # the candidate again if restoring the old file failed.
+    if ! cp -a "$bak" "$CADDY.next" || ! mv -f -- "$CADDY.next" "$CADDY"; then
+      rm -f -- "$CADDY.next"; log "CRITICAL: cannot restore Caddyfile from $bak"; return 2
+    fi
+    if ! $CADDY_RELOAD >/dev/null 2>&1; then
+      log "CRITICAL: previous Caddyfile is on disk but reload failed; routing unknown"; return 2
+    fi
+    log "caddy reload failed; previous config restored"; return 1
+  fi
+  [ "$(live_port)" = "$1" ] || { log "Caddyfile does not point at :$1 after the switch"; return 2; }
   log "caddy: $CADDY_SITE -> localhost:$1 (validated, reloaded; backup $bak)"
   ls -1t "$CADDY".bak-ops-* 2>/dev/null | tail -n +21 | xargs -r rm -f --
 }
@@ -329,9 +340,9 @@ case "${1:-}" in
     read -r got ginst < <(health "http://127.0.0.1:$PREV_PORT" ready)
     [ "$got" = "$PREV_SHA" ] || die "previous port $PREV_PORT answers '$got', not the recorded $PREV_SHA; refusing (nothing changed)"
     log "rollback: dazl.ai :$cur ($NEW_SHA) -> :$PREV_PORT ($PREV_SHA, instance $ginst)"
-    switch_caddy "$PREV_PORT" || die "caddy switch failed; dazl.ai still on :$cur"
+    switch_caddy "$PREV_PORT" || die "caddy switch failed; leaving both releases running. Verify routing before retrying"
     if ! public_smoke "$PREV_SHA" "$ginst"; then
-      switch_caddy "$cur" || true
+      switch_caddy "$cur" || die "public smoke failed and switching back to :$cur failed; leaving both releases running. Verify routing before retrying"
       die "public smoke failed after the rollback: switched back to :$cur"
     fi
     write_state "$cur" "$NEW_SHA" "$PREV_SHA" "$PREV_PORT"
@@ -553,7 +564,11 @@ fail_back() {
   stop_port "$NEW" "failed after the switch; Caddy is back on :$LIVE" || true
   die "deploy of $SHA failed after the switch and was rolled back ($reason)"
 }
-switch_caddy "$NEW" || { stop_port "$NEW" "caddy switch failed" || true; die "caddy switch failed; dazl.ai still on :$LIVE"; }
+switch_caddy "$NEW" || {
+  [ "$?" = 1 ] || die "caddy routing uncertain; leaving both releases running. Verify routing before retrying"
+  stop_port "$NEW" "caddy switch failed" || true
+  die "caddy switch failed; dazl.ai still on :$LIVE"
+}
 TSW=$(date +%s)
 log "8/10 switched Caddy to :$NEW"
 public_smoke "$SHA" "$NEW_INST" pages || fail_back "public smoke failed"
