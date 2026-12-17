@@ -7,6 +7,7 @@
 //   cd web && npm run matrix:local -- [--cases toronto-dental,berlin-fintech] [--contacts] [--apollo-budget N] [--dry] [--json] [--timeout 300]
 //        [--cap 0.50] [--env-file ~/.config/hermes/dazl_matrix.env] [--matrix path/to/matrix.json] [--out dir]
 //
+// --chatgpt uses the operator's Codex gateway and search service, without model keys or paid contact passes.
 // Keys (never printed, never stored; the in-memory store dies with the process). Same ones the staging scans use:
 //   TINYFISH_API_KEY                         search and fetch; without it scans fall back to model web search, which no cap bounds: refused
 //   MATRIX_ANTHROPIC_KEY                     the model key (then SCOREBOARD_ANTHROPIC_KEY, then DAZL_TRIAL_ANTHROPIC_KEY)
@@ -38,6 +39,13 @@ const root = path.resolve(import.meta.dirname, '..', '..')
 const expand = (p: string) => p.replace(/^~(?=\/|$)/, os.homedir())
 const refuse = (msg: string): never => { console.error(msg); process.exit(2) }
 
+// npm run bench defaults to the personal CLI. --chatgpt explicitly chooses the private remote gateway.
+const localCodex = flag('codex') && !flag('chatgpt')
+const chatgpt = localCodex || flag('chatgpt')
+if (localCodex && (flag('env-file') || process.env.MATRIX_ENV_FILE || process.env.CI || process.env.DATABASE_URL ||
+    flag('contacts') || flag('apollo-budget') || flag('apollo-plan-db') || flag('apollo-plan-input'))) {
+  refuse('Local Codex needs a private shell without env files, CI, external databases or contact passes.')
+}
 const envFile = opt('env-file') ?? process.env.MATRIX_ENV_FILE
 if (envFile) {
   const p = expand(envFile)
@@ -64,12 +72,31 @@ const timeoutS = Number(opt('timeout') ?? 300)
 if (!Number.isFinite(timeoutS) || timeoutS <= 0) refuse('--timeout must be a number of seconds above 0. Not running.')
 const thresholds: MatrixThresholds = { ...matrix.thresholds, per_case_confirm_cap_usd: cap }
 
-const anthropic = (process.env.MATRIX_ANTHROPIC_KEY || process.env.SCOREBOARD_ANTHROPIC_KEY || process.env.DAZL_TRIAL_ANTHROPIC_KEY || '').trim()
-const tinyfish = (process.env.TINYFISH_API_KEY || '').trim()
+const anthropic = chatgpt ? '' : (process.env.MATRIX_ANTHROPIC_KEY || process.env.SCOREBOARD_ANTHROPIC_KEY || process.env.DAZL_TRIAL_ANTHROPIC_KEY || '').trim()
+const tinyfish = chatgpt ? '' : (process.env.TINYFISH_API_KEY || '').trim()
 const commit = (() => { try { return execSync('git rev-parse --short HEAD', { cwd: root }).toString().trim() } catch { return 'unknown' } })()
 const date = new Date().toISOString().slice(0, 16).replace('T', ' ')
 
 const contacts = flag('contacts')
+
+if (chatgpt && (contacts || process.env.DATABASE_URL)) refuse('ChatGPT QA requires the isolated local store and no contact pass.')
+const { chatgptRoute, chatgptReady, subscriptionOnly } = await import('./matrix-chatgpt.mts')
+let personal: ReturnType<typeof import('./codex-local.mts').personalTransport> | undefined
+if (localCodex) {
+  const { signedIn, cliTurn, personalTransport } = await import('./codex-local.mts')
+  if (!await signedIn().catch(() => false)) refuse('Sign in to Codex with ChatGPT. No API fallback.')
+  try {
+    personal = personalTransport(cliTurn())
+    Object.assign(process.env, personal.env)
+  } catch { refuse('Local Codex requires Python 3 and the Dazl completion schemas.') }
+  console.error('Private Codex CLI · ChatGPT login · no provider keys or paid contact passes')
+}
+const route = chatgpt ? chatgptRoute(process.env) : null
+if (chatgpt) {
+  process.env.DAZL_HERMES_SEARCH = '1'
+  delete process.env.DAZL_CHATGPT_TEST_USERS
+  for (const key of ['ANTHROPIC_API_KEY', 'MATRIX_ANTHROPIC_KEY', 'SCOREBOARD_ANTHROPIC_KEY', 'DAZL_TRIAL_ANTHROPIC_KEY', 'TINYFISH_API_KEY']) delete process.env[key]
+}
 const requestedApolloBudget = opt('apollo-budget') ?? ''
 let apolloBudget = 0
 if (flag('apollo-budget')) {
@@ -134,13 +161,30 @@ if (flag('dry')) {
   console.log(`matrix:local --dry @ ${commit}: ${cases.length} case(s) from ${matrixPath}, cap US$${cap.toFixed(2)} each (total at most US$${(cap * cases.length).toFixed(2)}), timeout ${timeoutS}s each`)
   for (const c of cases) console.log(`  ${c.id.padEnd(24)} ${c.query}`)
   const knobs = ['TINYFISH_SEARCHES_PER_SCAN', 'TINYFISH_FETCHES_PER_SCAN', 'SITECRAWL_ENABLED', 'NEWS_SEARCH_ENABLED', 'EMAIL_GUESS_ENABLED']
-  console.log(`keys: TINYFISH_API_KEY ${tinyfish ? 'set' : 'MISSING'}; Anthropic key ${anthropic ? 'set' : 'MISSING'} (MATRIX_ANTHROPIC_KEY / SCOREBOARD_ANTHROPIC_KEY / DAZL_TRIAL_ANTHROPIC_KEY)`)
+  if (chatgpt) console.log(route ? 'ChatGPT QA configured (offline check)' : 'ChatGPT QA needs HERMES_GATEWAY_URL, DAZL_HERMES_GATEWAY_TOKEN and HERMES_SEARCH_URL')
+  else console.log(`keys: TINYFISH_API_KEY ${tinyfish ? 'set' : 'MISSING'}; Anthropic key ${anthropic ? 'set' : 'MISSING'} (MATRIX_ANTHROPIC_KEY / SCOREBOARD_ANTHROPIC_KEY / DAZL_TRIAL_ANTHROPIC_KEY)`)
   console.log(`mode: ${contacts ? `--contacts (no run dollar limit; contact pass on; PDL key ${pdlKey ? 'set' : 'MISSING'}, ${apolloBudget ? `Apollo budget ${apolloBudget}` : 'Apollo off'})` : 'run budget per case (paid contact pass OFF; use --contacts to measure it)'}`)
   console.log(`staging knobs: ${knobs.map(k => `${k}=${process.env[k] === undefined ? 'unset' : 'set'}`).join(' ')}`)
-  process.exit(anthropic && tinyfish ? 0 : 2)
+  process.exit((chatgpt ? route : anthropic && tinyfish) ? 0 : 2)
 }
-if (!anthropic) refuse('No model key: set MATRIX_ANTHROPIC_KEY (or SCOREBOARD_ANTHROPIC_KEY / DAZL_TRIAL_ANTHROPIC_KEY), or pass --env-file. Not running.')
-if (!tinyfish) refuse('TINYFISH_API_KEY is required: without it the scans use the model web search, which no cap can bound. Not running.')
+let unexpectedModel = false
+if (chatgpt) {
+  const configured = route ?? refuse('ChatGPT QA gateway and search service must be configured. No model calls made.')
+  const transport = personal?.send ?? fetch
+  if (!await chatgptReady(configured, transport)) refuse('ChatGPT QA or search service unavailable. No model calls made.')
+  globalThis.fetch = subscriptionOnly(configured, transport, () => { unexpectedModel = true })
+}
+if (!chatgpt && !anthropic) refuse('No model key: set MATRIX_ANTHROPIC_KEY (or SCOREBOARD_ANTHROPIC_KEY / DAZL_TRIAL_ANTHROPIC_KEY), or pass --env-file. Not running.')
+if (!chatgpt && !tinyfish) refuse('TINYFISH_API_KEY is required: without it the scans use the model web search, which no cap can bound. Not running.')
+
+if (!chatgpt && process.env.DAZL_HERMES_SEARCH !== '1') {
+  // Match Node fetch's OS resolver, including operator host overrides.
+  const { lookup } = await import('node:dns/promises')
+  const { resolvePublic } = await import('../lib/net/public-fetch.ts')
+  if (!await resolvePublic('api.anthropic.com', host => lookup(host, { all: true }))) {
+    refuse('Direct model route unavailable. Configure --chatgpt for private subscription QA.')
+  }
+}
 
 // the pipeline loads only now, so knobs read at import time (timeouts, crawl budgets, scan age) see the env file
 const master = randomBytes(32)
@@ -158,8 +202,9 @@ const { matrixTable } = await import('./matrix-score.mts')
 
 const db = new Database(':memory:')
 migrateAllSqlite(db)   // every table the app's own scan store has, so no pipeline step fails on a missing table
-const tenantOf = (c: MatrixCase) => `matrix-${c.id}`
-for (const c of cases) saveKey(db, tenantOf(c), 'anthropic', anthropic, master)
+const tenantOf = (c: MatrixCase) => chatgpt ? 'private-matrix-' + cases.indexOf(c) : `matrix-${c.id}`
+// claimKeyedJob needs a tenant row. The isolated store gets an inert marker, never a real provider key.
+for (const c of cases) saveKey(db, tenantOf(c), 'anthropic', chatgpt ? 'subscription-link' : anthropic, master)
 const savedContactKeys: string[] = []
 if (contacts) {
   const { saveCredential } = await import('../lib/connectors/store.ts')
@@ -170,10 +215,12 @@ if (contacts) {
   }
 }
 
+const receipts: unknown[] = []
 const results: CaseResult[] = []
 let crashed = false
 for await (const r of runMatrixCases(cases, async c => {
   const tenantId = tenantOf(c)
+  if (chatgpt) process.env.DAZL_CHATGPT_TEST_USERS = tenantId
   let scanId: string | undefined
   let candidates: Parameters<NonNullable<RunDeps['onApolloEvidence']>>[0] | undefined
   let run: typeof runJob | undefined
@@ -185,6 +232,12 @@ for await (const r of runMatrixCases(cases, async c => {
     }
   }
   const r = await runCase(db, c, { tenant: tenantId, cap, timeoutS, thresholds, deps: { master }, contacts, run })
+  // runCase races its watchdog against the worker. A stopped SQL job prevents
+  // later reservations, but an already-running Codex process also needs cancellation.
+  if (personal && (r.error || r.status !== 'done' || r.cost_unsettled || r.cost_over_cap)) personal.cancel()
+  receipts.push({ id: c.id, ...(personal?.reason() ? { cli_error: personal.reason() } : {}), calls: db.prepare(
+    'SELECT status, COUNT(*) AS calls, SUM(actual_usd) AS actual_usd FROM scan_spend_calls WHERE user_id = ? GROUP BY status ORDER BY status'
+  ).all(tenantId) })
   if (evidenceOutput) {
     if (scanId && candidates && !r.error && !r.cost_over_cap && r.status === 'done') {
       const snapshot = { complete: true, tenantId, scanId, scanLimit: apolloBudget, candidates }
@@ -195,10 +248,18 @@ for await (const r of runMatrixCases(cases, async c => {
       console.error('Apollo evidence collection incomplete. No snapshot written.')
     }
   }
+  if (personal?.stopped() || (personal && r.error)) {
+    crashed = true
+    const cause = personal?.reason()
+    const error = cause && cause !== 'codex_cancelled' && !r.cost_unsettled ? cause : r.error ?? (r.cost_over_cap ? 'cost_over_cap' : 'codex_stopped')
+    return { ...r, pass: false, status: 'INCOMPLETE', error } as CaseResult
+  }
+  if (unexpectedModel) return { ...r, pass: false, status: 'INCOMPLETE', error: 'unexpected_model', usd: null, cost_unsettled: true } as CaseResult
   return r
 })) {
   results.push(r)
   console.error(`${r.id}: ${r.status}${r.error ? ` (${r.error})` : ''} cand=${r.candidates} leads=${r.leads} ready=${r.ready} usd=${r.usd == null ? '?' : r.usd.toFixed(3)} (${r.seconds}s)`)
+  if (crashed || (personal && !r.pass && r.status !== 'done')) break
 }
 
 const costUnsettled = results.some(r => r.cost_unsettled)
@@ -211,8 +272,8 @@ const outDir = path.resolve(expand(opt('out') ?? process.env.MATRIX_OUT ?? path.
 mkdirSync(outDir, { recursive: true })
 const stamp = `${new Date().toISOString().slice(0, 10)}-${commit}-${Date.now().toString(36)}`
 writeFileSync(path.join(outDir, `${stamp}.txt`), table + '\n')
-if (flag('json')) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, mode: contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
+if (flag('json') || stopped || localCodex) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, mode: localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
 console.log(`engine: ${engine}`)
 console.log(table)
 console.error(`written: ${path.join(outDir, `${stamp}.txt`)}`)
-process.exit(crashed || stopped ? 1 : 0)
+process.exit(crashed || stopped || (localCodex && results.some(r => !r.pass)) ? 1 : 0)
