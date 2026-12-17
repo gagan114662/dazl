@@ -46,10 +46,12 @@ def check(env, get=stripe_get):
     cycle = price.get("recurring") or {}
     if not (price.get("id") == price_id and price.get("livemode") is False and price.get("active") is True
             and isinstance(product, dict) and product.get("active") is True and product.get("name") == "dazl Pro"
+            and price.get("type") == "recurring" and price.get("billing_scheme") == "per_unit"
             and price.get("currency") == "usd" and price.get("unit_amount") == 4900
+            and price.get("transform_quantity") is None and price.get("custom_unit_amount") is None
             and cycle.get("interval") == "month" and cycle.get("interval_count") == 1
             and cycle.get("usage_type") == "licensed"):
-        raise ValueError("Expected active sandbox dazl Pro at USD 49 per month.")
+        raise ValueError("Expected active sandbox dazl Pro at a fixed USD 49 per month.")
 
     path = "webhook_endpoints?limit=100"
     seen_cursors = set()
