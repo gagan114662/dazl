@@ -1,4 +1,4 @@
-import { positiveBrief } from './brief-parts.ts'
+import { positiveBrief, SKIP_LABEL } from './brief-parts.ts'
 import { marketLanguage, profileMarket } from '../discover/profile-market.ts'
 import { placeIn } from '../sources/jobboards.ts'
 import { countriesIn, countryOfRegion, regionsIn, resolveSegment } from './countries.ts'
@@ -33,18 +33,26 @@ function countriesForPlace(query: string): string[] {
 }
 
 export function resolveSearchMarket(brief: string, profile?: Partial<SearchMarket> | null, account?: Partial<SearchMarket> | null): SearchMarket {
-  const query = positiveBrief(brief)
+  // Keep the full brief for the planner. Only explicit positive places can steer provider location.
+  const audience = positiveBrief(brief)
+  const omitted = brief.split('. ' + SKIP_LABEL).slice(1)
+  const exclusion = /(?:^|[\s,;])(?:excluding|exclude|except(?:\s+for)?|sauf|hors|excepto|salvo|außer|ausser|ohne|not(?=\s+(?:in|near|around)\s)|(?<=,\s)not(?!\s+only))(?=\s|:)/iu.exec(audience)
+  const query = exclusion ? audience.slice(0, exclusion.index).trim() : audience
+  if (exclusion) omitted.push(audience.slice(exclusion.index + exclusion[0].length))
+  const excluded = new Set(omitted.flatMap(part => part.split(/[;,]/).flatMap(segment => countriesIn(segment.trim()))))
+  if (exclusion && !query && excluded.size) return { country: null, language: null }
   // Keep comma-qualified cities together. A conjunction only separates places if both sides resolve.
   const coordinated = query.split(/\s+\b(?:and|or)\b\s+/i).map((part, i) => countriesForPlace(i ? `near ${part}` : part))
   const namedPlaces = coordinated.filter(countries => countries.length > 0)
   const queryCountries = [...new Set(namedPlaces.length > 1 ? namedPlaces.flat() : countriesForPlace(query))]
   if (queryCountries.length > 1) return { country: null, language: null }
   const savedProfile = profileMarket(profile)
-  const profileCountry = savedProfile.country
-  const accountCountry = isoCountry(account?.country)
+  const profileCountry = savedProfile.country && !excluded.has(savedProfile.country) ? savedProfile.country : null
+  const savedAccount = isoCountry(account?.country)
+  const accountCountry = savedAccount && !excluded.has(savedAccount) ? savedAccount : null
   const country = queryCountries.length === 1 ? queryCountries[0] : profileCountry ?? accountCountry
-  const profileLanguage = !profileCountry || profileCountry === country ? savedProfile.language : null
-  const accountLanguage = !accountCountry || accountCountry === country ? marketLanguage(account?.language) : null
+  const profileLanguage = !savedProfile.country || savedProfile.country === country ? savedProfile.language : null
+  const accountLanguage = !savedAccount || savedAccount === country ? marketLanguage(account?.language) : null
   return { country, language: profileLanguage ?? accountLanguage }
 }
 
