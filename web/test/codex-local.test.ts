@@ -19,7 +19,9 @@ test('search requires a real search event and a completed turn', () => {
   const done = JSON.stringify({ type: 'turn.completed' })
   const message = item('agent_message') + '\n' + done
   assert.equal(parseTurn(message, false), '[]')
-  assert.throws(() => parseTurn(message, true))
+  assert.throws(() => parseTurn(message, true), /codex_no_search/)
+  assert.equal(cliFailure({stdout:'{"type":"error","message":"Usage limit reached"}'}), 'codex_limit')
+  assert.equal(cliFailure(new Error('codex_no_search')), 'codex_no_search')
   assert.throws(() => parseTurn(item('agent_message'), false))
   assert.throws(() => parseTurn(item('command_execution') + '\n' + message, false))
   assert.throws(() => parseTurn(item('web_search') + '\n' + message, false))
