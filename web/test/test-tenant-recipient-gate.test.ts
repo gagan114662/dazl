@@ -318,7 +318,7 @@ test('follow-up: allowlist revocation during the token await stops the send and 
   await designatedAsync(async () => {
     setTestAddresses(db, T, [TEST_INBOX])
     const lead = addLead(db, T, TEST_INBOX)
-    db.prepare("INSERT INTO outreach_messages (id,tenant_id,lead_id,to_email,subject,body,test) VALUES ('m1',?,?,?,'A quick question','This is the original first-touch message body.',1)").run(T, lead, TEST_INBOX)
+    db.prepare("INSERT INTO outreach_messages (id,tenant_id,lead_id,to_email,subject,body,test,status,thread_id) VALUES ('m1',?,?,?,'A quick question','This is the original first-touch message body.',1,'sent','th1')").run(T, lead, TEST_INBOX)
     db.prepare("INSERT INTO followup_threads (tenant_id, thread_id, lead_id, to_email, root_message_id, last_activity_at, last_lead_reply_at, followups_sent) VALUES (?, 'th1', ?, ?, 'root', ?, ?, 0)").run(T, lead, TEST_INBOX, NOW - 30 * 86400, NOW - 30 * 86400)
     db.prepare("INSERT INTO consent_ledger (id, tenant_id, contact, channel, scope, basis, evidence_ref, granted_at, expires_at) VALUES ('c1', ?, ?, 'email', 'followup', 'reply_interest', 'gmail:x', ?, ?)").run(T, TEST_INBOX, NOW - 86400, NOW + 90 * 86400)
     const r = await runFollowups(db, T, 'Acme', d as never)

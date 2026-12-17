@@ -196,3 +196,19 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
     body: `Hi ${who},\n\n${opener}\n\n${offerSentence(name, offer)}\n\nOpen to a quick chat?\n\nThanks,${/^dazl$/i.test(name) ? '' : `\n${name}`}`,
   }
 }
+
+// A reply already has context. Don't introduce a new claim from the search
+// signal, paste the source URL, or guess that the recipient needs the offer.
+export function followupName(name: string): string {
+  const first = clean(name, 150).split(' ')[0]
+  return /^[\p{L}][\p{L}\p{M}'’.-]{0,48}$/u.test(first) ? first : 'there'
+}
+
+export function composeFollowupCopy(name: string, replied: boolean, last: boolean, bookingUrl?: string | null): string {
+  const opening = replied ? 'Thanks for getting back to me.' : 'A quick follow-up on my earlier note.'
+  const message = last
+    ? "Last note from me. If this isn't a priority right now, no problem. I won't follow up again."
+    : `${opening} Would a short call this week make sense?`
+  const book = bookingUrl ? `\n\nYou can grab a time here: ${bookingUrl}` : ''
+  return `Hi ${followupName(name)},\n\n${message}${book}\n\nThanks,`
+}
