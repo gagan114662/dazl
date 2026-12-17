@@ -103,3 +103,20 @@ test('CLI startup failure survives a later search probe and stays private', asyn
   assert.equal((await local.send(new URL('/search', route.search), { method: 'POST' })).status, 400)
   assert.equal(local.reason(), 'codex_startup_denied')
 })
+
+test('#2249 subscription search has one bounded attempt and no provider fallback', async () => {
+  const local = personalTransport(async () => { throw new Error('codex_timeout') })
+  assert.equal(local.env.HERMES_SEARCH_SINGLE_ATTEMPT, '1')
+  const url = new URL('/search', chatgptRoute(local.env)!.search)
+  await local.send(url, { method: 'POST', body: JSON.stringify({ queries: ['query'] }) })
+  assert.equal(local.reason(), 'codex_timeout')
+  assert.equal(cliFailure({ stderr: 'private input. You have hit your usage limit.' }), 'codex_limit')
+})
+
+test('#2249 normal cancellation of leftover searches does not destroy completed results', async () => {
+  const controller = new AbortController()
+  const local = personalTransport(async () => { controller.abort(); throw new Error('cancelled') })
+  const url = new URL('/search', chatgptRoute(local.env)!.search)
+  await assert.rejects(local.send(url, { method: 'POST', signal: controller.signal, body: JSON.stringify({ queries: ['query'] }) }), { name: 'AbortError' })
+  assert.equal(local.stopped(), false)
+})

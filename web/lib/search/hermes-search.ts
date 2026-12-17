@@ -56,6 +56,9 @@ export async function searchServiceReachable(base:string,signal?:AbortSignal,now
 
 // locale: the place's language and country (search-locale.ts), so the engines answer with that country's pages.
 async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>,onBatch?:(data:HermesSearchResponse)=>void,locale?:string|null):Promise<HermesSearchResponse>{
+ // A signed-in personal search runs the whole turn locally. Unlike the shared
+ // search service, there is no cached answer to retrieve after a timeout.
+ const singleTurn=onChatgptTest()&&process.env.HERMES_SEARCH_SINGLE_ATTEMPT==='1'
  const data:HermesSearchResponse={};let answered=0,next=0
  // Nothing listening at the search address: the search fails now, not after every batch's retries (searchServiceReachable).
  if(queries.length&&!await searchServiceReachable((process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,''),signal))throw new Error('search_sources_unavailable')
@@ -70,16 +73,16 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
     // One attempt: an answer, or why there was none (the service did not answer in time, or could not be reached).
     const once=async(waitMs:number):Promise<Response|'timeout'|'unreachable'>=>{try{return await ask(waitMs)}catch(error){if(signal?.aborted)throw error;return error instanceof Error&&error.name==='TimeoutError'?'timeout':'unreachable'}}
     const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
-    let response=await once(batch.length>1?PACED_BATCH_MS:SEARCH_WAIT_MS)
+    let response=await once(singleTurn?SEARCH_WAIT_MS*(1+BATCH_RETRIES):batch.length>1?PACED_BATCH_MS:SEARCH_WAIT_MS)
     // Sources that all rest at once (a search that starts right after a heavy one) come back within minutes. Until one batch has
     // answered, a refused batch is asked again after a pause instead of the whole search failing in seconds.
-    for(let again=0;typeof response!=='string'&&response.status===503&&!answered&&again<SOURCE_RETRIES;again++){
+    for(let again=0;!singleTurn&&typeof response!=='string'&&response.status===503&&!answered&&again<SOURCE_RETRIES;again++){
      await pause(Number(process.env.HERMES_SEARCH_RETRY_MS)||SOURCE_RETRY_MS);signal?.throwIfAborted();await onProgress?.()
      if(!answered)response=await once(SEARCH_WAIT_MS)
     }
     // A batch that timed out or was refused under load is asked again, with a growing pause: the search service keeps
     // working on a query after the caller gives up and remembers its answer, so the second ask is usually answered at once.
-    for(let again=0;again<BATCH_RETRIES&&(typeof response==='string'||response.status===503||response.status===429);again++){
+    for(let again=0;!singleTurn&&again<BATCH_RETRIES&&(typeof response==='string'||response.status===503||response.status===429);again++){
      await pause((Number(process.env.HERMES_SEARCH_BACKOFF_MS)||BATCH_BACKOFF_MS)*3**again);signal?.throwIfAborted();await onProgress?.()
      response=await once(batch.length>1?PACED_RETRY_MS:SEARCH_WAIT_MS)
     }
