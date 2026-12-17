@@ -80,6 +80,16 @@ async function open(width, results, ready = READY) {
 try {
   for (const width of [1280, 390]) {
     const { ctx, page, writes, inboxUrls } = await open(width, FULL)
+    await page.evaluate(() => document.fonts.ready)
+    const home = page.getByRole('region', { name: 'Who do you want to reach?' })
+    const query = home.getByRole('textbox', { name: 'Who do you want to reach?' })
+    assert.equal(await query.count(), 1)
+    assert.ok(await home.getByRole('button', { name: 'Start search' }).isEnabled())
+    assert.ok(await home.getByRole('heading').evaluate(h => parseFloat(getComputedStyle(h).fontSize) >= 34))
+    assert.ok(await query.evaluate(e => parseFloat(getComputedStyle(e).fontSize) >= 16))
+    assert.ok(await home.evaluate(e => e.scrollWidth <= e.clientWidth), 'search fits without clipping')
+    assert.equal(await page.getByTestId('tile-ready').evaluate(el => getComputedStyle(el).flexDirection), 'column', 'the metric value and label cannot run together')
+    if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `dashboard-${width}.png`) })
     const sec = page.getByTestId('home-results'); await sec.waitFor({ timeout: 20000 })
     const tile = async id => (await page.getByTestId(`tile-${id}`).textContent()).replace(/\s+/g, ' ').trim()
     await page.waitForFunction(() => !/\.\.\./.test(document.querySelector('[data-testid=tile-ready]')?.textContent ?? '...'), null, { timeout: 20000 })

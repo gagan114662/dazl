@@ -64,17 +64,22 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
       const j = await r.json().catch(() => ({}))
       if (r.ok && typeof j.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { open(`/app/leads?job_id=${j.job_id}`); return }
       setRefused(startRefusal(r.status, j, billing))
-    } catch (e) { setError(e instanceof Error && !(e instanceof TypeError) ? e.message : 'Could not reach the server. Check your connection and try again.') } finally { submitting.current = false; setBusy(false) }
+    } catch { setError('We couldn’t start your search. Check your connection and try again.') } finally { submitting.current = false; setBusy(false) }
   }
   return (
     <div className="w-full">
       <form id="new-search" onSubmit={e => void start(e)} className="w-full" data-testid="app-search-start">
-        <h1 id="app-search-heading" className="text-3xl sm:text-4xl font-bold tracking-tight mb-4"><label htmlFor="app-search-query">Who do you want to reach?</label></h1>
-        <textarea id="app-search-query" className="field w-full" rows={3} required minLength={3} maxLength={600} value={query} onChange={e => setQuery(e.target.value)} placeholder="Offices in Oakville with 20 or more staff" />
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <button className="btn-primary" disabled={busy || !profileReady || needsOffer}>{busy ? 'Starting...' : 'Start search'}</button>
-          {profile === 'failed' && <p className="text-sm" role="alert">Could not load what you sell. <button type="button" className="underline underline-offset-2" onClick={() => setProfile('loading')}>Try again</button></p>}
-          {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={WELCOME_HREF}>Set it up</a></p>}
+        <h1 id="app-search-heading" className="text-3xl sm:text-4xl font-bold tracking-tight mb-4"><label htmlFor="app-search-query">Who do you want to <span>reach?</span></label></h1>
+        <div className="search-scene">
+          <div className="search-composer">
+            {sendToSetup && <p id="search-hint" className="search-hint">Describe your ideal customer</p>}
+            <textarea id="app-search-query" aria-describedby={sendToSetup ? 'search-hint' : undefined} className="field w-full" rows={3} required minLength={3} maxLength={600} value={query} onChange={e => setQuery(e.target.value)} placeholder="Offices in Oakville with 20 or more staff" />
+            <div className="search-actions mt-3 flex flex-wrap items-center gap-3">
+              <button className="btn-primary" disabled={busy || !profileReady || needsOffer}>{busy ? 'Starting...' : 'Start search'}</button>
+              {profile === 'failed' && <p className="text-sm" role="alert">Could not load what you sell. <button type="button" className="underline underline-offset-2" onClick={() => setProfile('loading')}>Try again</button></p>}
+              {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={WELCOME_HREF}>Set it up</a></p>}
+            </div>
+          </div>
         </div>
         {error && <p role="alert" className="text-sm mt-2">{error}</p>}
       </form>

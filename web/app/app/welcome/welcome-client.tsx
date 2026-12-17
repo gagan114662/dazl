@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { takeIntroduction } from '@/lib/landing-intro'
 import { firstName, firstSearchBrief, readFailure, savedWelcomeBuyer, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
@@ -13,6 +13,7 @@ type Step = 'site' | 'reading' | 'review' | 'starting' | 'unconfirmed'
 function go(to: string) { window.location.assign(to) }
 
 export default function WelcomeClient() {
+  const active = useRef(false)
   const [name, setName] = useState('')
   const [step, setStep] = useState<Step>('site')
   const [input, setInput] = useState('')
@@ -54,8 +55,9 @@ export default function WelcomeClient() {
 
   async function infer(e: React.FormEvent) {
     e.preventDefault()
-    if (step !== 'site') return
+    if (step !== 'site' || active.current) return
     if ('error' in seller) { setError(seller.error); return }
+    active.current = true
     setError(''); setRefused(null); setSeconds(0); setStep('reading')
     try {
       const r = await fetch('/api/scan/icp-from-url', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(seller) })
@@ -74,6 +76,7 @@ export default function WelcomeClient() {
       setRead(typed ? { ...draft, sells: seller.description, source } : { ...draft, source })
       setQuery(suggested); setEditing(false); setStep('review')
     } catch { setError('Could not reach dazl. Your introduction is still here.'); setStep('site') }
+    finally { active.current = false }
   }
 
   function checkLeads() {
@@ -82,11 +85,12 @@ export default function WelcomeClient() {
   }
 
   async function finish() {
-    if (step !== 'review' || !read) return
+    if (step !== 'review' || !read || active.current) return
     const search = welcomeSearch(query)
     if (search.length < 3) { setError('Use at least three characters for the search.'); return }
     const brief = firstSearchBrief(read, search)
     if (!brief) { setError('The suggestion is too long. Edit the search to include the signs and exclusions you want to keep. Nothing was saved.'); return }
+    active.current = true
     setError(''); setRefused(null); setSeconds(0); setStep('starting')
     const { sells, source } = read
     let saved = false
@@ -110,47 +114,56 @@ export default function WelcomeClient() {
     } catch {
       if (saved) return checkLeads()
       setError('I couldn’t confirm your profile was saved. No search started.')
-    }
+    } finally { active.current = false }
     setStep('review')
   }
   function skip() { try { sessionStorage.setItem(WELCOME_SKIPPED_KEY, '1') } catch { /* asked again next visit */ } go('/app/settings#account') }
 
   return (
-    <div className="welcome mx-auto w-full max-w-lg px-4 py-10 sm:py-16 [overflow-wrap:anywhere]" data-onboarding data-testid="welcome" data-step={step}>
+    <div className="welcome mx-auto w-full [overflow-wrap:anywhere]" data-onboarding data-testid="welcome" data-step={step}>
+      <div className="welcome-top">
+        <span className="workspace-brand">dazl<span aria-hidden="true">✳</span></span>
+        <span className="welcome-step">Step {step === 'site' || step === 'reading' ? '1' : '2'} of 2</span>
+      </div>
       {step === 'site' && <form onSubmit={e => void infer(e)} id="welcome-form">
-        <h1 className="text-3xl font-bold tracking-tight mb-3">{name ? `Hi ${name}. ` : ''}Tell us about your business</h1>
-        <p className="text-base leading-relaxed text-[var(--ink-2)] mb-7">Share your website or describe what you do. dazl will suggest who to reach and why.</p>
+        {name && <p className="welcome-greeting">Hi {name}</p>}
+        <h1>What do you <span>sell?</span></h1>
+        <p className="welcome-sub">Share a website or a sentence about your business. You’ll review who to look for before the search starts.</p>
         <label htmlFor="welcome-site" className="block text-sm font-semibold mb-2">Website or short introduction</label>
-        <input id="welcome-site" className="field w-full" value={input} autoComplete="off" onChange={e => { setInput(e.target.value); setError('') }} placeholder="Your website or a sentence about you" />
+        <textarea id="welcome-site" className="field w-full" rows={3} value={input} autoComplete="off" onChange={e => { setInput(e.target.value); setError('') }} placeholder="yourcompany.com or a sentence about what you offer" />
       </form>}
       {working && <div role="status" data-testid="welcome-working">
-        <h1 className="text-2xl font-bold tracking-tight mb-3">{step === 'starting' ? 'Starting your first search' : typed ? 'Working out who might need your help' : 'Reading your website and looking for likely customers'}</h1>
-        <p className="text-sm text-[var(--ink-2)]">{step === 'reading' ? 'You’ll see the suggested search first.' : 'Opening your leads.'} <span aria-hidden="true">{seconds}s</span></p>
+        <h1>{step === 'starting' ? 'Starting your first search' : typed ? 'Finding your audience' : 'Reading your website'}</h1>
+        <p className="welcome-sub">{step === 'reading' ? 'Next, review your suggested search.' : 'Opening your leads.'} {seconds >= 10 && <span>Still working…</span>}</p>
+        <div className="welcome-progress" aria-hidden="true" />
       </div>}
       {step === 'review' && read && <section aria-labelledby="welcome-review">
-        <h1 id="welcome-review" className="text-3xl font-bold tracking-tight mb-3">Here’s who I’d look for</h1>
-        <p className="text-sm text-[var(--ink-2)] mb-6">For your business: {read.sells}</p>
-        {typed && <p className="text-sm text-[var(--ink-2)] mb-3">Starting this search saves your introduction in place of any previous website.</p>}
-        {editing ? <><label htmlFor="welcome-query" className="block font-semibold mb-2">First search</label>
-          <textarea id="welcome-query" className="field w-full" rows={4} value={query} maxLength={600} autoFocus onChange={e => { setQuery(e.target.value); setError(''); setRefused(null) }} /></>
-          : <p className="text-xl font-semibold leading-snug" data-testid="welcome-audience">{query}</p>}
-        {changed && <p className="text-sm mt-3">Only your edited search will be used. Include any signs or exclusions you want to keep.</p>}
-        {!changed && <>
-          <p className="mt-3 leading-relaxed text-[var(--ink-2)]" data-testid="welcome-summary">{read.summary}</p>
-          {read.signals.length > 0 && <p className="text-sm leading-relaxed mt-3"><strong>Signs to look for: </strong>{read.signals.join(' · ')}</p>}
-          {read.exclude.length > 0 && <p className="text-sm mt-2"><strong>Skip: </strong>{read.exclude.join(' · ')}</p>}
-        </>}
-        <div className="flex gap-5 mt-2 text-sm">
-          <button type="button" className="min-h-11 underline underline-offset-4" onClick={() => setEditing(v => !v)}>{editing ? 'Done editing' : 'Edit search'}</button>
-          <button type="button" className="min-h-11 text-[var(--ink-2)]" onClick={() => { setError(''); setRefused(null); setStep('site') }}>Change introduction</button>
+        <h1 id="welcome-review">Your first <span>search</span></h1>
+        <p className="welcome-sub">{read.sells}</p>
+        <div className="welcome-preview">
+          {editing ? <><label htmlFor="welcome-query" className="block font-semibold mb-2">First search</label>
+            <textarea id="welcome-query" className="field w-full" rows={4} value={query} maxLength={600} autoFocus onChange={e => { setQuery(e.target.value); setError(''); setRefused(null) }} /></>
+            : <p className="welcome-audience" data-testid="welcome-audience">{query}</p>}
+          {changed && <p className="text-sm mt-3">Only your edited search will be used. Include any signs or exclusions you want to keep.</p>}
+          {!changed && <>
+            {read.summary && read.summary.trim() !== query.trim() && <p className="welcome-summary" data-testid="welcome-summary">{read.summary}</p>}
+            {read.signals.length > 0 && <div className="welcome-criteria"><strong>Look for</strong><span>{read.signals.join(' · ')}</span></div>}
+            {read.exclude.length > 0 && <div className="welcome-criteria"><strong>Exclude</strong><span>{read.exclude.join(' · ')}</span></div>}
+          </>}
+          <div className="welcome-links">
+            <button type="button" onClick={() => setEditing(v => !v)}>{editing ? 'Done editing' : 'Edit search'}</button>
+            <button type="button" onClick={() => { setError(''); setRefused(null); setStep('site') }}>Change introduction</button>
+          </div>
         </div>
+        {typed && <p className="text-sm text-[var(--ink-2)] mt-4">Starting this search saves your introduction in place of any previous website.</p>}
       </section>}
+      {step === 'unconfirmed' && <h1>Check your leads</h1>}
       {message && <p role="alert" className="text-sm mt-4" data-testid="welcome-error">{message}</p>}
       {step === 'unconfirmed' && <Link prefetch={false} className="btn-ghost mt-4 inline-flex" href="/app/leads">Check Leads</Link>}
       {followLink && <Link prefetch={false} className="btn-ghost mt-4 inline-flex" href={followLink.href}>{followLink.label}</Link>}
       {showInterest && <PlanInterestBox show state={interest} reason={refused?.reason} onChange={setInterest} />}
       {refused?.notice === 'trial' && <div className="mt-4" data-testid="trial-refusal"><p className="text-sm mb-2">Your profile is saved. One more step before the first search:</p><TrialRefusalNotice reason={refused.reason} billing={billing} planInterest={interest} onPlanInterest={setInterest} /></div>}
-      {!working && step !== 'unconfirmed' && !followLink && !showInterest && <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
+      {!working && step !== 'unconfirmed' && !followLink && !showInterest && <div className="welcome-actions">
         {step === 'site' && <button type="button" className="mr-auto min-h-11 text-sm text-[var(--ink-2)] underline underline-offset-4" onClick={skip} data-testid="welcome-skip">Skip for now</button>}
         <button className="btn-primary" type={step === 'site' ? 'submit' : 'button'} form={step === 'site' ? 'welcome-form' : undefined} onClick={step === 'review' ? finish : undefined} data-testid="welcome-next">{step === 'site' ? 'Suggest customers' : 'Find my first leads'}</button>
       </div>}

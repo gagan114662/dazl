@@ -64,7 +64,9 @@ try {
         await page.getByTestId('welcome-error').and(page.getByRole('alert')).waitFor({timeout:2000})
         assert.equal(await input.inputValue(), 'empty.example'); assert.equal(posts.length, 1); posts.length = 0
       }
-      await input.fill(value); await next.click()
+      await input.fill(value)
+      if (width === 390) await next.evaluate(button => { button.click(); button.click() })
+      else await next.click()
       await page.waitForFunction(() => document.querySelector('[data-testid="welcome"]')?.dataset.step !== 'reading')
       assert.equal(posts.length, 1, 'one inference, no save or start before review')
       assert.deepEqual(posts[0].data, isSite ? {url:value} : {description:value})
@@ -76,7 +78,7 @@ try {
         badSave = true; await next.click(); await page.getByTestId('welcome-error').and(page.getByRole('alert')).waitFor()
         assert.equal(posts.length, 2, 'invalid save cannot dispatch a search'); badSave = false
         await page.getByRole('button',{name:'Edit search'}).click()
-        await page.getByLabel('First search').fill('Tour companies\n  in\tPorto')
+        await page.getByRole('textbox', { name: 'First search', exact: true }).fill('Tour companies\n  in\tPorto')
       }
       if (width === 1280) {
         lostSkip = true
@@ -107,7 +109,9 @@ try {
         assert.deepEqual(posts.map(p => p.route), ['/api/scan/icp-from-url', '/api/settings/profile', '/api/scan'])
         continue
       }
-      await next.click(); await page.waitForURL('**/app/leads?job_id='+job)
+      if (width === 390) await next.evaluate(button => { button.click(); button.click() })
+      else await next.click()
+      await page.waitForURL('**/app/leads?job_id='+job)
       const [save,scan] = posts.slice(-2)
       assert.equal(save.route, '/api/settings/profile'); assert.equal(scan.route, '/api/scan')
       assert.equal(posts.filter(p => p.route==='/api/scan').length,1)
