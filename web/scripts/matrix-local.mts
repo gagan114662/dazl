@@ -42,6 +42,7 @@ const refuse = (msg: string): never => { console.error(msg); process.exit(2) }
 // npm run bench defaults to the personal CLI. --chatgpt explicitly chooses the private remote gateway.
 const localCodex = flag('codex') && !flag('chatgpt')
 const chatgpt = localCodex || flag('chatgpt')
+if (flag('luna') && !localCodex) refuse('Luna requires the signed-in local Codex route.')
 if (localCodex && (flag('env-file') || process.env.MATRIX_ENV_FILE || process.env.CI || process.env.DATABASE_URL ||
     flag('contacts') || flag('apollo-budget') || flag('apollo-plan-db') || flag('apollo-plan-input'))) {
   refuse('Local Codex needs a private shell without env files, CI, external databases or contact passes.')
@@ -86,7 +87,7 @@ if (localCodex) {
   const { signedIn, cliTurn, personalTransport } = await import('./codex-local.mts')
   if (!await signedIn().catch(() => false)) refuse('Sign in to Codex with ChatGPT. No API fallback.')
   try {
-    personal = personalTransport(cliTurn())
+    personal = personalTransport(cliTurn(flag('luna')))
     Object.assign(process.env, personal.env)
   } catch { refuse('Local Codex requires Python 3 and the Dazl completion schemas.') }
   console.error('Private Codex CLI · ChatGPT login · no provider keys or paid contact passes')
@@ -272,7 +273,7 @@ const outDir = path.resolve(expand(opt('out') ?? process.env.MATRIX_OUT ?? path.
 mkdirSync(outDir, { recursive: true })
 const stamp = `${new Date().toISOString().slice(0, 10)}-${commit}-${Date.now().toString(36)}`
 writeFileSync(path.join(outDir, `${stamp}.txt`), table + '\n')
-if (flag('json') || stopped || localCodex) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, mode: localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
+if (flag('json') || stopped || localCodex) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, ...(localCodex ? { codex_model: flag('luna') ? 'gpt-6-luna' : 'cli-default' } : {}), mode: localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
 console.log(`engine: ${engine}`)
 console.log(table)
 console.error(`written: ${path.join(outDir, `${stamp}.txt`)}`)

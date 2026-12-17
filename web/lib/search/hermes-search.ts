@@ -73,7 +73,7 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
     // One attempt: an answer, or why there was none (the service did not answer in time, or could not be reached).
     const once=async(waitMs:number):Promise<Response|'timeout'|'unreachable'>=>{try{return await ask(waitMs)}catch(error){if(signal?.aborted)throw error;return error instanceof Error&&error.name==='TimeoutError'?'timeout':'unreachable'}}
     const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
-    let response=await once(singleTurn?SEARCH_WAIT_MS*(1+BATCH_RETRIES):batch.length>1?PACED_BATCH_MS:SEARCH_WAIT_MS)
+    let response=await once(singleTurn?SINGLE_TURN_MS:batch.length>1?PACED_BATCH_MS:SEARCH_WAIT_MS)
     // Sources that all rest at once (a search that starts right after a heavy one) come back within minutes. Until one batch has
     // answered, a refused batch is asked again after a pause instead of the whole search failing in seconds.
     for(let again=0;!singleTurn&&typeof response!=='string'&&response.status===503&&!answered&&again<SOURCE_RETRIES;again++){
@@ -105,6 +105,9 @@ const BATCH_RETRIES = 4, BATCH_BACKOFF_MS = 2000
 // A multi-query batch can take >30s behind the source pacing gate. Let it finish before retrying;
 // take the extra time out of the four cache retries, not the overall wait or source recovery probes.
 const SEARCH_WAIT_MS = 20_000, PACED_BATCH_MS = 36_000
+// A personal web search runs once. Give it the shared service's total timeout
+// and backoff allowance, without dispatching any retries (100s + 2/6/18/54s).
+const SINGLE_TURN_MS = SEARCH_WAIT_MS*(1+BATCH_RETRIES) + BATCH_BACKOFF_MS*(3**BATCH_RETRIES-1)/2
 const PACED_RETRY_MS = SEARCH_WAIT_MS - (PACED_BATCH_MS - SEARCH_WAIT_MS) / BATCH_RETRIES
 // People-first: the profile searches put ahead of the company searches, and the people whose employers are asked about at once.
 const PEOPLE_QUERIES = 24, PEOPLE_GROUP = 20

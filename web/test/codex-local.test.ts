@@ -6,6 +6,9 @@ import { chatgptReady, chatgptRoute, subscriptionOnly } from '../scripts/matrix-
 test('personal CLI pins ChatGPT login and disables tools for completions', () => {
   for (const search of [false, true]) {
     const args = settings(search)
+    assert.equal(args.includes('--model'), false)
+    assert.deepEqual(settings(search, true).slice(0, 3), ['exec', '--model', 'gpt-6-luna'])
+    assert.deepEqual(settings(search, true).slice(3), args.slice(1))
     for (const flag of ['--ignore-user-config', '--ephemeral', 'read-only', 'forced_login_method="chatgpt"', 'model_provider="openai"']) assert.ok(args.includes(flag))
     assert.ok(args.includes(search ? 'web_search="live"' : 'web_search="disabled"'))
   }
