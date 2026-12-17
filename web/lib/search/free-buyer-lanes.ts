@@ -1,9 +1,18 @@
 import {searchPlace} from './wide-area.ts'
+import {endsInTitleNoun} from '../scan/hiring-role-match.ts'
 import type {HermesSearchResult} from './hermes-search.ts'
 let geoTail:Promise<unknown>=Promise.resolve(),lastGeo=0
 const geoCache=new Map<string,Promise<unknown>>()
+// A planner can attach a vacancy to the employer category. Keep the vacancy in
+// the brief and event search, but look for the employer and its contacts without
+// requiring the purchasing role and the job title to appear on the same page.
+export function employerCategory(type: string): string {
+ const match = /^(.+?)\s+(?:(?:that|who)\s+)?(?:(?:are|is)\s+)?(?:hiring|recruiting(?:\s+for)?)\s+(.+)$/iu.exec(type.trim())
+ if (!match || !endsInTitleNoun(match[2]) || /\b(?:not|without|never|no)\b|(?:^|\s)(?:and|or|&)$/iu.test(match[1])) return type
+ return match[1]
+}
 export function expandBuyerQueries(base:string[],types:string[],location:string,roles:string[],max=52):string[]{
- const categories=types.slice(0,10),who=roles.slice(0,3).join(' OR ')||'leadership OR team'   // the plan's own roles; none derived: role-neutral words (docs/SPEC.md)
+ const categories=types.slice(0,10).map(employerCategory),who=roles.slice(0,3).join(' OR ')||'leadership OR team'   // the plan's own roles; none derived: role-neutral words (docs/SPEC.md)
  const lanes=categories.flatMap((type,i)=>{const place=searchPlace(location,i);return [
   `${type} ${place} site:google.com/maps`,
   `${type} ${place} site:linkedin.com/in (${who})`,
