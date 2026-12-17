@@ -202,11 +202,14 @@ PY
 live_port() { caddy_port_of "$CADDY" "$CADDY_SITE"; }
 switch_caddy() {  # $1 = port. Validated before it replaces the live file; a failed reload restores the old file.
   local bak; bak="$CADDY.bak-ops-$(date +%Y%m%dT%H%M%S)"
-  cp -a "$CADDY" "$bak"
+  # Callers use || and !, so errexit cannot protect these file operations.
+  cp -a "$CADDY" "$bak" || { log "cannot back up $CADDY; switch refused"; return 1; }
   caddy_with_port "$CADDY" "$CADDY_SITE" "$1" "$CADDY.next" || { rm -f -- "$CADDY.next"; log "no '$CADDY_SITE' proxy line in $CADDY to switch"; return 1; }
   caddy validate --config "$CADDY.next" --adapter caddyfile >/dev/null 2>&1 || { rm -f -- "$CADDY.next"; log "caddy validate refused the new config"; return 1; }
-  chown --reference="$CADDY" "$CADDY.next" && chmod --reference="$CADDY" "$CADDY.next"
-  mv -f -- "$CADDY.next" "$CADDY"
+  if ! chown --reference="$CADDY" "$CADDY.next" || ! chmod --reference="$CADDY" "$CADDY.next"; then
+    rm -f -- "$CADDY.next"; log "cannot preserve $CADDY permissions; switch refused"; return 1
+  fi
+  mv -f -- "$CADDY.next" "$CADDY" || { rm -f -- "$CADDY.next"; log "cannot replace $CADDY; switch refused"; return 1; }
   if ! $CADDY_RELOAD >/dev/null 2>&1; then cp -a "$bak" "$CADDY"; $CADDY_RELOAD >/dev/null 2>&1 || true; log "caddy reload failed; previous config restored"; return 1; fi
   [ "$(live_port)" = "$1" ] || { log "Caddyfile does not point at :$1 after the switch"; return 1; }
   log "caddy: $CADDY_SITE -> localhost:$1 (validated, reloaded; backup $bak)"
