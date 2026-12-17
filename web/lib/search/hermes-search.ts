@@ -350,7 +350,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   // with evergreen category searches starved verification of dated source pages.
   // These are retrieval hints only; dates still require the normal source check.
   const fallbackQueries=p.fallback_plan===true?plan.search_queries:[]
-  const eventQueries=plan.search_queries.filter(q=>/\b(?:open(?:ing|ed|s)?|mov(?:ing|ed|e)|relocat(?:ion|ing|ed)|hir(?:ing|ed)|anniversary|expan(?:sion|ding|ded)|launch(?:ing|ed)?|raised|funding|tender|rfp|engage(?:ment|d))\b/i.test(q))
+  const eventQueries=plan.search_queries.filter(q=>/\b(?:open(?:ing|ed|s)?|mov(?:ing|ed|e)|relocat(?:ion|ing|ed)|hir(?:ing|ed)|anniversary|expan(?:sion|ding|ded)|launch(?:ing|ed)?|raised|funding|events?|tender|rfp|engage(?:ment|d))\b/i.test(q))
   const contactQueries=categories.map((q,i)=>q+' '+(plan.buyer_contacts[i%Math.max(1,plan.buyer_contacts.length)]??'purchasing contact')+' (email OR "staff directory" OR contact)')
   // Searches in the place's own language go first: the local pages they find are the ones an English search misses.
   const localQueries=language?strings(p.local_queries).filter(q=>q.length<=300).slice(0,6):[]

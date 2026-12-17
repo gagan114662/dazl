@@ -28,7 +28,7 @@ const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-so
 
 // #2249: eight saved results described profiles or rankings without a buying event.
 // Exercise real planning and dispatch with empty fixture responses and a single batch.
-for (const variant of ['default', 'event', 'fallback'] as const) for (const country of ['PL', 'CA'] as const) {
+for (const variant of ['default', 'event', 'literal', 'fallback'] as const) for (const country of ['PL', 'CA'] as const) {
   const limited = variant !== 'default'
   bothEngines(`search locale and local-language searches: ${country}${limited ? ' #2249 capped ' + variant + ' search' : ''}`, async ({ db }) => {
     const user = 'f'.repeat(32), old = process.env.DAZL_CHATGPT_TEST_USERS
@@ -36,12 +36,13 @@ for (const variant of ['default', 'event', 'fallback'] as const) for (const coun
     const job = 'locale-' + country, place = country === 'PL' ? 'Kraków, Poland' : 'Halifax, Canada'
     await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [job, user, 'Seller', 'trades', place])
     const plan = { seller_category: 'plumber', buyer_types: ['property managers'], buyer_contacts: ['Property manager'], location: place, search_queries: ['property managers ' + place], buyer_kind: 'organisations', request_queries: [], local_queries: ['zarządca nieruchomości Kraków'] }
-    const event = 'property managers expansion ' + place
+    const signal = variant === 'literal' ? (country === 'CA' ? 'recent events' : 'recent event') : 'expansion'
+    const event = 'property managers ' + signal + ' ' + place
     const limits = ['DAZL_SEARCH_PLAN_QUERIES', 'DAZL_SEARCH_QUERIES']
     const previous = limits.map(key => process.env[key])
     if (limited) {
       plan.buyer_types.push('facility managers', 'building operators')
-      if (variant === 'event') plan.search_queries.push(event)
+      if (variant === 'event' || variant === 'literal') plan.search_queries.push(event)
       for (const key of limits) process.env[key] = '3'
     }
     const searches: Array<{ queries: string[]; locale?: unknown }> = [], prompts: string[] = []
@@ -73,7 +74,7 @@ for (const variant of ['default', 'event', 'fallback'] as const) for (const coun
     assert.ok(searches.length > 0, 'the search service was asked')
     const asked = searches.flatMap(s => s.queries)
     if (limited) {
-      if (variant === 'event') assert.ok(asked.includes(event), 'the planned event must survive the query limit')
+      if (variant === 'event' || variant === 'literal') assert.ok(asked.includes(event), 'the planned event must survive the query limit')
       else assert.ok(asked.some(q => q.includes('opening OR moving')), 'keep a dated query when no event was proposed')
       assert.ok(asked.some(q => q.includes('staff directory')), 'keep a contact query')
       assert.equal(asked.length, 3)
