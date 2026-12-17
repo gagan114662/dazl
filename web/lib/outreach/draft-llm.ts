@@ -14,7 +14,8 @@ import { getMasterKey } from '../secrets.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
 import { evidenceStateOf } from './evidence-state.ts'
 import { draftOffer } from '../scan/play-offer-text.ts'
-import { playOfferRow } from './service.ts'
+import { isSuppressed, playOfferRow } from './service.ts'
+import { OPTED_OUT_SCOPE } from './opt-out-scope.ts'
 import { getMemory, memoryPromptBlock, type Memory } from '../memory.ts'
 import { memoryForLead, readTenantOffer } from './play-memory.ts'
 import { launchPolicyView, type LaunchPolicy } from './launch-policy.ts'
@@ -168,8 +169,17 @@ export function polishDraftWithWords(db: Database.Database, tenantId: string, me
 async function polishWithWords(db: Database.Database, tenantId: string, messageId: string, businessName: string, deps: LlmDeps, baseRev: number | undefined, allowPlatform: boolean): Promise<PolishResult & { words?: { subject: string; body: string } }> {
   const p = pickProvider(db, tenantId, deps, allowPlatform)
   if (!p) { recordRefusal(db, tenantId, messageId, null, 'no_key'); return { rewritten: false, reason: 'no_key' } }
-  const msg = db.prepare("SELECT m.id, m.words_rev, m.lead_id, l.company, l.name, l.signal, l.source_url, l.evidence_excerpt, l.confidence, l.human_confirmed_at, l.review_reason, l.event_date, l.event_date_proof, l.signal_kind FROM outreach_messages m JOIN leads l ON l.id = m.lead_id WHERE m.id = ? AND m.tenant_id = ? AND m.status = 'draft'").get(messageId, tenantId) as { lead_id: string; words_rev: number } & DraftEvidence & { id: string } | undefined
-  if (!msg || (baseRev !== undefined && msg.words_rev !== baseRev)) { recordRefusal(db, tenantId, messageId, p.vendor, 'superseded', p.purpose); return { rewritten: false, reason: 'error' } }
+  const msg = db.prepare(`SELECT m.id, m.words_rev, m.lead_id, m.to_email, l.company, l.name, l.signal,
+      l.source_url, l.evidence_excerpt, l.confidence, l.human_confirmed_at, l.review_reason,
+      l.event_date, l.event_date_proof, l.signal_kind
+    FROM outreach_messages m JOIN leads l ON l.id = m.lead_id
+    JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = m.tenant_id
+    WHERE m.id = ? AND m.tenant_id = ? AND m.status = 'draft'`).get(messageId, tenantId) as
+    ({ lead_id: string; to_email: string; words_rev: number; id: string } & DraftEvidence) | undefined
+  if (!msg || (baseRev !== undefined && msg.words_rev !== baseRev) || isSuppressed(db, tenantId, msg.to_email)) {
+    recordRefusal(db, tenantId, messageId, p.vendor, 'superseded', p.purpose)
+    return { rewritten: false, reason: 'error' }
+  }
   let memory: Memory | null, r: ReturnType<typeof draftOffer>
   // The owner's claim authority (#402): a launch policy that binds the product truth record. An unreadable policy row
   // binds nothing here; under a launch the send gates stop on it (launchGate throws), and without one a person approves.
@@ -205,9 +215,13 @@ async function polishWithWords(db: Database.Database, tenantId: string, messageI
     // Compare-and-set on the draft's words revision it started from (#929): every writer of the words bumps words_rev, so an
     // owner edit (even one that restores the original text, A to B to A) or any other writer during the model await makes this
     // output void - it never overwrites words the owner has since written.
-    const r = db.prepare("UPDATE outreach_messages SET subject = ?, body = ?, words_rev = words_rev + 1 WHERE id = ? AND tenant_id = ? AND status = 'draft' AND words_rev = ?").run(parsed.subject, parsed.body, messageId, tenantId, msg.words_rev)
-    // changes 0 means the draft left 'draft' state or its words changed between our read and write: the
-    // tenant's own action won the race - that is superseded, not a provider error.
+    // A workspace change, new recipient or unsubscribe can also supersede the
+    // request without changing words_rev. Recheck them in the write itself.
+    const r = db.prepare(`UPDATE outreach_messages SET subject = ?, body = ?, words_rev = words_rev + 1
+      WHERE id = ? AND tenant_id = ? AND status = 'draft' AND words_rev = ? AND lead_id = ? AND to_email = ?
+      AND EXISTS (SELECT 1 FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = outreach_messages.lead_id AND j.user_id = ?)
+      AND NOT EXISTS (SELECT 1 FROM suppressions WHERE email = lower(trim(outreach_messages.to_email)) AND ${OPTED_OUT_SCOPE})`)
+      .run(parsed.subject, parsed.body, messageId, tenantId, msg.words_rev, msg.lead_id, msg.to_email, tenantId, tenantId)
     if (r.changes === 1) { finish('rewritten', d); return result({ rewritten: true, vendor: p.vendor, usage, words: { subject: parsed.subject, body: parsed.body } }) }
     finish('superseded', d)
     return result({ rewritten: false, reason: 'error', usage })

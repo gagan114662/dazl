@@ -153,3 +153,47 @@ test('rewrite pairs the offer with checked evidence and only a supported event d
     } finally { db.close() }
   }
 }))
+
+test('#2258 an orphaned cross-workspace draft cannot send lead details to a model', () => withLink(async () => {
+  const db = setup(false), { calls, fetchImpl } = link(DRAFT)
+  try {
+    const id = createDraft(db, 'A', 'l1', 'Dazl')
+    db.prepare("UPDATE scan_jobs SET user_id = 'B' WHERE id = 'j1'").run()
+    const result = await polishDraft(db, 'A', id, 'Dazl', { master, fetchImpl })
+    assert.equal(calls.length, 0)
+    assert.equal(result.rewritten, false)
+  } finally { db.close() }
+}))
+
+test('#2258 a rewrite cannot follow a changed recipient or a cross-workspace unsubscribe', () => withLink(async () => {
+  for (const change of ['recipient', 'unsubscribe', 'workspace']) {
+    const db = setup(false), { fetchImpl } = link(DRAFT)
+    try {
+      const id = createDraft(db, 'A', 'l1', 'Dazl')
+      const read = () => db.prepare('SELECT subject, body, words_rev FROM outreach_messages WHERE id = ?').get(id)
+      const before = read()
+      const result = await polishDraft(db, 'A', id, 'Dazl', { master, fetchImpl: async (input, init) => {
+        if (String(input) === LINK) {
+          if (change === 'recipient') db.prepare("UPDATE outreach_messages SET to_email = 'other@acme.com' WHERE id = ?").run(id)
+          else if (change === 'workspace') db.prepare("UPDATE scan_jobs SET user_id = 'B' WHERE id = 'j1'").run()
+          else db.prepare("INSERT INTO suppressions (tenant_id, email, reason) VALUES ('B', 'pat@acme.com', 'unsubscribe')").run()
+        }
+        return fetchImpl(input, init)
+      } })
+      assert.equal(result.rewritten, false, change)
+      assert.deepEqual(read(), before, change)
+      assert.equal(db.prepare("SELECT outcome FROM outreach_llm_usage WHERE message_id = ?").pluck().get(id), 'superseded')
+    } finally { db.close() }
+  }
+}))
+
+test('#2258 a draft already covered by an unsubscribe does not trigger a rewrite', () => withLink(async () => {
+  const db = setup(false), { calls, fetchImpl } = link(DRAFT)
+  try {
+    const id = createDraft(db, 'A', 'l1', 'Dazl')
+    db.prepare("INSERT INTO suppressions (tenant_id, email, reason) VALUES ('B', 'pat@acme.com', 'unsubscribe')").run()
+    const result = await polishDraft(db, 'A', id, 'Dazl', { master, fetchImpl })
+    assert.equal(calls.length, 0)
+    assert.equal(result.rewritten, false)
+  } finally { db.close() }
+}))
