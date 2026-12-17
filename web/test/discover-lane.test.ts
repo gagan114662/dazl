@@ -34,7 +34,7 @@ test('the lane runs for an ordinary request on the workspace\'s own Anthropic ke
   assert.equal(discoverLaneEnabled({ ...job, watch_id: 'w1' }, 'anthropic', {}), true, 'a play that runs again uses the lane too')
 })
 
-test('a scan through the lane: confirmed leads are ready, an undated one too, an unconfirmed proof goes to review; the person and website are kept', async () => {
+test('a scan through the lane: undated leads stay in research even when their source also needs checking; the person and website are kept', async () => {
   const master = randomBytes(32)
   process.env.DAZL_MASTER_KEY = master.toString('base64')
   const db = new Database(':memory:')
@@ -74,7 +74,7 @@ test('a scan through the lane: confirmed leads are ready, an undated one too, an
   assert.equal(why('Northwind Dental'), 'no contact found yet', 'confirmed and dated, with a named person but no address or profile of theirs: not ready yet')
   // #2198 (owner decision): Ready needs a date, so the undated buyer is held for timing again (cb85356d had made it no_contact)
   assert.equal(why('Harbour Smiles'), 'the signal has no date, so its timing is unknown', 'no date: its Approve is off, so Home does not call it ready')
-  assert.equal(why('Ghost Dental'), 'needs your review', 'a proof page the run never saw and dazl could not read is not shown as ready')
+  assert.equal(why('Ghost Dental'), 'the signal has no date, so its timing is unknown', 'a proof page the run never saw and dazl could not read is not shown as ready')
   const nw = leads.find(l => l.company === 'Northwind Dental')!
   assert.deepEqual([nw.source_kind, nw.company_domain, nw.event_date, nw.event_date_proof, nw.name], ['discover', 'northwind-dental.example', '2026-10-14', 'page_bound', 'Dana Ruiz'])
   assert.deepEqual(enr[nw.id].filter(e => e.kind === 'person').map(e => [e.value, e.source_url]), [['Dana Ruiz, Practice Owner', 'https://northwind-dental.example/team']])

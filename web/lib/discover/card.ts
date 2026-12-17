@@ -262,6 +262,9 @@ function persistentProofHold(l: ProofLead, now: Date): string | null {
 }
 export function discoverProofHold(l: ProofLead, now: Date = new Date()): string | null {
   const remaining = persistentProofHold(l, now)
+  if (remaining && l.review_reason === CONDITION_CONTRADICTED && !l.quarantined_at && !l.gate_held) {
+    return `The evidence appears to contradict a condition in your request. ${remaining}`
+  }
   if (remaining) return remaining
   if (l.review_reason === 'source_review_required' && eventDayVerified(l, { now })) {
     return 'The signal date is verified, but the rest of the proof still needs checking. Open the cited source under Needs your review.'
