@@ -36,11 +36,12 @@ test('#1183 the old-crawl buttons are not offered on a discovery lead; every oth
   assert.deepEqual([workEmailOffered!({ source_kind: 'test', company: workEmail.WORK_EMAIL_FIXTURE_COMPANY }), findContactOffered!({ source_kind: 'test', company: 'x' })], [true, false], 'the fixture rule is as before')
 })
 
-test('#1183 the Leads page asks those rules at each of the three buttons', () => {
+test('#1183 the Leads page checks eligibility at both the contact and work email actions', () => {
   const src = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
   const before = (marker: string, n = 400) => { const i = src.indexOf(marker); assert.ok(i > 0, marker); return src.slice(Math.max(0, i - n), i) }
-  assert.match(before('data-testid="lead-person-find">Find contact</button>'), /findContactOffered\(l\) && <> · <button/)
-  assert.match(before('>Look for a published contact on the company website</button>'), /findContactOffered\(l\) && \(\s*<span[^>]*><button onClick=\{\(\) => findContact\(l\.id\)\}/)
+  assert.match(src, /const canFind = human && !held && findContactOffered\(l\)/)
+  assert.match(before('data-testid="lead-person-find">Find contact</button>'), /canFind && <button/)
+  assert.equal(src.match(/findContact\(l\.id\)/g)?.length, 1, 'one contact button, never a second hidden action')
   assert.match(before('const site = identityOf({ id: l.id, contact: l.contact }, l.enrichments)\n                    if (!siteSettled(site)) return null', 200), /\{!l\.quarantined_at && workEmailOffered\(l\) && \(\(\) => \{/)
   // no button is rendered from the bare eligibility rule any more
   assert.equal(/companySearchEligible\(l\) && (?:<>|\()/.test(src), false)
