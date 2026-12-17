@@ -19,7 +19,7 @@ export interface CaseMetrics {
   candidates: number; leads: number; ready: number; domain_pct: number; named_pct: number; email_pct: number; email_guess_pct: number; email_role_pct: number; dated_pct: number; match_pct: number
   held: Record<string, number>   // why the leads that are not ready are not: the product's own hold words, with counts
 }
-export interface CaseResult extends CaseMetrics { id: string; label: string; status: string; error: string | null; seconds: number; usd: number | null; cost_unsettled?: true; pass: boolean; why: string[] }
+export interface CaseResult extends CaseMetrics { id: string; label: string; status: string; error: string | null; seconds: number; usd: number | null; cost_unsettled?: true; cost_over_cap?: true; pass: boolean; why: string[] }
 
 const pct = (n: number, d: number) => (d === 0 ? 0 : Math.round((n / d) * 100))
 
