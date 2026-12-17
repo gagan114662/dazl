@@ -12,6 +12,10 @@ test('personal CLI pins ChatGPT login and disables tools for completions', () =>
     assert.deepEqual(settings(search, true).slice(0, 3), ['exec', '--model', 'gpt-6-luna'])
     assert.deepEqual(settings(search, true).slice(3), args.slice(1))
     for (const flag of ['--ignore-user-config', '--ephemeral', 'read-only', 'forced_login_method="chatgpt"', 'model_provider="openai"']) assert.ok(args.includes(flag))
+    for (const feature of ['apps', 'plugins', 'remote_plugin', 'in_app_browser', 'multi_agent', 'shell_tool', 'unified_exec']) {
+      assert.equal(args[args.indexOf(feature) - 1], '--disable')
+    }
+    assert.ok(args.includes('mcp_servers={}'))
     assert.ok(args.includes(search ? 'web_search="live"' : 'web_search="disabled"'))
   }
 })
@@ -27,6 +31,7 @@ test('search requires a real search event and a completed turn', () => {
   assert.throws(() => parseTurn(item('agent_message'), false))
   assert.throws(() => parseTurn(item('command_execution') + '\n' + message, false))
   assert.throws(() => parseTurn(item('web_search') + '\n' + message, false))
+  assert.throws(() => parseTurn(item('mcp_tool_call') + '\n' + message, true))
   assert.equal(parseTurn(item('web_search') + '\n' + message, true), '[]')
 })
 

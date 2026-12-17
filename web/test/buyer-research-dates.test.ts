@@ -38,7 +38,10 @@ async function research(options: { site?: string; firstDay?: string; firstQuote?
   return lead
 }
 
-test.beforeEach(t => { t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 })) })
+test.beforeEach(t => {
+  assert.ok('mock' in t)
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }))
+})
 
 test('contact repair preserves the complete verified event and keeps the new contact on its own source', async () => {
   const lead = await research()

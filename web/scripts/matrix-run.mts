@@ -25,7 +25,7 @@ export async function* runMatrixCases(cases: readonly MatrixCase[], run: (c: Mat
   for (const c of cases) {
     const result = await run(c)
     yield result
-    if (result.cost_unsettled || result.cost_over_cap) return
+    if (result.cost_unsettled || result.cost_over_cap || result.error === 'budget_stopped') return
   }
 }
 
@@ -67,8 +67,13 @@ export async function runCase(db: Database.Database, c: MatrixCase, o: { tenant:
     } catch (e) { error = `crashed: ${String((e as Error)?.message ?? e).slice(0, 120)}`; crashed = true; stop('accounting_uncertain') }
     finally { if (timer) clearTimeout(timer); if (watchdog) clearInterval(watchdog) }
   }
-  const j = db.prepare('SELECT status, error FROM scan_jobs WHERE id = ?').get(id) as { status: string; error: string | null }
-  error = error ?? j.error
+  // Discovery can finish 'done' with checked leads and a budget stop recorded only in
+  // the current attempt's report. Keep the score and settled spend for this partial case.
+  const j = db.prepare(`SELECT j.status, j.error,
+    CASE WHEN json_valid(r.report) THEN json_extract(r.report, '$.stop.code') END AS report_stop
+    FROM scan_jobs j LEFT JOIN scan_run_report r ON r.job_id = j.id AND r.attempt = j.attempts
+    WHERE j.id = ? AND j.user_id = ?`).get(id, o.tenant) as { status: string; error: string | null; report_stop: string | null }
+  error = error ?? j.error ?? (j.report_stop === 'budget_stopped' ? 'budget_stopped' : null)
   const costUnsettled = crashed || (error !== null && UNSETTLED.has(error)) || Boolean(db.prepare(
     "SELECT 1 FROM scan_spend_calls WHERE scan_job_id = ? AND user_id = ? AND status IN ('reserved', 'kept') LIMIT 1",
   ).get(id, o.tenant))

@@ -74,6 +74,12 @@ export function runCase(db, task, options) {
 }
 `
     writeFileSync(loader, `export function resolve(specifier, context, next) {
+      // Exercise the preflight with a synthetic public answer. The runner
+      // below performs only local transactions and the net fence stays on.
+      if (specifier === 'node:dns/promises' && context.parentURL?.endsWith('/scripts/matrix-local.mts')) {
+        const dns = 'export async function lookup() { return [{ address: "93.184.216.34", family: 4 }] }'
+        return { url: 'data:text/javascript,' + encodeURIComponent(dns), shortCircuit: true }
+      }
       if (specifier !== './matrix-run.mts' || !context.parentURL?.endsWith('/scripts/matrix-local.mts')) return next(specifier, context)
       return { url: ${JSON.stringify('data:text/javascript,' + encodeURIComponent(fixture))}, shortCircuit: true }
     }`)
