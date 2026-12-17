@@ -11,13 +11,15 @@ function sourceLink(value: string | null | undefined): string | null {
   try { const u = new URL(value ?? ''); return ['https:','http:'].includes(u.protocol) && !u.username && !u.password ? u.href : null } catch { return null }
 }
 // Presentation only: internal research payloads remain in storage, never in the customer detail panel.
-export default function LeadFacts({ facts }: { facts: Fact[] }) {
+export default function LeadFacts({ facts, requireSource = false }: { facts: Fact[]; requireSource?: boolean }) {
   const visible = facts.flatMap(fact => {
     const label = Object.hasOwn(LABELS, fact.kind) ? LABELS[fact.kind] : PLAIN_KINDS.has(fact.kind) ? plainLabel(fact.kind) : null
     if (typeof fact.value !== 'string') return []
     const value = (fact.kind === 'domain' ? fact.value.split('|')[0] : fact.value).trim()
     if (!label || !value || /^[{[]/.test(value) || /\b[a-z]+_[a-z]+_v\d+\b/i.test(value)) return []
-    return [{ ...fact, label, value, source: sourceLink(fact.source_url) }]
+    const source = sourceLink(fact.source_url)
+    if (requireSource && !source) return []
+    return [{ ...fact, label, value, source }]
   })
   if (!visible.length) return null
   return <dl className="text-xs mt-2 space-y-2" data-testid="lead-facts">{visible.map((fact, i) => <div key={i}>

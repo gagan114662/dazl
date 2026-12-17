@@ -62,10 +62,10 @@ export function reviewAction(l: ReviewLead, now: Date = new Date()): ReviewActio
   }
   if (DATE.has(l.review_reason ?? '')) return {
     label: 'I checked the date - use it',
-    hint: 'Moves it to your list as confirmed by you, and it can be drafted. dazl has not verified the date or current need; you are vouching for it.',
+    hint: 'Confirm only after checking the event date yourself. Dazl could not verify the date or current need. You can draft a message if the other checks pass.',
   }
   return {
     label: 'I checked the source - use it',
-    hint: 'You checked the source, so the lead shows as confirmed by you. You can draft a message if the other checks pass.',
+    hint: 'Confirm only after checking the source yourself. You can draft a message if the other checks pass.',
   }
 }

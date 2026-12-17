@@ -874,6 +874,10 @@ export default function LeadsClient() {
                 const reason = (plainResearchText(picked.why) ?? 'This company matched the search evidence').replace(/[.!?]+$/, '')
                 return <p className="mt-2 text-sm leading-relaxed" data-testid="why-picked-reason">{reason} — source: <a className="underline" href={picked.sourceUrl} target="_blank" rel="noopener noreferrer nofollow">{picked.sourceHost}</a>, date: {picked.date}.</p>
               })()}
+              {/* Only public, cited website facts. Contact and intent fields go through their own checks. */}
+              {l.enrichments && <LeadFacts facts={l.enrichments.filter(f =>
+                (f.kind === 'tech' || f.kind === 'industry') && plainResearchText(f.value) && f.value.length <= 100
+              )} requireSource />}
               <div className="mt-2 hidden" aria-hidden="true">
             {l.sequence && <p className="text-xs text-[#555] mb-2">Sequence: {l.sequence.step} messages sent{l.sequence.next_due_at ? ` / next due ${new Date(l.sequence.next_due_at * 1000).toLocaleString()}` : ''}{l.sequence.stop_reason ? ` (${'follow-ups stopped'})` : ''}</p>}
             {!l.quarantined_at && <p className="text-xs mb-1"><button className="underline text-[#555]" onClick={() => quarantine(l.id)}>Set aside (wrong company or contact)</button></p>}

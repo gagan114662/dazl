@@ -43,12 +43,12 @@ test('not held: date problems vouch for the date; others are confirmed by you, n
   for (const r of ['event_timing_unconfirmed', 'event_date_bad_date', 'event_date_stale', 'event_date_future_date']) {
     const a = act({ review_reason: r, window_held: false, event_date: '2026-10-01' })
     assert.equal(a.label, 'I checked the date - use it')
-    assert.match(a.hint, /can be drafted\. dazl has not verified the date or current need; you are vouching for it\./)
+    assert.match(a.hint, /checking the event date yourself\. Dazl could not verify the date or current need\. You can draft a message if the other checks pass\./)
   }
   for (const r of ['quote_unconfirmed', 'source_review_required', 'location_unconfirmed', null]) {
     const a = act({ review_reason: r, window_held: false })
     assert.equal(a.label, 'I checked the source - use it')
-    assert.equal(a.hint, 'You checked the source, so the lead shows as confirmed by you. You can draft a message if the other checks pass.')
+    assert.equal(a.hint, 'Confirm only after checking the source yourself. You can draft a message if the other checks pass.')
   }
 })
 
