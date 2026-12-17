@@ -11,13 +11,16 @@ export function contactPageOnSite(raw: string, site: string): boolean {
   } catch { return false }
 }
 
-// A business line is never a person's direct dial or an email readiness signal.
-export function companyLines(lead: {
+type PhoneFact = { connector?: string; kind: string; value?: string; source_url?: string | null }
+type PhoneLead<T> = {
   quarantined_at?: number | string | null
   company_domain?: string | null
-  enrichments?: readonly { connector?: string; kind: string; value?: string; source_url?: string | null }[]
-}) {
-  const result: { number: string; href: string; source: string }[] = []
+  enrichments?: readonly T[]
+}
+
+// Use the same source, identity and formatting checks for the API and the card.
+export function companyLineRows<T extends PhoneFact>(lead: PhoneLead<T>) {
+  const result: { row: T; line: { number: string; href: string; source: string } }[] = []
   if (lead.quarantined_at != null) return result
   const host = lead.company_domain?.toLowerCase().replace(/^www\./, '')
   if (!host || !lead.enrichments?.some(row => row.connector === 'sitecrawl' &&
@@ -32,9 +35,14 @@ export function companyLines(lead: {
       const dial = toE164(number) ?? number.replace(/[^\d+]/g, '')
       if (!/^\+?\d{8,15}$/.test(dial)) continue
       const href = 'tel:' + dial
-      if (!result.some(r => r.href === href)) result.push({ number, href, source: u.href })
+      if (!result.some(r => r.line.href === href)) result.push({ row, line: { number, href, source: u.href } })
       if (result.length === 3) break
     } catch { continue }
   }
   return result
+}
+
+// A business line is never a person's direct dial or an email readiness signal.
+export function companyLines(lead: PhoneLead<PhoneFact>) {
+  return companyLineRows(lead).map(({ line }) => line)
 }

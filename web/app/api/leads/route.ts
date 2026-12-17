@@ -6,6 +6,7 @@ import { latestLeadSourceReviews } from '@/lib/db/lead-source-reviews'
 import { currentnessHeldFromRow, currentnessRowsForJob, windowHeld } from '@/lib/outreach/currentness'
 import {requiredGateHeld, requiredGateHeldForJob} from '@/lib/scan/held-state'
 import { NextRequest, NextResponse } from 'next/server'
+import { companyLineRows } from '@/lib/discover/company-lines'
 import { visibleLeadChannels } from '@/lib/outreach/company-phone-visibility'
 import { getScanDb, requireUser } from '@/lib/scan/service'
 import { workEmailPageRead } from '@/lib/people/work-email'
@@ -41,7 +42,7 @@ export async function GET(req: NextRequest) {
   const saved = scanDb.prepare('SELECT run_budget FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, user.tenantId) as { run_budget: string | null } | undefined
   const companyFirst = hasCompanyFirstBudget(saved?.run_budget)
   const includeHidden = !companyFirst && req.nextUrl.searchParams.get('all') === '1'
-  const rows = await db.listLeads(user.tenantId, job.id, 200, includeHidden) as { id: string; name: string | null; source_kind: string | null; source_url: string; company: string; company_domain: string | null; event_date: string | null; event_date_proof?: string | null; signal_kind?: string | null; score: number; fit: number | null; intent: number | null; action: number | null; signal: string }[]
+  const rows = await db.listLeads(user.tenantId, job.id, 200, includeHidden) as { id: string; quarantined_at?: number | null; name: string | null; source_kind: string | null; source_url: string; company: string; company_domain: string | null; event_date: string | null; event_date_proof?: string | null; signal_kind?: string | null; score: number; fit: number | null; intent: number | null; action: number | null; signal: string }[]
   // The standard list for company-first jobs exposes only leads that still
   // pass the machine's existing currentness, targeting and contact proof.
   // Even all=1 cannot expose held hypotheses for these jobs.
@@ -80,6 +81,15 @@ export async function GET(req: NextRequest) {
   const held = heldRows.map(l => ({ id: l.id, company: l.company, source_url: l.source_url, signal: l.signal ?? null, event_date: l.event_date, hold_reason: l.review_reason ?? finalCheckReason(l.id, l.event_date) }))
   const sequences = await db.sequenceStatusByLead(user.tenantId)
   const enr = visibleLeadChannels(scanDb, user.tenantId, await db.enrichmentsForLeads(user.tenantId, leads.map(l => l.id)))
+  // Keep stale or unverified numbers and their source URLs out of the
+  // response itself, even if a client renders the raw facts directly.
+  for (const lead of leads) {
+    const facts = enr[lead.id]
+    if (!facts) continue
+    const checked = new Set(companyLineRows({ ...lead, enrichments: facts }).map(({ row }) => row))
+    enr[lead.id] = facts.filter(row => row.kind === 'company_phone' ? checked.has(row)
+      : row.kind !== 'phone' || lead.quarantined_at == null)
+  }
   const mailboxRefusals = legacyMailboxRefusals(scanDb, user.tenantId, leads, enr)
   const evts = await db.eventsForLeads(user.tenantId, leads)
   const pri = await db.leadPriorities(user.tenantId, leads)

@@ -72,3 +72,45 @@ test('GET /api/leads (company-first): a verified candidate the final checks hold
   // this synthetic candidate has an unconfirmed domain and no buyer: one of those named checks, never the generic label
   assert.ok(['company_domain_unconfirmed', 'no_named_buyer_with_contact_route', 'timing_proof_not_recorded'].includes(body.held[0].hold_reason), body.held[0].hold_reason)
 })
+
+test('#2251 Leads API only returns current, attributable company numbers to the owning workspace', async () => {
+  const { migrateAllSqlite } = await import('../../lib/db/sqlite-migrations.ts')
+  const { addEnrichment } = await import('../../lib/connectors/store.ts')
+  const db = new Database(':memory:')
+  try {
+    migrateAllSqlite(db)
+    setScanDb(db)
+    setUser({ id: 'A', business_name: 'Acme' })
+    const job = createJob(db, 'A', { business_name: 'Acme', industry: 'test', location: 'test' })
+    db.prepare("UPDATE scan_jobs SET status='running' WHERE id=?").run(job)
+    const lead = randomBytes(12).toString('hex')
+    db.prepare("INSERT INTO leads(id,scan_job_id,company,company_domain,signal,source_url,evidence_excerpt,confidence,score) VALUES(?,?,'Studio','studio.example','Hiring','https://studio.example/jobs','Studio is hiring.',80,70)").run(lead, job)
+    const fact = (kind: string, value: string, url: string) => addEnrichment(db, 'A', lead, {
+      connector: 'sitecrawl', kind, value, label: null, confidence: null, source_url: url,
+      source_date: '2026-12-17', retrieved_at: 1,
+    })
+    const get = () => leadsGET(new NextRequest(`http://localhost/api/leads?job_id=${job}`))
+    const facts = async () => {
+      const res = await get()
+      assert.equal(res.status, 200)
+      return (await res.json()).leads[0].enrichments as { kind: string; value: string; source_url: string }[]
+    }
+    fact('company_phone', '+1 512 555 0101', 'https://studio.example/contact')
+    fact('company_phone', '+1 512 555 0102', 'https://studio.example/contact?token=private')
+    fact('company_phone', '+1 512 555 0103', 'https://other.example/contact')
+    assert.deepEqual(await facts(), [], 'no matching domain check')
+    fact('domain_check', 'studio.example|identity_checked', 'https://studio.example/')
+    const visible = await facts()
+    assert.deepEqual(visible.filter(f => f.kind === 'company_phone').map(f => f.value), ['+1 512 555 0101'])
+    assert.ok(!JSON.stringify(visible).includes('private'))
+    db.prepare("UPDATE leads SET company_domain='other.example' WHERE id=?").run(lead)
+    assert.ok(!(await facts()).some(f => f.kind === 'company_phone'))
+    db.prepare("UPDATE leads SET company_domain='studio.example', quarantined_at=1 WHERE id=?").run(lead)
+    assert.ok(!(await facts()).some(f => f.kind === 'company_phone'))
+    db.prepare("UPDATE leads SET quarantined_at=NULL WHERE id=?").run(lead)
+    db.prepare("INSERT INTO phone_suppressions (tenant_id, phone, reason) VALUES ('B', '15125550101', 'unsubscribe')").run()
+    assert.ok(!(await facts()).some(f => f.kind === 'company_phone'))
+    setUser({ id: 'B', business_name: 'Other' })
+    assert.equal((await get()).status, 404)
+  } finally { db.close() }
+})
