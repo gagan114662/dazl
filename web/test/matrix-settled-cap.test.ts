@@ -80,7 +80,7 @@ export function runCase(db, task, options) {
     const result = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--import',
       './test/helpers/net-fence.ts', '--loader', loader, 'scripts/matrix-local.mts', '--env-file', envFile, '--matrix', matrix, '--out', out, '--json'], {
       cwd: fileURLToPath(new URL('../', import.meta.url)),
-      env: { PATH: process.env.PATH },
+      env: { NODE_ENV: 'test', PATH: process.env.PATH ?? '/usr/bin:/bin' },
       encoding: 'utf8', timeout: 30000,
     })
     assert.equal(result.status, 1, result.stdout + result.stderr)
