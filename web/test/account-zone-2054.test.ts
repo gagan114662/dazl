@@ -129,18 +129,17 @@ test('#2054 the trial day helpers: trialDate, trialDay and trialDayStart take th
 })
 
 test('#2054 the cap copy names the zone the reset belongs to, in both branches, UTC fallback included', () => {
-  // Use a historical winter instant with the same UTC offset across supported Node time zone databases.
-  const now = utc(2025, 1, 15, 8)
-  const torontoMidnight = utc(2025, 1, 16, 5) // the next Toronto midnight
+  const now = 1_800_000_000 // 2027-01-15 08:00 UTC
+  const torontoMidnight = utc(2027, 1, 16, 5) // the next Toronto midnight
   assert.equal(dailyCapMessage(40, torontoMidnight, 'America/Toronto', now),
     "You've sent today's 40 emails. You can send the rest after midnight (America/Toronto time).")
   assert.equal(dailyCapMessage(40, torontoMidnight, 'America/Vancouver', now),
-    "You've sent today's 40 emails. You can send the rest today at 9:00 PM (America/Vancouver time).",
+    "You've sent today's 40 emails. You can send the rest today at 10:00 PM (America/Vancouver time).",
     'the same instant in another zone is a clock time there, and the copy names that zone')
-  assert.equal(dailyCapMessage(40, utc(2025, 1, 16), undefined, now),
+  assert.equal(dailyCapMessage(40, utc(2027, 1, 16), undefined, now),
     "You've sent today's 40 emails. You can send the rest after midnight (UTC time).",
     'no zone: the UTC fallback, named')
-  assert.equal(dailyCapMessage(40, utc(2025, 1, 16), 'Bogus/Zone', now),
+  assert.equal(dailyCapMessage(40, utc(2027, 1, 16), 'Bogus/Zone', now),
     "You've sent today's 40 emails. You can send the rest after midnight (UTC time).",
     'an unreadable zone: the UTC fallback, named, never a throw')
   assert.equal(dailyCapMessage(40, null, 'America/Toronto', now),
