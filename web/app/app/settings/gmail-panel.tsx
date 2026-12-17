@@ -146,7 +146,7 @@ export default function GmailPanel() {
         <div>
           <label className="block mb-1" htmlFor="sender-booking">Booking link (optional)</label>
           <input id="sender-booking" aria-describedby="sender-booking-help" className={field} type="url" placeholder="https://cal.com/you" value={booking} maxLength={300} onChange={e => setBooking(e.target.value)} />
-          <p id="sender-booking-help" className="text-xs text-[var(--ink-2)] mt-1">Paste your full booking link, such as https://calendly.com/you. Automatic follow-ups include this link.</p>
+          <p id="sender-booking-help" className="text-xs text-[var(--ink-2)] mt-1">Paste your full booking link, such as https://calendly.com/you. We include it in automatic follow-ups.</p>
         </div>
         <button disabled={saving} className="btn-ghost px-5 py-2 text-sm w-fit">{saving ? 'Saving…' : 'Save sender details'}</button>
       </form>

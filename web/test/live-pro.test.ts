@@ -38,6 +38,8 @@ bothEngines('live checkout checks the exact price before opening a customer sess
       sessions++
       const form = new URLSearchParams(String(options?.body))
       assert.equal(form.get('line_items[0][price]'), price.id)
+      assert.equal(form.get('currency'), 'usd')
+      assert.equal(form.get('adaptive_pricing[enabled]'), 'false')
       assert.equal(form.get('metadata[tenant_id]'), 'workspace')
       assert.equal(form.get('subscription_data[metadata][dazl_price]'), price.id)
       assert.equal(form.get('success_url'), 'https://dazl.ai/app/settings?billing=success')
@@ -177,6 +179,20 @@ bothEngines('#2252 two tabs cannot expose two live checkouts or overwrite an exi
     await assert.rejects(applyStripeEvent(db, paid(2)), /stripe_subscription_conflict/)
     assert.deepEqual(await db.get('SELECT stripe_subscription_id FROM tenant_plans WHERE tenant_id = ?', ['workspace']), { stripe_subscription_id: 'sub_1' })
     await assert.rejects(start, /subscription_exists/)
+
+    // A late paid webhook can arrive between claiming an open Checkout and receiving its URL.
+    await db.run("INSERT INTO tenant_plans (tenant_id, checkout_session_id) VALUES ('race', 'cs_existing')")
+    const delayed: typeof fetch = async (url, options) => {
+      if (String(url).includes('/prices/')) return request(url, options)
+      assert.equal(String(url), 'https://api.stripe.com/v1/checkout/sessions/cs_existing')
+      const other = paid(3)
+      Object.assign(other.data.object, { customer: 'cus_late', client_reference_id: 'race', id: 'cs_late' })
+      assert.equal(await applyStripeEvent(db, other), 'applied')
+      return Response.json({ id: 'cs_existing', status: 'open', livemode: true, client_reference_id: 'race',
+        metadata: { tenant_id: 'race', dazl_price: config.STRIPE_PRICE_PRO }, url: 'https://checkout.stripe.com/other' })
+    }
+    await assert.rejects(createCheckoutUrl(db, 'race', 'test@example.com', delayed), /subscription_exists/)
+    assert.equal(await readPlan(db, 'race'), 'pro')
   } finally {
     for (const key of Object.keys(config)) {
       if (before[key] === undefined) delete process.env[key]
@@ -245,5 +261,109 @@ bothEngines('#2252 a customer shared by legacy workspaces cannot open a billing 
       if (before[key] === undefined) delete process.env[key]
       else process.env[key] = before[key]
     }
+  }
+})
+
+bothEngines('#2252 an older paid retry survives the end of a different subscription and cannot expose a third checkout', async ({ db }) => {
+  const before = { ...process.env }
+  Object.assign(process.env, config)
+  try {
+    const metadata = { tenant_id: 'ws', dazl_price: config.STRIPE_PRICE_PRO }
+    const paid = (name: string, created: number) => ({ id: 'evt_paid' + name, type: 'checkout.session.completed', created, livemode: true,
+      data: { object: { id: 'cs_live_' + name, client_reference_id: 'ws', mode: 'subscription', payment_status: 'paid',
+        customer: 'cus_' + name, subscription: 'sub_' + name, metadata } } })
+    const first = paid('A', 10), second = paid('B', 20)
+    const update = (name: string, created: number, status: string) => ({
+      id: 'evt_' + name + created, type: 'customer.subscription.updated', created, livemode: true,
+      data: { object: { id: 'sub_' + name, customer: 'cus_' + name, metadata, status } },
+    })
+    const sub = { id: 'sub_B', customer: 'cus_B', metadata, status: 'active', livemode: true,
+      items: { has_more: false, data: [{ price: { id: config.STRIPE_PRICE_PRO } }] } }
+    const current = (changes: object = {}) => ({ fetchImpl: async () => Response.json({ ...sub, ...changes }) })
+    let posts = 0
+    const request: typeof fetch = async (url, options) => {
+      if (String(url).includes('/prices/')) return Response.json({
+        id: config.STRIPE_PRICE_PRO, livemode: true, active: true, product: { active: true, name: 'dazl Pro' },
+        currency: 'usd', unit_amount: 4900, type: 'recurring', billing_scheme: 'per_unit',
+        recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+      })
+      if (options?.method === 'POST') { posts++; return Response.json({ id: 'cs_live_C', url: 'https://checkout.stripe.com/C' }) }
+      assert.equal(String(url), 'https://api.stripe.com/v1/checkout/sessions/cs_live_B')
+      // Legacy sessions did not yet have tenant metadata.
+      return Response.json({ ...second.data.object, status: 'complete', livemode: true, metadata: {} })
+    }
+    const checkout = () => createCheckoutUrl(db, 'ws', 'test@example.com', request)
+    assert.equal(await applyStripeEvent(db, first), 'applied')
+    await assert.rejects(applyStripeEvent(db, second), /stripe_subscription_conflict/)
+    assert.equal(await applyStripeEvent(db, update('A', 30, 'canceled')), 'applied')
+    await assert.rejects(checkout, /checkout_pending/)
+    assert.equal(await applyStripeEvent(db, second, { fetchImpl: async () => { throw new Error('unavailable') } }), 'held')
+    for (const bad of [{ status: 'unknown' }, { id: 'sub_other' }, { customer: 'cus_other' }, { livemode: false },
+      { metadata: { tenant_id: 'other' } }, { items: { has_more: false, data: [{ price: { id: 'price_other' } }] } }]) {
+      assert.equal(await applyStripeEvent(db, second, current(bad)), 'held')
+    }
+    assert.equal(await readPlan(db, 'ws'), 'free')
+    assert.equal(await db.get("SELECT 1 FROM stripe_events WHERE id = 'evt_paidB'"), undefined)
+    await assert.rejects(checkout, /checkout_pending/)
+    // A status arriving during Stripe I/O must force a fresh read, not be overwritten by the previous one.
+    assert.equal(await applyStripeEvent(db, second, { fetchImpl: async () => {
+      await applyStripeEvent(db, update('B', 21, 'active'))
+      return Response.json(sub)
+    } }), 'held')
+    assert.equal(await applyStripeEvent(db, second, current({ status: 'unpaid' })), 'reconciled')
+    assert.equal(await applyStripeEvent(db, second), 'duplicate')
+    assert.equal(await readPlan(db, 'ws'), 'free')
+    assert.deepEqual(await db.get("SELECT stripe_customer_id, stripe_subscription_id, subscription_status, checkout_session_id FROM tenant_plans WHERE tenant_id = 'ws'"),
+      { stripe_customer_id: 'cus_B', stripe_subscription_id: 'sub_B', subscription_status: 'unpaid', checkout_session_id: null })
+    await assert.rejects(checkout, /subscription_exists/)
+    // B's own clock now decides. A's later timestamp must not suppress B's recovery.
+    assert.equal(await applyStripeEvent(db, update('B', 24, 'active')), 'applied')
+    assert.equal(await readPlan(db, 'ws'), 'pro')
+    assert.equal(await applyStripeEvent(db, { ...first, id: 'evt_replayA', created: 60 }), 'stale')
+    assert.equal(await applyStripeEvent(db, update('A', 61, 'canceled')), 'ignored')
+    assert.equal(await readPlan(db, 'ws'), 'pro')
+    assert.equal(posts, 0)
+  } finally {
+    for (const key of Object.keys(config)) {
+      if (before[key] === undefined) delete process.env[key]
+      else process.env[key] = before[key]
+    }
+  }
+})
+
+bothEngines('#2252 verified active replacements restore Pro, ended ones release only their own held session', async ({ db }) => {
+  const before = process.env.STRIPE_PRICE_PRO
+  process.env.STRIPE_PRICE_PRO = config.STRIPE_PRICE_PRO
+  try {
+    for (const name of ['active', 'canceled', 'incomplete_expired', 'ended_early']) {
+      const price = config.STRIPE_PRICE_PRO
+      const metadata = { tenant_id: name, dazl_price: price }
+      const sub = { id: 'sub_' + name.replaceAll('_', ''), customer: 'cus_' + name, metadata, status: name, livemode: true,
+        items: { has_more: false, data: [{ price: { id: price } }] } }
+      const evt = { id: 'evt_paid' + name, type: 'checkout.session.completed', created: 20, livemode: true,
+        data: { object: { id: 'cs_live_' + name, client_reference_id: name, mode: 'subscription', payment_status: 'paid',
+          customer: sub.customer, subscription: sub.id, metadata } } }
+      const old = 'sub_old' + name
+      await db.run("INSERT INTO tenant_plans (tenant_id, plan, stripe_subscription_id, stripe_customer_id, stripe_event_at) VALUES (?, 'pro', ?, ?, 10)", [name, old, 'cus_old' + name])
+      await assert.rejects(applyStripeEvent(db, evt), /stripe_subscription_conflict/)
+      await applyStripeEvent(db, { id: 'evt_end' + name, type: 'customer.subscription.deleted', created: 30, livemode: true,
+        data: { object: { id: old, customer: 'cus_old' + name, metadata } } })
+      if (name === 'ended_early') await applyStripeEvent(db, { id: 'evt_endB', type: 'customer.subscription.deleted', created: 40, livemode: true,
+        data: { object: { id: sub.id, customer: sub.customer, metadata } } })
+      let reads = 0
+      const result = await applyStripeEvent(db, evt, { fetchImpl: async () => { reads++; return Response.json(sub) } })
+      assert.equal(reads, name === 'ended_early' ? 0 : 1)
+      assert.equal(result, name === 'active' ? 'reconciled' : 'stale')
+      assert.equal(await readPlan(db, name), name === 'active' ? 'pro' : 'free')
+      assert.deepEqual(await db.get('SELECT stripe_subscription_id, checkout_session_id FROM tenant_plans WHERE tenant_id = ?', [name]),
+        { stripe_subscription_id: name === 'active' ? sub.id : old, checkout_session_id: null })
+      if (name !== 'active') {
+        assert.equal(await applyStripeEvent(db, { ...evt, id: 'evt_retry' + name, created: 50 }), 'stale')
+        assert.equal(await readPlan(db, name), 'free')
+      }
+    }
+  } finally {
+    if (before === undefined) delete process.env.STRIPE_PRICE_PRO
+    else process.env.STRIPE_PRICE_PRO = before
   }
 })
