@@ -28,7 +28,7 @@ const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-so
 
 // #2249: eight saved results described profiles or rankings without a buying event.
 // Exercise real planning and dispatch with empty fixture responses and a single batch.
-for (const variant of ['default', 'event', 'literal', 'fallback'] as const) for (const country of ['PL', 'CA'] as const) {
+for (const variant of ['default', 'event', 'literal', 'category', 'fallback'] as const) for (const country of ['PL', 'CA'] as const) {
   const limited = variant !== 'default'
   bothEngines(`search locale and local-language searches: ${country}${limited ? ' #2249 capped ' + variant + ' search' : ''}`, async ({ db }) => {
     const user = 'f'.repeat(32), old = process.env.DAZL_CHATGPT_TEST_USERS
@@ -41,6 +41,10 @@ for (const variant of ['default', 'event', 'literal', 'fallback'] as const) for 
     const limits = ['DAZL_SEARCH_PLAN_QUERIES', 'DAZL_SEARCH_QUERIES']
     const previous = limits.map(key => process.env[key])
     if (limited) {
+      if (variant === 'category') {
+        plan.buyer_types = ['event venues']
+        plan.search_queries = ['best event venues ' + place]
+      }
       plan.buyer_types.push('facility managers', 'building operators')
       if (variant === 'event' || variant === 'literal') plan.search_queries.push(event)
       for (const key of limits) process.env[key] = '3'
