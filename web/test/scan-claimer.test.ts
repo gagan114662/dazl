@@ -65,6 +65,52 @@ bothEngines('funded pending scans are mirrored, claimed, bound and run once; an 
   assert.equal(h.inFlight(), 0, 'every slot released')
 })
 
+bothEngines('#1081 a 50-domain import cannot take the next shared slot from an interactive search', async ({ db }) => {
+  const { job } = await seed(db)
+  const at = Math.floor(Date.now() / 1000)
+  for (let i = 0; i < 50; i++) {
+    const id = await job(A)
+    await db.run('UPDATE scan_jobs SET csv_domain = ?, created_at = ? WHERE id = ?', ['example' + i + '.test', at - 60, id])
+  }
+  const worker = harness(db, 1)
+  const releases: (() => void)[] = []
+  const picked: string[] = []
+  const kick = () => kickSharedScanQueue({ ...worker.deps(async j => {
+    picked.push(j.user_id)
+    await new Promise<void>(resolve => releases.push(resolve))
+    return (await finishJob(db, j, { status: 'done', error: null })).owned ? 'done' : 'failed'
+  }), perTenantInFlight: scanPerTenantLimit({}) })
+  const timeline = async () => db.get<{ user_id: string; created_at: number; claimed_at: number }>(
+    "SELECT user_id, created_at, claimed_at FROM scan_jobs WHERE status = 'running'")
+  try {
+    await kick()
+    await until(() => releases.length === 1)
+    const importer = await timeline()
+    assert.equal(importer?.user_id, A)
+    const interactive = await job(B)
+    await kick()
+    assert.equal((await status(db, interactive)).status, 'pending')
+    releases.shift()!()
+    await until(() => worker.inFlight() === 0)
+    await kick()
+    await until(() => releases.length === 1)
+    const next = await timeline()
+    assert.equal(next?.user_id, B)
+    assert.deepEqual(picked, [A, B])
+    assert.ok(importer && next)
+    assert.ok(next.claimed_at >= next.created_at && next.claimed_at - next.created_at < 300)
+    assert.equal(Number((await db.get<{ n: number }>(
+      "SELECT count(*) AS n FROM scan_jobs WHERE user_id = ? AND status = 'pending'", [A]))?.n), 49)
+    console.log('#1081 isolated queue', db.kind, JSON.stringify({
+      csv: [importer.created_at, importer.claimed_at], interactive: [next.created_at, next.claimed_at], csv_waiting: 49,
+    }))
+  } finally {
+    for (const release of releases) release()
+    await until(() => worker.inFlight() === 0)
+  }
+  assert.deepEqual(worker.crashed, [])
+})
+
 bothEngines('run slots bound how many scans one instance takes per kick; the rest stay queued for the next kick or instance', async ({ db }) => {
   const { job } = await seed(db)
   for (let i = 0; i < 5; i++) await job(A)
