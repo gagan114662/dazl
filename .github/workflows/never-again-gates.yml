@@ -15,12 +15,23 @@ concurrency:
 jobs:
   never-again:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Install locked parser dependencies without lifecycle scripts
+        working-directory: web
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: no-hardcoded-fixtures
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: node .github/scripts/no-hardcoded-fixtures.mjs "$BASE" "$GITHUB_SHA"
       - name: NEVER-AGAIN doc + live-check gate tests (.github/scripts)
         run: node --test '.github/scripts/*.test.mjs'
       - name: No build on the box (ops/test_never_again.py)
