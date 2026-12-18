@@ -15,8 +15,9 @@ export async function POST(req: NextRequest) {
   const input=await req.json().catch(()=>null)
   if (typeof input?.job_id!=='string' || !req.headers.get('Idempotency-Key')) return NextResponse.json({error:'Invalid retry request'},{status:400})
   let body: RetryBody|null
-  try { body=await retrySearchBody(await getDb(),user.tenantId,input.job_id) } catch (e) {
+  try { body=await retrySearchBody(await getDb(),user.tenantId,input.job_id,input.revised_query) } catch (e) {
     const reason=e instanceof Error?e.message:''
+    if (reason === 'invalid_revision') return NextResponse.json({error:reason},{status:400})
     const text=reason==='still_running'?'This search is still running. Open its results instead.':reason==='uncertain_cost'?'The previous search has an uncertain charge. It has not been retried.':'The original selling offer is missing. Start a search from Home.'
     return NextResponse.json({error:text},{status:409})
   }

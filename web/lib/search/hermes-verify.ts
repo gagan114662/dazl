@@ -57,32 +57,58 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
 }
 // Keep the old prefix, then add literal contact/date/role windows from deeper
 // page content. Verification still reads the complete original page, never this collage.
-export function evidenceExcerpt(source:string,maxBytes=4000,priority:readonly RegExp[]=[]):string {
+export function evidenceExcerpt(source:string,maxBytes=4000,priority:readonly RegExp[]=[],focus:'contact'|'event'='contact'):string {
  if(Buffer.byteLength(source,'utf8')<=maxBytes)return source
  // A byte boundary can split a local spelling. Leave the partial character
  // out so the excerpt contains only text that was actually on the page.
  const prefix=Buffer.from(source,'utf8').subarray(0,Math.min(2000,Math.floor(maxBytes/2)))
  const head=new TextDecoder('utf-8',{ignoreBOM:true}).decode(prefix,{stream:true})
- const parts=[head],ranges:Array<[number,number]>=[[0,head.length]]
+ const ranges:Array<[number,number]>=[[0,head.length]],deferred:Array<[number,number]>=[]
  let used=Buffer.byteLength(head,'utf8')
- const patterns=[/\b(?:owner|principal|head(?:teacher)?|broker|coordinator|supervisor|administrator|hr|events? lead|people operations|ceo|cfo|coo|bursar|chair(?:man|woman|person)?|director|chief|president|founder|manager|partner)\b/gi,/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi,/\b(?:\d{4}-\d{2}-\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember|t)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+\d{4})\b/gi]
- // Initial company discovery can request particular posting titles. The
- // contact and verification readers keep their existing default order.
+ const role=/\b(?:owner|principal|head(?:teacher)?|broker|coordinator|supervisor|administrator|hr|events? lead|people operations|ceo|cfo|coo|bursar|chair(?:man|woman|person)?|director|chief|president|founder|manager|partner)\b/gi
+ const address=/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi
+ const day=/\b(?:\d{4}-\d{2}-\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember|t)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+\d{4})\b/gi
+ // A single staff title could consume the remainder of a short proof
+ // excerpt. Keep the event and the person in view whenever both fit.
+ const patterns=focus==='event'?[day,role,address]:[role,address,day]
+ const shareWindow=focus==='event'&&maxBytes<=1600&&source.search(day)>=0
  for(const pattern of [...priority, ...patterns]){
   let count=0
   const all=pattern.global?pattern:new RegExp(pattern.source,pattern.flags+'g')
   for(const match of source.matchAll(all)){
    if(++count>40)break
-   let start=Math.max(0,match.index-180),end=Math.min(source.length,match.index+match[0].length+300)
+   const compact=shareWindow&&!priority.includes(pattern)
+   let start=Math.max(0,match.index-(compact?150:180)),end=Math.min(source.length,match.index+match[0].length+(compact?175:300))
    if(start>0 && (source.codePointAt(start-1) ?? 0)>0xffff)start++
    if(end<source.length && (source.codePointAt(end-1) ?? 0)>0xffff)end--
    if(ranges.some(([a,b])=>start>=a&&end<=b))continue
-   const part=source.slice(start,end),size=Buffer.byteLength(part,'utf8')+30
-   if(used+size>maxBytes)continue
-   parts.push(part);ranges.push([start,end]);used+=size
+   const size=Buffer.byteLength(source.slice(start,end),'utf8')+30
+   if(used+size>maxBytes){
+    if(focus==='event')deferred.push([start,end])
+    continue
+   }
+   ranges.push([start,end]);used+=size
   }
  }
- return parts.join('\n[separate source excerpt]\n')
+ if(focus==='event'){
+  // Reserve the original windows first. A repeated heading can be
+  // merged into the prefix, leaving room for a later event or buyer.
+  ranges.sort(([a],[b])=>a-b)
+  for(let i=1;i<ranges.length;){
+   const previous=ranges[i-1],next=ranges[i]
+   if(next[0]>previous[1]){i++;continue}
+   used-=Buffer.byteLength(source.slice(next[0],Math.min(previous[1],next[1])),'utf8')+30
+   previous[1]=Math.max(previous[1],next[1])
+   ranges.splice(i,1)
+  }
+  for(const [start,end] of deferred){
+   if(ranges.some(([a,b])=>start<=b&&end>=a))continue
+   const size=Buffer.byteLength(source.slice(start,end),'utf8')+30
+   if(used+size>maxBytes)continue
+   ranges.push([start,end]);used+=size
+  }
+ }
+ return ranges.map(([a,b])=>source.slice(a,b)).join('\n[separate source excerpt]\n')
 }
 
 export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answer:unknown,now=new Date(),opts:{narrowQuote?:boolean;recoverPrintedMailbox?:boolean}={}):Promise<CheckedLead>{

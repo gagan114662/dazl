@@ -47,3 +47,34 @@ test('a stored buyer profile goes back in whole: a new search accepts it without
   assert.deepEqual(normalizeIcp(JSON.parse(JSON.stringify(stored))), stored)
   }
 })
+
+test('only an unclear request can be revised and it retains the tenant offer, exclusions and ceiling', async () => {
+  const db = new Database(':memory:')
+  try {
+    const id='4'.repeat(24)
+    const query='Trouver des équipes en France, sauf au Canada'
+    const revised='Équipes en France qui embauchent cette année, sauf au Canada'
+    const icp={summary:'Équipes en France',exclude:['Canada']}
+    const budget={credit_enrichment:false,max_usd:0.25}
+    db.exec('CREATE TABLE scan_jobs (id TEXT,user_id TEXT,status TEXT,error TEXT,query TEXT,offer TEXT,seller TEXT,icp TEXT,run_budget TEXT)')
+    db.prepare('INSERT INTO scan_jobs VALUES (?,?,?,?,?,?,?,?,?)').run(id,'owner','failed','buyer_intent_unresolved',query,'Training',null,JSON.stringify(icp),JSON.stringify(budget))
+    assert.deepEqual(await retrySearchBody(db,'owner',id,revised), {query:revised,offer:'Training',icp,budget})
+    assert.equal(await retrySearchBody(db,'other',id,revised), null)
+    assert.equal((await retrySearchBody(db,'owner',id))?.query,query)
+    for(const bad of [query,'  ','x'.repeat(601),null,{},false]) await assert.rejects(retrySearchBody(db,'owner',id,bad),/invalid_revision/)
+    const save=db.prepare('UPDATE scan_jobs SET run_budget=?')
+    save.run('{"first5":true}')
+    assert.deepEqual(await retrySearchBody(db,'owner',id,revised), {query:revised,offer:'Training',icp})
+    for (const badBudget of ['{', '{"max_usd":"2","judge":false}', '{"credit_enrichment":true}']) {
+      save.run(badBudget)
+      await assert.rejects(retrySearchBody(db,'owner',id,revised),/invalid_revision/)
+    }
+    save.run(JSON.stringify(budget))
+    for(const error of ['cancelled','source_error','accounting_uncertain','accounting_failed']) {
+      db.prepare('UPDATE scan_jobs SET error=?').run(error)
+      await assert.rejects(retrySearchBody(db,'owner',id,revised),error.startsWith('accounting')?/uncertain_cost/:/invalid_revision/)
+    }
+    db.exec("UPDATE scan_jobs SET error='buyer_intent_unresolved'; ALTER TABLE scan_jobs DROP COLUMN run_budget")
+    await assert.rejects(retrySearchBody(db,'owner',id,revised),/invalid_revision/)
+  } finally { db.close() }
+})

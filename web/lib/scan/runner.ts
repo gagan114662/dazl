@@ -1862,6 +1862,14 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     if (e instanceof Error && ['search_sources_unavailable', 'discovery_model_unavailable'].includes(e.message)) {
       ledger.record(source, 'error'); finish(db, job, 'failed', e.message, null, null, ledger); return 'failed'
     }
+    // An incomplete plan did not query a public source. A refusal or a
+    // reservation with no final cost still takes precedence over editing.
+    if (usedHermes && e instanceof Error && e.message === 'buyer_intent_unresolved' &&
+        !spendAttemptUncertain() && spendAttemptRejected() === null) {
+      ledger.report({ stop: { code: 'buyer_intent_unresolved', spend_refusal_reason: null } })
+      finish(db, job, 'failed', 'buyer_intent_unresolved', null, null, ledger)
+      return 'failed'
+    }
     ledger.record(source, 'error')
     // Hermes meters each gateway call separately. Its requests never pass
     // through providerFetch, and a rejected gateway credential says nothing

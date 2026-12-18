@@ -158,6 +158,11 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
   const open = `/app/leads?job_id=${j.id}`
   if (j.status === 'failed') {
     switch (j.error) {
+      case 'buyer_intent_unresolved': return {
+        kind: 'failed', label: 'Your search needs more detail',
+        detail: 'We couldn’t confirm who to look for or which change matters. Review your wording before searching again.',
+        says_what_to_do: true, next: { text: 'Edit search', href: open },
+      }
       case 'no_candidates': return sourcesFailed(j) ? { kind: 'failed', label: `Failed - ${j.failed_sources!.join(', ')} had an error`, detail: 'A source failed, so the empty result is not proof that nothing matches.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } } : emptyResult(j, open)
       case 'budget_stopped': {
         // Only the typed report provenance (the run report's stop.spend_refusal_reason) may name a specific numeric

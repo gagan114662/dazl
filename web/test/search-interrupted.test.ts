@@ -274,3 +274,20 @@ for (const different of ['tenant', 'offer', 'missing offer']) {
     } })
   })
 }
+
+test('a settled unreadable plan asks for clarification before any public search', async () => {
+  const { scan, result, w } = await run({ onModel: call => {
+    if (call.kind === 'buyer_company_plan') return Response.json({ response: JSON.stringify({ buyer_types: [], search_queries: [] }), usage: { input_tokens: 1, output_tokens: 1 } })
+  } })
+  assert.equal(result, 'failed')
+  assert.equal(scan.row().error, 'buyer_intent_unresolved')
+  const { readScanStatus } = await import('../lib/scan/status-read-service.ts')
+  const status = await readScanStatus(sqliteDb(scan.db),scan.job.user_id,scan.id)
+  assert.equal(status?.error, 'buyer_intent_unresolved')
+  assert.equal(status?.query, scan.job.query)
+  assert.equal(status?.outcome.next?.text, 'Edit search')
+  assert.doesNotMatch(status?.outcome.label ?? '', /source|failed|buyer_intent_unresolved/i)
+  assert.equal(w.classifiedUrls.size, 0)
+  assert.equal(w.calls.filter(c => c.kind === 'buyer_company_plan').length, 2)
+  assert.ok(w.calls.every(c => ['buyer_company_plan', 'buyer_venues'].includes(c.kind)))
+})

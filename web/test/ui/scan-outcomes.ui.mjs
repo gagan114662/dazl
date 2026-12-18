@@ -241,6 +241,7 @@ async function checkRecovery(width) {
   }
   const retryPath = '/api/scan/retry'
   await checkSavedSearch(width, lead)
+  await checkClarification(width)
   const decisionPath = `/api/leads/${lead.id}/quarantine`
   const requests = [], keys = [], errors = []
   const saving = Promise.withResolvers()
@@ -451,6 +452,58 @@ async function checkSavedSearch(width, lead) {
     assert.deepEqual(errors, [])
   } finally {
     loading.resolve()
+    await p.close()
+  }
+}
+
+// An uninterpreted signal is not an empty market. Require a deliberate
+// revision, preserve accents and exclusions, and recover a lost response.
+async function checkClarification(width) {
+  const p = await ctx.newPage()
+  await p.setViewportSize({width, height:844})
+  p.setDefaultTimeout(10000)
+  const original = job('clarify-' + width, 'Recrutement en France, sauf au Canada', {
+    status:'failed', error:'buyer_intent_unresolved', lead_count:0,
+  })
+  const revised = 'Entreprises en France qui recrutent une équipe de vente, sauf au Canada'
+  const next = J('revised-' + width)
+  const requests = []
+  await p.route(base + '/api/**', async route => {
+    const req = route.request(), url = new URL(req.url()), path = url.pathname
+    const id = url.searchParams.get('job_id')
+    const json = body => route.fulfill({json:body})
+    if (req.method() === 'GET') {
+      if (path === '/api/scan/jobs') return json({jobs:[original]})
+      if (path === '/api/scan/status' && id === original.id) return json({...original, job_id:id})
+      if (path === '/api/leads' && id === original.id) return json({job_id:id, status:'failed', leads:[]})
+      return route.fallback()
+    }
+    requests.push([path,req.postDataJSON(),req.headers()['idempotency-key']])
+    if (path !== '/api/scan/retry' || requests.length === 1) return route.abort()
+    return json({job_id:next})
+  })
+  try {
+    await p.goto(base + '/app/leads?job_id=' + original.id)
+    const panel = p.getByTestId('scan-clarify')
+    const edit = panel.getByRole('textbox')
+    const submit = panel.getByRole('button', {name:'Start revised search'})
+    assert.equal(await edit.inputValue(),original.query)
+    assert.ok(await submit.isDisabled())
+    assert.doesNotMatch(await p.locator('main').innerText(),/buyer_intent_unresolved/)
+    await edit.fill(revised)
+    assert.equal(requests.length,0)
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    await submit.evaluate(b => { b.click(); b.click() })
+    await panel.getByRole('alert').waitFor()
+    assert.ok(await edit.isDisabled())
+    assert.equal(requests.length,1)
+    await submit.click()
+    await p.waitForURL(base + '/app/leads?job_id=' + next)
+    assert.equal(requests.length,2)
+    assert.deepEqual(requests[0],requests[1])
+    assert.deepEqual(requests[0].slice(0,2),['/api/scan/retry',{job_id:original.id,revised_query:revised}])
+    assert.ok(requests[0][2].startsWith('retry:' + original.id + ':'))
+  } finally {
     await p.close()
   }
 }

@@ -5,8 +5,7 @@ const unconfirmed = 'We could not confirm whether it started. Try again to check
 
 // A tab can reload before it sees a job id. Keep just an opaque key so the
 // next explicit click checks the same operation, even after a reload.
-function retryKey(jobId: string) {
-  const name = `dazl:retry:${jobId}`
+function retryKey(jobId: string, name: string) {
   const prefix = `retry:${jobId}:`
   try {
     const existing = sessionStorage.getItem(name)
@@ -21,6 +20,7 @@ function retryProblem(status: number, reason: unknown) {
   if (status >= 500 || status === 408) return unconfirmed
   if (status === 401) return 'Sign in again to continue.'
   if (status === 403) return 'Ask the workspace owner for permission to start searches.'
+  if (reason === 'invalid_revision') return 'Choose a different description between 3 and 600 characters, or start a new search.'
   if (status === 404) return 'This search is no longer available. Open Leads to choose another search.'
   if (reason === 'over_budget') return 'This search exceeds your limit. Narrow the search before trying again.'
   if (reason === 'scan_active') return 'A search is already running. Open Leads to check its progress.'
@@ -43,25 +43,36 @@ type RetryProps = {
   wrap?: string
   testid?: string
   previousResults?: boolean
+  clarify?: string
 }
 
-export default function RetrySearch({ jobId, label='Try again', className='btn-primary btn-sm', wrap='mb-4', testid, previousResults=false }: RetryProps) {
+export default function RetrySearch({ jobId, label='Try again', className='btn-primary btn-sm', wrap='mb-4', testid, previousResults=false, clarify }: RetryProps) {
   const active = useRef(false)
   const key = useRef<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
+  const [draft, setDraft] = useState(clarify ?? '')
+  const revision = clarify === undefined ? undefined : draft.trim()
+  const invalid = revision !== undefined && (revision.length < 3 || revision.length > 600 || revision === clarify?.trim())
+
   async function retry() {
-    if (active.current) return
+    if (active.current || invalid) return
     active.current = true
     setBusy(true)
     setError('')
     try {
-      key.current ??= retryKey(jobId)
+      // The same edit must reuse its operation after a lost response.
+      // Keep private wording out of session storage and URLs.
+      const digest = revision === undefined ? '' : Array.from(new Uint8Array(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(revision))
+      ), b => b.toString(16).padStart(2,'0')).join('')
+      const storage = `dazl:retry:${jobId}${digest ? ':' + digest : ''}`
+      key.current ??= retryKey(jobId, storage)
       const response = await fetch('/api/scan/retry', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'Idempotency-Key': key.current },
-        body:JSON.stringify({job_id:jobId}),
+        body:JSON.stringify({job_id:jobId, revised_query:revision}),
         signal: AbortSignal.timeout(20000),
       })
       const result = await response.json().catch(() => null)
@@ -71,7 +82,7 @@ export default function RetrySearch({ jobId, label='Try again', className='btn-p
       const destination = new URL(`/app/leads?job_id=${result.job_id}`, window.location.origin)
       if (previousResults) destination.searchParams.set('retry_of', jobId)
       window.location.assign(destination.href)
-      try { sessionStorage.removeItem(`dazl:retry:${jobId}`) } catch { /* storage disabled */ }
+      try { sessionStorage.removeItem(storage) } catch { /* storage disabled */ }
     } catch {
       setError(unconfirmed)
     } finally {
@@ -80,7 +91,16 @@ export default function RetrySearch({ jobId, label='Try again', className='btn-p
     }
   }
   return <div className={wrap}>
-    <button type="button" className={className} data-testid={testid} disabled={busy} onClick={() => void retry()}>
+    {clarify !== undefined && <label className="block mb-3">
+      <span className="block text-sm font-medium mb-1">Who are you looking for, where, and what changed?</span>
+      <textarea className="field w-full" value={draft} rows={4} maxLength={600} disabled={busy || error === unconfirmed} onChange={event => {
+        key.current = null
+        setError('')
+        setDraft(event.target.value)
+      }} />
+      <span className="block text-xs mt-1">Include the roles, locations and signals you want to keep. Your offer, exclusions and spending limits carry over.</span>
+    </label>}
+    <button type="button" className={className} data-testid={testid} disabled={busy || invalid} onClick={() => void retry()}>
       {busy ? 'Starting…' : label}
     </button>
     {error && <p role="alert" className="text-sm mt-2">{error}</p>}
