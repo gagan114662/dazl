@@ -19,7 +19,7 @@ function fixture(t: TestContext) {
   writeFileSync(cmd, `#!/bin/sh
 printf '%s\\n' "$1" >> "$HOME/alerts.jsonl"
 `, { mode: 0o700 })
-  const env = { PATH: [dirname(process.execPath), process.env.PATH].join(delimiter), HOME: home, TMPDIR: home }
+  const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', PATH: [dirname(process.execPath), process.env.PATH].join(delimiter), HOME: home, TMPDIR: home }
   const producer = (settings: Record<string, string> = {}) => spawnSync('bash', [join(web, '../ops/backup/run-backup.sh')], {
     cwd: web, encoding: 'utf8', timeout: 20_000, env: { ...env, DB_PATH: db, BACKUP_DIR: dir, WEB_DIR: web, ...settings },
   })
