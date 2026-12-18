@@ -87,7 +87,9 @@ async function open(size, [width, height], initial, onPost) {
     return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' })
   })
   const page = await ctx.newPage()
-  await page.goto(base + '/app/settings', { waitUntil: 'networkidle' })
+  // Use the same link as the Inbox. Reply permissions live in the email drawer.
+  await page.goto(base + '/app/settings#replies', { waitUntil: 'networkidle' })
+  await page.getByTestId('settings-more-email').locator('#replies').waitFor({ timeout: 5000 })
   const panel = page.locator('#replies')
   return { ctx, page, panel, server, shot: async name => {
     await panel.scrollIntoViewIfNeeded()

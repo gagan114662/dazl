@@ -1,4 +1,5 @@
 import importlib.util
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -258,6 +259,39 @@ class CodexTestRoute(unittest.TestCase):
         with self.assertRaises(gateway.CodexFailed) as late:
             gateway.codex_complete({'prompt': 'x'}, run=run, environ={'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex'})
         self.assertEqual(late.exception.status_code, 502)
+
+    def test_completed_worker_receives_text_on_stdin_and_returns_separate_streams(self):
+        import sys
+        script = 'import sys; print(sys.stdin.read()); print("diagnostic", file=sys.stderr)'
+        command = [sys.executable, '-I', '-c', script]
+        result = gateway._run_codex(command, input='résumé', timeout=5, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), 'résumé')
+        self.assertEqual(result.stderr.strip(), 'diagnostic')
+        self.assertNotIn('résumé', result.args)
+
+    @unittest.skipUnless(os.name == 'posix', 'the gateway runs on POSIX')
+    def test_timeout_allows_the_launcher_to_stop_its_worker(self):
+        import sys, tempfile
+        from unittest.mock import patch
+        # sudo forwards TERM to the other user's worker. KILL leaves it behind.
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / 'stopped'
+            script = (
+                'import pathlib,signal,sys,time\n'
+                'def stop(*args):\n'
+                '    pathlib.Path(sys.argv[1]).touch()\n'
+                '    sys.exit(0)\n'
+                'signal.signal(signal.SIGTERM, stop)\n'
+                'time.sleep(20)\n'
+            )
+            command = [sys.executable, '-I', '-c', script, str(marker)]
+            with patch.object(gateway, 'codex_command', return_value=command), \
+                 patch.object(gateway, 'codex_runs_as', return_value='operator'), \
+                 self.assertRaises(gateway.CodexFailed) as late:
+                gateway.codex_complete({'prompt': 'fixture'}, environ={'DAZL_CODEX_TIMEOUT_S': '1'})
+            self.assertEqual(late.exception.status_code, 502)
+            self.assertTrue(marker.exists(), 'timeout must signal the launcher before a hard kill')
 
     def test_a_used_up_plan_reads_as_429_and_anything_else_as_502(self):
         with self.assertRaises(gateway.CodexFailed) as limit:

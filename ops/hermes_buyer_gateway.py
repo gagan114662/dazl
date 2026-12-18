@@ -202,10 +202,29 @@ def codex_available(environ):
     return codex_runs_as(command, os.geteuid()) is not None and shutil.which(command[0]) is not None
 
 
+def _run_codex(command, *, input, timeout, capture_output, **kwargs):
+    import subprocess
+    pipes = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE) if capture_output else {}
+    # A hard kill of sudo leaves the other user's CLI running without a caller.
+    # Let sudo forward TERM and reap the CLI before the app's 120s deadline.
+    with subprocess.Popen(command, stdin=subprocess.PIPE, **pipes, **kwargs) as process:
+        try:
+            stdout, stderr = process.communicate(input=input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def codex_complete(payload, *, run=None, environ=None):
     import json, os, subprocess, sys, tempfile
     environ = os.environ if environ is None else environ
-    run = run or subprocess.run
+    run = run or _run_codex
     if codex_runs_as(codex_command(environ), os.geteuid()) is None:
         raise CodexFailed(502)  # never run Codex as the gateway's own user (see above)
     if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind', 'cache_prefix_chars'}:
