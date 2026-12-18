@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { createElement, useState, type ComponentType } from 'react'
+import { createElement, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
+import * as filters from '../app/app/leads/leads-table-filter.ts'
+import { COMPANY_INBOX_LABEL } from '../lib/discover/card.ts'
 import { contactTotals } from '../app/app/leads/result-contacts.ts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import * as jsx from 'react/jsx-runtime'
@@ -45,10 +47,12 @@ test('#757 the lead panel, review and research rows show the reasons outside Det
   assert.equal(renderFit(null), '')
 })
 
-test('#757 both desktop and phone table cells expose a customer match and keep the normal person and signal', () => {
+function loadTable() {
   const views: unknown[][] = []
   const { default: Table } = load('leads-table', {
-    react: { useState },
+    react: { useEffect, useMemo, useRef, useState },
+    '../ui/icons': load('../ui/icons'),
+    './leads-table-filter.ts': filters,
     './result-contacts': { contactTotals },
     './search-view': { useSearchView: (...args: unknown[]) => views.push(args) },
     './lookalike-fit': components,
@@ -59,6 +63,11 @@ test('#757 both desktop and phone table cells expose a customer match and keep t
     '@/lib/scan/opportunity': { identityOf: () => null },
     './lead-heat-badge': { LeadHeatBadge: () => null },
   })
+  return { Table, views }
+}
+
+test('#757 both desktop and phone table cells expose a customer match and keep the normal person and signal', () => {
+  const { Table, views } = loadTable()
   const render = (match: LookalikeFit | null) => renderToStaticMarkup(createElement(Table, {
     leads: [{ id: 'id', ...row, lookalike_fit: match }], approved: {}, drafted: new Set(), icpWho: '', jobId: 'search-1',
   }))
@@ -67,6 +76,24 @@ test('#757 both desktop and phone table cells expose a customer match and keep t
   assert.match(cells[1], /sm:hidden[^]*?100% fit · Dental, 51-200[^]*Alex/)
   assert.match(cells[2], /100% fit · Dental, 51-200[^]*Opening a second office/)
   assert.doesNotMatch(render(null), /lookalike-inline/)
+})
+
+test('a research preview shows a sourced channel without claiming fit, approval or a ready search view', () => {
+  const { Table, views } = loadTable()
+  const inbox = { connector: 'discover', kind: 'email', label: COMPANY_INBOX_LABEL,
+    value: 'office@hill.example', source_url: 'https://hill.example/contact' }
+  const lead = { ...row, id: 'id', lookalike_fit: fit, source_kind: 'discover', company_domain: 'hill.example', contact: null }
+  const render = (tab: string, suppressed: number, researchIds?: Set<string>) => renderToStaticMarkup(createElement(Table, {
+    leads: [{ ...lead, enrichments: [{ ...inbox, suppressed }] }], approved: { id: true }, drafted: new Set(['id']),
+    tab, researchIds, icpWho: '', jobId: 'search-1',
+  }))
+  for (const html of [render('research', 0), render('review', 0, new Set(['id']))]) {
+    assert.match(html, /Research only/)
+    assert.match(html, /office@hill\.example/)
+    assert.doesNotMatch(html, /Approved|Ready to contact|lookalike-inline/)
+  }
+  assert.doesNotMatch(render('research', 1), /office@hill\.example/)
+  assert.deepEqual(views, Array.from({ length: 3 }, () => ['search-1', null]))
 })
 
 test('#757 supplied account drops and unreadable lists explain exclusions without exposing internal codes', () => {

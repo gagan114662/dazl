@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { contactTotals, resultContacts, type ResultContactLead } from '../app/app/leads/result-contacts.ts'
+import { contactTotals, resultContacts, hasResearchContact, researchResultContacts, type ResultContactLead } from '../app/app/leads/result-contacts.ts'
 import { COMPANY_INBOX_LABEL, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
 import { leadCardSummary } from '../lib/scan/lead-card.ts'
 import { contextLabel } from '../lib/outreach/contact-context.ts'
@@ -154,4 +154,37 @@ test('no main-line credit for personal, suppressed, unverified or undated number
     [identity, {...line, source_url:'https://other.example/contact'}],
   ]) assert.equal(contactTotals([{ ...phoneOnly, enrichments }]).byLead.size, 0)
   assert.equal(contactTotals([{ ...phoneOnly, quarantined_at:1 }]).lines, 0)
+})
+
+test('undated discovery contacts remain display-only in the research list', () => {
+  const lead = { ...discovery, enrichments: [domain, buyer, direct, { ...identity, label: null }, line] }
+  const ids = new Set([lead.id])
+  assert.equal(hasResearchContact(lead), true)
+  const totals = contactTotals([lead], ids)
+  assert.equal(totals.byLead.get(lead.id)?.email, direct.value)
+  assert.equal(totals.byLead.get(lead.id)?.lines[0]?.source, url)
+  assert.equal(leadCardSummary(lead).approve.ok, false)
+  assert.equal(researchResultContacts({ ...lead, enrichments: [domain, inbox] }).email, email)
+  assert.equal(hasResearchContact({ ...lead, enrichments: [identity, line] }), true)
+  assert.equal(hasResearchContact(discovery), false, 'a colleague’s address cannot fill the row')
+})
+
+test('the research tab cannot promote other holds, suppressed facts or unsupported contact routes', () => {
+  const lead = { ...discovery, enrichments: [domain, buyer, direct, { ...identity, label: null }, line] }
+  for (const candidate of [
+    { ...lead, source_kind: 'news', timing: 'unconfirmed' },
+    { ...lead, enrichments: [...lead.enrichments, { connector: 'discover', kind: 'qualification', value: 'MATCH 98/100' }] },
+    { ...lead, window_held: true }, { ...lead, gate_held: true }, { ...lead, review_reason: 'research_unverified' },
+    { ...lead, quarantined_at: 1 }, { ...lead, recipient_refused: 'suppressed' },
+    { ...lead, enrichments: [domain, buyer, { ...direct, suppressed: 1 }] },
+    { ...lead, enrichments: [identity, line, { ...line, suppressed: 1 }] },
+    { ...lead, enrichments: [identity, { ...line, source_date: null }] },
+    { ...lead, enrichments: [domain, buyer, { ...direct, source_url: 'javascript:alert(1)' }] },
+    { ...lead, enrichments: [domain, buyer, direct], email_cannot_receive_mail: true },
+    { ...lead, enrichments: [domain, buyer, { ...direct, label: 'likely email' }] },
+  ]) {
+    assert.equal(hasResearchContact(candidate), false)
+    assert.equal(contactTotals([candidate], new Set([lead.id])).byLead.size, 0)
+  }
+  assert.equal(contactTotals([published], new Set()).emails, 1, 'ordinary tab still uses the regular projection')
 })
