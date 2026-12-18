@@ -13,7 +13,9 @@ import { saveMemory } from '../lib/memory.ts'
 import { rejectLead, releaseLead, type RejectReason } from '../lib/scan/feedback.ts'
 import { accountKeys, keyHash } from '../lib/scan/lookalike-discovery.ts'
 import { claimKeyedJob, runJob, streamDiscoveryLeadProgress, withdrawDiscoveryLead } from '../lib/scan/runner.ts'
-import { createQueryJob } from '../lib/scan/store.ts'
+import { createQueryJob, listLeads } from '../lib/scan/store.ts'
+import { enrichmentsForLeads } from '../lib/connectors/store.ts'
+import { isUnconfirmedTimingResearch } from '../lib/lead-state.ts'
 import { FAULT_SCAN_ENDINGS } from '../lib/scan/failure-report.ts'
 import { outcomeOwnCopy, scanOutcome } from '../lib/scan/scan-outcome.ts'
 
@@ -277,4 +279,36 @@ test('#757 a completed search enforces supplied aliases and retains the exclusio
   const saved = JSON.parse(db.prepare('SELECT icp FROM scan_jobs WHERE id=?').pluck().get(job.id) as string)
   assert.equal(saved.lookalike?.k.c, keys)
   assert.equal(saved.lookalike.exclusionsOnly, true)
+})
+
+test('a checked profile match appears in Leads before the search ends, without inventing an event date', t => {
+  const { db, start } = setup(t, false)
+  const job = start()
+  const lead: CheckedLead = { ...bare, date: null, date_source: null, date_on_page: false, signal_date: null,
+    qualification: { verdict: 'MATCH', score: 93, quote, url: bare.evidence_url, sells: null, sells_to: null } }
+  const id = streamDiscoveryLeadProgress(db, job, lead)
+  assert.ok(id)
+  const snapshot = () => {
+    const row = listLeads(db, tenant, job.id)[0] as { source_kind: string; event_date: string | null; review_reason: string | null }
+    const enrichments = enrichmentsForLeads(db, tenant, [id])[id] ?? []
+    return { ...row, enrichments }
+  }
+  assert.equal(isUnconfirmedTimingResearch(snapshot()), true, 'a preliminary page is insufficient')
+  const checked: CheckedLead = { ...lead, contact_research: { reason: 'no_verified_buying_role_person', pages_read: 2, team_pages_read: 1, linkedin_match: false } }
+  for (let i = 0; i < 2; i++) assert.equal(streamDiscoveryLeadProgress(db, job, checked), id)
+  assert.equal(db.prepare('SELECT status FROM scan_jobs WHERE id=?').pluck().get(job.id), 'running')
+  const current = snapshot()
+  assert.equal(current.event_date, null)
+  assert.equal(isUnconfirmedTimingResearch(current), false)
+  assert.equal(isUnconfirmedTimingResearch({ ...current, window_held: true }), true, 'explicit timing still applies')
+  assert.deepEqual(current.enrichments.filter(r => r.kind === 'qualification').map(r => [r.value, r.source_url]),
+    [['MATCH 93/100: ' + quote, bare.evidence_url]])
+  assert.deepEqual(enrichmentsForLeads(db, 'different-tenant', [id]), {})
+  streamDiscoveryLeadProgress(db, job, { ...checked, qualification: undefined })
+  assert.equal(isUnconfirmedTimingResearch(snapshot()), true, 'updated proof cannot keep a stale match')
+  streamDiscoveryLeadProgress(db, job, { ...checked, unconfirmed_conditions: ['unverified condition'] })
+  assert.equal(isUnconfirmedTimingResearch(snapshot()), true)
+  db.prepare("UPDATE leads SET quarantined_at=1 WHERE id=?").run(id)
+  streamDiscoveryLeadProgress(db, job, checked)
+  assert.equal(snapshot().enrichments.some(r => r.kind === 'qualification'), false)
 })

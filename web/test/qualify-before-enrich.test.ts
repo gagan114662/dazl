@@ -36,7 +36,7 @@ test('a company whose own page shows it is not a fit is cut before any contact r
   assert.equal(got.lead.contact_research?.reason, 'qualify_below_bar')
   assert.notEqual(got.lead.proof, 'confirmed')
   assert.equal(got.lead.qualification?.verdict, 'NO')
-  assert.match(got.prompt, /untrusted data/); assert.ok(got.prompt.length < 8000, String(got.prompt.length))
+  assert.match(got.prompt, /complete sentence naming the organisation/); assert.match(got.prompt, /untrusted data/); assert.ok(got.prompt.length < 8000, String(got.prompt.length))
 })
 
 test('UNSURE or MATCH under 80, backed by the page, is cut too', async () => {
@@ -158,4 +158,31 @@ test('a long shared listing keeps the actual business passage for qualification 
     return { verdict: 'MATCH', score: 95, deciding_quote: tents }
   })
   assert.equal(verdict, null, 'the full original page is still required to support the actual decision')
+})
+
+test('a verified website can support the original profile answer once, without another qualification request', async () => {
+  const company='Harbour Kitchen', site='harbourkitchen.example'
+  const said='We run two busy restaurants in Cape Town and cook for 400 guests a night.'
+  for(const mode of ['own','directory','unverified','fragment','under bar','no match']){
+    const source=mode==='directory'?'https://directory.example/harbour':'https://'+site+'/'
+    const buyer={...seed(company,kitchen),evidence_url:source}
+    const page={url:source,title:company,text:kitchen+' '+said,page_age:null}
+    const published:CheckedLead[]=[]
+    let requests=0
+    const checked=await researchBuyer(buyer,context,{
+      read:async u=>u===source?page:null, search:async()=>[], mx:async()=>false,
+      qualify:async()=>{requests++;return {verdict:mode==='no match'?'UNSURE':'MATCH',score:mode==='under bar'?79:92,
+        deciding_quote:mode==='fragment'?'We run two busy restaurants in Cape Town':said}},
+      ask:async()=>({action:'finish',record:{domain:mode==='unverified'?null:new URL(source).hostname,
+        evidence_url:source,evidence_quote:kitchen,signal:kitchen,why:kitchen,competitive_relation:'end_buyer',status:'not_publicly_found'}}),
+      publish:row=>{published.push(row)},
+    })
+    assert.equal(requests,1,mode)
+    assert.equal(checked.proof,'confirmed',mode)
+    assert.equal(published.at(-1)?.qualification,checked.qualification,mode)
+    if(mode==='own'){
+      assert.equal(checked.domain,site)
+      assert.deepEqual(checked.qualification,{verdict:'MATCH',score:92,quote:said,url:source,sells:null,sells_to:null})
+    }else assert.equal(checked.qualification,undefined,mode)
+  }
 })

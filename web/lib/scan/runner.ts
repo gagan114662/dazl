@@ -1639,6 +1639,13 @@ export const reviewableDiscovery=(l:CheckedLead):boolean=>!l.buyer_excluded&&!(l
 export function saveLiveProgress(db: Database.Database, job: Job, progress: LiveProgress): void {
   db.prepare("UPDATE scan_jobs SET live_progress = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?").run(JSON.stringify(progress), job.id, job.user_id, job.attempts)
 }
+
+function saveProfileMatch(db: Database.Database, tenant: string, id: string, q: NonNullable<CheckedLead['qualification']>, now: number) {
+  addEnrichment(db, tenant, id, { connector: 'discover', kind: 'qualification',
+    value: `${q.verdict} ${q.score}/100: ${q.quote}`.slice(0, 254), label: 'Qualified against your customer profile',
+    confidence: null, source_url: q.url.slice(0, 500), source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
+}
+
 // A search can publish rows before the final result and can stop after any of them.
 // Resolve the workspace’s explicit rules on the scan store before either writer runs.
 // Old stores without the tables have no settings, but a failed read must never clear them.
@@ -1728,11 +1735,19 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, can
     // same write, including clearing a previous date when the new claim has none. Review rows keep the
     // more restrictive date fields written by discoveryReviewLead.
     if (lead.contact_research && !weak) {
-      db.prepare(`UPDATE leads SET signal=?, evidence_excerpt=?, why=COALESCE(?,why), event_date=?, date_status=?,
+      const updated = db.prepare(`UPDATE leads SET signal=?, evidence_excerpt=?, why=COALESCE(?,why), event_date=?, date_status=?,
         event_date_proof=?, event_date_proof_note=?, timing_note=?, intent=?
         WHERE id=? AND review_reason IS NULL AND human_confirmed_at IS NULL AND quarantined_at IS NULL`)
         .run(final.signal,final.excerpt,final.why??null,final.event_date,final.date_status,
           final.event_date_proof??null,final.event_date_proof_note??null,final.timing_note??null,final.intent??null,row.id)
+      // Keep the finished company's qualification with its proof. An undated
+      // match otherwise stays in Research until every other company finishes.
+      if (updated.changes) {
+        db.prepare("DELETE FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind='qualification'").run(job.user_id, row.id)
+        if (lead.qualification && lead.qualification.url.length <= 500 && lead.quote_on_page && !lead.buyer_excluded && !lead.proof_check &&
+            !lead.unconfirmed_conditions?.length && lead.contact_research.reason !== 'wrong_person')
+          saveProfileMatch(db, job.user_id, row.id, lead.qualification, now)
+      }
     }
     if (hasCompanyFirstBudget(job.run_budget)) db.prepare("UPDATE scan_jobs SET run_budget=? WHERE id=? AND user_id=? AND attempts=? AND status='running'").run(unmarkCompanyFirstBudget(job.run_budget??null),job.id,job.user_id,job.attempts)
     const add=(kind:string,value:string,source:string,label:string)=>{
@@ -2218,7 +2233,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     }
     // Contact depth (2026-12-14): how the company qualified against the seller's customer profile, with the sentence it rests on.
-    if (l.qualification) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'qualification',value:`${l.qualification.verdict} ${l.qualification.score}/100: ${l.qualification.quote}`.slice(0,254),label:'Qualified against your customer profile',confidence:null,source_url:l.qualification.url.slice(0,500),source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
+    if (l.qualification) saveProfileMatch(db, job.user_id, row.id, l.qualification, now)
     if (l.request_reply) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'request_reply',value:l.request_reply.slice(0,254),label:REQUEST_REPLY_LABEL,confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
     if (l.contact_research) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'contact_research',value:publicContactResearchReason(l.contact_research.reason),label:'Contact research result',confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
     if (l.person) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: buyerPersonLabel(l), confidence: null,
