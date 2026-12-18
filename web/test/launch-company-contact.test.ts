@@ -158,4 +158,36 @@ test('the first checked business gets its printed switchboard and inbox before o
     assert.equal(stale.completed(id, host), false)
     assert.equal(enrichmentsForLeads(db, 'owner', [id])[id].some(e => ['company_route', 'company_phone', 'email'].includes(e.kind)), false)
   } finally { await stale.close() }
+
+  // With one worker, the second website arrives while the first is busy.
+  // It must still be read once during discovery, unless the lead is withdrawn.
+  const otherSite = 'valleycare.example'
+  const other = {
+    ...lead, company: 'Valley Care', domain: otherSite, evidence_url: 'https://' + otherSite + '/news',
+    signal: prose.replace('Forest', 'Valley'), evidence_quote: prose.replace('Forest', 'Valley'),
+  }
+  for (const removed of [false, true]) {
+    const nextJob = start()
+    const touched = new Set<string>()
+    let running = 0, high = 0
+    const queue = discoveryWebsiteChecks(db, nextJob, { gapMs: 0, crawlGet: async raw => {
+      const site = new URL(raw).hostname
+      touched.add(site)
+      high = Math.max(high, ++running)
+      try {
+        const response = await crawlGet(raw)
+        return response && { ...response, body: response.body.replaceAll(host, site)
+          .replaceAll('Forest Care', site === host ? 'Forest Care' : 'Valley Care') }
+      } finally { running-- }
+    } })
+    try {
+      queue.publish(lead)
+      queue.publish(other)
+      if (removed) withdrawDiscoveryLead(db, nextJob, other)
+      await queue.drain()
+      assert.equal(high, 1)
+      assert.ok(touched.has(host))
+      assert.equal(touched.has(otherSite), !removed)
+    } finally { await queue.close() }
+  }
 })

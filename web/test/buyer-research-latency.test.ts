@@ -91,6 +91,100 @@ test('a wider service area cannot rescue an office placed outside the requested 
   assert.notEqual(lead.proof,'confirmed')
 })
 
+test('a local lookup keeps the business objective after reading a page and still checks the named buyer’s route', async () => {
+  const location = 'Toronto', local = { ...context, brief: 'Dental clinics in ' + location }
+  const text = 'Northwind Dental operates a clinic in Toronto.'
+  const proof = { ...seed, signal: text, why: text }
+  const prompts: string[] = [], searches: string[][] = []
+  const profile = 'https://ca.linkedin.com/in/dana-ruiz'
+  const lead = await researchBuyer(proof, local, {
+    localCompanies: true,
+    read: async url => url === home ? { url, title: seed.company, text, page_age: null } :
+      { url, title: seed.company, text: 'Northwind Dental. Dana Ruiz, Office Manager.', page_age: null },
+    search: async queries => {
+      searches.push(queries)
+      return [{ url: profile, title: 'Dana Ruiz - Office Manager - Northwind Dental | LinkedIn',
+        search_snippet: 'Office Manager at Northwind Dental · Toronto', text: null, page_age: null }]
+    },
+    mx: async () => false, publish: () => {},
+    ask: async prompt => {
+      prompts.push(prompt)
+      if (prompts.length === 1) return { action: 'read', url: team }
+      return { action: 'finish', record: { ...contact, area: 'in_named_place', located_in: location,
+        evidence_quote: text, signal: text, why: text } }
+    },
+  })
+  assert.equal(prompts.length, 2)
+  for (const prompt of prompts) {
+    assert.match(prompt.split('\nBUYER: ')[0], /finish now with the official domain/)
+    assert.doesNotMatch(prompt, /Follow team\/about\/contact navigation and public LinkedIn/)
+  }
+  assert.equal(searches.length, 1)
+  assert.match(searches[0].join(' '), /Dana Ruiz/)
+  assert.equal(lead.proof, 'confirmed')
+  assert.equal(lead.evidence_quote, text)
+  assert.equal(lead.person, contact.person)
+  assert.equal(lead.title, contact.title)
+  assert.equal(lead.linkedin_url, profile)
+  assert.equal(lead.email ?? null, null)
+})
+
+test('finishing an in-town company still recovers a uniquely printed buyer mailbox, never a shared inbox as a person', async () => {
+  const text = 'Northwind Dental operates a clinic in Toronto.'
+  const email = 'dana.ruiz@northwind.example'
+  for (const named of [true, false]) {
+    const sources = pages(named ? 'Dana Ruiz, Office Manager. ' + email : 'Contact us at info@northwind.example.')
+    sources[0].text = text
+    let calls = 0
+    const lead = await researchBuyer({ ...seed, signal: text, why: text }, { ...context, brief: 'Dental clinics in Toronto' }, {
+      localCompanies: true, read: async url => sources.find(p => p.url === url) ?? null,
+      search: async () => [], mx: async () => false, publish: () => {},
+      ask: async () => {
+        calls++
+        return { action: 'finish', record: { ...contact, area: 'in_named_place', located_in: context.location,
+          evidence_quote: text, signal: text, why: text, ...(!named ? { person: null, title: null, person_source_url: null } : {}) } }
+      },
+    })
+    assert.equal(calls, 1)
+    assert.equal(lead.proof, 'confirmed')
+    assert.equal(lead.person, named ? contact.person : null)
+    assert.equal(lead.email ?? null, named ? email : null)
+    assert.equal(lead.email_source_url ?? null, named ? team : null)
+  }
+})
+
+test('only first-party proof of the exact town can shorten research and a refused contact still gets a repair turn', async () => {
+  for (const scenario of ['nonlocal', 'other town', 'no town in proof', 'directory', 'bad role', 'bad email', 'vacancy']) {
+    const text = scenario === 'no town in proof' ? 'Northwind Dental operates a neighbourhood clinic.' :
+      'Northwind Dental operates a clinic in Toronto.'
+    const email = 'dana.ruiz@northwind.example'
+    const sources = pages('Dana Ruiz, Office Manager. ' + email)
+    sources[0].text = text
+    const source = scenario === 'directory' ? 'https://listings.example/profile' : home
+    sources[0].url = source
+    const record = { ...contact, area: 'in_named_place', located_in: scenario === 'other town' ? 'Toronto West' : context.location,
+      evidence_url: source, evidence_quote: text, signal: text, why: text }
+    let calls = 0
+    const lead = await researchBuyer({ ...seed, evidence_url: source, signal: text, why: text }, { ...context, brief: 'Dental clinics in Toronto' }, {
+      localCompanies: scenario !== 'nonlocal', vacancyPatterns: scenario === 'vacancy' ? [/manager/i] : [],
+      initialEvidence: scenario === 'directory' ? [sources[1]] : [],
+      read: async url => sources.find(p => p.url === url) ?? null,
+      search: async () => [], mx: async () => false, publish: () => {},
+      ask: async prompt => {
+        if (scenario === 'nonlocal' || scenario === 'vacancy') assert.doesNotMatch(prompt, /finish now with the official domain/)
+        if (++calls === 1) return { action: 'finish', record: { ...record,
+          ...(scenario === 'bad email' ? { email: 'unsupported@northwind.example', email_source_url: team } : {}),
+          title: scenario === 'bad role' ? 'Invented Title' : contact.title } }
+        return { action: 'finish', record: { ...record, email, email_source_url: team } }
+      },
+    })
+    assert.equal(calls, 2, scenario)
+    assert.equal(lead.person, contact.person)
+    assert.equal(lead.email, email)
+    assert.equal(lead.email_source_url, team)
+  }
+})
+
 test('a legacy MX action and final inference share only that domain’s answer, never a verified address', async () => {
   const sources = pages('Jordan Carroll, Sales Director jordan.carroll@northwind.example. Dana Ruiz, Office Manager.')
   for (const domain of ['NORTHWIND.EXAMPLE', 'different.example']) {

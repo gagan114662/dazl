@@ -145,12 +145,14 @@ test('#1719: overlapping or stopped polls cannot restore an obsolete market noti
   const end = source.indexOf('\n', noticeUpdate)
   const responses: Promise<Response>[] = []
   const notices: unknown[] = []
+  const submissions: unknown[] = []
   const statusFails = { current: 0 }
   const { tick, stopPolling } = runInNewContext(
     `${source.slice(start, end)}\n    }\n    ;({ tick, stopPolling: () => { stop = true } })`,
     {
       fetch: () => responses.shift()!, AbortSignal, validProgress,
       jobId: 'test-job', passiveJob: { current: false }, status: 'running', statusFails, statusFailLimit,
+      setSubmitted: (value: unknown) => submissions.push(value),
       setMarketNotice: (notice: unknown) => notices.push(notice),
     },
   ) as { tick: () => Promise<void>; stopPolling: () => void }
@@ -168,7 +170,7 @@ test('#1719: overlapping or stopped polls cannot restore an obsolete market noti
   const firstPoll = tick()
   const second = deferred()
   const secondPoll = tick()
-  second.resolve({ status: 'running', attempts: 2, run_report: [] })
+  second.resolve({ status: 'running', job_id: 'test-job', query: 'new audience', attempts: 2, run_report: [] })
   await secondPoll
   assert.equal(statusFails.current, 0, 'a valid response restores progress')
   first.resolve({ status: 'running', attempts: 1, run_report: [{ attempt: 1, market_notice: MARKET_NOTICE }] })
@@ -182,6 +184,7 @@ test('#1719: overlapping or stopped polls cannot restore an obsolete market noti
   third.resolve({ status: 'running', attempts: 2, run_report: [{ attempt: 2, market_notice: MARKET_NOTICE }] })
   await thirdPoll
   assert.deepEqual(notices, [null])
+  assert.equal(JSON.stringify(submissions), JSON.stringify([{ job: 'test-job', audience: 'new audience' }]))
 })
 
 test('#1719: a bare built-in city beats the saved market without overriding a qualified namesake', () => {

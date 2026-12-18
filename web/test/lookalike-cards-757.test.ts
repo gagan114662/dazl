@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { createElement, type ComponentType } from 'react'
+import { createElement, useState, type ComponentType } from 'react'
+import { contactTotals } from '../app/app/leads/result-contacts.ts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import * as jsx from 'react/jsx-runtime'
 import ts from 'typescript'
@@ -47,7 +48,8 @@ test('#757 the lead panel, review and research rows show the reasons outside Det
 test('#757 both desktop and phone table cells expose a customer match and keep the normal person and signal', () => {
   const views: unknown[][] = []
   const { default: Table } = load('leads-table', {
-    react: { useState: (init: () => unknown) => [init()] },
+    react: { useState },
+    './result-contacts': { contactTotals },
     './search-view': { useSearchView: (...args: unknown[]) => views.push(args) },
     './lookalike-fit': components,
     './leads-table-sort.ts': { readLeadsSort: () => ({ key: 'fit', dir: 'desc' }), sortLeads: (rows: unknown) => rows },

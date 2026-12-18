@@ -1754,23 +1754,34 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, can
 }
 
 // A long-running search can stop between companies. Check a finished company's
-// own website while other companies are still being researched. Partial reads,
-// busy workers and third-party evidence fall back to the normal final pass.
+// own website while other companies are still being researched. Allow one
+// waiting group behind the current reads. Partial reads and overflow still
+// fall back to the normal final pass.
 export function discoveryWebsiteChecks(db: Database.Database, job: Job, deps: Pick<RunDeps, 'crawlGet'> & { gapMs?: number } = {}, rules = discoveryRules(db, job)) {
   const active = new Set<Promise<void>>()
+  const waiting: Array<() => Promise<void>> = []
   const seen = new Set<string>()
   const complete = new Map<string, string>()
   const stop = new AbortController()
   const width = crawlConcurrency(undefined, deps.crawlGet ? 1 : undefined)
+  async function readSites() {
+    while (!stop.signal.aborted && waiting.length) {
+      const next = waiting.shift()
+      if (next) await next()
+    }
+  }
   function publish(candidate: CheckedLead) {
     const id = streamDiscoveryLeadProgress(db, job, candidate, rules)
-    if (!id || stop.signal.aborted || !sitecrawlEnabled() || active.size >= width || seen.size >= MAX_SITES_PER_SCAN) return
+    if (!id || stop.signal.aborted || !sitecrawlEnabled() || waiting.length >= width || seen.size >= MAX_SITES_PER_SCAN) return
     const lead = rules.checkPerson(candidate)
     if (!lead.contact_research || !isShown(lead) || lead.request_reply || lead.email || lead.buyer_excluded) return
     const site = accountHost(lead.domain)
     if (!site || seen.has(site) || accountHost(lead.evidence_url) !== site || ownSiteHost(lead.evidence_url) !== site) return
+    // Queue time counts against this read's budget. A later lease, withdrawal
+    // or shutdown must invalidate waiting work before even the first request.
+    const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(postFinishBudgetMs())])
     const current = () => {
-      if (stop.signal.aborted) return false
+      if (signal.aborted) return false
       const currentLead = db.prepare(`SELECT l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
         WHERE l.id = ? AND l.company = ? AND l.source_url = ? AND l.review_reason IS NULL AND l.quarantined_at IS NULL
           AND l.human_confirmed_at IS NULL AND j.id = ? AND j.user_id = ? AND j.attempts = ? AND j.status = 'running'`)
@@ -1780,11 +1791,11 @@ export function discoveryWebsiteChecks(db: Database.Database, job: Job, deps: Pi
     if (!current()) return
     seen.add(site)
     const company = lead.company.slice(0, 150)
-    const task = crawlJob(db, job.user_id, job.id, {
+    waiting.push(() => current() ? crawlJob(db, job.user_id, job.id, {
       leads: [{ id, company, source_url: lead.evidence_url, signal: lead.signal, evidence_excerpt: lead.evidence_quote }],
       textSites: [{ leadId: id, company, website: site }],
       companyFirstContacts: true, onlySite: site, get: deps.crawlGet, gapMs: deps.gapMs,
-      signal: AbortSignal.any([stop.signal, AbortSignal.timeout(postFinishBudgetMs())]),
+      signal,
       allowContact: (_, host, value) => host === site && current() && rules.allowContact(lead, host, value),
       onContactReadComplete: () => {
         if (!current()) return
@@ -1794,7 +1805,9 @@ export function discoveryWebsiteChecks(db: Database.Database, job: Job, deps: Pi
           addEnrichment(db, job.user_id, id, { ...inbox, connector: 'discover', kind: 'email', label: COMPANY_INBOX_LABEL })
         complete.set(id, site)
       },
-    }).finally(() => active.delete(task))
+    }) : Promise.resolve())
+    if (active.size >= width) return
+    const task = readSites().finally(() => active.delete(task))
     active.add(task)
   }
   return {
@@ -1803,6 +1816,7 @@ export function discoveryWebsiteChecks(db: Database.Database, job: Job, deps: Pi
     async drain() { await Promise.all(active) },
     async close() {
       stop.abort()
+      waiting.length = 0
       await Promise.all(active)
     },
   }
