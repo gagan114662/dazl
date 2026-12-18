@@ -1,76 +1,110 @@
-/* The signed-in app's look. Owner decision 2026-12-12 (replaces "in-app screens match the home page"): the app is quiet,
-   like a list tool. The home page, sign-in and sign-up keep the home page's look (design-tokens.css); only .app-ui.app-shell
-   changes here. The rules, each one checked by test/p1-linear-look.test.ts:
-     TYPE    one sans face. Three sizes and no others: 12px meta, 13px body, 15px semibold titles.
-     COLOUR  white. Two greys for text (#1a1a1a, #6b6b6b). One 1px hairline (#e6e6e6). ONE accent, the brand's. No tints.
-     SHAPE   6px corners. No shadows (menus excepted). Sections are divided by the hairline, not boxed inside boxes.
-     NAV     220px sidebar, 30px rows, the current row a subtle grey.
-   This file is not in a cascade layer, so it wins over the utility classes the screens are written with. */
+/* The workspace shares the public site's typography and palette. Keep the
+   product controls compact and the type hierarchy distinct from the hero. */
 .app-ui.app-shell {
-  --canvas: #ffffff; --panel: #ffffff; --row: #ffffff;
-  --ink: #1a1a1a; --ink-2: #6b6b6b; --ink-3: #6b6b6b;
-  --line: #e6e6e6; --line-2: #cfcfcf;
-  --soft: #f2f2f2;
-  --accent: var(--color-dazl-accent);
-  --pink: var(--accent); --pink-bg: #f2f2f2;
-  --lav: var(--ink-2); --lav-bg: #f2f2f2;
-  --mint: var(--ink); --mint-bg: #f2f2f2;
-  --peach: var(--ink-2); --peach-bg: #f2f2f2;
-  --live: var(--ink);
-  --color-gray-300: #6b6b6b; --color-gray-400: #6b6b6b; --color-gray-500: #6b6b6b;
+  --canvas: #fcfbf7; --panel: #fffefa; --row: #fffefa;
+  --ink: #211d1a; --ink-2: #544f48; --ink-3: #706961;
+  --line: #dedad2; --line-2: #c9c3b9; --soft: #f2efe8;
+  --rust: #b83610; --accent: var(--rust);
+  --pink: var(--rust); --pink-bg: #fae9df;
+  --lav: var(--ink-2); --lav-bg: var(--soft);
+  --mint: #255942; --mint-bg: #e6f1e9;
+  --peach: #86400f; --peach-bg: #fff0dd;
+  --live: var(--mint);
+  --color-gray-300: var(--ink-3); --color-gray-400: var(--ink-3); --color-gray-500: var(--ink-3);
   background: var(--canvas); color: var(--ink);
-  font-size: 13px; line-height: 20px; letter-spacing: 0;
+  font: 15px/1.5 var(--font-dazl-body); letter-spacing: -.012em;
 }
 .app-ui.app-shell main { background: var(--canvas); }
-
-/* TYPE: every size the screens ask for lands on one of three. */
-.app-ui.app-shell :is(.text-xs, .text-\[10px\], .text-\[11px\]) { font-size: 12px; line-height: 16px; }
-.app-ui.app-shell :is(.text-sm, .text-base, .text-\[15px\]) { font-size: 13px; line-height: 20px; }
-.app-ui.app-shell :is(h1, .text-lg, .text-xl, .text-2xl, .text-3xl, .text-4xl) {
-  font-family: var(--font-dazl-body); font-size: 15px; line-height: 22px; font-weight: 600; letter-spacing: -0.01em;
+.app-ui.app-shell :is(.text-xs, .text-\[10px\], .text-\[11px\]) { font-size: 13px; line-height: 1.4; }
+.app-ui.app-shell .text-sm { font-size: 14px; line-height: 1.5; }
+.app-ui.app-shell h1 {
+  font-family: var(--font-dazl-display); font-size: clamp(34px, 3.9vw, 52px);
+  line-height: 1.07; font-weight: 510; letter-spacing: -.048em; text-wrap: balance;
 }
-.app-ui.app-shell :is(h2, h3, h4, h5, h6) { font-family: var(--font-dazl-body); font-size: 13px; line-height: 20px; font-weight: 600; letter-spacing: 0; }
-.app-ui.app-shell :is(.font-bold, .font-extrabold, .font-black) { font-weight: 600; }
-
-/* SHAPE: a hairline, small corners, no shadow, no tinted hover. */
-.app-ui.app-shell :is(.card, .row-box) { border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); box-shadow: none; }
+.app-ui.app-shell :is(h2, h3, h4, h5, h6) { font: 600 16px/1.3 var(--font-dazl-body); letter-spacing: -.026em; }
+.app-ui.app-shell h2 { font-size: 20px; }
+.app-ui.app-shell :is(.card, .row-box) { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: none; }
 .app-ui.app-shell .card .card { border: 0; border-top: 1px solid var(--line); border-radius: 0; }
-.app-ui.app-shell :is(.shadow, .shadow-sm, .shadow-md, .shadow-lg):not([role="menu"]) { box-shadow: none; }
-.app-ui.app-shell :is(.rounded-xl, .rounded-2xl, .rounded-lg) { border-radius: 6px; }
+.app-ui.app-shell :is(.btn-primary, .btn-ghost, .btn-accent) {
+  min-height: 42px; font-size: 14px; line-height: 1.35; font-weight: 550; padding: 9px 16px; border-radius: 9px;
+  transition: background-color .16s ease, border-color .16s ease;
+}
+.app-ui.app-shell :is(.btn-primary, .btn-accent) { background: var(--ink); border-color: transparent; color: white; }
+.app-ui.app-shell :is(.btn-primary, .btn-accent):enabled:hover, .app-ui.app-shell a.btn-primary:hover { background: var(--rust); }
+.app-ui.app-shell .btn-ghost { background: var(--panel); color: var(--ink); box-shadow: none; border: 1px solid var(--line); }
+.app-ui.app-shell .btn-ghost:hover { background: var(--soft); border-color: var(--line-2); }
+.app-ui.app-shell .btn-sm { min-height: 34px; font-size: 13px; padding: 6px 10px; }
+.app-ui.app-shell .btn-lg { min-height: 46px; font-size: 15px; padding: 10px 19px; }
+.app-ui.app-shell :is(a, button, summary, .field):focus-visible { outline: 2px solid var(--rust); outline-offset: 3px; }
+.app-ui.app-shell .badge { border: 0; border-radius: 999px; background: var(--soft); color: var(--ink-2); font-size: 13px; line-height: 18px; font-weight: 500; padding: 3px 9px; }
+.app-ui.app-shell .field { background: var(--panel); border: 1px solid var(--line-2); border-radius: 9px; padding: 9px 12px; font-size: 15px; line-height: 1.45; }
+.app-ui.app-shell .field:focus { border-color: var(--rust); outline: 2px solid var(--pink-bg); outline-offset: 0; }
 
-/* BUTTONS: the primary is ink; everything else is a quiet outlined control. */
-.app-ui.app-shell :is(.btn-primary, .btn-ghost, .btn-accent) { font-size: 13px; line-height: 20px; font-weight: 500; padding: 5px 12px; border-radius: 6px; }
-.app-ui.app-shell :is(.btn-primary, .btn-accent) { background: var(--ink); color: #ffffff; }
-.app-ui.app-shell :is(.btn-primary, .btn-accent):hover { background: #333333; }
-.app-ui.app-shell .btn-ghost { background: var(--canvas); color: var(--ink); box-shadow: none; border: 1px solid var(--line); }
-.app-ui.app-shell .btn-ghost:hover { background: var(--soft); }
-.app-ui.app-shell :is(.btn-sm) { font-size: 12px; line-height: 16px; padding: 4px 8px; }
-.app-ui.app-shell :is(.btn-lg) { font-size: 13px; line-height: 20px; padding: 7px 14px; }
-.app-ui.app-shell :is(.btn-primary, .btn-ghost):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-/* One small grey pill. */
-.app-ui.app-shell .badge { border: 0; border-radius: 999px; background: var(--soft); color: var(--ink-2); font-size: 12px; line-height: 16px; font-weight: 500; padding: 2px 8px; }
-
-/* Fields. */
-.app-ui.app-shell .field { background: var(--canvas); border-color: var(--line-2); border-radius: 6px; padding: 6px 10px; font-size: 13px; line-height: 20px; }
-.app-ui.app-shell .field:focus { border-color: var(--ink); outline: 2px solid var(--accent); outline-offset: 0; }
-
-/* NAV: 220px, 30px rows, the current one a subtle grey. */
+.app-ui.app-shell .workspace-brand { width: fit-content; color: var(--ink); font-size: 36px; font-weight: 780; letter-spacing: -.09em; line-height: 1; }
+.app-ui.app-shell .workspace-brand span { display: inline-block; margin-left: 5px; vertical-align: top; color: #e44313; font-size: .59em; line-height: 1.1; }
+.app-ui.app-shell > aside { background: #f6f4ed; }
+.app-ui.app-shell > aside nav { gap: 5px; }
+.app-ui.app-shell > aside nav a { min-height: 44px; padding: 0 14px; border-radius: 10px; font-size: 15px; font-weight: 510; gap: 12px; }
+.app-ui.app-shell > aside nav a[aria-current="page"] { background: #f7e5da; color: #9f310f; font-weight: 620; }
+.app-ui.app-shell > aside nav a:not([aria-current="page"]):hover { background: #ece9e0; color: var(--ink); }
+.app-ui.app-shell > aside nav a svg { width: 19px; height: 19px; }
+.app-ui.app-shell > aside form { border-top: 1px solid var(--line); padding-top: 12px; }
 @media (min-width: 768px) {
-  .app-ui.app-shell > aside { width: 220px; padding: 12px 8px; background: var(--canvas); }
-  .app-ui.app-shell > aside nav a { height: 30px; padding: 0 8px; border-radius: 6px; font-size: 13px; font-weight: 500; gap: 8px; }
-  .app-ui.app-shell > aside nav a[aria-current="page"] { background: var(--soft); color: var(--ink); font-weight: 500; }
-  .app-ui.app-shell > aside nav a:not([aria-current="page"]):hover { background: #f7f7f7; }
-  .app-ui.app-shell > aside nav a svg { width: 16px; height: 16px; }
+  .app-ui.app-shell > aside { width: clamp(196px, 18vw, 236px); padding: 28px 16px 18px; }
+  .app-ui.app-shell > aside .workspace-brand { margin-bottom: 40px; }
+}
+@media (max-width: 767px) {
+  .app-ui.app-shell .workspace-brand { font-size: 31px; }
+  .app-ui.app-shell .workspace-brand span { align-self: flex-start; margin-top: 6px; }
+  .app-ui.app-shell :is(.field, input, select, textarea) { font-size: 16px; }
+  .app-ui.app-shell :is(.btn-primary, .btn-accent, .btn-ghost) { min-height: 44px; }
 }
 
+/* The signed-in search is a workspace control. Keep the user's brief and saved offer together. */
+.app-shell .search-home { max-width: 1032px; padding: clamp(36px, 5vw, 68px) clamp(24px, 5vw, 70px) 60px; margin: auto; }
+.app-shell #app-search-heading span { color: var(--rust); display: inline-block; transform: skewX(-9deg); }
+.app-shell .search-home #app-search-heading { font-size: clamp(38px, 4vw, 54px); margin: 0 0 12px; }
+.app-shell .search-home .search-hint { color: var(--ink-2); font-size: 16px; line-height: 1.55; margin-bottom: 24px; text-wrap: pretty; }
+.app-shell .search-home .search-composer {
+  position: relative; padding: 23px 22px 16px; border: 1px solid var(--line-2); border-radius: 18px;
+  background: #fff; box-shadow: 0 1px 2px #32251308, 0 6px 24px #493c2908;
+}
+.app-shell .search-home .search-composer:focus-within { border-color: var(--rust); box-shadow: 0 0 0 3px var(--pink-bg); }
+.app-shell .search-home .composer-icon { position: absolute; top: 26px; left: 22px; width: 21px; height: 21px; color: var(--ink-3); }
+.app-shell .search-home #app-search-query {
+  background: transparent; color: var(--ink); border: 0; border-radius: 0; padding: 0 0 0 34px; outline: none; box-shadow: none;
+  display: block; font-size: 18px; letter-spacing: -.018em; line-height: 1.5; font-weight: 430;
+  resize: none; field-sizing: content; min-height: 74px; max-height: 38vh;
+}
+.app-shell .search-home #app-search-query::placeholder { color: #78736c; opacity: 1; }
+.app-shell .search-home .search-actions { justify-content: flex-end; align-items: center; border-top: 1px solid #edeae5; padding-top: 14px; }
+.app-shell .search-home .search-actions > p { order: -1; flex: 1 0 100%; }
+.app-shell .search-home .search-offer { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink-2); padding: 8px 0; margin-right: auto; flex: 0 1 auto; max-width: min(65%, calc(100% - 175px)); }
+.app-shell .search-home .search-offer > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app-shell .search-home .search-offer svg { flex-shrink: 0; color: var(--rust); }
+.app-shell .search-home .search-offer:hover { color: var(--rust); text-decoration: underline; text-underline-offset: 4px; }
+.app-shell .search-home .search-actions small { color: var(--ink-3); font-size: 13px; }
+.app-shell .search-home .search-actions .btn-primary, .app-shell .welcome .welcome-actions .btn-primary { background: var(--rust); gap: 14px; font-size: 15px; min-height: 44px; border-radius: 11px; }
+.app-shell .search-home .search-actions .btn-primary:hover, .app-shell .welcome .welcome-actions .btn-primary:hover { background: #932807; }
+.app-shell .search-actions .btn-primary::after { content: ''; width: 16px; height: 16px; background: currentColor; clip-path: polygon(0 44%,75% 44%,43% 12%,52% 3%,100% 50%,52% 97%,43% 88%,75% 56%,0 56%); }
+@media (max-width: 640px) {
+  .app-shell .search-home { padding: 28px 18px 48px; }
+  .app-shell .search-home #app-search-heading { font-size: clamp(34px, 8.9vw, 44px); max-width: 15ch; }
+  .app-shell .search-home .search-hint { margin-bottom: 18px; font-size: 15px; }
+  .app-shell .search-home .search-composer { padding: 16px 14px 14px; }
+  .app-shell .search-home .composer-icon { top: 20px; left: 14px; width: 18px; height: 18px; }
+  .app-shell .search-home #app-search-query { font-size: 16px; padding-left: 26px; min-height: 90px; }
+  .app-shell .search-home .search-offer { max-width: 100%; padding: 4px 0; }
+  .app-shell .search-home .search-actions { padding-top: 8px; gap: 8px; }
+  .app-shell .search-home .search-actions .btn-primary { width: 100%; justify-content: space-between; }
+}
 /* LISTS, NOT CARDS: one 34px line per lead, truncated, a hairline between rows, no buttons on a row. */
 /* Fixed layout: the columns keep the widths the table gives them and long cells shorten with an ellipsis. With an automatic
    layout a long signal made the table several screens wide and pushed email and status out of sight. */
 .app-ui.app-shell .lead-rows { border-collapse: collapse; table-layout: fixed; width: 100%; }
 .app-ui.app-shell .lead-rows th { height: 32px; white-space: nowrap; font-size: 12px; line-height: 16px; }
 .app-ui.app-shell .lead-rows tbody tr { height: 34px; border-bottom: 1px solid var(--line); cursor: pointer; }
-.app-ui.app-shell .lead-rows tbody tr:hover { background: #f7f7f7; }
+.app-ui.app-shell .lead-rows tbody tr:hover { background: var(--soft); }
 .app-ui.app-shell .lead-rows tbody tr.is-open { background: var(--soft); }
 .app-ui.app-shell .lead-rows td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-block: 0; }
 .app-ui.app-shell .lead-rows .lead-open { font: inherit; color: inherit; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
@@ -95,16 +129,71 @@
 .app-ui.app-shell [data-testid="settings-page"] :is(.btn-primary, .btn-accent) { background: var(--canvas); color: var(--ink); border: 1px solid var(--line); }
 .app-ui.app-shell [data-testid="settings-page"] :is(.btn-primary, .btn-accent):hover { background: var(--soft); }
 .app-ui.app-shell [data-testid="settings-page"] details.drawer > summary { min-height: 36px; display: flex; align-items: center; font-weight: 500; cursor: pointer; }
-@media (min-width: 768px) {
-  .app-ui.app-shell [data-testid="sells-panel"] { display: grid; grid-template-columns: 240px minmax(0, 1fr); column-gap: 24px; align-items: start; }
-  .app-ui.app-shell [data-testid="sells-panel"] > label { grid-column: 1; grid-row: 1; margin: 0; }
-  .app-ui.app-shell [data-testid="sells-panel"] > p { grid-column: 1; grid-row: 2; margin: 0; }
-  .app-ui.app-shell [data-testid="sells-panel"] > input { grid-column: 2; grid-row: 1; }
-  .app-ui.app-shell [data-testid="sells-panel"] > div { grid-column: 2; grid-row: 2; margin-top: 8px; }
-}
-
 /* Quiet chrome on a list screen: small tabs, one-line notices without a box. */
 .app-ui.app-shell [role="tablist"] { background: transparent; padding: 0; gap: 4px; border-radius: 0; }
-.app-ui.app-shell [role="tab"] { height: 28px; padding: 0 10px; border-radius: 6px; font-size: 13px; font-weight: 500; color: var(--ink-2); background: transparent; box-shadow: none; }
+.app-ui.app-shell [role="tab"] { min-height: 38px; padding: 6px 14px; border-radius: 9px; font-size: 14px; font-weight: 500; color: var(--ink-2); background: transparent; box-shadow: none; }
 .app-ui.app-shell [role="tab"][aria-selected="true"] { background: var(--soft); color: var(--ink); }
 .app-ui.app-shell .lead-panel .lead-card-row > * { min-width: 0; }
+
+/* Onboarding uses one column. The profile is presented for review before
+   the action that saves it and starts a search. */
+.app-shell .welcome { max-width: 628px; padding: clamp(24px, 4.5vh, 48px) 24px 56px; }
+.app-shell .welcome-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: clamp(24px, 5vh, 56px); }
+.app-shell .welcome[data-step="site"] .welcome-top { margin-bottom: clamp(42px, 11vh, 112px); }
+.app-shell .welcome-step { font-size: 14px; color: var(--ink-2); display: flex; align-items: center; gap: 12px; }
+.app-shell .welcome-step::before { content: ""; width: 60px; height: 4px; border-radius: 3px; background: var(--rust); }
+.app-shell .welcome:is([data-step="site"], [data-step="reading"]) .welcome-step::before { background: linear-gradient(to right, var(--rust) 50%, var(--line) 50%); }
+.app-shell .welcome-greeting { margin-bottom: 10px; color: var(--ink-2); font-size: 18px; }
+.app-shell .welcome h1 { margin-bottom: 16px; font-size: clamp(39px, 5vw, 60px); }
+.app-shell .welcome h1 span { display: inline-block; color: var(--rust); transform: skewX(-10deg); }
+.app-shell .welcome-sub { margin-bottom: 28px; color: var(--ink-2); font-size: 17px; line-height: 1.55; max-width: 56ch; }
+.app-shell .welcome .field { padding: 16px 18px; font-size: 17px; line-height: 1.5; resize: none; field-sizing: content; min-height: 96px; display: block; border-radius: 12px; }
+.app-shell .welcome-input { position: relative; }
+.app-shell .welcome-input > svg { width: 20px; height: 20px; position: absolute; top: 20px; left: 18px; color: var(--rust); pointer-events: none; }
+.app-shell .welcome-input #welcome-site { padding: 17px 16px 17px 48px; line-height: 1.5; background: white; min-height: 88px; max-height: 32vh; box-shadow: 0 2px 5px #33240905; }
+/* The preview title is announced on step change. Only interactive controls need a keyboard ring. */
+.app-shell #welcome-review[tabindex="-1"]:focus { outline: none; }
+.app-shell .welcome-business { display: flex; gap: 12px; align-items: center; margin: 0 0 20px; }
+.app-shell .welcome-business > svg { color: var(--rust); width: 20px; height: 20px; flex-shrink: 0; }
+.app-shell .welcome-business > div { min-width: 0; flex: 1; }
+.app-shell .welcome-business > div > span, .app-shell .welcome-customer { font-size: 14px; font-weight: 540; color: var(--ink-2); }
+.app-shell .welcome-customer { color: var(--rust); margin-bottom: 7px; }
+.app-shell .welcome-business button { font-size: 14px; font-weight: 520; color: var(--ink-2); text-decoration: underline; text-underline-offset: 4px; min-height: 44px; }
+.app-shell .welcome .welcome-preview { box-shadow: 0 3px 16px #211d1a06; background: white; }
+.app-shell .welcome-preview { border-radius: 16px; border: 1px solid var(--line); background: var(--panel); padding: 24px 26px 10px; }
+.app-shell .welcome-audience { font-size: clamp(21px, 2vw, 26px); font-weight: 560; line-height: 1.25; letter-spacing: -.036em; }
+.app-shell .welcome-summary { margin-top: 12px; color: var(--ink-2); line-height: 1.55; }
+.app-shell .welcome-criteria { display: grid; grid-template-columns: 90px 1fr; align-items: baseline; gap: 12px; border-top: 1px solid var(--line); padding-block: 13px; }
+.app-shell .welcome-criteria:not(.welcome-criteria + .welcome-criteria) { margin-top: 20px; }
+.app-shell .welcome-criteria strong { font-size: 14px; font-weight: 530; color: var(--ink-2); }
+.app-shell .welcome-options { min-width: 0; margin-top: 18px; }
+.app-shell .welcome-options legend { font-size: 14px; color: var(--ink-2); padding-bottom: 8px; }
+.app-shell .welcome-options label { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; padding-block: 12px; min-height: 44px; border-top: 1px solid var(--line); }
+.app-shell .welcome-options input { accent-color: var(--rust); width: 18px; height: 18px; flex: none; margin-top: 3px; }
+.app-shell .welcome-options strong { font-weight: 560; }
+.app-shell .welcome-links, .app-shell .welcome-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 20px; }
+.app-shell .welcome-links { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 6px; }
+.app-shell .welcome-links button { font-size: 14px; font-weight: 550; min-height: 44px; }
+.app-shell .welcome-links button:first-child { color: var(--rust); }
+.app-shell .welcome-links button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.app-shell .welcome-actions { margin-top: 20px; justify-content: flex-end; }
+.app-shell .welcome-actions .btn-primary { padding: 13px 20px; min-height: 48px; font-size: 16px; gap: 18px; }
+.app-shell .welcome-actions .btn-primary::after { content: "→"; font-size: 20px; line-height: 1; }
+.app-shell .welcome-progress { height: 4px; border-radius: 8px; background: var(--soft); overflow: hidden; }
+.app-shell .welcome-progress::before { content: ""; display: block; background: var(--rust); width: 40%; height: 100%; }
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell .welcome-progress::before { animation: dazl-reading 1.5s ease-in-out alternate infinite; }
+}
+@keyframes dazl-reading { to { transform: translateX(150%); } }
+@media (max-width: 520px) {
+  .app-shell .welcome { padding: 22px 18px 36px; }
+  .app-shell .welcome[data-step="site"] .welcome-top { margin-bottom: clamp(44px, 9vh, 80px); }
+  .app-shell .welcome h1 { margin-bottom: 12px; }
+  .app-shell .welcome-business { gap: 10px; margin-bottom: 14px; }
+  .app-shell .welcome-actions .btn-primary { width: 100%; order: -1; justify-content: space-between; }
+  .app-shell .welcome-actions > button:first-child { margin-inline: auto; }
+  .app-shell .welcome-preview { padding: 18px 16px 6px; }
+  .app-shell .welcome-criteria { grid-template-columns: 72px 1fr; gap: 6px; }
+  .app-shell .welcome-sub { font-size: 16px; margin-bottom: 20px; }
+  .app-shell .welcome-links { gap: 0 14px; }
+}

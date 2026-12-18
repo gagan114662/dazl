@@ -5,7 +5,7 @@ import HomeSearch from './home-search'
 // in Settings, not here. The last 30 days appear underneath only once there is something to show.
 export default function AppHome() {
   return (
-    <div className="p-4 sm:p-8 max-w-3xl mx-auto">
+    <div className="search-home">
       <HomeSearch />
       <HomeResultsPanel />
     </div>

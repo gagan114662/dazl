@@ -16,6 +16,8 @@ export function installChunkRecovery(w: any, buildId: string): void {
   const key = 'dazl-chunk-reload:' + (buildId || 'unknown')
   let typed = false
   let done = false
+  let lastFailure = ''
+  let checkRoute: (() => void) | undefined
   function notify() {
     if (done) return
     done = true
@@ -33,43 +35,72 @@ export function installChunkRecovery(w: any, buildId: string): void {
       // A missing route bundle can also prevent React's error boundary from
       // mounting. Give it time first. Never replace a page, form or draft.
       if (typeof w.setTimeout === 'function') {
-        const path = w.location.pathname
-        // A pending route can still show the previous screen at the first check,
-        // then clear it. Re-read the current main for a bounded transition window.
-        let remaining = 10
-        const check = () => {
-          if (path !== w.location.pathname || !box.isConnected) return
-          const main = d.querySelector('main')
-          if (!main || main.innerText.trim()
-            || main.querySelector('form,input,textarea,select,button,[contenteditable],[role="alert"]')) {
-            if (remaining-- > 0) w.setTimeout(check, 500)
-            return
-          }
-          const panel = d.createElement('section')
-          panel.setAttribute('role', 'alert')
-          panel.setAttribute('style', 'margin:32px auto;padding:20px;max-width:480px;font:16px/1.5 system-ui,sans-serif')
-          const message = d.createElement('p')
-          message.textContent = 'dazl was updated. This page could not open. Copy any unsaved work before reloading.'
-          const reload = d.createElement('button')
-          reload.type = 'button'
-          reload.textContent = 'Reload'
-          reload.setAttribute('style', 'padding:10px 18px;border:1px solid currentColor;border-radius:8px;cursor:pointer')
-          reload.addEventListener('click', () => w.location.reload())
-          panel.appendChild(message)
-          panel.appendChild(reload)
-          main.appendChild(panel)
-          // Remove only our fallback if a late render supplies the page.
-          if (w.MutationObserver) {
-            const observer = new w.MutationObserver(() => {
-              if (panel.isConnected && path === w.location.pathname && main.innerText.trim() === panel.innerText.trim()
-                && !main.querySelector('form,input,textarea,select,[contenteditable]')) return
-              observer.disconnect()
-              panel.remove()
-            })
-            observer.observe(main, { childList: true, subtree: true, characterData: true })
-          }
+        // Next keeps the previous route in a React Activity. Its root is hidden
+        // with display:none!important, but its inputs still match DOM queries.
+        // Ignore only that hidden subtree and the fallback's own controls.
+        const hasControls = (main: HTMLElement, panel?: HTMLElement) => {
+          const controls = main.querySelectorAll('form,input,textarea,select,button,[contenteditable],[role="alert"]')
+          return Array.from(controls).some(control => {
+            if (panel?.contains(control)) return false
+            for (let parent = control.parentElement; parent && parent !== main; parent = parent.parentElement) {
+              if (parent.style.display === 'none' && parent.style.getPropertyPriority('display') === 'important') return false
+            }
+            return true
+          })
         }
-        w.setTimeout(check, 1200)
+        let generation = 0
+        let queued = false
+        checkRoute = () => {
+          ++generation
+          if (queued) return
+          queued = true
+          // The initial notice belongs to the failed page. Subsequent errors may precede
+          // the router committing a destination, so read its path when the timer runs.
+          let path: string | undefined = generation === 1 ? w.location.pathname : undefined
+          let current = 0
+          // A pending route can still show the previous screen at the first check,
+          // then clear it. Re-read the current main for a bounded transition window.
+          let remaining = 10
+          const check = () => {
+            if (!current) {
+              queued = false
+              lastFailure = ''
+              current = generation
+              if (current > 1) path = w.location.pathname
+            }
+            if (current !== generation || path !== w.location.pathname || !box.isConnected) return
+            const main = d.querySelector('main')
+            if (!main || main.innerText.trim() || hasControls(main)) {
+              if (remaining-- > 0) w.setTimeout(check, 500)
+              return
+            }
+            const panel = d.createElement('section')
+            panel.setAttribute('role', 'alert')
+            panel.setAttribute('style', 'margin:32px auto;padding:20px;max-width:480px;font:16px/1.5 system-ui,sans-serif')
+            const message = d.createElement('p')
+            message.textContent = 'dazl was updated. This page could not open. Copy any unsaved work before reloading.'
+            const reload = d.createElement('button')
+            reload.type = 'button'
+            reload.textContent = 'Reload'
+            reload.setAttribute('style', 'padding:10px 18px;border:1px solid currentColor;border-radius:8px;cursor:pointer')
+            reload.addEventListener('click', () => w.location.reload())
+            panel.appendChild(message)
+            panel.appendChild(reload)
+            main.appendChild(panel)
+            // Remove only our fallback if a late render supplies the page.
+            if (w.MutationObserver) {
+              const observer = new w.MutationObserver(() => {
+                if (panel.isConnected && path === w.location.pathname && main.innerText.trim() === panel.innerText.trim()
+                  && !hasControls(main, panel)) return
+                observer.disconnect()
+                panel.remove()
+              })
+              observer.observe(main, { childList: true, subtree: true, characterData: true, attributeFilter: ['style'] })
+            }
+          }
+          w.setTimeout(check, 1200)
+        }
+        checkRoute()
       }
       // #1116: the notice is fixed to the bottom of the window; on a phone it sat on top of the page's own submit button
       // (sign-up at 390px), which then could not be pressed. Leave room under the page so everything can scroll clear of it.
@@ -77,8 +108,13 @@ export function installChunkRecovery(w: any, buildId: string): void {
     }
     if (w.document.body) show(); else w.document.addEventListener('DOMContentLoaded', show)
   }
-  function recover() {
-    if (done) return
+  function recover(failure: string) {
+    const keyForRoute = w.location.pathname + '\n' + failure
+    if (lastFailure === keyForRoute) return
+    lastFailure = keyForRoute
+    // A failed asset can show the notice before client navigation commits.
+    // Only a fresh failure can arm a check on the destination. Never reload twice.
+    if (done) { checkRoute?.(); return }
     if (typed) return notify()
     try {
       const s = w.sessionStorage
@@ -98,12 +134,12 @@ export function installChunkRecovery(w: any, buildId: string): void {
     if (t && t !== w && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
       const url = String(t.src || t.href || '')
       // Own build assets only; a failed prefetch of another page is not this page breaking.
-      if (url.indexOf('/_next/static/') !== -1 && /\.(js|css)(\?|$)/.test(url) && t.rel !== 'prefetch') recover()
+      if (url.indexOf('/_next/static/') !== -1 && /\.(js|css)(\?|$)/.test(url) && t.rel !== 'prefetch') recover(url)
       return
     }
-    if (isChunk(e.error) || isChunk(e.message)) recover()
+    if (isChunk(e.error) || isChunk(e.message)) recover(String(e.error?.message || e.message))
   }, true)
-  w.addEventListener('unhandledrejection', (e: any) => { if (isChunk(e.reason)) recover() })
+  w.addEventListener('unhandledrejection', (e: PromiseRejectionEvent) => { if (isChunk(e.reason)) recover(String(e.reason?.message || e.reason)) })
 }
 
 // The same test as the inline script's, for React error boundaries (app/app/error.tsx). Kept separate because the

@@ -250,3 +250,20 @@ test('nothing the engine is sent or answers with is logged, and the token least 
   const said = lines.join('\n')
   for (const secret of [TOKEN, 'Avery Sample', 'Northfield Dental Group', 'Clinic fit-out contractor']) assert.ok(!said.includes(secret), `logged: ${secret}`)
 })
+
+test('a confirmed search carries reviewed filters outside the positive audience in the engine request', async () => {
+  const { db, job, id, master } = setup()
+  const profile = { summary: job.query, signals: ['New clinic'], exclude: ['Other suppliers'] }
+  const icp = JSON.stringify(profile)
+  db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(icp, id)
+  const e = engine({ views: [viewMeasured({ leads: [] })] })
+  try {
+    const result = await runJob(db, { ...job, icp }, { master, ...on(e) })
+    assert.equal(result, 'done')
+    const body = e.calls[0].body as { request: string }
+    const [target, signals, exclude] = body.request.split('\n')
+    assert.equal(target, 'I sell: Clinic fit-out contractor. I want: Dental groups in a city opening a new clinic.')
+    assert.equal(signals, 'REVIEWED SIGNALS TO LOOK FOR: ' + JSON.stringify(profile.signals))
+    assert.equal(exclude, 'REVIEWED EXCLUSIONS (never target these buyers or locations): ' + JSON.stringify(profile.exclude))
+  } finally { db.close() }
+})

@@ -81,18 +81,31 @@ export function pinnedHtmlRequest(url: URL, records: PublicAddress[], signal: Ab
       lookup: pinnedLookup(address),
       headers: opts.headers ?? { 'user-agent': 'dazl-icp/1.0 (+https://dazl.ai)', accept: 'text/html,application/xhtml+xml' },
     }, res => {
-      const headers = new Headers()
-      for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(', ') : v)
+      // Some sites send nonstandard statuses (e.g. 999). A throw in an
+      // IncomingMessage callback escapes the request promise and kills the
+      // worker. Reject just this page before reading its body.
+      const status = res.statusCode
+      if (status === undefined || !Number.isInteger(status) || status < 200 || status > 599) {
+        reject(new Error('invalid_http_status'))
+        res.destroy()
+        return
+      }
       const chunks: Buffer[] = []
       let total = 0
       let finished = false
       const finish = () => {
         if (finished) return
         finished = true
-        const status = res.statusCode ?? 502
-        resolve(new Response(status === 204 || status === 304 ? null : Buffer.concat(chunks, total), { status, headers }))
+        try {
+          const headers = new Headers()
+          for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(', ') : v)
+          const empty = status === 204 || status === 205 || status === 304 || req.method === 'HEAD'
+          resolve(new Response(empty ? null : Buffer.concat(chunks, total), { status, headers }))
+        } catch (error) {
+          reject(error)
+        }
       }
-      if ((res.statusCode ?? 0) >= 300 && (res.statusCode ?? 0) < 400) { finish(); res.destroy(); return }
+      if (status >= 300 && status < 400) { finish(); res.destroy(); return }
       res.on('data', (chunk: Buffer) => {
         const part = chunk.subarray(0, maxBytes - total)
         chunks.push(part); total += part.length

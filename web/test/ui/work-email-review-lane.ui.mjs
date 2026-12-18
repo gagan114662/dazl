@@ -95,8 +95,8 @@ try {
   assert.equal(over.block, false, `the block does not overflow: ${JSON.stringify(over)}`)
   assert.ok(over.addressRight <= over.vw, `the long address stays inside the viewport: ${JSON.stringify(over)}`)
   await shot('review-lane-after-390')
-  // control: without the wrap class the same address does overflow, so the assertions above are what the class buys
-  const without = await page.evaluate(() => { const a = document.querySelector('[data-testid="work-email-address"] .font-mono'); a.classList.remove('break-all'); const r = document.querySelector('[data-testid="work-email-address"]').getBoundingClientRect(); return { right: Math.round(r.right), vw: window.innerWidth, page: document.documentElement.scrollWidth > document.documentElement.clientWidth } })
+  // control: disable local word breaks and the review row's inherited overflow wrapping to prove the fixture would overflow
+  const without = await page.evaluate(() => { const a = document.querySelector('[data-testid="work-email-address"] .font-mono'); a.classList.remove('break-all'); a.style.overflowWrap = 'normal'; a.style.whiteSpace = 'nowrap'; const r = document.querySelector('[data-testid="work-email-address"]').getBoundingClientRect(); return { right: Math.round(r.right), vw: window.innerWidth, page: document.documentElement.scrollWidth > document.documentElement.clientWidth } })
   assert.ok(without.right > without.vw || without.page, `control: the unwrapped address overflows at 390 px: ${JSON.stringify(without)}`)
   // 4. (#1182) a lookup stored earlier is shown after a reload with no click and no per-lead request at all
   weCalls.length = 0; stored = true

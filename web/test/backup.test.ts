@@ -4,12 +4,14 @@
 // refuse directories the drill did not create.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { createBackup, restoreDrill, GuardError } from '../scripts/backup/lib.ts'
+import { collectDbMetrics, createBackup, restoreDrill, GuardError } from '../scripts/backup/lib.ts'
+import { fixtureBackup } from './helpers/recovery-fixture.mts'
 
 function tmpdir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'dazl-backup-test-'))
@@ -136,6 +138,68 @@ test('foreign-key violations in the data are an advisory warning, not a drill fa
   assert.equal(d.verdict, 'pass', 'faithful restore of violated data still passes')
   assert.equal(d.warnings.length, 1)
   assert.match(d.warnings[0], /foreign-key violation/)
+})
+
+test('#2253 violations of two links to the same parent remain distinguishable at equal totals', t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  db.pragma('foreign_keys = OFF')
+  db.exec(`CREATE TABLE parent (id INTEGER PRIMARY KEY);
+    CREATE TABLE child (first INTEGER REFERENCES parent(id), second INTEGER REFERENCES parent(id));
+    INSERT INTO child VALUES (1, NULL), (2, NULL), (NULL, 3);`)
+  const a = collectDbMetrics(db)
+  db.exec('UPDATE child SET first = second, second = first')
+  const b = collectDbMetrics(db)
+  assert.equal(a.foreignKeyViolations, 3)
+  assert.equal(b.foreignKeyViolations, a.foreignKeyViolations)
+  assert.notDeepEqual(a.foreignKeyGroups, b.foreignKeyGroups)
+  assert.doesNotMatch(JSON.stringify(b.foreignKeyGroups), /rowid/)
+})
+
+test('#2253 a faithful restore still reports both sets of orphaned scan records to the backup monitor', async (t) => {
+  // December 17 production snapshot: nine rows in each table referencing missing searches.
+  const dir = tmpdir()
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const { backup: backupPath, keyFile } = await fixtureBackup(dir, db => {
+    db.pragma('foreign_keys = OFF')
+    const source = db.prepare("INSERT INTO scan_source_runs (job_id, attempt, collector, status, inserted_count) VALUES (?, 1, 'fixture', 'done', 0)")
+    const report = db.prepare("INSERT INTO scan_run_report (job_id, attempt, report) VALUES (?, 1, '{}')")
+    for (let n = 0; n < 9; n++) {
+      source.run('private-id-' + n)
+      report.run('private-id-' + n)
+    }
+  })
+  const destDir = path.dirname(backupPath)
+  const before = fs.readFileSync(backupPath)
+  const run = (...args: string[]) => {
+    const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', ...args], {
+      cwd: new URL('../', import.meta.url), encoding: 'utf8', timeout: 30_000,
+      env: { PATH: process.env.PATH, NODE_ENV: 'test', BACKUP_RETENTION: '1', BACKUP_MIN_FREE_MB: '0' },
+    })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.doesNotMatch(r.stdout, /rowid|private-id-/)
+    return r.stdout
+  }
+  const reportPath = path.join(destDir, 'drill-report.json')
+  run('scripts/backup/restore-drill.ts', '--backup', backupPath, '--report', reportPath)
+  const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'))
+  assert.equal(report.ok, true)
+  assert.equal(report.foreign_key_violations, 18)
+  assert.deepEqual(report.foreign_key_groups, [
+    { table: 'scan_run_report', parent: 'scan_jobs', fkid: 0, count: 9 },
+    { table: 'scan_source_runs', parent: 'scan_jobs', fkid: 0, count: 9 },
+  ])
+  const facts = JSON.parse(run('scripts/backup/backup-check.mts', '--dir', destDir))
+  assert.equal(facts.drill_ok, true)
+  assert.equal(facts.drill_foreign_key_violations, 18)
+  assert.equal(facts.level, 'warn')
+  // A full recovery drill may write the same report instead of the hourly content drill.
+  run('scripts/backup/recovery-drill.mts', '--backup', backupPath, '--report', reportPath,
+    '--key-file', keyFile, '--work-dir', path.join(dir, 'recovery'))
+  const recovery = JSON.parse(fs.readFileSync(reportPath, 'utf8'))
+  assert.equal(recovery.foreign_key_violations, 18)
+  assert.deepEqual(recovery.foreign_key_groups, report.foreign_key_groups)
+  assert.deepEqual(fs.readFileSync(backupPath), before)
 })
 
 test('drill refuses a work dir it did not create, and refuses missing/URL/sidecar backups', async () => {

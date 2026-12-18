@@ -135,7 +135,7 @@ test('isChunkLoadError (error boundaries) recognises chunk failures only', async
 test('missing route JavaScript leaves an inline recovery action only on a still-empty page', () => {
   for (const mode of ['blank', 'rendered', 'form', 'navigated']) {
     const panels: { children: { textContent: string; type: string }[] }[] = []
-    const main = { innerText: '', querySelector: () => mode === 'form' ? {} : null, appendChild: (el: typeof panels[number]) => panels.push(el) }
+    const main = { innerText: '', querySelectorAll: () => mode === 'form' ? [{}] : [], appendChild: (el: typeof panels[number]) => panels.push(el) }
     const timers: (() => void)[] = []
     const { t, mount } = tab({ main, later: fn => timers.push(fn) })
     mount().rejects(chunkErr())
@@ -169,7 +169,7 @@ test('a late workspace removes only the inline panel, regardless of the time it 
   const children: Panel[] = []
   const main = {
     get innerText() { return children.map(child => child.innerText).join(' ') },
-    querySelector: () => null,
+    querySelectorAll: () => [],
     appendChild(panel: Panel) {
       panel.innerText = 'Reload'
       panel.remove = () => {
@@ -202,7 +202,7 @@ test('a delayed route can clear the old content after the first recovery check',
     const panels: unknown[] = []
     const main = {
       innerText: 'Opening Inbox',
-      querySelector: () => mode === 'draft' ? {} : null,
+      querySelectorAll: () => mode === 'draft' ? [{}] : [],
       appendChild: (el: unknown) => panels.push(el),
     }
     const { t, mount } = tab({ main, later: fn => timers.push(fn) })
@@ -215,6 +215,89 @@ test('a delayed route can clear the old content after the first recovery check',
     for (let i = 0; i < 12 && timers.length; i++) timers.shift()!()
     assert.equal(timers.length, 0, 'bounded even when the page stays busy')
     assert.equal(panels.length, mode === 'cleared' ? 1 : 0, mode)
+    assert.equal(t.reloads, 1)
+  }
+})
+
+test('a second broken route reuses the notice and checks the new workspace without reloading', () => {
+  const timers: Array<() => void> = []
+  const panels: unknown[] = []
+  const main = { innerText: 'Settings', querySelectorAll: () => [], appendChild: (el: unknown) => panels.push(el) }
+  const { t, mount } = tab({ main, later: fn => timers.push(fn) })
+  t.path = '/app/settings'
+  mount().scriptFails()
+  const page = mount()
+  page.scriptFails()
+  t.path = '/app/inbox'
+  main.innerText = ''
+  page.rejects(chunkErr())
+  page.rejects(chunkErr())
+  while (timers.length) timers.shift()!()
+  assert.equal(panels.length, 1)
+  assert.equal(t.reloads, 1)
+  assert.equal(page.alerts.length, 1)
+})
+
+test('a second chunk fails before the destination URL commits', () => {
+  const timers: Array<() => void> = []
+  const panels: unknown[] = []
+  const main = { innerText: 'Settings', querySelectorAll: () => [], appendChild: (el: unknown) => panels.push(el) }
+  const { t, mount } = tab({ main, later: fn => timers.push(fn) })
+  t.path = '/app/settings'
+  mount().scriptFails()
+  const page = mount()
+  page.scriptFails()
+  page.rejects(chunkErr())
+  t.path = '/app/inbox'
+  main.innerText = ''
+  while (timers.length) timers.shift()!()
+  assert.equal(panels.length, 1)
+  assert.equal(t.reloads, 1)
+  assert.equal(page.alerts.length, 1)
+})
+
+test('Settings cached behind an empty Inbox does not mask recovery or a live draft', () => {
+  for (const liveDraft of [false, true]) {
+    const timers: Array<() => void> = []
+    let changed = () => {}
+    class Observer {
+      constructor(fn: () => void) { changed = fn }
+      observe() {}
+      disconnect() {}
+    }
+    // Next retains the previous route's controls in a hidden React Activity.
+    // Its text is absent from innerText, but the controls still match selectors.
+    const settings = { style: { display: 'none', getPropertyPriority: () => 'important' } }
+    const cached = { parentElement: settings, value: 'Unsaved settings' }
+    const controls = liveDraft ? [cached, { parentElement: null, value: 'Unsaved reply' }] : [cached]
+    const panels: HTMLElement[] = []
+    const main = {
+      get innerText() { return panels.map(p => p.innerText).join(' ') },
+      querySelector: () => cached,
+      querySelectorAll: () => controls,
+      appendChild(panel: HTMLElement) {
+        panel.innerText = 'Reload'
+        panel.contains = () => false
+        panel.remove = () => { panels.splice(panels.indexOf(panel), 1) }
+        panels.push(panel)
+      },
+    }
+    const { t, mount } = tab({ main, observer: Observer, later: fn => timers.push(fn) })
+    t.path = '/app/settings'
+    mount().scriptFails()
+    const page = mount()
+    t.path = '/app/inbox'
+    page.scriptFails()
+    for (let i = 0; i < 12 && timers.length; i++) timers.shift()!()
+    assert.equal(timers.length, 0)
+    assert.equal(panels.length, liveDraft ? 0 : 1, 'only the empty Inbox gets an inline action')
+    changed()
+    assert.equal(panels.length, liveDraft ? 0 : 1, 'hidden inputs do not dismiss the action on an unrelated mutation')
+    settings.style.display = ''
+    changed()
+    assert.equal(panels.length, 0, 'restoring the form removes only the inline action')
+    assert.equal(cached.value, 'Unsaved settings')
+    assert.equal(page.alerts.length, 1)
     assert.equal(t.reloads, 1)
   }
 })

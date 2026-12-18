@@ -70,7 +70,7 @@ await ctx.route('**/*', async route => {
   if (!p.startsWith('/api/')) return route.continue()
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
   if (m !== 'GET') return json({ error: 'not stubbed' }, 400)
-  if (p === '/api/settings/profile') return json({ business_name: 'Brightsmile', sells: 'Online booking for dental practices', website: 'https://brightsmile.example', buyer: null })
+  if (p === '/api/settings/profile') return json({ business_name: 'Brightsmile', sells: 'Online booking for dental practices', website: 'https://brightsmile.example', buyer: null, skip_kinds: '' })
   if (p === '/api/usage') return json({ plan: 'pro', scans_used: 1, scan_limit: 10, has_key: true, trial: null })
   if (p === '/api/leads') return json({ leads: [], hidden_count: 0 })
   if (p === '/api/scan/jobs') return json({ jobs: [], totals: { searches: 0, finished: 0 } })
@@ -96,13 +96,19 @@ for (const p of PAGES) {
   await page.goto(base + p, { waitUntil: 'load' })
   await page.waitForTimeout(1500)
   assert.deepEqual(hydrationErrors, [], `${p}: zero hydration errors expected (got ${JSON.stringify(hydrationErrors)})`)
-  const domIds = new Set(await page.evaluate(() => [...document.querySelectorAll('[data-testid="infotip"] button')].map(btn => btn.getAttribute('aria-describedby'))))
+  // Search hints and form instructions also use aria-describedby. Check all
+  // description bindings and verify the tooltip subset independently below.
+  const bindings = await page.evaluate(() => [...document.querySelectorAll('[aria-describedby]')].map(el => {
+    const ids = el.getAttribute('aria-describedby')
+    return { ids, missing: ids.trim().split(/\s+/).filter(id => !document.getElementById(id)) }
+  }))
+  for (const { ids, missing } of bindings) assert.deepEqual(missing, [], `${p}: unresolved description in ${ids}`)
+  const domIds = new Set(bindings.map(binding => binding.ids))
   const ssrIds = describedBy(ssrBodies.get(p) ?? '')
   // Every id the server emitted must survive hydration unchanged; a mismatch (loud #418 or silent boundary
   // recovery) re-renders the tooltip with a client-side id, so the SSR id disappears from the DOM. Tooltips that
   // only render after data loads are legitimately DOM-only - the reverse direction does not apply.
-  if (domIds.size > 0) mountedPages++
-  for (const id of ssrIds) assert.ok(domIds.has(id), `${p}: SSR tooltip id ${id} must survive hydration (dom has ${JSON.stringify([...domIds])})`)
+  for (const id of ssrIds) assert.ok(domIds.has(id), `${p}: SSR description ${id} must survive hydration (dom has ${JSON.stringify([...domIds])})`)
   const wiring = await page.evaluate(() => {
     const tips = [...document.querySelectorAll('[data-testid="infotip"]')]
     return tips.map(t => {
@@ -110,6 +116,7 @@ for (const p of PAGES) {
       return { has: !!btn && !!text, paired: !!btn && !!text && btn.getAttribute('aria-describedby') === text.id }
     })
   })
+  if (wiring.length > 0) mountedPages++
   for (const w of wiring) assert.ok(w.has && w.paired, `${p}: every tooltip button's aria-describedby must point at its own tooltip text`)
   if (wiring.length > 0) {
     const first = page.locator('[data-testid="infotip"] button').first()

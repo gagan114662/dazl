@@ -59,7 +59,7 @@ const shot = async name => { await page.waitForTimeout(400); if (process.env.SHO
 await page.goto(base + '/app', { waitUntil: 'networkidle' })
 await page.waitForURL('**/app/welcome')
 await page.getByTestId('welcome-next').waitFor()
-assert.equal(await page.locator('#welcome-form input').count(), 1)
+assert.equal(await page.locator('#welcome-form').getByRole('textbox', { name: 'Website or short introduction' }).count(), 1)
 await shot('home')
 await page.getByTestId('welcome-skip').click()
 await page.waitForURL('**/app/settings#account')

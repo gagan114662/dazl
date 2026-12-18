@@ -121,6 +121,7 @@ export const API_HOSTS: Record<string, { name: string; role: HostRole; off?: key
 // Hosts the code names but NEVER calls, each with the reason. test/legal-policy.test.ts fails on any https://host
 // literal in lib/ or app/ that is in neither this list nor API_HOSTS - so every new host is classified explicitly.
 export const NON_REQUEST_HOSTS: Record<string, string> = {
+  'mail.google.com': 'Gmail inbox link opened by the user. Dazl sends no request or account details to this host.',
   'dazl.ai': 'own domain (user-agent string, links)',
   'staging.dazl.ai': 'own domain',
   'docs.github.com': 'documentation link',

@@ -458,7 +458,7 @@ test('a follow-up handed to Gmail carries no AI label and only the expected head
   enable(db, 'A', { version: CONSENT_VERSION, attestations: [...ATTESTATIONS], daily_cap: 20 })
   db.prepare('UPDATE autopilot_settings SET followups_enabled = 1 WHERE tenant_id = ?').run('A')
   const lead = mimeLead(db, 'sam@buyer.example')
-  db.prepare("INSERT INTO outreach_messages (id,tenant_id,lead_id,to_email,subject,body,test) VALUES ('m-fu',?,?,?,'A quick question','This is the original first-touch message body.',1)").run('A', lead, 'sam@buyer.example')
+  db.prepare("INSERT INTO outreach_messages (id,tenant_id,lead_id,to_email,subject,body,test,status,thread_id) VALUES ('m-fu',?,?,?,'A quick question','This is the original first-touch message body.',1,'sent','th-fu')").run('A', lead, 'sam@buyer.example')
   db.prepare("INSERT INTO followup_threads (tenant_id, thread_id, lead_id, to_email, root_message_id, last_activity_at, last_lead_reply_at, followups_sent) VALUES ('A', 'th-fu', ?, 'sam@buyer.example', 'root', ?, ?, 0)").run(lead, NOW - 30 * 86400, NOW - 30 * 86400)
   db.prepare("INSERT INTO consent_ledger (id, tenant_id, contact, channel, scope, basis, evidence_ref, granted_at, expires_at) VALUES ('c-fu', 'A', 'sam@buyer.example', 'email', 'followup', 'reply_interest', 'gmail:x', ?, ?)").run(NOW - 86400, NOW + 90 * 86400)
   const { raws, sendFn } = captured()

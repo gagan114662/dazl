@@ -8,20 +8,22 @@ import { BILLING_BETA_TEXT } from '@/lib/beta'
 import { offersPlanInterest, planInterestState } from '@/lib/plan-interest-copy'
 import PlanInterestBox from '../plan-interest-box'
 
-type Usage = { finished_searches?: number; plan: string; scans_used: number; scan_limit: number | null; billing_status: string | null; trial: TrialBlock | null; plan_interest?: boolean; plan_interest_email?: string }
+type Usage = { finished_searches?: number; plan: string; scans_used: number; scan_limit: number | null; billing_status: string | null; can_manage_billing: boolean; trial: TrialBlock | null; plan_interest?: boolean; plan_interest_email?: string }
 
 // What the subscription's Stripe status means for the user (lib/billing/stripe.ts statusEffect decides the plan; this
 // only explains it). Statuses not listed need no note.
 const STATUS_NOTE: Record<string, string> = {
   past_due: 'Your last payment failed. Stripe is retrying it - update your card in Manage billing to keep Pro.',
-  unpaid: 'Your subscription is unpaid, so the plan is back to Free. Upgrade again to restore Pro.',
+  unpaid: 'Your subscription is unpaid, so the plan is back to Free. Use Manage billing to update your payment method.',
   incomplete: 'Your payment did not complete, so the plan is still Free.',
   incomplete_expired: 'Your payment did not complete in time, so the plan is still Free.',
   paused: 'Your subscription is paused, so the plan is Free until it resumes.',
   canceled: 'Your Pro subscription has ended. You are on the Free plan.',
 }
 
-// billingAvailable: the server's BILLING_AVAILABLE switch (lib/beta.ts), read by the Settings page. False during the beta: no upgrade is offered.
+const OWNER_ONLY = 'Ask a workspace owner to manage billing.'
+
+// The server controls which plans are offered. Only a workspace owner can open Stripe.
 export default function PlanPanel({ billingAvailable = false }: { billingAvailable?: boolean }) {
   const [u, setU] = useState<Usage | null>(null)
   const [opening, setOpening] = useState(false)
@@ -57,18 +59,22 @@ export default function PlanPanel({ billingAvailable = false }: { billingAvailab
       const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
       const j = await r.json()
       if (r.ok && j.url) { window.location.href = j.url; return }
-      setMsg(panelError(j.error, 'Could not open Stripe. Please try again.'))
+      setMsg(panelError(j.error, 'Could not open Stripe. Please try again.', { forbidden: OWNER_ONLY }))
     } catch { setMsg('Could not reach Stripe. Check your connection and try again.') }
     setOpening(false)
   }
 
   if (failed) return <p role="alert">Could not confirm your plan. <button className="btn-ghost" onClick={() => window.location.reload()}>Reload plan</button></p>
   if (!u) return <p role="status">Loading plan…</p>
-  const note = u.billing_status ? STATUS_NOTE[u.billing_status] : undefined
+  const manage = u.plan === 'pro' || (!!u.billing_status && !['canceled', 'incomplete_expired'].includes(u.billing_status))
+  const owner = u.can_manage_billing === true
+  const note = !owner && (u.billing_status === 'unpaid' || u.billing_status === 'past_due')
+    ? 'The workspace has an outstanding payment.'
+    : u.billing_status ? STATUS_NOTE[u.billing_status] : undefined
   const trialDailyCap = u.trial && unlimitedTrialDailyCap(u.trial)
   return (
     <div className="card p-6 mb-4" data-testid="plan-panel">
-      <h2 className="font-semibold mb-1">Plan <span className="badge ml-2" data-testid="plan-badge">{u.plan === 'pro' ? 'Pro' : 'Free'}</span></h2>
+      <h3 className="font-semibold mb-2">Current plan <span className="badge ml-2" data-testid="plan-badge">{u.plan === 'pro' ? 'Pro' : 'Free'}</span></h3>
       {back === 'success' && <p className="text-sm mb-2" data-testid="billing-return">{u.plan === 'pro'
         ? 'Your Pro plan is active.'
         : checking
@@ -89,8 +95,10 @@ export default function PlanPanel({ billingAvailable = false }: { billingAvailab
         </>
       ) })()}
       {trialDailyCap && <p className="text-[#555] text-sm mb-4" data-testid="trial-daily-cap">{trialDailyCap}</p>}
-      {billingAvailable && u.plan !== 'pro' && <p className="mb-3 text-sm">Dazl Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month. Renews monthly until canceled. {PRICE_DISCLOSURE} Review the total in Stripe before you subscribe. You can stay on Free.</p>}
-      {u.plan === 'pro'
+      {owner && billingAvailable && !manage && <p className="mb-3 text-sm">Dazl Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month. Renews monthly until canceled. {PRICE_DISCLOSURE} Review the total in Stripe before you subscribe. You can stay on Free.</p>}
+      {!owner && (billingAvailable || manage)
+        ? <p className="text-sm text-[#555]">{OWNER_ONLY}</p>
+        : manage
         ? <button disabled={opening} onClick={() => go('/api/billing/portal')} className="btn-ghost">Manage billing</button>
         : billingAvailable ? <button disabled={opening} onClick={() => go('/api/billing/checkout')} className="btn-primary">Upgrade to Pro</button>
           : <p className="text-sm text-[#555]" data-testid="beta-free">{BILLING_BETA_TEXT}</p>}

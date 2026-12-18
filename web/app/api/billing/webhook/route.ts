@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { liveBillingConfigured } from '@/lib/beta'
+import { liveBillingConfigured, requiresLiveBilling } from '@/lib/beta'
 import { getDb } from '@/lib/db/client'
 import { paymentAccountForDb, queuePendingLifecycleDb, recordLifecycleEventDb } from '@/lib/outreach/lifecycle'
 import { applyStripeEvent, checkoutGrantedPro, liveProSession, verifyStripeSignature, type StripeEvent } from '@/lib/billing/stripe'
@@ -20,20 +20,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Bad payload' }, { status: 400 })
   }
   if (!event?.id || !event?.type) return NextResponse.json({ error: 'Bad payload' }, { status: 400 })
-  const key = process.env.STRIPE_SECRET_KEY ?? ''
-  if ((event.livemode === true && /^(sk|rk)_test_/.test(key)) ||
-      (event.livemode === false && /^(sk|rk)_live_/.test(key))) {
+  // Keep processing live cancellations when new purchases are paused.
+  if ((requiresLiveBilling() || event.livemode === true) &&
+      (event.livemode !== true || !liveBillingConfigured())) {
     return NextResponse.json({ error: 'Stripe environment mismatch' }, { status: 400 })
   }
   // A signed Checkout completion can precede settlement. Wait for a paid
   // subscription before changing access or recording a marketing conversion.
   const checkout = event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded'
-  // Keep processing cancellations when new purchases are paused.
-  if (process.env.DAZL_ENV === 'production' || event.livemode === true || /^(sk|rk)_live_/.test(key)) {
-    if (!liveBillingConfigured() || event.livemode !== true) {
-      return NextResponse.json({ error: 'Stripe environment mismatch' }, { status: 400 })
-    }
-  }
   if (checkout) {
     const session = event.data?.object
     if (session?.mode !== 'subscription' || session.payment_status !== 'paid' || !session.subscription) {
