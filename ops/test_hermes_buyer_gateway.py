@@ -206,7 +206,6 @@ class CodexTestRoute(unittest.TestCase):
         return gateway.codex_complete(payload, run=run, environ=env), seen
 
     def test_one_read_only_run_with_the_schema_and_no_secrets(self):
-        import subprocess
         kind = sorted(gateway.SCHEMAS)[0]
         result, seen = self.run_codex({'prompt': 'Fixture page text', 'max_tokens': 1024, 'response_kind': kind})
         command = seen['command']
@@ -215,14 +214,26 @@ class CodexTestRoute(unittest.TestCase):
         self.assertEqual(seen['kw']['timeout'], gateway.CODEX_TIMEOUT_S)
         self.assertLess(gateway.CODEX_TIMEOUT_S, 120, 'the answer lands before the app stops waiting')
         self.assertEqual(seen['schema'], gateway.SCHEMAS[kind])
-        self.assertEqual(command[-2], '--')
-        self.assertTrue(command[-1].endswith('Fixture page text'))
+        self.assertEqual(command[-2:], ['--ephemeral', '-'])
+        self.assertNotIn('Fixture page text', ' '.join(command))
+        self.assertEqual(seen['kw']['input'], gateway.CODEX_PREAMBLE + 'Fixture page text')
         self.assertEqual(seen['kw']['env'], {'PATH': '/usr/bin'}, 'no token, no HOME, no login reaches Codex')
-        self.assertIs(seen['kw']['stdin'], subprocess.DEVNULL)
+        self.assertNotIn('stdin', seen['kw'])
         self.assertEqual(seen['mode'], 0o755)
         self.assertEqual(result['model'], 'chatgpt-codex')
         self.assertEqual(result['usage'], {'input_tokens': 0, 'output_tokens': 0})
         self.assertEqual(result['response'], '{"ok": true}')
+
+    def test_private_prompts_are_absent_from_command_and_error_logs(self):
+        import contextlib, io
+        brief = '--model private text\n' + '長文' * 4000
+        _, seen = self.run_codex({'prompt': brief}, stdout='plain')
+        self.assertEqual(seen['kw']['input'], gateway.CODEX_PREAMBLE + brief)
+        self.assertNotIn('private text', ' '.join(seen['command']))
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log), self.assertRaises(gateway.CodexFailed):
+            self.run_codex({'prompt': brief}, code=1, stderr='request failed: ' + brief + ' confidential detail')
+        self.assertEqual(log.getvalue().strip(), 'codex_failed exit=1 reason=unavailable')
 
     def test_the_model_comes_from_the_environment_and_the_timeout_never_passes_the_apps(self):
         _, seen = self.run_codex({'prompt': 'x'}, stdout='plain', environ={'DAZL_CODEX_MODEL': 'gpt-5-codex', 'DAZL_CODEX_TIMEOUT_S': '600'})

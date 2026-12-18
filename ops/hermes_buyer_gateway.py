@@ -231,24 +231,29 @@ def codex_complete(payload, *, run=None, environ=None):
             command += ['--output-schema', 'schema.json']
         if environ.get('DAZL_CODEX_MODEL'):
             command += ['--model', environ['DAZL_CODEX_MODEL']]
-        command += ['--', CODEX_PREAMBLE + prompt]
+        # Command arguments appear in process listings and sudo's journal.
+        # Pass the brief on a private input pipe and leave no local session.
+        command += ['--ephemeral', '-']
         # Only PATH reaches it: never the gateway's token, its HOME or the Claude login (sudo -H gives Codex its own HOME).
         limit = min(int(environ.get('DAZL_CODEX_TIMEOUT_S') or CODEX_TIMEOUT_S), CODEX_TIMEOUT_S)
         try:
-            done = run(command, cwd=work, env={'PATH': environ.get('PATH', '/usr/bin:/bin')}, stdin=subprocess.DEVNULL,
+            done = run(command, cwd=work, env={'PATH': environ.get('PATH', '/usr/bin:/bin')}, input=CODEX_PREAMBLE + prompt,
                        capture_output=True, text=True, timeout=limit)
         except subprocess.TimeoutExpired:
+            print('codex_failed reason=timeout', file=sys.stderr, flush=True)
             raise CodexFailed(502)
     if done.returncode != 0:
         said = (done.stderr or '')[-4000:].lower()
-        print('codex_failed exit=%s stderr=%s' % (done.returncode, (done.stderr or '')[-500:].replace('\n', ' | ')), file=sys.stderr, flush=True)
-        raise CodexFailed(429 if any(word in said for word in CODEX_LIMIT_WORDS) else 502)
+        limited = any(word in said for word in CODEX_LIMIT_WORDS)
+        print('codex_failed exit=%d reason=%s' % (done.returncode, 'limit' if limited else 'unavailable'), file=sys.stderr, flush=True)
+        raise CodexFailed(429 if limited else 502)
     text = (done.stdout or '').strip()
     if kind is not None:
         try:
             if not isinstance(json.loads(text), dict):
                 raise ValueError
         except ValueError:
+            print('codex_failed reason=invalid_response', file=sys.stderr, flush=True)
             raise CodexFailed(502)
     # No token counts: the answer is on the operator's flat ChatGPT plan, and dazl books it at no cost.
     return {'response': text, 'model': 'chatgpt-codex', 'usage': {'input_tokens': 0, 'output_tokens': 0}, 'stop_reason': 'end_turn'}
