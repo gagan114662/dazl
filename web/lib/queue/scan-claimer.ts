@@ -14,8 +14,8 @@
 //   1. Reap: a running scan stale past the lease (its worker died) goes back to pending, or, at the attempt cap
 //      (MAX_ATTEMPTS), fails as 'timeout': the legacy reaper's own statement (reapStaleJobs), so a scan is never run a
 //      fourth time on either path.
-//   2. Mirror: every pending scan the legacy claimer would take (the same funding filter as claimKeyedJob: the tenant
-//      has a saved key, or the scan is trial-funded) gets a queue item with the scan's id. Idempotent; a terminal item
+//   2. Mirror: a bounded window of pending scans the legacy claimer would take (the same funding filter as claimKeyedJob: the tenant
+//      has a saved key, or the scan is trial-funded) gets queue items with the scan's id. Idempotent; a terminal item
 //      for a scan that is pending again is retired and re-enqueued (a new scheduling epoch; scan_jobs.attempts keeps
 //      counting).
 //   2b. A live scan keeps its claim (renewScanLeases): its row's renewed claim time is copied to its queue item.
@@ -30,6 +30,7 @@ import { captureError } from '../ops/errors.ts'
 import { MAX_ATTEMPTS, STALE_RUNNING_S } from '../scan/store.ts'
 import { parkPendingReservedJobs } from '../scan/store-db.ts'
 import { DbQueue } from './db.ts'
+import { mirrorWindow, finishClosedScans, SCAN_PAGE } from './scan-mirror.ts'
 import { instanceId } from '../ops/instance.ts'
 import { isStaging } from '../staging.ts'
 import { isLiveRelease, ownBuild } from '../ops/release-role.ts'
@@ -153,26 +154,7 @@ export async function renewScanLeases(queue: Db, domain: Db, leaseSeconds: numbe
 }
 
 export async function mirrorScans(domain: Db, q: DbQueue, now: number): Promise<number> {
-  const rows = await domain.all<{ id: string; user_id: string }>(
-    `SELECT id, user_id FROM scan_jobs
-     WHERE status = 'pending'
-       AND (user_id IN (SELECT tenant_id FROM tenant_llm_keys) OR funded_by = 'trial')
-     ORDER BY created_at, insert_seq`)
-  let n = 0
-  for (const r of rows) {
-    const existing = await q.get(r.id)
-    if (existing && (existing.status === 'pending' || existing.status === 'claimed')) continue
-    if (existing) await q.retire(r.id)
-    try {
-      await q.enqueue({ id: r.id, tenantId: r.user_id, kind: 'scan', now })
-      n++
-    } catch (e) {
-      // another instance mirrored the same scan first: fine when the winner is that scan; anything else is real
-      const winner = await q.get(r.id)
-      if (!winner || winner.tenantId !== r.user_id || winner.kind !== 'scan') throw e
-    }
-  }
-  return n
+  return (await mirrorWindow(domain, q.db, now)).added
 }
 
 export async function kickSharedScanQueue<J extends ClaimedScan>(d: SharedScanDeps<J>): Promise<void> {
@@ -186,22 +168,22 @@ export async function kickSharedScanQueue<J extends ClaimedScan>(d: SharedScanDe
   // accounting_uncertain by the reap below, exactly as the in-process claimer does (lib/scan/store-db.ts).
   await parkPendingReservedJobs(d.domain)
   await reapStaleScans(d.domain, lease, clock())
-  await mirrorScans(d.domain, q, clock())
   await renewScanLeases(d.queue, d.domain, lease)
   const role = d.role ?? { live: isLiveRelease(), build: ownBuild() }
-  while (d.slots.available()) {
-    // Only this release's own searches: the live release runs every ordinary search and those tagged for its build; any other
-    // release runs only those tagged for its build. So a candidate under test never takes a customer's search, and the
-    // live release never takes a candidate's test search.
-    const notMine = await d.domain.all<{ id: string }>(
-      "SELECT id FROM scan_jobs WHERE status = 'pending' AND ((run_on IS NULL AND ? = 0) OR (run_on IS NOT NULL AND run_on <> ?)) ORDER BY created_at DESC LIMIT 500", [role.live ? 1 : 0, role.build ?? ''])
+  if (!d.slots.available()) return
+  const { allowed } = await mirrorWindow(d.domain, d.queue, clock(), role)
+  await finishClosedScans(d.domain, d.queue, clock(), role)
+  // One page per kick, even when jobs finish synchronously or new jobs arrive.
+  const remaining = new Set(allowed)
+  for (let i = 0; i < SCAN_PAGE && remaining.size && d.slots.available(); i++) {
     // Fair service (#355). Round-robin: a free slot goes to the tenant served longest ago. Per-tenant limit: a tenant
     // with perTenant scans claimed gets no more until one settles, so one tenant's backlog or slow provider cannot hold
     // every slot while another tenant's scan waits. The scan lane: only scan claims count against these caps, so
     // runtime-worker items (lib/workers) never take a scan's place, nor scans theirs. No global cap beyond this
     // instance's run slots.
-    const claim = await q.claim({ kinds: ['scan'], lane: true, leaseSeconds: lease, now: clock(), perTenantInFlight: perTenant, maxInFlight: 1_000_000, order: 'round_robin', owner, exceptIds: notMine.map(r => r.id) })
+    const claim = await q.claim({ kinds: ['scan'], lane: true, leaseSeconds: lease, now: clock(), perTenantInFlight: perTenant, maxInFlight: 1_000_000, order: 'round_robin', owner }, [...remaining])
     if (!claim) return
+    remaining.delete(claim.item.id)
     // The bind is scoped to the item's tenant as well as its id: an item whose tenant is not the scan's owner (a
     // corrupted or hand-made row) binds nothing and completes, so the per-tenant limit is never charged to the wrong
     // tenant and the scan is re-mirrored under its owner on the next kick.
@@ -210,7 +192,7 @@ export async function kickSharedScanQueue<J extends ClaimedScan>(d: SharedScanDe
        WHERE id = ? AND user_id = ? AND status = 'pending' AND (run_on = ? OR (? = 1 AND run_on IS NULL))
          AND NOT EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')
        RETURNING ${JOB_COLUMNS}`,
-      [clock(), role.build, claim.item.id, claim.item.tenantId, role.build ?? '', role.live ? 1 : 0])
+      [clock(), role.build, claim.item.id, claim.item.tenantId, role.build, role.live ? 1 : 0])
     if (!job) {
       const row = await d.domain.get<{ status: string }>('SELECT status FROM scan_jobs WHERE id = ? AND user_id = ?', [claim.item.id, claim.item.tenantId])
       // No scan was started under this claim; the journal says why, so a queue item that ends without a "claimed" line is

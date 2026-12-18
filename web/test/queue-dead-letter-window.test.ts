@@ -32,4 +32,33 @@ bothEngines('dead letters: searches the person stopped are not counted; searches
   const stats = await q.stats(T0 + 60)
   assert.deepEqual(stats.map(s => [s.kind, s.failed, s.failedRecent]), [['scan', 23, 4]], 'all 23 rows stay in the total; four are dead letters')
   assert.deepEqual(queueAlerts(stats), [])
+  assert.deepEqual(await q.stats(T0 + 60, 'alerts'), stats, 'readiness also excludes explicitly stopped scans')
+})
+
+bothEngines('queue readiness ignores completed history while reporting keeps every lane (#2327)', async ({ db }) => {
+  const q = new DbQueue(db)
+  await db.run(`WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i < 10000)
+    INSERT INTO work_queue (id, tenant_id, kind, status, attempts, max_attempts, not_before, created_at)
+    SELECT 'old-' || i, 't', 'finished-lane', 'done', 1, 3, 1, 1 FROM ids`)
+  await q.enqueue({ id: 'late', tenantId: 'T', kind: 'reply-check', now: T0 - 901 })
+  await q.enqueue({ id: 'working', tenantId: 'W', kind: 'scan', now: T0 - 10 })
+  await db.run("UPDATE work_queue SET status = 'claimed', lease_expires_at = ? WHERE id = 'working'", [T0])
+  await db.run('ANALYZE work_queue')
+  const all = await q.stats(T0)
+  assert.equal(all.length, 3)
+  let plan = ''
+  const observed = new DbQueue({ ...db, all: async <T>(sql: string, params?: Parameters<typeof db.all>[1]) => {
+    const explain = db.kind === 'pg' ? 'EXPLAIN ' : 'EXPLAIN QUERY PLAN '
+    plan = JSON.stringify(await db.all(explain + sql, params))
+    return db.all<T>(sql, params)
+  } })
+  const current = await observed.stats(T0, 'alerts')
+  assert.deepEqual(current, all.filter(r => r.kind !== 'finished-lane'))
+  assert.deepEqual(queueAlerts(current), queueAlerts(all))
+  assert.deepEqual(queueAlerts(current).map(a => a.alert), ['queue_age', 'expired_claims'])
+  if (db.kind === 'sqlite') assert.match(plan, /SEARCH work_queue USING INDEX work_queue_claimable/)
+  else assert.match(plan, /Index .*work_queue_claimable/i)
+  await db.run("UPDATE work_queue SET status = 'done' WHERE status <> 'done'")
+  assert.deepEqual(await q.stats(T0, 'alerts'), [])
+  assert.equal((await q.stats(T0)).length, 3)
 })
