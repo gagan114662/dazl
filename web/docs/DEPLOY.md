@@ -72,11 +72,18 @@ Next.js. Let v2 manage the instances, port files and boot settings.
 The tools assume Caddy already routes dazl.ai to a running release. Verify the live port and current commit with
 `/usr/local/lib/dazl-prod/deploy-prod.sh --status`. The app user needs write access to the database and its
 directory for WAL files, read access to `/home/ubuntu/dazl-pr16-run.env` and a working Chromium for the form
-checks. The run file contains plain `KEY=value` lines. The merged release environment must include nonempty
-`SYSTEM_MAIL_SMTP_URL` and `SYSTEM_MAIL_FROM`. Keep `DATABASE_URL` unset until the approved PostgreSQL cutover.
+checks. The run file contains plain `KEY=value` lines. Keep `DATABASE_URL` unset until the approved PostgreSQL cutover.
 
-After the [release gate](#release-gate-before-every-production-deploy) passes, use the ops door to run
-`/usr/local/lib/dazl-prod/deploy-prod.sh <40-hex-sha>` as root. Only one deploy or rollback can run at a time.
+Verify the merged environment against the [launch readiness checks](../lib/ops/launch-checks.ts) before deployment.
+Set a nonempty `SYSTEM_MAIL_FROM` and a valid `SYSTEM_MAIL_SMTP_URL` with a hostname and the `smtp://` or
+`smtps://` scheme. Use the provider's submission port. Port 25 is rejected. The default is 465 for SMTPS or
+`secure=true` and 587 otherwise. Keep credentials out of logs. Require the spare release to pass `/api/ready`.
+
+Require a successful [release gate](#release-gate-before-every-production-deploy) **and** a successful
+`main-green` commit status on the exact 40-character SHA. If either is missing or failed, stop.
+Run the [production workflow](../../.github/workflows/prod-deploy.yml) for that SHA as described in
+[CI gates](../../docs/CI-GATES.md). It verifies `main-green` before invoking the deployment script through
+the ops door. Never use the script directly to bypass that check. Run only one deployment or rollback at a time.
 
 1. V2 checks disk space for a backup and second release, keeping 3 GiB free by default. It takes an online SQLite
    backup, verifies integrity and retains three backups by default under `/var/lib/dazl-prod-backups`.
