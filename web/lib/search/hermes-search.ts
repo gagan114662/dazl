@@ -189,6 +189,13 @@ const completionRefusal=async(response:Response):Promise<string|null>=>{
     return null
   }catch{return null}
 }
+// Only this single-field response guarantees the gateway stopped the private
+// Codex turn. A proxy timeout or an envelope carrying a refusal is ambiguous.
+async function reapedCodexTurn(response: Response): Promise<boolean> {
+  if (response.status !== 504) return false
+  const body = await response.json().catch(() => null)
+  return body?.error === 'codex_turn_timeout' && Object.keys(body).length === 1
+}
 const retryPause=()=>new Promise(resolve=>setTimeout(resolve,Number(process.env.HERMES_COMPLETION_BACKOFF_MS??'400')))
 // A search one of whose model calls may have been billed without a usable cost (held as uncertain): no further model call of
 // that search is sent, including one asked in parallel whose reservation was already made (lib/scan/spend-cap.ts: unknown
@@ -246,16 +253,20 @@ async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyS
   } catch { return 'off:probe_failed' }
 }
 
-async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'='buyer_verification', stableChars=0, { together, retryAllowed = true }: { together?: () => Promise<void>; retryAllowed?: boolean } = {}): Promise<unknown> {
+async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void> } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
-  try {
+  const reserve = () => {
     checkAttempt(usage)
-    if (Buffer.byteLength(prompt, 'utf8') > 32000) throw new Error('model_input_too_large')
-    url = endpoint()
+    signal?.throwIfAborted()
     // The per-search ceiling holds whether or not a ledger context exists; only the operator-named owner account passes Infinity.
     const worstCase = modelCostUsd(MODEL, prompt+'x'.repeat(4096), MAX_TOKENS)
     if (maxUsd!==Infinity&&!(Number.isFinite(maxUsd) && maxUsd > 0 && usage.usd + worstCase <= maxUsd)) throw new SpendRefused('scan_spend_cap')
-    hold = await reserveScanSpend('llm.anthropic', () => worstCase)
+    return reserveScanSpend('llm.anthropic', () => worstCase)
+  }
+  try {
+    if (Buffer.byteLength(prompt, 'utf8') > 32000) throw new Error('model_input_too_large')
+    url = endpoint()
+    hold = await reserve()
   } catch (error) { void together?.(); throw error }
   await together?.()
   let settled = false, dispatched = false, flatPlan = false
@@ -289,17 +300,41 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     const useModel=trial&&Array.isArray(contract.models)&&contract.models.includes(trial)&&scanModelPrice(trial)?trial:MODEL
     const useTokens=useModel===MODEL?MAX_TOKENS:1500
     let response:Response|null=null
+    // A retry shares the original deadline, including response bodies.
+    const ms = configuredTimeoutMs(process.env.DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS, 120_000, 'DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS')
+    requestSignal = boundedSignal(signal, Math.max(1, Math.min(120_000, Math.floor(ms))))
     for(let attempt=0;attempt<2;attempt++){
       // A sibling can lose its response during the health check or retry pause.
       checkAttempt(usage)
-      signal?.throwIfAborted()
-      // The gateway limits its own work to 100 s. Bound the response body as
-      // well as the headers, inside the worker's stale-claim window.
-      const ms = configuredTimeoutMs(process.env.DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS, 120_000, 'DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS')
-      requestSignal = boundedSignal(signal, Math.max(1, Math.min(120_000, Math.floor(ms))))
+      requestSignal.throwIfAborted()
       dispatched = true
       response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
       if(response.ok)break
+      if (research && flatPlan && await reapedCodexTurn(response)) {
+        const eligible = retryAllowed && attempt === 0
+        if (!eligible) interrupt(response.status, 'codex_turn_timeout')
+        usage.requests++
+        addStageUse(usage, responseKind, 0, 0, 0)
+        dispatched = false
+        let retry = false
+        try {
+          await hold?.settle(0)
+          settled = true
+          checkAttempt(usage)
+          if (!eligible) throw new ResearchInterrupted(response.status, 'codex_turn_timeout')
+          signal?.throwIfAborted()
+          await beforeRetry?.()
+          if (requestSignal.aborted && !signal?.aborted) interrupt(null, 'gateway_timeout')
+          hold = await reserve()
+          settled = false
+          checkAttempt(usage)
+          requestSignal.throwIfAborted()
+          retry = true
+        } finally {
+          console.info(JSON.stringify({ type: 'buyer_research_timeout', stage: responseKind, attempt: attempt + 1, retry }))
+        }
+        continue
+      }
       const gatewayError=await completionRefusal(response)
       if(gatewayError){
         const outage = research && gatewayError === 'completion_unavailable'
@@ -755,14 +790,19 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         startResearch(lead)
       })
     }
+    const beforeRetry = async () => {
+      await pulse()
+      if (agentFailure) throw agentFailure
+      if (budget.stop) throw budget.stop
+    }
     const startResearch=(lead:CheckedLead)=>{
       const indexed=indexedEvidence.get(lead.evidence_url),found=lead.company
       void live.checking(found)
       const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,customer_kinds:plan.buyer_types,brief:target,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
         vacancyPatterns,
-        ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable),
-        fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn')},
-        qualify:qualifyOn?prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_qualify'):undefined,
+        ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable,{beforeRetry}),
+        fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',0,{beforeRetry})},
+        qualify:qualifyOn?prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_qualify',0,{beforeRetry}):undefined,
         read:readOnce,
         readHard:deps.readPage?undefined:readThroughPublicReader,
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},

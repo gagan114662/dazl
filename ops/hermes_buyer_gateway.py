@@ -162,6 +162,15 @@ class CodexFailed(Exception):
         self.status_code = status_code
 
 
+class CodexTurnTimeout(CodexFailed):
+    """A single flat-plan research turn stopped without an answer or a refusal."""
+    def __init__(self):
+        super().__init__(504)
+
+
+# Two individually admitted turns, including cleanup, must fit in the original
+# 100 s budget. The gateway itself never repeats a request.
+CODEX_RESEARCH_TIMEOUT_S = 45
 CODEX_TIMEOUT_S = 100  # under the 120 s the app waits for one answer (web/lib/llm/subscription-provider.ts), so an answer always lands
 
 
@@ -223,15 +232,49 @@ def _run_codex(command, *, input, timeout, capture_output, **kwargs):
     with subprocess.Popen(command, stdin=subprocess.PIPE, **pipes, **kwargs) as process:
         try:
             stdout, stderr = process.communicate(input=input, timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as error:
+            running = process.poll() is None
             process.terminate()
             try:
-                process.wait(timeout=4)
-            except subprocess.TimeoutExpired:
+                # Drain the final diagnostics too. A usage limit may arrive
+                # between expiry and termination. A hard kill is ambiguous.
+                error.output, error.stderr = process.communicate(timeout=4)
+                error.reaped = running
+            except subprocess.TimeoutExpired as late:
+                error.output, error.stderr = late.output, late.stderr
                 process.kill()
                 process.wait()
             raise
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def _research_message(output, *, stalled=False):
+    """Read the same text-only JSON events as the private benchmark CLI."""
+    import json
+    try:
+        events = [json.loads(line) for line in (output or '').splitlines() if line.strip()]
+    except (TypeError, ValueError):
+        raise CodexFailed(502) from None
+    if not events or not all(isinstance(e, dict) for e in events):
+        raise CodexFailed(502)
+    failures = [e for e in events if e.get('type') in ('error', 'turn.failed')]
+    if failures:
+        raise CodexFailed(429 if _codex_limited(json.dumps(failures)) else 502)
+    # A partial response, an unknown tool, a completed turn or a refusal
+    # cannot authorize the app to start a new research turn.
+    if stalled:
+        kinds = [e.get('type') for e in events]
+        if kinds in (['turn.started'], ['thread.started', 'turn.started']):
+            raise CodexTurnTimeout()
+        raise CodexFailed(502)
+    items = [e.get('item') for e in events if e.get('type') == 'item.completed']
+    if events[-1].get('type') != 'turn.completed' or any(
+            not isinstance(i, dict) or i.get('type') not in ('agent_message', 'reasoning') for i in items):
+        raise CodexFailed(502)
+    text = next((i.get('text') for i in reversed(items) if i.get('type') == 'agent_message'), None)
+    if not isinstance(text, str) or not text.strip() or len(text.encode('utf-8')) > 32000:
+        raise CodexFailed(502)
+    return text.strip()
 
 
 def codex_complete(payload, *, run=None, environ=None):
@@ -261,6 +304,9 @@ def codex_complete(payload, *, run=None, environ=None):
                     '-c', 'web_search="disabled"', '-c', 'mcp_servers={}']
         for feature in ('shell_tool', 'unified_exec', 'multi_agent', 'apps', 'plugins', 'remote_plugin', 'in_app_browser'):
             command += ['--disable', feature]
+        research = kind in ('buyer_research_turn', 'buyer_qualify')
+        if research:
+            command.append('--json')
         if kind is not None:
             schema = os.path.join(work, 'schema.json')
             with open(schema, 'w') as f:
@@ -276,20 +322,24 @@ def codex_complete(payload, *, run=None, environ=None):
         command += ['--ephemeral', '-']
         # Only PATH reaches it: never the gateway's token, its HOME or the Claude login (sudo -H gives Codex its own HOME).
         limit = min(int(environ.get('DAZL_CODEX_TIMEOUT_S') or CODEX_TIMEOUT_S), CODEX_TIMEOUT_S)
+        if research:
+            limit = min(limit, CODEX_RESEARCH_TIMEOUT_S)
         try:
             done = run(command, cwd=work, env={'PATH': environ.get('PATH', '/usr/bin:/bin')}, input=CODEX_PREAMBLE + prompt,
                        capture_output=True, text=True, timeout=limit)
         except subprocess.TimeoutExpired as error:
-            if _codex_limited(error.stderr):
+            if _codex_limited(error.stderr) or (research and _codex_limited(error.output)):
                 print('codex_failed reason=limit', file=sys.stderr, flush=True)
                 raise CodexFailed(429) from None
             print('codex_failed reason=timeout', file=sys.stderr, flush=True)
+            if research and getattr(error, 'reaped', False) and not (error.stderr or '').strip():
+                _research_message(error.output, stalled=True)
             raise CodexFailed(502) from None
     if done.returncode != 0:
-        limited = _codex_limited(done.stderr)
+        limited = _codex_limited(done.stderr) or (research and _codex_limited(done.stdout))
         print('codex_failed exit=%d reason=%s' % (done.returncode, 'limit' if limited else 'unavailable'), file=sys.stderr, flush=True)
         raise CodexFailed(429 if limited else 502)
-    text = (done.stdout or '').strip()
+    text = _research_message(done.stdout) if research else (done.stdout or '').strip()
     if kind is not None:
         try:
             if not isinstance(json.loads(text), dict):
@@ -333,10 +383,12 @@ def create_app(token, complete=None, codex=None, codex_ready=None):
         except Exception:
             return web.json_response({'error': 'invalid_request'}, status=400)
         call = complete
+        using_codex = False
         if isinstance(payload, dict) and 'transport' in payload:
             payload = dict(payload)
             if payload.pop('transport') != 'codex' or not codex_test:
                 return web.json_response({'error': 'invalid_completion'}, status=400)
+            using_codex = True
             call = codex
         async with semaphore:
             try:
@@ -345,6 +397,8 @@ def create_app(token, complete=None, codex=None, codex_ready=None):
             except ValueError:
                 return web.json_response({'error': 'invalid_completion'}, status=400)
             except Exception as error:
+                if using_codex and isinstance(error, CodexTurnTimeout):
+                    return web.json_response({'error': 'codex_turn_timeout'}, status=504)
                 status = getattr(error, 'status_code', 502)
                 if status not in (400, 401, 403, 404, 413, 429):
                     status = 502

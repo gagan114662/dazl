@@ -236,11 +236,50 @@ class CodexTestRoute(unittest.TestCase):
             self.run_codex({'prompt': brief}, code=1, stderr='request failed: ' + brief + ' confidential detail')
         self.assertEqual(log.getvalue().strip(), 'codex_failed exit=1 reason=unavailable')
 
+    @staticmethod
+    def research_reply():
+        return '\n'.join(['{"type":"thread.started"}', '{"type":"turn.started"}',
+                          '{"type":"item.completed","item":{"type":"agent_message","text":"{}"}}', '{"type":"turn.completed"}'])
+
+    def test_research_uses_only_completed_text_and_never_recovers_a_refusal(self):
+        payload = {'prompt': 'private', 'response_kind': 'buyer_research_turn'}
+        result, _ = self.run_codex(payload, stdout=self.research_reply())
+        self.assertEqual(result['response'], '{}')
+        for tail, status in [('{"type":"error","message":"HTTP 429"}', 429), ('{"type":"turn.failed"}', 502),
+                             ('{"type":"item.completed","item":{"type":"command_execution"}}', 502),
+                             ('incomplete', 502)]:
+            with self.assertRaises(gateway.CodexFailed) as error:
+                self.run_codex(payload, stdout=self.research_reply() + '\n' + tail)
+            self.assertEqual(error.exception.status_code, status)
+
+    def test_no_recovery_after_a_partial_answer_uncertain_cleanup_or_error(self):
+        import subprocess
+        start = b'{"type":"turn.started"}\n'
+        for output, diagnostic, reaped, status in [
+                (start, b'HTTP 429', True, 429),
+                (start, b'Authentication required', True, 502),
+                (start, b'', False, 502),
+                (b'', b'', True, 502),
+                (start + b'{"type":"error","message":"usage_limit_reached"}', b'', True, 429),
+                (start + b'{"type":"turn.failed"}', b'', True, 502),
+                (start + b'{"type":"item.completed","item":{"type":"agent_message"}}', b'', True, 502),
+                (start + b'incomplete', b'', True, 502)]:
+            def run(cmd, **kw):
+                error = subprocess.TimeoutExpired(cmd, kw['timeout'], output=output, stderr=diagnostic)
+                error.reaped = reaped
+                raise error
+            with self.assertRaises(gateway.CodexFailed) as late:
+                gateway.codex_complete({'prompt': 'private', 'response_kind': 'buyer_qualify'}, run=run,
+                    environ={'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex'})
+            self.assertEqual(late.exception.status_code, status)
+
     def test_structured_research_has_no_extra_tools_or_implicit_provider(self):
         # A research turn and a qualification both ran past 100 seconds on the
         # same founder search. These turns only read the supplied text.
         for kind in ('buyer_research_turn', 'buyer_qualify'):
-            _, seen = self.run_codex({'prompt': 'Check this hiring notice', 'response_kind': kind})
+            _, seen = self.run_codex({'prompt': 'Check this hiring notice', 'response_kind': kind}, stdout=self.research_reply())
+            self.assertIn('--json', seen['command'])
+            self.assertEqual(seen['kw']['timeout'], 45)
             command = seen['command']
             self.assertIn('--ignore-user-config', command)
             for value in ('model_reasoning_effort="low"', 'web_search="disabled"', 'mcp_servers={}',
@@ -381,6 +420,32 @@ class CodexRouting(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.close()
         self.assertEqual(calls, [])
+
+    async def test_only_a_reaped_private_research_timeout_can_offer_a_second_attempt(self):
+        import sys
+        from aiohttp.test_utils import TestClient, TestServer
+        from unittest.mock import patch
+        # No network or model. A real subprocess reaches the start of a
+        # turn but never delivers an answer, like the stalled research turn.
+        def codex(payload):
+            script = 'import time; print(\'{"type":"turn.started"}\',flush=True); time.sleep(20)'
+            with patch.object(gateway, 'codex_command', return_value=[sys.executable, '-I', '-c', script]), \
+                 patch.object(gateway, 'codex_runs_as', return_value='operator'):
+                return gateway.codex_complete(payload, environ={'DAZL_CODEX_TIMEOUT_S': '1'})
+        def native(payload):
+            raise gateway.CodexFailed(504)
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', native, codex=codex, codex_ready=True)))
+        await client.start_server()
+        try:
+            for private in (True, False):
+                payload = {'prompt': 'private', 'response_kind': 'buyer_research_turn'}
+                if private:
+                    payload['transport'] = 'codex'
+                response = await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'}, json=payload)
+                self.assertEqual(response.status, 504 if private else 502)
+                self.assertEqual(await response.json(), {'error': 'codex_turn_timeout' if private else 'completion_unavailable'})
+        finally:
+            await client.close()
 
     async def test_a_used_up_plan_comes_back_as_429(self):
         from aiohttp.test_utils import TestClient, TestServer

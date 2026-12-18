@@ -5,12 +5,14 @@ import { CONTRACT, GATEWAY, gatewayEnv, scanOf, withEnv, world, type Scan, type 
 
 gatewayEnv()
 const { runJob, claimKeyedJob } = await import('../lib/scan/runner.ts')
-const { createQueryJob } = await import('../lib/scan/store.ts')
+const { createQueryJob, cancelJob } = await import('../lib/scan/store.ts')
+const { reserveScanSpend } = await import('../lib/scan/spend-cap.ts')
 const { sqliteDb } = await import('../lib/db/client.ts')
 const { saveKey } = await import('../lib/llm/key-store.ts')
 const { listLeads } = await import('../lib/scan/store-db.ts')
 const { retrySearchBody } = await import('../lib/scan/retry-same-search.ts')
 const unavailable = () => Response.json({ error: 'completion_unavailable' }, { status: 502 })
+const timedOutTurn = () => Response.json({ error: 'codex_turn_timeout' }, { status: 504 })
 
 type Settings = {
   qualify?: boolean
@@ -18,12 +20,14 @@ type Settings = {
   parallel?: number
   stall?: boolean
   healthAfterTwo?: () => Response
+  onScan?: (scan: Scan) => void
   retry?: (scan: Scan) => Promise<void>
 }
-async function run(opts: Partial<WorldOptions>, { qualify, metered, parallel = 1, stall, healthAfterTwo, retry }: Settings = {}) {
+async function run(opts: Partial<WorldOptions>, { qualify, metered, parallel = 1, stall, healthAfterTwo, onScan, retry }: Settings = {}) {
   const previous = globalThis.fetch
   const w = world({ companies: 6, ...opts })
   const signals: (AbortSignal | null | undefined)[] = []
+  const modelSignals: (AbortSignal | null | undefined)[] = []
   globalThis.fetch = async (input, init) => {
     if (new URL(String(input)).pathname === '/health') {
       signals.push(init?.signal)
@@ -32,6 +36,7 @@ async function run(opts: Partial<WorldOptions>, { qualify, metered, parallel = 1
     }
     if (String(input) !== GATEWAY) return w.fetch(input, init)
     signals.push(init?.signal)
+    modelSignals.push(init?.signal)
     const response = await w.fetch(input, init)
     if (stall && w.calls.at(-1)?.company === 'Buyer 2 Offices') {
       // Headers arrived but the body never finished. Keep the event loop alive
@@ -55,11 +60,84 @@ async function run(opts: Partial<WorldOptions>, { qualify, metered, parallel = 1
       DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS: stall ? '30' : undefined, SITECRAWL_ENABLED: '0',
     }, async () => {
       const scan = await scanOf(w)
+      onScan?.(scan)
       const result = await runJob(scan.db, scan.job, scan.deps)
       await retry?.(scan)
-      return { result, scan, w, signals }
+      return { result, scan, w, signals, modelSignals }
     })
   } finally { globalThis.fetch = previous }
+}
+
+for (const stage of ['buyer_research_turn', 'buyer_qualify']) {
+  test(`a reaped private ${stage} gets one separately reserved attempt within the original deadline`, async t => {
+    let questions = 0, observed!: Scan
+    const logs: string[] = []
+    for (const level of ['info', 'warn'] as const) t.mock.method(console, level, (entry: string) => logs.push(entry))
+    const { scan, result, w, modelSignals } = await run({ companies: 1, onModel: call => {
+      if (call.kind !== stage) return
+      if (++questions === 1) return timedOutTurn()
+      const calls = observed.calls()
+      assert.equal(calls.length, call.n, 'the retry has its own reservation before dispatch')
+      assert.equal(calls.at(-2)?.status, 'settled')
+      assert.equal(calls.at(-2)?.actual_usd, 0)
+      assert.equal(calls.at(-1)?.status, 'reserved')
+      if (stage === 'buyer_qualify') return Response.json({ text: '{}' })
+    } }, { qualify: stage === 'buyer_qualify', onScan: active => { observed = active } })
+    assert.equal(questions, 2)
+    assert.equal(result, 'done')
+    assert.equal(scan.row().error, null)
+    assert.deepEqual(scan.leads().map(l => l.company), w.companies)
+    assert.equal(scan.calls().length, w.calls.length)
+    assert.ok(scan.calls().every(c => c.status === 'settled' && c.actual_usd === 0))
+    assert.equal(scan.report().discover?.requests, w.calls.length)
+    const [first, second] = w.calls.filter(c => c.kind === stage).map(c => modelSignals[c.n - 1])
+    assert.ok(first)
+    assert.equal(first, second)
+    const timeoutLogs = logs.filter(s => s.includes('"buyer_research_timeout"')).map(s => JSON.parse(s))
+    assert.deepEqual(timeoutLogs, [{ type: 'buyer_research_timeout', stage, attempt: 1, retry: true }])
+    assert.equal(logs.some(s => s.includes('buyer_completion_rejected')), false)
+  })
+}
+
+test('two reaped turns stop the queue, settle individually and keep a parallel confirmation', async () => {
+  let release!: () => void
+  const both = new Promise<void>(resolve => { release = resolve })
+  const { scan, result, w } = await run({ onModel: async call => {
+    if (call.company === 'Buyer 0 Offices') { await both; return timedOutTurn() }
+    if (call.company === 'Buyer 1 Offices') {
+      release()
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+  } }, { parallel: 2 })
+  assert.equal(result, 'failed')
+  assert.equal(scan.row().error, 'research_interrupted')
+  assert.deepEqual(scan.leads().map(l => l.company), [w.companies[1]])
+  assert.equal(scan.report().discover?.shown, 1)
+  assert.deepEqual(w.calls.filter(c => c.company).map(c => c.company).sort(), [w.companies[0], w.companies[0], w.companies[1]])
+  assert.equal(scan.calls().length, w.calls.length)
+  assert.equal(scan.report().discover?.requests, w.calls.length)
+  assert.ok(scan.calls().every(c => c.status === 'settled' && c.actual_usd === 0))
+})
+
+for (const scenario of ['metered', 'other 504', 'wrong status', 'conflicting envelope', 'uncertain', 'cancelled', 'refused']) {
+  test(`${scenario} never permits another private turn`, async () => {
+    let observed!: Scan
+    const { scan, result, w } = await run({ onModel: async call => {
+      if (call.company !== 'Buyer 2 Offices') return
+      if (scenario === 'other 504') return Response.json({ error: 'gateway_timeout' }, { status: 504 })
+      if (scenario === 'wrong status') return Response.json({ error: 'codex_turn_timeout' }, { status: 502 })
+      if (scenario === 'conflicting envelope') return Response.json({ error: 'codex_turn_timeout', refusal: true }, { status: 504 })
+      if (scenario === 'uncertain') (await reserveScanSpend('render', () => 0.01))!.uncertain()
+      if (scenario === 'cancelled') cancelJob(observed.db, observed.job.user_id, observed.id)
+      if (scenario === 'refused') return Response.json({ error: 'codex_turn_timeout' }, { status: 429 })
+      return timedOutTurn()
+    } }, { metered: scenario === 'metered', onScan: active => { observed = active } })
+    assert.equal(result, 'failed')
+    assert.equal(scan.row().error, scenario === 'metered' || scenario === 'uncertain' ? 'accounting_uncertain'
+      : scenario === 'cancelled' ? 'stopped_early' : scenario === 'refused' ? 'provider_rate_limited' : 'research_interrupted')
+    assert.equal(w.calls.filter(c => c.company).length, 3)
+    if (scenario === 'metered') assert.equal(scan.calls().at(-1)?.actual_usd, null)
+  })
 }
 
 for (const stage of ['buyer_research_turn', 'buyer_qualify']) {
