@@ -45,7 +45,12 @@ export function toE164(raw: string | null | undefined, country?: string | null):
   const s = String(raw ?? '').trim()
   if (!s || /[a-z]/i.test(s.replace(/\b(?:ext|x)\.?\s*\d+$/i, ''))) return null
   const main = s.replace(/\s*(?:ext\.?|x|#)\s*\d{1,6}$/i, '') // an extension can't be dialled from a chat link
-  const digits = main.replace(/\D/g, '')
+  // An optional domestic trunk prefix is printed as (0) after the calling code.
+  // Dial links and opt-outs must use the same international number. Preserve
+  // the zero when it is part of the international subscriber number.
+  const normalized = main.replace(/^(\+|00)(\d{1,3})\s*\(0\)/, (prefix, marker, code) =>
+    [...KEEPS_ZERO].some(iso => CALLING[iso] === code) ? prefix : marker + code)
+  const digits = normalized.replace(/\D/g, '')
   const ok = (d: string) => /^[1-9]\d{7,14}$/.test(d) ? `+${d}` : null
   if (/^\s*\+/.test(main)) return ok(digits)
   if (digits.startsWith('00')) return ok(digits.slice(2))

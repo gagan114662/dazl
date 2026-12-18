@@ -234,7 +234,7 @@ async function seedFollowupTenant() {
   db.prepare("INSERT INTO autopilot_settings (tenant_id, enabled, paused, consent_version, followups_enabled, daily_cap) VALUES ('A', 1, 0, ?, 1, 20)").run(CONSENT_VERSION)
   approvedMsg(db, 'M1', 'sent') // the sent first touch: history for this recipient, and the thread's original
   const wall0 = Math.floor(Date.now() / 1000)
-  db.prepare("UPDATE outreach_messages SET sent_at = ?, gmail_id = 'g1', thread_id = 'thread-1' WHERE id = 'M1'").run(wall0 - 4 * 86400)
+  db.prepare("UPDATE outreach_messages SET sent_at = ?, gmail_id = 'g1', thread_id = 'th1' WHERE id = 'M1'").run(wall0 - 4 * 86400)
   db.prepare("INSERT INTO followup_threads (tenant_id, thread_id, lead_id, to_email, root_message_id, last_activity_at, last_lead_reply_at, followups_sent) VALUES ('A', 'th1', 'L1', 'prospect@corp.example', 'root', ?, ?, 0)").run(wall0 - 4 * 86400, wall0 - 4 * 86400)
   db.prepare("INSERT INTO consent_ledger (id, tenant_id, contact, channel, scope, basis, evidence_ref, granted_at, expires_at) VALUES ('c1', 'A', 'prospect@corp.example', 'email', 'followup', 'reply_interest', 'gmail:x', ?, ?)").run(wall0 - 4 * 86400, wall0 + 90 * 86400)
   return { db, master: master2 }

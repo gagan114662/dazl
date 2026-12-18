@@ -70,7 +70,7 @@ async function open(width, results, ready = READY) {
     // the workspace HAS a thread (an older reply); Home's filters (?sent_since, ?class) match nothing
     if (p === '/api/outreach/inbox') { inboxUrls.push(u.search); const filtered = /sent_since=|class=/.test(u.search)
       const thread = { thread_id: 't-old', gmail_id: 'g-old', lead_id: null, job_id: null, from_email: 'pat@older.example', excerpt: 'Thanks, not now.', classification: 'other', received_at: NOW - 50 * 86400, replies: 1, company: 'Older Co', lead_name: null, followups_sent: null, stopped: null, unread: false, needs_owner: false }
-      return json({ threads: filtered ? [] : [thread], counts: { threads: filtered ? 0 : 1, needs_owner: 0, unread: 0, unread_needs_owner: 0 }, next_cursor: null, read_granted: true, consent_accepted: true, account: 'dana@brightsmile.example' }) }
+      return json({ available: true, booking_url: null, threads: filtered ? [] : [thread], counts: { threads: filtered ? 0 : 1, needs_owner: 0, unread: 0, unread_needs_owner: 0 }, next_cursor: null, read_granted: true, consent_accepted: true, account: 'dana@brightsmile.example' }) }
     return json({}, 404)
   })
   const page = await ctx.newPage()

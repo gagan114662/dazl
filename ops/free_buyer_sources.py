@@ -3,8 +3,11 @@ import asyncio
 import html
 import json
 import logging
+import math
 import re
+import time
 import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, parse_qs
 # The Bing feed is no longer asked: from these servers it answers with unrelated foreign-language pages, which is worse than no answer.
@@ -36,7 +39,10 @@ def clean(rows):
         if not isinstance(r, dict): continue
         title, url, snippet = r.get('title'), r.get('url'), r.get('snippet')
         if not all(isinstance(v, str) for v in [title,url,snippet]): continue
-        u = urlsplit(url)
+        try:
+            u = urlsplit(url)
+        except ValueError:
+            continue
         if u.scheme not in ['http','https'] or not u.hostname or u.username or u.password: continue
         out.append({'title': title[:300], 'url': url, 'snippet': snippet[:1000]})
         if len(out) == 12: break
@@ -76,6 +82,29 @@ def on_host(rows, host):
     return any(of(r) == host or of(r).endswith('.' + host) for r in rows)
 
 
+def retry_delay(value):
+    """HTTP Retry-After is a delay or a date. Convert the latter once, then use the service's monotonic clock."""
+    if not value: return 0
+    value = value.strip()
+    if re.fullmatch(r'[0-9]+', value):
+        delay = float(value)
+        return delay if math.isfinite(delay) else 0
+    try:
+        when = parsedate_to_datetime(value)
+        if when.tzinfo is not None:
+            return max(0.0, when.timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return 0
+
+
+class EndpointUnavailable(ValueError):
+    """HTTP refusal of the search endpoint, distinct from one engine failing inside it."""
+    def __init__(self, retry_after):
+        super().__init__('source_unavailable')
+        self.retry_after = retry_after
+
+
 class SearchState:
     """Shared between requests: remembers answers and leaves a refusing source alone for a while."""
     TTL = 1800.0
@@ -85,11 +114,13 @@ class SearchState:
     GAP = 1.5  # seconds between two upstream searches: the free engines suspend a caller that sends bursts
 
     def __init__(self, clock=None, parallel=1, sleep=None, gap=None):
-        import time
         self.clock = clock or time.monotonic
         self.cache = {}
+        self.inflight = {}
         self.cooling = {}
-        self.failures = {}
+        self.retry_at = {}
+        self.errors = {}
+        self.backoff = {}
         self.barren = {}
         self.gate = asyncio.Semaphore(parallel)
         self.sleep = sleep or asyncio.sleep
@@ -131,17 +162,40 @@ class SearchState:
             if len(self.cache) >= self.MAX_ENTRIES: self.cache.pop(next(iter(self.cache)))
         self.cache[self.key(query, locale)] = (self.clock() + self.TTL, rows)
 
-    def resting(self, source):
-        return self.cooling.get(source, 0.0) > self.clock()
+    @staticmethod
+    def endpoint(source):
+        # All SearXNG engine selections go to the same HTTP endpoint.
+        return 'searxng' if source.startswith('searxng-') else source
 
-    def refused(self, source):
-        n = self.failures.get(source, 0) + 1
-        self.failures[source] = n
-        self.cooling[source] = self.clock() + min(self.BACKOFF * (2 ** (n - 1)), self.BACKOFF_MAX)
+    def resting(self, source):
+        return max(self.cooling.get(source, 0.0), self.retry_at.get(self.endpoint(source), 0.0)) > self.clock()
+
+    def refused(self, source, *, retry_after=None):
+        self.errors.pop(source, None)
+        # Store a capped duration. An exponent overflows after a prolonged outage.
+        delay = min(self.backoff[source] * 2, self.BACKOFF_MAX) if source in self.backoff else self.BACKOFF
+        self.backoff[source] = delay
+        self.cooling[source] = self.clock() + delay
+        if retry_after is not None:
+            # The endpoint denied the request. Rotating the engine in the
+            # query string must not immediately call the same endpoint again.
+            endpoint = self.endpoint(source)
+            for other in SOURCES:
+                if self.endpoint(other) == endpoint:
+                    self.cooling[other] = max(self.cooling.get(other, 0.0), self.cooling[source])
+            self.retry_at[endpoint] = max(self.retry_at.get(endpoint, 0.0), self.clock() + retry_after)
         self.probed = self.clock()  # a source that just refused is not probed straight away
 
+    def failed(self, source):
+        # One anomalous response is query-specific. Two consecutive failures
+        # can otherwise hold every queued query for another 12 seconds each.
+        self.errors[source] = self.errors.get(source, 0) + 1
+        if self.errors[source] >= 2:
+            self.refused(source)
+
     def answered(self, source):
-        self.failures.pop(source, None); self.cooling.pop(source, None)
+        self.errors.pop(source, None)
+        self.backoff.pop(source, None); self.cooling.pop(source, None)
 
     USELESS_LIMIT = 3
 
@@ -164,8 +218,11 @@ class SearchState:
         now = self.clock()
         if not all(self.resting(s) for s in SOURCES): return None
         if self.probed is not None and now - self.probed < self.PROBE_GAP: return None
+        # A probe may interrupt our own backoff, never a provider's Retry-After.
+        eligible = [s for s in SOURCES if self.retry_at.get(self.endpoint(s), 0.0) <= now]
+        if not eligible: return None
         self.probed = now
-        return min(SOURCES, key=lambda s: self.cooling.get(s, 0.0))
+        return min(eligible, key=lambda s: self.cooling.get(s, 0.0))
 
 
 async def search_queries(queries, fetcher, state=None, locale=None):
@@ -175,24 +232,51 @@ async def search_queries(queries, fetcher, state=None, locale=None):
     async def one(query):
         hit = state.cached(query, locale)
         if hit is not None: return hit, 'cache', False
+        # A client may retry while the original request is still trying fallbacks.
+        # Share that work only while it runs. A later miss or outage gets a fresh try.
+        key = state.key(query, locale)
+        while key in state.inflight:
+            result = await asyncio.shield(state.inflight[key])
+            if result is not None:
+                rows, _, failed = result
+                return rows, 'cache' if rows else None, failed
+            # The original client disconnected. One waiter takes over using its own session.
+        pending = state.inflight[key] = asyncio.get_running_loop().create_future()
+        result = None
+        try:
+            result = await lookup(query)
+            return result
+        finally:
+            del state.inflight[key]
+            pending.set_result(result)
+
+    async def lookup(query):
         answered = False
         host, spare = wanted_host(query), None
-        candidates = [s for s in state.order() if not state.resting(s)]
-        if not candidates:
-            probe = state.probe()
-            candidates = [probe] if probe else []
-        for source in candidates:
-            if state.resting(source) and len(candidates) > 1: continue
+        order = state.order()
+        candidates = [s for s in order if not state.resting(s)]
+        for source in candidates or [None]:
             try:
                 async with state.gate:
-                    if state.resting(source) and len(candidates) > 1: continue
+                    # The prior request may have finished while this retry waited. Reuse its
+                    # public result only in the same locale and do not spend a pacing slot.
+                    hit = state.cached(query, locale)
+                    if hit is not None: return hit, 'cache', False
+                    if source is None:
+                        # A slow recovery probe can itself outlast the probe gap.
+                        # Decide only after the previous fetch has answered or refused.
+                        source = next((s for s in order if not state.resting(s)), None) or state.probe()
+                        if source is None: break
+                    elif state.resting(source):
+                        continue
                     await state.turn()
                     counts['attempts'] += 1
                     rows = await fetcher(source, query)
                 if not isinstance(rows, list): raise ValueError('invalid_source_response')
+                valid = clean(rows)
+                if rows and not valid: raise ValueError('invalid_source_response')
                 answered = True
                 state.answered(source)
-                valid = clean(rows)
                 if valid and not related(query, valid):
                     unrelated[source] = unrelated.get(source, 0) + 1
                     state.useless(source)
@@ -212,15 +296,14 @@ async def search_queries(queries, fetcher, state=None, locale=None):
                     return valid, source, False
                 state.useless(source)
             except Exception as error:
-                # Only a refusal (429/denied) or a dead connection rests the source; one slow or odd query does not.
+                # Count actual refusals separately from slow and malformed replies.
                 refusal = str(error) == 'source_unavailable' or (isinstance(error, OSError) and not isinstance(error, TimeoutError))
                 if refusal:
                     counts['refusals'] += 1
-                    state.refused(source)
-                elif isinstance(error, (TimeoutError, asyncio.TimeoutError)):
-                    counts['timeouts'] += 1
+                    state.refused(source, retry_after=error.retry_after if isinstance(error, EndpointUnavailable) else None)
                 else:
-                    counts['other_errors'] += 1
+                    state.failed(source)
+                    counts['timeouts' if isinstance(error, (TimeoutError, asyncio.TimeoutError)) else 'other_errors'] += 1
                 continue
         if spare is not None:
             state.remember(query, spare[0], locale)
@@ -270,6 +353,8 @@ async def fetch_source(client, source, query, upstream, locale=None):
         url='https://html.duckduckgo.com/html/';params={'q':query}
         if locale: params['kl']=ddg_region(locale)
     async with client.get(url, params=params) as response:
+        if response.status in (429, 503):
+            raise EndpointUnavailable(retry_delay(response.headers.get('Retry-After')))
         if response.status != 200: raise ValueError('source_unavailable')
         data=bytearray()
         async for chunk in response.content.iter_chunked(65536):
@@ -279,7 +364,11 @@ async def fetch_source(client, source, query, upstream, locale=None):
         result=json.loads(data)
         failed={row[0] for row in result.get('unresponsive_engines',[]) if isinstance(row,list) and row and isinstance(row[0],str)}
         if not result.get('results') and set(engines).issubset(failed): raise ValueError('source_unavailable')
-        return [{'title':r.get('title',''),'url':r.get('url',''),'snippet':r.get('content','')} for r in result.get('results',[])[:12]]
+        items = result.get('results')
+        if not isinstance(items, list): raise ValueError('invalid_source_response')
+        rows = [{'title':r.get('title',''),'url':r.get('url',''),'snippet':r.get('content','')} for r in items[:12] if isinstance(r, dict)]
+        if items and not rows: raise ValueError('invalid_source_response')
+        return rows
     if source=='bing-rss':
         root=ET.fromstring(data)
         if root.tag!='rss':raise ValueError('invalid_feed')

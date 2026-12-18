@@ -1,4 +1,5 @@
 import importlib.util
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -125,6 +126,77 @@ class BoundedCompletion(unittest.TestCase):
         self.assertEqual(len([x for x in calls if x[0] == 'create']), 1)
 
 class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
+    async def test_local_setup_errors_do_not_reserve_a_billable_call(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from unittest.mock import patch
+        calls, deps = BoundedCompletion().fixture()
+        def fail(*args, **kwargs):
+            raise RuntimeError('private setup diagnostic')
+        def complete(payload):
+            stage = payload['prompt']
+            if stage == 'import':
+                with patch.dict('sys.modules', {'hermes_cli.runtime_provider': None}):
+                    return gateway.native_complete(payload)
+            return gateway.complete_once(payload, **{**deps, stage: fail})
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', complete, codex_ready=False)))
+        await client.start_server()
+        try:
+            for stage in ['import', 'resolve', 'build', 'kwargs_for']:
+                with self.subTest(stage=stage):
+                    response = await client.post('/api/hermes/analyze',
+                        headers={'Authorization': 'Bearer fixture-service-token'}, json={'prompt': stage})
+                    self.assertEqual((response.status, await response.json()), (400, {'error': 'invalid_completion'}))
+            self.assertFalse(any(name == 'create' for name, _ in calls))
+        finally:
+            await client.close()
+
+    async def test_native_dispatch_or_reply_failure_cannot_release_the_hold(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        calls = []
+        def create(**kwargs):
+            case = kwargs['messages'][0]['content']
+            calls.append(case)
+            if case == 'timeout':
+                raise TimeoutError('private diagnostic')
+            if case == 'refused':
+                error = RuntimeError('private diagnostic')
+                error.status_code = 429
+                raise error
+            def usage():
+                if case == 'decode':
+                    raise ValueError('private diagnostic')
+                if case == 'encode':
+                    return {'unserializable': object()}
+                return {'input_tokens': 10, 'output_tokens': 3}
+            return SimpleNamespace(model=gateway.MODEL, content=[], usage=SimpleNamespace(model_dump=usage))
+        def close():
+            raise ValueError('private cleanup diagnostic')
+        def complete(payload):
+            return gateway.complete_once(payload,
+                resolve=lambda **kw: {'provider': 'anthropic', 'api_mode': 'anthropic_messages', 'api_key': 'fixture'},
+                build=lambda *a, **kw: SimpleNamespace(messages=SimpleNamespace(create=create), close=close),
+                kwargs_for=lambda **kw: {k: kw[k] for k in ('model', 'messages', 'max_tokens')})
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', complete, codex_ready=False)))
+        await client.start_server()
+        try:
+            async def request(prompt):
+                return await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'},
+                                         json={'prompt': prompt})
+            invalid = await request('')
+            self.assertEqual((invalid.status, await invalid.json()), (400, {'error': 'invalid_completion'}))
+            self.assertEqual(calls, [])
+            for case in ('timeout', 'decode', 'encode'):
+                response = await request(case)
+                self.assertEqual((response.status, await response.json()), (502, {'error': 'accounting_uncertain'}))
+            refused = await request('refused')
+            self.assertEqual(refused.status, 429)
+            success = await request('success')
+            self.assertEqual(success.status, 200)
+            self.assertEqual((await success.json())['usage'], {'input_tokens': 10, 'output_tokens': 3})
+            self.assertEqual(calls, ['timeout', 'decode', 'encode', 'refused', 'success'])
+        finally:
+            await client.close()
+
     async def test_real_http_auth_precedes_dispatch_and_reports_bounded_contract(self):
         from aiohttp.test_utils import TestClient, TestServer
         calls = []
@@ -153,6 +225,90 @@ class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
             await client.close()
 
 class ConcurrentResearch(unittest.IsolatedAsyncioTestCase):
+    async def test_abandoned_call_is_never_dispatched_under_shipping_server_defaults(self):
+        await self.exercise_queue(cancel_handlers=False)
+
+    async def test_cancelled_http_task_cannot_give_away_a_running_provider_slot(self):
+        await self.exercise_queue(cancel_handlers=True)
+
+    async def exercise_queue(self, cancel_handlers):
+        import asyncio, threading, time
+        from aiohttp import ClientSession, ClientTimeout, web
+        release = threading.Event()
+        all_entered = threading.Event()
+        started = []
+        lock = threading.Lock()
+
+        def callback(payload):
+            with lock:
+                started.append(payload['prompt'])
+                if len(started) == 8:
+                    all_entered.set()
+            release.wait(8)
+            return {'response': 'fixture'}
+
+        app = gateway.create_app('local-fixture', complete=callback, codex=callback, codex_ready=True)
+        runner = web.AppRunner(app, handler_cancellation=cancel_handlers, access_log=None)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await web.TCPSite(runner, '127.0.0.1', 0).start()
+        url = 'http://127.0.0.1:' + str(runner.addresses[0][1])
+        client = ClientSession(headers={'Authorization': 'Bearer local-fixture'})
+        self.addAsyncCleanup(client.close)
+
+        async def send(name, *, codex=False, timeout=7, deadline=None):
+            headers = {} if deadline is None else {gateway.DEADLINE_HEADER: str(deadline)}
+            data = {'prompt': name}
+            if codex:
+                data['transport'] = 'codex'
+            async with client.post(url + '/api/hermes/analyze', headers=headers, json=data,
+                                   timeout=ClientTimeout(total=timeout)) as response:
+                return response.status, await response.json()
+
+        async def counts():
+            async with client.get(url + '/health') as response:
+                return (await response.json())['admission']
+
+        async def until(key, expected):
+            for _ in range(100):
+                if (await counts())[key] == expected:
+                    return
+                await asyncio.sleep(.01)
+            self.fail((key, expected, await counts()))
+
+        tasks = [asyncio.create_task(send(str(i), codex=i % 2 == 0)) for i in range(8)]
+        try:
+            self.assertTrue(await asyncio.to_thread(all_entered.wait, 2))
+            if cancel_handlers:
+                tasks[0].cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await tasks.pop(0)
+            with self.assertRaises(asyncio.TimeoutError):
+                await send('abandoned', codex=True, timeout=.12)
+            await until('queued', 1)
+            if cancel_handlers:
+                await until('abandoned', 1)
+            self.assertEqual((await counts())['started'], 8)
+            self.assertEqual(await send('expired', deadline=int(time.time()*1000)+100),
+                             (429, {'error': 'gateway_expired'}))
+            self.assertEqual((await send('invalid', deadline='NaN'))[0], 400)
+            self.assertEqual((await send('old', deadline=1))[0], 429)
+            waiting = 8 if cancel_handlers else 7
+            tasks.extend(asyncio.create_task(send('waiting-' + str(i))) for i in range(waiting))
+            await until('queued', 2 + waiting)
+            self.assertEqual(await send('overload'), (429, {'error': 'gateway_refused'}))
+            self.assertEqual((await counts())['started'], 8)
+        finally:
+            release.set()
+            responses = await asyncio.gather(*tasks, return_exceptions=True)
+        self.assertTrue(all(isinstance(r, tuple) and r[0] == 200 for r in responses))
+        for codex in (True, False):
+            self.assertEqual((await send('after', codex=codex))[0], 200)
+        self.assertCountEqual(started, [str(i) for i in range(8)] +
+                              ['waiting-' + str(i) for i in range(waiting)] + ['after', 'after'])
+        self.assertEqual(await counts(), dict(started=len(started), finished=len(started),
+                         queued=2+waiting, refused=1, expired=2, abandoned=1))
+
     async def test_eight_authenticated_research_agents_are_not_rejected_as_busy(self):
         import asyncio, threading
         from aiohttp.test_utils import TestClient, TestServer
@@ -206,7 +362,6 @@ class CodexTestRoute(unittest.TestCase):
         return gateway.codex_complete(payload, run=run, environ=env), seen
 
     def test_one_read_only_run_with_the_schema_and_no_secrets(self):
-        import subprocess
         kind = sorted(gateway.SCHEMAS)[0]
         result, seen = self.run_codex({'prompt': 'Fixture page text', 'max_tokens': 1024, 'response_kind': kind})
         command = seen['command']
@@ -215,14 +370,109 @@ class CodexTestRoute(unittest.TestCase):
         self.assertEqual(seen['kw']['timeout'], gateway.CODEX_TIMEOUT_S)
         self.assertLess(gateway.CODEX_TIMEOUT_S, 120, 'the answer lands before the app stops waiting')
         self.assertEqual(seen['schema'], gateway.SCHEMAS[kind])
-        self.assertEqual(command[-2], '--')
-        self.assertTrue(command[-1].endswith('Fixture page text'))
+        self.assertEqual(command[-2:], ['--ephemeral', '-'])
+        self.assertNotIn('Fixture page text', ' '.join(command))
+        self.assertEqual(seen['kw']['input'], gateway.CODEX_PREAMBLE + 'Fixture page text')
         self.assertEqual(seen['kw']['env'], {'PATH': '/usr/bin'}, 'no token, no HOME, no login reaches Codex')
-        self.assertIs(seen['kw']['stdin'], subprocess.DEVNULL)
+        self.assertNotIn('stdin', seen['kw'])
         self.assertEqual(seen['mode'], 0o755)
         self.assertEqual(result['model'], 'chatgpt-codex')
         self.assertEqual(result['usage'], {'input_tokens': 0, 'output_tokens': 0})
         self.assertEqual(result['response'], '{"ok": true}')
+
+    def test_private_prompts_are_absent_from_command_and_error_logs(self):
+        import contextlib, io
+        brief = '--model private text\n' + '長文' * 4000
+        _, seen = self.run_codex({'prompt': brief}, stdout='plain')
+        self.assertEqual(seen['kw']['input'], gateway.CODEX_PREAMBLE + brief)
+        self.assertNotIn('private text', ' '.join(seen['command']))
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log), self.assertRaises(gateway.CodexFailed):
+            self.run_codex({'prompt': brief}, code=1, stderr='request failed: ' + brief + ' confidential detail')
+        self.assertEqual(log.getvalue().strip(), 'codex_failed exit=1 reason=unavailable')
+
+    @staticmethod
+    def research_reply():
+        return '\n'.join(['{"type":"thread.started"}', '{"type":"turn.started"}',
+                          '{"type":"item.completed","item":{"type":"agent_message","text":"{}"}}', '{"type":"turn.completed"}'])
+
+    def test_research_uses_only_completed_text_and_never_recovers_a_refusal(self):
+        payload = {'prompt': 'private', 'response_kind': 'buyer_research_turn'}
+        result, _ = self.run_codex(payload, stdout=self.research_reply())
+        self.assertEqual(result['response'], '{}')
+        for tail, status in [('{"type":"error","message":"HTTP 429"}', 429), ('{"type":"turn.failed"}', 502),
+                             ('{"type":"item.completed","item":{"type":"command_execution"}}', 502),
+                             ('incomplete', 502)]:
+            with self.assertRaises(gateway.CodexFailed) as error:
+                self.run_codex(payload, stdout=self.research_reply() + '\n' + tail)
+            self.assertEqual(error.exception.status_code, status)
+
+    def test_rate_limit_must_come_from_a_diagnostic_and_not_the_lead(self):
+        for event, code, status in [
+                ('{"type":"turn.failed","error":{"status":429}}', 0, 429),
+                ('{"type":"error","status_code":"429"}', 1, 429),
+                ('{"type":"item.completed","item":{"type":"agent_message","text":"API rate limits"}}', 1, 502)]:
+            with self.assertRaises(gateway.CodexFailed) as result:
+                self.run_codex({'prompt': 'private', 'response_kind': 'buyer_research_turn'}, stdout=event, code=code)
+            self.assertEqual(result.exception.status_code, status)
+
+    def test_no_recovery_after_a_partial_answer_uncertain_cleanup_or_error(self):
+        import subprocess
+        start = b'{"type":"turn.started"}\n'
+        for output, diagnostic, reaped, status in [
+                (start, b'HTTP 429', True, 429),
+                (b'{"type":"turn.started","refusal":true}', b'', True, 502),
+                (b'{"type":"turn.started","status_code":429}', b'', True, 429),
+                (b'{"type":"thread.started","error":"denied"}\n' + start, b'', True, 502),
+                (b'{"type":"thread.started","thread_id":"abc"}\n' + start, b'', True, 504),
+                (start + b'{"type":"item.completed","item":{"text":"API rate limits"}}', b'', True, 502),
+                (start, b'Authentication required', True, 502),
+                (start, b'', False, 502),
+                (b'', b'', True, 502),
+                (start + b'{"type":"error","message":"usage_limit_reached"}', b'', True, 429),
+                (start + b'{"type":"turn.failed"}', b'', True, 502),
+                (start + b'{"type":"item.completed","item":{"type":"agent_message"}}', b'', True, 502),
+                (start + b'incomplete', b'', True, 502)]:
+            def run(cmd, **kw):
+                error = subprocess.TimeoutExpired(cmd, kw['timeout'], output=output, stderr=diagnostic)
+                error.reaped = reaped
+                raise error
+            with self.assertRaises(gateway.CodexFailed) as late:
+                gateway.codex_complete({'prompt': 'private', 'response_kind': 'buyer_qualify'}, run=run,
+                    environ={'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex'})
+            self.assertEqual(late.exception.status_code, status)
+
+    def test_structured_research_has_no_extra_tools_or_implicit_provider(self):
+        # A research turn and a qualification both ran past 100 seconds on the
+        # same founder search. These turns only read the supplied text.
+        for kind in ('buyer_research_turn', 'buyer_qualify'):
+            _, seen = self.run_codex({'prompt': 'Check this hiring notice', 'response_kind': kind}, stdout=self.research_reply())
+            self.assertIn('--json', seen['command'])
+            self.assertEqual(seen['kw']['timeout'], 45)
+            command = seen['command']
+            self.assertIn('--ignore-user-config', command)
+            for value in ('model_reasoning_effort="low"', 'web_search="disabled"', 'mcp_servers={}',
+                          'forced_login_method="chatgpt"', 'model_provider="openai"'):
+                self.assertIn(['-c', value], [command[i:i+2] for i in range(len(command))])
+            disabled = {command[i+1] for i, flag in enumerate(command) if flag == '--disable'}
+            self.assertTrue({'apps', 'plugins', 'multi_agent', 'shell_tool', 'unified_exec'} <= disabled)
+
+    def test_a_budget_limited_worker_must_not_be_reported_as_an_ordinary_timeout(self):
+        import contextlib, io, subprocess
+        def run(command, **kw):
+            raise subprocess.TimeoutExpired(command, kw['timeout'], stderr=b'HTTP 429 Too Many Requests\nprivate material')
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log), self.assertRaises(gateway.CodexFailed) as caught:
+            gateway.codex_complete({'prompt': 'private brief'}, run=run, environ={'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex'})
+        self.assertEqual(caught.exception.status_code, 429)
+        self.assertNotIn('private', log.getvalue())
+
+    def test_ordinary_digits_are_not_a_backoff_but_early_provider_errors_are(self):
+        for text in (b'elapsed=429ms', b'company +1 555 429 4123', '2026-12-18T03:42:31.429Z', '429 Acacia Street'):
+            self.assertFalse(gateway._codex_limited(text))
+        for text in (b'HTTP 429\n' + b'x' * 5000, 'unexpected status 429', 'HTTP/2 429',
+                     'usage_limit_reached', 'rate_limit_exceeded', '429 Too Many Requests'):
+            self.assertTrue(gateway._codex_limited(text))
 
     def test_the_model_comes_from_the_environment_and_the_timeout_never_passes_the_apps(self):
         _, seen = self.run_codex({'prompt': 'x'}, stdout='plain', environ={'DAZL_CODEX_MODEL': 'gpt-5-codex', 'DAZL_CODEX_TIMEOUT_S': '600'})
@@ -247,6 +497,39 @@ class CodexTestRoute(unittest.TestCase):
         with self.assertRaises(gateway.CodexFailed) as late:
             gateway.codex_complete({'prompt': 'x'}, run=run, environ={'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex'})
         self.assertEqual(late.exception.status_code, 502)
+
+    def test_completed_worker_receives_text_on_stdin_and_returns_separate_streams(self):
+        import sys
+        script = 'import sys; print(sys.stdin.read()); print("diagnostic", file=sys.stderr)'
+        command = [sys.executable, '-I', '-c', script]
+        result = gateway._run_codex(command, input='résumé', timeout=5, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), 'résumé')
+        self.assertEqual(result.stderr.strip(), 'diagnostic')
+        self.assertNotIn('résumé', result.args)
+
+    @unittest.skipUnless(os.name == 'posix', 'the gateway runs on POSIX')
+    def test_timeout_allows_the_launcher_to_stop_its_worker(self):
+        import sys, tempfile
+        from unittest.mock import patch
+        # sudo forwards TERM to the other user's worker. KILL leaves it behind.
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / 'stopped'
+            script = (
+                'import pathlib,signal,sys,time\n'
+                'def stop(*args):\n'
+                '    pathlib.Path(sys.argv[1]).touch()\n'
+                '    sys.exit(0)\n'
+                'signal.signal(signal.SIGTERM, stop)\n'
+                'time.sleep(20)\n'
+            )
+            command = [sys.executable, '-I', '-c', script, str(marker)]
+            with patch.object(gateway, 'codex_command', return_value=command), \
+                 patch.object(gateway, 'codex_runs_as', return_value='operator'), \
+                 self.assertRaises(gateway.CodexFailed) as late:
+                gateway.codex_complete({'prompt': 'fixture'}, environ={'DAZL_CODEX_TIMEOUT_S': '1'})
+            self.assertEqual(late.exception.status_code, 502)
+            self.assertTrue(marker.exists(), 'timeout must signal the launcher before a hard kill')
 
     def test_a_used_up_plan_reads_as_429_and_anything_else_as_502(self):
         with self.assertRaises(gateway.CodexFailed) as limit:
@@ -306,6 +589,32 @@ class CodexRouting(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.close()
         self.assertEqual(calls, [])
+
+    async def test_only_a_reaped_private_research_timeout_can_offer_a_second_attempt(self):
+        import sys
+        from aiohttp.test_utils import TestClient, TestServer
+        from unittest.mock import patch
+        # No network or model. A real subprocess reaches the start of a
+        # turn but never delivers an answer, like the stalled research turn.
+        def codex(payload):
+            script = 'import time; print(\'{"type":"turn.started"}\',flush=True); time.sleep(20)'
+            with patch.object(gateway, 'codex_command', return_value=[sys.executable, '-I', '-c', script]), \
+                 patch.object(gateway, 'codex_runs_as', return_value='operator'):
+                return gateway.codex_complete(payload, environ={'DAZL_CODEX_TIMEOUT_S': '1'})
+        def native(payload):
+            raise gateway.CodexFailed(504)
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', native, codex=codex, codex_ready=True)))
+        await client.start_server()
+        try:
+            for private in (True, False):
+                payload = {'prompt': 'private', 'response_kind': 'buyer_research_turn'}
+                if private:
+                    payload['transport'] = 'codex'
+                response = await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'}, json=payload)
+                self.assertEqual(response.status, 504 if private else 502)
+                self.assertEqual(await response.json(), {'error': 'codex_turn_timeout' if private else 'accounting_uncertain'})
+        finally:
+            await client.close()
 
     async def test_a_used_up_plan_comes_back_as_429(self):
         from aiohttp.test_utils import TestClient, TestServer

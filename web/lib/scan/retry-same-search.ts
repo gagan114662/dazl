@@ -1,3 +1,4 @@
+import { MAX_QUERY } from './icp.ts'
 import { asDb, type DbLike } from '../db/client.ts'
 
 // "Try again" runs the same search: the original request and offer, and with them the buyer profile and the spending controls
@@ -22,19 +23,46 @@ function controls(stored: Record<string, unknown> | null): Controls | null {
   return Object.keys(out).length ? out : null
 }
 
-// On the Db layer (lib/db/client.ts), so it reads the same on SQLite and Postgres; a store without the icp and run_budget
-// columns is read without them.
-export async function retrySearchBody(d: DbLike, tenant: string, id: string): Promise<RetryBody | null> {
+// Only the server-created Request instance has this identity. A client cannot
+// mark an ordinary search as a replay with a header, payload or key prefix.
+const historicalRequests = new WeakSet<Request>()
+export function historicalSearch<T extends Request>(req: T): T {
+  historicalRequests.add(req)
+  return req
+}
+export const isHistoricalSearch = (req: Request) => historicalRequests.has(req)
+
+export async function retrySearchBody(d: DbLike, tenant: string, id: string, revision?: unknown): Promise<RetryBody | null> {
   if (!/^[a-f0-9]{24}$/.test(id)) return null
   const db = asDb(d)
   let row: Row | undefined
   try { row = await db.get<Row>('SELECT status,error,query,offer,seller,icp,run_budget FROM scan_jobs WHERE id=? AND user_id=?', [id, tenant]) }
-  catch { row = await db.get<Row>('SELECT status,error,query,offer,seller FROM scan_jobs WHERE id=? AND user_id=?', [id, tenant]) }
+  catch (e) {
+    // Only a legacy SQLite store missing BOTH fields may omit them.
+    // A partial schema or a transient read error must not widen a retry.
+    const unavailable = new Error('original_controls_unavailable')
+    if (db.kind !== 'sqlite' || !(e instanceof Error) || !/^no such column: (icp|run_budget)$/i.test(e.message)) throw unavailable
+    const columns = await db.all<{name:string}>('PRAGMA table_info(scan_jobs)').catch(() => { throw unavailable })
+    if (!columns.length || columns.some(c => ['icp','run_budget'].includes(c.name.toLowerCase()))) throw unavailable
+    row = await db.get<Row>('SELECT status,error,query,offer,seller FROM scan_jobs WHERE id=? AND user_id=?', [id, tenant]).catch(() => { throw unavailable })
+  }
   if (!row) return null
   if (!['done', 'failed'].includes(row.status)) throw new Error('still_running')
   if (['accounting_uncertain', 'accounting_failed'].includes(row.error ?? '')) throw new Error('uncertain_cost')
   const offer = row.offer || row.seller
   if (!row.query || !offer) throw new Error('original_offer_missing')
-  const icp = object(row.icp), budget = controls(object(row.run_budget))
-  return { query: row.query, offer, ...(icp ? { icp } : {}), ...(budget ? { budget } : {}) }
+  // Only the wording can be changed here. A revision is a new, typed
+  // request, never a reviewed target or a website approval.
+  let query = row.query
+  if (revision !== undefined || row.error === 'buyer_intent_unresolved') {
+    if (row.status !== 'failed' || row.error !== 'buyer_intent_unresolved' || typeof revision !== 'string') throw new Error('invalid_revision')
+    query = revision.trim()
+    if (query.length < 3 || query.length > MAX_QUERY || query === row.query.trim()) throw new Error('invalid_revision')
+  }
+  const icp = object(row.icp), stored = object(row.run_budget), budget = controls(stored)
+  if ((row.icp != null && !icp) || (row.run_budget != null && !stored)) throw new Error('original_controls_unavailable')
+  for (const key of ['max_usd','credit_enrichment','paid_fallback','judge'] as const) {
+    if (stored && key in stored && stored[key] !== budget?.[key]) throw new Error('original_controls_unavailable')
+  }
+  return { query, offer, ...(icp ? { icp } : {}), ...(budget ? { budget } : {}) }
 }

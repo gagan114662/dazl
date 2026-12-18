@@ -6,9 +6,13 @@ The one measure of progress: how many good leads a real request returns. Updated
 - How to run: [`bench/README.md`](bench/README.md)
 - Run tables: [`bench/results/`](bench/results/) (counts only; no lead or contact data, the repo is public)
 
-## Launch bar
+## December 17 private comparison
 
-| Measure | Bar | Latest |
+[Paired results and scope](bench/results/2026-12-17-87006793-codex.md) · #2249, #2240 and #2242. Main showed 6 leads with 1 Ready. The candidate showed 7 with 0 Ready. Both attempted 15 prompts. The last prompt was withheld after one unsettled reservation. The release target remains at least five **Ready** companies on 13 of the 16 original prompts, at least 70% named and 100% dated among shown leads, under US$1 per prompt. The earlier runs below use different measures.
+
+## Historical launch comparisons
+
+| Measure | Bar | November 22 |
 |---|---|---|
 | Prompts with at least 5 leads shown | 13 of 16 | 10 of 16 (new engine); 0 of 16 (baseline) |
 | Shown leads with a named person | 70% | 94% (66 of 70) |

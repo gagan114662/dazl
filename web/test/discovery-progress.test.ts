@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import * as runner from '../lib/scan/runner.ts'
+import { measureCase } from '../scripts/matrix-score.mts'
 // Module functions reached by name in a test: called with fixture rows, and what they return is not read.
 type Internal = (...args: unknown[]) => unknown
 const seed=()=>{
@@ -91,6 +92,32 @@ test('a lead shown early says it is still being researched; the research result 
  show(db,job,{...lead,contact_research:{reason:'verified_work_email',pages_read:1,team_pages_read:1,linkedin_match:false}})
  assert.deepEqual(research(),['Named buyer’s work email verified'])
  db.close()
+})
+test('the final proof sentence and its event day replace the early claim together on the same lead', t => {
+ const show=(runner as unknown as Record<string, Internal>).streamDiscoveryLeadProgress
+ const {db,job,lead}=seed()
+ t.after(()=>db.close())
+ const early={...lead,person:null,title:null,person_source_url:null,email:null,email_source_url:null}
+ const contact_research={reason:'verified_work_email',pages_read:2,team_pages_read:1,linkedin_match:false}
+ const day='2026-10-14', sentence='Buyer Offices opened its new office on 14 October 2026.'
+ const event={...lead,signal:sentence,evidence_quote:sentence,date:day,date_source:'page',date_on_page:true,contact_research}
+ const result=()=>measureCase(db,job.user_id,job.id,{expect:{location_keywords:[],category_keywords:[]}},new Date('2026-10-15T12:00:00Z'))
+ const proof=()=>db.prepare('SELECT id, signal, evidence_excerpt, event_date, date_status, event_date_proof, event_date_proof_note, timing_note, intent FROM leads').all()
+ show(db,job,early)
+ const id=db.prepare('SELECT id FROM leads').pluck().get()
+ assert.equal(result().dated_pct,0)
+ show(db,job,event)
+ assert.deepEqual(proof(),[{id,signal:sentence,evidence_excerpt:sentence,event_date:day,date_status:'verified',event_date_proof:'page_bound',
+   event_date_proof_note:'the date is printed on the proof page',timing_note:null,intent:4}])
+ assert.equal(result().dated_pct,100)
+ show(db,job,{...lead,contact_research})
+ assert.deepEqual(proof(),[{id,signal:lead.signal,evidence_excerpt:lead.evidence_quote,event_date:null,date_status:'undated',
+   event_date_proof:null,event_date_proof_note:null,timing_note:null,intent:3}])
+ assert.equal(result().dated_pct,0,'a different quote from the same URL cannot retain the old date')
+ db.prepare('UPDATE leads SET human_confirmed_at=1 WHERE scan_job_id=?').run(job.id)
+ const confirmed=proof()
+ show(db,job,event)
+ assert.deepEqual(proof(),confirmed,'a person has already confirmed the earlier claim')
 })
 // Owner rule (2026-12-12): a researched company whose source page was read and names it, but whose proof sentence did not pass
 // the check, is kept for the person's review as "proof weak" the moment its research ends, with any contact that was verified.

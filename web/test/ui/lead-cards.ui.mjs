@@ -66,7 +66,9 @@ const LEADS = [
 ]
 let outreachMode = 'ok'
 let heldMode = false; const retryCalls = []
-// writes: every non-GET /api call made from the Leads page (the Outreach page a successful draft opens is not counted).
+// Separate validated search-view receipts from product writes on the Leads page.
+const feedbackPath = '/api/leads/' + 'c'.repeat(24) + '/feedback'
+LEADS[1].useful_feedback_id = null
 const writes = []; const outreachBodies = []; const quarantineCalls = []
 const drafted = [] // leads with a draft made from them: the campaign record Leads reads its Approved tab from
 const DRAFT_ID = 'e'.repeat(24)
@@ -79,11 +81,32 @@ const routeApi = async route => {
   if (u.origin !== base) return route.abort()
   if (!u.pathname.startsWith('/api/')) return route.continue()
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+  if (m === 'POST' && u.pathname === '/api/track') {
+    const data = req.postDataJSON()
+    assert.ok(['view', 'shown', 'ready', 'left'].includes(data.phase))
+    assert.deepEqual(data, { event: 'search_view', job_id: JOB, phase: data.phase })
+    return json({ ok: true })
+  }
   let from = ''; try { from = new URL(req.frame().url()).pathname } catch { /* no frame: not the Leads page */ }
   if (m !== 'GET' && from === '/app/leads') writes.push(`${m} ${u.pathname}`)
-  if (u.pathname === '/api/scan/status') return json({ status: 'done', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location' })
+  if (u.pathname === feedbackPath) {
+    const body = JSON.parse(req.postData())
+    assert.equal(body.useful, true)
+    if (m === 'POST') {
+      assert.equal(body.verdict, 'accept')
+      LEADS[1].useful_feedback_id = 'mark1'
+      return json({ feedback: { id: 'mark1' } }, 201)
+    }
+    assert.equal(m, 'DELETE')
+    assert.equal(body.id, 'mark1')
+    LEADS[1].useful_feedback_id = null
+    return json({ reset: true })
+  }
+  if (u.pathname === '/api/scan/status') return json({ job_id: JOB, status: 'done', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location' })
   if (u.pathname === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: LEADS })
   if (u.pathname === '/api/scan/jobs') return json({ jobs: [] })
+  if (m === 'GET' && u.pathname === '/api/settings/profile') return json({ sells: 'Practice management software' })
+  if (m === 'GET' && u.pathname === '/api/monitors') return json({ monitors: [] })
   if (u.pathname === `/api/campaigns/${JOB}`) return json({ job: { id: JOB }, leads: [], messages: drafted.map((lead_id, i) => ({ id: `${i}`.padStart(24, 'f'), lead_id, to_email: 'hello@brightdental.example', subject: 'Hi', status: 'draft', created_at: 1, sent_at: null })) })
   if (u.pathname === '/api/outreach' && m === 'POST') {
     const body = JSON.parse(req.postData()); outreachBodies.push(body)
@@ -111,9 +134,89 @@ const panelCard = (p, name) => p.getByTestId('lead-panel').getByTestId('lead-car
 const open = async (p, name) => { await rowOf(p, name).getByTestId('open-lead').click(); const card = panelCard(p, name); await card.waitFor({ timeout: 15000 }); return card }
 const closePanel = async p => { await p.getByTestId('lead-panel-close').click(); await p.getByTestId('lead-panel').waitFor({ state: 'detached', timeout: 5000 }) }
 try {
+  // A completed search is distinct from a successful read of its saved leads.
+  // A retry is one GET, even on a double click. Failed refreshes keep this job’s rows.
+  {
+    const recovery = await ctx.newPage()
+    let mode = 'http'
+    const reads = []
+    let release
+    const pending = new Promise(resolve => { release = resolve })
+    await recovery.route(url => url.pathname === '/api/leads', async route => {
+      const req = route.request()
+      const params = new URL(req.url()).searchParams
+      reads.push([req.method(), params.get('job_id'), params.get('all')])
+      if (mode === 'http') return route.fulfill({ status: 503 })
+      if (mode === 'malformed') return route.fulfill({ contentType: 'application/json', body: '{"leads":' })
+      if (mode === 'other-job') return route.fulfill({ json: { job_id: 'd'.repeat(24), status: 'done', leads: [LEADS[1]] } })
+      if (mode === 'bad-row') return route.fulfill({ json: { job_id: JOB, status: 'done', leads: [null] } })
+      if (mode === 'slow') await pending
+      const all = params.has('all')
+      return route.fulfill({ json: { job_id: JOB, status: 'done', hidden_count: all ? 0 : 1, leads: LEADS.slice(0, all ? 2 : 1) } })
+    })
+    const alert = recovery.getByTestId('lead-read-error')
+    const retry = alert.getByRole('button', { name: 'Retry loading leads' })
+    const retryFailure = async () => {
+      const response = recovery.waitForResponse(r => new URL(r.url()).pathname === '/api/leads')
+      await retry.click()
+      await (await response).finished()
+      await retry.waitFor()
+    }
+    await recovery.goto(LEADS_URL, { waitUntil: 'networkidle' })
+    await retry.waitFor()
+    assert.equal(reads.length, 1, 'loading and done share the initial request')
+    assert.equal(await recovery.getByTestId('lead-total').count(), 0)
+    assert.equal(await recovery.getByTestId('zero-result-reason').count(), 0)
+    assert.doesNotMatch(await recovery.locator('body').innerText(), /no leads|0 leads ready/i)
+    mode = 'malformed'
+    await retryFailure()
+    assert.equal(await recovery.getByTestId('lead-total').count(), 0)
+    mode = 'slow'
+    await retry.evaluate(button => { button.click(); button.click() })
+    await alert.getByRole('button', { name: 'Loading…', disabled: true }).waitFor()
+    release()
+    await rowOf(recovery, 'Bright Dental').waitFor()
+    await alert.waitFor({ state: 'detached' })
+    mode = 'other-job'
+    await recovery.getByRole('button', { name: /Show 1 hidden lead/ }).click()
+    await retry.waitFor()
+    assert.match(await alert.innerText(), /Showing the last results/)
+    assert.equal(await rowOf(recovery, 'Lakeside Smiles').count(), 0)
+    assert.ok(await rowOf(recovery, 'Bright Dental').isVisible())
+    mode = 'bad-row'
+    await retryFailure()
+    assert.ok(await rowOf(recovery, 'Bright Dental').isVisible())
+    mode = 'ok'
+    await retry.click()
+    await rowOf(recovery, 'Lakeside Smiles').waitFor()
+    await alert.waitFor({ state: 'detached' })
+    assert.deepEqual(reads, [null, null, null, '1', '1', '1'].map(all => ['GET', JOB, all]))
+    assert.deepEqual(writes, [], 'no new search, enrichment or other write when reloading saved leads')
+    await recovery.close()
+  }
   await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
   await rowsOf(page).first().waitFor({ timeout: 15000 })
   assert.equal(await rowsOf(page).count(), 8, 'every lead to decide is one row')
+  assert.match(await page.getByTestId('result-audience').innerText(), /Dental practice owners in Ohio opening a new location/)
+  const contactFilter = page.getByRole('button', { name: 'With contact', exact: true })
+  const totals = page.getByTestId('result-counts')
+  assert.deepEqual(await totals.locator('strong').allTextContents(), ['8', '3', '0'])
+  const readyBefore = await page.getByTestId('lead-total').innerText()
+  assert.match(await rowOf(page, 'Bright Dental').innerText(), /hello@brightdental\.example/)
+  assert.doesNotMatch(await rowOf(page, 'Quiet Dental').innerText(), /privacy@/)
+  await contactFilter.click()
+  assert.equal(await contactFilter.getAttribute('aria-pressed'), 'true')
+  assert.equal(await rowsOf(page).count(), 3)
+  assert.equal(await rowOf(page, 'Pico Dental').count(), 0, 'name-only domain excluded')
+  assert.equal(await rowOf(page, 'Quiet Dental').count(), 0, 'restricted inbox excluded')
+  assert.equal(await page.getByTestId('lead-total').innerText(), readyBefore)
+  assert.deepEqual(await totals.locator('strong').allTextContents(), ['8', '3', '0'])
+  await page.getByTestId('tab-rejected').click()
+  assert.equal(await contactFilter.getAttribute('aria-pressed'), 'false')
+  assert.deepEqual(await totals.locator('strong').allTextContents(), ['0', '0', '0'])
+  await page.getByTestId('tab-review').click()
+  await contactFilter.click()
+  assert.equal(await rowsOf(page).count(), 8)
   assert.equal(await page.getByTestId('view-cards').count(), 0, 'no Cards view toggle: the list is always one line per lead')
   await shot('rows')
 
@@ -124,6 +227,12 @@ try {
   assert.match(await bright.textContent(), /Bright Dental is a two-location practice that matches your dental owner profile\./)
   assert.doesNotMatch(await bright.textContent(), /More detail follows/, 'one line of why, not the whole rationale')
   assert.match(await bright.textContent(), /news\.example · claimed event date 1 Oct 2026/)
+  assert.ok(await bright.getByRole('heading', { name: 'Bright Dental' }).isVisible())
+  const rationale = bright.getByRole('region', { name: 'Why this matched' })
+  assert.ok(await rationale.getByRole('heading', { name: 'Why this matched' }).isVisible())
+  assert.equal(await bright.getByRole('heading', { name: 'Evidence' }).count(), 0)
+  assert.match(await rationale.textContent(), /news\.example · claimed event date 1 Oct 2026/)
+  assert.equal(await rationale.getByRole('button', { name: 'Write a message' }).count(), 0)
   assert.equal(await bright.getByRole('link', { name: 'news.example' }).getAttribute('href'), 'https://www.news.example/aaaa')
   assert.equal(await bright.getByRole('button', { name: 'Write a message', exact: true }).isEnabled(), true, 'an eligible lead offers the draft action')
   await shot('panel')
@@ -153,7 +262,10 @@ try {
   assert.equal(await pico.getByTestId('contact-status').textContent(), 'Unconfirmed - name match only: name-guessed.example: found by name search, not linked from the source. No buyer named on the company\'s own site.')
   assert.equal(await pico.getByRole('button', { name: 'Write a message', exact: true }).count(), 0)
   assert.equal(await pico.getByTestId('approve-hold').isVisible(), true)
-  assert.match(await (await open(page, 'Twin Dental')).getByTestId('contact-status').textContent(), /^Unconfirmed - name match only: several websites recorded \(a-dental\.example, b-dental\.example\); which one is theirs is not settled\./)
+  assert.equal(await pico.getByRole('button', { name: 'Confirm company website' }).isVisible(), true)
+  const twin = await open(page, 'Twin Dental')
+  assert.equal(await twin.getByRole('button', { name: 'Confirm all listed websites and addresses' }).isVisible(), true)
+  assert.match(await twin.getByTestId('contact-status').textContent(), /^Unconfirmed - name match only: several websites recorded \(a-dental\.example, b-dental\.example\); which one is theirs is not settled\./)
   assert.match(await (await open(page, 'Quiet Dental')).getByTestId('contact-status').textContent(), /Restricted inbox \(privacy\): not a sales contact\./)
   const former = await open(page, 'Former Dental')
   assert.doesNotMatch(await former.textContent(), /Pat Lee/)
@@ -216,7 +328,10 @@ try {
   const brightAgain = await open(page, 'Bright Dental')
   outreachMode = 'fail'
   await brightAgain.getByRole('button', { name: 'Write a message', exact: true }).dblclick()
-  await brightAgain.getByText('Could not create the draft right now').waitFor()
+  // A 500 cannot prove the save failed. Show the safe recovery action and
+  // never pass a server-provided error message through to the customer.
+  await brightAgain.getByText('We couldn’t confirm whether the draft was saved. Check Drafts before trying again.', { exact: true }).waitFor()
+  assert.equal(await brightAgain.getByText('Could not create the draft right now').count(), 0)
   assert.equal(outreachBodies.length, 1, 'a double click while the request is in flight sends one request')
   assert.equal(await brightAgain.getByRole('button', { name: 'Write a message', exact: true }).isEnabled(), true, 'retry is possible after a failure')
   await brightAgain.getByRole('button', { name: 'Write a message', exact: true }).dblclick()
@@ -229,6 +344,20 @@ try {
   await page.waitForFunction(() => ![...document.querySelectorAll('[data-testid=leads-row]')].some(r => r.textContent.includes('Bright Dental')))
   await page.getByTestId('tab-approved').click()
   assert.match(await (await open(page, 'Bright Dental')).textContent(), /^BDBright Dental Approved/)
+  await closePanel(page)
+
+  // A personal usefulness mark and undo survive navigation without approving any message.
+  const previous = writes.length
+  await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
+  await open(page, 'Lakeside Smiles')
+  const mark = page.getByRole('button', { name: 'Mark useful for Lakeside Smiles' })
+  const undo = page.getByRole('button', { name: 'Undo useful mark for Lakeside Smiles' })
+  await mark.click()
+  await undo.waitFor({ timeout: 5000 })
+  await page.reload({ waitUntil: 'networkidle' })
+  await undo.click({ timeout: 5000 })
+  await mark.waitFor({ timeout: 5000 })
+  assert.deepEqual(writes.slice(previous), [`POST ${feedbackPath}`, `DELETE ${feedbackPath}`])
   await closePanel(page)
 
   // 5. A HELD (interrupted) enrichment lookup surfaces with its exact cost wording; the owner's Retry posts once and the notice clears.
@@ -293,6 +422,7 @@ try {
   assert.ok(fullyVisible >= 15, `15+ rows visible at 1440x900 without scrolling, got ${fullyVisible}`)
   const firstRowId = async () => trows.first().getAttribute('data-lead-id')
   assert.equal(await firstRowId(), 'v'.repeat(24), 'default sort: highest fit first')
+  assert.equal(await page.getByRole('columnheader').filter({ has: page.getByTestId('sort-fit') }).getAttribute('aria-sort'), 'descending')
   await page.getByTestId('sort-fit').click()
   assert.equal(await firstRowId(), 'g'.repeat(24), 'clicking fit reverses the order')
   await page.reload({ waitUntil: 'networkidle' })
@@ -302,6 +432,7 @@ try {
   assert.equal(await firstRowId(), 'g'.repeat(24), 'date sort: newest first (2026-10-16 is lead g)')
   await page.getByTestId('sort-date').click()
   assert.equal(await firstRowId(), 'v'.repeat(24), 'date sort toggled: oldest first (2026-10-01 is lead v)')
+  assert.equal(await page.getByRole('columnheader').filter({ has: page.getByTestId('sort-date') }).getAttribute('aria-sort'), 'ascending')
   if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'leads-table-1440.png') })
   // A lead has its own address (?lead=<id>): opening a row puts it in the address, and a reload opens the same lead.
   await trows.first().getByTestId('open-lead').click() // date sort, oldest first: lead v, Table Co 16

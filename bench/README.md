@@ -8,12 +8,16 @@ The one measure of progress: how many good leads a real request returns.
 ## Run
 
 ```
-cd web && npm run bench                 # all 22, at most US$1 each
+cd web && npm run bench                 # plan all 22, at most US$1 each
 cd web && npm run bench -- --cases toronto-dental-expanding,london-fintech-funding
-cd web && npm run bench -- --dry        # no network, shows the plan and missing keys
+cd web && npm run bench -- --dry        # no network, checks the plan and login
 ```
 
-It runs every prompt through the real scan path (`createQueryJob -> runJob`) on a throwaway in-memory store, with real search and model calls. Keys: `TINYFISH_API_KEY` and one of `MATRIX_ANTHROPIC_KEY`, `SCOREBOARD_ANTHROPIC_KEY`, `DAZL_TRIAL_ANTHROPIC_KEY`.
+It runs every prompt through the real scan path (`createQueryJob -> runJob`) on a throwaway in-memory store, with real search and model calls. The default uses the local Codex CLI signed into ChatGPT, Python 3 for the existing response schemas, and Codex web search. No provider keys, remote gateway, paid enrichment or API fallback. Use a trusted checkout on your own machine. A dry run checks login and schemas only. A failed turn stops the run. The JSON report names this mode `codex-cli`. Compare only runs made in the same mode. Subscription limits apply.
+
+The optional `--luna` flag selects `gpt-6-luna` for a signed-in local CLI that supports it. Each invocation has a shared ceiling of 100 Codex turns across model and search requests. The default 22-case plan may therefore stop before its last case. A single search turn may contain several queries. Keep the generated JSON private and check the case status, CLI reason, turn counts and spend receipts together. A settled US$0 ledger still consumes subscription capacity.
+
+For matched runs, pin both app revisions, the same QA transport and schemas, the CLI version, model, timeouts and discovery limits. Use separate workspaces and output directories. If a case stops, retain it as incomplete. Resolve billing uncertainty and inspect refusals before any further dispatch. Never combine a partial row with a later attempt.
 
 ## Personal ChatGPT QA
 

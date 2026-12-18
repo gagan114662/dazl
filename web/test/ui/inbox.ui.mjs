@@ -66,10 +66,10 @@ async function open(url, width = 1280, height = 900, delay = () => 0, connected 
     if (!p.startsWith('/api/')) return route.continue()
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
     const wait = ms => new Promise(r => setTimeout(r, ms))
-    if (p === '/api/outreach/inbox' && req.method() === 'POST') { const body = JSON.parse(req.postData() || '{}'); posts.push(body); reads.add(body.thread_id); await wait(delay(u, 'POST')); return json({ ok: true }) }
+    if (p === '/api/outreach/inbox' && req.method() === 'POST') { const body = JSON.parse(req.postData() || '{}'); posts.push(body); reads.add(body.thread_id); await wait(delay(u, 'POST')); return json({ ok: true, unread: false }) }
     if (p === '/api/outreach/inbox') {
       if (!connected) return json({ available: false, consent_accepted: false, read_granted: false, account: null, threads: [], counts: { threads: 0, needs_owner: 0, unread: 0, unread_needs_owner: 0 } })
-      if (u.searchParams.get('thread_id')) return json({ messages: [{ dir: 'in', kind: 'reply', subject: null, body: 'Yes - send details', at: now, classification: 'positive' }] })
+      if (u.searchParams.get('thread_id')) return json({ messages: [{ dir: 'in', kind: 'reply', subject: null, body: 'Yes - send details', at: now, classification: 'positive', receipt: 'a'.repeat(64) }] })
       calls.push(u.search); const body = serve(u, reads); await wait(delay(u, 'GET')); return json(body)
     }
     if (p === '/api/outreach/replies' || p === '/api/outreach/settings') {
@@ -78,9 +78,11 @@ async function open(url, width = 1280, height = 900, delay = () => 0, connected 
       return json({ reply_reading_on: reading, gmail: connected ? { email: 'me@x.example', status: 'active', read_granted: true } : null, sender: { sender_name: 'Sam', postal_address: 'Synthetic test address' }, daily_cap: 5, sent_24h: 0, read_notice: READ_CONSENT_TEXT })
     }
     if (p === '/api/outreach/conversion') return json({ rows: [] })
+    if (p === '/api/settings/advanced') return json({ available: true, version: '1', platforms: [] })
     return json({}, 404)
   })
   const page = await ctx.newPage()
+  page.on('pageerror', error => console.error('Inbox fixture browser error:', error.message))
   await page.goto(base + url, { waitUntil: 'networkidle' })
   return { ctx, page, calls, posts }
 }
@@ -89,12 +91,54 @@ const ids = async page => page.getByTestId('inbox-thread').evaluateAll(els => el
 try {
   {
     const { ctx, page } = await open('/app/settings', 390, 844)
+    const tools = page.getByTestId('settings-more-tools')
+    await tools.locator('summary').click()
+    const connectors = tools.locator('#connectors')
+    await connectors.getByText('Works without setup', { exact: true }).waitFor()
+    assert.equal(await connectors.getByText('Needs you to sign in').count(), 0, '#2166 hidden connectors leave no empty group')
+    await tools.locator('summary').click()
     const panel = page.locator('#gmail')
     await panel.getByText('Reply reading: on. Replies in dazl outreach threads and delivery-failure notices for its sends are checked.', { exact: true }).waitFor()
     assert.equal(await panel.getByLabel('Name recipients see').inputValue(), 'Sam')
     assert.equal(await panel.getByLabel('Mailing address', { exact: true }).inputValue(), 'Synthetic test address')
     assert.equal(await panel.getByLabel('Booking link (optional)').getAttribute('aria-describedby'), 'sender-booking-help')
     assert.match(await panel.locator('#sender-booking-help').innerText(), /automatic follow-ups/)
+    // #2166 A reply status refresh must preserve intentionally emptied fields, including after an error.
+    const name = panel.getByLabel('Name recipients see', { exact: true })
+    const address = panel.getByLabel('Mailing address', { exact: true })
+    const booking = panel.getByLabel('Booking link (optional)', { exact: true })
+    const save = panel.getByRole('button', { name: 'Save sender details' })
+    await name.fill('')
+    await save.click()
+    await panel.getByText('Enter the name recipients will see.', { exact: true }).waitFor()
+    assert.equal(await name.getAttribute('aria-invalid'), 'true')
+    assert.equal(await name.getAttribute('aria-describedby'), 'sender-name-error')
+    await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/api/outreach/settings') && r.request().method() === 'GET'),
+      page.evaluate(() => window.dispatchEvent(new Event('reply-reading-updated'))),
+    ])
+    assert.equal(await name.inputValue(), '')
+    await name.fill('Alex')
+    await booking.fill('calendar.example')
+    await save.click()
+    await panel.locator('#sender-booking-error').waitFor()
+    assert.match(await booking.getAttribute('aria-describedby'), /sender-booking-help sender-booking-error/)
+    assert.equal(await booking.inputValue(), 'calendar.example')
+    await booking.fill('')
+    await page.route('**/api/outreach/settings', route => route.request().method() === 'PUT'
+      ? route.fulfill({ status: 400, json: { field: 'postal_address', error: 'Enter your full mailing address.' } })
+      : route.fallback())
+    await address.fill('An incomplete mailing address')
+    await save.click()
+    await panel.locator('#sender-address-error').waitFor()
+    assert.equal(await address.getAttribute('aria-invalid'), 'true')
+    assert.match(await address.getAttribute('aria-describedby'), /sender-address-help sender-address-error/)
+    assert.equal(await address.inputValue(), 'An incomplete mailing address')
+    assert.equal(await name.inputValue(), 'Alex')
+    assert.equal(await panel.locator('#sender-booking-error').count(), 0)
+    await address.fill('Synthetic test address')
+    await name.fill('Sam')
+    await page.unroute('**/api/outreach/settings')
     await panel.getByRole('button', { name: 'More information' }).first().click()
     await panel.getByText(/Connecting asks Google only for permission to send email as you/).waitFor()
     // Consent text must never be clipped: the whole popover stays inside the viewport, even on a 390px phone.
@@ -109,7 +153,41 @@ try {
     await panel.scrollIntoViewIfNeeded()
     await shot(page, 'gmail-settings-scope-mobile')
     assert.equal(await panel.getByText(/Only threads dazl started are read|never lists, searches, or reads anything else/).count(), 0)
+    // #2166 The resume action belongs to an actual pause with reply-reading consent.
+    let reading = false
+    await page.route('**/api/outreach', route => route.fulfill({ json: { messages: [] } }))
+    await page.route('**/api/outreach/sequences', route => route.fulfill({ json: {
+      scheduler: 'paused', gates: [{ id: 'read_consent', ok: reading }], sequences: [], test_addresses: [], status: {}, campaigns: [],
+    } }))
+    await page.goto(base + '/app/outreach', { waitUntil: 'networkidle' })
+    await page.getByTestId('sequences-need-reading').waitFor()
+    const resume = page.getByRole('button', { name: 'Resume sending' })
+    assert.equal(await resume.count(), 0)
+    reading = true
+    await page.evaluate(() => window.dispatchEvent(new Event('sender-updated')))
+    await resume.waitFor()
+    assert.ok(await resume.isEnabled())
     await ctx.close()
+  }
+  {
+    // The explainer reads the signed-in workspace on the server. Never start OAuth in this check.
+    const { ctx, page } = await open('/app/connect-gmail')
+    const action = page.getByTestId('gmail-explainer-continue')
+    await action.waitFor()
+    const settings = new Database(DB)
+    try {
+      settings.prepare("INSERT INTO gmail_accounts (tenant_id,email,refresh_ct,status,read_granted) VALUES ('u1','sender@example.test','fixture','active',1)").run()
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.getByRole('heading', { name: 'Gmail is connected' }).waitFor()
+      assert.equal(await action.isVisible(), false)
+      await page.getByText('Review permissions and reconnect').click()
+      await action.waitFor()
+      assert.match(await page.getByTestId('gmail-explainer').innerText(), /Reply reading will stop/)
+    } finally {
+      settings.prepare("DELETE FROM gmail_accounts WHERE tenant_id='u1'").run()
+      settings.close()
+      await ctx.close()
+    }
   }
   {
     const oldRequests = new Set()
@@ -216,8 +294,9 @@ try {
     assert.match(await page.getByTestId('inbox-filter-unread').textContent(), /Unread\s*1/)
     await page.getByRole('button', { name: 'View thread' }).click()
     assert.equal(await page.getByRole('button', { name: 'Hide thread' }).getAttribute('aria-expanded'), 'true')
+    await page.locator('[data-receipt]').first().scrollIntoViewIfNeeded()
     await page.waitForFunction(() => /Unread\s*0/.test(document.querySelector('[data-testid=inbox-filter-unread]')?.textContent ?? ''))
-    assert.deepEqual(posts, [{ thread_id: 'old', action: 'read' }])
+    assert.deepEqual(posts, [{ thread_id: 'old', action: 'read', receipts: ['a'.repeat(64)] }])
     await page.getByRole('button', { name: 'Hide thread' }).click(); await page.getByRole('button', { name: 'View thread' }).click()
     assert.equal(posts.length, 1, 'a read thread is not marked again')
     const scrollW = await page.evaluate(() => document.documentElement.scrollWidth)
@@ -226,6 +305,95 @@ try {
     await ctx.close()
   }
   // Stale responses (Instinct #425 review): a response to an earlier query never shows under, or changes, a later one.
+  {
+    // #2329 Two real browser sessions share one disposable workspace. Only the local server's Inbox
+    // handler can write. Failures below are injected at the browser boundary, never at the provider.
+    const store = new Database(DB)
+    const first = await b.newContext()
+    const second = await b.newContext()
+    try {
+      const other = randomBytes(32).toString('hex')
+      store.prepare("INSERT INTO sessions (id,user_id,expires_at) VALUES (?,'u1',?)").run(createHash('sha256').update(other).digest('hex'), Math.floor(Date.now() / 1000) + 3600)
+      store.prepare("INSERT INTO gmail_accounts (tenant_id,email,refresh_ct,status,read_granted) VALUES ('u1','sender@example.test','fixture','active',1)").run()
+      store.prepare("INSERT INTO mail_read_consent (tenant_id,version) VALUES ('u1',?)").run(READ_CONSENT_VERSION)
+      const add = store.prepare("INSERT INTO inbound_messages (tenant_id,thread_id,gmail_id,from_email,excerpt,classification,received_at) VALUES ('u1','racing',?,'buyer@example.test',?,'positive',?)")
+      add.run('first', 'Interested in a meeting', 100)
+      const writes = []
+      let mode = 'failed'
+      const held = Promise.withResolvers(), release = Promise.withResolvers()
+      for (const [context, session] of [[first, token], [second, other]]) {
+        await context.addCookies([{ name: 'dazl_session', value: session, url: base }])
+        await context.route('**/*', async route => {
+          const request = route.request(), url = new URL(request.url())
+          if (url.origin !== base) return route.abort()
+          if (!url.pathname.startsWith('/api/')) return route.continue()
+          if (url.pathname !== '/api/outreach/inbox') return route.fulfill({ status: 404, json: {} })
+          if (request.method() === 'POST') {
+            writes.push(request.postDataJSON())
+            if (mode === 'write-failed') return route.fulfill({ status: 503, json: {} })
+            if (mode === 'race') { add.run('same-second', 'Here is more detail', 100); mode = 'normal' }
+          } else if (url.searchParams.has('thread_id')) {
+            if (mode === 'failed') return route.fulfill({ status: 500, json: {} })
+            if (mode === 'empty') return route.fulfill({ json: { messages: [] } })
+            if (mode === 'held') { held.resolve(); await release.promise }
+          }
+          return route.continue()
+        })
+      }
+      const page = await first.newPage(), peer = await second.newPage()
+      const unread = async (p, count) => {
+        await p.goto(base + '/app/inbox?status=unread', { waitUntil: 'networkidle' })
+        await p.getByTestId('inbox-filter-unread').waitFor()
+        assert.equal(await p.getByTestId('inbox-thread').count(), count)
+        assert.match(await p.getByTestId('inbox-filter-unread').textContent(), new RegExp('Unread\\s*' + count + '$'))
+      }
+      const view = page.getByRole('button', { name: 'View thread' })
+      const hide = page.getByRole('button', { name: 'Hide thread' })
+      await unread(peer, 1)
+      await unread(page, 1)
+      await view.click()
+      await page.getByTestId('thread-error').waitFor()
+      mode = 'empty'
+      await page.getByTestId('thread-error').getByRole('button').click()
+      await page.getByTestId('thread-empty').waitFor()
+      await hide.click()
+      mode = 'held'
+      await view.click()
+      await held.promise
+      await page.getByTestId('inbox-filter-all').click()
+      release.resolve()
+      await view.waitFor()
+      mode = 'normal'
+      const hidden = await page.addStyleTag({ content: '[data-receipt] { display: none !important }' })
+      await view.click()
+      await page.locator('[data-receipt]').waitFor({ state: 'attached' })
+      await hide.click()
+      await hidden.evaluate(el => el.remove())
+      assert.equal(writes.length, 0, 'failed, empty, cancelled and hidden views leave the badge alone')
+      mode = 'write-failed'
+      await view.click()
+      await page.getByText(/Could not confirm this reply/).waitFor()
+      assert.equal(await page.locator('[data-testid=inbox-thread] [aria-label=Unread]').count(), 1)
+      await unread(peer, 1)
+      mode = 'race'
+      await page.getByText(/Could not confirm this reply/).getByRole('button', { name: 'Try again', exact: true }).click()
+      await page.getByRole('button', { name: 'Load latest replies' }).waitFor()
+      assert.equal(writes.at(-1).receipts.length, 1)
+      await unread(peer, 1)
+      await page.getByRole('button', { name: 'Load latest replies' }).click()
+      await page.getByText('Here is more detail').waitFor()
+      await page.waitForFunction(() => /Unread\s*0/.test(document.querySelector('[data-testid=inbox-filter-unread]')?.textContent ?? ''))
+      await unread(peer, 0)
+      await unread(page, 0)
+      add.run('delayed', 'One more question', 99)
+      await unread(page, 1)
+      await unread(peer, 1)
+    } finally {
+      await first.close()
+      await second.close()
+      store.close()
+    }
+  }
   const pressed = async (page, st) => (await page.getByTestId(`inbox-filter-${st}`).getAttribute('aria-pressed')) === 'true'
   const settle = ms => new Promise(r => setTimeout(r, ms))
   {
@@ -277,7 +445,10 @@ try {
     // The Needs you counts are the server's; the late success does not decrement them again.
     const { ctx, page, posts } = await open('/app/inbox', 1280, 900, (u, m) => m === 'POST' ? 1200 : 0)
     await page.getByTestId('inbox-filters').waitFor({ timeout: 15000 })
+    const sent = page.waitForRequest(r => new URL(r.url()).pathname === '/api/outreach/inbox' && r.method() === 'POST')
     await page.getByTestId('inbox-thread').first().getByRole('button', { name: 'View thread' }).click()
+    await page.locator('[data-receipt]').first().scrollIntoViewIfNeeded()
+    await sent // Changing filters before a visible detail would correctly cancel the read (#2329).
     await page.getByTestId('inbox-filter-needs_owner').click()
     await settle(1800)
     assert.equal(posts.length, 1)

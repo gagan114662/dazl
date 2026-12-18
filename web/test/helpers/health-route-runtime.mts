@@ -37,7 +37,7 @@ if (mode === 'pg-down') process.env.DATABASE_URL = process.env.HEALTH_DATABASE_U
 if (mode === 'sqlite' || mode === 'env-missing' || mode === 'stats-hang' || mode === 'mail-port-25' || mode === 'mail-port-25-required' || mode === 'ledger-missing') { const lite = new Database(':memory:'); migrateAllSqlite(lite); setScanDb(lite) } // as getDb() opens it; pg-down must keep getDb() on DATABASE_URL
 if (mode === 'stats-hang') {
   const base = sqliteDb(getScanDb())
-  setDb({ ...base, all: (sql, params) => /FROM work_queue GROUP BY kind/.test(sql) ? new Promise(() => {}) : base.all(sql, params) })
+  setDb({ ...base, all: (sql, params) => /FROM work_queue\b[\s\S]*GROUP BY kind/.test(sql) ? new Promise(() => {}) : base.all(sql, params) })
 }
 const livePg = mode === 'pg' || mode === 'pg-behind'
 const schema = livePg ? await freshSchema() : null

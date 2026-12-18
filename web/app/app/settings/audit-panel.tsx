@@ -35,7 +35,7 @@ const LABEL: Record<string, string> = {
   'play.run_now': 'Ran a play now', 'reopen.send': 'Reopened sending',
   'session.revoked': 'Signed out a session', 'session.revoked_all': 'Revoked sessions', 'worker.enqueue': 'Queued a worker job',
 }
-const label = (a: string) => LABEL[a] ?? (a.startsWith('autopilot.') ? `Autopilot: ${a.slice(10)}` : a)
+const label = (a: string) => LABEL[a] ?? a.replace(/[._]/g, ' ').replace(/^./, c => c.toUpperCase())
 const when = (s: number) => new Date(s * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 export default function AuditPanel() {
@@ -51,13 +51,13 @@ export default function AuditPanel() {
   }, [filter])
   useEffect(() => {
     // #1955: name the actor instead of a raw member id. Every member can read the workspace member list
-    // (GET /api/workspace/members); an unknown or since-removed actor falls back to the raw id.
+    // (GET /api/workspace/members). Full identifiers remain available in the CSV.
     void fetch('/api/workspace/members').then(r => (r.ok ? r.json() : null)).then(j => {
       if (!j?.members) return
       const m: Record<string, string> = {}
       for (const x of j.members) if (x.member_id) m[x.member_id] = x.name || x.email
       setNames(m)
-    }).catch(() => { /* the names are an extra; the trail keeps the ids it already had */ })
+    }).catch(() => { /* keep the generic actor label when names are unavailable */ })
   }, [])
 
   if (hidden || !events) return null
@@ -81,7 +81,7 @@ export default function AuditPanel() {
             <li key={e.id} className="py-2 flex flex-col gap-0.5">
               <span className={e.decision === 'denied' ? 'text-[#a00]' : ''}>{label(e.action)}{e.decision === 'denied' ? ' (refused)' : ''}</span>
               <span className="text-xs text-[#555] break-words">
-                {when(e.at)} · {e.actor_kind === 'service' ? `${e.actor_id} (automatic)` : names[e.actor_id] || e.actor_id} · {e.resource_type}{e.resource_id ? ` ${e.resource_id}` : ''}
+                {when(e.at)} · {e.actor_kind === 'service' ? 'Dazl (automatic)' : names[e.actor_id] || 'Workspace member'}
               </span>
             </li>
           ))}

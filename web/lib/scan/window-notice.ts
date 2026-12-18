@@ -4,9 +4,10 @@
 // review_reason but never the window hold (#198, outreach/currentness.ts), so a reviewed lead still counts here.
 // Quarantined leads are left out: they are excluded for another reason. Nothing here starts a scan: the action only
 // fills the profile editor, and a scan runs only when the user presses run there.
+import { eventDateForWindow } from '../discover/timing.ts'
 import { windowStatus, MAX_WINDOW_DAYS } from './window.ts'
 
-export interface NoticeLead { event_date: string | null; quarantined_at?: number | null }
+export interface NoticeLead { source_kind?: string | null; timing_note?: string | null; event_date: string | null; quarantined_at?: number | null }
 export interface WindowNotice { older: number; noDate: number; text: string; editTo: number | null; editLabel: string | null; editNote: string | null }
 
 export function windowNotice(leads: NoticeLead[], windowDays: number | null | undefined, now: Date = new Date()): WindowNotice | null {
@@ -14,7 +15,7 @@ export function windowNotice(leads: NoticeLead[], windowDays: number | null | un
   let older = 0; let noDate = 0
   for (const l of leads) {
     if (l.quarantined_at) continue
-    const s = windowStatus(l.event_date, windowDays, now)
+    const s = windowStatus(eventDateForWindow(l), windowDays, now)
     if (s === 'stale') older++
     else if (s !== 'inside') noDate++
   }

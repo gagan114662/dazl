@@ -186,3 +186,34 @@ test('#2004 the page text, not the markup, decides whether its title is printed'
   assert.equal(checked.date, null, 'markup about another posting dates nothing')
   assert.equal(checked.date_on_page, false)
 })
+
+// #2250: a related article, competing dates or an update about an old event may sit
+// next to a verified quote. None of them can give the lead a new event day.
+for (const [name, nodes, quote] of [
+  ['a neighbouring article', [{ url: '/another-story', datePublished: '2026-11-24' }]],
+  ['two conflicting dates', [{ datePublished: '2026-11-23' }, { datePublished: '2026-11-24' }]],
+  ['a rolled-over calendar day', [{ datePublished: '2026-02-30' }]],
+  ['an old event quoted in a recent story', [{ datePublished: '2026-11-24' }], 'On 1 January 2025 Yoast is opening a second office.'],
+] as const) {
+  test('#2250 never use ' + name + ' as date proof', async () => {
+    const r = rec('yoast-nl-marketing.json')
+    const q = quote ?? 'The November 2026 SEO Update by Yoast recap'
+    const data = nodes.map(n => ({ '@type': 'Article', url: r.url, ...n }))
+    const page = html({ ...r, blocks: [JSON.stringify(data)], text: q })
+    const checked = await checkLead(leadOf(r, q, q), [], fetchOf(page), 5_000, NOW)
+    assert.equal(checked.proof, 'confirmed')
+    assert.equal(checked.signal_seen, true)
+    assert.equal(checked.date, null)
+    assert.equal(discoveredLead(checked, NOW.getTime()).event_date_proof, null)
+  })
+}
+
+test('#2250 a clipped quote cannot hide an explicit year when a new article describes an old event', async () => {
+  const r = rec('yoast-nl-marketing.json')
+  const quote = 'Yoast is opening a second office'
+  const page = html({ ...r, text: 'On 1 January 2025 ' + quote + '.' })
+  const checked = await checkLead(leadOf(r, quote, quote), [], fetchOf(page), 5_000, NOW)
+  assert.equal(checked.signal_seen, true)
+  assert.equal(checked.date, null)
+  assert.equal(checked.date_on_page, false)
+})

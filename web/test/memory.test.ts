@@ -133,7 +133,7 @@ test('polishDraft refuses without a positioning (no invented offer) and blocks u
 test('llmFollowupText: body only, drops output with a subject line, requires the booking link kept', async () => {
   const db = setup()
   const lead = { company: 'Acme', name: 'Pat', signal: 'hiring', source_url: 'https://n.com/a' }
-  const prov: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async () => 'Hi Pat,\n\nNudging on the AE hiring note. Grab a time: https://cal.com/g/15\n\nThanks,' } }
+  const prov: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async () => 'Hi Pat,\n\nNudging on my earlier note. Grab a time: https://cal.com/g/15\n\nThanks,' } }
   const t = await llmFollowupText(db, 'A', 0, lead, 'Dazl', 'https://cal.com/g/15', { master, providers: prov as never })
   assert.match(t!, /cal\.com\/g\/15/)
   const withSubject: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async () => 'Subject: Re: hi\n\nHi Pat,\n\nNudging.\n\nThanks,' } }

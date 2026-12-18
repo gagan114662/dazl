@@ -227,25 +227,199 @@ function pgOps(q: Queryable): Ops {
   }
 }
 
-export interface PgOptions { connectionString: string; max?: number; searchPath?: string }
+// Request handlers and queue workers share this pool. Allow at most 24 waiters per
+// connection (256 total), 2 s for checkout, 5 s per lock, 15 s per statement and
+// 30 s per transaction. A worker's network work happens outside its transaction.
+// Deploy migrations use their own pool (scripts/db-migrate.mts) and advisory lock.
+export interface PgOptions {
+  connectionString: string
+  max?: number
+  searchPath?: string
+  maxWaiters?: number
+  checkoutTimeoutMs?: number
+  lockTimeoutMs?: number
+  statementTimeoutMs?: number
+  transactionTimeoutMs?: number
+  onPoolEvent?: (event: PgPoolEvent) => void
+}
+
+type PoolReason = 'saturated' | 'checkout_timeout' | 'waited' | 'lock_timeout' | 'statement_timeout'
+  | 'execution_timeout' | 'connection_error' | 'rollback_failed' | 'commit_uncertain'
+export interface PgPoolEvent {
+  type: 'pg_pool'
+  reason: PoolReason
+  wait_ms: number
+  elapsed_ms: number
+  waiting: number
+  active: number
+  max_waiters: number
+}
+
+// A failed checkout never dispatched SQL. After dispatch the outcome may be
+// unknown, e.g. the server may have committed before the connection dropped.
+export class PgBudgetError extends Error {
+  readonly reason: PoolReason
+  constructor(reason: PoolReason) {
+    super(reason === 'saturated' || reason === 'checkout_timeout'
+      ? 'database ' + reason + ' before dispatch'
+      : 'database ' + reason + ': outcome unconfirmed, do not replay')
+    this.name = 'PgBudgetError'
+    this.reason = reason
+  }
+}
+
+function budget(name: string, value: number, minimum = 1): number {
+  if (!Number.isSafeInteger(value) || value < minimum || value > 2_147_483_647) throw new RangeError('invalid PostgreSQL ' + name)
+  return value
+}
 
 export function pgDb(opts: PgOptions): Db & { pool: pg.Pool } {
   if (opts.searchPath !== undefined && !/^[a-z_][a-z0-9_]*$/.test(opts.searchPath)) throw new Error('invalid search_path')
+  const max = budget('max', opts.max ?? 10)
+  const waiters = budget('maxWaiters', opts.maxWaiters ?? Math.min(256, max * 24), 0)
+  const checkout = budget('checkoutTimeoutMs', opts.checkoutTimeoutMs ?? 2000)
+  const lock = budget('lockTimeoutMs', opts.lockTimeoutMs ?? 5000)
+  const statement = budget('statementTimeoutMs', opts.statementTimeoutMs ?? 15000)
+  const transaction = budget('transactionTimeoutMs', opts.transactionTimeoutMs ?? 30000)
   const pool = new pg.Pool({
-    connectionString: opts.connectionString,
-    max: opts.max ?? 10,
-    types,
-    ...(opts.searchPath ? { options: `-c search_path=${opts.searchPath}` } : {}),
+    connectionString: opts.connectionString, max, types,
+    // pg-pool removes timed-out waiters instead of issuing their work later.
+    connectionTimeoutMillis: checkout,
+    async onConnect(client) {
+      // pg_settings reports milliseconds even when the role, database or startup
+      // options use other units. A zero is unbounded. Do not raise a lower limit.
+      // A transaction can still SET LOCAL a specific lifecycle lock deadline.
+      const setup = {
+        text: `SELECT set_config(name, LEAST(NULLIF(setting::integer, 0),
+                  CASE name WHEN 'statement_timeout' THEN $1::integer WHEN 'lock_timeout' THEN $2::integer ELSE $3::integer END
+                )::text || 'ms', false)
+               FROM pg_settings WHERE name IN ('statement_timeout','lock_timeout','idle_in_transaction_session_timeout')`,
+        values: [statement, lock, transaction], query_timeout: checkout,
+      }
+      await client.query(setup)
+      if (opts.searchPath) {
+        const path = { text: "SELECT set_config('search_path', $1, false)", values: [opts.searchPath], query_timeout: checkout }
+        await client.query(path)
+      }
+    },
   })
-  const ops = pgOps(pool)
+
+  // Only fixed reason codes, counters and durations leave this boundary. Never
+  // serialize driver errors, SQL, connection options, identifiers or bind values.
+  function observe(reason: PoolReason, start: number, acquired = performance.now()) {
+    const event: PgPoolEvent = { type: 'pg_pool', reason, wait_ms: Math.round(acquired - start),
+      elapsed_ms: Math.round(performance.now() - start), waiting: pool.waitingCount,
+      active: pool.totalCount - pool.idleCount, max_waiters: waiters }
+    try {
+      if (opts.onPoolEvent) opts.onPoolEvent(event)
+      else console.warn(JSON.stringify(event))
+    } catch { /* telemetry must never change a database outcome */ }
+  }
+  pool.on('error', () => observe('connection_error', performance.now()))
+
+  async function acquire(start: number) {
+    // An idle pool hands connections out on the next tick. Count only callers
+    // beyond the idle and still-openable sessions against the waiting limit.
+    if (pool.waitingCount >= waiters + pool.idleCount + max - pool.totalCount) {
+      observe('saturated', start)
+      throw new PgBudgetError('saturated')
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let expired = false
+    // The driver's checkout timer does not cover the asynchronous onConnect
+    // hook. Release a late connection without ever giving it application SQL.
+    const pending = pool.connect().then(client => {
+      if (expired || performance.now() - start >= checkout) {
+        client.release(true)
+        throw new PgBudgetError('checkout_timeout')
+      }
+      return client
+    })
+    try {
+      return await Promise.race([pending, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => { expired = true; reject(new PgBudgetError('checkout_timeout')) }, checkout)
+      })])
+    } catch (error) {
+      const timedOut = error instanceof PgBudgetError || (error instanceof Error && /timeout/i.test(error.message))
+      observe(timedOut ? 'checkout_timeout' : 'connection_error', start)
+      if (timedOut) throw new PgBudgetError('checkout_timeout')
+      throw error
+    } finally { clearTimeout(timer) }
+  }
+
+  async function withConnection<T>(begin: string | null, work: (q: Queryable) => Promise<T>): Promise<T> {
+    const start = performance.now()
+    const client = await acquire(start)
+    const acquired = performance.now()
+    if (acquired - start >= 100) observe('waited', start, acquired)
+    // The server cancels slow statements. This last-resort clock also covers
+    // network stalls and multi-statement transactions. Never dispatch a later
+    // statement (including COMMIT) from a timed-out operation.
+    const limit = begin ? transaction : Math.min(2_147_483_647, statement + 1000)
+    let stopped = false, discard = false, committing = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let disconnected!: () => void
+    const guard = new Promise<never>((_, reject) => {
+      disconnected = () => { stopped = true; reject(new PgBudgetError('connection_error')) }
+      timer = setTimeout(() => { stopped = true; reject(new PgBudgetError('execution_timeout')) }, limit)
+    })
+    // While borrowed, a PoolClient has no idle error listener.
+    client.on('error', disconnected)
+    const q: Queryable = { query(text, values) {
+      if (stopped || performance.now() - acquired >= limit) throw new PgBudgetError('execution_timeout')
+      return client.query(text, values)
+    } }
+    const execute = async () => {
+      if (begin) await q.query(begin)
+      const value = await work(q)
+      if (begin) {
+        committing = true
+        await q.query('COMMIT')
+      }
+      return value
+    }
+    try {
+      return await Promise.race([execute(), guard])
+    } catch (error) {
+      const cause = error instanceof StatementFailedInTx ? error.cause : error
+      const code = (cause as { code?: unknown } | null)?.code
+      const lost = cause instanceof PgBudgetError && cause.reason === 'connection_error'
+      const timedOut = cause instanceof PgBudgetError || (cause instanceof Error && cause.message === 'Query read timeout')
+      // Only a definite transaction abort can retain a retryable SQLSTATE.
+      // A lost COMMIT receipt could mean the data already changed.
+      const knownAbort = cause instanceof pg.DatabaseError && (code === '40001' || code === '40P01' || cause.code?.startsWith('23'))
+      if (timedOut || (committing && !knownAbort)) {
+        discard = true
+        const reason = committing ? 'commit_uncertain' : lost ? 'connection_error' : 'execution_timeout'
+        observe(reason, start, acquired)
+        throw new PgBudgetError(reason)
+      }
+      if (code === '55P03' || code === '57014') observe(code === '55P03' ? 'lock_timeout' : 'statement_timeout', start, acquired)
+      if (begin && !committing) {
+        try { await Promise.race([client.query('ROLLBACK'), guard]) } catch {
+          discard = true
+          observe('rollback_failed', start, acquired)
+          throw new PgBudgetError('rollback_failed')
+        }
+      } else {
+        discard = true
+      }
+      throw error
+    } finally {
+      stopped = true
+      clearTimeout(timer)
+      client.off('error', disconnected)
+      client.release(discard || client.getTransactionStatus() !== 'I')
+    }
+  }
+
+  const ops = pgOps({ query: (text, values) => withConnection(null, q => q.query(text, values)) })
   return {
-    kind: 'pg',
-    pool,
+    kind: 'pg', pool,
     all: ops.all, get: ops.get, run: ops.run,
     async tx(body, isolation) {
-      const client = await pool.connect()
-      try {
-        await client.query(isolation === 'serializable' ? 'BEGIN ISOLATION LEVEL SERIALIZABLE' : 'BEGIN')
+      const begin = isolation === 'serializable' ? 'BEGIN ISOLATION LEVEL SERIALIZABLE' : 'BEGIN'
+      return withConnection(begin, async client => {
         const run = pgOps(client)
         const g = body(txBuilder('pg'))
         let step = g.next()
@@ -255,12 +429,8 @@ export function pgDb(opts: PgOptions): Db & { pool: pg.Pool } {
           try { v = await (o.op === 'all' ? run.all(o.sql, o.params) : o.op === 'get' ? run.get(o.sql, o.params) : run.run(o.sql, o.params)) } catch (e) { throw new StatementFailedInTx(e) }
           step = g.next(v)
         }
-        await client.query('COMMIT')
         return step.value
-      } catch (e) {
-        await client.query('ROLLBACK').catch(() => {})
-        throw e
-      } finally { client.release() }
+      })
     },
     close: () => pool.end(),
   }

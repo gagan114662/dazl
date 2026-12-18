@@ -123,3 +123,35 @@ export async function requiredGateHeldForJob(db: Db, tenantId: string, jobId: st
   }
   return held
 }
+
+// Home already has the tenant's raw leads and their gate markers. Fetch just
+// the latest report per selected job, and use the same durable verdict.
+export function requiredGatesForRows(
+  db: Database.Database, tenantId: string,
+  rows: readonly (GateRow & { id: string; scan_job_id: string })[],
+  facts: Record<string, { connector: string; kind: string; value: string }[]>,
+): Set<string> {
+  const reports = new Map<string, ReturnType<typeof reportHeldIds>>()
+  const jobs = [...new Set(rows.map(row => row.scan_job_id))]
+  if (!jobs.length) return new Set()
+  try {
+    const latest = db.prepare(`SELECT r.job_id, r.report FROM scan_run_report r JOIN scan_jobs j ON j.id = r.job_id
+      WHERE j.user_id = ? AND r.job_id IN (${jobs.map(() => '?').join(',')})
+        AND r.attempt = (SELECT MAX(x.attempt) FROM scan_run_report x WHERE x.job_id = r.job_id)`).all(tenantId, ...jobs) as { job_id: string; report: string }[]
+    for (const r of latest) reports.set(r.job_id, reportHeldIds(r.report))
+  } catch (error) {
+    if (!noTable(error)) throw error
+  }
+  const held = new Set<string>()
+  for (const row of rows) {
+    const marks = (facts[row.id] ?? []).filter(e => e.connector === 'scan:gate')
+    const report = reports.get(row.scan_job_id)
+    if (gateVerdict(row, {
+      inProcess: inProcess.has(tenantId + ':' + row.id),
+      failedMarker: marks.some(e => e.kind === 'gate_failed'),
+      passed: value => marks.some(e => e.kind === 'gate_passed' && e.value === value),
+      reportHeld: report === 'unreadable' || !!report?.has(row.id),
+    })) held.add(row.id)
+  }
+  return held
+}

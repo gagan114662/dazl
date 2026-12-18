@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { previewSignals } from '../lib/signal-preview.ts'
 
 test('an unreadable signal or its negative never looks like a successful reading', () => {
-  for (const s of ['Wir stellen SDRs ein', 'Wir stellen keine SDRs ein', 'Nous recrutons des SDR', 'Nous ne recrutons pas de SDR', 'Buscamos SDRs', 'No contratamos SDRs']) {
+  for (const s of ['Wir stellen uns vor', 'Wir stellen keine neuen Kräfte ein', 'Nous recrutons bientôt', 'Nous ne recrutons plus', 'Buscamos clientes', 'No contratamos proveedores']) {
     assert.match(previewSignals(s)[0].message, /No clear search condition/)
   }
 })
@@ -14,7 +14,11 @@ test('recognised hiring, negation and original line numbers stay distinct', () =
   assert.match(rows[0].message, /^hiring SDRs/)
   assert.match(rows[1].message, /^NOT hiring SDRs/)
   assert.doesNotMatch(previewSignals('hiring SDRs or hiring engineers')[0].message, /\bC\d+\b/)
-  assert.match(rows[2].message, /Keep any exclusions/)
+  assert.match(rows[2].message, /^hiring SDRs/)
+  for (const phrase of ['Wir stellen keine SDRs ein', 'Nous ne recrutons pas de SDR', 'No contratamos SDRs']) {
+    assert.match(previewSignals(phrase)[0].message, /^NOT hiring SDR/)
+  }
+  assert.match(previewSignals('Wir stellen keine SDRs mehr ein')[0].message, /Keep any exclusions/)
 })
 
 test('no silent clipping or partial preview of an oversized list', () => {

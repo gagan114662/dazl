@@ -8,7 +8,7 @@
 //      "Searching sources...";
 //   2. with every primary source off it says so, whatever funds the analysis (enrichment is never called discovery);
 //   3. when the availability check fails, the page says it could not check (it never lists sources as usable);
-//   4. opening the page writes nothing.
+//   4. opening the page sends only a visible-search receipt, with no search mutations.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -45,6 +45,10 @@ async function open({ server = { web_index: false, news: true, websites: true },
     if (u.origin !== base) return route.abort()
     if (!p.startsWith('/api/')) return route.continue()
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+    if (m === 'POST' && p === '/api/track') {
+      assert.deepEqual(req.postDataJSON(), { event: 'search_view', job_id: JOB, phase: 'view' })
+      return json({ ok: true })
+    }
     if (m !== 'GET') writes.push(`${m} ${p}`)
     if (p === '/api/scan/sources') return sourcesFail ? json({ error: 'unavailable' }, 503) : json(server)
     if (p === '/api/usage') return json(usage)
@@ -68,7 +72,7 @@ try {
   assert.equal(await page.getByText('Searching sources...').count(), 0)
   assert.equal(await page.getByText(/every scan searches|searches:/i).count(), 0, 'no "every scan searches" claim')
   assert.equal(await page.getByTestId('source-availability').count(), 0, 'Leads has no play entry source list')
-  assert.deepEqual(writes, [], 'opening a running scan writes nothing')
+  assert.deepEqual(writes, [], 'opening a running scan never mutates the scan')
   await shot(page, 'progress')
   await ctx.close()
   // All primary sources OFF is not repaired by BYOK, funded trials, or enrichment-only crawl.

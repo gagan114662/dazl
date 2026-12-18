@@ -10,7 +10,7 @@ export const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[\
 // Compact persisted shape inside scan_jobs.icp (no schema change; same pattern as the #379 research block):
 //   f: discriminators {d: i|s|l|k, t: value, n: support, x: lift}, p/q: positives/negatives, h: held-out numbers,
 //   k: supplied-account keys by kind (c customer/won, x competitor, n negative), each a run of 5-char hashes.
-export interface LookalikeBlock { exclusionsOnly?: true; v: 1; f: { d: 'i' | 's' | 'l' | 'k'; t: string; n: number; x: number }[]; p: number; q: number; h: { p: number; b: number; n: number }; k: { c: string; x: string; n: string } }
+export interface LookalikeBlock { exclusionsOnly?: true; v: 1; f: { d: 'i' | 's' | 'l' | 'k'; t: string; display?: string; n: number; x: number }[]; p: number; q: number; h: { p: number; b: number; n: number }; k: { c: string; x: string; n: string } }
 const KEYRUN = /^(?:[0-9a-z]{5})*$/
 // Validates anything that claims to be a persisted lookalike block. Returns undefined for an absent block and null for
 // a present but malformed one: the caller refuses the whole profile then (a scan must never run without the exclusions
@@ -27,8 +27,11 @@ export function normalizeLookalike(raw: unknown): LookalikeBlock | null | undefi
   const f: LookalikeBlock['f'] = []
   for (const x of r.f as Record<string, unknown>[]) {
     const t = typeof x?.t === 'string' ? x.t : ''
-    if (!x || !['i', 's', 'l', 'k'].includes(String(x.d)) || !t || t.length > 60 || slug(t) !== t || !int(x.n, MIN_SUPPORT, MAX_EXAMPLES) || !num(x.x, MIN_LIFT, 1e6)) return null
-    f.push({ d: x.d as LookalikeBlock['f'][number]['d'], t, n: x.n as number, x: x.x as number })
+    if (!x || typeof x.d !== 'string' || !['i', 's', 'l', 'k'].includes(x.d) || !t || t.length > 100 || slug(t) !== t || !int(x.n, MIN_SUPPORT, r.p as number) || !num(x.x, MIN_LIFT, 1e6)) return null
+    // Older profiles only stored t, the key. A supplied label must describe the very same feature.
+    const display = x.display
+    if (display !== undefined && (typeof display !== 'string' || display.length > 100 || slug(display) !== t || /[\u0000-\u001f\u007f]/.test(display))) return null
+    f.push({ d: x.d as LookalikeBlock['f'][number]['d'], t, ...(display ? { display } : {}), n: x.n as number, x: x.x as number })
   }
   const h = r.h as Record<string, unknown> | null
   if (!h || !num(h.p, 0, 1) || !num(h.b, 0, 1) || !int(h.n, 4, MAX_EXAMPLES) || !((h.p as number) > (h.b as number))) return null
@@ -46,4 +49,25 @@ export function lookalikeOf(job: { icp?: string | null }): LookalikeBlock | 'unr
   const la = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).lookalike : undefined
   if (la === undefined || la === null) return null
   return normalizeLookalike(la) ?? 'unreadable'
+}
+
+// #756. A trait can be useful for comparison without describing most customers.
+// Only a strict majority can set the size or location of the whole search.
+// Keep the query deterministic so the scan route recognises a proposal separately
+// from a new search that happens to carry an older customer's profile.
+export function lookalikeTarget(block: LookalikeBlock) {
+  const by = (d: LookalikeBlock['f'][number]['d']) => block.f
+    .filter(x => x.d === d && ((d !== 'l' && d !== 's') || x.n * 2 > block.p))
+    .map(x => x.display ?? x.t)
+  const industries = by('i').slice(0, 3), sizes = by('s').slice(0, 2), where = by('l').slice(0, 3)
+  // A minority location may also appear in free-text descriptions. Don't
+  // reintroduce the same place as a keyword in the search request.
+  const minority = new Set(block.f.filter(x => (x.d === 'l' || x.d === 's') && x.n * 2 <= block.p).flatMap(x => x.t.split(' ')))
+  const keywords = by('k').filter(k => !minority.has(slug(k))).slice(0, 4)
+  const what = industries.length ? industries.join(' or ').toLowerCase() : 'companies'
+  const query = [what, where.length ? 'in ' + where.join(' or ') : '', sizes.length ? 'with ' + sizes.join(' or ') + ' employees' : '',
+    keywords.length ? '- ' + keywords.join(', ') : ''].filter(Boolean).join(' ').slice(0, 579).trimEnd() + ', like our customers'
+  const traits = [...industries, ...sizes.map(s => s + ' employees'), ...where, ...keywords].join(', ')
+  const summary = traits ? ('Companies resembling our supplied customers (' + traits + ')').slice(0, 300) : 'Companies resembling our supplied customers'
+  return { summary, industries, sizes, where, query }
 }

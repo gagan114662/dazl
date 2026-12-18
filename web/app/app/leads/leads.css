@@ -95,3 +95,90 @@
   .app-shell .leads-screen [data-testid="review-row"] { padding: 16px; }
   .app-shell .leads-screen [data-testid="reject-reason"] input { flex-basis: 100%; }
 }
+
+/* Published details in this tab are independent of readiness to contact. */
+.leads-screen .result-audience {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 8px;
+  color: #252422;
+  font-size: 16px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.leads-screen .result-audience span { font-size: 13px; color: #696660; }
+.leads-screen .result-summary,
+.leads-screen .result-counts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.leads-screen .result-summary {
+  justify-content: space-between;
+  padding: 2px 12px;
+  background: white;
+}
+.leads-screen .result-counts {
+  font-size: 13px;
+  color: #65615d;
+  line-height: 1.5;
+}
+.leads-screen .result-counts span { white-space: nowrap; }
+.leads-screen .result-counts strong {
+  color: #586348;
+  font-variant-numeric: tabular-nums;
+  font-size: 16px;
+  font-weight: 580;
+  margin-right: 3px;
+}
+.leads-screen .contact-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #504b46;
+  min-height: 44px;
+  font-size: 14px;
+  font-weight: 500;
+}
+.leads-screen .contact-filter::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  border: 1px solid #817d77;
+  border-radius: 4px;
+}
+.leads-screen .contact-filter[aria-pressed="true"] { color: #894927; }
+.leads-screen .contact-filter[aria-pressed="true"]::before {
+  content: "✓" / "";
+  font: 600 13px/14px sans-serif;
+  color: white;
+  border-color: #9d5837;
+  background: #9d5837;
+}
+.leads-screen .contact-filter:hover { color: #9d5837; }
+.leads-screen .result-consent { padding: 4px 12px 8px; font-size: 13px; color: #65615d; background: white; }
+.leads-screen .result-contact { font-size: 13px; font-variant-numeric: tabular-nums; color: #252422; }
+.app-ui.app-shell .leads-screen [data-testid="scan-progress"] {
+  padding: 14px 16px;
+  border-color: #e2dfda;
+}
+.leads-screen [data-testid="scan-live-companies"] {
+  max-height: 6.5em;
+  overflow: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+@media (max-width: 640px) {
+  .leads-screen .result-summary { padding-top: 10px; gap: 2px; }
+  .leads-screen .result-counts { gap: 2px 12px; }
+  .leads-screen .result-audience { gap: 8px; }
+}
+.app-ui.app-shell .leads-screen h1 {
+  font: 490 clamp(32px, 3.1vw, 38px)/1.16 var(--font-dazl-body);
+  color: #252422;
+  letter-spacing: -.043em;
+}

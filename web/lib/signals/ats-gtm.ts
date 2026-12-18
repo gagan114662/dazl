@@ -1,3 +1,4 @@
+import { stripHtml } from '../page-markup.ts'
 // Dated sales / go-to-market postings from a company's PUBLIC job board (Greenhouse, Lever, Ashby: keyless, read-only JSON).
 // Why: a seed-funded lead is only half of "seed funding AND hiring sales". The board says, with the posting's own date, whether the
 // company is hiring sales / GTM people. Evidence only (an enrichment beside the lead, never a verdict, never a date for the lead's event).
@@ -14,7 +15,7 @@ const GTM = /\b(?:account\s+(?:executive|manager|director)s?|sales|business\s+de
 const NOT_GTM = /\b(?:salesforce\s+(?:developer|engineer|architect|admin(?:istrator)?)|sales\s*tax|software\s+engineer|backend|front[-\s]?end|devops|data\s+scientist)\b/i
 // A posting whose own text says it is closed is not open evidence, whatever the board still lists.
 const POSTING_CLOSED = /\b(?:this (?:job|position|role|posting|vacancy) (?:is |has |was )?(?:closed|filled|expired|been (?:filled|closed|removed))|no longer (?:accepting applications|available|open|hiring)|applications? (?:are |is )?closed|position (?:has been |is )?filled)\b/i
-export const postingClosed = (text: unknown): boolean => typeof text === 'string' && POSTING_CLOSED.test(text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/<[^>]+>/g, ' ').slice(0, 3000))
+export const postingClosed = (text: unknown): boolean => typeof text === 'string' && POSTING_CLOSED.test(stripHtml(text.replace(/&lt;/g, '<').replace(/&gt;/g, '>')).slice(0, 3000))
 export const isGtmRole = (title: string): boolean => GTM.test(title) && !NOT_GTM.test(title)
 export const BOARD_LABEL = { greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby' } as const
 
@@ -56,7 +57,7 @@ export function domainsInText(text: string, slug: string): string[] {
   const hosts: string[] = []
   for (const m of raw.matchAll(/(?:https?:\/\/(?:www\.)?|@)([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})/gi)) hosts.push(m[1])
   for (const m of raw.matchAll(/\bhref\s*=\s*["']?\s*(?:mailto:[^"'\s>@]*@|(?:https?:)?\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})/gi)) hosts.push(m[1])
-  for (const m of raw.replace(/<[^>]*>/g, ' ').matchAll(/(?<![a-z0-9@./-])(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})(?![a-z0-9-])/gi)) hosts.push(m[1]) // a bare domain in the visible text
+  for (const m of stripHtml(raw).matchAll(/(?<![a-z0-9@./-])(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})(?![a-z0-9-])/gi)) hosts.push(m[1]) // a bare domain in the visible text
   const out = new Set<string>()
   for (const h of hosts) {
     const labels = h.toLowerCase().split('.')

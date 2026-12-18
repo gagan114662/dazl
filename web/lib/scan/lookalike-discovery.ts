@@ -13,7 +13,7 @@
 // - Pure: no model call, no search, no network, no database.
 import { getDomain } from 'tldts'
 import { companyKey, companyOwnsDomain, hasPhrase } from './evidence.ts'
-import { lookalikeOf, normalizeLookalike, slug, MAX_EXAMPLES, MAX_FEATURES, MIN_LIFT, MIN_NEGATIVES, MIN_POSITIVES, MIN_SUPPORT, type LookalikeBlock } from './lookalike-block.ts'
+import { lookalikeTarget, lookalikeOf, normalizeLookalike, slug, MAX_EXAMPLES, MAX_FEATURES, MIN_LIFT, MIN_NEGATIVES, MIN_POSITIVES, MIN_SUPPORT, type LookalikeBlock } from './lookalike-block.ts'
 export { lookalikeOf, normalizeLookalike, slug, MAX_EXAMPLES, MAX_FEATURES, MIN_LIFT, MIN_NEGATIVES, MIN_POSITIVES, MIN_SUPPORT, type LookalikeBlock }
 
 export type ExampleKind = 'customer' | 'won' | 'negative' | 'competitor'
@@ -63,19 +63,24 @@ export function parseCohort(raw: unknown): CohortParse {
     }
     out.push({ kind, name, domain, industry: text(o.industry, CAP.field) || null, size: text(o.size, CAP.field) || null, location: text(o.location, CAP.field) || null, description: text(o.description, CAP.description) || null })
   }
+  const duplicate = duplicateAccount(out)
+  if (duplicate) return { ok: false, error: 'invalid_cohort', detail: duplicate }
   return { ok: true, examples: out }
 }
 
 // ---- features and model ------------------------------------------------------------------------------------------
 export type Dimension = 'industry' | 'size' | 'location' | 'keyword'
-export interface Feature { dimension: Dimension; value: string }
+export interface Feature { dimension: Dimension; value: string; display?: string }
+const shown = (f: Feature) => f.display ?? f.value
 const fkey = (f: Feature) => `${f.dimension}:${f.value}`
 export function featuresOf(e: Pick<Example, 'industry' | 'size' | 'location' | 'description'>): Feature[] {
   const out = new Map<string, Feature>(), add = (f: Feature) => { if (f.value) out.set(fkey(f), f) }
-  if (e.industry) add({ dimension: 'industry', value: slug(e.industry) })
-  if (e.size) add({ dimension: 'size', value: slug(e.size) })
-  if (e.location) add({ dimension: 'location', value: slug(e.location) })
-  for (const w of slug(e.description ?? '').split(' ')) if (w.length >= 4 && !STOP.has(w) && !/^\d+$/.test(w)) add({ dimension: 'keyword', value: w })
+  for (const dimension of ['industry', 'size', 'location'] as const) {
+    const display = text(e[dimension], CAP.field)
+    const value = slug(display)
+    if (value) add({ dimension, value, ...(display !== value ? { display } : {}) })
+  }
+  for (const w of slug(e.description ?? '').split(' ')) if (w.length >= 4 && w.length <= 60 && !STOP.has(w) && !/^\d+$/.test(w)) add({ dimension: 'keyword', value: w })
   return [...out.values()]
 }
 
@@ -104,11 +109,22 @@ export function scoreFeatures(m: Pick<Model, 'discriminators'>, has: (f: Feature
   return { fit: all ? got / all : 0, matched }
 }
 export const scoreExample = (m: Model, e: Pick<Example, 'industry' | 'size' | 'location' | 'description'>) => { const have = new Set(featuresOf(e).map(fkey)); return scoreFeatures(m, f => have.has(fkey(f))) }
-export const reason = (d: Pick<Discriminator, 'feature' | 'support' | 'lift'>, positives: number) => `${d.feature.dimension} "${d.feature.value}": ${d.support} of ${positives} customers, ${d.lift.toFixed(1)}x vs non-customers`
+export const reason = (d: Pick<Discriminator, 'feature' | 'support' | 'lift'>, positives: number) => `${d.feature.dimension} "${shown(d.feature)}": ${d.support} of ${positives} customers, ${d.lift.toFixed(1)}x vs non-customers`
 
 // ---- held-out validation -----------------------------------------------------------------------------------------
 const h32 = (s: string) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) } return h >>> 0 }
-export const entityKey = (e: { name: string; domain?: string | null }) => (HOST_RE.test(host(e.domain)) ? `d:${host(e.domain)}` : `n:${companyKey(e.name)}`)
+export const entityKey = (e: { name: string; domain?: string | null }) => (HOST_RE.test(host(e.domain)) ? `d:${registrable(host(e.domain))}` : `n:${companyKey(e.name)}`)
+// A company submitted twice, even through two subdomains or as both won and lost,
+// cannot be an independent example. Refuse the import instead of hiding a duplicate.
+function duplicateAccount(all: Example[]): string | null {
+  const seen = new Map<string, number>()
+  for (const [i, example] of all.entries()) {
+    const key = entityKey(example), prior = seen.get(key)
+    if (prior !== undefined) return `examples[${i}] repeats the account in examples[${prior}]. Keep one example per company.`
+    seen.set(key, i)
+  }
+  return null
+}
 // Deterministic split (by account, so a run is reproducible); the held-out part never contributes to the features it checks.
 export function split(xs: Example[], holdout = 0.3): { train: Example[]; test: Example[] } {
   const train: Example[] = [], test: Example[] = []
@@ -122,6 +138,8 @@ export interface Discovery { state: 'ready' | 'needs_positives' | 'needs_negativ
 // versus the base rate (what picking at random would give). Only a model that beats chance is used, and then it is
 // refit on every supplied example (the held-out numbers describe the training-only model, and say so).
 export function validate(all: Example[], minFit = MIN_FIT): Discovery {
+  const duplicate = duplicateAccount(all)
+  if (duplicate) return { state: 'unvalidated', why: duplicate, model: null, heldOut: null }
   const pos = all.filter(isPositive), neg = all.filter(e => !isPositive(e))
   if (pos.length < MIN_POSITIVES) return { state: 'needs_positives', why: `need at least ${MIN_POSITIVES} customers or won opportunities (have ${pos.length})`, model: null, heldOut: null }
   if (neg.length < MIN_NEGATIVES) return { state: 'needs_negatives', why: `need at least ${MIN_NEGATIVES} negative examples - lost or bad-fit accounts, or competitors (have ${neg.length}); customers alone cannot show what sets them apart`, model: null, heldOut: null }
@@ -171,23 +189,31 @@ export function toBlock(d: Discovery, all: Example[]): LookalikeBlock | null {
   const keys = (pick: (e: Example) => boolean) => [...new Set(all.filter(pick).flatMap(accountKeys).map(keyHash))].sort().join('')
   return {
     v: 1,
-    f: d.model.discriminators.map(x => ({ d: DIM[x.feature.dimension], t: x.feature.value.slice(0, 60), n: x.support, x: round(x.lift, 1) })),
+    f: d.model.discriminators.map(x => ({ d: DIM[x.feature.dimension], t: x.feature.value, ...(x.feature.display ? { display: x.feature.display } : {}), n: x.support, x: round(x.lift, 1) })),
     p: d.model.positives, q: d.model.negatives,
     h: { p: round(d.heldOut.precision), b: round(d.heldOut.baseRate), n: d.heldOut.n },
     k: { c: keys(isPositive), x: keys(e => e.kind === 'competitor'), n: keys(e => e.kind === 'negative') },
   }
 }
 
-const blockModel = (b: LookalikeBlock) => ({ discriminators: b.f.map(x => ({ feature: { dimension: MID[x.d], value: x.t }, support: x.n, lift: x.x, posRate: 0, negRate: 0 })) })
+const blockModel = (b: LookalikeBlock) => ({ discriminators: b.f.map(x => ({ feature: { dimension: MID[x.d], value: x.t, display: x.display }, support: x.n, lift: x.x, posRate: 0, negRate: 0 })) })
 
 // ---- net-new: never a supplied account ---------------------------------------------------------------------------
 export type KnownKind = 'customer' | 'competitor' | 'negative'
 // Which supplied account a candidate is, if any. The name key always counts; the source page's host counts only when that
 // host is the company's own domain (a news site hosting the article is not the company), plus an explicit company domain.
-export function knownAccount(b: LookalikeBlock, c: { company: string; name?: string; source_url?: string | null; company_domain?: string | null }): KnownKind | null {
+type AccountCandidate = { company: string; name?: string; source_url?: string | null; company_domain?: string | null; website?: string | null; domain?: string | null; contact?: string | null }
+export function knownAccount(b: LookalikeBlock, c: AccountCandidate): KnownKind | null {
   const company = typeof c.company === 'string' ? c.company : '', name = typeof c.name === 'string' ? c.name : ''
   const n = companyKey(company || name)
-  const keys = [...(n.length >= 2 ? [`n:${n}`] : []), ...hostKeys(host(c.company_domain))]
+  // Discovery, stored leads and website feeds use different field names. A
+  // verified address is a fallback only when no explicit company site is known.
+  const sites = [c.company_domain, c.domain, c.website].map(host).filter(h => HOST_RE.test(h))
+  if (!sites.length && typeof c.contact === 'string') {
+    const mailHost = /^[^@\s]+@([a-z0-9.-]+)$/i.exec(c.contact.trim())?.[1]
+    if (mailHost) sites.push(host(mailHost))
+  }
+  const keys = [...(n.length >= 2 ? [`n:${n}`] : []), ...sites.flatMap(hostKeys)]
   const src = host(c.source_url)
   if (src && company && nameOwnsHost(company, src)) keys.push(...hostKeys(src))
   const has = (run: string, h: string) => { for (let i = 0; i < run.length; i += 5) if (run.slice(i, i + 5) === h) return true; return false }
@@ -199,7 +225,7 @@ export function knownAccount(b: LookalikeBlock, c: { company: string; name?: str
   return null
 }
 // Splits candidates into the net-new ones and the supplied accounts the run must not bring back (with the reason).
-export function dropKnown<T extends { company: string; name?: string; source_url?: string | null; company_domain?: string | null }>(b: LookalikeBlock | null | undefined, list: T[]): { kept: T[]; dropped: { row: T; reason: string }[] } {
+export function dropKnown<T extends AccountCandidate>(b: LookalikeBlock | null | undefined, list: T[]): { kept: T[]; dropped: { row: T; reason: string }[] } {
   if (!b) return { kept: list, dropped: [] }
   const kept: T[] = [], dropped: { row: T; reason: string }[] = []
   for (const row of list) { const k = knownAccount(b, row); if (k) dropped.push({ row, reason: `lookalike_supplied_${k}` }); else kept.push(row) }
@@ -208,7 +234,7 @@ export function dropKnown<T extends { company: string; name?: string; source_url
 
 // ---- the lead label ----------------------------------------------------------------------------------------------
 export type Readiness = 'lookalike_only' | 'lookalike_with_event'
-export interface LookalikeFit { fit: number; reasons: string[]; readiness: Readiness; label: string; basis: string }
+export interface LookalikeFit { fit: number; customers: number; traits: { value: string; support: number; lift: number }[]; reasons: string[]; readiness: Readiness; label: string; basis: string }
 // Lookalike fit of a stored lead, from the lead's OWN evidence text (company, signal, verbatim excerpt) only - never from
 // the job's search inputs or the grader's rationale, which would just echo the profile back. `proofBackedEvent` is the
 // existing timing proof (scoreboard surfaceStoredIntent); lookalike fit never substitutes for it.
@@ -218,6 +244,8 @@ export function leadLookalikeFit(b: LookalikeBlock, lead: { company: string; sig
   const withEvent = proofBackedEvent
   return {
     fit: round(m.fit),
+    customers: b.p,
+    traits: m.matched.map(d => ({ value: shown(d.feature), support: d.support, lift: d.lift })),
     reasons: m.matched.map(d => `${reason(d, b.p)} - found in this lead's own evidence`),
     readiness: withEvent ? 'lookalike_with_event' : 'lookalike_only',
     label: withEvent ? 'Lookalike fit + proof-backed current event' : 'Lookalike fit only - no verified current intent',
@@ -232,13 +260,8 @@ export interface Proposal { query: string; icp: { summary: string; who: string[]
 export function proposeProfile(d: Discovery, all: Example[]): Proposal | null {
   const block = toBlock(d, all)
   if (!block || !d.model) return null
-  const by = (dim: Dimension) => d.model!.discriminators.filter(x => x.feature.dimension === dim).map(x => x.feature.value)
-  const industries = by('industry').slice(0, 3), sizes = by('size').slice(0, 2), where = by('location').slice(0, 3), kws = by('keyword').slice(0, 4)
-  const what = industries.length ? industries.join(' or ') : 'companies'
-  const query = `${what}${where.length ? ` in ${where.join(' or ')}` : ''}${kws.length ? ` - ${kws.join(', ')}` : ''}, like our customers`.slice(0, 600)
-  const traits = [...industries, ...sizes.map(s => `${s} employees`), ...where, ...kws].join(', ')
-  const summary = `Companies resembling our supplied customers (${traits})`.slice(0, 300)
-  return { query, icp: { summary, who: [], industries, sizes, where, signals: [], exclude: [], lookalike: block } }
+  const { query, ...criteria } = lookalikeTarget(block)
+  return { query, icp: { ...criteria, who: [], signals: [], exclude: [], lookalike: block } }
 }
 
 // One call for the route: validated cohort -> discovery state, features with reasons, held-out numbers, profile.
@@ -246,7 +269,7 @@ export function discover(all: Example[]) {
   const d = validate(all)
   return {
     state: d.state, why: d.why,
-    features: d.model ? d.model.discriminators.map(x => ({ dimension: x.feature.dimension, value: x.feature.value, support: x.support, lift: round(x.lift, 1), reason: reason(x, d.model!.positives) })) : [],
+    features: d.model ? d.model.discriminators.map(x => ({ dimension: x.feature.dimension, value: shown(x.feature), support: x.support, lift: round(x.lift, 1), reason: reason(x, d.model!.positives) })) : [],
     held_out: d.heldOut ? { precision: round(d.heldOut.precision), chance: round(d.heldOut.baseRate), lift: round(d.heldOut.lift), picked: d.heldOut.picked, accounts: d.heldOut.n } : null,
     counts: { customers: all.filter(isPositive).length, negatives: all.filter(e => e.kind === 'negative').length, competitors: all.filter(e => e.kind === 'competitor').length },
     proposal: proposeProfile(d, all),

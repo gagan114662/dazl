@@ -12,6 +12,7 @@ import { loadMigrations } from '../lib/db/migrate-pg.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { OUTBOX_STALE_S, outboxReadiness } from '../lib/system-mail.ts'
 import { readiness, resetLaunchReport } from '../lib/ops/health.ts'
+import { setErrorSinks } from '../lib/ops/errors.ts'
 import { bothEngines } from './helpers/engines.ts'
 
 const NOW = 1_800_000_000
@@ -33,6 +34,32 @@ bothEngines('outbox readiness: empty is ok, fresh is ok with its age, older than
 bothEngines('outbox readiness: a row exactly at the stale limit is not yet stale', async ({ db }) => {
   await seed(db, [OUTBOX_STALE_S])
   assert.deepEqual(await outboxReadiness(db, NOW), { ok: true, stored: 1, oldest_age_s: OUTBOX_STALE_S })
+})
+
+test('#2324 pending account links raise a redacted age alert once and leave the app available', async () => {
+  const raw = new Database(':memory:'); migrateAllSqlite(raw)
+  const db = sqliteDb(raw)
+  const events: string[] = []
+  const restore = setErrorSinks([event => { if (event.where === 'readiness:account-mail') events.push(JSON.stringify(event)) }])
+  try {
+    resetLaunchReport()
+    await db.run(`INSERT INTO email_tokens (id,user_id,purpose,email,token_hash,created_at,expires_at,delivery_state)
+      VALUES ('mail-job','user-secret','verify','recipient@example.test','hash-secret',?,?, 'sending')`, [NOW - 301, NOW + 900])
+    const check = () => readiness({ db: async () => db, sqlite: () => raw, migrations: () => loadMigrations().map(m => m.version),
+      launchRequired: () => true, mail: () => ({ ok: true as const, port: 465, verified_s_ago: 0 }), deletion: () => ({ ok: true as const }),
+      outbox: () => outboxReadiness(db, NOW) })
+    assert.equal((await check()).launch.ok, true)
+    const result = await check()
+    assert.equal(events.length, 1)
+    assert.deepEqual(result.checks.outbox, { ok: true, stored: 0, oldest_age_s: null })
+    assert.match(events[0], /301s/)
+    assert.doesNotMatch(JSON.stringify([events, result.checks.outbox]), /recipient|example\.test|secret|mail-job/)
+    await db.run("UPDATE email_tokens SET delivery_state = 'sent'")
+    await check()
+    await db.run("UPDATE email_tokens SET delivery_state = 'uncertain'")
+    await check()
+    assert.equal(events.length, 2)
+  } finally { restore(); resetLaunchReport(); await db.close() }
 })
 
 test('readiness reports checks.outbox and folds it into launch.ok; ok is gated only when launch is required', async () => {

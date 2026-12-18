@@ -1,4 +1,5 @@
-import { requestedHiringRoles, roleNeedsSourceProof, isSalesTitle } from './hiring-role-match.ts'
+import { beforeSkip } from './brief-parts.ts'
+import { hiringSignalText, requestedHiringRoles, roleNeedsSourceProof, isSalesTitle } from './hiring-role-match.ts'
 // Whether a request needs the sales-hiring proof. Kept apart from sales-hiring-gate.ts on purpose: held-state.ts (reached from the
 // browser bundle through the outreach follow-up client) imports this, and it must stay free of server-only modules (db, network, crawl).
 import { isGtmRole } from '../signals/ats-gtm.ts'
@@ -15,10 +16,11 @@ export function salesHiringRequired(query: string | null | undefined, icp: strin
   // OTHER: "Hired lateral partners recently" and an unrelated "Press release about practice area growth" (the word "growth") made a law-firm request that never
   // mentions sales hiring "need the sales-hiring proof": every verified lead of a model-inferred profile was default-denied (lib/scan/held-state.ts) and the
   // matrix read 0 ready. Everything else is as before (request + one signal, a signal alone, the request alone).
-  const q = query ?? ''
+  const q = hiringSignalText(beforeSkip(query ?? ''), true)
+  signals = signals.map(signal => hiringSignalText(signal, true))
   const parts = [q, ...signals, ...signals.map(s => `${q} . ${s}`)].filter(p => p.trim() !== '')
   const sameClause = parts.some(p => HIRING_WORDS.test(p) && isGtmRole(p.replace(/\b(?:hir(?:e|es|ed|ing)|recruit\w*)\b/gi, ' ')))
-  return requestedHiringRoles(query, icp).some(roleNeedsSourceProof) || needsEventBeyondHiring(signals, query ?? '') && sameClause
+  return requestedHiringRoles(query, icp).some(roleNeedsSourceProof) || needsEventBeyondHiring(signals, q) && sameClause
 }
 
 // #380 / #204 Test B: how the request joins the event half and the sales-hiring half, read from its compiled targeting plan (targeting.ts).

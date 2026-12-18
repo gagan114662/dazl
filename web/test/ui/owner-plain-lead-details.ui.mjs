@@ -1,14 +1,5 @@
-// Rendered check for the lead cards after a scan: what each card shows, and what Approve and Reject visibly do. NOT part
-// of `npm test`.  Run:  cd web && npm run build && node test/ui/lead-flow.ui.mjs   (SHOTS=<dir> saves screenshots)
-// Real production build, throwaway database, server under test/helpers/net-fence.ts, EVERY /api/* call answered from a
-// stub in the browser: no scan, no draft is really created, nothing is sent. It proves:
-//   1. the cards open on "To decide" with counts on the tabs; each card shows company, contact name + role, one line of
-//      why, source + date, and Approve / Reject; no caveat paragraph is on screen (the limits sit behind (i));
-//   2. Approve sends exactly one POST /api/outreach { lead_id }; the card leaves To decide for Approved, and a one-line
-//      result says the draft was created with a link to review it (this play's Outreach);
-//   3. Reject with a reason sends the existing quarantine POST ("Rejected: <reason>"); the card leaves the list, the result
-//      line says so, and Undo (its DELETE) brings it back; nothing else is written.
-// Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
+// Production lead panel with isolated, synthetic evidence. The user's view
+// retains citations and comprehensible website facts while hiding raw research.
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
@@ -54,7 +45,7 @@ LEADS[0].why='{"buyer_fit":true,"reason_code":"source_owner_unknown"}'
 LEADS[0].priority={graded:true,fit:4,intent:4,action:3,evidence_score:9,reasons:['Matches your search'],uncounted:['source_owner_unknown']}
 LEADS[0].enrichments.push({connector:'discover',kind:'buyer_fit',value:'{"buyer_fit":true,"competitive_relation":"end_buyer"}',label:'gateway_payload_v19',source_url:'https://brightdental.example/team',source_date:'2026-12-11',confidence:null}, {connector:'sitecrawl',kind:'tech',value:'WordPress',label:'tech_engine_v2',source_url:'https://brightdental.example',source_date:'2026-12-11',confidence:null})
 const writes = []; const drafts = []
-const b = await chromium.launch({executablePath:'/opt/google/chrome/chrome',args:['--no-sandbox']}); const ctx = await b.newContext({ viewport: { width: 1280, height: 900 } })
+const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 1280, height: 900 } })
 await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
 await ctx.route('**/*', async route => {
   const req = route.request(); const u = new URL(req.url()); const m = req.method(); const p = u.pathname
@@ -77,11 +68,12 @@ const cards = () => page.getByTestId('lead-card')
 const card = name => cards().filter({ hasText: name })
 try {
  await page.goto(`${base}/app/leads?job_id=${JOB}&passive=1`,{waitUntil:'networkidle'})
- await page.getByRole('button',{name:'Cards',exact:true}).click()
+ await page.getByTestId('leads-row').filter({hasText:'Bright Dental'}).getByTestId('open-lead').click()
  const bright=card('Bright Dental');await bright.waitFor();const detail=bright.locator('..');await detail.locator('summary').filter({hasText:/^(Details|Why we picked them)$/}).click({timeout:3000})
  const text=await detail.innerText();assert.doesNotMatch(text,/ICP grade|source_owner_unknown/);assert.doesNotMatch(text,/buyer_fit|competitive_relation|gateway_payload|tech_engine|via discover|via sitecrawl|ICP grade/)
  assert.match(text,/Why we picked them/);assert.match(text,/Dana Smith/);assert.match(text,/dana@brightdental/);assert.match(text,/WordPress/)
- assert.equal(await detail.getByRole('link',{name:'source',exact:true}).count()>0,true,'meaningful source links remain')
+ assert.equal(await detail.getByRole('link',{name:'source',exact:true}).getAttribute('href'),'https://brightdental.example/','technology retains its citation')
+ assert.equal(await detail.getByTestId('why-picked-reason').getByRole('link').getAttribute('href'),LEADS[0].source_url)
  await shot('plain-lead-details');assert.equal(writes.filter(w=>/scan|outreach|checkout|polish/.test(w.p)).length,0)
  console.log('PASS raw payloads and internal labels absent; contact, useful facts and source links retained (offline fixture)')
 } finally {await ctx.close();await b.close();srv.kill();rmSync(tmp,{recursive:true,force:true})}

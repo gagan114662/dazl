@@ -72,7 +72,7 @@ test('PROBE runFollowups: malformed success -> uncertain + paused, thread stoppe
     raw.prepare("UPDATE leads SET human_confirmed_at=1800000000, human_confirmed_from='test_review' WHERE id=?").run(`lead-${t}-1`)
     raw.prepare("INSERT INTO followup_threads (tenant_id, thread_id, lead_id, to_email, root_message_id, last_activity_at, last_lead_reply_at, followups_sent) VALUES (?, ?, ?, ?, 'root', ?, ?, 0)").run(t, `th-${t}-1`, `lead-${t}-1`, 'sam1@buyer.example', NOW - 4 * DAY, NOW - 4 * DAY)
     raw.prepare("INSERT INTO consent_ledger (id, tenant_id, contact, channel, scope, basis, evidence_ref, granted_at, expires_at) VALUES (?, ?, ?, 'email', 'followup', 'reply_interest', 'gmail:x', ?, ?)").run(`c-${t}-1`, t, 'sam1@buyer.example', NOW - DAY, NOW + 90 * DAY)
-    raw.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, sent_at) VALUES (?, ?, ?, ?, 'Intro', 'Thanks for the earlier conversation note.', 'sent', ?)").run(`orig-${t}-1`, t, `lead-${t}-1`, 'sam1@buyer.example', NOW - 4 * DAY)
+    raw.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, thread_id, sent_at) VALUES (?, ?, ?, ?, 'Intro', 'Thanks for the earlier conversation note.', 'sent', ?, ?)").run(`orig-${t}-1`, t, `lead-${t}-1`, 'sam1@buyer.example', `th-${t}-1`, NOW - 4 * DAY)
     await connect(raw, t)
     // #413: a thread-bound follow-up to a contacted recipient requires fresh reply ingest - grant read authority
     // and a fresh reply_sync row so this probe reaches the transport it exists to probe.

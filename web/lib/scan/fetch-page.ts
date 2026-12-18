@@ -1,8 +1,8 @@
+import { jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
 import { publicPeople } from '../contacts/public-schema.ts'
 import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
 import { scanLookupAll, scanLookupCb } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import https from 'node:https'
-import { emailsInHtml } from './emails-in-html.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { isIP } from 'node:net'
 import { brregRecordRef, renderBrregRecord } from '../sources/brreg-record.ts'
@@ -193,13 +193,67 @@ export function publishedDate(html: string): string | null {
 // The raw schema.org JSON-LD blocks of a page (capped), kept so a dated entity the page itself declares (an Event's startDate, a JobPosting's datePosted) can be read later by scan/structured-date.ts.
 export function ldJsonBlocks(html: string): string[] {
   const out: string[] = []
-  for (const m of html.slice(0, 600_000).matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) { if (m[1].length <= 40_000) out.push(m[1]); if (out.length >= 8) break }
+  for (const body of jsonLdBodies(html.slice(0, 600_000))) { if (body.length <= 40_000) out.push(body); if (out.length >= 8) break }
   return out
 }
-// Only discovered public-site navigation, not arbitrary external URLs or guessed paths.
+// Some boards print the vacancy title but put its detail link only in a
+// schema.org ItemList. Keep these separate from automatic navigation. Neither
+// the list nor a URL is a posting, a contact or a source of dates.
+export interface JobLink { title: string; url: string }
+export function buyerJobLinks(blocks: readonly string[], base: string): JobLink[] {
+  const origin = URL.parse(base)
+  if (!origin || origin.protocol !== 'https:' || origin.port || origin.username || origin.password) return []
+  const links = new Map<string, JobLink>()
+  for (const block of blocks.slice(0, 8)) {
+    if (block.length > 40_000 || !block.includes('ItemList')) continue
+    let list
+    try { list = JSON.parse(block) } catch { continue }
+    if (list?.['@type'] !== 'ItemList' || !Array.isArray(list.itemListElement)) continue
+    for (const item of list.itemListElement.slice(0, 24)) {
+      if (item?.['@type'] !== 'ListItem' || typeof item.name !== 'string' || typeof item.url !== 'string') continue
+      const title = item.name.trim()
+      if (!title || title.length > 150 || item.url.length > 400) continue
+      const url = URL.parse(item.url)
+      // Only absolute, literal paths on the same origin. No credentials,
+      // query strings, redirects encoded in the path, or URL repair.
+      if (!url || item.url !== origin.origin + url.pathname || url.href === origin.href ||
+          !/^\/jobs?\/[a-z0-9][a-z0-9_-]{2,250}\/?$/i.test(url.pathname)) continue
+      links.set(url.href, { title, url: url.href })
+      if (links.size === 3) return [...links.values()]
+    }
+  }
+  return [...links.values()]
+}
+// On a single listing a directory may print both the original board record
+// and a form for that same job. Only the literal detail URL is a research
+// hint. It does not establish the employer, the role or the posting date.
+function linkedPosting(html:string, origin:URL):string|null {
+ if(origin.protocol!=='https:'||origin.port||origin.username||origin.password||
+   !/^\/jobs?\/[a-z0-9][a-z0-9_-]{2,250}\/?$/i.test(origin.pathname))return null
+ let id:string|undefined, detail:string|undefined, form=false
+ for(const a of html.matchAll(/<a\b([^>]*)>/gi)){
+  const href=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(' '+a[1])
+  const value=href?.[1]??href?.[2]
+  if(!value||value.length>400||!value.startsWith('https://'))continue
+  const ref=atsPostingRef(value)
+  if(!ref)continue
+  const u=new URL(value)
+  if(value!==u.origin+u.pathname||u.pathname.includes('//')||u.pathname.endsWith('/'))continue
+  const record=atsRecordUrl(ref)
+  if(id&&id!==record)return null
+  id=record
+  if(/\/(?:apply|application)$/.test(u.pathname))form=true
+  else detail=value
+ }
+ return form&&detail?detail:null
+}
+
+// Same-site navigation plus at most one explicitly linked public posting.
 export function buyerNavigationLinks(html:string,base:string):string[]{
  const origin=new URL(base),out=new Set<string>()
- const clean=html.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi,' ').replace(/<!--[\s\S]*?-->/g,' ')
+ const clean=visibleHtml(html)
+ const posting=linkedPosting(clean,origin)
+ if(posting)out.add(posting)
  for(const a of clean.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)){
   const href=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(' '+a[1])
   if(!href)continue
@@ -214,24 +268,28 @@ export function buyerNavigationLinks(html:string,base:string):string[]{
 }
 
 export function htmlToText(html: string, includeEmailLinks = false): { text: string; title: string; published: string | null; structured: string[] } {
-  const title = decode(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
-  const body = html
-    .replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-  const content = includeEmailLinks ? revealEmails(body).replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi,(whole,attributes:string,label:string)=>{
-    const attrs=' '+attributes
-    if([...attrs.matchAll(/\shref\s*=/gi)].length!==1)return whole
-    const target=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs)
-    const raw=target?.[1]??target?.[2]??target?.[3]??''
-    if(!/^mailto:/i.test(raw))return whole
-    try{
-      const address=decodeURIComponent(decode(raw.replace(/^mailto:/i,'').split('?')[0]))
-      if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(address))return whole
-      return whole.replace(label,label+' '+address)
-    }catch{return whole}
-  }) : body
-  const readable = decode(content.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
-  const text = includeEmailLinks ? [readable, ...emailsInHtml(content)].join(' ') : readable
+  const body = visibleHtml(html)
+  const title = decode(body.match(/<title[^<>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
+  // Keep each published address at its source. Appending a deduplicated list to the
+  // page invents a relationship between unrelated mailboxes and the last staff card.
+  const content = includeEmailLinks ? revealEmails(body).replace(/&commat;/gi, '@').replace(/&period;/gi, '.')
+    .replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi, (whole, attributes: string, label: string) => {
+      const attrs = ' ' + attributes
+      if ([...attrs.matchAll(/\shref\s*=/gi)].length !== 1) return whole
+      const target = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs)
+      const raw = target?.[1] ?? target?.[2] ?? target?.[3] ?? ''
+      if (!/^mailto:/i.test(raw)) return whole
+      try {
+        const recipients = decodeURIComponent(decode(raw.slice(7)).split('?')[0]).split(/[,;]/).map(s => s.trim())
+        if (!recipients.every(s => /^[a-z0-9._%+-]{1,64}@[a-z0-9.-]+\.[a-z]{2,}$/i.test(s))) return whole
+        // A group link is a list, not a single directly attributed recipient.
+        if (recipients.length > 1) return ` ${label} [${recipients.join(', ')}] `
+        const address = recipients[0]
+        if (decode(stripHtml(label)).trim().toLowerCase() === address.toLowerCase()) return whole
+        return ` ${label} ${address} `
+      } catch { return whole }
+    }) : body
+  const text = decode(stripHtml(content)).replace(/\s+/g, ' ').trim()
   return { text, title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html) }
 }
 

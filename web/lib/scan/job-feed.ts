@@ -1,3 +1,5 @@
+import { stripHtml, unwrapCdata } from '../page-markup.ts'
+import { accountHost } from './company-identity.ts'
 import { randomBytes } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { fetchPageDetailed, isFail, type FetchFail, type Page } from './fetch-page.ts'
@@ -28,7 +30,7 @@ export const PAGE_PHASE_MS = 20_000
 export interface FeedItem { company: string; role: string; url: string; date: string | null; site: string | null }
 export class JobFeedError extends Error {}
 
-const decode = (s: string) => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]*>/g, ' ')
+const decode = (s: string) => stripHtml(unwrapCdata(s))
   .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/\s+/g, ' ').trim()
 const tag = (b: string, n: string) => b.match(new RegExp(`<${n}(?:\\s[^>]*)?>([\\s\\S]*?)</${n}>`, 'i'))?.[1]
 
@@ -98,6 +100,61 @@ async function runCrawls(db: Database.Database, tenant: string, targets: CrawlTa
   }
 }
 
+// A posting's stated host is a duplicate check only. Keep it separate from the company_domain
+// proved by the contact read: the two hosts may differ after a redirect. Older rows have no hint.
+function feedEmployers(db: Database.Database, tenant: string, matched: FeedItem[]) {
+  type Entry = { id?: string; posting: string; sites: Set<string> }
+  const byName = new Map<string, Entry[]>()
+  const add = (name: string, entry: Entry) => {
+    const list = byName.get(name) ?? []
+    list.push(entry)
+    byName.set(name, list)
+  }
+  const saved = db.prepare(`SELECT l.id, l.company, l.company_domain, l.source_url, r.input_json
+    FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
+    LEFT JOIN source_reviews r ON r.tenant_id = j.user_id AND r.job_id = j.id AND r.lead_id = l.id
+    WHERE j.user_id = ? AND l.source_kind = 'hiring_feed'`).all(tenant) as {
+      id: string; company: string; company_domain: string | null; source_url: string; input_json: string | null
+    }[]
+  for (const row of saved) {
+    const sites = new Set<string>()
+    const verified = accountHost(row.company_domain)
+    if (verified) sites.add(verified)
+    try {
+      const stated = accountHost(JSON.parse(row.input_json ?? '{}').feed_site)
+      if (stated) sites.add(stated)
+    } catch { /* malformed or older review: no stated site */ }
+    add(companyKey(row.company), { id: row.id, posting: row.source_url, sites })
+  }
+  const hints = new Map<string, Set<string>>()
+  for (const item of matched) {
+    const name = companyKey(item.company), host = accountHost(item.site)
+    if (!host) continue
+    const hosts = hints.get(name) ?? new Set<string>()
+    hosts.add(host)
+    hints.set(name, hosts)
+  }
+  // The same check is used for selection and for the transaction that saves a posting.
+  const retry = new Set<string>()
+  function reserve(item: FeedItem): string | null {
+    const name = companyKey(item.company), site = accountHost(item.site)
+    if (name.length < 2) return null
+    const known = byName.get(name) ?? []
+    const matches = known.filter(row => row.posting === item.url || !site || row.sites.has(site)
+      || (!row.sites.size && (hints.get(name)?.size ?? 0) < 2))
+    if (matches.length) {
+      // A name shared by several employers is not permission to retry all their contact reads.
+      if (matches.length === 1 && matches[0].id) retry.add(matches[0].id)
+      return null
+    }
+    // Keep the legacy unique key for the first employer. Only disambiguate an actual collision.
+    const key = known.length ? name + '|' + site : name
+    add(name, { posting: item.url, sites: new Set(site ? [site] : []) })
+    return key
+  }
+  return { reserve, retry }
+}
+
 export async function createHiringFeedIntake(db: Database.Database, tenant: string, feed: string, rawWords: unknown, deps: FeedIntakeDeps = {}) {
   const none = (extra: Partial<{ feed_items: number; matched: number; skipped: { company: string; role: string; fetch_status: string }[]; note: string; not_saved: number }>) => ({ crawl: Promise.resolve(), job_id: null as string | null, feed_items: 0, matched: 0, leads: [] as { lead_id: string; company: string; role: string; quote_match: boolean; fetch_status: string }[], skipped: [] as { company: string; role: string; fetch_status: string }[], note: '', ...extra })
   if (!Object.hasOwn(FEEDS, feed)) throw new JobFeedError('Pick one of the listed feeds.')
@@ -107,15 +164,19 @@ export async function createHiringFeedIntake(db: Database.Database, tenant: stri
   const items = parseFeedItems(xml)
   const matched = matchRoles(items, words)
   migrateHiringFeed(db)
-  const savedKeys = () => new Set((db.prepare("SELECT l.company FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND l.source_kind = 'hiring_feed'").all(tenant) as { company: string }[]).map(r => companyKey(r.company)))
-  // Postings that state the company's own site come first: identity only, nothing about size or fit.
-  const seen = savedKeys(), picked: FeedItem[] = [], most = feedLeads(deps.env)
+  // Prefer explicit sites. A missing or shared website cannot split two records on its own.
+  const seen = feedEmployers(db, tenant, matched), picked: FeedItem[] = [], most = feedLeads(deps.env)
   let notSaved = 0
-  for (const it of [...matched.filter(i => i.site), ...matched.filter(i => !i.site)]) { const k = companyKey(it.company); if (k.length < 2 || seen.has(k)) continue; seen.add(k); if (picked.length >= most) { notSaved++; continue } picked.push(it) }
+  const ordered = [...matched.filter(i => accountHost(i.site)), ...matched.filter(i => !accountHost(i.site))]
+  for (const it of ordered) {
+    if (!seen.reserve(it)) continue
+    if (picked.length >= most) { notSaved++; continue }
+    picked.push(it)
+  }
   if (!picked.length) {
     if (!matched.length) return none({ feed_items: items.length, note: 'No postings matched those role words. Nothing was saved.' })
     // Saved before: no new lead. A saved company whose contact read never finished is read again, so dedupe cannot strand it.
-    const again = claimUnfinished(db, tenant, deps.now ?? Math.floor(Date.now() / 1000), { keys: new Set(matched.map(m => companyKey(m.company))) })
+    const again = claimUnfinished(db, tenant, deps.now ?? Math.floor(Date.now() / 1000), { ids: seen.retry })
     return { ...none({ feed_items: items.length, matched: matched.length, note: again.length ? `Those companies are already saved. Nothing new was saved. Reading contacts again for ${again.length} saved ${again.length === 1 ? 'company' : 'companies'} whose earlier read did not finish.` : 'Those companies are already saved. Nothing new was saved.' }), crawl: again.length ? runCrawls(db, tenant, again, deps) : Promise.resolve() }
   }
   const fetchP = deps.fetchPage ?? ((u: string) => fetchPageDetailed(u, async () => null))
@@ -139,12 +200,11 @@ export async function createHiringFeedIntake(db: Database.Database, tenant: stri
   const claimOf = new Map<string, string>()
   // Re-check for already-saved companies inside the same synchronous transaction as the writes, so two overlapping requests cannot both save one company.
   db.transaction(() => {
-    const have = savedKeys()
+    const have = feedEmployers(db, tenant, matched)
     for (const { it, page, quote } of checked) {
-      const k = companyKey(it.company)
-      if (have.has(k)) continue
-      have.add(k)
-      const key = k, leadId = randomBytes(12).toString('hex')
+      const k = have.reserve(it)
+      if (!k) continue
+      const key = companyKey(it.company), leadId = randomBytes(12).toString('hex')
       const named = key.length >= 2 && (hasPhrase(norm(quote), key) || pageHeadingNames(page, key))
       const signal = `Posted a role titled "${it.role}" (hiring signal only: not buying intent, fit or current need)`
       if (db.prepare("INSERT OR IGNORE INTO hiring_feed_crawl(lead_id,tenant_id,job_id,company_key,status,started_at,claim) VALUES(?,?,?,?,'reading',?,?)").run(leadId, tenant, jobId, k, now, claimOf.get(leadId) ?? (claimOf.set(leadId, randomBytes(8).toString('hex')), claimOf.get(leadId)!)).changes !== 1) continue
@@ -153,7 +213,7 @@ export async function createHiringFeedIntake(db: Database.Database, tenant: stri
       db.prepare("INSERT INTO leads(id,scan_job_id,company,signal,source_url,evidence_excerpt,contact,event_date,date_status,retrieved_at,confidence,review_reason,source_kind) VALUES(?,?,?,?,?,?,NULL,?,?,?,NULL,'source_review_required','hiring_feed')")
         .run(leadId, jobId, it.company, signal, it.url, quote, it.date, it.date ? 'unverified' : 'undated', page.retrievedAt)
       db.prepare('INSERT INTO source_reviews(id,tenant_id,job_id,lead_id,input_json,fetch_status,quote_match,company_named,contact_match,checked_at) VALUES(?,?,?,?,?,?,1,?,0,?)')
-        .run(randomBytes(12).toString('hex'), tenant, jobId, leadId, JSON.stringify({ company: it.company, signal, source_url: it.url, excerpt: quote, contact: null, event_date: it.date, feed }), 'fetched', +named, page.retrievedAt)
+        .run(randomBytes(12).toString('hex'), tenant, jobId, leadId, JSON.stringify({ company: it.company, signal, source_url: it.url, excerpt: quote, contact: null, event_date: it.date, feed, feed_site: accountHost(it.site) }), 'fetched', +named, page.retrievedAt)
       rows.push({ lead_id: leadId, company: it.company, role: it.role, quote_match: true, fetch_status: 'fetched', source_url: it.url, claim: claimOf.get(leadId)! })
     }
     if (rows.length) db.prepare("UPDATE scan_jobs SET status='done',finished_at=?,candidates=?,verified=0,needs_review=?,dropped=0 WHERE id=?").run(now, rows.length, rows.length, jobId)
@@ -184,13 +244,13 @@ export function hiringFeedStatus(db: Database.Database, tenant: string, jobId: s
 }
 
 // A no-cost retry for companies whose contact read did not finish. Each company is claimed with one atomic update, so overlapping retries cannot read the same company twice.
-function claimUnfinished(db: Database.Database, tenant: string, now: number, where: { jobId?: string; keys?: Set<string> }): CrawlTarget[] {
+function claimUnfinished(db: Database.Database, tenant: string, now: number, where: { jobId?: string; ids?: Set<string> }): CrawlTarget[] {
   const claimed: CrawlTarget[] = []
   db.transaction(() => {
     const rows = db.prepare(`SELECT c.lead_id AS id, l.company, l.source_url, c.job_id FROM hiring_feed_crawl c JOIN leads l ON l.id = c.lead_id JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = c.tenant_id
       WHERE c.tenant_id = ? AND (? IS NULL OR c.job_id = ?) AND ${RETRYABLE}`).all(tenant, where.jobId ?? null, where.jobId ?? null, now, READING_STALE_S) as Omit<CrawlTarget, 'claim'>[]
     for (const r of rows) {
-      if (where.keys && !where.keys.has(companyKey(r.company))) continue
+      if (where.ids && !where.ids.has(r.id)) continue
       const claim = randomBytes(8).toString('hex')
       const u = db.prepare(`UPDATE hiring_feed_crawl AS c SET status = 'reading', started_at = ?, finished_at = NULL, claim = ? WHERE c.lead_id = ? AND c.tenant_id = ? AND ${RETRYABLE}`).run(now, claim, r.id, tenant, now, READING_STALE_S)
       if (u.changes === 1) claimed.push({ ...r, claim })

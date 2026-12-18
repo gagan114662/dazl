@@ -264,7 +264,7 @@ CREATE TABLE email_tokens (
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
     used_at INTEGER
-  );
+  , delivery_state TEXT, delivery_attempts INTEGER NOT NULL DEFAULT 0, delivery_due_at INTEGER);
 
 CREATE TABLE email_verify_usage (
       verifier TEXT NOT NULL CHECK (length(verifier) <= 40), month TEXT NOT NULL CHECK (length(month) = 7),
@@ -324,7 +324,7 @@ CREATE TABLE hiring_feed_crawl (
 
 CREATE TABLE inbound_messages (
       gmail_id TEXT NOT NULL, tenant_id TEXT NOT NULL, thread_id TEXT NOT NULL, lead_id TEXT, from_email TEXT NOT NULL,
-      excerpt TEXT NOT NULL CHECK (length(excerpt) <= 200), classification TEXT NOT NULL, received_at INTEGER NOT NULL, outreach_message_id TEXT,
+      excerpt TEXT NOT NULL CHECK (length(excerpt) <= 200), classification TEXT NOT NULL, received_at INTEGER NOT NULL, outreach_message_id TEXT, inbox_read_at INTEGER,
       PRIMARY KEY (tenant_id, gmail_id)
     );
 
@@ -456,7 +456,7 @@ CREATE TABLE leads (
       signal      TEXT NOT NULL CHECK (length(signal) BETWEEN 1 AND 500),
       source_url  TEXT NOT NULL CHECK (length(source_url) <= 500 AND (source_url LIKE 'https://%' OR source_url LIKE 'http://%')),
       score       INTEGER NOT NULL DEFAULT 50 CHECK (score BETWEEN 0 AND 100),
-      created_at  INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)), stage TEXT, watch_new INTEGER NOT NULL DEFAULT 0, evidence_excerpt TEXT CHECK (evidence_excerpt IS NULL OR length(evidence_excerpt) <= 400), icp_match TEXT CHECK (icp_match IS NULL OR length(icp_match) <= 400), event_date TEXT, date_status TEXT CHECK (date_status IS NULL OR date_status IN ('verified','unverified','undated')), retrieved_at INTEGER, confidence INTEGER CHECK (confidence IS NULL OR confidence BETWEEN 0 AND 100), dedup_key TEXT, review_reason TEXT, evidence_origin TEXT CHECK (evidence_origin IS NULL OR evidence_origin IN ('tinyfish_copy')), own_fetch_failure TEXT, evidence_copy_sha256 TEXT, evidence_purged_at INTEGER, timing_note TEXT CHECK (timing_note IS NULL OR length(timing_note) <= 300), published_at TEXT, evidence_copy_id TEXT, human_confirmed_at INTEGER, human_confirmed_from TEXT, company_domain TEXT CHECK (company_domain IS NULL OR length(company_domain) <= 253), quarantined_at INTEGER, quarantine_reason TEXT CHECK (quarantine_reason IS NULL OR length(quarantine_reason) <= 300), fit INTEGER CHECK (fit IS NULL OR fit BETWEEN 0 AND 5), intent INTEGER CHECK (intent IS NULL OR intent BETWEEN 0 AND 5), action INTEGER CHECK (action IS NULL OR action BETWEEN 0 AND 5), why TEXT CHECK (why IS NULL OR length(why) <= 600), signals TEXT CHECK (signals IS NULL OR length(signals) <= 1000), seen_before INTEGER NOT NULL DEFAULT 0, signal_kind TEXT, source_kind TEXT, event_date_proof TEXT CHECK (event_date_proof IS NULL OR event_date_proof IN ('page_bound','ats_structured')), event_date_proof_note TEXT CHECK (event_date_proof_note IS NULL OR length(event_date_proof_note) <= 200), insert_seq INTEGER,
+      created_at  INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)), stage TEXT, watch_new INTEGER NOT NULL DEFAULT 0, evidence_excerpt TEXT CHECK (evidence_excerpt IS NULL OR length(evidence_excerpt) <= 400), icp_match TEXT CHECK (icp_match IS NULL OR length(icp_match) <= 400), event_date TEXT, date_status TEXT CHECK (date_status IS NULL OR date_status IN ('verified','unverified','undated')), retrieved_at INTEGER, confidence INTEGER CHECK (confidence IS NULL OR confidence BETWEEN 0 AND 100), dedup_key TEXT, review_reason TEXT, evidence_origin TEXT CHECK (evidence_origin IS NULL OR evidence_origin IN ('tinyfish_copy')), own_fetch_failure TEXT, evidence_copy_sha256 TEXT, evidence_purged_at INTEGER, timing_note TEXT CHECK (timing_note IS NULL OR length(timing_note) <= 300), published_at TEXT, evidence_copy_id TEXT, human_confirmed_at INTEGER, human_confirmed_from TEXT, company_domain TEXT CHECK (company_domain IS NULL OR length(company_domain) <= 253), quarantined_at INTEGER, quarantine_reason TEXT CHECK (quarantine_reason IS NULL OR length(quarantine_reason) <= 300), fit INTEGER CHECK (fit IS NULL OR fit BETWEEN 0 AND 5), intent INTEGER CHECK (intent IS NULL OR intent BETWEEN 0 AND 5), action INTEGER CHECK (action IS NULL OR action BETWEEN 0 AND 5), why TEXT CHECK (why IS NULL OR length(why) <= 600), signals TEXT CHECK (signals IS NULL OR length(signals) <= 1000), seen_before INTEGER NOT NULL DEFAULT 0, signal_kind TEXT, source_kind TEXT, event_date_proof TEXT CHECK (event_date_proof IS NULL OR event_date_proof IN ('page_bound','ats_structured','page_structured')), event_date_proof_note TEXT CHECK (event_date_proof_note IS NULL OR length(event_date_proof_note) <= 200), insert_seq INTEGER,
       CHECK (name <> '' OR company <> '')
     );
 
@@ -811,7 +811,7 @@ CREATE TABLE scan_jobs (
       created_at    INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)),
       claimed_at    INTEGER,
       finished_at   INTEGER
-    , funded_by TEXT NOT NULL DEFAULT 'user', seller TEXT, offer TEXT CHECK (offer IS NULL OR length(offer) <= 150), offer_set_at INTEGER, watch_id TEXT, candidates INTEGER, needs_review INTEGER, dropped INTEGER, run_budget TEXT, estimate TEXT, spend_reserved_usd REAL, engine_search_id TEXT CHECK (engine_search_id IS NULL OR length(engine_search_id) <= 64), run_on TEXT CHECK (run_on IS NULL OR length(run_on) <= 40), ran_on TEXT CHECK (ran_on IS NULL OR length(ran_on) <= 40), live_progress TEXT CHECK (live_progress IS NULL OR length(live_progress) <= 6000), operation_key TEXT CHECK (operation_key IS NULL OR length(operation_key) BETWEEN 8 AND 128), operation_hash TEXT CHECK (operation_hash IS NULL OR length(operation_hash) = 64), drop_reasons TEXT, verified INTEGER, query TEXT CHECK (query IS NULL OR length(query) <= 600), icp TEXT CHECK (icp IS NULL OR length(icp) <= 4000), icp_inferred INTEGER, sources TEXT CHECK (sources IS NULL OR length(sources) <= 2000), csv_domain TEXT CHECK (csv_domain IS NULL OR length(csv_domain) <= 253), batch_id TEXT, enrich_started_at INTEGER, enrich_finished_at INTEGER, insert_seq INTEGER, spend_cap_usd REAL CHECK (spend_cap_usd IS NULL OR (spend_cap_usd > 0 AND spend_cap_usd <= 125)), spend_cap_reserved_usd REAL NOT NULL DEFAULT 0 CHECK (spend_cap_reserved_usd >= 0), spend_cap_refusals INTEGER NOT NULL DEFAULT 0);
+    , funded_by TEXT NOT NULL DEFAULT 'user', search_accepted_at INTEGER, search_claimed_at INTEGER, search_saved_at INTEGER, search_viewed_at INTEGER, search_shown_at INTEGER, search_ready_at INTEGER, search_left_at INTEGER, seller TEXT, offer TEXT CHECK (offer IS NULL OR length(offer) <= 150), offer_set_at INTEGER, watch_id TEXT, candidates INTEGER, needs_review INTEGER, dropped INTEGER, run_budget TEXT, estimate TEXT, spend_reserved_usd REAL, engine_search_id TEXT CHECK (engine_search_id IS NULL OR length(engine_search_id) <= 64), run_on TEXT CHECK (run_on IS NULL OR length(run_on) <= 40), ran_on TEXT CHECK (ran_on IS NULL OR length(ran_on) <= 40), live_progress TEXT CHECK (live_progress IS NULL OR length(live_progress) <= 6000), operation_key TEXT CHECK (operation_key IS NULL OR length(operation_key) BETWEEN 8 AND 128), operation_hash TEXT CHECK (operation_hash IS NULL OR length(operation_hash) = 64), drop_reasons TEXT, verified INTEGER, query TEXT CHECK (query IS NULL OR length(query) <= 600), icp TEXT CHECK (icp IS NULL OR length(icp) <= 4000), icp_inferred INTEGER, sources TEXT CHECK (sources IS NULL OR length(sources) <= 2000), csv_domain TEXT CHECK (csv_domain IS NULL OR length(csv_domain) <= 253), batch_id TEXT, enrich_started_at INTEGER, enrich_finished_at INTEGER, insert_seq INTEGER, spend_cap_usd REAL CHECK (spend_cap_usd IS NULL OR (spend_cap_usd > 0 AND spend_cap_usd <= 125)), spend_cap_reserved_usd REAL NOT NULL DEFAULT 0 CHECK (spend_cap_reserved_usd >= 0), spend_cap_refusals INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE scan_model_calls (
     tenant_id TEXT NOT NULL,
@@ -1356,6 +1356,8 @@ CREATE INDEX csv_rows_batch ON csv_rows (batch_id);
 
 CREATE INDEX email_candidates_tenant_checked ON email_candidates (tenant_id, checked_at);
 
+CREATE INDEX email_tokens_pending ON email_tokens (delivery_due_at, id) WHERE delivery_state = 'queued' AND used_at IS NULL;
+
 CREATE INDEX email_tokens_user ON email_tokens (user_id, purpose);
 
 CREATE UNIQUE INDEX hiring_feed_crawl_company ON hiring_feed_crawl(tenant_id, company_key);
@@ -1434,11 +1436,17 @@ CREATE INDEX rate_limits_reset ON rate_limits (reset_at);
 
 CREATE INDEX reply_threads_tenant ON reply_threads (tenant_id, created_at);
 
+CREATE INDEX scan_jobs_accepted ON scan_jobs (search_accepted_at) WHERE search_accepted_at IS NOT NULL;
+
 CREATE INDEX scan_jobs_enriching ON scan_jobs (enrich_started_at) WHERE enrich_finished_at IS NULL;
 
 CREATE INDEX scan_jobs_insert_seq_idx ON scan_jobs (insert_seq);
 
 CREATE UNIQUE INDEX scan_jobs_operation_key ON scan_jobs (user_id, operation_key) WHERE operation_key IS NOT NULL;
+
+CREATE INDEX scan_jobs_pending_trial ON scan_jobs (user_id, created_at) WHERE status = 'pending' AND funded_by = 'trial';
+
+CREATE INDEX scan_jobs_pending_user ON scan_jobs (user_id, created_at) WHERE status = 'pending';
 
 CREATE INDEX scan_jobs_status ON scan_jobs (status, created_at);
 
@@ -1574,6 +1582,19 @@ CREATE TRIGGER scan_jobs_transitions
       OLD.status = NEW.status
     )
     BEGIN SELECT RAISE(ABORT, 'illegal scan job status transition'); END;
+
+CREATE TRIGGER search_first_claim AFTER UPDATE OF status ON scan_jobs
+    WHEN NEW.status = 'running' AND NEW.search_accepted_at IS NOT NULL AND NEW.search_claimed_at IS NULL
+      AND NEW.claimed_at >= NEW.search_accepted_at AND NEW.attempts > 0
+    BEGIN
+      UPDATE scan_jobs SET search_claimed_at = NEW.claimed_at WHERE id = NEW.id;
+    END;
+
+CREATE TRIGGER search_first_save AFTER INSERT ON leads
+    BEGIN
+      UPDATE scan_jobs SET search_saved_at = NEW.created_at
+      WHERE id = NEW.scan_job_id AND search_accepted_at IS NOT NULL AND search_saved_at IS NULL;
+    END;
 
 CREATE TRIGGER sequence_sent_final
     BEFORE UPDATE ON sequence_steps

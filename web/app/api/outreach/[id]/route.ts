@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getScanDb, requireUser } from '@/lib/scan/service'
-import { approve, editDraft, markAskedToStop, markSentManually, OutreachError, resolveUncertain, sendCapToday, sendMessage, skip } from '@/lib/outreach/service'
+import { hasDraftPlaceholder } from '@/lib/outreach/draft-feedback'
+import { approve, editDraft, undoDraftApproval, markAskedToStop, markSentManually, OutreachError, resolveUncertain, sendCapToday, sendMessage, skip } from '@/lib/outreach/service'
 import { markFollowupSentManually } from '@/lib/outreach/copy-out'
 import { sendDayStart } from '@/lib/outreach/send-budget'
 import { readAccountZone } from '@/lib/account-zone'
@@ -43,7 +44,16 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
   const g = await guard(req, id, 'operate')
   if (!g.user) return g.res
   const body = await req.json().catch(() => null)
+  if (body?.action === 'undo_approval') {
+    if (!Number.isSafeInteger(body.words_rev) || body.words_rev < 0) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
+    if (!undoDraftApproval(getScanDb(), g.user.tenantId, id, body.words_rev)) {
+      return NextResponse.json({ error: 'approval_changed' }, { status: 409 })
+    }
+    await audit(g.user, req, { action: 'outreach.undo_approval', resource: 'message', id, summary: { actor_role: g.user.role } })
+    return NextResponse.json({ ok: true, status: 'draft' })
+  }
   if (typeof body?.subject !== 'string' || typeof body?.body !== 'string') return NextResponse.json({ error: 'Bad request' }, { status: 400 })
+  if (hasDraftPlaceholder(body.subject, body.body)) return NextResponse.json({ error: 'placeholder' }, { status: 422 })
   try {
     editDraft(getScanDb(), g.user.tenantId, id, { subject: body.subject, body: body.body })
     return NextResponse.json({ ok: true })

@@ -3,7 +3,7 @@
 // claim loses it when the lease runs out (back to pending with backoff, or failed past maxAttempts).
 //
 // How a claim stays exclusive across instances:
-//   - Every claim transaction first takes the next fencing token with UPDATE work_queue_meta ... RETURNING. On Postgres
+//   - Every claim transaction first locks the fencing token row, and advances it only for a claim. On Postgres
 //     that row lock is held to commit, so claims are serialized across instances: the in-flight caps (per tenant and
 //     global) are counted against committed claims, never against a racing claimer's stale view. On SQLite the
 //     transaction is IMMEDIATE (one writer).
@@ -71,8 +71,9 @@ function* release(t: Tx, id: string, token: number, to: 'pending' | 'done' | 'fa
 
 // Expired claims (an instance that died, hung or lost its connection): back to pending with backoff, or failed
 // ('timeout') past maxAttempts. Runs inside every claim too.
-function* reapIn(t: Tx, now: number, backoff: BackoffPolicy, rng: () => number): TxBody<number> {
-  const rows = yield* t.all<Row>("SELECT * FROM work_queue WHERE status = 'claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?", [now])
+function* reapIn(t: Tx, now: number, backoff: BackoffPolicy, rng: () => number, scope?: string[]): TxBody<number> {
+  const ids = scope ? ` AND kind = 'scan' AND id IN (${scope.map(() => '?').join(', ')})` : ''
+  const rows = yield* t.all<Row>(`SELECT * FROM work_queue WHERE status = 'claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?${ids}`, [now, ...(scope ?? [])])
   let n = 0
   for (const r of rows) {
     const attempts = Number(r.attempts)
@@ -117,7 +118,7 @@ export function* requeueIn(t: Tx, token: number, now: number): TxBody<boolean> {
 export const DEAD_LETTER_WINDOW_S = 24 * 60 * 60
 
 export class DbQueue {
-  private db: Db
+  readonly db: Db
   private backoff: BackoffPolicy
   private rng: () => number
 
@@ -153,7 +154,10 @@ export class DbQueue {
     })
   }
 
-  async claim(opts?: ClaimOptions): Promise<Claim | null> {
+  // Only DbQueue serves the shared scan lane. Its domain store supplies a bounded positive
+  // list, also applied to expiry, so this worker cannot spend another build's retry or token.
+  async claim(opts?: ClaimOptions, eligibleScans?: string[]): Promise<Claim | null> {
+    if (eligibleScans && (!eligibleScans.length || opts?.kinds?.length !== 1 || opts.kinds[0] !== 'scan')) return null
     const now = opts?.now ?? nowS()
     const perTenant = opts?.perTenantInFlight ?? 1
     const maxInFlight = opts?.maxInFlight ?? 3
@@ -163,30 +167,35 @@ export class DbQueue {
     if (opts?.lane && !opts.kinds?.length) throw new Error('a lane claim needs kinds')
     const pg = this.db.kind === 'pg'
     const kindList = opts?.kinds ?? []
-    const laneSql = (alias: string) => opts?.lane ? ` AND ${alias}kind IN (${kindList.map(() => '?').join(', ')})` : ''
-    const laneArgs = opts?.lane ? kindList : []
+    // A scoped reap cannot release another build's claim. Its lease still counts
+    // toward both caps until it expires. An unknown expiry is not proof of expiry.
+    const inFlightSql = (alias: string) => `${alias}status = 'claimed' AND (${alias}lease_expires_at IS NULL OR ${alias}lease_expires_at > ?)`
+      + (opts?.lane ? ` AND ${alias}kind IN (${kindList.map(() => '?').join(', ')})` : '')
+    const inFlightArgs = [now, ...(opts?.lane ? kindList : [])]
     const rr = opts?.order === 'round_robin'
     const { backoff, rng } = this
     const owner = ownerOf(opts?.owner)
     return this.db.tx(function* (t): TxBody<Claim | null> {
       // Serializes claims across instances on Postgres (row lock to commit); the token is unique and never reused.
       yield* t.run("INSERT INTO work_queue_meta (k, v) VALUES ('token', 0) ON CONFLICT (k) DO NOTHING")
-      const token = Number((yield* t.get<{ v: number }>("UPDATE work_queue_meta SET v = v + 1 WHERE k = 'token' RETURNING v"))!.v)
-      yield* reapIn(t, now, backoff, rng)
-      const inFlight = Number((yield* t.get<{ c: number }>(`SELECT count(*) AS c FROM work_queue WHERE status = 'claimed'${laneSql('')}`, laneArgs))!.c)
+      if (pg) yield* t.get("SELECT v FROM work_queue_meta WHERE k = 'token' FOR UPDATE")
+      yield* reapIn(t, now, backoff, rng, eligibleScans)
+      const inFlight = Number((yield* t.get<{ c: number }>(`SELECT count(*) AS c FROM work_queue WHERE ${inFlightSql('')}`, inFlightArgs))!.c)
       if (inFlight >= maxInFlight) return null
       const kinds = opts?.kinds?.length ? `AND w.kind IN (${opts.kinds.map(() => '?').join(', ')})` : ''
       const tenants = opts?.tenants?.length ? `AND w.tenant_id IN (${opts.tenants.map(() => '?').join(', ')})` : ''
       const ids = opts?.exceptIds?.length ? `AND w.id NOT IN (${opts.exceptIds.map(() => '?').join(', ')})` : ''
+      const scope = eligibleScans ? `AND w.id IN (${eligibleScans.map(() => '?').join(', ')})` : ''
       // FIFO: the oldest claimable item whose tenant is under its in-flight cap (head-of-line across tenants).
       // Round-robin: the tenant whose last claim is oldest (never claimed = 0) first, then its oldest item.
       const row = yield* t.get<Row>(
         `SELECT w.* FROM work_queue w${rr ? " LEFT JOIN work_queue_meta m ON m.k = 't:' || w.tenant_id" : ''}
-         WHERE w.status = 'pending' AND w.not_before <= ? ${kinds} ${tenants} ${ids}
-           AND (SELECT count(*) FROM work_queue c WHERE c.status = 'claimed' AND c.tenant_id = w.tenant_id${laneSql('c.')}) < ?
+         WHERE w.status = 'pending' AND w.not_before <= ? ${kinds} ${tenants} ${ids} ${scope}
+           AND (SELECT count(*) FROM work_queue c WHERE c.tenant_id = w.tenant_id AND ${inFlightSql('c.')}) < ?
          ORDER BY ${rr ? 'COALESCE(m.v, 0), ' : ''}w.created_at, w.id LIMIT 1${pg ? ' FOR UPDATE OF w SKIP LOCKED' : ''}`,
-        [now, ...(opts?.kinds ?? []), ...(opts?.tenants ?? []), ...(opts?.exceptIds ?? []), ...laneArgs, perTenant])
+        [now, ...(opts?.kinds ?? []), ...(opts?.tenants ?? []), ...(opts?.exceptIds ?? []), ...(eligibleScans ?? []), ...inFlightArgs, perTenant])
       if (!row) return null
+      const token = Number((yield* t.get<{ v: number }>("UPDATE work_queue_meta SET v = v + 1 WHERE k = 'token' RETURNING v"))!.v)
       yield* t.run('INSERT INTO work_queue_meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v', [`t:${row.tenant_id}`, token])
       // Who takes this attempt (#836): the latest claimer stays on the row after it settles, and the bounded log keeps the
       // earlier attempts, so a scan that changed hands (a restart, a dead instance) shows both in the store.
@@ -237,8 +246,12 @@ export class DbQueue {
   // Per-kind depth, dead letters (all, and those created in the last 24 hours), oldest wait and expired claims: what the queue
   // alerts read (lib/queue/alerts.ts).
   // Counts only; no tenant ids or payloads.
-  async stats(now?: number): Promise<QueueKindStats[]> {
+  async stats(now?: number, scope: 'all' | 'alerts' = 'all'): Promise<QueueKindStats[]> {
     const t = now ?? nowS()
+    // #2327: only the reporting API needs lanes with nothing but completed jobs.
+    // Start the readiness aggregate at the status index. Keep *all* failed rows
+    // in the total and apply the 24-hour cutoff only to the alert count.
+    const filter = scope === 'alerts' ? " WHERE status IN ('pending', 'claimed', 'failed')" : ''
     type StatRow = { kind: string; pending: number; claimed: number; failed: number; failed_recent: number; oldest: number | null; expired: number }
     // A dead letter is work that died. A search the person stopped (its scan ended 'cancelled', or 'stopped_early' with its
     // leads kept) is their own choice: it stays in the total and is not a recent dead letter. Where the scans live in another
@@ -250,11 +263,16 @@ export class DbQueue {
               SUM(CASE WHEN status = 'failed' AND created_at >= ?${stopped} THEN 1 ELSE 0 END) AS failed_recent,
               MIN(CASE WHEN status = 'pending' AND not_before <= ? THEN not_before END) AS oldest,
               SUM(CASE WHEN status = 'claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ? THEN 1 ELSE 0 END) AS expired
-       FROM work_queue GROUP BY kind ORDER BY kind`
+       FROM work_queue${filter} GROUP BY kind ORDER BY kind`
     const args = [t - DEAD_LETTER_WINDOW_S, t, t]
     const NOT_STOPPED = " AND NOT (kind = 'scan' AND EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id = work_queue.id AND j.error IN ('cancelled', 'stopped_early')))"
     let rows: StatRow[]
-    try { rows = await this.db.all<StatRow>(sql(NOT_STOPPED), args) } catch { rows = await this.db.all<StatRow>(sql(''), args) }
+    try { rows = await this.db.all<StatRow>(sql(NOT_STOPPED), args) } catch (error) {
+      // Only a queue-only store lacks the scan table. A transient read failure
+      // must be reported as unavailable, never retried with weaker exclusions.
+      if ((error as { code?: string })?.code !== '42P01' && !/no such table: (?:main\.)?scan_jobs\b/i.test(String(error))) throw error
+      rows = await this.db.all<StatRow>(sql(''), args)
+    }
     return rows.map(r => ({ kind: r.kind, pending: Number(r.pending), claimed: Number(r.claimed), failed: Number(r.failed), failedRecent: Number(r.failed_recent), oldestPendingAgeS: r.oldest === null ? 0 : Math.max(0, t - Number(r.oldest)), expiredClaims: Number(r.expired) }))
   }
 

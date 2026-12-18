@@ -40,13 +40,21 @@ export function migrateReplies(db: Database.Database): void {
       tenant_id TEXT NOT NULL, thread_id TEXT NOT NULL, step INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('sending','sent','uncertain')),
       gmail_id TEXT, created_at INTEGER NOT NULL, PRIMARY KEY (tenant_id, thread_id, step)
     );
-    -- Inbox read state (lib/outreach/inbox.ts): the newest reply time the owner has seen in a thread; a thread is unread
-    -- while a reply is newer than this.
+    -- Historical Inbox watermarks. Preserve these on upgrade, but never consult them for new arrivals (#2329).
     CREATE TABLE IF NOT EXISTS inbox_thread_reads (tenant_id TEXT NOT NULL, thread_id TEXT NOT NULL, read_upto INTEGER NOT NULL, PRIMARY KEY (tenant_id, thread_id));
     CREATE INDEX IF NOT EXISTS inbound_messages_thread ON inbound_messages (tenant_id, thread_id, received_at);
   `)
   const columns = db.prepare('PRAGMA table_info(inbound_messages)').all() as { name: string }[]
   if (!columns.some(c => c.name === 'outreach_message_id')) db.exec('ALTER TABLE inbound_messages ADD COLUMN outreach_message_id TEXT')
+  // Apply the previous rule once to messages already here. A later import can have an older or equal timestamp.
+  if (!columns.some(c => c.name === 'inbox_read_at')) db.transaction(() => {
+    const current = db.pragma('table_info(inbound_messages)') as { name: string }[]
+    if (current.some(c => c.name === 'inbox_read_at')) return
+    db.exec(`ALTER TABLE inbound_messages ADD COLUMN inbox_read_at INTEGER;
+      UPDATE inbound_messages AS m SET inbox_read_at = rd.read_upto
+      FROM inbox_thread_reads AS rd
+      WHERE rd.tenant_id = m.tenant_id AND rd.thread_id = m.thread_id AND m.received_at <= rd.read_upto`)
+  }).immediate()
   // #1040 Home's 30-day results: replies since a date, and a reply's sent message (PG 0067)
   db.exec('CREATE INDEX IF NOT EXISTS inbound_messages_tenant_received ON inbound_messages (tenant_id, received_at); CREATE INDEX IF NOT EXISTS inbound_messages_outreach ON inbound_messages (tenant_id, outreach_message_id)')
   migrateBounceLedger(db) // both notice paths account through the one ledger (idempotent DDL, also run by the migration list)

@@ -69,7 +69,7 @@ const failedNotice = readFileSync(new URL('../app/app/leads/failed-search.tsx', 
 // write are gone on purpose. A search that may have used something is still never run again on its own: the retry refuses it and
 // says why in one plain sentence (lib/scan/retry-same-search.ts).
 test('#48 review: a search that truly may have used something says so in one plain sentence', async () => {
-  assert.match(client, /status === 'failed' && <FailedSearch key=\{jobId\} jobId=\{jobId\} spendLimit=\{spendLimit\} \/>/)
+  assert.match(client, /status === 'failed' && <FailedSearch key=\{jobId\} jobId=\{jobId\} spendLimit=\{spendLimit\}\s+clarify=\{stopReason === 'buyer_intent_unresolved' && clarification\?\.job === jobId \? clarification\.query : undefined\} \/>/)
   assert.match(failedNotice, /This search did not finish/)
   assert.match(failedNotice, /<RetrySearch jobId=\{jobId\} \/>/)
   assert.doesNotMatch(client + failedNotice, /counted as billed|interrupted while a paid step/)
@@ -90,9 +90,9 @@ test('#48 review: a search that truly may have used something says so in one pla
 
 // PR #2191 removed the app's big search form and its run(). Since #2197 the failure notice has a "Try again" that asks the server to
 // run the failed search's own saved request (never something typed on this page), so the old client-side retry stays gone.
-test('#48 review: no retry control that would send something other than the failed search; the key case links to Settings', () => {
+test('#48 review: only the original job and an explicit clarification can be submitted; the key case links to Settings', () => {
   assert.doesNotMatch(client, /scan-retry|failedBrief|requestSubmit/)
-  assert.match(readFileSync(new URL('../app/app/leads/retry-search.tsx', import.meta.url), 'utf8'), /body:JSON\.stringify\(\{job_id:jobId\}\)/, 'the retry names the failed search and nothing else')
+  assert.match(readFileSync(new URL('../app/app/leads/retry-search.tsx', import.meta.url), 'utf8'), /body:JSON\.stringify\(\{job_id:jobId, revised_query:revision\}\)/, 'the only editable field is an explicit revision of the search wording')
   assert.match(client, /failedRefusal === 'own_key' && <p[^>]*><a[^>]*href="\/app\/settings"[^>]*data-testid="scan-refused-key"/)
 })
 

@@ -37,7 +37,11 @@ test('POST: refuses a cohort without negatives / malformed rows before computing
   assert.equal(out.state, 'ready'); assert.ok(out.held_out.precision > out.held_out.chance)
   assert.deepEqual(out.counts, { customers: 24, negatives: 19, competitors: 5 })
   assert.ok(out.features.length > 0 && out.features.every(f => /vs non-customers$/.test(f.reason)))
-  assert.ok(normalizeIcp(out.proposal.icp), 'the profile is accepted as POST /api/scan stores it')
+  const stored = normalizeIcp(out.proposal.icp)
+  assert.ok(stored, 'the profile is accepted as POST /api/scan stores it')
+  assert.deepEqual(stored.sizes, ['11-50'])
+  assert.match(out.proposal.query, /11-50 employees/)
+  assert.ok(out.features.some(f => f.reason.includes('size "11-50"')))
 })
 
 test('GET /api/leads on a lookalike scan: fit label with reasons from the lead\'s evidence; "with event" only with proof-backed timing', async () => {
@@ -53,10 +57,13 @@ test('GET /api/leads on a lookalike scan: fit label with reasons from the lead\'
   }
   const proven = ins('Maple Row Dental', 'Maple Row Dental, an orthodontic practice in New York, opened a second clinic', daysAgo(5), 'page_bound')
   const unproven = ins('Harbor Orthodontics', 'Harbor, an invisalign provider in New York, opened a second clinic', null, null)
+  const held = ins('Cedar Dental', 'Cedar Dental, an orthodontic practice in New York, opened a second clinic', daysAgo(5), 'page_bound')
+  db.prepare("UPDATE leads SET review_reason='source_review_required' WHERE id=?").run(held)
   const res = await leadsGET(new NextRequest(`http://test/api/leads?job_id=${j}`))
   const rows = (await res.json() as { leads: { id: string; intent: number; timing: string; lookalike_fit: { readiness: string; label: string; reasons: string[]; fit: number } | null }[] }).leads
   const by = Object.fromEntries(rows.map(r => [r.id, r]))
   assert.equal(by[proven].timing, 'proof_backed'); assert.equal(by[proven].lookalike_fit!.readiness, 'lookalike_with_event')
+  assert.equal(by[held].lookalike_fit!.readiness, 'lookalike_only', 'a held row cannot advertise proven timing')
   assert.equal(by[unproven].timing, 'unconfirmed'); assert.equal(by[unproven].intent, 0, 'lookalike fit never lifts intent')
   assert.equal(by[unproven].lookalike_fit!.readiness, 'lookalike_only'); assert.match(by[unproven].lookalike_fit!.label, /no verified current intent/)
   for (const r of rows) { assert.ok(r.lookalike_fit!.fit > 0 && r.lookalike_fit!.reasons.length > 0); assert.doesNotMatch(JSON.stringify(r.lookalike_fit), /ready.to.buy/i) }

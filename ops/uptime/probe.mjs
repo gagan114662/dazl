@@ -122,6 +122,13 @@ function readDeep(status, body) {
 // #1090: the stall counts a scheduler answer carried, per check name: known keys, whole numbers only (nothing else is read)
 const STALLS = [['needs_reconnect', 'mailbox(es) need reconnect'], ['held_over_24h', 'workspace(s) with autopilot on and everything held for over 24 h'], ['scans_stuck', 'scan(s) stuck running']]
 const stallsSeen = new Map()
+// #2326: only known states from the scheduler, no remotely supplied copy.
+const searchWords = new Map([
+  ['missing_views', 'Fewer than half of accepted searches reported a visible browser session. Check the Leads page and search receipts.'],
+  ['slow_or_empty', 'Fewer than half of accepted searches displayed a buyer within two minutes. Check queue delays and empty outcomes.'],
+  ['low_ready', 'Fewer than one in ten accepted searches displayed a Ready buyer within five minutes. Check proof and contact coverage.'],
+])
+const searchSeen = new Map()
 function readStalls(c, body) {
   const st = body && typeof body === 'object' && body.stalls && typeof body.stalls === 'object' ? body.stalls : null
   if (st && STALLS.every(([k]) => Number.isSafeInteger(st[k]) && st[k] >= 0)) stallsSeen.set(c.name, Object.fromEntries(STALLS.map(([k]) => [k, st[k]])))
@@ -137,6 +144,7 @@ async function probe(c) {
     if (c.rule === 'deep') return readDeep(r.status, body)
     if (c.rule === 'scheduler') {
       readStalls(c, body)
+      if (body?.search_health === 'ok' || searchWords.has(body?.search_health)) searchSeen.set(c.name, body.search_health)
       const s = body && typeof body === 'object' && body.operational && typeof body.operational === 'object' ? body.operational.state : undefined
       if (typeof s !== 'string' || !/^[a-z_]{1,20}$/.test(s)) return `HTTP ${r.status}, no scheduler state in the answer`
       return s === 'fresh' || s === 'running' ? null : `scheduler state ${s}`
@@ -264,6 +272,25 @@ for (const c of checks) {
   lines.push({ check: c.name, stalled: seen, alerted: ok })
 }
 if (Object.keys(nextStalls).length) next._stalls = nextStalls
+// Independent of availability. Low volume, a missing field or an unreadable
+// response cannot clear an incident. Retry failed deliveries on the next check.
+const searchNext = {}
+for (const c of checks) {
+  const last = state._search?.[c.name]
+  const prior = searchWords.has(last?.issue) && Number.isFinite(last.at) ? last : null
+  const issue = searchSeen.get(c.name)
+  if (prior) searchNext[c.name] = prior
+  if (!issue || (issue === 'ok' && !prior)) continue
+  if (issue === prior?.issue && now - prior.at < remindS * 1000) continue
+  const recovered = issue === 'ok'
+  const ok = await send({ type: 'uptime', check: c.name, url: c.url, host: os.hostname(), at: iso(now),
+    level: recovered ? 'info' : 'warn', state: recovered ? 'search_recovered' : 'search_degraded', issue },
+    `dazl ${c.name}. ${recovered ? 'Search delivery recovered.' : searchWords.get(issue)} Based on searches aged 5 minutes to 24 hours. See scripts/search-experience.mts.`)
+  if (ok && recovered) delete searchNext[c.name]
+  else if (ok) searchNext[c.name] = { issue, at: now }
+  lines.push({ check: c.name, search_health: issue, alerted: ok })
+}
+if (Object.keys(searchNext).length) next._search = searchNext
 // a state that cannot be written would make every run alert again: say so and exit 3 (a real unit failure, unlike exit 1)
 try {
   mkdirSync(path.dirname(path.resolve(stateFile)), { recursive: true, mode: 0o700 })

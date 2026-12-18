@@ -51,7 +51,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ lea
     if (r.status === 'not_found') return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
   // the typed reason is the user's own text: the trail records only that one was given (and the structured code, if any)
-  await audit(g.user!, req, { action: 'pipeline.quarantined', resource: 'lead', id: lead, summary: { with_reason: typed.trim() !== '', ...(feedback ? { feedback_reason: feedback.reason, feedback_level: feedback.level } : {}) } })
+  await audit(g.user!, req, { action: 'pipeline.quarantined', resource: 'lead', id: lead, summary: { with_reason: typed.trim() !== '', ...(feedback ? { feedback_reason: feedback.reason, feedback_level: feedback.level, version: feedback.version, actor_role: g.user!.role } : {}) } })
   return NextResponse.json({ quarantined: true, feedback })
 }
 

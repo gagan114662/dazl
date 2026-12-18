@@ -5,6 +5,15 @@ import { loadPlaywright, startServer, newContext } from '../smoke/harness.mjs'
 const { chromium } = loadPlaywright()
 const server = await startServer()
 const job = 'c'.repeat(24)
+// The 390px website review cut off the action with this actual audience suggestion.
+const siteProfile = {
+  summary: 'Dazl sells to businesses that need to find and contact potential customers. They are a fit when public company changes can provide a timely reason to start a conversation.',
+  who: ['Businesses seeking new customers', 'Sales and business development teams', 'Agencies and service businesses seeking company leads'],
+  where: [],
+  signals: ['Hiring push', 'New office opening', 'Factory expansion', 'Facility relocation'],
+  exclude: ['Businesses seeking fully automated email sending'],
+}
+const siteOffer = 'Lead-finding software that helps businesses find prospects, verify public buying signals, and review email drafts.'
 let browser
 try {
   browser = await chromium.launch({ args: ['--no-sandbox'] })
@@ -20,7 +29,11 @@ try {
     const usageGate = new Promise(resolve => { releaseUsage = resolve })
     const local = width === 1280
     const buyer = local ? 'Independent retailers' : 'Publishers'
-    const profile = { summary: local ? 'Independent retailers need help reconciling daily sales.' : 'Publishers need help translating new releases.', who: [buyer], where: local ? ['Toronto'] : [], signals: ['Opening a new branch'], exclude: ['Trade associations'] }
+    const summary = local ? 'Independent retailers need help reconciling daily sales.' : 'Publishers need help translating new releases.'
+    const profile = isSite ? siteProfile : {
+      summary: width === 360 ? value : summary,
+      who: [buyer], where: local ? ['Toronto'] : [], signals: ['Opening a new branch'], exclude: ['Trade associations'],
+    }
     let badSave = false, lostSkip = false
     await page.route('**/api/**', async r => {
       const req = r.request(), route = new URL(req.url()).pathname
@@ -36,7 +49,7 @@ try {
         if (width === 380) return r.fulfill({ status: 503, json: {error:'accounting_pending'} })
         if (width === 384) return ok({free:true, facts:[]})
         if (data.url === 'empty.example') return ok({ icp: {summary: 'Unclear', who: []}, sells: 'Studio' })
-        return ok({ icp: profile, sells: isSite ? 'Translation studio' : value, ...(isSite ? { source: 'https://studio.example/' } : {}) })
+        return ok({ icp: profile, sells: isSite ? siteOffer : value, ...(isSite ? { source: 'https://studio.example/' } : {}) })
       }
       if (route === '/api/settings/profile') return ok(badSave ? {} : lostSkip ? { ...data, ok: true, buyer:{...data.buyer,exclude:[]} } : { ...data, ok: true })
       if (route === '/api/scan') {
@@ -82,7 +95,25 @@ try {
         continue
       }
       assert.match(await next.innerText(), /find.*leads/i, 'no mandatory targeting questions after inference')
-      assert.ok((await page.locator('body').innerText()).includes(buyer))
+      const preview = await page.getByTestId('welcome').innerText()
+      for (const group of profile.who) assert.ok(preview.includes(group))
+      if (width === 360) assert.equal(preview.split(value).length, 2, 'the introduction is shown once when the summary repeats it')
+      if (width === 390) {
+        await page.evaluate(() => document.fonts.ready)
+        for (const detail of [siteOffer, profile.summary, ...profile.signals, ...profile.exclude]) assert.ok(preview.includes(detail))
+        const action = await next.boundingBox()
+        const edit = page.getByRole('button', { name: 'Edit search' })
+        const editBox = await edit.boundingBox()
+        assert.ok(editBox.height >= 44 && action.height >= 44 && editBox.y + editBox.height <= action.y)
+        assert.ok(action.y + action.height <= page.viewportSize().height, 'the entire first search action fits below the complete suggestion')
+        const change = page.getByRole('button', { name: 'Change introduction' })
+        assert.ok((await change.boundingBox()).height >= 44)
+        await change.focus()
+        await page.keyboard.press('Tab')
+        assert.ok(await edit.evaluate(el => el === document.activeElement))
+        await page.keyboard.press('Tab')
+        assert.ok(await next.evaluate(el => el === document.activeElement))
+      }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),false)
       if (process.env.SHOTS) await page.screenshot({path:join(process.env.SHOTS, `preview-${width}.png`)})
       if (width === 320) {
@@ -158,11 +189,13 @@ try {
         assert.deepEqual(scan.data.icp.signals, profile.signals)
         assert.deepEqual(scan.data.icp.exclude, profile.exclude)
       } else assert.deepEqual(scan.data.icp, { summary: 'Tour companies in Porto' })
-      assert.equal(scan.data.offer, isSite ? 'Translation studio' : value)
-      const audience = local ? 'Independent retailers, Toronto' : 'Publishers'
+      assert.equal(scan.data.offer, isSite ? siteOffer : value)
+      const audience = isSite
+        ? 'Businesses seeking new customers, Sales and business development teams and Agencies and service businesses seeking company leads'
+        : local ? 'Independent retailers, Toronto' : 'Publishers'
       assert.equal(scan.data.query, width === 320 ? 'Tour companies in Porto' : audience, 'only the positive audience can set the location and role')
       if (width === 320) assert.ok(!JSON.stringify(save.data.buyer).includes('Publishers'))
-      else assert.deepEqual(save.data.buyer.who,[buyer])
+      else assert.deepEqual(save.data.buyer.who,profile.who)
     } catch (e) { failures.push([width, e.stack.split('\n').filter(line => line.includes('welcome-audience.ui.mjs') || !line.trim().startsWith('at ')).join('\n').slice(0,380)]) } finally { releaseUsage(); await ctx.close() }
   }
   assert.deepEqual(failures, [])

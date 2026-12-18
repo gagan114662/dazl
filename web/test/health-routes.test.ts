@@ -25,7 +25,7 @@ for (const mode of ['sqlite', 'pg-down', 'pg', 'pg-behind', 'env-missing', 'stat
     // the net-fence preload scrubs DATABASE_URL, so the runtime sets it from this
     if (mode === 'pg-down') env.HEALTH_DATABASE_URL = 'postgres://dazl@127.0.0.1:1/none'
     const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--import', './test/helpers/net-fence.ts',
-      '--loader', './test/helpers/health-route-loader.mjs', '--test', './test/helpers/health-route-runtime.mts'],
+      '--loader', './test/helpers/health-route-loader.mjs', '--test', '--test-reporter=tap', './test/helpers/health-route-runtime.mts'],
     { cwd: fileURLToPath(new URL('../', import.meta.url)), env, encoding: 'utf8', timeout: 120000 })
     assert.equal(r.error, undefined)
     assert.equal(r.status, 0, r.stdout + r.stderr)

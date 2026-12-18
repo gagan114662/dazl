@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import type { Db, Param } from '../lib/db/client.ts'
 import { record } from '../lib/audit.ts'
+import { markUseful, undoUseful } from '../lib/scan/feedback.ts'
 import { applyStripeEvent } from '../lib/billing/stripe.ts'
 import { ACTIVATION_DAYS, jsonUsage, MAX_CALL_TOKENS, priceModelRows, REPEAT_DAYS, RETENTION_DAYS, funnelReport, syntheticEmail, usageOf } from '../lib/growth/funnel.ts'
 import { bothEngines } from './helpers/engines.ts'
@@ -585,6 +586,28 @@ bothEngines('#1176 usable leads: a retired verified status without proof, a post
   assert.deepEqual(t.setup, { abandoned_setup: 0, search_in_progress: 0, runs_failed: 0, zero_result: 1, activated: 2 })
 })
 
+bothEngines('#2254 repeated useful clicks count once and undo removes the owner acceptance', async ({ db }) => {
+  const owner = 'saved-owner'
+  await user(db, owner, 'saved@dazl-fixture.co', T0)
+  const job = await play(db, owner, T0, { verified: 1, usable: 1 })
+  const lead = job + '-u0'
+  const totals = async () => (await funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'production' } })).totals
+  const mark = () => markUseful(db, owner, lead, owner, (T0 + 700) * 1000)
+  const clicks = await Promise.all([mark(), mark()])
+  assert.equal(clicks.filter(c => c.created).length, 1)
+  assert.equal(clicks[0].row.id, clicks[1].row.id)
+  assert.equal((await totals()).first_lead_accepted.count, 0, 'missing role evidence cannot confer owner credit')
+  await record(db, {
+    tenantId: owner, actorId: owner, action: 'pipeline.accepted', resourceType: 'lead', resourceId: lead,
+    summary: { version: clicks[0].row.version, actor_role: 'owner' },
+  }, T0 + 700)
+  const saved = await totals()
+  assert.equal(saved.first_lead_accepted.count, 1)
+  assert.equal(saved.first_draft_decision.count, 0)
+  assert.equal(await undoUseful(db, owner, lead, owner, clicks[0].row.id, (T0 + 800) * 1000), true)
+  assert.equal((await totals()).first_lead_accepted.count, 0)
+})
+
 bothEngines('#2254 explicit owner acceptance is separate from a usable result or draft review', async ({ db }) => {
   const now = T0 + 30 * DAY
   for (const owner of ['yes', 'reset', 'other', 'test', 'later', 'young', 'rejected', 'promoted', 'noRole', 'wrongVersion', 'during']) {
@@ -616,4 +639,36 @@ bothEngines('#2254 explicit owner acceptance is separate from a usable result or
   const earlier = await funnelReport(db, G, { now: T0 + 800, env: { DAZL_ENV: 'production' } })
   assert.equal(earlier.totals.observed_lead_acceptances, 3)
   assert.equal(earlier.totals.first_lead_accepted.eligible, 0)
+})
+
+bothEngines('#2254 count distinct owners per active rejection reason, without exposing notes or crediting rejected leads', async ({ db }) => {
+  const { rejectLead, releaseLead } = await import('../lib/scan/feedback.ts')
+  const owner = 'feedback-owner'
+  await user(db, owner, 'private-owner@dazl-fixture.co', T0)
+  const job = await play(db, owner, T0, { verified: 4, usable: 4 })
+  const lead = job + '-u0'
+  const mark = await markUseful(db, owner, lead, owner, (T0 + 610) * 1000)
+  await record(db, { tenantId: owner, actorId: owner, action: 'pipeline.accepted', resourceType: 'lead', resourceId: lead,
+    summary: { version: mark.row.version, actor_role: 'owner' } }, T0 + 610)
+  for (const [i, reason] of ['wrong_location', 'wrong_location', 'competitor', 'wrong_industry'].entries()) {
+    const id = job + '-u' + i
+    const r = await rejectLead(db, owner, id, { actorId: owner, reason, note: 'private rationale' }, (T0 + 700) * 1000)
+    assert.equal(r.status, 'rejected')
+    await record(db, { tenantId: owner, actorId: owner, action: 'pipeline.quarantined', resourceType: 'lead', resourceId: id,
+      summary: { actor_role: i === 2 ? 'operator' : 'owner', version: i === 3 ? 999 : r.feedback.version, feedback_reason: reason } }, T0 + 701)
+  }
+  const report = async (at: number) => (await funnelReport(db, G, { now: T0 + at, env: { DAZL_ENV: 'production' } })).totals
+  assert.equal((await report(620)).observed_lead_acceptances, 1)
+  assert.equal((await report(700)).observed_lead_rejections, 0)
+  const current = await report(900)
+  assert.equal(current.observed_lead_acceptances, 0)
+  assert.equal(current.observed_lead_rejections, 1)
+  assert.equal(current.rejection_reasons.wrong_location, 1)
+  assert.equal(current.rejection_reasons.competitor, 0)
+  assert.equal(current.rejection_reasons.wrong_industry, 0)
+  assert.doesNotMatch(JSON.stringify(current), /private rationale|feedback-owner|@dazl-fixture/)
+  for (let i = 0; i < 2; i++) await releaseLead(db, owner, job + '-u' + i, (T0 + 950) * 1000)
+  assert.equal((await report(1000)).observed_lead_rejections, 0)
+  assert.equal((await report(1000)).observed_lead_acceptances, 1)
+  assert.equal((await report(900)).observed_lead_rejections, 1)
 })

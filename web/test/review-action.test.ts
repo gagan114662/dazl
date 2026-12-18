@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { reviewAction } from '../lib/scan/review-action.ts'
+import { reviewAction, sourceReadStatus, sourceReviewProblem } from '../lib/scan/review-action.ts'
 
 const NOW = new Date('2026-10-28T12:00:00Z')
 const act = (o: object) => reviewAction(o as never, NOW)
@@ -43,12 +43,12 @@ test('not held: date problems vouch for the date; others are confirmed by you, n
   for (const r of ['event_timing_unconfirmed', 'event_date_bad_date', 'event_date_stale', 'event_date_future_date']) {
     const a = act({ review_reason: r, window_held: false, event_date: '2026-10-01' })
     assert.equal(a.label, 'I checked the date - use it')
-    assert.match(a.hint, /can be drafted\. dazl has not verified the date or current need; you are vouching for it\./)
+    assert.match(a.hint, /checking the event date yourself\. Dazl could not verify the date or current need\. You can draft a message if the other checks pass\./)
   }
   for (const r of ['quote_unconfirmed', 'source_review_required', 'location_unconfirmed', null]) {
     const a = act({ review_reason: r, window_held: false })
     assert.equal(a.label, 'I checked the source - use it')
-    assert.equal(a.hint, 'You checked the source, so the lead shows as confirmed by you. You can draft a message if the other checks pass.')
+    assert.equal(a.hint, 'Confirm only after checking the source yourself. You can draft a message if the other checks pass.')
   }
 })
 
@@ -77,5 +77,17 @@ test('a first-party signal: its own wording, no source check and no draft promis
     assert.match(a.hint, /does not identify a person/)
     assert.match(a.hint, /this signal alone cannot be drafted/)
     assert.doesNotMatch(a.label + a.hint, /checked the source|it can be drafted/)
+  }
+})
+
+test('#2256 manual source checks explain inaccessible pages and validation without internal identifiers', () => {
+  assert.equal(sourceReadStatus('not_found'), 'Page not found')
+  assert.match(sourceReadStatus('js_required'), /JavaScript/)
+  assert.match(sourceReviewProblem(400, 'Check source_url (1-500 characters).'), /HTTPS/)
+  assert.match(sourceReviewProblem(400, 'Check event_date (10-10 characters).'), /YYYY-MM-DD/)
+  assert.match(sourceReviewProblem(429), /hourly limit/)
+  for (const value of ['source_error', 'provider_unavailable', 'js_required']) {
+    assert.ok(!sourceReadStatus(value).includes(value))
+    assert.ok(!sourceReviewProblem(500, value).includes(value))
   }
 })

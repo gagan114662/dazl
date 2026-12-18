@@ -1,22 +1,109 @@
 'use client'
-import {useRef,useState} from 'react'
-// Runs the same search again (POST /api/scan/retry: the original request and offer, one new search per press) and opens it.
-// A full page load on purpose: the leads page reads job_id when it loads, so a soft route change from /app/leads would keep the old search.
-// Used wherever a failed search offers "Try again": the failure notice, the history card, a campaign, Home.
-export default function RetrySearch({jobId,label='Try again',className='btn-primary btn-sm',wrap='mb-4',testid}:{jobId:string;label?:string;className?:string;wrap?:string;testid?:string}) {
-  const active=useRef(false), key=useRef<string|null>(null)
-  const [busy,setBusy]=useState(false),[error,setError]=useState('')
-  async function retry() {
-    if (active.current) return
-    active.current=true;setBusy(true);setError('')
-    key.current ??= `retry:${jobId}:${crypto.randomUUID()}`
-    try {
-      const r=await fetch('/api/scan/retry',{method:'POST',headers:{'content-type':'application/json','Idempotency-Key':key.current},body:JSON.stringify({job_id:jobId})})
-      const j=await r.json().catch(()=>({}))
-      if (r.ok && typeof j.job_id==='string' && /^[a-f0-9]{24}$/.test(j.job_id)) { window.location.assign(new URL(`/app/leads?job_id=${j.job_id}`,window.location.origin).href);return }
-      setError(j.error==='over_budget'?'Your search budget is used up. Try again after it resets.':typeof j.message==='string'?j.message:typeof j.error==='string'&&!/^[a-z_]+$/.test(j.error)?j.error:'The search could not be restarted. Please try again later.')
-    } catch {setError('We could not confirm whether it started. Try again to check the same request; it will not create a duplicate.')}
-    finally {active.current=false;setBusy(false)}
+import { useRef, useState } from 'react'
+
+const unconfirmed = 'We could not confirm whether it started. Try again to check the same request without starting a duplicate.'
+
+// A tab can reload before it sees a job id. Keep just an opaque key so the
+// next explicit click checks the same operation, even after a reload.
+function retryKey(jobId: string, name: string) {
+  const prefix = `retry:${jobId}:`
+  try {
+    const existing = sessionStorage.getItem(name)
+    if (existing?.startsWith(prefix) && /^[a-f0-9-]{36}$/.test(existing.slice(prefix.length))) return existing
+  } catch { /* Private browsing can disable storage. */ }
+  const key = prefix + crypto.randomUUID()
+  try { sessionStorage.setItem(name, key) } catch { /* Still protected in memory. */ }
+  return key
+}
+
+function retryProblem(status: number, reason: unknown) {
+  if (status >= 500 || status === 408) return unconfirmed
+  if (status === 401) return 'Sign in again to continue.'
+  if (status === 403) return 'Ask the workspace owner for permission to start searches.'
+  if (reason === 'original_controls_unavailable') return 'We couldn’t recover your original audience and limits. Start a new search to review them.'
+  if (reason === 'invalid_revision') return 'Choose a different description between 3 and 600 characters, or start a new search.'
+  if (status === 404) return 'This search is no longer available. Open Leads to choose another search.'
+  if (reason === 'over_budget') return 'This search exceeds your limit. Narrow the search before trying again.'
+  if (reason === 'scan_active') return 'A search is already running. Open Leads to check its progress.'
+  if (reason === 'operation_key_conflict') return 'This search changed. Open Leads to review your existing searches first.'
+  if (reason === 'trial_exhausted' || reason === 'quota_exceeded') return 'You’ve reached your search limit. Check your plan in Settings.'
+  if (status === 429) return 'Please wait a few minutes before trying again.'
+  // The retry route returns one of these plain refusals before submitting the search.
+  if (status === 409 && typeof reason === 'string') {
+    if (reason.startsWith('The previous search has an uncertain charge.')) return 'We need to check the previous search before it can be repeated. Contact support.'
+    if (reason.startsWith('This search is still running.')) return 'This search is still running. Open Leads to check progress.'
+    if (reason.startsWith('The original selling offer is missing.')) return 'Your original offer is missing. Update what you sell in Settings and start a new search.'
   }
-  return <div className={wrap}><button type="button" className={className} data-testid={testid} disabled={busy} onClick={()=>void retry()}>{busy?'Starting…':label}</button>{error&&<p role="alert" className="text-sm mt-2">{error}</p>}</div>
+  return 'We couldn’t restart this search. Please try again later.'
+}
+
+type RetryProps = {
+  jobId: string
+  label?: string
+  className?: string
+  wrap?: string
+  testid?: string
+  previousResults?: boolean
+  clarify?: string
+}
+
+export default function RetrySearch({ jobId, label='Try again', className='btn-primary btn-sm', wrap='mb-4', testid, previousResults=false, clarify }: RetryProps) {
+  const active = useRef(false)
+  const key = useRef<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const [draft, setDraft] = useState(clarify ?? '')
+  const revision = clarify === undefined ? undefined : draft.trim()
+  const invalid = revision !== undefined && (revision.length < 3 || revision.length > 600 || revision === clarify?.trim())
+
+  async function retry() {
+    if (active.current || invalid) return
+    active.current = true
+    setBusy(true)
+    setError('')
+    try {
+      // The same edit must reuse its operation after a lost response.
+      // Keep private wording out of session storage and URLs.
+      const digest = revision === undefined ? '' : Array.from(new Uint8Array(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(revision))
+      ), b => b.toString(16).padStart(2,'0')).join('')
+      const storage = `dazl:retry:${jobId}${digest ? ':' + digest : ''}`
+      key.current ??= retryKey(jobId, storage)
+      const response = await fetch('/api/scan/retry', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': key.current },
+        body:JSON.stringify({job_id:jobId, revised_query:revision}),
+        signal: AbortSignal.timeout(20000),
+      })
+      const result = await response.json().catch(() => null)
+      if (!response.ok) return setError(retryProblem(response.status, result?.error))
+      if (typeof result?.job_id !== 'string' || !/^[a-f0-9]{24}$/.test(result.job_id)) return setError(unconfirmed)
+      // Leads reads its job on page load. A soft route change can retain the old list.
+      const destination = new URL(`/app/leads?job_id=${result.job_id}`, window.location.origin)
+      if (previousResults) destination.searchParams.set('retry_of', jobId)
+      window.location.assign(destination.href)
+      try { sessionStorage.removeItem(storage) } catch { /* storage disabled */ }
+    } catch {
+      setError(unconfirmed)
+    } finally {
+      active.current = false
+      setBusy(false)
+    }
+  }
+  return <div className={wrap}>
+    {clarify !== undefined && <label className="block mb-3">
+      <span className="block text-sm font-medium mb-1">Who are you looking for, where, and what changed?</span>
+      <textarea className="field w-full" value={draft} rows={4} maxLength={600} disabled={busy || error === unconfirmed} onChange={event => {
+        key.current = null
+        setError('')
+        setDraft(event.target.value)
+      }} />
+      <span className="block text-xs mt-1">Include the roles, locations and signals you want to keep. Your offer, exclusions and spending limits carry over.</span>
+    </label>}
+    <button type="button" className={className} data-testid={testid} disabled={busy || invalid} onClick={() => void retry()}>
+      {busy ? 'Starting…' : label}
+    </button>
+    {error && <p role="alert" className="text-sm mt-2">{error}</p>}
+  </div>
 }

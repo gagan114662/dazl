@@ -10,13 +10,14 @@
 // classification the home journey shows (#352): confirming keeps it for reading and the draft gate keeps it out of drafting. So is a REQUIRED check that could
 // not run (sales_hiring_check_failed): requiredGateHeld (lib/scan/held-state.ts) holds it whatever the user confirms, until the check runs again and passes.
 // Pure and client-safe.
+import { eventDateForWindow } from '../discover/timing.ts'
 import { windowStatus } from './window.ts'
 import { uncheckableCause, CAUSE_TEXT, REQUIRED_GATE_REASONS } from '../lead-state.ts'
 
 const DATE = new Set(['event_timing_unconfirmed', 'event_date_bad_date', 'event_date_stale', 'event_date_future_date'])
 
 export interface ReviewAction { label: string; hint: string }
-export interface ReviewLead { review_reason?: string | null; window_held?: boolean; gate_held?: boolean; event_date?: string | null }
+export interface ReviewLead { source_kind?: string | null; timing_note?: string | null; review_reason?: string | null; window_held?: boolean; gate_held?: boolean; event_date?: string | null }
 
 type Held = 'no_date' | 'older' | 'unknown'
 function heldKind(l: ReviewLead, now: Date): Held | null {
@@ -26,7 +27,7 @@ function heldKind(l: ReviewLead, now: Date): Held | null {
   if (!held) return null
   if (l.event_date === undefined) return r === 'outside_window' ? 'older' : 'unknown' // date not supplied: trust the reason only
   // The same date test the window gate uses: missing, invalid or future is never inside any window.
-  const s = windowStatus(l.event_date, 365, now)
+  const s = windowStatus(eventDateForWindow(l), 365, now)
   return s === 'undated' || s === 'invalid' || s === 'future' ? 'no_date' : 'older'
 }
 
@@ -62,10 +63,38 @@ export function reviewAction(l: ReviewLead, now: Date = new Date()): ReviewActio
   }
   if (DATE.has(l.review_reason ?? '')) return {
     label: 'I checked the date - use it',
-    hint: 'Moves it to your list as confirmed by you, and it can be drafted. dazl has not verified the date or current need; you are vouching for it.',
+    hint: 'Confirm only after checking the event date yourself. Dazl could not verify the date or current need. You can draft a message if the other checks pass.',
   }
   return {
     label: 'I checked the source - use it',
-    hint: 'You checked the source, so the lead shows as confirmed by you. You can draft a message if the other checks pass.',
+    hint: 'Confirm only after checking the source yourself. You can draft a message if the other checks pass.',
   }
+}
+
+export function sourceReadStatus(status: string): string {
+  switch (status) {
+    case 'fetched': return 'Page read'
+    case 'blocked': return 'The site blocked access'
+    case 'not_found': return 'Page not found'
+    case 'js_required': return 'The page needs JavaScript to display its content'
+    case 'refused': return 'The address was unsafe or unsupported'
+    default: return 'Couldn’t read the page'
+  }
+}
+
+// Translate the source intake route's known validation failures. Other
+// responses (including an HTML sign-in page) are never shown as a saved lead.
+export function sourceReviewProblem(status: number, error?: unknown): string {
+  if (status === 401) return 'Sign in again to save this source.'
+  if (status === 403) return 'Ask your workspace owner for access to save leads.'
+  if (status === 429) return 'You’ve reached the hourly limit for source checks. Try again later.'
+  if (status === 400) {
+    if (typeof error === 'string') {
+      if (error.startsWith('Check source_url') || error.startsWith('Use a public HTTPS')) return 'Enter a public HTTPS address without login details.'
+      if (error.startsWith('Check event_date') || error.startsWith('Use a real YYYY-MM-DD')) return 'Enter a valid date in YYYY-MM-DD format or leave it blank.'
+      if (error.startsWith('Check contact') || error.startsWith('Use an email address')) return 'Enter an email from the source or leave it blank.'
+    }
+    return 'Check the company, signal and exact quote. The quote must be 20 to 400 characters.'
+  }
+  return 'Couldn’t confirm the save. Check your recent searches before trying again.'
 }

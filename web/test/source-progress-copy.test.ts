@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { countsText, sourceName, stateText } from '../lib/source-progress-copy.ts'
 import { progressOf } from '../lib/scan/progress.ts'
 
-test('source names are plain words; unknown sources are readable', () => {
+test('source names are plain words; an unknown source is said by its kind, never by its id (GetFoolish/dazl-qa#41)', () => {
   assert.equal(sourceName('search:tinyfish'), 'Web search')
   assert.equal(sourceName('search:news'), 'News articles')
   assert.equal(sourceName('adapter:jobboards'), 'Job postings')
-  assert.equal(sourceName('adapter:some_new_thing'), 'Some new thing')
+  assert.equal(sourceName('adapter:some_new_thing'), 'Another public source')
 })
 
 test('state and counts read from the recorded rows; an unknown count is "-", never 0', () => {

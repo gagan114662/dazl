@@ -1,8 +1,5 @@
-// What one search may spend, by account. The search is given 80% of what is set aside for it, and what is set aside is the room
-// the account has, up to US$12.50: so an ordinary account with the per-search ledger at its ceiling gets the owner's US$10 a
-// search, an account with less room gets 80% of that room, a free scan keeps the budget its reserve always gave it, and an
-// account the operator named keeps the budget named for it. Each search here runs until its budget stops it; what it had spent
-// by then is the budget, to within one question.
+// A search can end at its company limit before it reaches its spending limit.
+// Exercise each limit independently using the same costs and account settings.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costing, gatewayEnv, scanOf, withEnv, world, type World } from './helpers/search-budget-world.ts'
@@ -16,8 +13,7 @@ const research = (companies: number): World => world({ companies, usage: call =>
 const SEARCH = { DAZL_HERMES_SEARCH: '1', DAZL_SEARCH_RESEARCH_PARALLEL: '1' }
 const TRIAL_COMPANIES = 16
 
-// Runs a search with more companies to check than its budget can pay for, and returns what it had spent when it ended.
-async function spentBy(w: World, settings: Record<string, string>, account = 'acct-ordinary', setUp?: Parameters<typeof scanOf>[2]) {
+async function spentBy(w: World, settings: Record<string, string | undefined>, account = 'acct-ordinary', setUp?: Parameters<typeof scanOf>[2]) {
   const real = globalThis.fetch
   globalThis.fetch = w.fetch
   try {
@@ -68,11 +64,26 @@ test('an ordinary account, with the per-search ledger set to US$12.50: the searc
   assert.ok(r.row.spent <= 12.5 && r.row.refusals === 0, 'inside the ledger\'s ceiling, which refused nothing')
 })
 
+const largeSearch = { DAZL_SCAN_CAP_CAD: '46.875', DAZL_OWNER_DAY_MAX_USD: '100', DAZL_SEARCH_ACCEPTED_STOP: '290' }
+
+test('the default 150 confirmed companies end a search while there is still money left', async () => {
+  const r = await spentBy(research(290), { ...largeSearch, DAZL_SEARCH_CONFIRMED_STOP: undefined })
+  assert.equal(r.result, 'done')
+  assert.deepEqual([r.researched, r.row.verified, r.scan.leads().length], [150, 150, 150])
+  assert.ok(r.settled >= 150 * TURN_USD - 0.01 && r.settled < 25 && r.row.refusals === 0)
+  assert.ok(r.scan.calls().every(c => c.status === 'settled' && c.actual_usd !== null))
+  assert.equal(r.report.stop ?? null, null)
+})
+
 test('an ordinary account, with the per-search ledger set to US$31.25 (CAD 46.875): the search is given the owner\'s US$25', async () => {
-  // The account's day limit is set above one search, so it is not what stops this one.
-  const r = await spentBy(research(290), { DAZL_SCAN_CAP_CAD: '46.875', DAZL_OWNER_DAY_MAX_USD: '100' })
+  // At ten cents per company the budget can cover more than 150 companies.
+  // Leave enough room for the spending limit to be the first one reached.
+  const r = await spentBy(research(290), { ...largeSearch, DAZL_SEARCH_CONFIRMED_STOP: '290' })
   assert.equal(r.result, 'done')
   endedAt(r.settled, 25)
+  assert.ok(r.researched > 150 && r.researched < 290)
+  assert.equal(r.scan.leads().length, r.researched)
+  assert.ok(r.scan.calls().every(c => c.status === 'settled' && c.actual_usd !== null))
   assert.deepEqual([r.row.status, r.row.error, r.row.verified], ['done', null, r.researched], 'every company it paid to check is a stored lead')
   assert.deepEqual(r.report.stop, { code: 'budget_stopped', spend_refusal_reason: 'scan_spend_cap' })
   assert.ok(r.row.spent <= 31.25 && r.row.refusals === 0, 'inside the ledger\'s cap, which refused nothing')

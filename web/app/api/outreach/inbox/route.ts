@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
     const messages = await threadMessages(db, user.tenantId, threadId)
     // #830: a thread this workspace has no part of (another workspace's, or unknown) is not found, never an empty 200
     if (!messages.length && !(await ownsInboxThread(db, user.tenantId, threadId))) return NextResponse.json({ error: 'not_found' }, { status: 404 })
-    return NextResponse.json({ messages })
+    return NextResponse.json({ messages }, { headers: { 'Cache-Control': 'private, no-store' } })
   }
   let page
   try {
@@ -60,8 +60,7 @@ export async function GET(req: NextRequest) {
   })
 }
 
-// POST {thread_id, action: 'read'}: the owner opened the thread. Only the caller's own thread can be marked; another
-// tenant's thread answers 404 exactly like an unknown one.
+// The browser acknowledges only the incoming messages in the displayed detail response. There is no client clock.
 export async function POST(req: NextRequest) {
   const user = await requireUser()
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
@@ -69,8 +68,13 @@ export async function POST(req: NextRequest) {
   const no = denied(user, 'operate'); if (no) return no
   // Cookie-authenticated write: JSON only, and same-origin when the browser says where it came from (lib/same-origin.ts).
   if (!sameOriginJson(req)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
-  const b = await req.json().catch(() => null) as { thread_id?: unknown; action?: unknown } | null
+  const b = await req.json().catch(() => null) as { thread_id?: unknown; action?: unknown; receipts?: unknown } | null
   if (!b || typeof b.thread_id !== 'string' || !b.thread_id || b.thread_id.length > 200 || b.action !== 'read') return NextResponse.json({ error: 'bad_request' }, { status: 400 })
-  const ok = await markThreadRead(await getDb(), user.tenantId, b.thread_id)
-  return ok ? NextResponse.json({ ok: true }) : NextResponse.json({ error: 'not_found' }, { status: 404 })
+  if (!Array.isArray(b.receipts) || !b.receipts.length || !b.receipts.every(v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v))) {
+    return NextResponse.json({ error: 'bad_request' }, { status: 400 })
+  }
+  const result = await markThreadRead(await getDb(), user.tenantId, b.thread_id, b.receipts)
+  if (result === 'not_found') return NextResponse.json({ error: 'not_found' }, { status: 404 })
+  if (result === 'invalid') return NextResponse.json({ error: 'thread_changed' }, { status: 409 })
+  return NextResponse.json({ ok: true, unread: result === 'unread' })
 }

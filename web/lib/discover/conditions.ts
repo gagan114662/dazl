@@ -8,6 +8,7 @@
 //   size:  a number or range of staff, employees, people, workers or team members ("fewer than 20 employees", "200+ employees");
 //   kind:  how the organisation is owned or run ("independent", "family-owned", "privately held", "VC-backed", "nonprofit").
 // A phrase inside an exclusion ("excluding firms in Columbus", "not family-owned") is not a condition the lead must meet.
+import { conjunction, countryName, positiveBrief } from '../scan/search-audience.ts'
 import type { DiscoverProfile } from './agent.ts'
 
 export const MAX_CONDITIONS = 4
@@ -19,7 +20,7 @@ const WHEN_WORDS = '(?:January|February|March|April|May|June|July|August|Septemb
 const WHEN = new RegExp(`^${WHEN_WORDS}`)
 // Places the request joins with "or" / "and" ("in Mexico or Brazil") stay ONE condition in its own words: read apart, a lead in the
 // second place would contradict the first and be held, though it is what was asked for.
-const PLACE = new RegExp(`\\b(?:in|near|around|across|throughout|within)\\s+(the\\s+)?((?:${NAME}|\\p{Lu}{2,4}\\b)(?:(?:,\\s*|\\s+(?:(?:or|and)\\s+)?)(?!${WHEN_WORDS})(?:${NAME}|\\p{Lu}{2,4}\\b)){0,3})`, 'gu')
+const PLACE = new RegExp(`\\b(?:in|near|around|across|throughout|within|en|au|aux)\\s+(the\\s+)?((?:${NAME}|\\p{Lu}{2,4}\\b)(?:(?:,\\s*|\\s+(?:(?:or|and|et|ou|o|y|und|oder)\\s+)?)(?!${WHEN_WORDS})(?:${NAME}|\\p{Lu}{2,4}\\b)){0,3})`, 'gu')
 const SIZE = /(?:\b(?:(?:fewer|less|more)\s+than|under|over|at\s+least|at\s+most|up\s+to|between)\s+)?\b\d[\d,]*k?\+?(?:\s*(?:-|–|to|and)\s*\d[\d,]*k?\+?)?[\s-]*(?:full[- ]time\s+)?(?:staff|employees?|people|person|workers|team\s+members)\b/giu
 // A count of people being hired, added or let go is the signal, not the company's size.
 const HEADCOUNT_EVENT = /\b(?:hir\w*|recruit\w*|add\w*|onboard\w*|seek\w*|need\w*|laid\s+off|lay\w*\s+off|cut\w*)\s+(?:\w+\s+)?$/i
@@ -27,11 +28,15 @@ const KIND = /\b(?:independent(?:ly[- ]owned)?|non-?profit|not-for-profit|bootst
 const EXCLUDED = /\b(?:exclud\w*|except|other\s+than|skip\w*|avoid\w*|without|not|no|never)\b[^.;]*$/i
 
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
-export function requestConditions(query: string, profile?: Pick<DiscoverProfile, 'where' | 'sizes'> | null, profileCarried = false): string[] {
+export function requestConditions(brief: string, profile?: Pick<DiscoverProfile, 'where' | 'sizes'> | null, profileCarried = false): string[] {
+  const query = positiveBrief(brief)
   const found: { at: number; end: number; text: string; kind: 'place' | 'size' | 'kind' }[] = []
   const stated = (at: number) => !EXCLUDED.test(query.slice(0, at))
   for (const m of query.matchAll(PLACE)) {
     const place = m[2].replace(/[,\s]+$/, '')
+    // Keep the seller's wording for the existing source judge. Only accept
+    // localized prepositions with known countries, never a month or an industry.
+    if (/^(?:en|au|aux)\s/.test(m[0]) && !place.split(',').flatMap(part => part.split(conjunction)).every(value => countryName(value))) continue
     // An all-capitals word alone ("in IT", "in HR") is read as a place only when the request writes "the" before it and ends the phrase there.
     const acronym = /^\p{Lu}{2,4}$/u.test(place)
     if (WHEN.test(place) || (acronym && !(m[1] && /^\s*(?:$|[,.;:)]|(?:with|that|who|which|and|or|having|hiring)\b)/.test(query.slice(m.index + m[0].length))))) continue
@@ -48,7 +53,9 @@ export function requestConditions(query: string, profile?: Pick<DiscoverProfile,
   const joined: typeof found = []
   for (const f of found.sort((a, b) => a.at - b.at)) {
     const last = joined.at(-1)
-    if (last && /^\s*,?\s*or\s+$/.test(query.slice(last.end, f.at))) joined[joined.length - 1] = { ...last, end: f.end, text: `${last.text}${query.slice(last.end, f.at)}${f.text}` }
+    const gap = last ? query.slice(last.end, f.at) : ''
+    const placeList = last?.kind === 'place' && f.kind === 'place' && /^\s*,?\s*(?:et|ou|y|o|und|oder)\s+$/.test(gap)
+    if (last && (placeList || /^\s*,?\s*or\s+$/.test(gap))) joined[joined.length - 1] = { ...last, end: f.end, text: `${last.text}${gap}${f.text}` }
     else if (!last || f.at >= last.end) joined.push(f)
   }
   const all = [...joined.map(f => f.text), ...fromProfile('place', reviewed?.where), ...fromProfile('size', reviewed?.sizes)]

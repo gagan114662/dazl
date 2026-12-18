@@ -1,8 +1,9 @@
 'use client'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import GmailGate from '../gmail-gate'
 import ConversionPanel from './conversion-panel'
+import { count, nullableText, readError, record, requestJson, string } from '../request-state'
 
 // One row per thread (its deciding reply), paginated and filtered on the server (lib/outreach/inbox.ts).
 interface Row { gmail_id: string; thread_id: string; from_email: string; excerpt: string; classification: string; received_at: number; replies: number; company: string | null; lead_name: string | null; followups_sent: number | null; stopped: string | null; unread: boolean; needs_owner: boolean }
@@ -16,7 +17,27 @@ const queryKey = (status: Status, jobId: string | null, cls: string | null = nul
 const listUrl = (status: Status, jobId: string | null, cursor: string | null, cls: string | null = null, since: number | null = null) => `/api/outreach/inbox?status=${status}${jobId ? `&job_id=${jobId}` : ''}${cls ? `&class=${cls}` : ''}${since !== null ? `&sent_since=${since}` : ''}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
 type Status = 'all' | 'needs_owner' | 'unread'
 const FILTERS: [Status, string, keyof Counts][] = [['all', 'All', 'threads'], ['needs_owner', 'Needs you', 'needs_owner'], ['unread', 'Unread', 'unread']]
-interface ThreadMsg { dir: 'out' | 'in'; kind: 'original' | 'followup' | 'reply'; subject: string | null; body: string; at: number; classification: string | null }
+interface ThreadMsg { dir: 'out' | 'in'; kind: 'original' | 'followup' | 'reply'; subject: string | null; body: string; at: number; classification: string | null; receipt?: string }
+
+function isRow(v: unknown): v is Row {
+  return record(v) && string(v.gmail_id) && string(v.thread_id) && !!v.thread_id && string(v.from_email) &&
+    string(v.excerpt) && string(v.classification) && count(v.received_at) && count(v.replies) &&
+    nullableText(v.company) && nullableText(v.lead_name) && (v.followups_sent === null || count(v.followups_sent)) &&
+    nullableText(v.stopped) && typeof v.unread === 'boolean' && typeof v.needs_owner === 'boolean'
+}
+function isPage(v: unknown): v is Info {
+  return record(v) && typeof v.available === 'boolean' && typeof v.consent_accepted === 'boolean' &&
+    typeof v.read_granted === 'boolean' && nullableText(v.account) && nullableText(v.booking_url ?? null) &&
+    (nullableText(v.next_cursor) || (!v.available && v.next_cursor === undefined)) &&
+    Array.isArray(v.threads) && v.threads.every(isRow) && record(v.counts) && count(v.counts.threads) &&
+    count(v.counts.needs_owner) && count(v.counts.unread) && count(v.counts.unread_needs_owner)
+}
+function isDetail(v: unknown): v is { messages: ThreadMsg[] } {
+  return record(v) && Array.isArray(v.messages) && v.messages.every((m: unknown) => record(m) &&
+    (m.dir === 'in' ? m.kind === 'reply' : m.dir === 'out' && (m.kind === 'original' || m.kind === 'followup')) &&
+    nullableText(m.subject) && string(m.body) && count(m.at) && nullableText(m.classification) &&
+    (m.receipt === undefined || (string(m.receipt) && /^[a-f0-9]{64}$/.test(m.receipt))))
+}
 
 const BADGE: Record<string, string> = {
   positive: 'text-[#265740] border-[#c4dbca] bg-[#eef6ee]',
@@ -70,6 +91,91 @@ function InterestedNote({ link }: { link: string | null }) {
   )
 }
 
+// Keep a detail request and its acknowledgement with the mounted conversation. Closing it, changing
+// filters or leaving Inbox cancels both. Reopening always reads a fresh detail rather than a cached excerpt.
+function ThreadDetail({ threadId, unread, onRead }: { threadId: string; unread: boolean; onRead: (id: string) => void }) {
+  const [messages, setMessages] = useState<ThreadMsg[] | null>(null)
+  const [failure, setFailure] = useState('')
+  const [notice, setNotice] = useState<'failed' | 'changed' | 'viewer' | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const pane = useRef<HTMLDivElement>(null)
+  const retry = () => { setFailure(''); setNotice(null); setAttempt(n => n + 1) }
+
+  useEffect(() => {
+    const c = new AbortController()
+    void requestJson(`/api/outreach/inbox?thread_id=${encodeURIComponent(threadId)}`, isDetail, { signal: c.signal })
+      .then(detail => {
+        if (!c.signal.aborted) setMessages(detail.messages)
+      })
+      .catch(e => {
+        if (!c.signal.aborted) setFailure(readError('this thread', e))
+      })
+    return () => c.abort()
+  }, [threadId, attempt])
+
+  useEffect(() => {
+    if (!unread || !messages?.length || !pane.current) return
+    const unseen = new Set(pane.current.querySelectorAll<HTMLElement>('[data-receipt]'))
+    if (!unseen.size) return
+    const c = new AbortController()
+    let saving = false
+    // Only the replies that actually reached the visible viewport. A long conversation may need several
+    // passes. Serialize them so a slow response cannot overwrite a newer count or start a duplicate write.
+    async function acknowledge() {
+      if (saving || c.signal.aborted || document.visibilityState !== 'visible') return
+      const visible = [...unseen].filter(node => {
+        const box = node.getBoundingClientRect()
+        return node.isConnected && box.height > 0 && box.width > 0 && box.bottom > 0 && box.top < window.innerHeight &&
+          box.right > 0 && box.left < window.innerWidth && getComputedStyle(node).visibility === 'visible'
+      })
+      if (!visible.length) return
+      saving = true
+      try {
+        const response = await fetch('/api/outreach/inbox', { method: 'POST', signal: c.signal,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ thread_id: threadId, action: 'read', receipts: visible.map(node => node.dataset.receipt) }) })
+        const result = response.ok ? await response.json() : null
+        if (c.signal.aborted) return
+        if (response.status === 403) { setNotice('viewer'); return }
+        if (response.status === 409) { setNotice('changed'); return }
+        if (!response.ok || result?.ok !== true || typeof result.unread !== 'boolean') throw new Error('unconfirmed')
+        if (!result.unread) { onRead(threadId); return }
+        for (const node of visible) unseen.delete(node)
+        if (!unseen.size) { setNotice('changed'); return }
+        saving = false
+        void acknowledge()
+      } catch {
+        if (!c.signal.aborted) setNotice('failed')
+      }
+    }
+    const check = () => { void acknowledge() }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) check()
+    })
+    for (const node of unseen) observer.observe(node)
+    document.addEventListener('visibilitychange', check)
+    return () => { c.abort(); observer.disconnect(); document.removeEventListener('visibilitychange', check) }
+  }, [messages, unread, threadId, onRead])
+
+  return (
+    <div ref={pane} className="mb-3 border-l-2 border-[var(--line)] pl-3 space-y-4">
+      {failure
+        ? <p className="text-xs" role="alert" data-testid="thread-error">{failure} <button className="underline" onClick={retry}>Try again</button></p>
+        : !messages ? <p className="text-xs text-[#6b6b6b]" data-testid="thread-loading">Loading...</p>
+        : messages.length === 0 && <p className="text-xs text-[#6b6b6b]" data-testid="thread-empty">No messages are stored for this thread.</p>}
+      {messages?.map((m, idx) => (
+        <div key={idx} className="text-sm" data-receipt={m.dir === 'in' && m.receipt ? m.receipt : undefined}>
+          <div className="text-xs text-[var(--ink-2)]">{m.dir === 'out' ? (m.kind === 'followup' ? 'You (automatic follow-up)' : 'You') : 'Reply'} · <MessageTime at={m.at} />{m.subject ? ` · ${m.subject}` : ''}</div>
+          {m.body && <p className="whitespace-pre-wrap mt-1">{m.body}</p>}
+        </div>
+      ))}
+      {notice === 'viewer' && <p role="status" className="text-sm">Only workspace operators and admins can mark replies as read.</p>}
+      {notice === 'failed' && <p role="alert" className="text-sm">Could not confirm this reply was marked as read. <button type="button" className="underline" onClick={retry}>Try again</button></p>}
+      {notice === 'changed' && <p role="status" className="text-sm">This conversation has changed. <button type="button" className="underline" onClick={retry}>Load latest replies</button></p>}
+    </div>
+  )
+}
+
 export default function InboxClient() {
   // ?status=needs_owner&job_id=<play> (the Outcomes page links here with both).
   const q = useSearchParams()
@@ -86,23 +192,20 @@ export default function InboxClient() {
   const showAll = () => { const u = new URLSearchParams(q?.toString() ?? ''); u.delete('class'); u.delete('sent_since'); const s = u.toString(); router.replace(`/app/inbox${s ? `?${s}` : ''}`, { scroll: false }) }
   const key = queryKey(status, jobId, cls, since)
   const [list, setList] = useState<Listed | null>(null) // the newest page that arrived, for whichever query it answers
-  const [failedKey, setFailedKey] = useState<string | null>(null)
+  const [failed, setFailed] = useState<{ key: string; message: string } | null>(null)
   const [moreKey, setMoreKey] = useState<string | null>(null) // a load-more in flight, for that query
   const moreCtl = useRef<AbortController | null>(null)
-  const [open, setOpen] = useState<string | null>(null)
-  const [threads, setThreads] = useState<Record<string, ThreadMsg[]>>({})
-  // #902: per-thread read state, so a failed read and a read that returned no messages each get a terminal state
-  // instead of both showing Loading forever; load-more failure is shown with its own retry.
-  const [threadErr, setThreadErr] = useState<Record<string, string>>({})
+  const [expanded, setOpen] = useState<{ key: string; id: string } | null>(null)
+  const open = expanded?.key === key ? expanded.id : null
   const [moreErr, setMoreErr] = useState<{ key: string; msg: string } | null>(null) // keyed like moreKey: it describes ONE list, never another
   const [retryTick, setRetryTick] = useState(0)
   // First page of the current query. A filter or play change aborts the previous query's requests (first page and
   // load-more); a response that still lands after that is dropped by the aborted signal.
   useEffect(() => {
     const c = new AbortController()
-    fetch(listUrl(status, jobId, null, cls, since), { signal: c.signal }).then(r => r.ok ? r.json() : Promise.reject(new Error('inbox_' + r.status)))
-      .then((j: Info) => { if (!c.signal.aborted) setList({ ...j, key }) })
-      .catch(() => { if (!c.signal.aborted) setFailedKey(key) })
+    requestJson(listUrl(status, jobId, null, cls, since), isPage, { signal: c.signal })
+      .then(page => { if (!c.signal.aborted) { setList({ ...page, key }); setFailed(null); setMoreErr(null) } })
+      .catch(e => { if (!c.signal.aborted) setFailed({ key, message: readError('your inbox', e) }) })
     return () => { c.abort(); moreCtl.current?.abort() }
   }, [status, jobId, cls, since, key, retryTick]) // status, jobId, cls and since are what key is made of; retryTick is the explicit Try again
   const current = list && list.key === key ? list : null
@@ -111,37 +214,30 @@ export default function InboxClient() {
     const k = key, c = new AbortController()
     moreCtl.current = c
     setMoreKey(k); setMoreErr(null)
-    fetch(listUrl(status, jobId, current.next_cursor, cls, since), { signal: c.signal }).then(r => r.ok ? r.json() : Promise.reject(new Error(`error ${r.status}`))).then((j: Info | null) => {
-      if (!j || !Array.isArray(j.threads)) throw new Error('unexpected response')
+    requestJson(listUrl(status, jobId, current.next_cursor, cls, since), isPage, { signal: c.signal }).then(j => {
       // Appended only to the list it was asked for. Rows already shown are kept; a thread that moved since the first
       // page is not shown twice.
       if (j && !c.signal.aborted) setList(cur => cur && cur.key === k ? { ...j, key: k, threads: [...cur.threads, ...j.threads.filter(t => !cur.threads.some(x => x.thread_id === t.thread_id))] } : cur)
-    }).catch(() => { if (!c.signal.aborted) setMoreErr({ key: k, msg: 'Could not load older conversations. Your current list is unchanged. Try again below.' }) }).finally(() => setMoreKey(m => m === k ? null : m))
+    }).catch(e => { if (!c.signal.aborted) setMoreErr({ key: k, msg: readError('older conversations', e) + ' Your current list is unchanged. Try again below.' }) }).finally(() => {
+      if (moreCtl.current === c) setMoreKey(null)
+    })
   }
-  function loadThread(threadId: string) {
-    setThreadErr(e => { const c = { ...e }; delete c[threadId]; return c })
-    void fetch(`/api/outreach/inbox?thread_id=${encodeURIComponent(threadId)}`)
-      .then(async r => {
-        if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? 'your session may have expired' : `error ${r.status}`)
-        const j = await r.json().catch(() => null)
-        if (!j || !Array.isArray(j.messages)) throw new Error('unexpected response')
-        setThreads(t => ({ ...t, [threadId]: j.messages }))
-      })
-      .catch((e: Error) => setThreadErr(x => ({ ...x, [threadId]: e.message === 'your session may have expired' ? 'Could not load this thread. You may need to sign in again.' : 'Could not load this thread. Check your connection and try again.' })))
-  }
-  function toggle(threadId: string) {
-    if (open === threadId) return setOpen(null)
-    setOpen(threadId)
-    if (!threads[threadId]) loadThread(threadId)
-    // Opening a thread reads it. The row and the totals of the list it was opened from update; if the filter or play
-    // changed meanwhile, that other list keeps the server's own counts.
-    const row = current?.threads.find(t => t.thread_id === threadId)
-    const k = key
-    if (row?.unread) void fetch('/api/outreach/inbox', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ thread_id: threadId, action: 'read' }) })
-      .then(r => { if (r.ok) setList(cur => cur && cur.key === k && cur.threads.some(t => t.thread_id === threadId && t.unread) ? { ...cur, threads: cur.threads.map(t => t.thread_id === threadId ? { ...t, unread: false } : t), counts: { ...cur.counts, unread: Math.max(0, cur.counts.unread - 1), unread_needs_owner: Math.max(0, cur.counts.unread_needs_owner - (row.needs_owner ? 1 : 0)) } } : cur) }).catch(() => {})
-  }
+  const onRead = useCallback((threadId: string) => {
+    setList(cur => {
+      if (!cur || cur.key !== key) return cur
+      const row = cur.threads.find(t => t.thread_id === threadId)
+      if (!row?.unread) return cur
+      return {
+        ...cur,
+        threads: cur.threads.map(t => t === row ? { ...t, unread: false } : t),
+        counts: { ...cur.counts, unread: Math.max(0, cur.counts.unread - 1),
+          unread_needs_owner: Math.max(0, cur.counts.unread_needs_owner - (row.needs_owner ? 1 : 0)) },
+      }
+    })
+  }, [key])
   const i = current ?? list // consent, account and booking link do not depend on the query
-  if (!i) return failedKey === key ? <div className="p-8 text-sm" role="alert">Could not load your inbox. <button className="underline" onClick={() => { setFailedKey(null); setRetryTick(t => t + 1) }} data-testid="inbox-retry">Try again</button></div> : <div className="p-8 text-sm text-[#555]">Loading...</div>
+  const loadError = failed?.key === key && <p className="text-sm" role="alert">{failed.message} <button className="underline min-h-11" onClick={() => { setFailed(null); setRetryTick(t => t + 1) }} data-testid="inbox-retry">Try again</button></p>
+  if (!i) return <div className="p-8 text-sm">{loadError || <p role="status">Loading...</p>}</div>
   return (
     <div className="p-4 sm:p-8 max-w-4xl [overflow-wrap:anywhere]">
       <h1 className="text-2xl font-bold tracking-tight mb-4">Inbox</h1>
@@ -167,9 +263,8 @@ export default function InboxClient() {
           {jobId && <span className="text-xs text-[#555]" data-testid="inbox-play-scope">This play only. <button className="underline" onClick={() => { setOpen(null); setJobId(null) }}>Show every play</button></span>}
         </div>
       )}
-      {i.consent_accepted && i.read_granted && !current && (failedKey === key
-        ? <p className="text-sm" role="alert">Could not load these conversations. <button className="underline" onClick={() => { setFailedKey(null); setRetryTick(t => t + 1) }} data-testid="inbox-retry">Try again</button></p>
-        : <p className="text-sm text-[#555]" data-testid="inbox-loading">Loading...</p>)}
+      {loadError || (i.consent_accepted && i.read_granted && !current &&
+        <p role="status" className="text-sm text-[#555]" data-testid="inbox-loading">Loading...</p>)}
       {current && i.consent_accepted && i.read_granted && current.threads.length === 0 && (
         <div className="text-sm text-[#555]">{/* "No replies yet" only when nothing narrows the list: under Home's filters (?sent_since, ?class) an empty list is the filter's, not the workspace's */}
           <p className="card p-5" data-testid="inbox-empty">{status === 'all' && !jobId && !cls && since === null ? 'No replies yet. When someone answers an outreach email, it shows up here.' : 'No conversations match this filter.'}</p></div>
@@ -195,22 +290,9 @@ export default function InboxClient() {
               <div className="text-xs text-[var(--ink-2)] mt-1 flex flex-wrap items-center gap-x-3">
                 {r.replies > 1 && <span>{r.replies} replies</span>}
                 <span>{r.stopped === 'review' ? 'Follow-ups stopped: this reply needs your review' : r.stopped ? `Follow-ups stopped (${r.stopped.replace(/_/g, ' ')})` : r.followups_sent ? `Follow-ups sent: ${r.followups_sent}` : 'No follow-up sent'}</span>
-                <button aria-expanded={open === r.thread_id} className="ml-auto text-[var(--ink)] font-medium whitespace-nowrap underline underline-offset-2 min-h-11 min-w-11 inline-flex items-center" onClick={() => toggle(r.thread_id)}>{open === r.thread_id ? 'Hide thread' : 'View thread'}</button>
+                <button aria-expanded={open === r.thread_id} className="ml-auto text-[var(--ink)] font-medium whitespace-nowrap underline underline-offset-2 min-h-11 min-w-11 inline-flex items-center" onClick={() => setOpen(open === r.thread_id ? null : { key, id: r.thread_id })}>{open === r.thread_id ? 'Hide thread' : 'View thread'}</button>
               </div>
-              {open === r.thread_id && (
-                <div className="mb-3 border-l-2 border-[var(--line)] pl-3 space-y-4">
-                  {threadErr[r.thread_id]
-                    ? <p className="text-xs" role="alert" data-testid="thread-error">{threadErr[r.thread_id]} <button className="underline" onClick={() => loadThread(r.thread_id)}>Try again</button></p>
-                    : !threads[r.thread_id] ? <p className="text-xs text-[#6b6b6b]" data-testid="thread-loading">Loading...</p>
-                    : threads[r.thread_id].length === 0 && <p className="text-xs text-[#6b6b6b]" data-testid="thread-empty">No messages are stored for this thread.</p>}
-                  {(threads[r.thread_id] ?? []).map((m, idx) => (
-                    <div key={idx} className="text-sm">
-                      <div className="text-xs text-[var(--ink-2)]">{m.dir === 'out' ? (m.kind === 'followup' ? 'You (automatic follow-up)' : 'You') : 'Reply'} · <MessageTime at={m.at} />{m.subject ? ` · ${m.subject}` : ''}</div>
-                      {m.body && <p className="whitespace-pre-wrap mt-1">{m.body}</p>}
-                    </div>
-                  ))}
-                </div>
-              )}
+              {open === r.thread_id && <ThreadDetail key={key} threadId={r.thread_id} unread={r.unread} onRead={onRead} />}
             </li>
           ))}
         </ul>

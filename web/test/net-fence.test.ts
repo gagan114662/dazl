@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 
 // Regression for the reviewer-confirmed redirect bypass: an allowed loopback
 // origin redirecting to a DENIED host must be blocked at the target check.
-// Uses 127.0.0.2 (loopback range but not fence-allowed) so the probe never
+// Use an IPv4-mapped loopback address outside the exact allowlist so the probe never
 // leaves the machine. Also pins redirect semantics the fence must preserve.
 // Only meaningful under npm test (the fence loads via --import); skips otherwise.
 const FENCED = (globalThis as Record<string, unknown>).__DAZL_NET_FENCE__ === true
@@ -21,9 +21,11 @@ async function serve(host: string, handler: Handler): Promise<{ url: string; clo
 
 test('fence blocks a redirect from an allowed origin to a denied host', SKIP, async () => {
   let reached = 0
-  const denied = await serve('127.0.0.2', (_req, res) => { reached++; res.end('reached') })
+  const denied = await serve('127.0.0.1', (_req, res) => { reached++; res.end('reached') })
   const origin = await serve('127.0.0.1', (_req, res) => {
-    res.writeHead(302, { location: `${denied.url}/stolen` })
+    // macOS does not bind arbitrary 127/8 addresses. This maps to the listening
+    // IPv4 socket, but URL.hostname is [::ffff:7f00:1], outside the allowlist.
+    res.writeHead(302, { location: `${denied.url.replace('127.0.0.1', '[::ffff:127.0.0.1]')}/stolen` })
     res.end()
   })
   await assert.rejects(fetch(`${origin.url}/start`), /net fence/)

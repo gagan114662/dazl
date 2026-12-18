@@ -1,5 +1,5 @@
 // The compact lead card on Leads: company, contact, one line on why it fits, source + date, Approve / Reject.
-// Reads stored fields only; nothing is inferred. Everything else stays in the card's Details.
+// Reads stored fields only; nothing is inferred.
 // "Approve" creates a draft for review (POST /api/outreach), which never sends; createDraft re-checks every gate on the
 // server. approveState mirrors the conditions under which the existing "Draft email" button appears, plus the window
 // and timing holds, so the card never offers an action the server would refuse for those reasons.
@@ -9,6 +9,7 @@ import { classifyPurpose, publishedContact, publishedEmail } from '../outreach/p
 import { domainReviewFor } from '../outreach/domain-review-view.ts'
 import { evidenceStateOf } from '../outreach/evidence-state.ts'
 import { contactRoute, deliverabilityBlocked, type ContactRoute } from '../outreach/contact-route.ts'
+import { displayedCompanyPhones } from './displayed-company-phones.ts'
 import { titleMatches } from '../people/rank.ts'
 
 export type ApproveState = { ok: true } | { ok: false; reason: string }
@@ -19,7 +20,9 @@ export interface LeadCardSummary {
   // #1037: the contact line WITHOUT any person the opportunity card synthesized (published email / the lead's own contact only).
   // Leads shows this when `leadPerson` rejected that person, so a rejected person never reappears as a contact line.
   contactNoPerson: string | null
-  // Shown beside the contact, never only in Details: how far it is established. `confirmed` is true only for the cited
+  // Display only. A main line is never a personal number or a drafting route.
+  mainLineOnly?: boolean
+  // Shown beside the contact, how far it is established. `confirmed` is true only for the cited
   // page, the company's own page, or the user's own website check, with no restricted inbox or quarantine.
   contactStatus: { confirmed: boolean; text: string } | null
   // #384: where the contact was published, whether mail would arrive, and whether it reaches the named person - three
@@ -63,10 +66,11 @@ export function approveState(l: CardLead): ApproveState {
   if (evidenceStateOf({ evidence_excerpt: l.evidence_excerpt, confidence: l.confidence ?? null, human_confirmed_at: l.human_confirmed_at ?? null }) === 'unverified') return { ok: false, reason: 'Open the source to check the quote first.' }
   if (l.fit === 0 && l.intent === null) return { ok: false, reason: 'Graded as not a fit for your profile.' }
   const email = publishedEmail(l)
-  if (!email) return { ok: false, reason: 'No published email address to draft to yet. See Details to look for one.' }
-  if (domainReviewFor({ id: l.id ?? '', contact: l.contact }, l.enrichments ?? []).state === 'required') return { ok: false, reason: 'Confirm the company website in Details first.' }
+  if (!email) return { ok: false, reason: 'No published email address to draft to yet.' }
+  const review = domainReviewFor({ id: l.id ?? '', contact: l.contact }, l.enrichments ?? [])
+  if (review.state === 'required') return { ok: false, reason: review.binding ? 'Confirm the company website first.' : 'The email needs a visible source before you can confirm the website.' }
   if (deliverabilityBlocked(email, l.enrichments ?? [])) return { ok: false, reason: 'This address cannot receive mail (invalid domain or a failed mailbox check).' }
-  if (l.currentness_held) return { ok: false, reason: 'Event timing is unknown. Review the source in Details first.' }
+  if (l.currentness_held) return { ok: false, reason: 'Event timing is unknown. Review the source first.' }
   return { ok: true }
 }
 
@@ -114,6 +118,7 @@ export function leadCardSummary(l: CardLead & { name?: string; published_at?: st
   return {
     company: l.company || l.name || 'Unnamed company',
     contact,
+    ...(!email && !l.contact && displayedCompanyPhones(l).length ? { mainLineOnly: true } : {}),
     contactNoPerson: email ? email + inbox : (l.contact?.trim() || null),
     contactStatus,
     route,

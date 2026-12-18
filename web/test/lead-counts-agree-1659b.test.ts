@@ -88,8 +88,8 @@ test('finding 2: the count beside Latest leads on Home is the companies the read
 
 test('finding 4: a badge after a company name is separated from it by a space in the text', () => {
   // the decision card: new, Rejected and Approved badges each follow the name with a text space
-  const title = leadsPage.slice(leadsPage.indexOf('<div className="font-semibold text-base leading-tight">'))
-  const line = title.slice(0, title.indexOf('\n'))
+  const line = leadsPage.match(/<h2 className="lead-company\b[^"]*">[\s\S]*?<\/h2>/)?.[0]
+  assert.ok(line && line.includes('{c.company}'), 'the lead panel heading names the company')
   assert.equal(line.match(/&& <>\{' '\}<span className="ml-1"><Pill /g)?.length, 3)
   assert.doesNotMatch(line, /&& <span className="ml-2"><Pill /, 'no badge glued to the name')
   // the older row layout's badge too

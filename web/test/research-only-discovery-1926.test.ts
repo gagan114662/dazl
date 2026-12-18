@@ -1,17 +1,25 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import test from 'node:test'
 import Database from 'better-sqlite3'
 import { addEnrichment, enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
+import { discoverHeat, discoverProfileFit, discoverRequestReply, discoverState } from '../lib/discover/card.ts'
 import { discoverJobCounts } from '../lib/discover/state-db.ts'
 import { previewSplit } from '../lib/journey.ts'
 import { heldState, researchTip } from '../lib/lead-state.ts'
-import { historyCampaigns } from '../lib/outreach/campaigns.ts'
+import { campaignDetail } from '../lib/outreach/campaign-detail.ts'
+import { currentnessHeld, currentnessHeldFromRow, currentnessRowsForJob, leadWindowHeld } from '../lib/outreach/currentness.ts'
+import { historyCampaigns, listCampaigns } from '../lib/outreach/campaigns.ts'
 import { approveBlockReason, createDraft, OutreachError } from '../lib/outreach/service.ts'
+import { reviewAction } from '../lib/scan/review-action.ts'
 import { confirmLeadReview } from '../lib/scan/review-confirm.ts'
 import { leadCardSummary } from '../lib/scan/lead-card.ts'
-import { listLeads } from '../lib/scan/store.ts'
+import { windowNotice } from '../lib/scan/window-notice.ts'
+import { saveKey } from '../lib/llm/key-store.ts'
+import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
+import { createQueryJob, listLeads } from '../lib/scan/store.ts'
 
 const tenant = 'research-fixture'
 const scan = 'a'.repeat(24)
@@ -140,4 +148,135 @@ test('Home explains the original hold after a Research-only lead is confirmed', 
   assert.ok(lead)
   const { research } = previewSplit([lead])
   assert.match(researchTip(research.map(item => item.cause)), /The opening is closed[.]/)
+})
+
+// #198. A strong profile match may stand in for a reason date only on an unrestricted search.
+const ago = (days: number) => new Date(Date.now() - days * 86400_000).toISOString().slice(0, 10)
+function strongMatch(db: Database.Database, lead = 'page-dated') {
+  addEnrichment(db, tenant, lead, {
+    connector: 'discover', kind: 'qualification', value: 'MATCH 98/100: Commercial expansion', label: null, confidence: null,
+    source_url: 'https://operator.example/news', source_date: day, retrieved_at: 2,
+  })
+}
+
+test('a window blocks new drafts and existing approvals after an ordinary source confirmation, even for a MATCH 98', async t => {
+  const db = fixture(t)
+  strongMatch(db)
+  const message = createDraft(db, tenant, 'page-dated', 'Workspace', { manual: true })
+  assert.equal(approveBlockReason(db, tenant, message, { skipAccount: true }), null)
+  db.prepare("UPDATE scan_jobs SET query = query || ' in the past 7 days' WHERE id = ?").run(scan)
+  db.prepare("UPDATE leads SET event_date = ?, review_reason = 'source_review_required' WHERE id = ?").run(ago(11), 'page-dated')
+  assert.equal(await confirmLeadReview(sqliteDb(db), tenant, 'page-dated'), true)
+  for (const date of [ago(11), null, '2026-02-30', ago(-1)]) {
+    db.prepare('UPDATE leads SET event_date = ? WHERE id = ?').run(date, 'page-dated')
+    const row = currentnessRowsForJob(db, tenant, scan, ['page-dated']).get('page-dated')
+    assert.ok(row?.human_confirmed_at)
+    assert.equal(leadWindowHeld(db, tenant, 'page-dated'), true)
+    assert.equal(currentnessHeldFromRow(row, new Date(), () => false, () => false), true, String(date))
+    assert.equal(approveBlockReason(db, tenant, message, { skipAccount: true }), 'lead_currentness_unconfirmed')
+  }
+  db.prepare('DELETE FROM outreach_messages WHERE id = ?').run(message)
+  assert.throws(() => createDraft(db, tenant, 'page-dated', 'Workspace', { manual: true }),
+    (error: unknown) => error instanceof OutreachError && error.code === 'lead_currentness_unconfirmed')
+  assert.equal(db.prepare('SELECT count(*) FROM outreach_messages').pluck().get(), 0)
+})
+
+test('hard window on a card overrides a recent-looking date and MATCH, including manual LinkedIn and reply actions', t => {
+  const db = fixture(t)
+  strongMatch(db)
+  db.prepare("UPDATE leads SET event_date = ? WHERE id = 'page-dated'").run(ago(10))
+  const row = (listLeads(db, tenant, scan, 20, true) as (Parameters<typeof leadCardSummary>[0] & { id: string })[]).find(r => r.id === 'page-dated')
+  assert.ok(row)
+  const enrichments = enrichmentsForLeads(db, tenant, [row.id])[row.id]
+  const card = { ...row, enrichments, window_held: true, source_kind: 'discover' }
+  assert.equal(heldState(card)?.cause, 'older')
+  assert.equal(discoverHeat(card), null)
+  const decision = leadCardSummary(card).approve
+  assert.equal(decision.ok, false)
+  if (!decision.ok) {
+    assert.match(decision.reason, /window/i)
+    assert.ok(decision.reason.includes(card.event_date!))
+  }
+  const missingDate = { ...card, event_date: null }
+  assert.equal(heldState(missingDate)?.cause, 'undated')
+  assert.equal(discoverProfileFit(missingDate), false)
+  const profile = { ...enrichments[0], kind: 'linkedin', value: 'https://www.linkedin.com/in/example-owner' }
+  const withProfile = { ...card, enrichments: [...enrichments, profile] }
+  assert.ok(leadCardSummary({ ...withProfile, window_held: false }).linkedin)
+  assert.equal(leadCardSummary(withProfile).linkedin, null)
+  const post = { ...card, enrichments: [{ ...profile, kind: 'request_reply', value: 'Reply on the post' }] }
+  assert.equal(discoverState({ ...post, window_held: false }), 'ready_request')
+  assert.equal(discoverState(post), 'research')
+  assert.equal(discoverRequestReply(post), null)
+})
+
+test('stored windows reach all counts, including the cutoff day and a MATCH whose only date comes from the index', async t => {
+  const db = fixture(t)
+  const store = sqliteDb(db)
+  strongMatch(db)
+  strongMatch(db, 'index-dated')
+  db.prepare('UPDATE scan_jobs SET icp = ? WHERE id = ?').run(JSON.stringify({ window_days: 7 }), scan)
+  const check = async (ready: number) => {
+    const counts = { found: 2, ready, ready_email: ready, ready_linkedin: 0, ready_request: 0, no_contact: 0, research: 2 - ready, rejected: 0, review: 0 }
+    assert.deepEqual(await discoverJobCounts(store, tenant, scan), counts)
+    assert.deepEqual((await historyCampaigns(db, store, tenant, [scan]))[0].qualification.discover, counts)
+    assert.deepEqual(listCampaigns(db, tenant)[0].qualification.discover, counts)
+    const detail = await campaignDetail(store, tenant, scan)
+    assert.equal(detail?.leads.filter(l => l.window_held && l.discover_state === 'research').length, 2 - ready)
+    assert.equal(await discoverJobCounts(store, 'someone-else', scan), null)
+  }
+  db.prepare("UPDATE leads SET event_date = ? WHERE id = 'page-dated'").run(ago(7))
+  await check(1)
+  assert.equal(leadWindowHeld(db, tenant, 'index-dated'), true)
+  assert.equal(currentnessHeld(db, tenant, 'index-dated'), true)
+  db.prepare("UPDATE leads SET event_date = ? WHERE id = 'page-dated'").run(ago(8))
+  await check(0)
+  const rows = listLeads(db, tenant, scan, 20, true) as Parameters<typeof windowNotice>[0]
+  const indexed = rows.find(row => row.timing_note)
+  assert.ok(indexed)
+  assert.match(reviewAction({ ...indexed, window_held: true }).hint, /no valid event date/)
+  const notice = windowNotice(rows, 7)
+  assert.deepEqual([notice?.older, notice?.noDate], [1, 1])
+})
+
+test('an unrestricted undated MATCH keeps its existing profile-fit status, while a query-only window holds it', async t => {
+  const db = fixture(t)
+  strongMatch(db)
+  db.prepare("UPDATE leads SET event_date = NULL WHERE id = 'page-dated'").run()
+  assert.equal((await discoverJobCounts(sqliteDb(db), tenant, scan))?.ready, 1)
+  assert.equal(currentnessHeld(db, tenant, 'page-dated'), false)
+  // The separate manual-draft proof gate stays in place.
+  assert.throws(() => createDraft(db, tenant, 'page-dated', 'Workspace', { manual: true }),
+    (error: unknown) => error instanceof OutreachError && error.code === 'lead_not_verified')
+  db.prepare("UPDATE scan_jobs SET query = query || ' in the past 90 days' WHERE id = ?").run(scan)
+  assert.equal((await discoverJobCounts(sqliteDb(db), tenant, scan))?.ready, 0)
+  assert.equal(currentnessHeld(db, tenant, 'page-dated'), true)
+  assert.throws(() => createDraft(db, tenant, 'page-dated', 'Workspace', { manual: true }),
+    (error: unknown) => error instanceof OutreachError && error.code === 'lead_currentness_unconfirmed')
+})
+
+test('active discovery persists the requested window for display and keeps an edited window on the reviewed profile', async t => {
+  const db = fixture(t)
+  const master = randomBytes(32)
+  saveKey(db, tenant, 'anthropic', 'sk-ant-fixture', master)
+  const query = 'Independent clinics opening a location in the past 90 days'
+  const profile = { summary: 'Independent clinics expanding', who: ['Owner'], industries: [], sizes: [], where: [], signals: [], exclude: ['Chains'] }
+  for (const icp of [null, profile, { ...profile, window_days: 30 }]) {
+    const id = createQueryJob(db, tenant, { query, icp: icp && JSON.stringify(icp), icpReviewed: !!icp })
+    const job = claimKeyedJob(db, id)
+    assert.ok(job)
+    assert.equal(await runJob(db, job, {
+      master, discover: true, enrichImpl: null, leadEngine: null,
+      discoverImpl: async () => ({
+        leads: [], seen: [], stop: 'end_turn', model: 'claude-opus-5-5', note: null,
+        usage: { input_tokens: 100, output_tokens: 10, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.01 },
+      }),
+    }), 'done')
+    const saved = db.prepare('SELECT icp, icp_inferred FROM scan_jobs WHERE id = ?').get(id) as { icp: string; icp_inferred: number }
+    assert.equal(saved.icp_inferred, icp ? 4 : 2)
+    const stored = JSON.parse(saved.icp)
+    assert.equal(stored.window_days, icp && 'window_days' in icp ? icp.window_days : 90)
+    assert.deepEqual(stored.exclude, icp?.exclude ?? [])
+    assert.equal(stored.summary, icp?.summary ?? query)
+  }
 })

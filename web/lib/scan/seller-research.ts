@@ -1,3 +1,4 @@
+import { stripHtml, visibleHtml } from '../page-markup.ts'
 // Multi-page seller research: a bounded read of the seller's OWN site (product, pricing, customers / case studies, industries) that produces offers and buyer
 // hypotheses, each with the page URL, a verbatim quote and a fetch time. The homepage alone often omits the buyer segment (#379).
 // Rules: a statement is `sourced` only when its quote appears verbatim on the cited fetched page; a persona the pages do not support is kept as a `hypothesis`
@@ -41,10 +42,10 @@ function hypId(offer: string, kind: HypKind, text: string): string {
 export function researchLinks(homeHtml: string, finalUrl: string): { url: string; kind: PageKind }[] {
   let base: URL; try { base = new URL(finalUrl) } catch { return [] }
   const out = new Map<string, { url: string; kind: PageKind; rank: number }>()
-  for (const m of homeHtml.matchAll(/<a\b[^>]*?href\s*=\s*["']([^"'#]+)[^>]*>([\s\S]*?)<\/a>/gi)) {
+  for (const m of visibleHtml(homeHtml).matchAll(/<a\b[^>]*?href\s*=\s*["']([^"'#]+)[^>]*>([\s\S]*?)<\/a>/gi)) {
     let u: URL; try { u = new URL(m[1], base) } catch { continue }
     if (!/^https?:$/.test(u.protocol) || registrable(u.hostname) !== registrable(base.hostname) || /\.(?:pdf|png|jpe?g|gif|svg|zip|mp4)$/i.test(u.pathname) || u.pathname === '/' || u.pathname === base.pathname) continue
-    const label = `${u.pathname} ${m[2].replace(/<[^>]+>/g, ' ')}`
+    const label = `${u.pathname} ${stripHtml(m[2])}`
     const idx = KINDS.findIndex(([, re]) => re.test(label)); if (idx < 0) continue
     u.search = ''; u.hash = ''
     const url = u.toString(); if (!out.has(url)) out.set(url, { url, kind: KINDS[idx][0], rank: idx })

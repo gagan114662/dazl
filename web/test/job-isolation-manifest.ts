@@ -22,6 +22,7 @@ export const JOBS: JobEntry[] = [
   { id: 'tick:sequences', worker: 'runSequences', isolation: { covered: 'job-isolation.test.ts' } },
   { id: 'tick:index_checks', worker: 'runIndexChecks', isolation: { covered: 'indexing.test.ts' } },
   // Cross-tenant iterators: they select due rows across tenants; every row must run inside its own tenant's scope.
+  { id: 'tick:account_mail', worker: 'retryAccountMail', isolation: { covered: 'account-mail-recovery-2324.test.ts' } },
   { id: 'tick:watches', worker: 'runDueWatches', isolation: { covered: 'job-isolation.test.ts' } },
   { id: 'tick:monitors_enqueue', worker: 'runDueMonitors', isolation: { covered: 'job-isolation.test.ts' } },
   { id: 'tick:monitors_collect', worker: 'collectMonitorResults', isolation: { covered: 'job-isolation.test.ts' } },

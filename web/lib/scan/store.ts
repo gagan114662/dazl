@@ -1,3 +1,4 @@
+import { CompanyIdentities } from './company-identity.ts'
 import { isCarryStub } from './carry-exclusions.ts'
 import { placeTerms } from '../connectors/sitecrawl.ts'
 import { queryProfileOrigin } from './request-target.ts'
@@ -157,6 +158,25 @@ export function migrateScan(db: Database.Database): void {
 function addColumns(db: Database.Database): void {
   const has = (t: string, c: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).some(r => r.name === c)
   const add = (t: string, c: string, def: string) => { if (!has(t, c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`) }
+  // #2326. Only the interactive acceptance transaction opts a job in. Older
+  // jobs, imports, watches and replays never acquire a new baseline.
+  for (const column of ['search_accepted_at', 'search_claimed_at', 'search_saved_at', 'search_viewed_at', 'search_shown_at', 'search_ready_at', 'search_left_at']) {
+    add('scan_jobs', column, 'INTEGER')
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS scan_jobs_accepted ON scan_jobs (search_accepted_at) WHERE search_accepted_at IS NOT NULL;
+    CREATE TRIGGER IF NOT EXISTS search_first_claim AFTER UPDATE OF status ON scan_jobs
+    WHEN NEW.status = 'running' AND NEW.search_accepted_at IS NOT NULL AND NEW.search_claimed_at IS NULL
+      AND NEW.claimed_at >= NEW.search_accepted_at AND NEW.attempts > 0
+    BEGIN
+      UPDATE scan_jobs SET search_claimed_at = NEW.claimed_at WHERE id = NEW.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS search_first_save AFTER INSERT ON leads
+    BEGIN
+      UPDATE scan_jobs SET search_saved_at = NEW.created_at
+      WHERE id = NEW.scan_job_id AND search_accepted_at IS NOT NULL AND search_saved_at IS NULL;
+    END;
+  `)
   add('scan_jobs', 'seller', 'TEXT')
   // the offer reviewed for this play, and when (lib/scan/play-offer.ts); NULL: the play uses its recorded `seller`
   add('scan_jobs', 'offer', 'TEXT CHECK (offer IS NULL OR length(offer) <= 150)')
@@ -234,14 +254,18 @@ function addColumns(db: Database.Database): void {
   db.exec(`CREATE INDEX IF NOT EXISTS scan_jobs_user_claimed ON scan_jobs (user_id, claimed_at);
     CREATE INDEX IF NOT EXISTS scan_jobs_user_finished ON scan_jobs (user_id, finished_at);
     CREATE INDEX IF NOT EXISTS scan_jobs_enriching ON scan_jobs (enrich_started_at) WHERE enrich_finished_at IS NULL`)
+  // #1112: seek the next tenant and its oldest pending job, even when a keyless tenant has
+  // thousands of user-funded jobs in front of its first trial. SQLite's rowid breaks timestamp ties.
+  db.exec(`CREATE INDEX IF NOT EXISTS scan_jobs_pending_user ON scan_jobs (user_id, created_at) WHERE status = 'pending';
+    CREATE INDEX IF NOT EXISTS scan_jobs_pending_trial ON scan_jobs (user_id, created_at) WHERE status = 'pending' AND funded_by = 'trial'`)
   // #1040 Home's 30-day results: a scan's leads found since a date, a range seek (not every lead the scan ever found)
   db.exec('CREATE INDEX IF NOT EXISTS leads_job_created ON leads (scan_job_id, created_at)')
   // #460 how a surviving event_date was established: page_bound (the fetched page or its held copy ties the day to this
   // company and event) or ats_structured (a job board's structured publish date for exactly this posting URL - a hiring
   // posting day only, never funding or a general company event). NULL: unproven; consumers fail closed. No backfill.
-  add('leads', 'event_date_proof', "TEXT CHECK (event_date_proof IS NULL OR event_date_proof IN ('page_bound','ats_structured'))")
+  add('leads', 'event_date_proof', "TEXT CHECK (event_date_proof IS NULL OR event_date_proof IN ('page_bound','ats_structured','page_structured'))")
   add('leads', 'event_date_proof_note', 'TEXT CHECK (event_date_proof_note IS NULL OR length(event_date_proof_note) <= 200)')
-  widenWhyCap(db)
+  widenLeadChecks(db)
   backfillKindTags(db)
 }
 
@@ -303,14 +327,17 @@ function rebuildTablePreservingDependents(db: Database.Database, table: string, 
   }
 }
 
-// Score reasoning grew from one sentence to 2-3 (cap 300 -> 600). SQLite cannot alter a
-// column CHECK, so databases that already carry the 300 cap get the leads table rebuilt
-// with the wider one. The rebuild preserves every row, index and trigger. No-op on
-// fresh databases and on databases already at 600.
-function widenWhyCap(db: Database.Database): void {
+// A previous release may carry either (or both) old CHECK constraints. Inspect the
+// actual schema and rebuild once, preserving dependent triggers, indexes and views.
+function widenLeadChecks(db: Database.Database): void {
   const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'leads'").get() as { sql: string } | undefined
-  if (!row || !row.sql.includes('length(why) <= 300)')) return
-  const widened = row.sql.replace(/CREATE TABLE leads\b/, 'CREATE TABLE leads_new').replace('length(why) <= 300)', 'length(why) <= 600)')
+  if (!row) return
+  const updated = row.sql.replace('length(why) <= 300)', 'length(why) <= 600)')
+    .replace("event_date_proof IN ('page_bound','ats_structured')", "event_date_proof IN ('page_bound','ats_structured','page_structured')")
+  if (updated === row.sql) return
+  if (db.inTransaction) throw new Error('The lead proof migration must run outside an enclosing transaction')
+  // SQLite may have quoted the table name on a previous rename.
+  const widened = updated.replace(/^CREATE TABLE (?:"leads"|leads)(?=\s*\()/i, 'CREATE TABLE leads_new')
   rebuildTablePreservingDependents(db, 'leads', widened, 'INSERT INTO leads_new SELECT * FROM leads')
 }
 
@@ -473,6 +500,9 @@ function allWithHeldFallback(db: Database.Database, sql: { held: string; plain: 
   try { return db.prepare(sql.held).all(...params) } catch (e) { if (!/no such table/i.test(e instanceof Error ? e.message : '')) throw e; return db.prepare(sql.plain).all(...params) }
 }
 
+// The Home window and a single scan must apply their per-scan limit in the same order, before hiding any rows.
+export const LEAD_RANK_ORDER = '(l.fit IS NULL), l.fit DESC, l.action DESC, (l.confidence IS NULL), l.confidence DESC, l.score DESC, l.created_at DESC, l.insert_seq'
+
 // Ranked: scored leads first by ICP fit, then intent, actionability and evidence confidence.
 // Low-fit scored leads (fit <= 1) are hidden unless includeHidden - they stay in the scan.
 export function listLeads(db: Database.Database, userId: string, jobId: string, limit = 200, includeHidden = false) {
@@ -483,7 +513,7 @@ l.human_confirmed_at, l.human_confirmed_from, l.source_kind, l.quarantined_at, l
          l.fit, l.intent, l.action, l.why, l.signals, l.icp_match, l.watch_new, l.seen_before, l.stage
        FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
        WHERE j.id = ? AND j.user_id = ? ${includeHidden ? '' : 'AND (l.fit IS NULL OR l.fit > 1)'}
-       ORDER BY (l.fit IS NULL), l.fit DESC, l.action DESC, (l.confidence IS NULL), l.confidence DESC, l.score DESC, l.created_at DESC, l.insert_seq LIMIT ?`
+       ORDER BY ${LEAD_RANK_ORDER} LIMIT ?`
   return allWithHeldFallback(db, withHeld(plain, 'l.confidence, l.review_reason,', `${HELD_CONF}, ${HELD_REVIEW},`), [jobId, userId, Math.min(limit, 500)])
 }
 
@@ -497,15 +527,18 @@ export function countHiddenLeads(db: Database.Database, userId: string, jobId: s
 export function markSeenBefore(db: Database.Database, userId: string, jobId: string, keyOf: (company: string) => string): number {
   const job = db.prepare('SELECT created_at, rowid AS r FROM scan_jobs WHERE id = ? AND user_id = ?').get(jobId, userId) as { created_at: number; r: number } | undefined
   if (!job) return 0
-  const prior = db.prepare('SELECT l.company, l.company_domain, j.rowid AS jr FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.rowid < ? AND l.review_reason IS NULL').all(userId, job.r) as { company: string; company_domain: string | null }[]
+  const prior = db.prepare('SELECT l.id, l.company, l.company_domain, j.rowid AS jr FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.rowid < ? AND l.review_reason IS NULL').all(userId, job.r) as { id: string; company: string; company_domain: string | null }[]
   if (prior.length === 0) return 0
-  const domains = new Set(prior.map(p => p.company_domain?.toLowerCase()).filter((d): d is string => !!d))
-  const names = new Set(prior.map(p => keyOf(p.company)))
   const mine = db.prepare('SELECT id, company, company_domain FROM leads WHERE scan_job_id = ? AND review_reason IS NULL').all(jobId) as { id: string; company: string; company_domain: string | null }[]
+  const identities = new CompanyIdentities()
+  const observe = (row: typeof prior[number]) => identities.observe(keyOf(row.company ?? ''), row.company_domain, row.id)
+  const before = prior.map(observe), current = mine.map(observe)
+  const seen = new Set(before.map(key => identities.resolve(key)))
   const mark = db.prepare('UPDATE leads SET seen_before = 1 WHERE id = ?')
   let n = 0
-  for (const l of mine) {
-    if ((l.company_domain && domains.has(l.company_domain.toLowerCase())) || (l.company && names.has(keyOf(l.company)))) { mark.run(l.id); n++ }
+  for (const [index, key] of current.entries()) {
+    const identity = identities.resolve(key)
+    if (identity !== null && seen.has(identity)) { mark.run(mine[index].id); n++ }
   }
   return n
 }

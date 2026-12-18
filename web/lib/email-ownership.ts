@@ -8,7 +8,8 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { Db, Tx, TxBody } from './db/client.ts'
 import { revokeAllSessionsTx } from './sessions.ts'
-import { sendSystemMail } from './system-mail.ts'
+import { sendSystemMail, systemMailAvailable } from './system-mail.ts'
+import { accountLinkMail, deliverAccountLink, queueAccountLink, VERIFY_TTL_S } from './account-mail.ts'
 
 // SQLite: migrateAuth (lib/auth-db.ts); PG: 0023_email_ownership.sql.
 export const EMAIL_TOKENS_DDL = `
@@ -29,7 +30,7 @@ export const VERIFIED_BACKFILL_SQL = `UPDATE users SET email_verified_at = coale
   WHERE email_verified_at IS NULL AND EXISTS (SELECT 1 FROM oauth_identities o WHERE o.user_id = users.id AND o.provider = 'google')`
 
 type Purpose = 'verify' | 'reset' | 'change'
-export const VERIFY_TTL_S = 24 * 60 * 60
+export { VERIFY_TTL_S }
 export const RESET_TTL_S = 30 * 60
 const nowS = () => Math.floor(Date.now() / 1000)
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex')
@@ -78,15 +79,18 @@ export async function isEmailVerified(db: Db, userId: string): Promise<boolean> 
 }
 
 // Sends the account a verification link (nothing when it is already verified). Returns whether one was sent.
-export async function sendVerification(db: Db, userId: string, now = nowS()): Promise<boolean> {
+export async function sendVerification(db: Db, userId: string, now = nowS(), trigger: 'explicit' | 'automatic' = 'explicit'): Promise<boolean> {
+  if (systemMailAvailable()) {
+    const id = await queueAccountLink(db, userId, 'verify', { now, ttl: VERIFY_TTL_S, automatic: trigger === 'automatic' })
+    return id ? deliverAccountLink(db, id, { now }) : false
+  }
   const sent = await db.tx(function* (t) {
     const u = yield* t.get<{ email: string; v: number | null }>('SELECT email, email_verified_at AS v FROM users WHERE id = ?', [userId])
     if (!u || u.v !== null) return null
     return { email: u.email, token: yield* issue(t, userId, 'verify', u.email, VERIFY_TTL_S, now) }
   })
   if (!sent) return false
-  await sendSystemMail(db, { userId, to: sent.email, subject: 'Confirm your email for dazl',
-    text: `Confirm this is your email address for dazl:\n\n${base()}/verify#t=${sent.token}\n\nThe link works once, for 24 hours. If you did not create a dazl account, ignore this email.` })
+  await sendSystemMail(db, accountLinkMail(userId, 'verify', sent.email, sent.token))
   return true
 }
 
@@ -121,6 +125,7 @@ export async function verifyEmail(db: Db, token: unknown, now = nowS()): Promise
       if (!row) return false
       if (row.purpose === 'verify') {
         const r = yield* t.run('UPDATE users SET email_verified_at = coalesce(email_verified_at, ?) WHERE id = ? AND email = ?', [now, row.user_id, row.email])
+        if (r.changes === 1) yield* t.run("UPDATE email_tokens SET used_at = ? WHERE user_id = ? AND purpose = 'verify' AND used_at IS NULL", [now, row.user_id])
         return r.changes === 1
       }
       if (yield* t.get('SELECT 1 AS x FROM users WHERE email = ? AND id <> ?', [row.email, row.user_id])) return false
@@ -155,16 +160,23 @@ export async function requestEmailChange(db: Db, userId: string, newEmail: strin
 // account gets a note to sign in with Google (setting a password there would add a way in that Google does not guard);
 // an unknown email gets nothing.
 export async function requestReset(db: Db, email: string, now = nowS()): Promise<void> {
+  const configured = systemMailAvailable()
   const out = await db.tx(function* (t) {
     const u = yield* t.get<{ id: string; email: string; g: number | null }>(
       "SELECT u.id, u.email, (SELECT 1 FROM oauth_identities o WHERE o.user_id = u.id AND o.provider = 'google') AS g FROM users u WHERE u.email = ?", [email])
     if (!u) return null
     if (u.g) return { userId: u.id, to: u.email, token: null }
+    if (configured) return { userId: u.id, to: u.email, token: null, queue: true }
     return { userId: u.id, to: u.email, token: yield* issue(t, u.id, 'reset', u.email, RESET_TTL_S, now) }
   })
   if (!out) return
+  if (out.queue) {
+    const id = await queueAccountLink(db, out.userId, 'reset', { now, ttl: RESET_TTL_S, email })
+    if (id) await deliverAccountLink(db, id, { now })
+    return
+  }
   await sendSystemMail(db, out.token
-    ? { userId: out.userId, to: out.to, subject: 'Reset your dazl password', text: `Someone asked to reset the password of your dazl account. To choose a new one:\n\n${base()}/reset#t=${out.token}\n\nThe link works once, for 30 minutes, and signs your account out everywhere. If it was not you, ignore this email: your password stays as it is.` }
+    ? accountLinkMail(out.userId, 'reset', out.to, out.token)
     : { userId: out.userId, to: out.to, subject: 'Signing in to dazl', text: `Someone asked to reset the password of your dazl account. Your account signs in with Google, so there is no password to reset: use "Continue with Google" at ${base()}/sign-in.` })
 }
 

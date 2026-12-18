@@ -5,6 +5,7 @@ import { createPersonalWorkspace, resolveMembership } from './workspaces.ts'
 import type { Role } from './workspaces.ts'
 import { validZone } from './account-zone.ts'
 import { SEEN_EVERY_S, newPublicId } from './sessions.ts'
+import { insertAccountLink, VERIFY_TTL_S } from './account-mail.ts'
 
 // The auth schema's SQLite half and the store opener live in lib/db/sqlite-store.ts (engine code, #354).
 export { migrateAuth } from './db/sqlite-store.ts'
@@ -64,13 +65,14 @@ const zoneOrNull = (tz: string | null | undefined): string | null => (typeof tz 
 // absent or false, the account signs in as on main. timezone (#2054 follow-up): the browser's IANA zone from the
 // sign-up form, kept only when it is a zone Intl can use (zoneOrNull) - an invalid or absent one stores NULL and the
 // sign-up never fails over it; Google and native-form sign-ups start with NULL until the Settings capture fills it.
-export async function createPasswordUser(u: { id: string; email: string; name: string; business_name: string; password_hash: string; salt: string; requireConfirmation?: boolean; timezone?: string | null }, d?: Db): Promise<'created' | 'exists'> {
+export async function createPasswordUser(u: { id: string; email: string; name: string; business_name: string; password_hash: string; salt: string; requireConfirmation?: boolean; confirmationId?: string; timezone?: string | null }, d?: Db): Promise<'created' | 'exists'> {
   return (d ?? await getDb()).tx(function* (t) {
     const r = yield* t.run(
       'INSERT INTO users (id, email, name, business_name, password_hash, salt, email_confirmation_required, timezone) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (email) DO NOTHING',
       [u.id, u.email, u.name, u.business_name, u.password_hash, u.salt, u.requireConfirmation === true ? 1 : 0, zoneOrNull(u.timezone)])
     if (r.changes !== 1) return 'exists' as const
     yield* createPersonalWorkspace(t, u.id, u.business_name)
+    if (u.requireConfirmation && u.confirmationId) yield* insertAccountLink(t, u.confirmationId, u.id, 'verify', u.email, nowS(), VERIFY_TTL_S)
     return 'created' as const
   })
 }

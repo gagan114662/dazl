@@ -16,16 +16,16 @@ export function resendResult(status?: number): ResendState {
 }
 
 export const resendCopy: Record<Exclude<ResendState, 'idle' | 'sending'>, string> = {
-  sent: 'Request received. If an unconfirmed dazl account uses this address, a fresh confirmation link is on its way; it usually arrives within a minute. Check spam too.',
+  sent: 'Request received. If an unconfirmed dazl account uses this address, check your inbox and spam folder for the latest confirmation link.',
   limited: 'Too many resend requests. Wait a moment before trying again.',
   unavailable: 'Email delivery is not available right now. Try again later.',
   bad: 'Enter the email address you signed up with.',
   uncertain: 'We could not send that request. Try again in a moment.',
 }
 
-export function ResendConfirmation({ email: preset = '' }: { email?: string }) {
+export function ResendConfirmation({ email: preset = '', result }: { email?: string; result?: string }) {
   const [address, setAddress] = useState(preset)
-  const [state, setState] = useState<ResendState>('idle')
+  const [state, setState] = useState<ResendState>(result === 'sent' || result === 'limited' || result === 'bad' || result === 'unavailable' ? result : 'idle')
   async function resend(e: FormEvent) {
     e.preventDefault()
     if (state === 'sending') return
@@ -38,7 +38,7 @@ export function ResendConfirmation({ email: preset = '' }: { email?: string }) {
     setState(resendResult(status))
   }
   return (
-    <form onSubmit={resend} className="mt-3 flex flex-col gap-2 text-sm">
+    <form method="post" action="/api/auth/email/send-verification" onSubmit={resend} className="my-3 flex flex-col gap-2 text-sm text-left">
       <label className="flex flex-col gap-1 text-sm text-dazl-ink" htmlFor="resend-email">Email
         <input id="resend-email" name="email" type="email" autoComplete="email" required className="field" value={address}
           onChange={e => setAddress(e.target.value)} placeholder="you@company.com" />

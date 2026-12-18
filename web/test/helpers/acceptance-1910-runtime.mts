@@ -9,7 +9,7 @@ import { setScanDb, setUser } from './tenant-route-db.ts'
 import { homeReady } from '../../lib/outreach/home-ready.ts'
 import { seedAustinJob } from '../fixtures/austin-0e6a919e.ts'
 
-const NOW = Math.floor(Date.now() / 1000)
+const NOW = Date.parse('2026-11-26T15:00:00Z') / 1000
 
 async function judged() {
   const db = new Database(':memory:'); migrateAllSqlite(db)
@@ -18,23 +18,28 @@ async function judged() {
   return homeReady('A', NOW)
 }
 
-test('#1910 acceptance: the Austin rows currently give 0 Ready, each lead held for the reason the pipeline records', async () => {
+test('#1910 acceptance: the Austin rows give 0 Ready, each lead held for the reason the pipeline records', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW * 1000 })
   const r = await judged()
   assert.equal(r.ready, 0, 'no Austin lead is Ready today')
   assert.equal(r.judged, 3, 'all three leads are judged')
   const byCompany = new Map(r.companies.map(c => [c.company, c]))
-  for (const name of ['Resplendent Agency', 'Zilker Media', 'DIGI Search']) {
+  // The captured rows all needed a source check. It could not supply a missing fit grade or signal date.
+  const undated = 'the signal has no date, so its timing is unknown'
+  for (const [name, reason] of [
+    ['Resplendent Agency', 'profile fit has not been checked yet'],
+    ['Zilker Media', undated],
+    ['DIGI Search', undated],
+  ] as const) {
     const c = byCompany.get(name)
     assert.ok(c, `${name} is judged`)
     assert.equal(c.ready, false, `${name} is held`)
-    // The pipeline's current reason for every row: each carries review_reason source_review_required in prod
-    // (Indeed 401, ZipRecruiter 403, Resplendent's paraphrased quote), which the hold pipeline reports as
-    // 'needs your review'. S1/S2/S3 change the rows' inputs; this pin is the before picture.
-    assert.equal(c.reason, 'needs your review', `${name}'s current hold reason`)
+    assert.equal(c.reason, reason, `${name}'s current hold reason`)
   }
 })
 
-test('#1910 acceptance target: at least one Austin lead is Ready', { todo: 'expected to fail until the S1, S2 and S3 fixes land (#1910)' }, async () => {
+test('#1910 acceptance target: at least one Austin lead is Ready', { todo: 'expected to fail until the S1, S2 and S3 fixes land (#1910)' }, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW * 1000 })
   const r = await judged()
   assert.ok(r.ready >= 1, `expected at least 1 Ready, got ${r.ready}`)
 })

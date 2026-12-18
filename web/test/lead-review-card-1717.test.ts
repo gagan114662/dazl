@@ -43,16 +43,20 @@ test('review copy distinguishes a stored manual entry from an AI-found hold', ()
 test('held cards have no Approve button, eligible cards still do', () => {
   const actions = source.match(/<div [^\n]*data-testid="card-actions">[\s\S]*?<\/div>/)?.[0]
   assert.ok(actions)
-  const html = (ok: boolean, sourceVisible = ok) => render(actions, {
+  const html = (ok: boolean, sourceVisible = ok, contactPending: Record<string, boolean> = {}) => render(actions, {
     c: { approve: { ok, reason: 'No verified email' } }, l: { id: 'lead' },
     approval: { ok: sourceVisible, reason: 'No visible email source' },
-    approving: {}, approved: {}, rejecting: null, Icon: () => null,
+    approving: {}, approved: {}, contactPending, rejecting: null, Icon: () => null,
   })
   assert.doesNotMatch(html(false), /Write a message|Approve/)
   assert.match(html(true), />Write a message<\/button>/)
   assert.doesNotMatch(html(true), /disabled=/)
   assert.match(html(true, false), /<button[^>]*disabled=""[^>]*>Write a message<\/button>/)
   assert.match(html(true, false), /title="No visible email source"/, 'the disabled button says why')
+  const saving = html(false, false, { lead: true })
+  assert.match(saving, /<button[^>]*disabled=""[^>]*>Reject<\/button>/, 'a second decision cannot start while this one is saving')
+  assert.doesNotMatch(saving, /Write a message|Approve/)
+  assert.doesNotMatch(html(true, true, { anotherLead: true }), /disabled=/, 'another lead can still be reviewed')
   // the action lives on the card only: a row of the list has no button that drafts or approves
   const table = readFileSync(new URL('../app/app/leads/leads-table.tsx', import.meta.url), 'utf8')
   assert.doesNotMatch(table, /approveLead|Write a message|>Approve<|onApprove/)

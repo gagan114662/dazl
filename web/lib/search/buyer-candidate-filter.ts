@@ -1,3 +1,4 @@
+import { accountHost } from '../scan/company-identity.ts'
 import { isPersonName } from '../people/job-title-name.ts'
 // What may be researched as a buyer: one real organisation, backed by a sentence about it. A list of businesses, a public
 // dataset or a scrap of contact data is not a company, and the same organisation is researched once.
@@ -141,20 +142,14 @@ export function sameOrganisation(a:string,b:string,place?:string):boolean {
  return forms(a).some(x=>forms(b).some(y=>one(x,y)))
 }
 
-// Hosts that carry many organisations' pages: two names found there are not thereby one organisation.
-const SHARED_HOSTS=new Set(['linkedin','facebook','instagram','twitter','x','youtube','tiktok','google','yelp','eventbrite','wixsite','wix','squarespace','weebly','wordpress','blogspot','business','godaddysites','webflow','myshopify','carrd','notion','medium','substack','github','yellowpages','canada411','zoominfo','glassdoor','indeed','kijiji','tripadvisor','opentable','weddingwire','theknot','booking','expedia'])
-const host=(v:string|null|undefined):string|null=>{
- if(!v||!v.trim())return null
- try{return new URL(/^[a-z]+:\/\//i.test(v)?v:'https://'+v).hostname.toLowerCase().replace(/^www\./,'')||null}catch{return null}
-}
 /** Two names whose own website is the same site are one organisation. A host shared by many organisations proves nothing. */
 export function sameWebsite(a:string|null|undefined,b:string|null|undefined):boolean {
- const x=host(a),y=host(b)
+ const x=accountHost(a),y=accountHost(b)
  if(!x||!y)return false
  // A part of a website (conferences.example.org) is that website (example.org). The shorter address must be a website's own
  // name, never a public ending many organisations sit under ("on.ca", "co.uk": a short label before a two-letter one).
  const [short,long]=x.length<=y.length?[x,y]:[y,x],parts=short.split('.')
  const own=parts.length>=2&&!(parts.at(-1)!.length===2&&parts.at(-2)!.length<=3)
  if(x!==y&&!(own&&long.endsWith('.'+short)))return false
- return !long.split('.').some(l=>SHARED_HOSTS.has(l))
+ return true
 }

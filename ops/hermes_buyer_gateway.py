@@ -5,6 +5,10 @@ MODELS = (MODEL, 'claude-haiku-4-5')
 MAX_TOKENS = 4096
 CONTRACT = 'single-anthropic-v1'
 SCHEMA_MAX_BYTES = 4096
+# Eight active calls and at most one more batch waiting. The longest provider
+# timeout is 100 s, inside the client's normal 120 s budget.
+MAX_QUEUE_WAIT_S = 15
+DEADLINE_HEADER = 'X-Dazl-Deadline-Ms'
 
 def object_schema(properties):
     return {'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False}
@@ -70,54 +74,77 @@ SCHEMAS = {
     )}),
 }
 
+class InvalidCompletion(ValueError):
+    """A request rejected locally before any model call."""
+
+
 def complete_once(payload, *, resolve, build, kwargs_for):
-    if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind', 'cache_prefix_chars'}:
-        raise ValueError('unsupported_request')
-    prompt, tokens = payload.get('prompt'), payload.get('max_tokens', MAX_TOKENS)
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode('utf-8')) > 32000:
-        raise ValueError('invalid_prompt')
-    if type(tokens) is not int or not 1 <= tokens <= MAX_TOKENS or payload.get('model', MODEL) not in MODELS:
-        raise ValueError('invalid_completion_limit')
-    # The opening of a prompt that is the same on every call of a search (its standing instructions) may be marked for the
-    # provider's prompt cache: later calls then pay a tenth for that part. The split never changes the text that is sent.
-    stable = payload.get('cache_prefix_chars')
-    if stable is not None and (type(stable) is not int or not 0 < stable < len(prompt)):
-        raise ValueError('invalid_cache_prefix')
-    content = prompt if stable is None else [{'type': 'text', 'text': prompt[:stable], 'cache_control': {'type': 'ephemeral'}}, {'type': 'text', 'text': prompt[stable:]}]
-    model = payload.get('model', MODEL)
-    kind = payload.get('response_kind')
-    if kind is not None and (not isinstance(kind, str) or kind not in SCHEMAS):
-        raise ValueError('unsupported_response_kind')
-    runtime = resolve(requested='anthropic', target_model=model)
-    if runtime.get('provider') != 'anthropic' or runtime.get('api_mode') != 'anthropic_messages' or not runtime.get('api_key'):
-        raise ValueError('anthropic_auth_unavailable')
-    client = build(runtime['api_key'], runtime.get('base_url'), timeout=90, drop_context_1m_beta=True, provider='anthropic', requested_provider='anthropic')
+    client = None
+    dispatched = False
     try:
+        if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind', 'cache_prefix_chars'}:
+            raise InvalidCompletion('unsupported_request')
+        prompt, tokens = payload.get('prompt'), payload.get('max_tokens', MAX_TOKENS)
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode('utf-8')) > 32000:
+            raise InvalidCompletion('invalid_prompt')
+        if type(tokens) is not int or not 1 <= tokens <= MAX_TOKENS or payload.get('model', MODEL) not in MODELS:
+            raise InvalidCompletion('invalid_completion_limit')
+        # The opening of a prompt that is the same on every call of a search (its standing instructions) may be marked for the
+        # provider's prompt cache: later calls then pay a tenth for that part. The split never changes the text that is sent.
+        stable = payload.get('cache_prefix_chars')
+        if stable is not None and (type(stable) is not int or not 0 < stable < len(prompt)):
+            raise InvalidCompletion('invalid_cache_prefix')
+        content = prompt if stable is None else [{'type': 'text', 'text': prompt[:stable], 'cache_control': {'type': 'ephemeral'}}, {'type': 'text', 'text': prompt[stable:]}]
+        model = payload.get('model', MODEL)
+        kind = payload.get('response_kind')
+        if kind is not None and (not isinstance(kind, str) or kind not in SCHEMAS):
+            raise InvalidCompletion('unsupported_response_kind')
+        runtime = resolve(requested='anthropic', target_model=model)
+        if runtime.get('provider') != 'anthropic' or runtime.get('api_mode') != 'anthropic_messages' or not runtime.get('api_key'):
+            raise InvalidCompletion('anthropic_auth_unavailable')
+        client = build(runtime['api_key'], runtime.get('base_url'), timeout=90, drop_context_1m_beta=True, provider='anthropic', requested_provider='anthropic')
         kwargs = kwargs_for(model=model, messages=[{'role': 'user', 'content': content}], tools=None, max_tokens=tokens, reasoning_config=None, tool_choice='none', is_oauth=runtime.get('is_oauth', False), base_url=runtime.get('base_url'), drop_context_1m_beta=True)
         # Enforce the transport boundary even if the native compatibility adapter changes.
         if kwargs.get('max_tokens') != tokens or kwargs.get('tools') or kwargs.get('thinking'):
-            raise ValueError('unbounded_completion')
+            raise InvalidCompletion('unbounded_completion')
         if kind is not None:
             import json
             schema = SCHEMAS[kind]
             if len(json.dumps(schema).encode('utf-8')) > SCHEMA_MAX_BYTES:
-                raise ValueError('schema_too_large')
+                raise InvalidCompletion('schema_too_large')
             kwargs['output_config'] = {**kwargs.get('output_config', {}), 'format': {'type': 'json_schema', 'schema': schema}}
-        reply = client.messages.create(**kwargs)
+        create = client.messages.create
+        dispatched = True
+        reply = create(**kwargs)
         return {'response': ''.join(b.text for b in reply.content if b.type == 'text'), 'model': reply.model, 'usage': reply.usage.model_dump(), 'stop_reason': getattr(reply, 'stop_reason', None)}
+    except InvalidCompletion:
+        raise
+    except Exception as error:
+        if not dispatched:
+            raise InvalidCompletion('native_setup_unavailable') from error
+        raise
     finally:
-        client.close()
+        # A cleanup failure must not erase a receipt or replace a refusal.
+        try:
+            if client is not None:
+                client.close()
+        except Exception:
+            import sys
+            print('native_completion_close_failed', file=sys.stderr, flush=True)
 
 def native_complete(payload):
     # Use the existing credential resolver and its single refresh authority.
     # Never invoke a Hermes conversation, tool loop, memory or fallback provider.
-    from hermes_cli.runtime_provider import resolve_runtime_provider
-    from agent.anthropic_adapter import build_anthropic_client, build_anthropic_kwargs, anthropic_route_is_oauth
+    try:
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+        from agent.anthropic_adapter import build_anthropic_client, build_anthropic_kwargs, anthropic_route_is_oauth
+    except Exception as error:
+        raise InvalidCompletion('native_setup_unavailable') from error
     def resolve(**kwargs):
         runtime = resolve_runtime_provider(**kwargs)
         runtime['is_oauth'] = anthropic_route_is_oauth(runtime.get('base_url'), runtime.get('api_key'), provider='anthropic')
         if not runtime['is_oauth']:
-            raise ValueError('subscription_auth_required')
+            raise InvalidCompletion('subscription_auth_required')
         return runtime
     return complete_once(payload, resolve=resolve, build=build_anthropic_client, kwargs_for=build_anthropic_kwargs)
 
@@ -140,7 +167,20 @@ def native_subscription_auth():
 # go into the prompt, so Codex must never run as the gateway's user, who can read the gateway's token and the Claude login.
 # Without such a command the route stays off. That user's own ~/.codex holds the operator's ChatGPT login.
 CODEX_PREAMBLE = 'Answer from the text below alone. Do not run commands, read files or use the network.\n\n'
-CODEX_LIMIT_WORDS = ('rate limit', 'usage limit', 'too many requests', '429')
+CODEX_LIMIT_WORDS = ('rate limit', 'usage limit', 'too many requests', 'rate_limit_exceeded', 'usage_limit_reached')
+
+
+def _codex_limited(stderr):
+    # TimeoutExpired uses bytes even for a text-mode subprocess. Do not pass
+    # its output to the logger or a caller: it can contain the entire brief.
+    import re
+    text = stderr or ''
+    if isinstance(text, bytes):
+        text = text.decode('utf-8', errors='replace')
+    text = text.lower()
+    # A time, address or phone in the supplied text can also contain 429.
+    status = re.search(r'\b(?:http(?:/\d(?:\.\d)?)?|status(?:[ _-]?code)?|error)"?\s*[:=]?\s*"?429\b', text)
+    return bool(status) or text.strip() == '429' or any(word in text for word in CODEX_LIMIT_WORDS)
 
 
 class CodexFailed(Exception):
@@ -149,6 +189,15 @@ class CodexFailed(Exception):
         self.status_code = status_code
 
 
+class CodexTurnTimeout(CodexFailed):
+    """A single flat-plan research turn stopped without an answer or a refusal."""
+    def __init__(self):
+        super().__init__(504)
+
+
+# Two individually admitted turns, including cleanup, must fit in the original
+# 100 s budget. The gateway itself never repeats a request.
+CODEX_RESEARCH_TIMEOUT_S = 45
 CODEX_TIMEOUT_S = 100  # under the 120 s the app waits for one answer (web/lib/llm/subscription-provider.ts), so an answer always lands
 
 
@@ -202,10 +251,80 @@ def codex_available(environ):
     return codex_runs_as(command, os.geteuid()) is not None and shutil.which(command[0]) is not None
 
 
+def _run_codex(command, *, input, timeout, capture_output, **kwargs):
+    import subprocess
+    pipes = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE) if capture_output else {}
+    # A hard kill of sudo leaves the other user's CLI running without a caller.
+    # Let sudo forward TERM and reap the CLI before the app's 120s deadline.
+    with subprocess.Popen(command, stdin=subprocess.PIPE, **pipes, **kwargs) as process:
+        try:
+            stdout, stderr = process.communicate(input=input, timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            running = process.poll() is None
+            process.terminate()
+            try:
+                # Drain the final diagnostics too. A usage limit may arrive
+                # between expiry and termination. A hard kill is ambiguous.
+                error.output, error.stderr = process.communicate(timeout=4)
+                error.reaped = running
+            except subprocess.TimeoutExpired as late:
+                error.output, error.stderr = late.output, late.stderr
+                process.kill()
+                process.wait()
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def _research_limited(output):
+    # The event stream also contains untrusted page content. Only read
+    # diagnostics, never a model answer or a reasoning item, for backoff.
+    import json
+    for line in (output or '').splitlines():
+        try:
+            event = json.loads(line)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(event, dict) and event.get('type') in ('error', 'turn.failed', 'turn.started', 'thread.started'):
+            if _codex_limited(json.dumps(event)):
+                return True
+    return False
+
+
+def _research_message(output, *, stalled=False):
+    """Read the same text-only JSON events as the private benchmark CLI."""
+    import json
+    try:
+        events = [json.loads(line) for line in (output or '').splitlines() if line.strip()]
+    except (TypeError, ValueError):
+        raise CodexFailed(502) from None
+    if not events or not all(isinstance(e, dict) for e in events):
+        raise CodexFailed(502)
+    failures = [e for e in events if e.get('type') in ('error', 'turn.failed')]
+    if failures:
+        raise CodexFailed(429 if _codex_limited(json.dumps(failures)) else 502)
+    # A partial response, an unknown tool, a completed turn or a refusal
+    # cannot authorize the app to start a new research turn.
+    if stalled:
+        start = events[0]
+        clean_thread = (start.get('type') == 'thread.started' and set(start) <= {'type', 'thread_id'}
+                        and isinstance(start.get('thread_id', ''), str))
+        if events[-1] == {'type': 'turn.started'} and (len(events) == 1 or (len(events) == 2 and clean_thread)):
+            raise CodexTurnTimeout()
+        raise CodexFailed(502)
+    items = [e.get('item') for e in events if e.get('type') == 'item.completed']
+    if events[-1].get('type') != 'turn.completed' or any(
+            not isinstance(i, dict) or i.get('type') not in ('agent_message', 'reasoning') for i in items):
+        raise CodexFailed(502)
+    text = next((i.get('text') for i in reversed(items) if i.get('type') == 'agent_message'), None)
+    if not isinstance(text, str) or not text.strip() or len(text.encode('utf-8')) > 32000:
+        raise CodexFailed(502)
+    return text.strip()
+
+
 def codex_complete(payload, *, run=None, environ=None):
     import json, os, subprocess, sys, tempfile
     environ = os.environ if environ is None else environ
-    run = run or subprocess.run
+    run = run or _run_codex
     if codex_runs_as(codex_command(environ), os.geteuid()) is None:
         raise CodexFailed(502)  # never run Codex as the gateway's own user (see above)
     if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind', 'cache_prefix_chars'}:
@@ -221,6 +340,17 @@ def codex_complete(payload, *, run=None, environ=None):
     with tempfile.TemporaryDirectory(prefix='dazl-codex-') as work:
         os.chmod(work, 0o755)  # Codex may run as another user (DAZL_CODEX_COMMAND): it reads the schema here and writes nothing
         command = codex_command(environ) + ['exec', '--skip-git-repo-check', '--sandbox', 'read-only']
+        # Like the matrix CLI's text turns, this is one structured extraction.
+        # The application owns search and retrieval. Do not start unrelated
+        # tools, load user integrations, or allow fallback to a billed key.
+        command += ['--ignore-user-config', '-c', 'model_reasoning_effort="low"',
+                    '-c', 'forced_login_method="chatgpt"', '-c', 'model_provider="openai"',
+                    '-c', 'web_search="disabled"', '-c', 'mcp_servers={}']
+        for feature in ('shell_tool', 'unified_exec', 'multi_agent', 'apps', 'plugins', 'remote_plugin', 'in_app_browser'):
+            command += ['--disable', feature]
+        research = kind in ('buyer_research_turn', 'buyer_qualify')
+        if research:
+            command.append('--json')
         if kind is not None:
             schema = os.path.join(work, 'schema.json')
             with open(schema, 'w') as f:
@@ -231,24 +361,35 @@ def codex_complete(payload, *, run=None, environ=None):
             command += ['--output-schema', 'schema.json']
         if environ.get('DAZL_CODEX_MODEL'):
             command += ['--model', environ['DAZL_CODEX_MODEL']]
-        command += ['--', CODEX_PREAMBLE + prompt]
+        # Command arguments appear in process listings and sudo's journal.
+        # Pass the brief on a private input pipe and leave no local session.
+        command += ['--ephemeral', '-']
         # Only PATH reaches it: never the gateway's token, its HOME or the Claude login (sudo -H gives Codex its own HOME).
         limit = min(int(environ.get('DAZL_CODEX_TIMEOUT_S') or CODEX_TIMEOUT_S), CODEX_TIMEOUT_S)
+        if research:
+            limit = min(limit, CODEX_RESEARCH_TIMEOUT_S)
         try:
-            done = run(command, cwd=work, env={'PATH': environ.get('PATH', '/usr/bin:/bin')}, stdin=subprocess.DEVNULL,
+            done = run(command, cwd=work, env={'PATH': environ.get('PATH', '/usr/bin:/bin')}, input=CODEX_PREAMBLE + prompt,
                        capture_output=True, text=True, timeout=limit)
-        except subprocess.TimeoutExpired:
-            raise CodexFailed(502)
+        except subprocess.TimeoutExpired as error:
+            if _codex_limited(error.stderr) or (research and _research_limited(error.output)):
+                print('codex_failed reason=limit', file=sys.stderr, flush=True)
+                raise CodexFailed(429) from None
+            print('codex_failed reason=timeout', file=sys.stderr, flush=True)
+            if research and getattr(error, 'reaped', False) and not (error.stderr or '').strip():
+                _research_message(error.output, stalled=True)
+            raise CodexFailed(502) from None
     if done.returncode != 0:
-        said = (done.stderr or '')[-4000:].lower()
-        print('codex_failed exit=%s stderr=%s' % (done.returncode, (done.stderr or '')[-500:].replace('\n', ' | ')), file=sys.stderr, flush=True)
-        raise CodexFailed(429 if any(word in said for word in CODEX_LIMIT_WORDS) else 502)
-    text = (done.stdout or '').strip()
+        limited = _codex_limited(done.stderr) or (research and _research_limited(done.stdout))
+        print('codex_failed exit=%d reason=%s' % (done.returncode, 'limit' if limited else 'unavailable'), file=sys.stderr, flush=True)
+        raise CodexFailed(429 if limited else 502)
+    text = _research_message(done.stdout) if research else (done.stdout or '').strip()
     if kind is not None:
         try:
             if not isinstance(json.loads(text), dict):
                 raise ValueError
         except ValueError:
+            print('codex_failed reason=invalid_response', file=sys.stderr, flush=True)
             raise CodexFailed(502)
     # No token counts: the answer is on the operator's flat ChatGPT plan, and dazl books it at no cost.
     return {'response': text, 'model': 'chatgpt-codex', 'usage': {'input_tokens': 0, 'output_tokens': 0}, 'stop_reason': 'end_turn'}
@@ -257,6 +398,7 @@ def codex_complete(payload, *, run=None, environ=None):
 def create_app(token, complete=None, codex=None, codex_ready=None):
     import asyncio
     import hmac
+    import time
     from aiohttp import web
     if not isinstance(token, str) or not token:
         raise ValueError('gateway_auth_missing')
@@ -270,38 +412,111 @@ def create_app(token, complete=None, codex=None, codex_ready=None):
     # machine it would quietly hold the gateway below eight.
     concurrency = 8
     semaphore = asyncio.Semaphore(concurrency)
+    admitted = 0
+    counts = dict(queued=0, refused=0, expired=0, abandoned=0, started=0, finished=0)
     import concurrent.futures
     import contextvars
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='hermes-complete')
+    def release():
+        nonlocal admitted
+        admitted -= 1
+        semaphore.release()
+
+    def finished(future):
+        # The executor owns its slot even if the HTTP task has been cancelled.
+        # Completion here means it stopped running, never that a bill settled.
+        release()
+        counts['finished'] += 1
+        if not future.cancelled():
+            future.exception()  # retrieve exceptions even after a disconnect
+
+    def refuse(reason):
+        counts[reason] += 1
+        return web.json_response({'error': 'gateway_' + reason}, status=429)
+
     @web.middleware
     async def authenticated(request, handler):
         if not hmac.compare_digest(request.headers.get('Authorization', ''), 'Bearer ' + token):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test, 'admission': counts})
     async def analyze(request):
+        nonlocal admitted
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + MAX_QUEUE_WAIT_S
+        # A caller can shorten, never extend, the queue deadline. Convert to
+        # monotonic time once. Older clients still get the gateway limit.
+        raw = request.headers.get(DEADLINE_HEADER)
+        if raw is not None:
+            if not (0 < len(raw) <= 15 and raw.isascii() and raw.isdecimal()):
+                return web.json_response({'error': 'invalid_deadline'}, status=400)
+            deadline = min(deadline, loop.time() + (int(raw) / 1000 - time.time()))
+        if admitted >= concurrency * 2:
+            return refuse('refused')
+        if deadline <= loop.time():
+            return refuse('expired')
+        admitted += 1
+        acquired = dispatched = False
         try:
-            payload = await request.json()
-        except Exception:
-            return web.json_response({'error': 'invalid_request'}, status=400)
-        call = complete
-        if isinstance(payload, dict) and 'transport' in payload:
-            payload = dict(payload)
-            if payload.pop('transport') != 'codex' or not codex_test:
-                return web.json_response({'error': 'invalid_completion'}, status=400)
-            call = codex
-        async with semaphore:
             try:
-                result = await asyncio.get_running_loop().run_in_executor(pool, contextvars.copy_context().run, call, payload)
+                payload = await asyncio.wait_for(request.json(), deadline - loop.time())
+            except asyncio.TimeoutError:
+                return refuse('expired')
+            except Exception:
+                return web.json_response({'error': 'invalid_request'}, status=400)
+            call = complete
+            using_codex = False
+            if isinstance(payload, dict) and 'transport' in payload:
+                payload = dict(payload)
+                if payload.pop('transport') != 'codex' or not codex_test:
+                    return web.json_response({'error': 'invalid_completion'}, status=400)
+                using_codex = True
+                call = codex
+            if semaphore.locked():
+                counts['queued'] += 1
+            try:
+                await asyncio.wait_for(semaphore.acquire(), deadline - loop.time())
+                acquired = True
+            except asyncio.TimeoutError:
+                return refuse('expired')
+            if request.transport is None or request.transport.is_closing():
+                return refuse('abandoned')
+            if loop.time() >= deadline:
+                return refuse('expired')
+            try:
+                future = loop.run_in_executor(pool, contextvars.copy_context().run, call, payload)
+                dispatched = True
+                counts['started'] += 1
+                future.add_done_callback(finished)
+                result = await asyncio.shield(future)
                 return web.json_response(result)
-            except ValueError:
+            except InvalidCompletion:
                 return web.json_response({'error': 'invalid_completion'}, status=400)
             except Exception as error:
+                if using_codex and isinstance(error, CodexTurnTimeout):
+                    return web.json_response({'error': 'codex_turn_timeout'}, status=504)
+                if using_codex and isinstance(error, ValueError):
+                    return web.json_response({'error': 'invalid_completion'}, status=400)
                 status = getattr(error, 'status_code', 502)
                 if status not in (400, 401, 403, 404, 413, 429):
+                    # A provider timeout, malformed reply (even ValueError) or
+                    # failed serialization can follow a billable request. The
+                    # app treats completion_unavailable as a zero-cost failure.
+                    if not using_codex:
+                        return web.json_response({'error': 'accounting_uncertain'}, status=502)
                     status = 502
                 return web.json_response({'error': 'completion_unavailable'}, status=status)
+        except asyncio.CancelledError:
+            if not dispatched:
+                counts['abandoned'] += 1
+            raise
+        finally:
+            if not dispatched:
+                if acquired:
+                    release()
+                else:
+                    admitted -= 1
     async def close_pool(_app):
         pool.shutdown(wait=False, cancel_futures=True)
     app = web.Application(client_max_size=262144, middlewares=[authenticated])

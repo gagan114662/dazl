@@ -52,7 +52,7 @@ test('a failed search is a plain red error with one working same-search Try agai
   assert.match(retry, /label='Try again'/)
   assert.doesNotMatch(failed, /billing|billed|charge|cost|allowance|FAILED_NO_CHARGE/i)
   assert.match(retry, /fetch\('\/api\/scan\/retry'/)
-  assert.match(retry, /body:JSON\.stringify\(\{job_id:jobId\}\)/)
+  assert.match(retry, /body:JSON\.stringify\(\{job_id:jobId, revised_query:revision\}\)/)
   assert.match(retry, /Idempotency-Key/)
 })
 

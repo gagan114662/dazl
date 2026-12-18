@@ -6,13 +6,18 @@ import type { HomeReady } from '@/lib/outreach/home-ready'
 import type { CompanyFirstResultCounts } from '@/lib/scan/company-first-results'
 import { CrmPush } from './crm-push'
 import { FieldSource, PublishedEmailProvenance, ResearchPublishedEmail, WebsiteProvenance, LikelyEmailProvenance, RequestReply } from './field-provenance'
+import { CompanyPhones } from './company-phones'
 import { discoverRequestReply } from '@/lib/discover/card'
 import { windowNotice } from '@/lib/scan/window-notice'
 import { proNote } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
 import FailedSearch from './failed-search'
 import RetrySearch from './retry-search'
+import StopSearch from './stop-search'
+import { interruptedSearch, validProgress } from './search-recovery'
+import { SUPPORT_EMAIL } from '@/lib/site'
 import LeadFacts from './lead-facts'
+import UsefulLead from './useful-lead'
 import { plainResearchText } from './plain-research-text'
 import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notice'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
@@ -20,9 +25,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import Link from 'next/link'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
-import { emptyLeadsMessage, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
+import { emptyLeadsMessage, heldCandidateReasonText, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
 import { eventTypeLabel } from '@/lib/events/labels'
-import { companySearchEligible, findContactOffered } from '@/lib/scan/find-contact-eligible'
+import { findContactOffered } from '@/lib/scan/find-contact-eligible'
 import { contactsFromEnrichments, onlyNameOnly, peopleSourceText, type RankedPerson } from '@/lib/people/rank'
 import { identityOf } from '@/lib/scan/opportunity'
 import { leadPerson, personBasis, NO_BUYER, type LeadPerson } from '@/lib/people/lead-person'
@@ -32,17 +37,20 @@ import { currencyText, splitByCurrency } from '@/lib/people/currency'
 import { ResearchRationale } from './research-rationale'
 import { undatedProofProspects } from '@/lib/scan/proof-undated'
 import { OpportunityCardView } from './opportunity-card'
-import { discoverHeat, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
+import { discoverDateHold, discoverHeat, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
-import { plainRun, SEARCH_PROBLEM_NEXT } from '@/lib/plain-problem'
-import { cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
+import { plainRun } from '@/lib/plain-problem'
+import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
-import { reviewAction } from '@/lib/scan/review-action'
+import { useSearchView } from './search-view'
+import { requestDraft, type DraftFeedback } from '@/lib/outreach/draft-feedback'
+import { LookalikeExclusions, LookalikeReasons, type LookalikeFit } from './lookalike-fit'
+import { reviewAction, sourceReadStatus } from '@/lib/scan/review-action'
 import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
 import { recoveryNote } from '@/lib/lead-state'
 import { coreSources, usableLabels, enrichmentLabels, type KeyState, type ServerSources } from '@/lib/scan/source-availability'
 import { barCopy, scanCounts } from '@/lib/outreach/scan-drafts'
-import { publishedEmail, publishedContact, displayedEmailSource, emailsInText, contactSearchNote, domainBasisNote } from '@/lib/outreach/published-email'
+import { publishedEmail, displayedEmailSource, emailsInText } from '@/lib/outreach/published-email'
 import { domainUnresolvedText } from '@/lib/connectors/domain-unresolved'
 import { domainReviewFor } from '@/lib/outreach/domain-review-view'
 import SourceReview from './source-review'
@@ -97,7 +105,15 @@ const presetsFor = (l: { name: string; contact: string | null; event_date: strin
   REJECT_PRESETS.filter(p => p.needs === 'person' ? !!(l.name.trim() || l.contact) : p.needs === 'date' ? /^\d{4}-\d{2}-\d{2}$/.test(l.event_date ?? '') : true)
 const rejectReason = (why: string) => { const t = why.replace(/\s+/g, ' ').trim().slice(0, 120); return t ? `Rejected: ${t}` : 'Rejected' }
 const isRejection = (r: string | null | undefined) => !!r && /^Rejected(:|$)/.test(r)
-interface Lead { signal_kind?: string | null; company_first_published_email?: { address: string; source_url: string; display_only: true } | null; timing?: 'proof_backed' | 'unconfirmed'; timing_reason?: string | null; day_verified?: boolean; window_missed?: boolean; timing_note?: string | null; evidence_copy_id?: string | null; evidence_purged_at?: number | null; evidence_origin?: string | null; own_fetch_failure?: string | null; discovered_via?: string | null; discovered_via_link?: string | null; quarantined_at?: number | null; quarantine_reason?: string | null; source_kind?: string | null; contact_context?: {excerpt:string;source_url:string}|null; currentness_held?: boolean; window_held?: boolean; gate_held?: boolean; stored_intent?: number | null; stored_why?: string | null; fit_rationale?: string | null; timing_proof_gap?: string | null; source_check?: {fetch_status:string;quote_match:boolean;company_named:boolean;contact_match:boolean;checked_at:number} | null; sequence?: { status: string; step: number; next_due_at: number | null; stop_reason: string | null } | null; id: string; name: string; company: string; contact: string | null; signal: string; source_url: string; score: number; evidence_excerpt: string | null; event_date: string | null; date_status: string | null; confidence: number | null; review_reason: string | null; company_domain: string | null; human_confirmed_at: number | null; human_confirmed_from: string | null; fit: number | null; intent: number | null; action: number | null; why: string | null; signals: string | null; icp_match: string | null; watch_new?: number; seen_before?: number; stage?: string | null; enrichments?: { connector: string; kind: string; value: string; label: string | null; confidence: number | null; source_url: string; source_date: string; retrieved_at?: number; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; events?: { id: string; event_type: string; summary: string; source_url: string; source_published_at: string | null; last_seen_at: number; fresh: boolean; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; priority?: { graded: boolean; fit: number | null; intent: number | null; action: number | null; evidence_score: number; reasons: string[]; uncounted: string[] } | null; lookalike?: { state: 'insufficient' | 'scored'; cohort_size: number; matches: number; matched_on: string[] } | null }
+
+interface Lead { lookalike_fit?: LookalikeFit | null; useful_feedback_id?: string | null; signal_kind?: string | null; company_first_published_email?: { address: string; source_url: string; display_only: true } | null; timing?: 'proof_backed' | 'unconfirmed'; timing_reason?: string | null; day_verified?: boolean; window_missed?: boolean; timing_note?: string | null; evidence_copy_id?: string | null; evidence_purged_at?: number | null; evidence_origin?: string | null; own_fetch_failure?: string | null; discovered_via?: string | null; discovered_via_link?: string | null; quarantined_at?: number | null; quarantine_reason?: string | null; source_kind?: string | null; contact_context?: {excerpt:string;source_url:string}|null; currentness_held?: boolean; window_held?: boolean; gate_held?: boolean; stored_intent?: number | null; stored_why?: string | null; fit_rationale?: string | null; timing_proof_gap?: string | null; source_check?: {fetch_status:string;quote_match:boolean;company_named:boolean;contact_match:boolean;checked_at:number} | null; sequence?: { status: string; step: number; next_due_at: number | null; stop_reason: string | null } | null; id: string; name: string; company: string; contact: string | null; signal: string; source_url: string; score: number; evidence_excerpt: string | null; event_date: string | null; date_status: string | null; confidence: number | null; review_reason: string | null; company_domain: string | null; human_confirmed_at: number | null; human_confirmed_from: string | null; fit: number | null; intent: number | null; action: number | null; why: string | null; signals: string | null; icp_match: string | null; watch_new?: number; seen_before?: number; stage?: string | null; enrichments?: { connector: string; kind: string; value: string; label: string | null; confidence: number | null; source_url: string; source_date: string; retrieved_at?: number; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; events?: { id: string; event_type: string; summary: string; source_url: string; source_published_at: string | null; last_seen_at: number; fresh: boolean; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; priority?: { graded: boolean; fit: number | null; intent: number | null; action: number | null; evidence_score: number; reasons: string[]; uncounted: string[] } | null; lookalike?: { state: 'insufficient' | 'scored'; cohort_size: number; matches: number; matched_on: string[] } | null }
+// Reject a malformed page as a whole. Dropping a bad row could make a real result look empty.
+function validLeadRow(row: Lead): boolean {
+  return typeof row?.id === 'string' && !!row.id && typeof row.company === 'string' &&
+    typeof row.name === 'string' && typeof row.signal === 'string' && typeof row.source_url === 'string' &&
+    (row.enrichments == null || Array.isArray(row.enrichments)) && (row.events == null || Array.isArray(row.events))
+}
+
 interface Icp { summary: string; who: string[]; industries: string[]; sizes: string[]; where: string[]; signals: string[]; exclude: string[]; country?: string; language?: string; window_days?: number; research?: unknown }
 interface JobSummary { id: string; status: string; error: string | null; query: string | null; business_name: string; csv_domain: string | null; created_at: number; finished_at: number | null; candidates: number | null; verified: number | null; needs_review: number | null; dropped: number | null; lead_count: number; test_only: boolean }
 interface Watch { id: string; query: string; active: boolean; next_run_at: number | null; last_run_at: number | null; paused_reason: string | null; last_job_id: string | null; last_status: string | null; new_leads: number; auto?: boolean }
@@ -135,6 +151,47 @@ function PersonWithProvenance({ signalSource, ...props }: PersonLineProps & { si
   const source = p && !p.current && p.source === signalSource ? null : p?.source
   // No citation of its own: say nothing, rather than "source unavailable" beside a contact whose email carries its own source.
   return <PersonLine {...props} sourceLink={source ? <> · <FieldSource field="Contact" source={source} testId="lead-person-source" /></> : <></>} />
+}
+
+// One visible control for each decision. A named person must not hide contact search,
+// and checking the site must never silently approve the source, a draft or a send.
+function LeadContactActions({ lead: l, visibleRecipient, companyFirst, pending, message, findContact, domainReview, confirmReview, withdrawConfirm }: {
+  lead: Lead; visibleRecipient?: string | null; companyFirst: boolean; pending: boolean; message?: string
+  findContact: (leadId: string) => void
+  domainReview: (leadId: string, action: 'confirm' | 'withdraw', binding?: string) => void
+  confirmReview: (leadId: string) => void
+  withdrawConfirm: (leadId: string) => void
+}) {
+  if (l.quarantined_at != null || l.review_reason) return null
+  if (isDiscoverLead(l)) return message ? <p role="status" className="text-xs mt-2">{message}</p> : null
+  const human = l.human_confirmed_at != null
+  const held = l.window_held || l.gate_held
+  const canFind = human && !held && findContactOffered(l)
+  const review = domainReviewFor(l, l.enrichments)
+  const canConfirm = !held && review.state === 'required' && review.binding && visibleRecipient === review.email &&
+    publishedEmail(l) === review.email && review.covered?.addresses.some(a => a.email === review.email && a.source_url)
+  const canCheckSource = !companyFirst && !human && !!visibleRecipient && l.confidence != null && l.currentness_held &&
+    approveState({ ...l, currentness_held: false }).ok
+  if (!human && !canConfirm && review.state !== 'confirmed' && !canCheckSource && !message) return null
+  return <div className="mt-2 space-y-2 text-xs text-[var(--ink-2)] break-words" data-testid="lead-contact-actions">
+    {canConfirm && review.covered && review.binding && <div className="border-l-2 border-black pl-3">
+      <p>Check that {review.multi ? 'all these websites and addresses belong' : 'this website belongs'} to {l.company}. This only confirms the company identity.</p>
+      <ul className="my-1">
+        {review.covered.domains.map((d, i) => <li key={i}>{d.domain} · <FieldSource field="Website" source={d.source_url} /></li>)}
+        {review.covered.addresses.map(a => <li key={a.email}>{a.email} · <FieldSource field="Email" source={a.source_url} /></li>)}
+      </ul>
+      <button type="button" disabled={pending} onClick={() => domainReview(l.id, 'confirm', review.binding!)} className="btn-ghost btn-sm min-h-11">
+        {review.multi ? 'Confirm all listed websites and addresses' : 'Confirm company website'}
+      </button>
+    </div>}
+    {review.state === 'confirmed' && <button type="button" disabled={pending} className="btn-ghost btn-sm min-h-11" onClick={() => domainReview(l.id, 'withdraw')}>Withdraw website confirmation</button>}
+    {canCheckSource && <button type="button" disabled={pending} className="btn-ghost btn-sm min-h-11" onClick={() => confirmReview(l.id)}>I reviewed the source - use for drafting (not consent)</button>}
+    {human && <div className="flex flex-wrap items-center gap-2">
+      {canFind && <button type="button" disabled={pending} className="btn-ghost btn-sm min-h-11" onClick={() => findContact(l.id)} data-testid="lead-person-find">Find contact</button>}
+      <button type="button" disabled={pending} className="underline min-h-11" onClick={() => withdrawConfirm(l.id)}>Withdraw source confirmation</button>
+    </div>}
+    {message && <p role="status">{message}</p>}
+  </div>
 }
 
 function ReviewCompanyWebsite({ lead }: { lead: Lead }) {
@@ -250,6 +307,11 @@ export default function LeadsClient() {
   // The profile shown as "Profile used", with the sentence it was used for (null when unknown).
   const [icp, setIcp] = useState<{ icp: Icp; source: string; query?: string | null; websiteReview?: boolean } | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
+  // The editable search box and latest-profile restore can describe a different job.
+  const [submitted, setSubmitted] = useState<{ job: string; audience: string } | null>(null)
+  const audience = submitted?.job === jobId ? submitted.audience : null
+  useSearchView(jobId, 'view')
+  const [retryOf, setRetryOf] = useState<string | null>(null)
   // Synced in a layout effect, which runs after every render and before any effect or callback can read it.
   useLayoutEffect(() => { viewedJob.current = jobId ?? '' })
   const [status, setStatus] = useState<string>('')
@@ -263,8 +325,7 @@ export default function LeadsClient() {
   const [createdAt, setCreatedAt] = useState<number | null>(null)
   const [attempt, setAttempt] = useState<[number, number] | null>(null)
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
-  const [cancelNote, setCancelNote] = useState('')
-  const [leads, setLeads] = useState<Lead[]>([])
+  const [leadRows, setLeads] = useState<Lead[]>([])
   // #1082: the run was limited by the platform's share of the search budget (from the status read)
   // keyed to the job it was read for: a previous run's note never shows under another job
   const [marketNotice, setMarketNotice] = useState<{ job: string; text: string } | null>(null)
@@ -273,12 +334,15 @@ export default function LeadsClient() {
   const [heldView, setHeldView] = useState<{ jobId: string; items: { id: string; company: string; source_url: string; signal: string | null; event_date: string | null; hold_reason: string }[] } | null>(null)
   // a new scan never shows the previous scan's held candidates: the list is tied to the job it was read for
   const heldCandidates = heldView?.jobId === jobId ? heldView.items : []
-  const [resultView, setResultView] = useState<{ jobId: string; counts: CompanyFirstResultCounts | null; marked: boolean; discover?: DiscoverCounts | null } | null>(null)
+  const [resultView, setResultView] = useState<{ jobId: string; showHidden: boolean; partial: boolean; counts: CompanyFirstResultCounts | null; marked: boolean; discover?: DiscoverCounts | null } | null>(null)
+  const currentView = resultView?.jobId === jobId ? resultView : null
+  const leads = currentView ? leadRows : []
   const [, setCost] = useState<{ estimate: { total: { min: number; max: number }; trial_cap_line?: string | null }; actual: { summary: string; model_usd: number | null; within: string } | null; per_verification_pass?: CostPerVerificationPass; model_scope?: string } | null>(null)
   // Provider failures during THIS scan (rejected/rate-limited key etc.). null = audit store unreadable: not recorded, never read as 'no issues'.
   const [providerIssues, setProviderIssues] = useState<ProviderIssue[] | null>(null)
   const [providerIssuesUnknown, setProviderIssuesUnknown] = useState(false) // API said null: record unreadable - not an all-clear
-  const [, setJobError] = useState('')
+  const [clarification, setClarification] = useState<{ job: string; query: string } | null>(null)
+  const [stopReason, setJobError] = useState('')
 
   const [spendLimit, setSpendLimit] = useState(false) // the search stopped at the account's own spending limit
   const [failedRefusal, setFailedRefusal] = useState<ScanOutcome['refusal'] | null>(null) // dazl-qa#48: a refusal that used nothing, and what the person can do about it
@@ -287,11 +351,13 @@ export default function LeadsClient() {
   const [, setEmptyReason] = useState<string | null>(null) // why a scan that read pages still extracted nothing (counts only)
   const [, setStopRefusalReason] = useState<string | null>(null) // the recorded stop provenance; null = no reason kept (legacy), so budget words stay neutral
   const [statusError, setStatusError] = useState<'not_found' | 'unavailable' | null>(null)
+  // A broken link must not stop polling a running search recovered from this workspace.
+  const [invalidSearchLink, setInvalidSearchLink] = useState(false)
   const statusFails = useRef(0)
   // Polling resumes a pending scan (a retry or a job reaped after a restart is only picked up by the status poll), so an adopted job is polled normally. ?passive=1 on the URL is the explicit no-kick QA mode: it never starts the runner, but a stale job may still be reaped to pending (not read-only).
   const passiveJob = useRef(false)
 
-  const [drafted, setDrafted] = useState<Record<string, string>>({})
+  const [drafted, setDrafted] = useState<Record<string, DraftFeedback>>({})
   const [crmOn, setCrmOn] = useState(false)
   const [, setWatches] = useState<Watch[]>([])
   const [watchNote, setWatchNote] = useState('')
@@ -408,11 +474,12 @@ export default function LeadsClient() {
   const [otherActiveJobId, setOtherActiveJobId] = useState<string | null>(null)
   const [otherActiveReadFailed, setOtherActiveReadFailed] = useState(false)
   const csvActive = !!csvBatch && ((csvBatch.counts.queued ?? 0) + (csvBatch.counts.running ?? 0) > 0)
+  const activeBatchId = csvActive ? csvBatch?.batch_id : null
   useEffect(() => {
-    if (!csvActive || !csvBatch) return
-    const t = setInterval(() => void pollCsv(csvBatch.batch_id), 5000)
+    if (!activeBatchId) return
+    const t = setInterval(() => void pollCsv(activeBatchId), 5000)
     return () => clearInterval(t)
-  }, [csvActive, csvBatch?.batch_id])
+  }, [activeBatchId])
 
   const [hiddenCount, setHiddenCount] = useState(0)
   // The page's stored Find work email answers, read once with the leads (#1182): no per-lead GET on load.
@@ -423,51 +490,103 @@ export default function LeadsClient() {
   const workEmailInitial = (leadId: string): WorkEmailInitial | undefined => workEmailPage ? { providers: workEmailPage.providers_by_lead?.[leadId] ?? workEmailPage.providers, lookups: workEmailPage.lookups[leadId] ?? noLookups, guesses: workEmailPage.guesses?.[leadId] ?? NO_GUESSES } : undefined
   const [showHidden, setShowHidden] = useState(false)
   const [showSeen, setShowSeen] = useState(false)
-  async function confirmReview(leadId: string) {
-    const r = await fetch(`/api/leads/${leadId}/confirm`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
-    if (r.ok) setLeads(ls => ls.map(l => l.id === leadId ? { ...l, human_confirmed_at: Math.floor(Date.now() / 1000), human_confirmed_from: l.review_reason ?? 'legacy_currentness_review', review_reason: null, currentness_held: !!l.window_held || !!l.gate_held || !!uncheckableCause(l.review_reason) } : l))
+  const [contactMsg, setContactMsg] = useState<Record<string, string>>({})
+  const [contactPending, setContactPending] = useState<Record<string, boolean>>({})
+  const contactRequests = useRef(new Set<string>())
+  async function contactAction(id: string, progress: string, action: () => Promise<string>) {
+    if (contactRequests.current.has(id) || approvingRef.current.has(id)) return
+    contactRequests.current.add(id)
+    setContactPending(prev => ({ ...prev, [id]: true }))
+    setContactMsg(prev => ({ ...prev, [id]: progress }))
+    let message = 'Could not confirm the result. Refresh the lead and try again.'
+    try { message = await action() } catch { /* Never report an uncertain action as successful. */ }
+    finally {
+      contactRequests.current.delete(id)
+      setContactPending(prev => ({ ...prev, [id]: false }))
+      setContactMsg(prev => ({ ...prev, [id]: message }))
+    }
   }
-  async function withdrawConfirm(leadId: string) {
-    const r = await fetch(`/api/leads/${leadId}/confirm`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{}' })
-    if (r.ok) setLeads(ls => ls.map(l => l.id === leadId ? { ...l, review_reason: l.human_confirmed_from === 'legacy_currentness_review' ? null : l.human_confirmed_from, human_confirmed_at: null, human_confirmed_from: null, currentness_held: l.confidence !== null || !!l.window_held } : l))
+  const decisionUpdates = useRef(new Map<string, Partial<Lead>>())
+  // A poll started before a successful decision can still be in flight.
+  // Preserve just the changed fields for that read. The next read is authoritative.
+  function applyLeadDecision(leadId: string, change: Partial<Lead>) {
+    if (jobIdRef.current !== jobId) return
+    const updates = decisionUpdates.current
+    updates.set(leadId, { ...updates.get(leadId), ...change })
+    setLeads(rows => rows.map(l => l.id === leadId ? { ...l, ...change } : l))
+  }
+  function confirmReview(leadId: string) {
+    return contactAction(leadId, 'Saving source confirmation…', async () => {
+      const l = leads.find(row => row.id === leadId)
+      if (!l || l.quarantined_at || currentView?.marked) return 'Refresh your list to check this lead.'
+      const r = await fetch(`/api/leads/${leadId}/confirm`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(20000) })
+      if (!r.ok || (await r.json())?.confirmed !== true) return 'Could not update your source confirmation. Refresh the lead and try again.'
+      applyLeadDecision(leadId, { human_confirmed_at: Math.floor(Date.now() / 1000), human_confirmed_from: l.review_reason ?? 'legacy_currentness_review', review_reason: null, currentness_held: !!l.window_held || !!l.gate_held || !!uncheckableCause(l.review_reason) })
+      return 'Source confirmed by you.'
+    })
+  }
+  function withdrawConfirm(leadId: string) {
+    return contactAction(leadId, 'Withdrawing source confirmation…', async () => {
+      const l = leads.find(row => row.id === leadId)
+      if (!l || l.quarantined_at) return 'Refresh your list to check this lead.'
+      const r = await fetch(`/api/leads/${leadId}/confirm`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(20000) })
+      if (!r.ok || (await r.json())?.confirmed !== false) return 'Could not update your source confirmation. Refresh the lead and try again.'
+      applyLeadDecision(leadId, { review_reason: l.human_confirmed_from === 'legacy_currentness_review' ? null : l.human_confirmed_from, human_confirmed_at: null, human_confirmed_from: null, currentness_held: l.confidence !== null || !!l.window_held || !!l.gate_held })
+      return 'Source confirmation withdrawn.'
+    })
   }
   // Quarantine (wrong company / wrong contact details): kept with its evidence, never drafted, sent or exported. Reversible.
   // The lead whose Reject was clicked: its optional reason row is open until confirmed or cancelled.
   const [rejecting, setRejecting] = useState<{ id: string; why: string } | null>(null)
   async function confirmReject() {
-    if (!rejecting) return
+    if (!rejecting || contactPending[rejecting.id]) return
     const { id, why } = rejecting
-    setRejecting(null)
-    if (await quarantine(id, false, rejectReason(why), REJECT_PRESETS.find(p => p.label === why.trim())?.code)) setCardResult({ kind: 'rejected', id, company: leads.find(l => l.id === id)?.company ?? 'This lead', reason: why.trim() || undefined })
+    if (await quarantine(id, false, rejectReason(why), REJECT_PRESETS.find(p => p.label === why.trim())?.code)) {
+      setRejecting(active => active?.id === id ? null : active)
+      setCardResult({ kind: 'rejected', id, company: leads.find(l => l.id === id)?.company ?? 'This lead', reason: why.trim() || undefined })
+    }
   }
   async function quarantine(leadId: string, release = false, reason = 'Wrong company or wrong contact details', feedbackReason?: string) {
-    const r = await fetch(`/api/leads/${leadId}/quarantine`, { method: release ? 'DELETE' : 'POST', headers: { 'content-type': 'application/json' }, body: release ? '{}' : JSON.stringify(feedbackReason ? { reason, feedback_reason: feedbackReason } : { reason }) })
-    if (r.ok && release) setCardResult(c => c?.id === leadId ? null : c)
-    if (!r.ok) return false
-    setLeads(ls => ls.map(l => l.id === leadId ? { ...l, quarantined_at: release ? null : Math.floor(Date.now() / 1000), quarantine_reason: release ? null : reason } : l))
-    return true
+    let saved = false
+    await contactAction(leadId, release ? 'Restoring lead…' : 'Saving your decision…', async () => {
+      const r = await fetch(`/api/leads/${leadId}/quarantine`, {
+        method: release ? 'DELETE' : 'POST', headers: { 'content-type': 'application/json' },
+        body: release ? '{}' : JSON.stringify(feedbackReason ? { reason, feedback_reason: feedbackReason } : { reason }),
+        signal: AbortSignal.timeout(20000),
+      })
+      if (r.status === 400 && feedbackReason) return 'That reason doesn’t match this lead. Choose another reason or leave it blank.'
+      if (r.status === 429) return 'Too many changes at once. Wait a minute and try again.'
+      if (!r.ok || (await r.json())?.quarantined !== !release) return 'Couldn’t confirm the change. Refresh the lead before you try again.'
+      if (jobIdRef.current !== jobId) return ''
+      if (release) setCardResult(c => c?.id === leadId ? null : c)
+      applyLeadDecision(leadId, { quarantined_at: release ? null : Math.floor(Date.now() / 1000), quarantine_reason: release ? null : reason })
+      saved = true
+      return ''
+    })
+    return saved
   }
-  const [contactMsg, setContactMsg] = useState<Record<string, string>>({})
-  async function findContact(leadId: string) {
-    setContactMsg(m => ({ ...m, [leadId]: 'Searching the company website...' }))
-    let msg = 'Could not run the contact search'
-    try {
+  function findContact(leadId: string) {
+    return contactAction(leadId, 'Searching the company website…', async () => {
       const r = await fetch(`/api/leads/${leadId}/find-contact`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
-      const j = await r.json().catch(() => ({}))
-      if (r.ok) { msg = j.found > 0 ? `Found ${j.found} published contact${j.found === 1 ? '' : 's'} on the company's own pages.` : 'No published contact found on the pages checked. This does not prove none exists.'; await loadLeads() }
-      else if (j?.error) msg = String(j.error)
-    } catch { /* keep the generic message */ }
-    setContactMsg(m => ({ ...m, [leadId]: msg }))
+      const j = await r.json()
+      if (!r.ok || !Number.isInteger(j?.found) || j.found < 0) {
+        if (r.status === 409) return 'Confirm the source before searching for a contact.'
+        if (r.status === 422) return 'No company website is available to search.'
+        return 'Could not run the contact search. Please try again later.'
+      }
+      if (!await loadLeads()) return 'Search finished. Refresh the lead to see the result.'
+      return j.found > 0 ? `Found ${j.found} published contact${j.found === 1 ? '' : 's'} on the company's own pages.` : 'No new published contact found on the pages checked.'
+    })
   }
-  const [reviewMsg, setReviewMsg] = useState<Record<string, string>>({})
-  async function domainReview(leadId: string, action: 'confirm' | 'withdraw', binding?: string | null) {
-    let msg = 'Could not save that check'
-    try {
+  function domainReview(leadId: string, action: 'confirm' | 'withdraw', binding?: string) {
+    return contactAction(leadId, 'Saving your website check…', async () => {
       const r = await fetch(`/api/leads/${leadId}/domain-review`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, binding }) })
-      const j = await r.json().catch(() => ({}))
-      if (r.ok) { msg = ''; await loadLeads() } else { if (j?.stale) await loadLeads(); if (j?.error) msg = String(j.error) }
-    } catch { /* keep the generic message */ }
-    setReviewMsg(m => ({ ...m, [leadId]: msg }))
+      const j = await r.json()
+      if ((r.ok || j?.stale) && !await loadLeads()) return 'Refresh the lead to check the latest website status.'
+      if (j?.stale) return 'This lead changed. Check the updated website before confirming.'
+      if (!r.ok || j?.status !== (action === 'confirm' ? 'confirmed' : 'withdrawn')) return 'Could not confirm the website change. Refresh the lead and try again.'
+      return action === 'confirm' ? 'Website confirmed by you.' : 'Website confirmation withdrawn.'
+    })
   }
   // Approve on the card = the existing Draft email action: it creates a draft for review in Outreach and never sends.
   // The server (createDraft) re-checks every identity, quote, date and contact gate.
@@ -478,30 +597,15 @@ export default function LeadsClient() {
   // Opening the draft is a full page load on purpose (Outreach reads message_id when it loads), so the address is made absolute.
   // likely: the person pressed "Draft to likely email": the draft is addressed to the worked-out address and waits for their review.
   async function approveLead(leadId: string, likely = false) {
-    if (approvingRef.current.has(leadId)) return
+    if (approvingRef.current.has(leadId) || contactRequests.current.has(leadId)) return
     approvingRef.current.add(leadId); setApproving(a => ({ ...a, [leadId]: true }))
     try { const id = await makeDraft(leadId, likely); if (id) { setApproved(a => ({ ...a, [leadId]: true })); window.location.assign(new URL(`/app/outreach?${jobId ? `job_id=${encodeURIComponent(jobId)}&` : ''}message_id=${encodeURIComponent(id)}`, window.location.origin).href) } }
     finally { approvingRef.current.delete(leadId); setApproving(a => ({ ...a, [leadId]: false })) }
   }
   async function makeDraft(leadId: string, likely = false): Promise<string | null> {
-    // Network failure or a non-JSON body (proxy page, server error) must still show a message, never an unhandled rejection.
-    let ok = false
-    let messageId: string | null = null
-    let message = 'Could not create the draft'
-    try {
-      const r = await fetch('/api/outreach', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(likely ? { lead_id: leadId, likely: true } : { lead_id: leadId }) })
-      ok = r.ok
-      const j = await r.json().catch(() => null) as { id?: unknown; code?: unknown; error?: unknown } | null
-      if (r.ok && typeof j?.id === 'string' && /^[a-f0-9]{24}$/.test(j.id)) messageId = j.id
-      if (r.status === 409 && j?.code === 'already_drafted') {
-        const existing = await fetch('/api/outreach').then(x => x.ok ? x.json() : null)
-        const saved = existing?.messages?.find((m: { lead_id: string; id: string; status: string }) => m.lead_id === leadId && ['draft','approved'].includes(m.status))
-        if (saved && /^[a-f0-9]{24}$/.test(saved.id)) { messageId = saved.id; ok = true }
-      }
-      if (!ok && typeof j?.error === 'string' && j.error) message = j.error
-    } catch { /* offline or aborted: keep the fixed message */ }
-    setDrafted(d => ({ ...d, [leadId]: ok ? 'Draft created from the free template. Review it in Outreach. You can also choose Rewrite with AI there.' : message }))
-    return ok ? messageId : null
+    const result = await requestDraft(leadId, likely)
+    setDrafted(d => ({ ...d, [leadId]: result }))
+    return result.id
   }
 
   // The account's plan, for showing only the imports it can use. Unknown (load failed) keeps them visible: the server
@@ -524,26 +628,29 @@ export default function LeadsClient() {
     let started = 0, accepted = 0
     const tick = async () => {
       const poll = ++started
-      const r = await fetch(`/api/scan/status?job_id=${jobId}${passiveJob.current ? '&passive=1' : ''}`).catch(() => null)
+      const r = await fetch(`/api/scan/status?job_id=${jobId}${passiveJob.current ? '&passive=1' : ''}`, { signal: AbortSignal.timeout(15000) }).catch(() => null)
+      const s = r?.ok ? await r.json().catch(() => null) : null
       if (stop || poll < accepted) return
       // 404: this account cannot see that scan - terminal, say so and stop.
       if (r && r.status === 404) { accepted = poll; setStatusError('not_found'); return }
       // Network/5xx: the scan itself may be fine. Retry a few times, then surface a
       // status-load error with a retry affordance - never mark the scan failed.
-      if (!r || !r.ok) {
+      if (!validProgress(s, jobId)) {
         accepted = poll
         statusFails.current += 1
         if (statusFails.current >= statusFailLimit(status)) setStatusError('unavailable')
         return
       }
-      const s = await r.json()
-      if (stop || poll < accepted) return
       accepted = poll
       statusFails.current = 0
+      setSubmitted(s.job_id === jobId && typeof s.query === 'string' && s.query.trim()
+        ? { job: jobId, audience: s.query } : null)
       const report = s.run_report?.at(-1)
       const notice = report?.attempt === s.attempts ? report?.market_notice : null
       setMarketNotice(typeof notice === 'string' ? { job: jobId, text: notice } : null)
       if (!stop) setZeroResultStatus((s.status === 'done' || (s.status === 'failed' && s.error === 'no_candidates')) && s.lead_count === 0 ? { jobId, scan: s } : null)
+      setClarification(jobId && s.status === 'failed' && s.error === 'buyer_intent_unresolved' && typeof s.query === 'string'
+        ? { job: jobId, query: s.query } : null)
       setStatus(s.status); setLive(s.status === 'running' && s.live && typeof s.live === 'object' ? s.live as LiveProgress : null); setEnrichInterrupted(s.enrichment?.state === 'interrupted'); setEmptyReason(typeof s.empty_reason === 'string' ? s.empty_reason : null); setCapacityNote(typeof s.capacity_note === 'string' ? { job: jobId!, text: s.capacity_note } : null); setStopRefusalReason(typeof s.stop_refusal_reason === 'string' ? s.stop_refusal_reason : null); setJobError(s.error ?? ''); setFailedRefusal(s.status === 'failed' ? (s.outcome as ScanOutcome | null)?.refusal ?? null : null); setSpendLimit(s.status === 'failed' && (s.outcome as ScanOutcome | null)?.spend_limit === true); setDoneNotice(doneNotice(s)); setLeadsSoFar(s.lead_count ?? 0); setProgress(Array.isArray(s.progress) ? s.progress : null); setStartedAt(typeof s.running_since === 'number' ? s.running_since : null); setLastProgressAt(typeof s.last_progress_at === 'number' ? s.last_progress_at : null); setCreatedAt(s.created_at ?? null); setAttempt(s.attempts ? [s.attempts, s.max_attempts ?? 3] : null); setNow(Math.floor(Date.now() / 1000))
       setQuality(s.quality ?? null); setCost(s.cost ?? null); setProviderIssues(Array.isArray(s.provider_issues) ? s.provider_issues : null); setProviderIssuesUnknown(s.provider_issues === null)
       if (s.icp) setIcp({ icp: s.icp, source: s.icp_source, websiteReview:s.website_profile_review === 'confirmed', query: typeof s.query === 'string' ? s.query : null })
@@ -555,32 +662,88 @@ export default function LeadsClient() {
     return () => { stop = true; clearInterval(t) }
   }, [jobId, status, statusError])
 
-  // Memoised on what the request reads, so the refresh effect below re-runs exactly when the scan or the hidden filter changes.
-  const loadLeads = useCallback(async (signal?: AbortSignal) => {
-    if (!jobId) return
-    const l = await fetch(`/api/leads?job_id=${jobId}${showHidden ? '&all=1' : ''}`, { signal })
-    if (l.ok && !signal?.aborted) {
-      const j = await l.json()
-      if (signal?.aborted) return
-      if (Array.isArray(j.leads)) trackClient('leads_shown', { count: j.leads.length, job_id: jobId })
-      setLeads(j.leads); setHeldView({ jobId: j.job_id, items: Array.isArray(j.held) ? j.held : [] }); setHiddenCount(j.hidden_count ?? 0); setWorkEmailPage(j.work_email ?? null)
-      setResultView({ jobId, counts: j.company_first_counts ?? null, marked: j.company_first === true || j.company_first_counts != null, discover: j.discover_counts ?? null })
-    }
-  }, [jobId, showHidden])
-  useEffect(() => {
+  const leadIdsRef = useRef<string[]>([])
+  const jobIdRef = useRef<string | null>(null)
+  useLayoutEffect(() => { jobIdRef.current = jobId; leadIdsRef.current = leads.map(l => l.id) })
+  // One request per job and filter, including the final poll, manual retries and
+  // post-action refreshes. A stale response must never replace another job’s rows.
+  const leadRead = useRef<{
+    jobId: string; showHidden: boolean; controller: AbortController
+    pending?: Promise<boolean>; outcome?: 'partial' | 'complete' | 'error'; finished?: boolean
+  } | null>(null)
+  const [leadReadError, setLeadReadError] = useState<{ jobId: string; showHidden: boolean; retrying: boolean } | null>(null)
+  useLayoutEffect(() => {
     if (!jobId) return
     const controller = new AbortController()
-    let busy = false
-    const tick = async () => {
-      if (busy) return
-      busy = true
-      try { await loadLeads(controller.signal) } catch { /* a failed refresh never erases saved leads */ }
-      finally { busy = false }
+    leadRead.current = { jobId, showHidden, controller }
+    return () => { controller.abort(); leadRead.current = null }
+  }, [jobId, showHidden])
+
+  const loadLeads = useCallback(async (reason: 'initial' | 'poll' | 'final' | 'retry' | 'change' = 'change'): Promise<boolean> => {
+    const read = leadRead.current
+    if (!jobId || read?.jobId !== jobId || read.showHidden !== showHidden) return false
+    const { signal } = read.controller
+    // A read that started before a contact change cannot confirm that change.
+    if (reason === 'change' && read.pending) await read.pending
+    if (signal.aborted) return false
+    if (read.pending) return read.pending
+    decisionUpdates.current = new Map()
+    const fetchRows = async () => {
+      try {
+        const response = await fetch(`/api/leads?job_id=${jobId}${showHidden ? '&all=1' : ''}`, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+        })
+        if (!response.ok) throw new Error('lead read failed')
+        const j = await response.json()
+        if (signal.aborted) return false
+        if (j?.job_id !== jobId || !Array.isArray(j.leads) || !j.leads.every(validLeadRow) ||
+            (j.status != null && !['pending', 'running', 'enriching', 'done', 'failed'].includes(j.status)) ||
+            (j.hidden_count != null && (!Number.isInteger(j.hidden_count) || j.hidden_count < 0)) ||
+            (j.held != null && (!Array.isArray(j.held) || !j.held.every((row: { id?: unknown }) => typeof row?.id === 'string'))) ||
+            (j.work_email != null && !j.work_email.lookups)) throw new Error('invalid lead results')
+        const partial = j.status != null && j.status !== 'done' && j.status !== 'failed'
+        if (partial && (reason === 'final' || (read.finished && (reason === 'retry' || reason === 'change')))) {
+          throw new Error('incomplete lead results')
+        }
+        read.outcome = partial ? 'partial' : 'complete'
+        setLeadReadError(null)
+        const decisions = decisionUpdates.current
+        setLeads(decisions.size ? j.leads.map((l: Lead) => ({ ...l, ...decisions.get(l.id) })) : j.leads)
+        setHeldView({ jobId, items: j.held ?? [] }); setHiddenCount(j.hidden_count ?? 0); setWorkEmailPage(j.work_email ?? null)
+        setResultView({ jobId, showHidden, partial, counts: j.company_first_counts ?? null, marked: j.company_first === true || j.company_first_counts != null, discover: j.discover_counts ?? null })
+        trackClient('leads_shown', { count: j.leads.length, job_id: jobId })
+        return true
+      } catch {
+        if (!signal.aborted) {
+          read.outcome = reason === 'poll' ? 'partial' : 'error'
+          setLeadReadError({ jobId, showHidden, retrying: false })
+        }
+        return false
+      }
     }
-    void tick()
-    const timer = status !== 'done' && status !== 'failed' ? setInterval(tick, scanPollMs(status)) : null
-    return () => { controller.abort(); if (timer !== null) clearInterval(timer) }
-  }, [jobId, status, loadLeads])
+    read.pending = fetchRows().finally(() => { read.pending = undefined })
+    return read.pending
+  }, [jobId, showHidden])
+
+  useEffect(() => {
+    const read = leadRead.current
+    if (!read) return
+    if (status === 'done' || status === 'failed') {
+      read.finished = true
+      // A deep link reads status and leads together. Reuse a complete response
+      // and fetch again only if the first read was still an in-progress snapshot.
+      const finish = async () => {
+        if (read.pending) await read.pending
+        if (!read.controller.signal.aborted && (!read.outcome || read.outcome === 'partial')) await loadLeads('final')
+      }
+      void finish()
+      return
+    }
+    const tick = () => { void loadLeads(status === 'loading' ? 'initial' : 'poll') }
+    tick()
+    const timer = setInterval(tick, scanPollMs(status))
+    return () => clearInterval(timer)
+  }, [status, loadLeads])
   // Interrupted enrichment lookups (a rate limit or crash left the outcome unknown): nothing retried itself, so a
   // lookup that may have been charged is never re-billed on its own. The owner retries each one explicitly, with
   // the cost and limits stated next to the button (GET /api/enrich/held -> costText).
@@ -612,11 +775,8 @@ export default function LeadsClient() {
     const ids = new Set(leadIdsRef.current)
     setDraftedLeads(Array.isArray(j?.messages) ? new Set((j.messages as { lead_id: string; status: string }[]).filter(m => ids.has(m.lead_id) && m.status !== 'skipped').map(m => m.lead_id)) : null)
   }
-  const leadIdsRef = useRef<string[]>([])
-  const jobIdRef = useRef<string | null>(null)
-  useLayoutEffect(() => { jobIdRef.current = jobId; leadIdsRef.current = leads.map(l => l.id) })
   const leadKey = leads.map(l => l.id).join(',')
-  useEffect(() => { if (leadKey) void loadScanDrafts() }, [leadKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (leadKey) void loadScanDrafts() }, [leadKey])
   useEffect(() => { fetch('/api/crm').then(r => r.ok ? r.json() : null).then(j => setCrmOn(!!j?.configured)).catch(() => {}) }, [])
   const loadWatches = async () => {
     const r = await fetch('/api/watch').catch(() => null)
@@ -625,10 +785,20 @@ export default function LeadsClient() {
   useEffect(() => { queueMicrotask(() => { void loadWatches() }) }, [status])
   // Deep link: /app/leads?job_id=... (watch cards link here to show a past watch run).
   useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get('job_id')
+    const params = new URLSearchParams(window.location.search)
+    const id = params.get('job_id')
+    if (id !== null && !/^[a-f0-9]{24}$/.test(id)) {
+      queueMicrotask(() => { setInvalidSearchLink(true); setOpenLead(null) })
+      return
+    }
     if (id && /^[a-f0-9]{24}$/.test(id)) {
-      passiveJob.current = new URLSearchParams(window.location.search).get('passive') === '1'
-      queueMicrotask(() => { setJobId(id); setStatus('loading') })
+      const previous = params.get('retry_of')
+      passiveJob.current = params.get('passive') === '1'
+      queueMicrotask(() => {
+        setJobId(id); setStatus('loading')
+        if (params.has('lead')) setShowSeen(true)
+        if (previous && previous !== id && /^[a-f0-9]{24}$/.test(previous)) setRetryOf(previous)
+      })
     }
   }, [])
   // The address bar names the job on screen. A fresh scan started from an older scan's URL used to leave that old
@@ -638,9 +808,14 @@ export default function LeadsClient() {
     if (!jobId) return
     const url = new URL(window.location.href)
     if (url.searchParams.get('job_id') === jobId) return
+    if (invalidSearchLink) {
+      url.searchParams.delete('lead')
+      url.searchParams.delete('retry_of')
+      url.searchParams.delete('latest')
+    }
     url.searchParams.set('job_id', jobId); url.searchParams.delete('passive')
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
-  }, [jobId])
+  }, [jobId, invalidSearchLink])
   const watchReq = async (body: Record<string, unknown>) => {
     setWatchNote('')
     const r = await fetch('/api/watch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null)
@@ -702,8 +877,8 @@ export default function LeadsClient() {
       if (active) { passiveJob.current = params.get('passive') === '1'; setJobId(active.id); setStatus(active.status) }
       // The sidebar's "Leads" link (?latest=1) is the user explicitly asking for their newest leads: open the newest own,
       // finished, non-test scan that saved any. No such scan => stay on Plays.
-      else if (params.get('latest') === '1') {
-        const newest = jobs.find(x => !x.csv_domain && !x.test_only && x.status === 'done' && x.lead_count > 0)
+      else if (!params.has('job_id') && params.get('latest') === '1') {
+        const newest = jobs.find(x => !x.csv_domain && !x.test_only && (x.status === 'done' || x.status === 'failed') && x.lead_count > 0)
         if (newest) window.location.replace(`/app/leads?job_id=${newest.id}`)
       }
     } }).catch(() => {})
@@ -739,20 +914,25 @@ export default function LeadsClient() {
   }, [otherActiveJobId])
   // Restore the last profile so a reload never loses it (item: ICP persistence).
   useEffect(() => {
-    if (jobId) return
+    if (viewedJob.current) return
     void fetch('/api/scan/latest').then(r => r.ok ? r.json() : null).then(j => {
       if (!j) return
       // Either order of responses: a job is being viewed (adopted, or named by the URL) => keep ITS query and profile.
       if (viewedJob.current || /^[a-f0-9]{24}$/.test(new URLSearchParams(window.location.search).get('job_id') ?? '')) return
-      if (j.query && !query) setQuery(q => q || j.query)
+      if (j.query) setQuery(q => q || j.query)
       if (j.icp) setIcp({ icp: j.icp, source: j.icp_source ?? 'user', query: typeof j.query === 'string' ? j.query : null })
     }).catch(() => {})
   }, [])
 
   const core = coreSources(serverSrc, keyState)
 
-  // #1238: repeats are collapsed only when something new remains (lib/scan/leads-view.ts visibleReadyLeads)
-  const currentView = resultView?.jobId === jobId ? resultView : null
+  const readError = leadReadError?.jobId === jobId && leadReadError.showHidden === showHidden ? leadReadError : null
+  const saved = leadsSoFar > 0 || leads.length > 0 || (!!currentView && hiddenCount > 0)
+  const recovery = interruptedSearch(status, stopReason, saved)
+  const finished = status === 'done' || status === 'failed'
+  const awaitingResults = !!jobId && statusError !== 'not_found' && (
+    !!readError || (finished && (!currentView || currentView.partial || currentView.showHidden !== showHidden))
+  )
   const showResultActions = !jobId || (currentView !== null && leads.length > 0) || (!statusError && (status === 'done' || status === 'failed'))
   // #1238/#1062/#1620: an older-engine search's count line is its Campaigns card's split of the leads as they stand now (lib/scan/leads-view.ts
   // scanCountTags), read from the same GET /api/campaigns?view=history as the Leads history. null split = not read: the recorded funnel, marked.
@@ -770,6 +950,7 @@ export default function LeadsClient() {
   const unconfirmedTiming = leads.filter(isUnconfirmedTimingResearch)
   const unconfirmedIds = new Set(unconfirmedTiming.map(l => l.id))
   const readyCandidates = leads.filter(l => !unconfirmedIds.has(l.id))
+  // #1238: repeats are collapsed only when something new remains (lib/scan/leads-view.ts visibleReadyLeads)
   const visibleLeads = visibleReadyLeads(readyCandidates, showSeen).sort((a, b) => discoverHeatRank(a) - discoverHeatRank(b))
   // The one number the page leads with: a named person with a verified work email or LinkedIn profile (the same rule as the badge).
   const readyToContact = leads.filter(l => !l.quarantined_at && discoverHeat(l) !== null).length
@@ -779,6 +960,17 @@ export default function LeadsClient() {
   const reviewSplit = reviewListSplit(leads)
   const researchLeads = [...reviewSplit.research, ...unconfirmedTiming]
   const repeats = readyRepeats(readyCandidates)
+  const savedLink = leads.length > 0 || (currentView && hiddenCount > 0)
+    ? <a className="btn-ghost btn-sm" href="#saved-leads">Review saved leads</a>
+    : null
+  function stopped(kept: number) {
+    if (jobIdRef.current !== jobId) return
+    setStatusError(null)
+    setStatus(kept ? 'done' : 'failed')
+    setJobError(kept ? 'stopped_early' : 'cancelled')
+    setLeadsSoFar(kept)
+    if (kept) setDoneNotice({ kind: 'partial', label: 'You stopped this search', detail: `We kept ${kept === 1 ? 'one lead' : `${kept} leads`}. Review the saved results below.` })
+  }
 
   const panelLead = openLead ? visibleLeads.find(l => l.id === openLead) ?? null : null
   // The whole of one lead (who, proof, contact, every action). The list shows one line per lead; this opens beside it.
@@ -809,30 +1001,23 @@ export default function LeadsClient() {
                   <div className="flex items-start gap-3 min-w-0">
                   <Avatar name={c.company} size={40} />
                   <div className="min-w-0 break-words">
-                    <div className="font-semibold text-base leading-tight">{l.company_domain ? <a className="hover:underline" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{c.company}</a> : c.company}{!!l.watch_new && <>{' '}<span className="ml-1"><Pill tone="mint">new</Pill></span></>}{l.quarantined_at && <>{' '}<span className="ml-1"><Pill tone="pink">Rejected</Pill></span></>}{!l.quarantined_at && (draftedLeads?.has(l.id) || approved[l.id]) && <>{' '}<span className="ml-1"><Pill tone="mint">Approved</Pill></span></>}</div>
+                    <h2 className="lead-company font-semibold text-base leading-tight">{l.company_domain ? <a className="hover:underline" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{c.company}</a> : c.company}{!!l.watch_new && <>{' '}<span className="ml-1"><Pill tone="mint">new</Pill></span></>}{l.quarantined_at && <>{' '}<span className="ml-1"><Pill tone="pink">Rejected</Pill></span></>}{!l.quarantined_at && (draftedLeads?.has(l.id) || approved[l.id]) && <>{' '}<span className="ml-1"><Pill tone="mint">Approved</Pill></span></>}</h2>
                     {/* #1037: the person to contact, on the row itself (name, title, LinkedIn or source), or plainly none yet. */}
                     {/* A public request post has no named buyer or work email to find: the row says how to answer the post instead. */}
                     {discoverRequestReply(l) ? <RequestReply lead={l} /> : <>
-                    <PersonWithProvenance p={lp} signalSource={l.source_url} nameOnly={!lp && onlyNameOnlyRows(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '')}>{!l.quarantined_at && l.human_confirmed_at !== null && l.human_confirmed_at !== undefined && findContactOffered(l) && <> · <button type="button" className="underline text-[var(--ink)]" onClick={() => findContact(l.id)} data-testid="lead-person-find">Find contact</button></>}{contactMsg[l.id] ? <span className="text-[var(--ink-3)] text-xs ml-2">{contactMsg[l.id]}</span> : null}</PersonWithProvenance>
-                    <div className="text-[var(--ink-2)] text-xs mt-0.5">{!lp || visibleLine !== `${lp.name}, ${lp.title}` ? visibleLine || (stillResearching(l.enrichments) ? STILL_RESEARCHING_LINE : 'No contact found yet') : null}{emailSource ? <> · <EmailSourceLink url={emailSource} /></> : !l.quarantined_at && (l.company_first_published_email?.display_only ? <PublishedEmailProvenance lead={l} /> : <div>Published work email unavailable</div>)}<LikelyEmailProvenance lead={l}/></div>
+                    <PersonWithProvenance p={lp} signalSource={l.source_url} nameOnly={!lp && onlyNameOnlyRows(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '')} />
+                    <div className="text-[var(--ink-2)] text-xs mt-0.5">{!lp || visibleLine !== `${lp.name}, ${lp.title}` ? visibleLine || (c.mainLineOnly ? null : stillResearching(l.enrichments) ? STILL_RESEARCHING_LINE : 'No contact found yet') : null}{emailSource ? <> · <EmailSourceLink url={emailSource} /></> : !l.quarantined_at && (l.company_first_published_email?.display_only ? <PublishedEmailProvenance lead={l} /> : <div>Published work email unavailable</div>)}<LikelyEmailProvenance lead={l}/></div>
                     </>}
-                    {/* How far the contact is established (app/app/leads/contact-status.tsx). */}
-                    <ContactStatusLine status={c.contactStatus} />
-                    {/* #384: published where, deliverable or not, and whose route - three separate facts, never one "verified". */}
-                    {c.route && <ul data-testid="contact-route" className="text-xs text-[var(--ink-2)] mt-1 space-y-0.5">
-                      <li data-testid="contact-provenance">{c.route.provenance.text}</li>
-                      <li data-testid="contact-deliverability" className={c.route.emailReadiness === 'blocked' ? 'text-[#111] font-medium' : undefined}>{c.route.deliverability.text}</li>
-                      <li data-testid="contact-person-route">{c.route.personRoute.text}</li>
-                    </ul>}
                   </div>
                   </div>
                   {!l.quarantined_at && <div className="flex flex-wrap gap-2 min-w-0 pl-[52px] sm:pl-0 sm:shrink-0" data-testid="card-actions">
                     {c.approve.ok && <button onClick={() => approveLead(l.id)} disabled={!approval.ok || !!approving[l.id] || !!approved[l.id]} title={approval.ok ? 'Creates a draft for you to review in Outreach. Nothing is sent.' : approval.reason} className="btn-primary btn-sm"><Icon name="check" className="w-3.5 h-3.5" />{approving[l.id] ? 'Writing…' : 'Write a message'}</button>}
                     {!approval.ok && c.linkedin && <a data-testid="reach-linkedin" className="btn-primary btn-sm" href={c.linkedin.profile} target="_blank" rel="noopener noreferrer nofollow" title={`Opens ${c.linkedin.name}'s LinkedIn profile in a new tab. You send the message yourself; dazl sends nothing.`}><Icon name="link" className="w-3.5 h-3.5" />Message on LinkedIn</a>}
-                    <button onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} aria-expanded={rejecting?.id === l.id} className="btn-ghost btn-sm"><Icon name="x" className="w-3.5 h-3.5" />Reject</button>
+                    <button disabled={!!contactPending[l.id]} onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} aria-expanded={rejecting?.id === l.id} className="btn-ghost btn-sm"><Icon name="x" className="w-3.5 h-3.5" />Reject</button>
                   </div>}
                 </div>
                 {rejecting?.id === l.id && !l.quarantined_at && <div className="mt-2 border-l-2 border-black pl-3 text-xs" data-testid="reject-reason">
+                  <fieldset disabled={!!contactPending[l.id]} className="min-w-0">
                   <p className="mb-1.5 font-semibold">Why reject? <span className="font-normal text-[var(--ink-3)]">(optional)</span><InfoTip>It leaves this list; nothing is drafted, sent or exported, and Undo brings it back.</InfoTip></p>
                   <div className="flex flex-wrap gap-1.5 mb-1.5">{presetsFor(l).map(({ label: r }) => <button key={r} type="button" aria-pressed={rejecting.why === r} onClick={() => setRejecting({ id: l.id, why: rejecting.why === r ? '' : r })} className={`border rounded-full px-2 py-0.5 ${rejecting.why === r ? 'border-black bg-black/5' : 'border-black/20'}`}>{r}</button>)}</div>
                   {/* Escape in the reason box cancels the reject step only; it does not also close the lead panel around it. */}
@@ -841,16 +1026,47 @@ export default function LeadsClient() {
                     <button className="btn-primary text-xs px-3 py-1.5">Confirm reject</button>
                     <button type="button" className="underline" onClick={() => setRejecting(null)}>Cancel</button>
                   </form>
+                  </fieldset>
+                  {contactMsg[l.id] && <p className="mt-2" role="status">{contactMsg[l.id]}</p>}
                 </div>}
-                <p className="mt-3 font-semibold text-[15px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>
-                {timing && <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="card-timing">{timing}</p>}
-                <p className="text-xs mt-2 flex flex-wrap gap-2 items-center"><a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={c.sourceUrl} target="_blank" rel="noopener noreferrer nofollow"><Icon name="link" className="w-3 h-3" />Proof: {c.sourceHost}</a><span className="sr-only"> · </span><span className="pill pill-plain"><Icon name="calendar" className="w-3 h-3" />{c.date}</span><WebsiteProvenance lead={l} /></p>
-                {l.quarantined_at
-                  ? <div className="text-xs mt-2 flex items-center gap-2"><span>{isRejection(l.quarantine_reason) ? l.quarantine_reason : 'Not suitable for this search'}<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button className="btn-ghost btn-sm" onClick={() => quarantine(l.id, true)}>Undo</button></div>
-                  : drafted[l.id] ? <div className="text-xs mt-2 flex items-center gap-2" role="status"><span>{drafted[l.id]}</span>{drafted[l.id].startsWith('Draft created') && <a className="btn-ghost btn-sm" href={`/app/outreach?job_id=${jobId}`}>Review draft</a>}</div>
-                  : !approval.ok && discoverLikelyReady(l) ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="likely-ready"><LikelyEmailProvenance lead={l}/><p className="mt-1">This address was worked out from the format {c.company}&apos;s website uses. Nobody has confirmed it, so the email may not arrive. dazl will only ever send to it when you press Send yourself.</p><button type="button" className="btn-ghost btn-sm mt-2" data-testid="draft-likely" disabled={!!approving[l.id]} onClick={() => void approveLead(l.id, true)}>Draft to likely email</button></div>
-                  : !approval.ok && c.linkedin ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="linkedin-ready">Open {c.linkedin.name}&apos;s profile and send the first message yourself. Email draft unavailable. <span>{approval.reason}</span></div>
-                  : !approval.ok ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="approve-hold">Can&apos;t approve yet. <span>{approval.reason}</span></div> : null}
+                <div className="lead-contact-notes">
+                  {/* How far the contact is established (app/app/leads/contact-status.tsx). */}
+                  <CompanyPhones lead={l} />
+                  <ContactStatusLine status={c.contactStatus} />
+                  {/* #384: published where, deliverable or not, and whose route - three separate facts, never one "verified". */}
+                  {c.route && <ul data-testid="contact-route" className="text-xs text-[var(--ink-2)] mt-1 space-y-0.5">
+                    <li data-testid="contact-provenance">{c.route.provenance.text}</li>
+                    <li data-testid="contact-deliverability" className={c.route.emailReadiness === 'blocked' ? 'text-[#111] font-medium' : undefined}>{c.route.deliverability.text}</li>
+                    <li data-testid="contact-person-route">{c.route.personRoute.text}</li>
+                  </ul>}
+                </div>
+                <section className="lead-evidence" aria-label="Why this matched">
+                  <h3>Why this matched</h3>
+                  <p className="mt-3 font-semibold text-[15px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>
+                  {timing && <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="card-timing">{timing}</p>}
+                  <p className="text-xs mt-2 flex flex-wrap gap-2 items-center"><a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={c.sourceUrl} target="_blank" rel="noopener noreferrer nofollow"><Icon name="link" className="w-3 h-3" />Proof: {c.sourceHost}</a><span className="sr-only"> · </span><span className="pill pill-plain"><Icon name="calendar" className="w-3 h-3" />{c.date}</span><WebsiteProvenance lead={l} /></p>
+                  <LookalikeReasons fit={l.lookalike_fit} />
+                </section>
+                <div className="lead-next">
+                  {l.quarantined_at
+                    ? <div className="text-xs mt-2 flex items-center gap-2"><span>{isRejection(l.quarantine_reason) ? l.quarantine_reason : 'Not suitable for this search'}<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button className="btn-ghost btn-sm" disabled={!!contactPending[l.id]} onClick={() => quarantine(l.id, true)}>Undo</button></div>
+                    : drafted[l.id] ? <div className="text-xs mt-2 flex flex-wrap items-center gap-2" role="status">
+                        <span>{drafted[l.id].text}</span>
+                        {drafted[l.id].business
+                          ? <a className="btn-primary btn-sm" href="/app/business">Open Business</a>
+                          : <a className="btn-ghost btn-sm" href={`/app/outreach?job_id=${jobId}`}>Review drafts</a>}
+                      </div>
+                    : !approval.ok && discoverLikelyReady(l) ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="likely-ready"><LikelyEmailProvenance lead={l}/><p className="mt-1">This address was worked out from the format {c.company}&apos;s website uses. Nobody has confirmed it, so the email may not arrive. dazl will only ever send to it when you press Send yourself.</p><button type="button" className="btn-ghost btn-sm mt-2" data-testid="draft-likely" disabled={!!approving[l.id]} onClick={() => void approveLead(l.id, true)}>Draft to likely email</button></div>
+                    : !approval.ok && c.linkedin ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="linkedin-ready">Open {c.linkedin.name}&apos;s profile and send the first message yourself. Email draft unavailable. <span>{approval.reason}</span></div>
+                    : !approval.ok ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="approve-hold">Can&apos;t approve yet. <span>{approval.reason}</span></div> : null}
+                  {!!l.quarantined_at && contactMsg[l.id] && <p className="text-xs" role="status">{contactMsg[l.id]}</p>}
+                  <LeadContactActions lead={l} visibleRecipient={emailSource && email.toLowerCase() === recipient?.toLowerCase() ? recipient : null}
+                    companyFirst={!!currentView?.marked} pending={!!contactPending[l.id]} message={rejecting?.id === l.id ? undefined : contactMsg[l.id]}
+                    findContact={findContact} domainReview={domainReview} confirmReview={confirmReview} withdrawConfirm={withdrawConfirm} />
+                </div>
+                {!l.quarantined_at && l.useful_feedback_id !== undefined &&
+                  <UsefulLead leadId={l.id} company={c.company} feedbackId={l.useful_feedback_id}
+                    onChange={id => setLeads(rows => rows.map(row => row.id === l.id ? { ...row, useful_feedback_id: id } : row))} />}
               </div>
             })()}
             <details className="mt-2 text-sm">
@@ -860,6 +1076,10 @@ export default function LeadsClient() {
                 const reason = (plainResearchText(picked.why) ?? 'This company matched the search evidence').replace(/[.!?]+$/, '')
                 return <p className="mt-2 text-sm leading-relaxed" data-testid="why-picked-reason">{reason} — source: <a className="underline" href={picked.sourceUrl} target="_blank" rel="noopener noreferrer nofollow">{picked.sourceHost}</a>, date: {picked.date}.</p>
               })()}
+              {/* Only public, cited website facts. Contact and intent fields go through their own checks. */}
+              {l.enrichments && <LeadFacts facts={l.enrichments.filter(f =>
+                (f.kind === 'tech' || f.kind === 'industry') && plainResearchText(f.value) && f.value.length <= 100
+              )} requireSource />}
               <div className="mt-2 hidden" aria-hidden="true">
             {l.sequence && <p className="text-xs text-[#555] mb-2">Sequence: {l.sequence.step} messages sent{l.sequence.next_due_at ? ` / next due ${new Date(l.sequence.next_due_at * 1000).toLocaleString()}` : ''}{l.sequence.stop_reason ? ` (${'follow-ups stopped'})` : ''}</p>}
             {!l.quarantined_at && <p className="text-xs mb-1"><button className="underline text-[#555]" onClick={() => quarantine(l.id)}>Set aside (wrong company or contact)</button></p>}
@@ -928,68 +1148,47 @@ export default function LeadsClient() {
             {l.evidence_origin === 'tinyfish_copy' && <p className="text-xs border-l-2 border-black pl-3 my-2" data-testid="evidence-origin">{evidenceOriginLabel(l.evidence_origin, l.own_fetch_failure)}{l.evidence_purged_at ? purgedNote(l.evidence_purged_at) : l.evidence_copy_id ? <> <a className="underline" href={`/api/leads/evidence?lead_id=${l.id}`} target="_blank" rel="noreferrer">View the exact copied text</a></> : ''}</p>}
             {l.timing_note && !isDiscoverLead(l) && <p className="text-xs border-l-2 border-black pl-3 my-2" data-testid="timing-note">Researched opportunity - {l.timing_note}</p>}
             <span className="text-gray-500 text-xs mr-3">{l.confidence === null ? (l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).confirmed : 'not verified') : `confidence ${l.confidence}`}{`, ${leadCardDateLine(l)}`}</span>
-            {l.human_confirmed_at !== null && l.human_confirmed_at !== undefined && (
-              <button onClick={() => withdrawConfirm(l.id)} className="text-gray-600 hover:text-red-400 text-xs mr-3" title={l.human_confirmed_from ? `Was in review: ${reviewLabel(l.human_confirmed_from, l.source_kind) ?? 'previous source review'}` : undefined}>withdraw confirmation</button>
-            )}
             <a className="underline text-[#111] text-xs" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">source</a>
             <DiscoveredVia l={l} />
-            {(() => {
-              const pc = publishedContact(l)
-              const pcSource = pc && displayedEmailSource(l, pc.email)
-              const draftTo = pcSource && publishedEmail(l)
-              return <>
-                {pc && pcSource && pc.purpose !== 'non-sales' && <span className="text-gray-500 text-xs ml-3">{pc.email}{pc.purpose==='unknown'?' - published address; purpose and buyer relevance unknown':' - business inquiry context, not consent'} · <EmailSourceLink url={pcSource} /></span>}
-                {pc && (() => { const rv = domainReviewFor(l, l.enrichments)
-                  // A contact email that is also the address the crawl recorded is reviewed like a crawled address: equality does not show a cited-page origin.
-                  const lc = pc.source === 'lead' && rv.state !== 'not_required'
-                  if (pc.source !== 'sitecrawl' && !lc) return null
-                  const bpc = lc ? { ...pc, source: 'sitecrawl' as const, domainBasis: rv.basis ?? 'unrecorded' as const, domainBasisSourceUrl: rv.basisSourceUrl } : pc
-                  const note = domainBasisNote(bpc) ?? (rv.state === 'not_required' ? null : lc ? 'This address is also the one found by the website crawl.' : 'More than one website is recorded for this company.'); if (!note && rv.state !== 'confirmed') return null
-                  const cv = rv.covered
-                  return <span className="text-xs ml-3 block mt-1 border border-black px-2 py-1 text-[#111]">
-                    {note}{bpc.domainBasisSourceUrl && bpc.domainBasis !== 'unrecorded' ? <> <a className="underline" href={bpc.domainBasisSourceUrl} target="_blank" rel="noopener noreferrer nofollow">{bpc.domainBasis === 'name_probe' ? 'homepage read' : 'page with the link'}</a>.</> : null}
-                    {rv.binding && rv.multi && cv && rv.state !== 'not_required' && <span className="block mt-1">One check covers all of these, not only the first: {cv.domains.length} {cv.domains.length === 1 ? 'website' : 'websites'} ({cv.domains.map((d, i) => <span key={'d' + i}>{i ? ', ' : ''}{d.domain}{d.source_url ? <> (<a className="underline" href={d.source_url} target="_blank" rel="noopener noreferrer nofollow">page</a>)</> : null}</span>)}) and {cv.addresses.length} {cv.addresses.length === 1 ? 'address' : 'addresses'} ({cv.addresses.map((a, i) => <span key={'a' + i}>{i ? ', ' : ''}{a.email}{a.source_url && <> (<EmailSourceLink url={a.source_url} />)</>}</span>)}).</span>}
-                    {rv.state === 'required' && !rv.binding && <> A draft needs a visible email source first.</>}
-                    {rv.state === 'required' && rv.binding && <> A draft needs your check first. <button onClick={() => domainReview(l.id, 'confirm', rv.binding)} className="underline">{rv.multi ? 'These websites are the right company' : 'This website is the right company'}</button> <span className="text-gray-500">(not need, consent or a send approval)</span></>}
-                    {rv.state === 'confirmed' && <> You checked that {rv.multi && cv ? `these ${cv.domains.length} websites and ${cv.addresses.length} addresses are` : `${rv.domain} is`} the right company. <button onClick={() => domainReview(l.id, 'withdraw')} className="underline">withdraw</button></>}
-                    {reviewMsg[l.id] ? <span className="text-gray-500 ml-2">{reviewMsg[l.id]}</span> : null}
-                  </span> })()}
-                {pc && pcSource && pc.purpose === 'non-sales' && <span className="text-gray-500 text-xs ml-3">{pc.email} - published {pc.purposeHint} inbox, not a sales contact · <EmailSourceLink url={pcSource} /></span>}
-                {(() => { const n = companySearchEligible(l) ? contactSearchNote(l) : (publishedContact(l) || l.contact ? null : 'No contact stored. This row does not identify a verified company website for contact search.'); return n ? <span className="text-gray-500 text-xs ml-3 block mt-1">{n}</span> : null })()}
-                {!pc && !l.contact && l.human_confirmed_at !== null && l.human_confirmed_at !== undefined && findContactOffered(l) && (
-                  <span className="text-xs ml-3 block mt-1"><button onClick={() => findContact(l.id)} className="underline text-[#111]">Look for a published contact on the company website</button>{contactMsg[l.id] ? <span className="text-gray-500 ml-2">{contactMsg[l.id]}</span> : null}</span>
-                )}
-                {!pc && l.contact && emailsInText(l.contact).length === 0 && <span className="text-gray-500 text-xs ml-3">{l.contact}</span>}
-                {draftTo && domainReviewFor(l, l.enrichments).state !== 'required' && (l.confidence !== null || l.human_confirmed_at !== null) && !(l.fit === 0 && l.intent === null) && (
-                  drafted[l.id]
-                    ? <span className="text-gray-400 text-xs ml-3">{drafted[l.id]}</span>
-                    : l.currentness_held ? <button onClick={()=>confirmReview(l.id)} className="font-mono text-xs border border-black px-2 py-1">I reviewed the source - use for drafting (not consent)</button> : <button onClick={() => void approveLead(l.id)} className="font-mono text-xs uppercase border border-black px-2 py-1 ml-3 hover:bg-black hover:text-white">Write a message</button>)}
-              </>
-            })()}
             {crmOn && <CrmPush leadId={l.id} />}
               </div>
             </details>
           </div>
   )
 
+  if (!jobId && invalidSearchLink) return (
+    <div className="p-4 sm:p-8 max-w-3xl">
+      <h1 className="text-2xl font-semibold mb-2">Search not found</h1>
+      <p className="mb-4" role="status" data-testid="scan-status-error">This link does not identify a search in your account.</p>
+      <Link className="btn-primary" href="/app/leads" onClick={() => setInvalidSearchLink(false)}>View your searches</Link>
+    </div>
+  )
+
   return (
     <div className="leads-screen p-4 sm:p-8 max-w-6xl mx-auto flex flex-col">
       {/* A scan's own page reads like a conversation: its progress and leads first, the next ask at the bottom. */}
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Leads</h1>
-          <p className="text-[var(--ink-2)] text-sm mt-1">{jobId ? 'Approve the leads worth an email.' : 'Your searches and their leads.'}<InfoTip>Companies matching your search, with the signal and source for each. Match is a heuristic - review fit yourself.</InfoTip></p>
+          <p className="text-[var(--ink-2)] text-sm mt-1">{jobId ? 'Open a lead to check the source and choose how to reach out.' : 'Start a new search or return to a previous one.'}<InfoTip>Each lead includes a reason for the match and a source. Check the fit before contacting anyone.</InfoTip></p>
         </div>
         {showResultActions && <div className="flex gap-2 items-center">
           <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>
         </div>}
       </div>
+      {audience && !statusError && <p data-testid="result-audience" className="result-audience"><span>Search</span> {audience}</p>}
+      {invalidSearchLink && jobId && <p role="status" className="text-sm mb-4 rounded-md border border-black/20 px-3 py-2">
+        Search not found. This link was invalid, so we opened the search you had in progress.
+      </p>}
       {ready && !jobId && (
         <p className="mb-3 text-sm font-semibold" data-testid="leads-overall-total">
           {ready === 'failed' ? 'Could not check workspace lead totals. Refresh to retry.' : <>
             {ready.ready}{ready.capped ? ' or more' : ''} {ready.ready === 1 ? 'lead' : 'leads'} ready to contact
           </>}
         </p>
+      )}
+      {retryOf && pastJobs?.some(j => j.id === retryOf && j.status === 'failed' && j.lead_count > 0 && !j.test_only) && (
+        <p className="text-sm mb-4">Leads from your earlier search are saved separately. <a className="underline" href={`/app/leads?job_id=${retryOf}`}>View earlier results</a></p>
       )}
       {otherActiveJobId && <p role="status" className="text-sm mb-4 rounded-md border border-black/20 px-3 py-2">
         A search is running. <a className="underline" href={`/app/leads?job_id=${otherActiveJobId}`}>View progress</a>
@@ -1141,8 +1340,12 @@ export default function LeadsClient() {
           <div className="text-sm text-gray-400">Loading this scan...</div>
         </div>
       )}
-      {jobId && (status === 'pending' || status === 'running') && (
+      {jobId && !statusError && (status === 'pending' || status === 'running') && (
         <div className="card p-5 mb-4 space-y-4" data-testid="scan-progress">
+          <div className="flex items-center justify-between gap-2 flex-wrap text-sm text-[var(--ink-2)]">
+            <span>You can leave this page and return to Leads to check progress.</span>
+            {savedLink}
+          </div>
           {/* The stages are what the scan record can honestly tell apart: queued, running (search + read), finishing (contacts
               + fit checks), done. Below it, each source that has started reports live (progress from the status poll). */}
           <Stepper steps={[
@@ -1157,7 +1360,7 @@ export default function LeadsClient() {
             <div className="space-y-2" data-testid="scan-live-progress" role="status" aria-live="polite">
               <div className="text-sm font-semibold">{liveProgressLine(live)}</div>
               {live!.companies.length > 0 && (
-                <ul className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-[var(--ink-3,#9ca3af)]" data-testid="scan-live-companies">
+                <ul className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-[var(--ink-3,#9ca3af)]" data-testid="scan-live-companies" tabIndex={0} aria-label="Companies being checked">
                   {live!.companies.map(c => <li key={c.name} className={c.state === 'checking' ? 'text-[var(--ink-2)]' : undefined} data-state={c.state}>{c.name}{c.state === 'checking' ? ' (checking)' : ''}</li>)}
                 </ul>
               )}
@@ -1171,21 +1374,20 @@ export default function LeadsClient() {
               <InfoTip label="About this scan">
                 <span className="block">{leadsSoFar > 0 ? `${leadsSoFar} lead${leadsSoFar === 1 ? '' : 's'} so far` : status === 'pending' ? 'Not started' : 'Running'}{status === 'pending' ? (createdAt ? ` - queued ${Math.max(0, Math.floor((now - createdAt) / 60))} min ago` : '') : startedAt ? ` - running ${Math.max(0, Math.floor((now - startedAt) / 60))} min` : ''}{attempt ? ` - attempt ${attempt[0]} of ${attempt[1]}` : ''}</span>
                 <span className="block mt-1" data-testid="run-sources">{core ? `Discovery sources this scan can use: ${usableLabels(core) || 'no usable primary discovery source'}.${enrichmentLabels(core) ? ` After discovery: ${enrichmentLabels(core)} (enrichment only).` : ''}` : 'Could not check which sources this scan can use.'}</span>
-                <span className="block mt-1">A scan that stops responding is retried automatically, up to {attempt?.[1] ?? 3} attempts.</span>
+                <span className="block mt-1">If the search stalls, dazl checks whether it can safely continue.</span>
               </InfoTip>
             </div>
-            <button type="button" className="btn-ghost btn-sm" onClick={async () => { const r = await fetch('/api/scan/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ job_id: jobId }) }); const j = await r.json().catch(() => ({})); setCancelNote(r.ok ? (j.note ?? 'Stop requested.') : 'Could not cancel: ' + (j.error ?? 'try again')); if (r.ok) setStatus(j.kept_leads ? 'done' : 'failed'); if (r.ok) setJobError(j.kept_leads ? 'stopped_early' : 'cancelled') }}>Stop this scan</button>
+            <StopSearch key={jobId} jobId={jobId} onStopped={stopped} />
           </div>
-          {cancelNote && <div className="text-[var(--ink-2)] text-xs">{cancelNote}</div>}
         </div>
       )}
       {jobId && status === 'done' && enrichInterrupted && (
         <div className="card p-4 mb-4 text-sm" role="status" data-testid="enrich-interrupted">
           <div>Contacts and fit checks did not finish for this scan.</div>
-          <div className="text-gray-400 text-xs">The stage that finds contacts and checks fit stopped before it ended (for example a restart). {visibleLeads.length > 0 ? 'The leads below are real, but some may be missing contacts or fit grades.' : 'No leads are shown here yet.'} You can start a new scan.</div>
+          <div className="text-[var(--ink-2)] mt-1">{saved ? 'Some details may be missing. Check each lead’s source before reaching out.' : !awaitingResults && 'No leads are shown here yet.'}</div>
         </div>
       )}
-      {jobId && status === 'enriching' && (
+      {jobId && !statusError && status === 'enriching' && (
         <div className="card p-5 mb-4 space-y-4" role="status" data-testid="scan-progress">
           <Stepper steps={[
             { label: 'Read your profile and search', state: 'done' },
@@ -1196,20 +1398,34 @@ export default function LeadsClient() {
           <div className="text-sm border-t border-[var(--line)] pt-3">
             <span className="font-semibold">Finishing - finding contacts and checking fit.</span>
             <InfoTip>{visibleLeads.length > 0 ? 'The leads below are not final yet. ' : ''}The scan is not done until this ends.</InfoTip>
+            <p className="text-[var(--ink-2)] mt-1">You can return to Leads while checks continue.</p>
+            {savedLink}
           </div>
         </div>
       )}
-      {jobId && status === 'failed' && <FailedSearch key={jobId} jobId={jobId} spendLimit={spendLimit} />}
+      {jobId && recovery && !spendLimit && (
+        <section className="card p-4 mb-4 text-sm space-y-2" role="status" data-testid="search-interrupted">
+          <h2 className="font-semibold">{recovery === 'stopped' ? 'Search stopped' : 'This search ended early'}{saved && ' · Leads saved'}</h2>
+          {saved && <p>{recovery === 'research' ? 'We couldn’t finish checking every company. ' : 'Some details may be missing. '}You can review saved leads without running the search again.</p>}
+          {recovery === 'blocked' && <p>We need to check the previous run before this search can be repeated. <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>Contact support</a></p>}
+          <div className="flex items-center gap-2 flex-wrap">
+            {savedLink}
+            {recovery !== 'blocked' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
+          </div>
+        </section>
+      )}
+      {jobId && (!recovery || spendLimit) && status === 'failed' && <FailedSearch key={jobId} jobId={jobId} spendLimit={spendLimit}
+        clarify={stopReason === 'buyer_intent_unresolved' && clarification?.job === jobId ? clarification.query : undefined} />}
 
       {/* A retry reads this tenant's original brief on the server and goes through ordinary admission and spending gates. */}
       {jobId && status === 'failed' && failedRefusal === 'own_key' && <p className="text-sm mb-4"><a className="underline" href="/app/settings" data-testid="scan-refused-key">Open Settings</a></p>}
       {jobId && marketNotice?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status">{marketNotice.text}</p>}
       {jobId && capacityNote?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status" data-testid="capacity-note">{capacityNote.text}</p>}
-      {jobId && status === 'done' && doneNote && (!zeroResultScan || visibleLeads.length > 0) && <ScanDoneNotice notice={doneNote} />}
+      {jobId && status === 'done' && !awaitingResults && doneNote && (!zeroResultScan || visibleLeads.length > 0) && <ScanDoneNotice notice={doneNote} />}
       {jobId && statusError && (
-        <p className="text-gray-400 text-sm mb-4">{statusError === 'not_found'
+        <p role="status" className="text-[var(--ink-2)] text-sm mb-4" data-testid="scan-status-error">{statusError === 'not_found'
           ? <>That scan was not found in this account. <Link className="underline text-[#111]" href="/app/leads">View your past scans</Link>.</>
-          : <>Could not load the scan status - this may be a connection problem, and the scan itself may still be running. <button className="underline text-[#111]" onClick={() => { statusFails.current = 0; setStatusError(null) }}>Retry</button></>}</p>
+          : <>We couldn’t check progress. This search may still be running. <button type="button" className="btn-ghost btn-sm" onClick={() => { statusFails.current = 0; setStatusError(null) }}>Check progress</button> {savedLink}</>}</p>
       )}
       {providerIssuesUnknown && status === 'done' && (
         <p className="text-xs text-[var(--ink-2)] mb-3" data-testid="scan-provider-issues-unknown">Provider failures can&apos;t be shown for this scan: the record of provider calls isn&apos;t available. This is not an all-clear.</p>
@@ -1219,9 +1435,23 @@ export default function LeadsClient() {
           {providerIssues.map((i, k) => <p key={`${i.connector}:${i.status}:${k}`}>{providerIssueText(i)}</p>)}
         </div>
       )}
-      {currentView && status === 'done' && <p className="text-sm font-semibold mb-3" data-testid="lead-total">{readyToContact} {readyToContact === 1 ? 'lead' : 'leads'} ready to contact</p>}
+      {awaitingResults && (readError ? (
+        <div role="status" className="card p-4 mb-4 flex flex-wrap items-center gap-3 text-sm" data-testid="lead-read-error">
+          <p className="flex-1 min-w-[12rem]">{leads.length > 0
+            ? 'Couldn’t refresh these leads. Showing the last results we loaded for this search.'
+            : status === 'done' ? 'This search finished, but we couldn’t load its leads.' : 'We couldn’t load the saved leads for this search.'} Retrying won’t run the search again.</p>
+          <button type="button" className="btn-ghost btn-sm" disabled={readError.retrying} onClick={() => {
+            setLeadReadError({ ...readError, retrying: true })
+            void loadLeads('retry')
+          }}>
+            {readError.retrying ? 'Loading…' : 'Retry loading leads'}
+          </button>
+        </div>
+      ) : <p role="status" className="text-sm mb-3">Loading saved leads…</p>)}
+      {currentView && status === 'done' && (!awaitingResults || leads.length > 0) && <p className="text-sm font-semibold mb-3" data-testid="lead-total">{readyToContact} {readyToContact === 1 ? 'lead' : 'leads'} ready to contact</p>}
       {/* Not ready leads: listed apart, under the one count, never added to it. */}
       {currentView && status === 'done' && (roleUnconfirmed > 0 || likelyReady > 0) && <p className="text-xs text-[var(--ink-2)] -mt-2 mb-3" data-testid="lead-other-contacts">Not counted above: {roleUnconfirmed > 0 && <span data-testid="lead-role-unconfirmed-total">{roleUnconfirmed} with a contact who is not a confirmed buyer</span>}{roleUnconfirmed > 0 && likelyReady > 0 && ' · '}{likelyReady > 0 && <span data-testid="lead-likely-total">{likelyReady} with a likely email (not verified)</span>}</p>}
+      {currentView && status === 'done' && <LookalikeExclusions reasons={quality?.drop_reasons} />}
       {process.env.NEXT_PUBLIC_DAZL_STAGING === '1' && <VerificationFixture />}
       {!jobId && pastJobs && pastJobs.length > 0 && (
         <section className="mb-6" aria-labelledby="your-plays">
@@ -1247,7 +1477,11 @@ export default function LeadsClient() {
             // The run's state in the same words as its Campaigns card, counted from the leads as they stand now (#1136,
             // lib/run-status.ts historyStatus); a scan Campaigns does not list keeps what it recorded
             const h0 = historyStatus(j, currentRuns instanceof Map ? currentRuns.get(j.id) : undefined)
-            const h = h0.run.group === 'technical' ? { ...h0, run: plainRun(h0.run), next: { ...SEARCH_PROBLEM_NEXT } } : h0
+            const interrupted = interruptedSearch(j.status, j.error, j.lead_count > 0)
+            const plain = plainRun(h0.run)
+            const h = interrupted && !h0.run.spend_limit
+              ? { ...h0, run: { ...h0.run, tag: j.lead_count > 0 ? 'Partial results' : 'Stopped', label: interrupted === 'stopped' ? 'Search stopped' : 'This search ended early', detail: null }, next: null }
+              : h0.run.group === 'technical' ? { ...h0, run: plain, next: plain.next } : h0
             // until the current counts arrive, no verdict at all: never the scan-time "N need your review" for a moment
             const pending = currentRuns === null && o.kind !== 'running' && o.kind !== 'enriching'
             const run = h.run, pill = pending ? 'Checking...' : run.tag
@@ -1256,7 +1490,6 @@ export default function LeadsClient() {
               <div key={j.id} className="card p-4 sm:p-5 flex flex-col" data-testid="past-scan" data-outcome={o.kind} data-current={pending ? 'pending' : h.current ? 'yes' : 'recorded'}>
                 <div className="flex items-start justify-between gap-3 mb-2">
                   <a href={`/app/leads?job_id=${j.id}`} className="block min-w-0">
-                    <span className="text-xs text-[var(--ink-3)]">Play</span>
                     <div className="font-semibold leading-snug line-clamp-2" data-testid="past-scan-title">
                       {j.test_only && <span className="text-[var(--ink-3)]">test only · </span>}
                       {j.query ?? (j.csv_domain ? `CSV import: ${j.csv_domain}` : j.business_name)}
@@ -1272,7 +1505,7 @@ export default function LeadsClient() {
                 {/* dazl-qa#14: a past scan that was cut short says so on its card, in plain sight, with the cause */}
                 {!pending && <PartialMark cause={run.partial} className="mb-3 -mt-1" />}
                 <div className="mt-auto flex flex-wrap gap-2">
-                  <a className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.id}`}>Open</a>
+                  <a className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.id}`}>{interrupted && j.lead_count > 0 ? 'Review saved leads' : 'Open'}</a>
                   {!pending && h.next && (h.next.rerun ? <RetrySearch jobId={j.id} label={h.next.text} className="btn-ghost btn-sm" wrap="" testid="next-step" /> : h.next.href ? <GoLink className="btn-ghost btn-sm" href={h.next.href} testid="next-step">{h.next.text}</GoLink> : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
                 </div>
               </div>
@@ -1290,15 +1523,15 @@ export default function LeadsClient() {
       {heldCandidates.length > 0 && (
         <section className="card p-4 mb-4 text-sm" aria-label="Held by checks" data-testid="held-candidates">
           <h2 className="font-medium mb-2">Held by checks ({heldCandidates.length})</h2>
-          <p className="text-[var(--ink-2)] mb-2">Found but not shown as leads, and not counted as needing your review. Each is held for the reason given. Read-only.</p>
+          <p className="text-[var(--ink-2)] mb-2">These results are here for reference. You can read the source when a link is available.</p>
           <ul className="space-y-1">
             {heldCandidates.map(h => (
               <li key={h.id} data-testid="held-candidate">
                 <span className="font-medium">{h.company}</span>
                 {h.signal ? <span className="text-[var(--ink-2)]"> · {h.signal}</span> : null}
                 {h.event_date ? <span className="text-[var(--ink-2)]"> · {h.event_date}</span> : null}
-                <span className="ml-1 rounded bg-[var(--bg-2,#f3f3f3)] px-1" data-testid="held-reason">{h.hold_reason.replace(/_/g, ' ')}</span>
-                {/^https:\/\//.test(h.source_url) ? <a className="ml-1 underline" href={h.source_url} target="_blank" rel="noopener noreferrer nofollow">source</a> : null}
+                <span className="ml-1 rounded bg-[var(--bg-2,#f3f3f3)] px-1" data-testid="held-reason">{heldCandidateReasonText(h.hold_reason)}</span>
+                {/^https:\/\//.test(h.source_url) ? <a className="ml-1 underline" href={h.source_url} target="_blank" rel="noopener noreferrer nofollow">Read source</a> : null}
               </li>
             ))}
           </ul>
@@ -1325,12 +1558,13 @@ export default function LeadsClient() {
         return rows.length>0 ? <details className="mb-4 text-xs text-[var(--ink-2)]" data-testid="proof-undated-prospects">
           <summary className="cursor-pointer">{rows.length} more kept for research, with no date on the source</summary>
           <p className="text-xs my-2">Kept for research, not counted as ready to contact. The source does not show a date for this. No date has been invented; these prospects will not be emailed automatically.</p>
-          {rows.map(l=><div key={l.id} className="py-2 border-t"><strong>{l.company}</strong> — {l.name || 'Contact not found'}<span className="ml-2 text-xs">Date not shown on source</span><ResearchPublishedEmail lead={l}/><a className="text-xs underline" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open proof</a></div>)}
+          {rows.map(l=><div key={l.id} className="py-2 border-t"><strong>{l.company}</strong> — {l.name || 'Contact not found'}<span className="ml-2 text-xs">Date not shown on source</span><ResearchPublishedEmail lead={l}/><CompanyPhones lead={l}/><a className="text-xs underline" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open proof</a></div>)}
         </details>:null
       })()}
+      {jobId && savedLink && <div id="saved-leads" tabIndex={-1} className="scroll-mt-20" />}
       {jobId && visibleLeads.length > 0 && (() => {
         const n = cardCounts(visibleLeads, draftedLeads, approved)
-        return <div className="flex flex-wrap items-center gap-2 mb-3">
+        return <div className="flex flex-wrap items-center gap-2 mb-2">
           <div className="seg" role="tablist" aria-label="Filter leads" data-testid="lead-tabs">
             {(['review', 'approved', 'rejected'] as const).map(t => <button key={t} type="button" role="tab" aria-selected={leadTab === t} onClick={() => setLeadTab(t)} data-testid={`tab-${t}`}>{{ review: 'To decide', approved: 'Approved', rejected: 'Rejected' }[t]}</button>)}
           </div>
@@ -1338,17 +1572,18 @@ export default function LeadsClient() {
           <InfoTip label="About these counts"><span data-testid="card-counts-scope">Cards below, not counting Needs your review{!showSeen && repeats.collapsible ? ' or hidden already-seen leads' : ''}. </span>{n.approved === null ? <span data-testid="card-counts-note">Drafts could not be loaded, so Approved is unknown.</span> : <span data-testid="card-counts-note">Approving a card makes a draft; each email is still approved in Outreach before it sends.</span>}</InfoTip>
         </div>
       })()}
-      {jobId && cardResult && <div className="card px-4 py-3 mb-3 flex flex-wrap items-center gap-3 text-sm" role="status" data-testid="card-result" data-kind={cardResult.kind}>
+      {jobId && cardResult && leads.some(l => l.id === cardResult.id) && <div className="card px-4 py-3 mb-3 flex flex-wrap items-center gap-3 text-sm" role="status" data-testid="card-result" data-kind={cardResult.kind}>
         {cardResult.kind === 'approved'
           ? <><Pill tone="mint">Approved</Pill><span className="flex-1"><span className="font-semibold">{cardResult.company}</span>: draft created.<InfoTip>Nothing is sent. You review and approve the email in Outreach first.</InfoTip></span><a className="btn-primary btn-sm" href={`/app/outreach?job_id=${jobId}`}>Review draft</a></>
-          : <><Pill tone="pink">Rejected</Pill><span className="flex-1"><span className="font-semibold">{cardResult.company}</span>{cardResult.reason ? ` (${cardResult.reason})` : ''} left the list.<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button type="button" className="btn-ghost btn-sm" onClick={() => void quarantine(cardResult.id, true)}>Undo</button></>}
+          : <><Pill tone="pink">Rejected</Pill><span className="flex-1"><span className="font-semibold">{cardResult.company}</span>{cardResult.reason ? ` (${cardResult.reason})` : ''} left the list.<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button type="button" className="btn-ghost btn-sm" disabled={!!contactPending[cardResult.id]} onClick={() => void quarantine(cardResult.id, true)}>Undo</button>
+            {contactMsg[cardResult.id] && <span className="text-xs w-full">{contactMsg[cardResult.id]}</span>}</>}
         <button type="button" aria-label="Dismiss" className="text-[var(--ink-3)] hover:text-[var(--ink)]" onClick={() => setCardResult(null)}><Icon name="x" className="w-4 h-4" /></button>
       </div>}
       <div className={visibleLeads.length ? 'card overflow-hidden divide-y divide-[var(--line)]' : ''}>
         {visibleLeads.length === 0 ? (
           // Loading, failed and status-error states have their own truthful copy above.
           // #1579: with no scan open, nothing is said until the past scans have been read ("No leads yet" beside a list of them was false).
-          status === 'loading' || status === 'failed' || statusError ? null
+          status === 'loading' || status === 'failed' || statusError || awaitingResults ? null
             : !jobId && !pastJobs ? null
             : renderZeroResultReason(zeroResultScan, jobId) ?? <p className="p-10 text-center text-gray-500 text-sm">{unconfirmedTiming.length > 0
               ? 'Leads with unconfirmed timing are listed under Research only.'
@@ -1356,22 +1591,22 @@ export default function LeadsClient() {
               ? 'No leads passed the checks for review.'
               : status === 'done' && currentView?.marked && !currentView.counts
               ? 'Lead results could not be checked. Refresh to try again.'
-              : emptyLeadsMessage(status, 0, hiddenCount, currentView && !currentView.marked ? (currentView.discover ? quality?.needs_review : countLine?.needsReview) : 0, !showSeen && repeats.collapsible ? repeats.repeats : 0, !jobId && pastJobs ? pastJobs.filter(j => j.lead_count > 0).length : 0) ?? ''}</p>
+              : emptyLeadsMessage(status, 0, hiddenCount, currentView && !currentView.marked ? (currentView.discover ? reviewSplit.review.length : countLine?.needsReview) : 0, !showSeen && repeats.collapsible ? repeats.repeats : 0, !jobId && pastJobs ? pastJobs.filter(j => j.lead_count > 0).length : 0, currentView?.discover && !currentView.marked ? researchLeads.length : 0) ?? ''}</p>
         ) : (
-          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
+          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} tab={leadTab} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
         )}
       </div>
       {/* One lead, opened beside the list: everything about it and every action on it lives here, not on the row. */}
       {panelLead && <aside data-testid="lead-panel" aria-label={`${panelLead.company}: details`} className="lead-panel">
-        <div className="lead-panel-bar"><span className="truncate font-semibold">{panelLead.company}</span><button type="button" className="btn-ghost btn-sm" data-testid="lead-panel-close" onClick={() => openLeadPanel(null)}>Close</button></div>
+        <div className="lead-panel-bar"><span className="truncate font-semibold">Lead details</span><button type="button" className="btn-ghost btn-sm" data-testid="lead-panel-close" onClick={() => openLeadPanel(null)}>Close</button></div>
         {leadCard(panelLead)}
       </aside>}
-      {status === 'done' && repeats.collapsible && (
+      {repeats.collapsible && (
         <button onClick={() => setShowSeen(v => !v)} className="text-gray-500 hover:text-white text-xs mt-2 block">
           {showSeen ? 'Hide leads from earlier scans' : `Show ${repeats.repeats} lead${repeats.repeats === 1 ? '' : 's'} seen in your earlier scans`}
         </button>
       )}
-      {status === 'done' && (hiddenCount > 0 || showHidden) && (
+      {currentView && (hiddenCount > 0 || showHidden) && (
         <button onClick={() => setShowHidden(v => !v)} className="text-gray-500 hover:text-white text-xs mt-2">
           {showHidden ? 'Hide hidden leads' : `Show ${hiddenCount} hidden lead${hiddenCount === 1 ? '' : 's'} (low fit or ungraded)`}
         </button>
@@ -1382,31 +1617,33 @@ export default function LeadsClient() {
         <div key={part} data-testid={`${part}-list`}>
           {part === 'review' ? <>
           <h2 className="text-sm font-semibold mt-8 mb-2">Needs your review</h2>
-          <p className="text-gray-500 text-xs mb-3">dazl could not confirm these leads, so they will not be emailed. Open the source and check them yourself - if a lead checks out, confirm it and it moves into your list as confirmed by you, never as source-checked.</p>
+          <p className="text-gray-500 text-xs mb-3">dazl couldn’t verify these leads and won’t email them. Open the source before confirming a lead. It will appear in your list as confirmed by you. The source remains unverified by dazl.</p>
           </> : <>
           <h2 className="text-sm font-semibold mt-8 mb-2" data-testid="research-heading">Research only</h2>
-          <p className="text-gray-500 text-xs mb-3" data-testid="research-intro">dazl could not verify a current, dated event of their own for these leads (no usable date, older than your time window, someone else&apos;s customer, a different place or a closed opening), so they will not be emailed, and checking their sources does not make them ready. Where dazl already searched other sources automatically, each row says so. To change the result, search again with a different signal or source.</p>
+          <p className="text-gray-500 text-xs mb-3" data-testid="research-intro">dazl couldn’t verify a recent event for these companies. They won’t receive emails, and checking their sources does not make them ready. Each lead shows the reason and any other searches dazl tried. Try a different event or source in a new search.</p>
           </>}
           <div className="card divide-y divide-white/5">
             {rows.map(l => (
               <div key={l.id} className="p-4 text-sm" data-testid="review-row">
                 <ReviewCompanyWebsite lead={l} />
-                {!l.quarantined_at && peopleSearchable(l.review_reason) && <div className="text-xs"><WebsiteProvenance lead={l} />{part === 'review' && <PublishedEmailProvenance lead={l} />}</div>}
-                {part === 'research' && !l.quarantined_at && <ResearchPublishedEmail lead={l} />}
+                <LookalikeReasons fit={l.lookalike_fit} />
+                {!l.quarantined_at && peopleSearchable(l.review_reason) && <div className="text-xs"><WebsiteProvenance lead={l} />{part === 'review' && <><PublishedEmailProvenance lead={l} /><CompanyPhones lead={l} /></>}</div>}
+                {part === 'research' && !l.quarantined_at && <><ResearchPublishedEmail lead={l} /><CompanyPhones lead={l} /></>}
                 <LikelyEmailProvenance lead={l}/>
                 <RequestReply lead={l} />
                 {/* #1037: a held lead names its person too (a labelled search result or site listing; it does not make the lead ready). No line when the
                     hold puts the company itself in doubt (lib/people/searchable-holds.ts), the lead was rejected or the row has no company: nobody is named for a company that may be the wrong one. */}
                 {!!l.company && !l.quarantined_at && peopleSearchable(l.review_reason) && <PersonWithProvenance signalSource={l.source_url} nameOnly={onlyNameOnlyRows(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '')} p={leadPerson(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '', undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))} />}
                 <div className="text-gray-400">{plainResearchText(l.signal) ?? 'The event details need checking.'}</div>{hiringTimingLine(l.signal, l.signal_kind) && <div className="text-gray-400 text-xs" data-testid="hiring-not-buying">{hiringTimingLine(l.signal, l.signal_kind)}</div>}
-                <span className="text-[#333] text-xs mr-3">{reviewTimingCopy(unconfirmedIds.has(l.id) ? 'Event timing and current need are unconfirmed.' : (reviewLabel(l.review_reason, l.source_kind) ?? 'Not verified'), l.timing_note)}</span>
+                <span className="text-[#333] text-xs mr-3">{reviewTimingCopy(unconfirmedIds.has(l.id) ? (l.window_held && l.source_kind === 'discover' && discoverDateHold(l)) || 'Event timing and current need are unconfirmed.' : (reviewLabel(l.review_reason, l.source_kind) ?? 'Not verified'), l.timing_note)}</span>
                 {(() => { const r = recoveryNote(l); return r && <p className="text-xs text-[#333] my-1" data-testid="review-recovery">{r.text}</p> })()}
                 <DiscoveredVia l={l} />
                 {/* #1036: the buyer's work email does not wait for the review (lib/people/work-email-review-lane.ts): same targets, same lookup. */}
                 {(() => { const t = reviewLaneWorkEmailTargets(l, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''); return t.length > 0 ? <div data-testid="review-work-email"><WorkEmail leadId={l.id} initial={workEmailInitial(l.id)} targets={t} /></div> : null })()}
                 {l.source_check && <div className="text-xs text-[#333] border-l-2 border-black/30 pl-3 my-2">
-                  <p>Literal page check: {l.source_check.fetch_status}, checked {new Date(l.source_check.checked_at*1000).toISOString()}. Exact quote: {l.source_check.quote_match?'found':'not found'}. Company named with matching quote: {l.source_check.company_named?'yes':'no'}. Supplied email: {l.source_check.contact_match?'found on page':'not found or not supplied'}.</p>
-                  <p>{unconfirmedIds.has(l.id) && !l.day_verified ? 'Event date unconfirmed' : leadCardDateLine(l)}. No semantic signal verification, fit grade, named buyer, current need or consent.</p>
+                  <p><strong>{sourceReadStatus(l.source_check.fetch_status)}</strong> · <time dateTime={new Date(l.source_check.checked_at * 1000).toISOString()}>{new Date(l.source_check.checked_at * 1000).toLocaleString()}</time></p>
+                  {l.source_check.fetch_status === 'fetched' && <p>{l.source_check.quote_match ? (l.source_check.company_named ? 'The quote matched and the page named the company.' : 'The quote matched, but dazl couldn’t confirm the company name.') : 'The exact quote was missing.'} {l.source_check.contact_match ? 'The page listed the supplied email.' : 'No email was supplied or the page didn’t list it.'}</p>}
+                  <p>{unconfirmedIds.has(l.id) && !l.day_verified ? 'Event date unconfirmed' : leadCardDateLine(l)}. This check only compares text. It doesn’t verify the claim, fit, buyer, current need or consent.</p>
                 </div>}
                 <EvidenceRecheck leadId={l.id} />
                 {l.source_kind === 'hiring_feed' && <PageSignals leadId={l.id} />}
@@ -1417,13 +1654,14 @@ export default function LeadsClient() {
                 {/* Labelled actions: check the source first, then confirm - worded for what confirming unlocks for this lead. */}
                 {(() => {
                   const a = reviewAction(l)
-                  const showAction = !unconfirmedIds.has(l.id) &&
+                  const showAction = !l.quarantined_at && !currentView?.marked && !unconfirmedIds.has(l.id) &&
                     (part === 'review' || a.label === 'Keep as research' || a.label === 'Keep this signal')
                   return <div className="mt-3" data-testid="review-actions">
                   <div className="flex flex-wrap gap-2">
                     <a className="btn-ghost text-xs px-3 py-1.5" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open source</a>
-                    {showAction && <button onClick={() => confirmReview(l.id)} className="btn-primary text-xs px-3 py-1.5">{a.label}</button>}
+                    {showAction && <button onClick={() => confirmReview(l.id)} disabled={!!contactPending[l.id]} className="btn-primary min-h-11 text-xs px-3 py-1.5">{a.label}</button>}
                   </div>
+                  {contactMsg[l.id] && <p role="status" className="text-xs mt-2">{contactMsg[l.id]}</p>}
                   {showAction && <p className="text-xs text-[#555] mt-1" data-testid="review-hint">{a.hint}</p>}
                 </div> })()}
               </div>
@@ -1434,8 +1672,8 @@ export default function LeadsClient() {
 
       {(monitors.length > 0 || query.trim().length >= 3) && (
         <div className="mt-6" data-testid="monitors">
-          <h2 className="text-sm font-semibold mb-2 text-gray-300">Continuous Monitors</h2>
-          <p className="text-gray-500 text-xs mb-2">Re-runs your search on a schedule. New companies show up here automatically.</p>
+          <h2 className="text-sm font-semibold mb-2 text-gray-300">Scheduled searches</h2>
+          <p className="text-gray-500 text-xs mb-2">Run a search on a schedule to see new companies here.</p>
           {query.trim().length >= 3 && (
             <button type="button" data-testid="create-monitor" onClick={() => void createMonitorFromSearch()} disabled={monBusy}
               className="btn-ghost text-xs px-3 min-h-11 min-w-11 mb-2 disabled:opacity-50">{monBusy ? 'Creating monitor…' : 'Monitor this search'}</button>

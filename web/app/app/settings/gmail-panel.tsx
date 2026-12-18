@@ -3,14 +3,21 @@ import { useEffect, useRef, useState } from 'react'
 import Caveat from '@/app/app/caveat'
 import { GMAIL_EXPLAINER_PATH } from '@/lib/auth-google-explainer'
 
+const senderInputs = { sender_name: 'sender-name', postal_address: 'sender-address', booking_url: 'sender-booking' }
+type SenderField = keyof typeof senderInputs
+type SenderProblem = { field?: SenderField; message: string }
+
 interface State { reply_reading_on: boolean; autopilot_available?: boolean; google_app_verified?: boolean; gmail: { email: string; status: string; read_granted: boolean } | null; sender: { sender_name: string; postal_address: string; booking_url?: string | null } | null; daily_cap: number; sent_24h: number; sent_today?: number }
 
 export default function GmailPanel() {
   const [s, setS] = useState<State | null>(null)
-  const [name, setName] = useState('')
-  const [addr, setAddr] = useState('')
-  const [booking, setBooking] = useState('')
-  const [msg, setMsg] = useState('')
+  // An empty edit is deliberate. Background Gmail and reply updates only replace untouched fields.
+  const [edits, setEdits] = useState<Partial<Record<SenderField, string>>>({})
+  const name = edits.sender_name ?? s?.sender?.sender_name ?? ''
+  const addr = edits.postal_address ?? s?.sender?.postal_address ?? ''
+  const booking = edits.booking_url ?? s?.sender?.booking_url ?? ''
+  const [problem, setProblem] = useState<SenderProblem | null>(null)
+  const [saved, setSaved] = useState(false)
   const [gmailMsg, setGmailMsg] = useState('')
   const [loadFailed, setLoadFailed] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -24,9 +31,6 @@ export default function GmailPanel() {
     setLoadFailed(!j)
     if (!j) return
     setS(j)
-    setName(n => n || j.sender?.sender_name || '')
-    setAddr(a => a || j.sender?.postal_address || '')
-    setBooking(b => b || j.sender?.booking_url || '')
   }
   useEffect(() => {
     const sequence = requests.current
@@ -63,22 +67,44 @@ export default function GmailPanel() {
     if (loaded && window.location.hash === '#sender-details') document.getElementById('sender-details')?.scrollIntoView()
   }, [loaded])
 
-  async function saveSender(e: React.FormEvent) {
+  useEffect(() => {
+    if (problem?.field) document.getElementById(senderInputs[problem.field])?.focus()
+  }, [problem])
+
+  function edit(field: SenderField, value: string) {
+    setEdits(previous => ({ ...previous, [field]: value }))
+    if (!problem?.field || problem.field === field) setProblem(null)
+    setSaved(false)
+  }
+
+  async function saveSender(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if (saving) return
+    setSaved(false)
+    if (!name.trim()) return setProblem({ field: 'sender_name', message: 'Enter the name recipients will see.' })
+    if (!addr.trim()) return setProblem({ field: 'postal_address', message: 'Enter your full mailing address.' })
+    const link = e.currentTarget.querySelector<HTMLInputElement>('#sender-booking')
+    if (booking.trim() && (!booking.trim().startsWith('https://') || link?.validity.typeMismatch)) {
+      return setProblem({ field: 'booking_url', message: 'Enter a full booking link starting with https:// or leave it empty.' })
+    }
     setSaving(true)
-    setMsg('')
+    setProblem(null)
     try {
       const r = await fetch('/api/outreach/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sender_name: name, postal_address: addr, booking_url: booking }) })
       if (!r.ok) {
-        const reason = r.status === 400 ? (await r.json().catch(() => null))?.error : null
-        setMsg(r.status === 403 ? 'You need permission to change sender details.' : reason || 'Could not save sender details. Please try again.')
+        const reason = r.status === 400 ? await r.json().catch(() => null) : null
+        const field = typeof reason?.field === 'string' && Object.hasOwn(senderInputs, reason.field) ? reason.field as SenderField : undefined
+        setProblem({ field, message: r.status === 403 ? 'You need permission to change sender details.'
+          : typeof reason?.error === 'string' ? reason.error : 'Could not save sender details. Please try again.' })
         return
       }
-      setMsg('Sender details saved.')
+      // A slow or failed follow-up GET must not make a successful save look undone.
+      setS(previous => previous && { ...previous, sender: { sender_name: name, postal_address: addr, booking_url: booking } })
+      setEdits({})
+      setSaved(true)
       window.dispatchEvent(new Event('sender-updated'))
       void load()
-    } catch { setMsg('Could not save sender details. Check your connection and try again.') }
+    } catch { setProblem({ message: 'Could not save sender details. Check your connection and try again.' }) }
     finally { setSaving(false) }
   }
   async function disconnect() {
@@ -96,6 +122,8 @@ export default function GmailPanel() {
   const retry = <p className="text-sm mb-3" role="alert">Could not check your Gmail connection or sender details. <button className="underline" onClick={() => void load()}>Try again</button></p>
   if (!s) return loadFailed ? retry : <p role="status" className="text-sm mb-4">Loading Gmail and sender details…</p>
   const field = 'field min-h-11 min-w-0 w-full text-sm'
+  const fieldError = (key: SenderField) => problem?.field === key &&
+    <p id={senderInputs[key] + '-error'} role="alert" className="mt-1 text-sm text-dazl-alert">{problem.message}</p>
   return (
     <>
     <div id="gmail-connection" className="card p-6 mb-4 scroll-mt-6">
@@ -134,23 +162,34 @@ export default function GmailPanel() {
     <div id="sender-details" className="card p-6 mb-4 scroll-mt-6">
       <h3 className="font-semibold mb-1">Sender details</h3>
       {typeof s.daily_cap === 'number' && <p className="text-sm text-[var(--ink-2)] mb-4">Sent today: {s.sent_today ?? s.sent_24h} of {s.daily_cap}. The count starts again at midnight in your account’s time zone (UTC if none is saved).</p>}
-      <form onSubmit={saveSender} className="flex flex-col gap-4 text-sm">
-        <label className="flex flex-col gap-1">Name recipients see
-          <input className={field} placeholder="Pat Smith, Acme Roofing" value={name} required maxLength={100} onChange={e => setName(e.target.value)} />
-        </label>
+      <form onSubmit={saveSender} noValidate className="flex flex-col gap-4 text-sm">
+        <div>
+          <label className="block mb-1" htmlFor="sender-name">Name recipients see</label>
+          <input id="sender-name" className={field} value={name} required maxLength={100} disabled={saving}
+            aria-invalid={problem?.field === 'sender_name'} aria-describedby={problem?.field === 'sender_name' ? 'sender-name-error' : undefined}
+            onChange={e => edit('sender_name', e.target.value)} />
+          {fieldError('sender_name')}
+        </div>
         <div>
           <label className="block mb-1" htmlFor="sender-address">Mailing address</label>
-          <input id="sender-address" aria-describedby="sender-address-help" className={field} value={addr} required maxLength={300} onChange={e => setAddr(e.target.value)} />
+          <input id="sender-address" className={field} value={addr} required maxLength={300} disabled={saving}
+            aria-invalid={problem?.field === 'postal_address'} aria-describedby={problem?.field === 'postal_address' ? 'sender-address-help sender-address-error' : 'sender-address-help'}
+            onChange={e => edit('postal_address', e.target.value)} />
+          {fieldError('postal_address')}
           <p id="sender-address-help" className="text-xs text-[var(--ink-2)] mt-1">Include your full mailing address in every outreach email to comply with anti-spam rules.</p>
         </div>
         <div>
           <label className="block mb-1" htmlFor="sender-booking">Booking link (optional)</label>
-          <input id="sender-booking" aria-describedby="sender-booking-help" className={field} type="url" placeholder="https://cal.com/you" value={booking} maxLength={300} onChange={e => setBooking(e.target.value)} />
+          <input id="sender-booking" className={field} type="url" placeholder="https://cal.com/you" value={booking} maxLength={300} disabled={saving}
+            aria-invalid={problem?.field === 'booking_url'} aria-describedby={problem?.field === 'booking_url' ? 'sender-booking-help sender-booking-error' : 'sender-booking-help'}
+            onChange={e => edit('booking_url', e.target.value)} />
+          {fieldError('booking_url')}
           <p id="sender-booking-help" className="text-xs text-[var(--ink-2)] mt-1">Paste your full booking link, such as https://calendly.com/you. We include it in automatic follow-ups.</p>
         </div>
         <button disabled={saving} className="btn-ghost px-5 py-2 text-sm w-fit">{saving ? 'Saving…' : 'Save sender details'}</button>
       </form>
-      {msg && <p className="text-sm text-[var(--ink-2)] mt-2" role="status">{msg}</p>}
+      {problem && !problem.field && <p className="text-sm text-dazl-alert mt-2" role="alert">{problem.message}</p>}
+      {saved && <p className="text-sm text-[var(--ink-2)] mt-2" role="status">Sender details saved.</p>}
     </div>
     </>
   )

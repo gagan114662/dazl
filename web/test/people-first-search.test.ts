@@ -109,3 +109,127 @@ test('a people request searches profiles first, asks about the employers, and re
   for(const [,s] of people){assert.match(s.person??'',/^Pat Person[A-D]$/);assert.match(s.linkedin_url??'',/^https:\/\/www\.linkedin\.com\/in\/person-\d$/)}
  }finally{globalThis.fetch=real}
 })
+
+test('#2249 a vacancy or appointment describes the company event, not the buyer to look up', () => {
+  for (const query of [
+    'Companies hiring a head of operations',
+    'Organisations that recently posted an office manager job',
+    'Businesses that appointed a new managing partner',
+    'Companies with a new CEO, COO or head of operations',
+  ]) assert.deepEqual(rolesIn(query), [], query)
+  assert.deepEqual(rolesIn('Founders at companies hiring a head of sales'), ['Founder'])
+  assert.deepEqual(rolesIn('Companies hiring an office manager. Contact their founders.'), ['Founder'])
+  assert.deepEqual(rolesIn('Businesses with new products, contact their CEOs'), ['CEO'])
+  assert.deepEqual(rolesIn('New heads of sales who started in the past month'), ['head of sales'])
+  assert.deepEqual(rolesIn('Newly appointed CEOs of small companies'), ['CEO'])
+  assert.deepEqual(rolesIn('Founders posting that they are hiring an office manager'), ['Founder'])
+})
+
+test('#2251 preserve identity and employer when a result includes qualifications or a multipart surname', async () => {
+ const {parseProfileHit}=await import('../lib/people/people-search.ts')
+ const hit=(line:string)=>({url:'https://www.linkedin.com/in/fixture-profile',title:line+' | LinkedIn',snippet:'',date:null})
+ for(const [label,name] of [
+  ['Mira Ortiz, MBA, CPA','Mira Ortiz'],
+  ['Mira Ortiz Ph.D.','Mira Ortiz'],
+  ['Mira Ortiz - MSc, MPH','Mira Ortiz'],
+  ['Mira van der Meer','Mira van der Meer'],
+  ['Daniel de Rossi, P.Eng.','Daniel de Rossi'],
+ ]) {
+  const row=hit(label+' — Founder — River Arts')
+  assert.equal(profileLine(row)?.name,name)
+  assert.deepEqual(parseProfileHit(row,'River Arts'),{name,title:'Founder'})
+  assert.equal(parseProfileHit(row,'Other Arts'),null)
+  assert.equal(peopleFrom([row],['Founder']).length,1)
+ }
+ for(const line of [
+  'Mira O., MBA - Founder at River Arts', 'Mira Ortiz, Lee Yu - CEO at River Arts',
+  'Mira Ortiz, Founder - CEO at River Arts', 'Mira Ortiz, MBA - Former CEO at River Arts',
+  'Mira Ortiz - Consultant - CEO - River Arts','Mira Ortiz - Founder at River Arts - Rose Arts',
+ ]) {
+  assert.equal(profileLine(hit(line)),null,line)
+  assert.equal(parseProfileHit(hit(line),'River Arts'),null,line)
+ }
+})
+
+test('#2251 a shortened result requires an exact employer and a current headline, never a history mention',async()=>{
+ const {parseProfileHit}=await import('../lib/people/people-search.ts')
+ const row=(snippet:string)=>({url:'https://www.linkedin.com/in/mira-ortiz',title:'Mira Ortiz - River Arts | LinkedIn',snippet,date:null})
+ const line=row('Co-Founder & CEO at River Arts · Experience: River Arts · Location: Leeds')
+ assert.deepEqual(parseProfileHit(line,'River Arts'),{name:'Mira Ortiz',title:'Co-Founder & CEO'})
+ assert.equal(peopleFrom([line],['Founder'])[0]?.employer,'River Arts')
+ assert.equal(peopleFrom([line],['CTO']).length,0)
+ for(const text of [
+  'CEO at River Arts Studios','Experience: CEO at River Arts','Former CEO at River Arts',
+  'Assistant to CEO at River Arts','Seeking CEO at River Arts','CEO at Rose Arts · Experience: River Arts',
+  'CEO at River Arts · Experience: Rose Arts','CEO at Rose Arts and founder at River Arts',
+  'CEO at River Arts · Owner at Rose Arts','CEO at River Arts | Other',
+ ]) {
+  assert.equal(profileLine(row(text)),null,text)
+  assert.equal(parseProfileHit(row(text),'River Arts'),null,text)
+ }
+})
+
+test('#2251 skip duplicate, disputed or incorrectly assigned employer decisions in either order',()=>{
+ const line=profileLine({url:'https://www.linkedin.com/in/mira-ortiz',title:'Mira Ortiz - CEO - River Arts'})!
+ const fit={company:'River Arts',evidence_url:line.url,buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer',entity:'single_organisation'}
+ const rejected={...fit,buyer_fit:false,evidence_url:line.url+'?from=search'}
+ assert.deepEqual(fittingPeople({candidates:[fit]},[line]),[line])
+ for(const candidates of [[fit,rejected],[rejected,fit],[fit,fit],[{...fit,company:'River Arts Consulting'}]]){
+  assert.deepEqual(fittingPeople({candidates},[line]),[])
+ }
+ assert.deepEqual(fittingPeople({candidates:[fit]},[line,{...line,employer:'Rose Arts'}]),[])
+})
+
+test('#2249 a small people search also asks for the employer’s own evidence within the same cap', async () => {
+  const original = globalThis.fetch, limit = process.env.DAZL_SEARCH_QUERIES
+  const signal = '"we manage our own" "field inspections" manufacturing Leeds'
+  const hiring = 'careers "internal inspection team" Leeds'
+  const sent: string[] = []
+  const type = 'Manufacturers that do their own field inspections'
+  try {
+    process.env.DAZL_SEARCH_QUERIES = '3'
+    globalThis.fetch = async (input, init) => {
+      const u = new URL(String(input))
+      if (u.pathname === '/health') return Response.json({ completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true })
+      if (!init?.body) return new Response(null)
+      const b = JSON.parse(String(init.body))
+      if (u.hostname === 'search.fixture.test') {
+        sent.push(...b.queries)
+        return Response.json(Object.fromEntries(b.queries.map((q: string) => [q, []])))
+      }
+      assert.equal(b.response_kind, 'buyer_company_plan')
+      return Response.json({response:JSON.stringify({seller_category:'Auditing tools',buyer_types:[type,'Workshops','Factories'],buyer_contacts:['Owner'],location:'Leeds',search_queries:[signal,hiring]})})
+    }
+    await runWithoutAccountSpend('test', () => runHermesDiscovery({query:'Owners of manufacturers in Leeds that do their own field inspections',offer:'Auditing tools'},{apiKey:'fixture'}))
+    assert.equal(sent.length,3)
+    assert.match(sent[0],/^site:linkedin\.com\/in .*Manufacturers Leeds$/)
+    assert.deepEqual(new Set(sent.slice(1)),new Set([signal,hiring]))
+  } finally {
+    globalThis.fetch = original
+    if (limit === undefined) delete process.env.DAZL_SEARCH_QUERIES
+    else process.env.DAZL_SEARCH_QUERIES = limit
+  }
+})
+
+test('profiles and employer evidence share the cap without duplicates or wasted slots', async () => {
+  const {combinePeopleQueries} = await import('../lib/search/people-first.ts')
+  assert.deepEqual(combinePeopleQueries(['p1','p2','p3'], ['e1','e2','e3'], 4), ['p1','e1','e2','p2'])
+  assert.deepEqual(combinePeopleQueries(['p1','p2'], ['p1','e2','p2','e3'], 4), ['p1','e2','p2','e3'])
+  assert.deepEqual(combinePeopleQueries(['p1','p2'], [], 1), ['p1'])
+  assert.deepEqual(combinePeopleQueries([], ['e1','e2'], 2), ['e1','e2'])
+  assert.deepEqual(combinePeopleQueries(['p1'], ['e1'], 0), [])
+  const excluded = 'Studios that do their own printing without contractors'
+  assert.ok(peopleQueries([excluded], 'Leeds', ['Owner'], 1)[0].includes(excluded))
+})
+
+test('#2257 profile queries share location exclusions with company discovery',()=>{
+ assert.deepEqual(placesIn('France et Allemagne sauf Autriche'),['France','Allemagne'])
+ assert.deepEqual(placesIn('France & Germany except Austria and Switzerland'),['France','Germany'])
+ assert.deepEqual(placesIn('Trinidad and Tobago, Canada'),['Trinidad and Tobago','Canada'])
+ assert.equal(peopleQueries(['Studios'],'France and Belgium except Austria',['Owner'],5).some(q=>q.includes('Austria')),false)
+})
+
+test('#2257 a reviewed country exclusion cannot become a profile destination or a worldwide search',()=>{
+ assert.deepEqual(placesIn('Belgium and Germany', 'Studios. Skip: Germany'),['Belgium'])
+ assert.deepEqual(peopleQueries(['Studios'],'Germany',['Owner'],6,'Studios. Skip: Germany'),[])
+})

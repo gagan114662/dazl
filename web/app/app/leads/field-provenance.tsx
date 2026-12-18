@@ -23,6 +23,29 @@ type DisplayEmail = { address: string; source_url: string; display_only: true }
 type WebsiteLead = Pick<PublishedEmailLead, 'enrichments'> & {
   company_domain: string | null
   company_first_published_email?: DisplayEmail | null
+  source_kind?: string | null
+  source_url?: string | null
+  evidence_excerpt?: string | null
+  confidence?: number | null
+  human_confirmed_from?: string | null
+  own_fetch_failure?: string | null
+  review_reason?: string | null
+  quarantined_at?: number | null
+  evidence_purged_at?: number | null
+  source_check?: { fetch_status: string; quote_match: boolean; company_named: boolean } | null
+}
+
+// A company page can be the original evidence without a separate contact record.
+// Cite only that exact page, never a constructed homepage or third-party listing.
+function discoveryPage(lead: WebsiteLead, domain: string) {
+  if (lead.source_kind !== 'discover' || !lead.evidence_excerpt?.trim() || lead.own_fetch_failure
+    || lead.review_reason || lead.quarantined_at != null || lead.evidence_purged_at != null) return null
+  // Human confirmation clears review_reason but does not validate the original page.
+  if (lead.human_confirmed_from || lead.confidence == null) return null
+  const check = lead.source_check
+  if (check && (check.fetch_status !== 'fetched' || !check.quote_match || !check.company_named)) return null
+  const page = webUrl(lead.source_url)
+  return page && discoverSite(page.hostname) === domain ? page.href : null
 }
 
 export function WebsiteProvenance({ lead }: { lead: WebsiteLead }) {
@@ -53,7 +76,7 @@ export function WebsiteProvenance({ lead }: { lead: WebsiteLead }) {
 
   return <span className="inline-flex flex-wrap items-center gap-x-2 text-[var(--ink-2)]">
     <a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={`https://${domain}`} target="_blank" rel="noopener noreferrer nofollow" data-testid="lead-website">Website: {domain}</a>
-    <FieldSource field="Website" source={webUrl(stored?.source_url)?.href ?? basisSource ?? contactSource?.href} />
+    <FieldSource field="Website" source={webUrl(stored?.source_url)?.href ?? basisSource ?? contactSource?.href ?? discoveryPage(lead, domain)} />
   </span>
 }
 

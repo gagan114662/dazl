@@ -13,14 +13,20 @@ export default function AdvancedPanel() {
   const [session, setSession] = useState<Record<string, string>>({})
   const [ack, setAck] = useState<Record<string, boolean>>({})
   const [msg, setMsg] = useState('')
+  const [loadFailed, setLoadFailed] = useState(false)
 
-  async function load() { const r = await fetch('/api/settings/advanced'); if (r.ok) setSt(await r.json()) }
-  useEffect(() => { void load() }, [])
+  async function load() {
+    const settings = await fetch('/api/settings/advanced').then(r => r.ok ? r.json() : null).catch(() => null)
+    setLoadFailed(!settings)
+    if (settings) setSt(settings)
+  }
+  useEffect(() => { void Promise.resolve().then(load) }, [])
   async function post(body: object) {
     const r = await fetch('/api/settings/advanced', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
     const j = await r.json(); setMsg(r.ok ? '' : panelError(j.error, 'Something went wrong')); void load(); return r.ok
   }
-  if (!st) return null
+  const retry = <p role="alert" className="text-sm text-dazl-alert">Could not check connectors. <button className="underline" onClick={() => void load()}>Try again</button></p>
+  if (!st) return loadFailed ? retry : null
   function PasteForm(c: Channel, p: P) {
     return (
           <form method="post" className="flex flex-col gap-2" autoComplete="off" onSubmit={async e => { e.preventDefault(); if (await post({ action: 'save', platform: p.platform, session: session[p.platform] ?? '' })) setSession({ ...session, [p.platform]: '' }) }}>
@@ -61,27 +67,33 @@ export default function AdvancedPanel() {
   return (
     <div id="connectors" className="card p-6 mb-4 scroll-mt-6">
       <h2 className="font-semibold mb-1">Connectors</h2>
+      {loadFailed && retry}
       <Caveat className="text-[#555] text-sm mb-3" summary="dazl reads public web pages for free; optional signed-in sources stay off until you accept the risk notice.">dazl reads public web pages for free. Public sources need no setup or key of your own. Some use third-party services that receive the URLs or search terms. Signed-in sources are optional and stay off until you accept the risk notice and connect your own account.</Caveat>
       <Caveat className="text-[#555] text-sm mb-3" summary="Signed-in sources break most platforms' terms and can get the account you use limited or banned - use a spare account, never your main one.">Signed-in sources use your own logged-in session on a platform to find leads there. This breaks the terms of most of these platforms. They can limit or ban the account you use. Use a spare account you can afford to lose, never your main one. You accept that risk yourself; dazl cannot protect your account.</Caveat>
       <Caveat className="text-[#555] text-sm mb-4" summary="Your session is encrypted and used only for your scans; leads from pages behind a login always go to needs review.">Your session is encrypted, used only for your scans, rate limited, and logged below your scans in the lookup history. Leads from pages behind a login are never verified automatically. They go to needs review. Remove a session at any time.</Caveat>
-      {([0, 1, 2] as const).map(t => (
-        <div key={t} className="mt-5">
-          <div className="text-xs font-mono uppercase tracking-wider text-[#555] mb-1">{GROUP_LABEL[t]}</div>
-          {CHANNELS.filter(c => c.tier === t && c.id !== 'linkedin' /* LinkedIn has its own card: linkedin-extension-panel.tsx */).map(c => {
-            const p = c.platform ? st.platforms.find(x => x.platform === c.platform) : undefined
-            return (
-              <div key={c.id} className="border-t border-[#ddd] pt-3 mt-3 text-sm">
-                <div className="flex items-center justify-between gap-3 mb-1">
-                  <span className="font-medium">{c.name}</span>
-                  <span className="badge">{connectorBadge(c, p)}</span>
+      {([0, 1, 2] as const).map(t => {
+        // LinkedIn has its own card. Only show a group heading when there are rows left here.
+        const channels = CHANNELS.filter(c => c.tier === t && c.id !== 'linkedin')
+        if (!channels.length) return null
+        return (
+          <div key={t} className="mt-5">
+            <div className="text-xs font-mono uppercase tracking-wider text-[#555] mb-1">{GROUP_LABEL[t]}</div>
+            {channels.map(c => {
+              const p = c.platform ? st.platforms.find(x => x.platform === c.platform) : undefined
+              return (
+                <div key={c.id} className="border-t border-[#ddd] pt-3 mt-3 text-sm">
+                  <div className="flex items-center justify-between gap-3 mb-1">
+                    <span className="font-medium">{c.name}</span>
+                    <span className="badge">{connectorBadge(c, p)}</span>
+                  </div>
+                  <p className="text-[#555] mb-2">{c.note}</p>
+                  {p && Row(c, p)}
                 </div>
-                <p className="text-[#555] mb-2">{c.note}</p>
-                {p && Row(c, p)}
-              </div>
-            )
-          })}
-        </div>
-      ))}
+              )
+            })}
+          </div>
+        )
+      })}
       {msg && <p className="text-sm text-[#555] mt-3">{msg}</p>}
     </div>
   )

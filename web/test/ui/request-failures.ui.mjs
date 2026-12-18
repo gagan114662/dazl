@@ -91,10 +91,10 @@ try {
       await page.getByRole('button', { name: 'Try again' }).click()
       await page.getByTestId('thread-card').waitFor()
       await page.getByRole('button', { name: 'Reject' }).click()
-      await page.getByTestId('card-error').filter({ hasText: 'Not rejected' }).waitFor()
+      await page.getByTestId('card-error').filter({ hasText: 'Could not confirm the rejection' }).waitFor()
       assert.equal(await page.getByTestId('thread-card').count(), 1, 'a failed reject keeps the thread')
       await page.getByRole('button', { name: 'I posted it' }).click()
-      await page.getByTestId('card-error').filter({ hasText: 'Not marked as posted' }).waitFor()
+      await page.getByTestId('card-error').filter({ hasText: 'Could not confirm the posted status' }).waitFor()
       assert.equal(count(hits, 'POST /api/replies'), 2, 'each failed mutation was sent once, never auto-reissued')
       await shot(page, `social-mutation-error-${size}`)
       await ctx.close()
@@ -142,7 +142,7 @@ try {
       const link = page.getByPlaceholder('https://news-site.example/big-story')
       await link.fill('https://news.example/story')
       await page.getByRole('button', { name: 'Draft take' }).click()
-      await page.getByTestId('newsjack-error').filter({ hasText: 'may or may not exist' }).waitFor()
+      await page.getByTestId('newsjack-error').filter({ hasText: 'Could not confirm a new draft' }).waitFor()
       assert.equal(await link.inputValue(), 'https://news.example/story', `${label}: link kept`)
       assert.equal(count(hits, 'POST /api/seo/newsjack'), 1, `${label}: sent once`)
       assert.ok(count(hits, 'GET /api/seo/newsjack') >= 2, `${label}: list reloaded for the owner to check`)
@@ -162,6 +162,20 @@ try {
       assert.ok(count(hits, 'GET /api/seo/audit') >= 2, 'saved audits reloaded after the lost response')
       assert.equal(await page.getByRole('button', { name: 'Run audit' }).isEnabled(), true)
       await shot(page, `audit-outcome-unknown-${size}`)
+      await ctx.close()
+    }
+    // #902: a malformed successful first response stays in the inbox and recovers by reading again.
+    {
+      let ready = false
+      const { ctx, page, hits } = await open('/app/inbox', vp, u =>
+        u.pathname === '/api/outreach/inbox' ? { body: ready ? INBOX : { unexpected: true } } : undefined)
+      await page.getByTestId('inbox-retry').waitFor({ timeout: 15000 })
+      await page.getByText('Could not load your inbox (unexpected response).', { exact: false }).waitFor()
+      await shot(page, `inbox-unreadable-${size}`)
+      ready = true
+      await page.getByTestId('inbox-retry').click()
+      await page.getByTestId('inbox-thread').first().waitFor()
+      assert.equal(count(hits, 'POST /api/outreach/inbox'), 0)
       await ctx.close()
     }
     // Inbox: a failed thread read and a successful-empty read each get a terminal state; failed load-more is reported.
