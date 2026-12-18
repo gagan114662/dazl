@@ -327,6 +327,8 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
           if (requestSignal.aborted && !signal?.aborted) interrupt(null, 'gateway_timeout')
           hold = await reserve()
           settled = false
+          // A sibling can stop research while the ledger is committing.
+          await beforeRetry?.()
           checkAttempt(usage)
           requestSignal.throwIfAborted()
           retry = true

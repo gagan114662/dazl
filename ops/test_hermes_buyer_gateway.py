@@ -252,11 +252,25 @@ class CodexTestRoute(unittest.TestCase):
                 self.run_codex(payload, stdout=self.research_reply() + '\n' + tail)
             self.assertEqual(error.exception.status_code, status)
 
+    def test_rate_limit_must_come_from_a_diagnostic_and_not_the_lead(self):
+        for event, code, status in [
+                ('{"type":"turn.failed","error":{"status":429}}', 0, 429),
+                ('{"type":"error","status_code":"429"}', 1, 429),
+                ('{"type":"item.completed","item":{"type":"agent_message","text":"API rate limits"}}', 1, 502)]:
+            with self.assertRaises(gateway.CodexFailed) as result:
+                self.run_codex({'prompt': 'private', 'response_kind': 'buyer_research_turn'}, stdout=event, code=code)
+            self.assertEqual(result.exception.status_code, status)
+
     def test_no_recovery_after_a_partial_answer_uncertain_cleanup_or_error(self):
         import subprocess
         start = b'{"type":"turn.started"}\n'
         for output, diagnostic, reaped, status in [
                 (start, b'HTTP 429', True, 429),
+                (b'{"type":"turn.started","refusal":true}', b'', True, 502),
+                (b'{"type":"turn.started","status_code":429}', b'', True, 429),
+                (b'{"type":"thread.started","error":"denied"}\n' + start, b'', True, 502),
+                (b'{"type":"thread.started","thread_id":"abc"}\n' + start, b'', True, 504),
+                (start + b'{"type":"item.completed","item":{"text":"API rate limits"}}', b'', True, 502),
                 (start, b'Authentication required', True, 502),
                 (start, b'', False, 502),
                 (b'', b'', True, 502),

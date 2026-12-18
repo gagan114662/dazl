@@ -152,7 +152,7 @@ def _codex_limited(stderr):
         text = text.decode('utf-8', errors='replace')
     text = text.lower()
     # A time, address or phone in the supplied text can also contain 429.
-    status = re.search(r'\b(?:http(?:/\d(?:\.\d)?)?|status(?:[ _-]?code)?|error)\s*[:=]?\s*429\b', text)
+    status = re.search(r'\b(?:http(?:/\d(?:\.\d)?)?|status(?:[ _-]?code)?|error)"?\s*[:=]?\s*"?429\b', text)
     return bool(status) or text.strip() == '429' or any(word in text for word in CODEX_LIMIT_WORDS)
 
 
@@ -248,6 +248,21 @@ def _run_codex(command, *, input, timeout, capture_output, **kwargs):
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
+def _research_limited(output):
+    # The event stream also contains untrusted page content. Only read
+    # diagnostics, never a model answer or a reasoning item, for backoff.
+    import json
+    for line in (output or '').splitlines():
+        try:
+            event = json.loads(line)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(event, dict) and event.get('type') in ('error', 'turn.failed', 'turn.started', 'thread.started'):
+            if _codex_limited(json.dumps(event)):
+                return True
+    return False
+
+
 def _research_message(output, *, stalled=False):
     """Read the same text-only JSON events as the private benchmark CLI."""
     import json
@@ -263,8 +278,10 @@ def _research_message(output, *, stalled=False):
     # A partial response, an unknown tool, a completed turn or a refusal
     # cannot authorize the app to start a new research turn.
     if stalled:
-        kinds = [e.get('type') for e in events]
-        if kinds in (['turn.started'], ['thread.started', 'turn.started']):
+        start = events[0]
+        clean_thread = (start.get('type') == 'thread.started' and set(start) <= {'type', 'thread_id'}
+                        and isinstance(start.get('thread_id', ''), str))
+        if events[-1] == {'type': 'turn.started'} and (len(events) == 1 or (len(events) == 2 and clean_thread)):
             raise CodexTurnTimeout()
         raise CodexFailed(502)
     items = [e.get('item') for e in events if e.get('type') == 'item.completed']
@@ -328,7 +345,7 @@ def codex_complete(payload, *, run=None, environ=None):
             done = run(command, cwd=work, env={'PATH': environ.get('PATH', '/usr/bin:/bin')}, input=CODEX_PREAMBLE + prompt,
                        capture_output=True, text=True, timeout=limit)
         except subprocess.TimeoutExpired as error:
-            if _codex_limited(error.stderr) or (research and _codex_limited(error.output)):
+            if _codex_limited(error.stderr) or (research and _research_limited(error.output)):
                 print('codex_failed reason=limit', file=sys.stderr, flush=True)
                 raise CodexFailed(429) from None
             print('codex_failed reason=timeout', file=sys.stderr, flush=True)
@@ -336,7 +353,7 @@ def codex_complete(payload, *, run=None, environ=None):
                 _research_message(error.output, stalled=True)
             raise CodexFailed(502) from None
     if done.returncode != 0:
-        limited = _codex_limited(done.stderr) or (research and _codex_limited(done.stdout))
+        limited = _codex_limited(done.stderr) or (research and _research_limited(done.stdout))
         print('codex_failed exit=%d reason=%s' % (done.returncode, 'limit' if limited else 'unavailable'), file=sys.stderr, flush=True)
         raise CodexFailed(429 if limited else 502)
     text = _research_message(done.stdout) if research else (done.stdout or '').strip()
