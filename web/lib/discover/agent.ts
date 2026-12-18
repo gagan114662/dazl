@@ -55,7 +55,7 @@ export interface DiscoveredLead {
 export interface DiscoverUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; searches: number; requests: number; usd: number }
 // A page Claude's own tools returned during the run: a search result (title, and the page's age when the index knows it) or a page it
 // opened (its text). check.ts uses these to tell a proof URL the run really saw from one the model made up.
-export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
+export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
 const SYSTEM = `You find sales leads for a seller. You are given what the seller sells and who they want to find.

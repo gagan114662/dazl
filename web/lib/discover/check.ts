@@ -395,6 +395,7 @@ export function structuredDay(html: string, now: Date, hiringOnly: boolean, page
 type PostingIdentity = Pick<StructuredDay, 'title' | 'url' | 'postings' | 'names_page'>
 function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null) {
   let found: StructuredDay | null = null, postings = 0
+  let employer: string | null = null, postingTitle: string | null = null
   const expired: PostingIdentity[] = []
   const articleDays = new Set<string>()
   const visit = (value: unknown): void => {
@@ -403,7 +404,13 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
     const o = value as Record<string, unknown>
     const types = (Array.isArray(o['@type']) ? o['@type'] : [o['@type']]).filter((t): t is string => typeof t === 'string')
     const posting = types.some(t => schemaRoot(t) === 'JobPosting')
-    if (posting) postings++
+    if (posting) {
+      postings++
+      const org = o.hiringOrganization
+      const name = org && typeof org === 'object' ? (org as Record<string, unknown>).name : null
+      employer = typeof name === 'string' ? name : null
+      postingTitle = typeof o.title === 'string' ? o.title : null
+    }
     const type = types.find(t => schemaRoot(t) === (hiringOnly ? 'JobPosting' : 'Article'))
     const field = hiringOnly ? 'datePosted' : 'datePublished'
     const raw = type ? o[field] : undefined
@@ -440,7 +447,8 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
     : ''
   const gone = expired.some(node => datesThisPosting({ ...node, postings }, heading, pageUrl))
   const date = gone || found === null || articleDays.size > 1 ? null : { ...(found as StructuredDay), postings }
-  return { date, gone, hasExpiredPosting: expired.length > 0 }
+  return { date, gone, hasExpiredPosting: expired.length > 0,
+    sole: postings === 1 ? { employer, title: postingTitle } : null }
 }
 // Whether a typed node's own url names the page being read: same host, same path (a trailing slash and a query or fragment do not matter).
 function namesThisPage(url: string | null, pageUrl: URL | null): boolean {
@@ -543,7 +551,7 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   // can be proof (#2004)
   // An uncertain date is decided on the text already read: it never starts a new read of the page for its markup.
   const noMarkupRead = c.date_certain === false && html === null
-  const hiring = isDiscoveryHiringLead(c)
+  let hiring = isDiscoveryHiringLead(c)
   if (!hiring && !needDate && !needProfile && (c.date_on_page || noMarkupRead)) return c
   const claim = [c.signal, c.evidence_quote ?? ''].join(' ')
   let out = c, fromBoard = false, otherPosting = false
@@ -581,7 +589,28 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   }
   const needMarkupDate = !out.date_on_page && !fromBoard && !noMarkupRead
   const markup = needMarkupDate ? await page() : raw
-  const metadata = markup && (needMarkupDate || hiring) ? structuredEvidence(markup, now, hiring, u) : null
+  // A bare role on a detail page may have no hiring verb or recognizable
+  // board path. Only the sole posting for this employer can date the exact
+  // title printed as the main heading. Never borrow an article's byline.
+  let metadata = markup && (needMarkupDate || hiring) ? structuredEvidence(markup, now, hiring, u) : null
+  if (!hiring && needMarkupDate && markup && metadata?.sole && u && c.quote_on_page && c.signal_seen) {
+    const norm = (s: string | null | undefined) => (s ?? '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase()
+    const title = norm(metadata.sole.title)
+    if (title && norm(c.signal) === title && norm(c.evidence_quote) === title) {
+      const body = markup.replace(/<!--[\s\S]*?-->|<(script|style|template|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+      const headings = [...body.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)]
+      const exact = headings.length === 1 && norm(text(headings[0][1])) === title &&
+        !!norm(c.company) && norm(metadata.sole.employer) === norm(c.company)
+      const posting = exact ? structuredEvidence(markup, now, true, u) : null
+      metadata = null
+      if (posting?.gone || (posting?.date && datesThisPosting(posting.date, text(markup), u) &&
+          (!c.signal_date || c.signal_date === posting.date.day))) {
+        metadata = posting
+        hiring = true
+        out = { ...out, signal: 'Job posting for ' + c.signal }
+      }
+    }
+  }
   if (metadata?.gone) return {
     ...c, proof: 'gone', quote_on_page: false, signal_seen: false, email: null, email_source_url: null,
     date: null, date_source: null, date_on_page: false, date_on_page_field: null, date_proof: null, date_record_url: null,

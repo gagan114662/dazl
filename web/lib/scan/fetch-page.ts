@@ -195,6 +195,34 @@ export function ldJsonBlocks(html: string): string[] {
   for (const m of html.slice(0, 600_000).matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) { if (m[1].length <= 40_000) out.push(m[1]); if (out.length >= 8) break }
   return out
 }
+// Some boards print the vacancy title but put its detail link only in a
+// schema.org ItemList. Keep these separate from automatic navigation. Neither
+// the list nor a URL is a posting, a contact or a source of dates.
+export interface JobLink { title: string; url: string }
+export function buyerJobLinks(blocks: readonly string[], base: string): JobLink[] {
+  const origin = URL.parse(base)
+  if (!origin || origin.protocol !== 'https:' || origin.port || origin.username || origin.password) return []
+  const links = new Map<string, JobLink>()
+  for (const block of blocks.slice(0, 8)) {
+    if (block.length > 40_000 || !block.includes('ItemList')) continue
+    let list
+    try { list = JSON.parse(block) } catch { continue }
+    if (list?.['@type'] !== 'ItemList' || !Array.isArray(list.itemListElement)) continue
+    for (const item of list.itemListElement.slice(0, 24)) {
+      if (item?.['@type'] !== 'ListItem' || typeof item.name !== 'string' || typeof item.url !== 'string') continue
+      const title = item.name.trim()
+      if (!title || title.length > 150 || item.url.length > 400) continue
+      const url = URL.parse(item.url)
+      // Only absolute, literal paths on the same origin. No credentials,
+      // query strings, redirects encoded in the path, or URL repair.
+      if (!url || item.url !== origin.origin + url.pathname || url.href === origin.href ||
+          !/^\/jobs?\/[a-z0-9][a-z0-9_-]{2,250}\/?$/i.test(url.pathname)) continue
+      links.set(url.href, { title, url: url.href })
+      if (links.size === 3) return [...links.values()]
+    }
+  }
+  return [...links.values()]
+}
 // Only discovered public-site navigation, not arbitrary external URLs or guessed paths.
 export function buyerNavigationLinks(html:string,base:string):string[]{
  const origin=new URL(base),out=new Set<string>()

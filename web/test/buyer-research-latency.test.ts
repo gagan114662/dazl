@@ -100,3 +100,35 @@ test('the candidate batch keeps profile search evidence without fetching the pro
   assert.equal(seen.find(row => row.url === clinic.url)?.snippet, quote)
   assert.deepEqual(reads, [home])
 })
+
+test('a requested vacancy with a date gets a read before generic profiles can fill every slot', async t => {
+  const profiles = Array.from({length: 7}, (_, i) => ({
+    url: 'https://ca.linkedin.com/in/member-' + i, title: 'Profile ' + i, snippet: 'Member of the team',
+  }))
+  const posting = {url:'https://example.org/careers/front', title:'Dental receptionist', snippet: 'Dental receptionist posted on ' + new Date().toISOString().slice(0,10)}
+  const batches: string[][] = []
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    const u = new URL(input)
+    if (u.pathname === '/health') return Response.json(CONTRACT)
+    if (u.hostname === 'search.fixture.test' && init?.method !== 'POST') return new Response('')
+    const body = JSON.parse(String(init?.body))
+    if (u.hostname === 'search.fixture.test') return Response.json({[body.queries[0]]:[...profiles, posting]})
+    assert.equal(u.hostname, 'hermes.fixture.test')
+    if (body.response_kind === 'buyer_venues') return Response.json({text:'{"venues":[]}'})
+    if (body.response_kind === 'buyer_company_plan') return Response.json({text:JSON.stringify({
+      seller_category:'contractor',buyer_types:['dental clinics'],buyer_contacts:context.roles,
+      location:context.location,search_queries:['Toronto dental receptionist openings'],
+    })})
+    assert.equal(body.response_kind, 'buyer_candidates')
+    batches.push(JSON.parse(body.prompt.split('EVIDENCE: ')[1]).map((r:{url:string})=>r.url))
+    return Response.json({text:'{"candidates":[]}'})
+  })
+  const outcome = await runWithoutAccountSpend('test',()=> runHermesDiscovery({query:'Dental clinics in Toronto hiring a dental receptionist',offer}, {
+    apiKey:'fixture',readPage:async () => null,
+  }))
+  assert.equal(outcome.stop,'end_turn')
+  assert.equal(batches[0].length,6)
+  assert.ok(batches[0].includes(posting.url))
+  assert.deepEqual(batches.flat().sort(), [...profiles,posting].map(r=>r.url).sort())
+  assert.deepEqual(outcome.leads, [], 'a date in a search snippet grants no proof')
+})

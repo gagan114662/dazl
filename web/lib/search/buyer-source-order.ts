@@ -1,3 +1,5 @@
+import { dateMentions } from '../scan/date-in-text.ts'
+import { reasonAgeDays, reasonLimitDays } from '../discover/reason-dates.ts'
 import type {HermesSearchResult,HermesSearchResponse} from './hermes-search.ts'
 export function interleaveBuyerResults(queries:string[],results:HermesSearchResponse,limit:number):HermesSearchResult[]{
  const out:HermesSearchResult[]=[],seen=new Set<string>()
@@ -8,4 +10,16 @@ export function interleaveBuyerResults(queries:string[],results:HermesSearchResp
   if(out.length>=limit)break
  }
  return out
+}
+
+// A scheduling hint only. The search result is never copied onto a lead.
+// Consider the literal title and snippet, not the search engine's timestamp.
+export function datedVacancy(row: HermesSearchResult, match: (text: string) => string | undefined, now: Date) {
+  const text = row.title + ' ' + row.snippet
+  const mentions = dateMentions(text)
+  if (mentions.length !== 1 || !mentions[0].day || mentions[0].ambiguous) return false
+  const day = mentions[0]
+  const age = reasonAgeDays(day.day, now)
+  if (age === null || age < 0 || age > reasonLimitDays()) return false
+  return !!match(text.slice(Math.max(0,day.index - 200),day.end + 200))
 }

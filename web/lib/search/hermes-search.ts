@@ -10,10 +10,10 @@ import { configuredTimeoutMs } from '../llm/timeout-env.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
 import { searchLimits } from './search-limits.ts'
 import { evidenceExcerpt, verifyDiscoveredBuyers } from './hermes-verify.ts'
-import {interleaveBuyerResults} from './buyer-source-order.ts'
+import {datedVacancy,interleaveBuyerResults} from './buyer-source-order.ts'
 import {collectBuyerEvidence} from './buyer-evidence-pool.ts'
 import {employerCategory,expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
-import {fetchPageDetailed,type Page} from '../scan/fetch-page.ts'
+import {buyerJobLinks,fetchPageDetailed,type Page} from '../scan/fetch-page.ts'
 import {atsPostingRef,atsRecordUrl} from '../sources/ats-posting.ts'
 import {researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
@@ -145,7 +145,10 @@ interface BuyerPlan { seller_category: string; buyer_types: string[]; buyer_cont
 interface Candidate { entity?: unknown; company: string; evidence_url: string; signal: string; buyer_fit: boolean; is_competitor: boolean; competitive_relation:'end_buyer'|'same_category'|'close_substitute'|'unknown' }
 export const hermesSearchEnabled = (): boolean => process.env.DAZL_HERMES_SEARCH === '1'
 /** A page as the scan's page reader returns it (lib/scan/fetch-page.ts), as the steps of a search read it. */
-export const seenPage=(url:string,page:Page):SeenPage=>({url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts})
+export const seenPage=(url:string,page:Page):SeenPage=>{
+  const jobs=page.navigation_links && page.structured ? buyerJobLinks(page.structured,url) : []
+  return {url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts,...(jobs.length?{job_links:jobs}:{})}
+}
 
 function endpoint(): string {
   const u = new URL(process.env.HERMES_GATEWAY_URL || 'http://localhost:8900')
@@ -661,6 +664,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const peoplePending:ProfileLine[]=[],peopleEmployers=new Set<string>()
     const byUrl=new Map<string,HermesSearchResult>(),indexedEvidence=new Map<string,HermesSearchResult>()
     const pending:HermesSearchResult[]=[]
+    const hiring = vacancyHints(target)
+    const vacancyPatterns = hiring.patterns
+    const searchDay = new Date()
+    const datedOpenings = new Set<string>()
     let sourceFinished=false,sourceFailure:Error|null=null,wake:(()=>void)|null=null
     const sourceController=new AbortController()
     const sourceSignal=AbortSignal.any([sourcingSignal,sourceController.signal])
@@ -671,6 +678,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         // A profile line naming one person in a role asked for goes to the people question, not to the page classifier.
         const person=peopleRoles.length?peopleFrom([row],peopleRoles,peopleEmployers)[0]:undefined
         if(person){peoplePending.push(person);continue}
+        if (vacancyPatterns.length && !/linkedin\.com\/in\//i.test(url) && datedVacancy(row,hiring.match,searchDay)) datedOpenings.add(url)
         pending.push(byUrl.get(url)!)
       }
       wake?.();wake=null
@@ -860,7 +868,6 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       sorting.accepted += sent
       return sent
     }
-    const vacancyPatterns = vacancyHints(target).patterns
     const pageCounts = { readable_pages: 0, clipped_pages: 0, role_pages: 0, role_excerpts: 0 }
     const tallyCuts=(why:Record<string,number>)=>{for(const [k,n] of Object.entries(why))if(n>0)sorting.cut[k]=(sorting.cut[k]??0)+n}
     const unreadable=(step:'people'|'companies',size:number)=>{sorting.unreadable++;console.warn(JSON.stringify({type:'buyer_classification_unreadable',job_id:deps.jobId,step,size}))}
@@ -903,6 +910,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const profile=5
       const score=(r:HermesSearchResult)=>(/linkedin\.com\//i.test(r.url)?profile:0)+(/\b(owner|principal|manager|director|founder|coordinator|hr)\b/i.test(r.snippet)?2:0)+(/@[a-z0-9.-]+\.[a-z]{2,}/i.test(r.snippet)?1:0)
       pending.sort((a,b)=>score(b)-score(a))
+      // Keep the top profile and give one slot to a matching dated opening
+      // before the admission limit fills. Overflow stays in the same queue.
+      const opening = datedOpenings.size ? pending.findIndex(r=>datedOpenings.has(r.url)) : -1
+      if (opening > 1) pending.splice(1,0,pending.splice(opening,1)[0])
       const batch=pending.splice(0,6)
       // A directory may mention many unrelated contacts before the employer
       // and vacancy we need. Keep their literal source window in this excerpt.
