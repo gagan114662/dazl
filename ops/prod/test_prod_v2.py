@@ -49,7 +49,8 @@ PINNED = {
     # Dec 15 2026: a disk preflight stops the deploy before the backup or the download when the backup and a second release would not
     # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
     # #2253: read-only status and healthy promotion and rollback targets. Repository copy only.
-    'deploy-prod.sh': '150f6a5ea30aaeb9166570495ba1a77f97ad86e188cb035d65fb2d3242061dc4',
+    # #1189: candidate only, NOT YET INSTALLED. Verify the installed copy with check-installed.sh after review.
+    'deploy-prod.sh': 'd8c5292ca8ed9b357cf15d8bfdc83f0ec48dc164dad8242c3015b06381b93bfd',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -196,7 +197,8 @@ reload() { echo reload >> "$CADDY.calls"; }
     def test_unverified_caddy_restore_keeps_both_releases_running(self):
         src = (HERE / 'deploy-prod.sh').read_text()
         switch = src[src.index('caddy_port_of() {'):src.index('port_pids() {')]
-        promote = src[src.index('switch_caddy "$NEW" ||'):src.index('TSW=$(date')]
+        promote = 'ENABLE_AT_BOOT=0\n' + src[src.index('boot_state() {'):src.index('# public smoke:')]
+        promote += src[src.index('switch_caddy "$NEW" ||'):src.index('TSW=$(date')]
         script = r'''
 set -euo pipefail
 CADDY=$1
@@ -240,7 +242,8 @@ reload() {
 
     def test_auto_rollback_only_switches_to_the_healthy_previous_instance(self):
         src = (HERE / 'deploy-prod.sh').read_text()
-        fail_back = src[src.index('fail_back() {'):src.index('switch_caddy "$NEW" ||')]
+        fail_back = 'ENABLE_AT_BOOT=0\n' + src[src.index('boot_state() {'):src.index('# public smoke:')]
+        fail_back += src[src.index('fail_back() {'):src.index('switch_caddy "$NEW" ||')]
         script = r'''
 set -euo pipefail
 LIVE=3104
@@ -629,8 +632,9 @@ class CheckInstalled(unittest.TestCase):
         self.assertEqual(self.check(str(self.d)).returncode, 0)
 
     def test_root_checks_runner_access_as_the_systemd_user(self):
-        tools = self.d / 'bin'
-        tools.mkdir()
+        tool_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tool_dir.cleanup)
+        tools = Path(tool_dir.name)
         expected_user = re.search(r'^User=(\S+)$', (HERE / 'dazl-prod@.service').read_text(), re.M)[1]
         # Stand in for a root operator and exercise what an unprivileged user can access on the installed copy.
         for tool, script in {
@@ -663,6 +667,25 @@ mode=$(stat -c %a -- "$6") || exit 2
         self.assertEqual(self.check(str(self.d / 'nope')).returncode, 1)
         self.assertEqual(self.check(str(self.d), 'extra').returncode, 2)
 
+    def test_unreviewed_files_and_directories_are_named_without_being_followed(self):
+        for name in ['test-harness.sh', '.saved', 'older copy', 'subdir', 'link', 'pipe']:
+            with self.subTest(name=name):
+                path = self.d / name
+                if name == 'subdir':
+                    path.mkdir()
+                elif name == 'link':
+                    path.symlink_to(self.d / 'missing-target')
+                elif name == 'pipe':
+                    os.mkfifo(path)
+                else:
+                    path.write_text('exit 93\n')
+                r = self.check(str(self.d))
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('UNEXPECTED in deploy directory: ' + name.replace(' ', '\\ '), r.stdout)
+                self.assertTrue(os.path.lexists(path))
+                path.rmdir() if name == 'subdir' else path.unlink()
+        self.assertEqual(self.check(str(self.d)).returncode, 0)
+
     def test_it_changes_nothing(self):
         before = {n: sha(self.d / n) for n in PINNED}
         self.check(str(self.d))
@@ -687,7 +710,20 @@ STUBS.update({
     'ss': '#!/usr/bin/env bash\nwant=; for a in "$@"; do case "$a" in "sport = :"*) want=${a##*:};; esac; done\nfor f in "$FAKE_T"/listen/*; do [ -f "$f" ] || continue; p=${f##*/}; [ -z "$want" ] || [ "$want" = "$p" ] || continue; echo "LISTEN 0 511 *:$p *:* users:((\\"node\\",pid=$(cat "$f"),fd=20))"; done\n',
     # root ownership as the box has it: `stat -c '%u %a'` reports uid FAKE_OWNER (default 0) for any path, every other form is real
     'stat': '#!/usr/bin/env bash\nif [ "${1:-}" = -c ] && [ "${2:-}" = "%u %a" ]; then out=$(/usr/bin/stat "$@") || exit $?; echo "${FAKE_OWNER:-0} ${out#* }"; exit 0; fi\nexec /usr/bin/stat "$@"\n',
-    'systemctl': '#!/usr/bin/env bash\necho "$*" >> "$FAKE_T/systemctl.log"\nif [ "$1 $2 $3" = "is-active --quiet dazl-prod@3104.service" ] || [ "$1" = show ]; then exit 0; fi\nexit 0\n',
+    'systemctl': r'''#!/usr/bin/env bash
+echo "$*" >> "$FAKE_T/systemctl.log"
+case "$1" in
+  is-enabled)
+    file="$FAKE_T/$2.boot"
+    if [ -f "$file" ]; then state=$(cat "$file")
+    elif [ "$2" = dazl-prod@3104.service ]; then state=enabled
+    else state=disabled; fi
+    echo "$state"
+    [ "$state" = enabled ] ;;
+  enable|disable) echo "${1}d" > "$FAKE_T/$3.boot" ;;
+  *) exit 0 ;;
+esac
+''',
     'caddy': '#!/usr/bin/env bash\nexit 0\n',
     # free space: FAKE_DF_AVAIL bytes on every filesystem when set (the disk preflight), the real df otherwise
     'df': '#!/usr/bin/env bash\nif [ -n "${FAKE_DF_AVAIL:-}" ]; then echo Avail; echo "$FAKE_DF_AVAIL"; exit 0; fi\nexec /usr/bin/df "$@"\n',
@@ -1064,6 +1100,187 @@ class V2AdoptsALiveSlotOutsideThePair(V2Refusals):
             self.assertNotRegex(sc, r'\bstop\b')
         finally:
             new.kill(); new.wait()
+
+
+class BootTransaction(unittest.TestCase):
+    """#1189. Run both real switch paths with private files and in-shell proxy and unit stand-ins."""
+
+    def exercise(self, mode, fault='', initial='disabled', source='enabled', manage='1'):
+        src = (HERE / 'deploy-prod.sh').read_text()
+        helpers = src[src.index('write_state() {'):src.index('# public smoke:')]
+        if mode == 'deploy':
+            action = src[src.index('# --- 8+9.'):src.index('if [ "$PRUNE" = 1 ]')]
+            action += src[src.index('log "10/10 DONE:'):]
+        else:
+            action = 'case --rollback in\n' + src[src.index('  --rollback)'):src.index('\nesac\n')] + '\nesac\n'
+        shell = r'''
+set -euo pipefail
+OPS=$1 PORTCONF=$1 STATE=$1/prod-state
+fault=$2 ENABLE_AT_BOOT=$3
+LIVE=3104 NEW=3105 OLD_SHA=$4 SHA=$5 NEW_INST=next
+T0=0 STABLE_S=1 MAINPID=0 PUBLIC_URL=https://fixture.invalid
+sleep() { :; }
+log() { echo "$*"; }
+die() { log "$*"; exit 1; }
+unit_active() { [[ $fault != legacy* ]]; }
+release_web() { [ "$1" = "$OPS/legacy/web" ] && [ "$fault" != legacy ]; }
+port_pids() { echo 123; }
+readlink() { echo "$OPS/legacy/web"; }
+live_port() { cat "$OPS/routing"; }
+point_current() { :; }
+systemctl() {
+  local slot=${!#} current
+  slot=${slot#dazl-prod@}; slot=${slot%.service}
+  echo "$1:$slot" >> "$OPS/commands"
+  case "$1" in
+    is-enabled)
+      current=$(cat "$OPS/$slot")
+      echo "$current"
+      [ "$current" = enabled ] ;;
+    enable)
+      if [ "$slot" = 3105 ]; then
+        [ "$fault" != enable-refused ] || return 1
+        [ "$fault" != enable-lied ] || return 0
+      elif [ "$fault" = rearm-failed ]; then return 1; fi
+      echo enabled > "$OPS/$slot"
+      [ "$slot:$fault" != 3105:enable-partial ] ;;
+    disable)
+      [ "$slot:$fault" != 3104:disable-lied ] || return 0
+      echo disabled > "$OPS/$slot"
+      [ "$slot:$fault" != 3104:disable-partial ] && [ "$slot:$fault" != 3104:rearm-failed ] ;;
+    show) echo 0 ;;
+    *) return 97 ;;
+  esac
+}
+switch_caddy() {
+  echo "switch:$1:$(cat "$OPS/3104"):$(cat "$OPS/3105")" >> "$OPS/commands"
+  [ "$1:$fault" != 3105:refused ] && [ "$1:$fault" != 3105:legacy-refused ] || return 1
+  [ "$1:$fault" != 3104:return-failed ] || return 1
+  echo "$1" > "$OPS/routing"
+  [ "$1:$fault" != 3105:unknown ] && [ "$1:$fault" != 3104:return-unknown ] || return 2
+}
+health() {
+  case "$1" in
+    *:3105) echo "$SHA next" ;;
+    *:3104) echo "$OLD_SHA old" ;;
+    *) return 1 ;;
+  esac
+}
+public_smoke() {
+  [ "$fault" != return-smoke ] || return 1
+  [ "$1" != "$SHA" ] && return 0
+  case "$fault" in
+    smoke|return-failed|return-unknown) return 1 ;;
+    target-drift) echo disabled > "$OPS/3105" ;;
+  esac
+  return 0
+}
+hydration_check() { :; }
+bridge_check() { [ "$fault" != bridge ]; }
+stop_port() { echo "stop:$1" >> "$OPS/commands"; }
+'''
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d)
+            previous = f'PREV_PORT=3105\nPREV_SHA={"b" * 40}\nNEW_SHA={A}\nNEW_PORT=3104\n'
+            (t / 'prod-state').write_text(previous)
+            (t / '3104').write_text(source + '\n')
+            (t / '3105').write_text(initial + '\n')
+            (t / 'routing').write_text('3104\n')
+            (t / 'commands').touch()
+            (t / '3105.conf').write_text('DAZL_RELEASE=/fixture\n')
+            (t / 'legacy').mkdir()
+            (t / 'legacy' / '.release.env').touch()
+            if fault != 'record':
+                (t / 'prod.env.next').touch()
+            if fault == 'state':
+                (t / 'prod-state.tmp').mkdir()
+            p = subprocess.run(['bash', '-c', shell + helpers + '\n' + action, 'test', d, fault, manage, A, 'b' * 40],
+                               capture_output=True, text=True, timeout=15, env={'PATH': os.environ['PATH']})
+            self.assertNotIn('command not found', p.stderr)
+            self.assertNotIn('unbound variable', p.stderr)
+            self.assertIn(p.returncode, (0, 1, 3), p.stdout + p.stderr)
+            if p.returncode == 1:
+                self.assertNotIn('10/10 DONE', p.stdout)
+                self.assertNotIn('ROLLED BACK:', p.stdout)
+                self.assertEqual((t / 'prod-state').read_text(), previous)
+            else:
+                self.assertIn('10/10 DONE' if mode == 'deploy' else 'ROLLED BACK:', p.stdout)
+                self.assertEqual((t / 'prod-state').read_text(), f'PREV_PORT=3104\nPREV_SHA={A}\nNEW_SHA={"b" * 40}\nNEW_PORT=3105\n')
+            if fault.startswith('legacy-'):
+                expected = str(t / 'legacy') if not p.returncode else '/fixture'
+                self.assertEqual((t / '3105.conf').read_text(), f'DAZL_RELEASE={expected}\n')
+                self.assertEqual(list(t.glob('.boot-*')), [])
+            return (p.returncode, *((t / f).read_text().strip() for f in ('routing', '3104', '3105')),
+                    (t / 'commands').read_text(), p.stdout + p.stderr)
+
+    def test_target_must_be_persistently_enabled_before_either_switch(self):
+        for mode in ('deploy', 'rollback'):
+            for fault in ('enable-refused', 'enable-lied', 'enable-partial', 'legacy'):
+                with self.subTest(mode=mode, fault=fault):
+                    result = self.exercise(mode, fault)
+                    self.assertEqual(result[:4], (1, '3104', 'enabled', 'disabled'), result)
+                    self.assertNotIn('switch:', result[4])
+                    self.assertNotIn('disable:3104', result[4])
+            for initial in ('masked', 'enabled-runtime', ''):
+                with self.subTest(mode=mode, initial=initial):
+                    result = self.exercise(mode, initial=initial)
+                    self.assertEqual(result[:4], (1, '3104', 'enabled', initial), result)
+                    self.assertNotRegex(result[4], r'(?m)^(enable|disable|switch):')
+
+    def test_success_orders_both_verifications_and_keeps_the_previous_process(self):
+        for mode in ('deploy', 'rollback'):
+            with self.subTest(mode=mode):
+                result = self.exercise(mode)
+                self.assertEqual(result[:4], (0, '3105', 'disabled', 'enabled'), result)
+                self.assertIn('enable:3105\nis-enabled:3105\nswitch:3105:enabled:enabled', result[4])
+                self.assertIn('disable:3104\nis-enabled:3104\nis-enabled:3105', result[4])
+                self.assertNotIn('stop:', result[4])
+                skipped = self.exercise(mode, manage='0')
+                self.assertEqual(skipped[:4], (0, '3105', 'enabled', 'disabled'), skipped)
+                self.assertNotRegex(skipped[4], r'(?m)^(enable|disable|is-enabled):')
+        result = self.exercise('rollback', 'bridge')
+        self.assertEqual(result[:4], (3, '3105', 'disabled', 'enabled'), result)
+
+    def test_known_failure_restores_the_original_enablement_after_returning_traffic(self):
+        for mode in ('deploy', 'rollback'):
+            for fault in ['refused', 'smoke', 'disable-lied', 'disable-partial', 'target-drift', 'state'] + (['record'] if mode == 'deploy' else []):
+                with self.subTest(mode=mode, fault=fault):
+                    result = self.exercise(mode, fault)
+                    self.assertEqual(result[:4], (1, '3104', 'enabled', 'disabled'), result)
+                    if fault not in ('refused', 'target-drift'):
+                        self.assertIn('switch:3104:enabled:enabled', result[4])
+                        self.assertLess(result[4].index('switch:3104:'), result[4].index('disable:3105'))
+            result = self.exercise(mode, 'smoke', initial='enabled')
+            self.assertEqual(result[:4], (1, '3104', 'enabled', 'enabled'), result)
+            self.assertNotIn('disable:3105', result[4])
+            adopted = self.exercise(mode, 'smoke', source='disabled')
+            self.assertEqual(adopted[:4], (1, '3104', 'disabled', 'disabled'), adopted)
+            self.assertIn('switch:3104:enabled:enabled', adopted[4])
+
+    def test_legacy_boot_configuration_follows_the_verified_target(self):
+        for fault, rc in [('legacy-success', 0), ('legacy-refused', 1)]:
+            with self.subTest(fault=fault):
+                result = self.exercise('rollback', fault)
+                self.assertEqual(result[0], rc, result)
+                self.assertNotIn('stop:', result[4])
+
+    def test_unverified_routing_never_stops_or_disables_a_possible_live_slot(self):
+        for mode in ('deploy', 'rollback'):
+            for fault in ('unknown', 'return-failed', 'return-unknown', 'return-smoke', 'rearm-failed'):
+                with self.subTest(mode=mode, fault=fault):
+                    result = self.exercise(mode, fault)
+                    self.assertEqual(result[0], 1, result)
+                    self.assertEqual(result[3], 'enabled', result)
+                    self.assertIn('CRITICAL:', result[5])
+                    self.assertNotIn('stop:', result[4])
+                    self.assertNotIn('disable:3105', result[4])
+                    if fault == 'rearm-failed':
+                        self.assertNotIn('switch:3104:', result[4])
+                        self.assertEqual(result[1], '3105')
+                        self.assertIn('cannot ensure boot on :3104', result[5])
+                    else:
+                        self.assertEqual(result[2], 'enabled', result)
+
 
 
 if __name__ == '__main__':
