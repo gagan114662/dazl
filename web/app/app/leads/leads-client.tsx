@@ -1210,6 +1210,22 @@ export default function LeadsClient() {
           </div>
   )
 
+  const panelHeader = panelLead && (
+    <div className="lead-panel-bar">
+      <span className="truncate font-semibold">Lead details</span>
+      {panelIndex >= 0 && <div className="lead-pager" role="group" aria-label="Browse filtered leads">
+        <button type="button" aria-label="Previous lead" disabled={panelIndex === 0} onClick={() => openLeadPanel(visibleIds[panelIndex - 1])}>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg>
+        </button>
+        <span role="status" aria-atomic="true"><span className="sr-only">{panelLead.company}, </span>{panelIndex + 1} of {visibleIds.length}</span>
+        <button type="button" aria-label="Next lead" disabled={panelIndex + 1 >= visibleIds.length} onClick={() => openLeadPanel(visibleIds[panelIndex + 1])}>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg>
+        </button>
+      </div>}
+      <button type="button" className="btn-ghost btn-sm" data-testid="lead-panel-close" onClick={closeDetails}>Close</button>
+    </div>
+  )
+
   const researchDetails = (l: (typeof leads)[number]) => {
     const channels = researchResultContacts(l)
     const proof = emailSourceUrl(l.source_url)
@@ -1681,19 +1697,7 @@ export default function LeadsClient() {
       </div>
       {/* One lead, opened beside the list: everything about it and every action on it lives here, not on the row. */}
       {panelLead && <aside data-testid="lead-panel" aria-label={`${panelLead.company}: details`} className="lead-panel">
-        <div className="lead-panel-bar">
-          <span className="truncate font-semibold">Lead details</span>
-          {panelIndex >= 0 && <div className="lead-pager" role="group" aria-label="Browse filtered leads">
-            <button type="button" aria-label="Previous lead" disabled={panelIndex === 0} onClick={() => openLeadPanel(visibleIds[panelIndex - 1])}>
-              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg>
-            </button>
-            <span role="status" aria-atomic="true"><span className="sr-only">{panelLead.company}, </span>{panelIndex + 1} of {visibleIds.length}</span>
-            <button type="button" aria-label="Next lead" disabled={panelIndex + 1 >= visibleIds.length} onClick={() => openLeadPanel(visibleIds[panelIndex + 1])}>
-              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg>
-            </button>
-          </div>}
-          <button type="button" className="btn-ghost btn-sm" data-testid="lead-panel-close" onClick={closeDetails}>Close</button>
-        </div>
+        {panelHeader}
         {researchIds.has(panelLead.id)
           ? researchDetails(panelLead)
           : <>{leadCard(panelLead)}</>}
