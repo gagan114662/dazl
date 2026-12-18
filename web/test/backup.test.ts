@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { createBackup, restoreDrill, GuardError } from '../scripts/backup/lib.ts'
+import { collectDbMetrics, createBackup, restoreDrill, GuardError } from '../scripts/backup/lib.ts'
 import { fixtureBackup } from './helpers/recovery-fixture.mts'
 
 function tmpdir(): string {
@@ -140,6 +140,22 @@ test('foreign-key violations in the data are an advisory warning, not a drill fa
   assert.match(d.warnings[0], /foreign-key violation/)
 })
 
+test('#2253 violations of two links to the same parent remain distinguishable at equal totals', t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  db.pragma('foreign_keys = OFF')
+  db.exec(`CREATE TABLE parent (id INTEGER PRIMARY KEY);
+    CREATE TABLE child (first INTEGER REFERENCES parent(id), second INTEGER REFERENCES parent(id));
+    INSERT INTO child VALUES (1, NULL), (2, NULL), (NULL, 3);`)
+  const a = collectDbMetrics(db)
+  db.exec('UPDATE child SET first = second, second = first')
+  const b = collectDbMetrics(db)
+  assert.equal(a.foreignKeyViolations, 3)
+  assert.equal(b.foreignKeyViolations, a.foreignKeyViolations)
+  assert.notDeepEqual(a.foreignKeyGroups, b.foreignKeyGroups)
+  assert.doesNotMatch(JSON.stringify(b.foreignKeyGroups), /rowid/)
+})
+
 test('#2253 a faithful restore still reports both sets of orphaned scan records to the backup monitor', async (t) => {
   // December 17 production snapshot: nine rows in each table referencing missing searches.
   const dir = tmpdir()
@@ -170,8 +186,8 @@ test('#2253 a faithful restore still reports both sets of orphaned scan records 
   assert.equal(report.ok, true)
   assert.equal(report.foreign_key_violations, 18)
   assert.deepEqual(report.foreign_key_groups, [
-    { table: 'scan_run_report', parent: 'scan_jobs', count: 9 },
-    { table: 'scan_source_runs', parent: 'scan_jobs', count: 9 },
+    { table: 'scan_run_report', parent: 'scan_jobs', fkid: 0, count: 9 },
+    { table: 'scan_source_runs', parent: 'scan_jobs', fkid: 0, count: 9 },
   ])
   const facts = JSON.parse(run('scripts/backup/backup-check.mts', '--dir', destDir))
   assert.equal(facts.drill_ok, true)

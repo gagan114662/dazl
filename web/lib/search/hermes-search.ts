@@ -27,6 +27,9 @@ import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
 import type {SearchMarket} from '../scan/search-market.ts'
 import { marketCountry, positiveBrief } from '../scan/search-audience.ts'
+import { beforeSkip, SIGNAL_LABEL } from '../scan/brief-parts.ts'
+import { matchedHiringRole, requestedHiringRoles, roleSurfacePatterns } from '../scan/hiring-role-match.ts'
+import { stripNegatedHiring } from './direct-queries.ts'
 import {countriesIn,regionsIn,countryOfRegion} from '../scan/countries.ts'
 import {placeIn} from '../sources/jobboards.ts'
 import {regionName,storedPlace} from '../scan/stored-placeholders.ts'
@@ -333,6 +336,10 @@ export function rivalKinds(skip:string[],planned:string[]):string[]{
  for(const kind of [...skip,...planned.map(t=>t.trim()).filter(t=>t&&t.length<=80).slice(0,16)]){const key=kind.trim().toLowerCase();if(!key||seen.has(key))continue;seen.add(key);out.push(kind.trim())}
  return out.slice(0,Math.max(skip.length,24))
 }
+function positiveVacancies(query: string) {
+  const signals = beforeSkip(query).split('. ' + SIGNAL_LABEL, 2)[1] ?? ''
+  return requestedHiringRoles(stripNegatedHiring(positiveBrief(query) + '. ' + signals))
+}
 async function planBuyers(query: string, offer: string | null, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, trackVenues: (pending: BuyerPlan['venues']) => void, location?:string|null,market?:Partial<SearchMarket>,skip:string[]=[],criteria = ''): Promise<BuyerPlan> {
   const country=regionName(market?.country)
   const language=localLanguageName(market?.country)
@@ -433,15 +440,32 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
     return /\b(?:open(?:ing|ed|s)?|mov(?:ing|ed|e)|relocat(?:ion|ing|ed)|hir(?:ing|ed)|careers|vacanc(?:y|ies)|jobs?|anniversary|expan(?:sion|ding|ded)|launch(?:ing|ed)?|raised|funding|events?|tender|rfp|engage(?:ment|d))\b/i.test(context)
   })
   const contactQueries=categories.map((q,i)=>q+' '+(plan.buyer_contacts[i%Math.max(1,plan.buyer_contacts.length)]??'purchasing contact')+' (email OR "staff directory" OR contact)')
+  // A posting can be just a title and a place. Preserve those planner queries
+  // even without an English event word. Prefer covering two requested titles
+  // across the local and English slots when the planner offered both.
+  const roles = positiveVacancies(query)
+  const vacancies = (queries: string[]) => !roles.length ? [] : queries.flatMap(q => {
+    const terms = q.replace(/(?:^|\s)-(?:"[^"]*"|\S+)/gu, ' ')
+    if (/\b(?:email|contact|staff directory)\b|site:linkedin\.com\/in/i.test(terms)) return []
+    const role = matchedHiringRole(stripNegatedHiring(terms), roles)
+    return role ? [{ q, role: role.normalized }] : []
+  })
+  const titles = vacancies([...new Set([...eventQueries, ...plan.search_queries])])
+  const localTitles = vacancies(localQueries)
+  const localTitle = localTitles.find(t => t.role !== titles[0]?.role) ?? localTitles[0]
+  const title = titles.find(t => t.role !== localTitle?.role) ?? titles[0]
   // Searches in the place's own language go first: the local pages they find are the ones an English search misses.
   // An independent company query can return employers even when a search
   // requiring both a decision maker and a public address returns no results.
   // Where available the local-language query already fills this slot.
-  const firstEvent = eventQueries.slice(0, 1)
+  const firstEvent = title?.q ?? eventQueries[0]
+  // When a title was missing from the event list, it replaces the first
+  // generic dated search even on an uncapped plan.
+  const remainingDates = firstEvent && !eventQueries.includes(firstEvent) ? dated.filter(q => q !== dated[0]) : dated
   const firstBatch = [
-    ...localQueries.slice(0, 1),
+    ...(localTitle ? [localTitle.q] : localQueries.slice(0, 1)),
     ...contactQueries.slice(0, 1),
-    ...(firstEvent.length ? firstEvent : dated.slice(0, 1)),
+    ...(firstEvent ? [firstEvent] : dated.slice(0, 1)),
     ...(!localQueries.length ? categories.slice(0, 1) : []),
   ]
   // Activity-specific searches need not contain an English event keyword.
@@ -449,7 +473,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   const employerEvidence = repair || (process.env.DAZL_BUYER_RESEARCH_AGENT !== '0' && describesPeople(query))
     ? [...localQueries.slice(0, 1), ...plan.search_queries.slice(0, 2)]
     : []
-  plan.search_queries=[...new Set([...employerEvidence,...firstBatch,...localQueries,...contactQueries,...categories,...fallbackQueries,...eventQueries,...dated])].slice(0,searchLimits().planQueries)
+  plan.search_queries=[...new Set([...employerEvidence,...firstBatch,...localQueries,...contactQueries,...categories,...fallbackQueries,...eventQueries,...remainingDates])].slice(0,searchLimits().planQueries)
   return plan
 }
 
@@ -712,6 +736,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       active.add(task)
     }
     let successfulBatches=0,parsedCount=0,acceptedCount=0
+    const vacancyPatterns = positiveVacancies(input.query).flatMap(roleSurfacePatterns)
+    const pageCounts = { readable_pages: 0, clipped_pages: 0, role_pages: 0, role_excerpts: 0 }
     const tallyCuts=(why:Record<string,number>)=>{for(const [k,n] of Object.entries(why))if(n>0)sorting.cut[k]=(sorting.cut[k]??0)+n}
     const unreadable=(step:'people'|'companies',size:number)=>{sorting.unreadable++;console.warn(JSON.stringify({type:'buyer_classification_unreadable',job_id:deps.jobId,step,size}))}
     const excluded = new Set((input.exclude ?? []).map(s => s.trim().toLowerCase()))
@@ -753,7 +779,14 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const score=(r:HermesSearchResult)=>(/linkedin\.com\//i.test(r.url)?profile:0)+(/\b(owner|principal|manager|director|founder|coordinator|hr)\b/i.test(r.snippet)?2:0)+(/@[a-z0-9.-]+\.[a-z]{2,}/i.test(r.snippet)?1:0)
       pending.sort((a,b)=>score(b)-score(a))
       const batch=pending.splice(0,6)
-      await Promise.all(batch.map(async r=>{const page=await readOnce(r.url);if(page?.text&&!/linkedin\.com\/in\//i.test(r.url))r.snippet=evidenceExcerpt(page.text,limits.pageChars)}))
+      // A directory may mention many unrelated contacts before the employer
+      // and vacancy we need. Keep their literal source window in this excerpt.
+      const pages = await Promise.all(batch.map(async row => {
+        const page = await readOnce(row.url)
+        if (!page?.text || /linkedin\.com\/in\//i.test(row.url)) return null
+        row.snippet = evidenceExcerpt(page.text, limits.pageChars, vacancyPatterns)
+        return page.text
+      }))
     let responseCandidates:unknown
     await pulse()
     // The fetched text can start with navigation or a cookie wall. Keep the
@@ -773,8 +806,20 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     if(Buffer.byteLength(question)>32000){
       const row=batch[0]
       row.snippet=indexedEvidence.get(row.url)?.snippet??''
+      pages[0]=null
       question=renderCandidates()
       if(Buffer.byteLength(question)>32000){unreadable('companies',1);continue}
+    }
+    // Count each rendered source once, after overflow pages return to the queue.
+    for (const [i, row] of batch.entries()) {
+      const text = pages[i]
+      if (!text) continue
+      pageCounts.readable_pages++
+      if (text !== row.snippet) pageCounts.clipped_pages++
+      if (vacancyPatterns.some(pattern => pattern.test(text))) {
+        pageCounts.role_pages++
+        if (vacancyPatterns.some(pattern => pattern.test(row.snippet))) pageCounts.role_excerpts++
+      }
     }
     const batchUrls=new Set(batch.map(r=>r.url))
     try{responseCandidates = await analyze(question, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_candidates')}catch(error){
@@ -899,7 +944,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const atBudget=stopped?{note:stoppedAtBudgetNote(researched,budget.unchecked,stopped.reason,pending.length),cut:limitCut(stopped.reason),budget_stop:{reason:stopped.reason,checked:researched,unchecked:budget.unchecked}}:null
     if(atBudget)console.info(JSON.stringify({type:'buyer_search_stopped_at_budget',job_id:deps.jobId,...atBudget.budget_stop,pages_unread:pending.length,requests:usage.requests,usd:Math.round(usage.usd*100)/100,by_stage:stageUsage(usage)}))
     if(!successfulBatches)return {...result(requestLeads,'end_turn',atBudget?.note??(byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found'),[...byUrl.keys()]),...(atBudget?{cut_short:[atBudget.cut],budget_stop:atBudget.budget_stop}:{})}
-    console.info(JSON.stringify({type:'buyer_discovery_complete',job_id:deps.jobId,parsed:parsedCount,accepted:acceptedCount,source_urls:byUrl.size,requests:usage.requests,usd:Math.round(usage.usd*100)/100,fit_checks:fitChecks,by_stage:stageUsage(usage)}))
+    console.info(JSON.stringify({type:'buyer_discovery_complete',job_id:deps.jobId,parsed:parsedCount,accepted:acceptedCount,source_urls:byUrl.size,
+      proposed:sorting.proposed,off_list:sorting.off_list,unreadable:sorting.unreadable,...pageCounts,
+      requests:usage.requests,usd:Math.round(usage.usd*100)/100,fit_checks:fitChecks,by_stage:stageUsage(usage)}))
     // One organisation, one lead, also among those that end unconfirmed: a lead with a contact is kept over one without, a
     // confirmed one over an unconfirmed one, and an unconfirmed lead on a website that is another lead's own is dropped.
     const worth=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?2:0)+(hasContact(l)?1:0)

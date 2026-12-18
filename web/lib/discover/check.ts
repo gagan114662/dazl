@@ -9,7 +9,7 @@ import { fetchPageDetailed, htmlToText } from '../scan/fetch-page.ts'
 import { dateMentions, eventYears } from '../scan/date-in-text.ts'
 import { dayStatedForEvent, eventDateBound } from '../scan/event-date-binding.ts'
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../scan/timing-proof.ts'
-import { atsDate, careersAtsDate } from './ats-dates.ts'
+import { atsDate, careersAtsDate, postingExpired } from './ats-dates.ts'
 import { dateRivals, reasonAgeDays, reasonLimitDays, reasonStale } from './reason-dates.ts'
 
 // confirmed: the page text (as Claude's reader returned it, or as dazl fetched it) names the company.
@@ -386,7 +386,12 @@ const schemaRoot = (type: string): string => {
 }
 export interface StructuredDay { day: string; field: string; title: string | null; url: string | null; postings: number; names_page?: boolean }
 export function structuredDay(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null = null): StructuredDay | null {
+  return structuredEvidence(html, now, hiringOnly, pageUrl).date
+}
+type PostingIdentity = Pick<StructuredDay, 'title' | 'url' | 'postings' | 'names_page'>
+function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null) {
   let found: StructuredDay | null = null, postings = 0
+  const expired: PostingIdentity[] = []
   const articleDays = new Set<string>()
   const visit = (value: unknown): void => {
     if (Array.isArray(value)) { for (const item of value) visit(item); return }
@@ -398,26 +403,40 @@ export function structuredDay(html: string, now: Date, hiringOnly: boolean, page
     const type = types.find(t => schemaRoot(t) === (hiringOnly ? 'JobPosting' : 'Article'))
     const field = hiringOnly ? 'datePosted' : 'datePublished'
     const raw = type ? o[field] : undefined
-    if (type && typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw)) {
-      const day = validDay(Date.parse(`${raw.slice(0, 10)}T00:00:00Z`), now)
+    if (type) {
       const page = o.mainEntityOfPage
       const names = typeof o.url === 'string' ? o.url : page && typeof page === 'object' && typeof (page as Record<string, unknown>)['@id'] === 'string' ? (page as Record<string, unknown>)['@id'] as string : typeof page === 'string' ? page : null
-      // A careers page carries a related-jobs rail of other postings' nodes, and the rail can come first. The node that names THIS page is
-      // the page's own posting and outranks any other; with no node naming it, the first node still wins and is checked later.
-      const own = day ? namesThisPage(names, pageUrl) : false
-      // An article in a related-stories list cannot date this page. Conflicting
-      // publication days for the page itself are never broken by document order.
-      const relevant = hiringOnly || !pageUrl || !names || own
-      const calendar = raw.slice(0, 10)
-      if (!hiringOnly && relevant) articleDays.add(calendar)
-      if (day && day === calendar && relevant && (found === null || (own && !found.names_page))) found = { day, field: `${type}.${field}`, title: typeof o.title === 'string' ? o.title : null, url: names, postings: 0, names_page: own }
+      const title = typeof o.title === 'string' ? o.title : null
+      // Expiry is independent of publication. A mirror may keep the full
+      // posting after the deadline, even if datePosted is absent or too old.
+      if (hiringOnly && postingExpired(o.validThrough, now)) expired.push({ title, url: names, postings: 0 })
+      else if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw)) {
+        const day = validDay(Date.parse(`${raw.slice(0, 10)}T00:00:00Z`), now)
+        // A careers page carries a related-jobs rail of other postings' nodes, and the rail can come first. The node that names THIS page is
+        // the page's own posting and outranks any other; with no node naming it, the first node still wins and is checked later.
+        const own = day ? namesThisPage(names, pageUrl) : false
+        // An article in a related-stories list cannot date this page. Conflicting
+        // publication days for the page itself are never broken by document order.
+        const relevant = hiringOnly || !pageUrl || !names || own
+        const calendar = raw.slice(0, 10)
+        if (!hiringOnly && relevant) articleDays.add(calendar)
+        if (day && day === calendar && relevant && (found === null || (own && !found.names_page))) found = { day, field: `${type}.${field}`, title, url: names, postings: 0, names_page: own }
+      }
     }
     if (o['@graph']) visit(o['@graph'])
+    if (o.mainEntity) visit(o.mainEntity)
   }
   for (const block of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
     try { visit(JSON.parse(block[1])) } catch { /* malformed structured data is not date evidence */ }
   }
-  return found === null || articleDays.size > 1 ? null : { ...(found as StructuredDay), postings }
+  // Closing a posting requires stronger evidence than seeing its title in a
+  // related-jobs sidebar. A node without a URL must name the main heading.
+  const heading = expired.length && /<(?:h1|title)\b/i.test(html)
+    ? text((/<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html) ?? /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html))?.[1] ?? '')
+    : ''
+  const gone = expired.some(node => datesThisPosting({ ...node, postings }, heading, pageUrl))
+  const date = gone || found === null || articleDays.size > 1 ? null : { ...(found as StructuredDay), postings }
+  return { date, gone, hasExpiredPosting: expired.length > 0 }
 }
 // Whether a typed node's own url names the page being read: same host, same path (a trailing slash and a query or fragment do not matter).
 function namesThisPage(url: string | null, pageUrl: URL | null): boolean {
@@ -434,13 +453,13 @@ function namesThisPage(url: string | null, pageUrl: URL | null): boolean {
 // A page can carry another posting's markup (a careers index, a related-jobs rail): a JobPosting node dates this lead when it names this
 // page - that is this posting whatever else the page carries - or, failing that, when it is the page's only posting and states a title
 // the page's own text prints. Anything else is not this posting's day.
-export function datesThisPosting(n: StructuredDay, pageText: string, u: URL | null): boolean {
+export function datesThisPosting(n: PostingIdentity, pageText: string, u: URL | null): boolean {
+  const names = n.names_page || namesThisPage(n.url, u)
+  if (!names && ((n.url && u) || n.postings !== 1)) return false
   const title = (n.title ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
   const printed = !!title && pageText.toLowerCase().replace(/\s+/g, ' ').includes(title)
-  const names = n.names_page || namesThisPage(n.url, u)
   // One posting on the page: either fact places it. A careers page that also carries a related-jobs rail: the node must both name this
   // page and print the title the page shows, so a rail node (another url, another title) never dates this lead.
-  if (n.url && u && !names) return false
   return n.postings === 1 ? names || printed : names && printed
 }
 export function embeddedDay(html: string, now: Date, hiringOnly = false): string | null {
@@ -494,16 +513,6 @@ export function postingRecord(u: URL): { url: string; day: (j: unknown) => unkno
     return { url: `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(seg[0])}`, day: j => { const jobs = obj(j).jobs; const hit = Array.isArray(jobs) ? jobs.find(x => obj(x).id === seg[1] || String(obj(x).jobUrl ?? '').includes(seg[1])) : null; return obj(hit).publishedAt } }
   return null
 }
-async function postingDay(u: URL, fetchImpl: typeof fetch, timeoutMs: number, now: Date): Promise<string | null> {
-  const rec = postingRecord(u)
-  if (!rec) return null
-  try {
-    const r = await fetchImpl(rec.url, { redirect: 'follow', signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)), headers: { accept: 'application/json' } })
-    if (!r.ok) return null
-    const v = rec.day(await r.json())
-    return typeof v === 'number' ? validDay(v, now) : typeof v === 'string' ? validDay(Date.parse(v), now) : null
-  } catch { return null }
-}
 // The named person's own LinkedIn profile, when the proof page links it (Quest, staging rerun 2026-11-23: a job posting linked the
 // poster's profile and the lead had none). A link counts when it is a person's profile (/in/<name>) and its link text, or the profile
 // address itself, carries the person's first and last name. Two different matching profiles give none: the page does not say which.
@@ -530,14 +539,19 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   // can be proof (#2004)
   // An uncertain date is decided on the text already read: it never starts a new read of the page for its markup.
   const noMarkupRead = c.date_certain === false && html === null
-  if (!needDate && !needProfile && (c.date_on_page || noMarkupRead)) return c
+  const hiring = isDiscoveryHiringLead(c)
+  if (!hiring && !needDate && !needProfile && (c.date_on_page || noMarkupRead)) return c
+  const claim = [c.signal, c.evidence_quote ?? ''].join(' ')
   let out = c, fromBoard = false, otherPosting = false
   // A posting on Greenhouse, Lever, Workable, Ashby or BambooHR carries its day in the board's own API record, with the record's URL as
   // the source. That covers first_published, createdAt, published_on and the board listings; the page/JSON-LD path stays for
   // everything else.
   if (needDate && u) {
-    const ats = await atsDate(u, fetchImpl, now)
-    if (ats?.date) { out = { ...out, date: ats.date, date_source: 'page' }; fromBoard = true }
+    const ats = await atsDate(u, fetchImpl, now, reasonLimitDays(), timeoutMs, hiring && c.quote_on_page && c.signal_seen ? claim : '')
+    if (ats?.date) {
+      out = { ...out, date: ats.date, date_source: 'page', ...(ats.title ? { date_proof: 'ats_structured' as const, date_record_url: ats.sourceUrl } : {}) }
+      fromBoard = true
+    }
   }
   let raw = html
   const page = async (): Promise<string | null> => {
@@ -545,14 +559,30 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
     try { const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } }); if (r.ok) raw = (await r.text()).slice(0, 1_500_000) } catch { /* nothing more from the page */ }
     return raw
   }
+  // A reader's visible "Posted" line does not include JSON-LD deadlines.
+  // Check the original URL once, without transferring a redirect's expiry.
+  if (hiring && c.date_on_page && raw === null && u) {
+    const read = await fetchPublicHtml(u.href, {
+      fetchImpl: fetchImpl === fetch ? undefined : fetchImpl, followRedirects: false,
+      timeoutMs: Math.min(timeoutMs, 3_000), maxBytes: 1_500_000,
+    })
+    if (!('error' in read)) raw = read.html
+  }
+  const needMarkupDate = !out.date_on_page && !fromBoard && !noMarkupRead
+  const markup = needMarkupDate ? await page() : raw
+  const metadata = markup && (needMarkupDate || hiring) ? structuredEvidence(markup, now, hiring, u) : null
+  if (metadata?.gone) return {
+    ...c, proof: 'gone', quote_on_page: false, signal_seen: false, email: null, email_source_url: null,
+    date: null, date_source: null, date_on_page: false, date_on_page_field: null, date_proof: null, date_record_url: null,
+  }
   // The page's own typed markup names the day before any visible-date guess does (#2004): a date read from the text after this would
   // have to call itself printed, and a typed day is never printed.
-  if (!out.date_on_page && !fromBoard && !noMarkupRead) {
-    const markup = await page(), hiring = isDiscoveryHiringLead(c), typed = markup ? structuredDay(markup, now, hiring, u) : null
+  if (needMarkupDate) {
+    const typed = metadata?.date
     // An uncertain date came off a listing, where the page's markup carries every item's node and the first is not this lead's: there
     // only a node that names this very page confirms the day (GetFoolish/dazl-qa#16 review).
     const relevant = typed && (!hiring || datesThisPosting(typed, text(markup!), u))
-    otherPosting = !!(hiring && typed && !relevant && (typed.title || typed.url || typed.postings > 1))
+    otherPosting = !!metadata?.hasExpiredPosting || !!(hiring && typed && !relevant && (typed.title || typed.url || typed.postings > 1))
     const own = typed && relevant && (out.date_certain !== false || typed.names_page === true) ? typed : null
     // A recent publication may report an older event. Retain the event's
     // own timing even if its wording did not allow a precise day to bind.
@@ -566,10 +596,6 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
     if (own && !conflicts) out = { ...out, date: own.day, date_source: 'page', date_on_page: true, date_on_page_field: own.field, ...(out.date_certain === false ? { date_certain: undefined } : {}) }
   }
   if (!needDate && !needProfile) return out
-  if (needDate && out.date_source !== 'page' && u) {
-    const posted = await postingDay(u, fetchImpl, timeoutMs, now)
-    if (posted) out = { ...out, date: posted, date_source: 'page' }
-  }
   const stillDate = needDate && out.date_source !== 'page'
   if (!stillDate && !needProfile) return out
   raw = await page()
@@ -578,10 +604,9 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
     // A careers page on the company's own domain names its posting record in its own markup (an embedded board); read that record first.
     // Only a hiring signal is dated this way, and only when the page prints that posting's title (careersAtsDate): a funding or expansion
     // page that happens to embed a vacancy never borrows the vacancy's day.
-    const claim = [c.signal, c.evidence_quote ?? ''].join(' ')
-    const embedded = isDiscoveryHiringLead(c) ? await careersAtsDate(raw, u, fetchImpl, now, reasonLimitDays(), timeoutMs, claim) : null
+    const embedded = hiring ? await careersAtsDate(raw, u, fetchImpl, now, reasonLimitDays(), timeoutMs, claim) : null
     if (embedded) out = { ...out, date: embedded.date, date_source: 'page', date_proof: 'ats_structured', date_record_url: embedded.sourceUrl }
-    else if (isDiscoveryHiringLead(c) && !otherPosting) {
+    else if (hiring && !otherPosting) {
       // Preserve the single bare posting date on job pages. Never let the
       // legacy reader undo a rejected typed article or another job's date.
       const day = embeddedDay(raw, now, true)
@@ -593,7 +618,7 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
 }
 export async function checkLead(lead: DiscoveredLead, seen: SeenPage[] = [], fetchImpl: typeof fetch = fetch, timeoutMs = 12_000, now: Date = new Date(), ask?: AskSignal): Promise<CheckedLead> {
   const checked = await readLead(lead, seen, fetchImpl, timeoutMs, now, ask)
-  const dated = discoveryHiringDateProven(checked, reasonLimitDays(), now) ? checked : { ...checked, date: null, date_source: null, date_on_page: false }
+  const dated = discoveryHiringDateProven(checked, reasonLimitDays(), now) ? checked : { ...checked, date: null, date_source: null, date_on_page: false, date_on_page_field: null, date_proof: null, date_record_url: null }
   // GetFoolish/dazl-qa#16: whatever dated the lead, a date older than the limit in force (or in the future) is not a reason to act now.
   // It leaves the lead the way a date that failed its check does, and the lead says so (reason_stale) instead of keeping it silently.
   const day = dated.date, age = reasonAgeDays(day, now)

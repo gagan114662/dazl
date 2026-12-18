@@ -52,7 +52,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ lea
     const { row, created } = g.body.useful === true
       ? await markUseful(db, g.user!.tenantId, lead, g.user!.actorId)
       : { row: await recordFeedback(db, g.user!.tenantId, lead, { verdict: 'accept', note: g.body.note, actorId: g.user!.actorId }), created: true }
-    if (created) await audit(g.user!, req, { action: 'pipeline.accepted', resource: 'lead', id: lead, summary: { version: row.version } })
+    if (created) await audit(g.user!, req, { action: 'pipeline.accepted', resource: 'lead', id: lead, summary: { version: row.version, actor_role: g.user!.role } })
     return NextResponse.json({ feedback: { id: row.id, version: row.version, verdict: row.verdict, level: row.level } })
   } catch (e) {
     if (e instanceof FeedbackError) return NextResponse.json({ error: e.code === 'not_found' ? 'Not found' : e.code, detail: e.message }, { status: e.code === 'not_found' ? 404 : 400 })

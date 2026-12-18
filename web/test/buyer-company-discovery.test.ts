@@ -14,12 +14,15 @@ const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-so
 
 // A launch check returned no company URLs. Its two categories both contained
 // hiring clauses, and two searches also required a second role and an email.
-async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown software businesses "hiring SDRs"', pageText = '', query = 'Software companies hiring SDRs in Anytown') {
+async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown software businesses "hiring SDRs"', pageText = '', query = 'Software companies hiring SDRs in Anytown',
+  plan: { country?: string; location?: string; earlier?: string[]; local?: string[] } = {}) {
   const searches: string[] = [], prompts: string[] = [], stats: unknown[] = []
+  let complete: Record<string, unknown> = {}
   const original = globalThis.fetch, info = console.info
   console.info = (line: unknown) => {
     const value = JSON.parse(String(line))
     if (value.type === 'buyer_search_sources') stats.push(value)
+    if (value.type === 'buyer_discovery_complete') complete = value
   }
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input))
@@ -37,7 +40,7 @@ async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown soft
     if (body.response_kind === 'buyer_venues') return Response.json({ text: '{"venues":[]}' })
     if (body.response_kind === 'buyer_company_plan') return Response.json({ text: JSON.stringify({
       seller_category: 'training provider', buyer_types: buyerTypes, buyer_contacts: ['VP of Sales', 'Chief Revenue Officer'],
-      location: 'Anytown', search_queries: [event, 'Anytown sales training providers'],
+      location: plan.location ?? 'Anytown', search_queries: [...(plan.earlier ?? []), event, 'Anytown sales training providers'], local_queries: plan.local,
     }) })
     assert.equal(body.response_kind, 'buyer_candidates')
     prompts.push(body.prompt)
@@ -45,12 +48,12 @@ async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown soft
   }
   try {
     const result = await runWithoutAccountSpend('test', () => runHermesDiscovery(
-      { query, offer: 'Sales training' },
+      { query, offer: 'Sales training', market: plan.country ? { country: plan.country } : undefined },
       { apiKey: 'fixture', readPage: async url => pageText ? { url, title: 'Fixture listings', text: pageText, page_age: null } : null },
     ))
     assert.equal(result.stop, 'end_turn', result.note ?? '')
     assert.deepEqual(result.leads, [], 'a list of employers is only a source for classification')
-    return { searches, prompts, stats }
+    return { searches, prompts, stats, complete }
   } finally { globalThis.fetch = original; console.info = info }
 }
 
@@ -81,6 +84,53 @@ test('#2249 planner job titles on careers pages do not require the word hiring',
   assert.equal(prompts.length, 1)
 })
 
+test('#2249 #2257 two vacancy titles survive a single local batch even without English event keywords', async () => {
+  const brief = 'E-commerce brands in Berlin hiring a head of marketing or head of growth. Skip: agencies hiring a designer'
+  const local = 'Berliner Online-Shops suchen Head of Marketing'
+  const event = 'Berlin e-commerce "Head of Growth" Germany'
+  const { searches, prompts } = await run(['E-commerce brands hiring a head of marketing'], event, event, '', brief, {
+    country: 'DE', location: 'Berlin', local: ['Berliner Agenturen suchen Designer', 'Berliner Online-Shops', local],
+    earlier: ['Berlin retail expansion', 'Berlin stores -"Head of Growth"', 'Berlin designer', 'Berlin retail careers "Head of Marketing"'],
+  })
+  assert.equal(searches.length, 3)
+  assert.equal(searches[0], local)
+  assert.ok(searches.includes(event))
+  assert.ok(searches.some(q => q.includes('staff directory')))
+  assert.equal(prompts.length, 1)
+  assert.ok(prompts[0].includes(brief), 'ranking leaves the brief and exclusions intact for verification')
+})
+
+test('#2249 a reviewed vacancy replaces a generic query without adding searches or promoting exclusions', async () => {
+  const brief = 'Studios in Anytown. Signs to look for: Hiring an office manager, not hiring a receptionist. Skip: agencies hiring a designer'
+  const event = 'Anytown studios "office manager"'
+  const earlier = ['Anytown studios receptionist', 'Anytown studios designer', 'Anytown studios "office manager" contact']
+  const plan = process.env.DAZL_SEARCH_PLAN_QUERIES, queries = process.env.DAZL_SEARCH_QUERIES
+  try {
+    process.env.DAZL_SEARCH_PLAN_QUERIES = '40'
+    process.env.DAZL_SEARCH_QUERIES = '90'
+    const { searches } = await run(['Studios'], event, event, '', brief, { earlier })
+    assert.ok(searches.slice(0, 3).includes(event))
+    assert.ok(!earlier.some(q => searches.includes(q)))
+    assert.equal(searches.length, 8, 'three planned queries plus the five existing employer searches')
+  } finally {
+    process.env.DAZL_SEARCH_PLAN_QUERIES = plan
+    process.env.DAZL_SEARCH_QUERIES = queries
+  }
+})
+
+test('#2249 prefer the other local vacancy when the English careers query covers just one title', async () => {
+  const brief = 'E-commerce brands in Berlin hiring a head of marketing or head of growth'
+  const local = 'E-Commerce-Marken Berlin suchen Head of Growth'
+  const event = 'Berlin e-commerce brands hiring Head of Marketing careers Germany'
+  const { searches } = await run(['E-commerce brands'], event, event, '', brief, {
+    country: 'DE', location: 'Berlin', local: ['E-Commerce-Unternehmen Berlin neue Leitung Marketing', 'Berliner Online-Shops suchen Head of Marketing', local],
+    earlier: ['Berlin retail "Head of Marketing"'],
+  })
+  assert.equal(searches.length, 3)
+  assert.equal(searches[0], local)
+  assert.ok(searches.includes(event), 'preserve the careers query over a bare title for the same role')
+})
+
 test('#2249 a page header cannot displace the original search context or turn it into proof', async () => {
   const { prompts } = await run(['Studios'], 'Studios Anytown', undefined, 'Accept cookies to continue')
   assert.equal(prompts.length, 1)
@@ -88,6 +138,32 @@ test('#2249 a page header cannot displace the original search context or turn it
   assert.equal(entries[0].snippet, 'Accept cookies to continue')
   assert.equal(entries[0].search_snippet, 'Named local businesses')
   assert.match(prompts[0], /search_snippet is an indexed clue only/)
+})
+
+test('#2249 a deep vacancy and its employer survive a busy directory within the source byte limit', async () => {
+  const row = 'Atelier Beispiel sucht Head of Growth (m/w/d) für unser Büro in Berlin. 2026-12-01. Kontakt: Alex Beispiel, alex@atelier.example.'
+  const navigation = 'Navigation '.repeat(113) + 'Seite ' + 'Übersicht der Stellenangebote. '.repeat(40)
+  const listings = 'Office Manager, unrelated listing. '.repeat(100)
+  const text = navigation + listings + row + ' Weitere Stellenangebote. '.repeat(80)
+  const event = 'Berlin studios "Head of Growth" Germany'
+  const previous = process.env.DAZL_SEARCH_PAGE_CHARS
+  try {
+    process.env.DAZL_SEARCH_PAGE_CHARS = '2500'
+    const { prompts, complete } = await run(['Studios'], event, event, text,
+      'Studios in Berlin hiring a Head of Growth. Skip: firms hiring an office manager', { location: 'Berlin', country: 'DE' })
+    const [entry] = JSON.parse(prompts[0].split('EVIDENCE: ')[1])
+    assert.ok(entry.snippet.includes(row), 'the company and title must remain together in the fetched text')
+    for (const part of entry.snippet.split('\n[separate source excerpt]\n')) assert.ok(text.includes(part), 'each passage remains literal')
+    assert.ok(entry.snippet.startsWith(navigation.slice(0, 100)))
+    assert.ok(Buffer.byteLength(entry.snippet) <= 2500)
+    assert.equal(entry.search_snippet, 'Named local businesses')
+    for (const key of ['readable_pages', 'clipped_pages', 'role_pages', 'role_excerpts']) assert.equal(complete[key], 1, key)
+    for (const key of ['proposed', 'off_list', 'unreadable']) assert.equal(complete[key], 0, key)
+    assert.doesNotMatch(JSON.stringify(complete), /Atelier|Berlin|Alex|@|Head of Growth/i)
+  } finally {
+    if (previous === undefined) delete process.env.DAZL_SEARCH_PAGE_CHARS
+    else process.env.DAZL_SEARCH_PAGE_CHARS = previous
+  }
 })
 
 test('#2249 profile searches for an open position cannot displace the employer and its event', async () => {

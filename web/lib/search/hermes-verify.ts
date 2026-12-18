@@ -57,17 +57,25 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
 }
 // Keep the old prefix, then add literal contact/date/role windows from deeper
 // page content. Verification still reads the complete original page, never this collage.
-export function evidenceExcerpt(source:string,maxBytes=4000):string {
+export function evidenceExcerpt(source:string,maxBytes=4000,priority:readonly RegExp[]=[]):string {
  if(Buffer.byteLength(source,'utf8')<=maxBytes)return source
- const head=Buffer.from(source,'utf8').subarray(0,Math.min(2000,Math.floor(maxBytes/2))).toString('utf8')
+ // A byte boundary can split a local spelling. Leave the partial character
+ // out so the excerpt contains only text that was actually on the page.
+ const prefix=Buffer.from(source,'utf8').subarray(0,Math.min(2000,Math.floor(maxBytes/2)))
+ const head=new TextDecoder('utf-8',{ignoreBOM:true}).decode(prefix,{stream:true})
  const parts=[head],ranges:Array<[number,number]>=[[0,head.length]]
  let used=Buffer.byteLength(head,'utf8')
  const patterns=[/\b(?:owner|principal|head(?:teacher)?|broker|coordinator|supervisor|administrator|hr|events? lead|people operations|ceo|cfo|coo|bursar|chair(?:man|woman|person)?|director|chief|president|founder|manager|partner)\b/gi,/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi,/\b(?:\d{4}-\d{2}-\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember|t)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+\d{4})\b/gi]
- for(const pattern of patterns){
+ // Initial company discovery can request particular posting titles. The
+ // contact and verification readers keep their existing default order.
+ for(const pattern of [...priority, ...patterns]){
   let count=0
-  for(const match of source.matchAll(pattern)){
+  const all=pattern.global?pattern:new RegExp(pattern.source,pattern.flags+'g')
+  for(const match of source.matchAll(all)){
    if(++count>40)break
-   const start=Math.max(0,match.index-180),end=Math.min(source.length,match.index+match[0].length+300)
+   let start=Math.max(0,match.index-180),end=Math.min(source.length,match.index+match[0].length+300)
+   if(start>0 && (source.codePointAt(start-1) ?? 0)>0xffff)start++
+   if(end<source.length && (source.codePointAt(end-1) ?? 0)>0xffff)end--
    if(ranges.some(([a,b])=>start>=a&&end<=b))continue
    const part=source.slice(start,end),size=Buffer.byteLength(part,'utf8')+30
    if(used+size>maxBytes)continue
