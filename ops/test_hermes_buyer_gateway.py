@@ -201,6 +201,90 @@ class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
             await client.close()
 
 class ConcurrentResearch(unittest.IsolatedAsyncioTestCase):
+    async def test_abandoned_call_is_never_dispatched_under_shipping_server_defaults(self):
+        await self.exercise_queue(cancel_handlers=False)
+
+    async def test_cancelled_http_task_cannot_give_away_a_running_provider_slot(self):
+        await self.exercise_queue(cancel_handlers=True)
+
+    async def exercise_queue(self, cancel_handlers):
+        import asyncio, threading, time
+        from aiohttp import ClientSession, ClientTimeout, web
+        release = threading.Event()
+        all_entered = threading.Event()
+        started = []
+        lock = threading.Lock()
+
+        def callback(payload):
+            with lock:
+                started.append(payload['prompt'])
+                if len(started) == 8:
+                    all_entered.set()
+            release.wait(8)
+            return {'response': 'fixture'}
+
+        app = gateway.create_app('local-fixture', complete=callback, codex=callback, codex_ready=True)
+        runner = web.AppRunner(app, handler_cancellation=cancel_handlers, access_log=None)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await web.TCPSite(runner, '127.0.0.1', 0).start()
+        url = 'http://127.0.0.1:' + str(runner.addresses[0][1])
+        client = ClientSession(headers={'Authorization': 'Bearer local-fixture'})
+        self.addAsyncCleanup(client.close)
+
+        async def send(name, *, codex=False, timeout=7, deadline=None):
+            headers = {} if deadline is None else {gateway.DEADLINE_HEADER: str(deadline)}
+            data = {'prompt': name}
+            if codex:
+                data['transport'] = 'codex'
+            async with client.post(url + '/api/hermes/analyze', headers=headers, json=data,
+                                   timeout=ClientTimeout(total=timeout)) as response:
+                return response.status, await response.json()
+
+        async def counts():
+            async with client.get(url + '/health') as response:
+                return (await response.json())['admission']
+
+        async def until(key, expected):
+            for _ in range(100):
+                if (await counts())[key] == expected:
+                    return
+                await asyncio.sleep(.01)
+            self.fail((key, expected, await counts()))
+
+        tasks = [asyncio.create_task(send(str(i), codex=i % 2 == 0)) for i in range(8)]
+        try:
+            self.assertTrue(await asyncio.to_thread(all_entered.wait, 2))
+            if cancel_handlers:
+                tasks[0].cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await tasks.pop(0)
+            with self.assertRaises(asyncio.TimeoutError):
+                await send('abandoned', codex=True, timeout=.12)
+            await until('queued', 1)
+            if cancel_handlers:
+                await until('abandoned', 1)
+            self.assertEqual((await counts())['started'], 8)
+            self.assertEqual(await send('expired', deadline=int(time.time()*1000)+100),
+                             (429, {'error': 'gateway_expired'}))
+            self.assertEqual((await send('invalid', deadline='NaN'))[0], 400)
+            self.assertEqual((await send('old', deadline=1))[0], 429)
+            waiting = 8 if cancel_handlers else 7
+            tasks.extend(asyncio.create_task(send('waiting-' + str(i))) for i in range(waiting))
+            await until('queued', 2 + waiting)
+            self.assertEqual(await send('overload'), (429, {'error': 'gateway_refused'}))
+            self.assertEqual((await counts())['started'], 8)
+        finally:
+            release.set()
+            responses = await asyncio.gather(*tasks, return_exceptions=True)
+        self.assertTrue(all(isinstance(r, tuple) and r[0] == 200 for r in responses))
+        for codex in (True, False):
+            self.assertEqual((await send('after', codex=codex))[0], 200)
+        self.assertCountEqual(started, [str(i) for i in range(8)] +
+                              ['waiting-' + str(i) for i in range(waiting)] + ['after', 'after'])
+        self.assertEqual(await counts(), dict(started=len(started), finished=len(started),
+                         queued=2+waiting, refused=1, expired=2, abandoned=1))
+
     async def test_eight_authenticated_research_agents_are_not_rejected_as_busy(self):
         import asyncio, threading
         from aiohttp.test_utils import TestClient, TestServer

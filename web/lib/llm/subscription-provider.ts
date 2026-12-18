@@ -33,7 +33,6 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
   const hold = await reserveScanSpend('llm.anthropic', () => modelCostUsd(SUBSCRIPTION_MODEL, prompt, maxTokens))
   const codex = onChatgptTest() // the operator's own test accounts: the link's Codex transport (lib/llm/chatgpt-test.ts)
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${link.token}` }
-  const timeout = () => AbortSignal.timeout(configuredTimeoutMs(process.env.DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS, 120_000, 'DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS'))
   try {
     const health = await fetchImpl(new URL('/health', link.url), { headers, signal: AbortSignal.timeout(10_000) })
     const c = health.ok ? await health.json() as Record<string, unknown> : null
@@ -41,7 +40,10 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
   } catch { await hold?.settle(0); throw new ProviderError('retry', 'subscription_link_unavailable', 'none') } // nothing was sent
   let res: Response
   try {
-    res = await fetchImpl(link.url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: SUBSCRIPTION_MODEL, max_tokens: maxTokens, ...(codex ? { transport: CODEX_TRANSPORT } : {}) }), signal: timeout() })
+    const ms = configuredTimeoutMs(process.env.DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS, 120_000, 'DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS')
+    const budget = Math.max(1, Math.floor(ms))
+    const dispatchHeaders = { ...headers, 'X-Dazl-Deadline-Ms': String(Date.now() + budget) }
+    res = await fetchImpl(link.url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: SUBSCRIPTION_MODEL, max_tokens: maxTokens, ...(codex ? { transport: CODEX_TRANSPORT } : {}) }), signal: AbortSignal.timeout(budget) })
   } catch { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_failed', 'uncertain') }
   if (!res.ok) {
     if (res.status >= 500) { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_failed', 'uncertain', res.status) }

@@ -5,6 +5,10 @@ MODELS = (MODEL, 'claude-haiku-4-5')
 MAX_TOKENS = 4096
 CONTRACT = 'single-anthropic-v1'
 SCHEMA_MAX_BYTES = 4096
+# Eight active calls and at most one more batch waiting. The longest provider
+# timeout is 100 s, inside the client's normal 120 s budget.
+MAX_QUEUE_WAIT_S = 15
+DEADLINE_HEADER = 'X-Dazl-Deadline-Ms'
 
 def object_schema(properties):
     return {'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False}
@@ -380,6 +384,7 @@ def codex_complete(payload, *, run=None, environ=None):
 def create_app(token, complete=None, codex=None, codex_ready=None):
     import asyncio
     import hmac
+    import time
     from aiohttp import web
     if not isinstance(token, str) or not token:
         raise ValueError('gateway_auth_missing')
@@ -393,32 +398,84 @@ def create_app(token, complete=None, codex=None, codex_ready=None):
     # machine it would quietly hold the gateway below eight.
     concurrency = 8
     semaphore = asyncio.Semaphore(concurrency)
+    admitted = 0
+    counts = dict(queued=0, refused=0, expired=0, abandoned=0, started=0, finished=0)
     import concurrent.futures
     import contextvars
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='hermes-complete')
+    def release():
+        nonlocal admitted
+        admitted -= 1
+        semaphore.release()
+
+    def finished(future):
+        # The executor owns its slot even if the HTTP task has been cancelled.
+        # Completion here means it stopped running, never that a bill settled.
+        release()
+        counts['finished'] += 1
+        if not future.cancelled():
+            future.exception()  # retrieve exceptions even after a disconnect
+
+    def refuse(reason):
+        counts[reason] += 1
+        return web.json_response({'error': 'gateway_' + reason}, status=429)
+
     @web.middleware
     async def authenticated(request, handler):
         if not hmac.compare_digest(request.headers.get('Authorization', ''), 'Bearer ' + token):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test, 'admission': counts})
     async def analyze(request):
+        nonlocal admitted
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + MAX_QUEUE_WAIT_S
+        # A caller can shorten, never extend, the queue deadline. Convert to
+        # monotonic time once. Older clients still get the gateway limit.
+        raw = request.headers.get(DEADLINE_HEADER)
+        if raw is not None:
+            if not (0 < len(raw) <= 15 and raw.isascii() and raw.isdecimal()):
+                return web.json_response({'error': 'invalid_deadline'}, status=400)
+            deadline = min(deadline, loop.time() + (int(raw) / 1000 - time.time()))
+        if admitted >= concurrency * 2:
+            return refuse('refused')
+        if deadline <= loop.time():
+            return refuse('expired')
+        admitted += 1
+        acquired = dispatched = False
         try:
-            payload = await request.json()
-        except Exception:
-            return web.json_response({'error': 'invalid_request'}, status=400)
-        call = complete
-        using_codex = False
-        if isinstance(payload, dict) and 'transport' in payload:
-            payload = dict(payload)
-            if payload.pop('transport') != 'codex' or not codex_test:
-                return web.json_response({'error': 'invalid_completion'}, status=400)
-            using_codex = True
-            call = codex
-        async with semaphore:
             try:
-                result = await asyncio.get_running_loop().run_in_executor(pool, contextvars.copy_context().run, call, payload)
+                payload = await asyncio.wait_for(request.json(), deadline - loop.time())
+            except asyncio.TimeoutError:
+                return refuse('expired')
+            except Exception:
+                return web.json_response({'error': 'invalid_request'}, status=400)
+            call = complete
+            using_codex = False
+            if isinstance(payload, dict) and 'transport' in payload:
+                payload = dict(payload)
+                if payload.pop('transport') != 'codex' or not codex_test:
+                    return web.json_response({'error': 'invalid_completion'}, status=400)
+                using_codex = True
+                call = codex
+            if semaphore.locked():
+                counts['queued'] += 1
+            try:
+                await asyncio.wait_for(semaphore.acquire(), deadline - loop.time())
+                acquired = True
+            except asyncio.TimeoutError:
+                return refuse('expired')
+            if request.transport is None or request.transport.is_closing():
+                return refuse('abandoned')
+            if loop.time() >= deadline:
+                return refuse('expired')
+            try:
+                future = loop.run_in_executor(pool, contextvars.copy_context().run, call, payload)
+                dispatched = True
+                counts['started'] += 1
+                future.add_done_callback(finished)
+                result = await asyncio.shield(future)
                 return web.json_response(result)
             except InvalidCompletion:
                 return web.json_response({'error': 'invalid_completion'}, status=400)
@@ -436,6 +493,16 @@ def create_app(token, complete=None, codex=None, codex_ready=None):
                         return web.json_response({'error': 'accounting_uncertain'}, status=502)
                     status = 502
                 return web.json_response({'error': 'completion_unavailable'}, status=status)
+        except asyncio.CancelledError:
+            if not dispatched:
+                counts['abandoned'] += 1
+            raise
+        finally:
+            if not dispatched:
+                if acquired:
+                    release()
+                else:
+                    admitted -= 1
     async def close_pool(_app):
         pool.shutdown(wait=False, cancel_futures=True)
     app = web.Application(client_max_size=262144, middlewares=[authenticated])

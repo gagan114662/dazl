@@ -287,13 +287,15 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     let response:Response|null=null
     // A retry shares the original deadline, including response bodies.
     const ms = configuredTimeoutMs(process.env.DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS, 120_000, 'DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS')
-    requestSignal = boundedSignal(signal, Math.max(1, Math.min(120_000, Math.floor(ms))))
+    const budget = Math.max(1, Math.min(120_000, Math.floor(ms)))
+    const dispatchHeaders = { ...headers, 'X-Dazl-Deadline-Ms': String(Date.now() + budget) }
+    requestSignal = boundedSignal(signal, budget)
     for(let attempt=0;attempt<2;attempt++){
       // A sibling can lose its response during the health check or retry pause.
       checkAttempt(usage)
       requestSignal.throwIfAborted()
       dispatched = true
-      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
+      response = await fetch(url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
       if(response.ok)break
       if (research && flatPlan && await reapedCodexTurn(response)) {
         const eligible = retryAllowed && attempt === 0

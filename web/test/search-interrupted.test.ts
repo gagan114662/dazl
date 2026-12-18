@@ -28,6 +28,7 @@ async function run(opts: Partial<WorldOptions>, { qualify, metered, parallel = 1
   const w = world({ companies: 6, ...opts })
   const signals: (AbortSignal | null | undefined)[] = []
   const modelSignals: (AbortSignal | null | undefined)[] = []
+  const deadlines: number[] = []
   globalThis.fetch = async (input, init) => {
     if (new URL(String(input)).pathname === '/health') {
       signals.push(init?.signal)
@@ -37,6 +38,7 @@ async function run(opts: Partial<WorldOptions>, { qualify, metered, parallel = 1
     if (String(input) !== GATEWAY) return w.fetch(input, init)
     signals.push(init?.signal)
     modelSignals.push(init?.signal)
+    deadlines.push(Number(new Headers(init?.headers).get('X-Dazl-Deadline-Ms')))
     const response = await w.fetch(input, init)
     if (stall && w.calls.at(-1)?.company === 'Buyer 2 Offices') {
       // Headers arrived but the body never finished. Keep the event loop alive
@@ -63,7 +65,7 @@ async function run(opts: Partial<WorldOptions>, { qualify, metered, parallel = 1
       onScan?.(scan)
       const result = await runJob(scan.db, scan.job, scan.deps)
       await retry?.(scan)
-      return { result, scan, w, signals, modelSignals }
+      return { result, scan, w, signals, modelSignals, deadlines }
     })
   } finally { globalThis.fetch = previous }
 }
@@ -73,7 +75,7 @@ for (const stage of ['buyer_research_turn', 'buyer_qualify']) {
     let questions = 0, observed!: Scan
     const logs: string[] = []
     for (const level of ['info', 'warn'] as const) t.mock.method(console, level, (entry: string) => logs.push(entry))
-    const { scan, result, w, modelSignals } = await run({ companies: 1, onModel: call => {
+    const { scan, result, w, modelSignals, deadlines } = await run({ companies: 1, onModel: call => {
       if (call.kind !== stage) return
       if (++questions === 1) return timedOutTurn()
       const calls = observed.calls()
@@ -93,6 +95,9 @@ for (const stage of ['buyer_research_turn', 'buyer_qualify']) {
     const [first, second] = w.calls.filter(c => c.kind === stage).map(c => modelSignals[c.n - 1])
     assert.ok(first)
     assert.equal(first, second)
+    const turns = w.calls.filter(c => c.kind === stage).map(c => deadlines[c.n - 1])
+    assert.ok(turns[0] > Date.now())
+    assert.equal(turns[0], turns[1], 'a retry cannot refresh the gateway deadline')
     const timeoutLogs = logs.filter(s => s.includes('"buyer_research_timeout"')).map(s => JSON.parse(s))
     assert.deepEqual(timeoutLogs, [{ type: 'buyer_research_timeout', stage, attempt: 1, retry: true }])
     assert.equal(logs.some(s => s.includes('buyer_completion_rejected')), false)
