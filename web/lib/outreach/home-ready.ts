@@ -3,7 +3,7 @@
 // gets exactly the hold fields GET /api/leads gives it (the same helpers, same arguments): the gate verdict, the time-window
 // and currentness holds, the timing-adjusted intent and its enrichments. The checked list also receives the winning ready lead’s summary.
 // A company found again by a later scan (seen_before, hidden on Leads by default) or by two scans in the window counts once
-// (same domain or same normalised name), and it is ready when any of its leads is;
+// (same domain, falling back to an unambiguous normalised name), and it is ready when any of its leads is;
 // test-fixture leads never count. The WHOLE window is judged, newest scan first, up to READY_LEADS_MAX leads per load;
 // when that limit (or the store's per-scan read limit) cuts the count, the answer says so (capped) and counts only the
 // scans it judged completely, so the page can say "first N leads checked" and "N or more" instead of a wrong total.
@@ -14,6 +14,7 @@ import { getJob, listLeads } from '@/lib/scan/store'
 import { enrichmentsForLeads } from '@/lib/connectors/store'
 import { leadHoldReason, timingOptsFor } from '@/lib/outreach/lead-hold'
 import { countedOnHome, type PreviewLead } from '@/lib/journey'
+import { AMBIGUOUS_COMPANY, CompanyIdentities } from '@/lib/scan/company-identity'
 import { companyKey } from '@/lib/scan/evidence'
 import { RESULTS_WINDOW_DAYS } from '@/lib/outreach/home-results'
 import { companyFirstShown, gateHoldReason, heldByChecksOf } from '@/lib/outreach/campaigns'
@@ -109,10 +110,9 @@ export async function homeReady(tenantId: string, now: number = Math.floor(Date.
   // this one read of the scans; the rest are held by those checks (or by checks still running), never "needs your review". Fails closed.
   const shown = await companyFirstShown(db, tenantId, jobs, at)
   // One verdict per COMPANY, matched the way "seen before" matches (lib/scan/store.ts markSeenBefore): the same domain, or
-  // the same normalised name. READY wins: a company is ready when any of its judged leads is ready (that lead shows ready
+  // an unambiguous normalised name when a domain is missing. READY wins: a company is ready when any of its judged leads is ready (that lead shows ready
   // on its scan's Leads page); otherwise it is held for the reason of the first lead met (newest scan first).
-  type Verdict = ReadyCompany
-  const companies: Verdict[] = [], byKey = new Map<string, Verdict>()
+  const identities = new CompanyIdentities(), byKey = new Map<string, ReadyCompany>()
   let checked = 0, judgedLeads = 0, capped = false
   scan: for (const j of jobs) {
     const { id, n } = j, byChecks = heldByChecksOf(j, shown)
@@ -125,22 +125,23 @@ export async function homeReady(tenantId: string, now: number = Math.floor(Date.
     const enr = enrichmentsForLeads(db, tenantId, leads.map(l => l.id))
     let whole = leads.length >= Number(n)   // false: the per-scan read limit left judgeable leads of this scan unread
     for (const l of leads) {
-      const keys = [l.company_domain ? `d:${l.company_domain.trim().toLowerCase()}` : '', l.company ? `n:${companyKey(l.company)}` : ''].filter(k => k.length > 2)
-      if (!keys.length) keys.push(`id:${l.id}`)
-      let v = keys.map(k => byKey.get(k)).find(Boolean)
-      if (v?.ready) { for (const k of keys) byKey.set(k, v); continue }   // already ready: nothing more to compute for this company
+      const key = identities.observe(companyKey(l.company ?? ''), l.company_domain, l.id)
+      let v = byKey.get(key)
+      if (v?.ready) continue
       if (judgedLeads >= maxLeads) { capped = true; whole = false; break }
       judgedLeads++
       // the hold fields exactly as GET /api/leads computes them, for this lead only
       const why = byChecks(l.id) ? gateHoldReason(j, shown) : leadHoldReason(db, tenantId, l as never, enr[l.id] ?? [], timingOpts, at)   // lib/outreach/lead-hold.ts: the one rule
-      if (!v) { v = { lead_id: l.id, company: l.company || 'Unnamed company', job_id: id, ready: !why, reason: why ?? '' }; companies.push(v) }
+      if (!v) { v = { lead_id: l.id, company: l.company || 'Unnamed company', job_id: id, ready: !why, reason: why ?? '' } }
       else if (!why) { v.ready = true; v.reason = ''; v.job_id = id; v.lead_id = l.id; v.company = l.company || v.company }   // held in a newer scan, ready in this one: ready wins
       if (!why) { v.details = detailsOf(db, tenantId, { ...l, enrichments: enr[l.id] ?? [] }, buyerRoles, at); v.heat = discoverHeat({ ...l, enrichments: enr[l.id] ?? [] }, at) }
-      for (const k of keys) byKey.set(k, v)
+      byKey.set(key, v)
     }
     if (whole) checked++; else capped = true
     if (judgedLeads >= maxLeads && capped) break scan
   }
+  const companies = identities.verdicts(byKey, ({ lead_id, company, job_id }) =>
+    ({ lead_id, company, job_id, ready: false, reason: AMBIGUOUS_COMPANY }))
   const scans = new Map<string, number>(), held = new Map<string, { count: number; jobs: Set<string> }>()
   for (const v of companies) {
     if (v.ready) { scans.set(v.job_id, (scans.get(v.job_id) ?? 0) + 1); continue }

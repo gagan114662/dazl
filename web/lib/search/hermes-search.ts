@@ -22,6 +22,7 @@ import {searchPlace,areaOf,WIDE_AREA_PROMPT} from './wide-area.ts'
 import {placeAgreement,leadingCityCountry} from '../scan/place-agreement.ts'
 import {listingCountry} from './listing-country.ts'
 import {localLanguageName,searchLocale} from './search-locale.ts'
+import { accountHost } from '../scan/company-identity.ts'
 import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesNear} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
@@ -538,7 +539,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   return plan
 }
 
-export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; market?:Partial<SearchMarket>; skip?: string[]; criteria?: string; reviewed?: { signals: string[]; exclude: string[] } }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
+export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; market?:Partial<SearchMarket>; skip?: string[]; criteria?: string; reviewed?: { signals: string[]; exclude: string[] } }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
   let pendingVenues: BuyerPlan['venues'] | undefined
   let progressFailure: unknown = null
   const locale = searchLocale(input.market?.country)
@@ -711,30 +712,42 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       for(const q of queries)out[q]=await asked.get(norm(q))!
       return out
     }
-    // One organisation, one lead: a company researched under a second name turns out to have the same own website. The first
-    // lead for that website stays; the second is not saved (its early row is taken back), and a contact found only under the
-    // second name is put on the lead that stayed.
-    const owners=new Map<string,{lead:CheckedLead;contact:boolean}>(),merged=new Set<string>()
+    // A name is a fallback when a site is missing, never a bridge between different businesses.
+    // Use the original record (not its display name) for withdrawals and for later contact updates.
+    const merged = new Set<CheckedLead>()
     const hasContact=(l:CheckedLead)=>!!l.person&&!!(l.email||l.linkedin_url)
-    // One organisation, one lead, among everything published: confirmed leads and those held for review alike. A second name
-    // is the same organisation when its own website is the first one's, when the page it was found on is a page of the first
-    // one's website (or the other way round), or when the two names are one name (sameOrganisation). The confirmed lead is
-    // kept over a held one, and a contact found under the second name goes on the first.
-    const published:Array<{lead:CheckedLead;contact:boolean}>=[]
+    const differentSites = (a: string | null, b: string | null) => !!a && !!b && a !== b
+    const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase() || sameOrganisation(a, b, plan.location)
+    const published: { original: CheckedLead; lead: CheckedLead; site: string | null; contact: boolean }[] = []
+    const watched = (input.excludeAccounts ?? []).map(row => ({ name: row.company.trim().toLowerCase(), site: accountHost(row.company_domain) }))
+    const excluded = new Set((input.exclude ?? []).map(s => s.trim().toLowerCase()))
+    const excludedAccount = (name: string, site: string | null) => {
+      const key = name.toLowerCase()
+      const prior = watched.filter(row => row.name === key)
+      return prior.length ? prior.some(row => !differentSites(row.site, site)) : excluded.has(key)
+    }
     const publishOnce=async(l:CheckedLead)=>{
       await pulse()
+      const site = accountHost(l.domain)
+      if (excludedAccount(l.company, site)) { merged.add(l); return }
       const shown=l.proof==='confirmed'&&isShown(l)
-      const prior=published.find(e=>e.lead.company!==l.company&&(sameWebsite(e.lead.domain,l.domain??l.evidence_url)||sameWebsite(l.domain,e.lead.domain??e.lead.evidence_url)||sameOrganisation(e.lead.company,l.company,plan.location)))
+      // Prefer direct website matches. A later same-name site cannot take another site's contact or proof.
+      const bySite = published.find(e => !differentSites(e.site, site)
+        && (sameWebsite(e.site, site ?? l.evidence_url) || sameWebsite(site, e.site ?? e.lead.evidence_url)))
+      const prior = bySite ?? published.find(e => !differentSites(e.site, site) && sameName(e.lead.company, l.company))
       if(prior){
         console.info(JSON.stringify({type:'buyer_same_website_merged',job_id:deps.jobId}))
-        if(shown&&!(prior.lead.proof==='confirmed'&&isShown(prior.lead))){
-          merged.add(prior.lead.company);await deps.onLeadWithdrawn?.(prior.lead)
-          prior.lead=l;prior.contact=hasContact(l)
-          if(l.domain&&sameWebsite(l.domain,l.domain))owners.set(l.domain,prior)
+        // A verified website beats a name-only match from an unrelated source. Do not attach
+        // the unbound source's event or contact to this company, even if it arrived first.
+        const strongerIdentity = !!site && !prior.site && !bySite
+        prior.site ??= site
+        if(shown && (strongerIdentity || !(prior.lead.proof==='confirmed'&&isShown(prior.lead)))){
+          merged.add(prior.original);await deps.onLeadWithdrawn?.(prior.lead)
+          prior.original=l;prior.lead=l;prior.contact=hasContact(l)
           await deps.onLeadVerified?.(l)
           return
         }
-        merged.add(l.company)
+        merged.add(l)
         await deps.onLeadWithdrawn?.(l)
         // Equivalent names alone do not prove that a person belongs to this
         // employer. Transfer a verified contact only across the same site.
@@ -747,23 +760,15 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
           prior.contact = true
           prior.lead = { ...prior.lead, domain: prior.lead.domain ?? l.domain, person, title, person_source_url,
             email, email_source_url, linkedin_url, likely_email, likely_email_source_url, contact_research }
-          if (prior.lead.domain) owners.set(prior.lead.domain, prior)
           await deps.onLeadVerified?.(prior.lead)
         }
         return
       }
-      const own=published.find(e=>e.lead.company===l.company)
-      if(own){own.lead=l;own.contact=hasContact(l)}
-      else{const entry={lead:l,contact:hasContact(l)};published.push(entry);if(l.domain&&sameWebsite(l.domain,l.domain))owners.set(l.domain,entry)}
+      published.push({ original: l, lead: l, site, contact: hasContact(l) })
       await deps.onLeadVerified?.(l)
     }
-    // A later page may have established the site after the original event
-    // was verified. Return the same updated record that was streamed.
-    const settled = (l: CheckedLead): CheckedLead => {
-      const site = [...owners.keys()].find(h => sameWebsite(h, l.domain ?? l.evidence_url))
-      const owner = site ? owners.get(site) : undefined
-      return owner?.lead.company === l.company ? owner.lead : l
-    }
+    const settled = (l: CheckedLead) => published.find(e => e.original === l)?.lead ?? l
+
     const resolver=new Resolver({timeout:2000,tries:1})
     // What the search can say before its first lead: the companies found and the ones being checked (never shown as leads).
     const live=new LiveProgressTracker(p=>deps.onDiscoveryProgress?.(p))
@@ -804,7 +809,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
         publish:publishOnce,progress:pulse,signal:deps.signal,outOfBudget,
         note:event=>console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,company:found,...event})),
-      }).then(lead=>{researchDone++;void live.done(found,lead.proof==='confirmed'&&isShown(lead));if(merged.has(lead.company))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,company:found,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),turns:lead.contact_research?.turns??null,pages_read:lead.contact_research?.pages_read??null,team_pages_read:lead.contact_research?.team_pages_read??null,person:!!lead.person,titled:!!lead.title,proof:lead.proof??null,quote_on_page:lead.quote_on_page??null,signal_seen:lead.signal_seen??null,claim_lacks:Array.isArray(lead.claim_lacks)?lead.claim_lacks.slice(0,4):null}))}).catch(error=>{
+      }).then(lead=>{researchDone++;void live.done(found,lead.proof==='confirmed'&&isShown(lead));if(merged.has(lead))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,company:found,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),turns:lead.contact_research?.turns??null,pages_read:lead.contact_research?.pages_read??null,team_pages_read:lead.contact_research?.team_pages_read??null,person:!!lead.person,titled:!!lead.title,proof:lead.proof??null,quote_on_page:lead.quote_on_page??null,signal_seen:lead.signal_seen??null,claim_lacks:Array.isArray(lead.claim_lacks)?lead.claim_lacks.slice(0,4):null}))}).catch(error=>{
         void live.done(found,false)
         if(error instanceof CompletionRejected){console.warn(JSON.stringify({type:'buyer_research_unavailable',job_id:deps.jobId,company:found,status:error.status}));return}
         if(stopsSearch(error)){agentFailure??=error;return}
@@ -821,7 +826,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // When the remaining slots are reserved, wait for a real outcome before
     // asking about another company. A rejected or merged lead frees its slot.
     const confirmedCount = () => new Set(checked
-      .filter(l => !merged.has(l.company) && l.proof === 'confirmed' && !l.buyer_excluded && isShown(l))
+      .filter(l => !merged.has(l) && l.proof === 'confirmed' && !l.buyer_excluded && isShown(l))
       .map(l => l.domain?.toLowerCase().replace(/^www\./, '') ?? l.company.toLowerCase())).size
     const admissionRoom = async () => {
       while (!interrupted.aborted && !budget.stop && acceptedCount < limits.accepted) {
@@ -855,8 +860,15 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const pageCounts = { readable_pages: 0, clipped_pages: 0, role_pages: 0, role_excerpts: 0 }
     const tallyCuts=(why:Record<string,number>)=>{for(const [k,n] of Object.entries(why))if(n>0)sorting.cut[k]=(sorting.cut[k]??0)+n}
     const unreadable=(step:'people'|'companies',size:number)=>{sorting.unreadable++;console.warn(JSON.stringify({type:'buyer_classification_unreadable',job_id:deps.jobId,step,size}))}
-    const excluded = new Set((input.exclude ?? []).map(s => s.trim().toLowerCase()))
-    const seen = new Set<string>()
+    // Before research, independent source sites warrant separate checks under the existing
+    // admission limits. A source host is never assigned as the company's verified domain.
+    const sourceIdentity = (url: string) => {
+      const board = atsPostingRef(url)
+      return board ? 'board:' + board.kind + ':' + board.org.toLowerCase() : accountHost(url)
+    }
+    const seen: {name: string; site: string | null}[] = []
+    const duplicate = (name: string, site: string | null) => seen.some(row =>
+      (!site || row.site === site) && sameName(row.name, name))
     try {
     budget.wake=()=>{wake?.();wake=null}
     while(pending.length||peoplePending.length||!sourceFinished){
@@ -876,11 +888,11 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         const fit=fittingPeople(reply,group),leads:CheckedLead[]=[],refused:Record<string,number>={}
         if(group.length>fit.length)refused.people_not_a_fit=group.length-fit.length
         for(const person of fit){
-          const name=person.employer,key=name.toLowerCase()
+          const name=person.employer,site=sourceIdentity(person.url)
           const why=candidateRejection(name,`${person.name} is ${person.title} at ${name}.`,{url:person.url,title:`${person.name} - ${person.title} - ${name}`,snippet:person.snippet},'single_organisation',plan.location)
           if(why){refused[why]=(refused[why]??0)+1;continue}
-          if(excluded.has(key)||seen.has(key)||[...seen].some(known=>sameOrganisation(known,name,plan.location))){refused.duplicate=(refused.duplicate??0)+1;continue}
-          seen.add(key);leads.push(personLead(person))
+          if(excludedAccount(name,site)||duplicate(name,site)){refused.duplicate=(refused.duplicate??0)+1;continue}
+          seen.push({name,site});leads.push(personLead(person))
         }
         tallyCuts(refused)
         if(leads.length)deps.onVerification?.('start')
@@ -1023,11 +1035,12 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       // searched: it goes no further. Research would only rule it out later, a slot and minutes per company (Kraków search,
       // 2026-12-15: a US plumbing list filled the queue). A page that names no place at all is left to the rest of the checks.
       if (placeElsewhere(name,evidence)) { rejected.location_mismatch=(rejected.location_mismatch??0)+1; continue }
-      if ([...seen].some(known=>sameOrganisation(known,name,plan.location))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
+      const site = sourceIdentity(c.evidence_url)
+      if (duplicate(name,site)) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
       // A page of a website already established as another lead's own is a unit of that organisation, not a second lead.
-      if ([...owners.keys()].some(site=>sameWebsite(site,c.evidence_url))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
-      if (!name || excluded.has(key) || seen.has(key) || (!agentMode&&!`${evidence.title} ${evidence.snippet}`.toLowerCase().includes(key))) { rejected.already_found=(rejected.already_found??0)+1; continue }
-      seen.add(key)
+      if (published.some(e=>sameWebsite(e.site,c.evidence_url))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
+      if (!name || excludedAccount(name,site) || (!agentMode&&!`${evidence.title} ${evidence.snippet}`.toLowerCase().includes(key))) { rejected.already_found=(rejected.already_found??0)+1; continue }
+      seen.push({name,site})
       leads.push({ company: name, domain: null, signal: c.signal, signal_date: null, evidence_url: c.evidence_url, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: c.signal, proof: evidence.title.toLowerCase().includes(key) ? 'listed' : 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
     }
     tallyCuts(rejected)
@@ -1043,12 +1056,12 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const group=await verifyDiscoveredBuyers(leads,plan.location,input.offer??null,{
       buyerRoles:plan.buyer_contacts,stopAfterRealCompanies:Math.min(50, limits.confirmed - confirmedCount()),
       initialEvidence:lead=>{const row=indexedEvidence.get(lead.evidence_url);return row?[{url:row.url,title:row.title,search_title:row.title,search_snippet:row.snippet,page_age:null,text:null}]:[]},
-      onLeadVerified:deps.onLeadVerified,
+      onLeadVerified:l=>excludedAccount(l.company,accountHost(l.domain)) ? undefined : deps.onLeadVerified?.(l),
       search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse,undefined,locale,sourceCooldown,true);return interleaveBuyerResults(queries,hits,12).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,page_age:null,text:null}))},
       read:readOnce,
       extract:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1)
     }).finally(()=>{if(leads.length)deps.onVerification?.('finish')})
-    checked.push(...group);acceptedCount+=leads.length
+    checked.push(...group.filter(l=>!excludedAccount(l.company,accountHost(l.domain))));acceptedCount+=leads.length
     if (confirmedCount() >= limits.confirmed || acceptedCount >= limits.accepted) break
     }
     } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning}
@@ -1077,13 +1090,13 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // confirmed one over an unconfirmed one, and an unconfirmed lead on a website that is another lead's own is dropped.
     const worth=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?2:0)+(hasContact(l)?1:0)
     // A public request is its own lead beside the organisation that posted it.
-    const all=checked.map(settled),kept:CheckedLead[]=[]
-    for(const l of [...all].sort((x,y)=>worth(y)-worth(x))){
+    const all=checked.filter(l=>!merged.has(l)).map(settled),kept:CheckedLead[]=[]
+    const identities = new Map(published.map(e => [e.lead, e.site]))
+    const siteOf = (l: CheckedLead) => identities.get(l) ?? accountHost(l.domain)
+    for(const l of [...all].sort((x,y)=>worth(y)-worth(x) || Number(!!siteOf(y))-Number(!!siteOf(x)))){
       if(l.request_reply){kept.push(l);continue}
-      if(merged.has(l.company))continue
-      const site=l.domain?[...owners.keys()].find(h=>sameWebsite(h,l.domain)):undefined
-      if(site&&owners.get(site)!.lead.company!==l.company)continue
-      if(kept.some(k=>!k.request_reply&&sameOrganisation(k.company,l.company,plan.location)))continue
+      if(kept.some(k=>!k.request_reply && !differentSites(siteOf(k),siteOf(l))
+        && (sameName(k.company,l.company) || sameWebsite(k.domain,l.domain))))continue
       kept.push(l)
     }
     if (interrupted.aborted) {
@@ -1117,14 +1130,14 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
           const worthOf=(e:{lead:CheckedLead;contact:boolean})=>(e.lead.proof==='confirmed'&&isShown(e.lead)?2:0)+(e.contact?1:0)
           let joined=0
           for(const group of groups.slice(0,50)){
-            const members=[...new Set(Array.isArray(group)?group.filter((n):n is number=>Number.isInteger(n)&&n>=1&&n<=listed.length):[])].map(n=>listed[n-1]).filter(e=>!merged.has(e.lead.company))
-            if(members.length<2)continue
+            const members=[...new Set(Array.isArray(group)?group.filter((n):n is number=>Number.isInteger(n)&&n>=1&&n<=listed.length):[])].map(n=>listed[n-1]).filter(e=>!merged.has(e.lead))
+            // A name-only member must not bridge two different sites, even if the model groups them.
+            if(members.length<2 || new Set(members.map(e=>siteOf(e.lead)).filter(Boolean)).size>1)continue
             const keep=[...members].sort((x,y)=>worthOf(y)-worthOf(x))[0]
             for(const other of members){
               if(other===keep)continue
-              const twoSites=!!keep.lead.domain&&!!other.lead.domain&&!sameWebsite(keep.lead.domain,other.lead.domain)
-              if(twoSites||!namesNear(keep.lead.company,other.lead.company,plan.location))continue
-              merged.add(other.lead.company);joined++;kept.splice(kept.indexOf(other.lead),1)
+              if(!namesNear(keep.lead.company,other.lead.company,plan.location))continue
+              merged.add(other.lead);joined++;kept.splice(kept.indexOf(other.lead),1)
               await deps.onLeadWithdrawn?.(other.lead)
             }
           }

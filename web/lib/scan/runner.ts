@@ -90,7 +90,7 @@ import { HARD_CAP_USD, outsideScanSpend, runWithScanSpend, scanCapConfig } from 
 import { recordingFetcher, summarizeProvenance, type FetchOutcome } from './verify-provenance.ts'
 import { applyEvidenceQualityGate, applyIcpGate, GRADING_FAILED_WHY, holdUngraded, icpTextFor, nativeQueryIcpTextFor, NOT_GRADED_WHY, OFFER_UNRESOLVED_WHY, scoreLeads, sellerOfferBlock } from './score.ts'
 import { getMemory, isExcluded, memoryPromptBlock, type Memory } from '../memory.ts'
-import { applyRejections, readRejections, stripRejectedPeople, type Rejections } from './feedback.ts'
+import { ACTIVE_REJECTIONS_SQL, applyRejections, heldBy, NO_REJECTIONS, readRejections, rejectedPerson, rejectionSet, sameAccount, stripRejectedPeople, type FeedbackRow, type Rejections } from './feedback.ts'
 import { enrichJobSignals } from '../signals/index.ts'
 import { techQueries } from '../signals/tech-observations.ts'
 import { compileTargeting, planConditions } from './targeting.ts'
@@ -130,7 +130,8 @@ import { resolveBounded } from './resolution.ts'
 import { fallbackTargets, mergeFallback, rescuedNotes, recordFallbacks, recordRecovery, type FallbackNote, type FallbackTarget } from './blocked-fallback.ts'
 import { companyFirstJobWindow, parseWindowDays, splitByWindow, windowStatus } from './window.ts'
 import { applyBuyerFitGate, buyerFitCalls, failClosedBuyerFit, isHiringLead, nativeBuyerFitTarget } from './buyer-fit.ts'
-import { dropKnown, lookalikeOf } from './lookalike-discovery.ts'
+import { dropKnown, knownAccount, lookalikeOf } from './lookalike-discovery.ts'
+import { accountHost } from './company-identity.ts'
 import { freshBoardPostings, orderByBoardDate, dateBoards } from '../company-first/board-postings.ts'
 import { fundingSourceVerdicts, type FundingSourceReason } from '../company-first/funding-source.ts'
 import { boardOf } from '../sources/ats-board-api.ts'
@@ -138,7 +139,7 @@ import { searchFinished } from '../analytics/funnel.ts'
 const HAIKU = 'claude-haiku-4-5'   // the request plan's model (moved from the deleted research engine, #1393)
 
 export interface Job { spend_reserved_usd?: number | null; id: string; user_id: string; business_name: string; industry: string; location: string; attempts: number; query?: string | null; icp?: string | null; sources?: string | null; funded_by?: string; seller?: string | null; watch_id?: string | null; csv_domain?: string | null; run_budget?: string | null }
-export type LeadDraft = Candidate
+export type LeadDraft = Candidate & { company_domain?: string | null }
 // The producing channel, known from the job row at write time. Monitor runs reuse query
 // jobs, so monitors stamp their kind when the run is recorded (see monitors.ts).
 export const sourceKind = (job: Job): 'watch' | 'csv' | 'query' =>
@@ -817,7 +818,22 @@ async function callResearch<T>(ledger: SourceRunLedger, source: string, f: () =>
 // A graded requested-role kind (hiring_relevant_role) is kept; another hiring-type grade (job_board_presence ...) reads as hiring.
 export const boundKind = (bound: string | null | undefined, graded: string | null): string | null =>
   bound !== 'hiring' || graded === 'hiring_relevant_role' ? graded : !graded || HIRING_KINDS.has(graded) ? 'hiring' : graded
-function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pending', error: string | null, out: VerifyOutcome | null = null, candidates: number | null = null, ledger?: SourceRunLedger, streaming = false): boolean {
+// Keep the usual company key for a single site, including a streamed company that
+// gains its domain later. Only two distinct explicit sites need separate records.
+// Stabilize a suffixed key if the first record was subsequently withdrawn.
+function discoveryKey(db: Database.Database, job: Job, lead: LeadDraft, review: boolean): string {
+  const base = (review ? 'review:' : '') + dedupKey(lead)
+  const host = accountHost(lead.company_domain)
+  if (!host) return base
+  const other = base + '|' + host
+  const rows = db.prepare('SELECT dedup_key, company_domain FROM leads WHERE scan_job_id = ? AND dedup_key IN (?, ?)').all(job.id, base, other) as { dedup_key: string; company_domain: string | null }[]
+  if (rows.some(r => r.dedup_key === other)) return other
+  const first = accountHost(rows[0]?.company_domain)
+  return first && first !== host ? other : base
+}
+
+function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pending', error: string | null, out: VerifyOutcome | null = null, candidates: number | null = null, ledger?: SourceRunLedger, mode?: 'stream' | 'discover'): boolean {
+  const streaming = mode === 'stream'
   if (accountingFailed.has(job)) { status = 'failed'; error = 'accounting_failed'; out = null; candidates = null }
   else if (uncertainSpend.has(job) || spendAttemptUncertain()) { status = 'failed'; error = 'accounting_uncertain'; out = null; candidates = null }
   else if (spendAttemptRejected() !== null && status === 'done') { status = 'failed'; error = rejectionCode(spendAttemptRejected()!); out = null; candidates = null }
@@ -841,12 +857,31 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
       'INSERT OR IGNORE INTO leads (id, scan_job_id, name, company, contact, signal, source_url, score, evidence_excerpt, event_date, date_status, retrieved_at, confidence, dedup_key, fit, intent, action, why, signals, icp_match, signal_kind, source_kind, evidence_origin, own_fetch_failure, evidence_copy_sha256, evidence_copy_id, timing_note, published_at, event_date_proof, event_date_proof_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
     const insertedKeys = new Set<string>()
-    for (const l of leads) { const result = ins.run(randomBytes(12).toString('hex'), job.id, l.name, l.company, l.contact, l.signal, l.source_url, l.score, l.excerpt, l.event_date, l.date_status, l.retrieved_at, l.confidence, dedupKey(l), l.fit ?? null, l.intent ?? null, l.action ?? null, l.why ?? null, l.signals ?? null, l.icp_match ?? null, boundKind((l as VerifiedLead & { signal_kind?: string | null }).signal_kind, primarySignalKind(l.signals)), sourceKind(job), l.evidence_origin ?? null, l.own_fetch_failure ?? null, l.evidence_copy_sha256 ?? null, l.evidence_copy_page ? storeEvidenceCopy(db, job.user_id, job.id, job.attempts, l.evidence_copy_page) : null, l.timing_note ?? null, l.published_at ?? null, l.event_date_proof ?? null, l.event_date_proof_note ?? null); if (result.changes || (!streaming && db.prepare("SELECT 1 FROM leads WHERE scan_job_id=? AND dedup_key=? AND source_kind='discover'").get(job.id,dedupKey(l)))) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`) }
+    // Publish the checked identity in the same transaction as the row. This also
+    // lets a later record from this batch see the first site's actual identity.
+    const identify = mode && db.prepare("UPDATE leads SET source_kind='discover', company_domain=COALESCE(?,company_domain) WHERE scan_job_id=? AND dedup_key=? AND source_url=?")
+    for (const l of leads) {
+      const key = mode ? discoveryKey(db, job, l, false) : dedupKey(l)
+      const result = ins.run(randomBytes(12).toString('hex'), job.id, l.name, l.company, l.contact, l.signal, l.source_url, l.score, l.excerpt, l.event_date, l.date_status, l.retrieved_at, l.confidence, key, l.fit ?? null, l.intent ?? null, l.action ?? null, l.why ?? null, l.signals ?? null, l.icp_match ?? null, boundKind((l as VerifiedLead & { signal_kind?: string | null }).signal_kind, primarySignalKind(l.signals)), sourceKind(job), l.evidence_origin ?? null, l.own_fetch_failure ?? null, l.evidence_copy_sha256 ?? null, l.evidence_copy_page ? storeEvidenceCopy(db, job.user_id, job.id, job.attempts, l.evidence_copy_page) : null, l.timing_note ?? null, l.published_at ?? null, l.event_date_proof ?? null, l.event_date_proof_note ?? null)
+      identify?.run(l.company_domain ?? null, job.id, key, l.source_url)
+      if (result.changes || (!streaming && db.prepare("SELECT 1 FROM leads WHERE scan_job_id=? AND dedup_key=? AND source_kind='discover'").get(job.id,key))) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
+    }
     const insReview = db.prepare(
       'INSERT OR IGNORE INTO leads (id, scan_job_id, name, company, contact, signal, source_url, score, evidence_excerpt, event_date, date_status, retrieved_at, confidence, dedup_key, review_reason, source_kind, timing_note, published_at, event_date_proof, event_date_proof_note, signal_kind) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
-    for (const l of review) { const result = insReview.run(randomBytes(12).toString('hex'), job.id, l.name, l.company, l.signal, l.source_url, l.score, l.excerpt, l.event_date, l.event_date ? 'unverified' : 'undated', `review:${dedupKey(l)}`, l.review_reason, sourceKind(job), l.timing_note ?? null, l.published_at ?? null, l.event_date_proof ?? null, l.event_date_proof_note ?? null, (l as ReviewLead & { signal_kind?: string | null }).signal_kind === 'hiring' ? 'hiring' : null); if (result.changes) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`) }
+    for (const l of review) {
+      const key = mode ? discoveryKey(db, job, l, true) : `review:${dedupKey(l)}`
+      const result = insReview.run(randomBytes(12).toString('hex'), job.id, l.name, l.company, l.signal, l.source_url, l.score, l.excerpt, l.event_date, l.event_date ? 'unverified' : 'undated', key, l.review_reason, sourceKind(job), l.timing_note ?? null, l.published_at ?? null, l.event_date_proof ?? null, l.event_date_proof_note ?? null, (l as ReviewLead & { signal_kind?: string | null }).signal_kind === 'hiring' ? 'hiring' : null)
+      identify?.run(l.company_domain ?? null, job.id, key, l.source_url)
+      if (result.changes) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
+    }
     if (streaming) return true
+    // Only a finished, owned repeat consumes freshness. Never mark an early
+    // publication or a failed attempt as seen, or touch another tenant's watch.
+    if (mode === 'discover' && status === 'done' && job.watch_id &&
+        db.prepare('SELECT 1 FROM watches WHERE id = ? AND user_id = ?').get(job.watch_id, job.user_id)) {
+      markWatchLeads(db, job.watch_id, job.id)
+    }
     ledger?.write(db, job.id, job.attempts, out ? leads : null, out ? review : null, insertedKeys)
     db.prepare(
       `UPDATE scan_jobs SET status = ?, error = ?, claimed_at = NULL, candidates = ?, verified = ?, needs_review = ?, dropped = ?, drop_reasons = ?,
@@ -1519,7 +1554,7 @@ export function discoveredLead(l: CheckedLead, now: number): VerifiedLead {
   // does not carry it.
   const record = l.date_proof === 'ats_structured' && !!l.date_record_url && l.proof === 'confirmed'
   return {
-    name: (l.person ?? '').slice(0, 150), company: l.company.slice(0, 150), contact: null, signal: l.signal.slice(0, 500), source_url: l.evidence_url,
+    name: (l.person ?? '').slice(0, 150), company: l.company.slice(0, 150), company_domain: l.domain, contact: null, signal: l.signal.slice(0, 500), source_url: l.evidence_url,
     score: DISCOVER_SCORE[l.confidence], confidence: DISCOVER_SCORE[l.confidence], excerpt: (l.evidence_quote ?? l.signal).slice(0, 400),
     event_date: l.date,
     event_date_proof: record ? 'ats_structured' : l.date_on_page && l.proof === 'confirmed' ? (printed ? 'page_bound' : 'page_structured') : null,
@@ -1540,6 +1575,7 @@ function isJobBankPosting(raw: string): boolean {
 
 const REQUEST_REPLY_LABEL = 'How to reply'
 const publicContactResearchReasons:Record<string,string> = {
+ wrong_person:'A previous review ruled out this contact',
  verified_work_email:'Named buyer’s work email verified',
  public_request_post:'Public request: this person asked for it themselves; reply on the post',
  own_name_email_role_unconfirmed:'Contact found: own-name work email on the company’s site; role not confirmed',
@@ -1579,11 +1615,58 @@ export const reviewableDiscovery=(l:CheckedLead):boolean=>!l.buyer_excluded&&!(l
 export function saveLiveProgress(db: Database.Database, job: Job, progress: LiveProgress): void {
   db.prepare("UPDATE scan_jobs SET live_progress = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?").run(JSON.stringify(progress), job.id, job.user_id, job.attempts)
 }
-export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lead: CheckedLead): void {
+// A search can publish rows before the final result and can stop after any of them.
+// Resolve the workspace’s explicit rules on the scan store before either writer runs.
+// Old stores without the tables have no settings, but a failed read must never clear them.
+function discoveryRules(db: Database.Database, job: Job) {
+  const rejections = tableExists(db, 'lead_feedback')
+    ? rejectionSet(db.prepare(ACTIVE_REJECTIONS_SQL).all(job.user_id) as FeedbackRow[])
+    : NO_REJECTIONS
+  const memory = tableExists(db, 'tenant_memory') ? getMemory(db, job.user_id) : null
+  if (memory) {
+    // The editable Memory read tolerates damaged JSON for display. It cannot waive a hard exclusion.
+    const raw = db.prepare('SELECT exclusions FROM tenant_memory WHERE tenant_id = ?').pluck().get(job.user_id)
+    const saved: unknown = typeof raw === 'string' ? JSON.parse(raw) : null
+    if (!Array.isArray(saved) || saved.length !== memory.exclusions.length) throw new Error('memory_unreadable')
+  }
+  const supplied = lookalikeOf(job)
+  function accountHold(l: CheckedLead): string | null {
+    const ref = { company: l.company, company_domain: l.domain, contact: l.email, source_url: l.evidence_url,
+      event_date: l.proof === 'confirmed' && (l.date_on_page || (l.date_proof === 'ats_structured' && l.date_record_url)) && l.date_certain !== false ? l.date : null }
+    const held = heldBy(rejections, ref)
+    if (held) return `previously_rejected:${held.reason}:${held.id}`
+    if (isExcluded(memory, ref)) return 'excluded'
+    if (supplied === 'unreadable') return 'lookalike_unreadable'
+    const known = supplied && knownAccount(supplied, ref)
+    return known ? `lookalike_supplied_${known}` : null
+  }
+  function personHeld(company: string, domain: string | null, name: string | null, contact: string | null): boolean {
+    return !!rejectedPerson(rejections, { company, company_domain: domain, name, contact })
+  }
+  function checkPerson(l: CheckedLead): CheckedLead {
+    if (!personHeld(l.company, l.domain, l.person, l.email) &&
+        !(l.likely_email && personHeld(l.company, l.domain, null, l.likely_email))) return l
+    // The signal and its verbatim proof still belong to the company. Do not attach any
+    // of this person's routes, including a profile or an address found without a title.
+    return { ...l, person: null, title: null, person_source_url: null, email: null, email_source_url: null,
+      likely_email: null, likely_email_source_url: null, linkedin_url: null, request_reply: undefined,
+      contact_research: { pages_read: 0, team_pages_read: 0, ...l.contact_research, reason: 'wrong_person', linkedin_match: false } }
+  }
+  const hasPersonRule = (company: string, domain: string | null) =>
+    rejections.person.some(r => sameAccount(r, { company, company_domain: domain }))
+  return { accountHold, checkPerson, hasPersonRule, personHeld }
+}
+
+export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, candidate: CheckedLead, rules = discoveryRules(db, job)): void {
   db.transaction(() => {
     const owned = db.prepare("SELECT 1 FROM scan_jobs WHERE id=? AND user_id=? AND status='running' AND attempts=?").get(job.id,job.user_id,job.attempts)
     if (!owned) throw new ScanStopped()
-    if (lead.proof!=='confirmed' || lead.evidence_url.length>500) return
+    if (candidate.proof !== 'confirmed' || candidate.evidence_url.length > 500) return
+    if (rules.accountHold(candidate)) {
+      withdrawDiscoveryLead(db, job, candidate)
+      return
+    }
+    const lead = rules.checkPerson(candidate)
     const now=Math.floor(Date.now()/1000)
     // Owner rule 2026-12-12: a researched company whose source page was read and names it, but whose proof sentence did not
     // pass the check, is kept for the person's review ("proof weak") the moment its research ends, with the contact that was
@@ -1593,16 +1676,18 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, lea
     // One company, one lead in a search. The same company found again on another page (a second pass after an interrupted
     // search, or a second source) joins the lead already stored: the copy with a named person stays; a bare stored copy gives
     // way to a fuller one, and only when nobody has acted on it.
-    const twin=db.prepare("SELECT id, COALESCE(name,'') AS name FROM leads WHERE scan_job_id=? AND lower(company)=lower(?) AND source_url<>? LIMIT 1").get(job.id,lead.company.slice(0,150),lead.evidence_url) as {id:string;name:string}|undefined
+    const host = accountHost(lead.domain)
+    const siblings = db.prepare("SELECT id, company, company_domain, COALESCE(name,'') AS name FROM leads WHERE scan_job_id=? AND source_url<>?").all(job.id, lead.evidence_url) as { id: string; company: string; company_domain: string | null; name: string }[]
+    const twin = siblings.find(r => companyKey(r.company) === companyKey(lead.company.slice(0,150)) &&
+      (!host || !accountHost(r.company_domain) || host === accountHost(r.company_domain)))
     if (twin) {
       if (twin.name || !lead.person || !removeBareLead(db,job,twin.id)) return
     }
-    if (!finish(db,job,'done',null,weak?{leads:[],review:[discoveryReviewLead(lead,now)],dropped:{}}:{leads:[discoveredLead(lead,now)],review:[],dropped:{}},null,undefined,true)) throw new ScanStopped()
+    if (!finish(db,job,'done',null,weak?{leads:[],review:[discoveryReviewLead(lead,now)],dropped:{}}:{leads:[discoveredLead(lead,now)],review:[],dropped:{}},null,undefined,'stream')) throw new ScanStopped()
     const final=discoveredLead(lead,now)
     const row=db.prepare('SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url=? AND dedup_key=?')
-      .get(job.id,final.company,final.source_url,weak ? `review:${dedupKey(final)}` : dedupKey(final)) as {id:string}|undefined
+      .get(job.id,final.company,final.source_url,discoveryKey(db, job, final, weak)) as {id:string}|undefined
     if (!row) return
-    db.prepare("UPDATE leads SET source_kind='discover',company_domain=COALESCE(?,company_domain) WHERE id=?").run(lead.domain,row.id)
     // A company shown as soon as its proof page was read is the same lead when its research ends: the person found is put on it,
     // and the fully checked record's own words replace the early sentence. A name already stored is never overwritten.
     if (final.name) db.prepare("UPDATE leads SET name=? WHERE id=? AND COALESCE(name,'')=''").run(final.name,row.id)
@@ -1653,13 +1738,13 @@ export function withdrawDiscoveryLead(db: Database.Database, job: Job, lead: Che
   db.transaction(() => {
     const owned = db.prepare("SELECT 1 FROM scan_jobs WHERE id=? AND user_id=? AND status='running' AND attempts=?").get(job.id,job.user_id,job.attempts)
     if (!owned) throw new ScanStopped()
-    const row=db.prepare("SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url=? AND source_kind='discover' AND COALESCE(name,'')='' AND human_confirmed_at IS NULL AND quarantined_at IS NULL").get(job.id,lead.company.slice(0,150),lead.evidence_url) as {id:string}|undefined
-    if (!row) return
-    if (db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind IN ('person','email','linkedin','request_reply') LIMIT 1").get(job.user_id,row.id)) return
-      if (tableExists(db,'outreach_messages') && db.prepare('SELECT 1 FROM outreach_messages WHERE lead_id=? LIMIT 1').get(row.id)) return
-    for (const t of ['work_email_lookups','email_candidates','email_patterns','lead_enrichments']) if (tableExists(db,t)) db.prepare(`DELETE FROM ${t} WHERE tenant_id = ? AND lead_id = ?`).run(job.user_id,row.id)
-    if (tableExists(db,'lead_sources')) db.prepare('DELETE FROM lead_sources WHERE lead_id = ?').run(row.id)
-    db.prepare('DELETE FROM leads WHERE id = ? AND scan_job_id = ?').run(row.id,job.id)
+    const rows = db.prepare("SELECT id, company_domain FROM leads WHERE scan_job_id=? AND company=? AND source_url=? AND source_kind='discover'")
+      .all(job.id, lead.company.slice(0, 150), lead.evidence_url) as { id: string; company_domain: string | null }[]
+    // A listing may cite two same-name businesses. Never withdraw its neighbour.
+    const host = accountHost(lead.domain)
+    const exact = rows.filter(r => accountHost(r.company_domain) === host)
+    const row = exact.length === 1 ? exact[0] : rows.length === 1 && (!host || !accountHost(rows[0].company_domain)) ? rows[0] : null
+    if (row) removeBareLead(db, job, row.id)
   }).immediate()
 }
 
@@ -1686,6 +1771,12 @@ function interruptedCompanies(db: Database.Database, job: Job, offer: string | n
 }
 
 async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence, leadEngine, leadEngineSleep }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'leadEngine' | 'leadEngineSleep'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
+  let rules: ReturnType<typeof discoveryRules>
+  try { rules = discoveryRules(db, job) } catch {
+    ledger.report({ stop: { code: 'feedback_unreadable', spend_refusal_reason: null } })
+    finish(db, job, 'failed', 'feedback_unreadable', null, null, ledger)
+    return 'failed'
+  }
   const sells = db.prepare('SELECT offer, seller, icp_inferred FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { offer: string | null; seller: string | null; icp_inferred: number | null } | undefined
   let profile = job.icp ? normalizeIcp(safeJson(job.icp)) : null
   const savedSource = sells?.icp_inferred
@@ -1756,7 +1847,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   ledger.record(source, 'started')
   assertOwned(db, job)
   // Repeating watches exclude companies found on earlier runs.
-  const known = job.watch_id ? (db.prepare('SELECT DISTINCT l.company FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.watch_id = ? AND l.company <> ? ORDER BY l.created_at DESC LIMIT 80').all(job.user_id, job.watch_id, '') as { company: string }[]).map(r => r.company) : []
+  const excludeAccounts = job.watch_id ? db.prepare('SELECT DISTINCT l.company, l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.watch_id = ? AND l.company <> ? ORDER BY l.created_at DESC LIMIT 80').all(job.user_id, job.watch_id, '') as { company: string; company_domain: string | null }[] : []
+  const known = [...new Set(excludeAccounts.map(r => r.company))]
   let providerDispatchStarted = false, providerAccepted = 0, providerUnanswered = 0
   const providerFetch: typeof fetch = (input, init) => {
     const signal = init && 'signal' in init ? init.signal : input instanceof Request ? input.signal : null
@@ -1790,8 +1882,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     usedHermes = true
     if (!job.watch_id) known.push(...interruptedCompanies(db, job, sells?.offer || sells?.seller || null))
     const result = await runHermesDiscovery(
-      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, market, skip: sellerSkipKinds(db, job.user_id), criteria, reviewed },
-      { apiKey: key, signal: undefined, jobId: job.id, onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead), onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
+      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length ? { excludeAccounts } : {}), market, skip: sellerSkipKinds(db, job.user_id), criteria, reviewed },
+      { apiKey: key, signal: undefined, jobId: job.id, onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead,rules), onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
         // A test hands in its own page reader (fetchPage), as every other step of a scan takes it; without one the search reads the web itself.
         ...(fetchPage ? { readPage: async (url: string) => { const page = await fetchPage(url); return page && 'text' in page ? seenPage(url, page) : null } } : {}) }
     )
@@ -1898,8 +1990,23 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   }
   await hold?.settle(run.accountingUncertain ? null : run.usd)
   assertOwned(db, job)
-  const checked = run.leads.filter(l => l.evidence_url.length <= 500)
   const now = Math.floor(Date.now() / 1000)
+  const candidates = run.leads.filter(l => l.evidence_url.length <= 500)
+  const policyDrops: Record<string, number> = {}
+  const decisions: CandidateAudit[] = []
+  const checked: CheckedLead[] = []
+  for (const lead of candidates) {
+    const reason = rules.accountHold(lead)
+    if (!reason) {
+      checked.push(rules.checkPerson(lead))
+      continue
+    }
+    // The full check can identify a domain that the partial result did not yet have.
+    if (usedHermes) withdrawDiscoveryLead(db, job, lead)
+    const code = reason.split(':')[0]
+    policyDrops[code] = (policyDrops[code] ?? 0) + 1
+    auditDrop(decisions)([discoveredLead(lead, now)], reason)
+  }
   // Quest's lead score on production, 2026-11-24 (job 7e5605365113): 2 of 6 listed leads had a dead proof link (a 404, a job board's
   // "Job not found"). A proof page that is gone (lib/discover/check.ts 'gone') proves nothing and cannot be reviewed either: such a
   // lead is dropped and counted, never listed. Every other unconfirmed lead still goes to the person's review.
@@ -1909,21 +2016,22 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     leads: shown.map(l => discoveredLead(l, now)),
     // GetFoolish/dazl-qa#15: a lead whose proof contradicts a condition the request states is held under its own reason.
     review: unconfirmed.map(l => discoveryReviewLead(l, now)),
-    dropped: { ...(gone.length ? { page_not_found: gone.length } : {}), ...(ruledOut.length ? { ruled_out_by_research: ruledOut.length } : {}) },   // the Leads page's words for it: "page no longer exists"
+    dropped: { ...policyDrops, ...(gone.length ? { page_not_found: gone.length } : {}), ...(ruledOut.length ? { ruled_out_by_research: ruledOut.length } : {}) },   // the Leads page's words for it: "page no longer exists"
   }
   // #1579: the lane's own account goes into the saved run report, so a search that returns nothing says why (which budget it ran
   // with, how it stopped, and the engine's one-sentence note) instead of only "0 candidates".
   // The run report's funnel counts them by that reason (lib/scan/run-report.ts), which the status API reads (lib/scan/progress.ts).
   const contradicted = unconfirmed.filter(l => l.contradicted_conditions?.length).map(l => discoveredLead(l, now))
-  if (contradicted.length) ledger.report({ audit: contradicted.map(l => ({ key: `${dedupKey(l)}|${l.source_url}`, company: l.company, url: l.source_url, outcome: 'review' as const, reason: CONDITION_CONTRADICTED })) })
-  ledger.report({ discover: { stop: run.stop, note: run.note, budget: small ? (room < DISCOVER_SMALL_MIN_USD ? 'smallest' : 'small') : 'full', ...(usedEngine ? { via: 'lead_engine' as const } : {}), ...(engineRefused !== null ? { engine_refused: engineRefused } : {}), searches: run.searches, source_urls: new Set(run.pages.map(url => canonicalUrl(url) ?? url)).size, requests: run.requests, passes: run.passes, returned: run.leads.length, shown: shown.length, ...(run.cut_short?.length ? { cut_short: run.cut_short } : {}), ...(run.people_not_looked_up ? { people_not_looked_up: run.people_not_looked_up } : {}), ...(run.conditions?.length ? { conditions: run.conditions } : {}), ...(run.parse_counts ? { parse_counts: run.parse_counts } : {}), contact_research:run.leads.map(l=>({company:l.company,...(l.contact_research??{reason:'research_not_completed',pages_read:0,team_pages_read:0,linkedin_match:false})})), usd: run.accountingUncertain ? null : run.usd, ...(run.emailDropped ? { email_dropped: 'not_on_source', emails_dropped: run.emailDropped } : {}), reason_dates: reasonDateCounts(live, reasonLimitDays()), ...(run.qualify ? { qualify: run.qualify } : {}), ...(run.sorting ? { sorting: run.sorting } : {}) } })
+  for (const l of contradicted) decisions.push({ key: `${dedupKey(l)}|${l.source_url}`, company: l.company, url: l.source_url, outcome: 'review', reason: CONDITION_CONTRADICTED })
+  if (decisions.length) ledger.report({ audit: decisions })
+  ledger.report({ discover: { stop: run.stop, note: run.note, budget: small ? (room < DISCOVER_SMALL_MIN_USD ? 'smallest' : 'small') : 'full', ...(usedEngine ? { via: 'lead_engine' as const } : {}), ...(engineRefused !== null ? { engine_refused: engineRefused } : {}), searches: run.searches, source_urls: new Set(run.pages.map(url => canonicalUrl(url) ?? url)).size, requests: run.requests, passes: run.passes, returned: run.leads.length, shown: shown.length, ...(run.cut_short?.length ? { cut_short: run.cut_short } : {}), ...(run.people_not_looked_up ? { people_not_looked_up: run.people_not_looked_up } : {}), ...(run.conditions?.length ? { conditions: run.conditions } : {}), ...(run.parse_counts ? { parse_counts: run.parse_counts } : {}), contact_research:checked.map(l=>({company:l.company,...(l.contact_research??{reason:'research_not_completed',pages_read:0,team_pages_read:0,linkedin_match:false})})), usd: run.accountingUncertain ? null : run.usd, ...(run.emailDropped ? { email_dropped: 'not_on_source', emails_dropped: run.emailDropped } : {}), reason_dates: reasonDateCounts(live, reasonLimitDays()), ...(run.qualify ? { qualify: run.qualify } : {}), ...(run.sorting ? { sorting: run.sorting } : {}) } })
   // The search ended at its own spending limit with companies already checked (lib/search/hermes-search.ts): that is where it ends, not
   // a failure. The job finishes done with those leads, and the report's stop block names the limit that ended it, as it does for a
   // search a limit stopped before it had anything to keep.
   if (researchInterrupted) {
     ledger.report({ stop: { code: 'research_interrupted', spend_refusal_reason: null } })
     ledger.record(source, 'error')
-    finish(db, job, 'failed', 'research_interrupted', out, checked.length, ledger)
+    finish(db, job, 'failed', 'research_interrupted', out, candidates.length, ledger, 'discover')
     return 'failed'
   }
   if (run.budget_stop) ledger.report({ stop: { code: 'budget_stopped', spend_refusal_reason: run.budget_stop.reason } })
@@ -1933,32 +2041,33 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   if (hasCompanyFirstBudget(job.run_budget)) db.prepare("UPDATE scan_jobs SET run_budget = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?").run(unmarkCompanyFirstBudget(job.run_budget ?? null), job.id, job.user_id, job.attempts)
   // #2124: when the paid discovery/enrich step's usage was unknown, the scan ends accounting_uncertain but keeps the leads already found
   // (for review) - never 'done' with no error, never re-run (that could bill it twice).
-  if (!finish(db, job, run.discoveryUncertain ? 'failed' : 'done', run.discoveryUncertain ? 'accounting_uncertain' : null, out, checked.length, ledger)) return 'failed'
+  if (!finish(db, job, run.discoveryUncertain ? 'failed' : 'done', run.discoveryUncertain ? 'accounting_uncertain' : null, out, candidates.length, ledger, 'discover')) return 'failed'
   if(verificationStarted!==null&&verificationFinished!==null)recordInlineVerification(db,job.id,job.user_id,job.attempts,verificationStarted,verificationFinished)
-  // What the lead row has no column for at insert time: the lane's tag, the company's own website, and the person with the page that names them.
-  const rows = db.prepare('SELECT id, company, source_url FROM leads WHERE scan_job_id = ?').all(job.id) as { id: string; company: string; source_url: string }[]
-  const tag = db.prepare('UPDATE leads SET source_kind = ?, company_domain = COALESCE(?, company_domain) WHERE id = ?')
+  // Keep each page's contacts on its own company, even when two names coincide.
+  const rows = db.prepare('SELECT id, company, source_url, dedup_key FROM leads WHERE scan_job_id = ?').all(job.id) as { id: string; company: string; source_url: string; dedup_key: string }[]
+  const byId = new Map<string, CheckedLead>()
   const forLinkedIn: LaneLead[] = []
   const needsContactCrawl: { id: string; company: string; source_url: string; signal: string; evidence_excerpt: string | null; person: string | null }[] = []
   const phoneOnly: typeof needsContactCrawl = []
-  const siteHints: { company: string; website: string }[] = []
+  const siteHints: { leadId: string; company: string; website: string }[] = []
   const jobBankDomainLookups = new Set<string>()
   for (const l of checked) {
-    const row = rows.find(r => r.source_url === l.evidence_url && r.company === l.company.slice(0, 150))
+    const key = discoveryKey(db, job, discoveredLead(l, now), !isShown(l))
+    const row = rows.find(r => r.dedup_key === key && r.source_url === l.evidence_url && r.company === l.company.slice(0, 150))
     if (!row) continue
+    byId.set(row.id, l)
     if (isShown(l)) {
-      forLinkedIn.push({ id: row.id, domain: l.domain, hasProfile: !!l.linkedin_url })
+      if (!rules.hasPersonRule(l.company, l.domain)) forLinkedIn.push({ id: row.id, domain: l.domain, hasProfile: !!l.linkedin_url })
       if (!l.person || !l.email) {
         if (!l.domain && isJobBankPosting(l.evidence_url)) jobBankDomainLookups.add(row.id)
         needsContactCrawl.push({ ...row, signal: l.signal, evidence_excerpt: l.evidence_quote, person: l.person })
-        if (l.domain) siteHints.push({ company: l.company, website: l.domain })
+        if (l.domain) siteHints.push({ leadId: row.id, company: l.company, website: l.domain })
       } else if (l.domain && !l.request_reply) {
         // Keep existing name/email work first and use the same bounded website pass.
         phoneOnly.push({ ...row, signal: l.signal, evidence_excerpt: l.evidence_quote, person: l.person })
-        siteHints.push({ company: l.company, website: l.domain })
+        siteHints.push({ leadId: row.id, company: l.company, website: l.domain })
       }
     }
-    tag.run(DISCOVER_SOURCE_KIND, l.domain, row.id)
     // GetFoolish/dazl-qa#15: the request's conditions this lead's proof did not show, or contradicts, each in the request's own words.
     for (const [kind, label, list] of [[CONDITION_UNCONFIRMED, 'Not confirmed on the proof page', l.unconfirmed_conditions], [CONDITION_CONTRADICTED, 'The evidence appears to contradict this', l.contradicted_conditions]] as const)
       for (const value of list ?? []) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind, value: value.slice(0, 254), label, confidence: null,
@@ -1998,6 +2107,15 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         leads: [...needsContactCrawl, ...phoneOnly],
         phoneOnlyIds: new Set(phoneOnly.map(row => row.id)),
         textSites: siteHints,
+        allowContact: (id, site, value) => {
+          const lead = byId.get(id)
+          if (!lead || rules.accountHold({ ...lead, domain: site })) return false
+          if (value === 'site') return true
+          if (value === 'people') return !rules.hasPersonRule(lead.company, site) && !rules.hasPersonRule(lead.company, lead.domain)
+          if (value.email && rules.accountHold({ ...lead, domain: site, email: value.email })) return false
+          return !rules.personHeld(lead.company, site, value.name ?? null, value.email ?? null) &&
+            !rules.personHeld(lead.company, lead.domain, value.name ?? null, value.email ?? null)
+        },
         companyFirstContacts: true,
         signal,
         ...(onApolloEvidence ? { onContactReadComplete: (id: string) => completedCrawlIds.push(id) } : {}),
@@ -2017,17 +2135,25 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         const contacts = enrichmentsForLeads(db, job.user_id, needsContactCrawl.map(row => row.id))
         for (const { id, person } of needsContactCrawl) {
           const siteRows = (contacts[id] ?? []).filter(row => row.connector === 'sitecrawl')
+          const lead = byId.get(id)
+          if (!lead) continue
+          // Also check records already stored before this crawl. A rejected pair's
+          // address and name are inseparable, even if only the address was rejected.
+          const denied = (name: string | null, email: string | null) =>
+            rules.personHeld(lead.company, lead.domain, name, email) || !!rules.accountHold({ ...lead, email })
           // Contact depth (product call 2026-12-14): the company's own published inbox, read on its own site, is its contact when no
           // named person's own address is published. The card uses it only then (lib/discover/card.ts discoverContact).
           const route = siteRows.find(row => row.kind === 'company_route' && row.value && row.source_url)
-          if (route && !(contacts[id] ?? []).some(row => row.connector === 'discover' && row.kind === 'email' && row.label === COMPANY_INBOX_LABEL))
+          if (route && !denied(null, route.value) && !(contacts[id] ?? []).some(row => row.connector === 'discover' && row.kind === 'email' && row.label === COMPANY_INBOX_LABEL))
             addEnrichment(db, job.user_id, id, { ...route, connector: 'discover', kind: 'email', label: COMPANY_INBOX_LABEL })
           const buyers = siteRows.filter(row => row.kind === 'person')
           if (buyers.length !== 1) continue
           const [buyer] = buyers
           if (person && !samePerson(person, buyer.value.split(',')[0])) continue
-          if (!person) addEnrichment(db, job.user_id, id, { ...buyer, connector: 'discover' })
           const addresses = siteRows.filter(row => row.kind === 'email' && row.source_url === buyer.source_url)
+          const name = buyer.value.split(',')[0]
+          if (denied(name, null) || addresses.some(row => denied(name, row.value))) continue
+          if (!person) addEnrichment(db, job.user_id, id, { ...buyer, connector: 'discover' })
           if (addresses.length === 1) {
             // Read on the buyer's own page beside them: stored under the same verified-on-source-page label the discovery writer
             // gives such an address (discoverEmailLabel), the only label that makes it a usable work email (4fb339bc).

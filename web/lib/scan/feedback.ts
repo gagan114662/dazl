@@ -209,11 +209,14 @@ export const NO_REJECTIONS: Rejections = { account: [], person: [], event: [] }
 const missingTable = (e: unknown) => { const m = e instanceof Error ? e.message : String(e); return /no such table: lead_feedback|relation "lead_feedback" does not exist/i.test(m) }
 // EVERY active rejection of the tenant (no row cap: the 5001st rejection is enforced like the first). A missing table
 // (older deploy) is no feedback; any other failure throws FeedbackUnreadable.
+export const ACTIVE_REJECTIONS_SQL = `SELECT ${COLS} FROM lead_feedback WHERE tenant_id = ? AND verdict = 'reject' AND reset_at IS NULL ORDER BY version`
+export function rejectionSet(rows: FeedbackRow[]): Rejections {
+  const active = rows.map(num)
+  return { account: active.filter(r => r.level === 'account'), person: active.filter(r => r.level === 'person'), event: active.filter(r => r.level === 'event') }
+}
 export async function readRejections(db: Db, tenantId: string): Promise<Rejections> {
-  let rows: FeedbackRow[]
-  try { rows = (await db.all<FeedbackRow>(`SELECT ${COLS} FROM lead_feedback WHERE tenant_id = ? AND verdict = 'reject' AND reset_at IS NULL ORDER BY version`, [tenantId])).map(num) }
+  try { return rejectionSet(await db.all<FeedbackRow>(ACTIVE_REJECTIONS_SQL, [tenantId])) }
   catch (e) { if (missingTable(e)) return NO_REJECTIONS; throw new FeedbackUnreadable(e instanceof Error ? e.message : 'feedback store unreadable') }
-  return { account: rows.filter(r => r.level === 'account'), person: rows.filter(r => r.level === 'person'), event: rows.filter(r => r.level === 'event') }
 }
 
 export interface AccountRef { company: string; company_domain?: string | null }

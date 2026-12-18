@@ -1950,7 +1950,7 @@ export function crawlEligibleHolds(): string[] {
   return [...new Set(['outside_window_undated', ...SEARCHABLE_HOLDS])].filter(r => !EVENT_OVER_HOLDS.has(r))
 }
 
-export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string }[]; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; phoneOnlyIds?: ReadonlySet<string>; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
+export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string; leadId?: string }[]; allowContact?: (leadId: string, site: string, value: { name?: string; email?: string | null } | 'site' | 'people') => boolean; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; phoneOnlyIds?: ReadonlySet<string>; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
   try {
     if (!sitecrawlEnabled(deps.env)) return
     // Caller-supplied jobs and lead subsets are not an ownership boundary. Fail closed before any network or write.
@@ -2278,7 +2278,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // homepage name proof and a guessed domain's location rules decide; a model-named site never counts as a linked one.
       if (!anchored && deps.textSites?.length) {   // after the ATS lookup, so a wrong model hint never stops it
         const want = norm(l.company), stem = norm(l.company.split(/\s+/)[0] ?? '')
-        const named = [...new Set(deps.textSites.filter(s => norm(s.company) === want).map(s => { try { return registrable(new URL(/^https?:\/\//i.test(s.website) ? s.website : 'https://' + s.website).hostname.replace(/^www\./, '').toLowerCase()) } catch { return '' } }))]
+        const named = [...new Set(deps.textSites.filter(s => (!s.leadId || s.leadId === l.id) && norm(s.company) === want).map(s => { try { return registrable(new URL(/^https?:\/\//i.test(s.website) ? s.website : 'https://' + s.website).hostname.replace(/^www\./, '').toLowerCase()) } catch { return '' } }))]
         if (named.length === 1) {
           const host = named[0], label = host ? nameLabel(host) : ''
           if (host && siteHostOk(host) && !SOCIAL.test(host) && notBlockedHost(host) && (label === want || (stem.length >= 4 && label.includes(stem))) && !sites.includes(host)) {
@@ -2523,6 +2523,11 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // The crawl's own time budget stopping it mid-read is the same class of partial read (#871): the pages actually
       // fetched stay recorded in crawl_pages (facts with their own times), but NO derived domain/tech/contact rows.
       if (r.stoppedBy === 'time') return
+      // The site can resolve a formerly unknown domain. Respect the search's exclusions
+      // before publishing either the site or any of its people and routes.
+      const allowedContact = (value: { name?: string; email?: string | null } | 'site' | 'people') =>
+        !deps.allowContact || deps.allowContact(l.id, site, value)
+      if ((r.reason === 'ok' || r.reason === 'none_published') && !allowedContact('site')) return
       // The site answered but its robots rules could not be read, or forbid reading it: nothing is read, no domain is kept, and the lead says so (#1122).
       if (r.reason !== 'ok' && r.reason !== 'none_published') recordDomainUnresolved(db, tenantId, l, r.reason === 'robots_disallow' ? 'site_not_readable' : 'site_not_read', today, nowSec)   // only rules that FORBID reading are a refusal; rules that could not be fetched are just an unread site
       // The homepage named the company: the domain is confirmed as the company's own site, whether
@@ -2622,7 +2627,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           const own = r.found.filter(f => f.kind === 'person' && host(f.url) === site.replace(/^www\./, '') && (!ownOrigin || new URL(f.url).origin === ownOrigin) &&
             !/\s(?:at|@|for|with)\s+\S/i.test(titleOf(f)))
           const buyer = chooseSiteBuyer(own, buyerRoles)
-          if (buyer) {
+          if (buyer && allowedContact({ name: buyer.value.split(',')[0] })) {
             addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: buyer.value.slice(0, 254), label: FALLBACK_BUYER_LABEL, confidence: null,
               source_url: buyer.url.slice(0, 500), source_date: today, retrieved_at: Math.floor((deps.now ?? Date.now()) / 1000) }); n++; named++
             try { audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: site, status: `buyer_fallback basis=${basisOf.get(site) ?? 'unknown'}`.slice(0, 180), results: 1 }) } catch { /* trace only */ }
@@ -2630,7 +2635,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         }
         // Current product readiness selects person and route independently.
         // Publish one matched pair (or one buyer only); never mix two cards.
-        if (strictBuyers.length === 1) {
+        if (strictBuyers.length === 1 && allowedContact(strictBuyers[0])) {
           const buyer = strictBuyers[0]
           const dated = { source_url: buyer.source, source_date: new Date(buyer.at * 1000).toISOString().slice(0, 10), retrieved_at: buyer.at }
           addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: buyer.person,
@@ -2650,11 +2655,11 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // site read for THIS lead (established or identity-confirmed) and printed on that site, never press, support, careers or billing.
         if (allowed || confirmedSite) {
           const row = companyRouteRow(r.found, site, Math.floor((deps.now ?? Date.now()) / 1000), today)
-          if (row) { addEnrichment(db, tenantId, l.id, row); n++; routeStored = true }
+          if (row && allowedContact({ email: row.value })) { addEnrichment(db, tenantId, l.id, row); n++; routeStored = true }
         }
         // #1122 step 3: still no buyer on a confirmed site that links exactly one LinkedIn company page -> one read of that page's People
         // list in the user's own browser (the dazl LinkedIn Reader), only when the workspace set it up. Nothing is fetched from LinkedIn here.
-        if (confirmedSite && buyerRoles && named === 0 && r.linkedinPeople) {
+        if (confirmedSite && buyerRoles && named === 0 && r.linkedinPeople && allowedContact('people')) {
           try { await enqueueCompanyPeople(asDb(db), tenantId, jobId, l.id, r.linkedinPeople) } catch { /* the queue is optional */ }
         }
       } else for (const f of r.found) {
@@ -2676,14 +2681,14 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         let rec: ReturnType<typeof atsRecord> = null
         try { const page = await evidenceGet(atsRecordUrl(postRef)); rec = page ? atsRecord(JSON.parse(page.body), postRef) : null } catch { rec = null }
         const b = rec && rec !== 'missing' ? reportsToBuyer(`${rec.header} ${rec.description}`, buyerRoles) : null
-        if (b) {
+        if (b && allowedContact({ name: b.name })) {
           const at = Math.floor((deps.now ?? Date.now()) / 1000)
           addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: `${b.name}, ${b.title}`.slice(0, 120), label: OWN_POSTING_PERSON_LABEL, confidence: null, source_url: l.source_url.slice(0, 500), source_date: today, retrieved_at: at }); n++; named++
           // PM (#1513 review): the site's own role mailbox is the COMPANY's contact route, never the buyer's email. It is stored under its own
           // kind (company_route), which no recipient, email count or actionability route reads.
           if (companyFirstContacts && !routeStored) {
             const row = companyRouteRow(r.found, site, at, today)
-            if (row) { addEnrichment(db, tenantId, l.id, row); n++ }
+            if (row && allowedContact({ email: row.value })) { addEnrichment(db, tenantId, l.id, row); n++ }
           }
         }
       }

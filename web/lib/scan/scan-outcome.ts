@@ -158,6 +158,11 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
   const open = `/app/leads?job_id=${j.id}`
   if (j.status === 'failed') {
     switch (j.error) {
+      case 'feedback_unreadable': return {
+        kind: 'failed', says_what_to_do: true, label: 'We couldn’t check your saved exclusions',
+        detail: 'The search stopped before looking for leads. Try again in a few minutes.',
+        next: { text: 'Try again', href: NEW_SCAN, rerun: true },
+      }
       case 'buyer_intent_unresolved': return {
         kind: 'failed', label: 'Your search needs more detail',
         detail: 'We couldn’t confirm who to look for or which change matters. Review your wording before searching again.',

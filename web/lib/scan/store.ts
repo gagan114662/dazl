@@ -1,3 +1,4 @@
+import { CompanyIdentities } from './company-identity.ts'
 import { isCarryStub } from './carry-exclusions.ts'
 import { placeTerms } from '../connectors/sitecrawl.ts'
 import { queryProfileOrigin } from './request-target.ts'
@@ -500,15 +501,18 @@ export function countHiddenLeads(db: Database.Database, userId: string, jobId: s
 export function markSeenBefore(db: Database.Database, userId: string, jobId: string, keyOf: (company: string) => string): number {
   const job = db.prepare('SELECT created_at, rowid AS r FROM scan_jobs WHERE id = ? AND user_id = ?').get(jobId, userId) as { created_at: number; r: number } | undefined
   if (!job) return 0
-  const prior = db.prepare('SELECT l.company, l.company_domain, j.rowid AS jr FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.rowid < ? AND l.review_reason IS NULL').all(userId, job.r) as { company: string; company_domain: string | null }[]
+  const prior = db.prepare('SELECT l.id, l.company, l.company_domain, j.rowid AS jr FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.rowid < ? AND l.review_reason IS NULL').all(userId, job.r) as { id: string; company: string; company_domain: string | null }[]
   if (prior.length === 0) return 0
-  const domains = new Set(prior.map(p => p.company_domain?.toLowerCase()).filter((d): d is string => !!d))
-  const names = new Set(prior.map(p => keyOf(p.company)))
   const mine = db.prepare('SELECT id, company, company_domain FROM leads WHERE scan_job_id = ? AND review_reason IS NULL').all(jobId) as { id: string; company: string; company_domain: string | null }[]
+  const identities = new CompanyIdentities()
+  const observe = (row: typeof prior[number]) => identities.observe(keyOf(row.company ?? ''), row.company_domain, row.id)
+  const before = prior.map(observe), current = mine.map(observe)
+  const seen = new Set(before.map(key => identities.resolve(key)))
   const mark = db.prepare('UPDATE leads SET seen_before = 1 WHERE id = ?')
   let n = 0
-  for (const l of mine) {
-    if ((l.company_domain && domains.has(l.company_domain.toLowerCase())) || (l.company && names.has(keyOf(l.company)))) { mark.run(l.id); n++ }
+  for (const [index, key] of current.entries()) {
+    const identity = identities.resolve(key)
+    if (identity !== null && seen.has(identity)) { mark.run(mine[index].id); n++ }
   }
   return n
 }
