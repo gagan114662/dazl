@@ -420,6 +420,7 @@ case "${1:-}" in
     [ "$cur" != "$PREV_PORT" ] || die "dazl.ai already points at :$PREV_PORT"
     read -r got ginst < <(health "http://127.0.0.1:$PREV_PORT" ready)
     [ "$got" = "$PREV_SHA" ] || die "previous port $PREV_PORT answers '$got', not the recorded $PREV_SHA; refusing (nothing changed)"
+    [[ $ginst =~ ^[A-Za-z0-9._-]{1,64}$ && $ginst != - ]] || die "previous port $PREV_PORT reported no valid instance; refusing (nothing changed)"
     log "rollback: dazl.ai :$cur ($NEW_SHA) -> :$PREV_PORT ($PREV_SHA, instance $ginst)"
     boot_prepare "$PREV_PORT" "$cur" || die "rollback boot preparation failed; leaving both releases running"
     switch_caddy "$PREV_PORT" || {
@@ -433,9 +434,17 @@ case "${1:-}" in
     elif ! write_state "$cur" "$NEW_SHA" "$PREV_SHA" "$PREV_PORT"; then reason="state update failed"
     fi
     if [ -n "$reason" ]; then
+      # The origin may be the failed release that prompted this rollback. A
+      # boot or state error must never send traffic back to an unverified slot.
+      # A healthy rollback itself never depends on the origin answering.
+      if [[ $cur != "$NEW_PORT" || ! $NEW_SHA =~ ^[0-9a-f]{40}$ ]] ||
+         ! read -r return_sha return_inst < <(health "http://127.0.0.1:$cur" ready) ||
+         [[ $return_sha != "$NEW_SHA" || ! $return_inst =~ ^[A-Za-z0-9._-]{1,64}$ || $return_inst = - ]]; then
+        die "$reason after rollback and origin :$cur did not verify. Keeping Caddy on :$PREV_PORT. Check deploy-prod.sh --status before retrying"
+      fi
       boot_rearm
       switch_caddy "$cur" || die "$reason and switching back to :$cur failed; leaving both releases running. Verify routing before retrying"
-      [ -n "$NEW_SHA" ] && public_smoke "$NEW_SHA" || die "$reason and the return to :$cur did not verify; leaving both releases running"
+      public_smoke "$NEW_SHA" "$return_inst" || die "$reason and the return to :$cur did not verify; leaving both releases running"
       boot_restore
       die "$reason after the rollback: switched back to :$cur"
     fi

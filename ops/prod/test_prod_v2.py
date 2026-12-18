@@ -50,7 +50,7 @@ PINNED = {
     # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
     # #2253: read-only status and healthy promotion and rollback targets. Repository copy only.
     # #1189: candidate only, NOT YET INSTALLED. Verify the installed copy with check-installed.sh after review.
-    'deploy-prod.sh': '20142dc9ed7d677e5ae399c2d239d87b69c3402e586e7aec25594040de1d22bf',
+    'deploy-prod.sh': '0e6a4667ec32b52da7aecf676f86597bf84c6e1f3b448c973271f38da68dc037',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -698,7 +698,7 @@ STUBS['curl'] = STUBS['curl'].replace('case "$url" in', r'''health_json() {
   emit "$1"
   [ "$has_w" = 0 ] || printf '\n%s' "${2:-200}"
 }
-case "$url" in''', 1).replace(r'emit "{\"commit\":', r'health_json "{\"ok\":true,\"commit\":').replace(
+case "$url" in''', 1).replace(r'emit "{\"commit\":', r'health_json "{\"ok\":true,\"instance\":\"${FAKE_HEALTH_INSTANCE:-}\",\"commit\":').replace(
     '    [ -f "$FAKE_T/health/$p" ] || exit 7\n',
     r'''    [ -f "$FAKE_T/health/$p" ] || exit 7
     if [ "$p" = "${FAKE_UNHEALTHY_PORT:-}" ]; then
@@ -1089,7 +1089,14 @@ class V2AdoptsALiveSlotOutsideThePair(V2Refusals):
             rel = self.live.parent
             (self.t / 'portconf').mkdir(exist_ok=True); (self.t / 'portconf' / '3181.conf').write_text(f'DAZL_RELEASE={rel}\n')
             (self.t / 'rel' / 'dazl-current').symlink_to(self.t / 'rel' / 'dazl-deadbeef-prod')
-            r = self.run_deploy('--rollback', PROD_SMOKE_PATHS='/ok', PROD_BRIDGE_CHECK='off', PROD_ENABLE_AT_BOOT='1')
+            # The right SHA without an instance must not authorize a switch.
+            opts = dict(PROD_SMOKE_PATHS='/ok', PROD_BRIDGE_CHECK='off', PROD_ENABLE_AT_BOOT='1')
+            denied = self.run_deploy('--rollback', **opts)
+            self.assertEqual(denied.returncode, 1, denied.stdout + denied.stderr)
+            self.assertIn('reported no valid instance', denied.stdout + denied.stderr)
+            self.assertIn('reverse_proxy localhost:3104', (self.t / 'Caddyfile').read_text())
+            self.assertNotRegex(self.log('systemctl.log'), r'(?m)^(enable|disable|stop) ')
+            r = self.run_deploy('--rollback', FAKE_HEALTH_INSTANCE='adopted-3181', **opts)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(os.readlink(self.t / 'rel' / 'dazl-current'), str(rel))
             self.assertIn('reverse_proxy localhost:3181', (self.t / 'Caddyfile').read_text())
@@ -1105,7 +1112,7 @@ class V2AdoptsALiveSlotOutsideThePair(V2Refusals):
 class BootTransaction(unittest.TestCase):
     """#1189. Run both real switch paths with private files and in-shell proxy and unit stand-ins."""
 
-    def exercise(self, mode, fault='', initial='disabled', source='enabled', manage='1'):
+    def exercise(self, mode, fault='', initial='disabled', source='enabled', manage='1', origin='healthy'):
         src = (HERE / 'deploy-prod.sh').read_text()
         helpers = src[src.index('write_state() {'):src.index('# public smoke:')]
         if mode == 'deploy':
@@ -1116,7 +1123,7 @@ class BootTransaction(unittest.TestCase):
         shell = r'''
 set -euo pipefail
 OPS=$1 PORTCONF=$1 STATE=$1/prod-state
-fault=$2 ENABLE_AT_BOOT=$3
+fault=$2 ENABLE_AT_BOOT=$3 origin=$6
 LIVE=3104 NEW=3105 OLD_SHA=$4 SHA=$5 NEW_INST=next
 T0=0 STABLE_S=1 MAINPID=0 PUBLIC_URL=https://fixture.invalid
 sleep() { :; }
@@ -1165,14 +1172,28 @@ switch_caddy() {
 }
 health() {
   case "$1" in
-    *:3105) echo "$SHA next" ;;
-    *:3104) echo "$OLD_SHA old" ;;
+    *:3105)
+      if [ "$fault" = missing-target-instance ]; then echo "$SHA -"; else echo "$SHA next"; fi ;;
+    *:3104)
+      echo "origin-health:${2:-identity}" >> "$OPS/commands"
+      case "$origin" in
+        offline) return 1 ;;
+        unhealthy) echo "- -" ;;
+        wrong-release) echo "$SHA other" ;;
+        missing-instance) echo "$OLD_SHA -" ;;
+        blank-instance) echo "$OLD_SHA" ;;
+        *) echo "$OLD_SHA restarted" ;;
+      esac ;;
     *) return 1 ;;
   esac
 }
 public_smoke() {
   [ "$fault" != return-smoke ] || return 1
-  [ "$1" != "$SHA" ] && return 0
+  if [ "$1" != "$SHA" ]; then
+    echo "origin-public:${2:-none}" >> "$OPS/commands"
+    [ "$origin" != different-public-instance ] || [ "${2:-}" != restarted ]
+    return
+  fi
   case "$fault" in
     smoke|return-failed|return-unknown) return 1 ;;
     target-drift) echo disabled > "$OPS/3105" ;;
@@ -1186,6 +1207,8 @@ stop_port() { echo "stop:$1" >> "$OPS/commands"; }
         with tempfile.TemporaryDirectory() as d:
             t = Path(d)
             previous = f'PREV_PORT=3105\nPREV_SHA={"b" * 40}\nNEW_SHA={A}\nNEW_PORT=3104\n'
+            if origin == 'wrong-port':
+                previous = previous.replace('NEW_PORT=3104', 'NEW_PORT=3106')
             (t / 'prod-state').write_text(previous)
             (t / '3104').write_text(source + '\n')
             (t / '3105').write_text(initial + '\n')
@@ -1198,7 +1221,7 @@ stop_port() { echo "stop:$1" >> "$OPS/commands"; }
                 (t / 'prod.env.next').touch()
             if fault == 'state':
                 (t / 'prod-state.tmp').mkdir()
-            p = subprocess.run(['bash', '-c', shell + helpers + '\n' + action, 'test', d, fault, manage, A, 'b' * 40],
+            p = subprocess.run(['bash', '-c', shell + helpers + '\n' + action, 'test', d, fault, manage, A, 'b' * 40, origin],
                                capture_output=True, text=True, timeout=15, env={'PATH': os.environ['PATH']})
             self.assertNotIn('command not found', p.stderr)
             self.assertNotIn('unbound variable', p.stderr)
@@ -1286,6 +1309,37 @@ stop_port() { echo "stop:$1" >> "$OPS/commands"; }
                 result = self.exercise('rollback', fault)
                 self.assertEqual(result[0], rc, result)
                 self.assertNotIn('stop:', result[4])
+
+    def test_rollback_does_not_return_traffic_to_an_unverified_origin(self):
+        for fault in ('disable-partial', 'state', 'smoke'):
+            for origin in ('offline', 'unhealthy', 'wrong-release', 'wrong-port', 'missing-instance', 'blank-instance'):
+                with self.subTest(fault=fault, origin=origin):
+                    result = self.exercise('rollback', fault, origin=origin)
+                    self.assertEqual(result[:4], (1, '3105', 'enabled', 'enabled'), result)
+                    self.assertIn('CRITICAL:', result[5])
+                    self.assertNotRegex(result[4], r'(?m)^(stop:|switch:3104:|disable:3105|origin-public:)')
+
+    def test_rollback_uses_the_fresh_origin_instance_only_when_returning(self):
+        # The origin may be down. A healthy rollback never depends on it.
+        success = self.exercise('rollback', origin='offline')
+        self.assertEqual(success[:4], (0, '3105', 'disabled', 'enabled'), success)
+        self.assertNotIn('origin-health:', success[4])
+        returned = self.exercise('rollback', 'state')
+        self.assertEqual(returned[:4], (1, '3104', 'enabled', 'disabled'), returned)
+        calls = returned[4]
+        self.assertIn('origin-health:ready', calls)
+        self.assertIn('origin-public:restarted', calls)
+        self.assertLess(calls.index('origin-health:ready'), calls.index('switch:3104:'))
+        self.assertLess(calls.index('switch:3104:'), calls.index('origin-public:restarted'))
+        mismatch = self.exercise('rollback', 'state', origin='different-public-instance')
+        self.assertEqual(mismatch[:4], (1, '3104', 'enabled', 'enabled'), mismatch)
+        self.assertIn('CRITICAL:', mismatch[5])
+        self.assertNotRegex(mismatch[4], r'(?m)^(stop:|disable:3105)')
+
+    def test_rollback_refuses_an_unidentified_target_before_any_switch(self):
+        result = self.exercise('rollback', 'missing-target-instance')
+        self.assertEqual(result[:4], (1, '3104', 'enabled', 'disabled'), result)
+        self.assertNotRegex(result[4], r'(?m)^(stop:|enable:|disable:|switch:)')
 
     def test_unverified_routing_never_stops_or_disables_a_possible_live_slot(self):
         for mode in ('deploy', 'rollback'):
