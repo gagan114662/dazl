@@ -173,6 +173,12 @@ try {
   await shot('outreach-fail-closed')
   assert.deepEqual(writes, ['POST /api/outreach', 'POST /api/outreach'], 'only the two draft requests: nothing approved for sending or sent')
   for (const event of analytics) {
+    if (event.event === 'search_view') {
+      assert.ok(['view', 'shown', 'ready', 'left'].includes(event.phase))
+      assert.deepEqual(event, { event: 'search_view', job_id: JOB, phase: event.phase },
+        'a visible result may report only this job and its phase, never lead or draft data')
+      continue
+    }
     assert.deepEqual(event, { event: 'leads_shown', props: { count: LEADS.length, job_id: JOB } },
       'an analytics-enabled build may report the lead count for this scan only')
   }
