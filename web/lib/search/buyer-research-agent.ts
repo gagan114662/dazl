@@ -1,4 +1,8 @@
 import {likelyEmail} from './likely-email.ts'
+import {discoveryHiringDateProven,isDiscoveryHiringLead} from '../scan/timing-proof.ts'
+import {reasonLimitDays} from '../discover/reason-dates.ts'
+import {emailsInHtml} from '../scan/emails-in-html.ts'
+import {isGenericInbox} from '../outreach/generic-inbox.ts'
 import {inWideArea,WIDE_AREA_PROMPT} from './wide-area.ts'
 import {sameWebsite,phonesIn,phonesBeside} from './buyer-candidate-filter.ts'
 import {seenUrl} from './seen-url.ts'
@@ -7,7 +11,7 @@ import {companyKey,hasPhrase} from '../scan/evidence.ts'
 import {dateMentions,eventYears} from '../scan/date-in-text.ts'
 import {isShown,quoteOnPage,wholeStatementOnPage,type CheckedLead,type Qualification} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
-import {evidenceExcerpt,verifyBuyerEvidence} from './hermes-verify.ts'
+import {evidenceExcerpt,nonSalesMailbox,verifyBuyerEvidence} from './hermes-verify.ts'
 import {profileRole,verifiedCompanyNames,pickSeenProfile} from '../discover/enrich.ts'
 
 export interface ResearchDeps {
@@ -112,6 +116,16 @@ export function namesPlace(text:unknown,location:string):boolean {
  const place=location.split(',')[0].trim()
  return typeof text==='string'&&place.length>=3&&foldPlace(text).includes(foldPlace(place))
 }
+// #2145. A just-opened employer homepage can itself be the people page.
+// This is a reason to show a source to the next turn, never proof of a recipient.
+function employerContactClue(home:SeenPage,company:string,domain:string,roles:string[]):boolean{
+ if(!home.text||!webUrl(home.url)||new URL(home.url).hostname.replace(/^www\./,'')!==domain)return false
+ if(!foldPlace(home.title??'').includes(foldPlace(company)))return false
+ const body=foldPlace(home.text)
+ if(!roles.some(role=>role.trim()&&body.includes(foldPlace(role))))return false
+ return emailsInHtml(home.text).some(email=>email.split('@')[1]?.toLowerCase()===domain&&!isGenericInbox(email)&&!nonSalesMailbox(email,home))
+}
+
 // A listing can suggest a read, never prove the vacancy. Require the role
 // and employer together in the listing and in the literal URL. Keep the
 // links in the model's navigation only, separate from automatic crawls.
@@ -228,6 +242,9 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  let personRepairOffered=false,siteOpened=false,siteSwept=false,sweptHost:string|null=null
  let hardHost:string|null=null,hardReads=0,siteSearched=false
  const readOrder:string[]=[]
+ // Extra posting lookups supply printed evidence only. Never learn a
+ // mailbox pattern from a page opened solely for this recovery.
+ const printedOnly=new Set<string>()
  let feedback:unknown=null,checked=lead,searches=0,reads=0,teamReads=0,repeats=0,turns=0,refused=0,final=false
  // The best record the checks have accepted so far: a later, weaker answer never erases a verified contact.
  // Proof first; then a person with a route to reach them; then a verified person alone (so the record that named them is the one kept).
@@ -398,8 +415,11 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   // A named person with no printed address of their own: work out the likely one from the format the company's own pages show,
   // and keep it only when that domain takes mail. It is stored and shown as likely, never as a verified contact.
   if(checked.person&&!checked.email&&checked.domain&&!checked.buyer_excluded){
-   const likely=likelyEmail(checked.person,checked.domain,[...pages.values()])
-   if(likely&&await acceptsMail(checked.domain))checked={...checked,likely_email:likely.address,likely_email_source_url:likely.learned_from}
+   const sources=[...pages.values()]
+   const likely=likelyEmail(checked.person,checked.domain,sources.filter(p=>!printedOnly.has(p.url)))
+   if(likely&&!sources.some(p=>p.text?.toLowerCase().includes(likely.address)&&nonSalesMailbox(likely.address,p))&&await acceptsMail(checked.domain)){
+    checked={...checked,likely_email:likely.address,likely_email_source_url:likely.learned_from}
+   }
   }
   return publishChecked(checked,reason)
  }
@@ -658,11 +678,25 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
      if(site){deps.note?.({site_searched:true});if(typeof record.domain!=='string'||!record.domain)record.domain=site}
     }catch{/* the search source was unavailable: the record stands as it was */}
    }
-   let freshPeoplePages=false
-   if(!siteSwept&&!final&&site&&site!==sweptHost&&!checked.person&&!checked.buyer_excluded&&record.competitive_relation==='end_buyer'&&record.area!=='elsewhere'&&sameWebsite(site,site)){
+   // #2251. A posting can already prove the person's name and role without
+   // publishing a way to reach them. Use the same single employer-site pass
+   // for that case, only on an established site distinct from the posting.
+   // finish() still requires a directly attributed printed mailbox and never
+   // substitutes one for an address the verifier rejected.
+   const posting=checked.proof==='confirmed'&&isShown(checked)&&checked.quote_on_page&&!checked.reason_stale&&
+    checked.date_certain!==false&&!checked.proof_check&&!checked.unconfirmed_conditions?.length&&
+    isDiscoveryHiringLead(checked)&&discoveryHiringDateProven(checked,reasonLimitDays(),new Date())&&
+    !!(checked.date_on_page||checked.date_proof==='ats_structured'&&checked.date_record_url)
+   const needsRoute=posting&&checked.person&&checked.title&&checked.domain&&!checked.email&&!checked.linkedin_url&&!record.email&&
+    !sameWebsite(URL.parse(checked.evidence_url)?.hostname,checked.domain)
+   let freshPeoplePages=false, homepageContact=false
+   if(!siteSwept&&!final&&site&&site!==sweptHost&&(!checked.person||needsRoute)&&!checked.buyer_excluded&&record.competitive_relation==='end_buyer'&&record.area!=='elsewhere'&&sameWebsite(site,site)){
     siteSwept=true;hardHost=site
+    const openedBefore=readOrder.length
     try{
-     const front=new URL('https://'+site+'/'),home=pages.get(front.href)?.text?pages.get(front.href)!:await open(front.href)
+     const front=new URL('https://'+site+'/')
+     const existing=pages.get(seenUrl(pages,front.href) as string)
+     const home=existing?.text?existing:await open(front.href)
      // The website counts only once the usual check establishes it as this company's own (a page of it names the company).
      if(home?.text&&!checked.domain)checked=await verifyBuyerEvidence(lead,[...pages.values()],record,undefined,{narrowQuote:true})
      let fresh=home?.text&&checked.domain?await openPeoplePages(home,front):0
@@ -688,7 +722,10 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
      // Logged so the yield of this step can be read per search: was the front page readable, the website established, and how many people pages it opened.
      deps.note?.({people_pages:{front_read:!!home?.text,site_established:!!checked.domain,opened:fresh}})
      freshPeoplePages=!!fresh&&!checked.person
+     homepageContact=!freshPeoplePages&&posting&&!existing?.text&&!!home?.text&&!!checked.domain&&!checked.person&&!record.email&&
+      !sameWebsite(URL.parse(checked.evidence_url)?.hostname,checked.domain)&&employerContactClue(home,checked.company,checked.domain,context.roles)
     }catch{/* the website could not be opened: the record stands as it was */}
+    if(needsRoute||homepageContact)for(const url of readOrder.slice(openedBefore))printedOnly.add(pages.get(url)?.url??url)
    }
    // A record that says the organisation competes with the seller, or is not an end buyer, rules it out: an earlier accepted
    // record never brings it back.
@@ -717,6 +754,10 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    checked=retainDatedClaim(previousClaim,checked,record.signal_date)
    previousClaim=checked
    if(rank(checked)>rank(best)){best=checked;bestRecord=record}
+   if(homepageContact){
+    feedback={note:'The employer homepage was just read. Check it for a named buyer in the requested role. Keep the original vacancy, date and evidence unchanged. Cite that homepage for the person and their own email only if it explicitly prints the name, title and address together. Otherwise finish with the original record.'}
+    continue
+   }
    if(freshPeoplePages){feedback={note:'The company\'s own team, contact and about pages were just read and are now listed with text under SOURCES. If one of them prints a named person in a buying role, finish again with that person: the name and the title copied exactly as printed, person_source_url set to that page, and their own email only if that page prints it beside their name. If none does, finish again exactly as before.'};continue}
    if(checked.proof==='confirmed'&&isShown(checked)&&typeof record.person==='string'&&record.person.trim())personRecord=record
    let repairNow=false

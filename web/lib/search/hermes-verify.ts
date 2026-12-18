@@ -5,6 +5,8 @@ import {discoverContact,discoverEmailLabel,PAGE_BESIDE_NAME_EMAIL_LABEL,PAGE_PRO
 import {addressBesideName,type Enriched} from '../discover/enrich.ts'
 import {nameBound,isGenericInbox} from '../outreach/generic-inbox.ts'
 import {emailsInHtml} from '../scan/emails-in-html.ts'
+import {classifyPurpose} from '../outreach/published-email.ts'
+import {contactContext} from '../outreach/contact-context.ts'
 import {dateMentions} from '../scan/date-in-text.ts'
 import {dayStatedForEvent} from '../scan/event-date-binding.ts'
 import {sameWebsite} from './buyer-candidate-filter.ts'
@@ -12,6 +14,13 @@ import {sameWebsite} from './buyer-candidate-filter.ts'
 import {hotSignalQueries} from './hot-signals.ts'
 import {buyerContactQueries} from './buyer-contact-queries.ts'
 import {isPeoplePage,peoplePageKindOf} from './people-pages.ts'
+
+// A person's name beside the address proves neither a sales purpose nor
+// permission to contact them. Respect the restriction printed at its source.
+export function nonSalesMailbox(email:string,page?:SeenPage):boolean{
+ const context=page?.text?contactContext(page.text,email,page.url):null
+ return classifyPurpose(email,context).purpose==='non-sales'
+}
 
 // An omitted address needs stronger evidence than proximity. Only the exact printed
 // name, optional checked title and an email label may precede the full-name address.
@@ -185,7 +194,9 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
   ...(contact.person?[{connector:'discover',kind:'person',value:[contact.person,contact.title].filter(Boolean).join(', '),source_url:contact.person_source_url}]:[]),
   ...(contact.email?[{connector:'discover',kind:'email',value:contact.email,source_url:contact.email_source_url,label:emailLabel}]:[]),
  ]})?.email
- if(!usable){contact.email=null;contact.email_source_url=null}
+ if(!usable||(contact.email&&nonSalesMailbox(contact.email,seen.get(contact.email_source_url??'')))){
+  contact.email=null;contact.email_source_url=null
+ }
  // For a LinkedIn result that did not match: what the result said and what was looked for, so the cause can be read (another
  // employer, a namesake, a headline cut short). Operator log only.
  const profileSeen=()=>{
