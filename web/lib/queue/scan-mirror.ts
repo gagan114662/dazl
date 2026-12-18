@@ -118,13 +118,23 @@ export async function finishClosedScans(domain: Db, queue: Db, now: number, role
     return batch
   })
   if (!items.length) return
+  const finish = `UPDATE work_queue SET status = 'done', claimed_at = NULL, lease_expires_at = NULL, claim_token = NULL, dedupe_key = NULL, last_error = NULL
+     WHERE kind = 'scan' AND (status = 'pending' OR (status = 'claimed' AND lease_expires_at <= ?))`
+  if (domain === queue) {
+    // Test existence across ALL builds in the update itself. A scan outside
+    // this release's scope is not missing, even if it has already finished.
+    await queue.run(
+      `${finish} AND id IN (${marks(items)}) AND (
+         NOT EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id = work_queue.id)
+         OR EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id = work_queue.id AND ${owned}
+           AND (j.status NOT IN ('pending', 'running') OR j.user_id <> work_queue.tenant_id)))`,
+      [now, ...items.map(row => row.id), ...roleArgs(role)])
+    return
+  }
   const rows = await domain.all<{ id: string; user_id: string; status: string }>(
     `SELECT id, user_id, status FROM scan_jobs WHERE ${owned} AND id IN (${marks(items)})`,
     [...roleArgs(role), ...items.map(row => row.id)])
   const byId = new Map(items.map(r => [r.id, r]))
   const closed = rows.filter(r => (r.status !== 'pending' && r.status !== 'running') || byId.get(r.id)!.tenant_id !== r.user_id)
-  if (closed.length) await queue.run(
-    `UPDATE work_queue SET status = 'done', claimed_at = NULL, lease_expires_at = NULL, claim_token = NULL, dedupe_key = NULL, last_error = NULL
-     WHERE kind = 'scan' AND (status = 'pending' OR (status = 'claimed' AND lease_expires_at <= ?))
-       AND id IN (${marks(closed)})`, [now, ...closed.map(r => r.id)])
+  if (closed.length) await queue.run(`${finish} AND id IN (${marks(closed)})`, [now, ...closed.map(r => r.id)])
 }

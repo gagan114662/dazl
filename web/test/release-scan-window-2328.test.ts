@@ -66,6 +66,52 @@ async function untouched(queue: Db, domain: Db, total: number) {
 }
 
 for (const split of [false, true]) {
+  bothEngines('#2328 a foreign scan holds its tenant slot only through its lease, split=' + split, async ({ db: queue }) => {
+    const domain = split ? memory() : queue
+    try {
+      await seed(domain, queue, [
+        { id: 'foreign', tenant: 'shared', build: 'candidate' },
+        { id: 'ordinary', tenant: 'shared', build: null },
+      ])
+      const q = new DbQueue(queue)
+      const claim = await q.claim({ kinds: ['scan'], lane: true, now, leaseSeconds: 60, owner: 'candidate' }, ['foreign'])
+      assert.ok(claim)
+      const before = await q.get('foreign')
+      const live = worker(domain, queue, LIVE)
+      await live.kick(now + 59)
+      assert.deepEqual(live.ran, [], 'the fresh claim counts across releases')
+      await live.kick(now + 60)
+      assert.deepEqual(live.ran, ['ordinary'], 'a dead build no longer consumes the tenant slot')
+      assert.deepEqual(await q.get('foreign'), before, 'no foreign retry, token release or attempt')
+    } finally { if (split) await domain.close() }
+  })
+
+  bothEngines('#2328 missing scans are retired only on the complete store, split=' + split, async ({ db: queue }) => {
+    const domain = split ? memory() : queue
+    try {
+      const q = new DbQueue(queue)
+      for (const id of ['absent', 'expired', 'fresh']) await q.enqueue({ kind: 'scan', tenantId: id, id, now, dedupeKey: id })
+      for (const [id, leaseSeconds] of [['expired', 60], ['fresh', 61]] as const) {
+        assert.ok(await q.claim({ kinds: ['scan'], lane: true, now, leaseSeconds }, [id]))
+      }
+      await seed(domain, queue, [{ id: 'other-build', tenant: 'other', build: 'candidate' }])
+      const before = await queue.all('SELECT * FROM work_queue ORDER BY id')
+      const live = worker(domain, queue, LIVE)
+      await live.kick(now + 60)
+      assert.deepEqual(live.ran, [])
+      if (split) {
+        assert.deepEqual(await queue.all('SELECT * FROM work_queue ORDER BY id'), before, 'an absent local scan may be active elsewhere')
+      } else {
+        assert.equal(await count(queue, `SELECT count(*) AS n FROM work_queue WHERE id IN ('absent','expired') AND status='done'
+          AND claim_token IS NULL AND claimed_at IS NULL AND lease_expires_at IS NULL AND dedupe_key IS NULL`), 2)
+        assert.equal((await q.get('absent'))?.attempts, 0)
+        assert.equal((await q.get('expired'))?.attempts, 1)
+        assert.equal((await q.get('fresh'))?.status, 'claimed')
+        assert.equal((await q.get('other-build'))?.status, 'pending', 'role-filtered scans are not orphans')
+      }
+    } finally { if (split) await domain.close() }
+  })
+
   bothEngines('#2328 deep queues in both directions, split=' + split, async ({ db: queue }) => {
     const domain = split ? memory() : queue
     try {
@@ -119,6 +165,17 @@ for (const split of [false, true]) {
     } finally { if (split) await domain.close() }
   })
 }
+
+bothEngines('#2328 the global lane limit also counts only fresh foreign leases', async ({ db }) => {
+  const q = new DbQueue(db)
+  for (const id of ['previous', 'next']) await q.enqueue({ id, tenantId: id, kind: 'scan', now })
+  const options = { kinds: ['scan'], lane: true, maxInFlight: 1, leaseSeconds: 60 }
+  assert.ok(await q.claim({ ...options, now }, ['previous']))
+  const before = await q.get('previous')
+  assert.equal(await q.claim({ ...options, now: now + 59 }, ['next']), null)
+  assert.equal((await q.claim({ ...options, now: now + 60 }, ['next']))?.item.id, 'next')
+  assert.deepEqual(await q.get('previous'), before)
+})
 
 bothEngines('#2323 fair service, durable continuation, concurrent mirrors and a missing item after an existing prefix', async ({ db: queue }) => {
   const domain = memory()
