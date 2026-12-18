@@ -87,15 +87,19 @@ type EmailLead = PublishedEmailLead & {
   company_first_published_email?: DisplayEmail | null
 }
 
-function emailEvidence(lead: EmailLead): { address: string; source: string | null | undefined } | null {
-  const published = lead.company_first_published_email
-  if (published?.display_only === true) return { address: published.address, source: published.source_url }
+// Display-only evidence is bound to the company-first crawl's person, who
+// need not be the buyer discovery selected for the same company.
+const displayEmail = (lead: EmailLead) => lead.source_kind !== 'discover' && lead.company_first_published_email?.display_only === true
+  ? lead.company_first_published_email : null
 
+function emailEvidence(lead: EmailLead): { address: string; source: string | null | undefined } | null {
   if (lead.source_kind === 'discover') {
     const email = discoverContact(lead)?.email
     return email && emailOnCompanySite(email.address, email.source, lead.company_domain) ? email : null
   }
 
+  const published = displayEmail(lead)
+  if (published) return { address: published.address, source: published.source_url }
   const contact = publishedContact(lead)
   if (!contact || contact.purpose === 'non-sales') return null
   const matchingRows = (lead.enrichments ?? []).filter(row =>
@@ -133,11 +137,11 @@ export function LikelyEmailProvenance({lead}:{lead:EmailLead}){
 export function PublishedEmailProvenance({ lead }: { lead: EmailLead }) {
   const email = emailEvidence(lead)
   if (!email) return <div className="text-xs text-[var(--ink-2)]">Published work email unavailable</div>
-  return <EmailProvenance email={email} displayOnly={lead.company_first_published_email?.display_only === true} />
+  return <EmailProvenance email={email} displayOnly={!!displayEmail(lead)} />
 }
 
 export function ResearchPublishedEmail({ lead }: { lead: EmailLead & { review_reason?: string | null } }) {
-  if (lead.company_first_published_email?.display_only !== true && !peopleSearchable(lead.review_reason)) return null
+  if (!displayEmail(lead) && !peopleSearchable(lead.review_reason)) return null
   const email = emailEvidence(lead)
   if (!email || !webUrl(email.source)) return null
   return <EmailProvenance email={email} displayOnly />

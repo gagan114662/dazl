@@ -66,6 +66,20 @@ test('the published email cites its own page even on a lead with no other people
 })
 
 
+test('display-only evidence about another employee never replaces a discovery contact or bypasses a research hold', async () => {
+  const { PublishedEmailProvenance, ResearchPublishedEmail } = await loadFields()
+  const lead = { source_kind: 'discover', name: 'Sample Buyer', company_domain: website, contact: null,
+    company_first_published_email: { address: 'other@' + website, source_url: personSource, display_only: true as const } }
+  const missing = renderToStaticMarkup(createElement(PublishedEmailProvenance, { lead }))
+  assert.match(missing, /Published work email unavailable/)
+  assert.doesNotMatch(missing, /other@|href=/)
+  const selected = { ...lead, enrichments: [enrichment('discover', 'email', email, emailSource, PAGE_PROVEN_EMAIL_LABEL)] }
+  const html = renderToStaticMarkup(createElement(PublishedEmailProvenance, { lead: selected }))
+  assert.match(html, /sample\.buyer@company\.example/)
+  assert.doesNotMatch(html, /other@|display only/)
+  assert.equal(renderToStaticMarkup(createElement(ResearchPublishedEmail, { lead: { ...selected, review_reason: 'location_mismatch' } })), '')
+})
+
 test('a cited discovery email without page proof leaves Approve disabled', () => {
   // fit and a specific reason to contact: a lead needs both to be ready at all (#2197), so the only thing left to decide is the email
   const lead = { source_kind: 'discover', name: 'Sample Buyer', company_domain: website,

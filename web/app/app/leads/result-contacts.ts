@@ -16,12 +16,15 @@ export type ResultContactLead = Omit<PublishedEmailLead, 'enrichments'> & {
 function sourcedAddress(lead: ResultContactLead) {
   if (lead.recipient_refused || lead.email_cannot_receive_mail || discoverRequestReply(lead)) return null
   const rows = lead.enrichments ?? []
-  const published = publishedContact(lead)
-  if (published?.purpose === 'non-sales') return null
   const discover = isDiscoverLead(lead)
-  const found = discover ? discoverContact(lead)?.email : null
-  let email = published?.email ?? found?.address
-  let source = email && (found?.address === email ? found.source : displayedEmailSource(lead, email))
+  // Discovery promotes proven buyer addresses and company inboxes after its
+  // identity checks. Raw crawl evidence may belong to a different employee.
+  const found = discoverContact(lead)?.email
+  if (discover && !found) return null
+  const published = publishedContact(lead)
+  if (published?.purpose === 'non-sales' && (!found || published.email === found.address)) return null
+  let email = found?.address ?? published?.email
+  let source = found?.source ?? (email && displayedEmailSource(lead, email))
   if (!source && email && !discover && lead.contact_context) {
     source = displayedEmailSource({ ...lead, evidence_excerpt: lead.contact_context.excerpt, source_url: lead.contact_context.source_url }, email)
   }
