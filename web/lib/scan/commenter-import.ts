@@ -109,26 +109,28 @@ function cells(line: string): string[] {
   return out
 }
 
-const HEADER_MAP: { key: 'url' | 'name' | 'title' | 'company'; re: RegExp }[] = [
-  { key: 'url', re: /^(profile[ _]?url|url|link|linkedin([ _]?url)?|profile[ _]?link)$/i },
-  { key: 'name', re: /^(full[ _]?name|name|person)$/i },
-  { key: 'title', re: /^(title|position|headline|role|job[ _]?title)$/i },
-  { key: 'company', re: /^(company|organization|organisation|employer|org|company[ _]?name)$/i },
-]
-
 // Two input shapes. Column mode (primary): a CSV whose header names url/name/title/company
 // columns - names come from the file and are labeled 'csv'. URL mode: one profile URL per
 // line, name derived from the slug and labeled 'derived'. Both dedupe by profile URL and
 // cap at MAX_PROFILES.
 export function parseImport(text: string, max = MAX_PROFILES): ParsedImport {
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
-  const first = lines[0] ? cells(lines[0]) : []
-  const colIdx: Partial<Record<'url' | 'name' | 'title' | 'company', number>> = {}
-  let headerHits = 0
-  first.forEach((h, i) => {
-    for (const m of HEADER_MAP) if (m.re.test(h.replace(/^"|"$/g, ''))) { colIdx[m.key] = i; headerHits++ }
-  })
-  const columnMode = headerHits >= 1 && colIdx.url !== undefined
+  const first = lines[0] ? cells(lines[0]).map(h => h.replace(/^"|"$/g, '')) : []
+  // Prefer the contact columns over aliases regardless of order. A job_title or
+  // generic URL can describe a vacancy, even when the person's own field is blank.
+  const column = (...patterns: RegExp[]) => {
+    for (const pattern of patterns) {
+      const index = first.findLastIndex(h => pattern.test(h))
+      if (index !== -1) return index
+    }
+  }
+  const colIdx = {
+    url: column(/^profile[ _]?url$/i, /^linkedin[ _]?url$/i, /^(linkedin|profile[ _]?link)$/i, /^(url|link)$/i),
+    name: column(/^name$/i, /^(full[ _]?name|person)$/i),
+    title: column(/^title$/i, /^(position|headline|role|job[ _]?title)$/i),
+    company: column(/^company$/i, /^(organization|organisation|employer|org|company[ _]?name)$/i),
+  }
+  const columnMode = colIdx.url !== undefined
   const seen = new Set<string>()
   const valid: ImportRow[] = []
   const invalid: { line: string; reason: string }[] = []

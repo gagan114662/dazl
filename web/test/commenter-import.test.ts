@@ -65,6 +65,40 @@ test('parseImport CSV mode: header columns map, csv names win, slug name is fall
   assert.match(p.invalid[0].reason, /only profile URLs/)
 })
 
+test('parseImport preserves the founder’s title when the CSV also lists the open job, in either order', () => {
+  // Anonymized from a founder export with a separate hiring signal.
+  const original = parseImport('company,name,title,linkedin_url,job_title\nAcme,Jane Doe,Co-founder and CEO,linkedin.com/in/jane-doe,Founding Account Executive')
+  assert.equal(original.valid[0].title, 'Co-founder and CEO')
+  const columns = [
+    ['company', 'Acme'], ['name', 'Jane Doe'], ['"Title"', 'Co-founder and CEO'],
+    ['linkedin_url', 'https://www.linkedin.com/in/jane-doe'],
+    ['job_title', 'Founding Account Executive'], ['url', 'https://example.com/jobs/123'],
+    ['organization', 'Other'], ['person', 'Somebody Else'],
+  ]
+  for (const order of [columns, [...columns].reverse()]) {
+    const csv = [0, 1].map(i => order.map(col => col[i]).join(',')).join('\n')
+    const parsed = parseImport(csv)
+    assert.deepEqual(parsed.invalid, [])
+    assert.deepEqual(parsed.valid, [{
+      profile_url: 'https://www.linkedin.com/in/jane-doe', slug: 'jane-doe',
+      name: 'Jane Doe', name_source: 'csv', title: 'Co-founder and CEO', company: 'Acme',
+    }])
+  }
+})
+
+test('parseImport keeps blank profile fields separate from populated aliases and still accepts aliases alone', () => {
+  const mixed = parseImport('Profile URL,link,title,job_title\nlinkedin.com/in/jane-doe,linkedin.com/in/other-person,,Account Executive\n,linkedin.com/in/second-person,,Recruiter')
+  assert.equal(mixed.valid.length, 1)
+  assert.equal(mixed.valid[0].slug, 'jane-doe')
+  assert.equal(mixed.valid[0].title, null)
+  assert.equal(mixed.invalid[0].reason, 'missing profile URL')
+  const aliases = parseImport('link,full_name,job_title,employer\nlinkedin.com/in/jane-doe,Jane Doe,Director,Acme')
+  assert.deepEqual(aliases.valid, [{
+    profile_url: 'https://www.linkedin.com/in/jane-doe', slug: 'jane-doe',
+    name: 'Jane Doe', name_source: 'csv', title: 'Director', company: 'Acme',
+  }])
+})
+
 test('importCommenters: one batch, one job born done, one lead per row straight from the row, context is the signal', () => {
   const db = setup()
   const p = parseImport(['profile_url,name,title,company', 'https://www.linkedin.com/in/jane-doe,Jane Doe,VP Sales,Acme', 'https://www.linkedin.com/in/john-roe,,,'].join('\n'))
