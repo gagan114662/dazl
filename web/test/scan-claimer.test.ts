@@ -9,7 +9,7 @@ import Database from 'better-sqlite3'
 import { setDb, sqliteDb, type Db } from '../lib/db/client.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { DbQueue } from '../lib/queue/db.ts'
-import { kickSharedScanQueue, scanPerTenantLimit, sharedScanQueue, type ClaimedScan } from '../lib/queue/scan-claimer.ts'
+import { kickSharedScanQueue, mirrorScans, scanPerTenantLimit, sharedScanQueue, type ClaimedScan } from '../lib/queue/scan-claimer.ts'
 import { createJob, finishJob } from '../lib/scan/store-db.ts'
 import { setErrorSinks } from '../lib/ops/errors.ts'
 import { bothEngines } from './helpers/engines.ts'
@@ -83,8 +83,8 @@ bothEngines('a scan cancelled while queued completes its item without running; a
   const { job } = await seed(db)
   const cancelled = await job(A), live = await job(B)
   const q = new DbQueue(db)
-  // mirrored by an earlier kick that had no free slot
-  await kickSharedScanQueue({ ...harness(db, 0).deps() })
+  // mirrored before the cancellation
+  await mirrorScans(db, q, Math.floor(Date.now() / 1000))
   assert.deepEqual([(await q.get(cancelled))!.status, (await q.get(live))!.status], ['pending', 'pending'])
   await db.run("UPDATE scan_jobs SET status = 'running', attempts = 1, claimed_at = ? WHERE id IN (?, ?)", [Math.floor(Date.now() / 1000), cancelled, live])
   await db.run("UPDATE scan_jobs SET status = 'failed', error = 'cancelled', claimed_at = NULL WHERE id = ?", [cancelled])
@@ -116,7 +116,7 @@ for (const withItem of [false, true]) {
     const now = Math.floor(Date.now() / 1000)
     if (withItem) {
       // mirrored and claimed by an instance that then died: the claims' leases have run out
-      await kickSharedScanQueue({ ...harness(db, 0).deps() })
+      await mirrorScans(db, q, Math.floor(Date.now() / 1000))
       for (let i = 0; i < 2; i++) assert.ok(await q.claim({ kinds: ['scan'], leaseSeconds: LEASE, perTenantInFlight: 9, maxInFlight: 9 }))
       await db.run("UPDATE work_queue SET lease_expires_at = ? WHERE status = 'claimed'", [now - 5])
     }

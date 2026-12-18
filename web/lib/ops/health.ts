@@ -163,7 +163,7 @@ export async function readiness(d: ReadinessDeps): Promise<Readiness> {
   // is left behind (timed() races it, nothing awaits it afterwards), so it cannot hold the probe or the response.
   let alerts: QueueAlert[] | null = null
   const stats = !queue.ok ? null
-    : await timed('queue:stats', async () => { alerts = queueAlerts(await new DbQueue(db!).stats()); return 'ok' }, statsMs, clock)
+    : await timed('queue:stats', async () => { alerts = queueAlerts(await new DbQueue(db!).stats(undefined, 'alerts')); return 'ok' }, statsMs, clock)
   // alerts read over budget (synchronous work the timer could not preempt) count as not read, like any other check
   const read = stats?.ok ? alerts : null
   if (read) reportQueueAlerts(read)
