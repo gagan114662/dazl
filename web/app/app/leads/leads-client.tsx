@@ -1658,9 +1658,9 @@ export default function LeadsClient() {
             {tabs.map(t => {
               const label = { review: 'To decide', research: 'Research', approved: 'Approved', rejected: 'Rejected' }[t]
               const count = { review: n.toReview, research: researchContacts.length, approved: n.approved, rejected: n.rejected }[t]
-              return <button key={t} type="button" role="tab" aria-selected={leadTab === t} aria-label={label}
-                aria-describedby={`count-${t}`} onClick={() => switchTab(t)} data-testid={`tab-${t}`}>
-                {label} <span id={`count-${t}`} aria-label={count === null ? 'Count unavailable' : undefined}>{count ?? '?'}</span>
+              return <button key={t} type="button" role="tab" aria-selected={leadTab === t}
+                onClick={() => switchTab(t)} data-testid={`tab-${t}`}>
+                {label} <span>{count ?? <><span aria-hidden="true">?</span><span className="sr-only">Count unavailable</span></>}</span>
               </button>
             })}
           </div>

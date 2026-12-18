@@ -105,10 +105,10 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
           </div>
           <div className="result-channels" role="group" aria-label="Filter by contact">
             {channels.map(([key, label]) => (
-              <button type="button" key={key} className="contact-filter" aria-label={label} aria-pressed={filters.channel === key}
-                aria-controls="result-table" aria-describedby={'result-count-' + key}
+              <button type="button" key={key} className="contact-filter" aria-pressed={filters.channel === key}
+                aria-controls="result-table"
                 onClick={() => change({ ...filters, channel: filters.channel === key ? 'all' : key })}>
-                {label}<span id={'result-count-' + key}>{counts[key]}<span className="sr-only">{counts[key] === 1 ? ' lead' : ' leads'}</span></span>
+                {label} <span>{counts[key]}<span className="sr-only">{counts[key] === 1 ? ' lead' : ' leads'}</span></span>
               </button>
             ))}
           </div>
