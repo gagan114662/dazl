@@ -7,6 +7,10 @@ const geoCache=new Map<string,Promise<unknown>>()
 // the brief and event search, but look for the employer and its contacts without
 // requiring the purchasing role and the job title to appear on the same page.
 export function employerCategory(type: string): string {
+ // A practice described in the brief belongs in the evidence queries and fit
+ // review. Requiring it in profile headlines instead surfaces its suppliers.
+ const practice = /^(.+?)\s+(?:that|who|which)\s+(?:do|does|handle|handles|manage|manages|perform|performs|run|runs)\s+(?:their|its)\s+own\s+.+$/iu.exec(type.trim())
+ if (practice && !/\b(?:not|without|never|no|excluding|except)\b|(?:^|\s)(?:and|or|&)$/iu.test(type)) return practice[1]
  const match = /^(.+?)\s+(?:(?:that|who)\s+)?(?:(?:are|is)\s+)?(?:hiring|recruiting(?:\s+for)?)\s+(.+)$/iu.exec(type.trim())
  if (!match || !endsInTitleNoun(match[2]) || /\b(?:not|without|never|no)\b|(?:^|\s)(?:and|or|&)$/iu.test(match[1])) return type
  return match[1]

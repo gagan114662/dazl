@@ -179,3 +179,45 @@ test('#2251 skip duplicate, disputed or incorrectly assigned employer decisions 
  }
  assert.deepEqual(fittingPeople({candidates:[fit]},[line,{...line,employer:'Rose Arts'}]),[])
 })
+
+test('#2249 a small people search also asks for the employer’s own evidence within the same cap', async () => {
+  const original = globalThis.fetch, limit = process.env.DAZL_SEARCH_QUERIES
+  const signal = '"we manage our own" "field inspections" manufacturing Leeds'
+  const hiring = 'careers "internal inspection team" Leeds'
+  const sent: string[] = []
+  const type = 'Manufacturers that do their own field inspections'
+  try {
+    process.env.DAZL_SEARCH_QUERIES = '3'
+    globalThis.fetch = async (input, init) => {
+      const u = new URL(String(input))
+      if (u.pathname === '/health') return Response.json({ completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true })
+      if (!init?.body) return new Response(null)
+      const b = JSON.parse(String(init.body))
+      if (u.hostname === 'search.fixture.test') {
+        sent.push(...b.queries)
+        return Response.json(Object.fromEntries(b.queries.map((q: string) => [q, []])))
+      }
+      assert.equal(b.response_kind, 'buyer_company_plan')
+      return Response.json({response:JSON.stringify({seller_category:'Auditing tools',buyer_types:[type,'Workshops','Factories'],buyer_contacts:['Owner'],location:'Leeds',search_queries:[signal,hiring]})})
+    }
+    await runWithoutAccountSpend('test', () => runHermesDiscovery({query:'Owners of manufacturers in Leeds that do their own field inspections',offer:'Auditing tools'},{apiKey:'fixture'}))
+    assert.equal(sent.length,3)
+    assert.match(sent[0],/^site:linkedin\.com\/in .*Manufacturers Leeds$/)
+    assert.deepEqual(new Set(sent.slice(1)),new Set([signal,hiring]))
+  } finally {
+    globalThis.fetch = original
+    if (limit === undefined) delete process.env.DAZL_SEARCH_QUERIES
+    else process.env.DAZL_SEARCH_QUERIES = limit
+  }
+})
+
+test('profiles and employer evidence share the cap without duplicates or wasted slots', async () => {
+  const {combinePeopleQueries} = await import('../lib/search/people-first.ts')
+  assert.deepEqual(combinePeopleQueries(['p1','p2','p3'], ['e1','e2','e3'], 4), ['p1','e1','e2','p2'])
+  assert.deepEqual(combinePeopleQueries(['p1','p2'], ['p1','e2','p2','e3'], 4), ['p1','e2','p2','e3'])
+  assert.deepEqual(combinePeopleQueries(['p1','p2'], [], 1), ['p1'])
+  assert.deepEqual(combinePeopleQueries([], ['e1','e2'], 2), ['e1','e2'])
+  assert.deepEqual(combinePeopleQueries(['p1'], ['e1'], 0), [])
+  const excluded = 'Studios that do their own printing without contractors'
+  assert.ok(peopleQueries([excluded], 'Leeds', ['Owner'], 1)[0].includes(excluded))
+})

@@ -10,6 +10,7 @@
 // buyer_candidates answer the gateway already has); a line it does not place is not a lead. Each kept person goes to the
 // usual company research with their name, role and profile line already in hand, and is shown only once that research has
 // confirmed the company from its own pages, like every other lead (owner decision 2026-12-12).
+import { employerCategory } from './free-buyer-lanes.ts'
 import { positiveBrief } from '../scan/search-audience.ts'
 import type { CheckedLead } from '../discover/check.ts'
 import { NAME, PAST, PROFILE, headlineParts, ROLE_WORDS } from '../people/profile-line.ts'
@@ -69,7 +70,7 @@ export function peopleQueries(types: string[], location: string, roles: string[]
   const out: string[] = []
   const clean = (t: string) => t.replace(/["()]/g, ' ').replace(/\s+/g, ' ').trim()
   // Every kind of buyer in every place, in an order where each early round already reaches every place and every kind.
-  const kinds = types.slice(0, 10), where = places.length ? places : [''], total = kinds.length * where.length
+  const kinds = [...new Set(types.slice(0, 10).map(employerCategory))], where = places.length ? places : [''], total = kinds.length * where.length
   const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a), lcm = kinds.length * where.length / gcd(kinds.length, where.length)
   for (let k = 0; k < total && out.length < max; k++) {
     const type = kinds[k % kinds.length], place = where[(k + Math.floor(k / lcm)) % where.length]
@@ -160,4 +161,17 @@ export function fittingPeople(reply: unknown, lines: ProfileLine[]): ProfileLine
 export function personLead(p: ProfileLine): CheckedLead {
   const said = `${p.name} is ${p.title} at ${p.employer}, by their public LinkedIn search result.`
   return { company: p.employer, domain: null, signal: said, signal_date: null, evidence_url: p.url, evidence_quote: null, person: p.name, title: p.title, person_source_url: p.url, linkedin_url: p.url, email: null, email_source_url: null, confidence: 'medium', why: said, proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null }
+}
+
+
+// Reserve two slots per batch of three for the employer's own evidence when
+// available. If one list runs out the other may fill the remaining budget.
+export function combinePeopleQueries(profiles: string[], employers: string[], limit: number): string[] {
+  const unique = new Set<string>()
+  let profile = 0, company = 0
+  while (unique.size < limit && (profile < profiles.length || company < employers.length)) {
+    if (profile < profiles.length) unique.add(profiles[profile++])
+    for (let i = 0; i < 2 && company < employers.length && unique.size < limit; i++) unique.add(employers[company++])
+  }
+  return [...unique]
 }
