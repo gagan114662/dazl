@@ -16,6 +16,8 @@ import { userMessage } from '../lib/discover/agent.ts'
 import { buildRunReport, readRunReport, writeRunReport } from '../lib/scan/run-report.ts'
 import { readScanStatus } from '../lib/scan/status-read-service.ts'
 import { migrateSourceStats } from '../lib/search/trace.ts'
+import { validProgress } from '../app/app/leads/search-recovery.ts'
+import { statusFailLimit } from '../lib/scan/leads-view.ts'
 
 test('place-free search shares a non-US account market with TinyFish and the discovery planner', () => {
   const query = 'Find manufacturers adding warehouse capacity'
@@ -143,11 +145,12 @@ test('#1719: overlapping or stopped polls cannot restore an obsolete market noti
   const end = source.indexOf('\n', noticeUpdate)
   const responses: Promise<Response>[] = []
   const notices: unknown[] = []
+  const statusFails = { current: 0 }
   const { tick, stopPolling } = runInNewContext(
     `${source.slice(start, end)}\n    }\n    ;({ tick, stopPolling: () => { stop = true } })`,
     {
-      fetch: () => responses.shift()!,
-      jobId: 'test-job', passiveJob: { current: false }, statusFails: { current: 0 },
+      fetch: () => responses.shift()!, AbortSignal, validProgress,
+      jobId: 'test-job', passiveJob: { current: false }, status: 'running', statusFails, statusFailLimit,
       setMarketNotice: (notice: unknown) => notices.push(notice),
     },
   ) as { tick: () => Promise<void>; stopPolling: () => void }
@@ -157,13 +160,18 @@ test('#1719: overlapping or stopped polls cannot restore an obsolete market noti
     responses.push(Promise.resolve({ ok: true, json: () => body.promise } as Response))
     return body
   }
+  responses.push(Promise.resolve(new Response('{"status":')))
+  await tick()
+  assert.equal(statusFails.current, 1, 'a cut-off status body follows the connection recovery path')
+  assert.deepEqual(notices, [])
   const first = deferred()
   const firstPoll = tick()
   const second = deferred()
   const secondPoll = tick()
-  second.resolve({ attempts: 2, run_report: [] })
+  second.resolve({ status: 'running', attempts: 2, run_report: [] })
   await secondPoll
-  first.resolve({ attempts: 1, run_report: [{ attempt: 1, market_notice: MARKET_NOTICE }] })
+  assert.equal(statusFails.current, 0, 'a valid response restores progress')
+  first.resolve({ status: 'running', attempts: 1, run_report: [{ attempt: 1, market_notice: MARKET_NOTICE }] })
   await firstPoll
   assert.deepEqual(notices, [null])
 
@@ -171,7 +179,7 @@ test('#1719: overlapping or stopped polls cannot restore an obsolete market noti
   const thirdPoll = tick()
   await Promise.resolve()
   stopPolling()
-  third.resolve({ attempts: 2, run_report: [{ attempt: 2, market_notice: MARKET_NOTICE }] })
+  third.resolve({ status: 'running', attempts: 2, run_report: [{ attempt: 2, market_notice: MARKET_NOTICE }] })
   await thirdPoll
   assert.deepEqual(notices, [null])
 })

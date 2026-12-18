@@ -83,6 +83,7 @@ await ctx.route('**/*', async route => {
   if (m !== 'GET') writes.push(`${m} ${u.pathname}`)
   if (u.pathname === '/api/scan/jobs') return json({ jobs: JOBS })
   if (u.pathname === '/api/monitors' && m === 'GET') return json({ monitors: [] })
+  if (u.pathname === '/api/leads' && m === 'GET') return json({ job_id: u.searchParams.get('job_id'), status: 'failed', leads: [] })
   if (u.pathname === '/api/settings/profile') return json({ sells: 'Business software', website: '' })
   if (u.pathname === '/api/home/results') return json({ since: 1761000000, window_days: 30, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, latest_leads: [], latest_replies: [] })
   if (u.pathname === '/api/home/ready') return json({ ready: 0, scans: [] })
@@ -239,6 +240,7 @@ async function checkRecovery(width) {
     fit: 4, intent: 4, action: 3, why: 'The company is expanding its crew.', enrichments: [], events: [],
   }
   const retryPath = '/api/scan/retry'
+  await checkSavedSearch(width, lead)
   const decisionPath = `/api/leads/${lead.id}/quarantine`
   const requests = [], keys = [], errors = []
   const saving = Promise.withResolvers()
@@ -288,6 +290,7 @@ async function checkRecovery(width) {
     assert.equal(keys.length, 1)
     assert.ok(keys[0], 'the retry identifies one operation')
     await capture('interrupted')
+    if (width === 390) await p.reload({ waitUntil: 'networkidle' })
     await retry.click()
     await p.waitForURL(`${base}/app/leads?job_id=${recovered}`)
     assert.deepEqual(keys, [keys[0], keys[0]], 'checking the same attempt must reuse its key')
@@ -339,6 +342,115 @@ async function checkRecovery(width) {
     assert.deepEqual(errors, [])
   } finally {
     saving.resolve()
+    await p.close()
+  }
+}
+
+// A research outage can leave checked leads behind (#2256). Only the explicit
+// new-search control may post, and a stop needs confirmation and a receipt.
+async function checkSavedSearch(width, lead) {
+  const p = await ctx.newPage()
+  await p.setViewportSize({ width, height: 844 })
+  p.setDefaultTimeout(10000)
+  const interrupted = job('saved-' + width, ALL.sourceErr.query, {
+    status: 'failed', error: width === 390 ? 'research_interrupted' : 'accounting_uncertain', lead_count: 1,
+  })
+  const id = interrupted.id, next = J('next-' + width), running = J('active-' + width)
+  const requests = [], errors = [], reads = []
+  const loading = Promise.withResolvers()
+  let readable = false, activeReadable = false, stopping = 0
+  p.on('pageerror', e => errors.push(e.message))
+  await p.route(base + '/api/**', async route => {
+    const req = route.request(), url = new URL(req.url()), path = url.pathname
+    const jobId = url.searchParams.get('job_id')
+    const json = body => route.fulfill({ json: body })
+    if (req.method() === 'GET') {
+      if (path === '/api/scan/jobs') return json({ jobs: [interrupted, ALL.leads] })
+      if (path === '/api/scan/status') {
+        if (jobId === id) return json({ job_id: id, ...interrupted })
+        if (jobId === next) return json({ job_id: next, status: 'done', lead_count: 0 })
+        if (jobId === running) return json({ job_id: running, status: stopping > 1 ? 'done' : 'running', lead_count: 1, last_progress_at: Math.floor(Date.now() / 1000) - 180 })
+      }
+      if (path === '/api/leads' && jobId === id) {
+        reads.push(jobId)
+        if (!readable) return route.fulfill({ status: 503 })
+        await loading.promise
+        return json({ job_id: id, status: 'failed', leads: [lead] })
+      }
+      if (path === '/api/leads' && jobId === running) return activeReadable
+        ? json({ job_id: running, status: stopping > 1 ? 'done' : 'running', leads: [lead] })
+        : route.fulfill({ status: 503 })
+      if (path === '/api/leads' && jobId === next) return json({ job_id: next, status: 'done', leads: [] })
+      if (path.startsWith('/api/campaigns/')) return json({ messages: [], leads: [] })
+      return route.fallback()
+    }
+    requests.push([req.method(), path, req.postDataJSON(), req.headers()['idempotency-key']])
+    if (path === '/api/scan/retry') return json({ job_id: next })
+    if (path === '/api/scan/cancel') return ++stopping === 1
+      ? route.fulfill({ contentType: 'application/json', body: '{"cancelled":' })
+      : json({ cancelled: true, kept_leads: 1, provider_work_stopped: false })
+    return route.abort()
+  })
+  try {
+    await p.goto(`${base}/app/leads?latest=1`, { waitUntil: 'domcontentloaded' })
+    await p.waitForURL(`${base}/app/leads?job_id=${id}`)
+    const note = p.getByTestId('search-interrupted')
+    await note.waitFor()
+    assert.match(await note.innerText(), /without running the search again/)
+    const refresh = p.getByTestId('lead-read-error')
+    await refresh.waitFor()
+    assert.equal(await note.getByRole('button').count(), 0)
+    readable = true
+    await refresh.getByRole('button', { name: 'Retry loading leads' }).evaluate(b => { b.click(); b.click() })
+    await refresh.getByRole('button', { name: 'Loading…', disabled: true }).waitFor()
+    loading.resolve()
+    await note.getByRole('link', { name: 'Review saved leads' }).click()
+    const row = p.getByTestId('leads-row').filter({ hasText: lead.company })
+    await row.getByTestId('open-lead').click()
+    await p.getByTestId('lead-panel-close').click()
+    assert.deepEqual(reads, [id, id], 'one initial read and one manual read')
+    assert.deepEqual(requests, [], 'opening saved leads never starts a new search')
+    assert.doesNotMatch(await p.locator('main').innerText(), /accounting_uncertain|research_interrupted/)
+    if (process.env.SHOTS) await p.screenshot({ path: path.join(process.env.SHOTS, `saved-leads-${width}.png`) })
+    if (width === 390) {
+      await note.getByRole('button', { name: 'Run search again' }).evaluate(b => { b.click(); b.click() })
+      const back = p.getByRole('link', { name: 'View earlier results' })
+      await back.waitFor()
+      assert.equal(await back.getAttribute('href'), `/app/leads?job_id=${id}`)
+      assert.equal(requests.length, 1)
+      const [method, endpoint, body, key] = requests.shift()
+      assert.deepEqual([method, endpoint, body], ['POST', '/api/scan/retry', { job_id: id }])
+      assert.ok(key.startsWith(`retry:${id}:`))
+    } else {
+      await note.getByRole('link', { name: 'Contact support' }).waitFor()
+      assert.equal(await note.getByRole('button').count(), 0, 'a blocked search cannot be repeated')
+    }
+    await p.goto(`${base}/app/leads?job_id=${running}`, { waitUntil: 'domcontentloaded' })
+    await p.getByTestId('scan-quiet').waitFor()
+    await refresh.waitFor()
+    activeReadable = true
+    await refresh.getByRole('button', { name: 'Retry loading leads' }).click()
+    await refresh.waitFor({ state: 'detached' })
+    await p.getByRole('link', { name: 'Review saved leads' }).click()
+    await row.waitFor()
+    const stop = p.getByRole('button', { name: 'Stop this scan' })
+    await stop.click()
+    await p.getByRole('button', { name: 'Keep searching' }).click()
+    await stop.click()
+    assert.deepEqual(requests, [], 'reviewing progress or declining to stop makes no changes')
+    const confirm = p.getByRole('button', { name: 'Confirm stop' })
+    await confirm.evaluate(b => { b.click(); b.click() })
+    await p.getByText(/couldn’t confirm the stop/).waitFor()
+    assert.equal(stopping, 1)
+    assert.ok(await row.isVisible())
+    assert.equal(await p.getByTestId('scan-failure').count(), 0)
+    await confirm.click()
+    await p.getByTestId('partial-result').waitFor()
+    assert.ok(await row.isVisible())
+    assert.deepEqual(requests.map(r => r.slice(0, 3)), Array(2).fill(['POST', '/api/scan/cancel', { job_id: running }]))
+    assert.deepEqual(errors, [])
+  } finally {
+    loading.resolve()
     await p.close()
   }
 }

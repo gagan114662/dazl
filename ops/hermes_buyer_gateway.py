@@ -140,7 +140,20 @@ def native_subscription_auth():
 # go into the prompt, so Codex must never run as the gateway's user, who can read the gateway's token and the Claude login.
 # Without such a command the route stays off. That user's own ~/.codex holds the operator's ChatGPT login.
 CODEX_PREAMBLE = 'Answer from the text below alone. Do not run commands, read files or use the network.\n\n'
-CODEX_LIMIT_WORDS = ('rate limit', 'usage limit', 'too many requests', '429')
+CODEX_LIMIT_WORDS = ('rate limit', 'usage limit', 'too many requests', 'rate_limit_exceeded', 'usage_limit_reached')
+
+
+def _codex_limited(stderr):
+    # TimeoutExpired uses bytes even for a text-mode subprocess. Do not pass
+    # its output to the logger or a caller: it can contain the entire brief.
+    import re
+    text = stderr or ''
+    if isinstance(text, bytes):
+        text = text.decode('utf-8', errors='replace')
+    text = text.lower()
+    # A time, address or phone in the supplied text can also contain 429.
+    status = re.search(r'\b(?:http(?:/\d(?:\.\d)?)?|status(?:[ _-]?code)?|error)\s*[:=]?\s*429\b', text)
+    return bool(status) or text.strip() == '429' or any(word in text for word in CODEX_LIMIT_WORDS)
 
 
 class CodexFailed(Exception):
@@ -240,6 +253,14 @@ def codex_complete(payload, *, run=None, environ=None):
     with tempfile.TemporaryDirectory(prefix='dazl-codex-') as work:
         os.chmod(work, 0o755)  # Codex may run as another user (DAZL_CODEX_COMMAND): it reads the schema here and writes nothing
         command = codex_command(environ) + ['exec', '--skip-git-repo-check', '--sandbox', 'read-only']
+        # Like the matrix CLI's text turns, this is one structured extraction.
+        # The application owns search and retrieval. Do not start unrelated
+        # tools, load user integrations, or allow fallback to a billed key.
+        command += ['--ignore-user-config', '-c', 'model_reasoning_effort="low"',
+                    '-c', 'forced_login_method="chatgpt"', '-c', 'model_provider="openai"',
+                    '-c', 'web_search="disabled"', '-c', 'mcp_servers={}']
+        for feature in ('shell_tool', 'unified_exec', 'multi_agent', 'apps', 'plugins', 'remote_plugin', 'in_app_browser'):
+            command += ['--disable', feature]
         if kind is not None:
             schema = os.path.join(work, 'schema.json')
             with open(schema, 'w') as f:
@@ -258,12 +279,14 @@ def codex_complete(payload, *, run=None, environ=None):
         try:
             done = run(command, cwd=work, env={'PATH': environ.get('PATH', '/usr/bin:/bin')}, input=CODEX_PREAMBLE + prompt,
                        capture_output=True, text=True, timeout=limit)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as error:
+            if _codex_limited(error.stderr):
+                print('codex_failed reason=limit', file=sys.stderr, flush=True)
+                raise CodexFailed(429) from None
             print('codex_failed reason=timeout', file=sys.stderr, flush=True)
-            raise CodexFailed(502)
+            raise CodexFailed(502) from None
     if done.returncode != 0:
-        said = (done.stderr or '')[-4000:].lower()
-        limited = any(word in said for word in CODEX_LIMIT_WORDS)
+        limited = _codex_limited(done.stderr)
         print('codex_failed exit=%d reason=%s' % (done.returncode, 'limit' if limited else 'unavailable'), file=sys.stderr, flush=True)
         raise CodexFailed(429 if limited else 502)
     text = (done.stdout or '').strip()

@@ -325,3 +325,40 @@ for (const cause of ['plan-envelope', 'venue-envelope', 'venue-refusal', 'correc
     } finally { globalThis.fetch = original }
   })
 }
+
+test('#2257 a native-language vacancy survives a crowded page and exclusions stay out of retrieval', async () => {
+  const brief = 'E-Commerce-Marken in Berlin, die eine Leitung für Marketing oder eine Leitung für Wachstum suchen. Skip: Firmen, die eine Leitung für Logistik suchen'
+  const local = 'Berlin Jobs "Leitung Wachstum"'
+  const event = 'Berlin "Leitung für Marketing" Germany'
+  const row = 'Beispiel GmbH sucht eine Leitung für Wachstum in Berlin.'
+  const text = 'Andere Anzeigen. '.repeat(330) + row + ' Andere Anzeigen.'.repeat(330)
+  const { searches, prompts, complete } = await run(['E-Commerce'], event, event, text, brief, {
+    country: 'DE', location: 'Berlin', local: ['Berlin Jobs Leitung für Logistik', local], earlier: ['Berlin companies hiring'],
+  })
+  assert.equal(searches.length, 3)
+  assert.equal(searches[0], local)
+  assert.ok(searches.includes(event))
+  assert.equal(complete.role_pages, 1)
+  assert.equal(complete.role_excerpts, 1)
+  const [entry] = JSON.parse(prompts[0].split('EVIDENCE: ')[1])
+  assert.ok(entry.snippet.includes(row))
+  assert.ok(prompts[0].includes(brief))
+})
+
+test('#2257 use positive quoted phrases only for retrieval, without translating or dropping accents', async () => {
+  const { vacancyHints } = await import('../lib/search/vacancy-hints.ts')
+  for (const [query, term] of [
+    ['Les entreprises qui recrutent une responsable qualité', 'responsable qualité'],
+    ['Contratamos una directora de operaciones', 'directora de operaciones'],
+    ['Studios. Signs to look for: Wir suchen eine Leitung für Finanzen', 'Leitung für Finanzen'],
+  ]) {
+    const hints = vacancyHints(query)
+    assert.equal(hints.match('Careers "' + term + '"'), term)
+    assert.equal(hints.match('Careers -"' + term + '"'), undefined)
+    assert.equal(hints.match('Careers "' + term + 'x"'), undefined)
+  }
+  for (const clause of [
+    'die keine Leitung für Wachstum suchen', 'No contratamos una directora de operaciones',
+    'Nous ne recrutons pas de responsable qualité', 'Wir suchen keine Leitung für Marketing',
+  ]) assert.deepEqual(vacancyHints(clause).patterns, [])
+})

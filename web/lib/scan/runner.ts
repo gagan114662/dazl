@@ -1663,11 +1663,34 @@ export function withdrawDiscoveryLead(db: Database.Database, job: Job, lead: Che
   }).immediate()
 }
 
+// The retry button names the original job in its operation key. Treat that
+// client-supplied ID only as a hint. Keep the verified rows and outreach history
+// on the original jobs and skip those companies on this explicit continuation.
+function interruptedCompanies(db: Database.Database, job: Job, offer: string | null): string[] {
+  if (!offer) return []
+  const rows = db.prepare(`
+    WITH RECURSIVE attempts(id, operation_key) AS (
+      SELECT id, operation_key FROM scan_jobs WHERE id = ? AND user_id = ? AND operation_key LIKE 'retry:%'
+      UNION
+      SELECT j.id, j.operation_key FROM attempts a JOIN scan_jobs j ON j.id = substr(a.operation_key, 7, 24)
+       WHERE substr(a.operation_key, 1, 6) = 'retry:' AND substr(a.operation_key, 31, 1) = ':' AND length(a.operation_key) = 67
+         AND j.user_id = ? AND j.status = 'failed' AND j.error = 'research_interrupted'
+         AND j.query = ? AND COALESCE(NULLIF(j.offer, ''), j.seller) = ? AND j.icp IS NOT DISTINCT FROM ? AND j.watch_id IS NULL
+    )
+    SELECT DISTINCT l.company FROM attempts a JOIN leads l ON l.scan_job_id = a.id
+     WHERE a.id <> ? AND l.source_kind = 'discover' AND l.review_reason IS NULL
+       AND l.quarantined_at IS NULL AND (l.fit IS NULL OR l.fit > 1)
+       AND NOT EXISTS (SELECT 1 FROM lead_enrichments h WHERE h.tenant_id = ? AND h.lead_id = l.id AND h.connector = 'scan:gate' AND h.kind = 'gate_failed')
+  `).all(job.id, job.user_id, job.user_id, job.query, offer, job.icp ?? null, job.id, job.user_id) as { company: string }[]
+  return rows.map(row => row.company)
+}
+
 async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence, leadEngine, leadEngineSleep }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'leadEngine' | 'leadEngineSleep'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
   const sells = db.prepare('SELECT offer, seller, icp_inferred FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { offer: string | null; seller: string | null; icp_inferred: number | null } | undefined
   let profile = job.icp ? normalizeIcp(safeJson(job.icp)) : null
   const savedSource = sells?.icp_inferred
   const criteria = reviewedCriteria(savedSource, job.watch_id, profile)
+  const reviewed = criteria && profile ? { signals: profile.signals, exclude: profile.exclude } : undefined
   let profileCarried = savedSource !== 1 && savedSource !== 2 && discoverProfileCarried(savedSource, job.watch_id)
   if (job.query && profile && profileCarried) {
     assertOwned(db, job)
@@ -1762,16 +1785,25 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // HERMES-SEARCH: Alternative discovery path using hermes-search + Claude analysis
   // Each completion retains the scan and account spending gates.
   let verificationStarted:number|null=null, verificationFinished:number|null=null
+  let researchInterrupted = false
   const hermesRun = async (): Promise<DiscoveryRun> => {
     usedHermes = true
+    if (!job.watch_id) known.push(...interruptedCompanies(db, job, sells?.offer || sells?.seller || null))
     const result = await runHermesDiscovery(
-      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, market, skip: sellerSkipKinds(db, job.user_id), criteria },
+      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, market, skip: sellerSkipKinds(db, job.user_id), criteria, reviewed },
       { apiKey: key, signal: undefined, jobId: job.id, onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead), onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
         // A test hands in its own page reader (fetchPage), as every other step of a scan takes it; without one the search reads the web itself.
         ...(fetchPage ? { readPage: async (url: string) => { const page = await fetchPage(url); return page && 'text' in page ? seenPage(url, page) : null } } : {}) }
     )
     if (result.stop === 'error') {
       const message = result.failure?.message ?? 'buyer_discovery_failed'
+      // Hermes has joined every in-flight request. A settled outage can return
+      // verified records through the normal persistence path, still as a failure.
+      if (message === 'research_interrupted' && !spendAttemptUncertain() && spendAttemptRejected() === null) {
+        researchInterrupted = true
+        failureCause.set(job, result.failure)
+        return result
+      }
       console.error(JSON.stringify({ type: 'buyer_discovery_failed', job_id: job.id, code: /^[a-z_]{1,60}$/.test(message) ? message : 'discovery_failed', error: `${result.failure?.name ?? 'Error'}: ${message}`.slice(0, 160), searches: result.searches, requests: result.requests }))
       ledger.report({ discover: { stop: 'error', note: 'Research stopped before buyer results could be confirmed.', budget: small ? 'small' : 'full', searches: result.searches, source_urls: result.pages.length, requests: result.requests, passes: result.passes, returned: 0, shown: 0, usd: result.usd, ...(result.sorting ? { sorting: result.sorting } : {}) } })
       throw result.failure ?? new Error('buyer_discovery_failed')
@@ -1880,6 +1912,12 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // The search ended at its own spending limit with companies already checked (lib/search/hermes-search.ts): that is where it ends, not
   // a failure. The job finishes done with those leads, and the report's stop block names the limit that ended it, as it does for a
   // search a limit stopped before it had anything to keep.
+  if (researchInterrupted) {
+    ledger.report({ stop: { code: 'research_interrupted', spend_refusal_reason: null } })
+    ledger.record(source, 'error')
+    finish(db, job, 'failed', 'research_interrupted', out, checked.length, ledger)
+    return 'failed'
+  }
   if (run.budget_stop) ledger.report({ stop: { code: 'budget_stopped', spend_refusal_reason: run.budget_stop.reason } })
   ledger.record(source, 'ok')
   // #1579 (production, 2026-11-23): a request accepted as company-first and answered here is the lane's scan. Left marked, every page, the

@@ -455,7 +455,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    const town=typeof r.located_in==='string'?r.located_in.trim():''
    const fold=(t:string)=>' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' '
    // In the area through a site it runs there, though its own premises are elsewhere: the page must name the place searched.
-   const wide=inWideArea(town,context.location)
+   const wide=inWideArea(town,context.location,context.brief)
    const away=wide!==null?wide===false&&r.area==='elsewhere':town.length>=3&&fold(proofForFit.text).includes(fold(town))&&!fold(context.location).includes(fold(town))&&(r.area==='elsewhere'||(r.area==='in_named_place'&&!namesPlace(proofForFit.text,context.location)))
    const competes=(r.competitive_relation==='same_category'||r.competitive_relation==='close_substitute')&&!!quote
    const elsewhere=!competes&&away&&!(await siteInPlace(typeof lead.domain==='string'&&lead.domain?lead.domain.toLowerCase().replace(/^www\./,''):null))
@@ -527,7 +527,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   catch(e){
    // A refused follow-up cannot undo a completed verification. Only a record that passed the buyer, area and proof
    // checks below counts, never a seed, a proposed person alone, or a cancelled search.
-   if(e instanceof Error&&e.name==='CompletionRejected'&&!deps.signal?.aborted&&bestRecord&&best.proof==='confirmed'&&isShown(best)&&!best.buyer_excluded){
+   if(e instanceof Error&&(e.name==='CompletionRejected'||e.name==='ResearchInterrupted')&&!deps.signal?.aborted&&bestRecord&&best.proof==='confirmed'&&isShown(best)&&!best.buyer_excluded){
     return publishChecked(best,'verification_unavailable')
    }
    // The search's spending limit refused this turn. A company already proven (a record passed the checks) ends here with that
@@ -651,7 +651,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    const rival=record.competitive_relation==='same_category'||record.competitive_relation==='close_substitute'||record.competitive_relation==='unknown'
    // A search typed for several countries or a continent is one wide area (lib/search/wide-area.ts): only a stated country it
    // leaves out puts an organisation outside it; the model's single-place answer is not taken alone.
-   const wideIn=inWideArea(record.located_in,context.location)
+   const wideIn=inWideArea(record.located_in,context.location,context.brief)
    if(wideIn===true&&(record.competitive_relation==='outside_area'||record.area==='elsewhere')){if(record.competitive_relation==='outside_area')record.competitive_relation='end_buyer';record.area='in_named_place';deps.note?.({wide_area_kept:true})}
    const away=wideIn===false||wideIn===null&&(record.competitive_relation==='outside_area'||record.area==='elsewhere'||(record.area==='in_named_place'&&officeElsewhere(record.located_in,context.location)&&!namesPlace(record.evidence_quote,context.location)))
    // Out of the area by the record: its own pages get the one look above before it is refused.

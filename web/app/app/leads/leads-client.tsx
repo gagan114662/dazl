@@ -13,6 +13,9 @@ import { proNote } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
 import FailedSearch from './failed-search'
 import RetrySearch from './retry-search'
+import StopSearch from './stop-search'
+import { interruptedSearch, validProgress } from './search-recovery'
+import { SUPPORT_EMAIL } from '@/lib/site'
 import LeadFacts from './lead-facts'
 import UsefulLead from './useful-lead'
 import { plainResearchText } from './plain-research-text'
@@ -36,7 +39,7 @@ import { undatedProofProspects } from '@/lib/scan/proof-undated'
 import { OpportunityCardView } from './opportunity-card'
 import { discoverHeat, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
-import { plainRun, SEARCH_PROBLEM_NEXT } from '@/lib/plain-problem'
+import { plainRun } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
 import { reviewAction, sourceReadStatus } from '@/lib/scan/review-action'
@@ -307,6 +310,7 @@ export default function LeadsClient() {
   // The profile shown as "Profile used", with the sentence it was used for (null when unknown).
   const [icp, setIcp] = useState<{ icp: Icp; source: string; query?: string | null; websiteReview?: boolean } | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
+  const [retryOf, setRetryOf] = useState<string | null>(null)
   // Synced in a layout effect, which runs after every render and before any effect or callback can read it.
   useLayoutEffect(() => { viewedJob.current = jobId ?? '' })
   const [status, setStatus] = useState<string>('')
@@ -320,7 +324,6 @@ export default function LeadsClient() {
   const [createdAt, setCreatedAt] = useState<number | null>(null)
   const [attempt, setAttempt] = useState<[number, number] | null>(null)
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
-  const [cancelNote, setCancelNote] = useState('')
   const [leadRows, setLeads] = useState<Lead[]>([])
   // #1082: the run was limited by the platform's share of the search budget (from the status read)
   // keyed to the job it was read for: a previous run's note never shows under another job
@@ -337,7 +340,7 @@ export default function LeadsClient() {
   // Provider failures during THIS scan (rejected/rate-limited key etc.). null = audit store unreadable: not recorded, never read as 'no issues'.
   const [providerIssues, setProviderIssues] = useState<ProviderIssue[] | null>(null)
   const [providerIssuesUnknown, setProviderIssuesUnknown] = useState(false) // API said null: record unreadable - not an all-clear
-  const [, setJobError] = useState('')
+  const [stopReason, setJobError] = useState('')
 
   const [spendLimit, setSpendLimit] = useState(false) // the search stopped at the account's own spending limit
   const [failedRefusal, setFailedRefusal] = useState<ScanOutcome['refusal'] | null>(null) // dazl-qa#48: a refusal that used nothing, and what the person can do about it
@@ -636,20 +639,19 @@ export default function LeadsClient() {
     let started = 0, accepted = 0
     const tick = async () => {
       const poll = ++started
-      const r = await fetch(`/api/scan/status?job_id=${jobId}${passiveJob.current ? '&passive=1' : ''}`).catch(() => null)
+      const r = await fetch(`/api/scan/status?job_id=${jobId}${passiveJob.current ? '&passive=1' : ''}`, { signal: AbortSignal.timeout(15000) }).catch(() => null)
+      const s = r?.ok ? await r.json().catch(() => null) : null
       if (stop || poll < accepted) return
       // 404: this account cannot see that scan - terminal, say so and stop.
       if (r && r.status === 404) { accepted = poll; setStatusError('not_found'); return }
       // Network/5xx: the scan itself may be fine. Retry a few times, then surface a
       // status-load error with a retry affordance - never mark the scan failed.
-      if (!r || !r.ok) {
+      if (!validProgress(s, jobId)) {
         accepted = poll
         statusFails.current += 1
         if (statusFails.current >= statusFailLimit(status)) setStatusError('unavailable')
         return
       }
-      const s = await r.json()
-      if (stop || poll < accepted) return
       accepted = poll
       statusFails.current = 0
       const report = s.run_report?.at(-1)
@@ -707,7 +709,7 @@ export default function LeadsClient() {
             (j.held != null && (!Array.isArray(j.held) || !j.held.every((row: { id?: unknown }) => typeof row?.id === 'string'))) ||
             (j.work_email != null && !j.work_email.lookups)) throw new Error('invalid lead results')
         const partial = j.status != null && j.status !== 'done' && j.status !== 'failed'
-        if (partial && (reason === 'final' || reason === 'retry' || (reason === 'change' && read.finished))) {
+        if (partial && (reason === 'final' || (read.finished && (reason === 'retry' || reason === 'change')))) {
           throw new Error('incomplete lead results')
         }
         read.outcome = partial ? 'partial' : 'complete'
@@ -790,10 +792,15 @@ export default function LeadsClient() {
   useEffect(() => { queueMicrotask(() => { void loadWatches() }) }, [status])
   // Deep link: /app/leads?job_id=... (watch cards link here to show a past watch run).
   useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get('job_id')
+    const params = new URLSearchParams(window.location.search)
+    const id = params.get('job_id')
     if (id && /^[a-f0-9]{24}$/.test(id)) {
-      passiveJob.current = new URLSearchParams(window.location.search).get('passive') === '1'
-      queueMicrotask(() => { setJobId(id); setStatus('loading') })
+      const previous = params.get('retry_of')
+      passiveJob.current = params.get('passive') === '1'
+      queueMicrotask(() => {
+        setJobId(id); setStatus('loading')
+        if (previous && previous !== id && /^[a-f0-9]{24}$/.test(previous)) setRetryOf(previous)
+      })
     }
   }, [])
   // The address bar names the job on screen. A fresh scan started from an older scan's URL used to leave that old
@@ -868,7 +875,7 @@ export default function LeadsClient() {
       // The sidebar's "Leads" link (?latest=1) is the user explicitly asking for their newest leads: open the newest own,
       // finished, non-test scan that saved any. No such scan => stay on Plays.
       else if (params.get('latest') === '1') {
-        const newest = jobs.find(x => !x.csv_domain && !x.test_only && x.status === 'done' && x.lead_count > 0)
+        const newest = jobs.find(x => !x.csv_domain && !x.test_only && (x.status === 'done' || x.status === 'failed') && x.lead_count > 0)
         if (newest) window.location.replace(`/app/leads?job_id=${newest.id}`)
       }
     } }).catch(() => {})
@@ -917,7 +924,12 @@ export default function LeadsClient() {
   const core = coreSources(serverSrc, keyState)
 
   const readError = leadReadError?.jobId === jobId && leadReadError.showHidden === showHidden ? leadReadError : null
-  const awaitingResults = !!jobId && status === 'done' && (!!readError || !currentView || currentView.partial || currentView.showHidden !== showHidden)
+  const saved = leadsSoFar > 0 || leads.length > 0 || (!!currentView && hiddenCount > 0)
+  const recovery = interruptedSearch(status, stopReason, saved)
+  const finished = status === 'done' || status === 'failed'
+  const awaitingResults = !!jobId && statusError !== 'not_found' && (
+    !!readError || (finished && (!currentView || currentView.partial || currentView.showHidden !== showHidden))
+  )
   const showResultActions = !jobId || (currentView !== null && leads.length > 0) || (!statusError && (status === 'done' || status === 'failed'))
   // #1238/#1062/#1620: an older-engine search's count line is its Campaigns card's split of the leads as they stand now (lib/scan/leads-view.ts
   // scanCountTags), read from the same GET /api/campaigns?view=history as the Leads history. null split = not read: the recorded funnel, marked.
@@ -945,6 +957,17 @@ export default function LeadsClient() {
   const reviewSplit = reviewListSplit(leads)
   const researchLeads = [...reviewSplit.research, ...unconfirmedTiming]
   const repeats = readyRepeats(readyCandidates)
+  const savedLink = leads.length > 0 || (currentView && hiddenCount > 0)
+    ? <a className="btn-ghost btn-sm" href="#saved-leads">Review saved leads</a>
+    : null
+  function stopped(kept: number) {
+    if (jobIdRef.current !== jobId) return
+    setStatusError(null)
+    setStatus(kept ? 'done' : 'failed')
+    setJobError(kept ? 'stopped_early' : 'cancelled')
+    setLeadsSoFar(kept)
+    if (kept) setDoneNotice({ kind: 'partial', label: 'You stopped this search', detail: `We kept ${kept === 1 ? 'one lead' : `${kept} leads`}. Review the saved results below.` })
+  }
 
   const panelLead = openLead ? visibleLeads.find(l => l.id === openLead) ?? null : null
   // The whole of one lead (who, proof, contact, every action). The list shows one line per lead; this opens beside it.
@@ -1143,6 +1166,9 @@ export default function LeadsClient() {
           </>}
         </p>
       )}
+      {retryOf && pastJobs?.some(j => j.id === retryOf && j.status === 'failed' && j.lead_count > 0 && !j.test_only) && (
+        <p className="text-sm mb-4">Leads from your earlier search are saved separately. <a className="underline" href={`/app/leads?job_id=${retryOf}`}>View earlier results</a></p>
+      )}
       {otherActiveJobId && <p role="status" className="text-sm mb-4 rounded-md border border-black/20 px-3 py-2">
         A search is running. <a className="underline" href={`/app/leads?job_id=${otherActiveJobId}`}>View progress</a>
         {otherActiveReadFailed && ' Progress is temporarily unavailable. Retrying.'}
@@ -1293,8 +1319,12 @@ export default function LeadsClient() {
           <div className="text-sm text-gray-400">Loading this scan...</div>
         </div>
       )}
-      {jobId && (status === 'pending' || status === 'running') && (
+      {jobId && !statusError && (status === 'pending' || status === 'running') && (
         <div className="card p-5 mb-4 space-y-4" data-testid="scan-progress">
+          <div className="flex items-center justify-between gap-2 flex-wrap text-sm text-[var(--ink-2)]">
+            <span>You can leave this page and return to Leads to check progress.</span>
+            {savedLink}
+          </div>
           {/* The stages are what the scan record can honestly tell apart: queued, running (search + read), finishing (contacts
               + fit checks), done. Below it, each source that has started reports live (progress from the status poll). */}
           <Stepper steps={[
@@ -1323,21 +1353,20 @@ export default function LeadsClient() {
               <InfoTip label="About this scan">
                 <span className="block">{leadsSoFar > 0 ? `${leadsSoFar} lead${leadsSoFar === 1 ? '' : 's'} so far` : status === 'pending' ? 'Not started' : 'Running'}{status === 'pending' ? (createdAt ? ` - queued ${Math.max(0, Math.floor((now - createdAt) / 60))} min ago` : '') : startedAt ? ` - running ${Math.max(0, Math.floor((now - startedAt) / 60))} min` : ''}{attempt ? ` - attempt ${attempt[0]} of ${attempt[1]}` : ''}</span>
                 <span className="block mt-1" data-testid="run-sources">{core ? `Discovery sources this scan can use: ${usableLabels(core) || 'no usable primary discovery source'}.${enrichmentLabels(core) ? ` After discovery: ${enrichmentLabels(core)} (enrichment only).` : ''}` : 'Could not check which sources this scan can use.'}</span>
-                <span className="block mt-1">A scan that stops responding is retried automatically, up to {attempt?.[1] ?? 3} attempts.</span>
+                <span className="block mt-1">If the search stalls, dazl checks whether it can safely continue.</span>
               </InfoTip>
             </div>
-            <button type="button" className="btn-ghost btn-sm" onClick={async () => { const r = await fetch('/api/scan/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ job_id: jobId }) }); const j = await r.json().catch(() => ({})); setCancelNote(r.ok ? (j.note ?? 'Stop requested.') : 'Could not cancel: ' + (j.error ?? 'try again')); if (r.ok) setStatus(j.kept_leads ? 'done' : 'failed'); if (r.ok) setJobError(j.kept_leads ? 'stopped_early' : 'cancelled') }}>Stop this scan</button>
+            <StopSearch key={jobId} jobId={jobId} onStopped={stopped} />
           </div>
-          {cancelNote && <div className="text-[var(--ink-2)] text-xs">{cancelNote}</div>}
         </div>
       )}
       {jobId && status === 'done' && enrichInterrupted && (
         <div className="card p-4 mb-4 text-sm" role="status" data-testid="enrich-interrupted">
           <div>Contacts and fit checks did not finish for this scan.</div>
-          <div className="text-gray-400 text-xs">The stage that finds contacts and checks fit stopped before it ended (for example a restart). {visibleLeads.length > 0 ? 'Some leads may be missing contacts or fit grades.' : !awaitingResults && 'No leads are shown here yet.'} You can start a new scan.</div>
+          <div className="text-[var(--ink-2)] mt-1">{saved ? 'Some details may be missing. Check each lead’s source before reaching out.' : !awaitingResults && 'No leads are shown here yet.'}</div>
         </div>
       )}
-      {jobId && status === 'enriching' && (
+      {jobId && !statusError && status === 'enriching' && (
         <div className="card p-5 mb-4 space-y-4" role="status" data-testid="scan-progress">
           <Stepper steps={[
             { label: 'Read your profile and search', state: 'done' },
@@ -1348,10 +1377,23 @@ export default function LeadsClient() {
           <div className="text-sm border-t border-[var(--line)] pt-3">
             <span className="font-semibold">Finishing - finding contacts and checking fit.</span>
             <InfoTip>{visibleLeads.length > 0 ? 'The leads below are not final yet. ' : ''}The scan is not done until this ends.</InfoTip>
+            <p className="text-[var(--ink-2)] mt-1">You can return to Leads while checks continue.</p>
+            {savedLink}
           </div>
         </div>
       )}
-      {jobId && status === 'failed' && <FailedSearch key={jobId} jobId={jobId} spendLimit={spendLimit} />}
+      {jobId && recovery && !spendLimit && (
+        <section className="card p-4 mb-4 text-sm space-y-2" role="status" data-testid="search-interrupted">
+          <h2 className="font-semibold">{recovery === 'stopped' ? 'Search stopped' : 'This search ended early'}{saved && ' · Leads saved'}</h2>
+          {saved && <p>{recovery === 'research' ? 'We couldn’t finish checking every company. ' : 'Some details may be missing. '}You can review saved leads without running the search again.</p>}
+          {recovery === 'blocked' && <p>We need to check the previous run before this search can be repeated. <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>Contact support</a></p>}
+          <div className="flex items-center gap-2 flex-wrap">
+            {savedLink}
+            {recovery !== 'blocked' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
+          </div>
+        </section>
+      )}
+      {jobId && (!recovery || spendLimit) && status === 'failed' && <FailedSearch key={jobId} jobId={jobId} spendLimit={spendLimit} />}
 
       {/* A retry reads this tenant's original brief on the server and goes through ordinary admission and spending gates. */}
       {jobId && status === 'failed' && failedRefusal === 'own_key' && <p className="text-sm mb-4"><a className="underline" href="/app/settings" data-testid="scan-refused-key">Open Settings</a></p>}
@@ -1359,9 +1401,9 @@ export default function LeadsClient() {
       {jobId && capacityNote?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status" data-testid="capacity-note">{capacityNote.text}</p>}
       {jobId && status === 'done' && !awaitingResults && doneNote && (!zeroResultScan || visibleLeads.length > 0) && <ScanDoneNotice notice={doneNote} />}
       {jobId && statusError && (
-        <p className="text-gray-400 text-sm mb-4">{statusError === 'not_found'
+        <p role="status" className="text-[var(--ink-2)] text-sm mb-4" data-testid="scan-status-error">{statusError === 'not_found'
           ? <>That scan was not found in this account. <Link className="underline text-[#111]" href="/app/leads">View your past scans</Link>.</>
-          : <>Could not load the scan status - this may be a connection problem, and the scan itself may still be running. <button className="underline text-[#111]" onClick={() => { statusFails.current = 0; setStatusError(null) }}>Retry</button></>}</p>
+          : <>We couldn’t check progress. This search may still be running. <button type="button" className="btn-ghost btn-sm" onClick={() => { statusFails.current = 0; setStatusError(null) }}>Check progress</button> {savedLink}</>}</p>
       )}
       {providerIssuesUnknown && status === 'done' && (
         <p className="text-xs text-[var(--ink-2)] mb-3" data-testid="scan-provider-issues-unknown">Provider failures can&apos;t be shown for this scan: the record of provider calls isn&apos;t available. This is not an all-clear.</p>
@@ -1375,7 +1417,7 @@ export default function LeadsClient() {
         <div role="status" className="card p-4 mb-4 flex flex-wrap items-center gap-3 text-sm" data-testid="lead-read-error">
           <p className="flex-1 min-w-[12rem]">{leads.length > 0
             ? 'Couldn’t refresh these leads. Showing the last results we loaded for this search.'
-            : 'This search finished, but we couldn’t load its leads.'} Retrying won’t run the search again.</p>
+            : status === 'done' ? 'This search finished, but we couldn’t load its leads.' : 'We couldn’t load the saved leads for this search.'} Retrying won’t run the search again.</p>
           <button type="button" className="btn-ghost btn-sm" disabled={readError.retrying} onClick={() => {
             setLeadReadError({ ...readError, retrying: true })
             void loadLeads('retry')
@@ -1412,7 +1454,11 @@ export default function LeadsClient() {
             // The run's state in the same words as its Campaigns card, counted from the leads as they stand now (#1136,
             // lib/run-status.ts historyStatus); a scan Campaigns does not list keeps what it recorded
             const h0 = historyStatus(j, currentRuns instanceof Map ? currentRuns.get(j.id) : undefined)
-            const h = h0.run.group === 'technical' ? { ...h0, run: plainRun(h0.run), next: { ...SEARCH_PROBLEM_NEXT } } : h0
+            const interrupted = interruptedSearch(j.status, j.error, j.lead_count > 0)
+            const plain = plainRun(h0.run)
+            const h = interrupted && !h0.run.spend_limit
+              ? { ...h0, run: { ...h0.run, tag: j.lead_count > 0 ? 'Partial results' : 'Stopped', label: interrupted === 'stopped' ? 'Search stopped' : 'This search ended early', detail: null }, next: null }
+              : h0.run.group === 'technical' ? { ...h0, run: plain, next: plain.next } : h0
             // until the current counts arrive, no verdict at all: never the scan-time "N need your review" for a moment
             const pending = currentRuns === null && o.kind !== 'running' && o.kind !== 'enriching'
             const run = h.run, pill = pending ? 'Checking...' : run.tag
@@ -1436,7 +1482,7 @@ export default function LeadsClient() {
                 {/* dazl-qa#14: a past scan that was cut short says so on its card, in plain sight, with the cause */}
                 {!pending && <PartialMark cause={run.partial} className="mb-3 -mt-1" />}
                 <div className="mt-auto flex flex-wrap gap-2">
-                  <a className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.id}`}>Open</a>
+                  <a className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.id}`}>{interrupted && j.lead_count > 0 ? 'Review saved leads' : 'Open'}</a>
                   {!pending && h.next && (h.next.rerun ? <RetrySearch jobId={j.id} label={h.next.text} className="btn-ghost btn-sm" wrap="" testid="next-step" /> : h.next.href ? <GoLink className="btn-ghost btn-sm" href={h.next.href} testid="next-step">{h.next.text}</GoLink> : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
                 </div>
               </div>
@@ -1492,6 +1538,7 @@ export default function LeadsClient() {
           {rows.map(l=><div key={l.id} className="py-2 border-t"><strong>{l.company}</strong> — {l.name || 'Contact not found'}<span className="ml-2 text-xs">Date not shown on source</span><ResearchPublishedEmail lead={l}/><CompanyPhones lead={l}/><a className="text-xs underline" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open proof</a></div>)}
         </details>:null
       })()}
+      {jobId && savedLink && <div id="saved-leads" tabIndex={-1} className="scroll-mt-20" />}
       {jobId && visibleLeads.length > 0 && (() => {
         const n = cardCounts(visibleLeads, draftedLeads, approved)
         return <div className="flex flex-wrap items-center gap-2 mb-3">
@@ -1531,12 +1578,12 @@ export default function LeadsClient() {
         <div className="lead-panel-bar"><span className="truncate font-semibold">Lead details</span><button type="button" className="btn-ghost btn-sm" data-testid="lead-panel-close" onClick={() => openLeadPanel(null)}>Close</button></div>
         {leadCard(panelLead)}
       </aside>}
-      {status === 'done' && repeats.collapsible && (
+      {repeats.collapsible && (
         <button onClick={() => setShowSeen(v => !v)} className="text-gray-500 hover:text-white text-xs mt-2 block">
           {showSeen ? 'Hide leads from earlier scans' : `Show ${repeats.repeats} lead${repeats.repeats === 1 ? '' : 's'} seen in your earlier scans`}
         </button>
       )}
-      {status === 'done' && currentView && (hiddenCount > 0 || showHidden) && (
+      {currentView && (hiddenCount > 0 || showHidden) && (
         <button onClick={() => setShowHidden(v => !v)} className="text-gray-500 hover:text-white text-xs mt-2">
           {showHidden ? 'Hide hidden leads' : `Show ${hiddenCount} hidden lead${hiddenCount === 1 ? '' : 's'} (low fit or ungraded)`}
         </button>

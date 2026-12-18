@@ -236,6 +236,36 @@ class CodexTestRoute(unittest.TestCase):
             self.run_codex({'prompt': brief}, code=1, stderr='request failed: ' + brief + ' confidential detail')
         self.assertEqual(log.getvalue().strip(), 'codex_failed exit=1 reason=unavailable')
 
+    def test_structured_research_has_no_extra_tools_or_implicit_provider(self):
+        # A research turn and a qualification both ran past 100 seconds on the
+        # same founder search. These turns only read the supplied text.
+        for kind in ('buyer_research_turn', 'buyer_qualify'):
+            _, seen = self.run_codex({'prompt': 'Check this hiring notice', 'response_kind': kind})
+            command = seen['command']
+            self.assertIn('--ignore-user-config', command)
+            for value in ('model_reasoning_effort="low"', 'web_search="disabled"', 'mcp_servers={}',
+                          'forced_login_method="chatgpt"', 'model_provider="openai"'):
+                self.assertIn(['-c', value], [command[i:i+2] for i in range(len(command))])
+            disabled = {command[i+1] for i, flag in enumerate(command) if flag == '--disable'}
+            self.assertTrue({'apps', 'plugins', 'multi_agent', 'shell_tool', 'unified_exec'} <= disabled)
+
+    def test_a_budget_limited_worker_must_not_be_reported_as_an_ordinary_timeout(self):
+        import contextlib, io, subprocess
+        def run(command, **kw):
+            raise subprocess.TimeoutExpired(command, kw['timeout'], stderr=b'HTTP 429 Too Many Requests\nprivate material')
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log), self.assertRaises(gateway.CodexFailed) as caught:
+            gateway.codex_complete({'prompt': 'private brief'}, run=run, environ={'DAZL_CODEX_COMMAND': 'sudo -n -H -u dazl-codex codex'})
+        self.assertEqual(caught.exception.status_code, 429)
+        self.assertNotIn('private', log.getvalue())
+
+    def test_ordinary_digits_are_not_a_backoff_but_early_provider_errors_are(self):
+        for text in (b'elapsed=429ms', b'company +1 555 429 4123', '2026-12-18T03:42:31.429Z', '429 Acacia Street'):
+            self.assertFalse(gateway._codex_limited(text))
+        for text in (b'HTTP 429\n' + b'x' * 5000, 'unexpected status 429', 'HTTP/2 429',
+                     'usage_limit_reached', 'rate_limit_exceeded', '429 Too Many Requests'):
+            self.assertTrue(gateway._codex_limited(text))
+
     def test_the_model_comes_from_the_environment_and_the_timeout_never_passes_the_apps(self):
         _, seen = self.run_codex({'prompt': 'x'}, stdout='plain', environ={'DAZL_CODEX_MODEL': 'gpt-5-codex', 'DAZL_CODEX_TIMEOUT_S': '600'})
         self.assertIn('--model', seen['command'])

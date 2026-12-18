@@ -74,3 +74,20 @@ test('the built-in finder keeps the same audience and asks for reviewed signals 
     })
   } finally { s.db.close() }
 })
+
+test('the same reviewed choices reach area checks and role retrieval alongside typed exclusions', async () => {
+  const { researchBrief } = await import('../lib/scan/brief-parts.ts')
+  const { inWideArea } = await import('../lib/search/wide-area.ts')
+  const { vacancyHints } = await import('../lib/search/vacancy-hints.ts')
+  const brief = researchBrief('Teams in Europe. Skip: Switzerland', {
+    signals: ['Hiring an engineer'], exclude: ['Austria', 'Head of Logistics', 'designers'],
+  })
+  assert.equal(inWideArea('Vienna, Austria', 'Europe', brief), false)
+  assert.equal(inWideArea('Zurich, Switzerland', 'Europe', brief), false)
+  assert.equal(inWideArea('Berlin, Germany', 'Europe', brief), true)
+  const terms = vacancyHints(brief)
+  assert.ok(terms.match('Berlin hiring engineers'))
+  assert.ok(terms.excludedOnly('Berlin hiring designers'))
+  assert.ok(terms.excludedOnly('Berlin "Head of Logistics"'))
+  assert.equal(terms.excludedOnly('Berlin hiring engineers -"Head of Logistics"'), false)
+})
