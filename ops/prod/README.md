@@ -15,6 +15,12 @@ for byte, so what runs is a reviewed file in this repository (NEVER-AGAIN #1, #2
 | `prebuilt-manifest.mjs` | builds the manifest the prebuilt workflow publishes. |
 | `legacy-v1/deploy-prod.sh` | the old v1 script from #1061. **Not what runs on the box. Never install it**: it refuses to run unless a test sets a variable. Kept only so `test_prod_prebuilt.py` can exercise `pull-release.sh` end to end. |
 
+**Inventory check (#1191).** Run `check-installed.sh` from the reviewed checkout. Only the six listed runtime files
+belong in the deploy directory. Even a hidden file, stale backup, link, cache or test harness fails the check. Keep
+the checker, test tools and saved copies outside it. If an unexpected entry appears, review its ownership and callers
+before moving it to protected storage outside the runtime path. The checker lists the discrepancy without changing
+the host. The shared systemd directory is checked only for the template named here.
+
 **Changing a deploy script:** edit it here, review the diff, install it on the box, copy the installed file back, and update
 `PINNED` in `test_prod_v2.py`. `check-installed.sh` on the box then prints `installed = repo` for all six.
 
@@ -93,7 +99,11 @@ kept sending searches to the previous release, which the deploy leaves running a
 
 Production runs as `dazl-prod@<port>.service` (ports 3104 and 3105, blue/green): the app user, `Restart=on-failure`,
 logs in the journal. Nobody starts it by hand: `deploy-prod.sh` writes `/etc/dazl-prod/ports/<port>.conf`, starts the
-spare port's instance, switches Caddy, then enables the live instance at boot and disables the other.
+spare port's instance and verifies it will start at boot before switching Caddy. The old instance keeps running.
+After the public checks, the deploy disables the old instance at boot and verifies the new one is still enabled.
+Rollback follows the same order. A confirmed return to the original route restores the prior boot settings.
+If routing is uncertain, the deploy leaves both processes running and tries to enable both at boot. Inspect
+`deploy-prod.sh --status`, the active Caddy route and both units before a reboot or another deployment.
 
 **A live slot outside the pair.** When Caddy points dazl.ai at another 31xx port (a release started by hand, such as
 `dazl-prod@3181`), the deploy adopts it instead of refusing: it checks that the port's listener is `dazl-prod@<port>` or
@@ -101,7 +111,7 @@ runs from a `dazl-<sha8>-prod/web` release, rewrites `prod-state` from what is l
 commit and port), and deploys to a pair port nothing listens on (3104 first). It never takes a pair port that is in use;
 when both are, it stops with nothing done and `--stop-port` frees one. The adopted slot keeps running as the rollback
 target: `--rollback` switches back to it, `--status` lists it, `--stop-port <port>` stops it once it is the recorded
-rollback port, and it is disabled at boot (not stopped) when the new release is enabled. A live port that is not 31xx,
+rollback port, and it stays running but disabled at boot after the new release passes its public checks. A live port that is not 31xx,
 or not a dazl release, is still refused.
 
 **Install once (on the box, as root, from a reviewed checkout of this repository):**
