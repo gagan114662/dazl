@@ -594,3 +594,48 @@ test('a personal Codex batch is attempted only once when the search service decl
     }
   }
 })
+
+test('a wide search keeps healthy replies and honours a source cooldown for all queued groups', async () => {
+ const old = process.env.DAZL_SEARCH_QUERIES
+ process.env.DAZL_SEARCH_QUERIES='18'
+ const real=globalThis.fetch, warn=console.warn
+ const dropped: Array<{status:string|number;queries:number}>=[]
+ const queries=['studio office lunch Oakville','workshops Oakville']
+ const doc={url:'https://working.fixture.test/team',title:'Working Office',snippet:'Working Office runs a local studio.'}
+ let attempts=0, classified=false
+ console.warn=(value: unknown)=>{
+  if(typeof value==='string'&&value.includes('buyer_search_batch_dropped'))dropped.push(JSON.parse(value))
+ }
+ globalThis.fetch=async (input,init)=>{
+  const url=new URL(String(input))
+  if(url.pathname==='/health')return Response.json(contract)
+  if(url.pathname==='/')return new Response(null)
+  const body=JSON.parse(String(init?.body))
+  if(url.hostname==='search.fixture.test'){
+   attempts++
+   if(attempts===1)return new Response(null,{status:429,headers:{'Retry-After':'300'}})
+   return Response.json(Object.fromEntries(body.queries.map((q:string)=>[q,[doc]])))
+  }
+  if(body.response_kind==='buyer_company_plan')return Response.json({text:JSON.stringify({
+   seller_category:'bakery',buyer_types:['offices','studios','workshops'],buyer_contacts:['Manager'],location:'Oakville',search_queries:queries,
+  })})
+  if(body.response_kind==='buyer_candidates'){
+   if(body.prompt.includes(doc.url))classified=true
+   return Response.json({text:'{"candidates":[]}'})
+  }
+  return Response.json({text:'{"requests":[]}'})
+ }
+ try{
+  await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'Oakville offices',offer:'Office bakery catering'},
+   {apiKey:'fixture',readPage:async()=>null}))
+  assert.equal(attempts,3,'only the concurrent requests already dispatched')
+  assert.equal(classified,true,'the sibling answer still reaches classification')
+  assert.equal(dropped.filter(x=>x.status===429).length,1)
+  assert.ok(dropped.some(x=>x.status==='cooldown'))
+ }finally{
+  globalThis.fetch=real
+  console.warn=warn
+  if(old===undefined)delete process.env.DAZL_SEARCH_QUERIES
+  else process.env.DAZL_SEARCH_QUERIES=old
+ }
+})

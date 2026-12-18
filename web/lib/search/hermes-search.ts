@@ -8,6 +8,7 @@ import { SpendRefused } from '../llm/spend-guard.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
 import { configuredTimeoutMs } from '../llm/timeout-env.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
+import { sourceBatch, sourceWindow } from './source-batch.ts'
 import { searchLimits } from './search-limits.ts'
 import { evidenceExcerpt, verifyDiscoveredBuyers } from './hermes-verify.ts'
 import {datedVacancy,interleaveBuyerResults} from './buyer-source-order.ts'
@@ -60,10 +61,11 @@ export async function searchServiceReachable(base:string,signal?:AbortSignal,now
 }
 
 // locale: the place's language and country (search-locale.ts), so the engines answer with that country's pages.
-async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>,onBatch?:(data:HermesSearchResponse)=>void,locale?:string|null):Promise<HermesSearchResponse>{
+async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>,onBatch?:(data:HermesSearchResponse)=>void,locale?:string|null,cooldown={until:0},followup=false):Promise<HermesSearchResponse>{
  // A signed-in personal search runs the whole turn locally. Unlike the shared
  // search service, there is no cached answer to retrieve after a timeout.
  const singleTurn=onChatgptTest()&&process.env.HERMES_SEARCH_SINGLE_ATTEMPT==='1'
+ const window=sourceWindow(followup&&!singleTurn,cooldown)
  const data:HermesSearchResponse={};let answered=0,next=0
  // Nothing listening at the search address: the search fails now, not after every batch's retries (searchServiceReachable).
  if(queries.length&&!await searchServiceReachable((process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,''),signal))throw new Error('search_sources_unavailable')
@@ -75,25 +77,16 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
    signal?.throwIfAborted();const batch=batches[i];usage.searches+=batch.length;await onProgress?.()
    try{
     const ask=(waitMs:number)=>fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(locale?{queries:batch,locale}:{queries:batch}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(waitMs)]):AbortSignal.timeout(waitMs)})
-    // One attempt: an answer, or why there was none (the service did not answer in time, or could not be reached).
-    const once=async(waitMs:number):Promise<Response|'timeout'|'unreachable'>=>{try{return await ask(waitMs)}catch(error){if(signal?.aborted)throw error;return error instanceof Error&&error.name==='TimeoutError'?'timeout':'unreachable'}}
-    const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
-    let response=await once(singleTurn?SINGLE_TURN_MS:batch.length>1?PACED_BATCH_MS:SEARCH_WAIT_MS)
-    // Sources that all rest at once (a search that starts right after a heavy one) come back within minutes. Until one batch has
-    // answered, a refused batch is asked again after a pause instead of the whole search failing in seconds.
-    for(let again=0;!singleTurn&&typeof response!=='string'&&response.status===503&&!answered&&again<SOURCE_RETRIES;again++){
-     await pause(Number(process.env.HERMES_SEARCH_RETRY_MS)||SOURCE_RETRY_MS);signal?.throwIfAborted();await onProgress?.()
-     if(!answered)response=await once(SEARCH_WAIT_MS)
+    const response=await sourceBatch(ask,{
+     size:batch.length,singleTurn,followup,window,answered:()=>answered>0,signal,progress:onProgress,
+    })
+    if(typeof response!=='object')dropped(batch,response)
+    else {
+     answered++
+     const received:HermesSearchResponse={}
+     for(const q of batch){const rows=response.data[q];data[q]=received[q]=Array.isArray(rows)?rows:[]}
+     onBatch?.(received)
     }
-    // A batch that timed out or was refused under load is asked again, with a growing pause: the search service keeps
-    // working on a query after the caller gives up and remembers its answer, so the second ask is usually answered at once.
-    for(let again=0;!singleTurn&&again<BATCH_RETRIES&&(typeof response==='string'||response.status===503||response.status===429);again++){
-     await pause((Number(process.env.HERMES_SEARCH_BACKOFF_MS)||BATCH_BACKOFF_MS)*3**again);signal?.throwIfAborted();await onProgress?.()
-     response=await once(batch.length>1?PACED_RETRY_MS:SEARCH_WAIT_MS)
-    }
-    if(typeof response==='string')dropped(batch,response)
-    else if(response.ok){const body=await response.json();answered++;const received:HermesSearchResponse={};for(const q of batch)data[q]=received[q]=Array.isArray(body[q])?body[q]:[];onBatch?.(received)}
-    else dropped(batch,response.status)
    }catch(error){if(signal?.aborted)throw error;dropped(batch,error instanceof Error&&error.name==='TimeoutError'?'timeout':'unreachable')}
    await onProgress?.()
   }
@@ -102,18 +95,6 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
  return data
 }
 
-// Companies researched at once. Free search sources suspend a caller that sends more.
-const SOURCE_RETRIES = 8, SOURCE_RETRY_MS = 20000
-// Four asks more, 2, 6, 18 and 54 seconds apart: the search service rests a source that refused for a minute, and a batch
-// that only waited eight seconds was dropped while every source was resting (five batches on one bakery run).
-const BATCH_RETRIES = 4, BATCH_BACKOFF_MS = 2000
-// A multi-query batch can take >30s behind the source pacing gate. Let it finish before retrying;
-// take the extra time out of the four cache retries, not the overall wait or source recovery probes.
-const SEARCH_WAIT_MS = 20_000, PACED_BATCH_MS = 36_000
-// A personal web search runs once. Give it the shared service's total timeout
-// and backoff allowance, without dispatching any retries (100s + 2/6/18/54s).
-const SINGLE_TURN_MS = SEARCH_WAIT_MS*(1+BATCH_RETRIES) + BATCH_BACKOFF_MS*(3**BATCH_RETRIES-1)/2
-const PACED_RETRY_MS = SEARCH_WAIT_MS - (PACED_BATCH_MS - SEARCH_WAIT_MS) / BATCH_RETRIES
 // People-first: the profile searches put ahead of the company searches, and the people whose employers are asked about at once.
 const PEOPLE_QUERIES = 24, PEOPLE_GROUP = 20
 // This many companies in a row breaking, with none researched, is the search itself failing, not one bad company.
@@ -609,6 +590,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const read=deps.readPage??(async (url:string)=>{let page=await fetchOnce(url);if(!('text' in page)&&page.fail==='error'&&!deps.signal?.aborted){tally('retried');page=await fetchOnce(url)}tally('text' in page?'read':page.fail);return 'text' in page?seenPage(url,page):null})
     // People and households ask in public instead of publishing a buyer: the request boards are read first when the buyers are
     // people only; otherwise after the company search has answered and alongside the company research, so a slow board never delays the first company lead.
+    const sourceCooldown={until:0}
     const requestLeads:CheckedLead[]=[]
     const limits=searchLimits()
     // The first question of every search, as a person would ask it: where do THESE buyers post requests or show they are buying?
@@ -620,7 +602,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         // Public tenders are secondary to company research. Private and mixed searches still need the full board search.
         const procurementLimit=plan.buyer_kind==='organisations'?limits.queries:undefined
         requestLeads.push(...await findRequestPosts({offer:input.offer??null,brief:target,location:plan.location,queries:plan.request_queries,venues,procurementLimit},{
-          search:async queries=>{const hits=await freeQueries(queries,usage,sourcingSignal,pulse,undefined,locale);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
+          search:async queries=>{const hits=await freeQueries(queries,usage,sourcingSignal,pulse,undefined,locale,sourceCooldown,procurementLimit!==undefined);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
           // A board that answers a server with a browser challenge is read through the keyless public reader instead.
           read:async url=>{await pulse();if(interrupted.aborted||budget.stop)return null;return await read(url).catch(()=>null)??await readThroughPublicReader(url)},
           ask:async prompt=>{if(budget.stop)throw budget.stop;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_requests').catch(error=>{outOfBudget(error);throw error})},
@@ -694,7 +676,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       }
       receive(data)
     }
-    const sources:Array<Promise<unknown>>=[freeQueries(plan.search_queries,usage,sourceSignal,pulse,receiveWeb,locale)]
+    const sources:Array<Promise<unknown>>=[freeQueries(plan.search_queries,usage,sourceSignal,pulse,receiveWeb,locale,sourceCooldown)]
     if(!agentMode&&process.env.DAZL_OSM_SOURCES!=='0')sources.push(osmBuyerListings(plan.location,plan.buyer_types,sourceSignal).then(rows=>receive({['OpenStreetMap named buyer listings '+plan.location]:rows})))
     const sourcing=Promise.allSettled(sources).then(lanes=>{
       for(let i=0;i<lanes.length;i++)if(lanes[i].status==='rejected')console.warn(JSON.stringify({type:'buyer_source_unavailable',source:i===0?'web_search':'openstreetmap'}))
@@ -720,7 +702,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const norm=(q:string)=>q.toLowerCase().split(/\s+/).filter(Boolean).join(' ')
       const fresh=[...new Map(queries.filter(q=>!asked.has(norm(q))).map(q=>[norm(q),q])).values()]
       if(fresh.length){
-        const batch=freeQueries(fresh,usage,sourcingSignal,pulse,undefined,locale)
+        const batch=freeQueries(fresh,usage,sourcingSignal,pulse,undefined,locale,sourceCooldown,true)
         for(const q of fresh){const one=batch.then(data=>data[q]??[]);asked.set(norm(q),one);one.catch(()=>{asked.delete(norm(q))})}
       }
       const out:HermesSearchResponse={}
@@ -1060,7 +1042,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       buyerRoles:plan.buyer_contacts,stopAfterRealCompanies:Math.min(50, limits.confirmed - confirmedCount()),
       initialEvidence:lead=>{const row=indexedEvidence.get(lead.evidence_url);return row?[{url:row.url,title:row.title,search_title:row.title,search_snippet:row.snippet,page_age:null,text:null}]:[]},
       onLeadVerified:deps.onLeadVerified,
-      search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse,undefined,locale);return interleaveBuyerResults(queries,hits,12).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,page_age:null,text:null}))},
+      search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse,undefined,locale,sourceCooldown,true);return interleaveBuyerResults(queries,hits,12).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,page_age:null,text:null}))},
       read:readOnce,
       extract:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1)
     }).finally(()=>{if(leads.length)deps.onVerification?.('finish')})
