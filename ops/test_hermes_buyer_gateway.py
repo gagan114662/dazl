@@ -125,6 +125,59 @@ class BoundedCompletion(unittest.TestCase):
         self.assertEqual(len([x for x in calls if x[0] == 'create']), 1)
 
 class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
+    async def test_native_dispatch_or_reply_failure_cannot_release_the_hold(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        calls = []
+        def create(**kwargs):
+            case = kwargs['messages'][0]['content']
+            calls.append(case)
+            if case == 'timeout':
+                raise TimeoutError('private diagnostic')
+            if case.startswith('refused-'):
+                error = RuntimeError('private diagnostic')
+                error.status_code = int(case.split('-')[1])
+                raise error
+            def usage():
+                if case == 'decode':
+                    raise ValueError('private diagnostic')
+                if case == 'encode':
+                    return {'unserializable': object()}
+                return {'input_tokens': 10, 'output_tokens': 3}
+            return SimpleNamespace(model=gateway.MODEL, content=[], usage=SimpleNamespace(model_dump=usage))
+        def close():
+            if calls[-1] in ('success', 'refused-429'):
+                raise ValueError('private cleanup diagnostic')
+        def complete(payload):
+            return gateway.complete_once(payload,
+                resolve=lambda **kw: {'provider': 'anthropic', 'api_mode': 'anthropic_messages', 'api_key': 'fixture'},
+                build=lambda *a, **kw: SimpleNamespace(messages=SimpleNamespace(create=create), close=close),
+                kwargs_for=lambda **kw: {k: kw[k] for k in ('model', 'messages', 'max_tokens')})
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', complete, codex_ready=False)))
+        await client.start_server()
+        try:
+            async def request(prompt):
+                return await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'},
+                                         json={'prompt': prompt})
+            invalid = await request('')
+            self.assertEqual((invalid.status, await invalid.json()), (400, {'error': 'invalid_completion'}))
+            self.assertEqual(calls, [])
+            failures = ['timeout', 'decode', 'encode']
+            for case in failures:
+                with self.subTest(case=case):
+                    response = await request(case)
+                    self.assertEqual((response.status, await response.json()), (502, {'error': 'accounting_uncertain'}))
+            refusals = [400, 401, 403, 404, 413, 429]
+            for status in refusals:
+                with self.subTest(status=status):
+                    refused = await request(f'refused-{status}')
+                    self.assertEqual((refused.status, await refused.json()), (status, {'error': 'completion_unavailable'}))
+            success = await request('success')
+            self.assertEqual(success.status, 200)
+            self.assertEqual((await success.json())['usage'], {'input_tokens': 10, 'output_tokens': 3})
+            self.assertEqual(calls, failures + [f'refused-{n}' for n in refusals] + ['success'])
+        finally:
+            await client.close()
+
     async def test_real_http_auth_precedes_dispatch_and_reports_bounded_contract(self):
         from aiohttp.test_utils import TestClient, TestServer
         calls = []
@@ -306,6 +359,22 @@ class CodexRouting(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.close()
         self.assertEqual(calls, [])
+
+    async def test_flat_plan_failures_retain_their_original_status(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        def codex(payload):
+            if payload['prompt'] == 'invalid':
+                raise ValueError('bad input')
+            raise gateway.CodexFailed(502)
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', lambda p: {}, codex=codex, codex_ready=True)))
+        await client.start_server()
+        try:
+            for case, status, code in [('invalid', 400, 'invalid_completion'), ('failed', 502, 'completion_unavailable')]:
+                response = await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'},
+                                             json={'prompt': case, 'transport': 'codex'})
+                self.assertEqual((response.status, await response.json()), (status, {'error': code}))
+        finally:
+            await client.close()
 
     async def test_a_used_up_plan_comes_back_as_429(self):
         from aiohttp.test_utils import TestClient, TestServer

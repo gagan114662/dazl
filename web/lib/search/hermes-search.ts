@@ -478,9 +478,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const checked:CheckedLead[]=[]
     const active=new Set<Promise<void>>();let agentFailure:unknown=null,fitChecks=0
     // One company whose research breaks (a page or an answer that never came) is skipped and the search goes on with the
-    // others. The whole search stops only when it was stopped, reached its spending limit, or every company so far broke.
+    // others. The whole search stops only when it was stopped, reached its spending limit, lost a billing receipt, or every company so far broke.
     let researchBroke=0,researchDone=0
-    const stopsSearch=(error:unknown)=>!!deps.signal?.aborted||!!progressFailure||(error instanceof SpendRefused&&!budgetRefusal(error))
+    const stopsSearch=(error:unknown)=>!!deps.signal?.aborted||!!progressFailure||uncertainRuns.has(usage)||spendAttemptUncertain()||
+      (error instanceof SpendRefused&&!budgetRefusal(error))
     // One search run asks each distinct question once: company agents share answers instead of repeating each other.
     const asked=new Map<string,Promise<HermesSearchResult[]>>()
     const searchOnce=async(queries:string[]):Promise<HermesSearchResponse>=>{
@@ -793,7 +794,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
           }
           console.info(JSON.stringify({type:'buyer_same_places',job_id:deps.jobId,names:listed.length,groups:groups.length,merged:joined}))
         }catch(error){
-          if(deps.signal?.aborted)throw error
+          if(stopsSearch(error))throw error
           console.warn(JSON.stringify({type:'buyer_same_places_skipped',job_id:deps.jobId,why:error instanceof Error?error.name:'error'}))
         }
       }

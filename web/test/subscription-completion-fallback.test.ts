@@ -22,8 +22,9 @@ const answered=(text:unknown)=>Response.json({text:JSON.stringify(text),model:'c
 
 for(const scenario of [
  {name:'provider rejection',status:400,error:'invalid_completion',attempts:2},
- {name:'source unavailable',status:502,error:'completion_unavailable',attempts:2}
-] as const)test(`a structured ${scenario.name} is isolated and settles its hold at zero without discarding another company`,async()=>{
+ {name:'source unavailable',status:502,error:'completion_unavailable',attempts:2},
+ {name:'lost native receipt',status:502,error:'accounting_uncertain',attempts:1}
+] as const)test(scenario.error==='accounting_uncertain'?'a lost native receipt stops dispatch and keeps its reservation':`a structured ${scenario.name} is isolated and settles its hold at zero without discarding another company`,async()=>{
  const raw=new Database(':memory:');migrateAllSqlite(raw);const db=sqliteDb(raw),job='refusal-no-charge'
  await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,'Bakery','food','Oakville','running',1)",[job,A])
  const docs=Array.from({length:2},(_,i)=>({url:`https://zero${i}.fixture.test/team`,title:`Zero ${i} Offices`,snippet:`Zero ${i} Offices operates an Oakville office for forty staff.`}))
@@ -44,8 +45,16 @@ for(const scenario of [
   const saved:string[]=[]
   const ctx={db,jobId:job,tenantId:A,attempt:1,cap:scanCapConfig({}),accountLimits:null,nativeSearch:true,clock:()=>1797080000}
   const result=await runWithScanSpend(ctx,()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',maxUsd:Infinity,readPage:async url=>{const d=docs.find(x=>x.url===url);return d?{url,title:d.title,text:d.title+'. Dana Ruiz, Office Manager. dana.ruiz@'+new URL(url).hostname+'. '+d.snippet,page_age:null}:null},onLeadVerified:l=>{saved.push(l.company)}}))
-  assert.equal(result.stop,'end_turn');assert.deepEqual(saved,[docs[1].title]);assert.equal(rejected,scenario.attempts)
+  assert.equal(rejected,scenario.attempts)
   const calls=await scanSpendCalls(db,job,A)
+  if(scenario.error==='accounting_uncertain'){
+   assert.equal(result.stop,'error')
+   assert.equal(result.note,'accounting_uncertain')
+   assert.equal(calls.filter(c=>c.status==='kept'&&c.actual_usd===null).length,1)
+   assert.equal(calls.filter(c=>c.status==='reserved').length,0)
+   return
+  }
+  assert.equal(result.stop,'end_turn');assert.deepEqual(saved,[docs[1].title])
   assert.equal(calls.filter(c=>c.actual_usd===0).length,1,'the rejected completion is recorded at $0')
   assert.ok(calls.every(c=>c.status==='settled'),'no rejected or uncertain hold remains')
  }finally{globalThis.fetch=real;await db.close()}
