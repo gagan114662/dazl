@@ -267,3 +267,31 @@ test('a requested vacancy with a date gets a read before generic profiles can fi
   assert.deepEqual(batches.flat().sort(), [...profiles,posting].map(r=>r.url).sort())
   assert.deepEqual(outcome.leads, [], 'a date in a search snippet grants no proof')
 })
+
+test('a full search response keeps the team page without spending another turn to read it again', async () => {
+  const email = 'dana.ruiz@northwind.example'
+  const sources = pages('Dana Ruiz, Office Manager. ' + email + '. ' + 'More about the team. '.repeat(55))
+  const title = 'Northwind Dental team and new clinic information'
+  const hits = Array.from({length: 18}, (_, i) => ({
+    url: (i < 8 ? 'https://ca.linkedin.com/in/manager-' : 'https://business.example/listings/office-') + i,
+    title, search_title: title,
+    search_snippet: 'Read about local businesses in your community. '.repeat(8), text: null, page_age: null,
+  }))
+  const prompts: string[] = []
+  const result = await researchBuyer(seed, context, {
+    read: async url => sources.find(p => p.url === url) ?? null,
+    search: async () => hits, mx: async () => false, publish: () => {},
+    ask: async prompt => {
+      prompts.push(prompt)
+      if (prompts.length === 1) return { action: 'search', queries: ['Northwind Dental clinic expansion', 'Northwind Dental management'] }
+      if (prompts.length === 2 && !prompt.includes(email)) return { action: 'read', url: team }
+      return { action: 'finish', record: { ...contact, email, email_source_url: team } }
+    },
+  })
+  assert.equal(result.email, email)
+  assert.equal(result.email_source_url, team)
+  assert.ok(prompts.every(prompt => Buffer.byteLength(prompt) <= 31000))
+  assert.ok(prompts[1].includes(quote))
+  assert.ok(hits.every(hit => prompts[1].includes('"'+hit.url+'"')))
+  assert.equal(prompts.length, 2)
+})

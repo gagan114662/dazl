@@ -198,7 +198,9 @@ try {
   await rowsOf(page).first().waitFor({ timeout: 15000 })
   assert.equal(await rowsOf(page).count(), 8, 'every lead to decide is one row')
   assert.match(await page.getByTestId('result-audience').innerText(), /Dental practice owners in Ohio opening a new location/)
-  const contactFilter = page.getByRole('button', { name: 'With contact', exact: true })
+  const contactFilter = page.getByRole('button', { name: /^With contact\s+\d+\s+leads?$/ })
+  await contactFilter.and(page.getByRole('button', { name: 'With contact 3 leads', exact: true })).waitFor()
+  await page.getByRole('tab', { name: 'To decide 8', exact: true }).waitFor()
   const totals = page.getByTestId('result-counts')
   assert.deepEqual(await totals.locator('strong').allTextContents(), ['8', '3', '0'])
   const readyBefore = await page.getByTestId('lead-total').innerText()
@@ -442,6 +444,23 @@ try {
   await panelCard(page, 'Table Co 16').waitFor({ timeout: 15000 })
   await closePanel(page)
   assert.equal(new URL(page.url()).searchParams.get('lead'), null, 'closing the lead takes it out of the address')
+  // Narrow the list and review in the displayed order. Escape returns to the active result.
+  const filter = page.getByRole('searchbox', { name: 'Search this list' })
+  await filter.fill('Table Co 1')
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="leads-row"]').length === 8)
+  await trows.first().getByTestId('open-lead').click()
+  const next = page.getByRole('button', { name: 'Next lead' })
+  const prev = page.getByRole('button', { name: 'Previous lead' })
+  assert.equal(await prev.isDisabled(), true)
+  await next.click()
+  await panelCard(page, 'Table Co 15').waitFor()
+  await prev.click()
+  await panelCard(page, 'Table Co 16').waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByTestId('lead-panel').waitFor({ state: 'detached' })
+  assert.equal(new URL(page.url()).searchParams.get('lead'), null)
+  assert.equal(await filter.inputValue(), 'Table Co 1')
+  assert.equal(await trows.first().getByTestId('open-lead').evaluate(el => el === document.activeElement), true)
   const ctx390b = await b.newContext({ viewport: { width: 390, height: 844 } })
   await ctx390b.addCookies([{ name: 'dazl_session', value: token, url: base }])
   await ctx390b.route('**/*', routeApi)
@@ -451,6 +470,30 @@ try {
   await p390b.getByTestId('leads-table').waitFor()
   assert.equal(await p390b.evaluate(() => document.documentElement.scrollWidth <= 390), true, 'at 390px the page never widens; the table scrolls inside')
   if (process.env.SHOTS) { await p390b.getByTestId('leads-table').scrollIntoViewIfNeeded(); await p390b.screenshot({ path: path.join(process.env.SHOTS, 'leads-table-390.png') }) }
+  // A search with only one published channel opens on that research result.
+  const site = 'clinic.example', contactUrl = 'https://' + site + '/contact'
+  const research = lead('d'.repeat(24), 'Harbour Clinic', {
+    source_kind: 'discover', company_domain: site, source_url: contactUrl, event_date: null,
+    enrichments: [
+      { ...row('domain_check', site + '|identity_checked'), source_url: contactUrl },
+      { ...row('company_phone', '(905) 555-0100'), label: 'Company main line', source_url: contactUrl, source_date: new Date().toISOString().slice(0, 10) },
+    ],
+  })
+  const withResearch = [research, lead('c'.repeat(24), 'Another Clinic')]
+  await p390b.route(tblMatch, route => route.fulfill({ json: { job_id: JOB, status: 'done', hidden_count: 0, leads: withResearch } }))
+  await p390b.reload({ waitUntil: 'networkidle' })
+  await p390b.getByTestId('tab-research').waitFor()
+  assert.equal(await p390b.getByTestId('tab-research').getAttribute('aria-selected'), 'true')
+  assert.equal(await rowsOf(p390b).count(), 1)
+  await rowsOf(p390b).first().getByTestId('open-lead').click()
+  const detail = p390b.getByTestId('research-details')
+  await detail.getByTestId('company-phone').waitFor()
+  assert.equal(await detail.getByRole('button').count(), 0)
+  assert.equal(await p390b.evaluate(() => document.documentElement.scrollWidth <= 390), true)
+  await closePanel(p390b)
+  await p390b.getByTestId('tab-review').click()
+  await rowOf(p390b, 'Another Clinic').waitFor()
+  assert.equal(await rowsOf(p390b).count(), 1)
   await ctx390b.close()
   console.log('lead cards UI check passed:', writes.join(', '))
 } finally {

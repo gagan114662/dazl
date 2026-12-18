@@ -72,6 +72,9 @@ export function startRefusal(status: number, body: unknown, billing: boolean): S
       ?? (status === 429 ? 'Too many searches were started. Try again in a little while.'
         : code.includes(' ') ? code.slice(0, 300)      // a route's own sentence
         : 'The search did not start. Try again.')
+  if (billing && code === 'trial_exhausted' && reason === 'account_cap') {
+    return { notice: 'text', text, reason, action: { label: 'Contact support', href: '/contact' } }
+  }
   // the plans box is the control of a sentence that offers it; every other sentence carries a step
   return { notice: 'text', text, reason, action: offersPlanInterest(text, billing) ? null : row?.action ?? CHANGE }
 }

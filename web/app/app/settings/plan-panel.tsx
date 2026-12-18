@@ -2,13 +2,13 @@
 import { useEffect, useState } from 'react'
 import { PLAN_PRICE_USD_MONTHLY, PRICE_DISCLOSURE } from '@/lib/plans'
 import { panelError } from './panel-error'
-import { trialSummary, unlimitedTrialDailyCap, type TrialBlock } from '@/lib/trial-copy'
+import { trialCopy, trialSummary, unlimitedTrialDailyCap, type TrialBlock } from '@/lib/trial-copy'
 import { usageLine } from '@/lib/plan-usage-copy'
 import { BILLING_BETA_TEXT } from '@/lib/beta'
 import { offersPlanInterest, planInterestState } from '@/lib/plan-interest-copy'
 import PlanInterestBox from '../plan-interest-box'
 
-type Usage = { finished_searches?: number; plan: string; scans_used: number; scan_limit: number | null; billing_status: string | null; can_manage_billing: boolean; trial: TrialBlock | null; plan_interest?: boolean; plan_interest_email?: string }
+type Usage = { finished_searches?: number; plan: string; has_key: boolean; scans_used: number; scan_limit: number | null; billing_status: string | null; can_manage_billing: boolean; trial: TrialBlock | null; plan_interest?: boolean; plan_interest_email?: string }
 
 // What the subscription's Stripe status means for the user (lib/billing/stripe.ts statusEffect decides the plan; this
 // only explains it). Statuses not listed need no note.
@@ -84,18 +84,25 @@ export default function PlanPanel({ billingAvailable = false }: { billingAvailab
       {note && <p className="text-sm mb-2" data-testid="billing-status">{note}</p>}
 
       {/* #1704: while a Free account is on its free searches its monthly quota (which leaves them out) is not shown beside
-          them, so "0 of 50 used" never sits next to the free-search count. Pro keeps its unlimited line, without the trial aside. */}
+          them, so "0 of 50 used" never sits next to the free-search count. Pro distinguishes the monthly limit from access to funded searches. */}
       {(!u.trial || u.plan === 'pro') && <p className="text-[#555] text-sm mb-4" data-testid="plan-usage">{usageLine({ ...u, trial: null })}</p>}
       {/* The trial line follows the server's reason (lib/trial-copy.ts), the same words as Home and Plays: unavailable or throttled is never "used up". */}
       {u.trial && (() => { const t = trialSummary(u.trial, billingAvailable); return (
         <>
           <p className="text-[#555] text-sm mb-4" data-testid="trial-status" data-state={t.state}>{t.text}</p>
+          {u.trial.blocked === 'google_required' && <a className="btn-ghost mb-3" href={trialCopy(u.trial, billingAvailable).next.href}>Link Google</a>}
+          {billingAvailable && (t.state === 'exhausted' || u.trial.blocked === 'domain_used') && <a className="btn-ghost mb-3" href="/contact">Contact support</a>}
           {/* GetFoolish/dazl-qa#2 (owner decision 2026-12-08): no plan to buy yet, so the person can ask to be told when there is */}
           <div className="mb-4 empty:hidden"><PlanInterestBox show={offersPlanInterest(t.text, billingAvailable)} state={planInterestState(u)} reason={u.trial.blocked} onChange={next => setU(x => x ? { ...x, plan_interest: next.registered, plan_interest_email: next.email } : x)} /></div>
         </>
       ) })()}
       {trialDailyCap && <p className="text-[#555] text-sm mb-4" data-testid="trial-daily-cap">{trialDailyCap}</p>}
-      {owner && billingAvailable && !manage && <p className="mb-3 text-sm">Dazl Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month. Renews monthly until canceled. {PRICE_DISCLOSURE} Review the total in Stripe before you subscribe. You can stay on Free.</p>}
+      {owner && billingAvailable && !manage && <div className="mb-3 space-y-2 text-sm">
+        <p>Dazl Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month. Renews monthly until canceled.</p>
+        <p>{PRICE_DISCLOSURE}</p>
+        {u.has_key === false && <p className="font-semibold">This workspace has no saved provider connection. Upgrading will not unlock more searches or bulk domain imports.</p>}
+        <p>Review the total in Stripe before you subscribe. You can stay on Free.</p>
+      </div>}
       {!owner && (billingAvailable || manage)
         ? <p className="text-sm text-[#555]">{OWNER_ONLY}</p>
         : manage

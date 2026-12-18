@@ -11,7 +11,7 @@ export const PLAN_LIMITS: Record<PlanId, { scansPerMonth: number | null }> = {
 // and the product truth record (lib/product-truth.ts) both read these, so a price is stated in one place only. The
 // charge itself is the Stripe price STRIPE_PRICE_PRO points at: change both together.
 export const PLAN_PRICE_USD_MONTHLY: Record<PlanId, number> = { free: 0, pro: 49 }
-export const PRICE_DISCLOSURE = 'Runs on your own AI key: your provider bills that usage separately.'
+export const PRICE_DISCLOSURE = 'Pro lets you import post commenters and removes the monthly search count limit. Dazl covers free searches. Pro includes no extra searches. Bulk domain imports and searches beyond the free allowance require your own AI key already on file. Your provider bills that usage separately. You cannot add a new key.'
 
 export function migratePlans(db: Database.Database): void {
   db.exec(`

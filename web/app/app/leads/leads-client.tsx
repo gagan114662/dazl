@@ -6,6 +6,7 @@ import type { HomeReady } from '@/lib/outreach/home-ready'
 import type { CompanyFirstResultCounts } from '@/lib/scan/company-first-results'
 import { CrmPush } from './crm-push'
 import { FieldSource, PublishedEmailProvenance, ResearchPublishedEmail, WebsiteProvenance, LikelyEmailProvenance, RequestReply } from './field-provenance'
+import { hasResearchContact, researchResultContacts, resultContacts } from './result-contacts'
 import { CompanyPhones } from './company-phones'
 import { discoverRequestReply } from '@/lib/discover/card'
 import { windowNotice } from '@/lib/scan/window-notice'
@@ -50,7 +51,7 @@ import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
 import { recoveryNote } from '@/lib/lead-state'
 import { coreSources, usableLabels, enrichmentLabels, type KeyState, type ServerSources } from '@/lib/scan/source-availability'
 import { barCopy, scanCounts } from '@/lib/outreach/scan-drafts'
-import { publishedEmail, displayedEmailSource, emailsInText } from '@/lib/outreach/published-email'
+import { publishedEmail, displayedEmailSource, emailsInText, emailSourceUrl } from '@/lib/outreach/published-email'
 import { domainUnresolvedText } from '@/lib/connectors/domain-unresolved'
 import { domainReviewFor } from '@/lib/outreach/domain-review-view'
 import SourceReview from './source-review'
@@ -461,15 +462,32 @@ export default function LeadsClient() {
   }
   // The cards open on what is left to decide; an approved card moves to Approved (it became a draft) and a rejected one to
   // Rejected (it leaves the list), each with a one-line result above the list.
-  const [leadTab, setLeadTab] = useState<'review' | 'approved' | 'rejected'>('review')
+  type LeadTab = 'review' | 'approved' | 'rejected' | 'research'
+  const [selectedTab, selectTab] = useState<{ job: string | null; tab: LeadTab } | null>(null)
   // #1038: the list defaults to a dense table; the choice survives reloads like the sort does.
   // The lead opened beside the list (a link can carry it as ?lead=<id>); Escape closes it.
   const [openLead, setOpenLead] = useState<string | null>(() => { try { return typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lead') : null } catch { return null } })
-  const openLeadPanel = (id: string | null) => {
+  const [visibleIds, setVisibleIds] = useState<string[]>([])
+  const openLeadPanel = useCallback((id: string | null) => {
     setOpenLead(id)
     try { const u = new URL(window.location.href); if (id) u.searchParams.set('lead', id); else u.searchParams.delete('lead'); window.history.replaceState(null, '', u) } catch { /* the address just does not follow */ }
-  }
-  useEffect(() => { const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpenLead(null) }; window.addEventListener('keydown', esc); return () => window.removeEventListener('keydown', esc) }, [])
+  }, [])
+  const closeDetails = useCallback(() => {
+    if (!openLead) return
+    openLeadPanel(null)
+    const row = document.querySelector<HTMLElement>(`[data-lead-id="${CSS.escape(openLead)}"] [data-testid="open-lead"]`)
+    row?.focus({ preventScroll: true })
+    row?.scrollIntoView({ block: 'nearest' })
+  }, [openLead, openLeadPanel])
+  useEffect(() => {
+    if (!openLead) return
+    const esc = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return
+      if (e.key === 'Escape') closeDetails()
+    }
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [openLead, closeDetails])
   const [cardResult, setCardResult] = useState<{ kind: 'approved' | 'rejected'; id: string; company: string; reason?: string } | null>(null)
   const [otherActiveJobId, setOtherActiveJobId] = useState<string | null>(null)
   const [otherActiveReadFailed, setOtherActiveReadFailed] = useState(false)
@@ -951,7 +969,7 @@ export default function LeadsClient() {
   const unconfirmedIds = new Set(unconfirmedTiming.map(l => l.id))
   const readyCandidates = leads.filter(l => !unconfirmedIds.has(l.id))
   // #1238: repeats are collapsed only when something new remains (lib/scan/leads-view.ts visibleReadyLeads)
-  const visibleLeads = visibleReadyLeads(readyCandidates, showSeen).sort((a, b) => discoverHeatRank(a) - discoverHeatRank(b))
+  const decisionLeads = visibleReadyLeads(readyCandidates, showSeen).sort((a, b) => discoverHeatRank(a) - discoverHeatRank(b))
   // The one number the page leads with: a named person with a verified work email or LinkedIn profile (the same rule as the badge).
   const readyToContact = leads.filter(l => !l.quarantined_at && discoverHeat(l) !== null).length
   const roleUnconfirmed = leads.filter(l => !l.quarantined_at && discoverRoleUnconfirmed(l) !== null).length   // a contact, but nothing confirms they buy
@@ -959,6 +977,23 @@ export default function LeadsClient() {
   const zeroResultScan = zeroResultStatus?.jobId === jobId && zeroResultStatus?.scan.status === status ? zeroResultStatus.scan : null
   const reviewSplit = reviewListSplit(leads)
   const researchLeads = [...reviewSplit.research, ...unconfirmedTiming]
+  // A published office contact is useful even without a dated event. Keep
+  // these rows out of every approval count, draft path and ready signal.
+  const researchContacts = unconfirmedTiming.filter(hasResearchContact)
+  const researchIds = new Set(researchContacts.map(l => l.id))
+  const remainingResearch = researchLeads.filter(l => !researchIds.has(l.id))
+  const visibleLeads = [...decisionLeads, ...researchContacts]
+  const chosen = selectedTab?.job === jobId ? selectedTab.tab : null
+  // A saved search may have office numbers but no ready buyer. Start
+  // on those results without ever changing the user's own tab selection.
+  const startInResearch = !chosen && !openLead && researchContacts.length > 0 &&
+    (!decisionLeads.length || (status === 'done' && !readyToContact && !decisionLeads.some(l => {
+      const contact = resultContacts(l)
+      return contact.email || contact.lines.length
+    })))
+  const leadTab: LeadTab = researchContacts.length && (researchIds.has(openLead ?? '') ||
+    startInResearch || chosen === 'research') ? 'research'
+    : chosen === 'approved' || chosen === 'rejected' ? chosen : 'review'
   const repeats = readyRepeats(readyCandidates)
   const savedLink = leads.length > 0 || (currentView && hiddenCount > 0)
     ? <a className="btn-ghost btn-sm" href="#saved-leads">Review saved leads</a>
@@ -973,6 +1008,25 @@ export default function LeadsClient() {
   }
 
   const panelLead = openLead ? visibleLeads.find(l => l.id === openLead) ?? null : null
+  function switchTab(tab: LeadTab) {
+    // A decision can move the open company to another tab. Keep it open
+    // when following that decision, and dismiss it when leaving its list.
+    const current = panelLead && (panelLead.quarantined_at ? 'rejected' : researchIds.has(panelLead.id)
+      ? 'research' : draftedLeads?.has(panelLead.id) || approved[panelLead.id] ? 'approved' : 'review')
+    if (current !== tab) openLeadPanel(null)
+    selectTab({ job: jobId, tab })
+  }
+  const panelId = panelLead?.id
+  const panelIndex = panelId ? visibleIds.indexOf(panelId) : -1
+  useLayoutEffect(() => {
+    if (!panelId) return
+    const panel = document.querySelector<HTMLElement>('[data-testid="lead-panel"]')
+    if (!panel) return
+    panel.scrollTop = 0
+    if (!panel.contains(document.activeElement) || document.activeElement?.matches(':disabled')) {
+      panel.querySelector<HTMLButtonElement>('[data-testid="lead-panel-close"]')?.focus({ preventScroll: true })
+    }
+  }, [panelId])
   // The whole of one lead (who, proof, contact, every action). The list shows one line per lead; this opens beside it.
   const leadCard = (l: (typeof visibleLeads)[number]) => (
           <div key={l.id} className="lead-card-row p-4 sm:p-5 text-sm bg-[var(--panel)] hover:bg-white transition-colors">
@@ -1155,6 +1209,40 @@ export default function LeadsClient() {
             </details>
           </div>
   )
+
+  const panelHeader = panelLead && (
+    <div className="lead-panel-bar">
+      <span className="truncate font-semibold">Lead details</span>
+      {panelIndex >= 0 && <div className="lead-pager" role="group" aria-label="Browse filtered leads">
+        <button type="button" aria-label="Previous lead" disabled={panelIndex === 0} onClick={() => openLeadPanel(visibleIds[panelIndex - 1])}>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg>
+        </button>
+        <span role="status" aria-atomic="true"><span className="sr-only">{panelLead.company}, </span>{panelIndex + 1} of {visibleIds.length}</span>
+        <button type="button" aria-label="Next lead" disabled={panelIndex + 1 >= visibleIds.length} onClick={() => openLeadPanel(visibleIds[panelIndex + 1])}>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg>
+        </button>
+      </div>}
+      <button type="button" className="btn-ghost btn-sm" data-testid="lead-panel-close" onClick={closeDetails}>Close</button>
+    </div>
+  )
+
+  const researchDetails = (l: (typeof leads)[number]) => {
+    const channels = researchResultContacts(l)
+    const proof = emailSourceUrl(l.source_url)
+    return <div className="lead-card-row p-5 text-sm" data-testid="research-details" key={l.id}>
+      <p className="text-xs mb-2 font-semibold text-[var(--rust)]">Research only</p>
+      <h2 className="lead-company font-semibold">{l.company}</h2>
+      <WebsiteProvenance lead={l} />
+      <p className="my-4 text-[var(--ink-2)]">{discoverDateHold(l)} This lead stays out of outreach.</p>
+      {channels.email && <ResearchPublishedEmail lead={l} />}
+      {channels.lines.length > 0 && <CompanyPhones lead={l} />}
+      <div className="lead-evidence border-t mt-5 pt-4">
+        <h3>Source evidence</h3>
+        <p className="my-2">{plainResearchText(l.signal) ?? 'The event details need checking.'}</p>
+        {proof && <a className="btn-ghost mt-3" href={proof} target="_blank" rel="noopener noreferrer nofollow">Open source</a>}
+      </div>
+    </div>
+  }
 
   if (!jobId && invalidSearchLink) return (
     <div className="p-4 sm:p-8 max-w-3xl">
@@ -1554,7 +1642,7 @@ export default function LeadsClient() {
         </section>
       )}
       {jobId && (() => {
-        const rows=undatedProofProspects([...researchLeads,...reviewSplit.review]).filter(l=>peopleSearchable(l.review_reason))
+        const rows=undatedProofProspects([...remainingResearch,...reviewSplit.review]).filter(l=>peopleSearchable(l.review_reason))
         return rows.length>0 ? <details className="mb-4 text-xs text-[var(--ink-2)]" data-testid="proof-undated-prospects">
           <summary className="cursor-pointer">{rows.length} more kept for research, with no date on the source</summary>
           <p className="text-xs my-2">Kept for research, not counted as ready to contact. The source does not show a date for this. No date has been invented; these prospects will not be emailed automatically.</p>
@@ -1563,10 +1651,18 @@ export default function LeadsClient() {
       })()}
       {jobId && savedLink && <div id="saved-leads" tabIndex={-1} className="scroll-mt-20" />}
       {jobId && visibleLeads.length > 0 && (() => {
-        const n = cardCounts(visibleLeads, draftedLeads, approved)
+        const n = cardCounts(decisionLeads, draftedLeads, approved)
+        const tabs: LeadTab[] = researchContacts.length ? ['review', 'research', 'approved', 'rejected'] : ['review', 'approved', 'rejected']
         return <div className="flex flex-wrap items-center gap-2 mb-2">
-          <div className="seg" role="tablist" aria-label="Filter leads" data-testid="lead-tabs">
-            {(['review', 'approved', 'rejected'] as const).map(t => <button key={t} type="button" role="tab" aria-selected={leadTab === t} onClick={() => setLeadTab(t)} data-testid={`tab-${t}`}>{{ review: 'To decide', approved: 'Approved', rejected: 'Rejected' }[t]}</button>)}
+          <div className="decision-tabs" role="tablist" aria-label="Filter leads" data-testid="lead-tabs">
+            {tabs.map(t => {
+              const label = { review: 'To decide', research: 'Research', approved: 'Approved', rejected: 'Rejected' }[t]
+              const count = { review: n.toReview, research: researchContacts.length, approved: n.approved, rejected: n.rejected }[t]
+              return <button key={t} type="button" role="tab" aria-selected={leadTab === t}
+                onClick={() => switchTab(t)} data-testid={`tab-${t}`}>
+                {label} <span>{count ?? <><span aria-hidden="true">?</span><span className="sr-only">Count unavailable</span></>}</span>
+              </button>
+            })}
           </div>
           {/* "Approved" on a card only makes a draft: the email itself is still approved in Outreach before anything sends. */}
           <InfoTip label="About these counts"><span data-testid="card-counts-scope">Cards below, not counting Needs your review{!showSeen && repeats.collapsible ? ' or hidden already-seen leads' : ''}. </span>{n.approved === null ? <span data-testid="card-counts-note">Drafts could not be loaded, so Approved is unknown.</span> : <span data-testid="card-counts-note">Approving a card makes a draft; each email is still approved in Outreach before it sends.</span>}</InfoTip>
@@ -1579,6 +1675,9 @@ export default function LeadsClient() {
             {contactMsg[cardResult.id] && <span className="text-xs w-full">{contactMsg[cardResult.id]}</span>}</>}
         <button type="button" aria-label="Dismiss" className="text-[var(--ink-3)] hover:text-[var(--ink)]" onClick={() => setCardResult(null)}><Icon name="x" className="w-4 h-4" /></button>
       </div>}
+      {leadTab === 'research' && <p className="text-xs text-[var(--ink-2)] mb-3" data-testid="research-contact-note">
+        Published contacts with unconfirmed timing. Open a company to review its sources. These leads stay out of outreach.
+      </p>}
       <div className={visibleLeads.length ? 'card overflow-hidden divide-y divide-[var(--line)]' : ''}>
         {visibleLeads.length === 0 ? (
           // Loading, failed and status-error states have their own truthful copy above.
@@ -1593,13 +1692,15 @@ export default function LeadsClient() {
               ? 'Lead results could not be checked. Refresh to try again.'
               : emptyLeadsMessage(status, 0, hiddenCount, currentView && !currentView.marked ? (currentView.discover ? reviewSplit.review.length : countLine?.needsReview) : 0, !showSeen && repeats.collapsible ? repeats.repeats : 0, !jobId && pastJobs ? pastJobs.filter(j => j.lead_count > 0).length : 0, currentView?.discover && !currentView.marked ? researchLeads.length : 0) ?? ''}</p>
         ) : (
-          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} tab={leadTab} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
+          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'research' ? researchIds.has(l.id) : researchIds.has(l.id) ? false : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} tab={leadTab} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} researchIds={researchIds} onVisibleIds={setVisibleIds} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
         )}
       </div>
       {/* One lead, opened beside the list: everything about it and every action on it lives here, not on the row. */}
       {panelLead && <aside data-testid="lead-panel" aria-label={`${panelLead.company}: details`} className="lead-panel">
-        <div className="lead-panel-bar"><span className="truncate font-semibold">Lead details</span><button type="button" className="btn-ghost btn-sm" data-testid="lead-panel-close" onClick={() => openLeadPanel(null)}>Close</button></div>
-        {leadCard(panelLead)}
+        {panelHeader}
+        {researchIds.has(panelLead.id)
+          ? researchDetails(panelLead)
+          : <>{leadCard(panelLead)}</>}
       </aside>}
       {repeats.collapsible && (
         <button onClick={() => setShowSeen(v => !v)} className="text-gray-500 hover:text-white text-xs mt-2 block">
@@ -1613,7 +1714,7 @@ export default function LeadsClient() {
       )}
       {/* The count line's own split (lib/scan/leads-view.ts reviewListSplit): a lead a check can still make usable is listed under "Needs your review",
           every other lead with a reason under "Research only" (#352: that copy never asks the user to check or confirm). A heading shows only with its rows. */}
-      {([['review', reviewSplit.review], ['research', researchLeads]] as const).map(([part, rows]) => rows.length > 0 && (
+      {([['review', reviewSplit.review], ['research', remainingResearch]] as const).map(([part, rows]) => rows.length > 0 && (
         <div key={part} data-testid={`${part}-list`}>
           {part === 'review' ? <>
           <h2 className="text-sm font-semibold mt-8 mb-2">Needs your review</h2>

@@ -1,4 +1,5 @@
 import { discoverContact, discoverRequestReply, emailOnCompanySite, isDiscoverLead } from '../../../lib/discover/card.ts'
+import { isUnconfirmedTimingResearch } from '../../../lib/lead-state.ts'
 import { deliverabilityBlocked } from '../../../lib/outreach/contact-route.ts'
 import { countryOfSite, phoneKey, toE164 } from '../../../lib/outreach/phone.ts'
 import { domainReviewFor } from '../../../lib/outreach/domain-review-view.ts'
@@ -10,6 +11,7 @@ type Fact = NonNullable<PublishedEmailLead['enrichments']>[number] & { suppresse
 export type ResultContactLead = Omit<PublishedEmailLead, 'enrichments'> & {
   id: string; company: string; company_domain: string | null; enrichments?: Fact[]
   name?: string | null; source_kind?: string | null; review_reason?: string | null
+  window_held?: boolean | null; gate_held?: boolean | null; event_date?: string | null
   quarantined_at?: number | null; recipient_refused?: string | null; email_cannot_receive_mail?: boolean
   company_first_published_email?: { address: string; source_url: string; display_only: true } | null
 }
@@ -54,13 +56,28 @@ export function resultContacts(lead: ResultContactLead) {
   return { email: sourcedAddress(lead), lines }
 }
 
-export function contactTotals(leads: ResultContactLead[]) {
+// A timing hold can be browsed, never promoted to a verified buyer. For
+// discovery, resultContacts already restricts previews to discoverContact's
+// cited email (ResearchPublishedEmail) and displayedCompanyPhones.
+export function researchResultContacts(lead: ResultContactLead) {
+  if (!isDiscoverLead(lead) || lead.review_reason != null || lead.quarantined_at != null ||
+      lead.window_held || lead.gate_held || !isUnconfirmedTimingResearch(lead) ||
+      lead.recipient_refused || lead.enrichments?.some(row => row.suppressed)) return { email: null, lines: [] }
+  return resultContacts(lead)
+}
+
+export function hasResearchContact(lead: ResultContactLead) {
+  const contact = researchResultContacts(lead)
+  return !!contact.email || contact.lines.length > 0
+}
+
+export function contactTotals(leads: ResultContactLead[], researchIds?: ReadonlySet<string>) {
   const companies = new Set<string>(), emails = new Set<string>(), lines = new Set<string>()
   const byLead = new Map<string, ReturnType<typeof resultContacts>>()
   for (const lead of leads) {
     const name = lead.company?.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
     if (name) companies.add(name)
-    const contact = resultContacts(lead)
+    const contact = researchIds?.has(lead.id) ? researchResultContacts(lead) : resultContacts(lead)
     if (contact.email) emails.add(contact.email)
     for (const phone of contact.lines) lines.add(phoneKey(toE164(phone.number, countryOfSite(lead.company_domain)) ?? phone.number))
     if (contact.email || contact.lines.length) byLead.set(lead.id, contact)

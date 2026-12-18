@@ -779,7 +779,19 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         for(const q of fresh){const one=batch.then(data=>data[q]??[]);asked.set(norm(q),one);one.catch(()=>{})}
       }
       const out:HermesSearchResponse={}
-      for(const q of queries)out[q]=firstKeys.has(norm(q)) ? initialAnswers.get(norm(q)) ?? [] : await asked.get(norm(q))!
+      // A cached refusal must not discard another batch's contact pages. Keep the
+      // refusal cached, and surface it if no sibling returned anything usable.
+      let unavailable:Error|undefined
+      for(const q of queries){
+        const key=norm(q)
+        try{out[q]=firstKeys.has(key) ? initialAnswers.get(key) ?? [] : await asked.get(key)!}
+        catch(error){
+          if(!(error instanceof Error)||error.message!=='search_sources_unavailable'||sourcingSignal.aborted||stopsSearch(error))throw error
+          unavailable=error
+          out[q]=[]
+        }
+      }
+      if(unavailable&&!queries.some(q=>out[q].length))throw unavailable
       return out
     }
     // A name is a fallback when a site is missing, never a bridge between different businesses.
@@ -818,7 +830,12 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
           return
         }
         merged.add(l)
-        await deps.onLeadWithdrawn?.(l)
+        // Research can resolve different candidates to the same saved row. The
+        // sites were checked above. Withdrawing by company and proof URL here
+        // would delete the surviving lead and its published office contacts.
+        if (prior.lead.company.slice(0, 150) !== l.company.slice(0, 150) || prior.lead.evidence_url !== l.evidence_url) {
+          await deps.onLeadWithdrawn?.(l)
+        }
         // Equivalent names alone do not prove that a person belongs to this
         // employer. Transfer a verified contact only across the same site.
         const sameSite = sameWebsite(prior.lead.domain ?? prior.lead.evidence_url, l.domain ?? l.evidence_url)

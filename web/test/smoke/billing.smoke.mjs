@@ -135,7 +135,9 @@ try {
   assert.match(s.text, /Manage billing/)
   assert.doesNotMatch(s.text, /Upgrade to Pro|Payments are not available/)
   s = await step(2, 'After checkout.session.completed: Pro')
-  assert.equal(s.badge, 'Pro'); assert.match(s.text, /Manage billing/); assert.match(s.text, /unlimited/)
+  assert.equal(s.badge, 'Pro'); assert.match(s.text, /Manage billing/); assert.doesNotMatch(s.text, /unlimited/i)
+  assert.match(s.text, /only eligible free searches can run/i)
+  assert.match(s.text, /import post commenters/i)
   assert.deepEqual(planRow(A), { plan: 'pro', subscription_status: 'active', stripe_customer_id: 'cus_smoke_a', stripe_subscription_id: 'sub_smoke_a' })
 
   s = await step(3, 'Back from Checkout (?billing=success) after the webhook: Pro confirmed by the server', '/app/settings?billing=success')

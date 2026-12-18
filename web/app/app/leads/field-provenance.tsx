@@ -140,9 +140,21 @@ export function PublishedEmailProvenance({ lead }: { lead: EmailLead }) {
   return <EmailProvenance email={email} displayOnly={!!displayEmail(lead)} />
 }
 
-export function ResearchPublishedEmail({ lead }: { lead: EmailLead & { review_reason?: string | null } }) {
+type ResearchEmailLead = EmailLead & {
+  review_reason?: string | null
+  recipient_refused?: string | null
+  email_cannot_receive_mail?: boolean
+  quarantined_at?: number | null
+}
+
+export function ResearchPublishedEmail({ lead }: { lead: ResearchEmailLead }) {
+  // Rows without a permitted preview still appear in the research list.
+  if (lead.recipient_refused || lead.email_cannot_receive_mail || lead.quarantined_at != null) return null
   if (!displayEmail(lead) && !peopleSearchable(lead.review_reason)) return null
   const email = emailEvidence(lead)
   if (!email || !webUrl(email.source)) return null
+  const address = email.address.trim().toLowerCase()
+  if (lead.enrichments?.some(row => row.kind === 'email' && 'suppressed' in row &&
+      row.suppressed && row.value.trim().toLowerCase() === address)) return null
   return <EmailProvenance email={email} displayOnly />
 }

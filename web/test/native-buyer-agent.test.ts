@@ -642,3 +642,43 @@ test('a wide search keeps healthy replies and honours a source cooldown for all 
   else process.env.DAZL_SEARCH_QUERIES=old
  }
 })
+
+for (const cached of ['failure', 'success', 'empty']) test('company search keeps usable answers across a partial outage (cached '+cached+')', async t=>{
+ const real=globalThis.fetch, retry=process.env.HERMES_SEARCH_RETRY_MS
+ t.after(()=>{globalThis.fetch=real;if(retry===undefined)delete process.env.HERMES_SEARCH_RETRY_MS;else process.env.HERMES_SEARCH_RETRY_MS=retry})
+ process.env.HERMES_SEARCH_RETRY_MS='1'
+ const domain='northwind.fixture.test', company='Northwind Offices'
+ const home={url:'https://'+domain+'/',title:company,snippet:company+' operates an Oakville office for forty staff.'}
+ const team={url:home.url+'team',title:company+' team',snippet:'Dana Ruiz, Office Manager. dana.ruiz@'+domain+'.'}
+ const broken='Northwind office management directory', healthy='Northwind office team'
+ const asked:string[]=[], feedback:Array<{error?:string;search_results?:{url:string}[]}>=[]
+ const answer=(body:unknown)=>Response.json({text:JSON.stringify(body)})
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
+  const b=JSON.parse(String(init?.body))
+  if(u.hostname==='search.fixture.test'){
+   asked.push(...b.queries)
+   if(b.queries.includes(broken))return Response.json({error:'search_sources_unavailable'},{status:503})
+   return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,q===healthy?(cached==='empty'?[]:[team]):[home]])))
+  }
+  if(b.response_kind==='buyer_company_plan')return answer({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville']})
+  if(b.response_kind==='buyer_candidates')return answer({candidates:[{company,evidence_url:home.url,signal:home.snippet,buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}]})
+  feedback.push(JSON.parse(b.prompt.split('LAST TOOL/VALIDATION RESULT: ')[1].split('\n')[0]))
+  if(feedback.length===1)return answer({action:'search',queries:[cached==='failure'?broken:healthy]})
+  if(feedback.length===2)return answer({action:'search',queries:[broken,healthy]})
+  const found=feedback.at(-1)?.search_results?.some(p=>p.url===team.url)
+  const contact=found?{person:'Dana Ruiz',title:'Office Manager',person_source_url:team.url,email:'dana.ruiz@'+domain,email_source_url:team.url}:{}
+  return answer({action:'finish',record:{canonical_company:company,domain,...contact,evidence_url:home.url,evidence_quote:home.snippet,signal:home.snippet,why:'Workplace breakfast supplies.',competitive_relation:'end_buyer',status:found?'complete':'not_publicly_found'}})
+ }
+ const result=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',readPage:async url=>{
+  const page=[home,team].find(p=>p.url===url)
+  return page?{url,title:page.title,text:page.title+'. '+page.snippet,page_age:null}:null
+ }}))
+ assert.equal(result.stop,'end_turn',result.note??'')
+ assert.equal(asked.filter(q=>q===broken).length,2,'one initial attempt and its bounded retry')
+ assert.equal(asked.filter(q=>q===healthy).length,1,'the available source is never queried again')
+ if(cached==='empty'){assert.match(feedback[2].error??'',/unavailable/);return}
+ assert.deepEqual(feedback[2].search_results?.map(p=>p.url),[team.url])
+ assert.equal(result.leads[0]?.email,'dana.ruiz@'+domain)
+ assert.equal(result.leads[0]?.email_source_url,team.url)
+})
