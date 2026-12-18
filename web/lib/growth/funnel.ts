@@ -109,7 +109,7 @@ export interface Data {
   owners: { tenant_id: string; member_id: string; role: string }[]
   invited: Set<string>
   jobs: { user_id: string; status: string; query: string | null; csv_domain: string | null; industry: string; location: string; finished_at: number | null; created_at: number; verified: number | null; usable: number }[]
-  acceptedLeads: { tenant_id: string; actor_id: string; at: number; reset_at: number | null }[]
+  acceptedLeads: { tenant_id: string; actor_id: string; at: number; finished_at: number; reset_at: number | null }[]
   draftDecisions: { actor_id: string; at: number }[]
   billing: { tenant_id: string; action: string; summary: string; at: number }[]
   ended: { tenant_id: string; ended_at: number | null }[]
@@ -218,15 +218,23 @@ async function load(db: Db, growth: string): Promise<Data> {
   const jobs = [...jobsById.values()]
   // An explicit verdict is different from automatic qualification or an approved draft.
   // Keep feedback notes, lead details and buyer identities out of the report.
-  const acceptedLeads = (await db.all<{ tenant_id: string; actor_id: string; at: unknown; reset_at: unknown }>(
-    `SELECT f.tenant_id, f.actor_id, f.created_at AS at, f.reset_at
+  // Match the exact version and actor. Current membership cannot tell us
+  // whether someone was an owner when they accepted a lead.
+  const acceptedLeads = (await db.all<{ tenant_id: string; actor_id: string; at: unknown; reset_at: unknown; finished_at: unknown; version: unknown; summary: string }>(
+    `SELECT f.tenant_id, f.actor_id, f.created_at AS at, f.reset_at, j.finished_at, f.version, a.summary
      FROM lead_feedback f JOIN leads l ON l.id = f.lead_id AND l.scan_job_id = f.job_id
      JOIN scan_jobs j ON j.id = f.job_id AND j.user_id = f.tenant_id
+     JOIN audit_events a ON a.tenant_id = f.tenant_id AND a.resource_id = f.lead_id AND a.actor_id = f.actor_id
      WHERE f.verdict = 'accept' AND f.actor_id IS NOT NULL AND j.status = 'done'
-       AND j.finished_at >= j.created_at AND j.finished_at <= f.created_at
+       AND a.actor_kind = 'user' AND a.decision = 'allowed' AND a.resource_type = 'lead' AND a.action = 'pipeline.accepted'
+       AND j.finished_at >= j.created_at AND f.created_at >= j.created_at
        AND j.query IS NOT NULL AND j.query <> '' AND j.csv_domain IS NULL
        AND NOT (j.industry = 'test only' AND j.location = 'test only')`))
-    .map(a => ({ ...a, at: Number(a.at), reset_at: n(a.reset_at) }))
+    .filter(a => {
+      const audit = parse(a.summary)
+      return audit.actor_role === 'owner' && audit.version === Number(a.version)
+    })
+    .map(a => ({ tenant_id: a.tenant_id, actor_id: a.actor_id, at: Number(a.at), finished_at: Number(a.finished_at), reset_at: n(a.reset_at) }))
   const draftDecisions = (await db.all<{ actor_id: string; summary: string; at: unknown }>(
     `SELECT a.actor_id, a.summary, a.at FROM audit_events a
      JOIN outreach_messages m ON m.id = a.resource_id AND m.tenant_id = a.tenant_id
@@ -322,8 +330,9 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
 
   const accepted = new Set<Customer>()
   for (const event of d.acceptedLeads) {
-    const c = byTenant(event.tenant_id)
-    if (c && customers.get(event.actor_id) === c && event.at >= c.signup_at &&
+    const c = customers.get(event.actor_id)
+    if (c && (!userIds.has(event.tenant_id) || event.tenant_id === event.actor_id) &&
+        event.finished_at <= now && event.at >= c.signup_at &&
         event.at <= Math.min(now, c.signup_at + ACTIVATION_DAYS * DAY) &&
         (event.reset_at === null || event.reset_at > now)) accepted.add(c)
   }
@@ -502,7 +511,7 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
       observed_first_completions: `count of first completed searches observed within ${ACTIVATION_DAYS} days of signup, including signups still in their observation window and searches with empty results`,
       activation: `first own play finished with >= 1 source-checked lead and >= 1 lead not rejected, not in review, with a verified event date; within ${ACTIVATION_DAYS} days of signup`,
       observed_activations: `count of qualifying activations observed so far within ${ACTIVATION_DAYS} days of signup, including accounts still in their observation window`,
-      first_lead_accepted: `accounts whose owner explicitly accepted a lead from a completed search within ${ACTIVATION_DAYS} days of signup, excluding resets by the report cutoff. Denominator is signups with a fully elapsed window`,
+      first_lead_accepted: `owners who explicitly accepted a lead within ${ACTIVATION_DAYS} days of signup, with an owner audit record for that verdict. The search must have completed by the report cutoff, with no reset by then. Denominator is signups with a fully elapsed window`,
       observed_lead_acceptances: 'accounts with an explicit lead acceptance, including signups still in their observation window',
       first_draft_decision: `approved, approved to copy, or skipped a non-test message while recorded as an owner, within ${ACTIVATION_DAYS} days of signup. Denominator is signups with a fully elapsed window. Decisions without a recorded role or a retained message are excluded`,
       repeat_use: `a second usable own play finished >= ${REPEAT_GAP_S / 3600} h after activation, within ${REPEAT_DAYS} days`,

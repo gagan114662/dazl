@@ -587,25 +587,33 @@ bothEngines('#1176 usable leads: a retired verified status without proof, a post
 
 bothEngines('#2254 explicit owner acceptance is separate from a usable result or draft review', async ({ db }) => {
   const now = T0 + 30 * DAY
-  for (const owner of ['yes', 'reset', 'other', 'test', 'later', 'young', 'rejected']) {
+  for (const owner of ['yes', 'reset', 'other', 'test', 'later', 'young', 'rejected', 'promoted', 'noRole', 'wrongVersion', 'during']) {
     const start = owner === 'young' ? now - DAY : T0
     await user(db, owner, owner + '@dazl-fixture.co', start)
     const job = await play(db, owner, start, { verified: 2, usable: 2, test: owner === 'test' })
     for (let i = 0; i < 2; i++) {
+      const at = owner === 'later' ? now + 1 : owner === 'during' ? start + 300 : start + 660
+      const actor = owner === 'other' ? 'yes' : owner
+      await record(db, {
+        tenantId: owner, actorId: actor, action: 'pipeline.accepted', resourceType: 'lead', resourceId: job + '-u' + i,
+        summary: { version: owner === 'wrongVersion' ? 42 : i + 1, actor_role: owner === 'promoted' ? 'operator' : owner === 'noRole' ? undefined : 'owner' },
+      }, at)
       await db.run(`INSERT INTO lead_feedback
         (id, tenant_id, version, verdict, level, company_key, lead_id, job_id, actor_id, created_at, reset_at, note)
         VALUES (?, ?, ?, ?, 'account', 'fixture', ?, ?, ?, ?, ?, 'private feedback')`, [
         job + '-' + i, owner, i + 1, owner === 'rejected' ? 'reject' : 'accept', job + '-u' + i, job,
-        owner === 'other' ? 'yes' : owner, owner === 'later' ? now + 1 : start + 660, owner === 'reset' ? start + 900 : null,
+        actor, at, owner === 'reset' ? start + 900 : null,
       ])
     }
   }
   const report = await funnelReport(db, G, { now, env: { DAZL_ENV: 'production' } })
-  assert.deepEqual(report.totals.first_lead_accepted, { eligible: 6, count: 1, rate: 1 / 6 })
-  assert.equal(report.totals.observed_lead_acceptances, 2)
+  assert.deepEqual(report.totals.first_lead_accepted, { eligible: 10, count: 2, rate: 2 / 10 })
+  assert.equal(report.totals.observed_lead_acceptances, 3)
+  const during = await funnelReport(db, G, { now: T0 + 500, env: { DAZL_ENV: 'production' } })
+  assert.equal(during.totals.observed_lead_acceptances, 0)
   assert.equal(report.totals.first_draft_decision.count, 0)
   assert.doesNotMatch(JSON.stringify(report), /private feedback|@dazl-fixture/)
   const earlier = await funnelReport(db, G, { now: T0 + 800, env: { DAZL_ENV: 'production' } })
-  assert.equal(earlier.totals.observed_lead_acceptances, 2)
+  assert.equal(earlier.totals.observed_lead_acceptances, 3)
   assert.equal(earlier.totals.first_lead_accepted.eligible, 0)
 })

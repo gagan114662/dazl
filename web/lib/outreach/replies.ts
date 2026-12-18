@@ -445,7 +445,7 @@ export async function syncReplies(db: Database.Database, tenantId: string, d: Sy
         if (db.prepare('SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND gmail_id = ?').get(tenantId, g.id)) continue
         const body = messageText(g.payload)
         const text = body.text
-        const log = (cls: string, send: typeof m | null = m) => db.prepare('INSERT OR IGNORE INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at, outreach_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(g.id, tenantId, thread, send?.lead_id ?? null, from, text.slice(0, 200), cls, at, send?.id ?? null)
+        const log = (cls: string, send: Pick<typeof m, 'id' | 'lead_id'> | null = m) => db.prepare('INSERT OR IGNORE INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at, outreach_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(g.id, tenantId, thread, send?.lead_id ?? null, from, text.slice(0, 200), cls, at, send?.id ?? null)
         // Delivery-failure notice: only a permanent (5.x.x) failure suppresses.
         if (/^(mailer-daemon|postmaster)@/.test(from)) {
           // Same bar as the separate-thread branch (#415/#928): a bounce is recorded ONLY from a structured delivery-status
@@ -456,7 +456,14 @@ export async function syncReplies(db: Database.Database, tenantId: string, d: Sy
           // before interpreting any recipient block or consuming the Gmail id.
           const senderDomain = acct.email.split('@')[1] ?? ''
           const refIds = referencedSendIds(nf.refs, senderDomain)
-          const referenced = refIds.length === 1 ? group.find(send => send.id === refIds[0]) : undefined
+          // A new delivery notice may refer to an older sibling outside the
+          // scheduled read window. Resolve the exact local send without opening
+          // any extra thread or treating old messages as consent.
+          const referenced = refIds.length === 1
+            ? db.prepare(`SELECT id, lead_id, to_email FROM outreach_messages
+                WHERE tenant_id = ? AND thread_id = ? AND id = ? AND status IN ('sent','sending','uncertain')`)
+              .get(tenantId, thread, refIds[0]) as Pick<typeof m, 'id' | 'lead_id' | 'to_email'> | undefined
+            : undefined
           const bounceSend = referenced ?? m
           const key = norm(bounceSend.to_email)
           const block = nf.blocks.find(b => b.recipients.includes(key))

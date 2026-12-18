@@ -62,7 +62,7 @@ export interface DbMetrics {
   integrityOk: boolean
   integrityDetail: string[]
   foreignKeyViolations: number
-  foreignKeyGroups: { table: string; parent: string; count: number }[]
+  foreignKeyGroups: { table: string; parent: string; fkid: number; count: number }[]
   schemaSha256: string
   tables: TableMetric[]
   pageCount: number
@@ -121,13 +121,13 @@ export function collectDbMetrics(db: Database.Database): DbMetrics {
   const integrityOk = integrityDetail.length === 1 && integrityDetail[0] === 'ok'
 
   // Include every affected relationship without exporting row identifiers.
-  const fkRows = db.pragma('foreign_key_check') as { table: string; parent: string }[]
+  const fkRows = db.pragma('foreign_key_check') as { table: string; parent: string; fkid: number }[]
   const groups = new Map<string, DbMetrics['foreignKeyGroups'][number]>()
-  for (const { table, parent } of fkRows) {
-    const key = JSON.stringify([table, parent])
+  for (const { table, parent, fkid } of fkRows) {
+    const key = JSON.stringify([table, parent, fkid])
     const group = groups.get(key)
     if (group) group.count++
-    else groups.set(key, { table, parent, count: 1 })
+    else groups.set(key, { table, parent, fkid, count: 1 })
   }
 
   const tables: TableMetric[] = []
@@ -145,7 +145,7 @@ export function collectDbMetrics(db: Database.Database): DbMetrics {
     integrityOk,
     integrityDetail: integrityOk ? [] : integrityDetail.slice(0, 20),
     foreignKeyViolations: fkRows.length,
-    foreignKeyGroups: [...groups.values()].sort((a, b) => a.table.localeCompare(b.table) || a.parent.localeCompare(b.parent)),
+    foreignKeyGroups: [...groups.values()].sort((a, b) => a.table.localeCompare(b.table) || a.parent.localeCompare(b.parent) || a.fkid - b.fkid),
     schemaSha256,
     tables,
     pageCount: db.pragma('page_count', { simple: true }) as number,
