@@ -2,18 +2,24 @@
 
 The one measure of progress: how many good leads a real request returns.
 
-- `prompts.json`: 16 fixed prompts. 12 open web (8 countries, 7 non-tech industries; hiring, funding, new leadership, expansion) and 4 LinkedIn.
+- `prompts.json`: 16 core prompts followed by 6 supplemental prompts. The launch bar uses the original 16. 12 open web (8 countries, 7 non-tech industries; hiring, funding, new leadership, expansion) and 4 LinkedIn.
 - `results/`: one table per run. Tables hold counts only. The repo is public, so lead and contact data are never committed here.
 
 ## Run
 
 ```
-cd web && npm run bench                 # all 16, at most US$1 each
+cd web && npm run bench                 # all 22, at most US$1 each
 cd web && npm run bench -- --cases toronto-dental-expanding,london-fintech-funding
 cd web && npm run bench -- --dry        # no network, shows the plan and missing keys
 ```
 
 It runs every prompt through the real scan path (`createQueryJob -> runJob`) on a throwaway in-memory store, with real search and model calls. Keys: `TINYFISH_API_KEY` and one of `MATRIX_ANTHROPIC_KEY`, `SCOREBOARD_ANTHROPIC_KEY`, `DAZL_TRIAL_ANTHROPIC_KEY`.
+
+## Personal ChatGPT QA
+
+Use `npm run bench -- --chatgpt --dry` with the private Codex gateway and search service configured through `HERMES_GATEWAY_URL`, `DAZL_HERMES_GATEWAY_TOKEN` and `HERMES_SEARCH_URL`. Remove `--dry` only for an authorized run. No Anthropic or TinyFish key is required in this mode. The gateway must advertise Codex support. The runner refuses paid contact passes and uses one isolated test workspace at a time. Never point customer traffic at the operator's subscription.
+
+Use `--json` to keep per-case ledger counts. An unsettled run writes JSON automatically and stops. A null cost requires reconciliation even when the settled subtotal is zero.
 
 ## Columns
 
