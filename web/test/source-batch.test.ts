@@ -13,16 +13,27 @@ test('outages, cache retries and slow replies share a single budget', async t =>
     }
   })
   process.env.HERMES_SEARCH_RETRY_MS = process.env.HERMES_SEARCH_BACKOFF_MS = '1'
+  const now = Date.now
+  let spent = 0
+  Date.now = () => now() + spent
+  t.after(() => { Date.now = now })
   for (const [followup, expected] of [[false, 5], [true, 2]] as const) {
+    spent = 0
     const waits: number[] = []
     const outcome = await sourceBatch(async ms => {
       waits.push(ms)
-      if (waits.length % 2 === 0) throw new DOMException('Time expired', 'TimeoutError')
+      if (waits.length % 2 === 0) {
+        spent += ms
+        throw new DOMException('Time expired', 'TimeoutError')
+      }
+      // A quick refusal uses only the time before the reply arrived.
+      spent += 1000
       return new Response(null, {status: 503})
     }, {...options(), followup})
     assert.equal(waits.length, expected)
     assert.equal(outcome, followup ? 'timeout' : 503)
-    assert.ok(waits.reduce((a,b) => a+b, 0) <= (followup ? 60_000 : 100_000))
+    assert.ok(spent <= (followup ? 60_000 : 100_000))
+    assert.ok(waits.every(ms => ms > 0 && ms <= 60_000))
   }
   let attempts = 0
   const recovered = await sourceBatch(async () => ++attempts === 1
@@ -99,5 +110,33 @@ test('a public response interrupted after headers is retried within budget', asy
   const found = await sourceBatch(async () => ++attempts === 1
     ? new Response('{"results":[') : Response.json({results:[1]}), options())
   assert.deepEqual(found, {data:{results:[1]}})
+  assert.equal(attempts,2)
+})
+
+test('a paced discovery group can finish after 50 seconds without resending all its queries', async () => {
+  let attempts = 0
+  const answer = await sourceBatch(async timeout => {
+    attempts++
+    if (timeout < 50_000) return new Response(null, {status:504})
+    return Response.json({first:[],second:[],third:[]})
+  }, options())
+  assert.deepEqual(answer,{data:{first:[],second:[],third:[]}})
+  assert.equal(attempts,1)
+})
+
+test('a fast refusal does not consume the full wait for a paced answer after recovery', async t => {
+  const old = process.env.HERMES_SEARCH_RETRY_MS
+  t.after(() => {
+    if (old === undefined) delete process.env.HERMES_SEARCH_RETRY_MS
+    else process.env.HERMES_SEARCH_RETRY_MS = old
+  })
+  process.env.HERMES_SEARCH_RETRY_MS='2'
+  let attempts=0
+  const answer=await sourceBatch(async timeout=>{
+    attempts++
+    if(attempts===1)return new Response(null,{status:503})
+    return timeout>=50_000 ? Response.json({first:[]}) : new Response(null,{status:504})
+  },options())
+  assert.deepEqual(answer,{data:{first:[]}})
   assert.equal(attempts,2)
 })

@@ -38,6 +38,7 @@ export async function sourceBatch(
   const retries = singleTurn ? 0 : followup ? 1 : 4
   const duration = followup && !singleTurn ? FOLLOWUP_MS : WINDOW_MS
   const deadline = Math.min(window.deadline, Date.now() + duration)
+  let remaining = 100_000
   let reply: BatchAnswer = 'timeout'
   for (let attempt = 0; attempt <= retries; attempt++) {
     signal?.throwIfAborted()
@@ -55,11 +56,16 @@ export async function sourceBatch(
       await progress?.()
       signal?.throwIfAborted()
     }
-    // A paced group can take 33 seconds to answer. Save the extra wait
-    // out of its cache retries (36 + 4 × 16 = 100 seconds of network time).
-    const network = singleTurn ? WINDOW_MS : size === 1 ? 20_000 : attempt === 0 ? 36_000 : 16_000
+    // Discovery shares the source queue with two other groups and live
+    // research. Allow a paced reply to arrive before resubmitting it.
+    // Reserve ten seconds for each remaining cache check. A fast refusal
+    // leaves the unused network time for the first real answer.
+    const network = singleTurn ? WINDOW_MS : size === 1 ? 20_000
+      : followup ? (attempt === 0 ? 36_000 : 16_000)
+      : Math.min(60_000, remaining - (retries - attempt) * 10_000)
     const timeout = Math.min(network, deadline - Date.now())
     if (timeout <= 0) break
+    const started = Date.now()
     try {
       const response = await ask(timeout)
       if (response.ok) {
@@ -83,6 +89,8 @@ export async function sourceBatch(
       if (signal?.aborted) throw error
       reply = error instanceof SyntaxError ? 'invalid'
         : error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'unreachable'
+    } finally {
+      remaining -= Math.max(reply === 'timeout' ? timeout : 0, Date.now() - started)
     }
   }
   return reply
