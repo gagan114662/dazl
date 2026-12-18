@@ -259,14 +259,22 @@ test('a single directory page can cite two companies of the same name without cr
   assert.deepEqual(rows(job.id), [{ company: customer, company_domain: companySite, name: '', watch_new: 0 }])
 })
 
-test('a completed search enforces supplied customer domains before it stores results', async t => {
+test('#757 a completed search enforces supplied aliases and retains the exclusion list for retries', async t => {
   const { db, start, rows, run } = setup(t)
   const keys = accountKeys({ name: 'Old Legal Name', domain: companySite }).map(keyHash).join('')
   const job = start(undefined, JSON.stringify({ summary: query, lookalike: {
     v: 1, p: 5, q: 5, f: [], exclusionsOnly: true, h: { p: 1, b: 0.5, n: 4 }, k: { c: keys, x: '', n: '' },
   } }))
-  assert.equal(await run(job, [bare]), 'done')
+  const alias = { ...base, company: 'Ridge Agency', domain: null, email: 'taylor@team.ridge-studio.example',
+    evidence_quote: 'Ridge Agency is hiring SDRs in Toronto. Taylor Jones, taylor@team.ridge-studio.example',
+    evidence_url: 'https://recruiting.example/ridge-agency', email_source_url: 'https://recruiting.example/ridge-agency' }
+  streamDiscoveryLeadProgress(db, job, alias)
+  assert.deepEqual(rows(job.id), [])
+  assert.equal(await run(job, [bare, alias]), 'done')
   assert.deepEqual(rows(job.id), [])
   const drops = db.prepare('SELECT drop_reasons FROM scan_jobs WHERE id=?').pluck().get(job.id) as string
-  assert.equal(JSON.parse(drops).lookalike_supplied_customer, 1)
+  assert.equal(JSON.parse(drops).lookalike_supplied_customer, 2)
+  const saved = JSON.parse(db.prepare('SELECT icp FROM scan_jobs WHERE id=?').pluck().get(job.id) as string)
+  assert.equal(saved.lookalike?.k.c, keys)
+  assert.equal(saved.lookalike.exclusionsOnly, true)
 })

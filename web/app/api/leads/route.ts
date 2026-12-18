@@ -113,7 +113,7 @@ export async function GET(req: NextRequest) {
     currentness_held:currentnessHeldFromRow(timingRows.get(l.id), now, () => gateHeld(l.id), () => proofGap(l.id) !== null), window_held:heldByWindow(l.id), gate_held:gateHeld(l.id), recipient_refused:recipientRefusals.get(l.id) ?? null,
     // GetFoolish/dazl-qa#16: the reason-age limit in force, sent with the lead so the page judges age by the server's setting, not a number of its own
     reason_max_age_days:reasonLimitDays(),
-    lookalike_fit:la && la !== 'unreadable' && !la.exclusionsOnly ? leadLookalikeFit(la, l as typeof l & {evidence_excerpt?:string|null}, t.timing === 'proof_backed' && !(l as typeof l & {review_reason?:string|null}).review_reason) : null} })
+    lookalike_fit:la && la !== 'unreadable' && !la.exclusionsOnly ? leadLookalikeFit(la, l as typeof l & {evidence_excerpt?:string|null}, t.timing === 'proof_backed' && !heldByWindow(l.id) && !(l as typeof l & {review_reason?:string|null}).review_reason) : null} })
   // #401/#379: each lead's CURRENT buying-need status, revalidated at read time against the current rubric, plan and
   // domain evidence (lib/scan/need-evidence.ts). Read-only; absent records and drift read unproven, never guessed.
   const needByLead = new Map<string, string>()

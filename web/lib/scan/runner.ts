@@ -131,6 +131,7 @@ import { fallbackTargets, mergeFallback, rescuedNotes, recordFallbacks, recordRe
 import { companyFirstJobWindow, parseWindowDays, splitByWindow, windowStatus } from './window.ts'
 import { applyBuyerFitGate, buyerFitCalls, failClosedBuyerFit, isHiringLead, nativeBuyerFitTarget } from './buyer-fit.ts'
 import { dropKnown, knownAccount, lookalikeOf } from './lookalike-discovery.ts'
+import { lookalikeTarget } from './lookalike-block.ts'
 import { accountHost } from './company-identity.ts'
 import { freshBoardPostings, orderByBoardDate, dateBoards } from '../company-first/board-postings.ts'
 import { fundingSourceVerdicts, type FundingSourceReason } from '../company-first/funding-source.ts'
@@ -1797,7 +1798,16 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       console.warn('Scan profile resolution used request-only fallback', reason)
       resolved = { source: 'request_only', profile: fallbackIcp(job.query) }
     }
-    profile = resolved.profile
+    // #757. The resolver sees targeting fields only. It cannot erase supplied
+    // accounts from the stored job, including on a fallback or another attempt.
+    const cohort = profile.lookalike
+    if (cohort && resolved.source !== 'carried') {
+      const sameProposal = !cohort.exclusionsOnly && job.query === lookalikeTarget(cohort).query
+      const lookalike = sameProposal ? cohort : { ...cohort, f: [], exclusionsOnly: true as const }
+      const next = budgetedIcp({ ...resolved.profile, lookalike })
+      if (!next.ok) throw new Error('profile_too_large: the new profile and supplied accounts do not fit together')
+      profile = next.icp
+    } else profile = resolved.profile
     profileCarried = resolved.source === 'carried'
     saveSource = resolved.source === 'inferred' ? 1 : resolved.source === 'request_only' ? 2 : 3
   }

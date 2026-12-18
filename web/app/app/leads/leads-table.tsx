@@ -6,12 +6,13 @@
 import { useState } from 'react'
 import { discoverHeatRank, discoverRequestReply } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
+import { LookalikeInline, type LookalikeFit } from './lookalike-fit'
 import { leadCardSummary } from '@/lib/scan/lead-card'
 import { leadPerson } from '@/lib/people/lead-person'
 import { identityOf } from '@/lib/scan/opportunity'
 import { readLeadsSort, writeLeadsSort, sortLeads, type LeadsSort, type LeadsSortKey } from './leads-table-sort.ts'
 
-type TableLead = Parameters<typeof leadCardSummary>[0] & { id: string }
+type TableLead = Parameters<typeof leadCardSummary>[0] & { id: string; lookalike_fit?: LookalikeFit | null }
 
 export default function LeadsTable({ leads, icpWho, drafted, approved, openId, onOpen }: {
   leads: TableLead[]
@@ -57,12 +58,13 @@ export default function LeadsTable({ leads, icpWho, drafted, approved, openId, o
               <tr key={l.id} data-testid="leads-row" data-lead-id={l.id} aria-selected={open} onClick={() => onOpen?.(l.id)} className={open ? 'is-open' : undefined}>
                 <td className="px-3 font-medium truncate"><button type="button" data-testid="open-lead" className="lead-open" title={c.company} onClick={e => { e.stopPropagation(); onOpen?.(l.id) }}>{c.company}</button></td>
                 <td className="px-3 truncate">
+                  {l.lookalike_fit && <span className="sm:hidden"><LookalikeInline fit={l.lookalike_fit} /></span>}
                   {person
                     ? <>{person.name}{person.title ? <span className={quiet}>{' · '}{person.title}</span> : null}</>
                     : discoverRequestReply(l) ? <span className="text-[var(--ink-2)]" data-testid="request-reply-cell">Asked publicly · reply on the post</span>
                     : <span className="text-[var(--ink-3)]">No buyer named yet</span>}
                 </td>
-                <td className="px-3 truncate max-sm:hidden" title={[l.signal, c.date].filter(Boolean).join(' · ')}>{l.signal}{c.date ? <span className={quiet}>{' · '}{c.date}</span> : null}</td>
+                <td className="px-3 truncate max-sm:hidden" title={[l.signal, c.date].filter(Boolean).join(' · ')}><LookalikeInline fit={l.lookalike_fit} />{l.signal}{c.date ? <span className={quiet}>{' · '}{c.date}</span> : null}</td>
                 <td className="px-3 max-sm:hidden">{l.fit ?? '—'}</td>
                 <td className="px-3 truncate max-sm:hidden">{c.contactStatus ? <span className={quiet} data-testid="contact-status" title={c.contactStatus.text}>{c.contactStatus.text}</span> : <span className="text-[var(--ink-3)]">—</span>}</td>
                 {/* the row's one pill: ready to contact (or why not yet); a decision already made is plain grey words */}
