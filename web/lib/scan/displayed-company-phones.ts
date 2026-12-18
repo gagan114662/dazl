@@ -8,7 +8,7 @@ type Fact = {
 // Only present lines classified at the point the public page was read. Legacy
 // records have no distinction between a main line and an employee's mobile.
 export function displayedCompanyPhones(lead: {
-  company_domain?: string | null; quarantined_at?: number | null; enrichments?: Fact[]
+  company_domain?: string | null; source_url?: string | null; quarantined_at?: number | null; enrichments?: Fact[]
 }) {
   return companyLineRows(lead).flatMap(({ line, row }) => {
     if (row.label !== 'Company main line') return []

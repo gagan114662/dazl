@@ -21,6 +21,68 @@ const ld = (v: unknown) => '<script type="application/ld+json">' + JSON.stringif
 const main = (body: string) => extractContacts(body, url, host).filter(row => row.label === 'Company main line')
 const org = { '@type': 'MedicalBusiness', url: origin + '/', telephone: phone }
 
+test('another branch’s icon and copied call label cannot identify its number as the main office', () => {
+  const branches = '<h3>First location</h3><a href="tel:+14165550113" aria-label="Black silhouette of a phone"></a>' +
+    '<a href="tel:+14165550113" aria-label="Call +1 416 555 0123">+1 416 555 0113</a>' +
+    '<h3>Second location</h3><a href="tel:+14165550114" aria-label="Image of a phone"></a>'
+  assert.deepEqual(main(branches + '<p>Call us ' + link + '</p>').map(r => r.value), [phone])
+  const ambiguous = '<h3>First location</h3><p>Phone: +1 416 555 0113</p><h3>Second location</h3><p>Phone: +1 416 555 0114</p>'
+  assert.deepEqual(main(ambiguous), [])
+  assert.deepEqual(main(ambiguous + ld(org)).map(r => r.value), [phone])
+  assert.deepEqual(main(ld([org, { ...org, telephone: '+1 416 555 0113' }])), [])
+})
+
+test('a conflicting fax or mobile label vetoes every spelling and order of the same number', () => {
+  const site = 'forestcare.example.ca'
+  const home = 'https://' + site + '/'
+  const good = '<p>Main line <a href="tel:+14165550123">Call</a></p>'
+  const schema = ld({ ...org, url: home })
+  const help = '<p>In an emergency, call our office <a href="tel:4165550123">Call</a></p>'
+  const tagged = '<span class="' + 'x'.repeat(100) + '" data-text="true"><a href="tel:4165550123">Call</a></span>'
+  const main = (html: string) => extractContacts(html, home, site).filter(r => r.label === 'Company main line')
+  assert.deepEqual(main(help), [])
+  assert.equal(main(tagged + help + schema).length, 1)
+  assert.deepEqual(main(good + '<p>Emergency only <a href="tel:4165550123">Call</a></p>'), [])
+  for (const label of ['Fax', 'Mobile']) {
+    const bad = '<p>' + label + ' <a href="tel:4165550123">Call</a></p>'
+    for (const body of [good + bad, bad + good, good + bad + good, good + '<p>' + label + ': (416) 555-0123</p>']) {
+      assert.deepEqual(extractContacts(body + schema, home, site).filter(r => r.label === 'Company main line'), [], body)
+    }
+  }
+})
+
+test('the company homepage keeps one canonical main line across schema, links and printed formats', () => {
+  const site = 'forestcare.example.ca'
+  const home = 'https://www.' + site + '/site/home'
+  const page = ld({ ...org, url: 'https://' + site + '/' }) +
+    '<a href="tel:4165550123">(416) 555-0123</a><p>Phone: (416) 555-0123</p><p>Fax: 416-555-0111</p>'
+  const rows = (source: string) => extractContacts(page, source, site).filter(r => r.label === 'Company main line')
+  assert.equal(rows(home).length, 1)
+  assert.equal(rows(home)[0].url, home)
+  assert.equal(rows(home)[0].value, '4165550123')
+  for (const source of [home + '/someone', home + '?account=other', home.replace('www.', 'app.'), home.replace('home', 'team')])
+    assert.deepEqual(rows(source), [])
+  const text = '<p>Telephone: 416-555-0123</p>Toll Free: 1-800-555-0124<br>Fax: 416-555-0111'
+  assert.deepEqual(main(text).map(r => r.value), ['416-555-0123'])
+})
+
+test('saved lines deduplicate national formats and avoid mixing a homepage number with branch listings', () => {
+  const site = 'forestcare.example.ca'
+  const home = 'https://' + site + '/'
+  const identity = { connector: 'sitecrawl', kind: 'domain_check', value: site + '|identity_checked' }
+  const row = (value: string, source_url = home) => ({ connector: 'sitecrawl', kind: 'company_phone', value,
+    label: 'Company main line', source_date: '2026-12-17', source_url })
+  const lines = (source_url: string, ...rows: ReturnType<typeof row>[]) =>
+    displayedCompanyPhones({ company_domain: site, source_url, enrichments: [identity, ...rows] })
+  const branches = [row('416-555-0113', home + 'contact'), row('416-555-0114', home + 'contact')]
+  assert.deepEqual(lines(home + 'contact', ...branches), [])
+  assert.deepEqual(lines(home, ...branches, row(phone)).map(r => r.number), [phone])
+  assert.deepEqual(lines(home + 'contact', row(phone), branches[0]).map(r => r.number), [branches[0].value])
+  assert.deepEqual(lines(home + 'locations/another', row(phone), branches[0]), [])
+  assert.equal(lines(home, row(phone), row('(416) 555-0123', home + 'contact')).length, 1)
+  assert.equal(lines(home, row('4165550123', home + 'site/home'))[0]?.source, home + 'site/home')
+})
+
 test('the same number gains main-line proof from a later labelled citation without duplicating it', () => {
   assert.deepEqual(main(link), [])
   assert.deepEqual(main('office@forestcare.example ' + link), [])
