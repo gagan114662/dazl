@@ -62,11 +62,18 @@ export interface DbMetrics {
   integrityOk: boolean
   integrityDetail: string[]
   foreignKeyViolations: number
-  foreignKeyDetail: { table: string; rowid: number | null; parent: string; fkid: number }[]
+  foreignKeyGroups: { table: string; parent: string; count: number }[]
   schemaSha256: string
   tables: TableMetric[]
   pageCount: number
   userVersion: number
+}
+
+export function foreignKeySummary(metrics: DbMetrics | null) {
+  return {
+    foreign_key_violations: metrics?.foreignKeyViolations ?? null,
+    foreign_key_groups: metrics?.foreignKeyGroups ?? null,
+  }
 }
 
 function canonValue(v: unknown): string {
@@ -113,7 +120,15 @@ export function collectDbMetrics(db: Database.Database): DbMetrics {
   const integrityDetail = integrityRows.map((r) => r.integrity_check)
   const integrityOk = integrityDetail.length === 1 && integrityDetail[0] === 'ok'
 
-  const fkRows = db.pragma('foreign_key_check') as { table: string; rowid: number | null; parent: string; fkid: number }[]
+  // Include every affected relationship without exporting row identifiers.
+  const fkRows = db.pragma('foreign_key_check') as { table: string; parent: string }[]
+  const groups = new Map<string, DbMetrics['foreignKeyGroups'][number]>()
+  for (const { table, parent } of fkRows) {
+    const key = JSON.stringify([table, parent])
+    const group = groups.get(key)
+    if (group) group.count++
+    else groups.set(key, { table, parent, count: 1 })
+  }
 
   const tables: TableMetric[] = []
   for (const r of schemaRows.filter((s) => s.type === 'table')) {
@@ -130,7 +145,7 @@ export function collectDbMetrics(db: Database.Database): DbMetrics {
     integrityOk,
     integrityDetail: integrityOk ? [] : integrityDetail.slice(0, 20),
     foreignKeyViolations: fkRows.length,
-    foreignKeyDetail: fkRows.slice(0, 20),
+    foreignKeyGroups: [...groups.values()].sort((a, b) => a.table.localeCompare(b.table) || a.parent.localeCompare(b.parent)),
     schemaSha256,
     tables,
     pageCount: db.pragma('page_count', { simple: true }) as number,
@@ -369,12 +384,15 @@ export async function restoreDrill(opts: {
       for (const s of sourceMetrics.tables) {
         if (!restoredMetrics.tables.some((t) => t.name === s.name)) mismatches.push(`table ${s.name} missing from restored copy`)
       }
+      if (JSON.stringify(sourceMetrics.foreignKeyGroups) !== JSON.stringify(restoredMetrics.foreignKeyGroups)) {
+        mismatches.push('foreign-key violation counts differ between backup and restored copy')
+      }
       if (sourceMetrics.foreignKeyViolations > 0) {
         // Advisory, not failure: the app historically runs without PRAGMA foreign_keys,
         // so a faithful backup can legitimately contain violations. See the runbook.
         warnings.push(
-          `${sourceMetrics.foreignKeyViolations} foreign-key violation(s) present in the backup data itself ` +
-            `(restored identically; app does not enforce FKs): ${JSON.stringify(sourceMetrics.foreignKeyDetail.slice(0, 3))}`,
+          `${sourceMetrics.foreignKeyViolations} foreign-key violation(s) in the source backup. ` +
+            JSON.stringify(sourceMetrics.foreignKeyGroups),
         )
       }
     } catch (e) {

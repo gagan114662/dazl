@@ -349,6 +349,11 @@ const drill = (drillFlag && drillFlag.trim() ? drillFlag : undefined) ?? (proces
   if (!r) problems.push('no readable recovery drill report')
   else {
     const age = ageS(r.started_at); facts.drill_age_s = age; facts.drill_ok = r.ok
+    // A faithful restore can still contain broken references. Keep the report's
+    // per-table details local and expose only counts to the journal/alert.
+    if (Number.isSafeInteger(r.foreign_key_violations) && r.foreign_key_violations >= 0) {
+      facts.drill_foreign_key_violations = r.foreign_key_violations
+    }
     if (typeof r.started_at === 'string' && age !== null && future(r.started_at)) problems.push('last recovery drill report has a future timestamp')
     if (r.ok !== true) problems.push(`last recovery drill FAILED (${(r.steps ?? []).filter((s: { ok: boolean }) => !s.ok).map((s: { step: string }) => s.step).join(', ') || 'unknown step'})`)
     if (age === null || age > max) problems.push(`last recovery drill is ${age}s old (limit ${max}s)`)
@@ -378,7 +383,8 @@ const drill = (drillFlag && drillFlag.trim() ? drillFlag : undefined) ?? (proces
 const state = arg('--state-dir') ?? path.join(dir, '.backup-check')
 const kind = (p: string) => p.replace(/\d+s old/, 'Ns old').replace(/\d+ MB free/, 'N MB free').replace(/about \d+ days/, 'about N days') // numbers change every run; the kind of problem is what is throttled
 problems.sort((a, b) => kind(a).localeCompare(kind(b)) || a.localeCompare(b)) // one set, one stamp, whatever the discovery order or the ages
-const body = { level: problems.length ? 'error' : 'info', type: 'backup_check', ok: problems.length === 0, host: os.hostname(), at: new Date(now).toISOString(), problems, ...facts }
+const level = problems.length ? 'error' : facts.drill_foreign_key_violations ? 'warn' : 'info'
+const body = { level, type: 'backup_check', ok: problems.length === 0, host: os.hostname(), at: new Date(now).toISOString(), problems, ...facts }
 console.log(JSON.stringify(body))
 // Stamps are backup-alert-<hash of the problem kinds>. A healthy run removes only them: the state dir may be shared
 // with scheduler-check (alert-*) or hold other tools' files, and an operator-supplied directory is never deleted.
