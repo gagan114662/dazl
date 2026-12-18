@@ -6,6 +6,7 @@ import type { DiscoveredLead, SeenPage } from './agent.ts'
 import { emailsInText } from '../outreach/published-email.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { fetchPageDetailed, htmlToText } from '../scan/fetch-page.ts'
+import { expiredPostingMarker } from '../scan/closed-job.ts'
 import { dateMentions, eventYears } from '../scan/date-in-text.ts'
 import { dayStatedForEvent, eventDateBound } from '../scan/event-date-binding.ts'
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../scan/timing-proof.ts'
@@ -308,8 +309,11 @@ export function relativeDay(body: string, now: Date, hiringOnly = false): string
   const [d] = [...days]
   return d > reasonLimitDays() ? null : new Date(now.getTime() - d * 86_400_000).toISOString().slice(0, 10)
 }
-function judge(lead: DiscoveredLead, body: string, by: 'reader' | 'dazl', page_age: string | null, now: Date): CheckedLead {
-  if (pageIsGone(body)) return { ...lead, ...indexDate(page_age, now), proof: 'gone', proof_read_by: by, page_age, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false }
+function judge(lead: DiscoveredLead, body: string, by: 'reader' | 'dazl', page_age: string | null, now: Date, title: string | null): CheckedLead {
+  if (pageIsGone(body) || expiredPostingMarker(publicUrl(lead.evidence_url), title, body)) return {
+    ...lead, proof: 'gone', proof_read_by: by, page_age, quote_on_page: false, signal_seen: false, claim_lacks: [],
+    email: null, email_source_url: null, date: null, date_source: null, date_on_page: false, date_on_page_field: null, date_proof: null, date_record_url: null,
+  }
   // A read page supports the signal when the quoted evidence is on it and, in ONE place where it stands, the page's own statements
   // that hold it state the signal line. Places are never added together.
   const named = companyOnPage(lead.company, body), said = quoteStatements(lead.evidence_quote, body)
@@ -635,7 +639,7 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
   // 1. the text Claude's reader returned for this very page
   if (hit?.text) {
     lead = await checkEmailSource(lead, seen)
-    reader = await settle(judge(lead, hit.text, 'reader', hit.page_age, now), hit.text, ask)
+    reader = await settle(judge(lead, hit.text, 'reader', hit.page_age, now, hit.title), hit.text, ask)
     // A printed day is only a reason to fetch a missing quote. The full page must independently prove the event.
     if (!u || reader.proof !== 'confirmed' || reader.quote_on_page || reader.signal_seen || reader.proof_check ||
         reader.signal_by || reader.date_certain === false || reader.contradicted_conditions?.length || !dayOnPage(lead.signal_date, hit.text)) {
@@ -652,7 +656,7 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
       return reader
     }
     const body = text(page.html)
-    const checked = await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now), body, ask)
+    const checked = await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now, htmlToText(page.html).title), body, ask)
     return fromPage(checked, page.html, u, fetchImpl, timeoutMs, now)
   }
   // 2. dazl's own read of the page
@@ -662,9 +666,10 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
       const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } })
       if (r.ok) {
         const html = (await r.text()).slice(0, 1_500_000), body = text(html)
-        const emailPage = { url: r.url || u.href, title: null, page_age: null, text: htmlToText(html, true).text }
+        const { title, text: visible } = htmlToText(html, true)
+        const emailPage = { url: r.url || u.href, title, page_age: null, text: visible }
         lead = await checkEmailSource(lead, [...seen, emailPage])
-        return fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now), body, ask), html, u, fetchImpl, timeoutMs, now)
+        return fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now, title), body, ask), html, u, fetchImpl, timeoutMs, now)
       }
       denied = r.status === 401 || r.status === 403
       // dazl asked and the address is gone: a search result's title does not bring it back
@@ -676,7 +681,7 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
     const read = seen.find(p => p.text && pageKey(p.url) === pageKey(alternate.url))
     if (read?.text) {
       const candidate = { ...lead, evidence_url: alternate.url, evidence_quote: alternate.quote, signal_date: alternate.date }
-      const checked = await settle(judge(candidate, read.text, 'reader', read.page_age, now), read.text, ask)
+      const checked = await settle(judge(candidate, read.text, 'reader', read.page_age, now, read.title), read.text, ask)
       if (isShown(checked)) return checkEmailSource(checked, seen)
     }
   }

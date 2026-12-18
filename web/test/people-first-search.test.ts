@@ -221,3 +221,15 @@ test('profiles and employer evidence share the cap without duplicates or wasted 
   const excluded = 'Studios that do their own printing without contractors'
   assert.ok(peopleQueries([excluded], 'Leeds', ['Owner'], 1)[0].includes(excluded))
 })
+
+test('#2257 profile queries share location exclusions with company discovery',()=>{
+ assert.deepEqual(placesIn('France et Allemagne sauf Autriche'),['France','Allemagne'])
+ assert.deepEqual(placesIn('France & Germany except Austria and Switzerland'),['France','Germany'])
+ assert.deepEqual(placesIn('Trinidad and Tobago, Canada'),['Trinidad and Tobago','Canada'])
+ assert.equal(peopleQueries(['Studios'],'France and Belgium except Austria',['Owner'],5).some(q=>q.includes('Austria')),false)
+})
+
+test('#2257 a reviewed country exclusion cannot become a profile destination or a worldwide search',()=>{
+ assert.deepEqual(placesIn('Belgium and Germany', 'Studios. Skip: Germany'),['Belgium'])
+ assert.deepEqual(peopleQueries(['Studios'],'Germany',['Owner'],6,'Studios. Skip: Germany'),[])
+})

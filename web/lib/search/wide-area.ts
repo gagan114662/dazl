@@ -51,7 +51,8 @@ function scope(location: string, brief?: string) {
   let all = false, continent = false
   for (const [re, set] of CONTINENTS) if (re.test(text)) { continent = true; if (set === 'all') all = true; else for (const c of set) countries.add(c) }
   for (const code of excluded) countries.delete(code)
-  return { countries, all, wide: continent || multi, excluded, query, places }
+  const targets = places.filter(p => !excluded.has(countryName(p) ?? ''))
+  return { countries, all, wide: continent || multi, excluded, query, places: targets }
 }
 
 export function areaOf(location: string): Area {
@@ -74,9 +75,13 @@ export const WIDE_AREA_PROMPT = 'When the SELLER location lists several countrie
 
 // The place a search query names. A wide area written as one string ("United States, United Kingdom, Canada and Europe") makes
 // a poor web search, so each query names one of its places in turn; a single place is used as typed.
+export function searchPlaces(location: string, brief?: string) {
+  return scope(location, brief).places
+}
+
 export function searchPlace(location: string, i: number): string {
   const area = scope(location)
   if (!area.wide) return area.query
-  const places = area.places.filter(p => !area.excluded.has(countryName(p) ?? ''))
+  const places = area.places
   return places.length ? places[i % places.length] : ''
 }

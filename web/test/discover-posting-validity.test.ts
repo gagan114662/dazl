@@ -1,8 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { DiscoveredLead } from '../lib/discover/agent.ts'
-import { checkLead, isShown, structuredDay } from '../lib/discover/check.ts'
+import { checkLead, isShown, structuredDay, type CheckedLead } from '../lib/discover/check.ts'
 import { dayOf, postingExpired } from '../lib/discover/ats-dates.ts'
+import { closedJobEvidence } from '../lib/scan/closed-job.ts'
+import { htmlToText } from '../lib/scan/fetch-page.ts'
+import { verifyBuyerEvidence } from '../lib/search/hermes-verify.ts'
+import { earlyProof } from '../lib/search/buyer-research-agent.ts'
 
 // Anonymized public mirror from the December founder search. The text was
 // still online, and the original posting day was well inside the age limit.
@@ -21,6 +25,61 @@ const expired = {
 const page = (nodes: unknown, extra = '') =>
   `<script type="application/ld+json">${JSON.stringify(nodes)}</script><h1>${title}</h1><p>${signal}.</p>${extra}`
 const read = (body: string): typeof fetch => async () => new Response(body, { headers: { 'content-type': 'text/html' } })
+
+// The board keeps the entire posting online without a structured deadline.
+// The first heading is its status and the next heading is the posting title.
+const detail = 'https://board.example/companies/northwind/jobs/account-executive'
+const role = 'GTM Account Executive (all levels)'
+const heading = `<title>${role} - Northwind Careers</title><header>${'Find work and browse opportunities. '.repeat(16)}</header>`
+const notice = '<h1>Expired</h1><div>6 years ago</div>'
+const posting = `<h1>${role}</h1><p>Full time.</p><p>${signal}.</p>${'<p>Company description and benefits.</p>'.repeat(100)}`
+const archived = heading + '<main>' + notice + posting + '</main>'
+const candidate = { signal, source_url: detail }
+
+test('#2250 the visible expiry beside the main posting title survives HTML flattening and keeps its provenance', () => {
+  const page = { ...htmlToText(archived), retrievedAt: 1900000000 }
+  assert.deepEqual(closedJobEvidence(candidate, page), {
+    sourceUrl: detail, marker: 'Expired 6 years ago', checkedAt: page.retrievedAt,
+  })
+})
+
+test('#2250 a visible expiry invalidates the posting via direct discovery, a reader and the Hermes proof check', async () => {
+  const page = { ...htmlToText(archived), url: detail, page_age: '1 day ago' }
+  const seed: CheckedLead = {
+    ...lead, evidence_url: detail, proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false,
+    date: null, date_on_page: false, date_source: null, page_age: null, claim_lacks: [],
+  }
+  const original = globalThis.fetch
+  globalThis.fetch = read(archived)
+  try {
+    for (const checked of [
+      await checkLead(seed, [], read(archived), 5000, now),
+      await checkLead(seed, [page], read(archived), 5000, now),
+      await verifyBuyerEvidence(seed, [page], { ...lead, evidence_url: detail }, now, { narrowQuote: true }),
+    ]) {
+      assert.deepEqual([checked.proof, isShown(checked), checked.date, checked.date_source, checked.email],
+        ['gone', false, null, null, null])
+    }
+    assert.equal(await earlyProof(seed, page), null)
+  } finally { globalThis.fetch = original }
+})
+
+test('#2250 an old posting elsewhere or a press article cannot close the main job', async () => {
+  for (const [source, html] of [
+    [detail, heading + '<h1>Related jobs</h1>' + notice + posting],
+    [detail, heading + notice + '<h1>Different posting</h1>' + posting],
+    [detail, heading + '<h1>' + role + '</h1><p>Posted December 12, 2026.</p><aside>' + notice + posting + '</aside>'],
+    [detail, heading + '<p>A permit expired 6 years ago. The new leader has joined.</p>' + posting],
+    [detail, heading + posting + notice + posting],
+    ['https://board.example/press/new-leader', archived],
+    ['https://board.example/companies/northwind/jobs', archived],
+  ]) {
+    assert.equal(closedJobEvidence({ ...candidate, source_url: source }, { ...htmlToText(html), retrievedAt: 1 }), null)
+    const checked = await checkLead({ ...lead, evidence_url: source }, [], read(html), 5000, now)
+    assert.equal(checked.proof, 'confirmed', source)
+    assert.equal(isShown(checked), true)
+  }
+})
 
 test('a dated but expired job cannot become a current signal from markup, a posted line or a reader', async () => {
   const markup = page(expired)

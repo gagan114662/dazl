@@ -617,7 +617,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // searches still run after them, so nothing the company-first search found is lost.
     const peopleRoles=agentMode&&describesPeople(input.query)?rolesIn(input.query):[]
     if(peopleRoles.length){
-      const people=peopleQueries(plan.buyer_types,plan.location,peopleRoles,Math.min(PEOPLE_QUERIES,limits.queries))
+      const people=peopleQueries(plan.buyer_types,plan.location,peopleRoles,Math.min(PEOPLE_QUERIES,limits.queries),target)
       plan.search_queries=combinePeopleQueries(people,plan.search_queries,limits.queries)
       console.info(JSON.stringify({type:'buyer_people_first',job_id:deps.jobId,roles:peopleRoles,queries:people.filter(q=>plan.search_queries.includes(q)).length}))
     }

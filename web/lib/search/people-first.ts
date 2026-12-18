@@ -10,6 +10,7 @@
 // buyer_candidates answer the gateway already has); a line it does not place is not a lead. Each kept person goes to the
 // usual company research with their name, role and profile line already in hand, and is shown only once that research has
 // confirmed the company from its own pages, like every other lead (owner decision 2026-12-12).
+import { searchPlaces } from './wide-area.ts'
 import { employerCategory } from './free-buyer-lanes.ts'
 import { positiveBrief } from '../scan/search-audience.ts'
 import type { CheckedLead } from '../discover/check.ts'
@@ -58,15 +59,15 @@ export function rolesIn(brief: string): string[] {
 export const describesPeople = (query: string): boolean => process.env.DAZL_PEOPLE_FIRST !== '0' && rolesIn(query).length > 0
 
 // The places a location names, each searched on its own: "United States, United Kingdom, Canada and Europe" is four places.
-export function placesIn(location: string): string[] {
-  return [...new Set(location.split(/\s*(?:,|;|\/|\band\b|&)\s*/i).map(p => p.trim()).filter(p => p.length >= 2))].slice(0, 6)
+export function placesIn(location: string, brief?: string): string[] {
+  return [...new Set(searchPlaces(location, brief).filter(p => p.length >= 2))].slice(0, 6)
 }
 
 // The searches: for each kind of buyer and each place, one search for public profiles holding the roles asked for. Kinds and
 // places are interleaved so the first searches already cover every kind and place, and the list stops at max.
-export function peopleQueries(types: string[], location: string, roles: string[], max: number): string[] {
-  const places = placesIn(location), who = roles.slice(0, 3).map(r => `"${r.replace(/["()]/g, ' ').trim()}"`).join(' OR ')
-  if (!who || !types.length) return []
+export function peopleQueries(types: string[], location: string, roles: string[], max: number, brief?: string): string[] {
+  const places = placesIn(location, brief), who = roles.slice(0, 3).map(r => `"${r.replace(/["()]/g, ' ').trim()}"`).join(' OR ')
+  if (!who || !types.length || (location.trim() && !places.length)) return []
   const out: string[] = []
   const clean = (t: string) => t.replace(/["()]/g, ' ').replace(/\s+/g, ' ').trim()
   // Every kind of buyer in every place, in an order where each early round already reaches every place and every kind.
