@@ -4,6 +4,7 @@ import { countryOfSite, phoneKey, toE164 } from '../../../lib/outreach/phone.ts'
 import { domainReviewFor } from '../../../lib/outreach/domain-review-view.ts'
 import { classifyPurpose, displayedEmailSource, emailSourceUrl, publishedContact, PUBLISHED_EMAIL_RE, type PublishedEmailLead } from '../../../lib/outreach/published-email.ts'
 import { displayedCompanyPhones } from '../../../lib/scan/displayed-company-phones.ts'
+import { discoveryDisplayEvidence } from '../../../lib/scan/lead-card.ts'
 
 type Fact = NonNullable<PublishedEmailLead['enrichments']>[number] & { suppressed?: number | null; source_date?: string | null }
 export type ResultContactLead = Omit<PublishedEmailLead, 'enrichments'> & {
@@ -16,12 +17,16 @@ export type ResultContactLead = Omit<PublishedEmailLead, 'enrichments'> & {
 function sourcedAddress(lead: ResultContactLead) {
   if (lead.recipient_refused || lead.email_cannot_receive_mail || discoverRequestReply(lead)) return null
   const rows = lead.enrichments ?? []
-  const published = publishedContact(lead)
-  if (published?.purpose === 'non-sales') return null
   const discover = isDiscoverLead(lead)
-  const found = discover ? discoverContact(lead)?.email : null
-  let email = published?.email ?? found?.address
-  let source = email && (found?.address === email ? found.source : displayedEmailSource(lead, email))
+  // Discovery promotes proven buyer addresses and company inboxes after its
+  // identity checks. Raw crawl evidence may belong to a different employee.
+  const found = discoverContact(lead)?.email
+  if (discover && !found) return null
+  const displayed = found ? discoveryDisplayEvidence(lead, found.address) : lead
+  const published = publishedContact(displayed)
+  if (published?.purpose === 'non-sales') return null
+  let email = found?.address ?? published?.email
+  let source = found?.source ?? (email && displayedEmailSource(lead, email))
   if (!source && email && !discover && lead.contact_context) {
     source = displayedEmailSource({ ...lead, evidence_excerpt: lead.contact_context.excerpt, source_url: lead.contact_context.source_url }, email)
   }
@@ -34,9 +39,9 @@ function sourcedAddress(lead: ResultContactLead) {
   }
   if (!email || !PUBLISHED_EMAIL_RE.test(email) || !emailSourceUrl(source)) return null
   const address = email.trim().toLowerCase()
-  if (classifyPurpose(address, lead.contact_context).purpose === 'non-sales' ||
+  if (classifyPurpose(address, displayed.contact_context).purpose === 'non-sales' ||
       rows.some(r => r.kind === 'email' && r.suppressed && r.value.trim().toLowerCase() === address) ||
-      deliverabilityBlocked(address, rows) || domainReviewFor(lead, rows).state === 'required') return null
+      deliverabilityBlocked(address, rows) || domainReviewFor(displayed, displayed.enrichments).state === 'required') return null
   if ((discover || display?.display_only) && !emailOnCompanySite(address, source, lead.company_domain)) return null
   return address
 }

@@ -1,6 +1,6 @@
 import { jsonLdBodies, sectionMarkup, stripHtml, visibleHtml } from '../page-markup.ts'
 import { COMPANY_INBOX_LABEL } from '../discover/card.ts'
-import { contactPageOnSite } from '../discover/company-lines.ts'
+import { companyPhoneKey, contactPageOnSite, phonePageOnSite, primaryCompanyLine } from '../discover/company-lines.ts'
 export { contactPageOnSite }
 import { COMPANY_FIRST_ROLE_LABEL, recordCompanyFirstPublishedDisplay, withdrawCompanyFirstPublishedDisplay } from '../people/company-first-published-display.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
@@ -790,11 +790,12 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   // previous number for each link or collect more than can fit on the card.
   const numbers = new Map<string, Found>()
   const restrictedNumbers = new Set<string>()
+  const primary = new Set<string>()
   // A directory, a team profile and a mobile or application-only line can
   // all appear on the right domain without being its main business number.
-  const companyPage = contactPageOnSite(pageUrl, site) &&
+  const companyPage = phonePageOnSite(pageUrl, site) &&
     !/\/(?:team|our-team|people|staff|management|leadership)(?:\/|$)/i.test(new URL(pageUrl).pathname)
-  const restricted = /\b(?:mobile|mobil|cell(?:ular)?|móvil|personal|private|direct|fax|recruit(?:ing|ment)?|careers?|candidates?|applicants?|applications?|résumés?|press|media|emergency|sms|text(?: us)?)\b/i
+  const restricted = /\b(?:mobile|mobil|cell(?:ular)?|móvil|personal|private|direct|fax|recruit(?:ing|ment)?|careers?|candidates?|applicants?|applications?|résumés?|press|media|emergency[ -]+(?:only|line|hotline|phone|number|contact)|sms|text(?: us)?)\b/i
   const officeLabel = /\b(?:main(?: line)?|switchboard|reception|front desk|head office)\b/i
   const lineContext = (s: string) => stripHtml(s).replace(/\s+/g, ' ').trim()
   const addPhone = (raw: string, context: string, office = false) => {
@@ -802,35 +803,57 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
     if (!/^\+?[\d() .-]{8,40}$/.test(value)) return
     const digits = value.replace(/\D/g, '')
     if (digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits)) return
-    if (restricted.test(context)) { restrictedNumbers.add(digits); return }
+    const key = companyPhoneKey(value, site)
+    if (restrictedNumbers.has(key)) return
+    const prior = numbers.get(key)
+    // A conflicting mobile or fax label wins regardless of document order.
+    // Remove earlier proof and prevent a later link or schema re-promoting it.
+    if (restricted.test(context)) {
+      restrictedNumbers.add(key)
+      primary.delete(key)
+      if (prior) {
+        numbers.delete(key)
+        out.delete('phone' + prior.value)
+      }
+      return
+    }
+    // Instructions about an emergency cannot establish a main line, but
+    // use in an emergency need not contradict a separately proven office line.
+    if (/\bemergency\b/i.test(context) || (!prior && numbers.size === 6)) return
     // The word "office" in a nearby mailbox does not label a phone.
     // Keep the original context for all restrictions above.
     const caption = context.replace(/[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,253}/gi, ' ')
     const main = companyPage && !/whats\s?app/i.test(context) && (office || officeLabel.test(caption) ||
       /\b(?:call(?: us)?|dial|phone|tel(?:ephone)?|office|contact)\b/i.test(caption))
-    const prior = numbers.get(digits)
+    if (main && (office || /\b(?:main line|switchboard|head office)\b/i.test(caption))) primary.add(key)
     // A bare tel link often precedes the same, explicitly attributed number.
     // A repeated phone gains stronger proof, never a second slot.
     if (prior) {
-      if (main && !restrictedNumbers.has(digits)) prior.label = 'Company main line'
+      if (main) prior.label = 'Company main line'
       return
     }
-    if (numbers.size === 6 || (office && restrictedNumbers.has(digits))) return
     const row: Found = { kind: 'phone', value, label: main
       ? 'Company main line' : 'phone published on the company site', url: pageUrl }
-    numbers.set(digits, row)
+    numbers.set(key, row)
     add(row)
   }
   for (const m of body.matchAll(/<a\b[^>]{0,2000}?\shref\s*=\s*["']tel:([^"<>']{1,100})["']/gi)) {
-    if (numbers.size === 6) break
     const start = m.index ?? 0
-    const prefix = body.slice(Math.max(0, start - 90), start).split(/<\/(?:p|li|div|a)>|<br\s*\/?>/i).pop() ?? ''
+    // The bounded prefix can begin midway through a tag. Do not interpret
+    // attributes such as data-text as part of a phone label.
+    const prefix = body.slice(Math.max(0, start - 90), start).replace(/^[^<>]*>/, '')
+      .split(/<\/(?:p|li|div|a)>|<br\s*\/?>/i).pop() ?? ''
     const anchor = body.slice(start, start + m[0].length + 180).split(/<\/a>|<a\b/i, 3)
     const link = anchor[1] ?? ''
     const suffix = (anchor[2] ?? '').split(/<\/?(?:p|li|div|br|a)\b/i)[0]
-    const context = [lineContext(prefix), lineContext('<a' + link), lineContext(suffix),
-      ...Array.from(link.matchAll(/(?:aria-label|title)\s*=\s*["']([^"']{1,100})["']/gi), a => a[1])].join(' ')
-    try { addPhone(decodeURIComponent(m[1]), context) } catch { continue }
+    let target: string
+    try { target = decodeURIComponent(m[1]) } catch { continue }
+    // An icon description or an accessibility label copied from a different
+    // office cannot prove this link is the company's switchboard.
+    const labels = Array.from(link.matchAll(/(?:aria-label|title)\s*=\s*["']([^"']{1,100})["']/gi), a => a[1])
+    const usable = labels.filter(label => restricted.test(label) || (!/\b(?:icon|image|picture|silhouette|illustration)\b/i.test(label) &&
+      !Array.from(label.matchAll(/\+?\d[\d(). -]{6,24}\d/g)).some(n => companyPhoneKey(n[0], site) !== companyPhoneKey(target, site))))
+    addPhone(target, [lineContext(prefix), lineContext('<a' + link), lineContext(suffix), ...usable].join(' '))
   }
   for (const number of officePhones(html, site)) addPhone(number, '', true)
   // Office pages often have a country code on its own line under each address.
@@ -844,18 +867,19 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   // dates, prices, references and registration numbers are left out. A number already read from a tel: link is not added
   // again in another format.
   const text = stripHtml(body).replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
-  const PHONE_LABEL = /(?:^|[^\p{L}])(?:t[eé]l[eé]?(?:f|ph)?[\p{L}]*|phone(?:\s+number)?|call(?:\s+us)?(?:\s+(?:now|today))?|main\s+line|switchboard|reception|front\s+desk|mobile|cell|whats\s?app)\.?\s*(?:\([^)\d]{1,12}\))?\s*(?:(?:on|at)\s+)?[:.\-–]?\s*(\+?\s?\(?\+?\d[\d\s().\-]{6,18}\d)(?![\p{L}\p{N}])/giu
-  const suffixes = new Set([...numbers.keys()].map(digits => digits.slice(-9)))
+  const PHONE_LABEL = /(?:^|[^\p{L}])(?:t[eé]l[eé]?(?:f|ph)?[\p{L}]*|phone(?:\s+number)?|call(?:\s+us)?(?:\s+(?:now|today))?|main\s+line|switchboard|reception|front\s+desk|fax|mobile|cell|whats\s?app)\.?\s*(?:\([^)\d]{1,12}\))?\s*(?:(?:on|at)\s+)?[:.\-–]?\s*(\+?\s?\(?\+?\d[\d\s().\-]{6,18}\d)(?![\p{L}\p{N}])/giu
   for (const m of text.matchAll(PHONE_LABEL)) {
-    if (numbers.size === 6) break
     const v = m[1].replace(/\s+/g, ' ').trim()
-    const digits = v.replace(/\D/g, '')
-    if (digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits) || (!numbers.has(digits) && suffixes.has(digits.slice(-9)))) continue
     const start = m.index ?? 0
     const prefix = text.slice(Math.max(0, start - 60), start).split(/[\d.!?]/).pop() ?? ''
     const context = prefix + m[0].slice(0, -m[1].length)
     addPhone(v, context)
-    if (numbers.has(digits)) suffixes.add(digits.slice(-9))
+  }
+  // Multiple locations may each advertise a "Phone" or "Call us" link.
+  // Only a unique organization-level number can disambiguate these.
+  const mains = [...numbers.entries()].filter(([, row]) => row.label === 'Company main line')
+  if (mains.length > 1) {
+    for (const [key, row] of mains) if (primary.size !== 1 || !primary.has(key)) row.label = 'phone published on the company site'
   }
   return contactSlots([...out.values()])
 }
@@ -2610,17 +2634,14 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         if (allowed || confirmedSite) {
           // Only retain numbers on pages checked for THIS company. The distinct
           // kind keeps a switchboard out of direct-contact and approval logic.
-          const saved = new Set<string>()
-          for (const f of r.found) {
-            if (f.kind !== 'phone' || f.label !== 'Company main line' || !strictPages?.has(f.url) || f.url.length > 500 || !contactPageOnSite(f.url, site)) continue
-            const key = f.value.replace(/\D/g, '')
-            if (saved.has(key) || !/^\d{8,15}$/.test(key)) continue
-            saved.add(key)
+          const lines = r.found.filter(f => f.kind === 'phone' && f.label === 'Company main line' &&
+            strictPages?.has(f.url) && f.url.length <= 500 && phonePageOnSite(f.url, site))
+          const f = primaryCompanyLine(lines, site, l.source_url, row => row.value, row => row.url)
+          if (f && strictPages) {
             addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'company_phone', value: f.value,
               label: f.label, confidence: null, source_url: f.url, source_date: today,
               retrieved_at: strictPages.get(f.url)!.at })
             n++
-            if (saved.size === 3) break
           }
         }
         if (phoneOnly) {

@@ -55,3 +55,23 @@ test('every kind of buyer in the plan gets its own searches, up to the limit', (
   assert.equal(all.length, 50)
   assert.equal(expandBuyerQueries([], types, 'Anytown', ['Manager'], 12).length, 12)
 })
+
+test('personal research leaves room for planning without slowing other accounts', async () => {
+  const { withChatgptTestIn } = await import('../lib/llm/chatgpt-test.ts')
+  const before = process.env.DAZL_CHATGPT_TEST_USERS
+  const config = { DAZL_SEARCH_RESEARCH_PARALLEL: '5' }
+  process.env.DAZL_CHATGPT_TEST_USERS = 'operator'
+  try {
+    const read = (user: string, n: number) => withChatgptTestIn(
+      { get: async () => ({ n }) } as never, user, async () => {
+        await Promise.resolve()
+        return [searchLimits(config).parallel, searchLimits({ DAZL_SEARCH_RESEARCH_PARALLEL: '1' }).parallel]
+      })
+    assert.deepEqual(await Promise.all([read('operator',1),read('customer',1),read('operator',2)]),
+      [[2,1],[5,1],[5,1]])
+    assert.equal(searchLimits(config).parallel, 5)
+  } finally {
+    if (before === undefined) delete process.env.DAZL_CHATGPT_TEST_USERS
+    else process.env.DAZL_CHATGPT_TEST_USERS = before
+  }
+})
