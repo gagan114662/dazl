@@ -75,28 +75,30 @@ class InvalidCompletion(ValueError):
 
 
 def complete_once(payload, *, resolve, build, kwargs_for):
-    if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind', 'cache_prefix_chars'}:
-        raise InvalidCompletion('unsupported_request')
-    prompt, tokens = payload.get('prompt'), payload.get('max_tokens', MAX_TOKENS)
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode('utf-8')) > 32000:
-        raise InvalidCompletion('invalid_prompt')
-    if type(tokens) is not int or not 1 <= tokens <= MAX_TOKENS or payload.get('model', MODEL) not in MODELS:
-        raise InvalidCompletion('invalid_completion_limit')
-    # The opening of a prompt that is the same on every call of a search (its standing instructions) may be marked for the
-    # provider's prompt cache: later calls then pay a tenth for that part. The split never changes the text that is sent.
-    stable = payload.get('cache_prefix_chars')
-    if stable is not None and (type(stable) is not int or not 0 < stable < len(prompt)):
-        raise InvalidCompletion('invalid_cache_prefix')
-    content = prompt if stable is None else [{'type': 'text', 'text': prompt[:stable], 'cache_control': {'type': 'ephemeral'}}, {'type': 'text', 'text': prompt[stable:]}]
-    model = payload.get('model', MODEL)
-    kind = payload.get('response_kind')
-    if kind is not None and (not isinstance(kind, str) or kind not in SCHEMAS):
-        raise InvalidCompletion('unsupported_response_kind')
-    runtime = resolve(requested='anthropic', target_model=model)
-    if runtime.get('provider') != 'anthropic' or runtime.get('api_mode') != 'anthropic_messages' or not runtime.get('api_key'):
-        raise InvalidCompletion('anthropic_auth_unavailable')
-    client = build(runtime['api_key'], runtime.get('base_url'), timeout=90, drop_context_1m_beta=True, provider='anthropic', requested_provider='anthropic')
+    client = None
+    dispatched = False
     try:
+        if not isinstance(payload, dict) or set(payload) - {'prompt', 'max_tokens', 'model', 'response_kind', 'cache_prefix_chars'}:
+            raise InvalidCompletion('unsupported_request')
+        prompt, tokens = payload.get('prompt'), payload.get('max_tokens', MAX_TOKENS)
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode('utf-8')) > 32000:
+            raise InvalidCompletion('invalid_prompt')
+        if type(tokens) is not int or not 1 <= tokens <= MAX_TOKENS or payload.get('model', MODEL) not in MODELS:
+            raise InvalidCompletion('invalid_completion_limit')
+        # The opening of a prompt that is the same on every call of a search (its standing instructions) may be marked for the
+        # provider's prompt cache: later calls then pay a tenth for that part. The split never changes the text that is sent.
+        stable = payload.get('cache_prefix_chars')
+        if stable is not None and (type(stable) is not int or not 0 < stable < len(prompt)):
+            raise InvalidCompletion('invalid_cache_prefix')
+        content = prompt if stable is None else [{'type': 'text', 'text': prompt[:stable], 'cache_control': {'type': 'ephemeral'}}, {'type': 'text', 'text': prompt[stable:]}]
+        model = payload.get('model', MODEL)
+        kind = payload.get('response_kind')
+        if kind is not None and (not isinstance(kind, str) or kind not in SCHEMAS):
+            raise InvalidCompletion('unsupported_response_kind')
+        runtime = resolve(requested='anthropic', target_model=model)
+        if runtime.get('provider') != 'anthropic' or runtime.get('api_mode') != 'anthropic_messages' or not runtime.get('api_key'):
+            raise InvalidCompletion('anthropic_auth_unavailable')
+        client = build(runtime['api_key'], runtime.get('base_url'), timeout=90, drop_context_1m_beta=True, provider='anthropic', requested_provider='anthropic')
         kwargs = kwargs_for(model=model, messages=[{'role': 'user', 'content': content}], tools=None, max_tokens=tokens, reasoning_config=None, tool_choice='none', is_oauth=runtime.get('is_oauth', False), base_url=runtime.get('base_url'), drop_context_1m_beta=True)
         # Enforce the transport boundary even if the native compatibility adapter changes.
         if kwargs.get('max_tokens') != tokens or kwargs.get('tools') or kwargs.get('thinking'):
@@ -107,12 +109,21 @@ def complete_once(payload, *, resolve, build, kwargs_for):
             if len(json.dumps(schema).encode('utf-8')) > SCHEMA_MAX_BYTES:
                 raise InvalidCompletion('schema_too_large')
             kwargs['output_config'] = {**kwargs.get('output_config', {}), 'format': {'type': 'json_schema', 'schema': schema}}
-        reply = client.messages.create(**kwargs)
+        create = client.messages.create
+        dispatched = True
+        reply = create(**kwargs)
         return {'response': ''.join(b.text for b in reply.content if b.type == 'text'), 'model': reply.model, 'usage': reply.usage.model_dump(), 'stop_reason': getattr(reply, 'stop_reason', None)}
+    except InvalidCompletion:
+        raise
+    except Exception as error:
+        if not dispatched:
+            raise InvalidCompletion('native_setup_unavailable') from error
+        raise
     finally:
         # A cleanup failure must not erase a receipt or replace a refusal.
         try:
-            client.close()
+            if client is not None:
+                client.close()
         except Exception:
             import sys
             print('native_completion_close_failed', file=sys.stderr, flush=True)
@@ -120,8 +131,11 @@ def complete_once(payload, *, resolve, build, kwargs_for):
 def native_complete(payload):
     # Use the existing credential resolver and its single refresh authority.
     # Never invoke a Hermes conversation, tool loop, memory or fallback provider.
-    from hermes_cli.runtime_provider import resolve_runtime_provider
-    from agent.anthropic_adapter import build_anthropic_client, build_anthropic_kwargs, anthropic_route_is_oauth
+    try:
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+        from agent.anthropic_adapter import build_anthropic_client, build_anthropic_kwargs, anthropic_route_is_oauth
+    except Exception as error:
+        raise InvalidCompletion('native_setup_unavailable') from error
     def resolve(**kwargs):
         runtime = resolve_runtime_provider(**kwargs)
         runtime['is_oauth'] = anthropic_route_is_oauth(runtime.get('base_url'), runtime.get('api_key'), provider='anthropic')
