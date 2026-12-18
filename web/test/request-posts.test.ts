@@ -248,6 +248,10 @@ test('only printed supplier invitations pass the organisation check even if ever
  const notice={...page,title:'Oakville cleaning notices',text:[...bad,tender,'December 3, 2026'].join('\n')}
  const posts=[...bad,tender,'The city invites bids for an unprinted contract.'].map(quote=>({...family,poster:null,quote}))
  const opts={city:'Oakville',procurementOnly:true}
+ const dash=tender.replace(' for ', ' — for ')
+ const proposal={posts:[{...family,poster:null,quote:dash.replace('—','-')}]}
+ assert.equal(mod!.acceptRequestPosts({...notice,text:dash},proposal,today,opts).length,1)
+ assert.deepEqual(mod!.acceptRequestPosts({...notice,text:dash+' Status: Closed'},proposal,today,opts),[])
  assert.deepEqual(mod!.acceptRequestPosts(notice,{posts},today,opts).map(p=>p.quote),[tender])
  assert.deepEqual(mod!.acceptRequestPosts({...notice,title:'Awarded contracts'},{posts},today,opts),[])
  assert.deepEqual(mod!.acceptRequestPosts({...notice,text:tender+' Status: Closed'},{posts},today,opts),[])

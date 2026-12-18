@@ -97,7 +97,11 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
               </a>}
               {query.length >= 480 && <small aria-live="polite">{600 - query.length} left</small>}
               {reviewNeeded ? <Link prefetch={false} className="btn-primary" href="/app/leads">Check Leads</Link> :
-                <button className="btn-primary" disabled={busy || !profileReady || needsOffer} aria-keyshortcuts="Control+Enter Meta+Enter">{busy ? 'Starting...' : 'Start search'}</button>}
+                <button className="btn-primary" disabled={busy || !profileReady || needsOffer} aria-keyshortcuts="Control+Enter Meta+Enter"
+                  aria-busy={busy} title={busy ? 'Starting...' : 'Start search'}>
+                  <span className={sendToSetup ? 'sr-only' : undefined}>{busy ? 'Starting...' : 'Start search'}</span>
+                  {sendToSetup && <Icon name="arrow" />}
+                </button>}
               {profile === 'failed' && <p className="text-sm" role="alert">Could not load what you sell. <button type="button" className="underline underline-offset-2" onClick={() => setProfile('loading')}>Try again</button></p>}
               {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={WELCOME_HREF}>Set it up</a></p>}
             </div>

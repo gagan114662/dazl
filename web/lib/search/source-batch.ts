@@ -37,7 +37,8 @@ export async function sourceBatch(
 ): Promise<BatchAnswer> {
   const retries = singleTurn ? 0 : followup ? 1 : 4
   const duration = followup && !singleTurn ? FOLLOWUP_MS : WINDOW_MS
-  const deadline = Math.min(window.deadline, Date.now() + duration)
+  const hardStop = Date.now() + duration
+  const deadline = () => Math.min(window.deadline, hardStop)
   let remaining = 100_000
   let reply: BatchAnswer = 'timeout'
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -51,7 +52,7 @@ export async function sourceBatch(
     // A sibling may receive a longer cooldown while this worker is asleep.
     while (Math.max(next, window.cooldown.until) > Date.now()) {
       const when = Math.max(next, window.cooldown.until)
-      if (when >= deadline) return window.cooldown.until >= deadline && attempt === 0 ? 'cooldown' : reply
+      if (when >= deadline()) return window.cooldown.until >= deadline() && attempt === 0 ? 'cooldown' : reply
       await pause(when - Date.now(), undefined, { signal })
       await progress?.()
       signal?.throwIfAborted()
@@ -63,7 +64,7 @@ export async function sourceBatch(
     const network = singleTurn ? WINDOW_MS : size === 1 ? 20_000
       : followup ? (attempt === 0 ? 36_000 : 16_000)
       : Math.min(60_000, remaining - (retries - attempt) * 10_000)
-    const timeout = Math.min(network, deadline - Date.now())
+    const timeout = Math.min(network, deadline() - Date.now())
     if (timeout <= 0) break
     const started = Date.now()
     try {

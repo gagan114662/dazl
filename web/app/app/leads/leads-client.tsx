@@ -307,6 +307,9 @@ export default function LeadsClient() {
   // The profile shown as "Profile used", with the sentence it was used for (null when unknown).
   const [icp, setIcp] = useState<{ icp: Icp; source: string; query?: string | null; websiteReview?: boolean } | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
+  // The editable search box and latest-profile restore can describe a different job.
+  const [submitted, setSubmitted] = useState<{ job: string; audience: string } | null>(null)
+  const audience = submitted?.job === jobId ? submitted.audience : null
   useSearchView(jobId, 'view')
   const [retryOf, setRetryOf] = useState<string | null>(null)
   // Synced in a layout effect, which runs after every render and before any effect or callback can read it.
@@ -640,6 +643,8 @@ export default function LeadsClient() {
       }
       accepted = poll
       statusFails.current = 0
+      setSubmitted(s.job_id === jobId && typeof s.query === 'string' && s.query.trim()
+        ? { job: jobId, audience: s.query } : null)
       const report = s.run_report?.at(-1)
       const notice = report?.attempt === s.attempts ? report?.market_notice : null
       setMarketNotice(typeof notice === 'string' ? { job: jobId, text: notice } : null)
@@ -1162,7 +1167,7 @@ export default function LeadsClient() {
   return (
     <div className="leads-screen p-4 sm:p-8 max-w-6xl mx-auto flex flex-col">
       {/* A scan's own page reads like a conversation: its progress and leads first, the next ask at the bottom. */}
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Leads</h1>
           <p className="text-[var(--ink-2)] text-sm mt-1">{jobId ? 'Open a lead to check the source and choose how to reach out.' : 'Start a new search or return to a previous one.'}<InfoTip>Each lead includes a reason for the match and a source. Check the fit before contacting anyone.</InfoTip></p>
@@ -1171,6 +1176,7 @@ export default function LeadsClient() {
           <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>
         </div>}
       </div>
+      {audience && !statusError && <p data-testid="result-audience" className="result-audience"><span>Search</span> {audience}</p>}
       {invalidSearchLink && jobId && <p role="status" className="text-sm mb-4 rounded-md border border-black/20 px-3 py-2">
         Search not found. This link was invalid, so we opened the search you had in progress.
       </p>}
@@ -1354,7 +1360,7 @@ export default function LeadsClient() {
             <div className="space-y-2" data-testid="scan-live-progress" role="status" aria-live="polite">
               <div className="text-sm font-semibold">{liveProgressLine(live)}</div>
               {live!.companies.length > 0 && (
-                <ul className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-[var(--ink-3,#9ca3af)]" data-testid="scan-live-companies">
+                <ul className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-[var(--ink-3,#9ca3af)]" data-testid="scan-live-companies" tabIndex={0} aria-label="Companies being checked">
                   {live!.companies.map(c => <li key={c.name} className={c.state === 'checking' ? 'text-[var(--ink-2)]' : undefined} data-state={c.state}>{c.name}{c.state === 'checking' ? ' (checking)' : ''}</li>)}
                 </ul>
               )}
@@ -1558,7 +1564,7 @@ export default function LeadsClient() {
       {jobId && savedLink && <div id="saved-leads" tabIndex={-1} className="scroll-mt-20" />}
       {jobId && visibleLeads.length > 0 && (() => {
         const n = cardCounts(visibleLeads, draftedLeads, approved)
-        return <div className="flex flex-wrap items-center gap-2 mb-3">
+        return <div className="flex flex-wrap items-center gap-2 mb-2">
           <div className="seg" role="tablist" aria-label="Filter leads" data-testid="lead-tabs">
             {(['review', 'approved', 'rejected'] as const).map(t => <button key={t} type="button" role="tab" aria-selected={leadTab === t} onClick={() => setLeadTab(t)} data-testid={`tab-${t}`}>{{ review: 'To decide', approved: 'Approved', rejected: 'Rejected' }[t]}</button>)}
           </div>
@@ -1587,7 +1593,7 @@ export default function LeadsClient() {
               ? 'Lead results could not be checked. Refresh to try again.'
               : emptyLeadsMessage(status, 0, hiddenCount, currentView && !currentView.marked ? (currentView.discover ? reviewSplit.review.length : countLine?.needsReview) : 0, !showSeen && repeats.collapsible ? repeats.repeats : 0, !jobId && pastJobs ? pastJobs.filter(j => j.lead_count > 0).length : 0, currentView?.discover && !currentView.marked ? researchLeads.length : 0) ?? ''}</p>
         ) : (
-          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
+          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} tab={leadTab} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
         )}
       </div>
       {/* One lead, opened beside the list: everything about it and every action on it lives here, not on the row. */}

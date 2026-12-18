@@ -50,6 +50,47 @@ test('the first turn may cite automatically read proof and team pages without an
   assert.equal(lead.email_source_url, team)
 })
 
+test('local organisations can finish on their own homepage from an internal page, keeping the verified person and source', async () => {
+  const service = home + 'services'
+  const company = { ...seed, evidence_url: service }
+  const local = { ...context, brief: 'Dental clinics in Toronto' }
+  const email = 'dana.ruiz@northwind.example'
+  const sources = [...pages('Dana Ruiz, Office Manager. ' + email), {
+    url: service, title: seed.company, text: 'See our services.', navigation_links: [team], page_age: null,
+  }]
+  const reads: string[] = [], published: CheckedLead[] = []
+  const lead = await researchBuyer(company, local, {
+    localCompanies: true, read: async url => { reads.push(url); return sources.find(s => s.url === url) ?? null },
+    search: async () => assert.fail('all proof already read'), mx: async () => false, publish: row => { published.push(row) },
+    ask: async prompt => {
+      assert.match(prompt, /finish now with the official domain/)
+      assert.ok(prompt.includes(quote))
+      return { action:'finish', record:{...contact, area:'in_named_place', located_in:local.location, email, email_source_url:team} }
+    },
+  })
+  assert.deepEqual(reads,[service,home,team])
+  assert.deepEqual(published,[lead])
+  assert.equal(lead.proof,'confirmed')
+  assert.equal(lead.domain,contact.domain)
+  assert.equal(lead.evidence_url,home)
+  assert.equal(lead.email,email)
+  assert.equal(lead.email_source_url,team)
+})
+
+test('a wider service area cannot rescue an office placed outside the requested town', async () => {
+  const coverage = 'Northwind Dental serves the greater metro area.'
+  const lead = await researchBuyer(seed, { ...context, brief: 'Dental clinics in Toronto' }, {
+    localCompanies:true, read:async url => ({url,title:seed.company,page_age:null,text:'Northwind Dental is based in Elsewhere. ' + coverage}),
+    search:async () => [], mx:async () => false, publish:() => {},
+    fitCheck:async prompt => prompt.includes('Decide two things')
+      ? {record:{competitive_relation:'end_buyer',area:'elsewhere',located_in:'Elsewhere'}}
+      : {record:{area:'in_named_place',located_in:'greater metro area',primary_business_quote:coverage}},
+    ask:async () => assert.fail('no contact work on an excluded location'),
+  })
+  assert.equal(lead.contact_research?.reason,'outside_service_area')
+  assert.notEqual(lead.proof,'confirmed')
+})
+
 test('a legacy MX action and final inference share only that domain’s answer, never a verified address', async () => {
   const sources = pages('Jordan Carroll, Sales Director jordan.carroll@northwind.example. Dana Ruiz, Office Manager.')
   for (const domain of ['NORTHWIND.EXAMPLE', 'different.example']) {

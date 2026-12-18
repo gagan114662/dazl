@@ -29,7 +29,7 @@ test('#1812: a full history list offers the older searches control', () => {
 test('#1812: the sidebar latest-search redirect keeps the workspace total visible', () => {
   const sidebar = read('../app/app/nav.tsx').match(/href: '(\/app\/leads\?latest=1)', label: 'Leads'/)?.[1]
   assert.ok(sidebar, 'sidebar Leads entry')
-  const redirect = leads.match(/else (if \(params\.get\('latest'\)[\s\S]*?\n      \})/)?.[1]
+  const redirect = leads.match(/else (if \(!params\.has\('job_id'\) && params\.get\('latest'\)[\s\S]*?\n      \})/)?.[1]
   assert.ok(redirect, 'latest-search redirect')
   const destinations: string[] = []
   const id = 'a'.repeat(24)
@@ -39,6 +39,13 @@ test('#1812: the sidebar latest-search redirect keeps the workspace total visibl
     window: { location: { replace: (url: string) => destinations.push(url) } },
   })
   assert.deepEqual(destinations, [`/app/leads?job_id=${id}`])
+  for (const explicit of ['bad', '', 'b'.repeat(24)]) {
+    runInNewContext(redirect, {
+      params: new URLSearchParams({ latest: '1', job_id: explicit }),
+      jobs: [{ id, status: 'done', lead_count: 1 }],
+      window: { location: { replace: () => assert.fail('must not replace an explicit search') } },
+    })
+  }
 
   const effect = leads.match(/const \[ready, setReady\][\s\S]*?const \[pastJobs, setPastJobs\]/)?.[0]
   assert.ok(effect, 'workspace count read')

@@ -844,7 +844,7 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   // dates, prices, references and registration numbers are left out. A number already read from a tel: link is not added
   // again in another format.
   const text = stripHtml(body).replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
-  const PHONE_LABEL = /(?:^|[^\p{L}])(?:t[eé]l[eé]?(?:f|ph)?[\p{L}]*|phone|call(?:\s+us)?|mobile|cell|whats\s?app)\.?\s*(?:\([^)\d]{1,12}\))?\s*(?:(?:on|at)\s+)?[:.\-–]?\s*(\+?\s?\(?\+?\d[\d\s().\-]{6,18}\d)(?![\p{L}\p{N}])/giu
+  const PHONE_LABEL = /(?:^|[^\p{L}])(?:t[eé]l[eé]?(?:f|ph)?[\p{L}]*|phone(?:\s+number)?|call(?:\s+us)?(?:\s+(?:now|today))?|main\s+line|switchboard|reception|front\s+desk|mobile|cell|whats\s?app)\.?\s*(?:\([^)\d]{1,12}\))?\s*(?:(?:on|at)\s+)?[:.\-–]?\s*(\+?\s?\(?\+?\d[\d\s().\-]{6,18}\d)(?![\p{L}\p{N}])/giu
   const suffixes = new Set([...numbers.keys()].map(digits => digits.slice(-9)))
   for (const m of text.matchAll(PHONE_LABEL)) {
     if (numbers.size === 6) break
@@ -1974,7 +1974,7 @@ export function crawlEligibleHolds(): string[] {
   return [...new Set(['outside_window_undated', ...SEARCHABLE_HOLDS])].filter(r => !EVENT_OVER_HOLDS.has(r))
 }
 
-export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string; leadId?: string }[]; allowContact?: (leadId: string, site: string, value: { name?: string; email?: string | null } | 'site' | 'people') => boolean; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; phoneOnlyIds?: ReadonlySet<string>; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
+export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string; leadId?: string }[]; allowContact?: (leadId: string, site: string, value: { name?: string; email?: string | null } | 'site' | 'people') => boolean; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onlySite?: string; phoneOnlyIds?: ReadonlySet<string>; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
   try {
     if (!sitecrawlEnabled(deps.env)) return
     // Caller-supplied jobs and lead subsets are not an ownership boundary. Fail closed before any network or write.
@@ -2218,6 +2218,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         db.prepare("DELETE FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'sitecrawl' AND kind = 'company_phone'").run(tenantId, l.id)
       } else if (companyFirstContacts) {
         await withdrawCompanyFirstPublishedDisplay(db, tenantId, l.id)
+        if (deps.signal?.aborted || (deps.onlySite && deps.allowContact && !deps.allowContact(l.id, deps.onlySite, 'site'))) return
         // A selected refresh withdraws stale role/mail proof even when this
         // visit is withheld or cannot re-read the company page.
         // A previous run may also have copied the old shared inbox onto the
@@ -2397,9 +2398,10 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       }
       // The buyer already has a proven address. A phone refresh must not
       // replace that domain with a name guess, redirect or other candidate.
-      if (phoneOnly) {
+      if (phoneOnly || deps.onlySite) {
+        // A concurrent first-party check is limited to that one company's site.
         lookupPending = false
-        sites = sites.filter(candidate => candidate === phoneHost)
+        sites = sites.filter(candidate => candidate === (phoneOnly ? phoneHost : deps.onlySite))
         if (!sites.length) return
       }
       let redirects = 0, asks = 0, robotsStopped = false, answered = false
@@ -2456,7 +2458,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // the company and the place must agree), and only when the target's own name is the company's (redirectTargetIsCompanys). Never from a
         // site the page linked, never from a target (no chains), never the host that refused the lead's page, never one already tried; at most
         // 3 lookups and 2 follows per lead; a host's answer is remembered for the rest of the scan.
-        if (!phoneOnly && (r.reason === 'site_unreachable' || r.reason === 'robots_unreachable') && basisOf.get(cand) === 'name_probe' && !followed.has(cand) && redirects < 2 && asks < 3 && !deps.signal?.aborted) {
+        if (!phoneOnly && !deps.onlySite && (r.reason === 'site_unreachable' || r.reason === 'robots_unreachable') && basisOf.get(cand) === 'name_probe' && !followed.has(cand) && redirects < 2 && asks < 3 && !deps.signal?.aborted) {
           let to: string | null = null
           if (redirectSeen.has(cand)) to = redirectSeen.get(cand) ?? null
           else { asks++; try { to = await redirectOf(cand) } catch { to = null } redirectSeen.set(cand, to) }

@@ -109,6 +109,17 @@ test('#1242 keeps structured dates, visible dates and nearby email links in thei
   assert.match(verifiedText(html), /Posted Oct 12 2026-10-12\nEmail us/)
 })
 
+test('#1242 nested containers cannot supply evidence and an omitted head close still exposes the body', () => {
+  for (const tag of ['template', 'svg', 'blockquote']) {
+    const html = '<'+tag+'><'+tag+'>hidden</'+tag+'><!-- </'+tag+'> --><script>"</'+tag+'>"</script>hidden</'+tag+'><p>Public proof</p>'
+    assert.equal(visibleHtml(html, { quotes: true }).trim(), '<p>Public proof</p>')
+    assert.equal(stripHtml(html, ' ', { quotes: true }).trim(), 'Public proof')
+  }
+  for (const start of ['<body>', '']) {
+    assert.equal(verifiedText('<html><head><title>Internal</title><meta charset="utf-8">'+start+'<p>Public proof</p></html>').trim(), 'Public proof')
+  }
+})
+
 test('#1242 the independent verifier handles nested hidden sections and reads only the actual time attribute', () => {
   const html = '<head><title>Metadata only</title></head>' +
     '<template><template>draft</template>also draft</template><svg/>' +

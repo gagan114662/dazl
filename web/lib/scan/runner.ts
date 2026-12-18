@@ -78,7 +78,7 @@ import { evidenceCopyRoom, storeEvidenceCopy } from './evidence-copies.ts'
 import { isJobPage, needsEventBeyondHiring } from '../search/page-class.ts'
 import { extractionNote } from './extraction-note.ts'
 import { canonicalUrl, limits as tfLimits, migrateTinyfish, pickFetchUrls, isLoginWalled, queryPlan, queryPrompt, windowAfter, tfFetch, tfFetchMany, tfSearch, tinyfishEnabled, sanitizeQueries, toEvidence, focusTerms, withGeography } from '../search/tinyfish.ts'
-import { buyerSourceCitation, companyHostsFromSearch, crawlJob, defaultGet, hostNamesFor, MAX_SITES_PER_SCAN, ownSiteHost, sitecrawlEnabled, TECH_AUDIT } from '../connectors/sitecrawl.ts'
+import { buyerSourceCitation, companyHostsFromSearch, crawlConcurrency, crawlJob, defaultGet, hostNamesFor, MAX_SITES_PER_SCAN, ownSiteHost, sitecrawlEnabled, TECH_AUDIT } from '../connectors/sitecrawl.ts'
 import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-site-finder.ts'
 import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
@@ -1678,11 +1678,20 @@ function discoveryRules(db: Database.Database, job: Job) {
   }
   const hasPersonRule = (company: string, domain: string | null) =>
     rejections.person.some(r => sameAccount(r, { company, company_domain: domain }))
-  return { accountHold, checkPerson, hasPersonRule, personHeld }
+  // Use exactly the same account and person restrictions while results arrive and at the end.
+  function allowContact(lead: CheckedLead, site: string, value: { name?: string; email?: string | null } | 'site' | 'people') {
+    if (accountHold({ ...lead, domain: site })) return false
+    if (value === 'site') return true
+    if (value === 'people') return !hasPersonRule(lead.company, site) && !hasPersonRule(lead.company, lead.domain)
+    if (value.email && accountHold({ ...lead, domain: site, email: value.email })) return false
+    return !personHeld(lead.company, site, value.name ?? null, value.email ?? null) &&
+      !personHeld(lead.company, lead.domain, value.name ?? null, value.email ?? null)
+  }
+  return { accountHold, checkPerson, hasPersonRule, personHeld, allowContact }
 }
 
-export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, candidate: CheckedLead, rules = discoveryRules(db, job)): void {
-  db.transaction(() => {
+export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, candidate: CheckedLead, rules = discoveryRules(db, job)): string | undefined {
+  return db.transaction(() => {
     const owned = db.prepare("SELECT 1 FROM scan_jobs WHERE id=? AND user_id=? AND status='running' AND attempts=?").get(job.id,job.user_id,job.attempts)
     if (!owned) throw new ScanStopped()
     if (candidate.proof !== 'confirmed' || candidate.evidence_url.length > 500) return
@@ -1740,7 +1749,63 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, can
     if(lead.linkedin_url) add('linkedin',lead.linkedin_url,lead.person_source_url??lead.evidence_url,'linked from a public page')
     // Worked out, not read: its own kind and label, so nothing that reads a verified email ever sees it.
     if(lead.likely_email&&!lead.email) add('likely_email',lead.likely_email,lead.likely_email_source_url??lead.person_source_url??lead.evidence_url,LIKELY_EMAIL_LABEL)
+    return row.id
   }).immediate()
+}
+
+// A long-running search can stop between companies. Check a finished company's
+// own website while other companies are still being researched. Partial reads,
+// busy workers and third-party evidence fall back to the normal final pass.
+export function discoveryWebsiteChecks(db: Database.Database, job: Job, deps: Pick<RunDeps, 'crawlGet'> & { gapMs?: number } = {}, rules = discoveryRules(db, job)) {
+  const active = new Set<Promise<void>>()
+  const seen = new Set<string>()
+  const complete = new Map<string, string>()
+  const stop = new AbortController()
+  const width = crawlConcurrency(undefined, deps.crawlGet ? 1 : undefined)
+  function publish(candidate: CheckedLead) {
+    const id = streamDiscoveryLeadProgress(db, job, candidate, rules)
+    if (!id || stop.signal.aborted || !sitecrawlEnabled() || active.size >= width || seen.size >= MAX_SITES_PER_SCAN) return
+    const lead = rules.checkPerson(candidate)
+    if (!lead.contact_research || !isShown(lead) || lead.request_reply || lead.email || lead.buyer_excluded) return
+    const site = accountHost(lead.domain)
+    if (!site || seen.has(site) || accountHost(lead.evidence_url) !== site || ownSiteHost(lead.evidence_url) !== site) return
+    const current = () => {
+      if (stop.signal.aborted) return false
+      const currentLead = db.prepare(`SELECT l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
+        WHERE l.id = ? AND l.company = ? AND l.source_url = ? AND l.review_reason IS NULL AND l.quarantined_at IS NULL
+          AND l.human_confirmed_at IS NULL AND j.id = ? AND j.user_id = ? AND j.attempts = ? AND j.status = 'running'`)
+        .get(id, lead.company.slice(0, 150), lead.evidence_url, job.id, job.user_id, job.attempts) as { company_domain: string | null } | undefined
+      return accountHost(currentLead?.company_domain) === site
+    }
+    if (!current()) return
+    seen.add(site)
+    const company = lead.company.slice(0, 150)
+    const task = crawlJob(db, job.user_id, job.id, {
+      leads: [{ id, company, source_url: lead.evidence_url, signal: lead.signal, evidence_excerpt: lead.evidence_quote }],
+      textSites: [{ leadId: id, company, website: site }],
+      companyFirstContacts: true, onlySite: site, get: deps.crawlGet, gapMs: deps.gapMs,
+      signal: AbortSignal.any([stop.signal, AbortSignal.timeout(postFinishBudgetMs())]),
+      allowContact: (_, host, value) => host === site && current() && rules.allowContact(lead, host, value),
+      onContactReadComplete: () => {
+        if (!current()) return
+        const rows = enrichmentsForLeads(db, job.user_id, [id])[id] ?? []
+        const inbox = rows.find(row => row.connector === 'sitecrawl' && row.kind === 'company_route' && row.value && row.source_url)
+        if (inbox && rules.allowContact(lead, site, { email: inbox.value }))
+          addEnrichment(db, job.user_id, id, { ...inbox, connector: 'discover', kind: 'email', label: COMPANY_INBOX_LABEL })
+        complete.set(id, site)
+      },
+    }).finally(() => active.delete(task))
+    active.add(task)
+  }
+  return {
+    publish,
+    completed: (id: string, domain: string | null) => complete.has(id) && complete.get(id) === accountHost(domain),
+    async drain() { await Promise.all(active) },
+    async close() {
+      stop.abort()
+      await Promise.all(active)
+    },
+  }
 }
 
 // Takes back a lead that was shown early, before its research, and that the research then ruled out (a competitor, not an end
@@ -1751,7 +1816,10 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, can
 function removeBareLead(db: Database.Database, job: Job, id: string): boolean {
   const row=db.prepare("SELECT id FROM leads WHERE id=? AND scan_job_id=? AND COALESCE(name,'')='' AND human_confirmed_at IS NULL AND quarantined_at IS NULL").get(id,job.id) as {id:string}|undefined
   if (!row) return false
-  if (db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind IN ('person','email','linkedin','request_reply') LIMIT 1").get(job.user_id,row.id)) return false
+  // A shared inbox published by the website pass is company metadata, like a
+  // switchboard. It must not pin a ruled-out or duplicate company to this search.
+  if (db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND (kind IN ('person','linkedin','request_reply') OR (kind='email' AND COALESCE(label,'') <> ?)) LIMIT 1")
+    .get(job.user_id, row.id, COMPANY_INBOX_LABEL)) return false
   if (tableExists(db,'outreach_messages') && db.prepare('SELECT 1 FROM outreach_messages WHERE lead_id=? LIMIT 1').get(row.id)) return false
   for (const t of ['work_email_lookups','email_candidates','email_patterns','lead_enrichments']) if (tableExists(db,t)) db.prepare(`DELETE FROM ${t} WHERE tenant_id = ? AND lead_id = ?`).run(job.user_id,row.id)
   if (tableExists(db,'lead_sources')) db.prepare('DELETE FROM lead_sources WHERE lead_id = ?').run(row.id)
@@ -1921,6 +1989,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // Each completion retains the scan and account spending gates.
   let verificationStarted:number|null=null, verificationFinished:number|null=null
   let researchInterrupted = false
+  const websites = discoveryWebsiteChecks(db, job, { crawlGet }, rules)
   const hermesRun = async (): Promise<DiscoveryRun> => {
     usedHermes = true
     if (!job.watch_id) known.push(...interruptedCompanies(db, job, sells?.offer || sells?.seller || null))
@@ -1929,10 +1998,16 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       { apiKey: key, signal: undefined, jobId: job.id,
         readyTarget: configuredWantShown(),
         readYield: () => discoverJobCounts(sqliteDb(db), job.user_id, job.id),
-        onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead,rules), onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
+        onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
         // A test hands in its own page reader (fetchPage), as every other step of a scan takes it; without one the search reads the web itself.
         ...(fetchPage ? { readPage: async (url: string) => { const page = await fetchPage(url); return page && 'text' in page ? seenPage(url, page) : null } } : {}) }
-    )
+    ).then(async result => {
+      // No final website pass follows a recoverable research interruption.
+      // Finish the bounded reads already in flight for companies we are keeping.
+      if (result.failure?.message === 'research_interrupted' && !spendAttemptUncertain() && spendAttemptRejected() === null)
+        await websites.drain()
+      return result
+    }).finally(websites.close)
     if (result.stop === 'error') {
       const message = result.failure?.message ?? 'buyer_discovery_failed'
       // Hermes has joined every in-flight request. A settled outage can return
@@ -2143,24 +2218,19 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   }
   if ((needsContactCrawl.length || phoneOnly.length) && sitecrawlEnabled()) {
     beginEnrichment(db, job.id, job.attempts)
-    const completedCrawlIds: string[] = []
+    const completedCrawlIds = needsContactCrawl.filter(row => websites.completed(row.id, byId.get(row.id)?.domain ?? null)).map(row => row.id)
     try {
       const signal = AbortSignal.timeout(postFinishBudgetMs())
       const findSite = jobBankDomainLookups.size
         ? freeSiteFinderFor(db, job, { freeSiteFetch, crawlGet }, signal)
         : undefined
       await crawlJob(db, job.user_id, job.id, {
-        leads: [...needsContactCrawl, ...phoneOnly],
+        leads: [...needsContactCrawl.filter(row => !completedCrawlIds.includes(row.id)), ...phoneOnly],
         phoneOnlyIds: new Set(phoneOnly.map(row => row.id)),
         textSites: siteHints,
         allowContact: (id, site, value) => {
           const lead = byId.get(id)
-          if (!lead || rules.accountHold({ ...lead, domain: site })) return false
-          if (value === 'site') return true
-          if (value === 'people') return !rules.hasPersonRule(lead.company, site) && !rules.hasPersonRule(lead.company, lead.domain)
-          if (value.email && rules.accountHold({ ...lead, domain: site, email: value.email })) return false
-          return !rules.personHeld(lead.company, site, value.name ?? null, value.email ?? null) &&
-            !rules.personHeld(lead.company, lead.domain, value.name ?? null, value.email ?? null)
+          return !!lead && rules.allowContact(lead, site, value)
         },
         companyFirstContacts: true,
         signal,

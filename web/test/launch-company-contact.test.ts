@@ -7,7 +7,10 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { visibleLeadChannels } from '../lib/outreach/company-phone-visibility.ts'
 import { displayedCompanyPhones } from '../lib/scan/displayed-company-phones.ts'
 import { leadCardSummary } from '../lib/scan/lead-card.ts'
-import { createJob } from '../lib/scan/store.ts'
+import { createJob, createQueryJob } from '../lib/scan/store.ts'
+import { type Job, discoveryWebsiteChecks, withdrawDiscoveryLead } from '../lib/scan/runner.ts'
+import { discoverContact } from '../lib/discover/card.ts'
+import type { CheckedLead } from '../lib/discover/check.ts'
 
 const host = 'forestcare.example'
 const origin = 'https://' + host
@@ -24,6 +27,10 @@ test('the same number gains main-line proof from a later labelled citation witho
   for (const proof of [ld(org), ld({ ...org, '@type': ['ProfessionalService'] }),
     '<p>Office phone: ' + phone + '</p>', '<p>Reception ' + link + '</p>']) {
     assert.deepEqual(main(link + proof).map(row => [row.value, row.url]), [[phone, url]])
+  }
+  for (const label of ['Main line', 'Reception', 'Front desk', 'Switchboard', 'Phone number', 'Call now']) {
+    assert.deepEqual(main('<p>' + label + ': ' + phone + '</p>').map(r => r.value), [phone])
+    assert.deepEqual(main('<p>Emergency ' + label + ': ' + phone + '</p>'), [])
   }
   const busy = 'hello@forestcare.example info@forestcare.example sales@forestcare.example team@forestcare.example office@forestcare.example ' +
     '<a href="tel:+14165550100">+14165550100</a><p>Reception ' + link + '</p>'
@@ -81,4 +88,74 @@ test('stored office phone evidence reaches the panel and table without unlocking
   assert.equal(leadCardSummary({ ...saved, quarantined_at: 1 }).mainLineOnly, undefined)
   assert.deepEqual(enrichmentsForLeads(db, 'other', ['lead']), {})
   assert.equal(db.prepare('SELECT count(*) FROM leads WHERE scan_job_id=?').pluck().get(job), 1)
+})
+
+
+test('the first checked business gets its printed switchboard and inbox before other companies finish', async t => {
+  const previous = process.env.SITECRAWL_ENABLED
+  process.env.SITECRAWL_ENABLED = '1'
+  t.after(() => { if (previous === undefined) delete process.env.SITECRAWL_ENABLED; else process.env.SITECRAWL_ENABLED = previous })
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
+  const lead: CheckedLead = {
+    company: 'Forest Care', domain: host, person: null, title: null, confidence: 'high',
+    email: null, email_source_url: null, linkedin_url: null, person_source_url: null,
+    signal: prose, signal_date: null, why: prose, evidence_url: origin + '/news',
+    evidence_quote: prose, proof: 'confirmed', proof_read_by: 'dazl', signal_seen: true, quote_on_page: true,
+    claim_lacks: [], page_age: null, date: null, date_source: null, date_on_page: false,
+    contact_research: { reason: 'no_match', pages_read: 2, team_pages_read: 0, linkedin_match: false },
+  }
+  const inbox = 'hello@' + host
+  const reads: string[] = []
+  const crawlGet: Get = async raw => {
+    reads.push(raw)
+    const u = new URL(raw)
+    const page = u.pathname === '/robots.txt' ? 'User-agent: *\nAllow: /' :
+      u.pathname === '/contact' ? '<p>' + prose + '</p>' + ld(org) + '<p>' + inbox + '</p>' :
+      '<p>' + prose + '</p><a href="/contact">Contact</a>'
+    return { status: 200, body: page, finalUrl: raw }
+  }
+  const start = () => {
+    const id = createQueryJob(db, 'owner', { query: 'Clinics in London', seller: 'Business software' })
+    return db.prepare("UPDATE scan_jobs SET status='running', attempts=1 WHERE id=? RETURNING *").get(id) as Job
+  }
+  const job = start()
+  const checks = discoveryWebsiteChecks(db, job, { crawlGet, gapMs: 0 })
+  try {
+    checks.publish({ ...lead, contact_research: undefined })
+    assert.deepEqual(reads, [], 'no website pass for a provisional result')
+    checks.publish(lead)
+    const id = db.prepare('SELECT id FROM leads WHERE scan_job_id=?').pluck().get(job.id) as string
+    await checks.drain()
+    assert.ok(checks.completed(id, host))
+    checks.publish(lead)
+    assert.equal(reads.filter(u => u === url).length, 1)
+    assert.equal(checks.completed(id, 'unrelated.example'), false)
+    assert.equal(db.prepare('SELECT status FROM scan_jobs WHERE id=?').pluck().get(job.id), 'running')
+    const saved = { company_domain: host, source_kind: 'discover', enrichments: enrichmentsForLeads(db, 'owner', [id])[id] }
+    assert.deepEqual(displayedCompanyPhones(saved).map(p => [p.number, p.source]), [[phone, url]])
+    assert.equal(discoverContact(saved)?.email?.address, inbox)
+    assert.deepEqual(enrichmentsForLeads(db, 'other', [id]), {})
+    withdrawDiscoveryLead(db, job, lead)
+    assert.equal(db.prepare('SELECT 1 FROM leads WHERE id=?').get(id), undefined, 'a shared inbox cannot keep a rejected company')
+    assert.deepEqual(enrichmentsForLeads(db, 'owner', [id]), {})
+  } finally { await checks.close() }
+
+  // A lease can change while the website is answering. A stale worker cannot
+  // publish either contact against the newer attempt.
+  const retry = start()
+  const stale = discoveryWebsiteChecks(db, retry, { gapMs: 0, crawlGet: async raw => {
+    if (raw === url) db.prepare('UPDATE scan_jobs SET attempts = attempts + 1 WHERE id=?').run(retry.id)
+    return crawlGet(raw)
+  } })
+  try {
+    stale.publish(lead)
+    await stale.drain()
+    assert.ok(db.prepare('SELECT 1 FROM scan_jobs WHERE id=? AND attempts>?').get(retry.id, retry.attempts))
+    const id = db.prepare('SELECT id FROM leads WHERE scan_job_id=?').pluck().get(retry.id) as string
+    assert.equal(stale.completed(id, host), false)
+    assert.equal(enrichmentsForLeads(db, 'owner', [id])[id].some(e => ['company_route', 'company_phone', 'email'].includes(e.kind)), false)
+  } finally { await stale.close() }
 })

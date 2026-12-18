@@ -15,7 +15,8 @@ const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-so
 // A launch check returned no company URLs. Its two categories both contained
 // hiring clauses, and two searches also required a second role and an email.
 async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown software businesses "hiring SDRs"', pageText = '', query = 'Software companies hiring SDRs in Anytown',
-  plan: { country?: string; location?: string; earlier?: string[]; local?: string[]; kind?: string; reviewed?: {signals:string[]; exclude:string[]} } = {}) {
+  plan: { country?: string; location?: string; earlier?: string[]; local?: string[]; kind?: string; reviewed?: {signals:string[]; exclude:string[]};
+    rows?: {title:string; url:string; snippet:string}[] } = {}) {
   const searches: string[] = [], prompts: string[] = [], stats: unknown[] = []
   let complete: Record<string, unknown> = {}
   const original = globalThis.fetch, info = console.info
@@ -31,7 +32,7 @@ async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown soft
     const body = JSON.parse(String(init?.body))
     if (u.hostname === 'search.fixture.test') {
       searches.push(...body.queries)
-      return Response.json(Object.fromEntries(body.queries.map((q:string) => [q, q === hitQuery ? [
+      return Response.json(Object.fromEntries(body.queries.map((q:string) => [q, q === hitQuery ? plan.rows ?? [
         { title: 'Fixture listings', url: 'https://index.fixture.test/companies', snippet: 'Named local businesses' },
         { title: 'Unsafe link', url: 'javascript:alert(0)', snippet: 'Never a source' },
       ] : []])))
@@ -419,6 +420,34 @@ test('a local audience needs agreement on the buying organisation and place befo
     const { searches } = await run([type], '', undefined, '', query, { kind: 'organisations', location, earlier: [query] })
     assert.ok(!searches.includes(query))
   }
+})
+
+test('a local company search reads distinct sites before repeated pages and profiles without spending extra queries', async () => {
+  const query = 'studios in Anytown'
+  const profile = { title: 'Owner', url: 'https://ca.linkedin.com/in/someone', snippet: 'Owner in Anytown' }
+  const same = Array.from({ length: 6 }, (_, i) => ({
+    title: 'Studio A', url: 'https://a.example/page-' + i, snippet: 'Anytown, phone +1 202 555 0101',
+  }))
+  const other = { title: 'Studio B in Anytown', url: 'https://b.example/', snippet: 'Our team' }
+  const distant = { title: 'Elsewhere', url: 'https://c.example/', snippet: 'Owner, phone +1 202 555 0102' }
+  const rows = [profile, distant, ...same, other]
+  const before = process.env.DAZL_SEARCH_QUERIES
+  try {
+    process.env.DAZL_SEARCH_QUERIES = '90'
+    const { searches, prompts } = await run(['design businesses'], 'design businesses Anytown', 'Anytown studios', '', query,
+      { kind: 'organisations', rows })
+    assert.equal(searches.length, 8)
+    assert.ok(!searches.includes(query), 'paraphrased categories cannot release the original brief')
+    assert.ok(searches.slice(0, 6).some(q => q.includes('design businesses Anytown') && q.includes('phone')))
+    const sources = prompts.flatMap(prompt => JSON.parse(prompt.split('EVIDENCE: ')[1]).map((r:{url:string}) => r.url))
+    assert.deepEqual(sources.slice(0,2), [same[0].url, other.url])
+    assert.deepEqual(sources.sort(), rows.map(r=>r.url).sort(), 'all other evidence stays in the queue')
+    for (const location of ['Ontario', 'Canada']) {
+      const regional = await run(['design businesses'], '', 'Studios listed in ' + location, '', 'studios in ' + location,
+        { kind:'organisations', location })
+      assert.ok(regional.searches.every(q => !q.includes('phone')), 'regions keep the wider search')
+    }
+  } finally { process.env.DAZL_SEARCH_QUERIES = before }
 })
 
 test('a first search keeps its country and reviewed filters when the category and town are searched literally', async () => {

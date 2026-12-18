@@ -137,8 +137,17 @@ export default function WelcomeClient() {
   }
   function skip() { try { sessionStorage.setItem(WELCOME_SKIPPED_KEY, '1') } catch { /* asked again next visit */ } go('/app/settings#account') }
 
+  const suggesting = step === 'site' && !manual
+  const nextLabel = manual ? 'Set up manually' : suggesting ? 'Suggest customers' : 'Find my first leads'
+  const nextAction = (
+    <button className="btn-primary goal-submit" type={suggesting ? 'submit' : 'button'}
+      title={nextLabel} onClick={manual ? skip : step === 'review' ? finish : undefined} data-testid="welcome-next">
+      <span className={suggesting ? 'sr-only' : undefined}>{nextLabel}</span>
+      <Icon name="arrow" />
+    </button>
+  )
   return (
-    <div className="welcome mx-auto w-full [overflow-wrap:anywhere]" data-onboarding data-testid="welcome" data-step={step}>
+    <div className="goal-entry welcome mx-auto w-full [overflow-wrap:anywhere]" data-onboarding data-testid="welcome" data-step={step}>
       <div className="welcome-top">
         <span className="workspace-brand">dazl<span aria-hidden="true">✳</span></span>
         <span className="welcome-step">Step {step === 'site' || step === 'reading' ? '1' : '2'} of 2</span>
@@ -146,11 +155,11 @@ export default function WelcomeClient() {
       {step === 'site' && <form onSubmit={e => void infer(e)} id="welcome-form">
         {name && <p className="welcome-greeting">Hi {name}</p>}
         <h1>What do you <span>sell?</span></h1>
-        <p className="welcome-sub">Share your website or a short description. You’ll choose who to reach next.</p>
-        <label htmlFor="welcome-site" className="block text-sm font-semibold mb-2">Website or short introduction</label>
+        <p className="welcome-sub" id="welcome-hint">Share your website or a short description. You’ll choose who to reach next.</p>
+        <label htmlFor="welcome-site" className="sr-only">Website or short introduction</label>
         <div className="welcome-input">
-          <Icon name={'url' in seller ? 'link' : 'spark'} />
-          <textarea id="welcome-site" className="field w-full" rows={2} value={input} autoComplete="off" onChange={e => { setInput(e.target.value); setError(''); setManual(false) }} placeholder="yourcompany.com or “We help small teams manage payroll”" />
+          <textarea id="welcome-site" className="field w-full" rows={2} value={input} autoComplete="off" aria-describedby="welcome-hint" onChange={e => { setInput(e.target.value); setError(''); setManual(false) }} placeholder="yourcompany.com or “We help small teams manage payroll”" />
+          {suggesting && nextAction}
         </div>
         {typed && input.trim().length >= 120 && <p className="text-sm mt-2" aria-live="polite">{150 - seller.description.length} characters left</p>}
       </form>}
@@ -201,7 +210,7 @@ export default function WelcomeClient() {
       {refused?.notice === 'trial' && <div className="mt-4" data-testid="trial-refusal"><p className="text-sm mb-2">Your profile is saved. One more step before the first search:</p><TrialRefusalNotice reason={refused.reason} billing={billing} planInterest={interest} onPlanInterest={setInterest} /></div>}
       {!working && step !== 'unconfirmed' && !followLink && !showInterest && <div className="welcome-actions">
         {step === 'site' && !manual && <button type="button" className="mr-auto min-h-11 text-sm text-[var(--ink-2)] underline underline-offset-4" onClick={skip} data-testid="welcome-skip">Skip for now</button>}
-        <button className="btn-primary" type={step === 'site' && !manual ? 'submit' : 'button'} form={step === 'site' && !manual ? 'welcome-form' : undefined} onClick={manual ? skip : step === 'review' ? finish : undefined} data-testid="welcome-next">{manual ? 'Set up manually' : step === 'site' ? 'Suggest customers' : 'Find my first leads'}</button>
+        {!suggesting && nextAction}
       </div>}
     </div>
   )

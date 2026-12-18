@@ -10,6 +10,7 @@ import {contactContext} from '../outreach/contact-context.ts'
 import {dateMentions} from '../scan/date-in-text.ts'
 import {dayStatedForEvent} from '../scan/event-date-binding.ts'
 import {sameWebsite} from './buyer-candidate-filter.ts'
+import { getDomain } from 'tldts'
 
 import {hotSignalQueries} from './hot-signals.ts'
 import {buyerContactQueries} from './buyer-contact-queries.ts'
@@ -52,7 +53,10 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
   if(!page.text?.includes('@'))continue
   let source:URL
   try{source=new URL(page.url)}catch{continue}
-  if(!/^https?:$/.test(source.protocol)||source.username||source.password||source.hostname.replace(/^www\./,'')!==domain)continue
+  if(!/^https?:$/.test(source.protocol)||source.username||source.password)continue
+  const host=source.hostname.replace(/^www\./,'')
+  if(host!==domain && (!host.endsWith('.'+domain)||!sameWebsite(domain,host)||
+    getDomain(host,{allowPrivateDomains:true})!==domain))continue
   for(const raw of emailsInHtml(page.text)){
    const email=raw.toLowerCase(),[local,host]=email.split('@')
    if(host!==domain||isGenericInbox(email)||local.includes('+')||!nameBound(local,person))continue

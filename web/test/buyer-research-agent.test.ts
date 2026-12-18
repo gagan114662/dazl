@@ -343,6 +343,13 @@ test('a separate employer directory can supply one directly attributed mailbox',
  assert.equal(result.person,record.person)
  assert.equal(result.email,record.email)
  assert.equal(result.email_source_url,extra.url)
+ for(const host of ['staff.buyer.example','buyer.example.other.com','notbuyer.example']){
+  const directory={...extra,url:'https://'+host+'/team'}
+  const checked=await verifyBuyerEvidence(seed,[noMailPage,directory],noRoute,undefined,{narrowQuote:true,recoverPrintedMailbox:true})
+  const employer=host==='staff.buyer.example'
+  assert.equal(checked.email,employer?record.email:null,host)
+  assert.equal(checked.email_source_url,employer?directory.url:null,host)
+ }
 })
 
 test('printed recovery rejects ambiguity, unrelated mailboxes and snippet-only evidence',async()=>{

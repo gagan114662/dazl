@@ -3,9 +3,9 @@
 // extracts text, not safe HTML for display. Decode entities in the caller.
 type Options = { quotes?: boolean; keepUnclosed?: boolean }
 type Tag = { start: number; end: number; opening: string; name: string; closing: boolean; hidden: boolean; bodyEnd?: number }
-const hidden = new Set(['script', 'style', 'noscript', 'template', 'svg'])
+const rawText = new Set(['script', 'style', 'noscript'])
 
-function* tags(html: string, options: Options): Generator<Tag> {
+function* tokens(html: string, options: Options): Generator<Tag> {
   const noClose = new Set<string>()
   for (let i = 0; i < html.length;) {
     const start = html.indexOf('<', i)
@@ -32,7 +32,7 @@ function* tags(html: string, options: Options): Generator<Tag> {
     const name = /^<\/?([a-z][\w:-]*)/i.exec(opening)?.[1]?.toLowerCase() ?? ''
     const closing = opening[1] === '/'
     if (!closing && opening[opening.length - 2] !== '/' && !noClose.has(name) &&
-      (hidden.has(name) || (options.quotes && name === 'blockquote'))) {
+      rawText.has(name)) {
       // Only the fixed names above reach the expression. Successful searches consume the
       // matched span. Each name with no closing tag is searched at most once on a page.
       const close = new RegExp(`</${name}\\s*>`, 'gi')
@@ -47,6 +47,27 @@ function* tags(html: string, options: Options): Generator<Tag> {
     }
     yield { start, end: i, opening, name, closing, hidden: false }
   }
+}
+
+// Nested containers are not raw text. Consume each tag once, and never let a
+// closing tag inside a comment, attribute or script expose the remaining body.
+function* tags(html: string, options: Options): Generator<Tag> {
+  const stack: string[] = []
+  let outer: Tag | undefined
+  for (const tag of tokens(html, options)) {
+    const nested = tag.name === 'template' || tag.name === 'svg' || (options.quotes && tag.name === 'blockquote')
+    if (nested && !tag.closing && !(tag.name === 'svg' && tag.opening.endsWith('/>'))) {
+      outer ??= tag
+      stack.push(tag.name)
+    } else if (outer) {
+      if (tag.closing && stack.at(-1) === tag.name) stack.pop()
+      if (!stack.length) {
+        yield { ...outer, end: tag.end, bodyEnd: tag.start, hidden: true }
+        outer = undefined
+      }
+    } else yield tag
+  }
+  if (outer) yield { ...outer, end: html.length, hidden: true }
 }
 
 // Keep element boundaries (e.g. for navigation) without exposing comments or script contents.

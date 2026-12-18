@@ -1,3 +1,5 @@
+import { getDomain } from 'tldts'
+
 // Hosts that carry many organisations' pages: two names found there are not thereby one organisation.
 const SHARED_HOSTS=new Set(['linkedin','facebook','instagram','twitter','x','youtube','tiktok','google','yelp','eventbrite','wixsite','wix','squarespace','weebly','wordpress','blogspot','business','godaddysites','webflow','myshopify','carrd','notion','medium','substack','github','yellowpages','canada411','zoominfo','glassdoor','indeed','kijiji','tripadvisor','opentable','weddingwire','theknot','booking','expedia'])
 
@@ -28,7 +30,9 @@ export class CompanyIdentities {
     const host = accountHost(domain)
     const name = 'n:' + nameKey
     if (!host) return nameKey ? name : 'id:' + id
-    const site = 'd:' + host
+    // Only aggregate at the registrable domain for account counts. Keep the
+    // precise host for validating where a contact was actually published.
+    const site = 'd:' + (getDomain(host, { allowPrivateDomains: true }) ?? host)
     if (nameKey) {
       const prior = this.sites.get(name)
       this.sites.set(name, prior === undefined || prior === site ? site : null)

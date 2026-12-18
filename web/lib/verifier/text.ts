@@ -33,9 +33,14 @@ export function htmlToText(html: string): string {
     onCharacter: append, onWhitespaceCharacter: append, onNullCharacter: space,
     onComment: space, onDoctype: space, onEof() {},
     onStartTag({ tagName, selfClosing, attrs }) {
+      // HTML allows the head's end tag to be omitted. The tokenizer alone
+      // doesn't emit its implicit close. Nested metadata remains private.
+      if (hidden.length === 1 && hidden[0] === 'head' &&
+          !/^(?:head|html|title|base|basefont|bgsound|link|meta|noscript|noframes|script|style|template)$/.test(tagName)) hidden.pop()
+      if (tagName === 'title' || tagName === 'textarea') reader.state = TokenizerMode.RCDATA
       if (tagName === 'script') reader.state = TokenizerMode.SCRIPT_DATA
       if (tagName === 'style' || tagName === 'noscript') reader.state = TokenizerMode.RAWTEXT
-      if (/^(?:script|style|noscript|template|svg|head)$/.test(tagName)) {
+      if (/^(?:script|style|noscript|template|svg|head|title)$/.test(tagName)) {
         space()
         if (tagName !== 'svg' || !selfClosing) hidden.push(tagName)
         return

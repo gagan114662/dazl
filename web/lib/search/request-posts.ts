@@ -91,7 +91,10 @@ export function acceptRequestPosts(page:SeenPage,raw:unknown,today:Date=new Date
   if(p.role!=='person_requesting'||typeof p.quote!=='string')continue
   const quote=p.quote.replace(/\s+/g,' ').trim()
   if(quote.length<20||quote.length>500||!printed(quote)||SELLING.test(quote)||seen.has(fold(quote)))continue
-  const at=flat.toLowerCase().indexOf(quote.toLowerCase())
+  // Match typographical dashes without losing the original character offsets
+  // used for the status and contact checks immediately beside the invitation.
+  const dash=(v:string)=>v.toLowerCase().replace(/\p{Dash_Punctuation}/gu,'-')
+  const at=opts.procurementOnly?dash(flat).indexOf(dash(quote)):flat.toLowerCase().indexOf(quote.toLowerCase())
   if(opts.procurementOnly){
    const words=fold(quote)
    if(opts.snippetOnly||at<0||!INVITATION.test(words)||PRIVATE_REQUEST.test(words)||NOT_OPEN.test(words)||NOT_OPEN.test(fold(page.title??'')))continue

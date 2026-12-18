@@ -18,14 +18,14 @@ import {collectBuyerEvidence} from './buyer-evidence-pool.ts'
 import {employerCategory,expandBuyerQueries,osmBuyerListings} from './free-buyer-lanes.ts'
 import {buyerJobLinks,fetchPageDetailed,type Page} from '../scan/fetch-page.ts'
 import {atsPostingRef,atsRecordUrl} from '../sources/ats-posting.ts'
-import {researchBuyer} from './buyer-research-agent.ts'
+import {namesPlace,ownWebsiteAmong,researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
 import {searchPlace,areaOf,WIDE_AREA_PROMPT} from './wide-area.ts'
 import {placeAgreement,leadingCityCountry} from '../scan/place-agreement.ts'
 import {listingCountry} from './listing-country.ts'
 import {localLanguageName,searchLocale} from './search-locale.ts'
 import { accountHost } from '../scan/company-identity.ts'
-import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesNear} from './buyer-candidate-filter.ts'
+import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesNear,phonesIn} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
 import {Resolver} from 'node:dns/promises'
@@ -34,7 +34,7 @@ import type {SearchMarket} from '../scan/search-market.ts'
 import { marketCountry, positiveBrief } from '../scan/search-audience.ts'
 import { researchBrief } from '../scan/brief-parts.ts'
 import { vacancyHints } from './vacancy-hints.ts'
-import {countriesIn,regionsIn,countryOfRegion} from '../scan/countries.ts'
+import {countriesIn,regionsIn,countryOfRegion,isCountryOrRegion} from '../scan/countries.ts'
 import {placeIn} from '../sources/jobboards.ts'
 import {regionName,storedPlace} from '../scan/stored-placeholders.ts'
 import {appointmentQuery,describesPeople,rolesIn,peopleQueries,combinePeopleQueries,peopleFrom,employerFitPrompt,fittingPeople,personLead,type ProfileLine} from './people-first.ts'
@@ -126,7 +126,7 @@ const MAX_TOKENS = 4096
 const SEARCH = process.env.HERMES_SEARCH_URL || 'http://127.0.0.1:18902'
 export interface HermesSearchResult { title: string; url: string; snippet: string; date?: string }
 export interface HermesSearchResponse { [query: string]: HermesSearchResult[] }
-interface BuyerPlan { seller_category: string; buyer_types: string[]; buyer_contacts: string[]; location: string; search_queries: string[]; buyer_kind: 'organisations'|'individuals'|'both'; request_queries: string[]; rival_types: string[]; venues: Promise<Venue[]> }
+interface BuyerPlan { seller_category: string; buyer_types: string[]; buyer_contacts: string[]; location: string; search_queries: string[]; buyer_kind: 'organisations'|'individuals'|'both'; request_queries: string[]; rival_types: string[]; venues: Promise<Venue[]>; localCompanies?: boolean }
 interface Candidate { entity?: unknown; company: string; evidence_url: string; signal: string; buyer_fit: boolean; is_competitor: boolean; competitive_relation:'end_buyer'|'same_category'|'close_substitute'|'unknown' }
 export const hermesSearchEnabled = (): boolean => process.env.DAZL_HERMES_SEARCH === '1'
 /** A page as the scan's page reader returns it (lib/scan/fetch-page.ts), as the steps of a search read it. */
@@ -465,9 +465,14 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
     // the same buyer category and locality. Never send a seller brief, filters,
     // unknown intent, or a request for private people directly to a search source.
     const town = normalized(plan.location.split(',')[0])
-    const localAudience = separateOffer && p.buyer_kind === 'organisations' && p.fallback_plan !== true &&
+    const localRequest = separateOffer && p.buyer_kind === 'organisations' && p.fallback_plan !== true &&
       !!town && query.length <= 140 && /^[\p{L}\p{M}][\p{L}\p{M} '’\-]+$/u.test(query.trim()) &&
-      original === normalized(positiveBrief(query)) && plan.buyer_types.some(type => {
+      original === normalized(positiveBrief(query)) && original.endsWith(' in ' + town)
+    // A planner can paraphrase a profession as a type of establishment. This can
+    // influence ordering without permitting the raw request as a public query.
+    plan.localCompanies = localRequest && target === query && !areaOf(plan.location).wide && !isCountryOrRegion(plan.location.split(',')[0]) &&
+      !rolesIn(query).length && !/\b(?:hiring|recruiting|opening|moving|expanding|recently|newly|seeking|who|that|with)\b/i.test(query)
+    const localAudience = localRequest && plan.buyer_types.some(type => {
         const category = normalized(type)
         return original === category + ' in ' + town && category !== normalized(offer ?? '') &&
           category !== normalized(plan.seller_category) &&
@@ -497,6 +502,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   }
   const { plan, complete, fallback } = parsed
   const vacanciesForBrief = vacancyHints(target)
+  if (vacanciesForBrief.patterns.length) plan.localCompanies = false
   const localQueries = parsed.localQueries.filter(q => !vacanciesForBrief.excludedOnly(q))
   plan.search_queries = plan.search_queries.filter(q => !vacanciesForBrief.excludedOnly(q))
   if (!complete) {
@@ -568,6 +574,8 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
     // Leave the other slots to contact and event searches for reviewed filters.
     const second = target === query && plan.search_queries.find(q => normalized(q) !== normalized(exact) && (' '+words(q)+' ').includes(city))
     plan.search_queries = [...new Set([...localQueries.slice(0,1),exact,...(second?[second]:[]),...ordered])].slice(0,ordered.length)
+  } else if (plan.localCompanies) {
+    plan.search_queries = [...new Set([...localQueries.slice(0, 1), ...categories.slice(0, 1), ...contactQueries.slice(0, 1), ...ordered])].slice(0, ordered.length)
   } else plan.search_queries = ordered
   return plan
 }
@@ -681,7 +689,14 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     qualifyState=process.env.DAZL_BUYER_QUALIFY==='0'?'off:disabled':await qualifyOffered(deps.signal)
     const qualifyOn=qualifyState==='on'
     console.info(JSON.stringify({type:'buyer_qualify_state',job_id:deps.jobId,state:qualifyState}))
-    const alternatives=expandBuyerQueries(plan.search_queries,plan.buyer_types,plan.location,plan.buyer_contacts,limits.queries+9)
+    let alternatives=expandBuyerQueries(plan.search_queries,plan.buyer_types,plan.location,plan.buyer_contacts,limits.queries+9)
+    if (plan.localCompanies) {
+      // Spend the same number of queries. Give each category a chance to find
+      // the business's own contact page before generic jobs and profile lanes.
+      const contacts = plan.buyer_types.map(type => employerCategory(type) + ' ' + plan.location + ' "contact" (phone OR email)')
+      const first = plan.search_queries.slice(0, 3)
+      alternatives = [...new Set([...first, ...contacts, ...alternatives])].slice(0, alternatives.length)
+    }
     plan.search_queries=alternatives.slice(0,limits.queries)
     // People-first (people-first.ts): a request that describes people ("founders of small agencies") is searched for those people
     // first, on public profile search results, and each one's employer is then researched like any other company. The company
@@ -855,7 +870,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const indexed=indexedEvidence.get(lead.evidence_url),found=lead.company
       void live.checking(found)
       const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,customer_kinds:plan.buyer_types,brief:target,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
-        vacancyPatterns,
+        vacancyPatterns, localCompanies: plan.localCompanies,
         ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable,{beforeRetry}),
         fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',0,{beforeRetry})},
         qualify:qualifyOn?prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_qualify',0,{beforeRetry}):undefined,
@@ -926,6 +941,12 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const seen: {name: string; site: string | null}[] = []
     const duplicate = (name: string, site: string | null) => seen.some(row =>
       (!site || row.site === site) && sameName(row.name, name))
+    // Ordering only. An indexed address or number never becomes evidence.
+    // Prefer independent local sites over several profiles or pages of one site.
+    const localPriority = (url: string, text: string) => {
+      if (!plan.localCompanies || !accountHost(url) || !namesPlace(text, plan.location)) return 0
+      return 10 + (phonesIn(text).length || /@[a-z0-9.-]+\.[a-z]{2,}/i.test(text) ? 3 : 0)
+    }
     // Reuse the original source clock, the worker's stored verdict, the same
     // exclusions, and the same in-flight research and URL caches. Never spend
     // a new provider turn just because the first one failed.
@@ -1012,7 +1033,19 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       // Each bounded group flows through real verification and durable publication.
       const profile=5
       const score=(r:HermesSearchResult)=>(/linkedin\.com\//i.test(r.url)?profile:0)+(/\b(owner|principal|manager|director|founder|coordinator|hr)\b/i.test(r.snippet)?2:0)+(/@[a-z0-9.-]+\.[a-z]{2,}/i.test(r.snippet)?1:0)
-      pending.sort((a,b)=>score(b)-score(a))
+      if (plan.localCompanies) {
+        const scores = new Map(pending.map(row => [row, score(row) + localPriority(row.url, row.title + ' ' + row.snippet)]))
+        pending.sort((a,b)=>scores.get(b)!-scores.get(a)!)
+        const hosts = new Set(seen.map(row => row.site))
+        const first = pending.filter(row => {
+          const host = accountHost(row.url)
+          if (!host || hosts.has(host) || scores.get(row)! < 10) return false
+          hosts.add(host)
+          return true
+        }).slice(0, 6)
+        for (const row of first) pending.splice(pending.indexOf(row), 1)
+        pending.unshift(...first)
+      } else pending.sort((a,b)=>score(b)-score(a))
       // Keep the top profile and give one slot to a matching dated opening
       // before the admission limit fills. Overflow stays in the same queue.
       const opening = datedOpenings.size ? pending.findIndex(r=>datedOpenings.has(r.url)) : -1
@@ -1151,7 +1184,12 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       leads.push({ company: name, domain: null, signal: c.signal, signal_date: null, evidence_url: c.evidence_url, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: c.signal, proof: evidence.title.toLowerCase().includes(key) ? 'listed' : 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
     }
     tallyCuts(rejected)
-    const ranked=await Promise.all(leads.map(async lead=>{const page=await cache.get(lead.evidence_url),source=byUrl.get(lead.evidence_url);return {lead,score:(page?.structured_contacts?.some(p=>p.role)?5:0)+(/linkedin\.com\/in\//i.test(lead.evidence_url)?5:0)+(/\b(owner|principal|manager|director|founder|broker|coordinator|hr)\b/i.test(source?.snippet??'')?2:0)+(/@[a-z0-9.-]+\.[a-z]{2,}/i.test(source?.snippet??'')?1:0)}}))
+    const ranked=await Promise.all(leads.map(async lead=>{
+      const page=await cache.get(lead.evidence_url),source=byUrl.get(lead.evidence_url)
+      const local = localPriority(lead.evidence_url, page?.text ?? '')
+      const own = local && ownWebsiteAmong(lead.company, plan.location.split(',')[0], [lead.evidence_url])
+      return {lead,score:local+(own?4:0)+(page?.structured_contacts?.some(p=>p.role)?5:0)+(/linkedin\.com\/in\//i.test(lead.evidence_url)?5:0)+(/\b(owner|principal|manager|director|founder|broker|coordinator|hr)\b/i.test(source?.snippet??'')?2:0)+(/@[a-z0-9.-]+\.[a-z]{2,}/i.test(source?.snippet??'')?1:0)}
+    }))
     leads.splice(0,leads.length,...ranked.sort((a,b)=>b.score-a.score).map(row=>row.lead))
     if(leads.length)deps.onVerification?.('start')
     // Owner decision 2026-12-12: a company is shown only once its research has confirmed it, so no lead is ever taken back.

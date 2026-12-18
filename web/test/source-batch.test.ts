@@ -4,6 +4,22 @@ import {sourceBatch, sourceWindow} from '../lib/search/source-batch.ts'
 
 const options = () => ({window:sourceWindow(false, {until:0}), size: 3, followup: false, singleTurn: false, answered: () => false })
 
+test('a retry sees progress from another worker, within its own network limit', async () => {
+  const queue = options()
+  queue.window.deadline = Date.now() + 1000
+  const delays: number[] = []
+  const result = await sourceBatch(async ms => {
+    delays.push(ms)
+    if (delays.length === 1) {
+      await sourceBatch(async () => Response.json({ sibling: true }), queue)
+      return new Response(null, { status: 429 })
+    }
+    return Response.json({ ok: true })
+  }, queue)
+  assert.deepEqual(result, { data: { ok: true } })
+  assert.ok(delays[0] <= 1000 && delays[1] > 1000 && delays[1] <= 60_000)
+})
+
 test('outages, cache retries and slow replies share a single budget', async t => {
   const prior = [process.env.HERMES_SEARCH_RETRY_MS, process.env.HERMES_SEARCH_BACKOFF_MS]
   t.after(() => {
