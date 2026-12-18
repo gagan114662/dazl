@@ -43,6 +43,7 @@ import { plainRun } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
 import { useSearchView } from './search-view'
+import { requestDraft, type DraftFeedback } from '@/lib/outreach/draft-feedback'
 import { LookalikeExclusions, LookalikeReasons, type LookalikeFit } from './lookalike-fit'
 import { reviewAction, sourceReadStatus } from '@/lib/scan/review-action'
 import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
@@ -351,7 +352,7 @@ export default function LeadsClient() {
   // Polling resumes a pending scan (a retry or a job reaped after a restart is only picked up by the status poll), so an adopted job is polled normally. ?passive=1 on the URL is the explicit no-kick QA mode: it never starts the runner, but a stale job may still be reaped to pending (not read-only).
   const passiveJob = useRef(false)
 
-  const [drafted, setDrafted] = useState<Record<string, string>>({})
+  const [drafted, setDrafted] = useState<Record<string, DraftFeedback>>({})
   const [crmOn, setCrmOn] = useState(false)
   const [, setWatches] = useState<Watch[]>([])
   const [watchNote, setWatchNote] = useState('')
@@ -597,24 +598,9 @@ export default function LeadsClient() {
     finally { approvingRef.current.delete(leadId); setApproving(a => ({ ...a, [leadId]: false })) }
   }
   async function makeDraft(leadId: string, likely = false): Promise<string | null> {
-    // Network failure or a non-JSON body (proxy page, server error) must still show a message, never an unhandled rejection.
-    let ok = false
-    let messageId: string | null = null
-    let message = 'Could not create the draft'
-    try {
-      const r = await fetch('/api/outreach', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(likely ? { lead_id: leadId, likely: true } : { lead_id: leadId }) })
-      ok = r.ok
-      const j = await r.json().catch(() => null) as { id?: unknown; code?: unknown; error?: unknown } | null
-      if (r.ok && typeof j?.id === 'string' && /^[a-f0-9]{24}$/.test(j.id)) messageId = j.id
-      if (r.status === 409 && j?.code === 'already_drafted') {
-        const existing = await fetch('/api/outreach').then(x => x.ok ? x.json() : null)
-        const saved = existing?.messages?.find((m: { lead_id: string; id: string; status: string }) => m.lead_id === leadId && ['draft','approved'].includes(m.status))
-        if (saved && /^[a-f0-9]{24}$/.test(saved.id)) { messageId = saved.id; ok = true }
-      }
-      if (!ok && typeof j?.error === 'string' && j.error) message = j.error
-    } catch { /* offline or aborted: keep the fixed message */ }
-    setDrafted(d => ({ ...d, [leadId]: ok ? 'Draft created from the free template. Review it in Outreach. You can also choose Rewrite with AI there.' : message }))
-    return ok ? messageId : null
+    const result = await requestDraft(leadId, likely)
+    setDrafted(d => ({ ...d, [leadId]: result }))
+    return result.id
   }
 
   // The account's plan, for showing only the imports it can use. Unknown (load failed) keeps them visible: the server
@@ -794,11 +780,16 @@ export default function LeadsClient() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const id = params.get('job_id')
+    if (id !== null && !/^[a-f0-9]{24}$/.test(id)) {
+      queueMicrotask(() => setStatusError('not_found'))
+      return
+    }
     if (id && /^[a-f0-9]{24}$/.test(id)) {
       const previous = params.get('retry_of')
       passiveJob.current = params.get('passive') === '1'
       queueMicrotask(() => {
         setJobId(id); setStatus('loading')
+        if (params.has('lead')) setShowSeen(true)
         if (previous && previous !== id && /^[a-f0-9]{24}$/.test(previous)) setRetryOf(previous)
       })
     }
@@ -866,6 +857,7 @@ export default function LeadsClient() {
       const params = new URLSearchParams(window.location.search)
       // The jobs request can resolve after the requested job has opened.
       const requested = params.get('job_id') ?? ''
+      if (params.has('job_id') && !/^[a-f0-9]{24}$/.test(requested)) return
       const viewing = viewedJob.current || (/^[a-f0-9]{24}$/.test(requested) ? requested : '')
       if (viewing) {
         setOtherActiveJobId(active && active.id !== viewing ? active.id : null)
@@ -1047,7 +1039,12 @@ export default function LeadsClient() {
                 <div className="lead-next">
                   {l.quarantined_at
                     ? <div className="text-xs mt-2 flex items-center gap-2"><span>{isRejection(l.quarantine_reason) ? l.quarantine_reason : 'Not suitable for this search'}<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button className="btn-ghost btn-sm" disabled={!!contactPending[l.id]} onClick={() => quarantine(l.id, true)}>Undo</button></div>
-                    : drafted[l.id] ? <div className="text-xs mt-2 flex items-center gap-2" role="status"><span>{drafted[l.id]}</span>{drafted[l.id].startsWith('Draft created') && <a className="btn-ghost btn-sm" href={`/app/outreach?job_id=${jobId}`}>Review draft</a>}</div>
+                    : drafted[l.id] ? <div className="text-xs mt-2 flex flex-wrap items-center gap-2" role="status">
+                        <span>{drafted[l.id].text}</span>
+                        {drafted[l.id].business
+                          ? <a className="btn-primary btn-sm" href="/app/business">Open Business</a>
+                          : <a className="btn-ghost btn-sm" href={`/app/outreach?job_id=${jobId}`}>Review drafts</a>}
+                      </div>
                     : !approval.ok && discoverLikelyReady(l) ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="likely-ready"><LikelyEmailProvenance lead={l}/><p className="mt-1">This address was worked out from the format {c.company}&apos;s website uses. Nobody has confirmed it, so the email may not arrive. dazl will only ever send to it when you press Send yourself.</p><button type="button" className="btn-ghost btn-sm mt-2" data-testid="draft-likely" disabled={!!approving[l.id]} onClick={() => void approveLead(l.id, true)}>Draft to likely email</button></div>
                     : !approval.ok && c.linkedin ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="linkedin-ready">Open {c.linkedin.name}&apos;s profile and send the first message yourself. Email draft unavailable. <span>{approval.reason}</span></div>
                     : !approval.ok ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="approve-hold">Can&apos;t approve yet. <span>{approval.reason}</span></div> : null}
@@ -1146,6 +1143,14 @@ export default function LeadsClient() {
               </div>
             </details>
           </div>
+  )
+
+  if (!jobId && statusError === 'not_found') return (
+    <div className="p-4 sm:p-8 max-w-3xl">
+      <h1 className="text-2xl font-semibold mb-2">Search not found</h1>
+      <p className="mb-4" role="status" data-testid="scan-status-error">This link does not identify a search in your account.</p>
+      <Link className="btn-primary" href="/app/leads" onClick={() => setStatusError(null)}>View your searches</Link>
+    </div>
   )
 
   return (

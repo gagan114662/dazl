@@ -82,6 +82,18 @@ test('designated test tenant: only the exact approved, allowlisted test inbox is
   })
 })
 
+test('#1364 a real company address names the test workspace restriction, personal providers keep their own reason', () => {
+  const db = setup()
+  designated(() => {
+    setTestAddresses(db, T, [TEST_INBOX])
+    const company = addLead(db, T, BUSINESS)
+    const personal = addLead(db, T, CONSUMER)
+    assert.throws(() => createDraft(db, T, company, 'Acme'), /test_tenant_recipient/)
+    assert.throws(() => createDraft(db, T, personal, 'Acme'), /personal_email/)
+    assert.equal(db.prepare('SELECT COUNT(*) FROM outreach_messages').pluck().get(), 0)
+  })
+})
+
 test('other tenants are unaffected by the designation', () => {
   const db = setup()
   designated(() => {
@@ -108,7 +120,7 @@ test('send boundary: an approved draft to a business address is refused for the 
   designated(() => {
     setTestAddresses(db, T, [TEST_INBOX])
     // the shared pre-claim checks sendMessage runs refuse it as an address this tenant may not use
-    assert.equal(sendBlockReason(db, T, id, { skipAccount: true }), 'personal_email')
+    assert.equal(sendBlockReason(db, T, id, { skipAccount: true }), 'test_tenant_recipient')
   })
 })
 

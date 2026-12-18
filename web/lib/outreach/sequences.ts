@@ -14,7 +14,7 @@ import { confirmedSendResult, getAccessTokenBound, gmailSend, GmailSendError, is
 import { auditAt, getState, pause } from './autopilot.ts'
 import { grantConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, recipientAllowed, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
+import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, recipientAllowed, recipientRefusalCode, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
 import { getMasterKey } from '../secrets.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 import { readKey } from '../llm/key-store.ts'
@@ -475,7 +475,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     }
     if (likelyRecipientState(db,tenantId,s.lead_id,s.to_email) === 'unreadable') { out.skipped++; continue }   // a retryable fault: no stop, retried next tick
     if (likelyRecipient(db,tenantId,s.lead_id,s.to_email)) { stopSequenceForThread(db,tenantId,s.lead_id,'stopped',LIKELY_NEEDS_CLICK,now); out.skipped++; continue }
-    if (leadHeld(db,tenantId,s.lead_id) || !recipientAllowed(db,tenantId,s.to_email)) { stopSequenceForThread(db,tenantId,s.lead_id,'stopped',leadHeld(db,tenantId,s.lead_id) ? leadHoldCode(db,tenantId,s.lead_id) : 'personal_email',now); out.skipped++; continue }
+    if (leadHeld(db,tenantId,s.lead_id) || !recipientAllowed(db,tenantId,s.to_email)) { stopSequenceForThread(db,tenantId,s.lead_id,'stopped',leadHeld(db,tenantId,s.lead_id) ? leadHoldCode(db,tenantId,s.lead_id) : recipientRefusalCode(tenantId, s.to_email),now); out.skipped++; continue }
     // Evidence re-checked at execution: a withdrawn confirmation stops the sequence
     // honestly before any unsent step goes out. Already-sent mail is never recalled.
     if (contactPurposeRestricted(db,tenantId,s.lead_id,s.to_email)) { out.skipped++; continue }
@@ -539,7 +539,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
       }
       if (leadHeld(db,tenantId,s.lead_id) || !recipientAllowed(db,tenantId,s.to_email)) {
         db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step)
-        stopSequenceForThread(db,tenantId,s.lead_id,'stopped',leadHeld(db,tenantId,s.lead_id) ? leadHoldCode(db,tenantId,s.lead_id) : 'personal_email',now); out.skipped++; continue
+        stopSequenceForThread(db,tenantId,s.lead_id,'stopped',leadHeld(db,tenantId,s.lead_id) ? leadHoldCode(db,tenantId,s.lead_id) : recipientRefusalCode(tenantId, s.to_email),now); out.skipped++; continue
       }
       // Evidence re-checked again after the token await: a confirmation withdrawn during
       // the await must release the claim (back to approved, claimed_at NULL) and stop the
@@ -599,7 +599,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
       // the step and the sequence here, never at Gmail.
       if (!recipientAllowed(db, tenantId, s.to_email)) {
         db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step)
-        stopSequenceForThread(db,tenantId,s.lead_id,'stopped','personal_email',now); out.skipped++; continue
+        stopSequenceForThread(db,tenantId,s.lead_id,'stopped',recipientRefusalCode(tenantId, s.to_email),now); out.skipped++; continue
       }
       const raw = toBase64Url(buildMime({
         fromName: settings.sender_name, fromEmail: acct.email, to: s.to_email, subject: stepRow.subject,

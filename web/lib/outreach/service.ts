@@ -69,6 +69,12 @@ export const isInboxFixtureAddress = (email: string): boolean => {
 // nothing is addressable for that tenant. Other tenants are unaffected. Code gate only.
 const isDesignatedTestTenant = (tenantId: string): boolean =>
   !!process.env.OUTREACH_TEST_TENANT_ID && process.env.OUTREACH_TEST_TENANT_ID === tenantId
+// #1364: explain a refusal only after the existing recipient gate fails.
+// A personal address is still personal even in the designated workspace.
+export const recipientRefusalCode = (tenantId: string, email: string) =>
+  isDesignatedTestTenant(tenantId) && !CONSUMER.has(norm(email).split('@')[1])
+    ? 'test_tenant_recipient' as const : 'personal_email' as const
+
 const recipientAllowedWith = (tenantId: string, email: string, testApproved: () => boolean): boolean => {
   if (isInboxFixtureAddress(email)) return false
   if (!isDesignatedTestTenant(tenantId) && !CONSUMER.has(norm(email).split('@')[1])) return true
@@ -448,7 +454,7 @@ export function createDraftWithWords(db: Database.Database, tenantId: string, le
 // One read, used by the draft check and by the card's recipient verdict, so both judge the same address.
 type DiscoveryRecipientLead = { id: string; name: string | null; company_domain: string | null }
 type DiscoveryContactEvidence = { kind: string; connector: string; value: string; label: string | null; source_url: string }
-type RecipientRefusal = 'personal_email' | 'suppressed' | 'unreadable' | null
+type RecipientRefusal = ReturnType<typeof recipientRefusalCode> | 'suppressed' | 'unreadable' | null
 
 const discoveryEmailFromEvidence = (lead: Omit<DiscoveryRecipientLead, 'id'>, enrichments: DiscoveryContactEvidence[]) =>
   discoverContact({ ...lead, source_kind: 'discover', enrichments })?.email ?? null
@@ -463,7 +469,7 @@ export function discoverRecipientRefusal(db: Database.Database, tenantId: string
     if (!lead) return null
     const to = norm(discoverOwnEmail(db, tenantId, leadId, lead.name, lead.company_domain)?.address ?? '')
     if (!EMAIL_RE.test(to)) return null
-    return !recipientAllowed(db, tenantId, to) ? 'personal_email' : isSuppressed(db, tenantId, to) ? 'suppressed' : null
+    return !recipientAllowed(db, tenantId, to) ? recipientRefusalCode(tenantId, to) : isSuppressed(db, tenantId, to) ? 'suppressed' : null
   } catch (e) {
     captureError(e, { source: 'route', where: '/api/leads', tenantId })
     return 'unreadable'
@@ -500,7 +506,7 @@ export function discoverRecipientRefusalsForJob(
     for (const lead of leads) {
       const email = norm(discoveryEmailFromEvidence(lead, byLead.get(lead.id) ?? [])?.address ?? '')
       if (!EMAIL_RE.test(email)) verdicts.set(lead.id, null)
-      else if (!recipientAllowedWith(tenantId, email, approvedTestRecipient)) verdicts.set(lead.id, 'personal_email')
+      else if (!recipientAllowedWith(tenantId, email, approvedTestRecipient)) verdicts.set(lead.id, recipientRefusalCode(tenantId, email))
       else allowedAddresses.set(lead.id, email)
     }
     if (allowedAddresses.size) {
@@ -548,7 +554,7 @@ function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead
   if (!emailOnCompanySite(to, row!.source_url, state?.company_domain ?? null)) throw new OutreachError('domain_unconfirmed')
   if (deliverabilityBlocked(to, readDeliverabilityRows(db, tenantId, lead.id))) throw new OutreachError('undeliverable')
   const test = testRecipientApproved(db, tenantId, to) ? 1 : 0
-  if (!recipientAllowed(db, tenantId, to)) throw new OutreachError('personal_email')
+  if (!recipientAllowed(db, tenantId, to)) throw new OutreachError(recipientRefusalCode(tenantId, to))
   if (isSuppressed(db, tenantId, to)) throw new OutreachError('suppressed')
   return { lead, to, addressUrl: row!.source_url, test }
 }
@@ -611,7 +617,7 @@ function draftChecks(db: Database.Database, tenantId: string, leadId: string, ma
   // Same rule as the lead card's Approve (contact-route.ts deliverabilityBlocked). Not checked / catch-all do not block.
   if (deliverabilityBlocked(to, readDeliverabilityRows(db, tenantId, lead.id))) throw new OutreachError('undeliverable')
   const test = testRecipientApproved(db, tenantId, to) ? 1 : 0
-  if (!recipientAllowed(db,tenantId,to)) throw new OutreachError('personal_email')
+  if (!recipientAllowed(db,tenantId,to)) throw new OutreachError(recipientRefusalCode(tenantId, to))
   if (isSuppressed(db, tenantId, to)) throw new OutreachError('suppressed')
   return { lead, to, addressUrl, test }
 }
@@ -676,13 +682,42 @@ interface Msg { id: string; tenant_id: string; lead_id: string; to_email: string
 const getMsg = (db: Database.Database, tenantId: string, id: string) =>
   db.prepare('SELECT * FROM outreach_messages WHERE id = ? AND tenant_id = ?').get(id, tenantId) as Msg | undefined
 
+// #1711. Undo can withdraw a single, unsent manual approval. It cannot
+// recall a send, mutate the text, or break a sequence or queued delivery.
+// The projection and the conditional update share this exact eligibility rule.
+const CAN_UNDO = `status = 'approved' AND claimed_at IS NULL AND sent_at IS NULL
+  AND sent_manually_at IS NULL AND hold_reason IS NULL AND hold_until IS NULL
+  AND NOT EXISTS (SELECT 1 FROM sequences s WHERE s.tenant_id = outreach_messages.tenant_id AND s.message_id = outreach_messages.id)
+  AND NOT EXISTS (SELECT 1 FROM autopilot_work w WHERE w.tenant_id = outreach_messages.tenant_id AND w.message_id = outreach_messages.id)`
+
+export function undoDraftApproval(db: Database.Database, tenantId: string, id: string, revision: number): boolean {
+  if (!Number.isSafeInteger(revision) || revision < 0) return false
+  // Bumping the version also invalidates old copy-out receipts and stale Undo
+  // clicks if someone approves these same words again.
+  return db.prepare(`UPDATE outreach_messages SET status = 'draft', approved_hash = NULL, words_rev = words_rev + 1
+    WHERE tenant_id = ? AND id = ? AND words_rev = ? AND ${CAN_UNDO}`).run(tenantId, id, revision).changes === 1
+}
+
 export function listMessages(db: Database.Database, tenantId: string, d: Deps = {}) {
   reapSending(db, d)
-  const rows = db.prepare('SELECT id, lead_id, to_email, subject, body, status, error, created_at, sent_at, test FROM outreach_messages WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200').all(tenantId) as { id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; error: string | null; created_at: number; sent_at: number | null; test: number }[]
+  const rows = db.prepare('SELECT id, lead_id, to_email, subject, body, status, error, created_at, sent_at, test, words_rev AS approval_revision FROM outreach_messages WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200').all(tenantId) as { approval_revision: number; id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; error: string | null; created_at: number; sent_at: number | null; test: number }[]
   // The draft list carries the evidence basis so the approval UI can label a human
   // confirmation (never presented as dazl's verification) or a withdrawn one.
   const sender = getSettings(db, tenantId)
-  return rows.map(r => ({ ...r, error: displayStopReason(r.error), send_footer: sendFooter(r.body, sender), evidence_state: leadEvidenceState(db, tenantId, r.lead_id), currentness_held: !testFixtureSend(db,tenantId,r) && currentnessHeld(db,tenantId,r.lead_id), provenance: messageProvenance(db,tenantId,r.lead_id,r.to_email) }))
+  const revision = rows.some(r => r.status === 'approved') && tableExists(db, 'sequences') && tableExists(db, 'autopilot_work')
+    ? db.prepare(`SELECT words_rev FROM outreach_messages WHERE tenant_id = ? AND id = ? AND words_rev = ? AND ${CAN_UNDO}`).pluck() : null
+  return rows.map(r => {
+    const evidence_state = leadEvidenceState(db, tenantId, r.lead_id)
+    const currentness_held = !testFixtureSend(db, tenantId, r) && currentnessHeld(db, tenantId, r.lead_id)
+    const approval_revision = r.status === 'approved' ? revision?.get(tenantId, r.id, r.approval_revision) ?? null : null
+    // Show the same reason as the approval check, even for an already-saved
+    // draft whose contact or evidence has changed. The write rechecks it all.
+    const approval_hold = r.status !== 'draft' || currentness_held || evidence_state === 'unverified' ? null
+      : !recipientAllowed(db, tenantId, r.to_email) ? recipientRefusalCode(tenantId, r.to_email)
+        : approveBlockReason(db, tenantId, r.id, { copyOut: true })
+    return { ...r, error: displayStopReason(r.error), send_footer: sendFooter(r.body, sender), evidence_state, currentness_held,
+      approval_revision, approval_hold, provenance: messageProvenance(db, tenantId, r.lead_id, r.to_email) }
+  })
 }
 
 const cleanLine = (s: string) => s.replace(/[\r\n\u0000]+/g, ' ').trim()
@@ -816,7 +851,7 @@ type StoredMsg = NonNullable<ReturnType<typeof getMsg>>
 function sendPreChecks(db: Database.Database, tenantId: string, pre: StoredMsg): void {
   if (isInboxFixtureAddress(pre.to_email)) throw new OutreachError('fixture_recipient')
   if (contactPurposeRestricted(db,tenantId,pre.lead_id,pre.to_email)) throw new OutreachError('not_sales_contact')
-  if (!recipientAllowed(db,tenantId,pre.to_email)) throw new OutreachError('personal_email')
+  if (!recipientAllowed(db,tenantId,pre.to_email)) throw new OutreachError(recipientRefusalCode(tenantId, pre.to_email))
   if (leadHeld(db, tenantId, pre.lead_id)) throw new OutreachError(leadHoldCode(db, tenantId, pre.lead_id))
   if (!testFixtureSend(db,tenantId,pre) && currentnessHeld(db,tenantId,pre.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
   if (!testFixtureSend(db, tenantId, pre) && !leadEvidenceEligible(db, tenantId, pre.lead_id)) throw new OutreachError('lead_evidence_withdrawn')
@@ -997,7 +1032,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
         throw new OutreachError('converted')
       }
       if (contactPurposeRestricted(db,tenantId,m.lead_id,m.to_email)) release('not_sales_contact')
-      if (!recipientAllowed(db,tenantId,m.to_email)) release('personal_email')
+      if (!recipientAllowed(db,tenantId,m.to_email)) release(recipientRefusalCode(tenantId, m.to_email))
       if (leadHeld(db,tenantId,m.lead_id)) release(leadHoldCode(db,tenantId,m.lead_id))
       if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) release('lead_currentness_unconfirmed')
       if (!testFixtureSend(db,tenantId,m) && !leadEvidenceEligible(db,tenantId,m.lead_id)) release('lead_evidence_withdrawn')

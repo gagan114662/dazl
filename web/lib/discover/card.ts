@@ -318,6 +318,7 @@ export function discoverApprove(l: ProofLead & { company_domain?: string | null;
   if (!emailOnCompanySite(c.email.address, c.email.source, l.company_domain)) return { ok: false, reason: 'The address is not at the company\'s own domain and was not found on the company\'s own website, only on another site.' }
   // the server's own verdict on the address (lib/outreach/service.ts discoverRecipientRefusal), sent with the lead: a personal mailbox
   // (a free webmail address, even one the company's site prints) or an address on the workspace's do-not-contact list
+  if (l.recipient_refused === 'test_tenant_recipient') return { ok: false, reason: 'This test workspace can only contact its approved test inbox.' }
   if (l.recipient_refused === 'personal_email') return { ok: false, reason: 'The published address is a personal mailbox (free webmail), not a company address.' }
   // the check itself could not be read: not a refusal of the address, and not a pass
   if (l.recipient_refused === 'unreadable') return { ok: false, reason: 'dazl could not check this address just now, so Approve stays off. Reload the page to try again.' }
