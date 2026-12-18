@@ -3470,8 +3470,10 @@ export async function kickRunner(db: Database.Database, deps: RunDeps = {}): Pro
   // when DATABASE_URL is set; otherwise on this same SQLite handle, the app's one store (getDb() wraps the same
   // connection), its tables created here if this handle has not got them yet.
   if (sharedScanQueue()) {
-    const queue = process.env.DATABASE_URL ? await getDb() : (new SqliteQueue(db), sqliteDb(db))
-    await kickSharedScanQueue<Job>({ queue, domain: sqliteDb(db), run: job => runJob(db, job, deps), onCrash: (job, e) => failCrashedJob(db, job, e, 'queue-runner'),
+    // A single handle proves that a missing scan is absent from the complete queue store.
+    const domain = sqliteDb(db)
+    const queue = process.env.DATABASE_URL ? await getDb() : (new SqliteQueue(db), domain)
+    await kickSharedScanQueue<Job>({ queue, domain, run: job => runJob(db, job, deps), onCrash: (job, e) => failCrashedJob(db, job, e, 'queue-runner'),
       slots: { available: slotAvailable, acquire: acquireSlot, release: releaseSlot }, track: trackInFlight })
     return
   }

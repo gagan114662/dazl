@@ -266,6 +266,28 @@ bothEngines('the scan lane: runtime-worker claims of the same tenant never count
   assert.equal((await q.get('w1'))!.status, 'claimed', 'and the worker item is untouched')
 })
 
+test('#2328 kickRunner recognizes a missing scan on its own SQLite handle without claiming or running it', async () => {
+  const { kickRunner } = await import('../lib/scan/runner.ts')
+  const raw = new Database(':memory:')
+  const previous = process.env.DAZL_SCAN_SHARED_QUEUE, url = process.env.DATABASE_URL
+  try {
+    migrateAllSqlite(raw)
+    const q = new DbQueue(sqliteDb(raw))
+    await q.enqueue({ id: 'removed', tenantId: A, kind: 'scan' })
+    process.env.DAZL_SCAN_SHARED_QUEUE = '1'
+    delete process.env.DATABASE_URL
+    await kickRunner(raw)
+    const item = await q.get('removed')
+    assert.equal(item?.status, 'done')
+    assert.equal(item?.attempts, 0)
+  } finally {
+    if (previous === undefined) delete process.env.DAZL_SCAN_SHARED_QUEUE
+    else process.env.DAZL_SCAN_SHARED_QUEUE = previous
+    if (url !== undefined) process.env.DATABASE_URL = url
+    raw.close()
+  }
+})
+
 test('kickRunner: with DAZL_SCAN_SHARED_QUEUE unset (the default) the legacy claimer runs and the work queue is never touched; with it 1, it claims through the work queue on its own SQLite handle (the real runner, its crash path)', async () => {
   const { kickRunner } = await import('../lib/scan/runner.ts')
   const { saveKey } = await import('../lib/llm/key-store.ts')

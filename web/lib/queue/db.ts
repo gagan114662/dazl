@@ -167,8 +167,11 @@ export class DbQueue {
     if (opts?.lane && !opts.kinds?.length) throw new Error('a lane claim needs kinds')
     const pg = this.db.kind === 'pg'
     const kindList = opts?.kinds ?? []
-    const laneSql = (alias: string) => opts?.lane ? ` AND ${alias}kind IN (${kindList.map(() => '?').join(', ')})` : ''
-    const laneArgs = opts?.lane ? kindList : []
+    // A scoped reap cannot release another build's claim. Its lease still counts
+    // toward both caps until it expires. An unknown expiry is not proof of expiry.
+    const inFlightSql = (alias: string) => `${alias}status = 'claimed' AND (${alias}lease_expires_at IS NULL OR ${alias}lease_expires_at > ?)`
+      + (opts?.lane ? ` AND ${alias}kind IN (${kindList.map(() => '?').join(', ')})` : '')
+    const inFlightArgs = [now, ...(opts?.lane ? kindList : [])]
     const rr = opts?.order === 'round_robin'
     const { backoff, rng } = this
     const owner = ownerOf(opts?.owner)
@@ -177,7 +180,7 @@ export class DbQueue {
       yield* t.run("INSERT INTO work_queue_meta (k, v) VALUES ('token', 0) ON CONFLICT (k) DO NOTHING")
       if (pg) yield* t.get("SELECT v FROM work_queue_meta WHERE k = 'token' FOR UPDATE")
       yield* reapIn(t, now, backoff, rng, eligibleScans)
-      const inFlight = Number((yield* t.get<{ c: number }>(`SELECT count(*) AS c FROM work_queue WHERE status = 'claimed'${laneSql('')}`, laneArgs))!.c)
+      const inFlight = Number((yield* t.get<{ c: number }>(`SELECT count(*) AS c FROM work_queue WHERE ${inFlightSql('')}`, inFlightArgs))!.c)
       if (inFlight >= maxInFlight) return null
       const kinds = opts?.kinds?.length ? `AND w.kind IN (${opts.kinds.map(() => '?').join(', ')})` : ''
       const tenants = opts?.tenants?.length ? `AND w.tenant_id IN (${opts.tenants.map(() => '?').join(', ')})` : ''
@@ -188,9 +191,9 @@ export class DbQueue {
       const row = yield* t.get<Row>(
         `SELECT w.* FROM work_queue w${rr ? " LEFT JOIN work_queue_meta m ON m.k = 't:' || w.tenant_id" : ''}
          WHERE w.status = 'pending' AND w.not_before <= ? ${kinds} ${tenants} ${ids} ${scope}
-           AND (SELECT count(*) FROM work_queue c WHERE c.status = 'claimed' AND c.tenant_id = w.tenant_id${laneSql('c.')}) < ?
+           AND (SELECT count(*) FROM work_queue c WHERE c.tenant_id = w.tenant_id AND ${inFlightSql('c.')}) < ?
          ORDER BY ${rr ? 'COALESCE(m.v, 0), ' : ''}w.created_at, w.id LIMIT 1${pg ? ' FOR UPDATE OF w SKIP LOCKED' : ''}`,
-        [now, ...(opts?.kinds ?? []), ...(opts?.tenants ?? []), ...(opts?.exceptIds ?? []), ...(eligibleScans ?? []), ...laneArgs, perTenant])
+        [now, ...(opts?.kinds ?? []), ...(opts?.tenants ?? []), ...(opts?.exceptIds ?? []), ...(eligibleScans ?? []), ...inFlightArgs, perTenant])
       if (!row) return null
       const token = Number((yield* t.get<{ v: number }>("UPDATE work_queue_meta SET v = v + 1 WHERE k = 'token' RETURNING v"))!.v)
       yield* t.run('INSERT INTO work_queue_meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v', [`t:${row.tenant_id}`, token])
