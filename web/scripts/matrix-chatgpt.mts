@@ -26,9 +26,17 @@ export async function chatgptReady(route: Route, send: typeof fetch): Promise<bo
     if (info.codex_test !== true || info.tool_calls !== false || info.retries !== 0 ||
         info.completion_contract !== 'single-anthropic-v1' || info.structured_outputs !== true ||
         info.model !== 'claude-sonnet-4-6' || info.max_tokens !== 4096 || info.schema_max_bytes !== 4096 || info.competitive_scope !== 'end-buyer-v1') return false
-    const search = await send(route.search.href.replace(/\/$/, '') + '/', { redirect: 'error', signal: AbortSignal.timeout(5000) })
-    await search.body?.cancel()
-    return search.ok
+    // transport_launcher serves only POST /search. An empty batch is rejected
+    // before source dispatch. A generic 404 or a proxy's 200 is not proof.
+    const search = await send(route.search.href.replace(/\/$/, '') + '/search', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ queries: [] }),
+      redirect: 'error', signal: AbortSignal.timeout(5000),
+    })
+    if (search.status !== 400) {
+      await search.body?.cancel()
+      return false
+    }
+    return (await search.json())?.error === 'invalid_queries'
   } catch { return false }
 }
 
