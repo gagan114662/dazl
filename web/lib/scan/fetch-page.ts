@@ -223,10 +223,36 @@ export function buyerJobLinks(blocks: readonly string[], base: string): JobLink[
   }
   return [...links.values()]
 }
-// Only discovered public-site navigation, not arbitrary external URLs or guessed paths.
+// On a single listing a directory may print both the original board record
+// and a form for that same job. Only the literal detail URL is a research
+// hint. It does not establish the employer, the role or the posting date.
+function linkedPosting(html:string, origin:URL):string|null {
+ if(origin.protocol!=='https:'||origin.port||origin.username||origin.password||
+   !/^\/jobs?\/[a-z0-9][a-z0-9_-]{2,250}\/?$/i.test(origin.pathname))return null
+ let id:string|undefined, detail:string|undefined, form=false
+ for(const a of html.matchAll(/<a\b([^>]*)>/gi)){
+  const href=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(' '+a[1])
+  const value=href?.[1]??href?.[2]
+  if(!value||value.length>400||!value.startsWith('https://'))continue
+  const ref=atsPostingRef(value)
+  if(!ref)continue
+  const u=new URL(value)
+  if(value!==u.origin+u.pathname||u.pathname.includes('//')||u.pathname.endsWith('/'))continue
+  const record=atsRecordUrl(ref)
+  if(id&&id!==record)return null
+  id=record
+  if(/\/(?:apply|application)$/.test(u.pathname))form=true
+  else detail=value
+ }
+ return form&&detail?detail:null
+}
+
+// Same-site navigation plus at most one explicitly linked public posting.
 export function buyerNavigationLinks(html:string,base:string):string[]{
  const origin=new URL(base),out=new Set<string>()
  const clean=html.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi,' ').replace(/<!--[\s\S]*?-->/g,' ')
+ const posting=linkedPosting(clean,origin)
+ if(posting)out.add(posting)
  for(const a of clean.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)){
   const href=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(' '+a[1])
   if(!href)continue

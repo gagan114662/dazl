@@ -93,3 +93,24 @@ test('initial and later listings show the same links without reading or dating a
     assert.notEqual(result.proof, 'confirmed')
   }
 })
+
+test('one original public posting paired with its application link can be inspected without following the form', () => {
+  const id = 'b9ce7240-a208-4fff-882c-cb9ad3c4774e'
+  const board = 'https://public.example/jobs/12345-team-coordinator'
+  for (const [host, form] of [['jobs.lever.co','apply'], ['jobs.ashbyhq.com','application']]) {
+    const detail = 'https://' + host + '/northwind/' + id
+    const link = (url:string) => '<a href="' + url + '">Source</a>'
+    const apply = link(detail + '/' + form)
+    const publicLink = link(detail)
+    const html = apply + publicLink + apply
+    const shown = buyerNavigationLinks(html, board)
+    assert.deepEqual(shown, [detail])
+    assert.deepEqual(buyerNavigationLinks(html, directory), [])
+    for (const invalid of [apply, publicLink, apply + link(detail + '?other=1'), apply + link(detail + '#a'),
+      apply + link(detail.replace('northwind','unrelated')), apply + link(detail.replace('https://','https://me@')),
+      apply + link(detail.replace('northwind', 'p/../northwind')), apply + link(detail.replace(host,host+'.example')),
+      html + link(detail.replace('northwind','unrelated')), '<script>' + html + '</script>',
+      '<!--' + html + '-->', apply + link(detail.replace('northwind','/northwind')),
+    ]) assert.deepEqual(buyerNavigationLinks(invalid,board),[])
+  }
+})
