@@ -16,8 +16,10 @@ test('#1955 the audit trail names the actor instead of a raw member id', () => {
   const panel = src('../app/app/settings/audit-panel.tsx')
   // the names come from the workspace member list, which every member can already read
   assert.match(panel, /\/api\/workspace\/members/)
-  // a human actor renders as a resolved name when the member list knows it, and the raw id only as the fallback
-  assert.match(panel, /names\[e\.actor_id\] \|\| e\.actor_id/)
+  // Keep unresolved actor IDs and resource IDs out of this view, including while the member list loads.
+  assert.match(panel, /names\[e\.actor_id\] \|\| 'Workspace member'/)
+  assert.doesNotMatch(panel, /\|\| e\.actor_id|\{e\.(?:actor_id|resource_id)\}|e\.resource_id\s*\?/)
+  assert.match(panel, /format=csv/)
   // control: service actors keep their "(automatic)" treatment
   assert.match(panel, /\(automatic\)/)
 })
@@ -29,9 +31,12 @@ test('#1955 the check-email screen offers a resend for the address it already kn
   assert.match(resend, /send-verification/)
   assert.match(resend, /resendCopy\[state\]/)
   const form = src('../app/sign-up/sign-up-form.tsx')
-  assert.match(form, /ResendConfirmationButton/)
-  // control: the no-script fallback keeps pointing at password sign-in
-  assert.match(form, /Sign in with your password/)
+  assert.match(form, /ResendConfirmationButton email=\{sent\}/)
+  assert.match(form, /ResendConfirmation result=\{resendResult\}/)
+  assert.match(form, /data\.code === 'email_unverified'\) setPendingEmail/)
+  assert.match(form, /ResendConfirmationButton email=\{pendingEmail\}/)
+  assert.match(form, /sign in with your password/)
+  assert.doesNotMatch(form, /try to send a new link/)
 })
 
 test('#1955 bulk session revocation uses a label that also fits when the current session was kept', () => {

@@ -4,6 +4,7 @@ import { createHash, randomBytes, scryptSync } from 'crypto'
 import { cookies } from 'next/headers'
 import { createPasswordUser, createSession, SESSION_TTL_S } from '@/lib/auth-db'
 import { sendSignupNotice, sendVerification } from '@/lib/email-ownership'
+import { deliverAccountLink } from '@/lib/account-mail'
 import { getDb } from '@/lib/db/client'
 import { queuePendingLifecycleDb } from '@/lib/outreach/lifecycle'
 import { cleanText, validateEmail, validatePassword } from '@/lib/validate'
@@ -25,7 +26,7 @@ import { track } from '@/lib/analytics/track'
 // Without mail delivery, sign-up is exactly main's: the account is made with no confirmation requirement and signed in,
 // and a taken address gets main's 400. That keeps the enumeration gap open until a mail sender is configured (#357 stays
 // Refs); it never locks out an account that could not be sent a link.
-const SIGNUP_ACCEPTED = { ok: true, check_email: true, message: 'Check your email. If this address can receive mail from us, a link to finish creating your account is on its way; open it, then sign in.' }
+const SIGNUP_ACCEPTED = { ok: true, check_email: true, message: 'Check your email for instructions from dazl. If you receive a confirmation link, open it and then sign in.' }
 
 export async function POST(req: NextRequest) {
   // #1116: the sign-up page's own form posts here natively (form-encoded) when its script has not hydrated it (a slow,
@@ -67,7 +68,8 @@ export async function POST(req: NextRequest) {
     // #2054 follow-up: the browser's IANA zone, sent only by the hydrated form's JSON body. The native form post
     // carries none (no script ran to read it) and an invalid one is dropped inside createPasswordUser - either way
     // the account is made with no saved zone and the Settings capture can fill it later; sign-up never fails over it.
-    const made = await createPasswordUser({ id, email, name: cleanText(body!.name, 100), business_name: cleanText(body!.business_name, 150), password_hash: hash, salt, requireConfirmation: mail, timezone: typeof body?.timezone === 'string' ? body.timezone : null })
+    const confirmationId = mail ? randomBytes(12).toString('hex') : undefined
+    const made = await createPasswordUser({ id, email, name: cleanText(body!.name, 100), business_name: cleanText(body!.business_name, 150), password_hash: hash, salt, requireConfirmation: mail, confirmationId, timezone: typeof body?.timezone === 'string' ? body.timezone : null })
     if (made === 'exists') {
       if (!mail) {
         // Same response shape as other failures: do not reveal which emails exist.
@@ -83,9 +85,10 @@ export async function POST(req: NextRequest) {
     // excludes nothing until its owner proves it (verification link, reset link, or Google sign-in). The row
     // is durable, so a lost drain is completed by a later sign-in. Best-effort: never blocks the signup.
     try { await queuePendingLifecycleDb(await getDb(), 'signup', email, id) } catch (e) { captureError(e, { source: 'route', where: '/api/auth/signup:lifecycle', method: 'POST', requestId: requestIdOf(req) }) }
-    // The address is unverified until its owner opens this link. A failed send is recorded and never blocks the signup;
-    // with the requirement, signing in later sends a new link (app/api/auth/signin/route.ts).
-    await sendVerification(await getDb(), id).catch(e => captureError(e, { source: 'route', where: '/api/auth/signup:verify', method: 'POST', requestId: requestIdOf(req) }))
+    // The address is unverified until its owner opens this link. For configured mail, a temporary refusal leaves
+    // a retryable intent, and the check-email response is the same for every address.
+    const db = await getDb()
+    await (confirmationId ? deliverAccountLink(db, confirmationId) : sendVerification(db, id)).catch(e => captureError(e, { source: 'route', where: '/api/auth/signup:verify', method: 'POST', requestId: requestIdOf(req) }))
     if (mail) return accepted()
     const token = await createSession(id, undefined, { device: deviceLabel(req.headers.get('user-agent')) })
     const cookieStore = await cookies()

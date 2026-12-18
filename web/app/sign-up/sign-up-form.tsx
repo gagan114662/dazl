@@ -3,7 +3,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react
 import Link from 'next/link'
 import { afterSignIn, fromHome, keepFromHome, keepInvite } from '@/lib/invite-return'
 import { ClaimContextBanner, useClaimContext } from '../preview/claim/context-banner'
-import { ResendConfirmationButton } from '../resend-confirmation'
+import { ResendConfirmation, ResendConfirmationButton } from '../resend-confirmation'
 
 const errorClass = 'text-dazl-alert text-sm font-medium mb-4 bg-red-50 border border-red-200 rounded-dazl-notice px-3 py-2'
 
@@ -14,7 +14,7 @@ function leaveFor(to: string) { window.location.assign(to) }
 // sentWithoutScript / errorWithoutScript (#1116): the outcome of a NATIVE post of this form (it was submitted before or
 // without its script; the route redirected back with a code). Rendered on the server, so they show with no script.
 // trialRule (#1704): the free-search rule line (lib/trial-copy.ts trialRuleLine), read by the page on the server; sign-in shows the same one.
-export default function SignUpForm({ trialRule = '', sentWithoutScript = false, errorWithoutScript = '' }: { trialRule?: string; sentWithoutScript?: boolean; errorWithoutScript?: string }) {
+export default function SignUpForm({ trialRule = '', sentWithoutScript = false, errorWithoutScript = '', resendResult }: { trialRule?: string; sentWithoutScript?: boolean; errorWithoutScript?: string; resendResult?: string }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(errorWithoutScript)
   const claim = useClaimContext()
@@ -62,9 +62,9 @@ export default function SignUpForm({ trialRule = '', sentWithoutScript = false, 
         <div className="card p-8 sm:p-10 w-full max-w-sm shadow-sm text-center" role="status">
           <Link href="/" className="text-2xl leading-7 font-extrabold tracking-[-0.085em] block w-fit min-w-11 py-2 -mt-2 mb-4">dazl<span aria-hidden="true" className="ml-1 align-top text-base leading-5 text-dazl-accent">✳</span></Link>
           <h1 className="text-2xl font-medium mb-3">Check your email</h1>
-          <p className="text-dazl-muted text-sm mb-4">If {sent ? <span className="text-dazl-ink">{sent}</span> : 'the address you entered'} can receive mail from us, a link to confirm it is on its way. Open it, then sign in. The link works once, for 24 hours.</p>
-          <p className="text-dazl-muted text-sm mb-4">Nothing arrived? {sent ? 'Resend the email, or ' : ''}sign in with your password and we&apos;ll try to send a new link.</p>
-          {sent ? <ResendConfirmationButton email={sent} /> : null}
+          <p className="text-dazl-muted text-sm mb-4">Look for an email from dazl at {sent ? <span className="text-dazl-ink break-all">{sent}</span> : 'the address you entered'}. Open the latest confirmation link, then sign in with your password. The link works once, for up to 24 hours.</p>
+          <p className="text-dazl-muted text-sm">Nothing arrived? Check your spam folder or request another link.</p>
+          {sent ? <ResendConfirmationButton email={sent} /> : <ResendConfirmation result={resendResult} />}
           <a href="/sign-in" className="btn-primary inline-block !py-3 px-6">Sign in</a>
         </div>
       </main>
@@ -151,6 +151,7 @@ export function SignInForm({ trialRule = '', confirmed = false }: { trialRule?: 
   const search = useSyncExternalStore(noSubscribe, () => window.location.search, () => '')
   // null until the form is submitted: until then the address's notice shows; a submit replaces it, as before
   const [submitError, setError] = useState<string | null>(null)
+  const [pendingEmail, setPendingEmail] = useState('')
   const error = submitError ?? signInNotice(search)
   const resetComplete = submitError === null && new URLSearchParams(search).get('reset') === '1'
   const claim = useClaimContext()
@@ -158,7 +159,7 @@ export function SignInForm({ trialRule = '', confirmed = false }: { trialRule?: 
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    setLoading(true); setError('')
+    setLoading(true); setError(''); setPendingEmail('')
     const fd = new FormData(e.currentTarget)
     try {
       const res = await fetch('/api/auth/signin', {
@@ -167,7 +168,10 @@ export function SignInForm({ trialRule = '', confirmed = false }: { trialRule?: 
         body: JSON.stringify({ email: fd.get('email'), password: fd.get('password'), ...(fromHome() ? { from: 'home' } : {}) })
       })
       const data = await res.json()
-      if (!res.ok) { setError(data.error || 'Sign in failed'); setLoading(false); return }
+      if (!res.ok) {
+        if (data.code === 'email_unverified') setPendingEmail(String(fd.get('email') ?? ''))
+        setError(data.error || 'Sign in failed'); setLoading(false); return
+      }
       leaveFor(afterSignIn(data.resume, data.redirect))
     } catch {
       setError('Could not sign you in. Check your connection and try again.')
@@ -195,9 +199,11 @@ export function SignInForm({ trialRule = '', confirmed = false }: { trialRule?: 
         {error && (resetComplete
           ? <p role="status" className="text-dazl-ink text-sm mb-4 bg-dazl-notice rounded-dazl-notice px-3 py-2">{error}</p>
           : <p role="alert" className={errorClass}>{error}</p>)}
+        {pendingEmail && <ResendConfirmationButton email={pendingEmail} />}
         <form method="post" onSubmit={handleSubmit} className="flex flex-col gap-3">
           <label className="flex flex-col gap-1 text-sm text-dazl-ink">Email
             <input name="email" type="email" required placeholder="you@company.com" autoComplete={confirmed ? 'username' : 'email'}
+              onChange={() => { if (pendingEmail) { setPendingEmail(''); setError('') } }}
               className="field" />
           </label>
           <label className="flex flex-col gap-1 text-sm text-dazl-ink">Password

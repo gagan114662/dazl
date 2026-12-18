@@ -264,7 +264,7 @@ CREATE TABLE email_tokens (
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
     used_at INTEGER
-  );
+  , delivery_state TEXT, delivery_attempts INTEGER NOT NULL DEFAULT 0, delivery_due_at INTEGER);
 
 CREATE TABLE email_verify_usage (
       verifier TEXT NOT NULL CHECK (length(verifier) <= 40), month TEXT NOT NULL CHECK (length(month) = 7),
@@ -1355,6 +1355,8 @@ CREATE INDEX csv_batches_user ON csv_batches (user_id, created_at);
 CREATE INDEX csv_rows_batch ON csv_rows (batch_id);
 
 CREATE INDEX email_candidates_tenant_checked ON email_candidates (tenant_id, checked_at);
+
+CREATE INDEX email_tokens_pending ON email_tokens (delivery_due_at, id) WHERE delivery_state = 'queued' AND used_at IS NULL;
 
 CREATE INDEX email_tokens_user ON email_tokens (user_id, purpose);
 

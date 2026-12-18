@@ -20,8 +20,8 @@ import { signUpFormError } from '@/lib/signup-form-fallback'
 export const instant = false
 // #1116: when the form was posted natively (its script had not hydrated it), the route redirects back here with the
 // outcome as a short code: ?sent=1 or ?error=<code>. The page renders it on the server, so it shows with no script at all.
-export default async function SignUp({ searchParams }: { searchParams: Promise<{ sent?: string | string[]; error?: string | string[] }> }) {
+export default async function SignUp({ searchParams }: { searchParams: Promise<{ sent?: string | string[]; error?: string | string[]; resend?: string | string[] }> }) {
   await connection()
   const q = await searchParams
-  return <SignUpForm trialRule={readPublicTrialAllowance()} sentWithoutScript={q.sent === '1'} errorWithoutScript={signUpFormError(q.error)} />
+  return <SignUpForm trialRule={readPublicTrialAllowance()} sentWithoutScript={q.sent === '1'} errorWithoutScript={signUpFormError(q.error)} resendResult={typeof q.resend === 'string' ? q.resend : undefined} />
 }

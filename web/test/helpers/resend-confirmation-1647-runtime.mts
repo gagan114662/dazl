@@ -92,6 +92,28 @@ test('cross-site callers are refused (the same login-CSRF bar as sign-in)', asyn
   assert.equal(r.status, 400)
 })
 
+test('#1955 native resend requires a same-origin form and never redirects with an address or account status', async () => {
+  setUser(null)
+  const post = (email: string, origin = 'http://localhost') => withJar(new Map(), () => send.POST(req(
+    new URLSearchParams({ email }).toString(), { origin, 'content-type': 'application/x-www-form-urlencoded' })))
+  const address = 'no-script@example.test'
+  await existing('RN', address, false)
+  await existing('RC', 'native-confirmed@example.test', true)
+  for (const origin of ['', 'http://foreign.test']) assert.equal((await post(address, origin)).status, 400)
+  for (const email of [address, 'missing@example.test', 'native-confirmed@example.test']) {
+    const response = await post(email)
+    assert.equal(response.status, 303)
+    assert.equal(response.headers.get('location'), '/sign-up?sent=1&resend=sent')
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    await settleAfter()
+  }
+  assert.equal((await post(address)).headers.get('location'), '/sign-up?sent=1&resend=limited')
+  assert.equal((await post('invalid')).headers.get('location'), '/sign-up?sent=1&resend=bad')
+  assert.equal(mails(address).length, 1)
+  assert.equal(mails('missing@example.test').length, 0)
+  assert.equal(mails('native-confirmed@example.test').length, 0)
+})
+
 test('resends are capped: one a minute per address (the second ask waits)', async () => {
   setUser(null)
   await existing('R3', 'ratelimit@example.test', false)
@@ -140,6 +162,8 @@ test('the component renders the form, prefills a given address and shows the hon
   setUser(null)
   const markup = renderToStaticMarkup(h(ResendConfirmation, {}))
   assert.match(markup, /Resend confirmation email/)
+  assert.match(markup, /action="\/api\/auth\/email\/send-verification"/)
+  assert.match(markup, /method="post"/i)
   assert.match(markup, /type="email"/)
   assert.doesNotMatch(markup, /we (have )?sent/i)
   const prefilled = renderToStaticMarkup(h(ResendConfirmation, { email: 'pending@example.test' }))

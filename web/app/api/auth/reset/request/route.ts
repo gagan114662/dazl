@@ -9,7 +9,7 @@ import { requestReset } from '@/lib/email-ownership'
 import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
 
-const OK = () => NextResponse.json({ ok: true, message: 'If an account uses that email, we sent it a link.' })
+const OK = () => NextResponse.json({ ok: true, message: 'Request received. If an account uses that email, check your inbox and spam folder for instructions.' })
 const TOO_MANY = (retryAfterS: number) => NextResponse.json({ error: 'Too many requests. Try again later.' }, { status: 429, headers: { 'Retry-After': String(retryAfterS) } })
 
 // "Forgot password". The answer is the same whether or not an account uses the email, and whether or not sending
