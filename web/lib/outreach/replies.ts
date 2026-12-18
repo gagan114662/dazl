@@ -513,7 +513,7 @@ export async function syncReplies(db: Database.Database, tenantId: string, d: Sy
           if (!log(cls, target ?? null).changes || cls === 'auto') return null
           const candidates = target ? [target] : eligible
           if (tableExists(db,'sequences')) for (const send of candidates) db.prepare("UPDATE sequences SET status = 'replied', stop_reason = 'reply' WHERE tenant_id = ? AND lead_id = ? AND status IN ('approved','active')").run(tenantId,send.lead_id)
-          db.prepare('UPDATE followup_threads SET last_lead_reply_at = max(coalesce(last_lead_reply_at, 0), ?) WHERE tenant_id = ? AND thread_id = ?').run(at, tenantId, threadId)
+          db.prepare('UPDATE followup_threads SET last_lead_reply_at = ? WHERE tenant_id = ? AND thread_id = ? AND (last_lead_reply_at IS NULL OR last_lead_reply_at < ?)').run(at, tenantId, threadId, at)
           const addresses = new Set(candidates.map(send => norm(send.to_email)))
           if (from) addresses.add(from)
           if (cls === 'opt_out' || cls === 'negative') {
