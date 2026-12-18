@@ -158,6 +158,25 @@ export function migrateScan(db: Database.Database): void {
 function addColumns(db: Database.Database): void {
   const has = (t: string, c: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).some(r => r.name === c)
   const add = (t: string, c: string, def: string) => { if (!has(t, c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`) }
+  // #2326. Only the interactive acceptance transaction opts a job in. Older
+  // jobs, imports, watches and replays never acquire a new baseline.
+  for (const column of ['search_accepted_at', 'search_claimed_at', 'search_saved_at', 'search_viewed_at', 'search_shown_at', 'search_ready_at', 'search_left_at']) {
+    add('scan_jobs', column, 'INTEGER')
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS scan_jobs_accepted ON scan_jobs (search_accepted_at) WHERE search_accepted_at IS NOT NULL;
+    CREATE TRIGGER IF NOT EXISTS search_first_claim AFTER UPDATE OF status ON scan_jobs
+    WHEN NEW.status = 'running' AND NEW.search_accepted_at IS NOT NULL AND NEW.search_claimed_at IS NULL
+      AND NEW.claimed_at >= NEW.search_accepted_at AND NEW.attempts > 0
+    BEGIN
+      UPDATE scan_jobs SET search_claimed_at = NEW.claimed_at WHERE id = NEW.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS search_first_save AFTER INSERT ON leads
+    BEGIN
+      UPDATE scan_jobs SET search_saved_at = NEW.created_at
+      WHERE id = NEW.scan_job_id AND search_accepted_at IS NOT NULL AND search_saved_at IS NULL;
+    END;
+  `)
   add('scan_jobs', 'seller', 'TEXT')
   // the offer reviewed for this play, and when (lib/scan/play-offer.ts); NULL: the play uses its recorded `seller`
   add('scan_jobs', 'offer', 'TEXT CHECK (offer IS NULL OR length(offer) <= 150)')

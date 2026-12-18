@@ -1,4 +1,5 @@
 import { connection } from 'next/server'
+import { interactiveScanDb } from '@/lib/scan/service'
 import { getDb } from '@/lib/db/client'
 import { schedulerHealthResponse } from '@/lib/ops/scheduler-runs'
 
@@ -8,5 +9,5 @@ import { schedulerHealthResponse } from '@/lib/ops/scheduler-runs'
 // blocks a deploy or restarts a healthy web process.
 export async function GET() {
   await connection()
-  return await schedulerHealthResponse(await getDb())
+  return await schedulerHealthResponse(await getDb(), undefined, interactiveScanDb)
 }

@@ -811,7 +811,7 @@ CREATE TABLE scan_jobs (
       created_at    INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)),
       claimed_at    INTEGER,
       finished_at   INTEGER
-    , funded_by TEXT NOT NULL DEFAULT 'user', seller TEXT, offer TEXT CHECK (offer IS NULL OR length(offer) <= 150), offer_set_at INTEGER, watch_id TEXT, candidates INTEGER, needs_review INTEGER, dropped INTEGER, run_budget TEXT, estimate TEXT, spend_reserved_usd REAL, engine_search_id TEXT CHECK (engine_search_id IS NULL OR length(engine_search_id) <= 64), run_on TEXT CHECK (run_on IS NULL OR length(run_on) <= 40), ran_on TEXT CHECK (ran_on IS NULL OR length(ran_on) <= 40), live_progress TEXT CHECK (live_progress IS NULL OR length(live_progress) <= 6000), operation_key TEXT CHECK (operation_key IS NULL OR length(operation_key) BETWEEN 8 AND 128), operation_hash TEXT CHECK (operation_hash IS NULL OR length(operation_hash) = 64), drop_reasons TEXT, verified INTEGER, query TEXT CHECK (query IS NULL OR length(query) <= 600), icp TEXT CHECK (icp IS NULL OR length(icp) <= 4000), icp_inferred INTEGER, sources TEXT CHECK (sources IS NULL OR length(sources) <= 2000), csv_domain TEXT CHECK (csv_domain IS NULL OR length(csv_domain) <= 253), batch_id TEXT, enrich_started_at INTEGER, enrich_finished_at INTEGER, insert_seq INTEGER, spend_cap_usd REAL CHECK (spend_cap_usd IS NULL OR (spend_cap_usd > 0 AND spend_cap_usd <= 125)), spend_cap_reserved_usd REAL NOT NULL DEFAULT 0 CHECK (spend_cap_reserved_usd >= 0), spend_cap_refusals INTEGER NOT NULL DEFAULT 0);
+    , funded_by TEXT NOT NULL DEFAULT 'user', search_accepted_at INTEGER, search_claimed_at INTEGER, search_saved_at INTEGER, search_viewed_at INTEGER, search_shown_at INTEGER, search_ready_at INTEGER, search_left_at INTEGER, seller TEXT, offer TEXT CHECK (offer IS NULL OR length(offer) <= 150), offer_set_at INTEGER, watch_id TEXT, candidates INTEGER, needs_review INTEGER, dropped INTEGER, run_budget TEXT, estimate TEXT, spend_reserved_usd REAL, engine_search_id TEXT CHECK (engine_search_id IS NULL OR length(engine_search_id) <= 64), run_on TEXT CHECK (run_on IS NULL OR length(run_on) <= 40), ran_on TEXT CHECK (ran_on IS NULL OR length(ran_on) <= 40), live_progress TEXT CHECK (live_progress IS NULL OR length(live_progress) <= 6000), operation_key TEXT CHECK (operation_key IS NULL OR length(operation_key) BETWEEN 8 AND 128), operation_hash TEXT CHECK (operation_hash IS NULL OR length(operation_hash) = 64), drop_reasons TEXT, verified INTEGER, query TEXT CHECK (query IS NULL OR length(query) <= 600), icp TEXT CHECK (icp IS NULL OR length(icp) <= 4000), icp_inferred INTEGER, sources TEXT CHECK (sources IS NULL OR length(sources) <= 2000), csv_domain TEXT CHECK (csv_domain IS NULL OR length(csv_domain) <= 253), batch_id TEXT, enrich_started_at INTEGER, enrich_finished_at INTEGER, insert_seq INTEGER, spend_cap_usd REAL CHECK (spend_cap_usd IS NULL OR (spend_cap_usd > 0 AND spend_cap_usd <= 125)), spend_cap_reserved_usd REAL NOT NULL DEFAULT 0 CHECK (spend_cap_reserved_usd >= 0), spend_cap_refusals INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE scan_model_calls (
     tenant_id TEXT NOT NULL,
@@ -1436,6 +1436,8 @@ CREATE INDEX rate_limits_reset ON rate_limits (reset_at);
 
 CREATE INDEX reply_threads_tenant ON reply_threads (tenant_id, created_at);
 
+CREATE INDEX scan_jobs_accepted ON scan_jobs (search_accepted_at) WHERE search_accepted_at IS NOT NULL;
+
 CREATE INDEX scan_jobs_enriching ON scan_jobs (enrich_started_at) WHERE enrich_finished_at IS NULL;
 
 CREATE INDEX scan_jobs_insert_seq_idx ON scan_jobs (insert_seq);
@@ -1576,6 +1578,19 @@ CREATE TRIGGER scan_jobs_transitions
       OLD.status = NEW.status
     )
     BEGIN SELECT RAISE(ABORT, 'illegal scan job status transition'); END;
+
+CREATE TRIGGER search_first_claim AFTER UPDATE OF status ON scan_jobs
+    WHEN NEW.status = 'running' AND NEW.search_accepted_at IS NOT NULL AND NEW.search_claimed_at IS NULL
+      AND NEW.claimed_at >= NEW.search_accepted_at AND NEW.attempts > 0
+    BEGIN
+      UPDATE scan_jobs SET search_claimed_at = NEW.claimed_at WHERE id = NEW.id;
+    END;
+
+CREATE TRIGGER search_first_save AFTER INSERT ON leads
+    BEGIN
+      UPDATE scan_jobs SET search_saved_at = NEW.created_at
+      WHERE id = NEW.scan_job_id AND search_accepted_at IS NOT NULL AND search_saved_at IS NULL;
+    END;
 
 CREATE TRIGGER sequence_sent_final
     BEFORE UPDATE ON sequence_steps

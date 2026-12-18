@@ -42,6 +42,7 @@ import { LeadHeatBadge } from './lead-heat-badge'
 import { plainRun } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
+import { useSearchView } from './search-view'
 import { LookalikeExclusions, LookalikeReasons, type LookalikeFit } from './lookalike-fit'
 import { reviewAction, sourceReadStatus } from '@/lib/scan/review-action'
 import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
@@ -311,6 +312,7 @@ export default function LeadsClient() {
   // The profile shown as "Profile used", with the sentence it was used for (null when unknown).
   const [icp, setIcp] = useState<{ icp: Icp; source: string; query?: string | null; websiteReview?: boolean } | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
+  useSearchView(jobId, 'view')
   const [retryOf, setRetryOf] = useState<string | null>(null)
   // Synced in a layout effect, which runs after every render and before any effect or callback can read it.
   useLayoutEffect(() => { viewedJob.current = jobId ?? '' })
@@ -1577,7 +1579,7 @@ export default function LeadsClient() {
               ? 'Lead results could not be checked. Refresh to try again.'
               : emptyLeadsMessage(status, 0, hiddenCount, currentView && !currentView.marked ? (currentView.discover ? reviewSplit.review.length : countLine?.needsReview) : 0, !showSeen && repeats.collapsible ? repeats.repeats : 0, !jobId && pastJobs ? pastJobs.filter(j => j.lead_count > 0).length : 0, currentView?.discover && !currentView.marked ? researchLeads.length : 0) ?? ''}</p>
         ) : (
-          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
+          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
         )}
       </div>
       {/* One lead, opened beside the list: everything about it and every action on it lives here, not on the row. */}

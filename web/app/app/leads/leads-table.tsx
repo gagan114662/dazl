@@ -4,7 +4,8 @@
 // the company) opens the lead beside the list, where its proof and every action live. Sortable by fit and date; the
 // choice survives reloads via leads-table-sort.ts. On a phone only the company and person columns show.
 import { useState } from 'react'
-import { discoverHeatRank, discoverRequestReply } from '@/lib/discover/card'
+import { useSearchView } from './search-view'
+import { discoverHeat, discoverHeatRank, discoverRequestReply } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
 import { LookalikeInline, type LookalikeFit } from './lookalike-fit'
 import { leadCardSummary } from '@/lib/scan/lead-card'
@@ -14,8 +15,9 @@ import { readLeadsSort, writeLeadsSort, sortLeads, type LeadsSort, type LeadsSor
 
 type TableLead = Parameters<typeof leadCardSummary>[0] & { id: string; lookalike_fit?: LookalikeFit | null }
 
-export default function LeadsTable({ leads, icpWho, drafted, approved, openId, onOpen }: {
+export default function LeadsTable({ leads, jobId, icpWho, drafted, approved, openId, onOpen }: {
   leads: TableLead[]
+  jobId?: string | null
   icpWho: string
   drafted: Set<string> | null | undefined
   approved: Record<string, unknown>
@@ -29,6 +31,8 @@ export default function LeadsTable({ leads, icpWho, drafted, approved, openId, o
     writeLeadsSort(next)
   }
   const rows = sortLeads(leads, sort.key, sort.dir).sort((a,b) => discoverHeatRank(a) - discoverHeatRank(b))
+  const buyers = rows.filter(l => !l.quarantined_at && !l.review_reason && l.company)
+  useSearchView(jobId, buyers.some(l => discoverHeat(l) !== null) ? 'ready' : buyers.length ? 'shown' : null)
   const arrow = (key: LeadsSortKey) => sort.key === key ? (sort.dir === 'desc' ? ' ↓' : ' ↑') : ''
   const order = (key: LeadsSortKey) => sort.key === key ? (sort.dir === 'desc' ? 'descending' : 'ascending') : undefined
   const quiet = 'text-xs text-[var(--ink-3)]'

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { requireUser } from '@/lib/scan/service'
+import { isSearchView, recordSearchView } from '@/lib/analytics/search-view'
+import { interactiveScanDb, requireUser } from '@/lib/scan/service'
 import { sameOriginJson } from '@/lib/same-origin'
 import { rateLimit } from '@/lib/rate-limit'
 import { CLIENT_EVENTS, funnelProps, track, type ClientEvent, type FunnelProps } from '@/lib/analytics/track'
@@ -14,6 +15,14 @@ export async function POST(req: NextRequest) {
   if (!user) return new NextResponse(null, { status: 401 })
   if (!(await rateLimit(`track:${user.tenantId}`, 120, 10 * 60 * 1000)).ok) return new NextResponse(null, { status: 429 })
   const body = await req.json().catch(() => null)
+  // Local receipts are never forwarded to the analytics provider. Give
+  // foreign, expired and duplicate job IDs the same empty response.
+  if (body?.event === 'search_view') {
+    if (!isSearchView(body)) return new NextResponse(null, { status: 400 })
+    try { await recordSearchView(interactiveScanDb(), user.tenantId, body) }
+    catch { return new NextResponse(null, { status: 503 }) }
+    return new NextResponse(null, { status: 204 })
+  }
   if (!CLIENT_EVENTS.includes(body?.event)) return new NextResponse(null, { status: 400 })
   let props: FunnelProps
   try { props = funnelProps(body.props) } catch { return new NextResponse(null, { status: 400 }) }

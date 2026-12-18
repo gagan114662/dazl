@@ -370,6 +370,9 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
         createQueryJob(db, user.tenantId, { id: jid, query, icp: sized ? sized.json : carry.stub, sources: sel ? JSON.stringify(sel) : null, seller: sellerSnapshot, offer: offer || null, inheritedOffer: snapshot, runBudget, icpReviewed: body?.reviewed === true, icpFromQuery: fromQuery, icpRetained: retained })
       }
       else createJob(db, user.tenantId, { id: jid, business_name, industry, location }, runBudget)
+      // #2326. Rolled back with a refused admission. An idempotent repeat
+      // returns the original job without restarting its clock.
+      yield* t.run('UPDATE scan_jobs SET search_accepted_at = created_at WHERE user_id = ? AND id = ?', [user.tenantId, jid])
       // A release that is not the live one keeps the searches it is asked for: tagged with its build in this same
       // transaction, so the live release never sees an untagged copy to claim (lib/ops/release-role.ts).
       const reserved = runOnTag()
