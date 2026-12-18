@@ -6,7 +6,7 @@ import type { HomeReady } from '@/lib/outreach/home-ready'
 import type { CompanyFirstResultCounts } from '@/lib/scan/company-first-results'
 import { CrmPush } from './crm-push'
 import { FieldSource, PublishedEmailProvenance, ResearchPublishedEmail, WebsiteProvenance, LikelyEmailProvenance, RequestReply } from './field-provenance'
-import { hasResearchContact, researchResultContacts } from './result-contacts'
+import { hasResearchContact, researchResultContacts, resultContacts } from './result-contacts'
 import { CompanyPhones } from './company-phones'
 import { discoverRequestReply } from '@/lib/discover/card'
 import { windowNotice } from '@/lib/scan/window-notice'
@@ -51,7 +51,7 @@ import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
 import { recoveryNote } from '@/lib/lead-state'
 import { coreSources, usableLabels, enrichmentLabels, type KeyState, type ServerSources } from '@/lib/scan/source-availability'
 import { barCopy, scanCounts } from '@/lib/outreach/scan-drafts'
-import { publishedEmail, displayedEmailSource, emailsInText } from '@/lib/outreach/published-email'
+import { publishedEmail, displayedEmailSource, emailsInText, emailSourceUrl } from '@/lib/outreach/published-email'
 import { domainUnresolvedText } from '@/lib/connectors/domain-unresolved'
 import { domainReviewFor } from '@/lib/outreach/domain-review-view'
 import SourceReview from './source-review'
@@ -984,8 +984,15 @@ export default function LeadsClient() {
   const remainingResearch = researchLeads.filter(l => !researchIds.has(l.id))
   const visibleLeads = [...decisionLeads, ...researchContacts]
   const chosen = selectedTab?.job === jobId ? selectedTab.tab : null
+  // A saved search may have office numbers but no ready buyer. Start
+  // on those results without ever changing the user's own tab selection.
+  const startInResearch = !chosen && !openLead && researchContacts.length > 0 &&
+    (!decisionLeads.length || (status === 'done' && !readyToContact && !decisionLeads.some(l => {
+      const contact = resultContacts(l)
+      return contact.email || contact.lines.length
+    })))
   const leadTab: LeadTab = researchContacts.length && (researchIds.has(openLead ?? '') ||
-    (!chosen && !decisionLeads.length) || chosen === 'research') ? 'research'
+    startInResearch || chosen === 'research') ? 'research'
     : chosen === 'approved' || chosen === 'rejected' ? chosen : 'review'
   const repeats = readyRepeats(readyCandidates)
   const savedLink = leads.length > 0 || (currentView && hiddenCount > 0)
@@ -1205,6 +1212,7 @@ export default function LeadsClient() {
 
   const researchDetails = (l: (typeof leads)[number]) => {
     const channels = researchResultContacts(l)
+    const proof = emailSourceUrl(l.source_url)
     return <div className="lead-card-row p-5 text-sm" data-testid="research-details" key={l.id}>
       <p className="text-xs mb-2 font-semibold text-[var(--rust)]">Research only</p>
       <h2 className="lead-company font-semibold">{l.company}</h2>
@@ -1215,8 +1223,7 @@ export default function LeadsClient() {
       <div className="lead-evidence border-t mt-5 pt-4">
         <h3>Source evidence</h3>
         <p className="my-2">{plainResearchText(l.signal) ?? 'The event details need checking.'}</p>
-        {l.evidence_excerpt && <blockquote className="text-[var(--ink-2)]">{l.evidence_excerpt}</blockquote>}
-        <a className="btn-ghost mt-3" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open source</a>
+        {proof && <a className="btn-ghost mt-3" href={proof} target="_blank" rel="noopener noreferrer nofollow">Open source</a>}
       </div>
     </div>
   }

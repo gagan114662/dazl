@@ -468,6 +468,30 @@ try {
   await p390b.getByTestId('leads-table').waitFor()
   assert.equal(await p390b.evaluate(() => document.documentElement.scrollWidth <= 390), true, 'at 390px the page never widens; the table scrolls inside')
   if (process.env.SHOTS) { await p390b.getByTestId('leads-table').scrollIntoViewIfNeeded(); await p390b.screenshot({ path: path.join(process.env.SHOTS, 'leads-table-390.png') }) }
+  // A search with only one published channel opens on that research result.
+  const site = 'clinic.example', contactUrl = 'https://' + site + '/contact'
+  const research = lead('d'.repeat(24), 'Harbour Clinic', {
+    source_kind: 'discover', company_domain: site, source_url: contactUrl, event_date: null,
+    enrichments: [
+      { ...row('domain_check', site + '|identity_checked'), source_url: contactUrl },
+      { ...row('company_phone', '(905) 555-0100'), label: 'Company main line', source_url: contactUrl, source_date: new Date().toISOString().slice(0, 10) },
+    ],
+  })
+  const withResearch = [research, lead('c'.repeat(24), 'Another Clinic')]
+  await p390b.route(tblMatch, route => route.fulfill({ json: { job_id: JOB, status: 'done', hidden_count: 0, leads: withResearch } }))
+  await p390b.reload({ waitUntil: 'networkidle' })
+  await p390b.getByTestId('tab-research').waitFor()
+  assert.equal(await p390b.getByTestId('tab-research').getAttribute('aria-selected'), 'true')
+  assert.equal(await rowsOf(p390b).count(), 1)
+  await rowsOf(p390b).first().getByTestId('open-lead').click()
+  const detail = p390b.getByTestId('research-details')
+  await detail.getByTestId('company-phone').waitFor()
+  assert.equal(await detail.getByRole('button').count(), 0)
+  assert.equal(await p390b.evaluate(() => document.documentElement.scrollWidth <= 390), true)
+  await closePanel(p390b)
+  await p390b.getByTestId('tab-review').click()
+  await rowOf(p390b, 'Another Clinic').waitFor()
+  assert.equal(await rowsOf(p390b).count(), 1)
   await ctx390b.close()
   console.log('lead cards UI check passed:', writes.join(', '))
 } finally {
