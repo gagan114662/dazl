@@ -146,7 +146,7 @@ const noSubscribe = () => () => {}
 
 // The sign-in form. trialRule (#1704): the free-search rule line, read by app/sign-in/page.tsx at request time. The page's
 // own address is read as an external store (empty on the server) so the return notice needs no state set in an effect.
-export function SignInForm({ trialRule = '' }: { trialRule?: ReactNode }) {
+export function SignInForm({ trialRule = '', confirmed = false }: { trialRule?: ReactNode; confirmed?: boolean }) {
   const [loading, setLoading] = useState(false)
   const search = useSyncExternalStore(noSubscribe, () => window.location.search, () => '')
   // null until the form is submitted: until then the address's notice shows; a submit replaces it, as before
@@ -179,18 +179,25 @@ export function SignInForm({ trialRule = '' }: { trialRule?: ReactNode }) {
     <main id="main" className="min-h-screen flex items-center justify-center glow px-4 py-10">
       <div className="card p-8 sm:p-10 w-full max-w-sm shadow-sm">
         <Link href="/" className="text-2xl leading-7 font-extrabold tracking-[-0.085em] block text-center mb-4">dazl<span aria-hidden="true" className="ml-1 align-top text-base leading-5 text-dazl-accent">✳</span></Link>
-        <h1 className="text-3xl leading-8 font-medium mb-1 text-center">Sign in</h1>
-        <p className="text-dazl-muted text-sm mb-6 text-center">Continue with Google or sign in with your email.</p>
+        {confirmed ? <>
+          <h1 className="text-2xl leading-8 font-medium mb-1 text-center" aria-live="polite">Your email is confirmed.</h1>
+          <p className="text-dazl-muted text-sm mb-6 text-center">Sign in to start finding buyers.</p>
+        </> : <>
+          <h1 className="text-3xl leading-8 font-medium mb-1 text-center">Sign in</h1>
+          <p className="text-dazl-muted text-sm mb-6 text-center">Continue with Google or sign in with your email.</p>
+        </>}
         <ClaimContextBanner business={claim.business} action="Sign in" />
+        {!confirmed && <>
         <a href={claim.googleHref} data-testid="google-primary" className="btn-primary !py-3 hover:!bg-dazl-accent w-full flex items-center justify-center gap-2 text-sm">Continue with Google</a>
         <p className="text-xs text-dazl-muted text-center mt-2 mb-4" data-testid="trial-rule">{trialRule}</p>
         <div className="flex items-center gap-3 text-dazl-muted text-xs mb-4"><span className="h-px flex-1 bg-dazl-line" />or use email<span className="h-px flex-1 bg-dazl-line" /></div>
+        </>}
         {error && (resetComplete
           ? <p role="status" className="text-dazl-ink text-sm mb-4 bg-dazl-notice rounded-dazl-notice px-3 py-2">{error}</p>
           : <p role="alert" className={errorClass}>{error}</p>)}
         <form method="post" onSubmit={handleSubmit} className="flex flex-col gap-3">
           <label className="flex flex-col gap-1 text-sm text-dazl-ink">Email
-            <input name="email" type="email" required placeholder="you@company.com" autoComplete="email"
+            <input name="email" type="email" required placeholder="you@company.com" autoComplete={confirmed ? 'username' : 'email'}
               className="field" />
           </label>
           <label className="flex flex-col gap-1 text-sm text-dazl-ink">Password
@@ -198,14 +205,14 @@ export function SignInForm({ trialRule = '' }: { trialRule?: ReactNode }) {
               className="field" />
           </label>
           <button type="submit" disabled={loading}
-            className="flex items-center justify-center gap-2 bg-transparent text-dazl-ink border border-dazl-ink hover:bg-dazl-wash px-6 py-3 rounded-dazl-control font-bold transition text-sm mt-1 disabled:opacity-50">
-            {loading ? 'Signing in…' : 'Sign in'}
+            className={confirmed ? 'btn-primary !py-3 w-full text-sm disabled:opacity-50' : 'flex items-center justify-center gap-2 bg-transparent text-dazl-ink border border-dazl-ink hover:bg-dazl-wash px-6 py-3 rounded-dazl-control font-bold transition text-sm mt-1 disabled:opacity-50'}>
+            {loading ? 'Signing in…' : confirmed ? 'Sign in and continue' : 'Sign in'}
           </button>
         </form>
         <p className="mt-3 text-sm text-center"><a href="/reset" className="inline-flex items-center min-h-11 text-dazl-muted underline underline-offset-2">Forgot password?</a></p>
-        <p className="mt-2 text-sm text-dazl-muted text-center">
+        {confirmed ? <p className="mt-2 text-sm text-center"><a href="/sign-in" className="underline underline-offset-2">Other sign-in options</a></p> : <p className="mt-2 text-sm text-dazl-muted text-center">
           No account? <a href="/sign-up" className="inline-flex items-center min-h-11 text-dazl-ink underline underline-offset-2 hover:underline">Create an account</a>
-        </p>
+        </p>}
       </div>
     </main>
   )
