@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { publicQaPage, personalTransport, settings, parseTurn, cliFailure } from '../scripts/codex-local.mts'
+import { publicQaPage, personalTransport, settings, parseTurn, cliFailure, loginFailure } from '../scripts/codex-local.mts'
 import { chatgptReady, chatgptRoute, subscriptionOnly } from '../scripts/matrix-chatgpt.mts'
 import { atsDate, atsList, atsPosting } from '../lib/discover/ats-dates.ts'
 import { fetchPublicHtml } from '../lib/net/public-fetch.ts'
+
+test('login startup failures are separate from missing authentication and never expose CLI output', () => {
+  assert.match(loginFailure({ killed: true, stderr: 'private' }), /timed out/)
+  assert.match(loginFailure({ code: 'ENOENT' }), /not found/)
+  assert.doesNotMatch(loginFailure(new Error('private')), /private/)
+})
 
 test('personal CLI pins ChatGPT login and disables tools for completions', () => {
   for (const search of [false, true]) {
@@ -43,6 +49,7 @@ test('private search and model round trip use only the selected transport', asyn
   })
   const route = chatgptRoute(local.env)!
   assert.equal(await chatgptReady(route, local.send), true)
+  assert.deepEqual(calls, [])
   const send = subscriptionOnly(route, local.send, () => assert.fail('wrong model'))
   const res = await send(route.gateway, { method: 'POST', headers: { Authorization: 'Bearer ' + route.token },
     body: JSON.stringify({ transport: 'codex', response_kind: 'buyer_venues', prompt: 'List venues', max_tokens: 4096 }) })

@@ -24,7 +24,27 @@ test('ChatGPT matrix refuses missing configuration, unsafe links and absent Code
     if (String(url).endsWith('/health')) return Response.json(contract)
     return new Response(null, { status: 503 })
   }), false)
-  assert.equal(await chatgptReady(route, async () => Response.json(contract)), true)
+  assert.equal(await chatgptReady(route, async () => Response.json(contract)), false)
+})
+
+test('private readiness checks the POST-only service without sending a query or gateway credentials', async () => {
+  for (const [status, error, ready] of [[400, 'invalid_queries', true], [404, 'invalid_queries', false],
+    [400, 'invalid_locale', false], [200, 'invalid_queries', false]] as const) {
+    const calls: Request[] = []
+    const result = await chatgptReady(route, async (url, init) => {
+      const req = new Request(url, init)
+      calls.push(req)
+      if (req.url.endsWith('/health')) return Response.json(contract)
+      return Response.json({ error }, { status })
+    })
+    assert.equal(result, ready)
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].url, 'http://localhost:18902/search')
+    assert.equal(calls[1].method, 'POST')
+    assert.equal(calls[1].headers.has('authorization'), false)
+    assert.equal(calls[1].redirect, 'error')
+    assert.deepEqual(await calls[1].json(), { queries: [] })
+  }
 })
 
 test('ChatGPT matrix sends only explicit Codex completions and refuses a different served model', async () => {

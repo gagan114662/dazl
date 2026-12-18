@@ -84,8 +84,8 @@ if (chatgpt && (contacts || process.env.DATABASE_URL)) refuse('ChatGPT QA requir
 const { chatgptRoute, chatgptReady, subscriptionOnly } = await import('./matrix-chatgpt.mts')
 let personal: ReturnType<typeof import('./codex-local.mts').personalTransport> | undefined
 if (localCodex) {
-  const { signedIn, cliTurn, personalTransport } = await import('./codex-local.mts')
-  if (!await signedIn().catch(() => false)) refuse('Sign in to Codex with ChatGPT. No API fallback.')
+  const { signedIn, loginFailure, cliTurn, personalTransport } = await import('./codex-local.mts')
+  if (!await signedIn().catch(error => refuse(loginFailure(error)))) refuse('Sign in to Codex with ChatGPT. No API fallback.')
   try {
     personal = personalTransport(cliTurn(flag('luna')))
     Object.assign(process.env, personal.env)
