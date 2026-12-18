@@ -90,9 +90,12 @@ export async function deliverAccountLink(db: Db, id: string, options: Clock = {}
   const result = await deliverAccountMail(accountLinkMail(row.user_id, row.purpose, row.email, token))
   if (result !== 'accepted') {
     // The transport error itself can contain the message and credentials. Report a fixed classification.
+    // Use the same operation on immediate delivery and on recovery. The source
+    // distinguishes them. Purpose is restricted by the claim to verify or reset.
+    const where = `account-mail:${row.purpose}`
     captureError(new Error(`Account link handoff: ${result}`), options.fence
-      ? { source: 'worker', where: 'tick:account-mail' }
-      : { source: 'route', where: row.purpose === 'reset' ? '/api/auth/reset/request' : 'account-verification', method: 'POST' })
+      ? { source: 'worker', where }
+      : { source: 'route', where, method: 'POST' })
   }
 
   await db.tx(function* (t) {
