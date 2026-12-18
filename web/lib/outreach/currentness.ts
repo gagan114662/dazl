@@ -1,6 +1,7 @@
 import type { Db } from '../db/client.ts'
 import type Database from 'better-sqlite3'
 import { discoverDateHold, profileFitScore } from '../discover/card.ts'
+import { eventDateForWindow } from '../discover/timing.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { companyFirstJobWindow, parseWindowDays, windowStatus } from '../scan/window.ts'
 import { requiredGateHeld } from '../scan/held-state.ts'
@@ -57,10 +58,11 @@ export function currentnessHeldFromRow(
  if (!row) return false
  // Someone else's customer, a different place, a closed opening: research only, and confirming it does not change that (#352).
  if (uncheckableCause(row.review_reason) || uncheckableCause(row.human_confirmed_from)) return true
+ // A MATCH can replace the default reason-date check, never the customer's explicit window (#198).
+ if (windowHeld(row, now)) return true
  // A discovery lead needs a dated reason (#2198): the card's own date rule (lib/discover/card.ts discoverDateHold), so no date, an
  // index-only date, a stale or a future date hold drafting and approval exactly where they hold Ready, even on an existing draft.
  if (row.source_kind === 'discover') return discoverDateHold(row, now) !== null
- if (windowHeld(row, now)) return true
  if (gateHeld()) return true   // a failed REQUIRED gate survives lead / domain confirmation
  // Marked jobs can use only their durable machine proof. Even a review
  // confirmation written by an older release cannot lift this hold or switch
@@ -78,7 +80,7 @@ export function currentnessHeldFromRow(
 
 // Read alone for the page: a window hold survives the user's own review, so the page must not clear it optimistically.
 export function leadWindowHeld(db: Database.Database, tenant: string, lead: string, now: Date = new Date()): boolean {
- const row=db.prepare('SELECT l.event_date,j.icp,j.query,j.run_budget FROM leads l JOIN scan_jobs j ON j.id=l.scan_job_id WHERE l.id=? AND j.user_id=?').get(lead,tenant) as {event_date:string|null;icp:string|null;query:string|null;run_budget:string|null}|undefined
+ const row=db.prepare('SELECT l.event_date,l.source_kind,l.timing_note,j.icp,j.query,j.run_budget FROM leads l JOIN scan_jobs j ON j.id=l.scan_job_id WHERE l.id=? AND j.user_id=?').get(lead,tenant) as {event_date:string|null;source_kind:string|null;timing_note:string|null;icp:string|null;query:string|null;run_budget:string|null}|undefined
  return !!row && windowHeld(row, now)
 }
 
@@ -87,9 +89,10 @@ export function leadWindowHeld(db: Database.Database, tenant: string, lead: stri
 const validStoredWindow = (w: unknown): w is number => typeof w === 'number' && Number.isInteger(w) && w >= 1 && w <= 365
 
 // Exported (pure) for reads on the async Db layer, e.g. a campaign page (lib/outreach/campaign-detail.ts, #683): same verdict, no second copy.
-export function windowHeld(row: { event_date: string | null; icp: string | null; query: string | null; run_budget?: string | null }, now: Date): boolean {
+export function windowHeld(row: { event_date: string | null; source_kind?: string | null; timing_note?: string | null; icp: string | null; query: string | null; run_budget?: string | null }, now: Date): boolean {
+ const eventDate = eventDateForWindow(row)
  const companyFirst = companyFirstJobWindow(row)
- if (companyFirst) return companyFirst.days === null || windowStatus(row.event_date, companyFirst.days, now) !== 'inside'
+ if (companyFirst) return companyFirst.days === null || windowStatus(eventDate, companyFirst.days, now) !== 'inside'
  let days: number | null = null
  let corrupt = false
  if (row.icp) {
@@ -102,7 +105,7 @@ export function windowHeld(row: { event_date: string | null; icp: string | null;
  // Invalid saved window: recover the constraint from the original request text; if that has none, hold (fail closed).
  days ??= parseWindowDays(row.query ?? '')
  if (days === null && corrupt) return true
- return windowStatus(row.event_date, days, now) !== 'inside'
+ return windowStatus(eventDate, days, now) !== 'inside'
 }
 
 // Only the marked CSV projection needs this reader. The caller supplies

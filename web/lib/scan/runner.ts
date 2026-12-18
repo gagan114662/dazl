@@ -1783,6 +1783,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const criteria = reviewedCriteria(savedSource, job.watch_id, profile)
   const reviewed = criteria && profile ? { signals: profile.signals, exclude: profile.exclude } : undefined
   let profileCarried = savedSource !== 1 && savedSource !== 2 && discoverProfileCarried(savedSource, job.watch_id)
+  let saveSource: number | null | undefined
   if (job.query && profile && profileCarried) {
     assertOwned(db, job)
     let resolved: Awaited<ReturnType<typeof resolveSearchProfile>> | { source: 'request_only'; profile: Icp }
@@ -1798,10 +1799,19 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     }
     profile = resolved.profile
     profileCarried = resolved.source === 'carried'
-    const source = resolved.source === 'inferred' ? 1 : resolved.source === 'request_only' ? 2 : 3
+    saveSource = resolved.source === 'inferred' ? 1 : resolved.source === 'request_only' ? 2 : 3
+  }
+  // This lane returns before the older runner saves the requested window (#198).
+  // Keep an edited window and the profile's origin. A bare request is not a reviewed profile.
+  const requestedWindow = parseWindowDays(job.query ?? '')
+  if (requestedWindow && !profile?.window_days && (profile || !job.icp)) {
+    saveSource ??= profile ? savedSource ?? null : 2
+    profile = { ...(profile ?? fallbackIcp(job.query!)), window_days: requestedWindow }
+  }
+  if (saveSource !== undefined) {
     assertOwned(db, job)
     db.prepare("UPDATE scan_jobs SET icp = ?, icp_inferred = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?")
-      .run(JSON.stringify(profile), source, job.id, job.user_id, job.attempts)
+      .run(JSON.stringify(profile), saveSource, job.id, job.user_id, job.attempts)
   }
   // The lead engine answers this scan when it is switched on, the scan has no spend guard, and it has the money and the time for one
   // engine search. Such a scan that already started a search (an earlier attempt saved its id) always goes back to that search.

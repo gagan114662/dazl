@@ -3,14 +3,15 @@
 // they cannot disagree (#1238, #684, #1062). Read-only and workspace-scoped: only the signed-in workspace's own searches and rows.
 // On the Db layer (SQLite or Postgres). A caller still on the synchronous store runs discoverStoredSql itself and hands the rows over.
 import type { Db } from '../db/client.ts'
+import { windowHeld } from '../outreach/currentness.ts'
 import { discoverCounts, discoverState, type DiscoverCounts, type DiscoverState } from './card.ts'
 
 // The columns of a lead its state is read from, for a caller that reads the workspace's own lead rows itself (aliased `l`).
 export const DISCOVER_LEAD_COLUMNS = 'l.name, l.company_domain, l.event_date, l.timing_note, l.fit, l.intent, l.source_kind, l.why, l.signal, l.event_date_proof'
-export type DiscoverLeadRow = { id: string; scan_job_id: string; name: string | null; company_domain: string | null; review_reason: string | null; human_confirmed_from?: string | null; event_date: string | null; timing_note?: string | null; fit: number | null; intent: number | null; quarantined_at: number | null; source_kind?: string | null; why?: string | null; signal?: string | null; event_date_proof?: string | null }
+export type DiscoverLeadRow = { query?: string | null; icp?: string | null; run_budget?: string | null; window_held?: boolean | null; id: string; scan_job_id: string; name: string | null; company_domain: string | null; review_reason: string | null; human_confirmed_from?: string | null; event_date: string | null; timing_note?: string | null; fit: number | null; intent: number | null; quarantined_at: number | null; source_kind?: string | null; why?: string | null; signal?: string | null; event_date_proof?: string | null }
 export type DiscoverStoredRow = { lead_id: string; kind: string; connector: string; value: string; label: string | null; source_url: string | null; retrieved_at?: number | null; suppressed?: number | null }
 const marks = (n: number) => Array.from({ length: n }, () => '?').join(',')
-const leadsSql = (n: number) => `SELECT l.id, l.scan_job_id, l.review_reason, l.human_confirmed_from, l.quarantined_at, ${DISCOVER_LEAD_COLUMNS}
+const leadsSql = (n: number) => `SELECT l.id, l.scan_job_id, l.review_reason, l.human_confirmed_from, l.quarantined_at, j.query, j.icp, j.run_budget, ${DISCOVER_LEAD_COLUMNS}
   FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ? WHERE l.scan_job_id IN (${marks(n)}) AND l.source_kind = 'discover'`
 // The rows the run stored for the leads of n searches (the person, the address, the profile, the qualify grade), oldest first: the
 // order the card and the draft check read them in. Parameters: the workspace, the workspace again, then the n search ids.
@@ -30,30 +31,32 @@ export const discoverNoTable = (e: unknown): DiscoverStoredRow[] => { if (/no su
 
 // lead id -> state, per search. A search with no discovery lead has no entry. Rows that are not discovery leads are ignored.
 export type DiscoverStates = Map<string, Map<string, DiscoverState>>
-export function discoverStatesFromRows(rows: DiscoverLeadRow[], stored: DiscoverStoredRow[]): DiscoverStates {
+export function discoverStatesFromRows(rows: DiscoverLeadRow[], stored: DiscoverStoredRow[], now = new Date()): DiscoverStates {
   const byLead = new Map<string, DiscoverStoredRow[]>()
   for (const r of stored) byLead.set(r.lead_id, [...(byLead.get(r.lead_id) ?? []), r])
   const out: DiscoverStates = new Map()
   for (const l of rows) {
     if (l.source_kind !== 'discover') continue
     const job = out.get(l.scan_job_id) ?? new Map<string, DiscoverState>()
+    // Read the window from the same owned search as the lead. MATCH never overrides it.
+    const window_held = l.window_held || windowHeld({ ...l, query: l.query ?? null, icp: l.icp ?? null }, now)
     // gate_held: the required check of the older engine never applies to a discovery lead (lib/scan/held-state.ts answers null for one)
-    job.set(l.id, discoverState({ ...l, gate_held: false, enrichments: byLead.get(l.id) ?? [] }))
+    job.set(l.id, discoverState({ ...l, window_held, gate_held: false, enrichments: byLead.get(l.id) ?? [] }))
     out.set(l.scan_job_id, job)
   }
   return out
 }
 // For a caller that has already read the lead rows: one more read, and none when no row is a discovery lead.
-export async function discoverStatesOfDb(db: Db, tenantId: string, rows: DiscoverLeadRow[]): Promise<DiscoverStates> {
+export async function discoverStatesOfDb(db: Db, tenantId: string, rows: DiscoverLeadRow[], now = new Date()): Promise<DiscoverStates> {
   const jobIds = [...new Set(rows.filter(r => r.source_kind === 'discover').map(r => r.scan_job_id))]
   if (!jobIds.length) return new Map()
   let stored: DiscoverStoredRow[]
   try { stored = await db.all<DiscoverStoredRow>(discoverStoredSql(jobIds.length), [tenantId, tenantId, ...jobIds]) } catch (e) { stored = discoverNoTable(e) }
-  return discoverStatesFromRows(rows, stored)
+  return discoverStatesFromRows(rows, stored, now)
 }
-export async function discoverStatesForDb(db: Db, tenantId: string, jobIds: string[]): Promise<DiscoverStates> {
+export async function discoverStatesForDb(db: Db, tenantId: string, jobIds: string[], now = new Date()): Promise<DiscoverStates> {
   if (!jobIds.length) return new Map()
-  return discoverStatesOfDb(db, tenantId, await db.all<DiscoverLeadRow>(leadsSql(jobIds.length), [tenantId, ...jobIds]))
+  return discoverStatesOfDb(db, tenantId, await db.all<DiscoverLeadRow>(leadsSql(jobIds.length), [tenantId, ...jobIds]), now)
 }
 // One search's counts; null when it has no discovery lead (an older search keeps its own counts).
 export async function discoverJobCounts(db: Db, tenantId: string, jobId: string): Promise<DiscoverCounts | null> {

@@ -7,7 +7,7 @@
 // "widen the window" fix unless a dated lead was only too old. Unknown reasons fail closed to research.
 import { heldReason, NO_OWN_BUYER, NO_PUBLISHED_EMAIL, type PreviewLead } from './journey.ts'
 import { reviewCanNameBuyer } from './people/buyer-reach.ts'
-import { discoverDateHold, discoverQualificationHold, discoverReady, discoverState, isDiscoverLead } from './discover/card.ts'
+import { discoverDateHold, discoverWindowCause, discoverQualificationHold, discoverReady, discoverState, isDiscoverLead } from './discover/card.ts'
 
 // A discovery lead is placed by the card's own date rule (lib/discover/card.ts discoverDateHold, #2198: Ready needs a date), not by
 // the older timing flag, so the Leads page's Research list holds exactly the discovery leads the counts call research for their date.
@@ -19,6 +19,7 @@ export function isUnconfirmedTimingResearch(lead: {
   human_confirmed_at?: number | null
   event_date?: string | null
   timing_note?: string | null
+  window_held?: boolean | null
   reason_max_age_days?: number | null
 }): boolean {
   if (lead.source_kind === 'discover') return !lead.review_reason && !lead.quarantined_at && discoverDateHold(lead) !== null
@@ -104,6 +105,7 @@ export function heldState(l: PreviewLead & { review_reason?: string | null; huma
     if (s === 'no_contact') return { state: 'research', cause: 'contact' }
     const confirmedHold = uncheckableCause(l.human_confirmed_from) ?? uncheckableCause(l.review_reason)
     // An index day is not an event date. It says nothing about the company's fit.
+    if (l.window_held) return { state: 'research', cause: discoverWindowCause(l) }
     const timing = discoverDateHold(l)
     return { state: 'research', cause: confirmedHold ?? (l.gate_held ? 'unsupported' : timing ? 'undated' : discoverQualificationHold(l) ?? 'unsupported') }
   }
@@ -135,6 +137,7 @@ export const CAUSE_TEXT: Record<ResearchCause, string> = {
 export function researchHint(causes: ResearchCause[]): string {
   const need = causes.filter(c => c === 'need').length
   if (causes.length > 0 && causes.every(c => c === 'unfit')) return 'They were graded as not a fit for your profile, so reviewing them cannot make them ready.'
+  if (causes.includes('older')) return 'Some events fall outside your time window. Checking the source cannot make those leads ready.'
   if (need === 0 && causes.some(c => c === 'ungraded' || c === 'no_reason' || c === 'unfit')) return 'Checking the source alone cannot make these leads ready. Each lead’s reason is below.'
   if (need === 0) return 'None has verified, dated evidence of its own event, so reviewing them cannot make them ready.'
   return `${need === causes.length ? (need === 1 ? 'Its event day is' : 'Their event days are') : `For ${need} of them the event day is`} verified on the cited source, but the rest of the lead is not confirmed yet. Each lead's reason is below.`

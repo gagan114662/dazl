@@ -10,13 +10,14 @@
 // classification the home journey shows (#352): confirming keeps it for reading and the draft gate keeps it out of drafting. So is a REQUIRED check that could
 // not run (sales_hiring_check_failed): requiredGateHeld (lib/scan/held-state.ts) holds it whatever the user confirms, until the check runs again and passes.
 // Pure and client-safe.
+import { eventDateForWindow } from '../discover/timing.ts'
 import { windowStatus } from './window.ts'
 import { uncheckableCause, CAUSE_TEXT, REQUIRED_GATE_REASONS } from '../lead-state.ts'
 
 const DATE = new Set(['event_timing_unconfirmed', 'event_date_bad_date', 'event_date_stale', 'event_date_future_date'])
 
 export interface ReviewAction { label: string; hint: string }
-export interface ReviewLead { review_reason?: string | null; window_held?: boolean; gate_held?: boolean; event_date?: string | null }
+export interface ReviewLead { source_kind?: string | null; timing_note?: string | null; review_reason?: string | null; window_held?: boolean; gate_held?: boolean; event_date?: string | null }
 
 type Held = 'no_date' | 'older' | 'unknown'
 function heldKind(l: ReviewLead, now: Date): Held | null {
@@ -26,7 +27,7 @@ function heldKind(l: ReviewLead, now: Date): Held | null {
   if (!held) return null
   if (l.event_date === undefined) return r === 'outside_window' ? 'older' : 'unknown' // date not supplied: trust the reason only
   // The same date test the window gate uses: missing, invalid or future is never inside any window.
-  const s = windowStatus(l.event_date, 365, now)
+  const s = windowStatus(eventDateForWindow(l), 365, now)
   return s === 'undated' || s === 'invalid' || s === 'future' ? 'no_date' : 'older'
 }
 
