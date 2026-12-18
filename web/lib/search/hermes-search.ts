@@ -638,9 +638,18 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         }
         merged.add(l.company)
         await deps.onLeadWithdrawn?.(l)
-        if(shown&&hasContact(l)&&!prior.contact){
-          prior.contact=true
-          prior.lead={...l,company:prior.lead.company,evidence_url:prior.lead.evidence_url,evidence_quote:prior.lead.evidence_quote,signal:prior.lead.signal,why:prior.lead.why}
+        // Equivalent names alone do not prove that a person belongs to this
+        // employer. Transfer a verified contact only across the same site.
+        const sameSite = sameWebsite(prior.lead.domain ?? prior.lead.evidence_url, l.domain ?? l.evidence_url)
+        if (shown && hasContact(l) && !prior.contact && sameSite && (prior.lead.domain || l.domain)) {
+          // Keep the first event, its URL, date, confidence and proof together.
+          // The second page is a source for the contact alone.
+          const { person, title, person_source_url, email, email_source_url, linkedin_url,
+            likely_email, likely_email_source_url, contact_research } = l
+          prior.contact = true
+          prior.lead = { ...prior.lead, domain: prior.lead.domain ?? l.domain, person, title, person_source_url,
+            email, email_source_url, linkedin_url, likely_email, likely_email_source_url, contact_research }
+          if (prior.lead.domain) owners.set(prior.lead.domain, prior)
           await deps.onLeadVerified?.(prior.lead)
         }
         return
@@ -650,7 +659,13 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       else{const entry={lead:l,contact:hasContact(l)};published.push(entry);if(l.domain&&sameWebsite(l.domain,l.domain))owners.set(l.domain,entry)}
       await deps.onLeadVerified?.(l)
     }
-    const settled=(l:CheckedLead):CheckedLead=>{const site=l.domain?[...owners.keys()].find(h=>sameWebsite(h,l.domain)):undefined,o=site?owners.get(site):undefined;return o&&o.lead.company===l.company?o.lead:l}
+    // A later page may have established the site after the original event
+    // was verified. Return the same updated record that was streamed.
+    const settled = (l: CheckedLead): CheckedLead => {
+      const site = [...owners.keys()].find(h => sameWebsite(h, l.domain ?? l.evidence_url))
+      const owner = site ? owners.get(site) : undefined
+      return owner?.lead.company === l.company ? owner.lead : l
+    }
     const resolver=new Resolver({timeout:2000,tries:1})
     // What the search can say before its first lead: the companies found and the ones being checked (never shown as leads).
     const live=new LiveProgressTracker(p=>deps.onDiscoveryProgress?.(p))

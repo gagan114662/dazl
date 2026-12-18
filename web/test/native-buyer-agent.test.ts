@@ -188,11 +188,58 @@ test('lists, datasets and junk lines are never researched, and one organisation 
   assert.deepEqual([...new Set(researched)].sort(),['Mosaic Events','Town of Oakville'])
  }finally{globalThis.fetch=real}
 })
-test('one organisation found under two names on the same website is one lead; a contact found under the second name goes on the first',async()=>{
+test('#2250 two companies on the same publisher keep separate events and dates', async () => {
+  const original = globalThis.fetch
+  const docs = ['Northstar Offices', 'Harbor Hotel'].map((title, i) => {
+    const day = new Date(Date.now() - (i + 2) * 86400_000).toISOString().slice(0, 10)
+    return { title, day, url: 'https://publisher.fixture.test/news/' + i, snippet: title + ' opened a new Oakville office on ' + day + '.' }
+  })
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input))
+    if (url.pathname === '/health') return Response.json(contract)
+    if (!init?.body) return new Response('')
+    const body = JSON.parse(String(init.body))
+    if (url.hostname === 'search.fixture.test') return Response.json(Object.fromEntries(body.queries.map((q: string) => [q, docs])))
+    if (body.response_kind === 'buyer_company_plan') return Response.json({ text: JSON.stringify({
+      seller_category: 'bread supplier', buyer_types: ['offices'], buyer_contacts: [], location: 'Oakville', search_queries: ['office teams Oakville'],
+    }) })
+    if (body.response_kind === 'buyer_candidates') return Response.json({ text: JSON.stringify({
+      candidates: docs.map(d => ({ company: d.title, signal: d.snippet, evidence_url: d.url, buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' })),
+    }) })
+    const buyer = JSON.parse(body.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0])
+    const d = docs.find(d => d.url === buyer.evidence_url)!
+    return Response.json({ text: JSON.stringify({ action: 'finish', record: {
+      domain: null, person: null, title: null, signal: d.snippet, signal_date: d.day, evidence_url: d.url,
+      evidence_quote: d.snippet, competitive_relation: 'end_buyer', status: 'not_publicly_found',
+    } }) })
+  }
+  try {
+    const run = await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'bakery Oakville', offer: 'Office bakery catering' }, {
+      apiKey: 'fixture', readPage: async url => {
+        const doc = docs.find(d => d.url === url)
+        return doc ? { url, title: doc.title, text: doc.snippet, page_age: null } : null
+      },
+    }))
+    assert.equal(run.stop, 'end_turn', run.note ?? '')
+    assert.equal(run.leads.length, 2)
+    for (const d of docs) {
+      const lead = run.leads.find(l => l.company === d.title)
+      assert.equal(lead?.evidence_url, d.url)
+      assert.equal(lead?.date, d.day)
+      assert.equal(lead?.domain, null)
+    }
+  } finally { globalThis.fetch = original }
+})
+
+for (const knownSite of [true, false]) test('one organisation found under two names keeps the first event and the second contact, initial site known ' + knownSite, async()=>{
  const real=globalThis.fetch
+ // Each page describes a different event. The second supplies only the contact
+ // for the first, so its date cannot be attached to the first page's citation.
+ const firstDay=new Date(Date.now()-4*86400_000).toISOString().slice(0,10)
+ const secondDay=new Date(Date.now()-2*86400_000).toISOString().slice(0,10)
  const docs=[{url:'https://rockstar.fixture.test/contact',title:'Rock Star Brokerage',person:false},{url:'https://rockstar.fixture.test/about',title:'Star Homes Oakville',person:true},{url:'https://other.fixture.test/team',title:'Other Offices',person:true}]
-  .map(d=>({...d,snippet:d.title+' operates an Oakville office for forty staff.'}))
- const published:Array<{company:string;person:string|null;url:string}>=[];const withdrawn:string[]=[]
+  .map(d=>({...d,snippet:d.title+' opened a new Oakville office on '+(d.person?secondDay:firstDay)+'.'}))
+ const published:Array<{company:string;person:string|null;url:string;date:string|null}>=[];const withdrawn:string[]=[]
  globalThis.fetch=async(input,init)=>{
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
   const b=JSON.parse(String(init?.body))
@@ -202,19 +249,27 @@ test('one organisation found under two names on the same website is one lead; a 
   const buyer=JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]);const d=docs.find(x=>x.url===buyer.evidence_url)!,domain=new URL(d.url).hostname
   // the page without a person is answered slowly, so the lead with the contact is the second to finish for that website
   if(!d.person)await new Promise(r=>setTimeout(r,5));else if(domain.startsWith('rockstar'))await new Promise(r=>setTimeout(r,40))
-  const quote=d.title+' operates an Oakville office for forty staff.'
-  return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:null,domain,person:d.person?'Dana Ruiz':null,title:d.person?'Office Manager':null,person_source_url:d.person?d.url:null,email:d.person?'dana.ruiz@'+domain:null,email_source_url:d.person?d.url:null,linkedin_url:null,evidence_url:d.url,evidence_quote:quote,signal:quote,signal_date:null,why:'Workplace breakfast supplies for its forty staff.',primary_business_quote:null,primary_business_source_url:null,competitive_relation:'end_buyer',status:d.person?'complete':'not_publicly_found'}})})
+  const quote=d.snippet
+  return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:null,domain:d.person||knownSite?domain:null,person:d.person?'Dana Ruiz':null,title:d.person?'Office Manager':null,person_source_url:d.person?d.url:null,email:d.person?'dana.ruiz@'+domain:null,email_source_url:d.person?d.url:null,linkedin_url:null,evidence_url:d.url,evidence_quote:quote,signal:quote,signal_date:d.person?secondDay:firstDay,why:'Workplace breakfast supplies for its forty staff.',primary_business_quote:null,primary_business_source_url:null,competitive_relation:'end_buyer',status:d.person?'complete':'not_publicly_found'}})})
  }
  try{
   const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',
    readPage:async url=>{const p=docs.find(d=>d.url===url);return p?{url,title:p.title,text:p.title+'. '+(p.person?'Dana Ruiz, Office Manager. dana.ruiz@'+new URL(url).hostname+'. ':'')+p.snippet,page_age:null}:null},
-   onLeadVerified:l=>{if(l.proof==='confirmed')published.push({company:l.company,person:l.person,url:l.evidence_url})},onLeadWithdrawn:l=>{withdrawn.push(l.company)}}))
+   onLeadVerified:l=>{if(l.proof==='confirmed')published.push({company:l.company,person:l.person,url:l.evidence_url,date:l.date})},onLeadWithdrawn:l=>{withdrawn.push(l.company)}}))
   assert.equal(r.stop,'end_turn',r.note??'')
   const last=new Map(published.map(p=>[p.company,p]))
   for(const gone of withdrawn)if(!published.some(p=>p.company===gone&&p.person))last.delete(gone)
   const rock=[...last.values()].filter(p=>p.url.includes('rockstar'))
   assert.equal(rock.length,1,'one lead for the one website: '+JSON.stringify([...last.values()]))
   assert.equal(rock[0].person,'Dana Ruiz','the contact found under the other name is on the lead that stayed')
+  assert.equal(rock[0].url,docs[0].url)
+  assert.equal(rock[0].date,firstDay,'the streamed date belongs to the page still cited')
+  const merged = r.leads.find(l=>l.evidence_url===docs[0].url)
+  assert.equal(merged?.date,firstDay)
+  assert.equal(merged?.signal_date,firstDay)
+  assert.equal(merged?.evidence_quote,docs[0].snippet)
+  assert.equal(merged?.person_source_url,docs[1].url)
+  assert.equal(merged?.email_source_url,docs[1].url)
   assert.ok(last.has('Other Offices'),'a different organisation is untouched')
   assert.equal(r.leads.filter(l=>l.evidence_url.includes('rockstar')&&l.proof==='confirmed').length,1,'and the finished run lists it once')
  }finally{globalThis.fetch=real}
