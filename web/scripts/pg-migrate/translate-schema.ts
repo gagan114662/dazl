@@ -86,6 +86,7 @@ function segments(s: string): { code: boolean; text: string }[] {
 }
 
 const LITERAL_TOKENS = /unixepoch|strftime|\blength\(|AUTOINCREMENT|\bINTEGER\b|\bREAL\b|\bBLOB\b/i
+const SQLITE_ONLY_CODE = /unixepoch|strftime|AUTOINCREMENT|\bRAISE\(|PRAGMA|json_extract|json_set|randomblob|zeroblob|\bGLOB\b|\bsoundex\(|\bjulianday\(|\bhex\(|\bquote\(|(?<!extract\(epoch from )\bnow\(\) *AS INTEGER/i
 const KNOWN_TYPES = /^(TEXT|INTEGER|REAL)\b/
 
 const stmts = rest.split(/;\s*\n/).map(s => s.trim()).filter(Boolean)
