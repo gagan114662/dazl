@@ -52,11 +52,14 @@ test('history flags exactly the stored offers retry can use without exposing off
 test("a legacy rejected-key scan, migrated by the real migrateScan, is worded neutrally in history, campaign and Home", async () => {
   const db = new Database(':memory:')
   migrateScan(db); migrateOutreach(db); migrateRunReport(db)
+  // Neither the funding column nor the index that refers to it existed then.
+  db.exec('DROP INDEX scan_jobs_pending_trial')
   db.exec('ALTER TABLE scan_jobs DROP COLUMN funded_by') // the schema before the column existed
   const legacy = createJob(db, 'A', { business_name: 'x', industry: 'test', location: 'test' })
   db.prepare("UPDATE scan_jobs SET query='Legacy search' WHERE id=?").run(legacy)
   fail(db, legacy, 'key_rejected')
   migrateScan(db) // re-adds funded_by with DEFAULT 'user'
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='scan_jobs_pending_trial'").get())
   assert.equal((db.prepare('SELECT funded_by FROM scan_jobs WHERE id=?').get(legacy) as { funded_by: string }).funded_by, 'user', 'the migration really assigns the default')
   const trial = createJob(db, 'A', { business_name: 'x', industry: 'test', location: 'test' })
   db.prepare("UPDATE scan_jobs SET query='Trial search', funded_by='trial' WHERE id=?").run(trial)
