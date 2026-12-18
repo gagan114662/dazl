@@ -477,6 +477,9 @@ function allWithHeldFallback(db: Database.Database, sql: { held: string; plain: 
   try { return db.prepare(sql.held).all(...params) } catch (e) { if (!/no such table/i.test(e instanceof Error ? e.message : '')) throw e; return db.prepare(sql.plain).all(...params) }
 }
 
+// The Home window and a single scan must apply their per-scan limit in the same order, before hiding any rows.
+export const LEAD_RANK_ORDER = '(l.fit IS NULL), l.fit DESC, l.action DESC, (l.confidence IS NULL), l.confidence DESC, l.score DESC, l.created_at DESC, l.insert_seq'
+
 // Ranked: scored leads first by ICP fit, then intent, actionability and evidence confidence.
 // Low-fit scored leads (fit <= 1) are hidden unless includeHidden - they stay in the scan.
 export function listLeads(db: Database.Database, userId: string, jobId: string, limit = 200, includeHidden = false) {
@@ -487,7 +490,7 @@ l.human_confirmed_at, l.human_confirmed_from, l.source_kind, l.quarantined_at, l
          l.fit, l.intent, l.action, l.why, l.signals, l.icp_match, l.watch_new, l.seen_before, l.stage
        FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
        WHERE j.id = ? AND j.user_id = ? ${includeHidden ? '' : 'AND (l.fit IS NULL OR l.fit > 1)'}
-       ORDER BY (l.fit IS NULL), l.fit DESC, l.action DESC, (l.confidence IS NULL), l.confidence DESC, l.score DESC, l.created_at DESC, l.insert_seq LIMIT ?`
+       ORDER BY ${LEAD_RANK_ORDER} LIMIT ?`
   return allWithHeldFallback(db, withHeld(plain, 'l.confidence, l.review_reason,', `${HELD_CONF}, ${HELD_REVIEW},`), [jobId, userId, Math.min(limit, 500)])
 }
 

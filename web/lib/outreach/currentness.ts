@@ -37,7 +37,7 @@ export function currentnessRowsForJob(db: Database.Database, tenant: string, job
 
 // The qualify grade ("MATCH 85/100: ...") per lead. An unreadable enrichment store reads as no grade, which only keeps
 // the date hold in place (fail closed) and leaves the crawl-state checks after this one to report it.
-function qualificationsFor(db: Database.Database, tenant: string, ids: readonly string[]): Map<string, string> {
+export function qualificationsFor(db: Database.Database, tenant: string, ids: readonly string[]): Map<string, string> {
  const out = new Map<string, string>()
  if (!ids.length) return out
  try {

@@ -164,15 +164,17 @@ export async function timingProofGapDb(db:Db,tenant:string,leadId:string,now:Dat
 }
 
 
-// One lead read and one evidence read for the requested page of a single job.
+// One lead read and one evidence read for a tenant's selected rows, on a scan or across Home's scan window.
 export async function timingProofGapsDb(
-  db: Db, tenant: string, jobId: string, leadIds: readonly string[], now: Date,
+  db: Db, tenant: string, jobId: string | readonly string[], leadIds: readonly string[], now: Date,
 ): Promise<Map<string, TimingProofGap | null>> {
   const gaps = new Map<string, TimingProofGap | null>(leadIds.map(id => [id, 'no_lead']))
   if (!gaps.size) return gaps
 
   const idsSql = db.kind === 'pg' ? 'SELECT json_array_elements_text(CAST(? AS json))' : 'SELECT value FROM json_each(?)'
-  const scoped = `j.user_id = ? AND j.id = ? AND l.id IN (${idsSql})`
+  const jobs = typeof jobId === 'string' ? '= ?' : `IN (${idsSql})`
+  const jobScope = typeof jobId === 'string' ? jobId : JSON.stringify(jobId)
+  const scoped = `j.user_id = ? AND j.id ${jobs} AND l.id IN (${idsSql})`
   type BatchLead = LeadRow & { contact: string | null }
   type Evidence = SiteRow & ActRow & { lead_id: string; retrieved_at: number | null }
   const { rows, eligible, evidence } = await db.tx(function* (tx) {
@@ -180,7 +182,7 @@ export async function timingProofGapsDb(
       `SELECT l.id, l.contact, l.source_url, l.company_domain, l.event_date, l.event_date_proof, l.signal,
          l.signal_kind, l.review_reason, l.quarantined_at, l.confidence, j.query, j.icp, j.run_budget
          FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE ${scoped}`,
-      [tenant, jobId, JSON.stringify([...gaps.keys()])],
+      [tenant, jobScope, JSON.stringify([...gaps.keys()])],
     )
     const eligible = rows.filter(row => eventGap(row, now) === null)
     const evidence = eligible.length ? yield* tx.all<Evidence>(
@@ -191,7 +193,7 @@ export async function timingProofGapsDb(
          OR (e.connector = 'user' AND e.kind = 'domain_review')
          OR e.connector = ? OR (e.connector = ? AND e.kind = ?)
        ) ORDER BY e.insert_seq`,
-      [tenant, jobId, JSON.stringify(eligible.map(row => row.id)), tenant, ACTIONABLE_CONNECTOR, TIMING_PROOF_CONNECTOR, TIMING_PROOF_KIND],
+      [tenant, jobScope, JSON.stringify(eligible.map(row => row.id)), tenant, ACTIONABLE_CONNECTOR, TIMING_PROOF_CONNECTOR, TIMING_PROOF_KIND],
     ) : []
     return { rows, eligible, evidence }
   }, 'serializable')

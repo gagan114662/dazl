@@ -472,19 +472,21 @@ export function discoverRecipientRefusal(db: Database.Database, tenantId: string
 
 // Display-only projection. The caller supplies the visible leads read from this owned job.
 export function discoverRecipientRefusalsForJob(
-  db: Database.Database, tenantId: string, jobId: string, leads: readonly DiscoveryRecipientLead[],
+  db: Database.Database, tenantId: string, jobId: string | readonly string[], leads: readonly DiscoveryRecipientLead[],
 ): Map<string, RecipientRefusal> {
   const verdicts = new Map<string, RecipientRefusal>()
   if (!leads.length) return verdicts
 
   const keys = (values: Iterable<string>) => JSON.stringify(Object.fromEntries(Array.from(values, value => [value, true])))
   try {
+    const jobs = typeof jobId === 'string' ? '= ?' : 'IN (SELECT key FROM json_each(?))'
+    const jobScope = typeof jobId === 'string' ? jobId : keys(jobId)
     const evidence = db.prepare(`SELECT lead_id, kind, connector, value, label, source_url
       FROM lead_enrichments
       WHERE tenant_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin')
         AND lead_id IN (SELECT l.id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
-          WHERE j.user_id = ? AND j.id = ? AND l.id IN (SELECT key FROM json_each(?)))
-      ORDER BY retrieved_at, id`).all(tenantId, tenantId, jobId, keys(leads.map(lead => lead.id))) as (DiscoveryContactEvidence & { lead_id: string })[]
+          WHERE j.user_id = ? AND j.id ${jobs} AND l.id IN (SELECT key FROM json_each(?)))
+      ORDER BY retrieved_at, id`).all(tenantId, tenantId, jobScope, keys(leads.map(lead => lead.id))) as (DiscoveryContactEvidence & { lead_id: string })[]
     const byLead = new Map<string, DiscoveryContactEvidence[]>()
     for (const row of evidence) {
       const existing = byLead.get(row.lead_id)
