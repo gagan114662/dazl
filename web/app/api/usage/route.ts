@@ -7,6 +7,7 @@ import { getDb } from '@/lib/db/client'
 import { readBillingStatus, readScanQuota } from '@/lib/plans'
 import { TRIAL_SCANS_PER_ACCOUNT, readTrialStatus } from '@/lib/scan/trial'
 import { billingAvailable } from '@/lib/beta'
+import { can } from '@/lib/workspaces'
 import { trialPrincipal, trialQaExemptAccount, trialRefusal } from '@/lib/billing/trial-budget'
 import { readPlanInterest } from '@/lib/plan-interest'
 
@@ -36,6 +37,7 @@ export async function GET(req: NextRequest) {
     finished_searches: finished,
     // GetFoolish/dazl-qa#2: whether a plan can be bought (lib/beta.ts), so no page words a refusal around one that cannot
     billing_available: billingAvailable(),
+    can_manage_billing: can(user.role, 'billing'),
     plan_interest: interest !== null, plan_interest_email: user.email,
     plan: q.plan, scans_used: q.used, scan_limit: q.limit, has_key: keyed,
     billing_status: await readBillingStatus(db, user.tenantId), // e.g. past_due after a failed payment while Stripe retries (still Pro)

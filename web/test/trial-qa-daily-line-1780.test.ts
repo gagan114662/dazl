@@ -18,9 +18,9 @@ const panel = ts.transpileModule(source, {
 
 const qa: trialCopy.TrialBlock = { funded: true, remaining: 3, cap: 3, used: 29, exempt: true }
 
-function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false, plan = 'free', status: string | null = null) {
+function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false, plan = 'free', status: string | null = null, canManageBilling = true) {
   const exports = {} as { default: (props: object) => React.ReactElement }
-  const usage = { plan, scans_used: 0, scan_limit: 50, billing_status: status, trial }
+  const usage = { plan, scans_used: 0, scan_limit: 50, billing_status: status, can_manage_billing: canManageBilling, trial }
   vm.runInNewContext(panel, {
     exports,
     require(id: string) {
@@ -65,4 +65,19 @@ test('#2252 Settings discloses renewal and preserves management while access is 
   }
   assert.match(renderPlan(null, true, 'free', 'canceled'), /Upgrade to Pro/)
   assert.doesNotMatch(renderPlan(null, false), /Upgrade to Pro|Renews monthly/)
+})
+
+test('#2313 Settings and Plans only offer billing actions to the workspace owner', () => {
+  for (const offer of [true, false]) {
+    assert.match(renderPlan(null, offer, 'free', 'unpaid'), /Manage billing<\/button>/)
+    for (const status of ['active', 'unpaid', 'past_due']) {
+      const panel = renderPlan(null, offer, status === 'unpaid' ? 'free' : 'pro', status, false)
+      assert.match(panel, /Ask a workspace owner to manage billing/)
+      assert.doesNotMatch(panel, /Manage billing|Upgrade to Pro|Review the total in Stripe/)
+    }
+  }
+  const freeMember = renderPlan(null, true, 'free', null, false)
+  assert.match(freeMember, /Ask a workspace owner to manage billing/)
+  assert.doesNotMatch(freeMember, /Upgrade to Pro|Review the total in Stripe/)
+  assert.match(renderPlan(null, false, 'free', null, false), /data-testid="beta-free"/)
 })
