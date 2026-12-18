@@ -1001,6 +1001,14 @@ export default function LeadsClient() {
   }
 
   const panelLead = openLead ? visibleLeads.find(l => l.id === openLead) ?? null : null
+  function switchTab(tab: LeadTab) {
+    // A decision can move the open company to another tab. Keep it open
+    // when following that decision, and dismiss it when leaving its list.
+    const current = panelLead && (panelLead.quarantined_at ? 'rejected' : researchIds.has(panelLead.id)
+      ? 'research' : draftedLeads?.has(panelLead.id) || approved[panelLead.id] ? 'approved' : 'review')
+    if (current !== tab) openLeadPanel(null)
+    selectTab({ job: jobId, tab })
+  }
   const panelId = panelLead?.id
   const panelIndex = panelId ? visibleIds.indexOf(panelId) : -1
   useLayoutEffect(() => {
@@ -1628,7 +1636,7 @@ export default function LeadsClient() {
               const label = { review: 'To decide', research: 'Research', approved: 'Approved', rejected: 'Rejected' }[t]
               const count = { review: n.toReview, research: researchContacts.length, approved: n.approved, rejected: n.rejected }[t]
               return <button key={t} type="button" role="tab" aria-selected={leadTab === t} aria-label={label}
-                aria-describedby={`count-${t}`} onClick={() => { openLeadPanel(null); selectTab({ job: jobId, tab: t }) }} data-testid={`tab-${t}`}>
+                aria-describedby={`count-${t}`} onClick={() => switchTab(t)} data-testid={`tab-${t}`}>
                 {label} <span id={`count-${t}`} aria-label={count === null ? 'Count unavailable' : undefined}>{count ?? '?'}</span>
               </button>
             })}

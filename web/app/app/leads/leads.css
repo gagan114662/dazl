@@ -227,6 +227,7 @@
 /* Keep the decision counts and the current place in the review visible together. */
 .app-ui.app-shell .leads-screen .decision-tabs {
   display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; flex: 1; min-width: 0;
+  max-width: min(100%, clamp(390px, 100vw - 856px, 610px));
 }
 .app-ui.app-shell .leads-screen .decision-tabs button {
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
@@ -246,12 +247,15 @@
 }
 .app-shell .leads-screen .lead-pager button:disabled { opacity: .42; }
 .app-shell .leads-screen :is(.lead-pager, .decision-tabs) button:enabled:hover { color: var(--rust); border-color: currentColor; }
-@media (max-width: 600px) {
-  .app-ui.app-shell .leads-screen .decision-tabs button { flex-direction: column; font-size: 12px; padding: 6px 2px; gap: 1px; }
+@media (max-width: 600px), (min-width: 980px) and (max-width: 1290px) {
+  .app-ui.app-shell .leads-screen .decision-tabs:has(button:nth-child(4)) button { flex-direction: column; font-size: 12px; padding: 6px 2px; gap: 1px; }
   .app-shell .leads-screen .decision-tabs span { font-size: 16px; }
   .app-shell .leads-screen .lead-pager button { min-width: 44px; min-height: 44px; }
 }
 
+@media (max-width: 600px) {
+  .app-ui.app-shell .leads-screen .decision-tabs button { flex-direction: column; font-size: 12px; padding: 6px 2px; gap: 1px; }
+}
 @media (max-width: 365px) {
   .app-ui.app-shell .leads-screen .decision-tabs:has(button:nth-child(4)) { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
 }
