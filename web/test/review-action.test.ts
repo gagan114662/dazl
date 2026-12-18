@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { reviewAction } from '../lib/scan/review-action.ts'
+import { reviewAction, sourceReadStatus, sourceReviewProblem } from '../lib/scan/review-action.ts'
 
 const NOW = new Date('2026-10-28T12:00:00Z')
 const act = (o: object) => reviewAction(o as never, NOW)
@@ -77,5 +77,17 @@ test('a first-party signal: its own wording, no source check and no draft promis
     assert.match(a.hint, /does not identify a person/)
     assert.match(a.hint, /this signal alone cannot be drafted/)
     assert.doesNotMatch(a.label + a.hint, /checked the source|it can be drafted/)
+  }
+})
+
+test('#2256 manual source checks explain inaccessible pages and validation without internal identifiers', () => {
+  assert.equal(sourceReadStatus('not_found'), 'Page not found')
+  assert.match(sourceReadStatus('js_required'), /JavaScript/)
+  assert.match(sourceReviewProblem(400, 'Check source_url (1-500 characters).'), /HTTPS/)
+  assert.match(sourceReviewProblem(400, 'Check event_date (10-10 characters).'), /YYYY-MM-DD/)
+  assert.match(sourceReviewProblem(429), /hourly limit/)
+  for (const value of ['source_error', 'provider_unavailable', 'js_required']) {
+    assert.ok(!sourceReadStatus(value).includes(value))
+    assert.ok(!sourceReviewProblem(500, value).includes(value))
   }
 })

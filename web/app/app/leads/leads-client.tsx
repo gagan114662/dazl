@@ -39,7 +39,7 @@ import { LeadHeatBadge } from './lead-heat-badge'
 import { plainRun, SEARCH_PROBLEM_NEXT } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
-import { reviewAction } from '@/lib/scan/review-action'
+import { reviewAction, sourceReadStatus } from '@/lib/scan/review-action'
 import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
 import { recoveryNote } from '@/lib/lead-state'
 import { coreSources, usableLabels, enrichmentLabels, type KeyState, type ServerSources } from '@/lib/scan/source-availability'
@@ -162,7 +162,8 @@ function LeadContactActions({ lead: l, visibleRecipient, companyFirst, pending, 
   confirmReview: (leadId: string) => void
   withdrawConfirm: (leadId: string) => void
 }) {
-  if (l.quarantined_at != null || l.review_reason || isDiscoverLead(l)) return null
+  if (l.quarantined_at != null || l.review_reason) return null
+  if (isDiscoverLead(l)) return message ? <p role="status" className="text-xs mt-2">{message}</p> : null
   const human = l.human_confirmed_at != null
   const held = l.window_held || l.gate_held
   const canFind = human && !held && findContactOffered(l)
@@ -191,17 +192,6 @@ function LeadContactActions({ lead: l, visibleRecipient, companyFirst, pending, 
     </div>}
     {message && <p role="status">{message}</p>}
   </div>
-}
-
-function sourceReadStatus(status: string): string {
-  switch (status) {
-    case 'fetched': return 'Page read'
-    case 'blocked': return 'The site blocked access'
-    case 'not_found': return 'Page not found'
-    case 'js_required': return 'The page needs JavaScript to display its content'
-    case 'refused': return 'The address was unsafe or unsupported'
-    default: return 'Couldn’t read the page'
-  }
 }
 
 function ReviewCompanyWebsite({ lead }: { lead: Lead }) {
@@ -497,7 +487,7 @@ export default function LeadsClient() {
   const [contactPending, setContactPending] = useState<Record<string, boolean>>({})
   const contactRequests = useRef(new Set<string>())
   async function contactAction(id: string, progress: string, action: () => Promise<string>) {
-    if (contactRequests.current.has(id)) return
+    if (contactRequests.current.has(id) || approvingRef.current.has(id)) return
     contactRequests.current.add(id)
     setContactPending(prev => ({ ...prev, [id]: true }))
     setContactMsg(prev => ({ ...prev, [id]: progress }))
@@ -509,19 +499,32 @@ export default function LeadsClient() {
       setContactMsg(prev => ({ ...prev, [id]: message }))
     }
   }
+  const decisionUpdates = useRef(new Map<string, Partial<Lead>>())
+  // A poll started before a successful decision can still be in flight.
+  // Preserve just the changed fields for that read. The next read is authoritative.
+  function applyLeadDecision(leadId: string, change: Partial<Lead>) {
+    if (jobIdRef.current !== jobId) return
+    const updates = decisionUpdates.current
+    updates.set(leadId, { ...updates.get(leadId), ...change })
+    setLeads(rows => rows.map(l => l.id === leadId ? { ...l, ...change } : l))
+  }
   function confirmReview(leadId: string) {
     return contactAction(leadId, 'Saving source confirmation…', async () => {
-      const r = await fetch(`/api/leads/${leadId}/confirm`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
-      if (!r.ok) return 'Could not update your source confirmation. Refresh the lead and try again.'
-      setLeads(ls => ls.map(l => l.id === leadId ? { ...l, human_confirmed_at: Math.floor(Date.now() / 1000), human_confirmed_from: l.review_reason ?? 'legacy_currentness_review', review_reason: null, currentness_held: !!l.window_held || !!l.gate_held || !!uncheckableCause(l.review_reason) } : l))
+      const l = leads.find(row => row.id === leadId)
+      if (!l || l.quarantined_at || currentView?.marked) return 'Refresh your list to check this lead.'
+      const r = await fetch(`/api/leads/${leadId}/confirm`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(20000) })
+      if (!r.ok || (await r.json())?.confirmed !== true) return 'Could not update your source confirmation. Refresh the lead and try again.'
+      applyLeadDecision(leadId, { human_confirmed_at: Math.floor(Date.now() / 1000), human_confirmed_from: l.review_reason ?? 'legacy_currentness_review', review_reason: null, currentness_held: !!l.window_held || !!l.gate_held || !!uncheckableCause(l.review_reason) })
       return 'Source confirmed by you.'
     })
   }
   function withdrawConfirm(leadId: string) {
     return contactAction(leadId, 'Withdrawing source confirmation…', async () => {
-      const r = await fetch(`/api/leads/${leadId}/confirm`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{}' })
-      if (!r.ok) return 'Could not update your source confirmation. Refresh the lead and try again.'
-      setLeads(ls => ls.map(l => l.id === leadId ? { ...l, review_reason: l.human_confirmed_from === 'legacy_currentness_review' ? null : l.human_confirmed_from, human_confirmed_at: null, human_confirmed_from: null, currentness_held: l.confidence !== null || !!l.window_held } : l))
+      const l = leads.find(row => row.id === leadId)
+      if (!l || l.quarantined_at) return 'Refresh your list to check this lead.'
+      const r = await fetch(`/api/leads/${leadId}/confirm`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(20000) })
+      if (!r.ok || (await r.json())?.confirmed !== false) return 'Could not update your source confirmation. Refresh the lead and try again.'
+      applyLeadDecision(leadId, { review_reason: l.human_confirmed_from === 'legacy_currentness_review' ? null : l.human_confirmed_from, human_confirmed_at: null, human_confirmed_from: null, currentness_held: l.confidence !== null || !!l.window_held || !!l.gate_held })
       return 'Source confirmation withdrawn.'
     })
   }
@@ -529,23 +532,41 @@ export default function LeadsClient() {
   // The lead whose Reject was clicked: its optional reason row is open until confirmed or cancelled.
   const [rejecting, setRejecting] = useState<{ id: string; why: string } | null>(null)
   async function confirmReject() {
-    if (!rejecting) return
+    if (!rejecting || contactPending[rejecting.id]) return
     const { id, why } = rejecting
-    setRejecting(null)
-    if (await quarantine(id, false, rejectReason(why), REJECT_PRESETS.find(p => p.label === why.trim())?.code)) setCardResult({ kind: 'rejected', id, company: leads.find(l => l.id === id)?.company ?? 'This lead', reason: why.trim() || undefined })
+    if (await quarantine(id, false, rejectReason(why), REJECT_PRESETS.find(p => p.label === why.trim())?.code)) {
+      setRejecting(active => active?.id === id ? null : active)
+      setCardResult({ kind: 'rejected', id, company: leads.find(l => l.id === id)?.company ?? 'This lead', reason: why.trim() || undefined })
+    }
   }
   async function quarantine(leadId: string, release = false, reason = 'Wrong company or wrong contact details', feedbackReason?: string) {
-    const r = await fetch(`/api/leads/${leadId}/quarantine`, { method: release ? 'DELETE' : 'POST', headers: { 'content-type': 'application/json' }, body: release ? '{}' : JSON.stringify(feedbackReason ? { reason, feedback_reason: feedbackReason } : { reason }) })
-    if (r.ok && release) setCardResult(c => c?.id === leadId ? null : c)
-    if (!r.ok) return false
-    setLeads(ls => ls.map(l => l.id === leadId ? { ...l, quarantined_at: release ? null : Math.floor(Date.now() / 1000), quarantine_reason: release ? null : reason } : l))
-    return true
+    let saved = false
+    await contactAction(leadId, release ? 'Restoring lead…' : 'Saving your decision…', async () => {
+      const r = await fetch(`/api/leads/${leadId}/quarantine`, {
+        method: release ? 'DELETE' : 'POST', headers: { 'content-type': 'application/json' },
+        body: release ? '{}' : JSON.stringify(feedbackReason ? { reason, feedback_reason: feedbackReason } : { reason }),
+        signal: AbortSignal.timeout(20000),
+      })
+      if (r.status === 400 && feedbackReason) return 'That reason doesn’t match this lead. Choose another reason or leave it blank.'
+      if (r.status === 429) return 'Too many changes at once. Wait a minute and try again.'
+      if (!r.ok || (await r.json())?.quarantined !== !release) return 'Couldn’t confirm the change. Refresh the lead before you try again.'
+      if (jobIdRef.current !== jobId) return ''
+      if (release) setCardResult(c => c?.id === leadId ? null : c)
+      applyLeadDecision(leadId, { quarantined_at: release ? null : Math.floor(Date.now() / 1000), quarantine_reason: release ? null : reason })
+      saved = true
+      return ''
+    })
+    return saved
   }
   function findContact(leadId: string) {
     return contactAction(leadId, 'Searching the company website…', async () => {
       const r = await fetch(`/api/leads/${leadId}/find-contact`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
       const j = await r.json()
-      if (!r.ok || !Number.isInteger(j?.found)) return String(j?.error || 'Could not run the contact search.')
+      if (!r.ok || !Number.isInteger(j?.found) || j.found < 0) {
+        if (r.status === 409) return 'Confirm the source before searching for a contact.'
+        if (r.status === 422) return 'No company website is available to search.'
+        return 'Could not run the contact search. Please try again later.'
+      }
       if (!await loadLeads()) return 'Search finished. Refresh the lead to see the result.'
       return j.found > 0 ? `Found ${j.found} published contact${j.found === 1 ? '' : 's'} on the company's own pages.` : 'No new published contact found on the pages checked.'
     })
@@ -555,7 +576,8 @@ export default function LeadsClient() {
       const r = await fetch(`/api/leads/${leadId}/domain-review`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, binding }) })
       const j = await r.json()
       if ((r.ok || j?.stale) && !await loadLeads()) return 'Refresh the lead to check the latest website status.'
-      if (!r.ok) return String(j?.error || 'Could not save that website check.')
+      if (j?.stale) return 'This lead changed. Check the updated website before confirming.'
+      if (!r.ok || j?.status !== (action === 'confirm' ? 'confirmed' : 'withdrawn')) return 'Could not confirm the website change. Refresh the lead and try again.'
       return action === 'confirm' ? 'Website confirmed by you.' : 'Website confirmation withdrawn.'
     })
   }
@@ -568,7 +590,7 @@ export default function LeadsClient() {
   // Opening the draft is a full page load on purpose (Outreach reads message_id when it loads), so the address is made absolute.
   // likely: the person pressed "Draft to likely email": the draft is addressed to the worked-out address and waits for their review.
   async function approveLead(leadId: string, likely = false) {
-    if (approvingRef.current.has(leadId)) return
+    if (approvingRef.current.has(leadId) || contactRequests.current.has(leadId)) return
     approvingRef.current.add(leadId); setApproving(a => ({ ...a, [leadId]: true }))
     try { const id = await makeDraft(leadId, likely); if (id) { setApproved(a => ({ ...a, [leadId]: true })); window.location.assign(new URL(`/app/outreach?${jobId ? `job_id=${encodeURIComponent(jobId)}&` : ''}message_id=${encodeURIComponent(id)}`, window.location.origin).href) } }
     finally { approvingRef.current.delete(leadId); setApproving(a => ({ ...a, [leadId]: false })) }
@@ -670,6 +692,7 @@ export default function LeadsClient() {
     if (reason === 'change' && read.pending) await read.pending
     if (signal.aborted) return false
     if (read.pending) return read.pending
+    decisionUpdates.current = new Map()
     const fetchRows = async () => {
       try {
         const response = await fetch(`/api/leads?job_id=${jobId}${showHidden ? '&all=1' : ''}`, {
@@ -689,7 +712,9 @@ export default function LeadsClient() {
         }
         read.outcome = partial ? 'partial' : 'complete'
         setLeadReadError(null)
-        setLeads(j.leads); setHeldView({ jobId, items: j.held ?? [] }); setHiddenCount(j.hidden_count ?? 0); setWorkEmailPage(j.work_email ?? null)
+        const decisions = decisionUpdates.current
+        setLeads(decisions.size ? j.leads.map((l: Lead) => ({ ...l, ...decisions.get(l.id) })) : j.leads)
+        setHeldView({ jobId, items: j.held ?? [] }); setHiddenCount(j.hidden_count ?? 0); setWorkEmailPage(j.work_email ?? null)
         setResultView({ jobId, showHidden, partial, counts: j.company_first_counts ?? null, marked: j.company_first === true || j.company_first_counts != null, discover: j.discover_counts ?? null })
         trackClient('leads_shown', { count: j.leads.length, job_id: jobId })
         return true
@@ -966,6 +991,7 @@ export default function LeadsClient() {
                   </div>}
                 </div>
                 {rejecting?.id === l.id && !l.quarantined_at && <div className="mt-2 border-l-2 border-black pl-3 text-xs" data-testid="reject-reason">
+                  <fieldset disabled={!!contactPending[l.id]} className="min-w-0">
                   <p className="mb-1.5 font-semibold">Why reject? <span className="font-normal text-[var(--ink-3)]">(optional)</span><InfoTip>It leaves this list; nothing is drafted, sent or exported, and Undo brings it back.</InfoTip></p>
                   <div className="flex flex-wrap gap-1.5 mb-1.5">{presetsFor(l).map(({ label: r }) => <button key={r} type="button" aria-pressed={rejecting.why === r} onClick={() => setRejecting({ id: l.id, why: rejecting.why === r ? '' : r })} className={`border rounded-full px-2 py-0.5 ${rejecting.why === r ? 'border-black bg-black/5' : 'border-black/20'}`}>{r}</button>)}</div>
                   {/* Escape in the reason box cancels the reject step only; it does not also close the lead panel around it. */}
@@ -974,6 +1000,7 @@ export default function LeadsClient() {
                     <button className="btn-primary text-xs px-3 py-1.5">Confirm reject</button>
                     <button type="button" className="underline" onClick={() => setRejecting(null)}>Cancel</button>
                   </form>
+                  </fieldset>
                 </div>}
                 <div className="lead-contact-notes">
                   {/* How far the contact is established (app/app/leads/contact-status.tsx). */}
@@ -994,11 +1021,12 @@ export default function LeadsClient() {
                 </section>
                 <div className="lead-next">
                   {l.quarantined_at
-                    ? <div className="text-xs mt-2 flex items-center gap-2"><span>{isRejection(l.quarantine_reason) ? l.quarantine_reason : 'Not suitable for this search'}<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button className="btn-ghost btn-sm" onClick={() => quarantine(l.id, true)}>Undo</button></div>
+                    ? <div className="text-xs mt-2 flex items-center gap-2"><span>{isRejection(l.quarantine_reason) ? l.quarantine_reason : 'Not suitable for this search'}<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button className="btn-ghost btn-sm" disabled={!!contactPending[l.id]} onClick={() => quarantine(l.id, true)}>Undo</button></div>
                     : drafted[l.id] ? <div className="text-xs mt-2 flex items-center gap-2" role="status"><span>{drafted[l.id]}</span>{drafted[l.id].startsWith('Draft created') && <a className="btn-ghost btn-sm" href={`/app/outreach?job_id=${jobId}`}>Review draft</a>}</div>
                     : !approval.ok && discoverLikelyReady(l) ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="likely-ready"><LikelyEmailProvenance lead={l}/><p className="mt-1">This address was worked out from the format {c.company}&apos;s website uses. Nobody has confirmed it, so the email may not arrive. dazl will only ever send to it when you press Send yourself.</p><button type="button" className="btn-ghost btn-sm mt-2" data-testid="draft-likely" disabled={!!approving[l.id]} onClick={() => void approveLead(l.id, true)}>Draft to likely email</button></div>
                     : !approval.ok && c.linkedin ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="linkedin-ready">Open {c.linkedin.name}&apos;s profile and send the first message yourself. Email draft unavailable. <span>{approval.reason}</span></div>
                     : !approval.ok ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="approve-hold">Can&apos;t approve yet. <span>{approval.reason}</span></div> : null}
+                  {!!l.quarantined_at && contactMsg[l.id] && <p className="text-xs" role="status">{contactMsg[l.id]}</p>}
                   <LeadContactActions lead={l} visibleRecipient={emailSource && email.toLowerCase() === recipient?.toLowerCase() ? recipient : null}
                     companyFirst={!!currentView?.marked} pending={!!contactPending[l.id]} message={contactMsg[l.id]}
                     findContact={findContact} domainReview={domainReview} confirmReview={confirmReview} withdrawConfirm={withdrawConfirm} />
@@ -1473,10 +1501,11 @@ export default function LeadsClient() {
           <InfoTip label="About these counts"><span data-testid="card-counts-scope">Cards below, not counting Needs your review{!showSeen && repeats.collapsible ? ' or hidden already-seen leads' : ''}. </span>{n.approved === null ? <span data-testid="card-counts-note">Drafts could not be loaded, so Approved is unknown.</span> : <span data-testid="card-counts-note">Approving a card makes a draft; each email is still approved in Outreach before it sends.</span>}</InfoTip>
         </div>
       })()}
-      {jobId && cardResult && <div className="card px-4 py-3 mb-3 flex flex-wrap items-center gap-3 text-sm" role="status" data-testid="card-result" data-kind={cardResult.kind}>
+      {jobId && cardResult && leads.some(l => l.id === cardResult.id) && <div className="card px-4 py-3 mb-3 flex flex-wrap items-center gap-3 text-sm" role="status" data-testid="card-result" data-kind={cardResult.kind}>
         {cardResult.kind === 'approved'
           ? <><Pill tone="mint">Approved</Pill><span className="flex-1"><span className="font-semibold">{cardResult.company}</span>: draft created.<InfoTip>Nothing is sent. You review and approve the email in Outreach first.</InfoTip></span><a className="btn-primary btn-sm" href={`/app/outreach?job_id=${jobId}`}>Review draft</a></>
-          : <><Pill tone="pink">Rejected</Pill><span className="flex-1"><span className="font-semibold">{cardResult.company}</span>{cardResult.reason ? ` (${cardResult.reason})` : ''} left the list.<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button type="button" className="btn-ghost btn-sm" onClick={() => void quarantine(cardResult.id, true)}>Undo</button></>}
+          : <><Pill tone="pink">Rejected</Pill><span className="flex-1"><span className="font-semibold">{cardResult.company}</span>{cardResult.reason ? ` (${cardResult.reason})` : ''} left the list.<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button type="button" className="btn-ghost btn-sm" disabled={!!contactPending[cardResult.id]} onClick={() => void quarantine(cardResult.id, true)}>Undo</button>
+            {contactMsg[cardResult.id] && <span className="text-xs w-full">{contactMsg[cardResult.id]}</span>}</>}
         <button type="button" aria-label="Dismiss" className="text-[var(--ink-3)] hover:text-[var(--ink)]" onClick={() => setCardResult(null)}><Icon name="x" className="w-4 h-4" /></button>
       </div>}
       <div className={visibleLeads.length ? 'card overflow-hidden divide-y divide-[var(--line)]' : ''}>
@@ -1553,13 +1582,14 @@ export default function LeadsClient() {
                 {/* Labelled actions: check the source first, then confirm - worded for what confirming unlocks for this lead. */}
                 {(() => {
                   const a = reviewAction(l)
-                  const showAction = !unconfirmedIds.has(l.id) &&
+                  const showAction = !l.quarantined_at && !currentView?.marked && !unconfirmedIds.has(l.id) &&
                     (part === 'review' || a.label === 'Keep as research' || a.label === 'Keep this signal')
                   return <div className="mt-3" data-testid="review-actions">
                   <div className="flex flex-wrap gap-2">
                     <a className="btn-ghost text-xs px-3 py-1.5" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open source</a>
-                    {showAction && <button onClick={() => confirmReview(l.id)} className="btn-primary text-xs px-3 py-1.5">{a.label}</button>}
+                    {showAction && <button onClick={() => confirmReview(l.id)} disabled={!!contactPending[l.id]} className="btn-primary min-h-11 text-xs px-3 py-1.5">{a.label}</button>}
                   </div>
+                  {contactMsg[l.id] && <p role="status" className="text-xs mt-2">{contactMsg[l.id]}</p>}
                   {showAction && <p className="text-xs text-[#555] mt-1" data-testid="review-hint">{a.hint}</p>}
                 </div> })()}
               </div>

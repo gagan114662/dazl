@@ -69,3 +69,31 @@ export function reviewAction(l: ReviewLead, now: Date = new Date()): ReviewActio
     hint: 'Confirm only after checking the source yourself. You can draft a message if the other checks pass.',
   }
 }
+
+export function sourceReadStatus(status: string): string {
+  switch (status) {
+    case 'fetched': return 'Page read'
+    case 'blocked': return 'The site blocked access'
+    case 'not_found': return 'Page not found'
+    case 'js_required': return 'The page needs JavaScript to display its content'
+    case 'refused': return 'The address was unsafe or unsupported'
+    default: return 'Couldn’t read the page'
+  }
+}
+
+// Translate the source intake route's known validation failures. Other
+// responses (including an HTML sign-in page) are never shown as a saved lead.
+export function sourceReviewProblem(status: number, error?: unknown): string {
+  if (status === 401) return 'Sign in again to save this source.'
+  if (status === 403) return 'Ask your workspace owner for access to save leads.'
+  if (status === 429) return 'You’ve reached the hourly limit for source checks. Try again later.'
+  if (status === 400) {
+    if (typeof error === 'string') {
+      if (error.startsWith('Check source_url') || error.startsWith('Use a public HTTPS')) return 'Enter a public HTTPS address without login details.'
+      if (error.startsWith('Check event_date') || error.startsWith('Use a real YYYY-MM-DD')) return 'Enter a valid date in YYYY-MM-DD format or leave it blank.'
+      if (error.startsWith('Check contact') || error.startsWith('Use an email address')) return 'Enter an email from the source or leave it blank.'
+    }
+    return 'Check the company, signal and exact quote. The quote must be 20 to 400 characters.'
+  }
+  return 'Couldn’t confirm the save. Check your recent searches before trying again.'
+}
