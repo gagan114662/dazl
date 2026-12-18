@@ -126,6 +126,30 @@ class BoundedCompletion(unittest.TestCase):
         self.assertEqual(len([x for x in calls if x[0] == 'create']), 1)
 
 class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
+    async def test_local_setup_errors_do_not_reserve_a_billable_call(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from unittest.mock import patch
+        calls, deps = BoundedCompletion().fixture()
+        def fail(*args, **kwargs):
+            raise RuntimeError('private setup diagnostic')
+        def complete(payload):
+            stage = payload['prompt']
+            if stage == 'import':
+                with patch.dict('sys.modules', {'hermes_cli.runtime_provider': None}):
+                    return gateway.native_complete(payload)
+            return gateway.complete_once(payload, **{**deps, stage: fail})
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', complete, codex_ready=False)))
+        await client.start_server()
+        try:
+            for stage in ['import', 'resolve', 'build', 'kwargs_for']:
+                with self.subTest(stage=stage):
+                    response = await client.post('/api/hermes/analyze',
+                        headers={'Authorization': 'Bearer fixture-service-token'}, json={'prompt': stage})
+                    self.assertEqual((response.status, await response.json()), (400, {'error': 'invalid_completion'}))
+            self.assertFalse(any(name == 'create' for name, _ in calls))
+        finally:
+            await client.close()
+
     async def test_native_dispatch_or_reply_failure_cannot_release_the_hold(self):
         from aiohttp.test_utils import TestClient, TestServer
         calls = []
