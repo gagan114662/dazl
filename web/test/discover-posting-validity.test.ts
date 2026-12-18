@@ -142,3 +142,27 @@ test('direct board evidence retains its record URL only for the exact job and su
     assert.equal(invalid.date_record_url ?? null, null)
   }
 })
+
+test('the exact title of a listed job carries the board date even without a hiring verb', async () => {
+  const id = '0a1b2c3d-1111-2222-3333-444455556666'
+  const posting = 'https://jobs.ashbyhq.com/northwind/' + id
+  const api = 'https://api.ashbyhq.com/posting-api/job-board/northwind'
+  const job = { id, title, publishedAt: '2026-12-11T15:00:00Z', isListed: true }
+  const check = (text: string, record = job, quote = text) => checkLead(
+    { ...lead, signal: text, evidence_quote: quote, evidence_url: posting },
+    [{ url: posting, title, text: title + '. Northwind builds software. ' + text + '.', page_age: null }],
+    async input => {
+      if (String(input) !== api) throw new Error('only the posting record is available')
+      return Response.json({ jobs: [record] })
+    }, 5000, now)
+  const valid = await check(title)
+  assert.equal(isShown(valid), true)
+  assert.deepEqual([valid.signal, valid.evidence_quote, valid.date, valid.date_on_page, valid.date_proof, valid.date_record_url],
+    ['Job posting for ' + title, title, '2026-12-11', false, 'ats_structured', api])
+  for (const other of [await check(title, { ...job, isListed: false }), await check(title, { ...job, id: 'different' }),
+    await check(title, { ...job, title: 'Different position' }), await check('Funding for ' + title),
+    await check('Northwind builds software', job, title)]) {
+    assert.equal(other.date_proof ?? null, null)
+    assert.ok(!other.signal.startsWith('Job posting for '))
+  }
+})
