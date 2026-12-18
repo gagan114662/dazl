@@ -81,6 +81,28 @@ bothEngines('#2324 signup commits the intent and account together, restart and c
   })
 })
 
+bothEngines('#2324 two tenants retry only their own due account mail and can confirm only their own address', async ({ db }) => {
+  const received: { to: string; token: string }[] = []
+  await withMail(async mail => {
+    if (received.length === 0 && mail.to === 'alpha@example.test') throw denied(451)
+    received.push({ to: mail.to, token: link(mail.text) })
+  }, async () => {
+    for (const id of ['alpha', 'beta']) await createPasswordUser(account(id), db)
+    assert.equal(await sendVerification(db, 'alpha', NOW), false)
+    assert.ok(await queueAccountLink(db, 'beta', 'verify', { now: NOW + 1, ttl: 3600 }))
+    const confirmed = async () => (await db.all<{ id: string }>('SELECT id FROM users WHERE email_verified_at IS NOT NULL ORDER BY id')).map(row => row.id)
+    await retryAccountMail(db, { now: NOW + 59 })
+    assert.deepEqual(received.map(m => m.to), ['beta@example.test'])
+    assert.equal(await verifyEmail(db, received[0].token, NOW + 59), true)
+    assert.deepEqual(await confirmed(), ['beta'])
+    await retryAccountMail(db, { now: NOW + 60 })
+    assert.deepEqual(received.map(m => m.to), ['beta@example.test', 'alpha@example.test'])
+    assert.equal(await verifyEmail(db, received[1].token, NOW + 60), true)
+    assert.deepEqual(await confirmed(), ['alpha', 'beta'])
+    await protectedStorage(db, received.map(m => m.token))
+  })
+})
+
 bothEngines('#2324 retryable refusal rotates the rejected bearer and supersedes the old link only on acceptance', async ({ db }) => {
   const attempts: string[] = []
   await withMail(async m => {

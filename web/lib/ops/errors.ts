@@ -169,6 +169,8 @@ export const APP_ERROR_CLASSES: ReadonlySet<string> = new Set(['AdmissionRefused
   'LeaseLost', 'LinkLost', 'MemberError', 'MemoryError', 'OutreachError', 'PlayResearchError', 'ProviderError', 'RaceLost', 'ScanFailedError', 'ScanStopped', 'ScanTimedOut', 'SequenceError', 'SourceReviewError', 'SpendAccountingFailed', 'SpendRefused', 'VerifierError', 'VerifySlotRefused',
 
   'StaleLeaseWrite', 'StatementFailedInTx', 'Timeout',
+  // Transport, response decoding and database budget failures. Do not forward their messages.
+  'HttpError', 'UnexpectedResponse', 'PgBudgetError',
   // lib/search/hermes-search.ts: the Hermes gateway refused a buyer-search completion (its status and error word only).
   'CompletionRejected',
   // lib/workers (runtime workers): a refused catalog or lifecycle change; a reviewed handler past its timeout.

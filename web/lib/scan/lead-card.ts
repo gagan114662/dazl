@@ -9,6 +9,7 @@ import { classifyPurpose, publishedContact, publishedEmail } from '../outreach/p
 import { domainReviewFor } from '../outreach/domain-review-view.ts'
 import { evidenceStateOf } from '../outreach/evidence-state.ts'
 import { contactRoute, deliverabilityBlocked, type ContactRoute } from '../outreach/contact-route.ts'
+import { displayedCompanyPhones } from './displayed-company-phones.ts'
 import { titleMatches } from '../people/rank.ts'
 
 export type ApproveState = { ok: true } | { ok: false; reason: string }
@@ -19,6 +20,8 @@ export interface LeadCardSummary {
   // #1037: the contact line WITHOUT any person the opportunity card synthesized (published email / the lead's own contact only).
   // Leads shows this when `leadPerson` rejected that person, so a rejected person never reappears as a contact line.
   contactNoPerson: string | null
+  // Display only. A main line is never a personal number or a drafting route.
+  mainLineOnly?: boolean
   // Shown beside the contact, how far it is established. `confirmed` is true only for the cited
   // page, the company's own page, or the user's own website check, with no restricted inbox or quarantine.
   contactStatus: { confirmed: boolean; text: string } | null
@@ -115,6 +118,7 @@ export function leadCardSummary(l: CardLead & { name?: string; published_at?: st
   return {
     company: l.company || l.name || 'Unnamed company',
     contact,
+    ...(!email && !l.contact && displayedCompanyPhones(l).length ? { mainLineOnly: true } : {}),
     contactNoPerson: email ? email + inbox : (l.contact?.trim() || null),
     contactStatus,
     route,

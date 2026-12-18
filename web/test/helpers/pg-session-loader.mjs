@@ -8,6 +8,9 @@ const web = new URL('../../', import.meta.url)
 export async function resolve(specifier, context, nextResolve) {
   if (specifier === '@/lib/scan/service') return { url: new URL('./pg-session-service.ts', import.meta.url).href, shortCircuit: true }
   if (specifier === 'next/headers') return { url: new URL('./pg-session-headers.ts', import.meta.url).href, shortCircuit: true }
+  // The public resend schedules delivery with after() once its generic response is returned.
+  if (specifier === 'next/server' && context.parentURL?.endsWith('/api/auth/email/send-verification/route.ts'))
+    return { url: new URL('./next-server-after-shim.mjs', import.meta.url).href, shortCircuit: true }
   if (specifier === 'next/server') return { url: new URL('node_modules/next/server.js', web).href, shortCircuit: true }
   if (specifier.startsWith('@/')) {
     for (const suffix of ['.ts', '.tsx', '/index.ts']) {

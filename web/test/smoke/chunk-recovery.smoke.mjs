@@ -19,12 +19,13 @@ const srv = await startServer()
 let browser
 try {
   browser = await chromium.launch()
-  // Link prefetching loads other routes' chunks too, so pick the Outreach chunk(s) by content instead of by request.
+  // Link prefetching loads other routes' chunks too. Find each route's client
+  // bundle by its own rendered control, independent of changes to visible copy.
   const dir = path.join(root, '.next/static/chunks')
   const chunksWith = text => readdirSync(dir).filter(f => f.endsWith('.js') && readFileSync(path.join(dir, f), 'utf8').includes(text)).map(f => `/_next/static/chunks/${f}`)
-  const missing = chunksWith('Create 3-step sequence (templates)')
+  const missing = chunksWith('outreach-play-offer')
   assert.ok(missing.length > 0, 'found chunks only /app/outreach needs')
-  const inboxGone = chunksWith('Could not load these conversations.')
+  const inboxGone = chunksWith('inbox-filters')
   assert.ok(inboxGone.length > 0, 'found chunks only /app/inbox needs')
 
   async function scenario(name, { from, breakFirst, gone = missing, link = 'Outreach' }) {
@@ -94,8 +95,7 @@ try {
     assert.ok(bodyText.length > 0, `${name}: never a blank page`)
     assert.deepEqual(writes, [], `${name}: nothing written`)
   }
-  // The Leads chunk is found by a sentence only leads-client.tsx says ('Manage in Plays', used before, left Leads in c03c8a25).
-  await navInto('C Leads via client navigation', { gone: chunksWith('Show older searches with ready leads'), from: '/app/settings', signedIn: true, click: p => p.locator('aside').getByRole('link', { name: 'Leads', exact: true }).click() })
+  await navInto('C Leads via client navigation', { gone: chunksWith('leads-overall-total'), from: '/app/settings', signedIn: true, click: p => p.locator('aside').getByRole('link', { name: 'Leads', exact: true }).click() })
   // Identify the form independently of onboarding copy, including the route shared with /verify.
   await navInto('D sign-in via client navigation (outside /app)', { gone: chunksWith('account-signin-form'), from: '/', signedIn: false, click: p => p.getByRole('link', { name: 'Sign in' }).first().click() })
   console.log(`\nChunk-load recovery is bounded on the production build (${missing.length} Outreach and ${inboxGone.length} Inbox chunk(s) removed).`)

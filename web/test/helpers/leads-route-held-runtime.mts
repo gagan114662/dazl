@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { NextRequest } from 'next/server'
 import { setScanDb, setUser } from './tenant-route-db.ts'
+import { beginEnrichment, endEnrichment } from '../../lib/scan/enrichment.ts'
 import { migrateScan, createJob } from '../../lib/scan/store.ts'
 import { migrateSourceReview } from '../../lib/scan/source-review.ts'
 import { migrateWatch } from '../../lib/watch.ts'
@@ -95,11 +96,22 @@ test('#2251 Leads API only returns current, attributable company numbers to the 
       assert.equal(res.status, 200)
       return (await res.json()).leads[0].enrichments as { kind: string; value: string; source_url: string }[]
     }
+    db.prepare("UPDATE scan_jobs SET status='done' WHERE id=?").run(job)
+    beginEnrichment(db, job, 0)
+    const partial = await (await get()).json()
+    assert.equal(partial.status, 'enriching', 'the next contact update is still pending')
+    assert.equal(partial.leads[0].id, lead)
+    assert.deepEqual(partial.leads[0].enrichments, [])
     fact('company_phone', '+1 512 555 0101', 'https://studio.example/contact')
     fact('company_phone', '+1 512 555 0102', 'https://studio.example/contact?token=private')
     fact('company_phone', '+1 512 555 0103', 'https://other.example/contact')
     assert.deepEqual(await facts(), [], 'no matching domain check')
     fact('domain_check', 'studio.example|identity_checked', 'https://studio.example/')
+    endEnrichment(db, job, 0)
+    const complete = await (await get()).json()
+    assert.equal(complete.status, 'done')
+    assert.equal(complete.leads[0].id, partial.leads[0].id)
+    assert.ok(complete.leads[0].enrichments.some((row: { value: string }) => row.value === '+1 512 555 0101'))
     const visible = await facts()
     assert.deepEqual(visible.filter(f => f.kind === 'company_phone').map(f => f.value), ['+1 512 555 0101'])
     assert.ok(!JSON.stringify(visible).includes('private'))

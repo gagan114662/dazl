@@ -735,9 +735,18 @@ function contactSlots(rows: Found[]): Found[] {
     const extra = rows.find(r => r.kind === kind)
     if (extra) first[5] = extra
   }
+  // An unclassified number cannot be displayed as the company's main line.
+  // Keep one classified line within the same six slots, even on a busy site.
+  const main = rows.find(f => f.kind === 'phone' && f.label === 'Company main line')
+  if (main && !first.includes(main)) {
+    const slot = first.findIndex(f => f.kind === 'phone')
+    if (slot >= 0) first[slot] = main
+  }
   return first
 }
 
+// The same organization types can publish personnel and their main number.
+const ORG = /^(Organization|Corporation|LocalBusiness|Dentist|Physician|MedicalBusiness|ProfessionalService|LegalService|RealEstateAgent|Store|Restaurant|HomeAndConstructionBusiness|Attorney|Accountant|FinancialService)$/
 function officePhones(html: string, site: string): string[] {
   const numbers: string[] = []
   for (const json of jsonLdBodies(html)) {
@@ -745,13 +754,12 @@ function officePhones(html: string, site: string): string[] {
     try { root = JSON.parse(json) } catch { continue }
     const list = (v: unknown) => Array.isArray(v) ? v : [v]
     for (const org of list(root).flatMap(obj => [obj, ...list(obj?.['@graph'])])) {
-      if (!org || !list(org['@type']).some(t => t === 'Organization' || t === 'LocalBusiness')) continue
-      try {
-        const u = new URL(org.url)
-        if (u.protocol !== 'https:' || u.hostname.replace(/^www\./, '') !== site || u.username || u.password) continue
-      } catch { continue }
+      const types = list(org?.['@type'])
+      if (!types.some(t => typeof t === 'string' && ORG.test(t)) || types.includes('Person')) continue
+      if (!contactPageOnSite(org.url, site)) continue
       for (const cp of [org, ...list(org.contactPoint)]) {
         if (!cp || (cp !== org && cp['@type'] && cp['@type'] !== 'ContactPoint')) continue
+        if (cp !== org && cp.url && !contactPageOnSite(cp.url, site)) continue
         if (cp.contactType && !/^(sales|general|office|main|reception|contact)$/i.test(cp.contactType)) continue
         for (const n of list(cp.telephone)) if (typeof n === 'string') numbers.push(n)
       }
@@ -780,7 +788,8 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   }
   // A large directory may contain thousands of tel links. Never walk every
   // previous number for each link or collect more than can fit on the card.
-  const numbers = new Set<string>()
+  const numbers = new Map<string, Found>()
+  const restrictedNumbers = new Set<string>()
   // A directory, a team profile and a mobile or application-only line can
   // all appear on the right domain without being its main business number.
   const companyPage = contactPageOnSite(pageUrl, site) &&
@@ -789,18 +798,28 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   const officeLabel = /\b(?:main(?: line)?|switchboard|reception|front desk|head office)\b/i
   const lineContext = (s: string) => stripHtml(s).replace(/\s+/g, ' ').trim()
   const addPhone = (raw: string, context: string, office = false) => {
-    if (numbers.size === 6) return
-    if (restricted.test(context)) return
     const value = raw.trim().replace(/^tel:/i, '').replace(/;ext=\d{1,8}$/i, '').trim()
     if (!/^\+?[\d() .-]{8,40}$/.test(value)) return
     const digits = value.replace(/\D/g, '')
     if (digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits)) return
-    if (numbers.has(digits)) return
-    numbers.add(digits)
-    const main = companyPage && (office || officeLabel.test(context) ||
-      /\b(?:call(?: us)?|dial|phone|tel(?:ephone)?|office|contact)\b/i.test(context))
-    add({ kind: 'phone', value, label: main && !/whats\s?app/i.test(context)
-      ? 'Company main line' : 'phone published on the company site', url: pageUrl })
+    if (restricted.test(context)) { restrictedNumbers.add(digits); return }
+    // The word "office" in a nearby mailbox does not label a phone.
+    // Keep the original context for all restrictions above.
+    const caption = context.replace(/[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,253}/gi, ' ')
+    const main = companyPage && !/whats\s?app/i.test(context) && (office || officeLabel.test(caption) ||
+      /\b(?:call(?: us)?|dial|phone|tel(?:ephone)?|office|contact)\b/i.test(caption))
+    const prior = numbers.get(digits)
+    // A bare tel link often precedes the same, explicitly attributed number.
+    // A repeated phone gains stronger proof, never a second slot.
+    if (prior) {
+      if (main && !restrictedNumbers.has(digits)) prior.label = 'Company main line'
+      return
+    }
+    if (numbers.size === 6 || (office && restrictedNumbers.has(digits))) return
+    const row: Found = { kind: 'phone', value, label: main
+      ? 'Company main line' : 'phone published on the company site', url: pageUrl }
+    numbers.set(digits, row)
+    add(row)
   }
   for (const m of body.matchAll(/<a\b[^>]{0,2000}?\shref\s*=\s*["']tel:([^"<>']{1,100})["']/gi)) {
     if (numbers.size === 6) break
@@ -826,12 +845,12 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   // again in another format.
   const text = stripHtml(body).replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
   const PHONE_LABEL = /(?:^|[^\p{L}])(?:t[eé]l[eé]?(?:f|ph)?[\p{L}]*|phone|call(?:\s+us)?|mobile|cell|whats\s?app)\.?\s*(?:\([^)\d]{1,12}\))?\s*(?:(?:on|at)\s+)?[:.\-–]?\s*(\+?\s?\(?\+?\d[\d\s().\-]{6,18}\d)(?![\p{L}\p{N}])/giu
-  const suffixes = new Set([...numbers].map(digits => digits.slice(-9)))
+  const suffixes = new Set([...numbers.keys()].map(digits => digits.slice(-9)))
   for (const m of text.matchAll(PHONE_LABEL)) {
     if (numbers.size === 6) break
     const v = m[1].replace(/\s+/g, ' ').trim()
     const digits = v.replace(/\D/g, '')
-    if (digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits) || suffixes.has(digits.slice(-9))) continue
+    if (digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits) || (!numbers.has(digits) && suffixes.has(digits.slice(-9)))) continue
     const start = m.index ?? 0
     const prefix = text.slice(Math.max(0, start - 60), start).split(/[\d.!?]/).pop() ?? ''
     const context = prefix + m[0].slice(0, -m[1].length)
@@ -911,7 +930,6 @@ function cutBlocks(html: string): string | null {
   return null
 }
 function jsonLdPeople(html: string): { name: string; title: string }[] {
-  const ORG = /^(Organization|Corporation|LocalBusiness|Dentist|Physician|MedicalBusiness|ProfessionalService|LegalService|RealEstateAgent|Store|Restaurant|HomeAndConstructionBusiness|Attorney|Accountant|FinancialService)$/
   const typesOf = (n: Record<string, unknown>) => ([] as unknown[]).concat(n['@type'] ?? []).map(String)
   const flat = (v: unknown): Record<string, unknown>[] => Array.isArray(v) ? v.flatMap(flat) : v && typeof v === 'object' ? [v as Record<string, unknown>] : []
   // The page's company: an organisation node at the top level of a block, in @graph, or the mainEntity of a non-organisation page node. An organisation reached through any other edge (worksFor, parentOrganization, subOrganization, member...) is another company and has no authority here.
@@ -955,7 +973,11 @@ const titleNorm = (s: string) => s.toLowerCase().normalize('NFKD').replace(/\p{M
 // company itself published; it counts as a buyer only when the name is a person's name (not a title) and the title is a requested buyer role.
 export const COMPANY_ROUTE_LABEL = "the company's own published role mailbox: a company contact route, not the buyer's email"
 export function companyRouteRow(found: { kind: string; value: string; url: string }[], site: string, at: number, today: string): Enrichment | null {
-  const f = found.find(f => f.kind === 'email' && isFounderRoute({ connector: 'sitecrawl', kind: 'email', value: f.value, source_url: f.url }) && sameSite(f.value.split('@')[1] ?? '', site) && (() => { try { return sameSite(new URL(f.url).hostname.replace(/^www\./, ''), site) } catch { return false } })())
+  // An inbox on a customer-hosted page is not the host company's contact.
+  // Keep the exact public URL. Never truncate a long URL into a different citation.
+  const f = found.find(f => f.kind === 'email' && f.value.length <= 254 && f.url.length <= 500 &&
+    sameSite(f.value.split('@')[1] ?? '', site) && contactPageOnSite(f.url, site) &&
+    isFounderRoute({ connector: 'sitecrawl', kind: 'email', value: f.value, source_url: f.url }))
   return f ? { connector: 'sitecrawl', kind: 'company_route', value: f.value.toLowerCase().slice(0, 254), label: COMPANY_ROUTE_LABEL, confidence: null, source_url: f.url.slice(0, 500), source_date: today, retrieved_at: at } : null
 }
 export function reportsToBuyer(text: string, buyerRoles: string): { name: string; title: string } | null {
@@ -1635,7 +1657,9 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       }
       for (const f of [...extractContacts(r.body, r.finalUrl, site), ...boundPeople]) {
         const key = (citedOnly ? 'cited:' : '') + f.kind + f.value
-        if (!found.has(key) || (expectedValue === f.value && f.kind === 'person' && profileFromListedLabel(f.label))) found.set(key, f)
+        const prior = found.get(key)
+        if (!prior || (f.kind === 'phone' && f.label === 'Company main line' && prior.label !== f.label) ||
+            (expectedValue === f.value && f.kind === 'person' && profileFromListedLabel(f.label))) found.set(key, f)
       }
       if (p !== citedAbout && buyerRoles && buyerPage && !name && !queuedBio) {
         // With a populated directory, spend the one bio slot only on an existing role match with a unique exact name.

@@ -3,8 +3,9 @@
 // invitation, session) in its path, query string or JSON body.
 //
 // For each one, on the same fixture:
-//   1. tenant B, signed in, calls it with tenant A's id: the answer must be a refusal (404 or 403; never a 2xx, never
-//      an empty 200), must not contain any of A's marker values, and must leave A's rows byte-unchanged;
+//   1. tenant B, signed in, calls it with tenant A's id: the answer must be a refusal (404 or 403), must not contain
+//      any of A's marker values, and must leave A's rows byte-unchanged. Search receipts have a separate test below
+//      because the endpoint always returns an empty 204 for a well-formed id to avoid revealing whether it exists.
 //   2. tenant A makes the same call on a fresh copy of the fixture and gets past the ownership check (the status each
 //      case names), so a handler that refuses everyone, or a request shape that is refused for another reason (origin,
 //      validation), cannot pass.
@@ -273,9 +274,36 @@ const CASES: Case[] = [
 ]
 const label = (c: Case) => c.note ? `${c.route} (${c.note})` : c.route
 
-test("every id-taking route: tenant B with tenant A's id is refused (404/403), A's rows stay byte-unchanged, and A's own call works", async () => {
+const receiptRoute = 'POST /api/track'
+test(`${receiptRoute} acknowledges search views without exposing or changing another workspace's job`, async t => {
+  const f = await build()
+  t.after(() => f.db.close())
+  const track = await load('track')
+  const accepted = Math.floor(Date.now() / 1000)
+  f.db.prepare('UPDATE scan_jobs SET search_accepted_at = ?, search_saved_at = ? WHERE id = ?').run(accepted, accepted, f.job)
+  const before = aRows(f.db)
+  const requests = fetchCalls.length
+  const receipt = async (id: string, phase: string) => {
+    const res = await track.POST(req('/api/track', 'POST', { event: 'search_view', job_id: id, phase }), none)
+    assert.equal(res?.status, 204)
+    assert.equal(await res.text(), '')
+  }
+  as('B')
+  await receipt(hex(), 'view')
+  for (const phase of ['view', 'shown', 'ready', 'left']) {
+    await receipt(f.job, phase)
+    assert.equal(aRows(f.db), before, `foreign ${phase} receipt changed A's data`)
+  }
+  as('A')
+  for (const phase of ['view', 'shown', 'left']) await receipt(f.job, phase)
+  assert.ok(f.db.prepare(`SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = 'A' AND search_viewed_at >= ?
+    AND search_shown_at >= ? AND search_left_at >= ?`).get(f.job, accepted, accepted, accepted))
+  assert.equal(fetchCalls.length, requests, 'search receipts must stay local')
+})
+
+test("id-taking routes with explicit refusals: tenant B with tenant A's id is refused (404/403), A's rows stay byte-unchanged, and A's own call works", async () => {
   // The case list and the manifest's list of id-taking routes are the same set.
-  const covered = new Set(CASES.map(c => c.route)), listed = new Set(ID_ROUTES.filter(r => !r.undriven).map(r => r.route))
+  const covered = new Set([receiptRoute, ...CASES.map(c => c.route)]), listed = new Set(ID_ROUTES.filter(r => !r.undriven).map(r => r.route))
   assert.deepEqual([...listed].filter(r => !covered.has(r)), [], 'id-taking routes in the manifest with no case here')
   assert.deepEqual([...covered].filter(r => !listed.has(r)), [], 'cases for routes the manifest does not list as id-taking')
 

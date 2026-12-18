@@ -49,7 +49,7 @@ export default function LeadsTable({ leads, jobId, icpWho, drafted, approved, op
             <th className="px-3 font-medium">Person</th>
             <th className="px-3 font-medium max-sm:hidden" aria-sort={order('date')}>Signal <button type="button" data-testid="sort-date" aria-label="Sort by signal date" onClick={() => choose('date')} className="font-normal underline decoration-dotted">date{arrow('date')}</button></th>
             <th className="px-3 font-medium max-sm:hidden" aria-sort={order('fit')}><button type="button" data-testid="sort-fit" aria-label="Sort by fit" onClick={() => choose('fit')}>Fit{arrow('fit')}</button></th>
-            <th className="px-3 font-medium max-sm:hidden">Email</th>
+            <th className="px-3 font-medium max-sm:hidden">Email or phone</th>
             <th className="px-3 font-medium max-sm:hidden">Status</th>
           </tr>
         </thead>
@@ -70,7 +70,7 @@ export default function LeadsTable({ leads, jobId, icpWho, drafted, approved, op
                 </td>
                 <td className="px-3 truncate max-sm:hidden" title={[l.signal, c.date].filter(Boolean).join(' · ')}><LookalikeInline fit={l.lookalike_fit} />{l.signal}{c.date ? <span className={quiet}>{' · '}{c.date}</span> : null}</td>
                 <td className="px-3 max-sm:hidden">{l.fit ?? '—'}</td>
-                <td className="px-3 truncate max-sm:hidden">{c.contactStatus ? <span className={quiet} data-testid="contact-status" title={c.contactStatus.text}>{c.contactStatus.text}</span> : <span className="text-[var(--ink-3)]">—</span>}</td>
+                <td className="px-3 truncate max-sm:hidden">{c.mainLineOnly ? <span className={quiet}>Company main line</span> : c.contactStatus ? <span className={quiet} data-testid="contact-status" title={c.contactStatus.text}>{c.contactStatus.text}</span> : <span className="text-[var(--ink-3)]">—</span>}</td>
                 {/* the row's one pill: ready to contact (or why not yet); a decision already made is plain grey words */}
                 <td className="px-3 whitespace-nowrap max-sm:hidden">
                   {l.quarantined_at ? <span className={quiet}>Rejected</span>

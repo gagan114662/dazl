@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import type { CheckedLead } from '../lib/discover/check.ts'
-import { QUALIFY_BAR, qualifyCompany, researchBuyer } from '../lib/search/buyer-research-agent.ts'
+import { QUALIFY_BAR, promptLedger, qualifyCompany, researchBuyer } from '../lib/search/buyer-research-agent.ts'
 
 const url = 'https://capetents.example/about'
 const tents = 'Cape Tents hires out marquees and stretch tents for weddings across the Western Cape.'
@@ -143,4 +143,19 @@ test('the probe for the qualify question is bounded, so a stalled gateway never 
   assert.match(search, /function boundedSignal\(signal: AbortSignal \| undefined, ms: number\) \{\s*const timeout = AbortSignal\.timeout\(ms\)\s*return signal \? AbortSignal\.any\(\[signal, timeout\]\) : timeout\s*\}/)
   assert.match(probe, /signal: bounded \}\)/)
   assert.match(probe, /catch \{ return 'off:probe_failed' \}/, 'a timeout, like any failure, means no qualify question')
+})
+
+test('a long shared listing keeps the actual business passage for qualification and research', async () => {
+  const text = 'Harbour Kitchens is a different organisation. ' + 'Other members and their locations. '.repeat(200) + kitchen
+  const page = { url, title: 'Members', page_age: null, text }
+  const [shown] = promptLedger([page], url, [], null, [], 'Harbour Kitchen')
+  assert.ok(shown.text && shown.text.includes(kitchen))
+  assert.ok(Buffer.byteLength(shown.text) <= 1600)
+  const verdict = await qualifyCompany('Harbour Kitchen', [page], context, async prompt => {
+    const [excerpt] = JSON.parse(prompt.split('PAGES: ')[1])
+    assert.ok(excerpt.text.includes(kitchen))
+    assert.ok(Buffer.byteLength(excerpt.text) <= 5000)
+    return { verdict: 'MATCH', score: 95, deciding_quote: tents }
+  })
+  assert.equal(verdict, null, 'the full original page is still required to support the actual decision')
 })

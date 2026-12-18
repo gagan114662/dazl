@@ -75,7 +75,11 @@ for (const shape of shapes) {
     for (const cause of shape.causes) assert.ok(tip.includes(CAUSE_TEXT[cause].toLowerCase()), `${cause} is named`)
     for (const absent of shape.absent) assert.ok(!tip.includes(CAUSE_TEXT[absent].toLowerCase()), `${absent} is not named`)
     const hint = researchHint(shape.causes)
-    if (shape.causes.includes('need')) assert.doesNotMatch(hint, /none has verified, dated evidence/i)
+    if (shape.causes.includes('older')) {
+      assert.match(hint, /outside your time window/i)
+      assert.match(hint, /cannot make those leads ready/i)
+      assert.doesNotMatch(hint, /none has verified, dated evidence/i, 'a dated event can be too old')
+    } else if (shape.causes.includes('need')) assert.doesNotMatch(hint, /none has verified, dated evidence/i)
     else assert.match(hint, /none has verified, dated evidence/i)
   })
 }

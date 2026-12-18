@@ -15,7 +15,7 @@ const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-so
 // A launch check returned no company URLs. Its two categories both contained
 // hiring clauses, and two searches also required a second role and an email.
 async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown software businesses "hiring SDRs"', pageText = '', query = 'Software companies hiring SDRs in Anytown',
-  plan: { country?: string; location?: string; earlier?: string[]; local?: string[] } = {}) {
+  plan: { country?: string; location?: string; earlier?: string[]; local?: string[]; kind?: string; reviewed?: {signals:string[]; exclude:string[]} } = {}) {
   const searches: string[] = [], prompts: string[] = [], stats: unknown[] = []
   let complete: Record<string, unknown> = {}
   const original = globalThis.fetch, info = console.info
@@ -39,7 +39,7 @@ async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown soft
     assert.equal(u.hostname, 'hermes.fixture.test')
     if (body.response_kind === 'buyer_venues') return Response.json({ text: '{"venues":[]}' })
     if (body.response_kind === 'buyer_company_plan') return Response.json({ text: JSON.stringify({
-      seller_category: 'training provider', buyer_types: buyerTypes, buyer_contacts: ['VP of Sales', 'Chief Revenue Officer'],
+      seller_category: 'training provider', buyer_kind: plan.kind, buyer_types: buyerTypes, buyer_contacts: ['VP of Sales', 'Chief Revenue Officer'],
       location: plan.location ?? 'Anytown', search_queries: [...(plan.earlier ?? []), event, 'Anytown sales training providers'], local_queries: plan.local,
     }) })
     assert.equal(body.response_kind, 'buyer_candidates')
@@ -48,7 +48,7 @@ async function run(buyerTypes: string[], hitQuery: string, event = 'Anytown soft
   }
   try {
     const result = await runWithoutAccountSpend('test', () => runHermesDiscovery(
-      { query, offer: 'Sales training', market: plan.country ? { country: plan.country } : undefined },
+      { query, offer: 'Sales training', reviewed: plan.reviewed, market: plan.country ? { country: plan.country } : undefined },
       { apiKey: 'fixture', readPage: async url => pageText ? { url, title: 'Fixture listings', text: pageText, page_age: null } : null },
     ))
     assert.equal(result.stop, 'end_turn', result.note ?? '')
@@ -398,4 +398,38 @@ test('a translated appointment search preserves the original words and exclusion
     'Studios "Operations Director" renommée',
     planned,
   ]), planned)
+})
+
+test('a short local audience with a separate offer gets the exact business lookup and a second planned local source', async () => {
+  const query = 'studios in Anytown'
+  const listing = 'Anytown studio members'
+  const { searches, prompts } = await run(['studios'], query, listing, '', query, {
+    kind: 'organisations', location: 'Anytown, Province', earlier: [query],
+  })
+  assert.equal(searches.length, 3)
+  assert.deepEqual(searches.slice(0, 2), [query, listing])
+  assert.ok(searches[2].includes('staff directory'))
+  assert.equal(prompts.length, 1, 'the directory goes through classification')
+  assert.ok(prompts[0].includes(query))
+})
+
+test('a local audience needs agreement on the buying organisation and place before reusing the request', async () => {
+  const query = 'studios in Anytown'
+  for (const [type, location] of [['suppliers', 'Anytown'], ['studios', 'Anytown Heights']]) {
+    const { searches } = await run([type], '', undefined, '', query, { kind: 'organisations', location, earlier: [query] })
+    assert.ok(!searches.includes(query))
+  }
+})
+
+test('a first search keeps its country and reviewed filters when the category and town are searched literally', async () => {
+  const query = 'studios in Anytown'
+  const event = 'Anytown studios expansion Canada'
+  const { searches, prompts } = await run(['studios'], query+' Canada', event, '', query, {
+    kind: 'organisations', country: 'CA', reviewed: {signals:['expansion'], exclude:['franchises']},
+  })
+  assert.equal(searches.length, 3)
+  assert.equal(searches[0], query+' Canada')
+  assert.ok(searches.includes(event))
+  assert.ok(searches.every(q => !q.includes('franchises')))
+  assert.ok(prompts[0].includes('Skip: franchises'))
 })

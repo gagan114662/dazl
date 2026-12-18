@@ -348,6 +348,8 @@ export default function LeadsClient() {
   const [, setEmptyReason] = useState<string | null>(null) // why a scan that read pages still extracted nothing (counts only)
   const [, setStopRefusalReason] = useState<string | null>(null) // the recorded stop provenance; null = no reason kept (legacy), so budget words stay neutral
   const [statusError, setStatusError] = useState<'not_found' | 'unavailable' | null>(null)
+  // A broken link must not stop polling a running search recovered from this workspace.
+  const [invalidSearchLink, setInvalidSearchLink] = useState(false)
   const statusFails = useRef(0)
   // Polling resumes a pending scan (a retry or a job reaped after a restart is only picked up by the status poll), so an adopted job is polled normally. ?passive=1 on the URL is the explicit no-kick QA mode: it never starts the runner, but a stale job may still be reaped to pending (not read-only).
   const passiveJob = useRef(false)
@@ -781,7 +783,7 @@ export default function LeadsClient() {
     const params = new URLSearchParams(window.location.search)
     const id = params.get('job_id')
     if (id !== null && !/^[a-f0-9]{24}$/.test(id)) {
-      queueMicrotask(() => setStatusError('not_found'))
+      queueMicrotask(() => { setInvalidSearchLink(true); setOpenLead(null) })
       return
     }
     if (id && /^[a-f0-9]{24}$/.test(id)) {
@@ -801,9 +803,14 @@ export default function LeadsClient() {
     if (!jobId) return
     const url = new URL(window.location.href)
     if (url.searchParams.get('job_id') === jobId) return
+    if (invalidSearchLink) {
+      url.searchParams.delete('lead')
+      url.searchParams.delete('retry_of')
+      url.searchParams.delete('latest')
+    }
     url.searchParams.set('job_id', jobId); url.searchParams.delete('passive')
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
-  }, [jobId])
+  }, [jobId, invalidSearchLink])
   const watchReq = async (body: Record<string, unknown>) => {
     setWatchNote('')
     const r = await fetch('/api/watch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null)
@@ -857,7 +864,6 @@ export default function LeadsClient() {
       const params = new URLSearchParams(window.location.search)
       // The jobs request can resolve after the requested job has opened.
       const requested = params.get('job_id') ?? ''
-      if (params.has('job_id') && !/^[a-f0-9]{24}$/.test(requested)) return
       const viewing = viewedJob.current || (/^[a-f0-9]{24}$/.test(requested) ? requested : '')
       if (viewing) {
         setOtherActiveJobId(active && active.id !== viewing ? active.id : null)
@@ -866,7 +872,7 @@ export default function LeadsClient() {
       if (active) { passiveJob.current = params.get('passive') === '1'; setJobId(active.id); setStatus(active.status) }
       // The sidebar's "Leads" link (?latest=1) is the user explicitly asking for their newest leads: open the newest own,
       // finished, non-test scan that saved any. No such scan => stay on Plays.
-      else if (params.get('latest') === '1') {
+      else if (!params.has('job_id') && params.get('latest') === '1') {
         const newest = jobs.find(x => !x.csv_domain && !x.test_only && (x.status === 'done' || x.status === 'failed') && x.lead_count > 0)
         if (newest) window.location.replace(`/app/leads?job_id=${newest.id}`)
       }
@@ -995,7 +1001,7 @@ export default function LeadsClient() {
                     {/* A public request post has no named buyer or work email to find: the row says how to answer the post instead. */}
                     {discoverRequestReply(l) ? <RequestReply lead={l} /> : <>
                     <PersonWithProvenance p={lp} signalSource={l.source_url} nameOnly={!lp && onlyNameOnlyRows(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '')} />
-                    <div className="text-[var(--ink-2)] text-xs mt-0.5">{!lp || visibleLine !== `${lp.name}, ${lp.title}` ? visibleLine || (stillResearching(l.enrichments) ? STILL_RESEARCHING_LINE : 'No contact found yet') : null}{emailSource ? <> · <EmailSourceLink url={emailSource} /></> : !l.quarantined_at && (l.company_first_published_email?.display_only ? <PublishedEmailProvenance lead={l} /> : <div>Published work email unavailable</div>)}<LikelyEmailProvenance lead={l}/></div>
+                    <div className="text-[var(--ink-2)] text-xs mt-0.5">{!lp || visibleLine !== `${lp.name}, ${lp.title}` ? visibleLine || (c.mainLineOnly ? null : stillResearching(l.enrichments) ? STILL_RESEARCHING_LINE : 'No contact found yet') : null}{emailSource ? <> · <EmailSourceLink url={emailSource} /></> : !l.quarantined_at && (l.company_first_published_email?.display_only ? <PublishedEmailProvenance lead={l} /> : <div>Published work email unavailable</div>)}<LikelyEmailProvenance lead={l}/></div>
                     </>}
                   </div>
                   </div>
@@ -1145,11 +1151,11 @@ export default function LeadsClient() {
           </div>
   )
 
-  if (!jobId && statusError === 'not_found') return (
+  if (!jobId && invalidSearchLink) return (
     <div className="p-4 sm:p-8 max-w-3xl">
       <h1 className="text-2xl font-semibold mb-2">Search not found</h1>
       <p className="mb-4" role="status" data-testid="scan-status-error">This link does not identify a search in your account.</p>
-      <Link className="btn-primary" href="/app/leads" onClick={() => setStatusError(null)}>View your searches</Link>
+      <Link className="btn-primary" href="/app/leads" onClick={() => setInvalidSearchLink(false)}>View your searches</Link>
     </div>
   )
 
@@ -1165,6 +1171,9 @@ export default function LeadsClient() {
           <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>
         </div>}
       </div>
+      {invalidSearchLink && jobId && <p role="status" className="text-sm mb-4 rounded-md border border-black/20 px-3 py-2">
+        Search not found. This link was invalid, so we opened the search you had in progress.
+      </p>}
       {ready && !jobId && (
         <p className="mb-3 text-sm font-semibold" data-testid="leads-overall-total">
           {ready === 'failed' ? 'Could not check workspace lead totals. Refresh to retry.' : <>
@@ -1612,7 +1621,7 @@ export default function LeadsClient() {
               <div key={l.id} className="p-4 text-sm" data-testid="review-row">
                 <ReviewCompanyWebsite lead={l} />
                 <LookalikeReasons fit={l.lookalike_fit} />
-                {!l.quarantined_at && peopleSearchable(l.review_reason) && <div className="text-xs"><WebsiteProvenance lead={l} />{part === 'review' && <PublishedEmailProvenance lead={l} />}</div>}
+                {!l.quarantined_at && peopleSearchable(l.review_reason) && <div className="text-xs"><WebsiteProvenance lead={l} />{part === 'review' && <><PublishedEmailProvenance lead={l} /><CompanyPhones lead={l} /></>}</div>}
                 {part === 'research' && !l.quarantined_at && <><ResearchPublishedEmail lead={l} /><CompanyPhones lead={l} /></>}
                 <LikelyEmailProvenance lead={l}/>
                 <RequestReply lead={l} />

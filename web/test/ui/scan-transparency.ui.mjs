@@ -40,9 +40,13 @@ const bundle = await esbuild.build({
 })
 const js = bundle.outputFiles[0].text
 
-const JOB = 'a'.repeat(24)
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 const serve = async (statusBody, leadsBody = fixture.leads_a.body) => {
+  // The app rejects a status or list for a different search. Use the actual
+  // tenant's deep link for each fixture, including tenant B's empty results.
+  const job = statusBody.job_id
+  assert.match(job, /^[a-f0-9]{24}$/)
+  if (leadsBody !== null) assert.equal(leadsBody.job_id, job)
   const browser = await chromium.launch()
   const page = await browser.newPage()
   await page.route('**/*', async route => {
@@ -53,10 +57,10 @@ const serve = async (statusBody, leadsBody = fixture.leads_a.body) => {
     if (u.pathname === '/api/scan/status') return json(route, statusBody)
     if (u.pathname === '/api/leads') return leadsBody === null ? json(route, { error: 'boom' }, 500) : json(route, leadsBody)
     if (u.pathname === '/api/scan/jobs') return json(route, { jobs: [] })
-    if (u.pathname === '/api/leads/play-research') return json(route, { job_id: JOB, research: [] })   // the real route's shape for a job with no saved research
+    if (u.pathname === '/api/leads/play-research') return json(route, { job_id: job, research: [] })   // the real route's shape for a job with no saved research
     return json(route, {}, 404)
   })
-  await page.goto(`http://dazl.test/app/leads?job_id=${JOB}`)
+  await page.goto(`http://dazl.test/app/leads?job_id=${job}`)
   return { browser, page }
 }
 

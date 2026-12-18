@@ -3,6 +3,7 @@ import { isSearchView, recordSearchView } from '@/lib/analytics/search-view'
 import { interactiveScanDb, requireUser } from '@/lib/scan/service'
 import { sameOriginJson } from '@/lib/same-origin'
 import { rateLimit } from '@/lib/rate-limit'
+import { captureError } from '@/lib/ops/errors'
 import { CLIENT_EVENTS, funnelProps, track, type ClientEvent, type FunnelProps } from '@/lib/analytics/track'
 
 // The funnel steps only the browser knows (#1616, lib/analytics/track-client.ts). Signed-in and same-origin only; the
@@ -20,7 +21,10 @@ export async function POST(req: NextRequest) {
   if (body?.event === 'search_view') {
     if (!isSearchView(body)) return new NextResponse(null, { status: 400 })
     try { await recordSearchView(interactiveScanDb(), user.tenantId, body) }
-    catch { return new NextResponse(null, { status: 503 }) }
+    catch (error) {
+      captureError(error, { source: 'route', where: '/api/track', method: 'POST' })
+      return new NextResponse(null, { status: 503 })
+    }
     return new NextResponse(null, { status: 204 })
   }
   if (!CLIENT_EVENTS.includes(body?.event)) return new NextResponse(null, { status: 400 })

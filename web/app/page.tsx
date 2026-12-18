@@ -81,7 +81,7 @@ async function HowLink() {
 
 async function FooterAccount() {
   const active = await signedIn()
-  return <Link href={active ? '/app' : '/sign-in'} className="whitespace-nowrap hover:text-[var(--ink)]">{active ? 'Go to app' : 'Sign in'}</Link>
+  return <Link href={active ? '/app' : '/sign-in'} className="inline-flex items-center min-h-11 whitespace-nowrap hover:text-[var(--ink)]">{active ? 'Go to app' : 'Sign in'}</Link>
 }
 
 async function SessionCta({ className }: { className: string }) {
@@ -171,7 +171,9 @@ export default function Home() {
             <a href="/privacy" className="hover:text-[var(--ink)]">Privacy</a>
             <a href="/contact" className="hover:text-[var(--ink)]">Contact</a>
             <a href={`mailto:${SUPPORT_EMAIL}`} className="hover:text-[var(--ink)]">{SUPPORT_EMAIL}</a>
-            <Suspense fallback={null}><FooterAccount /></Suspense>
+            <Suspense fallback={<Link href="/sign-in" className="inline-flex items-center min-h-11 whitespace-nowrap hover:text-[var(--ink)]">Sign in</Link>}>
+              <FooterAccount />
+            </Suspense>
           </nav>
         </div>
         {/* #1746: Google OAuth branding line, exact wording. */}

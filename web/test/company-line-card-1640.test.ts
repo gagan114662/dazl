@@ -6,7 +6,7 @@ import { createElement, type ComponentType } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import * as jsx from 'react/jsx-runtime'
 import ts from 'typescript'
-import * as company from '../lib/discover/company-lines.ts'
+import * as company from '../lib/scan/displayed-company-phones.ts'
 import { extractContacts } from '../lib/connectors/sitecrawl.ts'
 
 const host = 'company.example'

@@ -8,6 +8,7 @@ import {requiredGateHeld, requiredGateHeldForJob} from '@/lib/scan/held-state'
 import { NextRequest, NextResponse } from 'next/server'
 import { companyLineRows } from '@/lib/discover/company-lines'
 import { visibleLeadChannels } from '@/lib/outreach/company-phone-visibility'
+import { effectiveStatus } from '@/lib/scan/enrichment'
 import { getScanDb, requireUser } from '@/lib/scan/service'
 import { can } from '@/lib/workspaces'
 import { workEmailPageRead } from '@/lib/people/work-email'
@@ -40,6 +41,9 @@ export async function GET(req: NextRequest) {
   const db = sqliteLeadsRead(scanDb)
   const job = /^[a-f0-9]{24}$/.test(jobId) ? await db.getJob(user.tenantId, jobId) : undefined
   if (!job) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  // The worker saves the leads before it checks company contact pages. Match
+  // /api/scan/status so a poll during that pass cannot be reused as the final list.
+  const status = effectiveStatus(job)
   const saved = scanDb.prepare('SELECT run_budget FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, user.tenantId) as { run_budget: string | null } | undefined
   const companyFirst = hasCompanyFirstBudget(saved?.run_budget)
   const includeHidden = !companyFirst && req.nextUrl.searchParams.get('all') === '1'
@@ -147,7 +151,7 @@ export async function GET(req: NextRequest) {
   const via = gdeltAttribution(getScanDb(), user.tenantId, ranked.map(l => l.id))
   // #1238: every new-engine lead of this search by its ONE state (all of them, also the ones this list hides), and each listed lead's own
   const dStates = (await discoverStatesForDb(sqliteDb(scanDb), user.tenantId, [job.id])).get(job.id)
-  return NextResponse.json({ job_id: job.id, status: job.status, company_first: companyFirst, held, company_first_counts: results?.counts ?? null, discover_counts: dStates ? discoverCounts(dStates.values()) : null, hidden_count: includeHidden || companyFirst ? 0 : await db.countHiddenLeads(user.tenantId, job.id), repeat_count: readyRepeats(leads as { review_reason?: string | null; seen_before?: number | null }[]).repeats, work_email: workEmailPageRead(getScanDb(), user.tenantId, leads), leads: ranked.map(l => ({ ...l, discover_state: dStates?.get(l.id) ?? null, contact_channel: discoverContactChannel({ ...l, enrichments: enr[l.id] ?? [] }), ready_tier: discoverHeat({ ...l, enrichments: enr[l.id] ?? [] }), hot_signal: discoverHotSignal({ ...l, enrichments: enr[l.id] ?? [] }), ...(Object.hasOwn(displayEmails, l.id) ? { company_first_published_email: displayEmails[l.id] } : {}), discovered_via: via.get(l.id)?.text ?? null, discovered_via_link: via.get(l.id)?.link ?? null, buying_need: needByLead.get(l.id) ?? null, contact_context: sourceReviews.get(l.id)?.contactContext ?? null, source_check: sourceReviews.get(l.id)?.check ?? null, sequence: sequences.get(l.id) ?? null, enrichments: (enr[l.id] ?? []).map(e => ({ ...e, entity_status:
+  return NextResponse.json({ job_id: job.id, status, company_first: companyFirst, held, company_first_counts: results?.counts ?? null, discover_counts: dStates ? discoverCounts(dStates.values()) : null, hidden_count: includeHidden || companyFirst ? 0 : await db.countHiddenLeads(user.tenantId, job.id), repeat_count: readyRepeats(leads as { review_reason?: string | null; seen_before?: number | null }[]).repeats, work_email: workEmailPageRead(getScanDb(), user.tenantId, leads), leads: ranked.map(l => ({ ...l, discover_state: dStates?.get(l.id) ?? null, contact_channel: discoverContactChannel({ ...l, enrichments: enr[l.id] ?? [] }), ready_tier: discoverHeat({ ...l, enrichments: enr[l.id] ?? [] }), hot_signal: discoverHotSignal({ ...l, enrichments: enr[l.id] ?? [] }), ...(Object.hasOwn(displayEmails, l.id) ? { company_first_published_email: displayEmails[l.id] } : {}), discovered_via: via.get(l.id)?.text ?? null, discovered_via_link: via.get(l.id)?.link ?? null, buying_need: needByLead.get(l.id) ?? null, contact_context: sourceReviews.get(l.id)?.contactContext ?? null, source_check: sourceReviews.get(l.id)?.check ?? null, sequence: sequences.get(l.id) ?? null, enrichments: (enr[l.id] ?? []).map(e => ({ ...e, entity_status:
           e.connector === 'signals:sec-edgar'
             ? (() => { const base = classifyEntityMatch(l.company, e.label ?? '')
                 return base === 'heuristic' && l.event_date && e.source_date && !withinEventWindow(e.source_date, l.event_date) ? 'unconfirmed' : base })()

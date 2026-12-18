@@ -66,7 +66,7 @@ const LEADS = [
 ]
 let outreachMode = 'ok'
 let heldMode = false; const retryCalls = []
-// writes: every non-GET /api call made from the Leads page (the Outreach page a successful draft opens is not counted).
+// Separate validated search-view receipts from product writes on the Leads page.
 const feedbackPath = '/api/leads/' + 'c'.repeat(24) + '/feedback'
 LEADS[1].useful_feedback_id = null
 const writes = []; const outreachBodies = []; const quarantineCalls = []
@@ -81,6 +81,12 @@ const routeApi = async route => {
   if (u.origin !== base) return route.abort()
   if (!u.pathname.startsWith('/api/')) return route.continue()
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+  if (m === 'POST' && u.pathname === '/api/track') {
+    const data = req.postDataJSON()
+    assert.ok(['view', 'shown', 'ready', 'left'].includes(data.phase))
+    assert.deepEqual(data, { event: 'search_view', job_id: JOB, phase: data.phase })
+    return json({ ok: true })
+  }
   let from = ''; try { from = new URL(req.frame().url()).pathname } catch { /* no frame: not the Leads page */ }
   if (m !== 'GET' && from === '/app/leads') writes.push(`${m} ${u.pathname}`)
   if (u.pathname === feedbackPath) {
@@ -302,7 +308,10 @@ try {
   const brightAgain = await open(page, 'Bright Dental')
   outreachMode = 'fail'
   await brightAgain.getByRole('button', { name: 'Write a message', exact: true }).dblclick()
-  await brightAgain.getByText('Could not create the draft right now').waitFor()
+  // A 500 cannot prove the save failed. Show the safe recovery action and
+  // never pass a server-provided error message through to the customer.
+  await brightAgain.getByText('We couldn’t confirm whether the draft was saved. Check Drafts before trying again.', { exact: true }).waitFor()
+  assert.equal(await brightAgain.getByText('Could not create the draft right now').count(), 0)
   assert.equal(outreachBodies.length, 1, 'a double click while the request is in flight sends one request')
   assert.equal(await brightAgain.getByRole('button', { name: 'Write a message', exact: true }).isEnabled(), true, 'retry is possible after a failure')
   await brightAgain.getByRole('button', { name: 'Write a message', exact: true }).dblclick()
