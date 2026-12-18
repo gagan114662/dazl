@@ -470,7 +470,8 @@ test('one rejected subscription completion is retried without charge, then that 
   const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',readPage:async url=>{const d=docs.find(x=>x.url===url);return d?{url,title:d.title,text:d.title+'. Dana Ruiz, Office Manager. dana.ruiz@'+new URL(url).hostname+'. '+d.snippet,page_age:null}:null},onLeadVerified:l=>{saved.push(l.company)}}))
   assert.equal(r.stop,'end_turn',r.note??'');assert.deepEqual(saved,[docs[1].title]);assert.equal(rejected,2,'one retry, then stop asking for this company')
   assert.ok(warned.some(w=>w.type==='buyer_completion_rejected'&&w.stage==='buyer_research_turn'&&w.status===400&&w.retry===true))
-  assert.ok(warned.some(w=>w.type==='buyer_research_unavailable'&&w.company===docs[0].title),'the skipped company is recorded')
+  assert.ok(warned.some(w=>w.type==='buyer_research_unavailable'&&w.candidate===1&&w.status===400),'the skipped candidate is recorded by its position')
+  assert.doesNotMatch(JSON.stringify(warned),/Refusal [01] Offices|Oakville|fixture\.test/)
  }finally{globalThis.fetch=real;console.warn=realWarn}
 })
 
@@ -488,9 +489,11 @@ test('an unavailable planning completion is skipped: a generic free-source plan 
   return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:docs[0].title,domain:'fallback.fixture.test',person:'Dana Ruiz',title:'Office Manager',person_source_url:docs[0].url,email:'dana.ruiz@fallback.fixture.test',email_source_url:docs[0].url,evidence_url:docs[0].url,evidence_quote:quote,signal:quote,why:'Workplace breakfasts.',competitive_relation:'end_buyer',status:'complete'}})})
  }
  try{
-  const saved:string[]=[]
-  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering',location:'Oakville'},{apiKey:'fixture',readPage:async url=>url===docs[0].url?{...docs[0],text:docs[0].title+'. Dana Ruiz, Office Manager. dana.ruiz@fallback.fixture.test. '+docs[0].snippet,page_age:null}:null,onLeadVerified:l=>{saved.push(l.company)}}))
-  assert.equal(r.stop,'end_turn',r.note??'');assert.deepEqual(saved,[docs[0].title]);assert.equal(plans,2,'one retry, then the failed planning source is skipped');assert.equal(planEvents[0]?.location,'Oakville','the job location survives the planning-source fallback')
+  const saved:string[]=[],locations:string[]=[]
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering',location:'Oakville'},{apiKey:'fixture',readPage:async url=>url===docs[0].url?{...docs[0],text:docs[0].title+'. Dana Ruiz, Office Manager. dana.ruiz@fallback.fixture.test. '+docs[0].snippet,page_age:null}:null,onPlan:p=>{locations.push(p.location)},onLeadVerified:l=>{saved.push(l.company)}}))
+  assert.equal(r.stop,'end_turn',r.note??'');assert.deepEqual(saved,[docs[0].title]);assert.equal(plans,2,'one retry, then the failed planning source is skipped');assert.deepEqual(locations,['Oakville'],'the job location survives the planning-source fallback')
+  assert.equal(planEvents.length,1)
+  assert.doesNotMatch(JSON.stringify(planEvents),/Oakville|bakery/i)
  }finally{globalThis.fetch=real;console.info=realInfo}
 })
 
