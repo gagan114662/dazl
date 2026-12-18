@@ -781,24 +781,43 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   // A large directory may contain thousands of tel links. Never walk every
   // previous number for each link or collect more than can fit on the card.
   const numbers = new Set<string>()
-  const addPhone = (raw: string) => {
+  // A directory, a team profile and a mobile or application-only line can
+  // all appear on the right domain without being its main business number.
+  const companyPage = contactPageOnSite(pageUrl, site) &&
+    !/\/(?:team|our-team|people|staff|management|leadership)(?:\/|$)/i.test(new URL(pageUrl).pathname)
+  const restricted = /\b(?:mobile|mobil|cell(?:ular)?|móvil|personal|private|direct|fax|recruit(?:ing|ment)?|careers?|candidates?|applicants?|applications?|résumés?|press|media|emergency|sms|text(?: us)?)\b/i
+  const officeLabel = /\b(?:main(?: line)?|switchboard|reception|front desk|head office)\b/i
+  const lineContext = (s: string) => stripHtml(s).replace(/\s+/g, ' ').trim()
+  const addPhone = (raw: string, context: string, office = false) => {
     if (numbers.size === 6) return
+    if (restricted.test(context)) return
     const value = raw.trim().replace(/^tel:/i, '').replace(/;ext=\d{1,8}$/i, '').trim()
     if (!/^\+?[\d() .-]{8,40}$/.test(value)) return
     const digits = value.replace(/\D/g, '')
     if (digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits)) return
     if (numbers.has(digits)) return
     numbers.add(digits)
-    add({ kind: 'phone', value, label: 'phone published on the company site', url: pageUrl })
+    const main = companyPage && (office || officeLabel.test(context) ||
+      /\b(?:call(?: us)?|dial|phone|tel(?:ephone)?|office|contact)\b/i.test(context))
+    add({ kind: 'phone', value, label: main && !/whats\s?app/i.test(context)
+      ? 'Company main line' : 'phone published on the company site', url: pageUrl })
   }
   for (const m of body.matchAll(/<a\b[^>]{0,2000}?\shref\s*=\s*["']tel:([^"<>']{1,100})["']/gi)) {
-    try { addPhone(decodeURIComponent(m[1])) } catch { continue }
+    if (numbers.size === 6) break
+    const start = m.index ?? 0
+    const prefix = body.slice(Math.max(0, start - 90), start).split(/<\/(?:p|li|div|a)>|<br\s*\/?>/i).pop() ?? ''
+    const anchor = body.slice(start, start + m[0].length + 180).split(/<\/a>|<a\b/i, 3)
+    const link = anchor[1] ?? ''
+    const suffix = (anchor[2] ?? '').split(/<\/?(?:p|li|div|br|a)\b/i)[0]
+    const context = [lineContext(prefix), lineContext('<a' + link), lineContext(suffix),
+      ...Array.from(link.matchAll(/(?:aria-label|title)\s*=\s*["']([^"']{1,100})["']/gi), a => a[1])].join(' ')
+    try { addPhone(decodeURIComponent(m[1]), context) } catch { continue }
   }
-  for (const number of officePhones(html, site)) addPhone(number)
+  for (const number of officePhones(html, site)) addPhone(number, '', true)
   // Office pages often have a country code on its own line under each address.
   if (contactPageOnSite(pageUrl, site)) {
     for (const line of stripHtml(body, '\n').split(/\r?\n/)) {
-      if (/^\+\d{1,3}[ .-][()\d .-]{7,28}\d$/.test(line.trim())) addPhone(line)
+      if (/^\+\d{1,3}[ .-][()\d .-]{7,28}\d$/.test(line.trim())) addPhone(line, '')
     }
   }
   // Contact depth: a number printed as text after a phone label ("Tel: 021 555 0100", "Phone (+27) 21 555 0100",
@@ -813,9 +832,11 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
     const v = m[1].replace(/\s+/g, ' ').trim()
     const digits = v.replace(/\D/g, '')
     if (digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits) || suffixes.has(digits.slice(-9))) continue
-    numbers.add(digits)
-    suffixes.add(digits.slice(-9))
-    add({ kind: 'phone', value: v.slice(0, 40), label: 'phone published on the company site', url: pageUrl })
+    const start = m.index ?? 0
+    const prefix = text.slice(Math.max(0, start - 60), start).split(/[\d.!?]/).pop() ?? ''
+    const context = prefix + m[0].slice(0, -m[1].length)
+    addPhone(v, context)
+    if (numbers.has(digits)) suffixes.add(digits.slice(-9))
   }
   return contactSlots([...out.values()])
 }
@@ -2565,12 +2586,12 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           // kind keeps a switchboard out of direct-contact and approval logic.
           const saved = new Set<string>()
           for (const f of r.found) {
-            if (f.kind !== 'phone' || !strictPages?.has(f.url) || f.url.length > 500 || !contactPageOnSite(f.url, site)) continue
+            if (f.kind !== 'phone' || f.label !== 'Company main line' || !strictPages?.has(f.url) || f.url.length > 500 || !contactPageOnSite(f.url, site)) continue
             const key = f.value.replace(/\D/g, '')
             if (saved.has(key) || !/^\d{8,15}$/.test(key)) continue
             saved.add(key)
             addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'company_phone', value: f.value,
-              label: 'Company phone', confidence: null, source_url: f.url, source_date: today,
+              label: f.label, confidence: null, source_url: f.url, source_date: today,
               retrieved_at: strictPages.get(f.url)!.at })
             n++
             if (saved.size === 3) break
