@@ -31,10 +31,11 @@
 //                neither (an unrelated signup, a same-company colleague, a same-name person); unknown = the address
 //                unsubscribed from the growth workspace (its contact history is not used). Never causal: there is no
 //                randomized holdout, so `causal` is always 'not_established'. A tagged URL is not read at all.
-//   synthetic    reserved test domains (RFC 2606/6761), the growth workspace's own members, test-fixture plays and
-//                test messages are excluded and counted. On a staging server everything is excluded.
+//   synthetic    reserved test domains (RFC 2606/6761), the growth workspace's own members, private operator
+//                accounts, test-fixture plays and test messages are excluded. Staging excludes all accounts.
 import type { Db } from '../db/client.ts'
 import { isStaging, type Env } from '../staging.ts'
+import { chatgptTestUser } from '../llm/chatgpt-test.ts'
 import { completionCost } from '../llm/spend-guard.ts'
 import type { CompletionUsage } from '../llm/provider.ts'
 import { modelUsageEnabled } from '../scan/model-usage.ts'
@@ -550,11 +551,24 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
 // The report for the growth workspace. growthTenant is the configured workspace id; its members are dazl's own people.
 export async function funnelReport(db: Db, growthTenant: string, opts: { now?: number; env?: Env } = {}): Promise<FunnelReport> {
   const now = opts.now ?? Math.floor(Date.now() / 1000)
-  const staging = isStaging(opts.env ?? process.env)
+  const env = opts.env ?? process.env
+  const staging = isStaging(env)
   const d = await load(db, growthTenant)
   // the growth workspace's members (and, for a personal workspace, its founder) are internal: never customers, and the
   // workspace itself is never a customer's
+  // Apply the same bounded list as the private route. An operator may have a
+  // separate personal workspace or be the sole owner of a test organization.
+  // Never mark unrelated members or co-owners of shared workspaces internal.
   const internal = new Set(d.owners.filter(m => m.tenant_id === growthTenant).map(m => m.member_id))
   internal.add(growthTenant)
-  return computeFunnel({ ...d, owners: d.owners.filter(m => m.tenant_id !== growthTenant) }, { now, staging, internal, modelUsage: modelUsageEnabled(opts.env ?? process.env) })
+  const privateWorkspaces = new Set([growthTenant])
+  for (const id of env.DAZL_CHATGPT_TEST_USERS?.split(',').map(v => v.trim()) ?? []) {
+    if (!chatgptTestUser(id, env)) continue
+    const members = d.owners.filter(m => m.tenant_id === id)
+    if (members.length > 1) continue
+    privateWorkspaces.add(id)
+    internal.add(id)
+    if (!d.users.some(user => user.id === id) && members[0]?.role === 'owner') internal.add(members[0].member_id)
+  }
+  return computeFunnel({ ...d, owners: d.owners.filter(m => !privateWorkspaces.has(m.tenant_id)) }, { now, staging, internal, modelUsage: modelUsageEnabled(env) })
 }

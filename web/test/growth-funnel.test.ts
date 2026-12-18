@@ -16,6 +16,32 @@ const T0 = Date.UTC(2026, 5, 1) / 1000 // 2026-06-01
 const NOW = T0 + 200 * DAY
 const G = 'growth-ws' // dazl's own growth workspace (a personal workspace: its id is the founder's users.id)
 
+bothEngines('#2254 private Codex workspaces cannot earn signup, activation or paid conversion credit', async ({ db }) => {
+  await user(db, 'tester', 'private@fixture.co', T0)
+  await user(db, 'customer', 'reader@fixture.co', T0)
+  await member(db, 'operator-team', 'tester', 'owner')
+  await play(db, 'operator-team', T0 + DAY, { verified: 1, usable: 1 })
+  await plan(db, 'operator-team', T0 + DAY, 'billing.plan_changed', { plan: 'pro' })
+  await play(db, 'customer', T0 + DAY, { verified: 1, usable: 1 })
+  const report = (ids: string) => funnelReport(db, G, { now: NOW, env: { DAZL_ENV: 'production', DAZL_CHATGPT_TEST_USERS: ids } })
+  const team = await report(' operator-team ')
+  assert.equal(team.excluded.internal_accounts, 1)
+  assert.equal(team.totals.signups, 1)
+  assert.equal(team.totals.observed_activations, 1)
+  assert.equal(team.totals.paid, 0)
+  const personal = await report('customer')
+  assert.equal(personal.totals.signups, 1)
+  assert.equal(personal.totals.paid, 1)
+  for (const invalid of ['*', 'customer,*', 'customer,a,b,c']) {
+    assert.equal((await report(invalid)).totals.signups, 2)
+  }
+  await member(db, 'operator-team', 'customer', 'admin')
+  const shared = await report('operator-team')
+  assert.equal(shared.excluded.internal_accounts, 0)
+  assert.equal(shared.totals.signups, 2)
+  assert.equal(shared.totals.observed_activations, 2)
+})
+
 bothEngines('#2254 counts one recorded draft decision per eligible owner in their own workspace', async ({ db }) => {
   const names = ['approved', 'skipped', 'test-draft', 'denied', 'outside-window', 'promoted', 'legacy', 'immature']
   for (const name of names) {
