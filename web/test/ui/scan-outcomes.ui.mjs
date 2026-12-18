@@ -73,6 +73,16 @@ const ALL = {
 
 let JOBS = Object.values(ALL)
 const writes = []
+// #2326 records visible milestones. Validate the receipt separately so no
+// unexpected tracking payload or customer action escapes the write checks.
+function receipt(route, jobs) {
+  const req = route.request()
+  const data = req.postDataJSON()
+  assert.ok(jobs.includes(data.job_id))
+  assert.ok(['view', 'shown', 'ready', 'left'].includes(data.phase))
+  assert.deepEqual(data, { event: 'search_view', job_id: data.job_id, phase: data.phase })
+  return route.fulfill({ json: { ok: true } })
+}
 const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 1280, height: 1100 } })
 await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
 await ctx.route('**/*', async route => {
@@ -80,6 +90,7 @@ await ctx.route('**/*', async route => {
   if (u.origin !== base) return route.abort()
   if (!u.pathname.startsWith('/api/')) return route.continue()
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+  if (m === 'POST' && u.pathname === '/api/track') return receipt(route, Object.values(ALL).map(j => j.id))
   if (m !== 'GET') writes.push(`${m} ${u.pathname}`)
   if (u.pathname === '/api/scan/jobs') return json({ jobs: JOBS })
   if (u.pathname === '/api/monitors' && m === 'GET') return json({ monitors: [] })
@@ -252,6 +263,7 @@ async function checkRecovery(width) {
   }
   await p.route(base + '/api/**', async route => {
     const req = route.request(), url = new URL(req.url()), method = req.method()
+    if (method === 'POST' && url.pathname === '/api/track') return receipt(route, [original, recovered])
     if (method === 'GET') {
       if (url.searchParams.get('job_id') === recovered) {
         if (url.pathname === '/api/scan/status') return route.fulfill({ json: { status: 'done', lead_count: 1, query: ALL.sourceErr.query } })
@@ -364,6 +376,7 @@ async function checkSavedSearch(width, lead) {
   await p.route(base + '/api/**', async route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname
     const jobId = url.searchParams.get('job_id')
+    if (req.method() === 'POST' && path === '/api/track') return receipt(route, [id, next, running])
     const json = body => route.fulfill({ json: body })
     if (req.method() === 'GET') {
       if (path === '/api/scan/jobs') return json({ jobs: [interrupted, ALL.leads] })
@@ -471,6 +484,7 @@ async function checkClarification(width) {
   await p.route(base + '/api/**', async route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname
     const id = url.searchParams.get('job_id')
+    if (req.method() === 'POST' && path === '/api/track') return receipt(route, [original.id, next])
     const json = body => route.fulfill({json:body})
     if (req.method() === 'GET') {
       if (path === '/api/scan/jobs') return json({jobs:[original]})
