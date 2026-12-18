@@ -736,6 +736,41 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       active.add(task)
     }
     let successfulBatches=0,parsedCount=0,acceptedCount=0
+    // Count each in-flight or queued company as a potential confirmation.
+    // When the remaining slots are reserved, wait for a real outcome before
+    // asking about another company. A rejected or merged lead frees its slot.
+    const confirmedCount = () => new Set(checked
+      .filter(l => !merged.has(l.company) && l.proof === 'confirmed' && !l.buyer_excluded && isShown(l))
+      .map(l => l.domain?.toLowerCase().replace(/^www\./, '') ?? l.company.toLowerCase())).size
+    const admissionRoom = async () => {
+      while (!budget.stop && acceptedCount < limits.accepted) {
+        deps.signal?.throwIfAborted()
+        if (agentFailure) throw agentFailure
+        const room = limits.confirmed - confirmedCount() - backlog - active.size
+        if (room > 0) return Math.min(room, limits.accepted - acceptedCount)
+        if (backlog) await starting
+        else if (active.size) await Promise.race(active)
+        else return 0
+      }
+      return 0
+    }
+    const admit = async (leads: CheckedLead[]) => {
+      let sent = 0
+      while (sent < leads.length) {
+        const room = await admissionRoom()
+        if (!room) {
+          if (budget.stop) budget.unchecked += leads.length - sent
+          break
+        }
+        const batch = leads.slice(sent, sent + room)
+        acceptedCount += batch.length
+        sent += batch.length
+        await live.found(batch.map(l => l.company))
+        for (const lead of batch) await schedule(lead)
+      }
+      sorting.accepted += sent
+      return sent
+    }
     const vacancyPatterns = positiveVacancies(input.query).flatMap(roleSurfacePatterns)
     const pageCounts = { readable_pages: 0, clipped_pages: 0, role_pages: 0, role_excerpts: 0 }
     const tallyCuts=(why:Record<string,number>)=>{for(const [k,n] of Object.entries(why))if(n>0)sorting.cut[k]=(sorting.cut[k]??0)+n}
@@ -746,7 +781,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     budget.wake=()=>{wake?.();wake=null}
     while(pending.length||peoplePending.length||!sourceFinished){
       await pulse();deps.signal?.throwIfAborted()
-      if(budget.stop)break
+      if (budget.stop || !(await admissionRoom())) break
       // People found by name go first: they are the leads a people request asked for, and each needs only its company confirmed.
       if(peoplePending.length){
         const group=peoplePending.splice(0,PEOPLE_GROUP)
@@ -767,9 +802,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
           if(excluded.has(key)||seen.has(key)||[...seen].some(known=>sameOrganisation(known,name,plan.location))){refused.duplicate=(refused.duplicate??0)+1;continue}
           seen.add(key);leads.push(personLead(person))
         }
-        tallyCuts(refused);sorting.accepted+=leads.length
-        console.info(JSON.stringify({type:'buyer_people_group',job_id:deps.jobId,people:group.length,fit:fit.length,accepted:leads.length,refused}))
-        if(leads.length){deps.onVerification?.('start');await live.found(leads.map(l=>l.company));for(const lead of leads)await schedule(lead);acceptedCount+=leads.length}
+        tallyCuts(refused)
+        if(leads.length)deps.onVerification?.('start')
+        const accepted = await admit(leads)
+        console.info(JSON.stringify({type:'buyer_people_group',job_id:deps.jobId,people:group.length,fit:fit.length,accepted,refused}))
         continue
       }
       if(!pending.length){if(sourceFinished)break;await new Promise<void>(resolve=>{wake=resolve});continue}
@@ -907,15 +943,18 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       seen.add(key)
       leads.push({ company: name, domain: null, signal: c.signal, signal_date: null, evidence_url: c.evidence_url, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: c.signal, proof: evidence.title.toLowerCase().includes(key) ? 'listed' : 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
     }
-    tallyCuts(rejected);sorting.accepted+=leads.length
-    console.info(JSON.stringify({type:'buyer_classification_result',job_id:deps.jobId,parsed:candidates.length,accepted:leads.length,rejected,source_urls:byUrl.size,streaming:true,page_reads:{...readTally}}))
+    tallyCuts(rejected)
     const ranked=await Promise.all(leads.map(async lead=>{const page=await cache.get(lead.evidence_url),source=byUrl.get(lead.evidence_url);return {lead,score:(page?.structured_contacts?.some(p=>p.role)?5:0)+(/linkedin\.com\/in\//i.test(lead.evidence_url)?5:0)+(/\b(owner|principal|manager|director|founder|broker|coordinator|hr)\b/i.test(source?.snippet??'')?2:0)+(/@[a-z0-9.-]+\.[a-z]{2,}/i.test(source?.snippet??'')?1:0)}}))
     leads.splice(0,leads.length,...ranked.sort((a,b)=>b.score-a.score).map(row=>row.lead))
     if(leads.length)deps.onVerification?.('start')
     // Owner decision 2026-12-12: a company is shown only once its research has confirmed it, so no lead is ever taken back.
-    if(agentMode){await live.found(leads.map(l=>l.company));for(const lead of leads)await schedule(lead);acceptedCount+=leads.length;continue}
+    const accepted = agentMode ? await admit(leads) : Math.min(leads.length, limits.accepted - acceptedCount)
+    console.info(JSON.stringify({type:'buyer_classification_result',job_id:deps.jobId,parsed:candidates.length,accepted,rejected,source_urls:byUrl.size,streaming:true,page_reads:{...readTally}}))
+    if(agentMode)continue
+    leads.length = accepted
+    sorting.accepted += accepted
     const group=await verifyDiscoveredBuyers(leads,plan.location,input.offer??null,{
-      buyerRoles:plan.buyer_contacts,stopAfterRealCompanies:50,
+      buyerRoles:plan.buyer_contacts,stopAfterRealCompanies:Math.min(50, limits.confirmed - confirmedCount()),
       initialEvidence:lead=>{const row=indexedEvidence.get(lead.evidence_url);return row?[{url:row.url,title:row.title,search_title:row.title,search_snippet:row.snippet,page_age:null,text:null}]:[]},
       onLeadVerified:deps.onLeadVerified,
       search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse,undefined,locale);return interleaveBuyerResults(queries,hits,12).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,page_age:null,text:null}))},
@@ -923,8 +962,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       extract:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1)
     }).finally(()=>{if(leads.length)deps.onVerification?.('finish')})
     checked.push(...group);acceptedCount+=leads.length
-    const realCompanies=new Set(checked.filter(l=>l.proof==='confirmed'&&!l.buyer_excluded&&isShown(l)).map(l=>l.domain?.toLowerCase().replace(/^www\./,'')??l.company.toLowerCase()))
-    if(realCompanies.size>=limits.confirmed||acceptedCount>=limits.accepted)break
+    if (confirmedCount() >= limits.confirmed || acceptedCount >= limits.accepted) break
     }
     } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning}
     if(agentFailure)throw agentFailure

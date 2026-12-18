@@ -1753,7 +1753,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // Why this attempt no longer holds the scan, when the engine's polling found that out (see `owned` below).
   let lost: unknown = null
   // usedEngine: the engine answered (or may have started a search). engineRefused: the status with which it refused to start one.
-  let usedEngine = viaEngine, engineRefused: number | null = null
+  let usedEngine = viaEngine, usedHermes = false, engineRefused: number | null = null
   // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
   const builtInRun = () => runDiscovery({ query: job.query!, ...(criteria && profile?.signals.length ? { reviewedSignals: profile.signals } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
     { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
@@ -1763,6 +1763,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // Each completion retains the scan and account spending gates.
   let verificationStarted:number|null=null, verificationFinished:number|null=null
   const hermesRun = async (): Promise<DiscoveryRun> => {
+    usedHermes = true
     const result = await runHermesDiscovery(
       { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, market, skip: sellerSkipKinds(db, job.user_id), criteria },
       { apiKey: key, signal: undefined, jobId: job.id, onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: lead=>streamDiscoveryLeadProgress(db,job,lead), onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
@@ -1830,6 +1831,20 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       ledger.record(source, 'error'); finish(db, job, 'failed', e.message, null, null, ledger); return 'failed'
     }
     ledger.record(source, 'error')
+    // Hermes meters each gateway call separately. Its requests never pass
+    // through providerFetch, and a rejected gateway credential says nothing
+    // about the workspace's own key. Record the stop before finish reconciles it.
+    if (usedHermes) {
+      const rejected = spendAttemptRejected()
+      const message = e instanceof Error ? e.message : null
+      const code = spendAttemptUncertain() || message === 'accounting_uncertain' ? 'accounting_uncertain'
+        : rejected !== null ? rejectionCode(rejected) : message === 'provider_rejected' ? 'provider_rejected' : null
+      if (code) {
+        ledger.report({ stop: { code, spend_refusal_reason: null } })
+        finish(db, job, 'failed', code, null, null, ledger)
+        return 'failed'
+      }
+    }
     const status = (e as { status?: number })?.status
     // #2124: a request that reached the provider and then failed with no usable answer may have been billed: the hold above is
     // kept, and the scan says so (accounting_uncertain) rather than blaming a source. Nothing sent: source_error, settled at $0.

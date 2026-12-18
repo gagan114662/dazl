@@ -189,11 +189,23 @@
   .app-shell .welcome { padding: 22px 18px 36px; }
   .app-shell .welcome[data-step="site"] .welcome-top { margin-bottom: clamp(44px, 9vh, 80px); }
   .app-shell .welcome h1 { margin-bottom: 12px; }
-  .app-shell .welcome-business { gap: 10px; margin-bottom: 14px; }
+  .app-shell .welcome[data-step="review"] .welcome-top { margin-bottom: 22px; }
+  .app-shell #welcome-review { font-size: 36px; margin-bottom: 4px; }
+  /* Put Change beside the label so the offer can use the full line below. */
+  .app-shell .welcome-business { display: grid; grid-template-columns: auto 1fr auto; gap: 0 8px; margin-bottom: 16px; }
+  .app-shell .welcome-business > div { display: contents; }
+  .app-shell .welcome-business p { grid-column: 1 / -1; line-height: 1.45; }
+  .app-shell .welcome-business button { grid-area: 1 / 3; }
+  .app-shell .welcome[data-step="review"] .welcome-actions { margin-top: 14px; }
   .app-shell .welcome-actions .btn-primary { width: 100%; order: -1; justify-content: space-between; }
   .app-shell .welcome-actions > button:first-child { margin-inline: auto; }
-  .app-shell .welcome-preview { padding: 18px 16px 6px; }
-  .app-shell .welcome-criteria { grid-template-columns: 72px 1fr; gap: 6px; }
+  .app-shell .welcome-preview { padding: 16px 16px 4px; }
+  .app-shell .welcome-customer { margin-bottom: 5px; }
+  .app-shell .welcome-audience { font-size: 19px; }
+  .app-shell .welcome-summary { margin-top: 8px; line-height: 1.45; }
+  .app-shell .welcome-criteria { grid-template-columns: 62px 1fr; gap: 8px; padding-block: 10px; line-height: 1.45; }
+  .app-shell .welcome-criteria:not(.welcome-criteria + .welcome-criteria) { margin-top: 14px; }
   .app-shell .welcome-sub { font-size: 16px; margin-bottom: 20px; }
-  .app-shell .welcome-links { gap: 0 14px; }
+  .app-shell .welcome-links { gap: 0 14px; padding-top: 2px; }
+  .app-shell .welcome-criteria + .welcome-links { margin-top: 0; }
 }

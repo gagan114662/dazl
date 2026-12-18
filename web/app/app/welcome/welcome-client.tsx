@@ -179,7 +179,7 @@ export default function WelcomeClient() {
             </label>)}
           </fieldset>}
           {!changed && <>
-            {read.summary && read.summary.trim() !== query.trim() && <p className="welcome-summary" data-testid="welcome-summary">{read.summary}</p>}
+            {read.summary && read.summary !== read.sells && read.summary !== query.trim() && <p className="welcome-summary" data-testid="welcome-summary">{read.summary}</p>}
             {read.signals.length > 0 && <div className="welcome-criteria"><strong>Look for</strong><span>{read.signals.join(' · ')}</span></div>}
             {read.exclude.length > 0 && <div className="welcome-criteria"><strong>Exclude</strong><span>{read.exclude.join(' · ')}</span></div>}
           </>}
