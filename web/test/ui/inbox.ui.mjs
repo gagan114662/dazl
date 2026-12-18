@@ -82,6 +82,7 @@ async function open(url, width = 1280, height = 900, delay = () => 0, connected 
     return json({}, 404)
   })
   const page = await ctx.newPage()
+  page.on('pageerror', error => console.error('Inbox fixture browser error:', error.message))
   await page.goto(base + url, { waitUntil: 'networkidle' })
   return { ctx, page, calls, posts }
 }
@@ -90,9 +91,12 @@ const ids = async page => page.getByTestId('inbox-thread').evaluateAll(els => el
 try {
   {
     const { ctx, page } = await open('/app/settings', 390, 844)
-    const connectors = page.locator('#connectors')
-    await connectors.getByText('Works without setup').waitFor({ state: 'attached' })
+    const tools = page.getByTestId('settings-more-tools')
+    await tools.locator('summary').click()
+    const connectors = tools.locator('#connectors')
+    await connectors.getByText('Works without setup', { exact: true }).waitFor()
     assert.equal(await connectors.getByText('Needs you to sign in').count(), 0, '#2166 hidden connectors leave no empty group')
+    await tools.locator('summary').click()
     const panel = page.locator('#gmail')
     await panel.getByText('Reply reading: on. Replies in dazl outreach threads and delivery-failure notices for its sends are checked.', { exact: true }).waitFor()
     assert.equal(await panel.getByLabel('Name recipients see').inputValue(), 'Sam')
