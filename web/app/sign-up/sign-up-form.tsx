@@ -60,7 +60,7 @@ export default function SignUpForm({ trialRule = '', sentWithoutScript = false, 
     return (
       <main id="main" className="min-h-screen flex items-center justify-center glow px-4 py-10">
         <div className="card p-8 sm:p-10 w-full max-w-sm shadow-sm text-center" role="status">
-          <Link href="/" className="text-2xl leading-7 font-extrabold tracking-[-0.085em] block mb-6">dazl<span aria-hidden="true" className="ml-1 align-top text-base leading-5 text-dazl-accent">✳</span></Link>
+          <Link href="/" className="text-2xl leading-7 font-extrabold tracking-[-0.085em] block w-fit min-w-11 py-2 -mt-2 mb-4">dazl<span aria-hidden="true" className="ml-1 align-top text-base leading-5 text-dazl-accent">✳</span></Link>
           <h1 className="text-2xl font-medium mb-3">Check your email</h1>
           <p className="text-dazl-muted text-sm mb-4">If {sent ? <span className="text-dazl-ink">{sent}</span> : 'the address you entered'} can receive mail from us, a link to confirm it is on its way. Open it, then sign in. The link works once, for 24 hours.</p>
           <p className="text-dazl-muted text-sm mb-4">Nothing arrived? {sent ? 'Resend the email, or ' : ''}sign in with your password and we&apos;ll try to send a new link.</p>
@@ -74,7 +74,7 @@ export default function SignUpForm({ trialRule = '', sentWithoutScript = false, 
   return (
     <main id="main" className="min-h-screen flex items-center justify-center glow px-4 py-10">
       <div className="card p-4 sm:p-8 w-full max-w-md shadow-sm">
-        <Link href="/" className="text-2xl leading-7 font-extrabold tracking-[-0.085em] block text-center mb-1.5 sm:mb-4">dazl<span aria-hidden="true" className="ml-1 align-top text-base leading-5 text-dazl-accent">✳</span></Link>
+        <Link href="/" className="text-2xl leading-7 font-extrabold tracking-[-0.085em] block w-fit min-w-11 mx-auto py-2 -mt-2 sm:mb-2">dazl<span aria-hidden="true" className="ml-1 align-top text-base leading-5 text-dazl-accent">✳</span></Link>
         <h1 className="text-3xl leading-8 font-medium mb-1 text-center">Create your account</h1>
         <p className="text-dazl-muted text-sm mb-1 sm:mb-4 text-center">
           A search is one run that looks for businesses that need what you sell. {trialRule ? 'No card needed.' : 'Free searches are unavailable right now.'}
@@ -178,7 +178,7 @@ export function SignInForm({ trialRule = '', confirmed = false }: { trialRule?: 
   return (
     <main id="main" className="min-h-screen flex items-center justify-center glow px-4 py-10">
       <div className="card p-8 sm:p-10 w-full max-w-sm shadow-sm">
-        <Link href="/" className="text-2xl leading-7 font-extrabold tracking-[-0.085em] block text-center mb-4">dazl<span aria-hidden="true" className="ml-1 align-top text-base leading-5 text-dazl-accent">✳</span></Link>
+        <Link href="/" className="text-2xl leading-7 font-extrabold tracking-[-0.085em] block w-fit min-w-11 mx-auto py-2 -mt-2 mb-2">dazl<span aria-hidden="true" className="ml-1 align-top text-base leading-5 text-dazl-accent">✳</span></Link>
         {confirmed ? <>
           <h1 className="text-2xl leading-8 font-medium mb-1 text-center" aria-live="polite">Your email is confirmed.</h1>
           <p className="text-dazl-muted text-sm mb-6 text-center">Sign in to start finding buyers.</p>
