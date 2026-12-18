@@ -596,6 +596,11 @@ bothEngines('#2254 repeated useful clicks count once and undo removes the owner 
   const clicks = await Promise.all([mark(), mark()])
   assert.equal(clicks.filter(c => c.created).length, 1)
   assert.equal(clicks[0].row.id, clicks[1].row.id)
+  assert.equal((await totals()).first_lead_accepted.count, 0, 'missing role evidence cannot confer owner credit')
+  await record(db, {
+    tenantId: owner, actorId: owner, action: 'pipeline.accepted', resourceType: 'lead', resourceId: lead,
+    summary: { version: clicks[0].row.version, actor_role: 'owner' },
+  }, T0 + 700)
   const saved = await totals()
   assert.equal(saved.first_lead_accepted.count, 1)
   assert.equal(saved.first_draft_decision.count, 0)

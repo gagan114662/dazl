@@ -159,10 +159,13 @@ const addr = (v?: string) => norm((v?.match(/<([^>]+)>/)?.[1] ?? v ?? '').trim()
 
 // Only a single, unambiguous mailbox can authorize automated contact. A
 // display name may contain another address, and From can be duplicated.
-function replyAuthor(g: GMsg): string {
+function replyAuthor(g: GMsg, forOptOut = false): string {
   const fields = g.payload?.headers?.filter(h => h.name.toLowerCase() === 'from')
   if (fields?.length !== 1) return ''
-  const raw = fields[0].value.trim()
+  // A trailing mailbox comment can accompany a stop request. Do not
+  // broaden parsing for positive consent or accept a second mailbox.
+  const value = fields[0].value.trim()
+  const raw = forOptOut ? value.replace(/\([^()@<>\r\n\\]*\)$/, '').trimEnd() : value
   const email = norm(raw.match(/^(?:"[^"<>]*"\s*|[^"<>@,;]*)<([^<>]+)>$/)?.[1] ?? raw)
   return PUBLISHED_EMAIL_RE.test(email) ? email : ''
 }
@@ -439,7 +442,7 @@ export async function syncReplies(db: Database.Database, tenantId: string, d: Sy
         const stamp = Number(g.internalDate)
         const dated = Number.isSafeInteger(stamp) && stamp > 0
         const at = dated ? Math.floor(stamp / 1000) : now
-        const from = replyAuthor(g)
+        let from = replyAuthor(g)
         db.prepare('UPDATE followup_threads SET last_activity_at = max(last_activity_at, ?) WHERE tenant_id = ? AND thread_id = ?').run(at, tenantId, thread)
         if (from === norm(acct.email) || ownIds.has(g.id) || g.labelIds?.includes('SENT')) continue // includes send-as aliases
         if (db.prepare('SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND gmail_id = ?').get(tenantId, g.id)) continue
@@ -499,16 +502,30 @@ export async function syncReplies(db: Database.Database, tenantId: string, d: Sy
           log('bounce', referenced)
           continue
         }
-        const eligible = group.filter(send => send.sent_at <= at)
-        if (!eligible.length) continue // thread history from before our first send
+        const kind = classifyMessage(body, { autoSubmitted: header(g, 'auto-submitted'), precedence: header(g, 'precedence'), subject: header(g, 'subject'), xAutoreply: header(g, 'x-autoreply'), xAutorespond: header(g, 'x-autorespond') })
+        if (kind === 'opt_out' && !from) {
+          from = replyAuthor(g, true)
+          if (from === norm(acct.email)) continue
+        }
+        type Candidate = Pick<typeof m, 'id' | 'lead_id' | 'to_email'>
+        const eligible: Candidate[] = group.filter(send => send.sent_at <= at)
         const domain = acct.email.split('@')[1]
         const direct = referencedSendIds([header(g, 'in-reply-to') ?? ''], domain)
         const refs = direct.length ? direct : referencedSendIds([header(g, 'references') ?? ''], domain)
+        // A stop can predate the newer send that brought this thread into
+        // scope. Honor it only against the exact prior recipient on the
+        // same thread. Never extend the reading window for positive consent.
+        if (kind === 'opt_out' && dated && from && refs.length === 1 && !eligible.some(send => send.id === refs[0])) {
+          const prior = db.prepare(`SELECT id, lead_id, to_email FROM outreach_messages
+            WHERE tenant_id = ? AND thread_id = ? AND id = ? AND status = 'sent'
+              AND sent_at <= ? AND gmail_id IS NOT NULL`).get(tenantId, thread, refs[0], at) as Candidate | undefined
+          if (prior && norm(prior.to_email) === from) eligible.push(prior)
+        }
+        if (!eligible.length) continue // thread history from before our first send
         const exact = refs.length === 1 ? eligible.find(send => send.id === refs[0]) : undefined
         const contacts = eligible.filter(send => norm(send.to_email) === from)
         const conflict = !!refs.length && (!exact || (contacts.length > 0 && !contacts.includes(exact)))
         const target = conflict ? undefined : exact ?? (contacts.length === 1 ? contacts[0] : eligible.length === 1 ? eligible[0] : undefined)
-        const kind = classifyMessage(body, { autoSubmitted: header(g, 'auto-submitted'), precedence: header(g, 'precedence'), subject: header(g, 'subject'), xAutoreply: header(g, 'x-autoreply'), xAutorespond: header(g, 'x-autorespond') })
         // Shared domains, forwards and conflicting references are not consent.
         // Leave genuinely ambiguous replies unassigned for the owner.
         const unproven = !dated || !target || from !== norm(target.to_email)

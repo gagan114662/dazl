@@ -196,6 +196,40 @@ test('a recent delivery notice identifies its exact earlier send outside the thr
   assert.equal((await syncReplies(db, 'A', opts)).bounces, 0)
 })
 
+test('a trailing mailbox comment does not hide an explicit opt-out or authorize contact (#2258)', async () => {
+  const db = await setup()
+  const p = sentLead(db, 'sam@buyer.example')
+  const author = 'Sam <sam@buyer.example> (Sales)'
+  const threads = { [p.thread]: [
+    msg('comment-interest', author, 'Yes, please', NOW - DAY),
+    msg('comment-stop', author, 'Please unsubscribe me', NOW - 60),
+  ] }
+  const r = await syncReplies(db, 'A', { env: genv, master, now: NOW, fetchImpl: gmail(threads) })
+  assert.deepEqual([r.error, r.consents, r.optOuts], [undefined, 0, 1])
+  assert.equal(isSuppressed(db, 'B', 'sam@buyer.example'), true)
+})
+
+test('honor an exact older opt-out found in the current thread without reading older threads (#2258)', async () => {
+  const db = await setup()
+  const older = sentLead(db, 'sam@buyer.example', NOW - 121 * DAY)
+  const recent = sentLead(db, 'lee@buyer.example', NOW - 2 * DAY)
+  db.prepare('UPDATE outreach_messages SET thread_id = ? WHERE id = ?').run(recent.thread, older.mid)
+  const ref = [{ name: 'In-Reply-To', value: `<dazl.${older.mid}@acme.example>` }]
+  const threads = { [recent.thread]: [
+    msg('before', 'sam@buyer.example', 'Please unsubscribe me', NOW - 122 * DAY, ref),
+    msg('old-interest', 'sam@buyer.example', 'Yes, please', NOW - 4 * DAY, ref),
+    msg('old-stop', 'sam@buyer.example', 'Please unsubscribe me', NOW - 3 * DAY, ref),
+  ] }
+  const opts = { env: genv, master, now: NOW, fetchImpl: gmail(threads) }
+  const r = await syncReplies(db, 'A', opts)
+  assert.deepEqual([r.error, r.threads, r.consents, r.optOuts], [undefined, 1, 0, 1])
+  assert.deepEqual(db.prepare('SELECT gmail_id, outreach_message_id FROM inbound_messages').all(),
+    [{ gmail_id: 'old-stop', outreach_message_id: older.mid }])
+  assert.equal(isSuppressed(db, 'B', 'sam@buyer.example'), true)
+  assert.equal(isSuppressed(db, 'A', 'lee@buyer.example'), false)
+  assert.equal((await syncReplies(db, 'A', opts)).optOuts, 0)
+})
+
 test('a failed opt-out write leaves the reply available to retry before the next send (#2258)', async () => {
   const db = await setup()
   const p = sentLead(db, 'sam@buyer.example')
