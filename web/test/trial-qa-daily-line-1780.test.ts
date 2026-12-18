@@ -18,9 +18,9 @@ const panel = ts.transpileModule(source, {
 
 const qa: trialCopy.TrialBlock = { funded: true, remaining: 3, cap: 3, used: 29, exempt: true }
 
-function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false, plan = 'free', status: string | null = null, canManageBilling = true) {
+function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false, plan = 'free', status: string | null = null, canManageBilling = true, hasKey = !trial) {
   const exports = {} as { default: (props: object) => React.ReactElement }
-  const usage = { plan, scans_used: 0, scan_limit: 50, billing_status: status, can_manage_billing: canManageBilling, trial }
+  const usage = { plan, has_key: hasKey, scans_used: 0, scan_limit: plan === 'pro' ? null : 50, billing_status: status, can_manage_billing: canManageBilling, trial }
   vm.runInNewContext(panel, {
     exports,
     require(id: string) {
@@ -80,4 +80,23 @@ test('#2313 Settings and Plans only offer billing actions to the workspace owner
   assert.match(freeMember, /Ask a workspace owner to manage billing/)
   assert.doesNotMatch(freeMember, /Upgrade to Pro|Review the total in Stripe/)
   assert.match(renderPlan(null, false, 'free', null, false), /data-testid="beta-free"/)
+})
+
+test('keyless owners see the search limitation before checkout and the right recovery on Pro', () => {
+  const exhausted = { funded: false, remaining: 0, cap: 3, used: 3, blocked: 'account_cap' }
+  const free = renderPlan(exhausted, true)
+  assert.match(free, /import post commenters/i)
+  assert.match(free, /no extra searches/i)
+  assert.match(free, /no saved provider.*Review the total in Stripe.*Upgrade to Pro/i)
+  assert.match(free, /provider bills.*separately/i)
+  assert.match(free, /cannot add a new key/i)
+  const pro = renderPlan(exhausted, true, 'pro', 'active')
+  assert.doesNotMatch(pro, /unlimited|Upgrade to Pro/)
+  assert.match(pro, /href="\/contact">Contact support/)
+  assert.match(pro, /Manage billing/)
+  const password = renderPlan({ ...exhausted, used: 1, remaining: 2, blocked: 'google_required' }, true, 'pro', 'active')
+  assert.match(password, /href="\/api\/auth\/google\?link=1&amp;next=%2Fapp%2Fsettings">Link Google/)
+  assert.doesNotMatch(password, /unlimited|Contact support/)
+  assert.doesNotMatch(renderPlan(null, true, 'pro', 'active', false, false), /unlimited/)
+  assert.doesNotMatch(renderPlan(null, true), /no saved provider/i)
 })

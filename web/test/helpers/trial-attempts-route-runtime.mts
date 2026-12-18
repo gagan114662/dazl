@@ -12,7 +12,11 @@ import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import { sqliteDb } from '../../lib/db/client.ts'
 import { admitTrialScan, settleTrialReservation, trialRefusal } from '../../lib/billing/trial-budget.ts'
 import { ipHash, trialStatus, TRIAL_SCANS_PER_IP_PER_DAY } from '../../lib/scan/trial.ts'
-import { PLAN_LIMITS } from '../../lib/plans.ts'
+import { PLAN_LIMITS, savePlan } from '../../lib/plans.ts'
+import { GET as usage } from '../../app/api/usage/route.ts'
+import { usageLine } from '../../lib/plan-usage-copy.ts'
+import { startRefusal } from '../../lib/scan/start-refusal.ts'
+import { trialRefusalNotice } from '../../lib/trial-copy.ts'
 import { POST } from '../../app/api/scan/route.ts'
 
 Object.assign(process.env, { DAZL_TRIAL_ANTHROPIC_KEY: '«redacted:sk-…»', DAZL_TRIAL_SCAN_RESERVE_USD: '0.30', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '1',
@@ -261,3 +265,39 @@ test('trial QA listing alone does not lift the hourly limit when the dedicated h
  try{for(let i=0;i<10;i++){const r=await start('192.0.2.91');assert.equal(r.status,202);await end(db,r.job_id!,'done',null,0.01)}assert.equal((await start('192.0.2.91')).status,429)}
  finally{if(old===undefined)delete process.env.DAZL_TRIAL_QA_EXEMPT;else process.env.DAZL_TRIAL_QA_EXEMPT=old;if(oldHourly===undefined)delete process.env.DAZL_SCAN_HOURLY_QA_EXEMPT;else process.env.DAZL_SCAN_HOURLY_QA_EXEMPT=oldHourly}
 })
+
+// The subscription changes the monthly counter only. Exercise both real handlers with no saved provider.
+for (const google of [true, false]) {
+  test('Pro after free searches without a provider, ' + (google ? 'Google' : 'password'), async t => {
+    const { db, id } = account('pro@example.test')
+    t.after(() => db.close())
+    db.prepare('UPDATE users SET email_verified_at=1 WHERE id=?').run(id)
+    if (!google) db.prepare('DELETE FROM oauth_identities WHERE user_id=?').run(id)
+    const count = google ? 3 : 1
+    for (let i = 0; i < count; i++) {
+      const scan = await start('192.0.2.' + (i + 1))
+      assert.equal(scan.status, 202)
+      await end(db, scan.job_id!, 'done', null, 0.02)
+    }
+    const reason = google ? 'account_cap' : 'google_required'
+    assert.equal((await start('192.0.2.4')).reason, reason)
+    await savePlan(sqliteDb(db), id, 'pro')
+    db.prepare("UPDATE tenant_plans SET subscription_status='active' WHERE tenant_id=?").run(id)
+    const u = await (await usage(new NextRequest('http://localhost/api/usage'))).json()
+    assert.deepEqual([u.plan, u.billing_status, u.has_key, u.scan_limit, u.trial.blocked], ['pro', 'active', false, null, reason])
+    const blocked = await start('192.0.2.5')
+    assert.deepEqual([blocked.status, blocked.reason], [402, reason])
+    assert.equal((db.prepare('SELECT count(*) AS n FROM scan_jobs').get() as { n: number }).n, count)
+    assert.doesNotMatch(usageLine({ ...u, trial: null }), /unlimited/i)
+    const refusal = startRefusal(blocked.status, blocked, true)
+    if (google) {
+      assert.ok(refusal.notice === 'text')
+      assert.match(refusal.text, /does not add free searches/)
+      assert.deepEqual(refusal.action, { label: 'Contact support', href: '/contact' })
+    } else {
+      assert.equal(refusal.notice, 'trial')
+      const notice = trialRefusalNotice(refusal.reason, '/app/leads', { verified: true, google: false }, true)
+      assert.equal(notice.actions[0]?.kind, 'link_google')
+    }
+  })
+}
