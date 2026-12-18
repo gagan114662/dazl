@@ -9,7 +9,7 @@
 // (or the report could not be written), 2 = usage/guard refusal. See web/docs/backup-runbook.md.
 import path from 'node:path'
 import { renameSync, writeFileSync } from 'node:fs'
-import { restoreDrill, GuardError, type DrillReport } from './lib.ts'
+import { foreignKeySummary, restoreDrill, GuardError, type DrillReport } from './lib.ts'
 
 function arg(flag: string): string | undefined {
   const i = process.argv.indexOf(flag)
@@ -66,6 +66,7 @@ if (reportPath) {
         steps: r.steps,
         reasons: r.reasons,
         warnings: r.warnings,
+        ...foreignKeySummary(r.sourceMetrics),
         duration_ms: r.durationMs,
         backup: path.basename(r.backupPath),
         // #911: the exact bytes this drill restored, so a launch gate can bind the report to the backup it names
