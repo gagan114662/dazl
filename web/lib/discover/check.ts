@@ -551,13 +551,14 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   // the source. That covers first_published, createdAt, published_on and the board listings; the page/JSON-LD path stays for
   // everything else.
   if (needDate && u) {
-    const ats = await atsDate(u, fetchImpl, now, reasonLimitDays(), timeoutMs, hiring && c.quote_on_page && c.signal_seen ? claim : '')
+    const ats = await atsDate(u, fetchImpl, now, reasonLimitDays(), timeoutMs, hiring && c.quote_on_page && c.signal_seen ? claim : '', c.company)
     if (ats?.date) {
       // Some postings state the role as a bare title. When the entire
       // verified quote AND claim equal this exact board record's title,
       // describe what was posted. Keep the original citation verbatim.
       // A job description or another event cannot borrow this wording.
-      const exactTitle = ats.title && c.signal === ats.title && c.evidence_quote === ats.title
+      const exactTitle = ats.title && c.signal.replace(/\s+/g, ' ').trim() === ats.title &&
+        c.evidence_quote?.replace(/\s+/g, ' ').trim() === ats.title
       out = { ...out, signal: exactTitle ? 'Job posting for ' + ats.title : c.signal,
         date: ats.date, date_source: 'page', ...(ats.title ? { date_proof: 'ats_structured' as const, date_record_url: ats.sourceUrl } : {}) }
       fromBoard = true

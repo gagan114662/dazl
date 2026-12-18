@@ -4,6 +4,7 @@
 //
 // Never invent a date: a field that is missing, unparseable, in the future or older than the window gives nothing.
 // A posting older than the one reason-age limit (lib/discover/reason-dates.ts) is background, not a reason to write now.
+import { boardNamesCompany, companyKey } from '../scan/evidence.ts'
 import { reasonLimitDays } from './reason-dates.ts'
 import { atsPostingRef, atsRecord, postingDay } from '../sources/ats-posting.ts'
 
@@ -303,6 +304,7 @@ export async function atsDate(
   maxAgeDays = reasonLimitDays(),
   timeoutMs = 8_000,
   claim = '',
+  company?: string,
 ): Promise<AtsDate | null> {
   const rec = atsPosting(url)
   if (!rec) return null
@@ -325,6 +327,9 @@ export async function atsDate(
     if (ref.kind !== 'ashby' && obj(body).id != null && String(obj(body).id).toLowerCase() !== ref.id) return null
     const record = atsRecord(body, ref)
     if (record === 'missing') return null
+    // A job description can mention a vendor or customer. Use the
+    // board's employer identity before attaching this posting's date.
+    if (company && record && !boardNamesCompany({ company: record.company, slug: record.org }, companyKey(company))) return null
     if (claim && record) {
       if (record.posted !== date || !namesTitle(claim, record.title)) return null
       return { ...result, title: record.title }

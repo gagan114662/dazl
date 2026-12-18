@@ -166,3 +166,26 @@ test('the exact title of a listed job carries the board date even without a hiri
     assert.ok(!other.signal.startsWith('Job posting for '))
   }
 })
+
+test('a board mention cannot date another employer or a conflicting job ID', async () => {
+  const id = '0a1b2c3d-1111-2222-3333-444455556666'
+  const posting = 'https://jobs.ashbyhq.com/northwind/' + id
+  const api = 'https://api.ashbyhq.com/posting-api/job-board/northwind'
+  const job = { jobUrl: posting, title, publishedAt: '2026-12-11T15:00:00Z', isListed: true }
+  const check = (company: string, item: Record<string, unknown>, text = title) => checkLead(
+    { ...lead, company, signal: text, evidence_quote: text, evidence_url: posting },
+    [{ url: posting, title, text: title + '. Northwind builds software. Experience with Contoso required.', page_age: null }],
+    async input => {
+      if (String(input) !== api) throw new Error('only the board record is available')
+      return Response.json({ jobs: [item] })
+    }, 5000, now)
+  for (const bad of [await check('Contoso', job), await check('Northwind', { ...job, id: 'different' }),
+    await check('Northwind', { ...job, jobUrl: posting.replace('northwind', 'contoso') })]) {
+    assert.equal(bad.date ?? null, null)
+    assert.equal(bad.date_proof ?? null, null)
+    assert.equal(bad.signal, title)
+  }
+  const quote = title.replace(' ', '\u00a0')
+  const good = await check('Northwind', job, quote)
+  assert.deepEqual([good.date, good.date_proof, good.evidence_quote], ['2026-12-11', 'ats_structured', quote])
+})

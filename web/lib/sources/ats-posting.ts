@@ -98,9 +98,14 @@ export function atsRecord(body: unknown, r: AtsPostingRef): AtsRecord | 'missing
   let job: Record<string, unknown> | null = null
   if (r.kind === 'ashby') {
     if (!isObj(body) || !Array.isArray(body.jobs)) return null
-    // the posting with exactly this id; a jobUrl ending in it only when no posting has the id
+    // A URL can identify an entry only if its own ID is missing. Require
+    // the whole public posting on this board, never just an ID suffix.
     const jobs = body.jobs.filter(isObj)
-    job = jobs.find(j => str(j.id).toLowerCase() === r.id) ?? jobs.find(j => str(j.jobUrl).toLowerCase().split(/[?#]/)[0].replace(/\/+$/, '').endsWith(`/${r.id}`)) ?? null
+    job = jobs.find(j => str(j.id).toLowerCase() === r.id) ?? jobs.find(j => {
+      if (j.id != null && j.id !== '') return false
+      const ref = atsPostingRef(str(j.jobUrl))
+      return ref?.kind === r.kind && ref.org === r.org && ref.id === r.id
+    }) ?? null
     if (!job || job.isListed === false) return 'missing'
     // listed only when the board says so (true), as the job-board source reads it; any other value proves nothing
     if (job.isListed !== true) return null
