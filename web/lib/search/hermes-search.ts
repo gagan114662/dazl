@@ -907,8 +907,11 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       // A directory may mention many unrelated contacts before the employer
       // and vacancy we need. Keep their literal source window in this excerpt.
       const pages = await Promise.all(batch.map(async row => {
+        // A profile is judged from the original search result. Its HTML
+        // cannot contribute to this batch, so don't wait for a fetch or retry.
+        if (/linkedin\.com\/in\//i.test(row.url)) return null
         const page = await readOnce(row.url)
-        if (!page?.text || /linkedin\.com\/in\//i.test(row.url)) return null
+        if (!page?.text) return null
         row.snippet = evidenceExcerpt(page.text, limits.pageChars, vacancyPatterns)
         return page.text
       }))

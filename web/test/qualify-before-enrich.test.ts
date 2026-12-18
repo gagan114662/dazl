@@ -81,7 +81,7 @@ test('the search asks the qualify question unless the operator switches it off, 
   // Whether it was asked, and why not, is in the run report, so a search with no profile-fit grades says why.
   assert.match(search, /\.\.\.\(qualifyState \? \{ qualify: qualifyState \} : \{\}\)/)
   assert.match(fs.readFileSync(new URL('../lib/scan/runner.ts', import.meta.url), 'utf8'), /\.\.\.\(run\.qualify \? \{ qualify: run\.qualify \} : \{\}\)/)
-  assert.match(search, /qualify:qualifyOn\?prompt=>analyze\(prompt,deps\.signal,usage,deps\.maxUsd\?\?1,'buyer_qualify'\):undefined/)
+  assert.match(search, /qualify:qualifyOn\?prompt=>analyze\(prompt,deps\.signal,usage,deps\.maxUsd\?\?1,'buyer_qualify',0,\{beforeRetry\}\):undefined/)
   assert.match(search, /return contract\?\.qualify === 'v1' \? 'on' : 'off:gateway_without_qualify_v1'/)
   assert.match(search, /responseKind === 'buyer_qualify' && contract\.qualify !== 'v1'\) throw new Error\('qualify_unavailable'\)/)
 })
@@ -139,7 +139,8 @@ test('the probe for the qualify question is bounded, so a stalled gateway never 
   const search = fs.readFileSync(new URL('../lib/search/hermes-search.ts', import.meta.url), 'utf8')
   const probe = search.slice(search.indexOf('async function qualifyOffered'), search.indexOf('async function analyze'))
   assert.match(search, /const QUALIFY_PROBE_MS = 5000/)
-  assert.match(probe, /AbortSignal\.timeout\(QUALIFY_PROBE_MS\)/)
+  assert.match(probe, /const bounded = boundedSignal\(signal, QUALIFY_PROBE_MS\)/)
+  assert.match(search, /function boundedSignal\(signal: AbortSignal \| undefined, ms: number\) \{\s*const timeout = AbortSignal\.timeout\(ms\)\s*return signal \? AbortSignal\.any\(\[signal, timeout\]\) : timeout\s*\}/)
   assert.match(probe, /signal: bounded \}\)/)
   assert.match(probe, /catch \{ return 'off:probe_failed' \}/, 'a timeout, like any failure, means no qualify question')
 })

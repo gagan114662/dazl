@@ -20,6 +20,7 @@ function retryProblem(status: number, reason: unknown) {
   if (status >= 500 || status === 408) return unconfirmed
   if (status === 401) return 'Sign in again to continue.'
   if (status === 403) return 'Ask the workspace owner for permission to start searches.'
+  if (reason === 'original_controls_unavailable') return 'We couldn’t recover your original audience and limits. Start a new search to review them.'
   if (reason === 'invalid_revision') return 'Choose a different description between 3 and 600 characters, or start a new search.'
   if (status === 404) return 'This search is no longer available. Open Leads to choose another search.'
   if (reason === 'over_budget') return 'This search exceeds your limit. Narrow the search before trying again.'

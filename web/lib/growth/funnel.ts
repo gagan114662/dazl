@@ -33,6 +33,7 @@
 //                randomized holdout, so `causal` is always 'not_established'. A tagged URL is not read at all.
 //   synthetic    reserved test domains (RFC 2606/6761), the growth workspace's own members, private operator
 //                accounts, test-fixture plays and test messages are excluded. Staging excludes all accounts.
+import { REJECT_REASONS, isRejectReason, type RejectReason } from '../scan/feedback.ts'
 import type { Db } from '../db/client.ts'
 import { isStaging, type Env } from '../staging.ts'
 import { chatgptTestUser } from '../llm/chatgpt-test.ts'
@@ -79,6 +80,8 @@ export interface CohortRow {
   observed_activations: number // within ACTIVATION_DAYS of signup, including signups still in the window
   first_lead_accepted: Windowed
   observed_lead_acceptances: number
+  observed_lead_rejections: number
+  rejection_reasons: Record<RejectReason, number>
   first_draft_decision: Windowed // recorded approve, approve-copy or skip within ACTIVATION_DAYS of signup
   repeat_use: Windowed     // within REPEAT_DAYS of activation, among activated
   paid: number
@@ -109,7 +112,7 @@ export interface Data {
   owners: { tenant_id: string; member_id: string; role: string }[]
   invited: Set<string>
   jobs: { user_id: string; status: string; query: string | null; csv_domain: string | null; industry: string; location: string; finished_at: number | null; created_at: number; verified: number | null; usable: number }[]
-  acceptedLeads: { tenant_id: string; actor_id: string; at: number; finished_at: number; reset_at: number | null }[]
+  leadFeedback: { reason: RejectReason | null; tenant_id: string; actor_id: string; at: number; finished_at: number; reset_at: number | null }[]
   draftDecisions: { actor_id: string; at: number }[]
   billing: { tenant_id: string; action: string; summary: string; at: number }[]
   ended: { tenant_id: string; ended_at: number | null }[]
@@ -193,7 +196,7 @@ export async function usableLeadsByJob(db: Db, jobId?: string): Promise<Map<stri
   return usableByJob
 }
 
-async function load(db: Db, growth: string): Promise<Data> {
+async function load(db: Db, growth: string, now: number): Promise<Data> {
   const users = (await db.all<{ id: string; email: string; created_at: unknown }>('SELECT id, email, created_at FROM users'))
     .map(u => ({ id: u.id, email: normEmail(u.email), created_at: n(u.created_at) ?? 0 }))
   const owners = await db.all<{ tenant_id: string; member_id: string; role: string }>('SELECT tenant_id, member_id, role FROM memberships')
@@ -220,21 +223,26 @@ async function load(db: Db, growth: string): Promise<Data> {
   // Keep feedback notes, lead details and buyer identities out of the report.
   // Match the exact version and actor. Current membership cannot tell us
   // whether someone was an owner when they accepted a lead.
-  const acceptedLeads = (await db.all<{ tenant_id: string; actor_id: string; at: unknown; reset_at: unknown; finished_at: unknown; version: unknown; summary: string }>(
-    `SELECT f.tenant_id, f.actor_id, f.created_at AS at, f.reset_at, j.finished_at, f.version, a.summary
+  const leadFeedback = (await db.all<{ verdict: string; reason: string | null; tenant_id: string; actor_id: string; at: unknown; reset_at: unknown; finished_at: unknown; version: unknown; summary: string }>(
+    `SELECT f.verdict, f.reason, f.tenant_id, f.actor_id, f.created_at AS at, f.reset_at, j.finished_at, f.version, a.summary
      FROM lead_feedback f JOIN leads l ON l.id = f.lead_id AND l.scan_job_id = f.job_id
      JOIN scan_jobs j ON j.id = f.job_id AND j.user_id = f.tenant_id
      JOIN audit_events a ON a.tenant_id = f.tenant_id AND a.resource_id = f.lead_id AND a.actor_id = f.actor_id
-     WHERE f.verdict = 'accept' AND f.actor_id IS NOT NULL AND j.status = 'done'
-       AND a.actor_kind = 'user' AND a.decision = 'allowed' AND a.resource_type = 'lead' AND a.action = 'pipeline.accepted'
+     WHERE f.actor_id IS NOT NULL AND j.status = 'done'
+       AND ((f.verdict = 'accept' AND a.action = 'pipeline.accepted' AND (l.quarantined_at IS NULL OR l.quarantined_at > ?))
+         OR (f.verdict = 'reject' AND a.action = 'pipeline.quarantined'))
+       AND a.actor_kind = 'user' AND a.decision = 'allowed' AND a.resource_type = 'lead' AND a.at >= f.created_at AND a.at <= ?
        AND j.finished_at >= j.created_at AND f.created_at >= j.created_at
        AND j.query IS NOT NULL AND j.query <> '' AND j.csv_domain IS NULL
-       AND NOT (j.industry = 'test only' AND j.location = 'test only')`))
-    .filter(a => {
+       AND NOT (j.industry = 'test only' AND j.location = 'test only')`, [now, now]))
+    .flatMap(a => {
       const audit = parse(a.summary)
-      return audit.actor_role === 'owner' && audit.version === Number(a.version)
+      if (audit.actor_role !== 'owner' || audit.version !== Number(a.version)) return []
+      const reason = a.verdict === 'reject' ? a.reason : null
+      if (a.verdict === 'reject' && (!isRejectReason(reason) || audit.feedback_reason !== reason)) return []
+      return [{ reason: isRejectReason(reason) ? reason : null, tenant_id: a.tenant_id, actor_id: a.actor_id,
+        at: Number(a.at), finished_at: Number(a.finished_at), reset_at: n(a.reset_at) }]
     })
-    .map(a => ({ tenant_id: a.tenant_id, actor_id: a.actor_id, at: Number(a.at), finished_at: Number(a.finished_at), reset_at: n(a.reset_at) }))
   const draftDecisions = (await db.all<{ actor_id: string; summary: string; at: unknown }>(
     `SELECT a.actor_id, a.summary, a.at FROM audit_events a
      JOIN outreach_messages m ON m.id = a.resource_id AND m.tenant_id = a.tenant_id
@@ -280,7 +288,7 @@ async function load(db: Db, growth: string): Promise<Data> {
     ...(await db.all<Record<string, unknown>>('SELECT served_model, usage FROM lead_qualifications WHERE tenant_id = ?', [growth]))
       .map(r => ({ purpose: 'evaluation' as const, model: str(r.served_model), usage: jsonUsage(r.usage), call: true })),
   ]
-  return { users, owners, invited, jobs, acceptedLeads, draftDecisions, billing, ended, plans, checkout, claims, sent, positive, bookings, optedOut, replyReading, bookingsHook, researchUsd: n(pool?.usd) ?? 0, trial, modelRows }
+  return { users, owners, invited, jobs, leadFeedback, draftDecisions, billing, ended, plans, checkout, claims, sent, positive, bookings, optedOut, replyReading, bookingsHook, researchUsd: n(pool?.usd) ?? 0, trial, modelRows }
 }
 
 // ---------- compute ----------
@@ -329,12 +337,20 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
   const byTenant = (t: string) => { const a = accountOf(t); return a ? customers.get(a) ?? null : null }
 
   const accepted = new Set<Customer>()
-  for (const event of d.acceptedLeads) {
+  const rejected = new Map<Customer, Set<RejectReason>>()
+  for (const event of d.leadFeedback) {
     const c = customers.get(event.actor_id)
     if (c && (!userIds.has(event.tenant_id) || event.tenant_id === event.actor_id) &&
         event.finished_at <= now && event.at >= c.signup_at &&
         event.at <= Math.min(now, c.signup_at + ACTIVATION_DAYS * DAY) &&
-        (event.reset_at === null || event.reset_at > now)) accepted.add(c)
+        (event.reset_at === null || event.reset_at > now)) {
+      if (event.reason === null) accepted.add(c)
+      else {
+        const reasons = rejected.get(c) ?? new Set<RejectReason>()
+        reasons.add(event.reason)
+        rejected.set(c, reasons)
+      }
+    }
   }
   const decidedDrafts = new Set<Customer>()
   for (const event of d.draftDecisions) {
@@ -454,6 +470,9 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
       observed_activations: cs.filter(activatedInWindow).length,
       first_lead_accepted: win(actElig.length, actElig.filter(c => accepted.has(c)).length),
       observed_lead_acceptances: cs.filter(c => accepted.has(c)).length,
+      observed_lead_rejections: cs.filter(c => rejected.has(c)).length,
+      rejection_reasons: Object.fromEntries(REJECT_REASONS.map(reason =>
+        [reason, cs.filter(c => rejected.get(c)?.has(reason)).length])) as Record<RejectReason, number>,
       first_draft_decision: win(actElig.length, actElig.filter(c => decidedDrafts.has(c)).length),
       repeat_use: win(repElig.length, repeat.length),
       paid: paying.length, activated_paying: paying.filter(activatedInWindow).length,
@@ -511,6 +530,8 @@ export function computeFunnel(d: Data, opts: { now: number; staging: boolean; in
       observed_first_completions: `count of first completed searches observed within ${ACTIVATION_DAYS} days of signup, including signups still in their observation window and searches with empty results`,
       activation: `first own play finished with >= 1 source-checked lead and >= 1 lead not rejected, not in review, with a verified event date; within ${ACTIVATION_DAYS} days of signup`,
       observed_activations: `count of qualifying activations observed so far within ${ACTIVATION_DAYS} days of signup, including accounts still in their observation window`,
+      observed_lead_rejections: `owners with an active, audited rejection reason within ${ACTIVATION_DAYS} days of signup, including open observation windows. Older verdicts without owner and version evidence are excluded.`,
+      rejection_reasons: 'distinct owners per reason, including open observation windows. An owner may select several reasons. Undone decisions and free text are excluded.',
       first_lead_accepted: `owners who explicitly accepted a lead within ${ACTIVATION_DAYS} days of signup, with an owner audit record for that verdict. The search must have completed by the report cutoff, with no reset by then. Denominator is signups with a fully elapsed window`,
       observed_lead_acceptances: 'accounts with an explicit lead acceptance, including signups still in their observation window',
       first_draft_decision: `approved, approved to copy, or skipped a non-test message while recorded as an owner, within ${ACTIVATION_DAYS} days of signup. Denominator is signups with a fully elapsed window. Decisions without a recorded role or a retained message are excluded`,
@@ -562,7 +583,7 @@ export async function funnelReport(db: Db, growthTenant: string, opts: { now?: n
   const now = opts.now ?? Math.floor(Date.now() / 1000)
   const env = opts.env ?? process.env
   const staging = isStaging(env)
-  const d = await load(db, growthTenant)
+  const d = await load(db, growthTenant, now)
   // the growth workspace's members (and, for a personal workspace, its founder) are internal: never customers, and the
   // workspace itself is never a customer's
   // Apply the same bounded list as the private route. An operator may have a

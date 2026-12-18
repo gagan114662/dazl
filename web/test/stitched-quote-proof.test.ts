@@ -44,3 +44,58 @@ test('narrowing never lets a neighbouring sentence about another company, or its
  assert.equal(got.evidence_quote,'Lumen Properties announced an expansion in Oakville.');assert.ok(!got.signal.includes('Another company'))
  assert.equal(got.date_on_page,false,'the other company\'s date is not this company\'s date')
 })
+
+const opened = 'Lumen Properties opened its new office in Oakville on December 5, 2026.'
+const description = 'Lumen Properties provides families with expert real estate advice and a personalized approach to finding a home.'
+const today = new Date('2026-12-11T00:00:00Z')
+const openingDay = '2026-12-05'
+async function verifyPassage(text: string, quote: string, signal: string, signal_date: string | null) {
+ return verifyBuyerEvidence(lead, [{ ...page, text: text + ' Renee Martin, Office Manager. renee.martin@lumen.example.' }],
+   { ...answer(quote), signal, signal_date }, today, { narrowQuote: true })
+}
+
+test('#2250 a longer company description cannot displace the quoted event and its own day', async t => {
+ t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }))
+ for (const [event, separator, signal_date, fullSignal] of [
+   [opened, ' ', openingDay, false],
+   [opened.replace('December', 'Dec.'), ' ', null, false],
+   [opened, ' […] ', openingDay, false],
+   [opened.replace('December', 'Dec.'), ' ', openingDay, true],
+ ] as const) {
+   const text = event + (separator === ' ' ? ' ' : ' Our team welcomed visitors. ') + description
+   const result = await verifyPassage(text, event + separator + description, fullSignal ? text : event, signal_date)
+   assert.equal(result.evidence_quote, event)
+   assert.equal(result.signal, event)
+   assert.equal(result.date, openingDay)
+   assert.equal(result.date_on_page, true)
+   assert.equal(isShown(result), true)
+   assert.equal(result.email, 'renee.martin@lumen.example')
+ }
+})
+
+test('#2250 a date cannot rescue a missing passage, foreign event or conflicting extraction', async t => {
+ t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }))
+ const quoted = opened + ' ' + description
+ const other = opened.replace('Lumen Properties', 'Another Company')
+ const denied = 'It is false that ' + opened
+ const ambiguous = quoted + ' Lumen Properties won an award on December 8, 2026.'
+ for (const result of [
+   await verifyPassage(quoted, quoted, opened, '2026-12-04'),
+   await verifyPassage(other + ' ' + description, other + ' ' + description, other, openingDay),
+   await verifyPassage(denied + ' ' + description, denied + ' ' + description, opened, openingDay),
+   await verifyPassage(quoted, quoted, description, openingDay),
+   await verifyPassage(ambiguous, ambiguous, ambiguous, openingDay),
+ ]) {
+   assert.equal(result.date_on_page, false)
+   assert.equal(result.evidence_quote, description)
+ }
+ const missing = await verifyPassage(quoted, opened + ' A claim the source does not actually print.', opened, openingDay)
+ assert.equal(isShown(missing), false)
+ for (const year of ['2024', '2027']) {
+   const event = opened.replace('2026', year)
+   const text = event + ' ' + description
+   const result = await verifyPassage(text, text, event, null)
+   assert.equal(result.date_on_page, false)
+   assert.equal(result.date, null)
+ }
+})

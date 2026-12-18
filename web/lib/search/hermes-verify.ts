@@ -1,10 +1,12 @@
-import {checkLead,quoteOnPage,isShown,oneSpelling,type CheckedLead} from '../discover/check.ts'
+import {checkLead,quoteOnPage,wholeStatementOnPage,isShown,oneSpelling,type CheckedLead} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
 import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames,profileRole} from '../discover/enrich.ts'
 import {discoverContact,discoverEmailLabel,PAGE_BESIDE_NAME_EMAIL_LABEL,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
 import {addressBesideName,type Enriched} from '../discover/enrich.ts'
 import {nameBound,isGenericInbox} from '../outreach/generic-inbox.ts'
 import {emailsInHtml} from '../scan/emails-in-html.ts'
+import {dateMentions} from '../scan/date-in-text.ts'
+import {dayStatedForEvent} from '../scan/event-date-binding.ts'
 import {sameWebsite} from './buyer-candidate-filter.ts'
 
 import {hotSignalQueries} from './hot-signals.ts'
@@ -111,6 +113,25 @@ export function evidenceExcerpt(source:string,maxBytes=4000,priority:readonly Re
  return ranges.map(([a,b])=>source.slice(a,b)).join('\n[separate source excerpt]\n')
 }
 
+const ELLIPSIS=/\s*(?:\[\s*(?:…|\.{3,})\s*\]|…|\.{3,})\s*/u
+// A long company description beside the requested event should not displace it.
+// Only prefer a whole printed sentence that independently states the quoted
+// passage's sole day. checkLead still verifies the claim, day and freshness.
+function quotedEvent(quote:string, signal:string, day:string|null, source:string, company:string):string|null {
+ const full=signal===quote.trim()
+ if(full&&!day)return null // neither a specific sentence nor a day was selected
+ const dates=dateMentions(quote)
+ if(dates.length!==1||!dates[0].day||(day&&day!==dates[0].day))return null
+ const part=quote.split(ELLIPSIS).find(p=>p.includes(dates[0].text))
+ if(!part)return null
+ // If the entire quote was copied into both fields, isolate the sentence
+ // with the requested date. A period inside "Dec. 5" is not a sentence break.
+ const sentence=full?part.split(/(?<=[.!?])\s+(?!\d)/u).find(s=>s.includes(dates[0].text))?.trim():signal
+ if(!sentence||sentence===quote.trim()||sentence.split(/\s+/).length<5||!part.includes(sentence))return null
+ if(!wholeStatementOnPage(sentence,part)||!quoteOnPage(part,source)||!wholeStatementOnPage(sentence,source))return null
+ return dayStatedForEvent(source,sentence,company,true)?.day===dates[0].day?sentence:null
+}
+
 export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answer:unknown,now=new Date(),opts:{narrowQuote?:boolean;recoverPrintedMailbox?:boolean}={}):Promise<CheckedLead>{
  if(!answer||typeof answer!=='object'||Array.isArray(answer))return lead
  const a=answer as Record<string,unknown>,seen=new Map<string,SeenPage>()
@@ -188,16 +209,19 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
  const proposedQuote=typeof a.evidence_quote==='string'&&a.evidence_quote.length<=1000?a.evidence_quote:null
  const proposed=typeof a.signal==='string'&&a.signal.length<=600?a.signal:lead.signal
  const source=seen.get(url)?.text
- // A quote the model stitched with an ellipsis is not on the page as written, but its parts may be. Keep the longest
- // part that is literally on the page as the proof (one continuous passage of at least five words); a quote with no
- // such part, or one with no ellipsis at all, is left as it is and fails the proof check as before.
+ const suppliedDay=typeof a.signal_date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(a.signal_date)?a.signal_date:null
  let quote=proposedQuote
+ if(opts.narrowQuote&&source&&quote&&a.signal===proposed){
+  const event=quotedEvent(quote,proposed.trim(),suppliedDay,source,lead.company)
+  if(event&&names(event,lead.company))quote=event
+ }
+ // Otherwise, a quote stitched with an ellipsis may have a continuous passage
+ // on the page. Keep its longest printed part of at least five words.
  if(quote&&source&&!quoteOnPage(quote,source)){
-  const parts=quote.split(/\s*(?:\[\s*(?:…|\.{3,})\s*\]|…|\.{3,})\s*/u).map(p=>p.trim()).filter(p=>p.split(/\s+/).length>=5)
+  const parts=quote.split(ELLIPSIS).map(p=>p.trim()).filter(p=>p.split(/\s+/).length>=5)
   if(parts.length&&parts.join('')!==quote.trim())quote=parts.sort((x,y)=>y.length-x.length).find(p=>quoteOnPage(p,source))??quote
  }
  const signal=quote&&source&&quoteOnPage(quote,source)?quote:proposed
- const suppliedDay=typeof a.signal_date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(a.signal_date)?a.signal_date:null
  const sameProof=url===lead.evidence_url&&!!quote&&quote===lead.evidence_quote
  // A null optional extraction cannot erase a checked day for the same proof.
  // checkLead below still revalidates it against the currently read page.

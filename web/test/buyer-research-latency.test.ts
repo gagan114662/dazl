@@ -1,0 +1,102 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { CONTRACT, gatewayEnv } from './helpers/search-budget-world.ts'
+import { runWithoutAccountSpend } from '../lib/scan/spend-cap.ts'
+import type { CheckedLead } from '../lib/discover/check.ts'
+import { researchBuyer } from '../lib/search/buyer-research-agent.ts'
+
+gatewayEnv()
+process.env.DAZL_SEARCH_QUERIES = '3'
+process.env.DAZL_BUYER_QUALIFY = '0'
+const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+
+// The Toronto expansion brief from the paired benchmark. All identities are fixtures.
+const query = 'Dental clinics in Toronto opening a new location or expanding'
+const offer = 'Dental clinic fit-out and renovation contractor'
+const context = { location: 'Toronto', offer, roles: ['Office Manager'], brief: query }
+const home = 'https://northwind.example/', team = home + 'team'
+const quote = 'Northwind Dental is opening a new dental clinic in Toronto.'
+const seed = { company: 'Northwind Dental', domain: null, person: null, title: null, email: null,
+  signal: quote, why: quote, evidence_url: home, proof: 'listed', confidence: 'medium' } as CheckedLead
+const contact = { domain: 'northwind.example', person: 'Dana Ruiz', title: 'Office Manager', person_source_url: team,
+  evidence_url: home, evidence_quote: quote, signal: quote, why: quote, competitive_relation: 'end_buyer', status: 'complete' }
+const pages = (staff: string) => [
+  { url: home, title: seed.company, text: quote, navigation_links: [team], page_age: null },
+  { url: team, title: 'Northwind Dental team', text: 'Northwind Dental. ' + staff, page_age: null },
+]
+
+test('the first turn may cite automatically read proof and team pages without another read or MX action', async () => {
+  const email = 'dana.ruiz@northwind.example'
+  const sources = pages('Dana Ruiz, Office Manager. ' + email)
+  const reads: string[] = [], prompts: string[] = []
+  const lead = await researchBuyer(seed, context, {
+    read: async url => { reads.push(url); return sources.find(p => p.url === url) ?? null },
+    search: async () => [], mx: async () => assert.fail('published addresses need no MX lookup'), publish: () => {},
+    ask: async prompt => {
+      prompts.push(prompt)
+      return { action: 'finish', record: { ...contact, email, email_source_url: team } }
+    },
+  })
+  assert.deepEqual(reads, [home, team])
+  assert.equal(prompts.length, 1)
+  const ledger = JSON.parse(prompts[0].split('SOURCES READ OR OBSERVED: ')[1].split('\n')[0])
+  assert.equal(ledger[0].text, quote)
+  assert.ok(ledger[1].text.includes(email))
+  assert.match(prompts[0], /already read.{0,60}cite/i)
+  assert.doesNotMatch(prompts[0], /one you opened with read|action:'mx'|search email patterns and check MX/i)
+  assert.equal(lead.proof, 'confirmed')
+  assert.equal(lead.evidence_quote, quote)
+  assert.equal(lead.email, email)
+  assert.equal(lead.email_source_url, team)
+})
+
+test('a legacy MX action and final inference share only that domain’s answer, never a verified address', async () => {
+  const sources = pages('Jordan Carroll, Sales Director jordan.carroll@northwind.example. Dana Ruiz, Office Manager.')
+  for (const domain of ['NORTHWIND.EXAMPLE', 'different.example']) {
+    let turns = 0
+    const checked: string[] = []
+    const lead = await researchBuyer(seed, context, {
+      read: async url => sources.find(p => p.url === url) ?? null, search: async () => [], publish: () => {},
+      mx: async host => { checked.push(host.toLowerCase()); return host.toLowerCase() === domain.toLowerCase() },
+      ask: async () => ++turns === 1 ? { action: 'mx', domain } :
+        { action: 'finish', record: { ...contact, status: 'not_publicly_found' } },
+    })
+    assert.equal(lead.person, contact.person)
+    assert.equal(lead.email ?? null, null)
+    assert.deepEqual(checked, [...new Set([domain.toLowerCase(), contact.domain])])
+    assert.equal(lead.likely_email ?? null, domain.toLowerCase() === contact.domain ? 'dana.ruiz@northwind.example' : null)
+  }
+})
+
+test('the candidate batch keeps profile search evidence without fetching the profile or skipping other sites', async t => {
+  const profile = { url: 'https://ca.linkedin.com/in/dana-ruiz', title: 'Dana Ruiz - Office Manager - Northwind Dental | LinkedIn', snippet: 'Northwind Dental in Toronto' }
+  const clinic = { url: home, title: seed.company, snippet: 'Opening in Toronto' }
+  const reads: string[] = [], seen: typeof profile[] = []
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    const url = new URL(input)
+    if (url.pathname === '/health') return Response.json(CONTRACT)
+    if (url.hostname === 'search.fixture.test' && init?.method !== 'POST') return new Response('')
+    const body = JSON.parse(String(init?.body))
+    if (url.hostname === 'search.fixture.test') return Response.json({ [body.queries[0]]: [profile, clinic] })
+    assert.equal(url.hostname, 'hermes.fixture.test')
+    if (body.response_kind === 'buyer_venues') return Response.json({ text: '{"venues":[]}' })
+    if (body.response_kind === 'buyer_company_plan') return Response.json({ text: JSON.stringify({
+      seller_category: 'contractor', buyer_types: ['dental clinics'], buyer_contacts: context.roles,
+      location: context.location, search_queries: ['Toronto dental clinic new locations'],
+    }) })
+    assert.equal(body.response_kind, 'buyer_candidates')
+    seen.push(...JSON.parse(body.prompt.split('EVIDENCE: ')[1]))
+    return Response.json({ text: '{"candidates":[]}' })
+  })
+  const result = await runWithoutAccountSpend('test', () => runHermesDiscovery({ query, offer }, {
+    apiKey: 'fixture', readPage: async url => {
+      reads.push(url)
+      return { url, title: clinic.title, text: quote, page_age: null }
+    },
+  }))
+  assert.equal(result.stop, 'end_turn', result.note ?? '')
+  assert.equal(seen.find(row => row.url === profile.url)?.title, profile.title)
+  assert.equal(seen.find(row => row.url === profile.url)?.snippet, profile.snippet)
+  assert.equal(seen.find(row => row.url === clinic.url)?.snippet, quote)
+  assert.deepEqual(reads, [home])
+})
