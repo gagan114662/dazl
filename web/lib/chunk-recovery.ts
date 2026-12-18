@@ -35,6 +35,19 @@ export function installChunkRecovery(w: any, buildId: string): void {
       // A missing route bundle can also prevent React's error boundary from
       // mounting. Give it time first. Never replace a page, form or draft.
       if (typeof w.setTimeout === 'function') {
+        // Next keeps the previous route in a React Activity. Its root is hidden
+        // with display:none!important, but its inputs still match DOM queries.
+        // Ignore only that hidden subtree and the fallback's own controls.
+        const hasControls = (main: HTMLElement, panel?: HTMLElement) => {
+          const controls = main.querySelectorAll('form,input,textarea,select,button,[contenteditable],[role="alert"]')
+          return Array.from(controls).some(control => {
+            if (panel?.contains(control)) return false
+            for (let parent = control.parentElement; parent && parent !== main; parent = parent.parentElement) {
+              if (parent.style.display === 'none' && parent.style.getPropertyPriority('display') === 'important') return false
+            }
+            return true
+          })
+        }
         let generation = 0
         let queued = false
         checkRoute = () => {
@@ -57,8 +70,7 @@ export function installChunkRecovery(w: any, buildId: string): void {
             }
             if (current !== generation || path !== w.location.pathname || !box.isConnected) return
             const main = d.querySelector('main')
-            if (!main || main.innerText.trim()
-              || main.querySelector('form,input,textarea,select,button,[contenteditable],[role="alert"]')) {
+            if (!main || main.innerText.trim() || hasControls(main)) {
               if (remaining-- > 0) w.setTimeout(check, 500)
               return
             }
@@ -79,11 +91,11 @@ export function installChunkRecovery(w: any, buildId: string): void {
             if (w.MutationObserver) {
               const observer = new w.MutationObserver(() => {
                 if (panel.isConnected && path === w.location.pathname && main.innerText.trim() === panel.innerText.trim()
-                  && !main.querySelector('form,input,textarea,select,[contenteditable]')) return
+                  && !hasControls(main, panel)) return
                 observer.disconnect()
                 panel.remove()
               })
-              observer.observe(main, { childList: true, subtree: true, characterData: true })
+              observer.observe(main, { childList: true, subtree: true, characterData: true, attributeFilter: ['style'] })
             }
           }
           w.setTimeout(check, 1200)

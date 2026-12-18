@@ -49,7 +49,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ lea
   if (g.body.verdict !== 'accept') return NextResponse.json({ error: 'invalid_verdict', detail: 'POST records an acceptance; reject through /quarantine with a feedback_reason' }, { status: 400 })
   try {
     const row = await recordFeedback(await getDb(), g.user!.tenantId, lead, { verdict: 'accept', note: g.body.note, actorId: g.user!.actorId })
-    await audit(g.user!, req, { action: 'pipeline.accepted', resource: 'lead', id: lead, summary: { version: row.version } })
+    await audit(g.user!, req, { action: 'pipeline.accepted', resource: 'lead', id: lead, summary: { version: row.version, actor_role: g.user!.role } })
     return NextResponse.json({ feedback: { id: row.id, version: row.version, verdict: row.verdict, level: row.level } })
   } catch (e) {
     if (e instanceof FeedbackError) return NextResponse.json({ error: e.code === 'not_found' ? 'Not found' : e.code, detail: e.message }, { status: e.code === 'not_found' ? 404 : 400 })

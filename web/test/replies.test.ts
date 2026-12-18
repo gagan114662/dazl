@@ -108,6 +108,164 @@ test('sync: positive reply grants consent; opt-out suppresses and revokes; hard 
   assert.ok((db.prepare('SELECT excerpt FROM inbound_messages WHERE gmail_id = ?').get('m1') as { excerpt: string }).excerpt.length <= 200)
 })
 
+test('a reply belongs to the referenced send, even if Gmail grouped another recipient into the thread (#2258)', async () => {
+  const db = await setup()
+  const first = sentLead(db, 'sam@buyer.example')
+  const second = sentLead(db, 'lee@buyer.example', NOW - 2 * DAY)
+  db.prepare('UPDATE outreach_messages SET thread_id = ? WHERE id = ?').run(first.thread, second.mid)
+  const threads = { [first.thread]: [
+    msg('earlier', 'sam@buyer.example', 'Sounds good, send me more info', NOW - 3 * DAY),
+    msg('later', 'Sam <SAM@buyer.example>', 'Please unsubscribe me', NOW - DAY,
+      [{ name: 'In-Reply-To', value: `<dazl.${first.mid}@acme.example>` }]),
+  ] }
+  const r = await syncReplies(db, 'A', { env: genv, master, now: NOW, fetchImpl: gmail(threads) })
+  assert.equal(r.error, undefined)
+  assert.equal(r.optOuts, 1)
+  assert.deepEqual(db.prepare('SELECT lead_id, outreach_message_id FROM inbound_messages WHERE tenant_id = ?').all('A'),
+    Array.from({ length: 2 }, () => ({ lead_id: first.lead, outreach_message_id: first.mid })))
+  assert.equal(isSuppressed(db, 'A', 'sam@buyer.example'), true)
+  assert.equal(isSuppressed(db, 'A', 'lee@buyer.example'), false)
+  assert.deepEqual((await threadMessages(sqliteDb(db), 'A', first.thread)).map(row => row.at),
+    [NOW - 4 * DAY, NOW - 3 * DAY, NOW - 2 * DAY, NOW - DAY])
+  assert.deepEqual(await threadMessages(sqliteDb(db), 'B', first.thread), [])
+})
+
+test('an unassigned opt-out stops all possible recipients locally without opting unrelated people out globally (#2258)', async () => {
+  const db = await setup()
+  const first = sentLead(db, 'sam@buyer.example')
+  const second = sentLead(db, 'lee@buyer.example')
+  db.prepare('UPDATE outreach_messages SET thread_id = ? WHERE id = ?').run(first.thread, second.mid)
+  const threads = { [first.thread]: [msg('cc', 'admin@buyer.example', 'Please unsubscribe me', NOW - DAY)] }
+  const r = await syncReplies(db, 'A', { env: genv, master, now: NOW, fetchImpl: gmail(threads) })
+  assert.deepEqual([r.error, r.optOuts], [undefined, 1])
+  assert.deepEqual(db.prepare('SELECT lead_id, outreach_message_id FROM inbound_messages').get(),
+    { lead_id: null, outreach_message_id: null })
+  for (const email of ['sam@buyer.example', 'lee@buyer.example']) {
+    assert.equal(isSuppressed(db, 'A', email), true)
+    assert.equal(isSuppressed(db, 'B', email), false)
+  }
+  assert.equal(isSuppressed(db, 'B', 'admin@buyer.example'), true)
+  threads[first.thread].push(msg('direct', 'sam@buyer.example', 'Please unsubscribe me', NOW - 60))
+  const next = await syncReplies(db, 'A', { env: genv, master, now: NOW, fetchImpl: gmail(threads) })
+  assert.deepEqual([next.error, next.optOuts], [undefined, 1])
+  assert.equal(isSuppressed(db, 'B', 'sam@buyer.example'), true)
+  assert.equal(isSuppressed(db, 'B', 'lee@buyer.example'), false)
+})
+
+test('a display name or a second From field cannot manufacture a reply from the recipient (#2258)', async () => {
+  const db = await setup()
+  const p = sentLead(db, 'sam@buyer.example')
+  const threads = { [p.thread]: [
+    msg('display', '"Sam <sam@buyer.example>" <lee@buyer.example>', 'Yes, please', NOW - DAY),
+    msg('duplicate', 'sam@buyer.example', 'Yes, please', NOW - DAY, [{ name: 'From', value: 'lee@buyer.example' }]),
+    msg('multiple', 'lee@buyer.example, Sam <sam@buyer.example>', 'Yes, please', NOW - DAY),
+    { ...msg('undated', 'sam@buyer.example', 'Yes, please', NOW - DAY), internalDate: undefined },
+  ] }
+  const r = await syncReplies(db, 'A', { env: genv, master, now: NOW, fetchImpl: gmail(threads) })
+  assert.deepEqual([r.error, r.consents, r.reviews], [undefined, 0, 4])
+})
+
+test('a bounce for another recipient in the same thread is correlated before it is marked read (#2258)', async () => {
+  const db = await setup()
+  const earlier = sentLead(db, 'sam@buyer.example')
+  const newer = sentLead(db, 'lee@buyer.example', NOW - 2 * DAY)
+  db.prepare('UPDATE outreach_messages SET thread_id = ? WHERE id = ?').run(earlier.thread, newer.mid)
+  const notice = sameThreadDsn('bounce', { recipient: 'sam@buyer.example', at: NOW - DAY, ref: `<dazl.${earlier.mid}@acme.example>` })
+  const env = { ...genv, REPLY_SYNC_MAX_THREADS: '1' }
+  const r = await syncReplies(db, 'A', { env, master, now: NOW, fetchImpl: gmail({ [earlier.thread]: [notice] }) })
+  assert.deepEqual([r.error, r.bounces, r.reviews], [undefined, 1, 0])
+  assert.deepEqual(db.prepare('SELECT lead_id, outreach_message_id FROM inbound_messages').get(),
+    { lead_id: earlier.lead, outreach_message_id: earlier.mid })
+  assert.equal(isSuppressed(db, 'A', 'sam@buyer.example'), true)
+  assert.equal(isSuppressed(db, 'A', 'lee@buyer.example'), false)
+})
+
+test('a recent delivery notice identifies its exact earlier send outside the thread read window (#2258)', async () => {
+  const db = await setup()
+  const earlier = sentLead(db, 'sam@buyer.example', NOW - 121 * DAY)
+  const recent = sentLead(db, 'lee@buyer.example', NOW - 2 * DAY)
+  db.prepare('UPDATE outreach_messages SET thread_id = ? WHERE id = ?').run(recent.thread, earlier.mid)
+  const notice = sameThreadDsn('late-bounce', { recipient: 'sam@buyer.example', at: NOW - DAY, ref: `<dazl.${earlier.mid}@acme.example>` })
+  const opts = { env: genv, master, now: NOW, fetchImpl: gmail({ [recent.thread]: [notice] }) }
+  const r = await syncReplies(db, 'A', opts)
+  assert.deepEqual([r.error, r.threads, r.bounces, r.reviews], [undefined, 1, 1, 0])
+  assert.deepEqual(db.prepare('SELECT lead_id, outreach_message_id FROM inbound_messages').get(),
+    { lead_id: earlier.lead, outreach_message_id: earlier.mid })
+  assert.equal(isSuppressed(db, 'A', 'sam@buyer.example'), true)
+  assert.equal(isSuppressed(db, 'A', 'lee@buyer.example'), false)
+  assert.equal((await syncReplies(db, 'A', opts)).bounces, 0)
+})
+
+test('a trailing mailbox comment does not hide an explicit opt-out or authorize contact (#2258)', async () => {
+  const db = await setup()
+  const p = sentLead(db, 'sam@buyer.example')
+  const author = 'Sam <sam@buyer.example> (Sales)'
+  const threads = { [p.thread]: [
+    msg('comment-interest', author, 'Yes, please', NOW - DAY),
+    msg('comment-stop', author, 'Please unsubscribe me', NOW - 60),
+  ] }
+  const r = await syncReplies(db, 'A', { env: genv, master, now: NOW, fetchImpl: gmail(threads) })
+  assert.deepEqual([r.error, r.consents, r.optOuts], [undefined, 0, 1])
+  assert.equal(isSuppressed(db, 'B', 'sam@buyer.example'), true)
+})
+
+test('honor an exact older opt-out found in the current thread without reading older threads (#2258)', async () => {
+  const db = await setup()
+  const older = sentLead(db, 'sam@buyer.example', NOW - 121 * DAY)
+  const recent = sentLead(db, 'lee@buyer.example', NOW - 2 * DAY)
+  db.prepare('UPDATE outreach_messages SET thread_id = ? WHERE id = ?').run(recent.thread, older.mid)
+  const ref = [{ name: 'In-Reply-To', value: `<dazl.${older.mid}@acme.example>` }]
+  const threads = { [recent.thread]: [
+    msg('before', 'sam@buyer.example', 'Please unsubscribe me', NOW - 122 * DAY, ref),
+    msg('old-interest', 'sam@buyer.example', 'Yes, please', NOW - 4 * DAY, ref),
+    msg('old-stop', 'sam@buyer.example', 'Please unsubscribe me', NOW - 3 * DAY, ref),
+  ] }
+  const opts = { env: genv, master, now: NOW, fetchImpl: gmail(threads) }
+  const r = await syncReplies(db, 'A', opts)
+  assert.deepEqual([r.error, r.threads, r.consents, r.optOuts], [undefined, 1, 0, 1])
+  assert.deepEqual(db.prepare('SELECT gmail_id, outreach_message_id FROM inbound_messages').all(),
+    [{ gmail_id: 'old-stop', outreach_message_id: older.mid }])
+  assert.equal(isSuppressed(db, 'B', 'sam@buyer.example'), true)
+  assert.equal(isSuppressed(db, 'A', 'lee@buyer.example'), false)
+  assert.equal((await syncReplies(db, 'A', opts)).optOuts, 0)
+})
+
+test('a failed opt-out write leaves the reply available to retry before the next send (#2258)', async () => {
+  const db = await setup()
+  const p = sentLead(db, 'sam@buyer.example')
+  const opts = { env: genv, master, now: NOW, fetchImpl: gmail({ [p.thread]: [msg('unsub', 'sam@buyer.example', 'Please unsubscribe me', NOW - DAY)] }) }
+  db.exec("CREATE TRIGGER block_optout BEFORE INSERT ON suppressions BEGIN SELECT RAISE(ABORT, 'write unavailable'); END")
+  assert.equal((await syncReplies(db, 'A', opts)).error, 'reply_sync_failed')
+  db.exec('DROP TRIGGER block_optout')
+  assert.equal((await syncReplies(db, 'A', opts)).optOuts, 1)
+  assert.equal(isSuppressed(db, 'A', 'sam@buyer.example'), true)
+})
+
+test('an unrelated mailbox on the same domain cannot authorize automated follow-ups (#2258)', async () => {
+  const db = await setup()
+  const p = sentLead(db, 'sam@buyer.example')
+  const threads = { [p.thread]: [msg('cc', 'lee@buyer.example', 'Sounds good, send me more info', NOW - DAY)] }
+  const r = await syncReplies(db, 'A', { env: genv, master, now: NOW, fetchImpl: gmail(threads) })
+  assert.deepEqual([r.consents, r.reviews], [0, 1])
+  assert.equal(hasConsent(db, 'A', 'lee@buyer.example', 'email', 'followup', NOW), false)
+  assert.equal(hasConsent(db, 'A', 'sam@buyer.example', 'email', 'followup', NOW), false)
+  assert.deepEqual(db.prepare('SELECT classification FROM inbound_messages').get(), { classification: 'uncertain' })
+})
+
+test('earlier mail, sent aliases and unsent drafts never count as replies (#2258)', async () => {
+  const db = await setup()
+  const p = sentLead(db, 'sam@buyer.example')
+  const threads = { [p.thread]: [
+    msg('history', 'sam@buyer.example', 'Please unsubscribe me', NOW - 5 * DAY),
+    { ...msg('alias', 'other@acme.example', 'Please unsubscribe me', NOW - DAY), labelIds: ['SENT'] },
+    { ...msg('draft', 'other@acme.example', 'Please unsubscribe me', NOW - DAY), labelIds: ['DRAFT'] },
+  ] }
+  const r = await syncReplies(db, 'A', { env: genv, master, now: NOW, fetchImpl: gmail(threads) })
+  assert.deepEqual([r.error, r.replies, r.optOuts], [undefined, 0, 0])
+  assert.equal(isSuppressed(db, 'A', 'sam@buyer.example'), false)
+  assert.equal(db.prepare('SELECT 1 FROM inbound_messages').get(), undefined)
+})
+
 const flags = { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' }
 function sendSpy() { const sent: { raw: string; thread?: string }[] = []; return { sent, sendFn: (async (_t: string, raw: string, _f: unknown, thread?: string) => { sent.push({ raw, thread }); return { id: 'f1' } }) as never } }
 const base = (over: object = {}) => ({ flags, env: genv, master, now: NOW, baseUrl: 'https://app.test', fetchImpl: gmail({}), ...over })

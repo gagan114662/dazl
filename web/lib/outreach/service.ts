@@ -162,6 +162,11 @@ export function isSuppressed(db: Database.Database, tenantId: string, email: str
 export function suppress(db: Database.Database, tenantId: string, email: string, reason: 'unsubscribe' | 'manual' | 'bounce'): void {
   db.transaction(() => {
     db.prepare('INSERT OR IGNORE INTO suppressions (tenant_id, email, reason) VALUES (?, ?, ?)').run(tenantId, norm(email), reason)
+    // A previous local stop cannot swallow an explicit unsubscribe. Never
+    // downgrade an unsubscribe if a later negative reply or bounce arrives.
+    if (reason === 'unsubscribe') {
+      db.prepare("UPDATE suppressions SET reason = 'unsubscribe' WHERE tenant_id = ? AND email = ? AND reason <> 'unsubscribe'").run(tenantId, norm(email))
+    }
     // an opt-out ends every kind of automated contact with this address
     try { db.prepare('UPDATE consent_ledger SET revoked_at = CAST(strftime(\'%s\',\'now\') AS INTEGER), revoke_reason = ? WHERE tenant_id = ? AND contact = ? AND revoked_at IS NULL').run(reason, tenantId, norm(email)) } catch { /* ledger not created yet */ }
     if (tableExists(db, 'sequences')) db.prepare("UPDATE sequences SET status = 'stopped', stop_reason = 'suppressed' WHERE tenant_id = ? AND to_email = ? AND status IN ('draft','approved','active')").run(tenantId,norm(email))

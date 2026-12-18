@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import net from 'node:net'
 import path from 'node:path'
 import { drillPassword } from './drill-password.mts'
-import { restoreDrill } from './lib.ts'
+import { foreignKeySummary, restoreDrill } from './lib.ts'
 import { sendSafety } from './send-safety.mts'
 import { decryptSecret } from '../../lib/secrets.ts'
 import { REWRAP_COLUMNS } from '../../lib/secrets-rewrap.ts'
@@ -60,11 +60,13 @@ const step = async (name: string, f: () => Promise<{ ok: boolean; detail: Record
 mkdirSync(work, { mode: 0o700 })
 const restoreDir = path.join(work, 'restore')
 let restored: string | null = null
+let references = foreignKeySummary(null)
 let backupCreatedAt: string | null = null
 try { backupCreatedAt = JSON.parse(readFileSync(`${backup}.json`, 'utf8')).createdAt ?? null } catch { /* no sidecar: restoreDrill warns */ }
 
 const contentOk = await step('content', async () => {
   const r = await restoreDrill({ backupPath: backup!, workDir: restoreDir, keepWorkDir: true })
+  references = foreignKeySummary(r.sourceMetrics)
   restored = r.workDirKept ? path.join(r.workDirKept, 'restored.db') : null
   return { ok: r.verdict === 'pass' && !!restored, detail: { verdict: r.verdict, reasons: r.reasons, warnings: r.warnings, sidecar_verified: r.sidecarVerified, tables: r.tablesChecked, rows: r.restoredMetrics?.tables.reduce((a, t) => a + (t.rows ?? 0), 0) ?? null, backup_unchanged: r.backupUnchangedAfterDrill } }
 })
@@ -172,6 +174,7 @@ if (contentOk && restored) {
 
 const report = {
   kind: 'dazl recovery drill', version: 1, started_at: new Date(t0).toISOString(), backup: path.basename(backup!),
+  ...references,
   backup_created_at: backupCreatedAt, rpo_at_drill_s: backupCreatedAt ? Math.round((t0 - Date.parse(backupCreatedAt)) / 1000) : null,
   measured_rto_ms: Date.now() - t0, sending: app ? 'disabled: AUTOPILOT_KILL=1, no tick secret, network fence' : 'app not started',
   ok: steps.length > 0 && steps.every(s => s.ok) && (!app || steps.some(s => s.step.startsWith('app'))), steps,

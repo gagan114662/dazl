@@ -142,16 +142,19 @@ export function parseInboxQuery(sp: URLSearchParams): InboxQuery {
 export interface ThreadMsg { dir: 'out' | 'in'; kind: 'original' | 'followup' | 'reply'; subject: string | null; body: string; at: number; classification: string | null }
 export async function threadMessages(db: Db, tenantId: string, threadId: string): Promise<ThreadMsg[]> {
   const params = [tenantId, threadId]
-  const root = await db.get<{ subject: string; body: string; at: number }>(
+  // Gmail can group two distinct sends together. Show the full chronology
+  // instead of pairing every reply with whichever root synced first.
+  const roots = await db.all<{ subject: string; body: string; at: number }>(
     `SELECT m.subject, m.body, COALESCE(m.sent_at, m.created_at) AS at FROM followup_threads t
-     JOIN outreach_messages m ON m.lead_id = t.lead_id AND m.tenant_id = t.tenant_id
+     JOIN outreach_messages m ON m.tenant_id = t.tenant_id AND m.status = 'sent'
+       AND (m.thread_id = t.thread_id OR (m.thread_id IS NULL AND m.lead_id = t.lead_id))
      WHERE t.tenant_id = ? AND t.thread_id = ?`, params)
-  if (!root) return []
+  if (!roots.length) return []
   const followups = await db.all<{ step: number; created_at: number }>(
     "SELECT step, created_at FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND status = 'sent'", params)
   const replies = await db.all<{ excerpt: string; classification: string; received_at: number }>(
     'SELECT excerpt, classification, received_at FROM inbound_messages WHERE tenant_id = ? AND thread_id = ?', params)
-  const out: ThreadMsg[] = [{ dir: 'out', kind: 'original', subject: root.subject, body: root.body, at: Number(root.at), classification: null }]
+  const out: ThreadMsg[] = roots.map(root => ({ dir: 'out', kind: 'original', subject: root.subject, body: root.body, at: Number(root.at), classification: null }))
   for (const row of followups) out.push({ dir: 'out', kind: 'followup', subject: `Follow-up ${Number(row.step) + 1}`, body: '', at: Number(row.created_at), classification: null })
   for (const row of replies) out.push({ dir: 'in', kind: 'reply', subject: null, body: row.excerpt, at: Number(row.received_at), classification: row.classification })
   return out.sort((a, b) => a.at - b.at)
