@@ -32,7 +32,7 @@ function msg(db: Database.Database, tenant: string, leadId: string, status: stri
   return id
 }
 const reply = (db: Database.Database, tenant: string, m: string, cls: string) =>
-  db.prepare("INSERT INTO inbound_messages VALUES (?,?,?,?,?,?,?,?,?)").run(`g${++n}`, tenant, `t${n}`, 'x', 'a@x.invalid', 'short', cls, 200, m)
+  db.prepare("INSERT INTO inbound_messages (gmail_id,tenant_id,thread_id,lead_id,from_email,excerpt,classification,received_at,outreach_message_id) VALUES (?,?,?,?,?,?,?,?,?)").run(`g${++n}`, tenant, `t${n}`, 'x', 'a@x.invalid', 'short', cls, 200, m)
 
 test('rates per signal kind and source: denominator is sent messages only, zeros are real zeros', async () => {
   const db = setup()
@@ -92,7 +92,7 @@ test('cross-tenant foreign links are never attributed: B reply or booking pointi
   const db = setup()
   const la = lead(db, 'A', 'hiring', 'query')
   const ma = msg(db, 'A', la, 'sent'); db.prepare('UPDATE outreach_messages SET sent_at = 1000 WHERE id = ?').run(ma)
-  db.prepare("INSERT INTO inbound_messages VALUES ('gx','B','tx','x','a@x.invalid','short','positive',200,?)").run(ma)           // B-tenant reply row naming A's message
+  db.prepare("INSERT INTO inbound_messages (gmail_id,tenant_id,thread_id,lead_id,from_email,excerpt,classification,received_at,outreach_message_id) VALUES ('gx','B','tx','x','a@x.invalid','short','positive',200,?)").run(ma)           // B-tenant reply row naming A's message
   db.prepare("INSERT INTO calcom_bookings (tenant_id,booking_uid,attendee_email,lead_id,created_at) VALUES ('B','ub','b@x.invalid',?,5000)").run(la) // B booking naming A's lead
   const a = (await conversionBySignal(sqliteDb(db), 'A'))
   assert.deepEqual([a[0].sent, a[0].replied, a[0].interested, a[0].booked], [1, 0, 0, 0])

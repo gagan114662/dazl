@@ -32,11 +32,11 @@ test('only stored collector provenance is copied; historical messages remain unk
 })
 test('reply association uses explicit root message, preserves classification and isolates tenant',()=>{
   const db=setup();snapshotSignalContext(db,'A','m',100)
-  db.exec("INSERT INTO inbound_messages VALUES ('g','A','thread','l','a@acme.example','short','auto',200,'m')")
+  db.exec("INSERT INTO inbound_messages (gmail_id,tenant_id,thread_id,lead_id,from_email,excerpt,classification,received_at,outreach_message_id) VALUES ('g','A','thread','l','a@acme.example','short','auto',200,'m')")
   const row=replySignalContexts(db,'A','g') as any
   assert.equal(row.outreach_message_id,'m');assert.equal(row.classification,'auto');assert.equal(row.signal,'A hiring signal')
   assert.equal(replySignalContexts(db,'B','g'),null)
-  db.exec("INSERT INTO inbound_messages VALUES ('old','A','oldthread','l','a@acme.example','short','positive',50,NULL)")
+  db.exec("INSERT INTO inbound_messages (gmail_id,tenant_id,thread_id,lead_id,from_email,excerpt,classification,received_at,outreach_message_id) VALUES ('old','A','oldthread','l','a@acme.example','short','positive',50,NULL)")
   assert.equal((replySignalContexts(db,'A','old') as any).signal,null)
 })
 test('snapshot refuses mismatched owner and reapproval updates only same-tenant context',()=>{

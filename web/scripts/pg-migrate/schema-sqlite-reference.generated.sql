@@ -324,7 +324,7 @@ CREATE TABLE hiring_feed_crawl (
 
 CREATE TABLE inbound_messages (
       gmail_id TEXT NOT NULL, tenant_id TEXT NOT NULL, thread_id TEXT NOT NULL, lead_id TEXT, from_email TEXT NOT NULL,
-      excerpt TEXT NOT NULL CHECK (length(excerpt) <= 200), classification TEXT NOT NULL, received_at INTEGER NOT NULL, outreach_message_id TEXT,
+      excerpt TEXT NOT NULL CHECK (length(excerpt) <= 200), classification TEXT NOT NULL, received_at INTEGER NOT NULL, outreach_message_id TEXT, inbox_read_at INTEGER,
       PRIMARY KEY (tenant_id, gmail_id)
     );
 

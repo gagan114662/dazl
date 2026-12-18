@@ -6,9 +6,10 @@
 // the thread has nothing else (an out-of-office after "yes, tell me more" must not hide the yes). A later "no" or
 // opt-out still closes an earlier "yes": both are written by a person.
 //
-// Its table (inbox_thread_reads) is created with the other reply tables in migrateReplies (lib/outreach/replies.ts).
+// Read receipts live on the individual inbound_messages rows (#2329). Timestamps do not define import order.
 // On the Db layer (both engines). Tenant scope: every row is the tenant's own inbound_messages; the lead and play come
 // from leads joined through the tenant's own scan_jobs, so another tenant's lead id never labels or filters a row.
+import { createHash } from 'node:crypto'
 import { asDb, type Db, type DbLike, type Param } from '../db/client.ts'
 import { NEEDS_OWNER_CLASSES, NOT_A_PERSON, PERSON_REPLY, SETTLED_STOPS, sqlList } from './needs-owner.ts'
 import { displayStopReason } from './lifecycle.ts'
@@ -46,19 +47,18 @@ function threadsSql(jobFilter: boolean): string {
       SELECT m.thread_id, m.gmail_id, m.lead_id, m.from_email, m.excerpt, m.classification, m.received_at,
              COUNT(*) OVER (PARTITION BY m.thread_id) AS replies,
              ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY CASE WHEN m.classification IN ${MACHINE} THEN 1 ELSE 0 END, m.received_at DESC, m.gmail_id DESC) AS rn,
-             MAX(m.received_at) OVER (PARTITION BY m.thread_id) AS last_at
+             MAX(CASE WHEN m.inbox_read_at IS NULL THEN 1 ELSE 0 END) OVER (PARTITION BY m.thread_id) AS unread
       FROM inbound_messages m WHERE m.tenant_id = ?
     ), th AS (
       SELECT r.thread_id, r.gmail_id, r.lead_id, j.id AS job_id, r.from_email, r.excerpt, r.classification, r.received_at, r.replies,
              l.company, l.name AS lead_name, t.followups_sent, t.stopped,
-             CASE WHEN rd.read_upto IS NULL OR r.last_at > rd.read_upto THEN 1 ELSE 0 END AS unread,
+             r.unread,
              CASE WHEN r.classification IN ${sqlList(NEEDS_OWNER_CLASSES)} AND (t.stopped IS NULL OR t.stopped = 'review'
                OR (r.classification = 'uncertain' AND t.stopped NOT IN ${sqlList(SETTLED_STOPS)})) THEN 1 ELSE 0 END AS needs_owner
       FROM ranked r
       LEFT JOIN leads l ON l.id = r.lead_id AND EXISTS (SELECT 1 FROM scan_jobs sj WHERE sj.id = l.scan_job_id AND sj.user_id = ?)
       LEFT JOIN scan_jobs j ON j.id = l.scan_job_id
       LEFT JOIN followup_threads t ON t.tenant_id = ? AND t.thread_id = r.thread_id
-      LEFT JOIN inbox_thread_reads rd ON rd.tenant_id = ? AND rd.thread_id = r.thread_id
       WHERE r.rn = 1
     )
     SELECT * FROM th WHERE 1 = 1${jobFilter ? ' AND job_id = ?' : ''}`
@@ -67,7 +67,7 @@ function threadsSql(jobFilter: boolean): string {
 export async function inboxPage(d: DbLike, tenantId: string, q: InboxQuery = {}): Promise<InboxPage> {
   const db = asDb(d)
   const limit = Math.max(1, Math.min(PAGE_MAX, Math.floor(q.limit ?? 50)))
-  const base: Param[] = [tenantId, tenantId, tenantId, tenantId]
+  const base: Param[] = [tenantId, tenantId, tenantId]
   if (q.jobId) base.push(q.jobId)
   const sql = threadsSql(!!q.jobId)
   const where: string[] = [], params: Param[] = [...base]
@@ -108,15 +108,34 @@ export async function inboxPage(d: DbLike, tenantId: string, q: InboxQuery = {})
   }
 }
 
-// The owner opened the thread: everything received up to now in it is read. Only the tenant's own thread can be marked.
-export async function markThreadRead(d: DbLike, tenantId: string, threadId: string): Promise<boolean> {
-  const db = asDb(d)
-  const r = await db.get<{ at: number | null }>('SELECT MAX(received_at) AS at FROM inbound_messages WHERE tenant_id = ? AND thread_id = ?', [tenantId, threadId])
-  if (r?.at === null || r?.at === undefined) return false
-  await db.run(`INSERT INTO inbox_thread_reads (tenant_id, thread_id, read_upto) VALUES (?, ?, ?)
-                ON CONFLICT (tenant_id, thread_id) DO UPDATE SET read_upto = CASE WHEN excluded.read_upto > inbox_thread_reads.read_upto THEN excluded.read_upto ELSE inbox_thread_reads.read_upto END`,
-  [tenantId, threadId, Number(r.at)])
-  return true
+type Reply = { gmail_id: string; excerpt: string; classification: string; received_at: number }
+const replySql = 'SELECT gmail_id, excerpt, classification, received_at FROM inbound_messages WHERE tenant_id = ? AND thread_id = ?'
+
+// A stable identifier for this exact displayed reply, not a credential. The route authorizes the operator and
+// the write below resolves every identifier against the authenticated tenant's own thread before changing it.
+function receipt(tenant: string, thread: string, row: Reply): string {
+  return createHash('sha256').update(JSON.stringify([tenant, thread, row.gmail_id, Number(row.received_at), row.classification, row.excerpt])).digest('hex')
+}
+
+export async function markThreadRead(d: DbLike, tenantId: string, threadId: string, receipts: string[]): Promise<'read' | 'unread' | 'invalid' | 'not_found'> {
+  const requested = new Set(receipts)
+  const params = [tenantId, threadId]
+  return asDb(d).tx(function* (t) {
+    const rows = yield* t.all<Reply>(replySql, params)
+    if (!rows.length) return 'not_found'
+    const ids = rows.filter(row => requested.has(receipt(tenantId, threadId, row))).map(row => row.gmail_id)
+    if (!ids.length || ids.length !== requested.size) return 'invalid'
+    // Bound SQL parameters without truncating the displayed conversation. Never sweep up a concurrent insert.
+    const now = Math.floor(Date.now() / 1000)
+    for (let i = 0; i < ids.length; i += 500) {
+      const batch = ids.slice(i, i + 500)
+      yield* t.run(`UPDATE inbound_messages SET inbox_read_at = ?
+        WHERE tenant_id = ? AND thread_id = ? AND inbox_read_at IS NULL AND gmail_id IN (${batch.map(() => '?').join(',')})`,
+        [now, ...params, ...batch])
+    }
+    const pending = yield* t.get('SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND thread_id = ? AND inbox_read_at IS NULL LIMIT 1', params)
+    return pending ? 'unread' : 'read'
+  })
 }
 
 export class InboxQueryError extends Error {
@@ -139,7 +158,7 @@ export function parseInboxQuery(sp: URLSearchParams): InboxQuery {
 }
 
 // Full original outreach and captured reply excerpts, oldest first.
-export interface ThreadMsg { dir: 'out' | 'in'; kind: 'original' | 'followup' | 'reply'; subject: string | null; body: string; at: number; classification: string | null }
+export interface ThreadMsg { dir: 'out' | 'in'; kind: 'original' | 'followup' | 'reply'; subject: string | null; body: string; at: number; classification: string | null; receipt?: string }
 export async function threadMessages(db: Db, tenantId: string, threadId: string): Promise<ThreadMsg[]> {
   const params = [tenantId, threadId]
   // Gmail can group two distinct sends together. Show the full chronology
@@ -149,13 +168,12 @@ export async function threadMessages(db: Db, tenantId: string, threadId: string)
      JOIN outreach_messages m ON m.tenant_id = t.tenant_id AND m.status = 'sent'
        AND (m.thread_id = t.thread_id OR (m.thread_id IS NULL AND m.lead_id = t.lead_id))
      WHERE t.tenant_id = ? AND t.thread_id = ?`, params)
-  if (!roots.length) return []
-  const followups = await db.all<{ step: number; created_at: number }>(
+  // A matched reply or review notice can exist without a stored outbound root. Display that excerpt on its own.
+  const followups = !roots.length ? [] : await db.all<{ step: number; created_at: number }>(
     "SELECT step, created_at FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND status = 'sent'", params)
-  const replies = await db.all<{ excerpt: string; classification: string; received_at: number }>(
-    'SELECT excerpt, classification, received_at FROM inbound_messages WHERE tenant_id = ? AND thread_id = ?', params)
+  const replies = await db.all<Reply>(replySql, params)
   const out: ThreadMsg[] = roots.map(root => ({ dir: 'out', kind: 'original', subject: root.subject, body: root.body, at: Number(root.at), classification: null }))
   for (const row of followups) out.push({ dir: 'out', kind: 'followup', subject: `Follow-up ${Number(row.step) + 1}`, body: '', at: Number(row.created_at), classification: null })
-  for (const row of replies) out.push({ dir: 'in', kind: 'reply', subject: null, body: row.excerpt, at: Number(row.received_at), classification: row.classification })
+  for (const row of replies) out.push({ dir: 'in', kind: 'reply', subject: null, body: row.excerpt, at: Number(row.received_at), classification: row.classification, receipt: receipt(tenantId, threadId, row) })
   return out.sort((a, b) => a.at - b.at)
 }

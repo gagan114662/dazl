@@ -5,6 +5,9 @@ import { bothEngines } from './helpers/engines.ts'
 import * as inbox from '../lib/outreach/inbox.ts'
 import { inboxPage, markThreadRead, decodeCursor, encodeCursor, InboxQueryError, type InboxThread, type InboxQuery } from '../lib/outreach/inbox.ts'
 import type { Db } from '../lib/db/client.ts'
+import type { pgDb } from '../lib/db/client.ts'
+import { runPgMigrations } from '../lib/db/migrate-pg.ts'
+import { migrateReplies } from '../lib/outreach/replies.ts'
 import { outcomes } from '../lib/outcomes.ts'
 import type { PreviewLead } from '../lib/journey.ts'
 
@@ -22,6 +25,83 @@ async function reply(db: Db, tenant: string, thread: string, leadId: string | nu
   await db.run('INSERT INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     [`g${++g}`, tenant, thread, leadId, 'pat@x.example', `${cls} reply`, cls, at])
 }
+async function view(db: Db, tenant: string, thread: string) {
+  const messages = await inbox.threadMessages(db, tenant, thread)
+  return messages.flatMap(m => m.receipt ? [m.receipt] : [])
+}
+
+bothEngines('#2329 two operators acknowledge only displayed replies, including ties, late imports and retries', async ({ db }) => {
+  const unread = async (n: number) => {
+    const page = await inboxPage(db, 'A', { status: 'unread' })
+    assert.deepEqual(page.threads.map(row => row.thread_id), n ? ['shared'] : [])
+    assert.deepEqual(page.counts, { threads: 1, needs_owner: 1, unread: n, unread_needs_owner: n })
+    assert.equal((await inboxPage(db, 'A')).threads[0].unread, n === 1)
+  }
+  await reply(db, 'A', 'shared', null, 'positive', 100)
+  const first = await view(db, 'A', 'shared')
+  assert.equal(first.length, 1)
+  await reply(db, 'A', 'shared', null, 'positive', 101)
+  await unread(1)
+  assert.equal(await markThreadRead(db, 'A', 'shared', first), 'unread', 'newer reply arrived before the write')
+  await unread(1)
+  const second = await view(db, 'A', 'shared')
+  assert.equal(second.length, 2)
+  assert.equal(await markThreadRead(db, 'A', 'shared', second), 'read')
+  await unread(0)
+  await reply(db, 'A', 'shared', null, 'positive', 101)
+  assert.equal(await markThreadRead(db, 'A', 'shared', second), 'unread', 'a duplicate receipt cannot cover another reply at 101')
+  await unread(1)
+  const third = await view(db, 'A', 'shared')
+  assert.equal(await markThreadRead(db, 'A', 'shared', third), 'read')
+  assert.equal(await markThreadRead(db, 'A', 'shared', first), 'read', 'a late acknowledgement cannot reverse an earlier one')
+  await unread(0)
+  await reply(db, 'A', 'shared', null, 'positive', 60)
+  await unread(1)
+  const latest = await view(db, 'A', 'shared')
+  await db.run("INSERT INTO inbound_messages (tenant_id,gmail_id,thread_id,from_email,excerpt,classification,received_at) SELECT 'B',gmail_id,thread_id,from_email,excerpt,classification,received_at FROM inbound_messages WHERE tenant_id='A'")
+  const foreign = await view(db, 'B', 'shared')
+  assert.equal(await markThreadRead(db, 'A', 'shared', foreign), 'invalid', 'even matching Gmail ids cannot cross workspaces')
+  assert.equal(await markThreadRead(db, 'A', 'shared', [...latest, '0'.repeat(64)]), 'invalid', 'reject an invalid batch atomically')
+  await unread(1)
+  assert.equal(await markThreadRead(db, 'A', 'shared', latest), 'read')
+  await unread(0)
+  assert.equal((await inboxPage(db, 'B')).counts.unread, 1)
+})
+
+bothEngines('#2329 upgrading keeps legacy reads once and never marks delayed imports on restart', async ({ db, raw }) => {
+  await db.run('ALTER TABLE inbound_messages DROP COLUMN inbox_read_at')
+  if (!raw) await db.run('DELETE FROM dazl_schema_migrations WHERE version = 93')
+  await db.run("INSERT INTO inbox_thread_reads (tenant_id, thread_id, read_upto) VALUES ('A','old',100)")
+  await reply(db, 'A', 'old', null, 'positive', 100)
+  await reply(db, 'B', 'old', null, 'positive', 99)
+  const migrate = async () => {
+    if (raw) migrateReplies(raw)
+    else await runPgMigrations((db as ReturnType<typeof pgDb>).pool)
+  }
+  await migrate()
+  assert.equal((await inboxPage(db, 'A')).counts.unread, 0)
+  assert.equal((await inboxPage(db, 'B')).counts.unread, 1)
+  await reply(db, 'A', 'old', null, 'positive', 99)
+  await migrate()
+  assert.equal((await inboxPage(db, 'A')).counts.unread, 1)
+  const all = await view(db, 'A', 'old')
+  assert.equal(await markThreadRead(db, 'A', 'old', all), 'read')
+  assert.equal((await inboxPage(db, 'A')).counts.unread, 0)
+  assert.equal(Number((await db.get("SELECT read_upto FROM inbox_thread_reads WHERE tenant_id = 'A' AND thread_id = 'old'"))?.read_upto), 100)
+})
+
+bothEngines('#2329 partial and overlapping views never acknowledge replies outside the displayed set', async ({ db }) => {
+  await reply(db, 'A', 'many', null, 'positive', 100)
+  await reply(db, 'A', 'many', null, 'positive', 100)
+  const markers = await view(db, 'A', 'many')
+  assert.equal(markers.length, 2)
+  assert.equal(await markThreadRead(db, 'A', 'many', []), 'invalid')
+  assert.equal(await markThreadRead(db, 'A', 'many', [markers[1]]), 'unread')
+  assert.equal(await markThreadRead(db, 'A', 'many', [markers[1]]), 'unread')
+  assert.equal((await inboxPage(db, 'A', { status: 'unread' })).threads.length, 1)
+  assert.equal(await markThreadRead(db, 'A', 'many', [markers[0]]), 'read')
+  assert.equal((await inboxPage(db, 'A', { status: 'unread' })).threads.length, 0)
+})
 async function all(db: Db, tenant: string, q: InboxQuery): Promise<InboxThread[]> {
   const out: InboxThread[] = []
   let cursor: string | null = null
@@ -81,7 +161,7 @@ bothEngines('totals do not depend on the page and reconcile with the rows; readi
   const cls = ['positive', 'other', 'negative', 'opt_out', 'auto']
   for (let i = 0; i < 40; i++) { await lead(db, play, `l${i}`, `Co ${i}`); await reply(db, 'T', `t${i}`, `l${i}`, cls[i % 5], NOW - i) }
   await db.run("INSERT INTO followup_threads (tenant_id, thread_id, lead_id, to_email, root_message_id, last_activity_at, stopped) VALUES ('T', 't0', 'l0', 'pat@x.example', 'r', ?, 'replied')", [NOW])
-  for (const t of ['t1', 't5', 't2']) assert.equal(await markThreadRead(db, 'T', t), true)
+  for (const t of ['t1', 't5', 't2']) assert.equal(await markThreadRead(db, 'T', t, await view(db, 'T', t)), 'read')
   const first = await inboxPage(db, 'T', { limit: 3 })
   const c = first.counts
   assert.equal(c.threads, 40)
@@ -95,7 +175,7 @@ bothEngines('totals do not depend on the page and reconcile with the rows; readi
   // A new reply in a read thread makes it unread again; reading it clears it.
   await reply(db, 'T', 't1', 'l1', 'positive', NOW + 5)
   assert.equal((await inboxPage(db, 'T')).counts.unread, 38)
-  assert.equal(await markThreadRead(db, 'T', 't1'), true)
+  assert.equal(await markThreadRead(db, 'T', 't1', await view(db, 'T', 't1')), 'read')
   assert.equal((await inboxPage(db, 'T')).counts.unread, 37)
   // Filters by thread and classification.
   assert.deepEqual((await inboxPage(db, 'T', { threadId: 't3' })).threads.map(t => t.classification), ['opt_out'])
@@ -143,7 +223,7 @@ bothEngines('tenant scope: another tenant\'s rows, leads, plays and threads neve
   assert.equal(a.counts.threads, 2)
   assert.deepEqual((await inboxPage(db, 'A', { jobId: playB })).threads, [])
   assert.equal((await inboxPage(db, 'A', { jobId: playB })).counts.threads, 0)
-  assert.equal(await markThreadRead(db, 'A', 'tb'), false, 'B\'s thread is unknown to A')
+  assert.equal(await markThreadRead(db, 'A', 'tb', await view(db, 'B', 'tb')), 'not_found', 'B\'s thread is unknown to A')
   assert.equal((await db.all("SELECT * FROM inbox_thread_reads WHERE tenant_id = 'B'")).length, 0)
   assert.deepEqual((await inboxPage(db, 'B')).threads.map(t => [t.thread_id, t.unread]), [['tb', true]])
 })

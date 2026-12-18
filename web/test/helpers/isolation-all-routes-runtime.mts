@@ -244,7 +244,12 @@ const CASES: Case[] = [
   { route: 'POST /api/leads/play-research', call: f => m.playResearch.POST(req('/api/leads/play-research', 'POST', { job_id: f.job }), none), aOk: [400], aHas: 'Check company' }, // A's play, found; the research itself is then validated
   { route: 'POST /api/leads/qualify', call: f => m.qualify.POST(req('/api/leads/qualify', 'POST', { lead_id: f.review, approval }), none), aOk: [409], aHas: 'no_evidence' }, // A's lead, found; it has no stored fit-check input
   { route: 'POST /api/outreach', call: f => m.outreach.POST(req('/api/outreach', 'POST', { lead_id: f.withContact }), none), aOk: [201] },
-  { route: 'POST /api/outreach/inbox', call: () => m.inbox.POST(req('/api/outreach/inbox', 'POST', { thread_id: 'tA5z1', action: 'read' }), none), aOk: [200] },
+  { route: 'POST /api/outreach/inbox', call: async f => {
+    // Give both callers A's exact markers. B must still receive 404 and leave A's messages unread.
+    const { threadMessages } = await import('../../lib/outreach/inbox.ts')
+    const receipts = (await threadMessages(sqliteDb(f.db), 'A', 'tA5z1')).flatMap(row => row.receipt ? [row.receipt] : [])
+    return m.inbox.POST(req('/api/outreach/inbox', 'POST', { thread_id: 'tA5z1', action: 'read', receipts }), none)
+  }, aOk: [200] },
   { route: 'POST /api/outreach/polish', call: f => m.polish.POST(req('/api/outreach/polish', 'POST', { message_id: f.draft }), none), aOk: [200] },
   { route: 'POST /api/outreach/reopen', note: 'skip', call: () => m.reopen.POST(req('/api/outreach/reopen', 'POST', { action: 'skip', thread_id: 'tA5z1' }), none), aOk: [200] },
   { route: 'POST /api/outreach/reopen', note: 'edit', call: () => m.reopen.POST(req('/api/outreach/reopen', 'POST', { action: 'edit', thread_id: 'tA5z1b', body: 'An edited reopen body, long enough to pass.' }), none), aOk: [200] },

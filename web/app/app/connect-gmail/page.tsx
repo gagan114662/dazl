@@ -1,8 +1,9 @@
 import Link from 'next/link'
 import { connection } from 'next/server'
 import { GMAIL_CONNECT_START, gmailExplainer } from '@/lib/auth-google-explainer'
-import { gmailStatus } from '@/lib/gmail/oauth'
-import { getScanDb, requireUser } from '@/lib/scan/service'
+import { readGmailStatus } from '@/lib/gmail/oauth'
+import { requireUser } from '@/lib/scan/service'
+import { getDb } from '@/lib/db/client'
 
 export const metadata = { title: 'Connect Gmail' }
 
@@ -10,7 +11,7 @@ export const metadata = { title: 'Connect Gmail' }
 export default async function ConnectGmailPage() {
   await connection()
   const user = await requireUser()
-  const mailbox = user ? gmailStatus(getScanDb(), user.tenantId) : null
+  const mailbox = user ? await readGmailStatus(await getDb(), user.tenantId) : null
   const x = gmailExplainer()
   const disclosure = (
     <>
