@@ -335,24 +335,24 @@ boot_prepare() {
   [ "$ENABLE_AT_BOOT" = 1 ] || return 0
   local lp lc
   BOOT_TO=$1 BOOT_FROM=$2 BOOT_LEGACY=
-  [ "$1" != "$2" ] && [ "$(live_port)" = "$2" ] || die "Caddy changed before boot preparation"
-  BOOT_FROM_STATE=$(boot_state "$2") || die "unknown boot state on :$2; switch refused"
-  BOOT_TO_STATE=$(boot_state "$1") || die "unknown boot state on :$1; switch refused"
+  [ "$1" != "$2" ] && [ "$(live_port)" = "$2" ] || { log "Caddy changed before boot preparation"; return 1; }
+  BOOT_FROM_STATE=$(boot_state "$2") || { log "unknown boot state on :$2; switch refused"; return 1; }
+  BOOT_TO_STATE=$(boot_state "$1") || { log "unknown boot state on :$1; switch refused"; return 1; }
   if ! unit_active "$1"; then
     # A legacy rollback target serves from its existing process. Its boot unit
     # must point at that same release without restarting it.
-    lp=$(port_pids "$1" | head -1)
+    lp=$(port_pids "$1" | head -1) || { log "cannot inspect legacy process on :$1"; return 1; }
     lc=$(readlink "/proc/${lp:-0}/cwd" 2>/dev/null || true)
-    release_web "$lc" && [ -f "${lc%/web}/.release.env" ] || die "no bootable legacy release on :$1; switch refused"
-    BOOT_LEGACY=$(mktemp -d "$PORTCONF/.boot-XXXXXX") || die "cannot stage legacy port configuration"
+    release_web "$lc" && [ -f "${lc%/web}/.release.env" ] || { log "no bootable legacy release on :$1; switch refused"; return 1; }
+    BOOT_LEGACY=$(mktemp -d "$PORTCONF/.boot-XXXXXX") || { log "cannot stage legacy port configuration"; return 1; }
     if [ -e "$PORTCONF/$1.conf" ]; then
-      cp -p -- "$PORTCONF/$1.conf" "$BOOT_LEGACY/previous" || { boot_done; die "cannot save legacy port configuration"; }
+      cp -p -- "$PORTCONF/$1.conf" "$BOOT_LEGACY/previous" || { boot_done; log "cannot save legacy port configuration"; return 1; }
     fi
     printf 'DAZL_RELEASE=%s\n' "${lc%/web}" > "$BOOT_LEGACY/next" && chmod 644 "$BOOT_LEGACY/next" &&
-      mv -f -- "$BOOT_LEGACY/next" "$PORTCONF/$1.conf" || { boot_done; die "cannot prepare legacy port configuration"; }
+      mv -f -- "$BOOT_LEGACY/next" "$PORTCONF/$1.conf" || { boot_done; log "cannot prepare legacy port configuration"; return 1; }
   fi
   trap boot_hold EXIT
-  boot_set "$1" enabled || { boot_restore; die "target boot enablement failed; Caddy unchanged"; }
+  boot_set "$1" enabled || { boot_restore; log "target boot enablement failed; Caddy unchanged"; return 1; }
 }
 boot_rearm() {
   [ "$ENABLE_AT_BOOT" = 1 ] || return 0
@@ -421,7 +421,7 @@ case "${1:-}" in
     read -r got ginst < <(health "http://127.0.0.1:$PREV_PORT" ready)
     [ "$got" = "$PREV_SHA" ] || die "previous port $PREV_PORT answers '$got', not the recorded $PREV_SHA; refusing (nothing changed)"
     log "rollback: dazl.ai :$cur ($NEW_SHA) -> :$PREV_PORT ($PREV_SHA, instance $ginst)"
-    boot_prepare "$PREV_PORT" "$cur"
+    boot_prepare "$PREV_PORT" "$cur" || die "rollback boot preparation failed; leaving both releases running"
     switch_caddy "$PREV_PORT" || {
       [ "$?" = 1 ] || die "caddy routing uncertain; leaving both releases running. Verify routing before retrying"
       boot_restore
@@ -638,7 +638,12 @@ hydration_check "http://127.0.0.1:$NEW" || { stop_port "$NEW" "failed the hydrat
 log "7/10 local smoke on :$NEW ok [$SMOKE_PATHS] + sign-up pages + hydration"
 
 # --- 8+9. switch, public smoke, stability window; auto-rollback on any failure
-boot_prepare "$NEW" "$LIVE"
+if ! boot_prepare "$NEW" "$LIVE"; then
+  # Only deploy started this candidate. Keep both running if routing changed.
+  [ "$(live_port)" = "$LIVE" ] || die "boot preparation failed and routing is uncertain; leaving both releases running"
+  stop_port "$NEW" "boot preparation failed" || die "boot preparation failed and could not stop :$NEW"
+  die "boot preparation failed; stopped :$NEW without switching Caddy"
+fi
 fail_back() {
   local reason=$1 rollback_sha rollback_inst
   log "AUTO-ROLLBACK: $reason"

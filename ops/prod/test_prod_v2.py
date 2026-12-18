@@ -50,7 +50,7 @@ PINNED = {
     # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
     # #2253: read-only status and healthy promotion and rollback targets. Repository copy only.
     # #1189: candidate only, NOT YET INSTALLED. Verify the installed copy with check-installed.sh after review.
-    'deploy-prod.sh': 'd8c5292ca8ed9b357cf15d8bfdc83f0ec48dc164dad8242c3015b06381b93bfd',
+    'deploy-prod.sh': '20142dc9ed7d677e5ae399c2d239d87b69c3402e586e7aec25594040de1d22bf',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
@@ -1135,6 +1135,10 @@ systemctl() {
   case "$1" in
     is-enabled)
       current=$(cat "$OPS/$slot")
+      if [ "$slot:$fault" = 3105:routing-drift ]; then
+        echo 3105 > "$OPS/routing"
+        return 1
+      fi
       echo "$current"
       [ "$current" = enabled ] ;;
     enable)
@@ -1226,6 +1230,25 @@ stop_port() { echo "stop:$1" >> "$OPS/commands"; }
                     result = self.exercise(mode, initial=initial)
                     self.assertEqual(result[:4], (1, '3104', 'enabled', initial), result)
                     self.assertNotRegex(result[4], r'(?m)^(enable|disable|switch):')
+
+    def test_refused_boot_preparation_stops_only_a_new_deploy_candidate(self):
+        for mode in ('deploy', 'rollback'):
+            for options in ({'initial': 'masked'}, {'source': 'enabled-runtime'}, {'fault': 'legacy'},
+                            {'fault': 'enable-refused'}, {'fault': 'enable-lied'}, {'fault': 'enable-partial'}):
+                with self.subTest(mode=mode, **options):
+                    result = self.exercise(mode, **options)
+                    self.assertEqual(result[:2], (1, '3104'), result)
+                    commands = result[4].splitlines()
+                    self.assertFalse(any(c.startswith('switch:') for c in commands), result)
+                    self.assertEqual([c for c in commands if c.startswith('stop:')],
+                                     ['stop:3105'] if mode == 'deploy' else [], result)
+                    if options.get('fault') == 'enable-partial' and mode == 'deploy':
+                        self.assertLess(commands.index('disable:3105'), commands.index('stop:3105'))
+
+    def test_refused_boot_preparation_keeps_a_possible_live_candidate_running(self):
+        result = self.exercise('deploy', 'routing-drift')
+        self.assertEqual(result[:2], (1, '3105'), result)
+        self.assertNotRegex(result[4], r'(?m)^(stop|enable|disable|switch):')
 
     def test_success_orders_both_verifications_and_keeps_the_previous_process(self):
         for mode in ('deploy', 'rollback'):
