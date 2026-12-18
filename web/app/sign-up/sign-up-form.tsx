@@ -200,7 +200,7 @@ export function SignInForm({ trialRule = '', confirmed = false }: { trialRule?: 
           ? <p role="status" className="text-dazl-ink text-sm mb-4 bg-dazl-notice rounded-dazl-notice px-3 py-2">{error}</p>
           : <p role="alert" className={errorClass}>{error}</p>)}
         {pendingEmail && <ResendConfirmationButton email={pendingEmail} />}
-        <form method="post" onSubmit={handleSubmit} className="flex flex-col gap-3">
+        <form method="post" onSubmit={handleSubmit} className="flex flex-col gap-3" data-testid="account-signin-form">
           <label className="flex flex-col gap-1 text-sm text-dazl-ink">Email
             <input name="email" type="email" required placeholder="you@company.com" autoComplete={confirmed ? 'username' : 'email'}
               onChange={() => { if (pendingEmail) { setPendingEmail(''); setError('') } }}

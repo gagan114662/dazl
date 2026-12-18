@@ -96,7 +96,8 @@ try {
   }
   // The Leads chunk is found by a sentence only leads-client.tsx says ('Manage in Plays', used before, left Leads in c03c8a25).
   await navInto('C Leads via client navigation', { gone: chunksWith('Show older searches with ready leads'), from: '/app/settings', signedIn: true, click: p => p.locator('aside').getByRole('link', { name: 'Leads', exact: true }).click() })
-  await navInto('D sign-in via client navigation (outside /app)', { gone: chunksWith('Enter your email to continue'), from: '/', signedIn: false, click: p => p.getByRole('link', { name: 'Sign in' }).first().click() })
+  // Identify the form independently of onboarding copy, including the route shared with /verify.
+  await navInto('D sign-in via client navigation (outside /app)', { gone: chunksWith('account-signin-form'), from: '/', signedIn: false, click: p => p.getByRole('link', { name: 'Sign in' }).first().click() })
   console.log(`\nChunk-load recovery is bounded on the production build (${missing.length} Outreach and ${inboxGone.length} Inbox chunk(s) removed).`)
 } finally {
   await browser?.close(); srv.stop()
