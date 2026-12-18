@@ -165,3 +165,38 @@ bothEngines('#2324 backoff is bounded and SMTP downtime never falls through to p
     await protectedStorage(db, [])
   })
 })
+
+bothEngines('#2324 an in-flight handoff is coalesced and supersession stays within the same account and purpose', async ({ db }) => {
+  let started!: () => void, finish!: () => void
+  const sending = new Promise<void>(resolve => { started = resolve })
+  const release = new Promise<void>(resolve => { finish = resolve })
+  const attempts: { to: string; token: string }[] = []
+  await withMail(async mail => {
+    attempts.push({ to: mail.to, token: link(mail.text) })
+    if (attempts.length === 1) { started(); await release }
+  }, async () => {
+    for (const id of ['alpha', 'beta']) await createPasswordUser(account(id), db)
+    const initial = sendVerification(db, 'alpha', NOW)
+    try {
+      await sending
+      await Promise.all([
+        sendVerification(db, 'alpha', NOW + 1),
+        sendVerification(db, 'alpha', NOW + 1, 'automatic'),
+        retryAccountMail(db, { now: NOW + 1 }),
+      ])
+      assert.equal(attempts.length, 1)
+    } finally { finish() }
+    assert.equal(await initial, true)
+    await sendVerification(db, 'beta', NOW + 2)
+    await requestReset(db, 'alpha@example.test', NOW + 3)
+    await sendVerification(db, 'alpha', NOW + 4)
+    assert.deepEqual(attempts.map(a => a.to), ['alpha@example.test', 'beta@example.test', 'alpha@example.test', 'alpha@example.test'])
+    assert.equal(await verifyEmail(db, attempts[0].token, NOW + 5), false)
+    assert.equal(await verifyEmail(db, attempts[1].token, NOW + 5), true)
+    assert.equal(await verifyEmail(db, attempts[3].token, NOW + 5), true)
+    assert.equal(await resetPassword(db, attempts[2].token, next, NOW + 5), true)
+    const hashes = await db.all<{ id: string; password_hash: string }>('SELECT id, password_hash FROM users ORDER BY id')
+    assert.deepEqual(hashes.map(u => [u.id, u.password_hash]), [['alpha', 'changed'], ['beta', 'old']])
+    await protectedStorage(db, attempts.map(a => a.token))
+  })
+})

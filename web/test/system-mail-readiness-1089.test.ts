@@ -51,6 +51,7 @@ test('#2324 pending account links raise a redacted age alert once and leave the 
     assert.equal((await check()).launch.ok, true)
     const result = await check()
     assert.equal(events.length, 1)
+    assert.deepEqual(result.checks.outbox, { ok: true, stored: 0, oldest_age_s: null })
     assert.match(events[0], /301s/)
     assert.doesNotMatch(JSON.stringify([events, result.checks.outbox]), /recipient|example\.test|secret|mail-job/)
     await db.run("UPDATE email_tokens SET delivery_state = 'sent'")

@@ -122,6 +122,6 @@ export async function deliverAccountLink(db: Db, id: string, options: Clock = {}
 export async function retryAccountMail(db: Db, options: Clock = {}): Promise<void> {
   if (!systemMailAvailable()) return
   const rows = await db.all<{ id: string }>(`SELECT id FROM email_tokens
-    WHERE delivery_state = 'queued' AND used_at IS NULL AND delivery_due_at <= ? ORDER BY delivery_due_at, id LIMIT 5`, [seconds(options)])
+    WHERE delivery_state = 'queued' AND purpose IN ('verify','reset') AND used_at IS NULL AND delivery_due_at <= ? ORDER BY delivery_due_at, id LIMIT 5`, [seconds(options)])
   for (const row of rows) await deliverAccountLink(db, row.id, options)
 }

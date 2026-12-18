@@ -103,7 +103,7 @@ async function scenario(db: Db, engine: string) {
     await settleAfter()
     assert.deepEqual(known, sent, `[${engine}] a failed send answers like an unknown address`)
     assert.equal(known.status, 200)
-    assert.deepEqual(errors.map(e => e.where), ['/api/auth/reset/request'], `[${engine}] the failed send is recorded once`)
+    assert.deepEqual(errors.map(e => e.where), ['account-mail:reset'], `[${engine}] the failed send is recorded once`)
   } finally { failing = false }
 
   // 3. verification resend: 3 an hour per account and per email, 10 an hour per IP, every one the generic 429

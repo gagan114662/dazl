@@ -163,7 +163,7 @@ export async function readiness(d: ReadinessDeps): Promise<Readiness> {
   // is left behind (timed() races it, nothing awaits it afterwards), so it cannot hold the probe or the response.
   let alerts: QueueAlert[] | null = null
   const stats = !queue.ok ? null
-    : await timed('queue:stats', async () => { alerts = queueAlerts(await new DbQueue(db!).stats(undefined, 'alerts')); return 'ok' }, statsMs, clock)
+    : await timed('queue:stats', async () => { alerts = queueAlerts(await new DbQueue(db!).stats()); return 'ok' }, statsMs, clock)
   // alerts read over budget (synchronous work the timer could not preempt) count as not read, like any other check
   const read = stats?.ok ? alerts : null
   if (read) reportQueueAlerts(read)
@@ -175,12 +175,15 @@ export async function readiness(d: ReadinessDeps): Promise<Readiness> {
   const env = d.env ? envCheck(d.env()) : { ok: true as const, skipped: 'not_wired' as const }
   const mail = d.mail ? d.mail() : { ok: true as const, skipped: 'not_wired' as const }
   const deletion = d.deletion ? d.deletion() : { ok: true as const, skipped: 'not_wired' as const }
-  const outbox = d.outbox ? await timedOutbox(d.outbox, timeoutMs) : { ok: true as const, skipped: 'not_wired' as const }
+  const outbox = d.outbox ? { ...await timedOutbox(d.outbox, timeoutMs) } : { ok: true as const, skipped: 'not_wired' as const }
   reportLaunchChecks(mail, deletion, outbox)
   if (!('skipped' in outbox) && (outbox.ok || outbox.reason === 'stale')) {
     const recovery = outbox.recovery
     if (recovery?.stale && !reportedRecovery) captureError(new Error(`Account mail pending: ${recovery.pending}, oldest age ${recovery.oldest_age_s}s`), { source: 'health', where: 'readiness:account-mail' })
     reportedRecovery = recovery?.stale === true
+    // Public readiness must not reveal a change in account-link activity after a reset request.
+    // Only the private monitor receives counts and ages. The shared read stays intact.
+    delete outbox.recovery
   }
   return {
     ok: store.ok && schema.ok && queue.ok && sqlite.ok && split.ok && env.ok && (d.launchRequired?.() ? mail.ok && deletion.ok && outbox.ok : true),
