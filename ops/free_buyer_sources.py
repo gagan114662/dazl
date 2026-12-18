@@ -88,6 +88,7 @@ class SearchState:
         import time
         self.clock = clock or time.monotonic
         self.cache = {}
+        self.inflight = {}
         self.cooling = {}
         self.failures = {}
         self.barren = {}
@@ -175,22 +176,43 @@ async def search_queries(queries, fetcher, state=None, locale=None):
     async def one(query):
         hit = state.cached(query, locale)
         if hit is not None: return hit, 'cache', False
+        # A client may retry while the original request is still trying fallbacks.
+        # Share that work only while it runs. A later miss or outage gets a fresh try.
+        key = state.key(query, locale)
+        while key in state.inflight:
+            result = await asyncio.shield(state.inflight[key])
+            if result is not None:
+                rows, _, failed = result
+                return rows, 'cache' if rows else None, failed
+            # The original client disconnected. One waiter takes over using its own session.
+        pending = state.inflight[key] = asyncio.get_running_loop().create_future()
+        result = None
+        try:
+            result = await lookup(query)
+            return result
+        finally:
+            del state.inflight[key]
+            pending.set_result(result)
+
+    async def lookup(query):
         answered = False
         host, spare = wanted_host(query), None
-        candidates = [s for s in state.order() if not state.resting(s)]
-        probe = None
-        if not candidates:
-            probe = state.probe()
-            candidates = [probe] if probe else []
-        for source in candidates:
+        order = state.order()
+        candidates = [s for s in order if not state.resting(s)]
+        for source in candidates or [None]:
             try:
                 async with state.gate:
                     # The prior request may have finished while this retry waited. Reuse its
                     # public result only in the same locale and do not spend a pacing slot.
                     hit = state.cached(query, locale)
                     if hit is not None: return hit, 'cache', False
-                    # One remaining source is not permission to ignore a fresh refusal.
-                    if source != probe and state.resting(source): continue
+                    if source is None:
+                        # A slow recovery probe can itself outlast the probe gap.
+                        # Decide only after the previous fetch has answered or refused.
+                        source = next((s for s in order if not state.resting(s)), None) or state.probe()
+                        if source is None: break
+                    elif state.resting(source):
+                        continue
                     await state.turn()
                     counts['attempts'] += 1
                     rows = await fetcher(source, query)
