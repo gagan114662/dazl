@@ -46,6 +46,34 @@ test('Google read scope alone is insufficient, and current consent turns both pa
 })
 
 
+test('#2166 sender validation identifies the field and leaves previously saved details intact', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  setScanDb(db)
+  setUser({ id: 'sender-workspace', business_name: 'Example Office' })
+  const input = { sender_name: 'Alex Sender', postal_address: '12 Main Street, Example City', booking_url: 'https://calendar.example/book' }
+  const put = (body: typeof input) => saveSettings(new NextRequest('https://dazl.test/api/outreach/settings', {
+    method: 'PUT',
+    headers: { host: 'dazl.test', origin: 'https://dazl.test', 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  }))
+  assert.equal((await put(input)).status, 200)
+  const before = (await (await readSettings()).json()).sender
+  for (const [field, value, message] of [
+    ['sender_name', '   ', /Enter the name recipients will see/],
+    ['postal_address', '123', /Enter your full mailing address/],
+    ['booking_url', 'http://calendar.example/book', /booking link/],
+  ] as const) {
+    const res = await put({ ...input, [field]: value })
+    assert.equal(res.status, 400)
+    const result = await res.json()
+    assert.equal(result.field, field)
+    assert.match(result.error, message)
+    assert.deepEqual((await (await readSettings()).json()).sender, before)
+  }
+})
+
 test('saving a sender refreshes the mounted Sequences gate on the same workspace', async t => {
   const db = new Database(':memory:')
   t.after(() => db.close())

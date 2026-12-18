@@ -63,7 +63,7 @@ async function NavSessionActions() {
     ? <Link href="/app" className="front-start" data-testid="nav-app-cta">Go to app</Link>
     : <>
         <Link href="/sign-in" className="front-signin">Sign in</Link>
-        <a href="/api/auth/google" className="front-start" data-testid="hero-cta">Start free</a>
+        <a href="/sign-up" className="front-start" data-testid="hero-cta">Start free</a>
       </>
 }
 
@@ -79,10 +79,15 @@ async function HowLink() {
     : <a href="#how">See how it works</a>
 }
 
+async function FooterAccount() {
+  const active = await signedIn()
+  return <Link href={active ? '/app' : '/sign-in'} className="whitespace-nowrap hover:text-[var(--ink)]">{active ? 'Go to app' : 'Sign in'}</Link>
+}
+
 async function SessionCta({ className }: { className: string }) {
   return await signedIn()
     ? <Link href="/app" className={className}>Go to app</Link>
-    : <a href="/api/auth/google" className={className}>Start free</a>
+    : <a href="/sign-up" className={className}>Start free</a>
 }
 
 export default function Home() {
@@ -105,7 +110,7 @@ export default function Home() {
         <h1>Find leads worth <span>writing to.</span></h1>
         <div className="front-stage front-compose">
           <Image className="front-shot" src="/stories/crossing.webp" alt="" fill unoptimized loading="eager" fetchPriority="high" />
-          <Suspense fallback={<a className="front-start" href="/sign-in">Sign in to get started</a>}><IntroAction /></Suspense>
+          <Suspense fallback={<a className="front-start" href="/sign-up">Get started</a>}><IntroAction /></Suspense>
         </div>
         <div className="front-intro">
           <p>Share your website or describe your business. dazl suggests who to reach, finds leads and shows you the sources.</p>
@@ -147,7 +152,7 @@ export default function Home() {
           <h2>Free during the beta</h2>
           <p>{FREE_BETA_TERMS}</p>
           <p><span data-testid="landing-trial-allowance"><Suspense fallback={null}><PublicTrialAllowance /></Suspense></span> No card and no AI key needed to start. A dollar amount shown on a free run is the provider cost paid by dazl, not a charge to you.</p>
-          <Suspense fallback={<a href="/api/auth/google" className="front-start">Start free</a>}><SessionCta className="front-start" /></Suspense>
+          <Suspense fallback={<a href="/sign-up" className="front-start">Start free</a>}><SessionCta className="front-start" /></Suspense>
           <p><Link href="/pricing" className="underline underline-offset-4">See plan details and search limits</Link></p>
         </div>
         <div className="lp-card front-notes" data-testid="free-beta-card">
@@ -166,7 +171,7 @@ export default function Home() {
             <a href="/privacy" className="hover:text-[var(--ink)]">Privacy</a>
             <a href="/contact" className="hover:text-[var(--ink)]">Contact</a>
             <a href={`mailto:${SUPPORT_EMAIL}`} className="hover:text-[var(--ink)]">{SUPPORT_EMAIL}</a>
-            <Link href="/sign-in" className="whitespace-nowrap hover:text-[var(--ink)]">Sign in</Link>
+            <Suspense fallback={null}><FooterAccount /></Suspense>
           </nav>
         </div>
         {/* #1746: Google OAuth branding line, exact wording. */}

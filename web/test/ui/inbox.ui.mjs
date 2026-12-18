@@ -78,6 +78,7 @@ async function open(url, width = 1280, height = 900, delay = () => 0, connected 
       return json({ reply_reading_on: reading, gmail: connected ? { email: 'me@x.example', status: 'active', read_granted: true } : null, sender: { sender_name: 'Sam', postal_address: 'Synthetic test address' }, daily_cap: 5, sent_24h: 0, read_notice: READ_CONSENT_TEXT })
     }
     if (p === '/api/outreach/conversion') return json({ rows: [] })
+    if (p === '/api/settings/advanced') return json({ available: true, version: '1', platforms: [] })
     return json({}, 404)
   })
   const page = await ctx.newPage()
@@ -89,12 +90,51 @@ const ids = async page => page.getByTestId('inbox-thread').evaluateAll(els => el
 try {
   {
     const { ctx, page } = await open('/app/settings', 390, 844)
+    const connectors = page.locator('#connectors')
+    await connectors.getByText('Works without setup').waitFor({ state: 'attached' })
+    assert.equal(await connectors.getByText('Needs you to sign in').count(), 0, '#2166 hidden connectors leave no empty group')
     const panel = page.locator('#gmail')
     await panel.getByText('Reply reading: on. Replies in dazl outreach threads and delivery-failure notices for its sends are checked.', { exact: true }).waitFor()
     assert.equal(await panel.getByLabel('Name recipients see').inputValue(), 'Sam')
     assert.equal(await panel.getByLabel('Mailing address', { exact: true }).inputValue(), 'Synthetic test address')
     assert.equal(await panel.getByLabel('Booking link (optional)').getAttribute('aria-describedby'), 'sender-booking-help')
     assert.match(await panel.locator('#sender-booking-help').innerText(), /automatic follow-ups/)
+    // #2166 A reply status refresh must preserve intentionally emptied fields, including after an error.
+    const name = panel.getByLabel('Name recipients see', { exact: true })
+    const address = panel.getByLabel('Mailing address', { exact: true })
+    const booking = panel.getByLabel('Booking link (optional)', { exact: true })
+    const save = panel.getByRole('button', { name: 'Save sender details' })
+    await name.fill('')
+    await save.click()
+    await panel.getByText('Enter the name recipients will see.', { exact: true }).waitFor()
+    assert.equal(await name.getAttribute('aria-invalid'), 'true')
+    assert.equal(await name.getAttribute('aria-describedby'), 'sender-name-error')
+    await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/api/outreach/settings') && r.request().method() === 'GET'),
+      page.evaluate(() => window.dispatchEvent(new Event('reply-reading-updated'))),
+    ])
+    assert.equal(await name.inputValue(), '')
+    await name.fill('Alex')
+    await booking.fill('calendar.example')
+    await save.click()
+    await panel.locator('#sender-booking-error').waitFor()
+    assert.match(await booking.getAttribute('aria-describedby'), /sender-booking-help sender-booking-error/)
+    assert.equal(await booking.inputValue(), 'calendar.example')
+    await booking.fill('')
+    await page.route('**/api/outreach/settings', route => route.request().method() === 'PUT'
+      ? route.fulfill({ status: 400, json: { field: 'postal_address', error: 'Enter your full mailing address.' } })
+      : route.fallback())
+    await address.fill('An incomplete mailing address')
+    await save.click()
+    await panel.locator('#sender-address-error').waitFor()
+    assert.equal(await address.getAttribute('aria-invalid'), 'true')
+    assert.match(await address.getAttribute('aria-describedby'), /sender-address-help sender-address-error/)
+    assert.equal(await address.inputValue(), 'An incomplete mailing address')
+    assert.equal(await name.inputValue(), 'Alex')
+    assert.equal(await panel.locator('#sender-booking-error').count(), 0)
+    await address.fill('Synthetic test address')
+    await name.fill('Sam')
+    await page.unroute('**/api/outreach/settings')
     await panel.getByRole('button', { name: 'More information' }).first().click()
     await panel.getByText(/Connecting asks Google only for permission to send email as you/).waitFor()
     // Consent text must never be clipped: the whole popover stays inside the viewport, even on a 390px phone.
@@ -109,7 +149,41 @@ try {
     await panel.scrollIntoViewIfNeeded()
     await shot(page, 'gmail-settings-scope-mobile')
     assert.equal(await panel.getByText(/Only threads dazl started are read|never lists, searches, or reads anything else/).count(), 0)
+    // #2166 The resume action belongs to an actual pause with reply-reading consent.
+    let reading = false
+    await page.route('**/api/outreach', route => route.fulfill({ json: { messages: [] } }))
+    await page.route('**/api/outreach/sequences', route => route.fulfill({ json: {
+      scheduler: 'paused', gates: [{ id: 'read_consent', ok: reading }], sequences: [], test_addresses: [], status: {}, campaigns: [],
+    } }))
+    await page.goto(base + '/app/outreach', { waitUntil: 'networkidle' })
+    await page.getByTestId('sequences-need-reading').waitFor()
+    const resume = page.getByRole('button', { name: 'Resume sending' })
+    assert.equal(await resume.count(), 0)
+    reading = true
+    await page.evaluate(() => window.dispatchEvent(new Event('sender-updated')))
+    await resume.waitFor()
+    assert.ok(await resume.isEnabled())
     await ctx.close()
+  }
+  {
+    // The explainer reads the signed-in workspace on the server. Never start OAuth in this check.
+    const { ctx, page } = await open('/app/connect-gmail')
+    const action = page.getByTestId('gmail-explainer-continue')
+    await action.waitFor()
+    const settings = new Database(DB)
+    try {
+      settings.prepare("INSERT INTO gmail_accounts (tenant_id,email,refresh_ct,status,read_granted) VALUES ('u1','sender@example.test','fixture','active',1)").run()
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.getByRole('heading', { name: 'Gmail is connected' }).waitFor()
+      assert.equal(await action.isVisible(), false)
+      await page.getByText('Review permissions and reconnect').click()
+      await action.waitFor()
+      assert.match(await page.getByTestId('gmail-explainer').innerText(), /Reply reading will stop/)
+    } finally {
+      settings.prepare("DELETE FROM gmail_accounts WHERE tenant_id='u1'").run()
+      settings.close()
+      await ctx.close()
+    }
   }
   {
     const oldRequests = new Set()

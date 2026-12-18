@@ -2,7 +2,7 @@
 // Run:  cd web && npm run build && node test/ui/landing.ui.mjs   (SHOTS=<dir> also saves desktop + mobile screenshots)
 // Real production build, throwaway database, server under test/helpers/net-fence.ts; signed out; every /api/* call
 // answered from a stub and off-host requests aborted. It proves, on the rendered page:
-//   1. one promise with a dated primary source, a sample email, one "Start free" (Google sign-in) and a secondary "See how it works";
+//   1. one promise with a dated primary source, a sample email, one "Start free" (Google or email) and a secondary "See how it works";
 //   2. the demo plays the flow (five businesses in five countries, picked by chips or one per loop): the ask typed
 //      (who to reach, no cursor: the box is not an input, #1705), the four checks tick, "3 leads ready" (2 more set
 //      aside) with 3 lead cards (name, title, company, fit pill, quoted signal with date), then a Play card "Saved as
@@ -60,7 +60,7 @@ try {
     })
     assert.ok(alignment < 3, 'secondary action text is centered in its touch target')
     const intro = hero.getByRole('textbox', { name: 'Website or business description' })
-    const proceed = hero.getByRole('button', { name: 'Continue with Google' })
+    const proceed = hero.getByRole('button', { name: 'Continue to sign up' })
     await intro.fill('ftp://example.com')
     await proceed.click()
     await hero.getByRole('alert').waitFor({ state: 'visible' })
@@ -116,7 +116,9 @@ try {
     const starts = main.getByRole('link', { name: 'Start free', exact: true })
     assert.equal(await starts.evaluateAll(nodes => nodes.filter(n => n.getBoundingClientRect().top < innerHeight).length), 1)
     const cta = page.getByTestId('hero-cta')
-    assert.equal(await cta.innerText(), 'Start free'); assert.equal(await cta.getAttribute('href'), '/api/auth/google', 'Start free is Google sign-in')
+    assert.equal(await cta.innerText(), 'Start free')
+    assert.ok(await starts.count() >= 2, 'start free is available in the header and pricing section')
+    for (const link of await starts.all()) assert.equal(await link.getAttribute('href'), '/sign-up', '#2165 every Start free offers Google and email')
     assert.equal(await page.getByRole('link', { name: 'See how it works' }).getAttribute('href'), '#how')
     if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${kind}-hero.png`) })
     // 2. The demo plays through to the live Play.
@@ -211,13 +213,39 @@ try {
     if (process.env.SHOTS) { await page.locator('#how').scrollIntoViewIfNeeded(); await page.screenshot({ path: path.join(process.env.SHOTS, `${kind}-steps.png`) }); await page.screenshot({ path: path.join(process.env.SHOTS, `${kind}-full.png`), fullPage: true }) }
     const seller = kind === 'mobile' ? 'studio.example' : 'Sales training and coaching for B2B teams'
     await intro.fill(seller)
+    await Promise.all([page.waitForURL(url => url.pathname === '/sign-up'), proceed.click()])
+    assert.equal(new URL(page.url()).search, '', 'seller text stays out of the sign-up URL')
+    const signup = page.getByTestId('sign-up-form')
+    await signup.waitFor({ state: 'visible' })
+    assert.equal(await signup.getAttribute('action'), '/api/auth/signup')
+    assert.equal(await signup.getByLabel('Email', { exact: true }).isVisible(), true)
+    const google = page.getByTestId('google-primary')
+    assert.equal(await google.getAttribute('href'), '/api/auth/google')
+    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('dazl:landing-introduction')).text), seller)
+    if (kind === 'mobile') {
+      // The email path still requires confirmation. Intercept this local test's request before any mail is sent.
+      let sent
+      await page.route('**/api/auth/signup', route => {
+        sent = route.request().postDataJSON()
+        return route.fulfill({ json: { check_email: true } })
+      })
+      await signup.getByLabel('Your name').fill('Alex')
+      await signup.getByLabel('Email', { exact: true }).fill('seller@example.test')
+      await signup.getByLabel('Password', { exact: true }).fill('Example12345')
+      await signup.getByRole('button', { name: 'Create your account' }).click()
+      await page.getByRole('heading', { name: 'Check your email' }).waitFor()
+      assert.equal(sent.email, 'seller@example.test')
+      assert.equal(JSON.stringify(sent).includes(seller), false, 'the introduction is not submitted during email sign-up')
+      assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('dazl:landing-introduction')).text), seller)
+      await page.goto(base + '/sign-up', { waitUntil: 'networkidle' })
+    }
     await page.route(url => url.pathname === '/api/auth/google', route => route.fulfill({ contentType: 'text/html', body: 'Sign in' }))
-    await Promise.all([page.waitForURL(url => url.pathname === '/api/auth/google'), proceed.click()])
+    await Promise.all([page.waitForURL(url => url.pathname === '/api/auth/google'), google.click()])
     assert.equal(new URL(page.url()).search, '', 'seller text stays out of OAuth')
     assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('dazl:landing-introduction')).text), seller)
     await ctx.close()
   }
-  console.log('landing UI check passed: sourced example + one Start free (Google) + See how it works; demo types the ask, ticks 4 checks, 3 ready leads (2 held) with 3 cards, labelled as an example, Play saved without a repeat promise; 3 steps, proof, pricing, footer; mobile header menu; old tabs/monospace/disclaimer/BYOK gone; no horizontal scroll at 390px')
+  console.log('landing UI check passed: sourced example + one Start free (Google or email) + See how it works; demo types the ask, ticks 4 checks, 3 ready leads (2 held) with 3 cards, labelled as an example, Play saved without a repeat promise; 3 steps, proof, pricing, footer; mobile header menu; old tabs/monospace/disclaimer/BYOK gone; no horizontal scroll at 390px')
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
 }
