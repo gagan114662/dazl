@@ -66,6 +66,43 @@ for (const mode of ['invalid-plan', 'abort', 'plan-budget'] as const) {
     } finally { globalThis.fetch = realFetch }
   })
 }
+for (const mode of ['repair-settled', 'repair-write-failure', 'venue-refused'] as const) {
+  bothEngines(`#2249 planner correction accounts for every question before continuing: ${mode}`, async ({ db }) => {
+    await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, tenant, 'Seller', 'food', 'Toronto'])
+    const original = globalThis.fetch
+    let plans = 0, venues = 0, searches = 0
+    const observed = Object.create(db) as typeof db
+    observed.tx = async (body, isolation) => {
+      if (mode === 'repair-write-failure' && plans === 2) throw new Error('settlement unavailable')
+      return db.tx(body, isolation)
+    }
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/health') return Response.json(gatewayContract)
+      if (url.hostname === 'search.fixture.test') { searches++; return Response.json({}) }
+      const { response_kind: kind } = JSON.parse(String(init?.body))
+      if (kind === 'buyer_venues') venues++
+      else if (kind === 'buyer_company_plan') plans++
+      if (mode === 'repair-write-failure' && plans === 2) return Response.json({ error: 'invalid_completion' }, { status: 400 })
+      return Response.json({ model: gatewayContract.model, usage: { prompt_tokens: 100, completion_tokens: 20 },
+        stop_reason: mode === 'venue-refused' && kind === 'buyer_venues' ? 'refusal' : 'end_turn',
+        response: JSON.stringify(kind === 'buyer_venues' ? { venues: [] } : { ...plan, search_queries: [] }) })
+    }
+    try {
+      const result = await runWithScanSpend({ db: observed, jobId: mode, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: 1 },
+        () => runHermesDiscovery({ query: 'Offices hiring a new director in Toronto', offer: 'Breakfast catering' }, { apiKey: 'fixture' }))
+      const rows = await scanSpendCalls(db, mode, tenant)
+      assert.equal(venues, 1)
+      assert.equal(plans, mode === 'venue-refused' ? 1 : 2)
+      assert.equal(searches, 0)
+      assert.equal(rows.length, venues + plans)
+      assert.equal(rows.filter(row => row.status === 'reserved' && row.actual_usd === null).length, mode === 'repair-write-failure' ? 1 : 0)
+      assert.equal(rows.filter(row => row.status === 'settled' && row.actual_usd! > 0).length, mode === 'repair-settled' ? 3 : 2)
+      assert.equal(result.usd, rows.reduce((sum, row) => sum + (row.actual_usd ?? 0), 0))
+      assert.equal(result.failure?.message, mode === 'repair-write-failure' ? 'accounting_uncertain' : mode === 'venue-refused' ? 'provider_rejected' : 'buyer_intent_unresolved')
+    } finally { globalThis.fetch = original }
+  })
+}
 for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', 'transport-uncertain'] as const) {
   bothEngines(`Hermes model ledger: ${mode}`, async ({ db }) => {
     await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, tenant, 'Seller', 'food', 'Toronto'])

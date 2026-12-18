@@ -17,6 +17,71 @@ const seed = { company: 'Buyer Offices', domain: null, person: null, title: null
 const proven = { company: 'Buyer Offices', domain: 'buyer.example', person: null, title: null, person_source_url: null, email: null, email_source_url: null, evidence_url: url, evidence_quote: quote, signal: quote, why: quote, competitive_relation: 'end_buyer', status: 'complete' }
 const context = { location: 'Oakville', offer: 'Office bakery catering', roles: ['Office Manager'] }
 const base = { search: async () => [], read: async (u: string) => u === url ? page : null, mx: async () => true }
+
+// The subscription gateway can lose a follow-up after the company and person have already been verified.
+const unavailable = () => Object.assign(new Error('buyer_completion_unavailable'), { name: 'CompletionRejected', status: 502, gatewayError: 'flat_plan_failed' })
+const owner = { person: 'Dana Ruiz', title: 'Founder', person_source_url: url }
+const buyer = { ...context, roles: ['Founder'], brief: 'Founders and CEOs of small B2B companies that sell to other businesses and do their own outbound prospecting.' }
+const day = new Date(Date.now() - 2 * 86400_000).toISOString().slice(0, 10)
+const event = `Buyer Offices opened a new office on ${day}.`
+const readOwner = async (u: string) => u === url ? { ...page, text: event + ' Dana Ruiz, Founder. ' + quote } : null
+const verified = { ...proven, ...owner, evidence_quote: event, signal: event, signal_date: day }
+
+test('#2250 #2251 a failed contact follow-up saves only the verified person and dated company proof, once', async () => {
+  const published: CheckedLead[] = []
+  let turns = 0, searches = 0
+  const lead = await researchBuyer(seed, buyer, { ...base, read: readOwner, publish: l => { published.push(l) },
+    qualify: async () => ({ verdict: 'MATCH', score: 88, deciding_quote: quote }),
+    search: async () => { searches++; return [] },
+    ask: async () => { if (++turns === 1) return { action: 'finish', record: verified }; throw unavailable() } })
+  assert.equal(turns, 2)
+  assert.equal(searches, 0, 'no further lookups after the gateway stopped')
+  assert.deepEqual(published, [lead])
+  assert.ok(isShown(lead))
+  assert.equal(lead.proof, 'confirmed')
+  assert.equal(lead.qualification?.score, 88)
+  assert.equal(lead.evidence_quote, event)
+  assert.equal(lead.date, day)
+  assert.equal(lead.date_on_page, true)
+  assert.equal(lead.person, owner.person)
+  assert.equal(lead.person_source_url, url)
+  assert.equal(lead.email ?? null, null)
+  assert.equal(lead.linkedin_url ?? null, null)
+  assert.equal(lead.contact_research?.reason, 'verification_unavailable')
+})
+
+test('#2250 #2251 a verified person without company proof, cancellation and uncertain accounting never publish on an interruption', async () => {
+  for (const cause of ['unproven', 'cancelled', 'accounting_uncertain']) {
+    const ac = new AbortController(), published: CheckedLead[] = []
+    const failure = cause === 'accounting_uncertain' ? new Error(cause) : unavailable()
+    const record = cause === 'unproven' ? { ...verified, signal_date: null, evidence_quote: 'Buyer Offices just moved to another country.', signal: 'Buyer Offices just moved to another country.' } : verified
+    let turns = 0
+    await assert.rejects(researchBuyer(seed, buyer, { ...base, signal: ac.signal, read: readOwner, publish: l => { published.push(l) },
+      ask: async () => { if (++turns === 1) return { action: 'finish', record }; if (cause === 'cancelled') ac.abort(); throw failure } }),
+    e => e === failure || (cause === 'cancelled' && e === ac.signal.reason))
+    assert.equal(turns, 2)
+    assert.deepEqual(published, [], cause)
+  }
+})
+
+test('#2250 a newly read team page cannot bypass the location check when the next turn is unavailable', async () => {
+  const directory = 'https://directory.example/listing', home = 'https://buyer.example/'
+  const listing = { ...page, title: 'Directory listing', url: directory, text: event }
+  const site = { ...page, url: home, navigation_links: [url] }
+  for (const located_in of ['Oakville', 'Elsewhere']) {
+    let turns = 0, teamRead = false
+    const record = { ...proven, evidence_url: directory, evidence_quote: event, signal: event, located_in, area: 'in_named_place' }
+    const lead = await researchBuyer({ ...seed, evidence_url: directory }, buyer, { ...base, publish: () => {},
+      read: async u => { if (u === url) teamRead = true; return u === directory ? listing : u === home ? site : u === url ? page : null },
+      ask: async () => { if (++turns === 1) return { action: 'finish', record }; throw unavailable() } })
+    assert.equal(teamRead, true)
+    assert.equal(isShown(lead), located_in === buyer.location)
+    assert.equal(lead.person ?? null, null)
+    assert.equal(turns, located_in === buyer.location ? 2 : 1)
+    assert.equal(lead.contact_research?.reason, located_in === buyer.location ? 'verification_unavailable' : 'outside_service_area')
+  }
+})
+
 // Every refusal that is not a spending limit of the search or the account, by the reason codes lib/scan/spend-cap.ts, lib/llm/spend-pool.ts and
 // lib/llm/spend-guard.ts throw: a lost claim, accounting that is uncertain or unsettled, a price that is unknown or invalid, a provider's rejection.
 const NOT_A_LIMIT = ['ownership_lost', 'scan_not_found', 'accounting_uncertain', 'accounting_unsettled', 'reservation_not_saved', 'reservation_invalid', 'ledger_unavailable',

@@ -348,7 +348,11 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    const likely=likelyEmail(checked.person,checked.domain,[...pages.values()])
    if(likely&&await deps.mx(checked.domain).catch(()=>false))checked={...checked,likely_email:likely.address,likely_email_source_url:likely.learned_from}
   }
-  checked={...checked,...(qualification?{qualification}:{}),contact_research:{reason,pages_read:reads,team_pages_read:teamReads,linkedin_match:!!checked.linkedin_url,turns}}
+  return publishChecked(checked,reason)
+ }
+ // Save a finished record without asking for more contact work when the gateway has stopped answering.
+ const publishChecked=async(record:CheckedLead,reason:string)=>{
+  let checked:CheckedLead={...record,...(qualification?{qualification}:{}),contact_research:{reason,pages_read:reads,team_pages_read:teamReads,linkedin_match:!!record.linkedin_url,turns}}
   // The telephone numbers this organisation prints: on the pages of its own website that were read, or, with no website known,
   // just after its name on the page it was found on. Used only to tell the same-place question which names share a number.
   {
@@ -506,6 +510,11 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   let response:unknown
   try{response=await deps.ask(prompt,stable).catch(async e=>{if(!unreadable(e))throw e;return deps.ask(prompt,stable).catch(again=>{if(!unreadable(again))throw again;return null})})}
   catch(e){
+   // A refused follow-up cannot undo a completed verification. Only a record that passed the buyer, area and proof
+   // checks below counts, never a seed, a proposed person alone, or a cancelled search.
+   if(e instanceof Error&&e.name==='CompletionRejected'&&!deps.signal?.aborted&&bestRecord&&best.proof==='confirmed'&&isShown(best)&&!best.buyer_excluded){
+    return publishChecked(best,'verification_unavailable')
+   }
    // The search's spending limit refused this turn. A company already proven (a record passed the checks) ends here with that
    // record and the contact verified so far: nothing about it is lost. An unproven one is passed on as not checked.
    if(deps.outOfBudget?.(e)&&best.proof==='confirmed'&&isShown(best))return finish('research_budget_stopped')
@@ -583,6 +592,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
      if(site){deps.note?.({site_searched:true});if(typeof record.domain!=='string'||!record.domain)record.domain=site}
     }catch{/* the search source was unavailable: the record stands as it was */}
    }
+   let freshPeoplePages=false
    if(!siteSwept&&!final&&site&&site!==sweptHost&&!checked.person&&!checked.buyer_excluded&&record.competitive_relation==='end_buyer'&&record.area!=='elsewhere'&&sameWebsite(site,site)){
     siteSwept=true;hardHost=site
     try{
@@ -611,7 +621,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
      }
      // Logged so the yield of this step can be read per search: was the front page readable, the website established, and how many people pages it opened.
      deps.note?.({people_pages:{front_read:!!home?.text,site_established:!!checked.domain,opened:fresh}})
-     if(fresh&&!checked.person){if(rank(checked)>rank(best)){best=checked;bestRecord=record};feedback={note:'The company\'s own team, contact and about pages were just read and are now listed with text under SOURCES. If one of them prints a named person in a buying role, finish again with that person: the name and the title copied exactly as printed, person_source_url set to that page, and their own email only if that page prints it beside their name. If none does, finish again exactly as before.'};continue}
+     freshPeoplePages=!!fresh&&!checked.person
     }catch{/* the website could not be opened: the record stands as it was */}
    }
    // A record that says the organisation competes with the seller, or is not an end buyer, rules it out: an earlier accepted
@@ -641,6 +651,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    checked=retainDatedClaim(previousClaim,checked,record.signal_date)
    previousClaim=checked
    if(rank(checked)>rank(best)){best=checked;bestRecord=record}
+   if(freshPeoplePages){feedback={note:'The company\'s own team, contact and about pages were just read and are now listed with text under SOURCES. If one of them prints a named person in a buying role, finish again with that person: the name and the title copied exactly as printed, person_source_url set to that page, and their own email only if that page prints it beside their name. If none does, finish again exactly as before.'};continue}
    if(checked.proof==='confirmed'&&isShown(checked)&&typeof record.person==='string'&&record.person.trim())personRecord=record
    let repairNow=false
    if(checked.proof==='confirmed'&&isShown(checked)){

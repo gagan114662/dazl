@@ -108,3 +108,144 @@ test('#2249 one repeated brief cannot discard the other discovery queries or cha
   assert.equal(prompts.length, 1)
   assert.ok(prompts[0].includes(original))
 })
+
+async function incompletePlan(query: string, repair: Record<string, unknown>, offer = 'Sales training') {
+  const original = globalThis.fetch
+  const plans: string[] = [], searches: string[] = [], classifications: string[] = []
+  let venues = 0
+  const skip = ['agences de prospection', 'consultants indépendants']
+  const criteria = '\nREVIEWED SIGNAL: public announcement within 90 days'
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input))
+    if (u.pathname === '/health') return Response.json(contract)
+    if (u.hostname === 'search.fixture.test' && !init?.body) return new Response('')
+    const body = JSON.parse(String(init?.body))
+    if (u.hostname === 'search.fixture.test') {
+      searches.push(...body.queries)
+      return Response.json(Object.fromEntries(body.queries.map((q: string) => [q, [
+        { title: 'Industry news', url: 'https://index.fixture.test/news', snippet: 'A listing without company proof.' },
+      ]])))
+    }
+    assert.equal(u.hostname, 'hermes.fixture.test')
+    if (body.response_kind === 'buyer_venues') { venues++; return Response.json({ text: '{"venues":[]}' }) }
+    if (body.response_kind === 'buyer_company_plan') {
+      plans.push(body.prompt)
+      const first = { seller_category: offer, buyer_types: [], buyer_contacts: [], search_queries: [query] }
+      return Response.json({ text: JSON.stringify(plans.length === 1 ? first : repair) })
+    }
+    assert.equal(body.response_kind, 'buyer_candidates')
+    classifications.push(body.prompt)
+    return Response.json({ text: '{"candidates":[]}' })
+  }
+  try {
+    const result = await runWithoutAccountSpend('test', () => runHermesDiscovery(
+      { query, offer, skip, criteria }, { apiKey: 'fixture', readPage: async () => null },
+    ))
+    assert.equal(venues, 1)
+    assert.deepEqual(result.leads, [])
+    return { result, plans, searches, classifications, criteria, skip }
+  } finally { globalThis.fetch = original }
+}
+
+test('#2249 an incomplete plan for people acting for businesses gets one correction with the original audience and exclusions', async () => {
+  for (const query of [
+    'New heads of sales at small software companies who started in the last 90 days',
+    'Founders posting that they are hiring their first marketer',
+    'People engaging with public posts about call coaching',
+    'Personnes qui commentent des publications sur la vente, sauf les agences et les consultants',
+  ]) {
+    const activity = 'annonce publique "prise de poste"'
+    const { result, plans, searches, classifications, criteria, skip } = await incompletePlan(query, {
+      seller_category: 'Sales training', buyer_types: ['Software companies'], buyer_contacts: [], search_queries: [query, activity],
+    })
+    assert.equal(result.stop, 'end_turn', result.note ?? '')
+    assert.equal(plans.length, 2)
+    assert.equal(result.requests, 4, 'one venue, two plan calls and one classification')
+    assert.ok(plans[1].includes(query) && plans[1].includes(criteria) && plans[1].includes('Sales training'))
+    assert.ok(searches.includes(activity), 'the recovered activity is searched within the original limit')
+    assert.ok(searches.length <= 3 && !searches.includes(query))
+    assert.equal(classifications.length, 1)
+    assert.ok(classifications[0].includes(query))
+    for (const exclusion of skip) assert.ok(plans[1].includes(exclusion) && classifications[0].includes(exclusion))
+  }
+})
+
+test('#2249 an unresolved correction or missing seller offer never becomes a generic company search', async () => {
+  const query = 'People who posted a request for recommendations'
+  for (const offer of ['Training', '']) {
+    const { result, plans, searches } = await incompletePlan(query, { seller_category: offer, buyer_types: ['Studios'], search_queries: [query] }, offer)
+    assert.equal(result.failure?.message, 'buyer_intent_unresolved')
+    assert.equal(plans.length, offer ? 2 : 1)
+    assert.equal(result.requests, plans.length + 1)
+    assert.deepEqual(searches, [])
+  }
+})
+
+test('#2249 a planning refusal, lost venue charge, denied access or cancellation cannot trigger a corrective call', async () => {
+  const original = globalThis.fetch
+  try {
+    for (const cause of ['refusal', 'uncertain', 'denied', 'cancelled', 'market']) {
+      const controller = new AbortController(), calls: string[] = []
+      globalThis.fetch = async (input, init) => {
+        if (new URL(String(input)).pathname === '/health') return Response.json(contract)
+        const body = JSON.parse(String(init?.body))
+        calls.push(body.response_kind)
+        if (body.response_kind === 'buyer_venues') {
+          await new Promise<void>(resolve => setImmediate(resolve))
+          if (cause === 'uncertain') throw new TypeError('lost response')
+          if (cause === 'denied') return new Response(null, { status: 403 })
+          if (cause === 'cancelled') controller.abort()
+          return Response.json({ text: '{"venues":[]}' })
+        }
+        return Response.json({ text: JSON.stringify(cause === 'refusal' ? { refusal: 'declined' }
+          : { buyer_types: [], search_queries: [], location: cause === 'market' ? 'France' : '' }) })
+      }
+      const result = await runWithoutAccountSpend('test', () => runHermesDiscovery(
+        { query: 'Teams announcing new partnerships', offer: 'Reporting software', market: { country: 'CA' } },
+        { apiKey: 'fixture', signal: controller.signal },
+      ))
+      assert.equal(result.stop, 'error', cause)
+      assert.deepEqual(calls.sort(), ['buyer_company_plan', 'buyer_venues'], cause)
+      if (cause === 'uncertain') assert.equal(result.failure?.message, 'accounting_uncertain')
+      if (cause === 'market') assert.equal(result.failure?.message, 'buyer_market_mismatch')
+    }
+  } finally { globalThis.fetch = original }
+})
+
+for (const cause of ['plan-envelope', 'venue-envelope', 'venue-refusal', 'correction-refused', 'excluded-market'] as const) {
+  test(`#2249 #2257 an incomplete plan must stop at ${cause}`, async () => {
+    const original = globalThis.fetch
+    let plans = 0, venues = 0, searches = 0
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/health') return Response.json(contract)
+      if (url.hostname === 'search.fixture.test') {
+        searches++
+        return Response.json({})
+      }
+      const { response_kind } = JSON.parse(String(init?.body))
+      if (response_kind === 'buyer_venues') {
+        venues++
+        return Response.json({ stop_reason: cause === 'venue-envelope' ? 'refusal' : 'end_turn',
+          response: JSON.stringify(cause === 'venue-refusal' ? { refusal: 'declined' } : { venues: [] }) })
+      }
+      assert.equal(response_kind, 'buyer_company_plan')
+      if (++plans === 1) return Response.json({ stop_reason: cause === 'plan-envelope' ? 'refusal' : 'end_turn',
+        response: JSON.stringify({ seller_category: 'Sales training', buyer_types: [], search_queries: [] }) })
+      if (cause === 'correction-refused') return Response.json({ error: 'invalid_completion' }, { status: 400 })
+      return Response.json({ response: JSON.stringify({ seller_category: 'Sales training', buyer_types: ['Éditeurs'],
+        location: 'Berlin, Allemagne', search_queries: ['annonce publique "prise de poste"'] }) })
+    }
+    try {
+      const result = await runWithoutAccountSpend('test', () => runHermesDiscovery(
+        { query: 'Éditeurs au Canada, sauf en Allemagne', market: { country: 'CA' }, offer: 'Sales training' },
+        { apiKey: 'fixture', readPage: async () => null },
+      ))
+      assert.equal(venues, 1)
+      assert.equal(plans, cause === 'correction-refused' || cause === 'excluded-market' ? 2 : 1)
+      assert.equal(searches, 0)
+      assert.equal(result.stop, 'error')
+      if (cause === 'excluded-market') assert.equal(result.failure?.message, 'buyer_market_mismatch')
+    } finally { globalThis.fetch = original }
+  })
+}
