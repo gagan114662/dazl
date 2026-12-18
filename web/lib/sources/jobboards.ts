@@ -1,3 +1,4 @@
+import { stripHtml } from '../page-markup.ts'
 import { positiveBrief } from '../scan/search-audience.ts'
 import { US_CITY_RANKS, US_COUNTY_SHORT_NAMES } from './us-city-ranks.ts'
 import { STATES } from './us-states.ts'
@@ -497,7 +498,7 @@ export async function hnBoards(http: SafeGet, state: string | ((text: string) =>
     for (const h of Array.isArray(cm?.hits) ? cm.hits : []) {
       if (typeof h?.comment_text !== 'string' || String(h.parent_id) !== id) continue
       const text = unesc(h.comment_text)
-      if (!(typeof state === 'string' ? locationInState(state, text.replace(/<[^>]*>/g, ' ')) : state(text.replace(/<[^>]*>/g, ' ')))) continue
+      if (!(typeof state === 'string' ? locationInState(state, stripHtml(text)) : state(stripHtml(text)))) continue
       out.push(...(text.match(LINK) ?? []))
     }
   }

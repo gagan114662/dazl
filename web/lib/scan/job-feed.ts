@@ -1,3 +1,4 @@
+import { stripHtml, unwrapCdata } from '../page-markup.ts'
 import { accountHost } from './company-identity.ts'
 import { randomBytes } from 'node:crypto'
 import type Database from 'better-sqlite3'
@@ -29,7 +30,7 @@ export const PAGE_PHASE_MS = 20_000
 export interface FeedItem { company: string; role: string; url: string; date: string | null; site: string | null }
 export class JobFeedError extends Error {}
 
-const decode = (s: string) => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]*>/g, ' ')
+const decode = (s: string) => stripHtml(unwrapCdata(s))
   .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/\s+/g, ' ').trim()
 const tag = (b: string, n: string) => b.match(new RegExp(`<${n}(?:\\s[^>]*)?>([\\s\\S]*?)</${n}>`, 'i'))?.[1]
 

@@ -1,11 +1,10 @@
+import { stripHtml, unwrapCdata } from '../page-markup.ts'
 import { looksLikeHtml, statusNote, type Evidence, type SourceAdapter } from './types.ts'
 
 // RSS 2.0 and Atom. Same job as the feedparser backend in Agent Reach, written as a tiny parser with no dependency.
 const ENT: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
 export function decodeText(s: string): string {
-  return s
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/<[^>]*>/g, ' ')
+  return stripHtml(unwrapCdata(s))
     .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Math.min(Number(n), 0x10ffff)))
     .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)))
     .replace(/&([a-z]+);/gi, (m, n) => ENT[n.toLowerCase()] ?? m)

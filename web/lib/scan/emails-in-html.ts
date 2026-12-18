@@ -1,3 +1,5 @@
+import { stripHtml, visibleHtml } from '../page-markup.ts'
+
 // Email addresses a page shows: the targets of its mailto: links and the addresses printed in its visible text.
 //
 // This replaces a third-party parser (@crawlee/utils social.parseHandlesFromHtml) that was used for its addresses only. That parser
@@ -14,7 +16,7 @@ const entities = (s: string) => s.replace(/&(?:#64|#x40|commat|#46|#x2e|period|a
 
 export function emailsInHtml(html: unknown): string[] {
   if (typeof html !== 'string' || !html) return []
-  const page = html.length > MAX_CHARS ? html.slice(0, MAX_CHARS) : html
+  const page = visibleHtml(html.length > MAX_CHARS ? html.slice(0, MAX_CHARS) : html)
   const out: string[] = [], seen = new Set<string>()
   const add = (raw: string) => {
     const address = raw.trim().replace(/[.,;:]+$/, '')
@@ -27,7 +29,7 @@ export function emailsInHtml(html: unknown): string[] {
     try { target = decodeURIComponent(target) } catch { /* not percent-encoded: as written */ }
     for (const one of target.split(/[,;]/)) add(one)
   }
-  const text = entities(page.replace(/<[^>]{0,2000}>/g, ' '))
+  const text = entities(stripHtml(page))
   for (const m of text.matchAll(ADDRESS)) add(m[0])
   return out
 }

@@ -1,3 +1,4 @@
+import { stripHtml, visibleHtml } from '../page-markup.ts'
 import type Database from 'better-sqlite3'
 import type { Db } from '../db/client.ts'
 import { fetchPublicHtml, defaultLookup, type Lookup, type PublicFetchDeps } from '../net/public-fetch.ts'
@@ -33,7 +34,7 @@ export function parseHomepage(html: string): { title: string; description: strin
   const title = unescape(text(head, /<title[^>]*>([\s\S]*?)<\/title>/i)).slice(0, 300)
   const descTag = head.match(/<meta[^>]+name=["']description["'][^>]*>/i)?.[0] ?? head.match(/<meta[^>]+content=["'][^"']*["'][^>]+name=["']description["'][^>]*>/i)?.[0] ?? ''
   const description = unescape(descTag.match(/content=["']([\s\S]*?)["']/i)?.[1]?.trim() ?? '').slice(0, 500)
-  const h1s = [...html.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/gi)].map(m => unescape(m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, 200)).filter(Boolean).slice(0, 10)
+  const h1s = [...visibleHtml(html).matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/gi)].map(m => unescape(stripHtml(m[1]).replace(/\s+/g, ' ').trim()).slice(0, 200)).filter(Boolean).slice(0, 10)
   const canonTag = head.match(/<link[^>]+rel=["']canonical["'][^>]*>/i)?.[0] ?? ''
   const canonical = canonTag.match(/href=["']([^"']+)["']/i)?.[1]?.trim() ?? ''
   return { title, description, h1s, canonical }

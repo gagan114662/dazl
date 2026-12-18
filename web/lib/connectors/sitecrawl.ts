@@ -1,3 +1,4 @@
+import { jsonLdBodies, sectionMarkup, stripHtml, visibleHtml } from '../page-markup.ts'
 import { COMPANY_INBOX_LABEL } from '../discover/card.ts'
 import { contactPageOnSite } from '../discover/company-lines.ts'
 export { contactPageOnSite }
@@ -85,29 +86,9 @@ export const sitecrawlEnabled = (env: Record<string, string | undefined> = proce
 type GetResult = { status: number; body: string; finalUrl: string; text?: string; redirect?: string }
 export type Get = (url: string, opts?: { signal?: AbortSignal; noRedirect?: boolean }) => Promise<GetResult | null>
 
-// #1122: a page's visible text, in ONE linear pass (no backtracking pattern: a page of unclosed "<script" or "<" must not cost quadratic time,
-// as /<(script|style)[\s\S]*?<\/\1>/ and /<[^>]+>/ do - measured 22 s and 53 s on 800 KB of "<script "). Script, style, noscript, svg and
-// template blocks and HTML comments are dropped; every tag becomes a space; whitespace is collapsed.
-const SKIP_BLOCK = new Set(['script', 'style', 'noscript', 'svg', 'template'])
+// #1122: a self-closing icon or unclosed block must not hide a namesake's conflicting address.
 export function plainText(html: string, max = 200_000): string {
-  const out: string[] = []; let len = 0, i = 0; const unclosed = new Set<string>()
-  const low = html.replace(/[A-Z]/g, c => c.toLowerCase())   // same length (ASCII only), so offsets match
-  while (i < html.length && len < max) {
-    const lt = html.indexOf('<', i)
-    const end = lt < 0 ? html.length : lt
-    if (end > i) { const piece = html.slice(i, end); out.push(piece); len += piece.length }
-    if (lt < 0) break
-    if (low.startsWith('<!--', lt)) { const c = html.indexOf('-->', lt + 4); i = c < 0 ? html.length : c + 3; out.push(' '); continue }
-    const gt = html.indexOf('>', lt + 1)
-    if (gt < 0) break
-    const name = /^<\/?\s*([a-z0-9-]+)/.exec(low.slice(lt, Math.min(gt + 1, lt + 40)))?.[1] ?? ''
-    i = gt + 1
-    // a block is skipped only when it is OPENED (not "<svg .../>", not a closing tag) AND closed later; an unclosed one keeps the rest of the page
-    // (council: a self-closing <svg/> used to swallow everything after it, hiding a namesake's out-of-state address from the place check)
-    if (SKIP_BLOCK.has(name) && low[lt + 1] !== '/' && html[gt - 1] !== '/' && !unclosed.has(name)) { const close = low.indexOf(`</${name}`, i); if (close >= 0) i = html.indexOf('>', close) + 1 || html.length; else unclosed.add(name) }   // a name never closed later is not searched for again (linear)
-    out.push(' ')
-  }
-  return out.join('').replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim().slice(0, max)
+  return stripHtml(html, ' ', { keepUnclosed: true, max }).replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim().slice(0, max)
 }
 // A page larger than MAX_BYTES (a site builder's homepage can be 2 MB of inline styling, with the address in its footer) is still read for its
 // TEXT up to TEXT_BYTES: the stored body stays capped at MAX_BYTES (what every extractor reads, unchanged), and its visible text, from the whole
@@ -272,7 +253,7 @@ const fold = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\
 export function homeHeading(rawHtml: string): string {
   const html = visibleMarkup(rawHtml.slice(0, 400_000))
   const parts: string[] = []
-  for (const m of html.slice(0, 400_000).matchAll(/<(title|h1)\b[^>]*>([\s\S]{0,300}?)<\/\1>/gi)) { if (parts.length < 6) parts.push(m[2].replace(/<[^>]+>/g, ' ')) }
+  for (const m of html.slice(0, 400_000).matchAll(/<(title|h1)\b[^>]*>([\s\S]{0,300}?)<\/\1>/gi)) { if (parts.length < 6) parts.push(stripHtml(m[2])) }
   for (const m of html.slice(0, 400_000).matchAll(/<meta\b[^>]*\bproperty\s*=\s*["']og:site_name["'][^>]*\bcontent\s*=\s*["']([^"']{1,200})["']/gi)) { if (parts.length < 8) parts.push(m[1]) }
   return parts.join(' | ').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 2000)
 }
@@ -402,7 +383,7 @@ export function recordCompanyDomain(recordCompany: string, company: string): str
 export function recordNamedSites(text: string, company: string): string[] {
   const want = norm(company); if (want.length < 4) return []
   const out: string[] = []
-  for (const m of text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/<[^>]+>/g, ' ').replace(/https?:\/\//gi, ' ').matchAll(/(?<![\w.@-])((?:www\.)?[a-z0-9-]+\.[a-z]{2,}(?:\.[a-z]{2})?)(?![\w-])/gi)) {
+  for (const m of stripHtml(text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')).replace(/https?:\/\//gi, ' ').matchAll(/(?<![\w.@-])((?:www\.)?[a-z0-9-]+\.[a-z]{2,}(?:\.[a-z]{2})?)(?![\w-])/gi)) {
     const host = registrable(m[1].toLowerCase())
     if (!host || SOCIAL.test(host) || !siteHostOk(host) || NOT_OWN_SITE.has(nameLabel(host))) continue
     if (nameLabel(host) === want && !out.includes(host)) out.push(host)
@@ -437,7 +418,7 @@ export function findCompanySitesWithBasis(company: string, evidenceHtml: string,
     const host = registrable(u.hostname)
     if (host === own || SOCIAL.test(host) || !siteHostOk(host)) continue   // never an IP literal or a single label: the private-address guard only runs for names
     if (labelMatches(nameLabel(host), want)) push(host, 'evidence_link_domain_label')
-    else if (norm(m[2].replace(/<[^>]+>/g, ' ')).includes(want) && want.length >= 5) byText.push(host)
+    else if (norm(stripHtml(m[2])).includes(want) && want.length >= 5) byText.push(host)
   }
   for (const h of byText) push(h, 'evidence_link_text')
   // #1122: a job board or directory page often names the employer's site only in its structured data (JobPosting.hiringOrganization,
@@ -455,7 +436,7 @@ export function findCompanySitesWithBasis(company: string, evidenceHtml: string,
 // aria-hidden="true", display:none / visibility:hidden inline, hidden/d-none classes) with everything inside it. One linear pass over the tags.
 const VOID_TAG = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/
 export function visibleMarkup(html: string): string {
-  const src = html.slice(0, 2_000_000).replace(/<!--[\s\S]*?(?:-->|$)/g, ' ').replace(/<(script|style|noscript|template|svg)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
+  const src = visibleHtml(html.slice(0, 2_000_000))
   const out: string[] = []; const stack: Array<{ tag: string; hide: boolean }> = []
   let hiddenDepth = 0, last = 0
   const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
@@ -501,13 +482,13 @@ export function postingNamedSites(company: string, html: string, pageHost = ''):
   }
   const vis = visibleMarkup(html)
   for (const m of vis.matchAll(/<a\b[^>]*\bhref\s*=\s*["'](https?:\/\/[^"'#]+)["'][^>]*>([\s\S]{0,120}?)<\/a>/gi)) {
-    if (EMPLOYER_SITE_LABEL.test(m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())) add(m[1], false)
+    if (EMPLOYER_SITE_LABEL.test(stripHtml(m[2]).replace(/\s+/g, ' ').trim())) add(m[1], false)
   }
   // A template field of the posting, not poster-written text: <dt>Website</dt><dd>host</dd> or a table row <th|td>Website</th|td><td>host</td>.
   for (const m of vis.matchAll(/<(dt|th|td)\b[^>]*>([\s\S]{0,80}?)<\/\1>\s*<(dd|td)\b[^>]*>([\s\S]{0,300}?)<\/\3>/gi)) {
-    if (!/^(?:employer\s+|company\s+)?web\s?site\s*:?$/i.test(m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())) continue
+    if (!/^(?:employer\s+|company\s+)?web\s?site\s*:?$/i.test(stripHtml(m[2]).replace(/\s+/g, ' ').trim())) continue
     const href = /<a\b[^>]*\bhref\s*=\s*["'](https?:\/\/[^"']+)["']/i.exec(m[4])?.[1]
-    const value = m[4].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+    const value = stripHtml(m[4]).replace(/\s+/g, ' ').trim()
     if (href) add(href, false); else if (/^(?:https?:\/\/)?[^\s/:]+\.[a-z]{2,}(?::\d{1,5})?(?:\/\S{0,200})?$/i.test(value) && value.length <= 250) add(value, false)
   }
   return out.slice(0, 1)
@@ -713,8 +694,8 @@ export interface Found { kind: 'email' | 'phone' | 'person'; value: string; labe
 // They live inside <script>, which the visible-text pass strips, so read them first.
 function jsonLdEmails(html: string): string[] {
   const out: string[] = []
-  for (const m of html.matchAll(/<script[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
-    let root: unknown; try { root = JSON.parse(m[1]) } catch { continue }
+  for (const json of jsonLdBodies(html)) {
+    let root: unknown; try { root = JSON.parse(json) } catch { continue }
     const stack = [root]
     while (stack.length) {
       const node = stack.pop()
@@ -759,9 +740,9 @@ function contactSlots(rows: Found[]): Found[] {
 
 function officePhones(html: string, site: string): string[] {
   const numbers: string[] = []
-  for (const block of html.matchAll(/<script[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+  for (const json of jsonLdBodies(html)) {
     let root
-    try { root = JSON.parse(block[1]) } catch { continue }
+    try { root = JSON.parse(json) } catch { continue }
     const list = (v: unknown) => Array.isArray(v) ? v : [v]
     for (const org of list(root).flatMap(obj => [obj, ...list(obj?.['@graph'])])) {
       if (!org || !list(org['@type']).some(t => t === 'Organization' || t === 'LocalBusiness')) continue
@@ -782,7 +763,7 @@ function officePhones(html: string, site: string): string[] {
 export function extractContacts(html: string, pageUrl: string, site: string): Found[] {
   html = revealEmails(html) // #1036: Cloudflare-protected and [at]/[dot] addresses read as a visitor sees them
   const out = new Map<string, Found>()
-  const body = html.replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ')
+  const body = visibleHtml(html)
   const add = (f: Found) => { if (!out.has(f.kind + f.value)) out.set(f.kind + f.value, f) }
   // mailto: links and addresses in visible text (lib/scan/emails-in-html.ts, one bounded pass); JSON-LD and
   // deobfuscation cover the two forms that misses. The filters below decide what is kept.
@@ -816,7 +797,7 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   for (const number of officePhones(html, site)) addPhone(number)
   // Office pages often have a country code on its own line under each address.
   if (contactPageOnSite(pageUrl, site)) {
-    for (const line of body.replace(/<[^>]+>/g, '\n').split(/\r?\n/)) {
+    for (const line of stripHtml(body, '\n').split(/\r?\n/)) {
       if (/^\+\d{1,3}[ .-][()\d .-]{7,28}\d$/.test(line.trim())) addPhone(line)
     }
   }
@@ -824,7 +805,7 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   // "WhatsApp 082 555 0100"), which many small businesses print without a tel: link. Only a labelled number counts, so
   // dates, prices, references and registration numbers are left out. A number already read from a tel: link is not added
   // again in another format.
-  const text = body.replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
+  const text = stripHtml(body).replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
   const PHONE_LABEL = /(?:^|[^\p{L}])(?:t[eé]l[eé]?(?:f|ph)?[\p{L}]*|phone|call(?:\s+us)?|mobile|cell|whats\s?app)\.?\s*(?:\([^)\d]{1,12}\))?\s*(?:(?:on|at)\s+)?[:.\-–]?\s*(\+?\s?\(?\+?\d[\d\s().\-]{6,18}\d)(?![\p{L}\p{N}])/giu
   const suffixes = new Set([...numbers].map(digits => digits.slice(-9)))
   for (const m of text.matchAll(PHONE_LABEL)) {
@@ -914,8 +895,8 @@ function jsonLdPeople(html: string): { name: string; title: string }[] {
   const flat = (v: unknown): Record<string, unknown>[] => Array.isArray(v) ? v.flatMap(flat) : v && typeof v === 'object' ? [v as Record<string, unknown>] : []
   // The page's company: an organisation node at the top level of a block, in @graph, or the mainEntity of a non-organisation page node. An organisation reached through any other edge (worksFor, parentOrganization, subOrganization, member...) is another company and has no authority here.
   const orgs: Record<string, unknown>[] = []
-  for (const m of html.matchAll(/<script[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
-    let root: unknown; try { root = JSON.parse(m[1]) } catch { continue }
+  for (const json of jsonLdBodies(html)) {
+    let root: unknown; try { root = JSON.parse(json) } catch { continue }
     const seen = new Set<unknown>()
     const top = (v: unknown) => {
       for (const n of flat(v)) {
@@ -958,7 +939,7 @@ export function companyRouteRow(found: { kind: string; value: string; url: strin
 }
 export function reportsToBuyer(text: string, buyerRoles: string): { name: string; title: string } | null {
   // Greenhouse keeps HTML (often entity-escaped) in the record: read the text, not the markup (Qodo #1513 c)
-  const plain = text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/[ \t]+/g, ' ')
+  const plain = stripHtml(text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&#39;/g, "'")).replace(/&amp;/g, '&').replace(/[ \t]+/g, ' ')
   // The title is read up to its role word (Sales / Revenue / Officer / CEO / Founder): plain-text records run straight on ("SVP of Sales US Benefits").
   const m = /\bReports?\s+to\s*:\s*([A-Z][A-Za-z'\u2019-]+(?:\s+[A-Z][A-Za-z'\u2019-]+){1,2})\s*,\s*((?:(?:Senior|Executive)\s+)?(?:S?VP|EVP|Vice\s+President|Head)(?:\s+(?:of|&|and|[A-Z][a-z]+))*?\s+(?:Sales|Revenue)|Chief\s+[A-Z][a-z]+\s+Officer|CEO|CRO|(?:Co-?)?Founder(?:\s+(?:&|and)\s+CEO)?)\b/.exec(plain)
   if (!m) return null
@@ -987,13 +968,11 @@ const TITLE_STOP = new Set(['chief', 'head', 'vice', 'with', 'from', 'that', 'th
 // A section the page itself marks as former people (aria-label, class, id or title: "Former team", "alumni", "past leadership") is cut,
 // balanced by its own tag; an unbalanced one fails closed (the whole page names no one).
 const FORMER_ATTR = /\b(?:former|past[\s_-]+(?:team|leadership|staff)|alumni|emeritus|in[\s_-]+memoriam)\b/i
-function cutFormerSections(html: string): string {
+function cutFormerSections(source: string): string {
   // comments and script/style/template bodies are not markup: removed first, so they can neither open nor close a section (Qodo #1532)
   // The tags are scanned on a same-length copy whose comment and script/style bodies are blanked; the cut is applied to the page itself,
   // so JSON-LD and the rest stay intact for extraction.
-  const blank = (s: string) => s.replace(/[^\n]/g, ' ')
-  html = html.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
-  let scan = html.replace(/(<(script|style|template|noscript)\b[^>]*>)([\s\S]*?)(<\/\2\s*>|$)/gi, (_a, o: string, _t: string, body: string, c: string) => o + blank(body) + c)
+  let [html, scan] = sectionMarkup(source)
   const attrVal = (attrs: string, name: string): string[] => [...attrs.matchAll(new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+))`, 'gi'))].map(x => x[1] ?? x[2] ?? x[3] ?? '')
   const open = /<([a-z][a-z0-9]*)\b([^>]*)>/gi
   let m: RegExpExecArray | null
@@ -1024,10 +1003,10 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
   const clean = cutBlocks(cutFormerSections(html))
   if (clean === null) return [] // a quoted/testimonial region that never closes cannot be separated from the page: fail closed
   // screen-reader-only text (" on LinkedIn" beside a name) is not shown on the page and must not split a name from its title
-  const visible = clean.replace(/<span\b[^>]*\bclass\s*=\s*["'][^"']*\b(?:sr-only|visually-hidden|screen-reader-text)\b[^"']*["'][^>]*>[^<]*<\/span>/gi, ' ').replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ')
+  const visible = visibleHtml(clean).replace(/<span\b[^>]*\bclass\s*=\s*["'][^"']*\b(?:sr-only|visually-hidden|screen-reader-text)\b[^"']*["'][^>]*>[^<]*<\/span>/gi, ' ')
   // Qodo High #1532: the label of any control on the page (link, button, nav entry, form label, menu item, input value) is an action
   // or a destination, never a person, wherever else the same words appear (a "Contact Us" button beside the CEO's title).
-  const norm = (t: string) => t.replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
+  const norm = (t: string) => stripHtml(t).replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
   const linkText = new Set<string>()
   // A team grid can wrap a heading's entire name in a link to a profile.
   // Unwrap only a plain, same-origin page link. Buttons, nav and other actions still veto the label.
@@ -1069,8 +1048,8 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
     for (const v of m[0].matchAll(/\b(?:value|placeholder)\s*=\s*["']([^"']+)["']/gi)) linkText.add(norm(v[1]))
   }
   // Headings are kept as marked lines so a person can be judged against the section they sit in (alumni, former staff).
-  const marked = visible.replace(/<(h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/gi, (_m, t: string, inner: string) => `\n${HEAD_MARK}${t.slice(1)} ${inner.replace(/<[^>]+>/g, ' ')}\n`)
-  const text = marked.replace(/<\/?(p|div|li|ul|ol|h[1-6]|br|section|article|tr|td|th|figure|figcaption|header|footer|span|strong|b|em)\b[^>]*>/gi, '\n').replace(/<[^>]+>/g, ' ')
+  const marked = visible.replace(/<(h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/gi, (_m, t: string, inner: string) => `\n${HEAD_MARK}${t.slice(1)} ${stripHtml(inner)}\n`)
+  const text = stripHtml(marked, (_, name) => /^(?:p|div|li|ul|ol|h[1-6]|br|section|article|tr|td|th|figure|figcaption|header|footer|span|strong|b|em)$/.test(name) ? '\n' : ' ')
     .replace(/&amp;/g, '&').replace(/&#8217;|&rsquo;/g, "'").replace(/&nbsp;/g, ' ')
   const rawLines = text.split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean)
   // A heading names a section of former people (alumni, past team, in memoriam) for everything under it until the next
@@ -1262,7 +1241,7 @@ function linkedBioProfile(html: string, name: string): string | null {
   if (html.length > 32_768) return null
   const stripped = cutBlocks(html)
   if (!stripped) return null
-  const clean = stripped.replace(/<!--[^]*?(?:-->|$)|<(script|style|noscript|template)\b[^>]*>[^]*?(?:<\/\1\s*>|$)/gi, '')
+  const clean = visibleHtml(stripped, { gap: '' })
   const articles = [...clean.matchAll(/<article\b[^>]*>((?:(?!<article\b)[\s\S])*?)<\/article\s*>/gi)]
   if (articles.length !== 1 || (clean.match(/<article\b/gi)?.length ?? 0) !== 1) return null
   const body = articles[0][1]
@@ -1297,7 +1276,7 @@ type LocationProof = { url: string; excerpt: string; posting?: true }
 
 function subpageLocationFacts(url: string, body: string): LocationPage {
   // Keep prose statements and office entries separate. A page can list several offices or quote a customer.
-  const visibleMarkup = body.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|noscript|svg|template|blockquote)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+  const visibleMarkup = visibleHtml(body, { gap: '', quotes: true })
   const statements = [...visibleMarkup.matchAll(/<(p|address)\b[^>]*>([\s\S]{1,800}?)<\/\1\s*>/gi)]
     .map(m => plainText(m[2], 300)).filter(Boolean)
   const offices: LocationPage['offices'] = []
@@ -1844,7 +1823,7 @@ export function addressContexts(html: string, at: { i: number; len: number }[]):
     const firstGt = win.indexOf('>'), firstLt = win.indexOf('<')
     if (firstGt >= 0 && (firstLt < 0 || firstGt < firstLt)) win = win.slice(firstGt + 1)   // a tag cut in half at the window's start
     const lastLt = win.lastIndexOf('<'); if (lastLt > win.lastIndexOf('>')) win = win.slice(0, lastLt) // ... and at its end
-    const wide = win.replace(/<[^>]*>/g, tag => tag.length < 12 || !/alt=|title=|aria-label=|data-/i.test(tag) ? ' ' : ` ${[...tag.matchAll(/\b(?:alt|title|aria-label|data-[\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(m => m[1] ?? m[2] ?? '').join(' | ')} `)
+    const wide = stripHtml(win, tag => tag.length < 12 || !/alt=|title=|aria-label=|data-/i.test(tag) ? ' ' : ` ${[...tag.matchAll(/\b(?:alt|title|aria-label|data-[\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(m => m[1] ?? m[2] ?? '').join(' | ')} `)
       .replace(/\s+/g, ' ').slice(0, 900)
     // #1208: a plain mailto (no query) is read with the card around it: the heading before the link, the text between, the link's own text
     const card = mailto && attrName === 'href' && /^\s*mailto:[^?&#,;%\s]+\s*$/i.test(tight) ? mailtoCard(html, i - back.length + q) : undefined
@@ -1857,7 +1836,7 @@ export function addressContexts(html: string, at: { i: number; len: number }[]):
 // `quoteAt` is where the href value's opening quote is. Null unless the link is an <a> whose nearest preceding heading is reached with
 // no link, image, form control or other heading in between. Visible text only: tags become spaces, a <br> a record break (a tab, never
 // read as a space between a first and a last name), and `stacked` says another heading sits directly on this one.
-const textOf = (h: string) => decodeEntities(h.replace(/<br\s*\/?>/gi, '\t').replace(/<[^>]*>/g, ' ')).replace(/\u00a0/g, ' ').replace(/ +/g, ' ').trim()
+const textOf = (h: string) => decodeEntities(stripHtml(h, (_, tag) => tag === 'br' ? '\t' : ' ')).replace(/\u00a0/g, ' ').replace(/ +/g, ' ').trim()
 // a link's accessible name: its text plus the alt / title / aria-label of anything inside it (an <img alt="Owen Pike"> names him)
 const linkNameOf = (h: string) => textOf(`${h} ${[...h.matchAll(/\b(?:alt|title|aria-label)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(m => m[1] ?? m[2] ?? '').join(' ')}`)
 export function mailtoCard(html: string, quoteAt: number): { heading: string; between: string; link: string; stacked: boolean; to: string } | undefined {
@@ -2070,7 +2049,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         if (displayCountry && status === 200) {
           // Display-only observations require the literal address; do not decode obfuscation here.
           // An opaque token prevents both joining fragments and treating a partial token as a whole address.
-          const visible = html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|noscript|svg|template|blockquote)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '\uFFFC')
+          const visible = visibleHtml(html, { quotes: true, gap: '\uFFFC' })
           for (const a of personalAddresses(visible, cand, true)) {
             if (displaySeen.size >= 200) break
             displaySeen.set(`${url}|${a.address}`, { address: a.address, url, ctx: addressContexts(visible, a.at), literalLocals: a.literalLocals })

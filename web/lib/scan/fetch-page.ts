@@ -1,3 +1,4 @@
+import { jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
 import { publicPeople } from '../contacts/public-schema.ts'
 import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
 import { scanLookupAll, scanLookupCb } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
@@ -192,7 +193,7 @@ export function publishedDate(html: string): string | null {
 // The raw schema.org JSON-LD blocks of a page (capped), kept so a dated entity the page itself declares (an Event's startDate, a JobPosting's datePosted) can be read later by scan/structured-date.ts.
 export function ldJsonBlocks(html: string): string[] {
   const out: string[] = []
-  for (const m of html.slice(0, 600_000).matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) { if (m[1].length <= 40_000) out.push(m[1]); if (out.length >= 8) break }
+  for (const body of jsonLdBodies(html.slice(0, 600_000))) { if (body.length <= 40_000) out.push(body); if (out.length >= 8) break }
   return out
 }
 // Some boards print the vacancy title but put its detail link only in a
@@ -250,7 +251,7 @@ function linkedPosting(html:string, origin:URL):string|null {
 // Same-site navigation plus at most one explicitly linked public posting.
 export function buyerNavigationLinks(html:string,base:string):string[]{
  const origin=new URL(base),out=new Set<string>()
- const clean=html.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi,' ').replace(/<!--[\s\S]*?-->/g,' ')
+ const clean=visibleHtml(html)
  const posting=linkedPosting(clean,origin)
  if(posting)out.add(posting)
  for(const a of clean.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)){
@@ -267,10 +268,8 @@ export function buyerNavigationLinks(html:string,base:string):string[]{
 }
 
 export function htmlToText(html: string, includeEmailLinks = false): { text: string; title: string; published: string | null; structured: string[] } {
-  const title = decode(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
-  const body = html
-    .replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
+  const body = visibleHtml(html)
+  const title = decode(body.match(/<title[^<>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
   // Keep each published address at its source. Appending a deduplicated list to the
   // page invents a relationship between unrelated mailboxes and the last staff card.
   const content = includeEmailLinks ? revealEmails(body).replace(/&commat;/gi, '@').replace(/&period;/gi, '.')
@@ -286,11 +285,11 @@ export function htmlToText(html: string, includeEmailLinks = false): { text: str
         // A group link is a list, not a single directly attributed recipient.
         if (recipients.length > 1) return ` ${label} [${recipients.join(', ')}] `
         const address = recipients[0]
-        if (decode(label.replace(/<[^>]+>/g, ' ')).trim().toLowerCase() === address.toLowerCase()) return whole
+        if (decode(stripHtml(label)).trim().toLowerCase() === address.toLowerCase()) return whole
         return ` ${label} ${address} `
       } catch { return whole }
     }) : body
-  const text = decode(content.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
+  const text = decode(stripHtml(content)).replace(/\s+/g, ' ').trim()
   return { text, title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html) }
 }
 

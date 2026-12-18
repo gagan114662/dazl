@@ -1,3 +1,4 @@
+import { stripHtml } from '../page-markup.ts'
 // #1910 DATES: the date a hiring lead was published, read from the job board's own API record. The posting page on
 // Greenhouse, Lever, Workable and Ashby print no reliable date, but the board publishes the same posting as a record that
 // carries one. That record is the proof page's own data (no third party), so the day it names counts.
@@ -162,7 +163,7 @@ export async function careersAtsDate(
 
 // The page's visible words, folded the way the rest of discovery compares text (punctuation and accents are not words).
 const pageWords = (html: string): string =>
-  html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ')
+  stripHtml(html)
     .toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 const words = (text: string): string[] => pageWords(text).split(' ').filter(Boolean)
 // A title is named when every word of it is present ("Sales Development Representative" and "... Representatives" are one posting).

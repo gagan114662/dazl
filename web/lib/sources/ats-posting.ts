@@ -1,3 +1,4 @@
+import { stripHtml } from '../page-markup.ts'
 // #533: a job posting on a public ATS board (Ashby, Greenhouse, Lever), read from the board's own public API record and
 // never from the posting page. The page is a JavaScript app that a plain read sees as a thin shell or a bot wall (live
 // check on staging 2026-11-12: two Ashby postings held as "blocked_by_site" with no date, although the board's API
@@ -121,7 +122,7 @@ export function atsRecord(body: unknown, r: AtsPostingRef): AtsRecord | 'missing
   // Lever keeps the responsibilities / requirements bullets in lists[] and the closing text in additionalPlain: all of
   // the posting's own text is read, so a quote from a bullet is found
   const lever = r.kind === 'lever' ? [
-    ...(Array.isArray(job.lists) ? job.lists.flatMap(l => isObj(l) ? [str(l.text), str(typeof l.content === 'string' ? l.content.replace(/<[^>]+>/g, ' ') : '')] : []) : []),
+    ...(Array.isArray(job.lists) ? job.lists.flatMap(l => isObj(l) ? [str(l.text), str(typeof l.content === 'string' ? stripHtml(l.content) : '')] : []) : []),
     str(job.additionalPlain),
   ].filter(Boolean).join(' ') : ''
   const description = r.kind === 'greenhouse' ? (typeof job.content === 'string' ? job.content : '') : [typeof job.descriptionPlain === 'string' ? job.descriptionPlain : '', lever].filter(Boolean).join(' ')

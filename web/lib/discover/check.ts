@@ -1,3 +1,4 @@
+import { jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
 import { fetchPublicHtml } from '../net/public-fetch.ts'
 import { atsPostingRef } from '../sources/ats-posting.ts'
 // Reads a lead's proof page ourselves and labels the lead. It never hides one (launch brief, Step 3): a page we could not
@@ -53,8 +54,8 @@ const entities = (s: string) => s.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,8}
 })
 // Blocks stay apart (one line each), so a statement never runs on into the next heading, list item or paragraph. A line break in the
 // HTML source is not structure (a paragraph is often wrapped mid-sentence), so source whitespace is flattened before the blocks are cut.
-const text = (html: string) => entities(html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/\s+/g, ' ')
-  .replace(/<\/?(?:p|div|h[1-6]|li|ul|ol|dl|dt|dd|tr|td|th|table|section|article|header|footer|nav|aside|main|blockquote|figure|figcaption|title|br|hr)\b[^>]*>/gi, '\n').replace(/<[^>]+>/g, ' '))
+const blockTag = /^(?:p|div|h[1-6]|li|ul|ol|dl|dt|dd|tr|td|th|table|section|article|header|footer|nav|aside|main|blockquote|figure|figcaption|title|br|hr)$/
+const text = (html: string) => entities(stripHtml(html.replace(/\s+/g, ' '), (_, tag) => blockTag.test(tag) ? '\n' : ' '))
   .replace(/[^\S\n]+/g, ' ').replace(/ ?\n[ \n]*/g, '\n')
 const fold = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
@@ -437,8 +438,8 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
     if (o['@graph']) visit(o['@graph'])
     if (o.mainEntity) visit(o.mainEntity)
   }
-  for (const block of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
-    try { visit(JSON.parse(block[1])) } catch { /* malformed structured data is not date evidence */ }
+  for (const block of jsonLdBodies(html)) {
+    try { visit(JSON.parse(block)) } catch { /* malformed structured data is not date evidence */ }
   }
   // Closing a posting requires stronger evidence than seeing its title in a
   // related-jobs sidebar. A node without a URL must name the main heading.
@@ -495,8 +496,8 @@ export function embeddedDay(html: string, now: Date, hiringOnly = false): string
     if (types.some(type => typeof type === 'string' && /^(?:Article|NewsArticle|BlogPosting|WebPage)$/i.test(type)) && typeof o.datePublished === 'string') publishedDays.push(o.datePublished.slice(0, 10))
     if (o['@graph']) visit(o['@graph'])
   }
-  for (const block of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
-    try { visit(JSON.parse(block[1])) } catch { /* malformed structured data is not date evidence */ }
+  for (const block of jsonLdBodies(html)) {
+    try { visit(JSON.parse(block)) } catch { /* malformed structured data is not date evidence */ }
   }
   const typed = publishedDays.find(day => /^\d{4}-\d{2}-\d{2}$/.test(day))
   const bare = !typed ? /"datePublished"\s*:\s*"(\d{4}-\d{2}-\d{2})/.exec(html)?.[1] : null
@@ -535,7 +536,7 @@ export function profileOnPage(html: string, person: string): string | null {
   const first = who[0], last = who[who.length - 1], found = new Map<string, string>()
   for (const m of html.matchAll(/<a\b[^>]*\bhref=["'](https?:\/\/(?:[a-z0-9-]+\.)?linkedin\.com\/in\/([^"'/?#\s]{2,})\/?(?:[?#][^"']*)?)["'][^>]*>([\s\S]{0,300}?)<\/a>/gi)) {
     let slug = m[2]; try { slug = decodeURIComponent(slug) } catch { /* as written */ }
-    const label = personParts(m[3].replace(/<[^>]+>/g, ' ')), inSlug = personParts(slug.replace(/[-_.]/g, ' '))
+    const label = personParts(stripHtml(m[3])), inSlug = personParts(slug.replace(/[-_.]/g, ' '))
     const names = (parts: string[]) => parts.includes(first) && parts.includes(last)
     if (names(label) || names(inSlug)) found.set(slug.toLowerCase(), `https://www.linkedin.com/in/${m[2]}`)
   }
@@ -597,7 +598,7 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
     const norm = (s: string | null | undefined) => (s ?? '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase()
     const title = norm(metadata.sole.title)
     if (title && norm(c.signal) === title && norm(c.evidence_quote) === title) {
-      const body = markup.replace(/<!--[\s\S]*?-->|<(script|style|template|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+      const body = visibleHtml(markup)
       const headings = [...body.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)]
       const exact = headings.length === 1 && norm(text(headings[0][1])) === title &&
         !!norm(c.company) && norm(metadata.sole.employer) === norm(c.company)
