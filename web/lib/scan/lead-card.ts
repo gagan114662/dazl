@@ -5,7 +5,8 @@
 // and timing holds, so the card never offers an action the server would refuse for those reasons.
 import { discoverApprove, discoverContact, discoverLinkedIn, isDiscoverLead } from '../discover/card.ts'
 import { contactIdentity, opportunityCard, type CardLead } from './opportunity.ts'
-import { classifyPurpose, publishedContact, publishedEmail } from '../outreach/published-email.ts'
+import { classifyPurpose, pickCrawledEmail, publishedContact, publishedEmail, type PublishedEmailLead } from '../outreach/published-email.ts'
+import { contextRestriction, readContextLabel } from '../outreach/contact-context.ts'
 import { domainReviewFor } from '../outreach/domain-review-view.ts'
 import { evidenceStateOf } from '../outreach/evidence-state.ts'
 import { contactRoute, deliverabilityBlocked, type ContactRoute } from '../outreach/contact-route.ts'
@@ -100,6 +101,25 @@ export function cardCounts(leads: { id: string; quarantined_at?: number | null }
   return { approved, rejected, toReview: leads.length - rejected - approved }
 }
 
+// Display only. The stored citation and the newest crawl can each belong to
+// a colleague. Keep the full review binding when it names the selected buyer.
+export function discoveryDisplayEvidence<T extends PublishedEmailLead>(lead: T, address?: string): T {
+  const matches = (value?: string | null) => !!address && value?.trim().toLowerCase() === address
+  const rows = lead.enrichments ?? []
+  const latest = pickCrawledEmail(rows)
+  const cited = matches(lead.contact)
+  const restricted = rows.filter(r => r.connector === 'sitecrawl' && r.kind === 'email' && matches(r.value))
+    .map(r => readContextLabel(r.label, r.source_url ?? '')).find(contextRestriction)
+  return {
+    ...lead, contact: cited ? lead.contact : null,
+    contact_context: restricted ?? (cited ? lead.contact_context : null),
+    // A confirmation for a different recipient cannot confirm a smaller set.
+    enrichments: latest && !matches(latest.value) ? rows.filter(r =>
+      !(r.connector === 'user' && r.kind === 'domain_review') &&
+      !(r.connector === 'sitecrawl' && r.kind === 'email' && !matches(r.value))) : rows,
+  }
+}
+
 export function leadCardSummary(l: CardLead & { name?: string; published_at?: string | null; fit_rationale?: string | null }, buyerRoles = ''): LeadCardSummary {
   const card = opportunityCard(l, buyerRoles)
   // A crawl may name a different employee. Only the discovery contact passed
@@ -112,7 +132,8 @@ export function leadCardSummary(l: CardLead & { name?: string; published_at?: st
   const contact = card.who ? `${card.who.name}${card.who.title ? `, ${card.who.title}` : ''}${email ? ` - ${email}${inbox}` : ''}` : contactNoPerson
   // #1037: why nobody is named, in the card's own words: every listed title ruled out, or no buyer the company's own site names
   const titlesRuledOut = card.missing.some(m => /every listed person has a past, negated or assistant-to title/.test(m))
-  const contactStatus = contact ? statusOf(l, !!card.who, titlesRuledOut) : null
+  const displayed = found ? discoveryDisplayEvidence(l, found.email?.address) : l
+  const contactStatus = contact ? statusOf(displayed, !!card.who, titlesRuledOut, found?.email?.address) : null
   const person = card.who ? { name: card.who.name, title: card.who.title, roleRelevant: buyerRoles.trim() && card.who.title ? titleMatches(card.who.title, buyerRoles).length > 0 : null } : null
   const r = contactRoute(l, person)
   const route = r.channel === 'none' || (found && r.email && r.email !== email) ? null : r
@@ -137,16 +158,18 @@ export function leadCardSummary(l: CardLead & { name?: string; published_at?: st
   }
 }
 
-function statusOf(l: CardLead, personShown: boolean, titlesRuledOut: boolean): { confirmed: boolean; text: string } {
+function statusOf(l: CardLead & PublishedEmailLead, personShown: boolean, titlesRuledOut: boolean, selected?: string): { confirmed: boolean; text: string } {
   if (l.quarantined_at) return { confirmed: false, text: 'Quarantined or rejected: do not contact.' }
   const rows = l.enrichments ?? []
   const notes: string[] = []
   const pc = publishedContact({ contact: l.contact, source_url: l.source_url, evidence_excerpt: l.evidence_excerpt, enrichments: rows })
-  if (pc?.purpose === 'non-sales') notes.push(`Restricted inbox (${pc.purposeHint ?? 'not for sales'}): not a sales contact.`)
+  const purpose = selected ? classifyPurpose(selected, l.contact_context) : null
+  const restricted = purpose?.purpose === 'non-sales' || pc?.purpose === 'non-sales'
+  if (restricted) notes.push(`Restricted inbox (${purpose?.hint ?? pc?.purposeHint ?? 'not for sales'}): not a sales contact.`)
   const id = contactIdentity(l)
   const established = id.state === 'cited' || id.state === 'fact' || id.state === 'user_confirmed'
   if (!established) notes.unshift(id.state === 'identified' ? `${id.text}.` : `Unconfirmed - ${id.state === 'none' ? id.text : `name match only: ${id.text}`}.`)
   if (personShown) { /* PM #1540: the person is shown plainly - no hedge copy */ } else if (rows.some(r => r.kind === 'contact' || r.kind === 'person')) notes.push(titlesRuledOut ? 'Listed people have past, negated or assistant titles; no current buyer named.' : 'No buyer named on the company\'s own site.')
-  const confirmed = established && pc?.purpose !== 'non-sales'
+  const confirmed = established && !restricted
   return { confirmed, text: confirmed ? [`Confirmed: ${id.text}.`, ...notes].join(' ') : notes.join(' ') }
 }

@@ -3,6 +3,7 @@ import test from 'node:test'
 import { contactTotals, resultContacts, type ResultContactLead } from '../app/app/leads/result-contacts.ts'
 import { COMPANY_INBOX_LABEL, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
 import { leadCardSummary } from '../lib/scan/lead-card.ts'
+import { contextLabel } from '../lib/outreach/contact-context.ts'
 
 const site = 'oak.example.ca'
 const url = 'https://' + site + '/contact'
@@ -27,6 +28,48 @@ const discovery = {
   date_status: null, review_reason: null, fit: 4, intent: 4, why: null, icp_match: null,
   enrichments: [domain, buyer, colleague, other],
 }
+
+test('a selected buyer cannot inherit a different cited address’s purpose or confirmation', () => {
+  const support = 'support@' + site
+  const contact_context = { excerpt: 'Technical support requests: ' + support, source_url: url }
+  const selected = { ...direct, source_url: 'https://' + site + '/team' }
+  for (const contact of [support, other.value]) {
+    const lead = { ...discovery, contact, evidence_excerpt: contact, contact_context, enrichments: [buyer, selected] }
+    assert.equal(resultContacts(lead).email, direct.value)
+    const status = leadCardSummary(lead).contactStatus
+    assert.equal(status?.confirmed, false)
+    assert.doesNotMatch(status!.text, /Restricted inbox|printed on the cited page/)
+  }
+})
+
+test('only an address actually crawled for the selected buyer needs a website review', () => {
+  const held = { ...other, value: direct.value, retrieved_at: 10 }
+  for (const contact of [null, '+1 416 555 0123', other.value]) {
+    const lead = { ...discovery, contact, enrichments: [buyer, direct, { ...other, value: 'support@' + site }] }
+    assert.equal(resultContacts(lead).email, direct.value)
+    assert.doesNotMatch(leadCardSummary(lead).contactStatus!.text, /Restricted inbox/)
+    const matched = { ...lead, enrichments: [...lead.enrichments, held] }
+    assert.equal(resultContacts(matched).email, null)
+    assert.equal(resultContacts({ ...matched, enrichments: [...matched.enrichments, domain] }).email, direct.value)
+    assert.deepEqual(leadCardSummary(matched).approve, leadCardSummary(lead).approve)
+  }
+})
+
+test('same-address restrictions remain effective for the buyer and for an older crawl of their mailbox', () => {
+  for (const prefix of ['Submit your application to ', 'Email applications to ']) {
+    const context = { excerpt: prefix + direct.value, source_url: url }
+    const row = { ...other, value: direct.value, label: contextLabel(context), retrieved_at: 10 }
+    const lead = { ...discovery, enrichments: [domain, buyer, direct, other] }
+    for (const restricted of [
+      { ...lead, contact: direct.value.toUpperCase(), contact_context: context },
+      { ...lead, enrichments: [...lead.enrichments, row] },
+      { ...lead, enrichments: [...lead.enrichments, row, { ...other, value: direct.value, retrieved_at: 30 }] },
+    ]) {
+      assert.equal(resultContacts(restricted).email, null)
+      assert.match(leadCardSummary(restricted).contactStatus!.text, /Restricted inbox/)
+    }
+  }
+})
 
 test('table and card keep the selected discovery buyer or company inbox when a different colleague was crawled', () => {
   for (const [chosen, expected] of [[[inbox, direct], direct.value], [[inbox], email + ' (company inbox)']] as const) {
