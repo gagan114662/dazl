@@ -1,9 +1,13 @@
 // #2122: an approved email goes out from the workspace's own mailbox over SMTP (app password) when no Gmail connection is
 // active. Every send guard still holds at the SMTP handoff, the email can never go out twice, and with no mailbox nothing is
-// sent. The relay is a stub transport and the DNS answer a stub lookup: no test here opens a connection.
+// sent. Unit tests use a stub relay. The wire test below uses Nodemailer and an isolated loopback-only SMTP inbox.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { createServer } from 'node:net'
+import { createInterface } from 'node:readline'
+import { once } from 'node:events'
+import nodemailer from 'nodemailer'
 import Database from 'better-sqlite3'
 import { migrateScan, createJob } from '../lib/scan/store.ts'
 import { migrateOutreach } from '../lib/outreach/store.ts'
@@ -11,7 +15,7 @@ import { migrateConnectors } from '../lib/connectors/store.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { migrateSmtpMailboxes, saveSmtpMailbox, disconnectSmtpMailbox } from '../lib/email/smtp-store.ts'
 import { completeOAuth, startOAuth } from '../lib/gmail/oauth.ts'
-import { approve, approveBlockReason, editDraft, OutreachError, saveSettings, sendBlockReason, sendMessage, suppress, type Deps } from '../lib/outreach/service.ts'
+import { approve, approveBlockReason, editDraft, OutreachError, saveSettings, sendBlockReason, sendMessage, skip, suppress, type Deps } from '../lib/outreach/service.ts'
 import { readyMailbox, sendingMailbox } from '../lib/outreach/mailbox.ts'
 import { sendTestToSelf } from '../lib/outreach/test-send.ts'
 import type { SendingTransport, SmtpMessage, SmtpOptions } from '../lib/email/smtp-connect.ts'
@@ -66,6 +70,76 @@ const row = (db: Database.Database, id: string) => db.prepare('SELECT status, er
 const headers = (raw: Buffer) => raw.toString('utf8').split('\r\n\r\n')[0]
 const body = (raw: Buffer) => Buffer.from(raw.toString('utf8').split('\r\n\r\n')[1].replace(/\r\n/g, ''), 'base64').toString('utf8').replace(/\r\n/g, '\n')
 const code = (c: string) => (e: unknown) => e instanceof OutreachError && e.code === c
+
+test('isolated SMTP inbox receives only the approved edit, and a 550 refusal never records delivery (#2258)', async t => {
+  // No forwarding, external hostname or provider. Only dummy credentials are
+  // accepted and only one reserved recipient can receive DATA, in memory.
+  const inbox: Buffer[] = []
+  let connections = 0
+  const server = createServer(socket => {
+    connections++
+    socket.setTimeout(3000, () => socket.destroy())
+    const answer = (s: string) => socket.write(s + '\r\n')
+    answer('220 localhost')
+    let signedIn = false, sender = false, recipient = false
+    let data: string[] | null = null
+    createInterface({ input: socket, crlfDelay: Infinity }).on('line', line => {
+      if (data) {
+        if (line !== '.') { data.push(line.replace(/^\.\./, '.')); return }
+        inbox.push(Buffer.from(data.join('\r\n')))
+        data = null
+        answer('250 received')
+      } else if (line.startsWith('EHLO ')) answer('250-localhost\r\n250 AUTH PLAIN')
+      else if (line.startsWith('AUTH PLAIN ')) {
+        signedIn = Buffer.from(line.slice(11), 'base64').toString() === `\0${MAILBOX.username}\0${MAILBOX.password}`
+        answer(signedIn ? '235 accepted' : '535 denied')
+      } else if (signedIn && line === `MAIL FROM:<${MAILBOX.username}>`) { sender = true; answer('250 ok') }
+      else if (sender && line === 'RCPT TO:<lead@acme.example>') { recipient = true; answer('250 ok') }
+      else if (recipient && line === 'DATA') { data = []; answer('354 send message') }
+      else if (line === 'QUIT') socket.end('221 bye\r\n')
+      else answer('550 mailbox unavailable')
+    })
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const d = deps({
+    lookup: relay().smtp.lookup, // DNS fixture only. The transport is pinned to the local listener.
+    connect: ({ auth }) => nodemailer.createTransport({
+      host: '127.0.0.1', port: address.port, name: 'localhost', secure: false, auth,
+      greetingTimeout: 2000, connectionTimeout: 2000, socketTimeout: 3000,
+    }),
+  })
+  const db = setup()
+  t.after(() => db.close())
+  await connectMailbox(db)
+  await connectMailbox(db, 'B', { ...MAILBOX, username: 'owner@other.example' })
+  const { mid } = addApprovable(db)
+  approve(db, 'A', mid)
+  editDraft(db, 'A', mid, { subject: 'Checking in', body: 'I saw your job posting for Staff Accountant. Open to a quick chat?' })
+  await assert.rejects(sendMessage(db, 'A', mid, d), code('not_approved'))
+  approve(db, 'A', mid)
+  await assert.rejects(sendMessage(db, 'B', mid, d), code('not_found'))
+  const skipped = addApprovable(db, 'A', 'other@acme.example')
+  skip(db, 'A', skipped.mid)
+  await assert.rejects(sendMessage(db, 'A', skipped.mid, d), code('not_approved'))
+  assert.equal(connections, 0)
+  assert.equal(await sendMessage(db, 'A', mid, d), 'sent')
+  assert.equal(await sendMessage(db, 'A', mid, d), 'sent')
+  assert.equal(connections, 1)
+  assert.match(headers(inbox[0]), /^From: "Pat Smith" <pat@acme\.example>$/m)
+  assert.match(headers(inbox[0]), /^To: lead@acme\.example$/m)
+  assert.ok(headers(inbox[0]).includes(`Message-ID: <${row(db, mid).smtp_message_id}>`))
+  assert.match(body(inbox[0]), /I saw your job posting for Staff Accountant\./)
+  const refused = addApprovable(db, 'A', 'unavailable@acme.example')
+  approve(db, 'A', refused.mid)
+  await assert.rejects(sendMessage(db, 'A', refused.mid, d), code('smtp_rejected'))
+  assert.deepEqual([row(db, refused.mid).sent_at, row(db, refused.mid).status], [null, 'approved'])
+  assert.equal(connections, 2)
+  assert.equal(inbox.length, 1)
+})
 
 test('an approved email goes out from the connected SMTP mailbox: From is that mailbox, the Message-ID is recorded', async () => {
   const db = setup()
