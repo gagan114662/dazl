@@ -69,12 +69,13 @@ export type HomeLead = PreviewLead & {
 }
 
 export async function homeHoldBatch(db: Database.Database, tenant: string, ids: string[], at: Date) {
-  const leads = db.prepare(`SELECT l.id, l.scan_job_id, l.name, l.company, l.company_domain, l.contact, l.signal, l.source_url,
+  const store = sqliteDb(db)
+  const leads = await store.all<HomeLead>(`SELECT l.id, l.scan_job_id, l.name, l.company, l.company_domain, l.contact, l.signal, l.source_url,
     l.evidence_excerpt, l.event_date, l.event_date_proof, l.event_date_proof_note, l.signal_kind, l.date_status, l.confidence,
     l.review_reason, l.human_confirmed_at, l.human_confirmed_from, l.source_kind, l.quarantined_at, l.timing_note,
     l.fit, l.intent, l.action, l.why, l.signals, l.icp_match, j.query, j.icp, j.run_budget
     FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
-    WHERE j.user_id = ? AND l.id IN (${ids.map(() => '?').join(',')})`).all(tenant, ...ids) as HomeLead[]
+    WHERE j.user_id = ? AND l.id IN (${ids.map(() => '?').join(',')})`, [tenant, ...ids])
   const byId = new Map(leads.map(l => [l.id, l]))
   const facts = enrichmentsForLeads(db, tenant, [...byId.keys()])
   for (const lead of leads) lead.enrichments = facts[lead.id] ?? []
@@ -88,7 +89,6 @@ export async function homeHoldBatch(db: Database.Database, tenant: string, ids: 
   catch { gates = new Set(leads.filter(l => requiredGateHeld(db, tenant, l.id) !== null).map(l => l.id)) }
   const machine = leads.filter(l => l.source_kind !== 'discover' &&
     (hasCompanyFirstBudget(l.run_budget) || (l.human_confirmed_at === null && l.confidence !== null)))
-  const store = sqliteDb(db)
   const gaps = await timingProofGapsDb(store, tenant, jobs(machine), machine.map(l => l.id), at).catch(() => null)
   // A missing review table is an older store. An unreadable one withholds
   // addresses, just as the single-contact detail reader does.
