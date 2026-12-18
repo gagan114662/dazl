@@ -713,6 +713,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const indexed=indexedEvidence.get(lead.evidence_url),found=lead.company
       void live.checking(found)
       const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,customer_kinds:plan.buyer_types,brief:input.query,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
+        vacancyPatterns,
         ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable),
         fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn')},
         qualify:qualifyOn?prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_qualify'):undefined,

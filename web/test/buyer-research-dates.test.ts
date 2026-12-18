@@ -43,6 +43,35 @@ test.beforeEach(t => {
   t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }))
 })
 
+test('#2250 a requested opening deep in the source survives the handoff to research', async () => {
+  const target = 'Buyer Offices advertised a studio coordinator vacancy on ' + day(3) + '.'
+  const text = 'Company history. '.repeat(100) + 'Other department manager. ' + 'Department pages. '.repeat(140) + target + ' Footer.'.repeat(60)
+  const prompts: string[] = []
+  await researchBuyer(seed, { location: '', offer: null, roles: [] }, {
+    vacancyPatterns: [/studio coordinator/i],
+    initialEvidence: [{ url: news, title: company, text, page_age: null }],
+    read: async () => null, search: async () => [], mx: async () => false,
+    ask: async prompt => { prompts.push(prompt); return null }, publish: async () => {},
+  })
+  assert.equal(prompts.length, 1)
+  assert.ok(prompts[0].includes(target))
+})
+
+test('#2250 adding many secondary pages cannot evict the original proof from a research turn', async () => {
+  const prompts: string[] = []
+  const extras = Array.from({ length: 25 }, (_, i) => ({
+    url: 'https://buyer.example/team/' + i, title: company, text: 'Staff directory. '.repeat(200), page_age: null,
+  }))
+  await researchBuyer(seed, { location: '', offer: null, roles: [] }, {
+    initialEvidence: [{ url: news, title: company, text: opening, page_age: null }, ...extras],
+    read: async () => null, search: async () => [], mx: async () => false,
+    ask: async prompt => { prompts.push(prompt); return null }, publish: async () => {},
+  })
+  assert.equal(prompts.length, 1)
+  assert.ok(Buffer.byteLength(prompts[0]) <= 31000)
+  assert.ok(prompts[0].includes(opening))
+})
+
 test('contact repair preserves the complete verified event and keeps the new contact on its own source', async () => {
   const lead = await research()
   assert.equal(lead.evidence_url, news)

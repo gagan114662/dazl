@@ -199,7 +199,7 @@ export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string
   for(let i=next++;i<leads.length&&!fatal;i=next++){
    const domains=new Set(out.map(l=>l.domain?.toLowerCase().replace(/^www\./,'')).filter(Boolean))
    const companyKey=(l:CheckedLead)=>{let host='';try{host=new URL(l.evidence_url).hostname.toLowerCase().replace(/^www\./,'')}catch{};return l.domain?.toLowerCase().replace(/^www\./,'')??(domains.has(host)?host:l.company.toLowerCase())}
-   if(deps.stopAfterRealCompanies&&new Set(out.filter((l,j)=>processed.has(j)&&l.proof==='confirmed'&&isShown(l)&&!l.buyer_excluded).map(companyKey)).size>=deps.stopAfterRealCompanies)break
+   if(deps.stopAfterRealCompanies!==undefined&&new Set(out.filter((l,j)=>processed.has(j)&&l.proof==='confirmed'&&isShown(l)&&!l.buyer_excluded).map(companyKey)).size>=deps.stopAfterRealCompanies)break
    let lead=leads[i];let pagesRead=0,teamPagesRead=0
    if(lead.confidence==='low'&&lead.signal.includes('not a confirmed buyer')){out[i]={...lead,contact_research:{reason:'buyer_not_confirmed',pages_read:0,team_pages_read:0,linkedin_match:false}};continue}
    try {

@@ -987,7 +987,7 @@ export default function LeadsClient() {
                   {!l.quarantined_at && <div className="flex flex-wrap gap-2 min-w-0 pl-[52px] sm:pl-0 sm:shrink-0" data-testid="card-actions">
                     {c.approve.ok && <button onClick={() => approveLead(l.id)} disabled={!approval.ok || !!approving[l.id] || !!approved[l.id]} title={approval.ok ? 'Creates a draft for you to review in Outreach. Nothing is sent.' : approval.reason} className="btn-primary btn-sm"><Icon name="check" className="w-3.5 h-3.5" />{approving[l.id] ? 'Writing…' : 'Write a message'}</button>}
                     {!approval.ok && c.linkedin && <a data-testid="reach-linkedin" className="btn-primary btn-sm" href={c.linkedin.profile} target="_blank" rel="noopener noreferrer nofollow" title={`Opens ${c.linkedin.name}'s LinkedIn profile in a new tab. You send the message yourself; dazl sends nothing.`}><Icon name="link" className="w-3.5 h-3.5" />Message on LinkedIn</a>}
-                    <button onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} aria-expanded={rejecting?.id === l.id} className="btn-ghost btn-sm"><Icon name="x" className="w-3.5 h-3.5" />Reject</button>
+                    <button disabled={!!contactPending[l.id]} onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} aria-expanded={rejecting?.id === l.id} className="btn-ghost btn-sm"><Icon name="x" className="w-3.5 h-3.5" />Reject</button>
                   </div>}
                 </div>
                 {rejecting?.id === l.id && !l.quarantined_at && <div className="mt-2 border-l-2 border-black pl-3 text-xs" data-testid="reject-reason">
@@ -1001,6 +1001,7 @@ export default function LeadsClient() {
                     <button type="button" className="underline" onClick={() => setRejecting(null)}>Cancel</button>
                   </form>
                   </fieldset>
+                  {contactMsg[l.id] && <p className="mt-2" role="status">{contactMsg[l.id]}</p>}
                 </div>}
                 <div className="lead-contact-notes">
                   {/* How far the contact is established (app/app/leads/contact-status.tsx). */}
@@ -1028,7 +1029,7 @@ export default function LeadsClient() {
                     : !approval.ok ? <div className="text-xs text-[var(--ink-2)] mt-2" data-testid="approve-hold">Can&apos;t approve yet. <span>{approval.reason}</span></div> : null}
                   {!!l.quarantined_at && contactMsg[l.id] && <p className="text-xs" role="status">{contactMsg[l.id]}</p>}
                   <LeadContactActions lead={l} visibleRecipient={emailSource && email.toLowerCase() === recipient?.toLowerCase() ? recipient : null}
-                    companyFirst={!!currentView?.marked} pending={!!contactPending[l.id]} message={contactMsg[l.id]}
+                    companyFirst={!!currentView?.marked} pending={!!contactPending[l.id]} message={rejecting?.id === l.id ? undefined : contactMsg[l.id]}
                     findContact={findContact} domainReview={domainReview} confirmReview={confirmReview} withdrawConfirm={withdrawConfirm} />
                 </div>
                 {!l.quarantined_at && l.useful_feedback_id !== undefined &&
