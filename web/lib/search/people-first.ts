@@ -115,6 +115,23 @@ export function holdsRole(title: string, roles: string[]): boolean {
   const t = new Set(titleWords(title))
   return roles.some(r => { const w = titleWords(r); return w.length > 0 && w.every(x => t.has(x)) })
 }
+
+// A current title cannot establish when a person took the role. When the
+// brief asks for a change, look for a planned announcement query before
+// spending the remaining slots on more profile and directory lookups.
+export function appointmentQuery(brief: string, planned: string[]): string | undefined {
+  const positive = (q: string) => positiveBrief(q).replace(/(?:^|\s)-(?:"[^"]*"|\S+)/gu, ' ')
+  const intent = positive(brief)
+  const change = /(?<![\p{L}\p{N}])(?:appoint(?:ed|s|ment)|join(?:ed|s|ing)|promot(?:ed|es|ion)|started|took over|steps? into|prise de poste|nomm[eé]e?s?|nombramiento|se incorpora|ernannt|amtsantritt)(?![\p{L}\p{N}])/iu
+  if (!change.test(intent)) return
+  const roles = rolesIn(intent)
+  if (!roles.length) return
+  return planned.find(query => {
+    const text = positive(query)
+    return !/site:(?:[\w-]+\.)*linkedin\.com\/in\b/i.test(text) &&
+      change.test(text) && holdsRole(text, roles)
+  })
+}
 const isRole = (t: string) => titleWords(t).some(w => ROLE_WORDS.includes(w))
 
 // From the search results, the people worth checking: one person per employer (the first line found for it), roles asked for only.

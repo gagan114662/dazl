@@ -34,7 +34,7 @@ import { vacancyHints } from './vacancy-hints.ts'
 import {countriesIn,regionsIn,countryOfRegion} from '../scan/countries.ts'
 import {placeIn} from '../sources/jobboards.ts'
 import {regionName,storedPlace} from '../scan/stored-placeholders.ts'
-import {describesPeople,rolesIn,peopleQueries,combinePeopleQueries,peopleFrom,employerFitPrompt,fittingPeople,personLead,type ProfileLine} from './people-first.ts'
+import {appointmentQuery,describesPeople,rolesIn,peopleQueries,combinePeopleQueries,peopleFrom,employerFitPrompt,fittingPeople,personLead,type ProfileLine} from './people-first.ts'
 
 // Is anything listening at the search service's address? One plain GET of its root: a live service answers at once, with
 // any status (the search app answers 404 there), so an answer of any kind is "reachable". Only a connection that could not be
@@ -529,8 +529,10 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   ]
   // Activity-specific searches need not contain an English event keyword.
   // Keep the planner’s wording for people searches, including local phrasing.
-  const employerEvidence = repair || (process.env.DAZL_BUYER_RESEARCH_AGENT !== '0' && describesPeople(query))
-    ? [...localQueries.slice(0, 1), ...plan.search_queries.slice(0, 2)]
+  const peopleSearch = process.env.DAZL_BUYER_RESEARCH_AGENT !== '0' && describesPeople(query)
+  const appointment = peopleSearch ? appointmentQuery(target, [...localQueries, ...plan.search_queries]) : undefined
+  const employerEvidence = repair || peopleSearch
+    ? [...localQueries.slice(0, 1), ...(appointment ? [appointment] : []), ...plan.search_queries.slice(0, 2)]
     : []
   plan.search_queries=[...new Set([...employerEvidence,...firstBatch,...localQueries,...contactQueries,...categories,...fallbackQueries,...eventQueries,...remainingDates])].slice(0,searchLimits().planQueries)
   return plan

@@ -362,3 +362,40 @@ test('#2257 use positive quoted phrases only for retrieval, without translating 
     'Nous ne recrutons pas de responsable qualité', 'Wir suchen keine Leitung für Marketing',
   ]) assert.deepEqual(vacancyHints(clause).patterns, [])
 })
+
+test('a current role lookup keeps employer appointment evidence ahead of redundant profile queries', async () => {
+  const brief = 'New operations directors at Anytown studios who started during the past quarter'
+  const event = 'Anytown studios "operations director" (appointed OR promoted OR joined) -vacancies'
+  const earlier = [
+    'site:linkedin.com/in "operations director" Anytown joined',
+    'Anytown "operations director" -"recently appointed"',
+    'Anytown studios appointed a new finance manager',
+    'Anytown operations director directory',
+  ]
+  const { searches, prompts } = await run(['studios'], event, event, '', brief, { earlier })
+  assert.equal(searches.length, 3)
+  assert.ok(searches[0].includes('site:linkedin.com/in'))
+  assert.ok(searches.includes(event))
+  assert.equal(prompts.length, 1)
+  assert.ok(prompts[0].includes(brief))
+})
+
+test('a transition mentioned only as an exclusion cannot promote a new leadership search', async () => {
+  const event = 'Anytown studios "operations director" (appointed OR joined)'
+  const earlier = ['Anytown studio owners directory', 'Anytown operations directors about our team']
+  const { searches } = await run(['studios'], event, event, '',
+    'Operations directors at Anytown studios. Skip: directors who recently started', {earlier})
+  assert.ok(!searches.includes(event))
+  assert.equal(searches.length,3)
+})
+
+test('a translated appointment search preserves the original words and exclusions', async () => {
+  const {appointmentQuery} = await import('../lib/search/people-first.ts')
+  const planned = 'Studios "Operations Director" nommé -stagiaire'
+  assert.equal(appointmentQuery('Operations directors who joined recently', [
+    'site:linkedin.com/in director operations joined',
+    'Studios "Operations Director" -"nommé"',
+    'Studios "Operations Director" renommée',
+    planned,
+  ]), planned)
+})
