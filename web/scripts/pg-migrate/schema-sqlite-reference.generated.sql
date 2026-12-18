@@ -1444,6 +1444,10 @@ CREATE INDEX scan_jobs_insert_seq_idx ON scan_jobs (insert_seq);
 
 CREATE UNIQUE INDEX scan_jobs_operation_key ON scan_jobs (user_id, operation_key) WHERE operation_key IS NOT NULL;
 
+CREATE INDEX scan_jobs_pending_trial ON scan_jobs (user_id, created_at) WHERE status = 'pending' AND funded_by = 'trial';
+
+CREATE INDEX scan_jobs_pending_user ON scan_jobs (user_id, created_at) WHERE status = 'pending';
+
 CREATE INDEX scan_jobs_status ON scan_jobs (status, created_at);
 
 CREATE INDEX scan_jobs_user ON scan_jobs (user_id, created_at);

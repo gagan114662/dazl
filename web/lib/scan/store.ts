@@ -254,6 +254,10 @@ function addColumns(db: Database.Database): void {
   db.exec(`CREATE INDEX IF NOT EXISTS scan_jobs_user_claimed ON scan_jobs (user_id, claimed_at);
     CREATE INDEX IF NOT EXISTS scan_jobs_user_finished ON scan_jobs (user_id, finished_at);
     CREATE INDEX IF NOT EXISTS scan_jobs_enriching ON scan_jobs (enrich_started_at) WHERE enrich_finished_at IS NULL`)
+  // #1112: seek the next tenant and its oldest pending job, even when a keyless tenant has
+  // thousands of user-funded jobs in front of its first trial. SQLite's rowid breaks timestamp ties.
+  db.exec(`CREATE INDEX IF NOT EXISTS scan_jobs_pending_user ON scan_jobs (user_id, created_at) WHERE status = 'pending';
+    CREATE INDEX IF NOT EXISTS scan_jobs_pending_trial ON scan_jobs (user_id, created_at) WHERE status = 'pending' AND funded_by = 'trial'`)
   // #1040 Home's 30-day results: a scan's leads found since a date, a range seek (not every lead the scan ever found)
   db.exec('CREATE INDEX IF NOT EXISTS leads_job_created ON leads (scan_job_id, created_at)')
   // #460 how a surviving event_date was established: page_bound (the fetched page or its held copy ties the day to this

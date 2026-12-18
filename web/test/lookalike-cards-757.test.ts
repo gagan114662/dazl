@@ -45,20 +45,23 @@ test('#757 the lead panel, review and research rows show the reasons outside Det
 })
 
 test('#757 both desktop and phone table cells expose a customer match and keep the normal person and signal', () => {
+  const views: unknown[][] = []
   const { default: Table } = load('leads-table', {
     react: { useState: (init: () => unknown) => [init()] },
+    './search-view': { useSearchView: (...args: unknown[]) => views.push(args) },
     './lookalike-fit': components,
     './leads-table-sort.ts': { readLeadsSort: () => ({ key: 'fit', dir: 'desc' }), sortLeads: (rows: unknown) => rows },
-    '@/lib/discover/card': { discoverHeatRank: () => 0 },
+    '@/lib/discover/card': { discoverHeatRank: () => 0, discoverHeat: () => null },
     '@/lib/scan/lead-card': { leadCardSummary: (lead: typeof row) => lead },
     '@/lib/people/lead-person': { leadPerson: () => ({ name: 'Alex' }) },
     '@/lib/scan/opportunity': { identityOf: () => null },
     './lead-heat-badge': { LeadHeatBadge: () => null },
   })
   const render = (match: LookalikeFit | null) => renderToStaticMarkup(createElement(Table, {
-    leads: [{ id: 'id', ...row, lookalike_fit: match }], approved: {}, drafted: new Set(), icpWho: '',
+    leads: [{ id: 'id', ...row, lookalike_fit: match }], approved: {}, drafted: new Set(), icpWho: '', jobId: 'search-1',
   }))
   const cells = render(fit).match(/<td\b[^]*?<\/td>/g)!
+  assert.deepEqual(views, [['search-1', 'shown']])
   assert.match(cells[1], /sm:hidden[^]*?100% fit · Dental, 51-200[^]*Alex/)
   assert.match(cells[2], /100% fit · Dental, 51-200[^]*Opening a second office/)
   assert.doesNotMatch(render(null), /lookalike-inline/)
