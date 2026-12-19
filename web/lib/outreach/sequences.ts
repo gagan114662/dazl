@@ -30,6 +30,9 @@ import { norm, replySafetyStale } from './store.ts'
 // together); after that steps 2/3 send themselves. Any reply, bounce or opt-out stops the
 // sequence. Editing any step after approval drops the approval for the whole set.
 //
+// #1039: a sequence can also carry manual LinkedIn steps (lib/outreach/linkedin-steps.ts, table sequence_linkedin_steps
+// below). The person does those themselves; nothing in this module sends, waits on or is advanced by one.
+//
 // Test mode: the user keeps an explicit allowlist of their own test inboxes. A step to an
 // allowlisted address is due in minutes (+3m/+7m) instead of days. The allowlist is
 // re-checked on the server every time a due date is computed - a stored test flag is never
@@ -79,6 +82,22 @@ export function migrateSequences(db: Database.Database): void {
     WHEN OLD.status = 'sent' AND (NEW.status <> 'sent' OR NEW.subject <> OLD.subject OR NEW.body <> OLD.body)
     BEGIN SELECT RAISE(ABORT, 'sent sequence step is final'); END;
     CREATE INDEX IF NOT EXISTS sequences_tenant ON sequences (tenant_id, status);
+    CREATE TABLE IF NOT EXISTS sequence_linkedin_steps (
+      id          TEXT PRIMARY KEY,
+      tenant_id   TEXT NOT NULL,
+      sequence_id TEXT NOT NULL,
+      lead_id     TEXT NOT NULL,
+      kind        TEXT NOT NULL CHECK (kind IN ('connect','message')),
+      body        TEXT NOT NULL CHECK (length(body) <= 3000),
+      profile_url TEXT CHECK (profile_url IS NULL OR length(profile_url) <= 500),
+      person_name TEXT CHECK (person_name IS NULL OR length(person_name) <= 150),
+      status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','done','skipped')),
+      done_at     INTEGER,
+      replied_at  INTEGER,
+      created_at  INTEGER NOT NULL,
+      UNIQUE (tenant_id, sequence_id, kind)
+    );
+    CREATE INDEX IF NOT EXISTS sequence_linkedin_steps_tenant ON sequence_linkedin_steps (tenant_id, status);
   `)
   // #414: auto-enrolled cold sequences carry the policy version and a hash of the claims their words rely on;
   // NULL policy = manually created/approved sequence (the pre-#414 kind), never touched by the auto guard.
