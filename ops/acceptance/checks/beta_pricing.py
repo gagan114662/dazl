@@ -7,7 +7,7 @@ COPY = """dazl ✳ Open Dazl ↗ Plans and pricing Free during beta. No credit c
 LEGACY_TERMS = "dazl is free during the beta. We don't charge you anything. We'll give at least 30 days' notice by email before any paid plan starts, and nothing will be charged without you choosing a plan."
 BETA_TERMS = "The beta plan stays free unless you choose to subscribe. We’ll give at least 30 days' notice by email before ending free beta access. Your account will never switch to a paid plan automatically."
 FREE_FAQ = "Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance."
-PRO_OFFER = ("Pro · US$49 per month Pro lets you import post commenters and removes the monthly search count limit. Dazl covers free searches. Pro includes no extra searches. Bulk domain imports and searches beyond the free allowance require your own AI key already on file. Your provider bills that usage separately. You cannot add a new key. "
+PRO_OFFER = ("Pro · US$49 per month Pro lets you import post commenters and removes the monthly search count limit. Dazl covers free searches. Pro includes no extra searches. Bulk domain imports and searches beyond the free allowance require an eligible provider account previously connected to this workspace. Your provider bills that usage separately. You cannot add a new key. "
              "Usage budgets still apply. Renews monthly until canceled. Your free plan stays free unless you subscribe. Review Pro in Dazl ")
 PRO_LINK = "Review the optional Pro plan"
 PRO_FAQ = "No. Pro does not increase your free search allowance. " + PRO_LINK
