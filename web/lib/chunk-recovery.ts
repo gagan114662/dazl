@@ -9,7 +9,9 @@
 // notice with a Reload button is shown instead. A reload is a GET of the current page: it never resubmits a send, scan,
 // draft or other write, which only happen on an explicit button press.
 //
-// The function must stay self-contained (no imports, no outer references): the layout serializes it with toString().
+// The function must stay self-contained (no imports, no outer references): its text is emitted as an inline script.
+// After editing it, regenerate that text: node --experimental-strip-types --no-warnings scripts/gen-inline-scripts.mts
+import { CHUNK_RECOVERY_FN } from './inline-scripts.generated.ts'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export function installChunkRecovery(w: any, buildId: string): void {
   const CHUNK = /ChunkLoadError|Loading chunk [^ ]+ failed|Failed to load chunk|Loading CSS chunk/i
@@ -149,4 +151,7 @@ export function isChunkLoadError(e: unknown): boolean {
   return !!r && /ChunkLoadError|Loading chunk [^ ]+ failed|Failed to load chunk|Loading CSS chunk/i.test(`${String(r.name ?? '')} ${String(r.message ?? (typeof e === 'string' ? e : ''))}`)
 }
 
-export const chunkRecoveryScript = (buildId: string) => `(${installChunkRecovery.toString()})(window, ${JSON.stringify(buildId)});`
+// The script as emitted: the function's checked-in text (lib/inline-scripts.generated.ts, written from installChunkRecovery
+// above by scripts/gen-inline-scripts.mts), never Function.toString() at run time (#1672: the Content-Security-Policy lists
+// this text's sha256, so it must be the same in every bundle).
+export const chunkRecoveryScript = (buildId: string) => `(${CHUNK_RECOVERY_FN})(window, ${JSON.stringify(buildId)});`

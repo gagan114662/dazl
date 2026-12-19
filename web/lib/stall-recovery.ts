@@ -3,7 +3,8 @@
 // ships INSIDE that fallback, so it runs as soon as the shell parses, with no React or chunk needed. If the fallback is
 // still on the page after STALL_MS, it reloads the tab once; a second stall within RELOAD_WINDOW_MS in the same tab
 // shows a visible notice with a Reload button instead, so it can never loop. A reload is a GET of the current page.
-// Self-contained (serialized with toString()): no imports, no outer references.
+// Self-contained (its text is emitted as an inline script): no imports, no outer references.
+import { STALL_WATCH_FN } from './inline-scripts.generated.ts'
 export const STALL_MS = 12000
 export const RELOAD_WINDOW_MS = 120000
 export const OPENING_ID = 'workspace-opening'
@@ -65,4 +66,6 @@ export function installStallWatch(w: StallWindow, id: string, stallMs: number, w
     el.setAttribute('data-stalled', '1')
   }, stallMs)
 }
-export const stallWatchScript = () => `(${installStallWatch.toString()})(window, ${JSON.stringify(OPENING_ID)}, ${STALL_MS}, ${RELOAD_WINDOW_MS});`
+// The script as emitted: the function's checked-in text (lib/inline-scripts.generated.ts; regenerate it with
+// scripts/gen-inline-scripts.mts after editing installStallWatch), never Function.toString() at run time (#1672).
+export const stallWatchScript = () => `(${STALL_WATCH_FN})(window, ${JSON.stringify(OPENING_ID)}, ${STALL_MS}, ${RELOAD_WINDOW_MS});`

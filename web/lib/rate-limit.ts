@@ -43,7 +43,7 @@ export const DEGRADED: Record<string, Degraded> = {
   'play-run-now': 'closed', // #1042 Find leads now: queues a real scan on the account's key and monthly scans
   // low risk: the app's own data, or must keep working
   track: 'local',            // #1616 funnel events from the browser: an allowlisted name and counts forwarded to PostHog, free, nothing stored
-  'client-errors': 'local', unsub: 'local', 'confirm-lead': 'local', 'quarantine-lead': 'local', 'lead-feedback': 'local', 'domain-review': 'local',
+  'client-errors': 'local', 'csp-report': 'local', unsub: 'local', 'confirm-lead': 'local', 'quarantine-lead': 'local', 'lead-feedback': 'local', 'domain-review': 'local',
   'warm-report': 'local', 'warm-import': 'local', replies: 'local', profile: 'local', calcom: 'local', 'calcom-cfg': 'local', 'first-party-cfg': 'local',
   invite: 'local', 'invite-accept': 'local', sessions: 'local',
   'scan-estimate': 'local',   // read-only price estimate: no provider call, queues and counts nothing

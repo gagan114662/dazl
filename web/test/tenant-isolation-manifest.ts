@@ -51,6 +51,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'campaigns/[id]', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-reads-runtime.mts' }, role: 'read' },
   { path: 'campaigns/[id]', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/play-offer-route-runtime.mts' }, role: 'operate' },
   { path: 'client-errors', method: 'POST', auth: 'public', note: 'browser error reports: same origin, 8 KB, rate limited per IP; writes only a scrubbed error record; tenant from the session cookie, never the body' },
+  { path: 'csp-report', method: 'POST', auth: 'public', note: "browser Content-Security-Policy reports (#1672): never cross-origin, 8 KB, rate limited per IP; logs only the directive, the blocked origin and the page's route template; reads no cookie and no tenant data" },
   { path: 'crm', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-pending-runtime.mts' }, role: 'read' },
   { path: 'crm', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-pending-runtime.mts' }, role: 'operate', fresh: true },
   { path: 'gmail/callback', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'configure' },

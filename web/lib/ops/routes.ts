@@ -21,6 +21,7 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/campaigns/[id]',
   '/api/client-errors',
   '/api/crm',
+  '/api/csp-report',
   '/api/enrich/held',
   '/api/extension/linkedin',
   '/api/gmail/callback',
