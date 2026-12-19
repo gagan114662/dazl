@@ -10,6 +10,7 @@ import { discoverLeads, userMessage, type DiscoveredLead } from '../lib/discover
 import { enrichLeads } from '../lib/discover/enrich.ts'
 import { runDiscovery } from '../lib/discover/run.ts'
 import { hiringRolePlan, HIRING_CONTACT_RULE, requestAsksForHiring } from '../lib/discover/hiring-role-plan.ts'
+import { companyEventPlan } from '../lib/discover/company-event-plan.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
 
 const ISSUE_SEARCH = 'B2B SaaS founders in the US and Canada hiring their first SDR or salesperson'
@@ -17,6 +18,9 @@ const NOT_HIRING = 'Independent publishers opening an office in Lisbon'
 // The instructions on main at aa5edcd93fd7add808c18f8f46ee04ecccfe84be, before this change: their length and SHA-256.
 const MAIN_DISCOVERY = { length: 6939, sha256: '5ee0304224945ba98d6724e562188880c42fabaae60c3cba193f83928e868bbf' }
 const MAIN_CONTACT = { length: 1913, sha256: '291aa8f3aa459667a2be6d4332dbc57ad7522469d64bb77492e16d9d8f2b3106' }
+// #1592: two of the requests below ask for a company event (an office opening, an expansion), so they now also get that one rule and
+// its answer field (test/company-events-1592.test.ts). Hiring's own claim is unchanged: with that block taken out, the text is main's.
+const withoutCompanyEvent = (text: string) => text.replace(companyEventPlan() + '\n', '').replace('"event_kind":null,', '')
 const fingerprint = (text: string) => ({ length: text.length, sha256: createHash('sha256').update(text).digest('hex') })
 const usage = { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 0 } }
 
@@ -60,7 +64,7 @@ test('#1589 a request that asks for hiring is read by the targeting compiler; an
 test('#1589 a request that is not about hiring is asked exactly what main asked, byte for byte', async () => {
   for (const [query, offer] of [[NOT_HIRING, 'Translation services'], ['Companies expanding their team', 'Office furniture'], ['Marketing agencies in Toronto looking to win more clients', undefined]] as const) {
     const request = await discoveryRequest(query, offer)
-    assert.deepEqual(fingerprint(request.text), MAIN_DISCOVERY, query)
+    assert.deepEqual(fingerprint(withoutCompanyEvent(request.text)), MAIN_DISCOVERY, query)
     assert.equal(request.messages[0].content, userMessage({ query, offer }, '2026-12-19', 10))
     assert.deepEqual(request.tools.map(tool => [tool.name, tool.max_uses]), [['web_search', 2], ['web_fetch', 3]])
   }

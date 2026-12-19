@@ -11,6 +11,7 @@ import { newLeaderPlan, requestAsksForNewLeader } from './new-leader-plan.ts'
 import { profileMarketLines } from './profile-market.ts'
 import { intentSearchPlan } from './intent-search-plan.ts'
 import { hiringRolePlan, HIRING_CONTACT_RULE, requestAsksForHiring } from './hiring-role-plan.ts'
+import { companyEventPlan, requestAsksForCompanyEvent } from './company-event-plan.ts'
 import { DISCOVERY_SONNET_MODEL, DISCOVERY_SONNET_PRICE as PRICE } from './pricing.ts'
 import { configuredSearchAllowance, createSearchBudget, searchAllowance, type SearchBudget } from './search-budget.ts'
 import { parseDropCounts, missingParserField, type ParseDropCounts } from './parse-drop-counts.ts'
@@ -37,6 +38,10 @@ export function profileLines(p: DiscoverProfile | null | undefined, carried = fa
   const lines = [p.summary ? `Who they sell to: ${str(p.summary, 400)}` : '', list('Buyer roles', p.who), list('Industries', p.industries), list('Company sizes', p.sizes), list(carried ? 'Usual locations (apply only if the request names no place)' : 'Locations (only companies in these places, unless the request names another place)', p.where), ...(market ? [] : profileMarketLines(p)), list('Leave out', p.exclude)].filter(Boolean)
   return lines.length ? [carried ? CARRIED_PROFILE_HEAD : "The seller's saved buyer profile:", ...lines] : []
 }
+// #1592: a company event (a funding round, an expansion or new location, a launch, a contract won) is a lead like any other, with the
+// event's kind named by the loop. The kind is a claim about the event; the date, the quote and the company are still proved by the page.
+export const EVENT_KINDS = ['funding', 'expansion', 'launch', 'contract', 'other'] as const
+export type EventKind = (typeof EVENT_KINDS)[number]
 export interface DiscoveredLead {
   company: string
   domain: string | null
@@ -52,7 +57,8 @@ export interface DiscoveredLead {
   email: string | null              // only an address a public page prints for this company or person; never built from a pattern
   email_source_url: string | null   // the page that prints it
   confidence: 'high' | 'medium' | 'low'
-  why: string                       // one line: why this company fits the request
+  why: string                       // one line: why this company fits the request; for a company event, why the event creates the need now
+  event_kind?: EventKind            // only when the sign is a company event (#1592)
 }
 export interface DiscoverUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; searches: number; requests: number; usd: number }
 // A page Claude's own tools returned during the run: a search result (title, and the page's age when the index knows it) or a page it
@@ -60,9 +66,10 @@ export interface DiscoverUsage { input_tokens: number; output_tokens: number; ca
 export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
-// #1589, #1590: the hiring lines are given only when the request asks for hiring, and the new-person-in-role lines only when it asks
-// for a completed hire or appointment; with neither, this is the text every request had before.
-const systemFor = (hiring: boolean, newLeader: boolean): string => `You find sales leads for a seller. You are given what the seller sells and who they want to find.
+// #1589, #1590, #1592: the hiring lines are given only when the request asks for hiring, the new-person-in-role lines only when it
+// asks for a completed hire or appointment, and the company-event line and its answer field only when it asks for a company event;
+// with none of them, this is the text every request had before.
+const systemFor = ({ hiring, newLeader, event }: { hiring: boolean; newLeader: boolean; event: boolean }): string => `You find sales leads for a seller. You are given what the seller sells and who they want to find.
 
 A lead is a real company (or a named person at one) that matches the request AND shows a recent, dated sign that it may need what the seller sells. The sign is whatever the request asks for: hiring, funding, a new leader, an expansion or new location, a public post, and so on.
 
@@ -77,7 +84,7 @@ ${intentSearchPlan()}
 - The proof page must be about this one company: a single job posting, one news item, a press release, the company's own page. A search-results page, a job-board listing or a directory that shows many companies is not proof, even when the company appears in it. When a listing page shows a promising company, open that company's own posting or careers page and use that as the proof; if you cannot reach one, leave the company out.
 - For hiring, prefer a readable employer careers page or the employer's own posting. If a job board requires sign-in, blocks the read, or returns no posting text, use your existing searches and reads to open a source that proves the same opening. Prefer the employer's own page, then another readable page about the same opening. Cite only text actually read. When an Indeed, ZipRecruiter or Talent posting cannot be read, use the employer name, exact role and city from the result in your next search within the existing allowance. Open the exact opening on the employer careers site or their ATS posting. Prefer that posting as evidence. If you keep the aggregator citation and have the employer-side URL and a literal quote from that opening, return alternate_evidence as that URL, quote and its own printed posting date (or null).
 ${hiring ? hiringRolePlan() + '\n' : ''}- Prefer signals from the last 90 days unless the request gives its own time window. Skip anything clearly older.
-- Every qualifier in the request is a requirement, not a hint: "first" (a first sales hire means no sales team yet), "new", a funding stage, a size, an industry, a place. When the page shows the company does not meet one (it already has a sales team, it is a different industry), it is not a lead: leave it out.
+${event ? companyEventPlan() + '\n' : ''}- Every qualifier in the request is a requirement, not a hint: "first" (a first sales hire means no sales team yet), "new", a funding stage, a size, an industry, a place. When the page shows the company does not meet one (it already has a sales team, it is a different industry), it is not a lead: leave it out.
 ${newLeader ? newLeaderPlan() + '\n' : ''}- Then find the person the seller should contact at that company: look at the proof page first, then the company's own team, about or contact page. Give a name and title only when a page prints them. Give the person's own LinkedIn profile address (it contains /in/) only when a page links it or a search result shows it for this name at this company; never build one. If you cannot find a person, leave the person fields null and still return the lead.
 ${hiring ? HIRING_CONTACT_RULE + '\n' : ''}- Give an email address only when a page prints it for this company or this person, and give that page's URL. Never build an address from a name or a pattern.
 - The email must be the named person's own work address. A shared inbox (info@, sales@, hello@, contact@, reception@, founders@ and the like) is not a contact: leave email null rather than give one.
@@ -88,7 +95,7 @@ ${hiring ? HIRING_CONTACT_RULE + '\n' : ''}- Give an email address only when a p
 confidence: "high" when the proof page clearly shows the dated signal and the company clearly matches the request; "medium" when one of those is partly unclear; "low" when you are unsure but it is still worth a look.
 
 When you are done, reply with ONLY a JSON object inside <json></json> tags, in this shape:
-<json>{"leads":[{"company":"","domain":null,"signal":"","signal_date":null,"evidence_url":"","evidence_quote":null,"alternate_evidence":null,"person":null,"title":null,"person_source_url":null,"linkedin_url":null,"email":null,"email_source_url":null,"confidence":"medium","why":""}],"note":null}</json>
+<json>{"leads":[{"company":"","domain":null,"signal":"","signal_date":null,${event ? '"event_kind":null,' : ''}"evidence_url":"","evidence_quote":null,"alternate_evidence":null,"person":null,"title":null,"person_source_url":null,"linkedin_url":null,"email":null,"email_source_url":null,"confidence":"medium","why":""}],"note":null}</json>
 Use "note" for one sentence when you found fewer leads than asked for, saying why.`
 
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '')
@@ -128,6 +135,7 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
     const linkedin = httpUrl(l.linkedin_url)
     const alternate = l.alternate_evidence as { url?: unknown; quote?: unknown; date?: unknown } | null | undefined
     const alternateUrl = httpUrl(alternate?.url), alternateQuote = str(alternate?.quote, 300)
+    const eventKind = EVENT_KINDS.find(kind => kind === l.event_kind)   // one of the five words, or nothing
     out.push({
       company, signal, evidence_url, domain: host(l.domain), signal_date: day(l.signal_date), evidence_quote: str(l.evidence_quote, 300) || null,
       ...(alternateUrl && alternateQuote ? { alternate_evidence: { url: alternateUrl, quote: alternateQuote, date: day(alternate?.date) } } : {}),
@@ -136,6 +144,7 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
       linkedin_url: linkedin && /(^|\.)linkedin\.com$/.test(new URL(linkedin).hostname) && /^\/in\/[^/]{2,}\/?$/.test(new URL(linkedin).pathname) ? linkedin : null,
       ...publishedEmail(l.email, l.email_source_url),
       confidence: l.confidence === 'high' || l.confidence === 'low' ? l.confidence : 'medium', why: str(l.why, 300),
+      ...(eventKind ? { event_kind: eventKind } : {}),
     })
     if (out.length >= max) break
   }
@@ -175,7 +184,8 @@ export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string
   const client = new Anthropic({ apiKey: deps.apiKey, fetch: retryingProviderFetch(deps.fetch, deps.retry), maxRetries: 0 })
   const today = (input.today ?? new Date()).toISOString().slice(0, 10)
   const user = userMessage(input, today, max)
-  const SYSTEM = systemFor(requestAsksForHiring(input.query, input.reviewedSignals), requestAsksForNewLeader(input.query, input.reviewedSignals))
+  const signals = [input.query, input.reviewedSignals] as const
+  const SYSTEM = systemFor({ hiring: requestAsksForHiring(...signals), newLeader: requestAsksForNewLeader(...signals), event: requestAsksForCompanyEvent(...signals) })
   const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: user }]
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 0, requests: 0 }
   let text = '', stop = 'unknown', model = DISCOVER_MODEL

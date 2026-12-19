@@ -13,6 +13,7 @@ import { newLeaderPlan, requestAsksForNewLeader, NEW_LEADER_SIGN_RULE, NEW_LEADE
 import { newLeaderTimingLine, isNewLeaderSignal, NEW_LEADER_NOT_BUDGET } from '../lib/signals/new-leader-timing-line.ts'
 import { hiringTimingLine } from '../lib/signals/hiring-timing-line.ts'
 import { hiringRolePlan, requestAsksForHiring, HIRING_CONTACT_RULE } from '../lib/discover/hiring-role-plan.ts'
+import { companyEventPlan } from '../lib/discover/company-event-plan.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
 
 const ISSUE_SEARCHES = ['B2B SaaS founders in the US and Canada hiring their first SDR or salesperson', 'Dental clinics in Toronto opening a new location or expanding',
@@ -21,6 +22,10 @@ const NEW_LEADER_SEARCH = 'Logistics companies that appointed a new head of oper
 // The instructions on main at aa5edcd93fd7add808c18f8f46ee04ecccfe84be, before this change: their length and SHA-256.
 const MAIN_DISCOVERY = { length: 6939, sha256: '5ee0304224945ba98d6724e562188880c42fabaae60c3cba193f83928e868bbf' }
 const MAIN_CONTACT = { length: 1913, sha256: '291aa8f3aa459667a2be6d4332dbc57ad7522469d64bb77492e16d9d8f2b3106' }
+// #1592: three of the requests below ask for a company event (a new location, a funding round, an office opening), so they now also
+// get that one rule and its answer field (test/company-events-1592.test.ts). This issue's own claim is unchanged: with that block
+// taken out, the text is main's.
+const withoutCompanyEvent = (text: string) => text.replace(companyEventPlan() + '\n', '').replace('"event_kind":null,', '')
 const fingerprint = (text: string) => ({ length: text.length, sha256: createHash('sha256').update(text).digest('hex') })
 const usage = { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 0 } }
 const NOW = new Date('2026-12-19T12:00:00Z')
@@ -98,7 +103,7 @@ test('#1590 a request that is not about a new person in a role is asked exactly 
     // The first fixed search asks for hiring, so it carries #1589's two lines (pinned in that issue's own test); nothing of #1590's.
     const system = systemOf(request), ownLines = requestAsksForHiring(query) ? system.replace(hiringRolePlan() + '\n', '').replace(HIRING_CONTACT_RULE + '\n', '') : system
     assert.equal(requestAsksForHiring(query), query === ISSUE_SEARCHES[0], query)
-    assert.deepEqual(fingerprint(ownLines), MAIN_DISCOVERY, query)
+    assert.deepEqual(fingerprint(withoutCompanyEvent(ownLines)), MAIN_DISCOVERY, query)
     assert.equal(request.messages[0].content, userMessage({ query, offer: 'Translation services' }, '2026-12-19', 10))
     assert.equal(request.messages[0].content, ['Today is 2026-12-19.', 'The seller sells: Translation services', `Find: ${query}`, 'Return up to 10 leads.'].join('\n'))
     assert.deepEqual(request.tools.map(tool => [tool.name, tool.max_uses]), [['web_search', 2], ['web_fetch', 3]])
