@@ -15,7 +15,7 @@
 // (lib/people/lead-person.ts); when none is stored the step has no link, and none is made up.
 //
 // Db layer only (SQLite and Postgres). The table is created in lib/outreach/sequences.ts migrateSequences and in
-// the Postgres migration *_sequence_linkedin_steps.sql (lib/db/migrations/pg).
+// Postgres migration 0098.
 import { randomBytes } from 'node:crypto'
 import type { Db, Tx, TxBody } from '../db/client.ts'
 import { leadPerson } from '../people/lead-person.ts'
