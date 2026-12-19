@@ -5,7 +5,7 @@
 // choice survives reloads via leads-table-sort.ts. On a phone only the company and person columns show.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../ui/icons'
-import { allProspects, filterProspects, type ListFilters } from './leads-table-filter.ts'
+import { allProspects, contactFilters, filterProspects, type ListFilters } from './leads-table-filter.ts'
 import { useSearchView } from './search-view'
 import { discoverHeat, discoverHeatRank, discoverRequestReply } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
@@ -18,7 +18,6 @@ import { readLeadsSort, writeLeadsSort, sortLeads, type LeadsSort, type LeadsSor
 
 type TableLead = Parameters<typeof leadCardSummary>[0] & ResultContactLead & { lookalike_fit?: LookalikeFit | null }
 
-const channels = [['all', 'All'], ['contact', 'With contact'], ['email', 'Email'], ['phone', 'Phone']] as const
 type LeadTab = 'review' | 'approved' | 'rejected' | 'research'
 
 export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approved, openId, onOpen, onVisibleIds, researchIds }: {
@@ -104,7 +103,7 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
               onClick={() => { change({ ...filters, query: '' }); search.current?.focus() }}><Icon name="x" /></button>}
           </div>
           <div className="result-channels" role="group" aria-label="Filter by contact">
-            {channels.map(([key, label]) => (
+            {contactFilters.map(([key, label]) => (
               <button type="button" key={key} className="contact-filter" aria-pressed={filters.channel === key}
                 aria-controls="result-table"
                 onClick={() => change({ ...filters, channel: filters.channel === key ? 'all' : key })}>

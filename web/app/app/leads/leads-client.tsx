@@ -38,11 +38,13 @@ import { currencyText, splitByCurrency } from '@/lib/people/currency'
 import { ResearchRationale } from './research-rationale'
 import { undatedProofProspects } from '@/lib/scan/proof-undated'
 import { OpportunityCardView } from './opportunity-card'
-import { discoverDateHold, discoverHeat, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
+import { discoverDateHold, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
 import { plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
+import { readyRoutes, readyRoutesLine } from './ready-routes.ts'
+import { SearchLine } from './search-line'
 import { useSearchView } from './search-view'
 import { requestDraft, type DraftFeedback } from '@/lib/outreach/draft-feedback'
 import { LookalikeExclusions, LookalikeReasons, type LookalikeFit } from './lookalike-fit'
@@ -309,7 +311,7 @@ export default function LeadsClient() {
   const [icp, setIcp] = useState<{ icp: Icp; source: string; query?: string | null; websiteReview?: boolean } | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
   // The editable search box and latest-profile restore can describe a different job.
-  const [submitted, setSubmitted] = useState<{ job: string; audience: string } | null>(null)
+  const [submitted, setSubmitted] = useState<{ job: string; audience: string; profile?: { who?: unknown; industries?: unknown; sizes?: unknown; where?: unknown } } | null>(null)
   const audience = submitted?.job === jobId ? submitted.audience : null
   useSearchView(jobId, 'view')
   const [retryOf, setRetryOf] = useState<string | null>(null)
@@ -662,7 +664,7 @@ export default function LeadsClient() {
       accepted = poll
       statusFails.current = 0
       setSubmitted(s.job_id === jobId && typeof s.query === 'string' && s.query.trim()
-        ? { job: jobId, audience: s.query } : null)
+        ? { job: jobId, audience: s.query, ...(s.icp && typeof s.icp === 'object' ? { profile: s.icp } : {}) } : null)
       const report = s.run_report?.at(-1)
       const notice = report?.attempt === s.attempts ? report?.market_notice : null
       setMarketNotice(typeof notice === 'string' ? { job: jobId, text: notice } : null)
@@ -971,7 +973,9 @@ export default function LeadsClient() {
   // #1238: repeats are collapsed only when something new remains (lib/scan/leads-view.ts visibleReadyLeads)
   const decisionLeads = visibleReadyLeads(readyCandidates, showSeen).sort((a, b) => discoverHeatRank(a) - discoverHeatRank(b))
   // The one number the page leads with: a named person with a verified work email or LinkedIn profile (the same rule as the badge).
-  const readyToContact = leads.filter(l => !l.quarantined_at && discoverHeat(l) !== null).length
+  const routes = readyRoutes(leads)
+  const readyToContact = routes.ready
+  const routesLine = readyRoutesLine(routes)
   const roleUnconfirmed = leads.filter(l => !l.quarantined_at && discoverRoleUnconfirmed(l) !== null).length   // a contact, but nothing confirms they buy
   const likelyReady = leads.filter(l => !l.quarantined_at && discoverLikelyReady(l)).length   // counted apart: never added to the verified number
   const zeroResultScan = zeroResultStatus?.jobId === jobId && zeroResultStatus?.scan.status === status ? zeroResultStatus.scan : null
@@ -1264,7 +1268,7 @@ export default function LeadsClient() {
           <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>
         </div>}
       </div>
-      {audience && !statusError && <p data-testid="result-audience" className="result-audience"><span>Search</span> {audience}</p>}
+      {audience && !statusError && <SearchLine query={audience} profile={submitted?.profile} />}
       {invalidSearchLink && jobId && <p role="status" className="text-sm mb-4 rounded-md border border-black/20 px-3 py-2">
         Search not found. This link was invalid, so we opened the search you had in progress.
       </p>}
@@ -1537,6 +1541,8 @@ export default function LeadsClient() {
         </div>
       ) : <p role="status" className="text-sm mb-3">Loading saved leads…</p>)}
       {currentView && status === 'done' && (!awaitingResults || leads.length > 0) && <p className="text-sm font-semibold mb-3" data-testid="lead-total">{readyToContact} {readyToContact === 1 ? 'lead' : 'leads'} ready to contact</p>}
+      {/* #1601: how the counted leads are reached, when not all by email. The list's filter counts a published email or phone only. */}
+      {currentView && status === 'done' && (!awaitingResults || leads.length > 0) && routesLine && <p className="text-xs text-[var(--ink-2)] -mt-2 mb-3" data-testid="lead-ready-routes">{routesLine}</p>}
       {/* Not ready leads: listed apart, under the one count, never added to it. */}
       {currentView && status === 'done' && (roleUnconfirmed > 0 || likelyReady > 0) && <p className="text-xs text-[var(--ink-2)] -mt-2 mb-3" data-testid="lead-other-contacts">Not counted above: {roleUnconfirmed > 0 && <span data-testid="lead-role-unconfirmed-total">{roleUnconfirmed} with a contact who is not a confirmed buyer</span>}{roleUnconfirmed > 0 && likelyReady > 0 && ' · '}{likelyReady > 0 && <span data-testid="lead-likely-total">{likelyReady} with a likely email (not verified)</span>}</p>}
       {currentView && status === 'done' && <LookalikeExclusions reasons={quality?.drop_reasons} />}
