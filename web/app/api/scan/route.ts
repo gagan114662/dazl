@@ -267,6 +267,8 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
     if (!t.funded) {
       // GetFoolish/dazl-qa#2: the two are told apart. The account's own count is final; the network's count resets tomorrow,
       // so it is a refusal with its reason (as admission's are), never "exhausted".
+      // A month allowance on the answer means the count is the paid plan's included searches (lib/scan/trial.ts), which start again on the 1st.
+      if (t.reason === 'account_cap' && t.allowance !== undefined) return NextResponse.json({ error: 'trial_unavailable', reason: 'plan_month_cap', used: t.used, limit: t.allowance }, { status: 402 })
       if (t.reason === 'account_cap') return NextResponse.json({ error: 'trial_exhausted', reason: 'account_cap', used: t.used }, { status: 402 })
       if (t.reason === 'ip_throttle') return NextResponse.json({ error: 'trial_unavailable', reason: 'ip_throttle' }, { status: 402 })
       return NextResponse.json({ error: 'no_api_key' }, { status: 400 })
@@ -313,7 +315,7 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
   let refused = null as Response | null
   let releaseLocalSlot: (() => void) | null = null
   if (funded === 'trial') {
-    const a = principal ? await admitTrialScan(await getDb(), principal) : { ok: false as const, reason: 'not_configured' as const }
+    const a = principal ? await admitTrialScan(await getDb(), principal, { includedPlan: true }) : { ok: false as const, reason: 'not_configured' as const }
     if (!a.ok) return NextResponse.json({ error: 'trial_unavailable', reason: a.reason }, { status: 402 })
     reservation = a.reservation
   }

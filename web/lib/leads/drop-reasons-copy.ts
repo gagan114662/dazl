@@ -20,6 +20,7 @@ const PHRASES: Record<string, [string, string]> = {
   source_cap: ['quote was over the 3-per-page cap', 'quotes were over the 3-per-page cap'],
   url_refused: ['address was unsafe or unsupported', 'addresses were unsafe or unsupported'],
   duplicate: ['company was a duplicate', 'companies were duplicates'],
+  excluded_competitor: ['company was a competitor you saved', 'companies were competitors you saved'],
 }
 const FALLBACK: [string, string] = ['lead was dropped for another reason', 'leads were dropped for another reason']
 

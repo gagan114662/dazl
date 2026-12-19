@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { Db } from '../db/client.ts'
 import type Database from 'better-sqlite3'
-import { migrateTrialBudget, trialQaExempt, trialQaExemptAccount, trialScanAllowance } from '../billing/trial-budget.ts'
+import { migrateTrialBudget, proAllowanceFor, trialQaExempt, trialQaExemptAccount, trialScanAllowance } from '../billing/trial-budget.ts'
+import { monthStartSeconds, PRO_PLAN_SQL, proAllowance, type ProAllowance } from '../billing/pro-allowance.ts'
 
 // Free trial: a few scans per new account run on the server's shared operator key, so a new
 // user can see real results before adding their own AI key. Abuse limits sit on top:
@@ -40,7 +41,15 @@ export const ipHash = (ip: string): string =>
   createHash('sha256').update(`dazl-trial-v1:${ip}`).digest('hex')
 
 export type TrialDeny = 'not_configured' | 'account_cap' | 'ip_throttle'
-export interface TrialState { funded: boolean; reason?: TrialDeny; used: number; remaining: number }
+// For code still on the raw SQLite handle (the scan route and the runner). A store that cannot be read is not Pro.
+export function proAllowanceForSync(db: Database.Database, tenantId: string, env: Record<string, string | undefined> = process.env): ProAllowance | null {
+  const a = proAllowance(env)
+  if (!a) return null
+  try { return db.prepare(PRO_PLAN_SQL).get(tenantId) ? a : null } catch { return null }
+}
+
+// plan 'pro': the count is this month's included Pro searches (lib/billing/pro-allowance.ts), not the free ones.
+export interface TrialState { funded: boolean; reason?: TrialDeny; used: number; remaining: number; plan?: 'pro'; allowance?: number }
 
 // Which trial searches count as used. Owner rule (2026-12-12): a search that FAILED is never charged, so it is not a used one
 // once its run has settled, whatever it had spent or saved; one that failed before any cost is given back at once. A search the
@@ -55,6 +64,11 @@ const TRIAL_USED_SQL = `SELECT count(*) AS n FROM trial_scans t JOIN scan_jobs j
          OR (COALESCE(j.error, '') = 'accounting_uncertain' OR COALESCE(j.spend_reserved_usd, 0) > 0)
            AND NOT (r.settled_at IS NOT NULL AND COALESCE(r.settled_attempt = j.attempts, FALSE)))
        AND NOT (j.status = 'done' AND COALESCE(j.error, '') = 'trial_budget_reached' AND COALESCE(j.candidates, -1) = 0 AND r.settled_at IS NOT NULL AND r.settled_attempt = j.attempts)`
+// The same count over the searches started since the month began: what a Pro account has used of its month.
+const PRO_MONTH_USED_SQL = `${TRIAL_USED_SQL} AND t.created_at >= ?`
+const proDecision = (pro: ProAllowance, used: number): TrialState => used >= pro.searchesPerMonth
+  ? { funded: false, reason: 'account_cap', used, remaining: 0, plan: 'pro', allowance: pro.searchesPerMonth }
+  : { funded: true, used, remaining: pro.searchesPerMonth - used, plan: 'pro', allowance: pro.searchesPerMonth }
 const TRIAL_IP_SQL = 'SELECT count(*) AS n FROM trial_scans WHERE ip_hash = ? AND created_at >= ?'
 const dayStartS = (now: Date) => Math.floor(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 1000)
 
@@ -81,6 +95,8 @@ function qaExemptSync(db: Database.Database, tenantId: string, env: NodeJS.Proce
 
 export function trialStatus(db: Database.Database, tenantId: string, ip: string, now = new Date(), env: NodeJS.ProcessEnv = process.env): TrialState {
   if (!operatorKey(env)) return { funded: false, reason: 'not_configured', used: 0, remaining: 0 }
+  const pro = proAllowanceForSync(db, tenantId, env)
+  if (pro) return proDecision(pro, (db.prepare(PRO_MONTH_USED_SQL).get(tenantId, monthStartSeconds(Math.floor(now.getTime() / 1000))) as { n: number }).n)
   const used = (db.prepare(TRIAL_USED_SQL).get(tenantId) as { n: number }).n
   return trialDecision(used, () => (db.prepare(TRIAL_IP_SQL).get(ipHash(ip || 'unknown'), dayStartS(now)) as { n: number }).n, qaExemptSync(db, tenantId, env))
 }
@@ -88,6 +104,8 @@ export function trialStatus(db: Database.Database, tenantId: string, ip: string,
 // trialStatus on the Db layer (SQLite or Postgres): the same counts and the same decision.
 export async function readTrialStatus(db: Db, tenantId: string, ip: string, now = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<TrialState> {
   if (!operatorKey(env)) return { funded: false, reason: 'not_configured', used: 0, remaining: 0 }
+  const pro = await proAllowanceFor(db, tenantId, env)
+  if (pro) return proDecision(pro, Number((await db.get<{ n: number }>(PRO_MONTH_USED_SQL, [tenantId, monthStartSeconds(Math.floor(now.getTime() / 1000))]))!.n))
   const used = Number((await db.get<{ n: number }>(TRIAL_USED_SQL, [tenantId]))!.n)
   const exempt = await trialQaExemptAccount(db, tenantId, env)
   const ipUsed = used >= TRIAL_SCANS_PER_ACCOUNT || exempt ? 0 : Number((await db.get<{ n: number }>(TRIAL_IP_SQL, [ipHash(ip || 'unknown'), dayStartS(now)]))!.n)

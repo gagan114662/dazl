@@ -41,6 +41,8 @@ export async function GET(req: NextRequest) {
     plan_interest: interest !== null, plan_interest_email: user.email,
     plan: q.plan, scans_used: q.used, scan_limit: q.limit, has_key: keyed,
     billing_status: await readBillingStatus(db, user.tenantId), // e.g. past_due after a failed payment while Stripe retries (still Pro)
-    trial: t ? { funded: t.funded && blocked === null, remaining: t.remaining, used: t.used, exempt, cap: TRIAL_SCANS_PER_ACCOUNT, blocked } : null,
+    // A paid plan's included searches (lib/scan/trial.ts: an allowance on the answer): the count is the month's, and a used-up
+    // month says so instead of "free searches used".
+    trial: t ? { funded: t.funded && blocked === null, remaining: t.remaining, used: t.used, exempt, cap: t.allowance ?? TRIAL_SCANS_PER_ACCOUNT, blocked: blocked === 'account_cap' && t.allowance !== undefined ? 'plan_month_cap' : blocked } : null,
   })
 }
