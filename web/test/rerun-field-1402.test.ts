@@ -126,7 +126,8 @@ test('#1402 refusals read no website and change nothing: another workspace, a ru
   assert.deepEqual(await w.run('other', mine.id, 'email'), { status: 'not_found' })
   const running = w.lead('owner', {}, 'running')
   assert.equal((await w.run('owner', running.id, 'email')).status, 'search_running')
-  for (const set of [{ review_reason: 'source_review_required' }, { quarantined_at: 1 }]) {
+  const held: Record<string, string | number | null>[] = [{ review_reason: 'source_review_required' }, { quarantined_at: 1 }]
+  for (const set of held) {
     assert.deepEqual(await w.run('owner', w.lead('owner', set).id, 'email'), { status: 'not_offered', says: NOT_SHOWN })
   }
   const noSite = w.lead('owner', { company_domain: null })
