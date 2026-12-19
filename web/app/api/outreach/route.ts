@@ -5,6 +5,7 @@ import { readBusinessName } from '@/lib/auth-db'
 import { getDb } from '@/lib/db/client'
 import { createDraft, listMessages, OutreachError } from '@/lib/outreach/service'
 import { withCopyOut } from '@/lib/outreach/copy-out'
+import { RECIPIENT_COOLDOWN_WORDS } from '@/lib/outreach/recipient-cooldown'
 import { draftFailure } from '@/lib/outreach/draft-error'
 import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
@@ -32,6 +33,7 @@ const MSG: Record<string, [number, string]> = {
   lead_ungraded: [422, 'This lead could not be ICP-graded (scoring failed), so it cannot be emailed. Re-run the scan to grade it.'],
   lead_excluded: [422, 'This company is on your reviewed exclusions, so it cannot be emailed.'],
   suppressed: [409, 'This address unsubscribed or is on your suppression list'],
+  recipient_cooldown: [409, RECIPIENT_COOLDOWN_WORDS],
   already_drafted: [409, 'A draft for this lead already exists'],
 }
 
