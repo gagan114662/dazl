@@ -53,8 +53,11 @@ const pendingPeriod = (id: string) => {
 }
 
 const nativeMarker = /^p:n[0-9a-z]{9}$/
+// For a tracked discovery loop, only a single possible dispatch (or none) is covered
+// by this proof. Never infer the number of sends from a job or its dollar amount.
+// Every loop pays the scan cap. A request with its own job guard must retain that too.
 const expiredNativeScanHolds = `
-  SELECT p.period, s.id AS call_id, s.scan_job_id, s.created_at, s.reserve_usd, j.run_budget
+  SELECT p.period, s.id AS call_id, s.scan_job_id, s.created_at, s.reserve_usd, j.run_budget, s.reason
   FROM scan_spend_calls s
   JOIN scan_jobs j ON j.id = s.scan_job_id AND j.user_id = s.user_id
   JOIN tenant_spend_pools p ON p.tenant_id = s.user_id
@@ -67,11 +70,16 @@ const expiredNativeScanHolds = `
     AND s.attempt = 1 AND j.attempts = 1 AND j.funded_by = 'user'
     AND j.status = 'failed' AND j.error = 'accounting_uncertain' AND j.claimed_at IS NULL
     AND j.finished_at >= s.created_at AND j.finished_at <= ?
-    AND j.spend_cap_reserved_usd >= s.reserve_usd AND j.spend_reserved_usd >= s.reserve_usd`
+    AND j.spend_cap_reserved_usd >= s.reserve_usd
+    AND (CASE WHEN substr(s.reason,1,12) = 'native_loop:' THEN
+      p.updated_at = s.created_at AND
+      ((s.reason IN ('native_loop:cap:0','native_loop:cap:1') AND j.spend_reserved_usd IS NULL)
+        OR (s.reason IN ('native_loop:job:0','native_loop:job:1') AND j.spend_reserved_usd >= s.reserve_usd))
+      ELSE j.spend_reserved_usd >= s.reserve_usd END)`
 const expiryArgs = (owner: string, cutoff: number) => [owner, cutoff, cutoff, cutoff]
 const allPoolRows = `SELECT tenant_id, period, reserved_usd, reported_usd, calls, updated_at FROM tenant_spend_pools WHERE tenant_id = ? ORDER BY period`
 
-interface NativeHoldProof { period: string; call_id?: string; scan_job_id: string; created_at: number; reserve_usd: number; run_budget: string | null }
+interface NativeHoldProof { period: string; reason?: string | null; call_id?: string; scan_job_id: string; created_at: number; reserve_usd: number; run_budget: string | null }
 const legacyMarker = /^p:[0-9a-f]{10}$/
 const legacyFailedNativeCalls = `
   SELECT s.id, s.scan_job_id, s.created_at, s.reserve_usd, j.created_at AS job_created_at, j.run_budget, j.estimate, r.report
@@ -137,9 +145,12 @@ function fullyRetainedExpiredMarkers(rows: PoolRow[], proofs: NativeHoldProof[],
     const typedMarker = nativeMarker.test(p.period)
     // Company First uses the same native ledger but not the old QA budget. Require the real
     // typed transport identity; the legacy proof and its heuristics remain pinned to QA only.
+    const loop = p.reason?.startsWith('native_loop:')
+    const boundedLoop = typedMarker && p.period === 'p:' + p.call_id && /^native_loop:(job|cap):[01]$/.test(p.reason ?? '')
+    if (loop && (!boundedLoop || nextJob === undefined)) continue
     const ordinaryNative = typedMarker && p.period === 'p:' + p.call_id && hasCompanyFirstBudget(p.run_budget)
     if ((!typedMarker && !legacyMarker.test(p.period)) || !validEpoch(p.created_at) ||
-        !Number.isFinite(p.reserve_usd) || p.reserve_usd <= 0 || !(ordinaryNative || qaClaudeOnlyNativeSearchJob(p.run_budget))) continue
+        !Number.isFinite(p.reserve_usd) || p.reserve_usd <= 0 || !(boundedLoop || ordinaryNative || qaClaudeOnlyNativeSearchJob(p.run_budget))) continue
     // This is the exact reservation epoch of the outer owner pool, not the later transport clock.
     const windows: [string, string] = [periodOf('day', p.created_at), periodOf('month', p.created_at)]
     for (const w of windows) due.set(w, (due.get(w) ?? 0) + p.reserve_usd)
@@ -168,8 +179,20 @@ export async function scanPoolRows(d: DbLike, owner: string, now: number): Promi
 }
 
 // Once terminal provenance exists, even a delayed legacy callback may not release or reprice its pool hold.
-function* assertLegacySettlementAllowed(t: Tx, owner: string, period: string, now: number): TxBody<void> {
-  if (t.kind !== 'sqlite' || !legacyMarker.test(period)) return
+function* assertMarkerSettlementAllowed(t: Tx, owner: string, period: string, now: number): TxBody<void> {
+  if (t.kind !== 'sqlite') return
+  if (nativeMarker.test(period)) {
+    // The reaper may win between checking ownership and settling the pool. Serialize
+    // this last check with removing the marker, including a zero-delta keep.
+    if (yield* t.get(`SELECT 1 FROM scan_spend_calls s WHERE s.user_id = ? AND s.id = ?
+        AND s.kind = 'llm.anthropic.web_search' AND s.status = 'reserved'
+        AND substr(s.reason,1,12) = 'native_loop:'
+        AND NOT EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id = s.scan_job_id AND j.user_id = s.user_id
+          AND j.attempts = s.attempt AND j.status = 'running' AND j.claimed_at IS NOT NULL)`, [owner, period.slice(2)]))
+      throw new SpendRefused('ownership_lost')
+    return
+  }
+  if (!legacyMarker.test(period)) return
   // Old native proof and seals apply only to failed marker rows. Normal pending generic work, including a
   // provider-refused call whose reserve is kept, must not require the scan schema to settle its own hold.
   const failed = yield* t.get('SELECT 1 FROM tenant_spend_pools WHERE tenant_id = ? AND period = ? AND updated_at = 0 AND calls = 0 AND reported_usd = 0 AND reserved_usd > 0',
@@ -342,7 +365,7 @@ export function sharedPool(d: DbLike, owner: string, limits: PoolLimits, clock: 
       // Every window row must exist (the reservation created it): a settle that changes nothing throws and rolls back
       // the windows already moved, so it is never a silent no-op.
       await db.tx(function* (t: Tx): TxBody<void> {
-        if (marker) yield* assertLegacySettlementAllowed(t, owner, marker, nowS)
+        if (marker) yield* assertMarkerSettlementAllowed(t, owner, marker, nowS)
         if (marker && (yield* t.run('DELETE FROM tenant_spend_pools WHERE tenant_id = ? AND period = ?', [owner, marker])).changes !== 1) return
         if (delta === 0 && rep === 0) return
         for (const [w] of ws) {
@@ -358,7 +381,7 @@ export function sharedPool(d: DbLike, owner: string, limits: PoolLimits, clock: 
       const at = Number.isFinite(reservedAtS) ? reservedAtS : nowS
       const marker = pendingId === undefined ? null : pendingPeriod(pendingId)
       await db.tx(function* (t: Tx): TxBody<void> {
-        if (marker) yield* assertLegacySettlementAllowed(t, owner, marker, nowS)
+        if (marker) yield* assertMarkerSettlementAllowed(t, owner, marker, nowS)
         if (marker && (yield* t.run('DELETE FROM tenant_spend_pools WHERE tenant_id = ? AND period = ?', [owner, marker])).changes !== 1) return
         for (const [w, limit] of ws.slice(0, 1)) {
           const r = yield* t.run('UPDATE tenant_spend_pools SET reserved_usd = CASE WHEN reserved_usd < ? THEN ? ELSE reserved_usd END, updated_at = ? WHERE tenant_id = ? AND period = ?',

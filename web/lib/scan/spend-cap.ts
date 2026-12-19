@@ -330,7 +330,7 @@ const newId = () => randomBytes(10).toString('hex')
 // a hold, or SpendRefused (recorded) when the cost cannot be stated, the setting is malformed, the job is not this
 // tenant's running attempt, or the reservation would pass the cap. `cost` is a function so a pricing failure is
 // recorded as the refusal.
-export async function reserveScanSpend(kind: SpendKind, cost: () => number, nativeOwnerHold?: { id: string; bookedAt: number }): Promise<SpendHold | null> {
+export async function reserveScanSpend(kind: SpendKind, cost: () => number, nativeOwnerHold?: { id: string; bookedAt: number; loopGuard?: 'job' | 'cap' }): Promise<SpendHold | null> {
   const ctx = store.getStore()
   const nativeSearch = kind === 'llm.anthropic.web_search'
   if (nativeOwnerHold && (!nativeSearch || !/^n[0-9a-z]{9}$/.test(nativeOwnerHold.id) ||
@@ -409,8 +409,8 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
              AND (? = 1 OR spend_cap_reserved_usd + ? <= (CASE WHEN spend_cap_usd IS NOT NULL AND spend_cap_usd < ? THEN spend_cap_usd ELSE ? END) + ?)`,
           [cap!, cap!, usd, ctx.jobId, ctx.tenantId, attempt, subscriptionResearchAI(ctx,kind)?1:0, usd, cap!, cap!, EPS])
         if (r.changes === 1) {
-          yield* t.run("INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, actual_usd, status, reason, created_at, settled_at) VALUES (?, ?, ?, ?, ?, ?, NULL, 'reserved', NULL, ?, NULL)",
-            [id, ctx.tenantId, ctx.jobId, attempt, kind, usd, at])
+          yield* t.run("INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, actual_usd, status, reason, created_at, settled_at) VALUES (?, ?, ?, ?, ?, ?, NULL, 'reserved', ?, ?, NULL)",
+            [id, ctx.tenantId, ctx.jobId, attempt, kind, usd, nativeOwnerHold?.loopGuard ? 'native_loop:' + nativeOwnerHold.loopGuard + ':0' : null, at])
           return null
         }
         // Why it did not fit, read under the same lock: another tenant's (or no) job, a lost attempt, a finished job, or the cap.
@@ -463,7 +463,8 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
         // A terminal native hold may become nonblocking to a different scan only after terminal expiry.
         // A delayed response from the old worker cannot settle it after that terminal transition.
         const r = nativeSearch
-          ? yield* t.run(`UPDATE scan_spend_calls SET status = ?, actual_usd = ?, settled_at = ?
+          ? yield* t.run(`UPDATE scan_spend_calls SET status = ?, actual_usd = ?, settled_at = ?,
+                reason = CASE WHEN substr(reason,1,12) = 'native_loop:' THEN NULL ELSE reason END
               WHERE id = ? AND user_id = ? AND scan_job_id = ? AND status = 'reserved' AND attempt = ?
                 AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ? AND status = 'running'
                   AND attempts = ? AND claimed_at IS NOT NULL)`, [...persisted, attempt, ctx.jobId, ctx.tenantId, attempt])

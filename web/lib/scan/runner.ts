@@ -1993,6 +1993,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const providerFetch: typeof fetch = (input, init) => {
     const signal = init && 'signal' in init ? init.signal : input instanceof Request ? input.signal : null
     if (signal?.aborted) return Promise.reject(signal.reason)
+    if (hold && 'beforeDispatch' in hold) hold.beforeDispatch()
+    else assertOwned(db, job)
     providerDispatchStarted = true
     // GetFoolish/dazl-qa#48: what became of each request that left, for the refusal rule in the catch below. A request the provider
     // accepted (2xx: it may be billed whatever happens next) and one that got no answer at all are both counted.
@@ -2000,7 +2002,10 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   }
   const market = resolveSearchMarket(job.query!, profile, await readAccountMarket(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id))
   // A reservation that is refused ends this attempt before the engine branch: a search an earlier attempt saved is stopped first.
-  const reserve = async () => (spendGuards.length ? await reserveNativeSearch(spendGuards, reserveUsd, () => assertOwned(db, job)) : await reserveScanSpend('llm.anthropic.web_search', () => reserveUsd))
+  const loop = viaEngine ? undefined : { db, job: job.id, tenant: job.user_id, attempt: job.attempts }
+  const reserve = async () => spendGuards.length
+    ? await reserveNativeSearch(spendGuards, reserveUsd, () => assertOwned(db, job), loop)
+    : await reserveScanSpend('llm.anthropic.web_search', () => reserveUsd)
   // Hermes completions reserve individually at their bounded transport, so a Hermes run takes no hold here. The lead engine is a
   // paid web search with no per-call gate of its own: whenever it is asked, the hold is taken first, Hermes or not.
   const hold = hermesSearchEnabled() && !viaEngine ? null : await reserve().catch(async (e: unknown) => { if (viaEngine) await stopSavedSearch(); throw e })
