@@ -2,7 +2,7 @@ import { migrateConnectors } from '../lib/connectors/store.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
-import { OutreachError, createDraft } from '../lib/outreach/service.ts'
+import { OutreachError, composeBody, createDraft, getSettings, saveSettings } from '../lib/outreach/service.ts'
 import { migrateScan } from '../lib/scan/store.ts'
 import { migrateOutreach } from '../lib/outreach/store.ts'
 import { migrateMemory, saveMemory } from '../lib/memory.ts'
@@ -113,4 +113,56 @@ test('draft keeps address provenance and source context separate, with no meanin
   assert.ok(exact.body.includes('"' + 'y'.repeat(160) + '"') && !exact.body.includes('y...'), 'a 160-char excerpt is shown whole, no ellipsis')
   const noSpace = draftTemplate(lead({ evidence_excerpt: 'z'.repeat(300) }), 'Dazl', 'x', 'https://kyro.ai/')
   assert.ok(noSpace.body.includes('"' + 'z'.repeat(160) + '..."'), 'no usable word boundary: hard cut with ellipsis')
+})
+
+test('#1710 the saved draft names the offering, not a target carried from another search', () => {
+  const db = setup()
+  try {
+    const offer = 'a B2B sales-automation SaaS to small marketing agencies'
+    saveMemory(db, 'A', { positioning: 'About dazl: ' + offer })
+    db.prepare("UPDATE leads SET name='Alex Chen', company='MadeThis', evidence_excerpt='MadeThis is hiring two SDRs', event_date='2025-11-12', event_date_proof='page_bound'").run()
+    const id = createDraft(db, 'A', 'one', 'dazl', { manual: true })
+    const text = body(db, id)
+    assert.match(text, /^Hi Alex,\n\nI saw that on November 12, 2025, MadeThis is hiring two SDRs\./)
+    assert.match(text, /We offer a B2B sales-automation SaaS\./)
+    assert.doesNotMatch(text, /small marketing agencies|dazl|Saved excerpt|contact address published|https?:\/\//i)
+    db.exec("CREATE TABLE users(id TEXT PRIMARY KEY, business_name TEXT); INSERT INTO users VALUES ('A',' DAZL ')")
+    saveSettings(db, 'A', { sender_name: 'Alex Seller', postal_address: '1 Main St, Toronto ON' })
+    const preview = composeBody(text, getSettings(db, 'A')!, 'https://seller.example/unsubscribe')
+    assert.match(preview, /Open to a quick chat\?\n\nThanks,\n\n--\nAlex Seller\n/)
+    assert.equal(preview.split('Alex Seller').length, 2)
+    assert.doesNotMatch(preview, /dazl/i)
+    assert.deepEqual(db.prepare('SELECT status,approved_hash,sent_at FROM outreach_messages WHERE id=?').get(id),
+      { status: 'draft', approved_hash: null, sent_at: null })
+
+    // An explicit, reviewed choice belongs to this play. Never silently edit it or the previous draft.
+    db.prepare("UPDATE scan_jobs SET offer=? WHERE id='job'").run(offer)
+    assert.ok(body(db, createDraft(db, 'A', 'two', 'dazl', { manual: true })).includes(offer))
+    assert.equal(body(db, id), text)
+  } finally { db.close() }
+})
+
+test('#1710 a recorded profile and a legal company suffix do not resurrect the pasted headline or old audience', () => {
+  const db = setup()
+  try {
+    const recorded = 'a scheduling platform to independent retailers - seller.example'
+    db.prepare("UPDATE scan_jobs SET seller=? WHERE id='job'").run(recorded)
+    db.prepare("UPDATE leads SET company='Talroo, Inc.', signal_kind='news', signal='Office relocation', event_date='2026-10-30', event_date_proof='page_bound', evidence_excerpt=?")
+      .run('October 30, 2026, Talroo to Move Austin Headquarters to Uptown ATX at the End of 2026')
+    const text = body(db, createDraft(db, 'A', 'one', 'dazl', { manual: true }))
+    assert.match(text, /I saw the October 30, 2026 news about Talroo, Inc\.(?!\.)/)
+    assert.match(text, /We offer a scheduling platform\./)
+    assert.doesNotMatch(text, /independent retailers|to move|has moved|seller\.example/i)
+    assert.equal(db.prepare("SELECT seller FROM scan_jobs WHERE id='job'").pluck().get(), recorded)
+  } finally { db.close() }
+})
+
+test('#1710 product functions and commercial limits survive even in a carried profile', () => {
+  const db = setup()
+  try {
+    for (const [id, offer] of [['one', 'a tool to help teams'], ['two', 'a subscription to small firms only']]) {
+      saveMemory(db, 'A', { positioning: offer })
+      assert.ok(body(db, createDraft(db, 'A', id, 'Example Sender', { manual: true })).includes(offer))
+    }
+  } finally { db.close() }
 })

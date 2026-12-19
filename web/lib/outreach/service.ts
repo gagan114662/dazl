@@ -10,7 +10,7 @@ import { accountSendCount, ACCOUNT_SEND_CAP, anyUncertainSend, manualSendCap, se
 import { readAccountZone } from '../account-zone.ts'
 import { asDb } from '../db/client.ts'
 import { conversionBlockedNow, displayStopReason } from './lifecycle.ts'
-import { composeDraftCopy, DraftCopyError } from './draft-copy.ts'
+import { composeDraftCopy, DraftCopyError, visibleSellerName } from './draft-copy.ts'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { getMasterKey } from '../secrets.ts'
@@ -25,7 +25,7 @@ import { discoverContact, discoverLikelyEmail, emailOnCompanySite, discoverProof
 import { isGenericInbox } from './generic-inbox.ts'
 import { undeliverableAddress } from './undeliverable-address.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
-import { isMissingSchema, draftOffer } from '../scan/play-offer-text.ts'
+import { isMissingSchema, firstTouchOffer } from '../scan/play-offer-text.ts'
 import { readTenantOffer } from './play-memory.ts'
 import { recheckSendAuthority } from './send-authority.ts'
 import { countryOfSite, phoneKey, toE164 } from './phone.ts'
@@ -285,7 +285,7 @@ export const getSettings = (db: Database.Database, tenantId: string): Settings |
   if (!s) return s
   let business = ''
   try { business = ((db.prepare('SELECT business_name FROM users WHERE id = ?').get(tenantId) as { business_name?: string | null } | undefined)?.business_name ?? '').replace(ctl, ' ').trim() } catch { /* a store without the profile keeps the saved name */ }
-  return business && !/^dazl$/i.test(business) ? { ...s, sender_name: business.slice(0, 100) } : s
+  return visibleSellerName(business) ? { ...s, sender_name: business.slice(0, 100) } : s
 }
 
 // ---------- drafts ----------
@@ -652,7 +652,7 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
   // no draft until the tenant chooses.
   let play: ReturnType<typeof playOfferRow>, tenant: ReturnType<typeof readTenantOffer>
   try { play = playOfferRow(db, tenantId, lead.id); tenant = readTenantOffer(db, tenantId) } catch { throw new OutreachError('offer_unreadable') } // nothing drafted
-  const r = draftOffer(play, tenant)
+  const r = firstTouchOffer(play, tenant)
   if (r.refuse) throw new OutreachError(r.refuse)
   const positioning = r.offer ?? ''
   if (isPublicSectorBody({ company: lead.company, domain: lead.company_domain, offer: positioning }).nonBuyer) {
@@ -660,7 +660,7 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
   }
   let t: ReturnType<typeof composeDraftCopy>
   try {
-    t = composeDraftCopy(lead, businessName, positioning)
+    t = composeDraftCopy(lead, businessName, r.pitch ?? '')
   } catch (error) {
     if (error instanceof DraftCopyError) throw new OutreachError(error.code)
     throw error
