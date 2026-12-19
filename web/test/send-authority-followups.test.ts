@@ -65,15 +65,23 @@ async function interested(db: Database.Database, to = 'p@one.example', repliedAt
 
 
 
-for (const mode of ['control', 'disable', 'revoke', 'suppress', 'sender', 'unreadable'] as const) {
-  test(`warm follow-up, authority ${mode === 'control' ? 'unchanged' : 'changed during the token await'}: ${mode === 'control' ? 'sends' : 'refused, no handoff, no sent record'}`, async () => {
+for (const mode of ['control', 'mailbox_unreadable', 'mailbox', 'disable', 'revoke', 'suppress', 'sender', 'unreadable', 'moved_thread', 'different_root', 'profile'] as const) {
+  test(`warm follow-up, authority (${mode}) ${mode === 'control' ? 'unchanged' : 'changed during the token await'}: ${mode === 'control' ? 'sends' : 'refused, no handoff, no sent record'}`, async () => {
     const db = await setup(); await interested(db); setFollowups(db, 'A', true)
     const spy = sendSpy(); const f = gmail({})
     const fetchImpl = (async (...args: Parameters<typeof fetch>) => {
       if (String(args[0]).includes('oauth2')) {
+        if (mode === 'moved_thread') db.prepare("UPDATE followup_threads SET to_email = 'other@one.example' WHERE tenant_id = 'A'").run()
+        if (mode === 'different_root') db.prepare("UPDATE outreach_messages SET thread_id = 'different-thread' WHERE tenant_id = 'A'").run()
+        if (mode === 'profile') db.prepare("UPDATE outreach_settings SET sender_name = 'A different seller' WHERE tenant_id = 'A'").run()
         if (mode === 'disable') db.prepare("UPDATE autopilot_settings SET enabled = 0 WHERE tenant_id = 'A'").run()
         if (mode === 'revoke') revokeAll(db, 'A', 'p@one.example', 'revoked', NOW)
         if (mode === 'suppress') db.prepare("INSERT INTO suppressions (tenant_id, email, reason) VALUES ('A', 'p@one.example', 'manual')").run()
+        if (mode === 'mailbox_unreadable') db.exec('CREATE TABLE email_candidates(invalid INTEGER)')
+        if (mode === 'mailbox') db.prepare(`INSERT INTO lead_enrichments
+            (id, tenant_id, lead_id, connector, kind, value, source_url, source_date, retrieved_at)
+            SELECT 'check', tenant_id, lead_id, 'scan:deliverability', 'deliverability', to_email || '|rejected',
+              'https://acme.example/contact', '2026-12-19', ? FROM outreach_messages WHERE tenant_id = 'A'`).run(NOW)
         if (mode === 'sender') db.prepare("UPDATE gmail_accounts SET email = 'other@other.example' WHERE tenant_id = 'A'").run()
         if (mode === 'unreadable') db.exec('DROP TABLE suppressions')
       }

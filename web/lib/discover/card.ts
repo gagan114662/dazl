@@ -3,6 +3,7 @@ export { tiedToName }
 import { isPersonName } from '../people/job-title-name.ts'
 import { deliverabilityBlocked } from '../outreach/contact-route.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
+import { windowStatus } from '../scan/window.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
 import { hasDiscoveryEventDate } from './timing.ts'
 import { REASON_MAX_AGE_DAYS_DEFAULT, reasonLimitDays, reasonStale, reasonStaleHold } from './reason-dates.ts'
@@ -21,7 +22,7 @@ export function discoverConfidence(l: Pick<DiscoverCardLead, 'confidence'>): 'hi
 export function discoverMissing(l: DiscoverCardLead): string[] {
   const missing: string[] = []
   if (!l.event_date) missing.push('a date for the signal')
-  else if (l.date_status !== 'verified') missing.push(l.timing_note ? 'a date printed on the page (the date shown is when the page was published)' : 'the date confirmed on the page')
+  else if (l.date_status !== 'verified') missing.push(l.timing_note ? 'the event date confirmed by the source' : 'the date confirmed on the page')
   if (!namesPerson(l)) missing.push('a named person')
   if (!discoverSite(l.company_domain)) missing.push('the company website')
   return missing
@@ -137,8 +138,8 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
   return { person, email: null, sharedInbox, otherAddress }
 }
 /** A public request post (a person asking for the service): how the run says to answer it, and the post to answer on. */
-export function discoverRequestReply(lead:{source_kind?:string|null;source_url?:string|null;event_date?:string|null;quarantined_at?:number|null;enrichments?:Row[]|null}):{text:string;post:string|null;posted:string}|null{
- if(lead.quarantined_at||!isDiscoverLead(lead))return null
+export function discoverRequestReply(lead:{window_held?:boolean|null;source_kind?:string|null;source_url?:string|null;event_date?:string|null;quarantined_at?:number|null;enrichments?:Row[]|null}):{text:string;post:string|null;posted:string}|null{
+ if(lead.window_held||lead.quarantined_at||!isDiscoverLead(lead))return null
  const row=lead.enrichments?.find(e=>e.connector==='discover'&&e.kind==='request_reply'&&!!e.value?.trim())
  if(!row)return null
  const post=row.source_url??lead.source_url??null
@@ -217,8 +218,18 @@ export function profileFitScore(l: QualifiedLead): number | null {
   return best
 }
 const profileFit = (l: QualifiedLead): boolean => (profileFitScore(l) ?? -1) >= PROFILE_FIT_BAR
-type DatedLead = { event_date?: string | null; timing_note?: string | null; reason_max_age_days?: number | null } & QualifiedLead
+type DatedLead = { window_held?: boolean | null; event_date?: string | null; timing_note?: string | null; reason_max_age_days?: number | null } & QualifiedLead
+export function discoverWindowCause(l: DatedLead, now: Date = new Date()): 'undated' | 'older' {
+  if (!hasDiscoveryEventDate(l)) return 'undated'
+  const status = windowStatus(l.event_date, REASON_MAX_AGE_DAYS_DEFAULT, now)
+  return status === 'invalid' || status === 'future' ? 'undated' : 'older'
+}
 export function discoverDateHold(l: DatedLead, now: Date = new Date()): string | null {
+  // An explicit time window is a requirement, even for an excellent profile match.
+  if (l.window_held) {
+    if (discoverWindowCause(l, now) === 'undated') return 'We found no usable event date within your time window. Research only.'
+    return `We couldn’t verify that the event dated ${l.event_date} falls within your time window. Research only.`
+  }
   const held = reasonDateHold(l, now)
   return held && profileFit(l) && !futureDated(l, now) ? null : held
 }
@@ -242,25 +253,42 @@ function reasonDateHold(l: DatedLead, now: Date): string | null {
 // What holds a discovery lead whatever its contact: rejected, a required check, an unconfirmed proof page, no dated reason (above),
 // not graded a fit, no specific reason.
 // One list, read by Approve (email) and by the LinkedIn route below.
-type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
-export function discoverProofHold(l: ProofLead, now: Date = new Date()): string | null {
+type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; window_held?: boolean | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
+// A missing assessment and a negative assessment both block outreach, but only the latter ruled the company out.
+export function discoverQualificationHold(l: ProofLead): 'ungraded' | 'unfit' | 'no_reason' | null {
+  if (l.fit == null) return 'ungraded'
+  if (l.fit < 2) return 'unfit'
+  const reason = [l.fit_rationale, l.why, l.icp_match, l.signal].find(s => typeof s === 'string' && s.trim().length >= 20 && !/[{}\[\]]/.test(s))
+  return reason ? null : 'no_reason'
+}
+// Holds that still apply after confirmLeadReview moves review_reason to human_confirmed_from.
+// Check them first so the card never promises that a source check can lift another hold.
+function persistentProofHold(l: ProofLead, now: Date): string | null {
   if (l.quarantined_at) return 'Rejected. Undo to use it again.'
   if (l.gate_held) return 'A required check has not passed. Research only.'
   if (l.review_reason === 'public_sector_non_buyer' || l.human_confirmed_from === 'public_sector_non_buyer') return 'Not a fit for this offer. The organization is a public-sector body.'
-  const confirmedHold = uncheckableCause(l.human_confirmed_from)
+  const confirmedHold = uncheckableCause(l.human_confirmed_from) ?? uncheckableCause(l.review_reason)
   if (confirmedHold) return `Research only: ${CAUSE_TEXT[confirmedHold]}.`
+  // Ready needs a date (owner decision 2026-12-13, #2198; reverses that part of 4fb339bc). The fit grade and the specific reason
+  // below are kept from 4fb339bc.
+  const dateHold = discoverDateHold(l, now)
+  if (dateHold) return dateHold
+  const cause = discoverQualificationHold(l)
+  if (!cause) return null
+  const message = CAUSE_TEXT[cause]
+  return message.charAt(0).toUpperCase() + message.slice(1) + '.'
+}
+export function discoverProofHold(l: ProofLead, now: Date = new Date()): string | null {
+  const remaining = persistentProofHold(l, now)
+  if (remaining && l.review_reason === CONDITION_CONTRADICTED && !l.quarantined_at && !l.gate_held) {
+    return `The evidence appears to contradict a condition in your request. ${remaining}`
+  }
+  if (remaining) return remaining
   if (l.review_reason === 'source_review_required' && eventDayVerified(l, { now })) {
     return 'The signal date is verified, but the rest of the proof still needs checking. Open the cited source under Needs your review.'
   }
   if (l.review_reason === CONDITION_CONTRADICTED) return 'The evidence appears to contradict a condition in your request. Check the source under Needs your review first.'
   if (l.review_reason) return 'dazl could not confirm this lead\'s proof page. Check the source under Needs your review first.'
-  // Ready needs a date (owner decision 2026-12-13, #2198; reverses that part of 4fb339bc). The fit grade and the specific reason
-  // below are kept from 4fb339bc.
-  const dateHold = discoverDateHold(l, now)
-  if (dateHold) return dateHold
-  if (l.fit == null || l.fit < 2) return 'Graded as not a fit for your profile.'
-  const reason = [l.fit_rationale, l.why, l.icp_match, l.signal].find(s => typeof s === 'string' && s.trim().length >= 20 && !/[{}\[\]]/.test(s))
-  if (!reason) return 'A specific reason to contact this buyer is still needed.'
   return null
 }
 // A named buyer’s LinkedIn profile can be offered for manual outreach when no personal email is published. The user sends the first message on LinkedIn themselves; dazl opens the profile and automates nothing.
@@ -271,11 +299,15 @@ export function discoverLinkedIn(l: ProofLead & { source_kind?: string | null; n
   const p = discoverContact(l)?.person
   return p?.name && p.linkedin && PROFILE.test(p.linkedin.trim()) ? { name: p.name, profile: p.linkedin.trim() } : null
 }
+// A calendar day cannot establish a missing claim. Keep rejection and other hard holds ahead of this explanation.
+const missingSignal = (l: ProofLead) => !l.window_held && l.review_reason === 'quote_unconfirmed' && !l.quarantined_at && !l.gate_held && !l.human_confirmed_from
+const missingSignalReason = 'The proof page does not confirm the claimed signal'
 // Whether a person can approve a discovery lead (a draft email for them to review; nothing is sent), and if not, the one thing to do.
 // Same rules as lib/outreach/service.ts discoverDraftChecks. The inbox-purpose and deliverability rules are applied by the caller
 // (lib/scan/lead-card.ts), which already has them.
 export function discoverApprove(l: ProofLead & { company_domain?: string | null; source_kind?: string | null; name?: string | null; enrichments?: Row[]; recipient_refused?: string | null }, now: Date = new Date()): { ok: true } | { ok: false; reason: string } {
   const held = discoverProofHold(l, now)
+  if (held && missingSignal(l)) return { ok: false, reason: missingSignalReason + '. Find a dated source that confirms it.' }
   if (held) return { ok: false, reason: held }
   // A person who asked in a public post is answered on that post: there is no mailbox to approve, and none is missing.
   if (discoverRequestReply(l as Parameters<typeof discoverRequestReply>[0])) return { ok: false, reason: 'Reply on the post. This person asked publicly; open the post to answer them.' }
@@ -286,6 +318,7 @@ export function discoverApprove(l: ProofLead & { company_domain?: string | null;
   if (!emailOnCompanySite(c.email.address, c.email.source, l.company_domain)) return { ok: false, reason: 'The address is not at the company\'s own domain and was not found on the company\'s own website, only on another site.' }
   // the server's own verdict on the address (lib/outreach/service.ts discoverRecipientRefusal), sent with the lead: a personal mailbox
   // (a free webmail address, even one the company's site prints) or an address on the workspace's do-not-contact list
+  if (l.recipient_refused === 'test_tenant_recipient') return { ok: false, reason: 'This test workspace can only contact its approved test inbox.' }
   if (l.recipient_refused === 'personal_email') return { ok: false, reason: 'The published address is a personal mailbox (free webmail), not a company address.' }
   // the check itself could not be read: not a refusal of the address, and not a pass
   if (l.recipient_refused === 'unreadable') return { ok: false, reason: 'dazl could not check this address just now, so Approve stays off. Reload the page to try again.' }
@@ -337,10 +370,8 @@ export const notBuyerLabel = (lead: DiscoverStateLead): string => gatekeeperTitl
 function stateWith(lead: DiscoverStateLead): DiscoverState {
   const l = asSaved(lead)
   if (l.quarantined_at) return 'rejected'
-  if (l.review_reason === 'public_sector_non_buyer') return 'research'
-  const held = discoverProofHold(l)
-  // Would the hold go away, or change, if the user confirmed the proof page? Then it is theirs to check. Otherwise no check lifts it.
-  if (held) return discoverProofHold({ ...l, review_reason: null }) !== held ? 'review' : 'research'
+  if (persistentProofHold(l, new Date())) return 'research'
+  if (l.review_reason) return 'review'
   // A person who asked for the service in public is reached where they asked: the reply route the run recorded is the contact.
   if (discoverRequestReply(l as never)) return 'ready_request'
   const address = discoverContact(l)?.email?.address
@@ -414,6 +445,7 @@ export function discoverNotReady(lead: DiscoverStateLead): string | null {
   const s = discoverState(lead)
   if (discoverReady(s)) return null
   if (s === 'rejected') return 'rejected'
+  if (missingSignal(lead)) return missingSignalReason.toLowerCase()
   if (s === 'review') return 'needs your review'
   // ready_linkedin takes the no-contact words here: on the surfaces this reason feeds (Home, the checked list)
   // the lead is held, and what holds it is that no usable email contact exists — the same words it had before

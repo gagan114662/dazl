@@ -1,3 +1,4 @@
+import { stripHtml } from '../page-markup.ts'
 import { reuseSellerDecisions, type DecisionPack } from './intelligence.ts'
 import { credentialStore, setModelKeyOwner, withModelKeyOwner } from '../ops/model-credential.ts'
 import type Database from 'better-sqlite3'
@@ -35,12 +36,7 @@ export function extractSiteFacts(html: string): { title: string; description: st
   const title = unescape(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
   const metaTag = /<meta[^>]+name=["']description["'][^>]*>/i.exec(html)?.[0] ?? /<meta[^>]+content=["'][^"']*["'][^>]+name=["']description["'][^>]*>/i.exec(html)?.[0] ?? ''
   const desc = unescape(/content=["']([\s\S]*?)["']/i.exec(metaTag)?.[1] ?? '').trim().slice(0, 500)
-  const visible = html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<[^>]+>/g, ' ')
+  const visible = stripHtml(html)
   const text = unescape(visible).replace(/\s+/g, ' ').trim().slice(0, 5000)
   return { title, description: desc, text }
 }

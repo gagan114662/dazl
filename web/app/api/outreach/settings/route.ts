@@ -39,7 +39,11 @@ export async function PUT(req: NextRequest) {
     await audit(user, req, { action: 'settings.changed', resource: 'sender', summary: { booking_link: typeof body.booking_url === 'string' && body.booking_url.trim() !== '' } })
     return NextResponse.json({ ok: true })
   } catch (e) {
-    if (e instanceof OutreachError) return NextResponse.json({ error: e.code === 'bad_postal_address' ? 'Enter your full mailing address (required by anti-spam law).' : e.code === 'bad_booking_url' ? 'The booking link must be a full https URL (or leave it empty).' : 'Enter the name recipients will see.' }, { status: 400 })
+    if (e instanceof OutreachError) {
+      if (e.code === 'bad_postal_address') return NextResponse.json({ field: 'postal_address', error: 'Enter your full mailing address (required by anti-spam law).' }, { status: 400 })
+      if (e.code === 'bad_booking_url') return NextResponse.json({ field: 'booking_url', error: 'The booking link must be a full https URL (or leave it empty).' }, { status: 400 })
+      if (e.code === 'bad_sender_name') return NextResponse.json({ field: 'sender_name', error: 'Enter the name recipients will see.' }, { status: 400 })
+    }
     throw e
   }
 }

@@ -54,7 +54,7 @@ const deliver = (body: string, signature: string | null) => webhook.POST(new Nex
   method: 'POST', body, headers: { 'content-type': 'application/json', ...(signature ? { 'stripe-signature': signature } : {}) } }))
 const json = (path: string, body: unknown = {}) => new NextRequest(`https://dazl.test${path}`, {
   method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', host: 'dazl.test', origin: 'https://dazl.test' } })
-const plan = async () => (await (await usage.GET(new NextRequest('https://dazl.test/api/usage')))!.json()) as { plan: string; scan_limit: number | null }
+const plan = async () => (await (await usage.GET(new NextRequest('https://dazl.test/api/usage')))!.json()) as { plan: string; scan_limit: number | null; can_manage_billing: boolean }
 
 async function scenario(engine: 'sqlite' | 'pg') {
   stripeCalls.length = 0; statusReads.length = 0; subscriptionNow = 'active'
@@ -65,6 +65,17 @@ async function scenario(engine: 'sqlite' | 'pg') {
 
   // 0. Free to start: 50 scans a month
   assert.deepEqual(await plan(), { ...(await plan()), plan: 'free', scan_limit: 50 })
+
+  // #2313 The same role check supplies Settings and guards both writes. Changing an
+  // actor's membership must not leave an old owner action available to the next role.
+  assert.equal((await plan()).can_manage_billing, true)
+  for (const role of ['admin', 'operator', 'viewer'] as const) {
+    setUser({ id: T, actorId: other, business_name: 'Acme', role })
+    assert.equal((await plan()).can_manage_billing, false)
+    assert.equal((await checkout.POST(json('/api/billing/checkout'))).status, 403)
+    assert.equal((await portal.POST(json('/api/billing/portal'))).status, 403)
+  }
+  assert.equal(stripeCalls.length, 0)
 
   // 0b. #357 (narrowed per review on #608): checkout is exactly main's for every signed-in account. A legacy account whose
   // email is unconfirmed reaches Stripe as on main; an account made under the confirmation requirement has no session

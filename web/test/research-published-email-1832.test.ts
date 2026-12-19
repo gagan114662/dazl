@@ -15,7 +15,7 @@ const lead = { company_domain: 'company.example', source_url: 'https://news.exam
 test('#1832 Research wires published email independently of the contact search gate and only keeps display-only actions', () => {
   const client = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
   const research = client.slice(client.indexOf('data-testid="research-heading"'), client.indexOf('data-testid="monitors"'))
-  assert.match(research, /part === 'research' && !l\.quarantined_at && <ResearchPublishedEmail lead=\{l\}/)
+  assert.match(research, /part === 'research' && !l\.quarantined_at && <><ResearchPublishedEmail lead=\{l\} \/><CompanyPhones lead=\{l\} \/><\/>/)
   assert.match(research, /part === 'review' \|\| a\.label === 'Keep as research' \|\| a\.label === 'Keep this signal'/)
   assert.match(research, /showAction && <button onClick=\{\(\) => confirmReview/)
   assert.doesNotMatch(research, /approveLead|Draft email/)
@@ -50,4 +50,22 @@ test('#1832 a sourced email stays hidden if the Research hold puts the company i
   const unlabeled = { ...sourced, review_reason: 'research_unverified',
     enrichments: sourced.enrichments.map(row => ({ ...row, label: null })) }
   assert.equal(renderToStaticMarkup(createElement(ResearchPublishedEmail, { lead: unlabeled })), '')
+})
+
+test('#1832 a refusal cannot reappear through the fallback research list', async () => {
+  const { ResearchPublishedEmail } = await fields()
+  const fact = { connector: 'discover', kind: 'email', value: 'sample.buyer@company.example',
+    source_url: source, label: 'published on a public page' }
+  const held = { ...lead, source_kind: 'discover', name: 'Sample Buyer', review_reason: null, enrichments: [fact] }
+  const render = (row: Parameters<typeof ResearchPublishedEmail>[0]['lead']) =>
+    renderToStaticMarkup(createElement(ResearchPublishedEmail, { lead: row }))
+  assert.match(render(held), /sample\.buyer@company\.example/)
+  for (const recipient_refused of ['suppressed', 'unreadable', 'personal_email']) {
+    assert.equal(render({ ...held, recipient_refused }), '')
+  }
+  assert.equal(render({ ...held, quarantined_at: 1 }), '')
+  assert.equal(render({ ...held, email_cannot_receive_mail: true }), '')
+  const suppressed = { ...fact, value: fact.value.toUpperCase(), suppressed: 1 }
+  assert.equal(render({ ...held, enrichments: [fact, suppressed] }), '')
+  assert.match(render({ ...held, enrichments: [fact, { ...suppressed, value: 'other@company.example' }] }), /sample\.buyer@/)
 })

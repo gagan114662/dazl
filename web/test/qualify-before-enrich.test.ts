@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import type { CheckedLead } from '../lib/discover/check.ts'
-import { QUALIFY_BAR, qualifyCompany, researchBuyer } from '../lib/search/buyer-research-agent.ts'
+import { QUALIFY_BAR, promptLedger, qualifyCompany, researchBuyer } from '../lib/search/buyer-research-agent.ts'
 
 const url = 'https://capetents.example/about'
 const tents = 'Cape Tents hires out marquees and stretch tents for weddings across the Western Cape.'
@@ -36,7 +36,7 @@ test('a company whose own page shows it is not a fit is cut before any contact r
   assert.equal(got.lead.contact_research?.reason, 'qualify_below_bar')
   assert.notEqual(got.lead.proof, 'confirmed')
   assert.equal(got.lead.qualification?.verdict, 'NO')
-  assert.match(got.prompt, /untrusted data/); assert.ok(got.prompt.length < 8000, String(got.prompt.length))
+  assert.match(got.prompt, /complete sentence naming the organisation/); assert.match(got.prompt, /untrusted data/); assert.ok(got.prompt.length < 8000, String(got.prompt.length))
 })
 
 test('UNSURE or MATCH under 80, backed by the page, is cut too', async () => {
@@ -81,7 +81,7 @@ test('the search asks the qualify question unless the operator switches it off, 
   // Whether it was asked, and why not, is in the run report, so a search with no profile-fit grades says why.
   assert.match(search, /\.\.\.\(qualifyState \? \{ qualify: qualifyState \} : \{\}\)/)
   assert.match(fs.readFileSync(new URL('../lib/scan/runner.ts', import.meta.url), 'utf8'), /\.\.\.\(run\.qualify \? \{ qualify: run\.qualify \} : \{\}\)/)
-  assert.match(search, /qualify:qualifyOn\?prompt=>analyze\(prompt,deps\.signal,usage,deps\.maxUsd\?\?1,'buyer_qualify'\):undefined/)
+  assert.match(search, /qualify:qualifyOn\?prompt=>analyze\(prompt,deps\.signal,usage,deps\.maxUsd\?\?1,'buyer_qualify',0,\{beforeRetry\}\):undefined/)
   assert.match(search, /return contract\?\.qualify === 'v1' \? 'on' : 'off:gateway_without_qualify_v1'/)
   assert.match(search, /responseKind === 'buyer_qualify' && contract\.qualify !== 'v1'\) throw new Error\('qualify_unavailable'\)/)
 })
@@ -139,7 +139,50 @@ test('the probe for the qualify question is bounded, so a stalled gateway never 
   const search = fs.readFileSync(new URL('../lib/search/hermes-search.ts', import.meta.url), 'utf8')
   const probe = search.slice(search.indexOf('async function qualifyOffered'), search.indexOf('async function analyze'))
   assert.match(search, /const QUALIFY_PROBE_MS = 5000/)
-  assert.match(probe, /AbortSignal\.timeout\(QUALIFY_PROBE_MS\)/)
+  assert.match(probe, /const bounded = boundedSignal\(signal, QUALIFY_PROBE_MS\)/)
+  assert.match(search, /function boundedSignal\(signal: AbortSignal \| undefined, ms: number\) \{\s*const timeout = AbortSignal\.timeout\(ms\)\s*return signal \? AbortSignal\.any\(\[signal, timeout\]\) : timeout\s*\}/)
   assert.match(probe, /signal: bounded \}\)/)
   assert.match(probe, /catch \{ return 'off:probe_failed' \}/, 'a timeout, like any failure, means no qualify question')
+})
+
+test('a long shared listing keeps the actual business passage for qualification and research', async () => {
+  const text = 'Harbour Kitchens is a different organisation. ' + 'Other members and their locations. '.repeat(200) + kitchen
+  const page = { url, title: 'Members', page_age: null, text }
+  const [shown] = promptLedger([page], url, [], null, [], 'Harbour Kitchen')
+  assert.ok(shown.text && shown.text.includes(kitchen))
+  assert.ok(Buffer.byteLength(shown.text) <= 1600)
+  const verdict = await qualifyCompany('Harbour Kitchen', [page], context, async prompt => {
+    const [excerpt] = JSON.parse(prompt.split('PAGES: ')[1])
+    assert.ok(excerpt.text.includes(kitchen))
+    assert.ok(Buffer.byteLength(excerpt.text) <= 5000)
+    return { verdict: 'MATCH', score: 95, deciding_quote: tents }
+  })
+  assert.equal(verdict, null, 'the full original page is still required to support the actual decision')
+})
+
+test('a verified website can support the original profile answer once, without another qualification request', async () => {
+  const company='Harbour Kitchen', site='harbourkitchen.example'
+  const said='We run two busy restaurants in Cape Town and cook for 400 guests a night.'
+  for(const mode of ['own','directory','unverified','fragment','under bar','no match']){
+    const source=mode==='directory'?'https://directory.example/harbour':'https://'+site+'/'
+    const buyer={...seed(company,kitchen),evidence_url:source}
+    const page={url:source,title:company,text:kitchen+' '+said,page_age:null}
+    const published:CheckedLead[]=[]
+    let requests=0
+    const checked=await researchBuyer(buyer,context,{
+      read:async u=>u===source?page:null, search:async()=>[], mx:async()=>false,
+      qualify:async()=>{requests++;return {verdict:mode==='no match'?'UNSURE':'MATCH',score:mode==='under bar'?79:92,
+        deciding_quote:mode==='fragment'?'We run two busy restaurants in Cape Town':said}},
+      ask:async()=>({action:'finish',record:{domain:mode==='unverified'?null:new URL(source).hostname,
+        evidence_url:source,evidence_quote:kitchen,signal:kitchen,why:kitchen,competitive_relation:'end_buyer',status:'not_publicly_found'}}),
+      publish:row=>{published.push(row)},
+    })
+    assert.equal(requests,1,mode)
+    assert.equal(checked.proof,'confirmed',mode)
+    assert.equal(published.at(-1)?.qualification,checked.qualification,mode)
+    if(mode==='own'){
+      assert.equal(checked.domain,site)
+      assert.deepEqual(checked.qualification,{verdict:'MATCH',score:92,quote:said,url:source,sells:null,sells_to:null})
+    }else assert.equal(checked.qualification,undefined,mode)
+  }
 })

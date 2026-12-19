@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
+import { count, HttpError, postJson, record, string, UnexpectedResponse, useSnapshot, writeError } from '../request-state'
 import IndexingPanel from './indexing-panel'
 import NewsjackPanel from './newsjack-panel'
 
@@ -9,47 +10,49 @@ import BriefPanel from './brief-panel'
 interface Check { id: string; label: string; ok: boolean; value: string; hint: string }
 interface Audit { id: string; domain: string; results: { domain: string; fetched_at: number; checks: Check[] }; created_at: number }
 
+function isAudit(v: unknown): v is Audit['results'] {
+  return record(v) && string(v.domain) && !!v.domain.trim() && count(v.fetched_at) && Array.isArray(v.checks) &&
+    v.checks.every((c: unknown) => record(c) && string(c.id) && string(c.label) && typeof c.ok === 'boolean' && string(c.value) && string(c.hint))
+}
+function isList(v: unknown): v is { audits: Audit[] } {
+  return record(v) && Array.isArray(v.audits) && v.audits.every((a: unknown) => record(a) &&
+    string(a.id) && string(a.domain) && count(a.created_at) && isAudit(a.results))
+}
+const path = '/api/seo/audit'
+
 export default function SeoClient() {
-  const [domain, setDomain] = useState('')
-  const [audits, setAudits] = useState<Audit[]>([])
+  const [editedDomain, setDomain] = useState<string | null>(null)
+  const [website, setWebsite] = useState('')
+  const domain = editedDomain ?? website
+  const { data, loading, error: loadErr, reload: loadAudits, accept } = useSnapshot(path, 'past audits', isList)
+  const audits = data?.audits ?? []
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
-  const [loadErr, setLoadErr] = useState('')
-
-  // #902: the past-audits read reports failure with a retry instead of looking like "no audits yet".
-  async function loadAudits() {
-    try {
-      const r = await fetch('/api/seo/audit')
-      if (!r.ok) { setLoadErr(`Could not load past audits (error ${r.status}).`); return }
-      const j = await r.json().catch(() => null)
-      if (!j || !Array.isArray(j.audits)) { setLoadErr('Could not load past audits (unexpected response).'); return }
-      setAudits(j.audits); setLoadErr('')
-    } catch { setLoadErr('Could not load past audits. Check your connection.') }
-  }
-
   useEffect(() => {
-    void Promise.resolve().then(loadAudits)
-    // Prefill only: if the profile read fails, the field simply stays empty for the owner to type.
-    void fetch('/api/settings/profile').then(r => r.ok ? r.json() : null).then(j => { if (j?.website) setDomain(String(j.website).replace(/^[a-z]+:\/\//i, '').replace(/\/.*$/, '')) }).catch(() => {})
+    // A slow prefill must never replace a value the user already edited, including an empty one.
+    const ctl = new AbortController()
+    void fetch('/api/settings/profile', { signal: ctl.signal }).then(r => r.ok ? r.json() : null).then(j => {
+      if (!ctl.signal.aborted && string(j?.website)) setWebsite(j.website.replace(/^[a-z]+:\/\//i, '').replace(/\/.*$/, ''))
+    }).catch(() => { /* optional prefill */ })
+    return () => ctl.abort()
   }, [])
-
   async function run(e: React.FormEvent) {
     e.preventDefault()
+    if (busy) return
     setBusy(true); setMsg('')
     try {
-      const r = await fetch('/api/seo/audit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ domain }) })
-      const j = await r.json().catch(() => null)
-      if (!r.ok) { setMsg(j?.error || `Audit failed (error ${r.status}).`); return }
-      if (!j || !Array.isArray(j.checks)) { setMsg('dazl answered, but the reply could not be read, so it is not known whether the audit was saved. Past audits were reloaded below; check there before running it again.'); void loadAudits(); return }
-      setAudits(a => [{ id: `new-${Date.now()}`, domain: j.domain, results: j, created_at: j.fetched_at }, ...a].slice(0, 10))
-    } catch {
-      setMsg('Lost the connection before dazl answered, so it is not known whether the audit finished. Past audits were reloaded below; check there before running it again.'); void loadAudits()
+      const result = await postJson(path, { domain }, isAudit)
+      accept({ audits: [{ id: 'new-' + Date.now(), domain: result.domain, results: result, created_at: result.fetched_at }, ...audits].slice(0, 10) })
+    } catch (e) {
+      if (e instanceof HttpError && e.status < 500) { setMsg(writeError(e)); return }
+      setMsg((e instanceof UnexpectedResponse ? 'The response could not be read.' : writeError(e)) +
+        ' It is not known whether the audit finished. Check past audits before trying again.')
+      await loadAudits()
     } finally { setBusy(false) }
   }
-
-  const input = 'bg-white border border-black/20 rounded px-4 py-2.5 text-[#111] text-sm'
+  const input = 'min-w-0 bg-white border border-black/20 rounded px-4 py-2.5 text-[#111] text-sm'
   return (
-    <div className="p-8 max-w-3xl">
+    <div className="p-4 sm:p-8 max-w-3xl [overflow-wrap:anywhere]">
       <h1 className="text-2xl font-bold tracking-tight mb-1">SEO</h1>
       <p className="text-[#555] text-sm mb-6">Indexing audit: the basics a search engine needs to find and list your site. The page is fetched directly - nothing is sent to a third party.</p>
       <form onSubmit={run} className="flex gap-2 mb-8">
@@ -63,6 +66,8 @@ export default function SeoClient() {
       <NewsjackPanel />
       <IndexingPanel />
       <DirectoriesPanel />
+      {loading && <p role="status" className="text-sm">Loading past audits…</p>}
+      {data && !audits.length && !loading && !loadErr && <p className="text-sm text-dazl-muted">No past audits yet.</p>}
       {audits.map(a => (
         <div key={a.id} className="card p-6 mb-4">
           <div className="flex items-center justify-between mb-3">

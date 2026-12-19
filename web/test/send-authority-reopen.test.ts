@@ -40,10 +40,15 @@ async function seed(db: Database.Database) {
 }
 
 
-for (const mode of ['control', 'sender', 'disconnect', 'suppress', 'unreadable'] as const) {
-  test(`re-open, authority ${mode === 'control' ? 'unchanged' : 'changed during the token await'}: ${mode === 'control' ? 'sends' : 'refused, no handoff'}`, async () => {
+for (const mode of ['control', 'recipient_change', 'mailbox', 'sender', 'disconnect', 'suppress', 'unreadable'] as const) {
+  test(`re-open, authority (${mode}) ${mode === 'control' ? 'unchanged' : 'changed during the token await'}: ${mode === 'control' ? 'sends' : 'refused, no handoff'}`, async () => {
     const db = mk(); const tid = await seed(db); let sends = 0
     const d = { env, now: NOW, master, sendFn: (async () => { sends++; return { id: 'stub' } }) as never, fetchImpl: (async () => {
+      if (mode === 'recipient_change') db.prepare("UPDATE reopen_messages SET to_email = 'changed@acme.example' WHERE tenant_id = 'A'").run()
+      if (mode === 'mailbox') db.prepare(`INSERT INTO lead_enrichments
+            (id, tenant_id, lead_id, connector, kind, value, source_url, source_date, retrieved_at)
+            SELECT 'check', tenant_id, lead_id, 'scan:deliverability', 'deliverability', to_email || '|rejected',
+              'https://acme.example/contact', '2026-12-19', ? FROM outreach_messages WHERE tenant_id = 'A'`).run(NOW)
       if (mode === 'sender') db.prepare("UPDATE gmail_accounts SET email = 'other@other.example' WHERE tenant_id = 'A'").run()
       if (mode === 'disconnect') db.prepare("DELETE FROM gmail_accounts WHERE tenant_id = 'A'").run()
       if (mode === 'suppress') db.prepare("INSERT INTO suppressions (tenant_id, email, reason) VALUES ('A', 'pat@acme.com', 'manual')").run()
@@ -57,6 +62,7 @@ for (const mode of ['control', 'sender', 'disconnect', 'suppress', 'unreadable']
       assert.equal(sends, 0, 'no handoff'); assert.notEqual(result, 'ok')
       assert.equal((db.prepare("SELECT status FROM reopen_messages WHERE thread_id = ?").get(tid) as { status: string }).status, 'draft', 'draft stays a draft, nothing recorded as sent')
     }
+    if (mode === 'mailbox') assert.equal(result, 'undeliverable')
     if (mode === 'sender') assert.equal(result, 'sender_changed')
     if (mode === 'disconnect') assert.equal(result, 'gmail_not_connected')
     db.close()

@@ -15,6 +15,8 @@ import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import { createPasswordUser, createSession, getSessionUser, hasLiveSession } from '../../lib/auth-db.ts'
 import { resolveUser } from '../../lib/auth-google.ts'
 import { getDb } from '../../lib/db/client.ts'
+import { sendVerification } from '../../lib/email-ownership.ts'
+import { retryAccountMail } from '../../lib/account-mail.ts'
 
 globalThis.fetch = (async (u: unknown) => { throw new Error(`Unexpected network call ${String(u)}`) }) as typeof fetch
 process.env.SYSTEM_MAIL_SMTP_URL = 'smtp://fixture.invalid'; process.env.SYSTEM_MAIL_FROM = 'fixture@example.test'
@@ -25,7 +27,7 @@ migrateAllSqlite(raw)
 setScanDb(raw)
 let failMail = false
 setTransportForTests(async m => {
-  if (failMail) throw new Error('smtp down (fixture)')
+  if (failMail) throw Object.assign(new Error('smtp down (fixture)'), { command: 'DATA', responseCode: 451 })
   raw.prepare('INSERT INTO system_mail_outbox (id,user_id,to_email,subject,body,created_at) VALUES (?,?,?,?,?,?)').run(crypto.randomUUID(), 'fixture', m.to, m.subject, m.text, Math.floor(Date.now() / 1000))
 })
 const signup = await import('../../app/api/auth/signup/route.ts')
@@ -88,7 +90,7 @@ test('sign-up: one answer for a new address and for confirmed, unconfirmed and G
   }
   for (const [k, r] of Object.entries(answers)) assert.deepEqual(seen(r), seen(answers.fresh), k)
   assert.equal(answers.fresh.status, 200)
-  assert.deepEqual(JSON.parse(answers.fresh.text), { ok: true, check_email: true, message: 'Check your email. If this address can receive mail from us, a link to finish creating your account is on its way; open it, then sign in.' })
+  assert.deepEqual(JSON.parse(answers.fresh.text), { ok: true, check_email: true, message: 'Check your email for instructions from dazl. If you receive a confirmation link, open it and then sign in.' })
   assert.equal(answers.fresh.cookie, null, 'no Set-Cookie for anyone'); assert.deepEqual(answers.fresh.jar, [])
   assert.equal(count('SELECT count(*) AS n FROM sessions'), 0, 'sign-up makes no session at all')
 
@@ -134,15 +136,14 @@ test('an unconfirmed account reaches no app route or page; confirming opens the 
   const [first] = links(address)
   const id = userRow(address)!.id as string
 
-  // a wrong password: the same 401 as an unknown address. The right one: 403 email_unverified, no session, a new link.
+  // A wrong password: the same 401 as an unknown address. The right one: 403, no session or duplicate link.
   const wrong = await signIn(address, 'not the password 1'), nobody = await signIn('nobody@example.test', 'not the password 1')
   assert.deepEqual([wrong.status, wrong.body], [nobody.status, nobody.body]); assert.equal(wrong.status, 401)
   const early = await signIn(address, PW)
   assert.equal(early.status, 403); assert.equal(early.body.code, 'email_unverified'); assert.equal(early.token, undefined)
-  assert.equal(links(address).length, 2, 'signing in sent a fresh link')
-  // #1647: and says so, instead of leaving the person waiting for the first link
-  assert.match(String(early.body.error), /We just sent a new confirmation link to this address/)
-  assert.equal((early.body as { resent?: boolean }).resent, true)
+  assert.deepEqual(links(address), [first])
+  assert.match(String(early.body.error), /request another link/)
+  assert.equal((early.body as { resent?: boolean }).resent, false)
 
   // a session for the unconfirmed account (as an old sign-up made) reaches nothing: API routes, the page gate, /app
   const legacy = await createSession(id)
@@ -152,13 +153,18 @@ test('an unconfirmed account reaches no app route or page; confirming opens the 
   assert.equal((await app(legacy, () => usage.GET(new NextRequest('http://localhost/api/usage')))).status, 401)
   for (const p of ['/app', '/app/settings', '/app/leads']) assert.equal(await page(p, legacy), 'https://dazl.test/sign-in', p)
 
-  // the first link was superseded by the sign-in's: refused, nothing changes
+  // An explicit resend supersedes the first link only after a successful handoff.
+  assert.equal(await sendVerification(await getDb(), id), true)
+  assert.equal(links(address).length, 2)
   assert.equal(await opened(first), 410); assert.equal(verified(address), false)
   // an expired link: refused, nothing changes
   const second = links(address)[1]
   raw.prepare("UPDATE email_tokens SET expires_at = 1 WHERE user_id = ? AND purpose = 'verify' AND used_at IS NULL").run(id)
   assert.equal(await opened(second), 410); assert.equal(verified(address), false)
-  assert.equal((await signIn(address, PW)).status, 403, 'still closed')
+  const expired = await signIn(address, PW)
+  assert.equal(expired.status, 403, 'still closed')
+  assert.match(String(expired.body.error), /We just sent a new confirmation link to this address/)
+  assert.equal((expired.body as { resent?: boolean }).resent, true)
 
   // the newest link confirms, once
   const newest = links(address).at(-1)!
@@ -233,9 +239,12 @@ test('the per-address cap and concurrent sign-ups answer the same and never tell
   const down = [await signUp({ email: 'down-known@example.test', password: PW }), await signUp({ email: 'down-new@example.test', password: PW })]
   failMail = false
   assert.deepEqual(seen(down[0]), seen(down[1])); assert.equal(down[0].status, 200)
-  // the account made while mail was down signs in to a fresh link instead of being stuck
+  // Signing in cannot bypass backoff. The next worker can recover the link without another sign-in.
   const stuck = await signIn('down-new@example.test', PW)
-  assert.equal(stuck.status, 403); assert.equal(links('down-new@example.test').length, 1)
+  assert.equal(stuck.status, 403); assert.equal(links('down-new@example.test').length, 0)
+  await retryAccountMail(await getDb(), { now: Math.floor(Date.now() / 1000) + 65 })
+  assert.equal(links('down-new@example.test').length, 1)
+  assert.equal(await opened(links('down-new@example.test')[0]), 200)
   console.log('SIGNUP CAP+RACE ok')
 })
 

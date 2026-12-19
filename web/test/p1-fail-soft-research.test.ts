@@ -1,5 +1,5 @@
-// One company whose research breaks must never fail the whole search: it is skipped, the others are kept, and the result says
-// in plain words that some companies could not be checked. A search where every company breaks is still a failed search.
+// A local size limit can skip one company. Losing a metered reply
+// leaves an unknown charge and stops all further research.
 process.env.DAZL_BUYER_FIT_CHECK='0'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -13,7 +13,7 @@ const {runHermesDiscovery}=await import('../lib/search/hermes-search.ts')
 const {runWithoutAccountSpend}=await import('../lib/scan/spend-cap.ts')
 const contract={completion_contract:'single-anthropic-v1',model:'claude-sonnet-4-6',max_tokens:4096,tool_calls:false,retries:0,structured_outputs:true,schema_max_bytes:4096,competitive_scope:'end-buyer-v1',subscription_auth:true}
 const {outcomeInputs}=await import('../lib/scan/progress.ts')
-test('one company whose research breaks is skipped: the search finishes with the other leads and says so',async()=>{
+test('an oversized source skips one company and explains the partial results',async()=>{
  const real=globalThis.fetch;const saved:string[]=[];let active=0,peak=0
  const docs=Array.from({length:6},(_,i)=>({url:`https://buyer${i}.fixture.test/team`,title:`Buyer ${i} Offices`,snippet:`Buyer ${i} Offices operates an Oakville office for forty staff.`}))
  globalThis.fetch=async(input,init)=>{
@@ -29,13 +29,18 @@ test('one company whose research breaks is skipped: the search finishes with the
   const legacy=docs.find(d=>b.prompt.includes('"company":"'+d.title+'"'))??docs[0]
   const buyer=agent?JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]):{company:legacy.title,evidence_url:legacy.url};const domain=new URL(buyer.evidence_url).hostname
   active++;peak=Math.max(peak,active);await new Promise(r=>setTimeout(r,5));active--
-  if(agent&&domain==='buyer3.fixture.test')throw new TypeError('fetch failed')
+  if(agent&&domain==='buyer3.fixture.test')return Response.json({model:contract.model,usage:{input_tokens:40,output_tokens:20},text:JSON.stringify({action:'read',url:'https://buyer3.fixture.test/about'})})
   const official=docs.find(d=>d.url===buyer.evidence_url)!.title
   const record={canonical_company:official,domain,person:'Dana Ruiz',title:'Office Manager',person_source_url:buyer.evidence_url,email:'dana.ruiz@'+domain,email_source_url:buyer.evidence_url,evidence_url:buyer.evidence_url,evidence_quote:official+' operates an Oakville office for forty staff.',signal:official+' operates an Oakville office for forty staff.',why:'Workplace breakfast supplies for its forty staff.',competitive_relation:'end_buyer',status:'complete'}
   return Response.json({text:JSON.stringify(agent?{action:'finish',record}:record)})
  }
  try{
-  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',readPage:async url=>{const p=docs.find(d=>d.url===url);return p?{url,title:p.title,text:p.title+'. Dana Ruiz, Office Manager. dana.ruiz@'+new URL(url).hostname+'. '+p.snippet,page_age:null}:null},onLeadVerified:l=>{assert.equal(l.proof,'confirmed');saved.push(l.company)}}))
+  const proofs:string[]=[]
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',readPage:async url=>{
+    if(url==='https://buyer3.fixture.test/about')return {url,title:'X'.repeat(32000),text:'About the company',page_age:null}
+    const p=docs.find(d=>d.url===url);return p?{url,title:p.title,text:p.title+'. Dana Ruiz, Office Manager. dana.ruiz@'+new URL(url).hostname+'. '+p.snippet,page_age:null}:null
+  },onLeadVerified:l=>{proofs.push(l.proof);saved.push(l.company)}}))
+  assert.ok(proofs.every(proof=>proof==='confirmed'))
   assert.equal(r.stop,'end_turn',r.note??'');assert.equal(new Set(saved).size,5,'the five other companies are saved');assert.ok(!saved.some(c=>c.startsWith('Buyer 3 ')))
   assert.deepEqual(r.cut_short,['companies_unchecked'])
   const said=outcomeInputs({discover:{stop:r.stop,cut_short:r.cut_short}},[{collector:'search:claude_discover',status:'ok',detail:null}] as never,'done').partial_sources.join(' ')
@@ -67,7 +72,7 @@ test('a search with no company breaking carries no such note',async()=>{
   assert.equal(r.stop,'end_turn',r.note??'');assert.equal(new Set(saved).size,6);assert.equal(r.cut_short,undefined)
  }finally{globalThis.fetch=real}
 })
-test('when every company breaks the search itself failed: it is not passed off as an empty result',async()=>{
+test('a lost native research reply stops the search with uncertain accounting',async()=>{
  const real=globalThis.fetch;const saved:string[]=[];let active=0,peak=0
  const docs=Array.from({length:6},(_,i)=>({url:`https://buyer${i}.fixture.test/team`,title:`Buyer ${i} Offices`,snippet:`Buyer ${i} Offices operates an Oakville office for forty staff.`}))
  globalThis.fetch=async(input,init)=>{
@@ -90,7 +95,7 @@ test('when every company breaks the search itself failed: it is not passed off a
  }
  try{
   const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',readPage:async url=>{const p=docs.find(d=>d.url===url);return p?{url,title:p.title,text:p.title+'. Dana Ruiz, Office Manager. dana.ruiz@'+new URL(url).hostname+'. '+p.snippet,page_age:null}:null},onLeadVerified:l=>{assert.equal(l.proof,'confirmed');saved.push(l.company)}}))
-  assert.equal(r.stop,'error');assert.equal(saved.length,0)
+  assert.equal(r.stop,'error');assert.equal(r.note,'accounting_uncertain');assert.equal(saved.length,0)
  }finally{globalThis.fetch=real}
 })
 test('buyers planned as private people whose public requests turn up nothing are then looked for as organisations: the search does not end empty',async()=>{

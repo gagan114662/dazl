@@ -1,5 +1,5 @@
-// A refusal from the owner's subscription completion gateway is a zero-cost answer: it is retried once, then only that
-// company's research is skipped. Earlier and parallel companies survive and the refusal's ledger hold settles at $0.
+// A local validation failure can be retried. A missing provider receipt keeps
+// the reservation and stops the search, including any pending retry.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
@@ -21,9 +21,10 @@ const contract={completion_contract:'single-anthropic-v1',model:'claude-sonnet-4
 const answered=(text:unknown)=>Response.json({text:JSON.stringify(text),model:'claude-sonnet-4-6',usage:{input_tokens:100,output_tokens:50,cache_creation_input_tokens:0,cache_read_input_tokens:0}})
 
 for(const scenario of [
- {name:'provider rejection',status:400,error:'invalid_completion',attempts:2},
- {name:'source unavailable',status:502,error:'completion_unavailable',attempts:2}
-] as const)test(`a structured ${scenario.name} is isolated and settles its hold at zero without discarding another company`,async()=>{
+ {name:'a local rejection settles at zero without discarding another company',status:400,error:'invalid_completion',attempts:2},
+ {name:'a legacy research outage interrupts the queue without retrying',status:502,error:'completion_unavailable',attempts:1},
+ {name:'a native gateway failure after dispatch keeps the reservation and is never retried',status:502,error:'accounting_uncertain',attempts:1}
+] as const)test(scenario.name,async()=>{
  const raw=new Database(':memory:');migrateAllSqlite(raw);const db=sqliteDb(raw),job='refusal-no-charge'
  await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,'Bakery','food','Oakville','running',1)",[job,A])
  const docs=Array.from({length:2},(_,i)=>({url:`https://zero${i}.fixture.test/team`,title:`Zero ${i} Offices`,snippet:`Zero ${i} Offices operates an Oakville office for forty staff.`}))
@@ -44,8 +45,22 @@ for(const scenario of [
   const saved:string[]=[]
   const ctx={db,jobId:job,tenantId:A,attempt:1,cap:scanCapConfig({}),accountLimits:null,nativeSearch:true,clock:()=>1797080000}
   const result=await runWithScanSpend(ctx,()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering'},{apiKey:'fixture',maxUsd:Infinity,readPage:async url=>{const d=docs.find(x=>x.url===url);return d?{url,title:d.title,text:d.title+'. Dana Ruiz, Office Manager. dana.ruiz@'+new URL(url).hostname+'. '+d.snippet,page_age:null}:null},onLeadVerified:l=>{saved.push(l.company)}}))
-  assert.equal(result.stop,'end_turn');assert.deepEqual(saved,[docs[1].title]);assert.equal(rejected,scenario.attempts)
+  assert.equal(rejected,scenario.attempts)
   const calls=await scanSpendCalls(db,job,A)
+  if(scenario.error==='accounting_uncertain'){
+   assert.equal(result.stop,'error')
+   assert.equal(result.note,'accounting_uncertain')
+   assert.equal(calls.filter(c=>c.status==='kept'&&c.actual_usd===null).length,1)
+   assert.equal(calls.filter(c=>c.status==='reserved').length,0)
+   return
+  }
+  if(scenario.error==='completion_unavailable'){
+   assert.equal(result.stop,'error')
+   assert.deepEqual(result.cut_short,['companies_unchecked'])
+  }else{
+   assert.equal(result.stop,'end_turn')
+  }
+  assert.deepEqual(saved,[docs[1].title])
   assert.equal(calls.filter(c=>c.actual_usd===0).length,1,'the rejected completion is recorded at $0')
   assert.ok(calls.every(c=>c.status==='settled'),'no rejected or uncertain hold remains')
  }finally{globalThis.fetch=real;await db.close()}

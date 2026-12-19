@@ -50,7 +50,7 @@ test('the Leads list is always one line per lead; a row opens the lead beside th
   assert.match(client, /\{panelLead && <aside data-testid="lead-panel"[^\n]*className="lead-panel">/)
   assert.match(client, /\{leadCard\(panelLead\)\}/, 'the panel shows the lead\'s whole card: proof, contact and every action')
   assert.match(client, /new URLSearchParams\(window\.location\.search\)\.get\('lead'\)/, 'a link can open a lead')
-  assert.match(client, /if \(e\.key === 'Escape'\) setOpenLead\(null\)/)
+  assert.match(client, /if \(e\.key === 'Escape'\) closeDetails\(\)/)
 })
 
 test('a row has no buttons of its own beyond opening it, at most one pill, and never wraps', () => {

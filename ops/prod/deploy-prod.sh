@@ -9,10 +9,10 @@
 #   deploy-prod.sh --status        live port, both ports' commit/instance, unit states, rollback target
 #   --bridge-check=warn            with a deploy or --rollback: log a failed bridge check instead of acting on it (see bridge_check)
 #
-# Exit status: 0 done | 1 refused, or failed and put back (the last line says which; nothing is left half-switched) | 3 --rollback only:
+# Exit status: 0 done | 1 refused, or failed (see the final routing and boot diagnostics) | 3 --rollback only:
 # the rollback SUCCEEDED and stands, and the check after it failed: the home page's searches do not reach the rolled-back release.
 #
-# Deploy steps (any failure before the switch leaves dazl.ai untouched; any failure after it switches back):
+# Deploy steps (any failure before the switch leaves dazl.ai untouched; on failure after switching, return only to a verified fallback):
 #   0. preflight: one deploy at a time (global lock), live port read from Caddy, live release answers, enough RAM
 #   1. verified sqlite .backup of the prod DB (online backup API + integrity_check), BEFORE anything else changes
 #   2. pull-release.sh fetch: download the GitHub-built prebuilt artifact, verify size + sha256 + .build-commit
@@ -22,12 +22,12 @@
 #   6. start dazl-prod@<spare>.service: a supervised systemd unit (Restart=on-failure), NOT a child of this script,
 #      so it survives the deploy/ops door exiting. Wait until /api/health = sha AND the listener is that unit's process
 #   7. local smoke on the spare port (/, /sign-in = 200)
-#   8. switch Caddy: write Caddyfile.next, caddy validate, swap, reload (restore + reload on failure)
+#   8. enable and verify the target at boot, then switch Caddy: write Caddyfile.next, caddy validate, swap, reload (restore + reload on failure)
 #   9. public smoke (/, /sign-in = 200, /api/health commit = sha, instance = the new process), then a stability window
 #      (unit still active, no restarts, public still = sha). Any failure: switch Caddy back to the old port, verify it,
 #      then stop the failed new unit. The same for the home page's bridge (GetFoolish/dazl-qa#49): asked, after the switch and
 #      again after the window, which release a home-page search reaches; anything but the new one switches back
-#  10. enable the new unit at boot, disable the old port's unit (it keeps RUNNING: instant rollback), record state
+#  10. verify the target is still enabled, disable and verify the old port at boot (it keeps running), record state
 #
 # Invariant: this script never stops the port Caddy points at, and never stops the port it just started while Caddy
 # points at it (stop_port() re-reads the Caddyfile and refuses).
@@ -155,6 +155,7 @@ read -r PORT_A PORT_B <<< "$PORTS"
 [[ $STABLE_S =~ ^[0-9]{1,3}$ ]] || die "PROD_STABLE_S must be 0-999; nothing done"
 [[ $MIN_AVAIL_MB =~ ^[0-9]{1,5}$ ]] || die "PROD_MIN_AVAIL_MB must be a number; nothing done"
 [[ $KEEP_BACKUPS =~ ^[1-9][0-9]{0,3}$ ]] || die "PROD_KEEP_BACKUPS must be >= 1; nothing done"
+[[ $ENABLE_AT_BOOT = 0 || $ENABLE_AT_BOOT = 1 ]] || die "PROD_ENABLE_AT_BOOT must be 0 or 1; nothing done"
 other_port() { [ "$1" = "$PORT_A" ] && echo "$PORT_B" || echo "$PORT_A"; }
 
 # files root runs must be root-owned and not group/world-writable, in root-owned directories
@@ -270,21 +271,99 @@ stop_port() {
   sleep 2; [ -z "$(port_pids "$port")" ] || { log ":$port is still in use"; return 1; }
 }
 
-write_state() { printf 'PREV_PORT=%s\nPREV_SHA=%s\nNEW_SHA=%s\nNEW_PORT=%s\n' "$1" "$2" "$3" "$4" > "$STATE.tmp"; mv -f "$STATE.tmp" "$STATE"; }
-set_boot() {  # $1 = port that should start at boot, $2 = the port it replaces (default: the other pair port). Only when this is the real Caddy.
+write_state() {
+  [ ! -d "$STATE" ] && printf 'PREV_PORT=%s\nPREV_SHA=%s\nNEW_SHA=%s\nNEW_PORT=%s\n' "$1" "$2" "$3" "$4" > "$STATE.tmp" &&
+    mv -f "$STATE.tmp" "$STATE"
+}
+
+# #1189. Inspect persistent enablement, not running state. A masked, transient or
+# missing unit, a bus error and an empty reply are not evidence of "disabled".
+boot_state() {
+  local state rc=0
+  state=$(systemctl is-enabled "dazl-prod@$1.service") || rc=$?
+  case "$state:$rc" in
+    enabled:0|disabled:1) printf '%s\n' "$state" ;;
+    *) return 1 ;;
+  esac
+}
+boot_set() {
+  case "$2" in
+    enabled) systemctl enable --quiet "dazl-prod@$1.service" ;;
+    disabled) systemctl disable --quiet "dazl-prod@$1.service" ;;
+    *) return 1 ;;
+  esac && [ "$(boot_state "$1")" = "$2" ] ||
+    { log "cannot verify dazl-prod@$1 $2 at boot"; return 1; }
+}
+boot_ensure() { [ "$(boot_state "$1")" = "$2" ] || boot_set "$1" "$2"; }
+
+# The old slot stays bootable through smoke and the stability window. An
+# interrupted or unverified reversal must never disable a possible live slot.
+boot_hold() {
+  local p
+  log "CRITICAL: routing or boot state uncertain. Keeping both releases running. Check Caddy and both units before reboot."
+  for p in "$BOOT_TO" "$BOOT_FROM"; do
+    boot_ensure "$p" enabled || log "CRITICAL: cannot ensure boot on :$p"
+  done
+  [ -z "$BOOT_LEGACY" ] || log "Previous port configuration saved under $BOOT_LEGACY"
+}
+boot_done() {
   [ "$ENABLE_AT_BOOT" = 1 ] || return 0
-  local o=${2:-}; [ -n "$o" ] || o=$(other_port "$1")
-  if unit_active "$1"; then systemctl enable --quiet "dazl-prod@$1.service" && log "dazl-prod@$1 enabled at boot"
-  else
-    # legacy (pre-v2) process on that port: point the port's unit at the same release dir and enable it, so a reboot
-    # brings back exactly what Caddy points at (the unit is not started now: the legacy process serves)
-    local lp lc; lp=$(port_pids "$1" | head -1); lc=$(readlink "/proc/${lp:-0}/cwd" 2>/dev/null || true)
-    if release_web "$lc" && [ -f "${lc%/web}/.release.env" ]; then
-      printf 'DAZL_RELEASE=%s\n' "${lc%/web}" > "$PORTCONF/$1.conf"; chmod 644 "$PORTCONF/$1.conf"
-      systemctl enable --quiet "dazl-prod@$1.service" && log "legacy process on :$1: dazl-prod@$1 enabled at boot for ${lc%/web}"
-    else log "WARNING: :$1 runs a legacy process from ${lc:-?}: nothing will start it after a reboot"; fi
+  trap - EXIT
+  if [ -n "$BOOT_LEGACY" ]; then
+    rm -f -- "$BOOT_LEGACY/previous" "$BOOT_LEGACY/next" && rmdir "$BOOT_LEGACY" ||
+      log "WARNING: could not clean temporary port configuration in $BOOT_LEGACY"
   fi
-  systemctl disable --quiet "dazl-prod@$o.service" 2>/dev/null || true
+}
+
+# Called only before a switch, after an explicitly refused/restored switch,
+# or after successfully routing back. Restore exactly the previous choices.
+boot_restore() {
+  [ "$ENABLE_AT_BOOT" = 1 ] || return 0
+  [ "$(live_port)" = "$BOOT_FROM" ] || die "cannot confirm the previous Caddy target"
+  boot_ensure "$BOOT_FROM" "$BOOT_FROM_STATE" || die "could not restore boot on :$BOOT_FROM"
+  if [ -n "$BOOT_LEGACY" ]; then
+    if [ -f "$BOOT_LEGACY/previous" ]; then
+      mv -f -- "$BOOT_LEGACY/previous" "$PORTCONF/$BOOT_TO.conf" || die "could not restore :$BOOT_TO configuration"
+    else
+      rm -f -- "$PORTCONF/$BOOT_TO.conf" || die "could not remove temporary :$BOOT_TO configuration"
+    fi
+  fi
+  boot_ensure "$BOOT_TO" "$BOOT_TO_STATE" || die "could not restore boot on :$BOOT_TO"
+  boot_done
+}
+boot_prepare() {
+  [ "$ENABLE_AT_BOOT" = 1 ] || return 0
+  local lp lc
+  BOOT_TO=$1 BOOT_FROM=$2 BOOT_LEGACY=
+  [ "$1" != "$2" ] && [ "$(live_port)" = "$2" ] || { log "Caddy changed before boot preparation"; return 1; }
+  BOOT_FROM_STATE=$(boot_state "$2") || { log "unknown boot state on :$2; switch refused"; return 1; }
+  BOOT_TO_STATE=$(boot_state "$1") || { log "unknown boot state on :$1; switch refused"; return 1; }
+  if ! unit_active "$1"; then
+    # A legacy rollback target serves from its existing process. Its boot unit
+    # must point at that same release without restarting it.
+    lp=$(port_pids "$1" | head -1) || { log "cannot inspect legacy process on :$1"; return 1; }
+    lc=$(readlink "/proc/${lp:-0}/cwd" 2>/dev/null || true)
+    release_web "$lc" && [ -f "${lc%/web}/.release.env" ] || { log "no bootable legacy release on :$1; switch refused"; return 1; }
+    BOOT_LEGACY=$(mktemp -d "$PORTCONF/.boot-XXXXXX") || { log "cannot stage legacy port configuration"; return 1; }
+    if [ -e "$PORTCONF/$1.conf" ]; then
+      cp -p -- "$PORTCONF/$1.conf" "$BOOT_LEGACY/previous" || { boot_done; log "cannot save legacy port configuration"; return 1; }
+    fi
+    printf 'DAZL_RELEASE=%s\n' "${lc%/web}" > "$BOOT_LEGACY/next" && chmod 644 "$BOOT_LEGACY/next" &&
+      mv -f -- "$BOOT_LEGACY/next" "$PORTCONF/$1.conf" || { boot_done; log "cannot prepare legacy port configuration"; return 1; }
+  fi
+  trap boot_hold EXIT
+  boot_set "$1" enabled || { boot_restore; log "target boot enablement failed; Caddy unchanged"; return 1; }
+}
+boot_rearm() {
+  [ "$ENABLE_AT_BOOT" = 1 ] || return 0
+  # A failed disable can still have removed the old unit's symlink. Verify it
+  # before switching back, even if the command itself reported failure.
+  boot_ensure "$BOOT_FROM" enabled || die "previous boot state unavailable; not switching back"
+}
+boot_commit() {
+  [ "$ENABLE_AT_BOOT" = 1 ] || return 0
+  [ "$(live_port)" = "$BOOT_TO" ] && [ "$(boot_state "$BOOT_TO")" = enabled ] &&
+    boot_set "$BOOT_FROM" disabled && [ "$(boot_state "$BOOT_TO")" = enabled ]
 }
 # public smoke: every path 200, health commit = $1, and (if given) instance = $2; with $3 = pages, also the sign-up pages check (#1116), which is
 # run on the NEW release only: a rollback target may predate it (no form action before #1218), and a rollback must never be refused for that.
@@ -341,14 +420,35 @@ case "${1:-}" in
     [ "$cur" != "$PREV_PORT" ] || die "dazl.ai already points at :$PREV_PORT"
     read -r got ginst < <(health "http://127.0.0.1:$PREV_PORT" ready)
     [ "$got" = "$PREV_SHA" ] || die "previous port $PREV_PORT answers '$got', not the recorded $PREV_SHA; refusing (nothing changed)"
+    [[ $ginst =~ ^[A-Za-z0-9._-]{1,64}$ && $ginst != - ]] || die "previous port $PREV_PORT reported no valid instance; refusing (nothing changed)"
     log "rollback: dazl.ai :$cur ($NEW_SHA) -> :$PREV_PORT ($PREV_SHA, instance $ginst)"
-    switch_caddy "$PREV_PORT" || die "caddy switch failed; leaving both releases running. Verify routing before retrying"
-    if ! public_smoke "$PREV_SHA" "$ginst"; then
-      switch_caddy "$cur" || die "public smoke failed and switching back to :$cur failed; leaving both releases running. Verify routing before retrying"
-      die "public smoke failed after the rollback: switched back to :$cur"
+    boot_prepare "$PREV_PORT" "$cur" || die "rollback boot preparation failed; leaving both releases running"
+    switch_caddy "$PREV_PORT" || {
+      [ "$?" = 1 ] || die "caddy routing uncertain; leaving both releases running. Verify routing before retrying"
+      boot_restore
+      die "caddy switch failed; leaving both releases running. Verify routing before retrying"
+    }
+    reason=
+    if ! public_smoke "$PREV_SHA" "$ginst"; then reason="public smoke failed"
+    elif ! boot_commit; then reason="boot verification failed"
+    elif ! write_state "$cur" "$NEW_SHA" "$PREV_SHA" "$PREV_PORT"; then reason="state update failed"
     fi
-    write_state "$cur" "$NEW_SHA" "$PREV_SHA" "$PREV_PORT"
-    set_boot "$PREV_PORT" "$cur"
+    if [ -n "$reason" ]; then
+      # The origin may be the failed release that prompted this rollback. A
+      # boot or state error must never send traffic back to an unverified slot.
+      # A healthy rollback itself never depends on the origin answering.
+      if [[ $cur != "$NEW_PORT" || ! $NEW_SHA =~ ^[0-9a-f]{40}$ ]] ||
+         ! read -r return_sha return_inst < <(health "http://127.0.0.1:$cur" ready) ||
+         [[ $return_sha != "$NEW_SHA" || ! $return_inst =~ ^[A-Za-z0-9._-]{1,64}$ || $return_inst = - ]]; then
+        die "$reason after rollback and origin :$cur did not verify. Keeping Caddy on :$PREV_PORT. Check deploy-prod.sh --status before retrying"
+      fi
+      boot_rearm
+      switch_caddy "$cur" || die "$reason and switching back to :$cur failed; leaving both releases running. Verify routing before retrying"
+      public_smoke "$NEW_SHA" "$return_inst" || die "$reason and the return to :$cur did not verify; leaving both releases running"
+      boot_restore
+      die "$reason after the rollback: switched back to :$cur"
+    fi
+    boot_done
     # GetFoolish/dazl-qa#49: the rollback stands whatever the bridge says (an emergency rollback is never undone or refused for it), but a
     # bridge that does not follow it is said, and ends this run non-zero.
     point_current "$(sed -n 's/^DAZL_RELEASE=//p' "$PORTCONF/$PREV_PORT.conf" 2>/dev/null | head -1)"
@@ -547,6 +647,12 @@ hydration_check "http://127.0.0.1:$NEW" || { stop_port "$NEW" "failed the hydrat
 log "7/10 local smoke on :$NEW ok [$SMOKE_PATHS] + sign-up pages + hydration"
 
 # --- 8+9. switch, public smoke, stability window; auto-rollback on any failure
+if ! boot_prepare "$NEW" "$LIVE"; then
+  # Only deploy started this candidate. Keep both running if routing changed.
+  [ "$(live_port)" = "$LIVE" ] || die "boot preparation failed and routing is uncertain; leaving both releases running"
+  stop_port "$NEW" "boot preparation failed" || die "boot preparation failed and could not stop :$NEW"
+  die "boot preparation failed; stopped :$NEW without switching Caddy"
+fi
 fail_back() {
   local reason=$1 rollback_sha rollback_inst
   log "AUTO-ROLLBACK: $reason"
@@ -558,9 +664,11 @@ fail_back() {
     die "deploy of $SHA failed after the switch ($reason); rollback target :$LIVE did not report the expected healthy commit and a current instance. Leaving Caddy on :$NEW and both releases running. Check: deploy-prod.sh --status"
   fi
   # A supervised restart changes the instance ID without changing the release.
+  boot_rearm
   if ! switch_caddy "$LIVE" || ! public_smoke "$OLD_SHA" "$rollback_inst"; then
     die "deploy of $SHA failed after the switch ($reason); switching back to :$LIVE did not verify. Leaving both releases running. Check: deploy-prod.sh --status"
   fi
+  boot_restore
   log "dazl.ai is back on :$LIVE ($OLD_SHA, instance $rollback_inst)"
   bridge_check "$OLD_SHA" "$LIVE" || log "CRITICAL: dazl.ai is back on :$LIVE but home-page searches do not reach it. Check: deploy-prod.sh --status"
   stop_port "$NEW" "failed after the switch; Caddy is back on :$LIVE" || true
@@ -568,6 +676,7 @@ fail_back() {
 }
 switch_caddy "$NEW" || {
   [ "$?" = 1 ] || die "caddy routing uncertain; leaving both releases running. Verify routing before retrying"
+  boot_restore
   stop_port "$NEW" "caddy switch failed" || true
   die "caddy switch failed; dazl.ai still on :$LIVE"
 }
@@ -576,7 +685,7 @@ log "8/10 switched Caddy to :$NEW"
 public_smoke "$SHA" "$NEW_INST" pages || fail_back "public smoke failed"
 hydration_check "$PUBLIC_URL" 2 || fail_back "the hydration check failed on $PUBLIC_URL (the sign-up / sign-in form did not hydrate)"
 bridge_check "$SHA" "$NEW" || fail_back "home-page searches do not reach $SHA on :$NEW (the bridge check failed)"
-NR0=$(systemctl show -p NRestarts --value "dazl-prod@$NEW.service")
+NR0=$(systemctl show -p NRestarts --value "dazl-prod@$NEW.service") || fail_back "cannot inspect the restart count"
 # stability window: checked every second, so a crash of the new release switches back within ~1-2 s, not at the end
 for _ in $(seq 1 "$STABLE_S"); do
   sleep 1
@@ -588,10 +697,12 @@ public_smoke "$SHA" "$NEW_INST" pages || fail_back "public smoke failed after th
 bridge_check "$SHA" "$NEW" || fail_back "home-page searches do not reach $SHA on :$NEW (the bridge check failed after the ${STABLE_S}s stability window)"
 log "9/10 public smoke + ${STABLE_S}s stability ok"
 
-# --- 10. record, boot enablement, prune (the old release keeps running for an instant rollback)
-mv -f "$OPS/prod.env.next" "$OPS/prod.env"
-if [ -n "$OLD_SHA" ]; then write_state "$LIVE" "$OLD_SHA" "$SHA" "$NEW"; else write_state none "" "$SHA" "$NEW"; fi
-set_boot "$NEW" "$LIVE"
+# --- 10. verify boot, record, prune (the old release keeps running for an instant rollback)
+boot_commit || fail_back "boot verification failed"
+mv -f "$OPS/prod.env.next" "$OPS/prod.env" || fail_back "could not record the release environment"
+if [ -n "$OLD_SHA" ]; then write_state "$LIVE" "$OLD_SHA" "$SHA" "$NEW"
+else write_state none "" "$SHA" "$NEW"; fi || fail_back "could not record deploy state"
+boot_done
 if [ "$PRUNE" = 1 ]; then
   keep=" $DIR ${LIVE_WEB%/web} "
   cwds=$(for p in $(ss -l -t -n -p -H | grep -oP 'pid=\K[0-9]+' | sort -u); do readlink "/proc/$p/cwd" 2>/dev/null || echo '?'; done)

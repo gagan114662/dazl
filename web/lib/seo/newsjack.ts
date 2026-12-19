@@ -1,3 +1,4 @@
+import { stripHtml } from '../page-markup.ts'
 import type Database from 'better-sqlite3'
 import { ownerGuarded, spendRefused } from '../llm/owner-guard.ts'
 import type { Db } from '../db/client.ts'
@@ -28,10 +29,7 @@ export function migrateNewsjacks(db: Database.Database): void {
 
 export function parseArticle(html: string): { title: string; excerpt: string } {
   const title = /<title[^>]*>([^<]{1,200})<\/title>/i.exec(html)?.[1]?.trim() ?? ''
-  const text = html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
+  const text = stripHtml(html)
     .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"')
     .replace(/\s+/g, ' ')
     .trim()

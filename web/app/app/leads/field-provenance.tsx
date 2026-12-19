@@ -23,6 +23,29 @@ type DisplayEmail = { address: string; source_url: string; display_only: true }
 type WebsiteLead = Pick<PublishedEmailLead, 'enrichments'> & {
   company_domain: string | null
   company_first_published_email?: DisplayEmail | null
+  source_kind?: string | null
+  source_url?: string | null
+  evidence_excerpt?: string | null
+  confidence?: number | null
+  human_confirmed_from?: string | null
+  own_fetch_failure?: string | null
+  review_reason?: string | null
+  quarantined_at?: number | null
+  evidence_purged_at?: number | null
+  source_check?: { fetch_status: string; quote_match: boolean; company_named: boolean } | null
+}
+
+// A company page can be the original evidence without a separate contact record.
+// Cite only that exact page, never a constructed homepage or third-party listing.
+function discoveryPage(lead: WebsiteLead, domain: string) {
+  if (lead.source_kind !== 'discover' || !lead.evidence_excerpt?.trim() || lead.own_fetch_failure
+    || lead.review_reason || lead.quarantined_at != null || lead.evidence_purged_at != null) return null
+  // Human confirmation clears review_reason but does not validate the original page.
+  if (lead.human_confirmed_from || lead.confidence == null) return null
+  const check = lead.source_check
+  if (check && (check.fetch_status !== 'fetched' || !check.quote_match || !check.company_named)) return null
+  const page = webUrl(lead.source_url)
+  return page && discoverSite(page.hostname) === domain ? page.href : null
 }
 
 export function WebsiteProvenance({ lead }: { lead: WebsiteLead }) {
@@ -53,7 +76,7 @@ export function WebsiteProvenance({ lead }: { lead: WebsiteLead }) {
 
   return <span className="inline-flex flex-wrap items-center gap-x-2 text-[var(--ink-2)]">
     <a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={`https://${domain}`} target="_blank" rel="noopener noreferrer nofollow" data-testid="lead-website">Website: {domain}</a>
-    <FieldSource field="Website" source={webUrl(stored?.source_url)?.href ?? basisSource ?? contactSource?.href} />
+    <FieldSource field="Website" source={webUrl(stored?.source_url)?.href ?? basisSource ?? contactSource?.href ?? discoveryPage(lead, domain)} />
   </span>
 }
 
@@ -64,15 +87,19 @@ type EmailLead = PublishedEmailLead & {
   company_first_published_email?: DisplayEmail | null
 }
 
-function emailEvidence(lead: EmailLead): { address: string; source: string | null | undefined } | null {
-  const published = lead.company_first_published_email
-  if (published?.display_only === true) return { address: published.address, source: published.source_url }
+// Display-only evidence is bound to the company-first crawl's person, who
+// need not be the buyer discovery selected for the same company.
+const displayEmail = (lead: EmailLead) => lead.source_kind !== 'discover' && lead.company_first_published_email?.display_only === true
+  ? lead.company_first_published_email : null
 
+function emailEvidence(lead: EmailLead): { address: string; source: string | null | undefined } | null {
   if (lead.source_kind === 'discover') {
     const email = discoverContact(lead)?.email
     return email && emailOnCompanySite(email.address, email.source, lead.company_domain) ? email : null
   }
 
+  const published = displayEmail(lead)
+  if (published) return { address: published.address, source: published.source_url }
   const contact = publishedContact(lead)
   if (!contact || contact.purpose === 'non-sales') return null
   const matchingRows = (lead.enrichments ?? []).filter(row =>
@@ -110,12 +137,24 @@ export function LikelyEmailProvenance({lead}:{lead:EmailLead}){
 export function PublishedEmailProvenance({ lead }: { lead: EmailLead }) {
   const email = emailEvidence(lead)
   if (!email) return <div className="text-xs text-[var(--ink-2)]">Published work email unavailable</div>
-  return <EmailProvenance email={email} displayOnly={lead.company_first_published_email?.display_only === true} />
+  return <EmailProvenance email={email} displayOnly={!!displayEmail(lead)} />
 }
 
-export function ResearchPublishedEmail({ lead }: { lead: EmailLead & { review_reason?: string | null } }) {
-  if (lead.company_first_published_email?.display_only !== true && !peopleSearchable(lead.review_reason)) return null
+type ResearchEmailLead = EmailLead & {
+  review_reason?: string | null
+  recipient_refused?: string | null
+  email_cannot_receive_mail?: boolean
+  quarantined_at?: number | null
+}
+
+export function ResearchPublishedEmail({ lead }: { lead: ResearchEmailLead }) {
+  // Rows without a permitted preview still appear in the research list.
+  if (lead.recipient_refused || lead.email_cannot_receive_mail || lead.quarantined_at != null) return null
+  if (!displayEmail(lead) && !peopleSearchable(lead.review_reason)) return null
   const email = emailEvidence(lead)
   if (!email || !webUrl(email.source)) return null
+  const address = email.address.trim().toLowerCase()
+  if (lead.enrichments?.some(row => row.kind === 'email' && 'suppressed' in row &&
+      row.suppressed && row.value.trim().toLowerCase() === address)) return null
   return <EmailProvenance email={email} displayOnly />
 }

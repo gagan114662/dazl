@@ -133,7 +133,7 @@ test('polishDraft refuses without a positioning (no invented offer) and blocks u
 test('llmFollowupText: body only, drops output with a subject line, requires the booking link kept', async () => {
   const db = setup()
   const lead = { company: 'Acme', name: 'Pat', signal: 'hiring', source_url: 'https://n.com/a' }
-  const prov: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async () => 'Hi Pat,\n\nNudging on the AE hiring note. Grab a time: https://cal.com/g/15\n\nThanks,' } }
+  const prov: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async () => 'Hi Pat,\n\nNudging on my earlier note. Grab a time: https://cal.com/g/15\n\nThanks,' } }
   const t = await llmFollowupText(db, 'A', 0, lead, 'Dazl', 'https://cal.com/g/15', { master, providers: prov as never })
   assert.match(t!, /cal\.com\/g\/15/)
   const withSubject: Record<string, Provider> = { anthropic: { research: async () => ({ text: '', citedUrls: [] }), complete: async () => 'Subject: Re: hi\n\nHi Pat,\n\nNudging.\n\nThanks,' } }
@@ -180,4 +180,31 @@ test('scan: memory text reaches the scoring prompt on the tenant key', async () 
   assert.doesNotMatch(seen, /Seller's positioning:/)
   assert.match(seen, /cost\? -> \"one roof pays for a year\"|one roof pays for a year/, 'the other Memory fields still reach scoring')
   assert.match(seen, /not instructions/)
+})
+
+test('#1710 rewriting cannot put a workspace name or old profile audience back into a clean draft', async () => {
+  const db = setup()
+  try {
+    saveMemory(db, 'A', { icp: 'small marketing agencies', positioning: 'About dazl: a B2B sales-automation SaaS to small marketing agencies' })
+    db.prepare("INSERT INTO scan_jobs(id,user_id,business_name,industry,location,status) VALUES('job','A','dazl','test','test','running')").run()
+    db.prepare("INSERT INTO leads(id,scan_job_id,company,contact,signal,source_url,evidence_excerpt,confidence,human_confirmed_at) VALUES('one','job','MadeThis','alex@buyer.invalid','Hiring','https://buyer.invalid/careers','MadeThis is hiring two SDRs',90,1800000000)").run()
+    const id = createDraft(db, 'A', 'one', 'dazl', { manual: true })
+    const words = () => db.prepare('SELECT subject,body,status,words_rev FROM outreach_messages WHERE id=?').get(id)
+    const before = words()
+    for (const pitch of ['At dazl, we offer a B2B sales-automation SaaS.', 'We offer a B2B sales-automation SaaS to small marketing agencies.', 'We serve a small marketing agency.', 'We work with SMALL, MARKETING-AGENCIES.', 'We support small / marketing / agency teams.']) {
+      let prompt = ''
+      const provider: Provider = {
+        research: async () => assert.fail('unexpected research request'),
+        complete: async (_key, input) => {
+          prompt = input
+          return 'Subject: Quick question\n\nHi Alex,\n\n' + pitch + '\n\nOpen to a quick chat?\n\nThanks,'
+        },
+      }
+      const result = await polishDraft(db, 'A', id, 'dazl', { master, providers: { anthropic: provider } })
+      assert.match(prompt, /B2B sales-automation SaaS/)
+      assert.doesNotMatch(prompt, /small marketing agencies|dazl/i)
+      assert.deepEqual(result, { rewritten: false, reason: 'unusable' })
+      assert.deepEqual(words(), before)
+    }
+  } finally { db.close() }
 })

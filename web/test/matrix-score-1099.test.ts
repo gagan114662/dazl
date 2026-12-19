@@ -9,7 +9,8 @@ import Database from 'better-sqlite3'
 import { migrateKeys, saveKey } from '../lib/llm/key-store.ts'
 import { migrateScan, createQueryJob } from '../lib/scan/store.ts'
 import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
-import { migrateConnectors } from '../lib/connectors/store.ts'
+import { addEnrichment, migrateConnectors } from '../lib/connectors/store.ts'
+import { ownSiteBuyerRows } from './helpers/own-site-buyer.ts'
 import { measureCase, verdict, matrixTable, DEFINITIONS, CONTACTS_LINE, type CaseResult, type MatrixCase, type MatrixThresholds } from '../scripts/matrix-score.mts'
 import { runCase, runMatrixCases, spentUsd, sellerLineFor } from '../scripts/matrix-run.mts'
 import { parseEnvFile } from '../scripts/matrix-env.mts'
@@ -239,6 +240,46 @@ test('the benchmark stops before dispatching a third case when the second has an
     assert.deepEqual(results.map(r => [r.status, r.usd, r.cost_unsettled]), [
       ['done', 0.12, undefined], ['INCOMPLETE', null, true],
     ])
+  } finally { db.close() }
+})
+
+test('a budget stop in the current run report keeps the score but cannot pass or start another case', async () => {
+  const { db, master } = keyed('matrix-x')
+  const thresholds = { ...T, ready_leads_min: 1 }
+  const attempted: string[] = []
+  const results: CaseResult[] = []
+  try {
+    const cases = ['finished', 'partial', 'after'].map(id => ({ ...caseX, id }))
+    for await (const result of runMatrixCases(cases, c => {
+      attempted.push(c.id)
+      return runCase(db, c, { tenant: 'matrix-x', cap: 0.5, timeoutS: 5, thresholds, deps: { master }, run: async (_, job) => {
+        // The product retains a checked buyer and marks the job done even if the next question was refused.
+        db.prepare(`INSERT INTO leads (id, scan_job_id, company, signal, source_url, confidence, evidence_excerpt,
+          event_date, date_status, event_date_proof, fit, created_at, human_confirmed_at, seen_before, company_domain)
+          VALUES (?, ?, 'Smile Dental', 'Toronto dental clinic opened a new location', 'https://news.example/a', 80,
+          'Smile Dental opened a new location', ?, 'unverified', 'page_bound', 4, ?, ?, 0, 'smile.example')`).run(c.id, job.id, DAY, NOW, NOW)
+        for (const row of ownSiteBuyerRows('smile.example')) addEnrichment(db, job.user_id, c.id, row)
+        addEnrichment(db, job.user_id, c.id, { connector: 'sitecrawl', kind: 'email', value: 'dana@smile.example',
+          label: null, source_url: 'https://smile.example/contact', confidence: null, source_date: DAY, retrieved_at: NOW })
+        db.prepare(`INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, actual_usd, status, created_at)
+          VALUES (?, ?, ?, ?, 'llm', 0.49, 0.49, 'settled', ?)`).run(c.id, job.user_id, job.id, job.attempts, NOW)
+        const attempt = c.id === 'finished' ? job.attempts + 1 : job.attempts
+        db.prepare("UPDATE scan_jobs SET status = 'done', error = NULL, candidates = 2, attempts = ? WHERE id = ?").run(attempt, job.id)
+        // An older attempt's report must not override the current job, even if its payload claims otherwise.
+        db.prepare('INSERT INTO scan_run_report (job_id, attempt, report) VALUES (?, ?, ?)').run(job.id, job.attempts,
+          JSON.stringify({ attempt, stop: { code: 'budget_stopped', spend_refusal_reason: 'scan_spend_cap' } }))
+        return 'done'
+      } })
+    })) results.push(result)
+    assert.deepEqual(attempted, ['finished', 'partial'])
+    assert.deepEqual(results.map(r => [r.status, r.error, r.usd, r.pass]), [
+      ['done', null, 0.49, true], ['INCOMPLETE', 'budget_stopped', 0.49, false],
+    ])
+    assert.equal(verdict(results[1], thresholds).pass, true, 'the lead itself still clears the thresholds')
+    assert.deepEqual(results.map(r => [r.candidates, r.leads, r.ready, r.named_pct, r.dated_pct, r.match_pct]),
+      [[2, 1, 1, 100, 100, 100], [2, 1, 1, 100, 100, 100]])
+    assert.equal(results[1].cost_over_cap, undefined)
+    assert.equal(results[1].cost_unsettled, undefined)
   } finally { db.close() }
 })
 

@@ -18,11 +18,20 @@ function literals(path: string): string[] {
   return out
 }
 
-for (const path of ['app/app/readiness.tsx', 'app/app/plays/plays-client.tsx', 'app/app/leads/leads-client.tsx']) {
+for (const path of ['app/app/readiness.tsx', 'app/app/plays/plays-client.tsx', 'app/app/leads/leads-client.tsx', 'app/app/leads/qualify-preview.tsx']) {
   test(`#1933 ${path} shows no customer AI-key copy`, () => {
     assert.deepEqual(literals(path).filter(s => customerKey.test(s)), [])
   })
 }
+
+test('#1933 the preview describes a provider estimate without suggesting users supplied the key', () => {
+  const copy = literals('app/app/leads/qualify-preview.tsx').join(' ')
+  // A template like "on your ${p.vendor} key" crosses AST literal boundaries.
+  assert.doesNotMatch(copy, /on your\s+key/i)
+  assert.match(copy, /estimated provider cost/i)
+  assert.match(copy, /actual cost may vary/i)
+  assert.match(copy, /fit checks are unavailable/i)
+})
 
 test('#1933 control: unrelated reader-service wording about a key is untouched', () => {
   const hit = literals('lib/channels.ts').filter(s => /rate limits requests without a key/.test(s))

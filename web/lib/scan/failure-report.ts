@@ -23,6 +23,8 @@
 //     accounting_failed                a paid call answered and its cost could not be saved
 //     accounting_uncertain             a paid call may have been billed and has no settled cost
 //     source_error                     a lead source failed and no source ran clean
+//     feedback_unreadable              the workspace’s saved exclusions could not be checked
+//     research_interrupted             the research service stopped answering before all companies were checked
 //     native_search_estimate_exceeded  the provider's search cost passed dazl's own estimate
 //     native_search_provider_limit     the provider broke the limit dazl set on the call
 //     native_search_accounting_pending search accounting from an earlier call was still unsettled
@@ -65,7 +67,7 @@ import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 
 export const FAULT_SCAN_ENDINGS: ReadonlySet<string> = new Set([
   'provider_rate_limited', 'provider_rejected', 'key_rejected', 'key_unreadable', 'scan_timeout', 'timeout', 'accounting_failed',
-  'accounting_uncertain', 'source_error', 'native_search_estimate_exceeded', 'native_search_provider_limit', 'native_search_accounting_pending',
+  'accounting_uncertain', 'source_error', 'feedback_unreadable', 'research_interrupted', 'native_search_estimate_exceeded', 'native_search_provider_limit', 'native_search_accounting_pending',
   'spend_accounting_unavailable', 'spend_count_failed', 'spend_config_invalid', 'model_unpriced', 'spend_refused', 'ownership_lost', 'unlisted',
 ])
 export const EXPECTED_SCAN_ENDINGS: ReadonlySet<string> = new Set([

@@ -78,3 +78,15 @@ test('the research limit counts completed distinct buyers, never unprocessed inp
  })
  assert.equal(saved,1)
 })
+test('#2249 no fallback research starts when the remaining company allowance is zero',async()=>{
+ const work:string[]=[]
+ const result=await verifyDiscoveredBuyers([buyer,buyer],'Oakville','Office catering',{
+  stopAfterRealCompanies:0,
+  read:async()=>{work.push('read');return page},
+  search:async()=>{work.push('search');return []},
+  extract:async()=>{work.push('extract');return answer},
+  onLeadVerified:()=>{work.push('publish')},
+ })
+ assert.deepEqual(work,[])
+ assert.deepEqual(result,[buyer,buyer])
+})

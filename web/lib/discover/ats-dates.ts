@@ -1,10 +1,13 @@
+import { stripHtml } from '../page-markup.ts'
 // #1910 DATES: the date a hiring lead was published, read from the job board's own API record. The posting page on
 // Greenhouse, Lever, Workable and Ashby print no reliable date, but the board publishes the same posting as a record that
 // carries one. That record is the proof page's own data (no third party), so the day it names counts.
 //
 // Never invent a date: a field that is missing, unparseable, in the future or older than the window gives nothing.
 // A posting older than the one reason-age limit (lib/discover/reason-dates.ts) is background, not a reason to write now.
+import { boardNamesCompany, companyKey } from '../scan/evidence.ts'
 import { reasonLimitDays } from './reason-dates.ts'
+import { atsPostingRef, atsRecord, postingDay } from '../sources/ats-posting.ts'
 
 export type AtsPlatform = 'greenhouse' | 'lever' | 'workable' | 'ashby' | 'smartrecruiters'
 
@@ -160,7 +163,7 @@ export async function careersAtsDate(
 
 // The page's visible words, folded the way the rest of discovery compares text (punctuation and accents are not words).
 const pageWords = (html: string): string =>
-  html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ')
+  stripHtml(html)
     .toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 const words = (text: string): string[] => pageWords(text).split(' ').filter(Boolean)
 // A title is named when every word of it is present ("Sales Development Representative" and "... Representatives" are one posting).
@@ -170,6 +173,17 @@ const namesTitle = (text: string, title: string): boolean => {
   return t.length > 0 && t.every(w => h.some(x => plural(x) === plural(w) || x === w))
 }
 const pageNamesTitle = (html: string, title: string): boolean => namesTitle(html, title)
+
+// A date-only deadline includes that whole day. A timestamp names an instant,
+// including its offset. An invalid calendar day cannot take down a live job.
+export function postingExpired(value: unknown, now: Date): boolean {
+  if (typeof value !== 'string') return false
+  const raw = value.trim()
+  const match = /^(\d{4}-\d{2}-\d{2})(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i.exec(raw)
+  if (!match || !postingDay(match[1])) return false
+  if (raw === match[1]) return raw < now.toISOString().slice(0, 10)
+  return Date.parse(match[2] ? raw : raw + 'Z') <= now.getTime()
+}
 
 export interface AtsList {
   platform: AtsPlatform
@@ -268,7 +282,11 @@ export function dayOf(v: unknown, now: Date, maxAgeDays = reasonLimitDays()): st
   else if (typeof v === 'string') {
     const s = v.trim()
     if (!s) return null
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) t = Date.parse(`${s}T00:00:00Z`)
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+      const day = postingDay(s)
+      if (!day) return null
+      t = Date.parse(`${day}T00:00:00Z`)
+    }
     else if (/^\d{10,13}$/.test(s)) t = Number(s) < 1e12 ? Number(s) * 1000 : Number(s)
     else t = Date.parse(s)
   } else return null
@@ -286,6 +304,8 @@ export async function atsDate(
   now: Date = new Date(),
   maxAgeDays = reasonLimitDays(),
   timeoutMs = 8_000,
+  claim = '',
+  company?: string,
 ): Promise<AtsDate | null> {
   const rec = atsPosting(url)
   if (!rec) return null
@@ -296,7 +316,25 @@ export async function atsDate(
       headers: { accept: 'application/json' },
     })
     if (!r.ok) return null
-    const date = dayOf(rec.read(await r.json()), now, maxAgeDays)
-    return date ? { date, sourceUrl: rec.apiUrl, platform: rec.platform } : null
+    const body = await r.json()
+    const date = dayOf(rec.read(body), now, maxAgeDays)
+    if (!date) return null
+    const result = { date, sourceUrl: rec.apiUrl, platform: rec.platform }
+    // Only the exact, listed record whose own title is in the hiring claim
+    // can upgrade a display date to machine proof. Never use a redirected API.
+    if (r.redirected || (r.url && r.url !== rec.apiUrl)) return null
+    const ref = atsPostingRef(String(url))
+    if (!ref) return result
+    if (ref.kind !== 'ashby' && obj(body).id != null && String(obj(body).id).toLowerCase() !== ref.id) return null
+    const record = atsRecord(body, ref)
+    if (record === 'missing') return null
+    // A job description can mention a vendor or customer. Use the
+    // board's employer identity before attaching this posting's date.
+    if (company && record && !boardNamesCompany({ company: record.company, slug: record.org }, companyKey(company))) return null
+    if (claim && record) {
+      if (record.posted !== date || !namesTitle(claim, record.title)) return null
+      return { ...result, title: record.title }
+    }
+    return result
   } catch { return null }
 }

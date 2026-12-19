@@ -216,3 +216,84 @@ test('#606: through dropKnown, the run reasons name the supplied kind for each s
   assert.deepEqual(r.kept.map(x => x.company), ['Harbor Orthodontics'])
   assert.deepEqual(r.dropped.map(x => x.reason), ['lookalike_supplied_customer', 'lookalike_supplied_competitor', 'lookalike_supplied_customer'])
 })
+
+test('#756 minority traits explain fit without narrowing search, with the original size and location kept through storage', () => {
+  const cohort = ALL.map((e, i) => {
+    if (i >= 24) return { ...e, size: '11-50', location: 'Toronto' }
+    return { ...e, size: i < 6 ? '51-200' : '11-50', location: i < 6 ? 'Montréal, QC' : 'Toronto', description: i < 6 ? 'orthodontic Montréal' : e.description }
+  })
+  const result = discover(cohort)
+  assert.ok(result.proposal)
+  const size = result.features.find(f => f.dimension === 'size')
+  assert.equal(size?.value, '51-200')
+  assert.match(size!.reason, /"51-200".*6 of 24 customers/)
+  assert.equal(result.features.find(f => f.dimension === 'location')?.value, 'Montréal, QC')
+  assert.ok(result.features.some(f => f.dimension === 'keyword' && f.value === 'montreal'))
+  const { icp, query } = result.proposal
+  assert.deepEqual(icp.sizes, [])
+  assert.deepEqual(icp.where, [])
+  assert.doesNotMatch(query + icp.summary, /montr.al|51[- ]200/i)
+  const stored = normalizeIcp(JSON.parse(JSON.stringify(icp)))!
+  const fit = leadLookalikeFit(stored.lookalike!, { company: 'Clinic', signal: 'Montreal QC offices, 51–200 employees' }, false)
+  assert.match(fit.reasons.join(' '), /size "51-200"/)
+  assert.match(fit.reasons.join(' '), /location "Montréal, QC"/)
+  assert.deepEqual(discover(cohort), result)
+})
+
+test('#756 a genuine majority can narrow a search, an even split cannot, and a mismatched display name cannot enter the profile', () => {
+  for (const n of [12, 13]) {
+    const cohort = ALL.map((e, i) => ({ ...e, size: i < n ? '51-200' : '11-50', location: i < n ? 'São Paulo' : 'Toronto' }))
+    const result = discover(cohort)
+    assert.ok(result.proposal)
+    const { icp } = result.proposal
+    assert.deepEqual(icp.sizes, n === 13 ? ['51-200'] : [])
+    assert.deepEqual(icp.where, n === 13 ? ['São Paulo'] : [])
+    if (n === 13) assert.match(icp.summary, /51-200 employees/)
+    const f = icp.lookalike.f.map(x => x.d === 's' ? { ...x, display: '1-10' } : x)
+    assert.equal(normalizeLookalike({ ...icp.lookalike, f }), null)
+  }
+})
+
+test('#756 a longer original label survives the full cohort profile, including punctuation and accents', () => {
+  const industry = 'Dental clinics, orthodontists and specialist oral surgery practices in Québec'
+  const { proposal } = discover(ALL.map((e, i) => i < 24 ? { ...e, industry } : e))
+  assert.ok(proposal)
+  assert.deepEqual(proposal.icp.industries, [industry])
+  const saved = normalizeIcp(proposal.icp)
+  assert.equal(saved?.lookalike?.f.find(f => f.d === 'i')?.display, industry)
+})
+
+test('#756 one company cannot appear in both training and held-out results through an alias', () => {
+  const duplicate = { ...ALL[0], name: 'Rebranded Surgery', domain: 'https://jobs.brightsmile0.example/team' }
+  const parsed = parseCohort([...ALL, duplicate])
+  assert.equal(parsed.ok, false)
+  if (!parsed.ok) assert.match(parsed.detail, /examples\[48\].*examples\[0\]/)
+  assert.equal(validate([...ALL, duplicate]).state, 'unvalidated')
+  assert.equal(parseCohort([{ ...ALL[0], domain: 'blue.myshopify.com' }, { ...duplicate, domain: 'red.myshopify.com' }]).ok, true)
+})
+
+test('#757 the exact generated proposal retains its features through admission, and a different request only carries exclusions', async () => {
+  const { requestTarget } = await import('../lib/scan/request-target.ts')
+  const { query, icp } = discover(ALL).proposal!
+  const entered = requestTarget(query, normalizeIcp(icp), false)!
+  assert.deepEqual(entered.lookalike, icp.lookalike)
+  assert.deepEqual(entered.sizes, ['11-50'])
+  const unrelated = requestTarget('Music lessons for schoolchildren in Lisbon', entered, false)!
+  assert.equal(unrelated.lookalike!.exclusionsOnly, true)
+  assert.deepEqual(unrelated.lookalike!.f, [])
+  assert.deepEqual(unrelated.lookalike!.k, icp.lookalike.k)
+})
+
+test('#757 supplied accounts identified by website, source-specific domain or an established work mailbox stay excluded', () => {
+  const rows = [
+    { company: 'Annex', website: 'https://jobs.acme.com/toronto' },
+    { company: 'Alt', domain: 'https://rival.io/team' },
+    { company: 'Alias', contact: 'buyer@events.gamma.co.uk' },
+    { company: 'New merchant', domain: 'pear.myshopify.com' },
+    { company: 'New operator', source_url: 'https://acme.com/news' },
+    { company: 'Distinct employer', company_domain: 'new.example', contact: 'guest@events.gamma.co.uk' },
+  ]
+  const { dropped, kept } = dropKnown(probe(), rows)
+  assert.deepEqual(dropped.map(d => d.reason), ['lookalike_supplied_customer', 'lookalike_supplied_competitor', 'lookalike_supplied_negative'])
+  assert.deepEqual(kept.map(k => k.company), ['New merchant', 'New operator', 'Distinct employer'])
+})

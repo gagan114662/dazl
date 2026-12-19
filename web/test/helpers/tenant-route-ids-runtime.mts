@@ -22,6 +22,7 @@ process.env.DB_PATH ??= path.join(mkdtempSync(path.join(tmpdir(), 'dazl-ids-')),
 const confirm = await import('../../app/api/leads/[lead]/confirm/route.ts')
 const domainReview = await import('../../app/api/leads/[lead]/domain-review/route.ts')
 const quarantine = await import('../../app/api/leads/[lead]/quarantine/route.ts')
+const leadList = await import('../../app/api/leads/route.ts')
 const leadFeedback = await import('../../app/api/leads/[lead]/feedback/route.ts')
 const warm = await import('../../app/api/leads/[lead]/warm-path/route.ts')
 const findContact = await import('../../app/api/leads/[lead]/find-contact/route.ts')
@@ -77,7 +78,7 @@ async function build() {
   const thread = hex()
   db.prepare("INSERT INTO reply_threads (id, tenant_id, platform, url, title, quote, query) VALUES (?, 'A', 'reddit', 'https://reddit.invalid/r/x', 'ASECRETTHREAD4q7', 'q', 'q')").run(thread)
   db.prepare("INSERT INTO reply_drafts (thread_id, tenant_id, draft) VALUES (?, 'A', 'ASECRETDRAFT4q7')").run(thread)
-  return { db, review, confirmed, quarantined, warmPath, commenterBatch, csvBatch, thread }
+  return { db, job, review, confirmed, quarantined, warmPath, commenterBatch, csvBatch, thread }
 }
 
 test("tenant B cannot read or change tenant A's lead, batch or reply-thread rows by id; A's own calls work", async () => {
@@ -164,5 +165,46 @@ test("tenant B cannot read or change tenant A's lead, batch or reply-thread rows
   assert.equal(await st(workEmail.POST(req(`/api/leads/${L}/work-email`, 'POST', { target: 'ASECRETMUTUAL4q7|VP' }), ctx({ lead: L }))), 422)
   assert.equal(await st(pageSignals.GET(req(`/api/leads/page-signals?lead_id=${L}`, 'GET'))), 200)
   assert.equal(await st(qualifyPreview.GET(req(`/api/leads/qualify-preview?lead_id=${L}`, 'GET'))), 200)
+  // #2254: accepting a lead from the card is an explicit, reversible, per-member decision.
+  const url = '/api/leads/' + f.confirmed + '/feedback'
+  const mark = () => leadFeedback.POST(req(url, 'POST', { verdict: 'accept', useful: true }), ctx({ lead: f.confirmed }))
+  const undo = (id: string, lead = f.confirmed) => leadFeedback.DELETE(req('/api/leads/' + lead + '/feedback', 'DELETE', { id, useful: true }), ctx({ lead }))
+  const saved = async () => {
+    const res = await leadList.GET(req('/api/leads?job_id=' + f.job + '&all=1', 'GET'))
+    assert.equal(res.status, 200)
+    const item = (await res.json()).leads.find((l: { id: string }) => l.id === f.confirmed)
+    assert.ok(item)
+    return item.useful_feedback_id
+  }
+  assert.equal(await saved(), null)
+  const [one, again] = await Promise.all([mark(), mark()])
+  assert.equal(one.status, 200)
+  const id = (await one.json()).feedback.id
+  assert.equal((await again.json()).feedback.id, id)
+  assert.equal(await saved(), id)
+  assert.equal((db.prepare("SELECT count(*) AS n FROM lead_feedback WHERE lead_id = ?").get(f.confirmed) as { n: number }).n, 1)
+  assert.equal(await st(undo(id, L)), 404)
+  setUser(B)
+  assert.equal(await st(mark()), 404)
+  assert.equal(await st(undo(id)), 404)
+  setUser({ ...A, role: 'viewer', actorId: 'read-only' })
+  assert.equal(await saved(), undefined)
+  assert.equal(await st(mark()), 403)
+  setUser({ ...A, role: 'operator', actorId: 'colleague' })
+  assert.equal(await saved(), null)
+  assert.equal(await st(undo(id)), 404)
+  assert.equal(await st(leadFeedback.DELETE(req(url, 'DELETE', { id, reason: 'legacy form' }), ctx({ lead: f.confirmed }))), 404)
+  const other = (await (await mark()).json()).feedback.id
+  assert.notEqual(other, id)
+  setUser(A)
+  assert.equal(await saved(), id)
+  assert.equal(await st(undo(id)), 200)
+  assert.equal(await saved(), null)
+  const replacement = (await (await mark()).json()).feedback.id
+  assert.notEqual(replacement, id)
+  assert.equal(await st(undo(id)), 404)
+  assert.equal(await saved(), replacement)
+  setUser({ ...A, role: 'operator', actorId: 'colleague' })
+  assert.equal(await saved(), other)
   console.log('COHORT', done.length, JSON.stringify(done))
 })

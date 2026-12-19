@@ -6,6 +6,7 @@ import { migrateInsertionOrder } from '../db/insertion-order.ts'
 import { migrateSequences } from '../outreach/sequences.ts'
 import { cookies } from 'next/headers'
 import { getSessionUser } from '../auth-db'
+import { sqliteDb } from '../db/client.ts'
 import { getAuthDb } from '../db/sqlite-store.ts'
 import { migrateScan } from './store.ts'
 import { migrateWatch } from '../watch.ts'
@@ -77,4 +78,10 @@ export function getScanDb() {
 
 export async function requireUser() {
   return await getSessionUser((await cookies()).get('dazl_session')?.value)
+}
+
+// POST /api/scan currently commits to this store even during the account
+// store's Postgres transition. Keep new scan consumers on the Db interface.
+export function interactiveScanDb() {
+  return sqliteDb(getScanDb())
 }

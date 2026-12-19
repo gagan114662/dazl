@@ -1,3 +1,4 @@
+import { stripHtml } from '../page-markup.ts'
 // #533: a job posting on a public ATS board (Ashby, Greenhouse, Lever), read from the board's own public API record and
 // never from the posting page. The page is a JavaScript app that a plain read sees as a thin shell or a bot wall (live
 // check on staging 2026-11-12: two Ashby postings held as "blocked_by_site" with no date, although the board's API
@@ -98,9 +99,14 @@ export function atsRecord(body: unknown, r: AtsPostingRef): AtsRecord | 'missing
   let job: Record<string, unknown> | null = null
   if (r.kind === 'ashby') {
     if (!isObj(body) || !Array.isArray(body.jobs)) return null
-    // the posting with exactly this id; a jobUrl ending in it only when no posting has the id
+    // A URL can identify an entry only if its own ID is missing. Require
+    // the whole public posting on this board, never just an ID suffix.
     const jobs = body.jobs.filter(isObj)
-    job = jobs.find(j => str(j.id).toLowerCase() === r.id) ?? jobs.find(j => str(j.jobUrl).toLowerCase().split(/[?#]/)[0].replace(/\/+$/, '').endsWith(`/${r.id}`)) ?? null
+    job = jobs.find(j => str(j.id).toLowerCase() === r.id) ?? jobs.find(j => {
+      if (j.id != null && j.id !== '') return false
+      const ref = atsPostingRef(str(j.jobUrl))
+      return ref?.kind === r.kind && ref.org === r.org && ref.id === r.id
+    }) ?? null
     if (!job || job.isListed === false) return 'missing'
     // listed only when the board says so (true), as the job-board source reads it; any other value proves nothing
     if (job.isListed !== true) return null
@@ -116,7 +122,7 @@ export function atsRecord(body: unknown, r: AtsPostingRef): AtsRecord | 'missing
   // Lever keeps the responsibilities / requirements bullets in lists[] and the closing text in additionalPlain: all of
   // the posting's own text is read, so a quote from a bullet is found
   const lever = r.kind === 'lever' ? [
-    ...(Array.isArray(job.lists) ? job.lists.flatMap(l => isObj(l) ? [str(l.text), str(typeof l.content === 'string' ? l.content.replace(/<[^>]+>/g, ' ') : '')] : []) : []),
+    ...(Array.isArray(job.lists) ? job.lists.flatMap(l => isObj(l) ? [str(l.text), str(typeof l.content === 'string' ? stripHtml(l.content) : '')] : []) : []),
     str(job.additionalPlain),
   ].filter(Boolean).join(' ') : ''
   const description = r.kind === 'greenhouse' ? (typeof job.content === 'string' ? job.content : '') : [typeof job.descriptionPlain === 'string' ? job.descriptionPlain : '', lever].filter(Boolean).join(' ')

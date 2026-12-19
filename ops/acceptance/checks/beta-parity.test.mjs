@@ -4,7 +4,7 @@ import { verifyParity } from './beta-parity.mjs'
 
 const sha = 'a'.repeat(40)
 const base = 'https://dazl.ai'
-const page = `<main><a href="/">dazl ✳</a> <a href="/app">Open Dazl ↗</a> Plans and pricing Free during beta. No credit card required. Beta access Free With Google: up to 3 free searches. <a href="/app">Get started →</a> What’s included ✓ Find companies Describe who you want to reach and where. Look for changes like a hiring push or a new office. ✓ See why now Read the source behind each lead and see the date when one is available. ✓ Start a conversation Review contact details when available. Edit the email draft and decide whether to send it. Pricing questions Will I be charged when beta ends? + dazl is free during the beta. We don't charge you anything. We'll give at least 30 days' notice by email before any paid plan starts, and nothing will be charged without you choosing a plan. Why does a search show a dollar amount? + Dazl covers the provider cost shown on free searches. Your search budgets and account limits still apply. If you connect your own AI provider, its usage charges are separate. Can I buy more searches? + Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance. Still have questions? <a href="mailto:support@dazl.ai">support@dazl.ai</a></main>`
+const page = `<main><a href="/">dazl ✳</a> <a href="/app">Open Dazl ↗</a> Plans and pricing Free during beta. No credit card required. Beta access Free With Google: up to 3 free searches. <a href="/app">Get started →</a> What’s included ✓ Find companies Describe who you want to reach and where. Look for changes like a hiring push or a new office. ✓ See why now Read the source behind each lead and see the date when one is available. ✓ Start a conversation Review contact details when available. Edit the email draft and decide whether to send it. Pricing questions Will I be charged when beta ends? + dazl is free during the beta. We don't charge you anything. We'll give at least 30 days' notice by email before any paid plan starts, and nothing will be charged without you choosing a plan. Why does a search show a dollar amount? + Dazl covers the provider cost shown on free searches. Your search budgets and account limits still apply. If your workspace already uses a separate AI provider, that provider bills you directly. Can I buy more searches? + Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance. Still have questions? <a href="mailto:support@dazl.ai">support@dazl.ai</a></main>`
 const entry = (url, location = '/sign-in') => {
   if (url.endsWith('/app')) return new Response(null, { status: 307, headers: { location } })
   if (new URL(url).pathname === '/sign-in') return new Response('Sign in')
@@ -99,8 +99,8 @@ test('rejects hidden-only terms, changed target, billing links and paid offers',
 
 const newTerms = "The beta plan stays free unless you choose to subscribe. We’ll give at least 30 days' notice by email before ending free beta access. Your account will never switch to a paid plan automatically."
 const freeAnswer = 'Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance.'
-const offer = '<section><h2>Pro · US$<!-- -->49<!-- --> per month</h2><p>Remove the monthly search count limit. Runs on your own AI key: your provider bills that usage separately. Usage budgets still apply.</p><p>Renews monthly until canceled. Your free plan stays free unless you subscribe.</p><a href="/app/billing">Review Pro in Dazl</a></section>'
-const proAnswer = '<a href="/app/billing">Review the optional Pro plan</a>'
+const offer = '<section><h2>Pro · US$<!-- -->49<!-- --> per month</h2><p>Pro lets you import post commenters and removes the monthly search count limit. Dazl covers free searches. Pro includes no extra searches. Bulk domain imports and searches beyond the free allowance require an eligible provider account previously connected to this workspace. Your provider bills that usage separately. You cannot add a new key. Usage budgets still apply.</p><p>Renews monthly until canceled. Your free plan stays free unless you subscribe.</p><a href="/app/billing">Review Pro in Dazl</a></section>'
+const proAnswer = 'No. Pro does not increase your free search allowance. <a href="/app/billing">Review the optional Pro plan</a>'
 const beta = page.replace(/dazl is free during the beta\..*?choosing a plan\./, newTerms)
 const compare = (production, staging = beta) => verifyParity(base, sha, async url =>
   entry(url) ?? (url.endsWith('/pricing') ? new Response(url.startsWith(base + '/') ? production : staging) :
@@ -133,7 +133,11 @@ test('#2252 require the exact Pro price, terms and app destinations, even in str
       response.replace('30 days', '7 days'), response.replace('never switch', 'switch'),
       response.replace('unless you subscribe', 'until tomorrow'),
       response.replace('Renews monthly until canceled.', ''), response.replace('Usage budgets still apply.', ''),
-      response.replace('Runs on your own AI key: your provider bills that usage separately.', ''),
+      response.replace('an eligible provider account previously connected to this workspace', 'your own AI key already on file'),
+      response.replace('previously connected to this workspace', 'available after upgrading'),
+      response.replace('Your provider bills that usage separately.', ''),
+      response.replace('Pro includes no extra searches.', ''), response.replace('You cannot add a new key.', ''),
+      response.replace('No. Pro does not increase your free search allowance.', ''),
       response.replace(offer, ''), response.replace(proAnswer, freeAnswer),
       response.replace('/app/billing', 'https://other.example'), response.replace('/app/billing">Review the optional', '/pay">Review the optional'),
       response.replace('Review Pro in Dazl</a>', '</a>Review Pro in Dazl'),

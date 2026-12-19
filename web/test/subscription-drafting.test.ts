@@ -76,7 +76,7 @@ for (const withKey of [false, true]) test(`a draft is written through the subscr
   assert.deepEqual({ ...(row as object) }, { vendor: 'anthropic', model: 'claude-sonnet-4-6', outcome: 'rewritten', purpose: 'polish_platform', input_tokens: 120, output_tokens: 60 })
 }))
 test('a follow-up is written through the subscription link, for an account with no key of its own', () => withLink(async () => {
-  const db = setup(false), body = 'Hi Pat, just checking in on the AE hiring note. Would a short call next week make sense? https://cal.com/g/15'
+  const db = setup(false), body = 'Hi Pat, just checking in on my earlier note. Would a short call next week make sense? https://cal.com/g/15'
   const { calls, fetchImpl } = link(body)
   const t = await llmFollowupText(db, 'A', 0, { company: 'Acme', name: 'Pat', signal: 'hiring AEs', source_url: 'https://n.com/a' }, 'Dazl', 'https://cal.com/g/15', { master, fetchImpl })
   assert.equal(t, body); noKeyLeft(calls)
@@ -109,7 +109,7 @@ test('sequence follow-up steps are written through the subscription link too', (
     db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence, human_confirmed_at, human_confirmed_from) VALUES ('l1', 'j1', 'Pat', 'Acme', 'pat@acme.example', 'hiring AEs', 'https://n.example/a', 'quote', 80, 1800000000, 'test_review')").run()
     db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'j1'").run()
     const seq = createSequence(db, 'A', createDraft(db, 'A', 'l1', 'Acme'), { businessName: 'Acme' })
-    const nudge = 'Hi Pat, a quick nudge about the AE hiring you posted. Worth a short call this week?\n\nThanks,'
+    const nudge = 'Hi Pat, a quick nudge about my earlier email. Worth a short call this week?\n\nThanks,'
     const { calls, fetchImpl } = link(nudge)
     await draftSequenceSteps(db, 'A', seq, 'Acme', { fetchImpl, master })
     noKeyLeft(calls)
@@ -150,6 +150,96 @@ test('rewrite pairs the offer with checked evidence and only a supported event d
         assert.doesNotMatch(prompt, /noticed the posting|Connect the offer to the reported event/)
       } else if (!includeDay) assert.match(prompt, /verified event date: null/)
       assert.match(prompt, /Never assume a purchase/)
+    } finally { db.close() }
+  }
+}))
+
+test('#2258 an orphaned cross-workspace draft cannot send lead details to a model', () => withLink(async () => {
+  const db = setup(false), { calls, fetchImpl } = link(DRAFT)
+  try {
+    const id = createDraft(db, 'A', 'l1', 'Dazl')
+    db.prepare("UPDATE scan_jobs SET user_id = 'B' WHERE id = 'j1'").run()
+    const result = await polishDraft(db, 'A', id, 'Dazl', { master, fetchImpl })
+    assert.equal(calls.length, 0)
+    assert.equal(result.rewritten, false)
+  } finally { db.close() }
+}))
+
+test('#2258 a rewrite cannot follow a changed recipient or a cross-workspace unsubscribe', () => withLink(async () => {
+  for (const change of ['recipient', 'unsubscribe', 'workspace']) {
+    const db = setup(false), { fetchImpl } = link(DRAFT)
+    try {
+      const id = createDraft(db, 'A', 'l1', 'Dazl')
+      const read = () => db.prepare('SELECT subject, body, words_rev FROM outreach_messages WHERE id = ?').get(id)
+      const before = read()
+      const result = await polishDraft(db, 'A', id, 'Dazl', { master, fetchImpl: async (input, init) => {
+        if (String(input) === LINK) {
+          if (change === 'recipient') db.prepare("UPDATE outreach_messages SET to_email = 'other@acme.com' WHERE id = ?").run(id)
+          else if (change === 'workspace') db.prepare("UPDATE scan_jobs SET user_id = 'B' WHERE id = 'j1'").run()
+          else db.prepare("INSERT INTO suppressions (tenant_id, email, reason) VALUES ('B', 'pat@acme.com', 'unsubscribe')").run()
+        }
+        return fetchImpl(input, init)
+      } })
+      assert.equal(result.rewritten, false, change)
+      assert.deepEqual(read(), before, change)
+      assert.equal(db.prepare("SELECT outcome FROM outreach_llm_usage WHERE message_id = ?").pluck().get(id), 'superseded')
+    } finally { db.close() }
+  }
+}))
+
+test('#2258 a draft already covered by an unsubscribe does not trigger a rewrite', () => withLink(async () => {
+  const db = setup(false), { calls, fetchImpl } = link(DRAFT)
+  try {
+    const id = createDraft(db, 'A', 'l1', 'Dazl')
+    db.prepare("INSERT INTO suppressions (tenant_id, email, reason) VALUES ('B', 'pat@acme.com', 'unsubscribe')").run()
+    const result = await polishDraft(db, 'A', id, 'Dazl', { master, fetchImpl })
+    assert.equal(calls.length, 0)
+    assert.equal(result.rewritten, false)
+  } finally { db.close() }
+}))
+
+test('#2258 warm follow-ups omit source claims and reject invented events, identity, intent and links', () => withLink(async () => {
+  const db = setup(false)
+  const lead = { company: 'Acme', name: 'Pat', signal: 'unchecked private signal', source_url: 'https://news.example/unchecked' }
+  const booking = 'https://cal.example/15'
+  try {
+    for (const bad of ['Congratulations on the raise!', 'You need a bigger team.', 'You posted new positions.', 'https://news.example/unchecked', 'I run Dazl.', 'Your funding round was impressive.']) {
+      const { calls, fetchImpl } = link(`Hi Pat, ${bad} Would a call help? ${booking}`)
+      assert.equal(await llmFollowupText(db, 'A', 0, lead, 'Dazl', booking, { master, fetchImpl }), null, bad)
+      const prompt = String(calls.find(c => c.url === LINK)!.body!.prompt)
+      assert.doesNotMatch(prompt, /unchecked|news\.example|\bdazl\b/i)
+      assert.match(prompt, /Do not mention events/)
+    }
+    const wrongName = link('Hi Alex, would a quick call make sense?')
+    assert.equal(await llmFollowupText(db, 'A', 0, lead, 'Dazl', null, { master, fetchImpl: wrongName.fetchImpl }), null)
+  } finally { db.close() }
+}))
+
+test('#2258 cold rewrites stay with their original workspace, recipient and consent, including while awaiting the model', () => withLink(async () => {
+  const { migrateSequences, createSequence, draftSequenceSteps } = await import('../lib/outreach/sequences.ts')
+  for (const mode of ['orphan', 'workspace', 'recipient', 'suppressed', 'unsupported', 'unavailable']) {
+    const db = setup(false)
+    try {
+      migrateSequences(db)
+      const id = createDraft(db, 'A', 'l1', 'Dazl')
+      const seq = createSequence(db, 'A', id)
+      const read = () => db.prepare('SELECT body FROM sequence_steps WHERE sequence_id = ? AND step > 1 ORDER BY step').pluck().all(seq) as string[]
+      const before = read()
+      for (const body of before) assert.doesNotMatch(body, /hiring AEs|https?:|\bdazl\b/i)
+      if (mode === 'orphan') db.prepare("UPDATE scan_jobs SET user_id = 'B'").run()
+      const { calls, fetchImpl } = link(mode === 'unsupported' ? 'Hi Pat, congratulations on your funding!' : 'Hi Pat, is a short call useful?', mode === 'unavailable' ? { status: 502 } : {})
+      await draftSequenceSteps(db, 'A', seq, 'Dazl', { master, fetchImpl: async (input, init) => {
+        if (String(input) === LINK) {
+          if (mode === 'workspace') db.prepare("UPDATE scan_jobs SET user_id = 'B'").run()
+          if (mode === 'recipient') db.prepare("UPDATE outreach_messages SET to_email = 'other@acme.com'").run()
+          if (mode === 'suppressed') db.prepare("INSERT INTO suppressions (tenant_id, email, reason) VALUES ('B', 'pat@acme.com', 'unsubscribe')").run()
+        }
+        return fetchImpl(input, init)
+      } })
+      const prompts = calls.filter(c => c.url === LINK)
+      assert.equal(prompts.length, mode === 'orphan' ? 0 : ['unsupported', 'unavailable'].includes(mode) ? 2 : 1, mode)
+      for (const call of prompts) assert.doesNotMatch(String(call.body!.prompt), /hiring AEs|n\.com\/a|\bdazl\b/i)
+      assert.deepEqual(read(), before, mode)
     } finally { db.close() }
   }
 }))

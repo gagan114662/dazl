@@ -28,7 +28,7 @@ test('the search route saves the typed offer after the search is admitted, only 
   const route = fs.readFileSync(new URL('../app/api/scan/route.ts', import.meta.url), 'utf8')
   const admitted = route.indexOf('launched = admission.value'), saved = route.indexOf('saveTypedOffer(await getDb()')
   assert.ok(admitted > 0 && saved > admitted)
-  assert.match(route, /offerSupplied && offer && !denied\(user, 'configure'\)\) await saveTypedOffer/)
+  assert.match(route, /!isHistoricalSearch\(req\) && offerSupplied && offer && !denied\(user, 'configure'\)\) await saveTypedOffer/)
 })
 
 const plan = { buyer_types: ['Corporate office (20+ staff)', 'Event planning company', 'Wedding and event venue', 'School'], buyer_contacts: ['Office manager', 'Event coordinator'], location: 'Oakville, Ontario, Canada' }

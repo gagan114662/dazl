@@ -3,17 +3,16 @@
 // gets exactly the hold fields GET /api/leads gives it (the same helpers, same arguments): the gate verdict, the time-window
 // and currentness holds, the timing-adjusted intent and its enrichments. The checked list also receives the winning ready lead’s summary.
 // A company found again by a later scan (seen_before, hidden on Leads by default) or by two scans in the window counts once
-// (same domain or same normalised name), and it is ready when any of its leads is;
+// (same domain, falling back to an unambiguous normalised name), and it is ready when any of its leads is;
 // test-fixture leads never count. The WHOLE window is judged, newest scan first, up to READY_LEADS_MAX leads per load;
 // when that limit (or the store's per-scan read limit) cuts the count, the answer says so (capped) and counts only the
 // scans it judged completely, so the page can say "first N leads checked" and "N or more" instead of a wrong total.
 // On the scan store's synchronous handle, like GET /api/leads whose helpers it reuses (lib/db/pg-port-status.ts lists it).
 import type Database from 'better-sqlite3'
 import { getScanDb } from '@/lib/scan/service'
-import { getJob, listLeads } from '@/lib/scan/store'
-import { enrichmentsForLeads } from '@/lib/connectors/store'
-import { leadHoldReason, timingOptsFor } from '@/lib/outreach/lead-hold'
-import { countedOnHome, type PreviewLead } from '@/lib/journey'
+import { LEAD_RANK_ORDER } from '@/lib/scan/store'
+import { homeHoldBatch, type HomeLead } from '@/lib/outreach/lead-hold'
+import { AMBIGUOUS_COMPANY, CompanyIdentities } from '@/lib/scan/company-identity'
 import { companyKey } from '@/lib/scan/evidence'
 import { RESULTS_WINDOW_DAYS } from '@/lib/outreach/home-results'
 import { companyFirstShown, gateHoldReason, heldByChecksOf } from '@/lib/outreach/campaigns'
@@ -22,12 +21,14 @@ import { leadPerson } from '@/lib/people/lead-person'
 import { identityOf } from '@/lib/scan/opportunity'
 import { recordedDeliverability } from '@/lib/outreach/contact-route'
 import { publishedEmail } from '@/lib/outreach/published-email'
-import { leadContactContext, contactPurposeRestricted } from '@/lib/outreach/contact-purpose-db'
-import { isSuppressed, recipientAllowed } from '@/lib/outreach/service'
+import { restrictedContactFromRows } from '@/lib/outreach/contact-purpose-db'
+import { recipientAllowed } from '@/lib/outreach/service'
+import { OPTED_OUT_SCOPE } from '@/lib/outreach/opt-out-scope'
+import { hasCompanyFirstBudget } from '@/lib/company-first/product-discovery'
 import { shownIcp } from '@/lib/scan/carry-exclusions'
 import { eventDayVerified } from '@/lib/scan/scoreboard'
 
-export const READY_LEADS_MAX = 600    // leads judged per Home load (each costs a few indexed reads; batching them is #1181)
+export const READY_LEADS_MAX = 600    // leads judged per Home load
 export const SCAN_READ_MAX = 500      // listLeads' own ceiling per scan
 
 // companies: every company judged, in the order met, with its verdict - what the breakdown lines and the tile open
@@ -54,7 +55,7 @@ function buyerRolesOf(raw: string | null): string {
 
 function detailsOf(
   db: Database.Database, tenantId: string,
-  lead: PreviewLead & { name?: string | null; source_kind?: string | null },
+  lead: HomeLead, reviews: Awaited<ReturnType<typeof homeHoldBatch>>['reviews'],
   buyerRoles: string, at: Date,
 ): ReadyLeadDetails {
   const rows = lead.enrichments ?? []
@@ -63,16 +64,19 @@ function detailsOf(
   const person = discover ? contact?.person : leadPerson(rows, buyerRoles, at.getTime(), identityOf(lead, rows))
   let email: string | null = null
   let emailUndeliverable = false
-  try {
-    const published = contact?.email
-    const address = discover
-      ? published && emailOnCompanySite(published.address, published.source, lead.company_domain) ? published.address : null
-      : publishedEmail({ ...lead, contact_context: leadContactContext(db, tenantId, lead.id) })
-    const verdict = address ? recordedDeliverability(address, rows)?.verdict : undefined
-    if (verdict === 'rejected' || verdict === 'no_mx') emailUndeliverable = true
-    else if (address && recipientAllowed(db, tenantId, address) && !isSuppressed(db, tenantId, address)
-      && !contactPurposeRestricted(db, tenantId, lead.id, address)) email = address
-  } catch { /* Keep the ready details available if the address cannot be checked. */ }
+  if (reviews) {
+    try {
+      const context = reviews.get(lead.id)?.contactContext ?? null
+      const published = contact?.email
+      const address = discover
+        ? published && emailOnCompanySite(published.address, published.source, lead.company_domain) ? published.address : null
+        : publishedEmail({ ...lead, contact_context: context })
+      const verdict = address ? recordedDeliverability(address, rows)?.verdict : undefined
+      if (verdict === 'rejected' || verdict === 'no_mx') emailUndeliverable = true
+      else if (address && recipientAllowed(db, tenantId, address)
+        && !restrictedContactFromRows(lead, address, () => context, () => rows.filter(e => e.connector === 'sitecrawl' && e.kind === 'email'))) email = address
+    } catch { /* Keep the ready details available if the address cannot be checked. */ }
+  }
   return {
     signal: lead.signal || null,
     event_date: lead.event_date,
@@ -83,6 +87,44 @@ function detailsOf(
     ...(emailUndeliverable ? { email_undeliverable: true } : {}),
   }
 }
+// Suppression is checked only for the winning contacts, in one scoped read.
+// Never expose an unchecked email, even when the suppression store is unavailable.
+function hideSuppressed(db: Database.Database, tenant: string, companies: ReadyCompany[]) {
+  const addresses = new Set(companies.flatMap(c => c.details?.email ? [c.details.email.trim().toLowerCase()] : []))
+  if (!addresses.size) return
+  let blocked: Set<string>
+  try {
+    const rows = db.prepare(`SELECT email FROM suppressions WHERE ${OPTED_OUT_SCOPE} AND email IN (${[...addresses].map(() => '?').join(',')})`)
+      .all(tenant, ...addresses) as { email: string }[]
+    blocked = new Set(rows.map(r => r.email))
+  } catch { blocked = addresses }
+  for (const c of companies) if (c.details?.email && blocked.has(c.details.email.trim().toLowerCase())) c.details.email = null
+}
+
+const VISIBLE = `l.created_at >= ? AND (l.fit IS NULL OR l.fit > 1 OR l.source_kind = 'discover')
+  AND l.quarantined_at IS NULL AND COALESCE(l.source_kind, '') <> 'test' AND COALESCE(l.seen_before, 0) = 0`
+
+// Keep only the keys needed to recognise an already-ready company. Apply
+// listLeads' limit before Home's visibility filters, even for a hidden row.
+function homeIndex(db: Database.Database, tenant: string, jobs: { id: string }[], since: number, perScan: number) {
+  type Key = { id: string; scan_job_id: string; company: string; company_domain: string | null }
+  const groups = new Map<string, Key[]>()
+  if (!jobs.length || !perScan) return groups
+  const keys = JSON.stringify(Object.fromEntries(jobs.map(j => [j.id, true])))
+  const leads = db.prepare(`SELECT id, scan_job_id, company, company_domain FROM (
+      SELECT l.id, l.scan_job_id, l.company, l.company_domain, (${VISIBLE}) AS eligible,
+        ROW_NUMBER() OVER (PARTITION BY l.scan_job_id ORDER BY ${LEAD_RANK_ORDER}) AS rank_in_scan
+      FROM leads l JOIN scan_jobs j ON j.id=l.scan_job_id
+      WHERE j.user_id=? AND l.scan_job_id IN (SELECT key FROM json_each(?))
+    ) ranked WHERE eligible AND rank_in_scan <= ? ORDER BY scan_job_id, rank_in_scan`).all(since, tenant, keys, perScan) as Key[]
+  for (const row of leads) {
+    const group = groups.get(row.scan_job_id)
+    if (group) group.push(row)
+    else groups.set(row.scan_job_id, [row])
+  }
+  return groups
+}
+
 // held: why the other judged companies are not ready (lib/journey.ts heldReason's own words), largest first; job_id = the
 // one scan holding them all, or null when they are in several (scans says how many). judged = ready + every held count.
 // capped: a limit cut the count, so ready and held are lower bounds; leads_checked says how many leads were judged, and
@@ -102,45 +144,53 @@ export async function homeReady(tenantId: string, now: number = Math.floor(Date.
   // The tenant's own scans (never test-only runs) holding leads the tile can judge - found in the window, shown on Leads
   // (not a poor fit; #1620: a new-engine lead whatever its fit, as every other page counts it), not rejected, not a fixture, not seen before - by their newest such lead, with how many each holds.
   const jobs = db.prepare(`SELECT j.id, j.run_budget, j.status, j.enrich_started_at, j.enrich_finished_at, MAX(l.created_at) AS last, COUNT(*) AS n FROM scan_jobs j JOIN leads l ON l.scan_job_id = j.id
-    WHERE j.user_id = ? AND l.created_at >= ? AND NOT (j.industry = 'test only' AND j.location = 'test only')
-      AND (l.fit IS NULL OR l.fit > 1 OR l.source_kind = 'discover') AND l.quarantined_at IS NULL AND COALESCE(l.source_kind, '') <> 'test' AND COALESCE(l.seen_before, 0) = 0
+    WHERE j.user_id = ? AND ${VISIBLE} AND NOT (j.industry = 'test only' AND j.location = 'test only')
     GROUP BY j.id ORDER BY last DESC, j.id DESC`).all(tenantId, since) as { id: string; n: number; run_budget: string | null; status: string; enrich_started_at: number | null; enrich_finished_at: number | null }[]
-  // #1062: a company-first scan shows only the leads its final checks let through (companyFirstResults, the run page's own gate), judged from
-  // this one read of the scans; the rest are held by those checks (or by checks still running), never "needs your review". Fails closed.
-  const shown = await companyFirstShown(db, tenantId, jobs, at)
+  const index = homeIndex(db, tenantId, jobs, since, perScan)
+  const ordered = jobs.flatMap(j => (index.get(j.id) ?? []).map(l => l.id))
+  const roles = new Map<string, string>()
+  let offset = 0, batch: Awaited<ReturnType<typeof homeHoldBatch>> | undefined
   // One verdict per COMPANY, matched the way "seen before" matches (lib/scan/store.ts markSeenBefore): the same domain, or
-  // the same normalised name. READY wins: a company is ready when any of its judged leads is ready (that lead shows ready
+  // an unambiguous normalised name when a domain is missing. READY wins: a company is ready when any of its judged leads is ready (that lead shows ready
   // on its scan's Leads page); otherwise it is held for the reason of the first lead met (newest scan first).
-  type Verdict = ReadyCompany
-  const companies: Verdict[] = [], byKey = new Map<string, Verdict>()
+  const identities = new CompanyIdentities(), byKey = new Map<string, ReadyCompany>()
   let checked = 0, judgedLeads = 0, capped = false
   scan: for (const j of jobs) {
-    const { id, n } = j, byChecks = heldByChecksOf(j, shown)
-    const job = getJob(db, tenantId, id) as { id: string; query: string | null; icp: string | null } | undefined
-    if (!job) continue
-    const timingOpts = timingOptsFor({ ...job, run_budget: j.run_budget })
-    const buyerRoles = buyerRolesOf(job.icp)
-    const leads = (listLeads(db, tenantId, id, perScan, true) as (PreviewLead & { created_at: number; seen_before?: number | null; source_kind?: string | null; name?: string | null; company_domain: string | null; company: string; quarantined_at?: unknown })[])
-      .filter(l => countedOnHome(l) && Number(l.created_at) >= since && !l.seen_before && l.source_kind !== 'test' && !l.quarantined_at)   // rejected leads are not judged
-    const enr = enrichmentsForLeads(db, tenantId, leads.map(l => l.id))
-    let whole = leads.length >= Number(n)   // false: the per-scan read limit left judgeable leads of this scan unread
-    for (const l of leads) {
-      const keys = [l.company_domain ? `d:${l.company_domain.trim().toLowerCase()}` : '', l.company ? `n:${companyKey(l.company)}` : ''].filter(k => k.length > 2)
-      if (!keys.length) keys.push(`id:${l.id}`)
-      let v = keys.map(k => byKey.get(k)).find(Boolean)
-      if (v?.ready) { for (const k of keys) byKey.set(k, v); continue }   // already ready: nothing more to compute for this company
+    const { id, n } = j
+    const leads = index.get(id) ?? []
+    let whole = leads.length >= Number(n)   // the store may have cut off visible leads
+    let shown: Awaited<ReturnType<typeof companyFirstShown>> | undefined
+    for (const row of leads) {
+      const position = offset++
+      const key = identities.observe(companyKey(row.company ?? ''), row.company_domain, row.id)
+      let v = byKey.get(key)
+      if (v?.ready) continue
       if (judgedLeads >= maxLeads) { capped = true; whole = false; break }
+      if (!batch?.byId.has(row.id)) {
+        const ids = ordered.slice(position, position + Math.min(300, maxLeads - judgedLeads))
+        batch = await homeHoldBatch(db, tenantId, ids, at)
+      }
+      const l = batch.byId.get(row.id)
+      if (!l || l.scan_job_id !== id) throw new Error('home_lead_changed')
       judgedLeads++
-      // the hold fields exactly as GET /api/leads computes them, for this lead only
-      const why = byChecks(l.id) ? gateHoldReason(j, shown) : leadHoldReason(db, tenantId, l as never, enr[l.id] ?? [], timingOpts, at)   // lib/outreach/lead-hold.ts: the one rule
-      if (!v) { v = { lead_id: l.id, company: l.company || 'Unnamed company', job_id: id, ready: !why, reason: why ?? '' }; companies.push(v) }
+      // #1062: only consult the final checks for scans actually reached.
+      if (!shown && hasCompanyFirstBudget(j.run_budget)) shown = await companyFirstShown(db, tenantId, [j], at)
+      const why = shown && heldByChecksOf(j, shown)(l.id) ? gateHoldReason(j, shown) : batch.why(l)
+      if (!v) { v = { lead_id: l.id, company: l.company || 'Unnamed company', job_id: id, ready: !why, reason: why ?? '' } }
       else if (!why) { v.ready = true; v.reason = ''; v.job_id = id; v.lead_id = l.id; v.company = l.company || v.company }   // held in a newer scan, ready in this one: ready wins
-      if (!why) { v.details = detailsOf(db, tenantId, { ...l, enrichments: enr[l.id] ?? [] }, buyerRoles, at); v.heat = discoverHeat({ ...l, enrichments: enr[l.id] ?? [] }, at) }
-      for (const k of keys) byKey.set(k, v)
+      if (!why) {
+        if (!roles.has(id)) roles.set(id, buyerRolesOf(l.icp))
+        v.details = detailsOf(db, tenantId, l, batch.reviews, roles.get(id)!, at)
+        v.heat = discoverHeat(l, at)
+      }
+      byKey.set(key, v)
     }
     if (whole) checked++; else capped = true
     if (judgedLeads >= maxLeads && capped) break scan
   }
+  const companies = identities.verdicts(byKey, ({ lead_id, company, job_id }) =>
+    ({ lead_id, company, job_id, ready: false, reason: AMBIGUOUS_COMPANY }))
+  hideSuppressed(db, tenantId, companies)
   const scans = new Map<string, number>(), held = new Map<string, { count: number; jobs: Set<string> }>()
   for (const v of companies) {
     if (v.ready) { scans.set(v.job_id, (scans.get(v.job_id) ?? 0) + 1); continue }

@@ -692,3 +692,36 @@ export function draftOffer(play: { offer?: string | null; seller?: string | null
   if (e.conflict) return { offer: null, refuse: 'offer_conflict' }
   return { offer: e.offer, refuse: null }
 }
+
+// #1710. A carried profile can describe both a product and the seller's old
+// audience. That audience is not evidence about this recipient. Keep the full
+// offer for every gate, and shorten only a plain product noun phrase ending
+// in "to <buyer group>" for the initial message. Never change an explicit
+// play decision, a request, an exclusion, a price or a purpose ("to help ...").
+export function firstTouchOffer(play: Parameters<typeof draftOffer>[0], tenant: string | null) {
+  const resolved = draftOffer(play, tenant)
+  const offer = resolved.offer
+  const unchanged = { ...resolved, pitch: offer, omittedAudience: '' }
+  if (!offer || completeOffer(play?.offer) || !(offerOfSeller(play?.seller) || tenant)) return unchanged
+  const parts = /^((?:about [^:]+: )?an? [\p{L}\p{N}-]+(?: [\p{L}\p{N}-]+){0,8}) to ([\p{L}-]+(?: [\p{L}-]+){1,3})\.?$/iu.exec(offer)
+  if (!parts || /\b(?:to|only|not|without|except|excluding|restricted|limited|access)\b/i.test(parts[1])) {
+    return unchanged
+  }
+  // Reuse the existing buyer grammar for the whole group. A participial
+  // modifier before the buyer noun can describe the group's activity.
+  const group = parts[2].split(' ')
+  if (group.length >= 3 && /ing$/i.test(group.at(-2)!)) group.splice(-2, 1)
+  const audience = BUYERS.has(group.at(-1)!.toLowerCase()) && buyerGroup(group).includes(group.length)
+  return audience ? { ...resolved, pitch: parts[1], omittedAudience: parts[2] } : unchanged
+}
+
+// Compare complete buyer phrases, allowing punctuation and the singular
+// form of the known buyer noun. Never stem product or offer words.
+export function mentionsAudience(text: string, audience: string): boolean {
+  if (!audience) return false
+  const tokens = (value: string) => (value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+    .map(word => BUYERS.has(word) ? singular(word) : word)
+  const wanted = tokens(audience)
+  const words = tokens(text)
+  return wanted.length > 0 && words.some((_, i) => wanted.every((w, offset) => words[i + offset] === w))
+}

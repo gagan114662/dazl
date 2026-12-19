@@ -21,6 +21,88 @@ const answer = (body: { response_kind: string; prompt: string }): unknown => {
     default: throw new Error('unexpected model question ' + body.response_kind)
   }
 }
+for (const mode of ['invalid-plan', 'abort', 'plan-budget'] as const) {
+  bothEngines(`Hermes joins the slower venue call before returning a planning error: ${mode}`, async ({ db }) => {
+    await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, tenant, 'Seller', 'food', 'Toronto'])
+    const realFetch = globalThis.fetch, controller = new AbortController()
+    const calls: string[] = []
+    let venueFinished = false
+    globalThis.fetch = async (input, init) => {
+      if (new URL(String(input)).pathname === '/health') return Response.json(gatewayContract)
+      const { response_kind: kind } = JSON.parse(String(init?.body))
+      calls.push(kind)
+      if (kind === 'buyer_venues') {
+        // The shorter company response has time to fail validation while the other reservation is still open.
+        await new Promise<void>(resolve => setImmediate(resolve))
+        venueFinished = true
+      }
+      if (mode === 'abort') {
+        controller.abort()
+        throw controller.signal.reason
+      }
+      return Response.json({ model: gatewayContract.model, usage: { prompt_tokens: 100, completion_tokens: 20 },
+        response: JSON.stringify(kind === 'buyer_venues' ? { venues: [] } : { ...plan, search_queries: [] }) })
+    }
+    try {
+      // A ceiling between the two prompt sizes admits the venue question but refuses the longer company question.
+      const maxUsd = mode === 'plan-budget' ? modelCostUsd(gatewayContract.model, 'x'.repeat(4096 + 3200), 4096) : 1
+      const result = await runWithScanSpend({ db, jobId: mode, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: 1 },
+        () => runHermesDiscovery({ query: 'bread seller Toronto' }, { apiKey: 'HERMES_FIXTURE', maxUsd, signal: controller.signal }))
+      assert.equal(venueFinished, true, 'no in-flight dispatch when the search returns')
+      assert.equal(result.stop, 'error')
+      assert.deepEqual(calls.sort(), mode === 'plan-budget' ? ['buyer_venues'] : ['buyer_company_plan', 'buyer_venues'])
+      const rows = await scanSpendCalls(db, mode, tenant)
+      assert.equal(rows.length, calls.length)
+      if (mode === 'abort') {
+        assert.equal(result.failure?.message, 'accounting_uncertain')
+        assert.ok(rows.every(row => row.status === 'kept' && row.actual_usd === null && row.reserve_usd > 0))
+      } else {
+        if (mode === 'invalid-plan') assert.equal(result.failure?.message, 'buyer_intent_unresolved')
+        else assert.equal((result.failure as { reason?: string }).reason, 'scan_spend_cap')
+        assert.ok(rows.every(row => row.status === 'settled' && row.actual_usd !== null && row.actual_usd > 0))
+        assert.equal(result.requests, calls.length)
+        assert.equal(result.usd, rows.reduce((sum, row) => sum + row.actual_usd!, 0))
+      }
+    } finally { globalThis.fetch = realFetch }
+  })
+}
+for (const mode of ['repair-settled', 'repair-write-failure', 'venue-refused'] as const) {
+  bothEngines(`#2249 planner correction accounts for every question before continuing: ${mode}`, async ({ db }) => {
+    await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, tenant, 'Seller', 'food', 'Toronto'])
+    const original = globalThis.fetch
+    let plans = 0, venues = 0, searches = 0
+    const observed = Object.create(db) as typeof db
+    observed.tx = async (body, isolation) => {
+      if (mode === 'repair-write-failure' && plans === 2) throw new Error('settlement unavailable')
+      return db.tx(body, isolation)
+    }
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/health') return Response.json(gatewayContract)
+      if (url.hostname === 'search.fixture.test') { searches++; return Response.json({}) }
+      const { response_kind: kind } = JSON.parse(String(init?.body))
+      if (kind === 'buyer_venues') venues++
+      else if (kind === 'buyer_company_plan') plans++
+      if (mode === 'repair-write-failure' && plans === 2) return Response.json({ error: 'invalid_completion' }, { status: 400 })
+      return Response.json({ model: gatewayContract.model, usage: { prompt_tokens: 100, completion_tokens: 20 },
+        stop_reason: mode === 'venue-refused' && kind === 'buyer_venues' ? 'refusal' : 'end_turn',
+        response: JSON.stringify(kind === 'buyer_venues' ? { venues: [] } : { ...plan, search_queries: [] }) })
+    }
+    try {
+      const result = await runWithScanSpend({ db: observed, jobId: mode, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: 1 },
+        () => runHermesDiscovery({ query: 'Offices hiring a new director in Toronto', offer: 'Breakfast catering' }, { apiKey: 'fixture' }))
+      const rows = await scanSpendCalls(db, mode, tenant)
+      assert.equal(venues, 1)
+      assert.equal(plans, mode === 'venue-refused' ? 1 : 2)
+      assert.equal(searches, 0)
+      assert.equal(rows.length, venues + plans)
+      assert.equal(rows.filter(row => row.status === 'reserved' && row.actual_usd === null).length, mode === 'repair-write-failure' ? 1 : 0)
+      assert.equal(rows.filter(row => row.status === 'settled' && row.actual_usd! > 0).length, mode === 'repair-settled' ? 3 : 2)
+      assert.equal(result.usd, rows.reduce((sum, row) => sum + (row.actual_usd ?? 0), 0))
+      assert.equal(result.failure?.message, mode === 'repair-write-failure' ? 'accounting_uncertain' : mode === 'venue-refused' ? 'provider_rejected' : 'buyer_intent_unresolved')
+    } finally { globalThis.fetch = original }
+  })
+}
 for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', 'transport-uncertain'] as const) {
   bothEngines(`Hermes model ledger: ${mode}`, async ({ db }) => {
     await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, tenant, 'Seller', 'food', 'Toronto'])

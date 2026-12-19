@@ -147,6 +147,13 @@ jobs:
           SHOTS=preview/onboarding node test/ui/onboarding.ui.mjs | tee /tmp/onboarding-claude.out
           grep -q '^onboarding UI check passed:' /tmp/onboarding-claude.out
           ! grep -q '^NOT RUN' /tmp/onboarding-claude.out
+      - name: First search review on desktop and mobile
+        run: |
+          set -o pipefail
+          mkdir -p preview/welcome
+          SHOTS=preview/welcome node test/ui/welcome-audience.ui.mjs | tee /tmp/welcome-audience.out
+          grep -q '^Welcome audience UI passed' /tmp/welcome-audience.out
+          ! grep -q '^NOT RUN' /tmp/welcome-audience.out
       # Refs #919: exact production progress labels with all-off and enrichment-only fixtures.
       - name: Truthful discovery availability at desktop and mobile (no live sources)
         run: |

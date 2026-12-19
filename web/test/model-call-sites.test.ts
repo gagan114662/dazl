@@ -56,6 +56,7 @@ const RECORDED: Record<string, 'client' | 'address'> = {
 const EXEMPT_SEND: Record<string, string> = {
   'lib/llm/vendors.ts': 'checks a key while a customer is typing it into Settings (list models): not a call with a saved key or the operator\'s, and its result is shown to that customer at once',
   'lib/ops/model-probe.ts': 'the deep health check\'s own no-cost request: its answer goes straight into the health answer',
+  'scripts/matrix-local.mts': 'OS DNS preflight only. No request is sent to this address by the check. The real scan still records provider outcomes through its existing transports.',
   'lib/evals/judge-validation-run.ts': 'offline tooling: the judge validation run an operator starts by hand from a script, on a key named for that run; it is not part of the deployed app and serves no customer',
   'lib/legal/policy.ts': 'sends nothing: the table of outside hosts the app may contact and who runs each, which the legal pages are checked against',
   // lib/search/hermes-search.ts left this list in 1b84be2f: it no longer names api.anthropic.com; its completions go to

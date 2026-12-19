@@ -132,7 +132,7 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
     // Leads of THIS job of THIS tenant only (scan_jobs.user_id is the tenant).
     const L = `FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ? WHERE l.scan_job_id = ?`
     type Row = { id: string; scan_job_id: string; contact: string | null; source_url: string; evidence_excerpt: string | null; confidence: number | null; human_confirmed_at: number | null; review_reason: string | null; human_confirmed_from: string | null; quarantined_at: number | null; name: string | null; company_domain: string | null; event_date: string | null; fit: number | null; intent: number | null; source_kind: string | null }
-    const every = db.prepare(`SELECT l.id, l.scan_job_id, l.contact, l.source_url, l.evidence_excerpt, l.confidence, l.human_confirmed_at, l.review_reason, l.human_confirmed_from, l.quarantined_at, ${DISCOVER_LEAD_COLUMNS} ${L}`).all(tenantId, j.id) as Row[]
+    const every = db.prepare(`SELECT l.id, l.scan_job_id, l.contact, l.source_url, l.evidence_excerpt, l.confidence, l.human_confirmed_at, l.review_reason, l.human_confirmed_from, l.quarantined_at, j.query, j.icp, j.run_budget, ${DISCOVER_LEAD_COLUMNS} ${L}`).all(tenantId, j.id) as Row[]
     // #1238: the new engine's leads have ONE state each (lib/discover/card.ts discoverState). They are counted from it below and are
     // left out of the older engine's rules, which `rows` and everything derived from it keep exactly as they were.
     let dStored: DiscoverStoredRow[] = []
@@ -328,7 +328,7 @@ export async function historyCampaignsDb(db: Db, tenantId: string, jobIds: strin
   const byJob = new Map<string, Row[]>()
   for (const r of rows) { const a = byJob.get(r.scan_job_id) ?? []; a.push(r); byJob.set(r.scan_job_id, a) }
   // #1238: the new engine's leads, each by its ONE state (one more read, and only when a listed scan has such a lead); the older rules below never see them
-  const dAll = await discoverStatesOfDb(db, tenantId, rows)
+  const dAll = await discoverStatesOfDb(db, tenantId, rows, now)
   return jobs.map(j => {
     const found = byJob.get(j.id) ?? []
     const dStates = dAll.get(j.id), dc = dStates ? discoverCounts(dStates.values()) : null

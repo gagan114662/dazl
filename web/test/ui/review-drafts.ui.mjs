@@ -13,7 +13,7 @@
 //   5. if that scan's leads cannot be read, the filter fails closed: no emails listed, an error and "show all emails";
 //   5b. the one-scan view never shows the workspace-wide Cold sequences (a sequence from another scan is in the fixture),
 //      neither when the filter works nor when it fails; the full view still shows them;
-//   6. the only writes are the two draft requests: nothing is approved for sending or sent.
+//   6. only the two drafts can change account state. Check every optional analytics payload separately.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -49,6 +49,7 @@ const msg = (lead_id, to_email, status = 'draft') => ({ id: draftId(lead_id), le
 const MSGS = [msg(OTHER, 'hello@elsewhere.example')]
 let leadsFail = false, readingOff = false
 const writes = []
+const analytics = []
 const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 1280, height: 1000 } })
 await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
 await ctx.route('**/*', async route => {
@@ -56,6 +57,10 @@ await ctx.route('**/*', async route => {
   if (u.origin !== base) return route.abort()
   if (!u.pathname.startsWith('/api/')) return route.continue()
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+  if (m === 'POST' && u.pathname === '/api/track') {
+    analytics.push(req.postDataJSON())
+    return route.fulfill({ status: 204 })
+  }
   if (m !== 'GET') writes.push(`${m} ${u.pathname}`)
   if (u.pathname === '/api/scan/status') return json({ status: 'done', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location' })
   if (u.pathname === '/api/leads' && leadsFail) return json({ error: 'unavailable' }, 503)
@@ -167,6 +172,16 @@ try {
   await page.getByTestId('sequences-hidden').waitFor()
   await shot('outreach-fail-closed')
   assert.deepEqual(writes, ['POST /api/outreach', 'POST /api/outreach'], 'only the two draft requests: nothing approved for sending or sent')
+  for (const event of analytics) {
+    if (event.event === 'search_view') {
+      assert.ok(['view', 'shown', 'ready', 'left'].includes(event.phase))
+      assert.deepEqual(event, { event: 'search_view', job_id: JOB, phase: event.phase },
+        'a visible result may report only this job and its phase, never lead or draft data')
+      continue
+    }
+    assert.deepEqual(event, { event: 'leads_shown', props: { count: LEADS.length, job_id: JOB } },
+      'an analytics-enabled build may report the lead count for this scan only')
+  }
   console.log('review drafts UI check passed: bar counts drafts and approved apart, this scan only, survives reload, fail-closed filter, Outreach filtered to the scan, only draft writes')
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })

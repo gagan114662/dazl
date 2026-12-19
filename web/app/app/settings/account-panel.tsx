@@ -53,7 +53,7 @@ export default function AccountPanel() {
       <h3 className="font-semibold mb-1">Sign-in details</h3>
       <p className="text-sm text-[var(--ink-2)]">{s.email} · {s.verified ? 'confirmed' : 'not confirmed yet'}{s.google ? ' · Google sign-in' : ''}</p>
       <div className="flex flex-wrap gap-3 mt-3 text-sm">
-        {!s.verified && <button className="btn-primary" onClick={() => void post('/api/auth/email/send-verification', {}, j => j.sent ? `We sent a link to ${s.email}. It works for 24 hours.` : 'Already confirmed.')}>Send confirmation link</button>}
+        {!s.verified && <button className="btn-primary" onClick={() => void post('/api/auth/email/send-verification', {}, j => j.sent ? `We sent a link to ${s.email}. It works for up to 24 hours.` : 'Check your inbox and spam folder for your latest confirmation link. If it hasn’t arrived, try again later.')}>Send confirmation link</button>}
         {/* #1095: an unconfirmed account can link too (the link confirms the address) */}
         {!s.google && <a className="underline underline-offset-2 inline-flex items-center min-h-[44px]" href={linkGoogleHref('/app/settings')}>Add Google sign-in</a>}
       </div>

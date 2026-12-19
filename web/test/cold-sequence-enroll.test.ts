@@ -71,7 +71,8 @@ test('a sent first touch enrolls: active set, step 1 = the sent snapshot, steps 
   const steps = db.prepare('SELECT step, subject, body, status, sent_at FROM sequence_steps WHERE sequence_id = ? ORDER BY step').all(id) as { step: number; subject: string; body: string; status: string; sent_at: number | null }[]
   assert.equal(steps.length, 3)
   assert.equal(steps[0].status, 'sent'); assert.equal(steps[0].sent_at, NOW); assert.equal(steps[0].body, 'This is the sent first touch.')
-  assert.equal(steps[1].status, 'approved'); assert.match(steps[1].subject, /^Re: /); assert.match(steps[1].body, /Hiring roofers \(https:\/\/acme\.example\/jobs\)/)
+  assert.equal(steps[1].status, 'approved'); assert.match(steps[1].subject, /^Re: /); assert.match(steps[1].body, /earlier note/)
+  for (const step of steps.slice(1)) assert.doesNotMatch(step.body, /Hiring roofers|https?:|acme.example/i)
   assert.equal(steps[2].status, 'approved'); assert.match(steps[2].body, /Last note/)
   assert.ok(db.prepare("SELECT 1 FROM consent_ledger WHERE tenant_id = 'A' AND scope = 'sequence' AND basis = 'auto_policy'").get(), 'auto-policy consent recorded')
 })
@@ -238,4 +239,31 @@ test('a revocation landing during the token await stops the step at the send bou
   assert.deepEqual(seq, { status: 'stopped', stop_reason: 'policy_revoked' })
   const step = db.prepare('SELECT status, claimed_at FROM sequence_steps WHERE sequence_id = ? AND step = 2').get(id) as { status: string; claimed_at: number | null }
   assert.deepEqual(step, { status: 'approved', claimed_at: null }, 'the claim was released, not left stuck in sending')
+})
+
+test('#2258 automatic steps recheck their claim basis after token refresh and refuse legacy raw templates', async () => {
+  const { createHash } = await import('node:crypto')
+  for (const mode of ['changed', 'legacy']) {
+    const db = await setup()
+    try {
+      acceptAutoSequencePolicy(db, 'A', AUTO_SEQUENCE_POLICY)
+      const to = 'a@one.example', l = lead(db, to), mid = sentMessage(db, l, to)
+      const id = enrollColdSequence(db, 'A', mid, { businessName: 'Acme' })!
+      if (mode === 'legacy') {
+        const text = 'A follow-up on Hiring roofers (https://acme.example/jobs)'
+        const hash = createHash('sha256').update(JSON.stringify([to, 'Re: A quick question', text])).digest('hex')
+        db.prepare('UPDATE sequence_steps SET body = ?, approved_hash = ? WHERE sequence_id = ? AND step = 2').run(text, hash, id)
+      }
+      const { sent, d } = sends()
+      let tokens = 0
+      await runSequences(db, 'A', 'Acme', { ...d, now: NOW + 3 * DAY, fetchImpl: async (input, init) => {
+        if (String(input).includes('token') && ++tokens === 2 && mode === 'changed')
+          db.prepare("UPDATE leads SET signal = 'different signal' WHERE id = ?").run(l)
+        return d.fetchImpl!(input, init)
+      } })
+      assert.equal(sent.length, 0, mode)
+      assert.equal(db.prepare('SELECT stop_reason FROM sequences WHERE id = ?').pluck().get(id), 'claims_changed')
+      assert.equal(db.prepare("SELECT count(*) FROM sequence_steps WHERE status = 'sending'").pluck().get(), 0)
+    } finally { db.close() }
+  }
 })

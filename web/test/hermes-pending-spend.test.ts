@@ -9,7 +9,7 @@ const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'cl
 const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
 const tenant = 'f'.repeat(32)
 
-for (const mode of ['pending-health', 'pending-retry', 'write-health', 'write-retry'] as const) {
+for (const mode of ['pending-health', 'pending-retry', 'gateway-health', 'gateway-retry', 'write-health', 'write-retry'] as const) {
   bothEngines(`Hermes stops ${mode} while an uncertain settlement is in flight`, async ({ db }) => {
     await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, tenant, 'Seller', 'food', 'Toronto'])
     const writeFailure = mode.startsWith('write-')
@@ -46,6 +46,9 @@ for (const mode of ['pending-health', 'pending-retry', 'write-health', 'write-re
         return Response.json({ error: 'completion_unavailable' }, { status: 502 })
       }
       if (writeFailure) return Response.json({ model: gatewayContract.model, usage: { prompt_tokens: 100, completion_tokens: 20 }, response: '{}' })
+      // A native provider call may have landed, even when the gateway
+      // itself returned an HTTP response. Keep that reservation and stop.
+      if (mode.startsWith('gateway-')) return Response.json({ error: 'accounting_uncertain' }, { status: 502 })
       throw new TypeError('connection lost')
     }
     try {

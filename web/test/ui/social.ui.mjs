@@ -51,6 +51,7 @@ try {
     if (req.method() !== 'GET') {
       writes.push(`${req.method()} ${u.pathname} ${req.postData()}`)
       const body = JSON.parse(req.postData() || '{}')
+      if (body.action === 'draft') return route.fulfill({ json: { draft: 'A reply to review.', status: 'draft' } })
       if (body.action === 'save') {
         if (failSave) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"Database busy"}' })
         const t = THREADS.find(x => u.pathname.endsWith(`/${x.id}`)); t.draft = body.draft; t.draft_status = 'edited' // what the server stores
@@ -66,9 +67,11 @@ try {
   await page.locator('main h1').waitFor()
   if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'social.png') })
   if (process.env.BEFORE_ONLY) { console.log('before shot'); process.exit(0) }
-  const nav = page.locator('aside')
-  assert.deepEqual(await nav.getByRole('link').allTextContents().then(a => a.filter(t => /Replies|Social|Inbox/.test(t))), ['Inbox', 'Social opportunities']) // Social sits under More, after Engage
-  assert.equal(await nav.getByRole('link', { name: 'Social opportunities' }).getAttribute('href'), '/app/social')
+  // The main sidebar is limited to the four workspace destinations. The old Replies
+  // bookmark still opens Social and both Inbox links must lead to email replies.
+  const nav = page.getByRole('navigation', { name: 'Main' })
+  assert.deepEqual(await nav.getByRole('link').allTextContents(), ['Search', 'Leads', 'Inbox', 'Settings'])
+  assert.equal(await nav.getByRole('link', { name: 'Inbox' }).getAttribute('href'), '/app/inbox')
   assert.equal((await page.locator('main h1').textContent()).trim(), 'Social opportunities')
   assert.equal(await page.locator('main').getByRole('link', { name: 'Inbox' }).getAttribute('href'), '/app/inbox')
   // Not enabled on this workspace: nothing that cannot work is offered.
@@ -92,7 +95,7 @@ try {
   const first = cards.nth(0), second = cards.nth(1)
   assert.deepEqual(await first.getByRole('button').allTextContents(), ['Approve', 'Reject'])
   assert.equal(await first.getByRole('button', { name: 'Approve' }).isDisabled(), true, 'no key: Approve cannot write the reply')
-  assert.equal(await first.getByTestId('action-hint').textContent(), 'Approve needs your AI key to write the reply (add one in Settings). Reject hides this thread.')
+  assert.equal(await first.getByTestId('action-hint').textContent(), 'Reply drafting is currently unavailable. Reject hides this thread.')
   assert.deepEqual(await second.getByRole('button').allTextContents(), ['Approve', 'Edit draft', 'Reject', 'I posted it'])
   assert.equal(await second.getByTestId('action-hint').textContent(), 'dazl never posts. Approve copies your reply and opens the thread so you post it from your own account. Reject hides this thread.')
   for (const c of await cards.all()) assert.equal(await c.locator('.btn-primary').count(), 1, 'one primary action per card')
@@ -115,7 +118,7 @@ try {
   await box.fill('Edited reply')
   await card2.getByRole('button', { name: 'Save' }).click()
   await card2.getByTestId('card-error').waitFor()
-  assert.equal(await card2.getByTestId('card-error').textContent(), 'Not saved: Database busy. Your text is still here; try Save again.')
+  assert.equal(await card2.getByTestId('card-error').textContent(), 'Database busy. Could not confirm the save. Your edits are still here.')
   assert.equal(await box.isVisible(), true, 'the editor stays open')
   assert.equal(await box.inputValue(), 'Edited reply', 'with the typed text')
   assert.equal(await card2.getByTestId('draft-status').textContent(), 'Copied', 'the status is unchanged')
@@ -158,8 +161,9 @@ try {
   await page.reload({ waitUntil: 'networkidle' })
   await cards.first().waitFor()
   if (process.env.SHOTS) { await main.getByTestId('thread-card').first().scrollIntoViewIfNeeded(); await page.screenshot({ path: path.join(process.env.SHOTS, 'social-desktop.png') }) }
-  assert.equal(await cards.nth(0).getByTestId('action-hint').textContent(), 'Approve writes a suggested reply on your AI key for you to check. Nothing is posted. Reject hides this thread.')
+  assert.equal(await cards.nth(0).getByTestId('action-hint').textContent(), 'Approve writes a suggested reply for you to check. Nothing is posted. Reject hides this thread.')
   await cards.nth(0).getByRole('button', { name: 'Approve' }).click()
+  await page.getByTestId('draft-text').filter({ hasText: 'A reply to review.' }).waitFor()
   await cards.nth(0).getByRole('button', { name: 'Reject' }).click()
   await page.waitForTimeout(500)
   assert.deepEqual(writes, ['POST /api/replies/t1 {"action":"draft"}', 'POST /api/replies {"action":"dismiss","id":"t1"}'])

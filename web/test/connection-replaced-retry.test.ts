@@ -47,7 +47,7 @@ test('follow-ups: reconnect during the token fetch releases the claim without pa
   raw.prepare("INSERT INTO leads (id, scan_job_id, company, contact, signal, source_url, evidence_excerpt, confidence, human_confirmed_at, human_confirmed_from) VALUES ('l1', 'job', 'Co 1', 'sam1@buyer.example', 's', 'https://n.example/a', 'q', 80, 1800000000, 'test_review')").run()
   raw.prepare("INSERT INTO followup_threads (tenant_id, thread_id, lead_id, to_email, root_message_id, last_activity_at, last_lead_reply_at, followups_sent) VALUES (?, 'th1', 'l1', 'sam1@buyer.example', 'root', ?, ?, 0)").run(t, NOW - 4 * DAY, NOW - 4 * DAY)
   raw.prepare("INSERT INTO consent_ledger (id, tenant_id, contact, channel, scope, basis, evidence_ref, granted_at, expires_at) VALUES ('c1', ?, 'sam1@buyer.example', 'email', 'followup', 'reply_interest', 'gmail:x', ?, ?)").run(t, NOW - DAY, NOW + 90 * DAY)
-  raw.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, sent_at) VALUES ('o1', ?, 'l1', 'sam1@buyer.example', 'Intro', 'Thanks for the earlier conversation note.', 'sent', ?)").run(t, NOW - 4 * DAY)
+  raw.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, thread_id, sent_at) VALUES ('o1', ?, 'l1', 'sam1@buyer.example', 'Intro', 'Thanks for the earlier conversation note.', 'sent', 'th1', ?)").run(t, NOW - 4 * DAY)
   await connect(raw, t, 'rt-1')
   raw.prepare('UPDATE gmail_accounts SET read_granted = 1 WHERE tenant_id = ?').run(t)
   acceptReadConsent(raw, t)

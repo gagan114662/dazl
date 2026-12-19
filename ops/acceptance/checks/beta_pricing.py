@@ -3,13 +3,14 @@ import re
 import sys
 from html.parser import HTMLParser
 
-COPY = """dazl ✳ Open Dazl ↗ Plans and pricing Free during beta. No credit card required. Beta access Free {allowance} Get started → What’s included ✓ Find companies Describe who you want to reach and where. Look for changes like a hiring push or a new office. ✓ See why now Read the source behind each lead and see the date when one is available. ✓ Start a conversation Review contact details when available. Edit the email draft and decide whether to send it. {offer}Pricing questions Will I be charged when beta ends? + {terms} Why does a search show a dollar amount? + Dazl covers the provider cost shown on free searches. Your search budgets and account limits still apply. If you connect your own AI provider, its usage charges are separate. Can I buy more searches? + {faq} Still have questions? support@dazl.ai"""
+COPY = """dazl ✳ Open Dazl ↗ Plans and pricing Free during beta. No credit card required. Beta access Free {allowance} Get started → What’s included ✓ Find companies Describe who you want to reach and where. Look for changes like a hiring push or a new office. ✓ See why now Read the source behind each lead and see the date when one is available. ✓ Start a conversation Review contact details when available. Edit the email draft and decide whether to send it. {offer}Pricing questions Will I be charged when beta ends? + {terms} Why does a search show a dollar amount? + Dazl covers the provider cost shown on free searches. Your search budgets and account limits still apply. If your workspace already uses a separate AI provider, that provider bills you directly. Can I buy more searches? + {faq} Still have questions? support@dazl.ai"""
 LEGACY_TERMS = "dazl is free during the beta. We don't charge you anything. We'll give at least 30 days' notice by email before any paid plan starts, and nothing will be charged without you choosing a plan."
 BETA_TERMS = "The beta plan stays free unless you choose to subscribe. We’ll give at least 30 days' notice by email before ending free beta access. Your account will never switch to a paid plan automatically."
 FREE_FAQ = "Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance."
-PRO_OFFER = ("Pro · US$49 per month Remove the monthly search count limit. Runs on your own AI key: your provider bills that usage separately. "
+PRO_OFFER = ("Pro · US$49 per month Pro lets you import post commenters and removes the monthly search count limit. Dazl covers free searches. Pro includes no extra searches. Bulk domain imports and searches beyond the free allowance require an eligible provider account previously connected to this workspace. Your provider bills that usage separately. You cannot add a new key. "
              "Usage budgets still apply. Renews monthly until canceled. Your free plan stays free unless you subscribe. Review Pro in Dazl ")
-PRO_FAQ = "Review the optional Pro plan"
+PRO_LINK = "Review the optional Pro plan"
+PRO_FAQ = "No. Pro does not increase your free search allowance. " + PRO_LINK
 ALLOWANCE = re.compile(r"Free searches are currently unavailable\.|With Google: up to \d+ free search(?:es)?\.(?: With email: \d+ free search(?:es)?\.)?|Checking search limits…")
 LINKS = ["/", "/app", "/app", "mailto:support@dazl.ai"]
 STREAM_PLACEHOLDER = re.compile(r"B:[0-9a-f]+")
@@ -161,7 +162,7 @@ def approved(html, production):
     # A missing production configuration renders free-only pricing. That must
     # fail this release even if the build and free beta are healthy.
     return (page.links == LINKS[:3] + ["/app/billing", "/app/billing"] + LINKS[3:]
-            and page.billing_labels == ["Review Pro in Dazl", PRO_FAQ]
+            and page.billing_labels == ["Review Pro in Dazl", PRO_LINK]
             and normalized == COPY.format(allowance="{allowance}", terms=BETA_TERMS, offer=PRO_OFFER, faq=PRO_FAQ))
 
 

@@ -12,7 +12,7 @@ import { contactPurposeRestricted } from './contact-purpose-db.ts'
 import { currentnessHeld } from './currentness.ts'
 import { accountSendCount, anyUncertainSend, tableExists } from './send-budget.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, leadHeld, leadHoldCode, recipientAllowed, leadEvidenceEligible, domainReviewHeld, domainHoldCode, OutreachError, testFixtureSend, unsubToken, DAILY_CAP, SENDING_STALE_S, type Deps } from './service.ts'
+import { composeBody, getSettings, isSuppressed, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, leadEvidenceEligible, domainReviewHeld, domainHoldCode, OutreachError, testFixtureSend, unsubToken, DAILY_CAP, SENDING_STALE_S, type Deps } from './service.ts'
 import { norm, replySafetyStale } from './store.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 
@@ -153,6 +153,8 @@ function accountPaused(db: Database.Database, tenantId: string): boolean {
 // test-fixture exemption. Checked before any Gmail work and again after the token await, before the claim.
 function leadGates(db: Database.Database, tenantId: string, r: { lead_id: string; to_email: string }): void {
   if (contactPurposeRestricted(db, tenantId, r.lead_id, r.to_email)) throw new OutreachError('not_sales_contact')
+  const hold = dispatchMailboxHold(db, tenantId, r.lead_id, r.to_email)
+  if (hold) throw new OutreachError(hold)
   if (currentnessHeld(db, tenantId, r.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
   if (!leadEvidenceEligible(db, tenantId, r.lead_id)) throw new OutreachError('lead_evidence_withdrawn')
   if (domainReviewHeld(db, tenantId, r.lead_id, r.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, r.lead_id, r.to_email))
@@ -160,7 +162,7 @@ function leadGates(db: Database.Database, tenantId: string, r: { lead_id: string
 export async function sendReopen(db: Database.Database, tenantId: string, threadId: string, d: Deps & { now?: number; claimedBy?: { won: boolean } } = {}): Promise<void> {
   const r = getReopen(db, tenantId, threadId)
   if (!r) throw new OutreachError('not_found')
-  if (!recipientAllowed(db,tenantId,r.to_email)) throw new OutreachError('personal_email')
+  if (!recipientAllowed(db,tenantId,r.to_email)) throw new OutreachError(recipientRefusalCode(tenantId, r.to_email))
   if (leadHeld(db,tenantId,r.lead_id)) throw new OutreachError(leadHoldCode(db,tenantId,r.lead_id))
   if (r.status === 'sent') throw new OutreachError('already_sent')
   if (r.status === 'skipped') throw new OutreachError('final')
@@ -184,7 +186,7 @@ export async function sendReopen(db: Database.Database, tenantId: string, thread
   let token: string
   let tokenGen: string
   try { { const b = await getAccessTokenBound(db, tenantId, d as OAuthDeps); token = b.token; tokenGen = b.refreshCt } } catch (e) { throw new OutreachError(connectionGone(e) ? 'gmail_not_connected' : isConnectionReplaced(e, db, tenantId) ? 'connection_replaced' : 'gmail_reconnect_needed') }
-  if (!recipientAllowed(db,tenantId,r.to_email)) throw new OutreachError('personal_email')
+  if (!recipientAllowed(db,tenantId,r.to_email)) throw new OutreachError(recipientRefusalCode(tenantId, r.to_email))
   if (leadHeld(db,tenantId,r.lead_id)) throw new OutreachError(leadHoldCode(db,tenantId,r.lead_id))
   if (isSuppressed(db, tenantId, r.to_email)) throw new OutreachError('suppressed')
   leadGates(db, tenantId, r)
@@ -197,7 +199,12 @@ export async function sendReopen(db: Database.Database, tenantId: string, thread
   // this claim, so a second click, tab or process cannot also pass it. The body is re-read after the claim so the
   // send uses exactly the row it claimed.
   // The lead gates and the claim are one write transaction (the lock the identity review action takes): a withdraw cannot land between them.
-  const claimed = db.transaction(() => { leadGates(db, tenantId, r); return db.prepare("UPDATE reopen_messages SET status = 'approved', sent_at = ? WHERE tenant_id = ? AND thread_id = ? AND status = 'draft'").run(now, tenantId, threadId) }).immediate()
+  const claimed = db.transaction(() => {
+    const current = getReopen(db, tenantId, threadId)
+    if (!current || current.lead_id !== r.lead_id || current.to_email !== r.to_email) throw new OutreachError('draft_changed')
+    leadGates(db, tenantId, current)
+    return db.prepare("UPDATE reopen_messages SET status = 'approved', sent_at = ? WHERE tenant_id = ? AND thread_id = ? AND status = 'draft'").run(now, tenantId, threadId)
+  }).immediate()
   if (claimed.changes !== 1) throw new OutreachError(getReopen(db, tenantId, threadId)?.status === 'sent' ? 'already_sent' : 'send_uncertain')
   // Operation identity, not shared row state: only the call whose own UPDATE just won the claim may report this
   // attempt. A concurrent loser sees the same 'draft' before and the winner's 'sent'/'approved' after, but it never
@@ -210,7 +217,7 @@ export async function sendReopen(db: Database.Database, tenantId: string, thread
     throw new OutreachError('daily_cap')
   }
   const r2 = getReopen(db, tenantId, threadId)!
-  const raw = toBase64Url(buildMime({ fromName: settings.sender_name, fromEmail: acct.email, to: r2.to_email, subject: orig.subject.startsWith('Re:') ? orig.subject : `Re: ${orig.subject}`, body: composeBody(r2.body, settings, unsubUrl), messageId: `dazl.reopen.${orig.id}@${acct.email.split('@')[1]}`, unsubscribeUrl: unsubUrl, date: new Date(now * 1000), inReplyTo: t.root_message_id }))
+  const raw = toBase64Url(buildMime({ fromName: settings.sender_name, fromEmail: acct.email, to: r.to_email, subject: orig.subject.startsWith('Re:') ? orig.subject : `Re: ${orig.subject}`, body: composeBody(r2.body, settings, unsubUrl), messageId: `dazl.reopen.${orig.id}@${acct.email.split('@')[1]}`, unsubscribeUrl: unsubUrl, date: new Date(now * 1000), inReplyTo: t.root_message_id }))
   // A throw here may still mean the mail was delivered. Leave the claim in place (never resend) and report it.
   // gmailSend aborts after 20s and the token fetch (before this claim) after 15s, so a real send cannot outlive the
   // 10 minute lease; the in-process set below also refuses a resolve while this call is still running here.

@@ -1,0 +1,255 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { publicQaPage, personalTransport, settings, parseTurn, cliFailure, loginFailure } from '../scripts/codex-local.mts'
+import { chatgptReady, chatgptRoute, subscriptionOnly } from '../scripts/matrix-chatgpt.mts'
+import { atsDate, atsList, atsPosting } from '../lib/discover/ats-dates.ts'
+import { fetchPublicHtml } from '../lib/net/public-fetch.ts'
+
+test('login startup failures are separate from missing authentication and never expose CLI output', () => {
+  assert.match(loginFailure({ killed: true, stderr: 'private' }), /timed out/)
+  assert.match(loginFailure({ code: 'ENOENT' }), /not found/)
+  assert.doesNotMatch(loginFailure(new Error('private')), /private/)
+})
+
+test('personal CLI pins ChatGPT login and disables tools for completions', () => {
+  for (const search of [false, true]) {
+    const args = settings(search)
+    assert.equal(args.includes('--model'), false)
+    assert.deepEqual(settings(search, true).slice(0, 3), ['exec', '--model', 'gpt-6-luna'])
+    assert.deepEqual(settings(search, true).slice(3), args.slice(1))
+    for (const flag of ['--ignore-user-config', '--ephemeral', 'read-only', 'forced_login_method="chatgpt"', 'model_provider="openai"']) assert.ok(args.includes(flag))
+    for (const feature of ['apps', 'plugins', 'remote_plugin', 'in_app_browser', 'multi_agent', 'shell_tool', 'unified_exec']) {
+      assert.equal(args[args.indexOf(feature) - 1], '--disable')
+    }
+    assert.ok(args.includes('mcp_servers={}'))
+    assert.ok(args.includes(search ? 'web_search="live"' : 'web_search="disabled"'))
+  }
+})
+
+test('search requires a real search event and a completed turn', () => {
+  const item = (type: string) => JSON.stringify({ type: 'item.completed', item: { type, text: '[]' } })
+  const done = JSON.stringify({ type: 'turn.completed' })
+  const message = item('agent_message') + '\n' + done
+  assert.equal(parseTurn(message, false), '[]')
+  assert.throws(() => parseTurn(message, true), /codex_no_search/)
+  assert.equal(cliFailure({stdout:'{"type":"error","message":"Usage limit reached"}'}), 'codex_limit')
+  assert.equal(cliFailure(new Error('codex_no_search')), 'codex_no_search')
+  assert.throws(() => parseTurn(item('agent_message'), false))
+  assert.throws(() => parseTurn(item('command_execution') + '\n' + message, false))
+  assert.throws(() => parseTurn(item('web_search') + '\n' + message, false))
+  assert.throws(() => parseTurn(item('mcp_tool_call') + '\n' + message, true))
+  assert.equal(parseTurn(item('web_search') + '\n' + message, true), '[]')
+})
+
+test('private search and model round trip use only the selected transport', async () => {
+  const calls: string[] = []
+  const local = personalTransport(async kind => {
+    calls.push(kind)
+    return kind === 'web_search' ? '[[{"title":"Example","url":"https://example.org/","snippet":"Public page"}]]' : '{"venues":[]}'
+  })
+  const route = chatgptRoute(local.env)!
+  assert.equal(await chatgptReady(route, local.send), true)
+  assert.deepEqual(calls, [])
+  const send = subscriptionOnly(route, local.send, () => assert.fail('wrong model'))
+  const res = await send(route.gateway, { method: 'POST', headers: { Authorization: 'Bearer ' + route.token },
+    body: JSON.stringify({ transport: 'codex', response_kind: 'buyer_venues', prompt: 'List venues', max_tokens: 4096 }) })
+  assert.equal((await res.json()).model, 'chatgpt-codex')
+  const search = await send(new URL('/search', route.search), { method: 'POST', body: JSON.stringify({ queries: ['query'] }) })
+  assert.equal((await search.json()).query[0].url, 'https://example.org/')
+  assert.deepEqual(calls, ['buyer_venues', 'web_search'])
+})
+
+test('a failed turn halts pending and later requests without a provider retry', async () => {
+  let calls = 0
+  const local = personalTransport(async () => { calls++; throw new Error('limit') })
+  const route = chatgptRoute(local.env)!
+  const request = () => local.send(route.gateway, { method: 'POST', headers: { Authorization: 'Bearer ' + route.token },
+    body: JSON.stringify({ transport: 'codex', prompt: 'plan', max_tokens: 4096 }) })
+  await assert.rejects(request(), /codex_stopped/)
+  await assert.rejects(request(), /codex_stopped/)
+  assert.equal((await local.send(new URL('/search', route.search), { method: 'POST' })).status, 400)
+  assert.equal(calls, 1)
+  assert.equal(local.stopped(), true)
+})
+
+test('unmarked model requests and requests to external providers never dispatch', async () => {
+  for (const direct of [true, false]) {
+    let calls = 0
+    const local = personalTransport(async () => { calls++; return '{}' })
+    const route = chatgptRoute(local.env)!
+    await assert.rejects(local.send(direct ? 'https://provider.invalid/' : route.gateway, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + route.token }, body: '{"prompt":"plan","max_tokens":20}' }))
+    assert.equal(calls, 0)
+  }
+})
+
+
+test('classify a refused CLI startup without publishing prompt or raw stderr', () => {
+  const error = { stderr: 'private input\nError: failed to initialize in-process app-server client: Operation not permitted (os error 1)' }
+  assert.equal(cliFailure(error), 'codex_startup_denied')
+  assert.equal(cliFailure({ stderr: 'private input' }), 'codex_turn_failed')
+  assert.equal(cliFailure({ killed: true, stderr: '' }), 'codex_timeout')
+})
+
+test('a case timeout cancels pending CLI calls and blocks any later dispatch', async () => {
+  const started = Promise.withResolvers<void>()
+  let count = 0
+  const local = personalTransport(async (_kind, _prompt, signal) => {
+    count++
+    started.resolve()
+    return new Promise<string>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true })
+    })
+  })
+  const route = chatgptRoute(local.env)!
+  const request = () => local.send(route.gateway, { method: 'POST', headers: { Authorization: 'Bearer ' + route.token },
+    body: JSON.stringify({ transport: 'codex', prompt: 'plan', max_tokens: 4096 }) })
+  const pending = request()
+  await started.promise
+  local.cancel()
+  await assert.rejects(pending, /codex_stopped/)
+  await assert.rejects(request(), /codex_stopped/)
+  assert.equal(local.reason(), 'codex_cancelled')
+  assert.equal(count, 1)
+})
+
+test('CLI startup failure survives a later search probe and stays private', async () => {
+  const local = personalTransport(async () => { throw new Error('codex_startup_denied') })
+  const route = chatgptRoute(local.env)!
+  const request = () => local.send(route.gateway, { method: 'POST', headers: { Authorization: 'Bearer ' + route.token },
+    body: JSON.stringify({ transport: 'codex', prompt: 'plan', max_tokens: 4096 }) })
+  await assert.rejects(request(), /codex_stopped/)
+  assert.equal((await local.send(new URL('/search', route.search), { method: 'POST' })).status, 400)
+  assert.equal(local.reason(), 'codex_startup_denied')
+})
+
+test('#2249 subscription search has one bounded attempt and no provider fallback', async () => {
+  const local = personalTransport(async () => { throw new Error('codex_timeout') })
+  assert.equal(local.env.HERMES_SEARCH_SINGLE_ATTEMPT, '1')
+  const url = new URL('/search', chatgptRoute(local.env)!.search)
+  await local.send(url, { method: 'POST', body: JSON.stringify({ queries: ['query'] }) })
+  assert.equal(local.reason(), 'codex_timeout')
+  assert.equal(cliFailure({ stderr: 'private input. You have hit your usage limit.' }), 'codex_limit')
+})
+
+test('#2249 normal cancellation of leftover searches does not destroy completed results', async () => {
+  const controller = new AbortController()
+  const local = personalTransport(async () => { controller.abort(); throw new Error('cancelled') })
+  const url = new URL('/search', chatgptRoute(local.env)!.search)
+  await assert.rejects(local.send(url, { method: 'POST', signal: controller.signal, body: JSON.stringify({ queries: ['query'] }) }), { name: 'AbortError' })
+  assert.equal(local.stopped(), false)
+})
+
+test('private QA can read plain board text only through the existing public reader', async () => {
+  const request = (url: string) => new Request(url, { headers: { accept: 'text/plain', authorization: 'secret' } })
+  const reader = 'https://r.jina.ai/'
+  const answer = await publicQaPage(request(reader + 'https://example.org/open'), async (url, options) => {
+    assert.equal(options?.acceptHeader, 'text/plain')
+    assert.equal(options?.accept?.test('text/plain; charset=utf-8'), true)
+    assert.equal(options?.accept?.test('text/plaintext'), false)
+    assert.equal(options?.accept?.test('application/json'), false)
+    assert.equal(options?.headers, undefined)
+    assert.equal(options?.followRedirects, false)
+    return { html: 'Public posting', finalUrl: url, status: 200 }
+  })
+  assert.equal(answer.headers.get('content-type'), 'text/plain')
+  assert.equal(await answer.text(), 'Public posting')
+  for (const path of ['http://localhost/test', 'https://name:secret@example.org/', 'http://127.0.0.1/']) {
+    assert.equal((await publicQaPage(request(reader + path), async () => assert.fail('unsafe read'))).status, 400)
+  }
+  await publicQaPage(request('https://r.jina.ai.example.org/https://example.org'), async (_url, options) => {
+    assert.deepEqual(options, { followRedirects: false })
+    return { error: 'blocked' }
+  })
+  await publicQaPage(request('https://example.org/'), async (url, options) => {
+    assert.deepEqual(options, { followRedirects: false })
+    return { html: '<p>Page</p>', finalUrl: url, status: 200 }
+  })
+})
+
+test('private QA reads the date APIs used for job listings and individual postings', async () => {
+  const id = '1734499c-2282-4616-bc70-7c7b15ce7159'
+  const postings = [
+    'https://boards.greenhouse.io/widgets/jobs/123',
+    `https://jobs.lever.co/widgets/${id}`,
+    `https://jobs.eu.lever.co/widgets/${id}`,
+    `https://jobs.ashbyhq.com/widgets/${id}`,
+    'https://apply.workable.com/widgets/j/1A2B3C4D5E',
+    'https://jobs.smartrecruiters.com/Widgets/123456789-engineer',
+  ]
+  const boards = ['boards.greenhouse.io', 'jobs.lever.co', 'jobs.eu.lever.co', 'jobs.ashbyhq.com', 'apply.workable.com']
+  const urls = [...postings.map(url => atsPosting(url)!.apiUrl), ...boards.map(host => atsList(`https://${host}/widgets`)!.apiUrl)]
+  for (const url of urls) {
+    const answer = await publicQaPage(new Request(url, { headers: { accept: 'application/json', cookie: 'private', authorization: 'secret' } }),
+      async (target, options) => {
+        assert.equal(target, url)
+        assert.equal(options?.acceptHeader, 'application/json')
+        assert.equal(options?.accept?.test('application/json; charset=utf-8'), true)
+        assert.equal(options?.accept?.test('application/jsonp'), false)
+        assert.equal(options?.accept?.test('text/html'), false)
+        assert.equal(options?.headers, undefined)
+        assert.equal(options?.followRedirects, false)
+        assert.equal(options?.maxBytes, 12_000_000)
+        return { html: '{"ok":true}', finalUrl: target, status: 200 }
+      })
+    assert.equal(answer.headers.get('content-type'), 'application/json')
+    assert.deepEqual(await answer.json(), { ok: true })
+  }
+})
+
+test('date verification accepts only a JSON response on the first permitted hop', async () => {
+  const posting = 'https://boards.greenhouse.io/widgets/jobs/123'
+  const json = '{"first_published":"2026-12-01"}'
+  const now = new Date('2026-12-02T00:00:00Z')
+  for (const [status, contentType, body, expected] of [
+    [200, 'application/json', json, '2026-12-01'],
+    [302, 'application/json', json, null],
+    [200, 'text/html', json, null],
+    [200, 'application/json', '<html>not a job record</html>', null],
+  ] as const) {
+    const hits: string[] = []
+    const send: typeof fetch = async (input, init) => publicQaPage(new Request(input, init), (url, options) =>
+      fetchPublicHtml(url, { ...options, lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetchImpl: async target => {
+          hits.push(String(target))
+          return new Response(body, { status, headers: { 'Content-Type': contentType, Location: '/v1/boards/widgets/jobs/456' } })
+        },
+      }))
+    assert.equal((await atsDate(posting, send, now))?.date ?? null, expected)
+    assert.deepEqual(hits, ['https://boards-api.greenhouse.io/v1/boards/widgets/jobs/123'])
+  }
+})
+
+test('private QA denies JSON requests outside the fixed public date endpoints before dispatch', async () => {
+  const api = 'https://boards-api.greenhouse.io/v1/boards/widgets/jobs/123'
+  for (const url of [
+    api.replace('https:', 'http:'), api.replace('.io/', '.io:444/'), api.replace('.io/', '.io.example.org/'),
+    api + '/extra', api + '?key=secret', api + '#other', api.replace('widgets', 'a%2Fb'),
+    'https://api.lever.co/v0/postings/widgets/invalid', 'https://api.lever.co/v0/postings/widgets?mode=json&x=1',
+    'https://api.ashbyhq.com/posting-api/job-board/widgets/private', 'https://apply.workable.com/api/v1/accounts/widgets',
+    'https://api.smartrecruiters.com/v1/companies/widgets/postings/abc', 'https://example.org/open',
+  ]) {
+    const req = new Request(url, { headers: { accept: 'application/json' } })
+    assert.equal((await publicQaPage(req, async () => assert.fail('disallowed JSON request'))).status, 400)
+  }
+  const post = new Request(api, { method: 'POST', headers: { accept: 'application/json' } })
+  assert.equal((await publicQaPage(post, async () => assert.fail('must be GET'))).status, 400)
+})
+
+test('the shared CLI cap counts search batches and model turns and stops before dispatch', async () => {
+  let calls = 0
+  const local = personalTransport(async kind => { calls++; return kind === 'web_search' ? '[[],[]]' : '{}' })
+  const route = chatgptRoute(local.env)!
+  const complete = () => local.send(route.gateway, { method: 'POST', headers: { Authorization: 'Bearer ' + route.token },
+    body: JSON.stringify({ transport: 'codex', prompt: 'analysis', max_tokens: 32 }) })
+  const search = () => local.send(new URL('/search', route.search), { method: 'POST', body: JSON.stringify({ queries: ['a', 'b'] }) })
+  const before = local.usage()
+  assert.equal((await search()).status, 200)
+  for (let i = 0; i < 99; i++) assert.equal((await complete()).status, 200)
+  assert.deepEqual(before, { model_turns: 0, search_turns: 0 })
+  assert.equal((await search()).status, 400)
+  await assert.rejects(complete(), /codex_stopped/)
+  assert.equal(local.reason(), 'codex_turn_cap')
+  assert.deepEqual(local.usage(), { model_turns: 99, search_turns: 1 })
+  assert.equal(calls, 100)
+})

@@ -3,7 +3,7 @@ import { requireUser } from '@/lib/scan/service'
 import { getDb } from '@/lib/db/client'
 import { denied } from '@/lib/workspace-access'
 import { sameOriginJson } from '@/lib/same-origin'
-import { retrySearchBody, type RetryBody } from '@/lib/scan/retry-same-search'
+import { historicalSearch, retrySearchBody, type RetryBody } from '@/lib/scan/retry-same-search'
 import { POST as startScan } from '@/app/api/scan/route'
 
 export async function POST(req: NextRequest) {
@@ -15,13 +15,15 @@ export async function POST(req: NextRequest) {
   const input=await req.json().catch(()=>null)
   if (typeof input?.job_id!=='string' || !req.headers.get('Idempotency-Key')) return NextResponse.json({error:'Invalid retry request'},{status:400})
   let body: RetryBody|null
-  try { body=await retrySearchBody(await getDb(),user.tenantId,input.job_id) } catch (e) {
+  try { body=await retrySearchBody(await getDb(),user.tenantId,input.job_id,input.revised_query) } catch (e) {
     const reason=e instanceof Error?e.message:''
+    if (reason === 'original_controls_unavailable') return NextResponse.json({error:reason},{status:409})
+    if (reason === 'invalid_revision') return NextResponse.json({error:reason},{status:400})
     const text=reason==='still_running'?'This search is still running. Open its results instead.':reason==='uncertain_cost'?'The previous search has an uncertain charge. It has not been retried.':'The original selling offer is missing. Start a search from Home.'
     return NextResponse.json({error:text},{status:409})
   }
   if (!body) return NextResponse.json({error:'Search not found'},{status:404})
   const url=new URL('/api/scan',req.url)
   const headers=new Headers(req.headers);headers.delete('content-length')
-  return startScan(new NextRequest(url,{method:'POST',headers,body:JSON.stringify(body)}))
+  return startScan(historicalSearch(new NextRequest(url,{method:'POST',headers,body:JSON.stringify(body)})))
 }

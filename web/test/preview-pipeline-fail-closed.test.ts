@@ -153,9 +153,10 @@ test('control: the current fail-closed shape passes the checker', () => {
 
 // Every inline esbuild shim in the UI harnesses must parse as its own module, with a real JS unescape of the
 // quoted literal (an outer node --check never sees the embedded JS, and a naive string replace is not an unescape).
-test('inline: every UI harness esbuild shim contents parses as its own module with exactly one randomBytes export', () => {
+test('inline: each UI harness shim parses independently and exports the functions its module promises', () => {
   const uiDir = path.join(repo, 'web/test/ui')
   let checked = 0
+  let navigation = 0
   for (const f of readdirSync(uiDir).filter(f => f.endsWith('.ui.mjs'))) {
     const s = readFileSync(path.join(uiDir, f), 'utf8')
     for (const m of s.matchAll(/contents: ('(?:[^'\\]|\\.)*')/g)) {
@@ -171,12 +172,24 @@ test('inline: every UI harness esbuild shim contents parses as its own module wi
       const r = spawnSync(process.execPath, ['--check', tmp], { encoding: 'utf8' })
       rmSync(path.dirname(tmp), { recursive: true, force: true })
       assert.equal(r.status, 0, `${f}: inline shim module does not parse: ${r.stderr.split('\n')[0]}`)
+      // The route-context fixture provides next/navigation, not node:crypto.
+      if (s.includes('filter: /^next\\/navigation$/') && !s.includes('filter: /^node:crypto$/')) {
+        const source = ts.createSourceFile('navigation.ts', body, ts.ScriptTarget.Latest, true)
+        const exports = source.statements.flatMap(statement =>
+          ts.isVariableStatement(statement) && statement.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)
+            ? statement.declarationList.declarations.filter(d => d.initializer && ts.isArrowFunction(d.initializer))
+              .map(d => d.name.getText(source)) : [])
+        assert.deepEqual(exports.sort(), ['useRouter', 'useSearchParams'], f)
+        navigation++
+        continue
+      }
       assert.equal(body.match(/export const randomBytes/g)?.length ?? 0, 1, `${f}: exactly one randomBytes export`)
       checked++
     }
   }
   // 7 since GetFoolish/dazl-qa#6 removed the budget, lossy-profile and window-edit harnesses with the Leads search form (10 before)
   assert.ok(checked >= 7, `expected the 7 known shimmed harnesses, checked ${checked}`)
+  assert.ok(navigation >= 1, 'the navigation shim must be covered')
 })
 
 const hasBash = spawnSync('bash', ['--version']).status === 0

@@ -3,23 +3,35 @@
 // signal with its date, fit, email status, and at most ONE small pill. A row has no buttons: clicking it (or Enter on
 // the company) opens the lead beside the list, where its proof and every action live. Sortable by fit and date; the
 // choice survives reloads via leads-table-sort.ts. On a phone only the company and person columns show.
-import { useState } from 'react'
-import { discoverHeatRank, discoverRequestReply } from '@/lib/discover/card'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Icon } from '../ui/icons'
+import { allProspects, filterProspects, type ListFilters } from './leads-table-filter.ts'
+import { useSearchView } from './search-view'
+import { discoverHeat, discoverHeatRank, discoverRequestReply } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
+import { LookalikeInline, type LookalikeFit } from './lookalike-fit'
 import { leadCardSummary } from '@/lib/scan/lead-card'
 import { leadPerson } from '@/lib/people/lead-person'
 import { identityOf } from '@/lib/scan/opportunity'
+import { contactTotals, type ResultContactLead } from './result-contacts'
 import { readLeadsSort, writeLeadsSort, sortLeads, type LeadsSort, type LeadsSortKey } from './leads-table-sort.ts'
 
-type TableLead = Parameters<typeof leadCardSummary>[0] & { id: string }
+type TableLead = Parameters<typeof leadCardSummary>[0] & ResultContactLead & { lookalike_fit?: LookalikeFit | null }
 
-export default function LeadsTable({ leads, icpWho, drafted, approved, openId, onOpen }: {
+const channels = [['all', 'All'], ['contact', 'With contact'], ['email', 'Email'], ['phone', 'Phone']] as const
+type LeadTab = 'review' | 'approved' | 'rejected' | 'research'
+
+export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approved, openId, onOpen, onVisibleIds, researchIds }: {
   leads: TableLead[]
+  jobId?: string | null
+  tab: LeadTab
   icpWho: string
   drafted: Set<string> | null | undefined
   approved: Record<string, unknown>
   openId?: string | null
-  onOpen?: (leadId: string) => void
+  onOpen?: (leadId: string | null) => void
+  onVisibleIds?: (ids: string[]) => void
+  researchIds?: ReadonlySet<string>
 }) {
   const [sort, setSort] = useState<LeadsSort>(() => readLeadsSort())
   const choose = (key: LeadsSortKey) => {
@@ -27,47 +39,126 @@ export default function LeadsTable({ leads, icpWho, drafted, approved, openId, o
     setSort(next)
     writeLeadsSort(next)
   }
-  const rows = sortLeads(leads, sort.key, sort.dir).sort((a,b) => discoverHeatRank(a) - discoverHeatRank(b))
+  // Keep the query in memory, local to this search and tab. Opening a panel
+  // or checking another tab should leave the current review exactly as it was.
+  const [view, setView] = useState<{ jobId?: string | null; tabs: Partial<Record<LeadTab, ListFilters>> }>({ tabs: {} })
+  const tabs = view.jobId === jobId ? view.tabs : {}
+  const filters = tabs[tab] ?? allProspects
+  const active = !!filters.query.trim() || filters.channel !== 'all'
+  const search = useRef<HTMLInputElement>(null)
+  const { totals, ordered } = useMemo(() => {
+    const browsing = tab === 'research' ? new Set(leads.map(l => l.id)) : researchIds
+    const totals = contactTotals(leads, browsing)
+    const ordered = sortLeads(leads, sort.key, sort.dir).sort((a,b) => discoverHeatRank(a) - discoverHeatRank(b)).map(l => {
+      const c = leadCardSummary(l, icpWho)
+      const person = leadPerson(l.enrichments, icpWho, undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
+      return { l, c, person, contact: totals.byLead.get(l.id), research: browsing?.has(l.id) }
+    })
+    return { totals, ordered }
+  }, [leads, sort, icpWho, tab, researchIds])
+  const { rows, counts } = filterProspects(ordered, filters)
+  const change = (next: ListFilters) => {
+    if (openId && !filterProspects(ordered, next).rows.some(({ l }) => l.id === openId)) onOpen?.(null)
+    setView({ jobId, tabs: { ...tabs, [tab]: next } })
+  }
+
+  // The parent may supply a fresh leads array every render. Notify it only
+  // when the ordered lead IDs or their search/tab actually change.
+  const scope = jobId + '/' + tab
+  const last = useRef<{ scope: string; ids: string[] } | null>(null)
+  useEffect(() => {
+    if (!onVisibleIds) { last.current = null; return }
+    const previous = last.current
+    if (previous?.scope === scope && previous.ids.length === rows.length &&
+        rows.every(({ l }, i) => l.id === previous.ids[i])) return
+    const ids = rows.map(({ l }) => l.id)
+    last.current = { scope, ids }
+    onVisibleIds(ids)
+  }, [rows, scope, onVisibleIds])
+
+  const buyers = tab === 'research' ? [] : leads.filter(l => !researchIds?.has(l.id) && !l.quarantined_at && !l.review_reason && l.company)
+  useSearchView(jobId, buyers.some(l => discoverHeat(l) !== null) ? 'ready' : buyers.length ? 'shown' : null)
   const arrow = (key: LeadsSortKey) => sort.key === key ? (sort.dir === 'desc' ? ' ↓' : ' ↑') : ''
   const order = (key: LeadsSortKey) => sort.key === key ? (sort.dir === 'desc' ? 'descending' : 'ascending') : undefined
   const quiet = 'text-xs text-[var(--ink-3)]'
   return (
-    <div className="overflow-x-auto">
+    <>
+      <div className="result-summary">
+        <div>
+          <p className="result-counts" data-testid="result-counts" role="status" aria-atomic="true">
+            <span><strong>{totals.companies}</strong> {totals.companies === 1 ? 'company' : 'companies'}</span>
+            <span><strong>{totals.emails}</strong> sourced {totals.emails === 1 ? 'email' : 'emails'}</span>
+            <span><strong>{totals.lines}</strong> {totals.lines === 1 ? 'main line' : 'main lines'}</span>
+          </p>
+          <span className="result-shown" role="status" aria-atomic="true">
+            {active && <>Showing {rows.length} of {leads.length} <button type="button" onClick={() => { change(allProspects); search.current?.focus() }}>Clear filters</button></>}
+          </span>
+        </div>
+        <div className="result-tools">
+          <div className="result-search">
+            <Icon name="search" />
+            <input ref={search} type="search" aria-label="Search this list" placeholder="Search this list" aria-controls="result-table"
+              autoComplete="off" spellCheck={false} value={filters.query}
+              onChange={e => change({ ...filters, query: e.target.value })} />
+            {filters.query && <button type="button" aria-label="Clear list search"
+              onClick={() => { change({ ...filters, query: '' }); search.current?.focus() }}><Icon name="x" /></button>}
+          </div>
+          <div className="result-channels" role="group" aria-label="Filter by contact">
+            {channels.map(([key, label]) => (
+              <button type="button" key={key} className="contact-filter" aria-pressed={filters.channel === key}
+                aria-controls="result-table"
+                onClick={() => change({ ...filters, channel: filters.channel === key ? 'all' : key })}>
+                {label} <span>{counts[key]}<span className="sr-only">{counts[key] === 1 ? ' lead' : ' leads'}</span></span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+      {totals.lines > 0 && <p className="result-consent">Before calling or texting a U.S. or Canadian number, check consent and do-not-call rules.</p>}
+      <div id="result-table" className="overflow-x-auto">
       {/* Fixed column widths: the long cells (signal, email) shorten with an ellipsis and the status is never pushed off the edge. */}
       <table data-testid="leads-table" aria-label="Leads" className="lead-rows w-full text-sm table-fixed">
         <colgroup>
-          <col className="w-[20%]" /><col className="w-[20%]" /><col className="max-sm:hidden" /><col className="w-12 max-sm:hidden" /><col className="w-[17%] max-sm:hidden" /><col className="w-40 max-sm:hidden" />
+          <col className="w-[20%]" /><col className="w-[17%]" /><col className="max-sm:hidden" /><col className="w-12 max-sm:hidden" /><col className="w-[23%] max-sm:hidden" /><col className="w-40 max-sm:hidden" />
         </colgroup>
         <thead>
           <tr className="text-left text-xs text-[var(--ink-3)] border-b border-[var(--line)]">
             <th className="px-3 font-medium">Company</th>
-            <th className="px-3 font-medium">Person</th>
+            <th className="px-3 font-medium">Person<span className="sm:hidden"> or contact</span></th>
             <th className="px-3 font-medium max-sm:hidden" aria-sort={order('date')}>Signal <button type="button" data-testid="sort-date" aria-label="Sort by signal date" onClick={() => choose('date')} className="font-normal underline decoration-dotted">date{arrow('date')}</button></th>
             <th className="px-3 font-medium max-sm:hidden" aria-sort={order('fit')}><button type="button" data-testid="sort-fit" aria-label="Sort by fit" onClick={() => choose('fit')}>Fit{arrow('fit')}</button></th>
-            <th className="px-3 font-medium max-sm:hidden">Email</th>
+            <th className="px-3 font-medium max-sm:hidden">Email or phone</th>
             <th className="px-3 font-medium max-sm:hidden">Status</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map(l => {
-            const c = leadCardSummary(l, icpWho)
-            const person = leadPerson(l.enrichments, icpWho, undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
+          {rows.map(({ l, c, contact, person, research }) => {
+            const value = contact?.email || contact?.lines[0]?.number
+            const channel = value && <span className="result-contact" data-testid="result-contact"
+              title={value + (contact?.email ? ' · Published email' : ' · Company main line') + ' · Open for source'}>
+              <span className="sr-only">{contact?.email ? 'Published email ' : 'Company main line '}</span><bdi>{value}</bdi>
+            </span>
             const open = openId === l.id
             return (
               <tr key={l.id} data-testid="leads-row" data-lead-id={l.id} aria-selected={open} onClick={() => onOpen?.(l.id)} className={open ? 'is-open' : undefined}>
                 <td className="px-3 font-medium truncate"><button type="button" data-testid="open-lead" className="lead-open" title={c.company} onClick={e => { e.stopPropagation(); onOpen?.(l.id) }}>{c.company}</button></td>
                 <td className="px-3 truncate">
+                  {channel && <span className="sm:hidden">{channel}</span>}
+                  <span className={channel ? 'max-sm:hidden' : undefined}>
+                  {!research && l.lookalike_fit && <span className="sm:hidden"><LookalikeInline fit={l.lookalike_fit} /></span>}
                   {person
                     ? <>{person.name}{person.title ? <span className={quiet}>{' · '}{person.title}</span> : null}</>
                     : discoverRequestReply(l) ? <span className="text-[var(--ink-2)]" data-testid="request-reply-cell">Asked publicly · reply on the post</span>
                     : <span className="text-[var(--ink-3)]">No buyer named yet</span>}
+                  </span>
                 </td>
-                <td className="px-3 truncate max-sm:hidden" title={[l.signal, c.date].filter(Boolean).join(' · ')}>{l.signal}{c.date ? <span className={quiet}>{' · '}{c.date}</span> : null}</td>
+                <td className="px-3 truncate max-sm:hidden" title={[l.signal, c.date].filter(Boolean).join(' · ')}>{!research && <LookalikeInline fit={l.lookalike_fit} />}{l.signal}{c.date ? <span className={quiet}>{' · '}{c.date}</span> : null}</td>
                 <td className="px-3 max-sm:hidden">{l.fit ?? '—'}</td>
-                <td className="px-3 truncate max-sm:hidden">{c.contactStatus ? <span className={quiet} data-testid="contact-status" title={c.contactStatus.text}>{c.contactStatus.text}</span> : <span className="text-[var(--ink-3)]">—</span>}</td>
+                <td className="px-3 truncate max-sm:hidden">{channel || (!research && c.contactStatus ? <span className={quiet} data-testid="contact-status" title={c.contactStatus.text}>{c.contactStatus.text}</span> : <span className="text-[var(--ink-3)]">—</span>)}</td>
                 {/* the row's one pill: ready to contact (or why not yet); a decision already made is plain grey words */}
                 <td className="px-3 whitespace-nowrap max-sm:hidden">
                   {l.quarantined_at ? <span className={quiet}>Rejected</span>
+                    : research ? <span className={quiet} data-testid="research-only-status">Research only</span>
                     : approved[l.id] || drafted?.has(l.id) ? <span className={quiet}>Approved</span>
                     : drafted == null ? <span className={quiet}>couldn&apos;t load</span>
                     : <LeadHeatBadge lead={l} />}
@@ -77,7 +168,10 @@ export default function LeadsTable({ leads, icpWho, drafted, approved, openId, o
           })}
         </tbody>
       </table>
-      {leads.length === 0 && <p role="status" className="py-6 text-center text-sm text-[var(--ink-2)]">No leads in this view.</p>}
-    </div>
+      {rows.length === 0 && <p role="status" className="py-6 text-center text-sm text-[var(--ink-2)]">
+        {active ? 'No matching leads. Try a different name, email or phone, or clear the filters.' : 'No leads in this view.'}
+      </p>}
+      </div>
+    </>
   )
 }

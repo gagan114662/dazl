@@ -13,6 +13,7 @@ import { NextRequest } from 'next/server'
 import { createHmac } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { withJar, type Jar } from './pg-session-headers.ts'
+import { settleAfter } from './next-server-after-shim.mjs'
 import { pgDb, setDb } from '../../lib/db/client.ts'
 import * as S from '../../lib/scan/store-db.ts'
 
@@ -38,6 +39,7 @@ const { setTransportForTests } = await import('../../lib/system-mail.ts')
 setTransportForTests(async m => { await db.run('INSERT INTO system_mail_outbox (id, user_id, to_email, subject, body, created_at) VALUES (?, ?, ?, ?, ?, ?)', [crypto.randomUUID(), 'fixture', m.to, m.subject, m.text, Math.floor(Date.now() / 1000)]) })
 const signup = await import('../../app/api/auth/signup/route.ts')
 const signin = await import('../../app/api/auth/signin/route.ts')
+const resend = await import('../../app/api/auth/email/send-verification/route.ts')
 const verify = await import('../../app/api/auth/verify/route.ts')
 const signout = await import('../../app/api/auth/signout/route.ts')
 const jobs = await import('../../app/api/scan/jobs/route.ts')
@@ -83,14 +85,27 @@ await barrier('start')
 const s1: Jar = new Map(), s2: Jar = new Map()
 const up = await call(s1, () => signup.POST(req('/api/auth/signup', 'POST', { email, password, name: tag, business_name: `Biz ${tag}` })))
 expect(up.status === 200 && !s1.has('dazl_session') && (up.body as { check_email?: boolean }).check_email === true, `signup signs nobody in: ${up.status} ${up.text}`)
-// #357: no app access until the email is confirmed. The right password gets a 403 and a fresh link, no session.
+// #357, #2324: a correct password cannot bypass confirmation or invalidate a working signup link.
+const verificationLinks = async () => (await db.all<{ body: string }>('SELECT body FROM system_mail_outbox WHERE to_email = ?', [email]))
+  .flatMap(row => /\/verify#t=([a-f0-9]{64})/.exec(row.body)?.slice(1) ?? [])
+const [original] = await verificationLinks()
 const unconfirmed = await call(s1, () => signin.POST(req('/api/auth/signin', 'POST', { email, password })))
 expect(unconfirmed.status === 403 && (unconfirmed.body as { code?: string }).code === 'email_unverified' && !s1.has('dazl_session'), `unconfirmed signin: ${unconfirmed.status} ${unconfirmed.text}`)
-// Of the links sent (sign-up, then the sign-in's fresh one) only the newest confirms; the superseded one is refused.
-const links = (await db.all<{ body: string }>('SELECT body FROM system_mail_outbox WHERE to_email = ?', [email])).map(r => /\/verify#t=([a-f0-9]{64})/.exec(r.body)?.[1]).filter(Boolean)
-const opened = [] as number[]
-for (const token of links) opened.push((await call(new Map(), () => verify.POST(req('/api/auth/verify', 'POST', { token })))).status)
-expect(links.length === 2 && opened.filter(s => s === 200).length === 1 && opened.filter(s => s === 410).length === 1, `verify links: ${JSON.stringify(opened)}`)
+const retained = await verificationLinks()
+expect((unconfirmed.body as { resent?: boolean }).resent === false && retained.length === 1 && retained[0] === original, 'sign-in replaced the signup link')
+// Request another explicitly. Only the new link can confirm, exactly once, even across two concurrent tenants.
+const sent = await call(s1, () => resend.POST(req('/api/auth/email/send-verification', 'POST', { email })))
+expect(sent.status === 200 && (sent.body as { ok?: boolean }).ok === true && !s1.has('dazl_session'), 'resend response')
+await settleAfter()
+const links = await verificationLinks()
+const replacement = links.find(t => t !== original)
+expect(links.length === 2 && links.includes(original) && !!replacement, 'expected original and replacement links')
+const openLink = async (token: string) => (await call(new Map(), () => verify.POST(req('/api/auth/verify', 'POST', { token })))).status
+expect(await openLink(original) === 410, 'superseded link must be refused')
+if (replacement) {
+  expect(await openLink(replacement) === 200, 'replacement link must confirm its own account')
+  expect(await openLink(replacement) === 410, 'replacement link must refuse replay')
+}
 const first = await call(s1, () => signin.POST(req('/api/auth/signin', 'POST', { email, password })))
 expect(first.status === 200 && s1.has('dazl_session'), `confirmed signin: ${first.status} ${first.text}`)
 const inn = await call(s2, () => signin.POST(req('/api/auth/signin', 'POST', { email, password })))

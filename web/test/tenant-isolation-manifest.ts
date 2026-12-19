@@ -218,7 +218,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'settings/profile', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'configure' },
   { path: 'settings/search-market', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'settings/search-market', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'configure' },
-  { path: 'track', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'read' }, // #1616: forwards an allowlisted funnel event for the session's own account; reads and writes nothing
+  { path: 'track', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/isolation-all-routes-runtime.mts' }, role: 'read' }, // #2326: search views take a scan job id
   { path: 'unsubscribe', method: 'GET', auth: 'public', note: "HMAC token; acts only on the token's own message" },
   { path: 'unsubscribe', method: 'POST', auth: 'public', note: "HMAC token; acts only on the token's own message" },
   { path: 'usage', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
@@ -256,7 +256,8 @@ const STAGING_FIXTURE_ROUTES = new Set([
 
 // #830: every route that takes the id of a tenant-owned thing from the caller (path, query string or JSON body), as
 // 'METHOD /api/path'. test/isolation-all-routes.test.ts calls each one as tenant B with tenant A's id and demands a 404/403
-// refusal with A's rows byte-unchanged, then the same call as A. `undriven`: that sweep cannot call it, and why; the
+// refusal (an empty 204 for opaque search receipts) with A's rows byte-unchanged, then the same call as A.
+// `undriven`: that sweep cannot call it, and why; the
 // test named there covers it instead.
 export const ID_ROUTES: { route: string; undriven?: string }[] = [
   ...[
@@ -273,7 +274,7 @@ export const ID_ROUTES: { route: string; undriven?: string }[] = [
     'GET /api/leads/hiring-feed', 'GET /api/leads/play-research', 'GET /api/scan/status', 'GET /api/outreach/inbox',
     'POST /api/crm', 'POST /api/leads/hiring-feed', 'POST /api/leads/play-research', 'POST /api/leads/qualify', 'POST /api/outreach', 'POST /api/outreach/inbox',
     'POST /api/outreach/polish', 'POST /api/outreach/reopen', 'POST /api/outreach/sequences', 'POST /api/replies', 'POST /api/scan/cancel', 'POST /api/seo/newsjack',
-    'POST /api/watch', 'POST /api/settings/calcom', 'POST /api/preview/issue', 'DELETE /api/auth/sessions', 'DELETE /api/workspace/invitations',
+    'POST /api/track', 'POST /api/watch', 'POST /api/settings/calcom', 'POST /api/preview/issue', 'DELETE /api/auth/sessions', 'DELETE /api/workspace/invitations',
     'PATCH /api/workspace/members', 'DELETE /api/workspace/members',
     'POST /api/tasks/complete', // not a session route: the extension's device token names the workspace
   ].map(route => ({ route })),

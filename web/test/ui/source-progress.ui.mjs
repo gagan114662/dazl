@@ -5,7 +5,7 @@
 //   1. each source that has started gets a row with its state; one that has not started is not listed (nothing invented);
 //   2. rows update from the next status poll without a reload (running -> done with counts, a new source appears, a failure
 //      is named), counts are shown as recorded and an unknown count is "-", never 0;
-//   3. no source rows yet says so; loading and watching the scan writes nothing;
+//   3. an empty scan says so. Watching it reports one view and makes no business changes.
 //   4. (#1157) the live step names what is running and its last progress: "Search and read sources" reads "Searching... N min -
 //      last activity N s ago" from the status' running_since and last_progress_at.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
@@ -46,6 +46,7 @@ const STEP = [
 ]
 let step = 0
 const writes = []
+const receipts = []
 const ctx = await b.newContext({ viewport: { width: 1280, height: 1000 } })
 await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
 await ctx.route('**/*', async route => {
@@ -53,6 +54,10 @@ await ctx.route('**/*', async route => {
   if (u.origin !== base) return route.abort()
   if (!p.startsWith('/api/')) return route.continue()
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+  if (m === 'POST' && p === '/api/track' && !u.search) {
+    receipts.push(req.postDataJSON())
+    return route.fulfill({ status: 204 })
+  }
   if (m !== 'GET') { writes.push(`${m} ${p}`); return json({ error: 'not stubbed' }, 400) }
   if (p === '/api/usage') return json({ plan: 'free', scans_used: 1, scan_limit: 10, has_key: true, trial: null })
   if (p === '/api/settings/advanced') return json({ available: true, platforms: [] })
@@ -92,9 +97,10 @@ try {
   ])
   assert.equal(docs, 1, 'updated from the status poll, no reload')
   assert.equal(await page.getByText('dazl cannot show a per-source count yet').count(), 0)
-  assert.deepEqual(writes, [], 'watching a scan writes nothing')
+  assert.deepEqual(receipts, [{ event: 'search_view', job_id: JOB, phase: 'view' }], 'only the running search view is reported')
+  assert.deepEqual(writes, [], 'watching a scan never changes the scan, leads or outreach')
   await shot('after')
-  console.log('source progress UI check passed: started sources listed live with state and recorded counts, unknown never 0, updates without reload, no writes')
+  console.log('source progress UI check passed: started sources listed live with state and recorded counts, unknown never 0, updates without reload, one view receipt and no business changes')
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
 }

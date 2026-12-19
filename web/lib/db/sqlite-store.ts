@@ -71,6 +71,16 @@ export function migrateAuth(d: Database.Database): void {
   // that existed before it read NULL, which is an empty list. PG: 0082_users_skip_kinds.sql.
   try { d.exec('ALTER TABLE users ADD COLUMN skip_kinds TEXT') } catch { /* exists */ }
   d.exec(EMAIL_TOKENS_DDL)
+  // #2324 Legacy token rows have no delivery state and are never sent by the recovery worker.
+  const tokenColumns = d.pragma('table_info(email_tokens)') as { name: string }[]
+  if (!tokenColumns.some(c => c.name === 'delivery_state')) d.transaction(() => {
+    const current = d.pragma('table_info(email_tokens)') as { name: string }[]
+    if (current.some(c => c.name === 'delivery_state')) return
+    d.exec(`ALTER TABLE email_tokens ADD COLUMN delivery_state TEXT;
+      ALTER TABLE email_tokens ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE email_tokens ADD COLUMN delivery_due_at INTEGER`)
+  }).immediate()
+  d.exec("CREATE INDEX IF NOT EXISTS email_tokens_pending ON email_tokens (delivery_due_at, id) WHERE delivery_state = 'queued' AND used_at IS NULL")
   d.exec(OUTBOX_DDL)
   // Durable audit trail (lib/audit.ts). PG: 0041_audit_events.sql.
   d.exec(AUDIT_DDL)

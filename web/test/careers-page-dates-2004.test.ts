@@ -66,3 +66,44 @@ test('#2004 careers page: a rail node on the same path but a different posting (
   assert.equal(s?.day, '2026-11-12', "the page's own posting, not the same-path rail node")
   assert.equal(datesThisPosting(s!, 'Sales Development Representative. Account Executive. We are hiring.', new URL(url)), true)
 })
+
+test('#2250 a related job with the same printed title cannot date a different posting', async () => {
+  const quote = 'Northwind is hiring a Sales Development Representative.'
+  const body = page([posting(PAGE + '-other', '2026-11-20', 'Sales Development Representative')], quote)
+  const checked = await checkLead(lead(quote, quote), [], fetchOf(body), 5_000, NOW)
+  assert.equal(checked.signal_seen, true)
+  assert.equal(checked.date, null)
+})
+
+test('#2250 a printed vacancy title on a detail page keeps its own typed date without needing a verb or a particular URL', async () => {
+  const title = 'Regional Partnerships Associate'
+  const url = 'https://board.example.test/job/782'
+  const record = {
+    '@type':'JobPosting', title, hiringOrganization:{ '@type':'Organization', name:'Northwind' },
+    datePosted:'2026-11-20', validThrough:'2026-12-01',
+  }
+  const read = (patch:Record<string,unknown> = {}, heading = title, extra = '', day: string | null = null) => {
+    const markup = '<h1>' + heading + '</h1>' + page([JSON.stringify({...record,...patch})], 'Northwind ' + title) + extra
+    return checkLead({...lead(title,title),evidence_url:url,signal_date:day}, [
+      {url, title, text:'Northwind\n' + title, page_age:null},
+    ], fetchOf(markup), 5000, NOW)
+  }
+  const good = await read()
+  assert.equal(good.proof,'confirmed')
+  assert.equal(good.date,'2026-11-20')
+  assert.equal(good.date_on_page_field,'JobPosting.datePosted')
+  assert.equal(good.evidence_quote,title)
+  assert.equal(good.signal,'Job posting for ' + title)
+  for (const other of [
+    {hiringOrganization:{name:'Other company'}}, {hiringOrganization:null}, {title:'Senior ' + title},
+    {datePosted:'2026-12-20'}, {datePosted:'2026-02-29'}, {url:url+'0'}, {validThrough:'2026-11-22'},
+  ]) assert.equal((await read(other)).date,null)
+  assert.equal((await read({},'News')).date,null)
+  const hidden = '<template><h1>' + title + '</h1></template>' + page([JSON.stringify(record)], 'Northwind ' + title)
+  assert.equal((await checkLead({...lead(title,title),evidence_url:url}, [
+    {url,title,text:'Northwind ' + title,page_age:null},
+  ],fetchOf(hidden),5000,NOW)).date,null)
+  assert.equal((await read({},title,'<h1>Another opening</h1>')).date,null)
+  assert.equal((await read({},title,page([JSON.stringify({...record,datePosted:'2026-11-15'})],title))).date,null)
+  assert.equal((await read({},title,'','2026-11-07')).date,null)
+})

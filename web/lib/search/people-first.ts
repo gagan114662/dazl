@@ -10,13 +10,14 @@
 // buyer_candidates answer the gateway already has); a line it does not place is not a lead. Each kept person goes to the
 // usual company research with their name, role and profile line already in hand, and is shown only once that research has
 // confirmed the company from its own pages, like every other lead (owner decision 2026-12-12).
+import { searchPlaces } from './wide-area.ts'
+import { employerCategory } from './free-buyer-lanes.ts'
+import { positiveBrief } from '../scan/search-audience.ts'
 import type { CheckedLead } from '../discover/check.ts'
-import { NAME, PAST, PROFILE } from '../people/profile-line.ts'
+import { NAME, PAST, PROFILE, headlineParts, ROLE_WORDS } from '../people/profile-line.ts'
 import { companyKey } from '../scan/evidence.ts'
 
 // The roles a request can describe people by. Matched as whole words; "co-founder" reads as "co founder".
-const ROLE_WORDS = ['founder', 'cofounder', 'owner', 'ceo', 'cfo', 'cmo', 'cto', 'coo', 'cro', 'president', 'chairman', 'chairwoman',
-  'chair', 'partner', 'principal', 'director', 'head', 'vp', 'chief', 'manager', 'lead', 'proprietor', 'executive']
 const ROLE_PHRASES: Array<[RegExp, string]> = [
   [/\bco[- ]?founders?\b/i, 'Co-Founder'], [/\bfounders?\b/i, 'Founder'], [/\b(?:ceo|chief executive(?: officer)?)s?\b/i, 'CEO'],
   [/\bowners?\b/i, 'Owner'], [/\bmanaging directors?\b/i, 'Managing Director'], [/\bmanaging partners?\b/i, 'Managing Partner'],
@@ -31,7 +32,19 @@ const folded = (t: string) => t.toLowerCase().normalize('NFKD').replace(/[\u0300
 
 // The roles a request describes its people by, in the request's own words where it uses one of the known shapes, most
 // specific first. Empty when the request names no people: the search then stays company-first.
-export function rolesIn(query: string): string[] {
+export function rolesIn(brief: string): string[] {
+  // A role in an employer's hiring or appointment clause describes what
+  // happened. Searching profiles of the vacancy holder can use up every
+  // query slot before we ever look for the company or its announcement.
+  // Keep earlier people targets and leading participles ("newly appointed …").
+  const intent = positiveBrief(brief)
+  const query = intent.split(/(?:[.!?;]|\n)+/u).map(clause => {
+    const vacancy = /\s+(?:hiring|recruiting\s+for|(?:posted|advertised)\b(?=.*\b(?:vacanc(?:y|ies)|jobs?|positions?|openings?|roles?)\b))\b/iu.exec(clause)
+    const change = /\s+(?:(?:appointed|named|hired)\s+(?:an?|their|its|new|first)|with\s+(?:an?\s+)?(?:new|first))\s+/iu.exec(clause)
+    const following = change && clause.slice(change.index + change[0].length).replace(/^(?:new|first)\s+/i, '')
+    const appointment = following && ROLE_PHRASES.some(([role]) => following.search(role) === 0)
+    return clause.slice(0, Math.min(vacancy?.index ?? Infinity, appointment && change ? change.index : Infinity))
+  }).join(' ')
   const out: string[] = []
   for (const [shape, label] of ROLE_PHRASES) {
     const m = shape.exec(query)
@@ -46,19 +59,19 @@ export function rolesIn(query: string): string[] {
 export const describesPeople = (query: string): boolean => process.env.DAZL_PEOPLE_FIRST !== '0' && rolesIn(query).length > 0
 
 // The places a location names, each searched on its own: "United States, United Kingdom, Canada and Europe" is four places.
-export function placesIn(location: string): string[] {
-  return [...new Set(location.split(/\s*(?:,|;|\/|\band\b|&)\s*/i).map(p => p.trim()).filter(p => p.length >= 2))].slice(0, 6)
+export function placesIn(location: string, brief?: string): string[] {
+  return [...new Set(searchPlaces(location, brief).filter(p => p.length >= 2))].slice(0, 6)
 }
 
 // The searches: for each kind of buyer and each place, one search for public profiles holding the roles asked for. Kinds and
 // places are interleaved so the first searches already cover every kind and place, and the list stops at max.
-export function peopleQueries(types: string[], location: string, roles: string[], max: number): string[] {
-  const places = placesIn(location), who = roles.slice(0, 3).map(r => `"${r.replace(/["()]/g, ' ').trim()}"`).join(' OR ')
-  if (!who || !types.length) return []
+export function peopleQueries(types: string[], location: string, roles: string[], max: number, brief?: string): string[] {
+  const places = placesIn(location, brief), who = roles.slice(0, 3).map(r => `"${r.replace(/["()]/g, ' ').trim()}"`).join(' OR ')
+  if (!who || !types.length || (location.trim() && !places.length)) return []
   const out: string[] = []
   const clean = (t: string) => t.replace(/["()]/g, ' ').replace(/\s+/g, ' ').trim()
   // Every kind of buyer in every place, in an order where each early round already reaches every place and every kind.
-  const kinds = types.slice(0, 10), where = places.length ? places : [''], total = kinds.length * where.length
+  const kinds = [...new Set(types.slice(0, 10).map(employerCategory))], where = places.length ? places : [''], total = kinds.length * where.length
   const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a), lcm = kinds.length * where.length / gcd(kinds.length, where.length)
   for (let k = 0; k < total && out.length < max; k++) {
     const type = kinds[k % kinds.length], place = where[(k + Math.floor(k / lcm)) % where.length]
@@ -74,10 +87,9 @@ export interface ProfileLine { name: string; title: string; employer: string; ur
 export function profileLine(hit: { url: string; title: string; snippet?: string | null }): ProfileLine | null {
   const url = hit.url.split(/[?#]/)[0]
   if (!PROFILE.test(url)) return null
-  const line = hit.title.replace(/\s*[|·]\s*LinkedIn.*$/i, '').trim()
+  const parts = headlineParts(hit.title, hit.snippet)
   // A line that still holds a bar names two things in one role ("CEO - Acme | Beta"): not one buyer.
-  if (line.includes('|')) return null
-  const parts = line.split(/\s+[-–—]\s+/)
+  if (parts.some(part => part.includes('|'))) return null
   if (parts.length < 2 || parts.length > 3) return null
   const name = parts[0].trim()
   if (!NAME.test(name)) return null
@@ -102,6 +114,23 @@ const titleWords = (t: string): string[] => {
 export function holdsRole(title: string, roles: string[]): boolean {
   const t = new Set(titleWords(title))
   return roles.some(r => { const w = titleWords(r); return w.length > 0 && w.every(x => t.has(x)) })
+}
+
+// A current title cannot establish when a person took the role. When the
+// brief asks for a change, look for a planned announcement query before
+// spending the remaining slots on more profile and directory lookups.
+export function appointmentQuery(brief: string, planned: string[]): string | undefined {
+  const positive = (q: string) => positiveBrief(q).replace(/(?:^|\s)-(?:"[^"]*"|\S+)/gu, ' ')
+  const intent = positive(brief)
+  const change = /(?<![\p{L}\p{N}])(?:appoint(?:ed|s|ment)|join(?:ed|s|ing)|promot(?:ed|es|ion)|started|took over|steps? into|prise de poste|nomm[eé]e?s?|nombramiento|se incorpora|ernannt|amtsantritt)(?![\p{L}\p{N}])/iu
+  if (!change.test(intent)) return
+  const roles = rolesIn(intent)
+  if (!roles.length) return
+  return planned.find(query => {
+    const text = positive(query)
+    return !/site:(?:[\w-]+\.)*linkedin\.com\/in\b/i.test(text) &&
+      change.test(text) && holdsRole(text, roles)
+  })
 }
 const isRole = (t: string) => titleWords(t).some(w => ROLE_WORDS.includes(w))
 
@@ -129,14 +158,18 @@ export function employerFitPrompt(lines: ProfileLine[], ctx: { brief: string; of
 // URL it was not given, is not kept.
 export function fittingPeople(reply: unknown, lines: ProfileLine[]): ProfileLine[] {
   const raw = reply && typeof reply === 'object' && Array.isArray((reply as { candidates?: unknown }).candidates) ? (reply as { candidates: unknown[] }).candidates : []
-  const byUrl = new Map(lines.map(l => [l.url, l])), kept = new Map<string, ProfileLine>()
+  const byUrl = new Map<string, ProfileLine | null>(), seen = new Set<string>(), kept = new Set<string>()
+  for (const line of lines) byUrl.set(line.url, byUrl.has(line.url) ? null : line)
   for (const c of raw) {
     if (!c || typeof c !== 'object') continue
     const r = c as Record<string, unknown>
     const line = typeof r.evidence_url === 'string' ? byUrl.get(r.evidence_url.split(/[?#]/)[0]) : undefined
-    if (!line || kept.has(line.url)) continue
+    if (!line) continue
+    if (seen.has(line.url)) { kept.delete(line.url); continue }
+    seen.add(line.url)
+    if (typeof r.company !== 'string' || companyKey(r.company) !== companyKey(line.employer)) continue
     if (r.buyer_fit !== true || r.is_competitor !== false || r.competitive_relation !== 'end_buyer' || (r.entity !== undefined && r.entity !== 'single_organisation')) continue
-    kept.set(line.url, line)
+    kept.add(line.url)
   }
   return lines.filter(l => kept.has(l.url))
 }
@@ -146,4 +179,17 @@ export function fittingPeople(reply: unknown, lines: ProfileLine[]): ProfileLine
 export function personLead(p: ProfileLine): CheckedLead {
   const said = `${p.name} is ${p.title} at ${p.employer}, by their public LinkedIn search result.`
   return { company: p.employer, domain: null, signal: said, signal_date: null, evidence_url: p.url, evidence_quote: null, person: p.name, title: p.title, person_source_url: p.url, linkedin_url: p.url, email: null, email_source_url: null, confidence: 'medium', why: said, proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null }
+}
+
+
+// Reserve two slots per batch of three for the employer's own evidence when
+// available. If one list runs out the other may fill the remaining budget.
+export function combinePeopleQueries(profiles: string[], employers: string[], limit: number): string[] {
+  const unique = new Set<string>()
+  let profile = 0, company = 0
+  while (unique.size < limit && (profile < profiles.length || company < employers.length)) {
+    if (profile < profiles.length) unique.add(profiles[profile++])
+    for (let i = 0; i < 2 && company < employers.length && unique.size < limit; i++) unique.add(employers[company++])
+  }
+  return [...unique]
 }

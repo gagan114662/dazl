@@ -175,8 +175,16 @@ export async function readiness(d: ReadinessDeps): Promise<Readiness> {
   const env = d.env ? envCheck(d.env()) : { ok: true as const, skipped: 'not_wired' as const }
   const mail = d.mail ? d.mail() : { ok: true as const, skipped: 'not_wired' as const }
   const deletion = d.deletion ? d.deletion() : { ok: true as const, skipped: 'not_wired' as const }
-  const outbox = d.outbox ? await timedOutbox(d.outbox, timeoutMs) : { ok: true as const, skipped: 'not_wired' as const }
+  const outbox = d.outbox ? { ...await timedOutbox(d.outbox, timeoutMs) } : { ok: true as const, skipped: 'not_wired' as const }
   reportLaunchChecks(mail, deletion, outbox)
+  if (!('skipped' in outbox) && (outbox.ok || outbox.reason === 'stale')) {
+    const recovery = outbox.recovery
+    if (recovery?.stale && !reportedRecovery) captureError(new Error(`Account mail pending: ${recovery.pending}, oldest age ${recovery.oldest_age_s}s`), { source: 'health', where: 'readiness:account-mail' })
+    reportedRecovery = recovery?.stale === true
+    // Public readiness must not reveal a change in account-link activity after a reset request.
+    // Only the private monitor receives counts and ages. The shared read stays intact.
+    delete outbox.recovery
+  }
   return {
     ok: store.ok && schema.ok && queue.ok && sqlite.ok && split.ok && env.ok && (d.launchRequired?.() ? mail.ok && deletion.ok && outbox.ok : true),
     // #1089: can a stranger use this deployment (account mail leaves the host, an account can be deleted)? Part of `ok`
@@ -193,8 +201,8 @@ export async function readiness(d: ReadinessDeps): Promise<Readiness> {
 // healthy deployment must not raise an alert each time it starts. While mail is pending, the mail part of the key keeps
 // its last settled value, so a re-verification changes nothing by itself — but pending must not mask the other checks
 // (Qodo): an outbox or deletion failure that lands while mail is pending still reports.
-let lastLaunch = '', lastMailPart = ''
-export const resetLaunchReport = () => { lastLaunch = ''; lastMailPart = '' }
+let lastLaunch = '', lastMailPart = '', reportedRecovery = false
+export const resetLaunchReport = () => { lastLaunch = ''; lastMailPart = ''; reportedRecovery = false }
 function reportLaunchChecks(mail: { ok: boolean; reason?: string }, deletion: { ok: boolean; reason?: string }, outbox: { ok: boolean; reason?: string } = { ok: true }): void {
   const pending = !mail.ok && mail.reason === 'verify_pending'
   const mailPart = pending ? lastMailPart : mail.ok ? '' : `mail:${mail.reason}`

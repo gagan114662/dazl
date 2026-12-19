@@ -20,3 +20,12 @@ export function reviewedCriteria(origin: number | null | undefined, watch: strin
   if (profile.exclude.length) parts.push('\nREVIEWED EXCLUSIONS (never target these buyers or locations): ' + JSON.stringify(profile.exclude))
   return parts.join('')
 }
+
+// Keep the submitted brief unchanged for the planner, which gets the filters
+// separately. Research and retrieval also need to see the reviewed choices.
+export function researchBrief(brief: string, filters?: { signals: string[]; exclude: string[] }): string {
+  if (!filters) return brief
+  const [wanted, ...skip] = brief.split('. ' + SKIP_LABEL)
+  const signals = filters.signals.length ? (wanted.includes('. ' + SIGNAL_LABEL) ? ', ' : '. ' + SIGNAL_LABEL) + filters.signals.join(', ') : ''
+  return [wanted + signals, ...skip, ...filters.exclude].join('. ' + SKIP_LABEL)
+}

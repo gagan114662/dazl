@@ -15,6 +15,8 @@ type Data = { freshness?: Freshness; gates?: {id:string;ok:boolean;scope:string}
 // that reply reading had to stay connected and to enable it in Settings, which no new account can do. One sentence, the same everywhere.
 const SEQUENCES_NEED_READING = 'Follow-up sequences are not available for your account: dazl connects to Gmail send-only and does not read replies, and a sequence has to stop when someone replies. Nothing is sent automatically. You can still approve and send each email yourself.'
 const COPY: Record<string,string> = {
+  authority_unreadable: 'We couldn’t check whether it’s safe to send. Nothing was sent. Try again shortly.',
+  undeliverable: 'This address can’t receive email. Nothing was sent.',
   not_sales_contact: 'The published address is for recruitment, support, privacy or another restricted purpose. Saved words remain unchanged; approval and sending are blocked.',
   reading_not_enabled: SEQUENCES_NEED_READING,
   sender_identity_missing:'Add your sender name and mailing address in the form at the top of this page.',
@@ -141,7 +143,8 @@ export default function SequencesClient() {
       </article>
     })}
     {(data?.sequences ?? []).some(s => s.steps.some(st => st.status === 'uncertain')) && <p className="text-xs text-[#555] mt-4">Sending stays paused while the outcome of a send is unknown. Check Gmail Sent and mark each unknown send above as sent or not sent; Resume sending works once all of them are resolved.</p>}
-    <button disabled={busy} className="btn-ghost text-xs mt-4" onClick={()=>void action({action:'resume'})}>Resume sending</button>
+    {data?.scheduler === 'paused' && data.gates?.some(g => g.id === 'read_consent' && g.ok) &&
+      <button disabled={busy || data.gates.some(g => !g.ok)} className="btn-ghost text-xs mt-4" onClick={()=>void action({action:'resume'})}>Resume sending</button>}
     <h2 className="text-lg font-semibold mt-8">Campaign analytics</h2>
     <p className="text-xs text-[#555] mt-1">A campaign is a scan. &quot;No bounce reported&quot; is sent minus recorded permanent bounces, not confirmed delivery. Opens and bookings are not tracked.</p>
     {data?.campaigns.map(c=><div key={c.id} className="card p-3 mt-3 text-sm"><p className="font-medium">{c.query||c.id}</p><p className="text-xs text-[#555] mt-2">Sent {c.analytics.sent} / No bounce reported {c.analytics.delivered} / Replied {c.analytics.replied} / Bounced {c.analytics.bounced} / Opt-outs {c.analytics.optOuts}</p></div>)}

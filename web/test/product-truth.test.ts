@@ -286,3 +286,36 @@ test('audit (#402): the send-gate claim check reads the lead row and holds a Fac
   assert.deepEqual(claimIssuesFor(bound, 'We find your buyers in Facebook groups.', ...draftClaimContextFor(db, 'A', 'ok')), ['capability_unavailable:source:facebook'])
   assert.deepEqual(claimIssuesFor(bound, body, ...draftClaimContextFor(db, 'A', 'gone')), ['prospect_context_missing'])
 })
+
+test('an exact legacy funding disclosure covers only pricing and gives no permission to promise other integrations', () => {
+  const ask = (s: string) => truthClaimIssues('Pro is $49 a month. ' + s, truth)
+  assert.deepEqual(ask(PRICE_DISCLOSURE), [])
+  for (const conflict of ['Pro also includes extra searches.', 'Pro funds more searches.', 'Pro adds free searches.', 'Pro unlocks unlimited searches.', 'Your own AI key is optional. Pro pays for every search.']) {
+    assert.ok(ask(PRICE_DISCLOSURE + ' ' + conflict).includes('byok_not_disclosed'))
+    assert.ok(ask(conflict + '\n' + PRICE_DISCLOSURE).includes('byok_not_disclosed'))
+  }
+  assert.ok(ask('A previously connected provider bills separately.').includes('byok_not_disclosed'))
+  assert.ok(ask(PRICE_DISCLOSURE.replace('no extra searches', 'extra searches')).includes('byok_not_disclosed'))
+  assert.ok(ask(PRICE_DISCLOSURE + ' Contacts can be enriched with Apollo.').includes('capability_limited:enrichment:apollo'))
+  const facts = productFactsFromTruth(truth, { signupUrl: 'https://app.example/sign-up', bookingUrl: null })
+  assert.deepEqual(truthClaimIssues(facts.pricing + '\n\nYou can start here: ' + facts.signupUrl, truth), [])
+  assert.ok(truthClaimIssues(facts.pricing + '\nPro also includes extra searches.', truth).includes('byok_not_disclosed'))
+  assert.match(facts.pricing, /at most, separate from the free allowance/)
+  assert.match(facts.prerequisites, /previously connected/)
+  assert.doesNotMatch([facts.pricing, facts.prerequisites, facts.howToStart].join(' '), /unlimited scans|own .*key|add .*key and describe/i)
+})
+
+test('the Pro amount belongs to Pro even if another plan has a matching price', () => {
+  const issues = (price: number) => truthClaimIssues(`Pro is $${price} a month. ${PRICE_DISCLOSURE}`, truth)
+  assert.deepEqual(issues(49), [])
+  assert.deepEqual(issues(0), ['price_not_in_truth'])
+  assert.deepEqual(issues(39), ['price_not_in_truth'])
+})
+test('quoting a disclosure does not make it a claim or fund an unrelated price', () => {
+  assert.deepEqual(truthClaimIssues(`"${PRICE_DISCLOSURE}"`, truth), [])
+  assert.ok(truthClaimIssues(`Pro is $49 a month. “${PRICE_DISCLOSURE}”`, truth).includes('byok_not_disclosed'))
+})
+test('legacy key offers cannot substitute for the actual pricing conditions', () => {
+  const copy = 'Pro is $49 a month. Add your own AI key for search. Your provider bills that usage separately.'
+  assert.deepEqual(truthClaimIssues(copy, truth), ['byok_not_disclosed'])
+})

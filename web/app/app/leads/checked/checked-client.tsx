@@ -36,13 +36,13 @@ export default function CheckedClient() {
     <div className="p-4 sm:p-8 max-w-3xl">
       <p className="text-sm mb-2"><Link className="underline" href="/app">Back to Home</Link></p>
       <h1 className="text-2xl font-semibold mb-1" data-testid="checked-title">{title}</h1>
-      <p className="text-sm text-[var(--ink-2)] mb-4">Companies found in the last {r.window_days} days, one row each. Open a company to see its scan.{' '}
+      <p className="text-sm text-[var(--ink-2)] mb-4">Companies found in the last {r.window_days} days, one row each. Open a company to review its results.{' '}
         {r.capped && <span data-testid="checked-capped">Only the first {r.leads_checked} of your {r.leads_in_window} leads were checked, newest scans first.</span>}</p>
       {rows.length === 0 ? <p className="text-sm" data-testid="checked-empty">{why === 'ready' ? 'No lead from the last 30 days is ready yet.' : 'No leads here.'} <Link className="underline" href="/app/leads/checked">See every lead that was checked</Link>.</p>
         : <ul className="card divide-y divide-black/5" data-testid="checked-list">
           {rows.map(c => (
             <li key={c.lead_id} className="p-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm min-w-0" data-testid="checked-row">
-              <Link className="underline break-words min-w-0" href={`/app/leads?job_id=${c.job_id}`}>{c.company}</Link>
+              <Link className="underline break-words min-w-0" href={`/app/leads?job_id=${c.job_id}${c.ready ? `&lead=${encodeURIComponent(c.lead_id)}` : ''}`}>{c.company}</Link>
               <span className="text-[var(--ink-3)]">{c.ready ? (c.heat === 'HOT' ? 'HOT' : 'Ready to contact') : holdWords(c.reason, 1).replace(/^./, x => x.toUpperCase())}</span>
               {c.ready && <ReadyLeadDetails detail={c.details} />}
             </li>))}

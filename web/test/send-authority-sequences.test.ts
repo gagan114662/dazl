@@ -59,14 +59,19 @@ async function start(db: Database.Database,s: ReturnType<typeof add>,m: ReturnTy
 
 
 
-for (const mode of ['control', 'sender', 'revoke', 'unreadable', 'other_sequence'] as const) {
-  test(`sequence step 2, authority ${mode === 'control' ? 'unchanged' : 'changed during the token await'}: ${mode === 'control' ? 'sends' : 'refused, step returns to approved, no handoff'}`, async () => {
+for (const mode of ['control', 'mailbox_unreadable', 'mailbox', 'sender', 'revoke', 'unreadable', 'other_sequence'] as const) {
+  test(`sequence step 2, authority (${mode}) ${mode === 'control' ? 'unchanged' : 'changed during the token await'}: ${mode === 'control' ? 'sends' : 'refused, step returns to approved, no handoff'}`, async () => {
     const db = await setup(), s = add(db), m = mock(); await start(db, s, m)
     let tokens = 0; const f = m.fetchImpl
     const d = { ...m, now: NOW + 3 * DAY, fetchImpl: (async (...args: Parameters<typeof fetch>) => {
       if (String(args[0]).includes('oauth2')) {
         tokens++
         if (tokens === 2) {
+          if (mode === 'mailbox_unreadable') db.exec('CREATE TABLE email_candidates(invalid INTEGER)')
+          if (mode === 'mailbox') db.prepare(`INSERT INTO lead_enrichments
+            (id, tenant_id, lead_id, connector, kind, value, source_url, source_date, retrieved_at)
+            SELECT 'check', tenant_id, lead_id, 'scan:deliverability', 'deliverability', to_email || '|rejected',
+              'https://acme.example/contact', '2026-12-19', ? FROM outreach_messages WHERE tenant_id = 'A'`).run(NOW)
           if (mode === 'sender') db.prepare("UPDATE gmail_accounts SET email = 'other@other.example' WHERE tenant_id = 'A'").run()
           if (mode === 'revoke') db.prepare("UPDATE consent_ledger SET revoked_at = ? WHERE tenant_id = 'A'").run(NOW + 3 * DAY)
           if (mode === 'unreadable') db.exec('DROP TABLE suppressions')
@@ -80,6 +85,10 @@ for (const mode of ['control', 'sender', 'revoke', 'unreadable', 'other_sequence
     if (mode === 'control') { assert.equal(r.sent, 1); assert.equal(m.calls.length, 2) }
     else {
       assert.equal(r.sent, 0); assert.equal(m.calls.length, 1, 'only step 1 ever left')
+      if (mode === 'mailbox' || mode === 'mailbox_unreadable') {
+        assert.deepEqual(db.prepare("SELECT status, claimed_at FROM sequence_steps WHERE tenant_id = 'A' AND step = 2").get(),
+          { status: 'approved', claimed_at: null }, 'nothing left the process, so no uncertain claim remains')
+      }
       assert.equal((db.prepare("SELECT status FROM sequence_steps WHERE tenant_id = 'A' AND step = 2").get() as { status: string }).status === 'sent', false, 'step 2 not recorded as sent')
     }
     db.close()

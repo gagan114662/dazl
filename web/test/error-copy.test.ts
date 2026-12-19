@@ -26,9 +26,9 @@ test('leads page: job-failed render never shows the raw code either', () => {
   const src = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
   const notice = readFileSync(new URL('../app/app/leads/failed-search.tsx', import.meta.url), 'utf8')
   // the page hands the notice the search and whether it stopped at its spending limit: never the error code
-  assert.match(src, /status === 'failed' && <FailedSearch key=\{jobId\} jobId=\{jobId\} spendLimit=\{spendLimit\} \/>/)
+  assert.match(src, /status === 'failed' && <FailedSearch key=\{jobId\} jobId=\{jobId\} spendLimit=\{spendLimit\}\s+clarify=\{stopReason === 'buyer_intent_unresolved' && clarification\?\.job === jobId \? clarification\.query : undefined\} \/>/)
   assert.doesNotMatch(src, /\{jobError\}|jobError ===|\{s\.error\}/, 'the recorded code is never rendered or mapped to copy on the page')
-  assert.match(notice, /function FailedSearch\(\{ jobId, spendLimit = false \}: \{ jobId: string; spendLimit\?: boolean \}\)/)
+  assert.match(notice, /function FailedSearch\(\{ jobId, spendLimit = false, clarify \}: \{ jobId: string; spendLimit\?: boolean; clarify\?: string \}\)/)
   assert.doesNotMatch(notice, /error|key_unreadable|[a-z]+_[a-z_]+/, 'no code-shaped word in the notice')
   assert.match(notice, /This search did not finish/)
 })

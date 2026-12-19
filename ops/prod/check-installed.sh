@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Compares the production deploy scripts INSTALLED on the box with the copies in this repository (ops/prod/), by sha256.
+# Checks the entire deploy directory, including hidden entries. The systemd directory is shared.
 # Read-only: it changes nothing and installs nothing. Exit 0 = every file matches and the direct entry points are
 # accessible; exit 1 names a discrepancy; exit 2 = bad usage. Run it on the box (or give it a directory to check):
 #
@@ -49,6 +50,22 @@ compare() {  # $1 = file name, $2 = the directory it is installed in
   if [ "$have" = "$want" ]; then echo "$f: installed = repo ($want)"
   else echo "$f: DIFFERS: installed $have, repo $want"; bad=1; fi
 }
+# A checksum of the known scripts cannot account for additional programs.
+# Examine names only. Never execute, hash or follow an unexpected entry.
+if [[ -L "$INSTALLED" || ! -r "$INSTALLED" || ! -x "$INSTALLED" ]]; then
+  echo "check-installed: cannot inspect the deploy directory safely" >&2
+  exit 1
+fi
+unset GLOBIGNORE
+shopt -s dotglob nullglob
+for path in "$INSTALLED"/*; do
+  name=${path##*/}
+  for expected in "${FILES[@]}"; do
+    [[ "$name" == "$expected" ]] && continue 2
+  done
+  printf 'UNEXPECTED in deploy directory: %q\n' "$name"
+  bad=1
+done
 for f in "${FILES[@]}"; do compare "$f" "$INSTALLED"; done
 [ -z "$UNIT_DIR" ] || compare "$UNIT" "$UNIT_DIR"
 [ $bad = 0 ] || { echo "check-installed: the installed deploy scripts are NOT the reviewed ones in ops/prod/"; exit 1; }

@@ -66,7 +66,9 @@ test('route create action bills no provider and stores draft templates', async (
   assert.equal(steps.length, 3)
   for (const s of steps) { assert.equal(s.status, 'draft'); assert.equal(s.approved_hash, null) }
   assert.equal(steps[0].body, draftBody) // step 1 = the approved-message draft verbatim
-  const leadRow = { company: 'Acme Roofing', name: null as unknown as string, signal: 'Acme Roofing is hiring five roofers', source_url: 'https://news.example/a' }
+  // A missing name must produce the same neutral greeting as the store's empty default.
+  for (const step of steps.slice(1)) assert.match(step.body, /^Hi there,\n/)
+  const leadRow = { company: 'Acme Roofing', name: null, signal: 'Acme Roofing is hiring five roofers', source_url: 'https://news.example/a' }
   assert.equal(steps[1].body, sequenceStepText(2, leadRow, 'Acme', undefined))
   assert.equal(steps[2].body, sequenceStepText(3, leadRow, 'Acme', undefined))
   // Sensitivity control: the old optional rewrite path really triggers the spy twice.

@@ -14,14 +14,14 @@ const T = mkdtempSync(path.join(tmpdir(), 'uptime-'))
 test.after(() => rmSync(T, { recursive: true, force: true }))
 
 // the stand-in: /health and /scheduler answer whatever `mode` says
-const mode = { health: 'ok' as 'ok' | '500' | 'notok' | 'hang', scheduler: 'fresh' }
+const mode = { health: 'ok' as 'ok' | '500' | 'notok' | 'hang', scheduler: 'fresh', search: '' }
 const server = createServer((req, res) => {
   if (req.url === '/health') {
     if (mode.health === 'hang') return   // never answers
     if (mode.health === '500') { res.writeHead(500); res.end('{"ok":false,"secret":"SHOULD-NOT-LEAK"}'); return }
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: mode.health === 'ok', commit: 'abc' })); return
   }
-  if (req.url === '/scheduler') { res.writeHead(mode.scheduler === 'fresh' ? 200 : 503, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: false, operational: { state: mode.scheduler }, problems: ['1 tenant(s) with stale reply sync'] })); return }
+  if (req.url === '/scheduler') { res.writeHead(mode.scheduler === 'fresh' ? 200 : 503, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: false, operational: { state: mode.scheduler }, search_health: mode.search, problems: ['1 tenant(s) with stale reply sync'] })); return }
   res.writeHead(404); res.end()
 })
 await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
@@ -117,4 +117,22 @@ test('usage: a plain-http outside URL, a bad name and a missing --state are refu
   assert.equal(sh(['--state', path.join(T, 'g.json'), '--check', 'a=http://example.com/h']).status, 2)
   assert.equal(sh(['--state', path.join(T, 'g.json'), '--check', 'Bad Name=https://x.example/h']).status, 2)
   assert.equal(sh(['--state', path.join(T, 'g.json'), '--fail-after', '0']).status, 2)
+})
+
+test('#2326 search degradation, deduplication, low-volume guard and observed recovery are independent of uptime', async () => {
+  mode.health = 'ok'
+  mode.scheduler = 'fresh'
+  const before = alerts().length
+  const st = path.join(T, 'search.json')
+  for (const state of ['low_volume', 'unknown-private-field', 'slow_or_empty', 'slow_or_empty', 'low_volume', 'ok', 'ok']) {
+    mode.search = state
+    const r = await run(st)
+    assert.equal(r.code, 0, r.out)
+    assert.doesNotMatch(r.out, /unknown-private-field/)
+  }
+  const events = alerts().slice(before)
+  assert.deepEqual(events.map(x => x.state), ['search_degraded', 'search_recovered'])
+  assert.equal(events[0].issue, 'slow_or_empty')
+  assert.match(events[0].text, /two minutes/)
+  assert.doesNotMatch(JSON.stringify(events), /unknown-private-field/)
 })

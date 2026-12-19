@@ -136,7 +136,7 @@ test('every fault ending reports once, with only the allowed fields', () => {
     } finally { s.restore() }
   }
   // the ones the issue names
-  for (const code of ['provider_rate_limited', 'key_rejected', 'scan_timeout', 'accounting_uncertain', 'accounting_failed', 'provider_rejected', 'source_error']) assert.ok(FAULT_SCAN_ENDINGS.has(code), code)
+  for (const code of ['provider_rate_limited', 'key_rejected', 'scan_timeout', 'accounting_uncertain', 'accounting_failed', 'provider_rejected', 'source_error', 'research_interrupted']) assert.ok(FAULT_SCAN_ENDINGS.has(code), code)
 })
 
 test('every expected ending reports nothing', () => {

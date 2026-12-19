@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { bothEngines } from './helpers/engines.ts'
 import { DbQueue } from '../lib/queue/db.ts'
 import { queueAlerts } from '../lib/queue/alerts.ts'
+import { readiness } from '../lib/ops/health.ts'
 const T0 = 1_800_000_000, DAY = 86_400
 bothEngines('dead letters: 21 failed scans older than a day do not alert; 21 within the day do; the total stays on the stats', async ({ db }) => {
   const q = new DbQueue(db, { rng: () => 0.5 })
@@ -47,15 +48,20 @@ bothEngines('queue readiness ignores completed history while reporting keeps eve
   const all = await q.stats(T0)
   assert.equal(all.length, 3)
   let plan = ''
-  const observed = new DbQueue({ ...db, all: async <T>(sql: string, params?: Parameters<typeof db.all>[1]) => {
+  const observed = { ...db, all: async <T>(sql: string, params?: Parameters<typeof db.all>[1]) => {
     const explain = db.kind === 'pg' ? 'EXPLAIN ' : 'EXPLAIN QUERY PLAN '
     plan = JSON.stringify(await db.all(explain + sql, params))
     return db.all<T>(sql, params)
-  } })
-  const current = await observed.stats(T0, 'alerts')
+  } }
+  const current = await q.stats(T0, 'alerts')
   assert.deepEqual(current, all.filter(r => r.kind !== 'finished-lane'))
   assert.deepEqual(queueAlerts(current), queueAlerts(all))
   assert.deepEqual(queueAlerts(current).map(a => a.alert), ['queue_age', 'expired_claims'])
+  // Verify the actual readiness caller, not just an explicitly scoped stats() call.
+  const health = await readiness({ db: async () => observed, migrations: () => [],
+    sqlite: () => ({ prepare: () => ({ get: () => 1 }) }) })
+  assert.equal(health.checks.queue.ok, true)
+  assert.ok(health.queue?.alerts)
   if (db.kind === 'sqlite') assert.match(plan, /SEARCH work_queue USING INDEX work_queue_claimable/)
   else assert.match(plan, /Index .*work_queue_claimable/i)
   await db.run("UPDATE work_queue SET status = 'done' WHERE status <> 'done'")

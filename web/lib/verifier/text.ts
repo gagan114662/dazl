@@ -2,6 +2,7 @@
 // purpose: none of the scan's own extraction, date or place code is reused, so a defect in the pipeline that discovered
 // a lead cannot make the verifier agree with it.
 import { getDomain } from 'tldts'
+import { Tokenizer, TokenizerMode, type Token } from 'parse5'
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '-', mdash: '-', rsquo: "'", lsquo: "'", rdquo: '"', ldquo: '"', hellip: '...' }
 
@@ -15,47 +16,57 @@ export function decodeEntities(s: string): string {
   })
 }
 
-// Every tag in `html`, from its opening `<` through the matching (quote-aware) `>`. A naive `<[^>]+>` stops at the
-// first `>`, including one inside a quoted attribute value - a page can hide readable-looking text there
-// (`<div data-x="a > FAKE EVIDENCE">`) that a naive stripper would leave behind as though it were content.
-function stripTags(s: string): string {
-  let out = ''
-  for (let i = 0; i < s.length;) {
-    if (s[i] !== '<') { out += s[i]; i++; continue }
-    i++
-    let quote: string | null = null
-    while (i < s.length && (quote || s[i] !== '>')) {
-      if (quote) { if (s[i] === quote) quote = null }
-      else if (s[i] === '"' || s[i] === "'") quote = s[i]
-      i++
-    }
-    i++ // past the closing '>' (or end of string for an unterminated tag)
-    out += ' '
-  }
-  return out
-}
-
 // A bare `<time datetime="...">` (no pubdate/itemprop) is ordinary page content, not a publication stamp
 // (metadataDays below only counts the publication-flagged form) - but its ISO value is often the ONLY place the
 // full year appears (a byline shows "Oct 20", the year lives only in the attribute). Inject it into the text
 // stream next to the element's own visible text so datesIn/isStamp/near can read it like any other date mention,
 // at the position where the element actually occurs - never floated to an unrelated passage.
-function inlineTimeElements(html: string): string {
-  return html.replace(/<time\b([^>]*)>([\s\S]*?)<\/time\s*>/gi, (whole, attrs: string, inner: string) => {
-    const dt = /\bdatetime\s*=\s*["']([^"']+)["']/i.exec(attrs)?.[1]
-    if (!dt) return whole
-    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dt.trim())
-    const iso = m && isoDay(+m[1], +m[2], +m[3])
-    return iso ? `${inner} ${iso} ` : whole
-  })
-}
-
-// Visible text of an HTML page: scripts, styles and markup removed, block boundaries kept as line breaks.
 export function htmlToText(html: string): string {
-  return decodeEntities(stripTags(inlineTimeElements(html)
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(script|style|noscript|template|svg|head)\b[\s\S]*?<\/\1\s*>/gi, ' ')
-    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article|\/header|\/footer)\b[^>]*>/gi, '\n')))
+  // #1242: consume the page as HTML tokens, independently of the crawler's text reader.
+  // No DOM, recursive traversal or repeated searches for missing closing tags. Character
+  // tokens already have HTML entities decoded by parse5, including escaped literal tags.
+  const parts: string[] = [], hidden: string[] = []
+  const append = (t: Token.CharacterToken) => { if (!hidden.length) parts.push(t.chars) }
+  const space = () => { if (!hidden.length) parts.push(' ') }
+  let day = ''
+  const reader = new Tokenizer({}, {
+    onCharacter: append, onWhitespaceCharacter: append, onNullCharacter: space,
+    onComment: space, onDoctype: space, onEof() {},
+    onStartTag({ tagName, selfClosing, attrs }) {
+      // HTML allows the head's end tag to be omitted. The tokenizer alone
+      // doesn't emit its implicit close. Nested metadata remains private.
+      if (hidden.length === 1 && hidden[0] === 'head' &&
+          !/^(?:head|html|title|base|basefont|bgsound|link|meta|noscript|noframes|script|style|template)$/.test(tagName)) hidden.pop()
+      if (tagName === 'title' || tagName === 'textarea') reader.state = TokenizerMode.RCDATA
+      if (tagName === 'script') reader.state = TokenizerMode.SCRIPT_DATA
+      if (tagName === 'style' || tagName === 'noscript') reader.state = TokenizerMode.RAWTEXT
+      if (/^(?:script|style|noscript|template|svg|head|title)$/.test(tagName)) {
+        space()
+        if (tagName !== 'svg' || !selfClosing) hidden.push(tagName)
+        return
+      }
+      if (hidden.length) return
+      if (tagName === 'time') {
+        const dt = attrs.find(a => a.name === 'datetime')?.value
+        const m = dt && /^(\d{4})-(\d{2})-(\d{2})/.exec(dt.trim())
+        day = m ? isoDay(+m[1], +m[2], +m[3]) ?? '' : ''
+      }
+      parts.push(tagName === 'br' ? '\n' : ' ')
+    },
+    onEndTag({ tagName }) {
+      if (hidden.length) {
+        if (tagName === hidden.at(-1)) hidden.pop()
+        return
+      }
+      if (tagName === 'time') {
+        if (day) parts.push(' ', day)
+        day = ''
+      }
+      parts.push(/^(?:p|div|li|h[1-6]|tr|section|article|header|footer)$/.test(tagName) ? '\n' : ' ')
+    },
+  })
+  reader.write(html, true)
+  return parts.join('')
     .replace(/[ \t\f\v\r]+/g, ' ')
     .replace(/ *\n[\n ]*/g, '\n')
     .trim()
@@ -126,7 +137,7 @@ export function sentenceAt(folded: string, i: number, j = i): string {
 
 // Publication / modification days the page declares in metadata (meta tags, JSON-LD, a publication-flagged <time>).
 // A bare <time datetime="..."> with no pubdate attribute or publication itemprop is ordinary page content (an event
-// date, say) - htmlToText's inlineTimeElements puts its value in the visible text stream instead, where normal
+// date, say) - htmlToText puts its value in the visible text stream instead, where normal
 // passage-binding and isStamp() wording checks apply to it like any other date mention.
 export function metadataDays(html: string): string[] {
   const out = new Set<string>()

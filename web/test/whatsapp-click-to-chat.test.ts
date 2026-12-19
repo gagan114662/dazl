@@ -11,7 +11,7 @@ import { migrateOutreach } from '../lib/outreach/store.ts'
 import { addEnrichment, migrateConnectors } from '../lib/connectors/store.ts'
 import { migrateSequences } from '../lib/outreach/sequences.ts'
 import { migrateSmtpMailboxes } from '../lib/email/smtp-store.ts'
-import { approve, isSuppressed, markAskedToStop, markSentManually, OutreachError, phoneOptedOut, saveSettings, unsubToken, unsubscribeByToken } from '../lib/outreach/service.ts'
+import { approve, isSuppressed, recordOptOut, markAskedToStop, markSentManually, OutreachError, phoneOptedOut, saveSettings, unsubToken, unsubscribeByToken } from '../lib/outreach/service.ts'
 import { manualFollowup, withCopyOut } from '../lib/outreach/copy-out.ts'
 import { countryOfSite, toE164, whatsappHref, WHATSAPP_MAX } from '../lib/outreach/phone.ts'
 import { extractContacts } from '../lib/connectors/sitecrawl.ts'
@@ -28,6 +28,9 @@ test('numbers become international only from what is known, never by guessing', 
   assert.equal(toE164('(021) 555-0100', null), null, 'a national number with no known country is left as printed')
   assert.equal(toE164('27 21 555 0100', 'ZA'), '+27215550100', 'written with the country code but no +')
   assert.equal(toE164('020 7946 0018', 'GB'), '+442079460018')
+  assert.equal(toE164('+44 (0)20 7946 0018'), '+442079460018')
+  assert.equal(toE164('0044 (0)20 7946 0018'), '+442079460018')
+  assert.equal(toE164('+39 (0)6 1234 5678'), '+390612345678')
   assert.equal(toE164('09 123 4567', 'NZ'), '+6491234567')
   assert.equal(toE164('(416) 555-0123', 'CA'), '+14165550123')
   assert.equal(toE164('1-416-555-0123', 'US'), '+14165550123')
@@ -168,4 +171,30 @@ test('the route takes both actions with a send-level role and a checked number, 
   assert.match(route, /action === 'asked_to_stop'/)
   const life = readFileSync(new URL('../lib/tenant/lifecycle.ts', import.meta.url), 'utf8')
   assert.equal(life.split("['suppressions', 'phone_suppressions']").length - 1, 2)
+})
+
+test('#2258 a link unsubscribe promotes an existing local block on the sent number', async () => {
+  const db = setup()
+  try {
+    const { mid } = approvedWithPhone(db)
+    await markSentManually(db, 'A', mid, { wordsRev: rev(db, mid), now: NOW, whatsapp: '+27215550100' })
+    recordOptOut(db, 'A', { phone: '+27215550100' }, 'manual')
+    assert.equal(phoneOptedOut(db, 'B', '+27215550100'), false)
+    const token = unsubToken(mid, master)
+    assert.equal(unsubscribeByToken(db, token, master), true)
+    assert.equal(unsubscribeByToken(db, token, master), true)
+    recordOptOut(db, 'A', { phone: '+27215550100' }, 'manual')
+    assert.equal(phoneOptedOut(db, 'B', '+27215550100'), true)
+    const other = approvedWithPhone(db, 'B', { email: 'office@acme.co.za' })
+    assert.equal((await viewOf(db, 'B', other.mid)).whatsapp, undefined)
+  } finally { db.close() }
+})
+
+test('#2258 the optional trunk prefix cannot bypass a phone opt-out on an approved draft', async () => {
+  const db = setup()
+  try {
+    const { mid } = approvedWithPhone(db, 'B', { phone: '+27 (0) 21 555 0100' })
+    recordOptOut(db, 'A', { phone: '+27215550100' }, 'unsubscribe')
+    assert.equal((await viewOf(db, 'B', mid)).whatsapp, undefined)
+  } finally { db.close() }
 })

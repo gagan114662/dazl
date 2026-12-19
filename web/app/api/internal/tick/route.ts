@@ -16,6 +16,7 @@ import { LeaseLost, StaleLeaseWrite, tryLease } from '@/lib/shared/lease'
 import type { Lease } from '@/lib/shared/lease'
 import { dueTenants, runIndexChecks } from '@/lib/seo/indexing'
 import { reapAccountHistory } from '@/lib/account-retention'
+import { retryAccountMail } from '@/lib/account-mail'
 import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
 import { DRAIN_HOLD_REASONS, classifySync, classifyWork, finishRun, migrateSchedulerRuns, recordProgress, startRun, type Kind, type Outcome } from '@/lib/ops/scheduler-runs'
@@ -132,6 +133,9 @@ async function tick(lease: Lease, runId: string, requestId?: string) {
   // Watches and monitors are on the Db layer: each of their transactions takes the lease's fence first.
   const shared = await getDb()
   const fence = (t: Tx) => lease.fence(t)
+  // #2324 Only committed, unclaimed intents and definite temporary refusals are eligible.
+  await lease.keep()
+  try { await retryAccountMail(shared, { fence }) } catch (e) { fenced(e); captureError(new Error('Account mail recovery unavailable'), { source: 'worker', where: 'tick:account-mail', requestId }) }
   // #1042: a new account's first play gets its weekly repeat (lib/play-repeat.ts) before the due watches are read, so
   // nothing about it runs early: its first scheduled run is a week after the play finished. Best-effort per account.
   let firstPlayRepeats = 0

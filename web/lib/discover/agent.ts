@@ -30,7 +30,8 @@ export const discoverProfileCarried = (icpInferred: number | null | undefined, w
 export const CARRIED_PROFILE_HEAD = "Background only, NOT a filter: the seller's usual buyers, saved from an earlier search. Use it only for what the request leaves unsaid, and ignore every part of it that differs from the request:"
 export function profileLines(p: DiscoverProfile | null | undefined, carried = false, market?: SearchMarket): string[] {
   if (!p) return []
-  const list = (label: string, v: unknown) => { const xs = Array.isArray(v) ? v.map(x => str(x, 120)).filter(Boolean).slice(0, 8) : []; return xs.length ? `${label}: ${xs.join('; ')}` : '' }
+  // A reviewed profile accepts 160 characters per item, including the location at the end of an exclusion.
+  const list = (label: string, v: unknown) => { const xs = Array.isArray(v) ? v.map(x => str(x, 160)).filter(Boolean).slice(0, 8) : []; return xs.length ? `${label}: ${xs.join('; ')}` : '' }
   const lines = [p.summary ? `Who they sell to: ${str(p.summary, 400)}` : '', list('Buyer roles', p.who), list('Industries', p.industries), list('Company sizes', p.sizes), list(carried ? 'Usual locations (apply only if the request names no place)' : 'Locations (only companies in these places, unless the request names another place)', p.where), ...(market ? [] : profileMarketLines(p)), list('Leave out', p.exclude)].filter(Boolean)
   return lines.length ? [carried ? CARRIED_PROFILE_HEAD : "The seller's saved buyer profile:", ...lines] : []
 }
@@ -54,7 +55,7 @@ export interface DiscoveredLead {
 export interface DiscoverUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; searches: number; requests: number; usd: number }
 // A page Claude's own tools returned during the run: a search result (title, and the page's age when the index knows it) or a page it
 // opened (its text). check.ts uses these to tell a proof URL the run really saw from one the model made up.
-export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
+export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
 const SYSTEM = `You find sales leads for a seller. You are given what the seller sells and who they want to find.

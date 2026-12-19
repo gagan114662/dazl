@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getScanDb, requireUser } from '@/lib/scan/service'
-import { approve, editDraft, markAskedToStop, markSentManually, OutreachError, resolveUncertain, sendCapToday, sendMessage, skip } from '@/lib/outreach/service'
+import { hasDraftPlaceholder } from '@/lib/outreach/draft-feedback'
+import { approve, changeReviewedDraft, editDraft, undoDraftApproval, markAskedToStop, markSentManually, OutreachError, resolveUncertain, sendCapToday, sendMessage, skip } from '@/lib/outreach/service'
 import { markFollowupSentManually } from '@/lib/outreach/copy-out'
 import { sendDayStart } from '@/lib/outreach/send-budget'
 import { readAccountZone } from '@/lib/account-zone'
@@ -13,7 +14,7 @@ import { denied } from '@/lib/workspace-access'
 import type { Action } from '@/lib/workspaces'
 import { track } from '@/lib/analytics/track'
 
-const STATUS: Record<string, number> = { not_sales_contact: 422, lead_currentness_unconfirmed: 409, lead_ungraded: 409, lead_excluded: 422, lead_evidence_withdrawn: 409, recipient_provenance_missing: 409, domain_unconfirmed: 409, review_unreadable: 409, not_found: 404, already_sending: 409, already_uncertain: 409, not_approved: 409, not_a_draft: 409, not_editable: 409, not_skippable: 409, not_uncertain: 409, suppressed: 409, draft_changed: 409, daily_cap: 429, gmail_rate_limited: 429, smtp_sign_in_failed: 409, smtp_rejected: 422, smtp_unavailable: 503, changed_since_approval: 409, copy_out_sequence: 409, paused: 409, reply_sync_stale: 409, converted: 409, followup_not_due: 409, not_sent_manually: 409, phone_not_published: 422, phone_opted_out: 409, fixture_recipient: 422, sent_on_whatsapp: 409 }
+const STATUS: Record<string, number> = { placeholder: 422, not_sales_contact: 422, lead_currentness_unconfirmed: 409, lead_ungraded: 409, lead_excluded: 422, lead_evidence_withdrawn: 409, recipient_provenance_missing: 409, domain_unconfirmed: 409, review_unreadable: 409, not_found: 404, already_sending: 409, already_uncertain: 409, not_approved: 409, not_a_draft: 409, not_editable: 409, not_skippable: 409, not_uncertain: 409, suppressed: 409, draft_changed: 409, daily_cap: 429, gmail_rate_limited: 429, smtp_sign_in_failed: 409, smtp_rejected: 422, smtp_unavailable: 503, changed_since_approval: 409, copy_out_sequence: 409, paused: 409, reply_sync_stale: 409, converted: 409, followup_not_due: 409, not_sent_manually: 409, phone_not_published: 422, phone_opted_out: 409, fixture_recipient: 422, sent_on_whatsapp: 409 }
 
 async function guard(req: NextRequest, id: string, action: Action) {
   const user = await requireUser()
@@ -43,9 +44,21 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
   const g = await guard(req, id, 'operate')
   if (!g.user) return g.res
   const body = await req.json().catch(() => null)
+  if (body?.action === 'undo_approval') {
+    if (!Number.isSafeInteger(body.words_rev) || body.words_rev < 0) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
+    if (!undoDraftApproval(getScanDb(), g.user.tenantId, id, body.words_rev)) {
+      return NextResponse.json({ error: 'approval_changed' }, { status: 409 })
+    }
+    await audit(g.user, req, { action: 'outreach.undo_approval', resource: 'message', id, summary: { actor_role: g.user.role } })
+    return NextResponse.json({ ok: true, status: 'draft' })
+  }
   if (typeof body?.subject !== 'string' || typeof body?.body !== 'string') return NextResponse.json({ error: 'Bad request' }, { status: 400 })
+  if (hasDraftPlaceholder(body.subject, body.body)) return NextResponse.json({ error: 'placeholder' }, { status: 422 })
   try {
-    editDraft(getScanDb(), g.user.tenantId, id, { subject: body.subject, body: body.body })
+    const db = getScanDb()
+    const tenantId = g.user.tenantId
+    changeReviewedDraft(db, tenantId, id, body.words_rev, body.reviewed_status ?? 'draft', () =>
+      editDraft(db, tenantId, id, { subject: body.subject, body: body.body }))
     return NextResponse.json({ ok: true })
   } catch (e) { return await fail(e) }
 }
@@ -65,8 +78,12 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   const action = body?.action
   const db = getScanDb()
   try {
-    if (action === 'approve') approve(db, g.user.tenantId, id)
-    else if (action === 'approve_copy') approve(db, g.user.tenantId, id, false, { copyOut: true })
+    if (action === 'approve' || action === 'approve_copy') {
+      changeReviewedDraft(db, g.user.tenantId, id, body.words_rev, 'draft', () => {
+        if (action === 'approve') approve(db, g.user.tenantId, id)
+        else if (action === 'approve_copy') approve(db, g.user.tenantId, id, false, { copyOut: true })
+      })
+    }
     else if (action === 'skip') skip(db, g.user.tenantId, id)
     else if (action === 'mark_sent') resolveUncertain(db, g.user.tenantId, id, 'sent')
     else if (action === 'retry') resolveUncertain(db, g.user.tenantId, id, 'retry')
@@ -75,7 +92,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       if (!(await rateLimit(`send:${g.user.tenantId}`, 60, 60 * 60 * 1000)).ok) return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
       // a message that was already sent is answered 'sent' again without sending: that repeat records nothing
       const already = (db.prepare('SELECT status FROM outreach_messages WHERE id = ? AND tenant_id = ?').get(id, g.user.tenantId) as { status: string } | undefined)?.status === 'sent'
-      const result = await sendMessage(db, g.user.tenantId, id)
+      const result = await sendMessage(db, g.user.tenantId, id, { reviewedWords: body.words_rev === undefined ? 0 : body.words_rev })
       // the outcome only; the recipient, subject and body stay in the outreach store
       if (!already) await audit(g.user, req, { action: 'outreach.send', resource: 'message', id, summary: { outcome: result } })
       if (!already && result === 'sent') track('email_sent', g.user.tenantId, { message_id: id })

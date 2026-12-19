@@ -27,6 +27,7 @@
 // is counts only; a tenant sees only its own rows.
 // Queries are on the Db layer (SQLite today, Postgres after the cutover: lib/db/migrations/pg/0019_scheduler_runs.sql).
 import { tinyfishTotals } from '../search/tinyfish.ts'
+import { searchHealth } from './search-experience.ts'
 import { stallCounts, type StallCounts } from './stalls.ts'
 import type Database from 'better-sqlite3'
 import { randomBytes } from 'node:crypto'
@@ -309,7 +310,7 @@ export async function schedulerHealth(d: DbLike, now = nowS()): Promise<Schedule
 // /api/health/scheduler's response: 200 when there is no problem, 503 otherwise; never cached.
 // A store whose scheduler tables were never created (no tick has run in this process and nothing migrated it) reads as
 // never ran, not as an error.
-export async function schedulerHealthResponse(d: DbLike, now = nowS()): Promise<Response> {
+export async function schedulerHealthResponse(d: DbLike, now = nowS(), scans: () => DbLike = () => d): Promise<Response> {
   let h: SchedulerHealth
   try { h = await schedulerHealth(d, now) }
   catch (e) {
@@ -325,5 +326,9 @@ export async function schedulerHealthResponse(d: DbLike, now = nowS()): Promise<
   // probe (ops/uptime/probe.mjs) alerts on them once a day. null = could not be read (a store without those tables).
   let stalls: StallCounts | null = null
   try { stalls = await stallCounts(d, now) } catch { stalls = null }
-  return Response.json({ ...h, tinyfish_today, stalls }, { status: h.ok ? 200 : 503, headers: { 'Cache-Control': 'no-store' } })
+  // #2326: the scheduler endpoint is public. Publish only a bounded
+  // state, never search counts, individual timings, IDs or report rows.
+  let search_health: string | null = null
+  try { search_health = (await searchHealth(asDb(scans()), now)).state } catch { /* missing schema or unavailable */ }
+  return Response.json({ ...h, tinyfish_today, stalls, search_health }, { status: h.ok ? 200 : 503, headers: { 'Cache-Control': 'no-store' } })
 }

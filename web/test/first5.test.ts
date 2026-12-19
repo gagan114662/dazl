@@ -41,7 +41,7 @@ test('pure: the view is never empty — finding / partial / ready / stopped_empt
 })
 test('pure: nothing verified says WHICH of the distinct stops it was — failed source, rejected candidates, clean zero — and names the failed source', () => {
   const stop = (status: string, error: string | null, o: object) => first5Of({ status, leads: [], progress: o && (o as { progress?: never }).progress ? (o as { progress: never }).progress : [], outcome: scanOutcome({ id: 'j', status, error, ...o } as never) })
-  const f = stop('failed', 'no_candidates', { failed_sources: ['search:news'], search_hits: 0 }); assert.deepEqual([f.state, f.reason, f.finding_more, f.can_continue], ['stopped_empty', 'failed', false, true]); assert.match(f.message, /search:news/)
+  const f = stop('failed', 'no_candidates', { failed_sources: ['search:news'], search_hits: 0 }); assert.deepEqual([f.state, f.reason, f.finding_more, f.can_continue], ['stopped_empty', 'failed', false, true]); assert.match(f.message, /News articles had an error/); assert.doesNotMatch(f.message, /search:news/)
   const rj = stop('done', null, { candidates: 4, verified: 0, needs_review: 0, dropped: 4, reject_reasons: { 'dropped:excerpt_not_on_page': 4 } }); assert.equal(rj.reason, 'rejected'); assert.match(rj.message, /Rejected: excerpt not on page x4/)
   const z = stop('failed', 'no_candidates', { search_hits: 0, failed_sources: [] }); assert.equal(z.reason, 'zero_match')
   assert.equal(new Set([f.reason, rj.reason, z.reason]).size, 3); for (const v of [f, rj, z]) assert.ok(v.message.length > 20 && /You can search wider/.test(v.message) && !/Finding more/.test(v.message) && v.finding_more === false && v.next?.action === 'wider_search')
@@ -67,9 +67,9 @@ test('CONTROL: the same job WITHOUT first5 still searches TinyFish first', async
 test('every news request fails while the web search finds nothing -> stopped_empty, search:news named as not searched, can continue: not a failure, not a bare empty screen', async () => {
   const { v, outcome } = await view(fx({ extraction: [], deps: { newsHttp: async () => ({ status: 503, body: '' }) } }))
   // the same recorded job on the current-job view (leads-client.tsx reads outcomeOwnCopy of the status payload's outcome): the failed source is named there too
-  assert.match(outcomeOwnCopy(outcome) ?? '', /^Nothing found - search:news could not be searched\. /)
+  assert.match(outcomeOwnCopy(outcome) ?? '', /^Nothing found - News articles could not be searched\. /)
   assert.deepEqual([v.state, v.reason, v.verified, v.can_continue], ['stopped_empty', 'stopped', 0, true], JSON.stringify(v)); assert.deepEqual(v.failed_sources, ['search:news'])
-  assert.match(v.message, /^Nothing found - search:news could not be searched: /); assert.match(v.message, /the skipped source may have had results/)
+  assert.match(v.message, /^Nothing found - News articles could not be searched: /); assert.match(v.message, /the skipped source may have had results/)
   assert.deepEqual(v.sources.map(s => [s.source, s.status]), [['search:news', 'failed'], ['search:tinyfish', 'empty']], 'the source rows still say which one failed')
 })
 test('a candidate the verifier rejects (quote not on the page) -> stopped_empty with reason rejected + counts, not a failure and not a zero', async () => {

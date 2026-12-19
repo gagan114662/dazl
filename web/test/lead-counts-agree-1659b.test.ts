@@ -66,7 +66,14 @@ test('finding 1: the Leads page renders the two lists from that split, each unde
   assert.equal(isUnconfirmedTimingResearch({ ...unconfirmed, quarantined_at: 1 }), false)
   assert.equal(isUnconfirmedTimingResearch({ ...unconfirmed, human_confirmed_at: 1 }), false)
   assert.match(leadsPage, /const researchLeads = \[\.\.\.reviewSplit\.research, \.\.\.unconfirmedTiming\]/)
-  assert.match(leadsPage, /\[\['review', reviewSplit\.review\], \['research', researchLeads\]\] as const\)\.map\(\(\[part, rows\]\) => rows\.length > 0 && \(/)
+  assert.match(leadsPage, /const remainingResearch = researchLeads\.filter\(l => !researchIds\.has\(l\.id\)\)/)
+  assert.match(leadsPage, /const n = cardCounts\(decisionLeads, draftedLeads, approved\)/)
+  assert.match(leadsPage, /researchIds\.has\(panelLead\.id\)[\s\S]{0,180}researchDetails\(panelLead\)/)
+  const details = leadsPage.slice(leadsPage.indexOf('const researchDetails ='), leadsPage.indexOf('if (!jobId && invalidSearchLink)'))
+  assert.match(details, /channels\.email && <ResearchPublishedEmail/)
+  assert.match(details, /channels\.lines\.length > 0 && <CompanyPhones/)
+  assert.doesNotMatch(details, /approveLead|Write a message|confirmReview|mailto:/)
+  assert.match(leadsPage, /\[\['review', reviewSplit\.review\], \['research', remainingResearch\]\] as const\)\.map\(\(\[part, rows\]\) => rows\.length > 0 && \(/)
   assert.doesNotMatch(leadsPage, /leads\.filter\(l => l\.review_reason\)\.map/, 'no single list of every lead with a reason')
   assert.doesNotMatch(leadsPage, /reviewAction\(l\)\.label !== 'Keep as research'\) \?/, 'the heading is not chosen by a second rule')
 })
@@ -88,8 +95,8 @@ test('finding 2: the count beside Latest leads on Home is the companies the read
 
 test('finding 4: a badge after a company name is separated from it by a space in the text', () => {
   // the decision card: new, Rejected and Approved badges each follow the name with a text space
-  const title = leadsPage.slice(leadsPage.indexOf('<div className="font-semibold text-base leading-tight">'))
-  const line = title.slice(0, title.indexOf('\n'))
+  const line = leadsPage.match(/<h2 className="lead-company\b[^"]*">[\s\S]*?<\/h2>/)?.[0]
+  assert.ok(line && line.includes('{c.company}'), 'the lead panel heading names the company')
   assert.equal(line.match(/&& <>\{' '\}<span className="ml-1"><Pill /g)?.length, 3)
   assert.doesNotMatch(line, /&& <span className="ml-2"><Pill /, 'no badge glued to the name')
   // the older row layout's badge too

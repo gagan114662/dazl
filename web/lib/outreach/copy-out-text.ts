@@ -43,6 +43,8 @@ export function mailtoHref(e: CopyOutEmail): string | null {
 // lib/outreach/service.ts and the follow-up holds in lib/outreach/copy-out.ts). Never a raw code on the page.
 export const COPY_OUT_WORDS: Record<string, string> = {
   not_found: 'This email is no longer there. Reload the page.',
+  authority_unreadable: 'We couldn’t check whether it’s safe to send. Nothing was sent. Try again shortly.',
+  undeliverable: 'This address can’t receive email. Nothing was sent.',
   not_approved: 'Approve this email first.',
   changed_since_approval: 'The email changed after approval. Approve it again, then copy the new words.',
   suppressed: 'This address unsubscribed, so it will not be emailed.',
@@ -55,6 +57,7 @@ export const COPY_OUT_WORDS: Record<string, string> = {
   already_sending: 'This email is being sent right now.',
   reply_sync_stale: 'You have emailed this address before, and dazl cannot check for their reply or unsubscribe. Check your inbox before writing again.',
   not_sales_contact: 'The published address is for recruitment, support, privacy or another restricted purpose, so it is not emailed.',
+  test_tenant_recipient: 'This test workspace can only contact its approved test inbox.',
   personal_email: 'This is a personal email address, so dazl will not email it.',
   fixture_recipient: 'This is a test-only address, so it is never emailed.',
   lead_ungraded: 'This lead could not be graded, so it cannot be emailed. Run the search again to grade it.',

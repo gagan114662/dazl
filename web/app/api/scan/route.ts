@@ -8,6 +8,7 @@ import { cleanText } from '@/lib/validate'
 import { clientIp, rateLimit } from '@/lib/rate-limit'
 import { searchStarted } from '@/lib/analytics/funnel'
 import { getScanDb, requireUser } from '@/lib/scan/service'
+import { isHistoricalSearch } from '@/lib/scan/retry-same-search'
 import { saveTypedOffer } from '@/lib/scan/typed-offer'
 import { sameOriginJson } from '@/lib/same-origin'
 import { MAX_QUERY, budgetedIcp, icpLoss, normalizeIcp } from '@/lib/scan/icp'
@@ -369,6 +370,9 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
         createQueryJob(db, user.tenantId, { id: jid, query, icp: sized ? sized.json : carry.stub, sources: sel ? JSON.stringify(sel) : null, seller: sellerSnapshot, offer: offer || null, inheritedOffer: snapshot, runBudget, icpReviewed: body?.reviewed === true, icpFromQuery: fromQuery, icpRetained: retained })
       }
       else createJob(db, user.tenantId, { id: jid, business_name, industry, location }, runBudget)
+      // #2326. Rolled back with a refused admission. An idempotent repeat
+      // returns the original job without restarting its clock.
+      yield* t.run('UPDATE scan_jobs SET search_accepted_at = created_at WHERE user_id = ? AND id = ?', [user.tenantId, jid])
       // A release that is not the live one keeps the searches it is asked for: tagged with its build in this same
       // transaction, so the live release never sees an untagged copy to claim (lib/ops/release-role.ts).
       const reserved = runOnTag()
@@ -395,7 +399,7 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
     }
     launched = admission.value
     // What you sell, typed for this search, becomes the business profile's line (lib/scan/typed-offer.ts). After admission, and never failing the search.
-    if (offerSupplied && offer && !denied(user, 'configure')) await saveTypedOffer(await getDb(), user.tenantId, offer).catch(e => captureError(e, { source: 'route', where: '/api/scan', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) }))
+    if (!isHistoricalSearch(req) && offerSupplied && offer && !denied(user, 'configure')) await saveTypedOffer(await getDb(), user.tenantId, offer).catch(e => captureError(e, { source: 'route', where: '/api/scan', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) }))
     void searchStarted(getDb(), user.tenantId, jid, funded === 'trial') // #1616: never rejects, never awaited
     if (claudeOnly) return NextResponse.json({ job_id, provider_policy: QA_CLAUDE_ONLY, execution: QA_LOCAL_EXECUTION, ...(nativeSearch ? { web_search_policy: QA_NATIVE_WEB_SEARCH_POLICY } : {}), ...(manualTarget && sized?.ok ? { accepted_target: target(sized.icp) } : {}) }, { status: 202 })
     after(() => kickRunner(db))

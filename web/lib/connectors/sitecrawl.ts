@@ -1,3 +1,7 @@
+import { jsonLdBodies, sectionMarkup, stripHtml, visibleHtml } from '../page-markup.ts'
+import { COMPANY_INBOX_LABEL } from '../discover/card.ts'
+import { companyPhoneKey, contactPageOnSite, phonePageOnSite, primaryCompanyLine } from '../discover/company-lines.ts'
+export { contactPageOnSite }
 import { COMPANY_FIRST_ROLE_LABEL, recordCompanyFirstPublishedDisplay, withdrawCompanyFirstPublishedDisplay } from '../people/company-first-published-display.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { strictOwnContactCards } from './strict-own-contacts.ts'
@@ -6,6 +10,7 @@ import { listedProfileLabel, listedProfileUrl, profileFromListedLabel } from '..
 import { looksLikeJobTitle } from '../people/job-title-name.ts'
 import { multilingualSeniority } from '../people/seniority.ts'
 import {contactContext,contextLabel} from '../outreach/contact-context.ts'
+import { GENERAL_DESK } from '../outreach/generic-inbox.ts'
 import https from 'node:https'
 import zlib from 'node:zlib'
 import { Transform, type Readable } from 'node:stream'
@@ -81,29 +86,9 @@ export const sitecrawlEnabled = (env: Record<string, string | undefined> = proce
 type GetResult = { status: number; body: string; finalUrl: string; text?: string; redirect?: string }
 export type Get = (url: string, opts?: { signal?: AbortSignal; noRedirect?: boolean }) => Promise<GetResult | null>
 
-// #1122: a page's visible text, in ONE linear pass (no backtracking pattern: a page of unclosed "<script" or "<" must not cost quadratic time,
-// as /<(script|style)[\s\S]*?<\/\1>/ and /<[^>]+>/ do - measured 22 s and 53 s on 800 KB of "<script "). Script, style, noscript, svg and
-// template blocks and HTML comments are dropped; every tag becomes a space; whitespace is collapsed.
-const SKIP_BLOCK = new Set(['script', 'style', 'noscript', 'svg', 'template'])
+// #1122: a self-closing icon or unclosed block must not hide a namesake's conflicting address.
 export function plainText(html: string, max = 200_000): string {
-  const out: string[] = []; let len = 0, i = 0; const unclosed = new Set<string>()
-  const low = html.replace(/[A-Z]/g, c => c.toLowerCase())   // same length (ASCII only), so offsets match
-  while (i < html.length && len < max) {
-    const lt = html.indexOf('<', i)
-    const end = lt < 0 ? html.length : lt
-    if (end > i) { const piece = html.slice(i, end); out.push(piece); len += piece.length }
-    if (lt < 0) break
-    if (low.startsWith('<!--', lt)) { const c = html.indexOf('-->', lt + 4); i = c < 0 ? html.length : c + 3; out.push(' '); continue }
-    const gt = html.indexOf('>', lt + 1)
-    if (gt < 0) break
-    const name = /^<\/?\s*([a-z0-9-]+)/.exec(low.slice(lt, Math.min(gt + 1, lt + 40)))?.[1] ?? ''
-    i = gt + 1
-    // a block is skipped only when it is OPENED (not "<svg .../>", not a closing tag) AND closed later; an unclosed one keeps the rest of the page
-    // (council: a self-closing <svg/> used to swallow everything after it, hiding a namesake's out-of-state address from the place check)
-    if (SKIP_BLOCK.has(name) && low[lt + 1] !== '/' && html[gt - 1] !== '/' && !unclosed.has(name)) { const close = low.indexOf(`</${name}`, i); if (close >= 0) i = html.indexOf('>', close) + 1 || html.length; else unclosed.add(name) }   // a name never closed later is not searched for again (linear)
-    out.push(' ')
-  }
-  return out.join('').replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim().slice(0, max)
+  return stripHtml(html, ' ', { keepUnclosed: true, max }).replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim().slice(0, max)
 }
 // A page larger than MAX_BYTES (a site builder's homepage can be 2 MB of inline styling, with the address in its footer) is still read for its
 // TEXT up to TEXT_BYTES: the stored body stays capped at MAX_BYTES (what every extractor reads, unchanged), and its visible text, from the whole
@@ -268,7 +253,7 @@ const fold = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\
 export function homeHeading(rawHtml: string): string {
   const html = visibleMarkup(rawHtml.slice(0, 400_000))
   const parts: string[] = []
-  for (const m of html.slice(0, 400_000).matchAll(/<(title|h1)\b[^>]*>([\s\S]{0,300}?)<\/\1>/gi)) { if (parts.length < 6) parts.push(m[2].replace(/<[^>]+>/g, ' ')) }
+  for (const m of html.slice(0, 400_000).matchAll(/<(title|h1)\b[^>]*>([\s\S]{0,300}?)<\/\1>/gi)) { if (parts.length < 6) parts.push(stripHtml(m[2])) }
   for (const m of html.slice(0, 400_000).matchAll(/<meta\b[^>]*\bproperty\s*=\s*["']og:site_name["'][^>]*\bcontent\s*=\s*["']([^"']{1,200})["']/gi)) { if (parts.length < 8) parts.push(m[1]) }
   return parts.join(' | ').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 2000)
 }
@@ -398,7 +383,7 @@ export function recordCompanyDomain(recordCompany: string, company: string): str
 export function recordNamedSites(text: string, company: string): string[] {
   const want = norm(company); if (want.length < 4) return []
   const out: string[] = []
-  for (const m of text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/<[^>]+>/g, ' ').replace(/https?:\/\//gi, ' ').matchAll(/(?<![\w.@-])((?:www\.)?[a-z0-9-]+\.[a-z]{2,}(?:\.[a-z]{2})?)(?![\w-])/gi)) {
+  for (const m of stripHtml(text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')).replace(/https?:\/\//gi, ' ').matchAll(/(?<![\w.@-])((?:www\.)?[a-z0-9-]+\.[a-z]{2,}(?:\.[a-z]{2})?)(?![\w-])/gi)) {
     const host = registrable(m[1].toLowerCase())
     if (!host || SOCIAL.test(host) || !siteHostOk(host) || NOT_OWN_SITE.has(nameLabel(host))) continue
     if (nameLabel(host) === want && !out.includes(host)) out.push(host)
@@ -433,7 +418,7 @@ export function findCompanySitesWithBasis(company: string, evidenceHtml: string,
     const host = registrable(u.hostname)
     if (host === own || SOCIAL.test(host) || !siteHostOk(host)) continue   // never an IP literal or a single label: the private-address guard only runs for names
     if (labelMatches(nameLabel(host), want)) push(host, 'evidence_link_domain_label')
-    else if (norm(m[2].replace(/<[^>]+>/g, ' ')).includes(want) && want.length >= 5) byText.push(host)
+    else if (norm(stripHtml(m[2])).includes(want) && want.length >= 5) byText.push(host)
   }
   for (const h of byText) push(h, 'evidence_link_text')
   // #1122: a job board or directory page often names the employer's site only in its structured data (JobPosting.hiringOrganization,
@@ -451,7 +436,7 @@ export function findCompanySitesWithBasis(company: string, evidenceHtml: string,
 // aria-hidden="true", display:none / visibility:hidden inline, hidden/d-none classes) with everything inside it. One linear pass over the tags.
 const VOID_TAG = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/
 export function visibleMarkup(html: string): string {
-  const src = html.slice(0, 2_000_000).replace(/<!--[\s\S]*?(?:-->|$)/g, ' ').replace(/<(script|style|noscript|template|svg)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
+  const src = visibleHtml(html.slice(0, 2_000_000))
   const out: string[] = []; const stack: Array<{ tag: string; hide: boolean }> = []
   let hiddenDepth = 0, last = 0
   const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
@@ -497,13 +482,13 @@ export function postingNamedSites(company: string, html: string, pageHost = ''):
   }
   const vis = visibleMarkup(html)
   for (const m of vis.matchAll(/<a\b[^>]*\bhref\s*=\s*["'](https?:\/\/[^"'#]+)["'][^>]*>([\s\S]{0,120}?)<\/a>/gi)) {
-    if (EMPLOYER_SITE_LABEL.test(m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())) add(m[1], false)
+    if (EMPLOYER_SITE_LABEL.test(stripHtml(m[2]).replace(/\s+/g, ' ').trim())) add(m[1], false)
   }
   // A template field of the posting, not poster-written text: <dt>Website</dt><dd>host</dd> or a table row <th|td>Website</th|td><td>host</td>.
   for (const m of vis.matchAll(/<(dt|th|td)\b[^>]*>([\s\S]{0,80}?)<\/\1>\s*<(dd|td)\b[^>]*>([\s\S]{0,300}?)<\/\3>/gi)) {
-    if (!/^(?:employer\s+|company\s+)?web\s?site\s*:?$/i.test(m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())) continue
+    if (!/^(?:employer\s+|company\s+)?web\s?site\s*:?$/i.test(stripHtml(m[2]).replace(/\s+/g, ' ').trim())) continue
     const href = /<a\b[^>]*\bhref\s*=\s*["'](https?:\/\/[^"']+)["']/i.exec(m[4])?.[1]
-    const value = m[4].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+    const value = stripHtml(m[4]).replace(/\s+/g, ' ').trim()
     if (href) add(href, false); else if (/^(?:https?:\/\/)?[^\s/:]+\.[a-z]{2,}(?::\d{1,5})?(?:\/\S{0,200})?$/i.test(value) && value.length <= 250) add(value, false)
   }
   return out.slice(0, 1)
@@ -709,15 +694,16 @@ export interface Found { kind: 'email' | 'phone' | 'person'; value: string; labe
 // They live inside <script>, which the visible-text pass strips, so read them first.
 function jsonLdEmails(html: string): string[] {
   const out: string[] = []
-  for (const m of html.matchAll(/<script[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
-    let root: unknown; try { root = JSON.parse(m[1]) } catch { continue }
+  for (const json of jsonLdBodies(html)) {
+    let root: unknown; try { root = JSON.parse(json) } catch { continue }
     const stack = [root]
     while (stack.length) {
       const node = stack.pop()
       if (!node || typeof node !== 'object') continue
       if (Array.isArray(node)) { stack.push(...node); continue }
       const rec = node as Record<string, unknown>
-      if (typeof rec.email === 'string') out.push(rec.email.replace(/^mailto:/i, ''))
+      // an email field may carry several addresses at once (a contactPoint lists them as an array)
+      for (const e of Array.isArray(rec.email) ? rec.email : [rec.email]) if (typeof e === 'string') out.push(e.replace(/^mailto:/i, ''))
       for (const v of Object.values(rec)) if (v && typeof v === 'object') stack.push(v)
     }
   }
@@ -741,38 +727,161 @@ function mailtoTargetsPlain(body: string): string {
   return body.replace(/mailto:([^?"'\s<>]+)\?[^"'\s<>]*/gi, 'mailto:$1')
 }
 
+// Keep both channels when a long list of inboxes would consume every slot.
+function contactSlots(rows: Found[]): Found[] {
+  const first = rows.slice(0, 6)
+  for (const kind of ['email', 'phone']) {
+    if (first.some(r => r.kind === kind)) continue
+    const extra = rows.find(r => r.kind === kind)
+    if (extra) first[5] = extra
+  }
+  // An unclassified number cannot be displayed as the company's main line.
+  // Keep one classified line within the same six slots, even on a busy site.
+  const main = rows.find(f => f.kind === 'phone' && f.label === 'Company main line')
+  if (main && !first.includes(main)) {
+    const slot = first.findIndex(f => f.kind === 'phone')
+    if (slot >= 0) first[slot] = main
+  }
+  return first
+}
+
+// The same organization types can publish personnel and their main number.
+const ORG = /^(Organization|Corporation|LocalBusiness|Dentist|Physician|MedicalBusiness|ProfessionalService|LegalService|RealEstateAgent|Store|Restaurant|HomeAndConstructionBusiness|Attorney|Accountant|FinancialService)$/
+function officePhones(html: string, site: string): string[] {
+  const numbers: string[] = []
+  for (const json of jsonLdBodies(html)) {
+    let root
+    try { root = JSON.parse(json) } catch { continue }
+    const list = (v: unknown) => Array.isArray(v) ? v : [v]
+    for (const org of list(root).flatMap(obj => [obj, ...list(obj?.['@graph'])])) {
+      const types = list(org?.['@type'])
+      if (!types.some(t => typeof t === 'string' && ORG.test(t)) || types.includes('Person')) continue
+      if (!contactPageOnSite(org.url, site)) continue
+      for (const cp of [org, ...list(org.contactPoint)]) {
+        if (!cp || (cp !== org && cp['@type'] && cp['@type'] !== 'ContactPoint')) continue
+        if (cp !== org && cp.url && !contactPageOnSite(cp.url, site)) continue
+        if (cp.contactType && !/^(sales|general|office|main|reception|contact)$/i.test(cp.contactType)) continue
+        for (const n of list(cp.telephone)) if (typeof n === 'string') numbers.push(n)
+      }
+    }
+  }
+  return numbers
+}
+
 export function extractContacts(html: string, pageUrl: string, site: string): Found[] {
   html = revealEmails(html) // #1036: Cloudflare-protected and [at]/[dot] addresses read as a visitor sees them
   const out = new Map<string, Found>()
-  const body = html.replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ')
+  const body = visibleHtml(html)
   const add = (f: Found) => { if (!out.has(f.kind + f.value)) out.set(f.kind + f.value, f) }
   // mailto: links and addresses in visible text (lib/scan/emails-in-html.ts, one bounded pass); JSON-LD and
   // deobfuscation cover the two forms that misses. The filters below decide what is kept.
   const emails: string[] = [...emailsInHtml(mailtoTargetsPlain(body)), ...jsonLdEmails(html), ...deobfuscatedEmails(body)]
   for (const e of emails) {
     const m = /^([^@\s]+)@([^@\s]+)$/.exec(e.trim().toLowerCase()); if (!m) continue
-    if (!sameSite(m[2], site) || !ROLE.test(m[1].replace(/[._-]/g, '')) ) continue
+    // the role test reads the mailbox's base name: separators and a +tag are part of the address, not of
+    // the role word ("info+site" is the info mailbox; "jane+news" is still a personal mailbox)
+    if (!sameSite(m[2], site) || !(ROLE.test(m[1].replace(/\+.*$/, '').replace(/[._-]/g, '')) || GENERAL_DESK.test(m[1]))) continue
     if (/\.(png|jpe?g|gif|svg|webp)$/i.test(m[2])) continue
-    add({ kind: 'email', value: `${m[1]}@${m[2]}`, label: contextLabel(contactContext(html, `${m[1]}@${m[2]}`,pageUrl)), url: pageUrl })
+    const value = `${m[1]}@${m[2]}`
+    if (!out.has('email' + value)) add({ kind: 'email', value, label: contextLabel(contactContext(html, value, pageUrl)), url: pageUrl })
+    if (out.size === 6) break // no more than six inboxes can survive the page limit
   }
-  for (const m of body.matchAll(/href\s*=\s*["']tel:([^"'>\s]+)/gi)) {
-    let v = ''; try { v = decodeURIComponent(m[1]) } catch { continue }
-    const digits = v.replace(/\D/g, ''); if (digits.length >= 8 && digits.length <= 15) add({ kind: 'phone', value: v.replace(/[^\d+()\-.\s]/g, '').trim().slice(0, 40), label: 'phone published on the company site', url: pageUrl })
+  // A large directory may contain thousands of tel links. Never walk every
+  // previous number for each link or collect more than can fit on the card.
+  const numbers = new Map<string, Found>()
+  const restrictedNumbers = new Set<string>()
+  const primary = new Set<string>()
+  // A directory, a team profile and a mobile or application-only line can
+  // all appear on the right domain without being its main business number.
+  const companyPage = phonePageOnSite(pageUrl, site) &&
+    !/\/(?:team|our-team|people|staff|management|leadership)(?:\/|$)/i.test(new URL(pageUrl).pathname)
+  const restricted = /\b(?:mobile|mobil|cell(?:ular)?|móvil|personal|private|direct|fax|recruit(?:ing|ment)?|careers?|candidates?|applicants?|applications?|résumés?|press|media|emergency[ -]+(?:only|line|hotline|phone|number|contact)|sms|text(?: us)?)\b/i
+  const officeLabel = /\b(?:main(?: line)?|switchboard|reception|front desk|head office)\b/i
+  const lineContext = (s: string) => stripHtml(s).replace(/\s+/g, ' ').trim()
+  const addPhone = (raw: string, context: string, office = false) => {
+    const value = raw.trim().replace(/^tel:/i, '').replace(/;ext=\d{1,8}$/i, '').trim()
+    if (!/^\+?[\d() .-]{8,40}$/.test(value)) return
+    const digits = value.replace(/\D/g, '')
+    if (digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits)) return
+    const key = companyPhoneKey(value, site)
+    if (restrictedNumbers.has(key)) return
+    const prior = numbers.get(key)
+    // A conflicting mobile or fax label wins regardless of document order.
+    // Remove earlier proof and prevent a later link or schema re-promoting it.
+    if (restricted.test(context)) {
+      restrictedNumbers.add(key)
+      primary.delete(key)
+      if (prior) {
+        numbers.delete(key)
+        out.delete('phone' + prior.value)
+      }
+      return
+    }
+    // Instructions about an emergency cannot establish a main line, but
+    // use in an emergency need not contradict a separately proven office line.
+    if (/\bemergency\b/i.test(context) || (!prior && numbers.size === 6)) return
+    // The word "office" in a nearby mailbox does not label a phone.
+    // Keep the original context for all restrictions above.
+    const caption = context.replace(/[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,253}/gi, ' ')
+    const main = companyPage && !/whats\s?app/i.test(context) && (office || officeLabel.test(caption) ||
+      /\b(?:call(?: us)?|dial|phone|tel(?:ephone)?|office|contact)\b/i.test(caption))
+    if (main && (office || /\b(?:main line|switchboard|head office)\b/i.test(caption))) primary.add(key)
+    // A bare tel link often precedes the same, explicitly attributed number.
+    // A repeated phone gains stronger proof, never a second slot.
+    if (prior) {
+      if (main) prior.label = 'Company main line'
+      return
+    }
+    const row: Found = { kind: 'phone', value, label: main
+      ? 'Company main line' : 'phone published on the company site', url: pageUrl }
+    numbers.set(key, row)
+    add(row)
+  }
+  for (const m of body.matchAll(/<a\b[^>]{0,2000}?\shref\s*=\s*["']tel:([^"<>']{1,100})["']/gi)) {
+    const start = m.index ?? 0
+    // The bounded prefix can begin midway through a tag. Do not interpret
+    // attributes such as data-text as part of a phone label.
+    const prefix = body.slice(Math.max(0, start - 90), start).replace(/^[^<>]*>/, '')
+      .split(/<\/(?:p|li|div|a)>|<br\s*\/?>/i).pop() ?? ''
+    const anchor = body.slice(start, start + m[0].length + 180).split(/<\/a>|<a\b/i, 3)
+    const link = anchor[1] ?? ''
+    const suffix = (anchor[2] ?? '').split(/<\/?(?:p|li|div|br|a)\b/i)[0]
+    let target: string
+    try { target = decodeURIComponent(m[1]) } catch { continue }
+    // An icon description or an accessibility label copied from a different
+    // office cannot prove this link is the company's switchboard.
+    const labels = Array.from(link.matchAll(/(?:aria-label|title)\s*=\s*["']([^"']{1,100})["']/gi), a => a[1])
+    const usable = labels.filter(label => restricted.test(label) || (!/\b(?:icon|image|picture|silhouette|illustration)\b/i.test(label) &&
+      !Array.from(label.matchAll(/\+?\d[\d(). -]{6,24}\d/g)).some(n => companyPhoneKey(n[0], site) !== companyPhoneKey(target, site))))
+    addPhone(target, [lineContext(prefix), lineContext('<a' + link), lineContext(suffix), ...usable].join(' '))
+  }
+  for (const number of officePhones(html, site)) addPhone(number, '', true)
+  // Office pages often have a country code on its own line under each address.
+  if (contactPageOnSite(pageUrl, site)) {
+    for (const line of stripHtml(body, '\n').split(/\r?\n/)) {
+      if (/^\+\d{1,3}[ .-][()\d .-]{7,28}\d$/.test(line.trim())) addPhone(line, '')
+    }
   }
   // Contact depth: a number printed as text after a phone label ("Tel: 021 555 0100", "Phone (+27) 21 555 0100",
   // "WhatsApp 082 555 0100"), which many small businesses print without a tel: link. Only a labelled number counts, so
   // dates, prices, references and registration numbers are left out. A number already read from a tel: link is not added
   // again in another format.
-  const text = body.replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
-  const PHONE_LABEL = /(?:^|[^\p{L}])(?:t[eé]l[eé]?(?:f|ph)?[\p{L}]*|phone|call(?:\s+us)?|mobile|cell|whats\s?app)\.?\s*(?:\([^)\d]{1,12}\))?\s*(?:(?:on|at)\s+)?[:.\-–]?\s*(\+?\s?\(?\+?\d[\d\s().\-]{6,18}\d)(?![\p{L}\p{N}])/giu
-  const seen = () => [...out.values()].filter(f => f.kind === 'phone').map(f => f.value.replace(/\D/g, '').slice(-9))
+  const text = stripHtml(body).replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
+  const PHONE_LABEL = /(?:^|[^\p{L}])(?:t[eé]l[eé]?(?:f|ph)?[\p{L}]*|phone(?:\s+number)?|call(?:\s+us)?(?:\s+(?:now|today))?|main\s+line|switchboard|reception|front\s+desk|fax|mobile|cell|whats\s?app)\.?\s*(?:\([^)\d]{1,12}\))?\s*(?:(?:on|at)\s+)?[:.\-–]?\s*(\+?\s?\(?\+?\d[\d\s().\-]{6,18}\d)(?![\p{L}\p{N}])/giu
   for (const m of text.matchAll(PHONE_LABEL)) {
     const v = m[1].replace(/\s+/g, ' ').trim()
-    const digits = v.replace(/\D/g, '')
-    if (digits.length < 8 || digits.length > 15 || seen().includes(digits.slice(-9))) continue
-    add({ kind: 'phone', value: v.slice(0, 40), label: 'phone published on the company site', url: pageUrl })
+    const start = m.index ?? 0
+    const prefix = text.slice(Math.max(0, start - 60), start).split(/[\d.!?]/).pop() ?? ''
+    const context = prefix + m[0].slice(0, -m[1].length)
+    addPhone(v, context)
   }
-  return [...out.values()].slice(0, 6)
+  // Multiple locations may each advertise a "Phone" or "Call us" link.
+  // Only a unique organization-level number can disambiguate these.
+  const mains = [...numbers.entries()].filter(([, row]) => row.label === 'Company main line')
+  if (mains.length > 1) {
+    for (const [key, row] of mains) if (primary.size !== 1 || !primary.has(key)) row.label = 'phone published on the company site'
+  }
+  return contactSlots([...out.values()])
 }
 
 // ---- named people the company itself lists (name + title, no address) ----
@@ -845,13 +954,12 @@ function cutBlocks(html: string): string | null {
   return null
 }
 function jsonLdPeople(html: string): { name: string; title: string }[] {
-  const ORG = /^(Organization|Corporation|LocalBusiness|Dentist|Physician|MedicalBusiness|ProfessionalService|LegalService|RealEstateAgent|Store|Restaurant|HomeAndConstructionBusiness|Attorney|Accountant|FinancialService)$/
   const typesOf = (n: Record<string, unknown>) => ([] as unknown[]).concat(n['@type'] ?? []).map(String)
   const flat = (v: unknown): Record<string, unknown>[] => Array.isArray(v) ? v.flatMap(flat) : v && typeof v === 'object' ? [v as Record<string, unknown>] : []
   // The page's company: an organisation node at the top level of a block, in @graph, or the mainEntity of a non-organisation page node. An organisation reached through any other edge (worksFor, parentOrganization, subOrganization, member...) is another company and has no authority here.
   const orgs: Record<string, unknown>[] = []
-  for (const m of html.matchAll(/<script[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
-    let root: unknown; try { root = JSON.parse(m[1]) } catch { continue }
+  for (const json of jsonLdBodies(html)) {
+    let root: unknown; try { root = JSON.parse(json) } catch { continue }
     const seen = new Set<unknown>()
     const top = (v: unknown) => {
       for (const n of flat(v)) {
@@ -871,7 +979,11 @@ function jsonLdPeople(html: string): { name: string; title: string }[] {
   for (const org of orgs) for (const k of ['employee', 'employees', 'founder', 'founders', 'member', 'members']) {
     for (const p of flat(org[k])) {
       // only the person node itself; nothing nested under it (spouse, knows, worksFor...) is read
-      if (typesOf(p).includes('Person') && typeof p.name === 'string' && typeof p.jobTitle === 'string') out.push({ name: p.name.trim(), title: p.jobTitle.trim() })
+      if (!typesOf(p).includes('Person') || typeof p.name !== 'string') continue
+      if (typeof p.jobTitle === 'string') out.push({ name: p.name.trim(), title: p.jobTitle.trim() })
+      // the founders key states the role itself, so a founder listed with no jobTitle is still a founder;
+      // any other key states no role, so a title-less person under one of those stays unlisted
+      else if (k === 'founder' || k === 'founders') out.push({ name: p.name.trim(), title: 'Founder' })
     }
   }
   return out
@@ -885,12 +997,16 @@ const titleNorm = (s: string) => s.toLowerCase().normalize('NFKD').replace(/\p{M
 // company itself published; it counts as a buyer only when the name is a person's name (not a title) and the title is a requested buyer role.
 export const COMPANY_ROUTE_LABEL = "the company's own published role mailbox: a company contact route, not the buyer's email"
 export function companyRouteRow(found: { kind: string; value: string; url: string }[], site: string, at: number, today: string): Enrichment | null {
-  const f = found.find(f => f.kind === 'email' && isFounderRoute({ connector: 'sitecrawl', kind: 'email', value: f.value, source_url: f.url }) && sameSite(f.value.split('@')[1] ?? '', site) && (() => { try { return sameSite(new URL(f.url).hostname.replace(/^www\./, ''), site) } catch { return false } })())
+  // An inbox on a customer-hosted page is not the host company's contact.
+  // Keep the exact public URL. Never truncate a long URL into a different citation.
+  const f = found.find(f => f.kind === 'email' && f.value.length <= 254 && f.url.length <= 500 &&
+    sameSite(f.value.split('@')[1] ?? '', site) && contactPageOnSite(f.url, site) &&
+    isFounderRoute({ connector: 'sitecrawl', kind: 'email', value: f.value, source_url: f.url }))
   return f ? { connector: 'sitecrawl', kind: 'company_route', value: f.value.toLowerCase().slice(0, 254), label: COMPANY_ROUTE_LABEL, confidence: null, source_url: f.url.slice(0, 500), source_date: today, retrieved_at: at } : null
 }
 export function reportsToBuyer(text: string, buyerRoles: string): { name: string; title: string } | null {
   // Greenhouse keeps HTML (often entity-escaped) in the record: read the text, not the markup (Qodo #1513 c)
-  const plain = text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/[ \t]+/g, ' ')
+  const plain = stripHtml(text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&#39;/g, "'")).replace(/&amp;/g, '&').replace(/[ \t]+/g, ' ')
   // The title is read up to its role word (Sales / Revenue / Officer / CEO / Founder): plain-text records run straight on ("SVP of Sales US Benefits").
   const m = /\bReports?\s+to\s*:\s*([A-Z][A-Za-z'\u2019-]+(?:\s+[A-Z][A-Za-z'\u2019-]+){1,2})\s*,\s*((?:(?:Senior|Executive)\s+)?(?:S?VP|EVP|Vice\s+President|Head)(?:\s+(?:of|&|and|[A-Z][a-z]+))*?\s+(?:Sales|Revenue)|Chief\s+[A-Z][a-z]+\s+Officer|CEO|CRO|(?:Co-?)?Founder(?:\s+(?:&|and)\s+CEO)?)\b/.exec(plain)
   if (!m) return null
@@ -919,13 +1035,11 @@ const TITLE_STOP = new Set(['chief', 'head', 'vice', 'with', 'from', 'that', 'th
 // A section the page itself marks as former people (aria-label, class, id or title: "Former team", "alumni", "past leadership") is cut,
 // balanced by its own tag; an unbalanced one fails closed (the whole page names no one).
 const FORMER_ATTR = /\b(?:former|past[\s_-]+(?:team|leadership|staff)|alumni|emeritus|in[\s_-]+memoriam)\b/i
-function cutFormerSections(html: string): string {
+function cutFormerSections(source: string): string {
   // comments and script/style/template bodies are not markup: removed first, so they can neither open nor close a section (Qodo #1532)
   // The tags are scanned on a same-length copy whose comment and script/style bodies are blanked; the cut is applied to the page itself,
   // so JSON-LD and the rest stay intact for extraction.
-  const blank = (s: string) => s.replace(/[^\n]/g, ' ')
-  html = html.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
-  let scan = html.replace(/(<(script|style|template|noscript)\b[^>]*>)([\s\S]*?)(<\/\2\s*>|$)/gi, (_a, o: string, _t: string, body: string, c: string) => o + blank(body) + c)
+  let [html, scan] = sectionMarkup(source)
   const attrVal = (attrs: string, name: string): string[] => [...attrs.matchAll(new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+))`, 'gi'))].map(x => x[1] ?? x[2] ?? x[3] ?? '')
   const open = /<([a-z][a-z0-9]*)\b([^>]*)>/gi
   let m: RegExpExecArray | null
@@ -956,14 +1070,41 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
   const clean = cutBlocks(cutFormerSections(html))
   if (clean === null) return [] // a quoted/testimonial region that never closes cannot be separated from the page: fail closed
   // screen-reader-only text (" on LinkedIn" beside a name) is not shown on the page and must not split a name from its title
-  const visible = clean.replace(/<span\b[^>]*\bclass\s*=\s*["'][^"']*\b(?:sr-only|visually-hidden|screen-reader-text)\b[^"']*["'][^>]*>[^<]*<\/span>/gi, ' ').replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ')
+  const visible = visibleHtml(clean).replace(/<span\b[^>]*\bclass\s*=\s*["'][^"']*\b(?:sr-only|visually-hidden|screen-reader-text)\b[^"']*["'][^>]*>[^<]*<\/span>/gi, ' ')
   // Qodo High #1532: the label of any control on the page (link, button, nav entry, form label, menu item, input value) is an action
   // or a destination, never a person, wherever else the same words appear (a "Contact Us" button beside the CEO's title).
-  const norm = (t: string) => t.replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
+  const norm = (t: string) => stripHtml(t).replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
   const linkText = new Set<string>()
+  // A team grid can wrap a heading's entire name in a link to a profile.
+  // Unwrap only a plain, same-origin page link. Buttons, nav and other actions still veto the label.
+  const linkedProfiles = new Set<string>()
+  const controlText = visible.replace(/<(h[1-3])\b[^>]*>([\s\S]*?)<\/\1>/gi, (heading, _tag, inner: string, offset: number) => {
+    const link = /^\s*<a\s+([^>]+)>([^<>]+)<\/a>\s*$/i.exec(inner)
+    if (!link || /(?:^|\s)(?:role|onclick|download|aria-controls)\b/i.test(link[1])) return heading
+    const href = /(?:^|\s)href\s*=\s*["']([^"']+)["']/i.exec(link[1])?.[1]
+    if (!href) return heading
+    try {
+      const target = new URL(href, pageUrl)
+      const page = new URL(pageUrl)
+      if (!/^https?:$/.test(target.protocol) || target.origin !== page.origin ||
+          target.pathname === '/' || target.pathname === page.pathname) return heading
+      // A self-contained profile card can restart a grid after a rejected control.
+      // Require its own name slug and a title immediately inside the same card.
+      const name = link[2].trim().replace(/\s+/g, ' ')
+      const slug = name.toLowerCase().replace(/\s+/g, '-')
+      const next = visible.slice(offset + heading.length, offset + heading.length + 256)
+      const title = /^\s*<h([2-4])\b[^>]*>([^<>]{1,44})<\/h\1>\s*<\/(?:div|li|article)>/i.exec(next)?.[2]
+      if (title && /^[a-z]+(?:-[a-z]+)+$/.test(slug) &&
+          /^\/(?:our-team|team|people|leadership)\/[^/]+\/?$/.test(target.pathname) &&
+          target.pathname.replace(/\/$/, '').endsWith('/' + slug)) {
+        linkedProfiles.add(name + '\n' + title.trim().replace(/\s+/g, ' '))
+      }
+      return heading.replace(inner, () => link[2])
+    } catch { return heading }
+  })
   // Every control is matched on the whole page, nested in a nav or not; a nav's own entries split only at block/list boundaries, so
   // "Meet <b>Jane</b>" stays one label (Qodo #1542).
-  for (const m of visible.matchAll(/<(a|button|label|summary|option)\b[^>]*>([\s\S]*?)<\/\1>/gi)) linkText.add(norm(m[2]))
+  for (const m of controlText.matchAll(/<(a|button|label|summary|option)\b[^>]*>([\s\S]*?)<\/\1>/gi)) linkText.add(norm(m[2]))
   for (const m of visible.matchAll(/<nav\b[^>]*>([\s\S]*?)<\/nav>/gi)) {
     for (const part of m[1].split(/<\/?(?:li|ul|ol|div|p|br|section|header|footer|h[1-6])\b[^>]*>/i)) { const t = norm(part); if (t) linkText.add(t) }
   }
@@ -974,12 +1115,13 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
     for (const v of m[0].matchAll(/\b(?:value|placeholder)\s*=\s*["']([^"']+)["']/gi)) linkText.add(norm(v[1]))
   }
   // Headings are kept as marked lines so a person can be judged against the section they sit in (alumni, former staff).
-  const marked = visible.replace(/<(h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/gi, (_m, t: string, inner: string) => `\n${HEAD_MARK}${t.slice(1)} ${inner.replace(/<[^>]+>/g, ' ')}\n`)
-  const text = marked.replace(/<\/?(p|div|li|ul|ol|h[1-6]|br|section|article|tr|td|th|figure|figcaption|header|footer|span|strong|b|em)\b[^>]*>/gi, '\n').replace(/<[^>]+>/g, ' ')
+  const marked = visible.replace(/<(h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/gi, (_m, t: string, inner: string) => `\n${HEAD_MARK}${t.slice(1)} ${stripHtml(inner)}\n`)
+  const text = stripHtml(marked, (_, name) => /^(?:p|div|li|ul|ol|h[1-6]|br|section|article|tr|td|th|figure|figcaption|header|footer|span|strong|b|em)$/.test(name) ? '\n' : ' ')
     .replace(/&amp;/g, '&').replace(/&#8217;|&rsquo;/g, "'").replace(/&nbsp;/g, ' ')
   const rawLines = text.split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean)
   // A heading names a section of former people (alumni, past team, in memoriam) for everything under it until the next
   // heading of the same or a higher level that is not itself a person's name. Advisory boards and the like stay current.
+  const isTitleLine = (l: string) => l.length < 45 && (isLeadershipTitle(l) || buyerTitle(l, buyerRoles))
   const lines: string[] = [], inFormer: boolean[] = []
   let formerLevel = 0
   for (const l of rawLines) {
@@ -987,7 +1129,10 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
       const level = Number(l[HEAD_MARK.length]), head = l.slice(HEAD_MARK.length + 1).trim()
       if (FORMER_SECTION.test(head)) { formerLevel = formerLevel === 0 ? level : Math.min(formerLevel, level) }
       else if (formerLevel && level <= formerLevel && !extractionName(head)) formerLevel = 0
-      if (!extractionName(head) || FORMER_SECTION.test(head)) continue
+      if (FORMER_SECTION.test(head)) continue
+      // a heading that is a whole leadership title is a title line like any other: a team grid prints the
+      // title in the heading under the name, and dropping it leaves the name with nothing to pair with
+      if (!extractionName(head) && !isTitleLine(head)) continue
       lines.push(head); inFormer.push(formerLevel > 0); continue
     }
     lines.push(l); inFormer.push(formerLevel > 0)
@@ -1019,7 +1164,6 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
     return true
   }
   for (const p of jsonLdPeople(clean)) add(p.name, p.title, true)
-  const isTitleLine = (l: string) => l.length < 45 && (isLeadershipTitle(l) || buyerTitle(l, buyerRoles))
   const paired: boolean[] = [] // paired[j]: line j was accepted as the title of the person on line j-1
   for (let i = 0; i < lines.length; i++) {
     const same = /^([^,\u2013\u2014|]{3,45}?)\s*(?:,|\u2013|\u2014|-|\|)\s*([^,\u2013\u2014|]{3,40})$/.exec(lines[i])
@@ -1039,8 +1183,9 @@ export function extractPeople(html: string, pageUrl: string, buyerRoles?: string
     // #1183 (multilingual): "Diretor Comercial" beside a buyer role "Gerente de Vendas" shares no word with any collected title, so the check above
     // cannot see it. Structure does: a title line that no accepted person precedes is an orphan, and a "name" straight after an orphan title is the next
     // item of a title list, not a person (on a real team page every title follows an accepted name). Fail closed: if the person before was dropped for
-    // another reason, the next one is dropped too (recall cost, never a fabricated person).
-    const afterOrphan = i >= 1 && isTitleLine(lines[i - 1]) && !paired[i - 1] && !inFormer[i - 1]
+    // another reason, only a separate same-site profile card with its own matching name and title can restart the grid.
+    const afterOrphan = i >= 1 && isTitleLine(lines[i - 1]) && !paired[i - 1] && !inFormer[i - 1] &&
+      !linkedProfiles.has(lines[i] + '\n' + lines[i + 1])
     if (i + 1 < lines.length && lines[i].length < 45 && lines[i + 1].length < 45 && !inFormer[i + 1] && !reusesTitleWord(lines[i]) && !afterOrphan && add(lines[i], lines[i + 1])) paired[i + 1] = true
   }
   // Up to PAGE_PEOPLE per page, most senior first; crawlSite makes the final choice of 3 (buyer roles first when known).
@@ -1163,7 +1308,7 @@ function linkedBioProfile(html: string, name: string): string | null {
   if (html.length > 32_768) return null
   const stripped = cutBlocks(html)
   if (!stripped) return null
-  const clean = stripped.replace(/<!--[^]*?(?:-->|$)|<(script|style|noscript|template)\b[^>]*>[^]*?(?:<\/\1\s*>|$)/gi, '')
+  const clean = visibleHtml(stripped, { gap: '' })
   const articles = [...clean.matchAll(/<article\b[^>]*>((?:(?!<article\b)[\s\S])*?)<\/article\s*>/gi)]
   if (articles.length !== 1 || (clean.match(/<article\b/gi)?.length ?? 0) !== 1) return null
   const body = articles[0][1]
@@ -1198,7 +1343,7 @@ type LocationProof = { url: string; excerpt: string; posting?: true }
 
 function subpageLocationFacts(url: string, body: string): LocationPage {
   // Keep prose statements and office entries separate. A page can list several offices or quote a customer.
-  const visibleMarkup = body.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|noscript|svg|template|blockquote)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+  const visibleMarkup = visibleHtml(body, { gap: '', quotes: true })
   const statements = [...visibleMarkup.matchAll(/<(p|address)\b[^>]*>([\s\S]{1,800}?)<\/\1\s*>/gi)]
     .map(m => plainText(m[2], 300)).filter(Boolean)
   const offices: LocationPage['offices'] = []
@@ -1536,7 +1681,9 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       }
       for (const f of [...extractContacts(r.body, r.finalUrl, site), ...boundPeople]) {
         const key = (citedOnly ? 'cited:' : '') + f.kind + f.value
-        if (!found.has(key) || (expectedValue === f.value && f.kind === 'person' && profileFromListedLabel(f.label))) found.set(key, f)
+        const prior = found.get(key)
+        if (!prior || (f.kind === 'phone' && f.label === 'Company main line' && prior.label !== f.label) ||
+            (expectedValue === f.value && f.kind === 'person' && profileFromListedLabel(f.label))) found.set(key, f)
       }
       if (p !== citedAbout && buyerRoles && buyerPage && !name && !queuedBio) {
         // With a populated directory, spend the one bio slot only on an existing role match with a unique exact name.
@@ -1574,7 +1721,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       const unique = new Map<string, Found>()
       for (const f of found.values()) if (f.url !== omit && !unique.has(f.kind + f.value)) unique.set(f.kind + f.value, f)
       const all = [...unique.values()], contacts = all.filter(f => f.kind !== 'person'), people = all.filter(f => f.kind === 'person')
-      return { found: [...contacts.slice(0, 6), ...people.sort(buyerRoles ? byBuyerThenSeniority(buyerRoles) : bySeniority).slice(0, 3)], reason: contacts.length ? 'ok' : 'none_published' }
+      return { found: [...contactSlots(contacts), ...people.sort(buyerRoles ? byBuyerThenSeniority(buyerRoles) : bySeniority).slice(0, 3)], reason: contacts.length ? 'ok' : 'none_published' }
     }
     const sb = stoppedBy ?? (timeStop ? 'time' as const : abortStop ? 'aborted' as const : undefined)
     return { ...select(), ...(citedOnlyUrl ? { withoutHint: { url: citedOnlyUrl, ...select(citedOnlyUrl) } } : {}), buyerPages, pages, linkedinPeople: companyPeopleUrl(home.body), tech: detectTech(home.body), homeObs: observability(home.status, home.body), homeNorm, homeText, homeHeading: heading, locationPages, ...(sb ? { stoppedBy: sb } : {}) }
@@ -1745,7 +1892,7 @@ export function addressContexts(html: string, at: { i: number; len: number }[]):
     const firstGt = win.indexOf('>'), firstLt = win.indexOf('<')
     if (firstGt >= 0 && (firstLt < 0 || firstGt < firstLt)) win = win.slice(firstGt + 1)   // a tag cut in half at the window's start
     const lastLt = win.lastIndexOf('<'); if (lastLt > win.lastIndexOf('>')) win = win.slice(0, lastLt) // ... and at its end
-    const wide = win.replace(/<[^>]*>/g, tag => tag.length < 12 || !/alt=|title=|aria-label=|data-/i.test(tag) ? ' ' : ` ${[...tag.matchAll(/\b(?:alt|title|aria-label|data-[\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(m => m[1] ?? m[2] ?? '').join(' | ')} `)
+    const wide = stripHtml(win, tag => tag.length < 12 || !/alt=|title=|aria-label=|data-/i.test(tag) ? ' ' : ` ${[...tag.matchAll(/\b(?:alt|title|aria-label|data-[\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(m => m[1] ?? m[2] ?? '').join(' | ')} `)
       .replace(/\s+/g, ' ').slice(0, 900)
     // #1208: a plain mailto (no query) is read with the card around it: the heading before the link, the text between, the link's own text
     const card = mailto && attrName === 'href' && /^\s*mailto:[^?&#,;%\s]+\s*$/i.test(tight) ? mailtoCard(html, i - back.length + q) : undefined
@@ -1758,7 +1905,7 @@ export function addressContexts(html: string, at: { i: number; len: number }[]):
 // `quoteAt` is where the href value's opening quote is. Null unless the link is an <a> whose nearest preceding heading is reached with
 // no link, image, form control or other heading in between. Visible text only: tags become spaces, a <br> a record break (a tab, never
 // read as a space between a first and a last name), and `stacked` says another heading sits directly on this one.
-const textOf = (h: string) => decodeEntities(h.replace(/<br\s*\/?>/gi, '\t').replace(/<[^>]*>/g, ' ')).replace(/\u00a0/g, ' ').replace(/ +/g, ' ').trim()
+const textOf = (h: string) => decodeEntities(stripHtml(h, (_, tag) => tag === 'br' ? '\t' : ' ')).replace(/\u00a0/g, ' ').replace(/ +/g, ' ').trim()
 // a link's accessible name: its text plus the alt / title / aria-label of anything inside it (an <img alt="Owen Pike"> names him)
 const linkNameOf = (h: string) => textOf(`${h} ${[...h.matchAll(/\b(?:alt|title|aria-label)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(m => m[1] ?? m[2] ?? '').join(' ')}`)
 export function mailtoCard(html: string, quoteAt: number): { heading: string; between: string; link: string; stacked: boolean; to: string } | undefined {
@@ -1851,7 +1998,7 @@ export function crawlEligibleHolds(): string[] {
   return [...new Set(['outside_window_undated', ...SEARCHABLE_HOLDS])].filter(r => !EVENT_OVER_HOLDS.has(r))
 }
 
-export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string }[]; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
+export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string; leadId?: string }[]; allowContact?: (leadId: string, site: string, value: { name?: string; email?: string | null } | 'site' | 'people') => boolean; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onlySite?: string; phoneOnlyIds?: ReadonlySet<string>; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
   try {
     if (!sitecrawlEnabled(deps.env)) return
     // Caller-supplied jobs and lead subsets are not an ownership boundary. Fail closed before any network or write.
@@ -1971,7 +2118,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         if (displayCountry && status === 200) {
           // Display-only observations require the literal address; do not decode obfuscation here.
           // An opaque token prevents both joining fragments and treating a partial token as a whole address.
-          const visible = html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|noscript|svg|template|blockquote)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '\uFFFC')
+          const visible = visibleHtml(html, { quotes: true, gap: '\uFFFC' })
           for (const a of personalAddresses(visible, cand, true)) {
             if (displaySeen.size >= 200) break
             displaySeen.set(`${url}|${a.address}`, { address: a.address, url, ctx: addressContexts(visible, a.at), literalLocals: a.literalLocals })
@@ -2084,11 +2231,25 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     }
     const readLead = async (l: (typeof leads)[number]): Promise<void> => {
       if (deps.signal?.aborted) return // post-processing deadline: stop starting new sites
-      if (companyFirstContacts) {
+      const phoneOnly = companyFirstContacts && deps.phoneOnlyIds?.has(l.id)
+      const currentPhoneHost = () => {
+        const row = db.prepare('SELECT company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.id = ? AND j.user_id = ?').get(l.id, jobId, tenantId) as { company_domain?: string | null } | undefined
+        return row?.company_domain?.toLowerCase().replace(/^www\./, '')
+      }
+      const phoneHost = phoneOnly ? currentPhoneHost() : undefined
+      if (phoneOnly && !phoneHost) return
+      if (phoneOnly) {
+        db.prepare("DELETE FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'sitecrawl' AND kind = 'company_phone'").run(tenantId, l.id)
+      } else if (companyFirstContacts) {
         await withdrawCompanyFirstPublishedDisplay(db, tenantId, l.id)
+        if (deps.signal?.aborted || (deps.onlySite && deps.allowContact && !deps.allowContact(l.id, deps.onlySite, 'site'))) return
         // A selected refresh withdraws stale role/mail proof even when this
         // visit is withheld or cannot re-read the company page.
-        db.prepare("DELETE FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'sitecrawl' AND kind IN ('person', 'email', 'phone', 'contact')").run(tenantId, l.id)
+        // A previous run may also have copied the old shared inbox onto the
+        // discovery card. Withdraw both copies before checking the site again.
+        db.prepare(`DELETE FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND (
+          (connector = 'sitecrawl' AND kind IN ('person', 'email', 'phone', 'contact', 'company_phone', 'company_route'))
+          OR (connector = 'discover' AND kind = 'email' AND label = ?))`).run(tenantId, l.id, COMPANY_INBOX_LABEL)
       }
       // A lead held because its evidence page blocked us (or needs JavaScript) never has that page fetched again here:
       // the block is known, re-hitting it is pressure on a refusing site, and the answer would be the same. Identity is
@@ -2166,7 +2327,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // homepage name proof and a guessed domain's location rules decide; a model-named site never counts as a linked one.
       if (!anchored && deps.textSites?.length) {   // after the ATS lookup, so a wrong model hint never stops it
         const want = norm(l.company), stem = norm(l.company.split(/\s+/)[0] ?? '')
-        const named = [...new Set(deps.textSites.filter(s => norm(s.company) === want).map(s => { try { return registrable(new URL(/^https?:\/\//i.test(s.website) ? s.website : 'https://' + s.website).hostname.replace(/^www\./, '').toLowerCase()) } catch { return '' } }))]
+        const named = [...new Set(deps.textSites.filter(s => (!s.leadId || s.leadId === l.id) && norm(s.company) === want).map(s => { try { return registrable(new URL(/^https?:\/\//i.test(s.website) ? s.website : 'https://' + s.website).hostname.replace(/^www\./, '').toLowerCase()) } catch { return '' } }))]
         if (named.length === 1) {
           const host = named[0], label = host ? nameLabel(host) : ''
           if (host && siteHostOk(host) && !SOCIAL.test(host) && notBlockedHost(host) && (label === want || (stem.length >= 4 && label.includes(stem))) && !sites.includes(host)) {
@@ -2259,6 +2420,14 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           if (sites.length === 0 && !lookupPending) { audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: l.company, status: 'no_site_linked', results: 0 }); recordDomainUnresolved(db, tenantId, l, ownBlocked ? ownCode : 'no_site_linked', today, nowSec); return }
         }
       }
+      // The buyer already has a proven address. A phone refresh must not
+      // replace that domain with a name guess, redirect or other candidate.
+      if (phoneOnly || deps.onlySite) {
+        // A concurrent first-party check is limited to that one company's site.
+        lookupPending = false
+        sites = sites.filter(candidate => candidate === (phoneOnly ? phoneHost : deps.onlySite))
+        if (!sites.length) return
+      }
       let redirects = 0, asks = 0, robotsStopped = false, answered = false
       const followed = new Set<string>()   // hosts that are themselves forwarding targets: never followed further
       let r: Awaited<ReturnType<typeof crawlSite>> = { found: [], reason: 'name_mismatch', pages: 0 }; let site = sites[0]
@@ -2313,7 +2482,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // the company and the place must agree), and only when the target's own name is the company's (redirectTargetIsCompanys). Never from a
         // site the page linked, never from a target (no chains), never the host that refused the lead's page, never one already tried; at most
         // 3 lookups and 2 follows per lead; a host's answer is remembered for the rest of the scan.
-        if ((r.reason === 'site_unreachable' || r.reason === 'robots_unreachable') && basisOf.get(cand) === 'name_probe' && !followed.has(cand) && redirects < 2 && asks < 3 && !deps.signal?.aborted) {
+        if (!phoneOnly && !deps.onlySite && (r.reason === 'site_unreachable' || r.reason === 'robots_unreachable') && basisOf.get(cand) === 'name_probe' && !followed.has(cand) && redirects < 2 && asks < 3 && !deps.signal?.aborted) {
           let to: string | null = null
           if (redirectSeen.has(cand)) to = redirectSeen.get(cand) ?? null
           else { asks++; try { to = await redirectOf(cand) } catch { to = null } redirectSeen.set(cand, to) }
@@ -2399,15 +2568,21 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       }
       // A deadline that fired during this crawl leaves a partial read: record nothing (no domain, tech, contacts or audit row) rather than a result that looks complete.
       if (deps.signal?.aborted) return
+      if (phoneOnly && (site !== phoneHost || currentPhoneHost() !== phoneHost)) return
       if (unread(r)) { recordDomainUnresolved(db, tenantId, l, r.reason === 'time_budget' ? 'time_budget' : robotsStopped && !answered && unresolved === 'not_confirmed' ? 'site_not_readable' : unresolved, today, nowSec); return }
       // The crawl's own time budget stopping it mid-read is the same class of partial read (#871): the pages actually
       // fetched stay recorded in crawl_pages (facts with their own times), but NO derived domain/tech/contact rows.
       if (r.stoppedBy === 'time') return
+      // The site can resolve a formerly unknown domain. Respect the search's exclusions
+      // before publishing either the site or any of its people and routes.
+      const allowedContact = (value: { name?: string; email?: string | null } | 'site' | 'people') =>
+        !deps.allowContact || deps.allowContact(l.id, site, value)
+      if ((r.reason === 'ok' || r.reason === 'none_published') && !allowedContact('site')) return
       // The site answered but its robots rules could not be read, or forbid reading it: nothing is read, no domain is kept, and the lead says so (#1122).
       if (r.reason !== 'ok' && r.reason !== 'none_published') recordDomainUnresolved(db, tenantId, l, r.reason === 'robots_disallow' ? 'site_not_readable' : 'site_not_read', today, nowSec)   // only rules that FORBID reading are a refusal; rules that could not be fetched are just an unread site
       // The homepage named the company: the domain is confirmed as the company's own site, whether
       // or not it publishes contacts. Record it so leads link out and later runs skip the search.
-      if (r.reason === 'ok' || r.reason === 'none_published') db.prepare('UPDATE leads SET company_domain = ? WHERE id = ? AND scan_job_id = ? AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ?)').run(site, l.id, jobId, jobId, tenantId)
+      if (!phoneOnly && (r.reason === 'ok' || r.reason === 'none_published')) db.prepare('UPDATE leads SET company_domain = ? WHERE id = ? AND scan_job_id = ? AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ?)').run(site, l.id, jobId, jobId, tenantId)
       if (r.reason === 'ok' || r.reason === 'none_published') { try { db.prepare('DELETE FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND connector = ? AND kind = ?').run(l.id, tenantId, 'sitecrawl', DOMAIN_UNRESOLVED_KIND) } catch { /* note only */ } }
       if (!companyFirstContacts && (r.reason === 'ok' || r.reason === 'none_published')) { try { recordEmailGuesses(db, tenantId, l.id, site, [...(localsBySite.get(site) ?? [])], r.found.filter(f => f.kind === 'person').map(f => f.value), { env: deps.env ?? process.env, homeText: r.homeText, where, seen: [...(seenBySite.get(site)?.values() ?? [])] }) } catch { /* never affects the crawl */ } }
       if (!companyFirstContacts && displayCountry && (r.reason === 'ok' || r.reason === 'none_published') && publishedDisplayOffice(r.locationPages ?? [], where, l.company, displayCountry)) {
@@ -2455,6 +2630,24 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         const allowed = (r.reason === 'ok' || r.reason === 'none_published') &&
           domainRelationship(db, tenantId, l.id, site) === 'established' && (ownOrigin || reviewed)
         const strictPages = strictSeenForRead.get(r)
+        const confirmedSite = (r.reason === 'ok' || r.reason === 'none_published') && domainConfirmed(db, tenantId, l.id, site)
+        if (allowed || confirmedSite) {
+          // Only retain numbers on pages checked for THIS company. The distinct
+          // kind keeps a switchboard out of direct-contact and approval logic.
+          const lines = r.found.filter(f => f.kind === 'phone' && f.label === 'Company main line' &&
+            strictPages?.has(f.url) && f.url.length <= 500 && phonePageOnSite(f.url, site))
+          const f = primaryCompanyLine(lines, site, l.source_url, row => row.value, row => row.url)
+          if (f && strictPages) {
+            addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'company_phone', value: f.value,
+              label: f.label, confidence: null, source_url: f.url, source_date: today,
+              retrieved_at: strictPages.get(f.url)!.at })
+            n++
+          }
+        }
+        if (phoneOnly) {
+          audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: site, status: r.reason, results: n })
+          return
+        }
         const strictBuyers: { person: string; quote: string; name: string; email: string | null; source: string; at: number }[] = []
         const cardKey = (v: string) => v.normalize('NFC').toLowerCase().replace(/\s+/g, ' ')
         if (allowed && buyerRoles && strictPages) for (const f of r.found) {
@@ -2474,7 +2667,6 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // page names is still stored, alone - no email, no route, so the email bar is untouched - with the page's own "listed" label.
         // PM ruling 2026-11-22: this person-only fallback needs the domain CONFIRMED (homepage identity-checked; wider than established),
         // never an email or route - those stay on the established path above. Pages of this site only, no redirect elsewhere (below).
-        const confirmedSite = (r.reason === 'ok' || r.reason === 'none_published') && domainConfirmed(db, tenantId, l.id, site)
         if (confirmedSite && buyerRoles && strictBuyers.length === 0) {
           // same guards as the exact-card path: a page on this confirmed site only (never a redirect elsewhere), a title naming no other
           // company, and the page's former/alumni sections cut (extractPeople)
@@ -2482,7 +2674,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           const own = r.found.filter(f => f.kind === 'person' && host(f.url) === site.replace(/^www\./, '') && (!ownOrigin || new URL(f.url).origin === ownOrigin) &&
             !/\s(?:at|@|for|with)\s+\S/i.test(titleOf(f)))
           const buyer = chooseSiteBuyer(own, buyerRoles)
-          if (buyer) {
+          if (buyer && allowedContact({ name: buyer.value.split(',')[0] })) {
             addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: buyer.value.slice(0, 254), label: FALLBACK_BUYER_LABEL, confidence: null,
               source_url: buyer.url.slice(0, 500), source_date: today, retrieved_at: Math.floor((deps.now ?? Date.now()) / 1000) }); n++; named++
             try { audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: site, status: `buyer_fallback basis=${basisOf.get(site) ?? 'unknown'}`.slice(0, 180), results: 1 }) } catch { /* trace only */ }
@@ -2490,7 +2682,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         }
         // Current product readiness selects person and route independently.
         // Publish one matched pair (or one buyer only); never mix two cards.
-        if (strictBuyers.length === 1) {
+        if (strictBuyers.length === 1 && allowedContact(strictBuyers[0])) {
           const buyer = strictBuyers[0]
           const dated = { source_url: buyer.source, source_date: new Date(buyer.at * 1000).toISOString().slice(0, 10), retrieved_at: buyer.at }
           addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: buyer.person,
@@ -2510,11 +2702,11 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // site read for THIS lead (established or identity-confirmed) and printed on that site, never press, support, careers or billing.
         if (allowed || confirmedSite) {
           const row = companyRouteRow(r.found, site, Math.floor((deps.now ?? Date.now()) / 1000), today)
-          if (row) { addEnrichment(db, tenantId, l.id, row); n++; routeStored = true }
+          if (row && allowedContact({ email: row.value })) { addEnrichment(db, tenantId, l.id, row); n++; routeStored = true }
         }
         // #1122 step 3: still no buyer on a confirmed site that links exactly one LinkedIn company page -> one read of that page's People
         // list in the user's own browser (the dazl LinkedIn Reader), only when the workspace set it up. Nothing is fetched from LinkedIn here.
-        if (confirmedSite && buyerRoles && named === 0 && r.linkedinPeople) {
+        if (confirmedSite && buyerRoles && named === 0 && r.linkedinPeople && allowedContact('people')) {
           try { await enqueueCompanyPeople(asDb(db), tenantId, jobId, l.id, r.linkedinPeople) } catch { /* the queue is optional */ }
         }
       } else for (const f of r.found) {
@@ -2536,14 +2728,14 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         let rec: ReturnType<typeof atsRecord> = null
         try { const page = await evidenceGet(atsRecordUrl(postRef)); rec = page ? atsRecord(JSON.parse(page.body), postRef) : null } catch { rec = null }
         const b = rec && rec !== 'missing' ? reportsToBuyer(`${rec.header} ${rec.description}`, buyerRoles) : null
-        if (b) {
+        if (b && allowedContact({ name: b.name })) {
           const at = Math.floor((deps.now ?? Date.now()) / 1000)
           addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: `${b.name}, ${b.title}`.slice(0, 120), label: OWN_POSTING_PERSON_LABEL, confidence: null, source_url: l.source_url.slice(0, 500), source_date: today, retrieved_at: at }); n++; named++
           // PM (#1513 review): the site's own role mailbox is the COMPANY's contact route, never the buyer's email. It is stored under its own
           // kind (company_route), which no recipient, email count or actionability route reads.
           if (companyFirstContacts && !routeStored) {
             const row = companyRouteRow(r.found, site, at, today)
-            if (row) { addEnrichment(db, tenantId, l.id, row); n++ }
+            if (row && allowedContact({ email: row.value })) { addEnrichment(db, tenantId, l.id, row); n++ }
           }
         }
       }

@@ -37,6 +37,8 @@ test('matching a request against the saved profile goes through the link: no key
     const r = await runWithoutAccountSpend('test', () => resolveSearchProfile('dental practices in Ohio', saved as never, 'hermes-search', fetchImpl, chosen.complete!))
     assert.equal(r.source, 'carried')
     assert.equal(calls.filter(c => c.url === LINK.HERMES_GATEWAY_URL).length, 1)
+    assert.match(calls.find(c => c.url === LINK.HERMES_GATEWAY_URL)!.headers['x-dazl-deadline-ms'], /^\d{13}$/)
+    assert.equal(calls.find(c => c.url.endsWith('/health'))!.headers['x-dazl-deadline-ms'], undefined)
     for (const c of calls) { assert.ok(!c.url.includes('api.anthropic.com')); assert.equal(c.headers['x-api-key'], undefined); assert.ok(!JSON.stringify(c).includes('hermes-search')) }
   } finally { for (const k of Object.keys(LINK)) { if (before[k] === undefined) delete process.env[k]; else process.env[k] = before[k] } }
 })

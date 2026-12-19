@@ -6,6 +6,7 @@
 import type Database from 'better-sqlite3'
 import { listLeads } from '../lib/scan/store.ts'
 import { enrichmentsForLeads, type Enrichment } from '../lib/connectors/store.ts'
+import { AMBIGUOUS_COMPANY, CompanyIdentities } from '../lib/scan/company-identity.ts'
 import { companyKey } from '../lib/scan/evidence.ts'
 import { eventDayVerified } from '../lib/scan/scoreboard.ts'
 import { leadHoldReason, timingOptsFor } from '../lib/outreach/lead-hold.ts'
@@ -19,7 +20,7 @@ export interface CaseMetrics {
   candidates: number; leads: number; ready: number; domain_pct: number; named_pct: number; email_pct: number; email_guess_pct: number; email_role_pct: number; dated_pct: number; match_pct: number
   held: Record<string, number>   // why the leads that are not ready are not: the product's own hold words, with counts
 }
-export interface CaseResult extends CaseMetrics { id: string; label: string; status: string; error: string | null; seconds: number; usd: number | null; cost_unsettled?: true; pass: boolean; why: string[] }
+export interface CaseResult extends CaseMetrics { id: string; label: string; status: string; error: string | null; seconds: number; usd: number | null; cost_unsettled?: true; cost_over_cap?: true; pass: boolean; why: string[] }
 
 const pct = (n: number, d: number) => (d === 0 ? 0 : Math.round((n / d) * 100))
 
@@ -103,9 +104,9 @@ export function measureCase(db: Database.Database, tenantId: string, jobId: stri
   const loc = c.expect.location_keywords.map(k => k.toLowerCase()), cat = c.expect.category_keywords.map(k => k.toLowerCase())
   const published = publishedCandidateRowsForLeads(db, tenantId, leads.map(l => l.id)), guessed = guessedRowsForLeads(db, tenantId, leads.map(l => l.id))
   let named = 0, email = 0, guess = 0, role = 0, dated = 0, match = 0, domain = 0
-  // one verdict per COMPANY, matched the way Home's tile and "seen before" match: the same domain OR the same normalised name
+  // one verdict per COMPANY, matched the way Home's tile and "seen before" match: same domain, else an unambiguous name
   // (a lead with a domain and one without, both "Smile Dental", are one company); ready wins
-  const byKey = new Map<string, { ready: boolean; why: string | null }>(), companies: { ready: boolean; why: string | null }[] = []
+  const identities = new CompanyIdentities(), byKey = new Map<string, { ready: boolean; why: string | null }>()
   for (const l of leads) {
     const e = enr[l.id] ?? []
     const company = (l.company ?? '').trim()
@@ -120,13 +121,13 @@ export function measureCase(db: Database.Database, tenantId: string, jobId: stri
     // The place proxy leaves out a hostname's top-level suffix: a bare ".eu" or ".ca" says where a domain is registered, not where the buyer is (#2106).
     const placeText = `${words} ${withoutSuffix(l.source_url ?? '')} ${withoutSuffix(l.company_domain ?? '')}`.toLowerCase()
     if (loc.some(k => keywordIn(placeText, k)) && cat.some(k => keywordIn(text, k))) match++
-    const keys = [l.company_domain ? `d:${l.company_domain.trim().toLowerCase()}` : '', company ? `n:${companyKey(company)}` : ''].filter(k => k.length > 2)
-    if (!keys.length) keys.push(`id:${l.id}`)
-    const why = leadHoldReason(db, tenantId, l, e, timing, at)
-    let v = keys.map(k => byKey.get(k)).find(Boolean)
-    if (!v) { v = { ready: why === null, why }; companies.push(v) } else if (why === null && !v.ready) { v.ready = true; v.why = null }
-    for (const k of keys) byKey.set(k, v)
+    const key = identities.observe(companyKey(company), l.company_domain, l.id)
+    if (!byKey.get(key)?.ready) {
+      const why = leadHoldReason(db, tenantId, l, e, timing, at)
+      if (!byKey.has(key) || why === null) byKey.set(key, { ready: why === null, why })
+    }
   }
+  const companies = identities.verdicts(byKey, () => ({ ready: false, why: AMBIGUOUS_COMPANY }))
   const held: Record<string, number> = {}
   for (const v of companies) if (!v.ready && v.why !== null) held[v.why] = (held[v.why] ?? 0) + 1
   const ready = companies.filter(v => v.ready).length
@@ -144,7 +145,7 @@ export function verdict(m: CaseMetrics, t: MatrixThresholds): { pass: boolean; w
 }
 
 export const DEFINITIONS = [
-  'ready: companies (one per domain or normalised name) the product shows ready (lib/outreach/lead-hold.ts, the rule Home and Leads use); staging counts leads with no review reason',
+  'ready: companies (one per domain or unambiguous normalised name) the product shows ready (lib/outreach/lead-hold.ts, the rule Home and Leads use); staging counts leads with no review reason',
   'domain %: of the leads the scan listed, those with a company website on the lead',
   'named/email/dated/match %: of the leads the scan listed (not of ready ones); named = a person on the lead or on the company\'s own site; email = the lead\'s named buyer (its own named person, else the people on the company\'s site) with their own address on the company\'s own domain: printed on its site under their name, or carrying their name (first name, or first name or initial with surname; a bare surname, a role word or a guess never counts); guess% = a named person with only a pattern guess; role% = a role inbox only, no guess (both shown, never counted); dated = a proven event day (event_date_proof) with a source URL; match = a place AND a category keyword in the lead\'s text (a proxy: staging opens the source pages)',
   'usd: settled model and paid-vendor calls (refused calls excluded); ? means no measured total. TinyFish search/fetch inside its free allowance is priced at 0 and is not in it',

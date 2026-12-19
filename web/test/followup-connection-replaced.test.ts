@@ -31,7 +31,7 @@ async function setup() {
   db.prepare("UPDATE leads SET human_confirmed_at=1800000000, human_confirmed_from='test_review' WHERE id='lead-tr-1'").run()
   db.prepare("INSERT INTO followup_threads (tenant_id, thread_id, lead_id, to_email, root_message_id, last_activity_at, last_lead_reply_at, followups_sent) VALUES (?, ?, 'lead-tr-1', 'sam1@buyer.example', 'root', ?, ?, 0)").run(T, TH, NOW - 4 * DAY, NOW - 4 * DAY)
   db.prepare("INSERT INTO consent_ledger (id, tenant_id, contact, channel, scope, basis, evidence_ref, granted_at, expires_at) VALUES ('c-tr-1', ?, 'sam1@buyer.example', 'email', 'followup', 'reply_interest', 'gmail:x', ?, ?)").run(T, NOW - DAY, NOW + 90 * DAY)
-  db.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, sent_at) VALUES ('orig-tr-1', ?, 'lead-tr-1', 'sam1@buyer.example', 'Intro', 'Thanks for the earlier conversation note.', 'sent', ?)").run(T, NOW - 4 * DAY)
+  db.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, thread_id, sent_at) VALUES ('orig-tr-1', ?, 'lead-tr-1', 'sam1@buyer.example', 'Intro', 'Thanks for the earlier conversation note.', 'sent', ?, ?)").run(T, TH, NOW - 4 * DAY)
   await connect(db, 'rt-old')
   db.prepare('UPDATE gmail_accounts SET read_granted = 1 WHERE tenant_id = ?').run(T)
   acceptReadConsent(db, T)

@@ -11,6 +11,14 @@ import { GET, POST } from '../../app/api/outreach/inbox/route.ts'
 globalThis.fetch = (async () => { throw new Error('Unexpected network call') }) as typeof fetch
 const A = { id: 'A', business_name: 'Acme' }, B = { id: 'B', business_name: 'Beta' }
 const get = (q: string) => GET(new NextRequest(`http://localhost/api/outreach/inbox${q}`, { method: 'GET' }))
+async function viewed(thread_id: string) {
+  const detail = await get('?thread_id=' + thread_id)
+  assert.equal(detail.status, 200)
+  const { messages } = await detail.json()
+  const receipts = messages.flatMap((row: { receipt?: string }) => row.receipt ? [row.receipt] : [])
+  assert.ok(receipts.length)
+  return { thread_id, action: 'read', receipts }
+}
 const post = (body: unknown) => POST(new NextRequest('http://localhost/api/outreach/inbox', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', origin: 'http://localhost', host: 'localhost' } }))
 const NOW = 1_800_000_000
 const PA = 'a'.repeat(24), PA2 = 'c'.repeat(24), PB = 'b'.repeat(24)
@@ -56,19 +64,26 @@ test('GET /api/outreach/inbox paged list and POST /api/outreach/inbox read: own 
   assert.equal((await get('?cursor=garbage')).status, 400)
   assert.equal((await post({ thread_id: 'AMARKER-T1' })).status, 400)
   // Same-origin JSON only (lib/same-origin.ts), as the neighbouring cookie-authenticated writes: nothing is marked.
-  const foreign = (headers: Record<string, string>) => POST(new NextRequest('http://localhost/api/outreach/inbox', { method: 'POST', body: JSON.stringify({ thread_id: 'AMARKER-T3', action: 'read' }), headers }))
+  const third = await viewed('AMARKER-T3')
+  const foreign = (headers: Record<string, string>) => POST(new NextRequest('http://localhost/api/outreach/inbox', { method: 'POST', body: JSON.stringify(third), headers }))
   assert.equal((await foreign({ 'content-type': 'application/json', origin: 'https://evil.example' })).status, 400)
   assert.equal((await foreign({ 'content-type': 'text/plain' })).status, 400)
-  assert.equal((db.prepare("SELECT count(*) AS n FROM inbox_thread_reads WHERE thread_id = 'AMARKER-T3'").get() as { n: number }).n, 0)
+  assert.equal((db.prepare("SELECT count(*) AS n FROM inbound_messages WHERE thread_id = 'AMARKER-T3' AND inbox_read_at IS NOT NULL").get() as { n: number }).n, 0)
 
   // Mark read: own thread only; another tenant's thread answers exactly like an unknown one and writes nothing.
-  assert.equal((await post({ thread_id: 'AMARKER-T1', action: 'read' })).status, 200)
+  const observed = await viewed('AMARKER-T1')
+  for (const receipts of [undefined, [], [Number.MAX_SAFE_INTEGER], ['9999999999']]) {
+    assert.equal((await post({ ...observed, receipts, read_upto: Number.MAX_SAFE_INTEGER })).status, 400)
+  }
+  assert.equal((await post({ ...observed, thread_id: 'AMARKER-T2' })).status, 409)
+  assert.equal((await (await get('')).json()).counts.unread, 121)
+  assert.equal((await post(observed)).status, 200)
   assert.equal((await (await get('')).json()).counts.unread, 120)
   setUser(B)
-  const cross = await post({ thread_id: 'AMARKER-T2', action: 'read' })
-  const unknown = await post({ thread_id: 'no-such-thread', action: 'read' })
+  const cross = await post({ ...observed, thread_id: 'AMARKER-T2' })
+  const unknown = await post({ ...observed, thread_id: 'no-such-thread' })
   assert.equal(cross.status, 404); assert.equal(await cross.text(), await unknown.text())
-  assert.deepEqual(db.prepare("SELECT tenant_id, thread_id FROM inbox_thread_reads ORDER BY thread_id").all(), [{ tenant_id: 'A', thread_id: 'AMARKER-T1' }])
+  assert.deepEqual(db.prepare("SELECT tenant_id, thread_id FROM inbound_messages WHERE inbox_read_at IS NOT NULL ORDER BY thread_id").all(), [{ tenant_id: 'A', thread_id: 'AMARKER-T1' }])
   // B's list and filters return its own rows. Foreign and absent filters are indistinguishable.
   const b = await (await get('')).json()
   assert.deepEqual(b.threads.map((t: { thread_id: string }) => t.thread_id), ['BMARKER-THREAD'])
@@ -94,9 +109,9 @@ test('GET /api/outreach/inbox paged list and POST /api/outreach/inbox read: own 
 
 test('POST /api/outreach/inbox read is an operator write: a viewer of A is refused and marks nothing; the viewer still reads A; an operator marks', async () => {
   const db = build()
-  const reads = () => db.prepare('SELECT tenant_id, thread_id FROM inbox_thread_reads ORDER BY tenant_id, thread_id').all()
+  const reads = () => db.prepare('SELECT tenant_id, thread_id FROM inbound_messages WHERE inbox_read_at IS NOT NULL ORDER BY tenant_id, thread_id').all()
   setUser({ id: 'A', actorId: 'V', role: 'viewer', business_name: 'Acme' })
-  const refused = await post({ thread_id: 'AMARKER-T1', action: 'read' })
+  const refused = await post(await viewed('AMARKER-T1'))
   assert.equal(refused.status, 403)
   assert.deepEqual(await refused.json(), { error: 'forbidden', needs: 'operate' })
   assert.deepEqual(reads(), [])
@@ -104,6 +119,6 @@ test('POST /api/outreach/inbox read is an operator write: a viewer of A is refus
   assert.equal(seen.counts.unread, 121, 'the viewer reads A\'s inbox, and reading marks nothing')
   assert.deepEqual(reads(), [])
   setUser({ id: 'A', actorId: 'O', role: 'operator', business_name: 'Acme' })
-  assert.equal((await post({ thread_id: 'AMARKER-T1', action: 'read' })).status, 200)
+  assert.equal((await post(await viewed('AMARKER-T1'))).status, 200)
   assert.deepEqual(reads(), [{ tenant_id: 'A', thread_id: 'AMARKER-T1' }])
 })

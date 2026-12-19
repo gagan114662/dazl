@@ -67,7 +67,11 @@ async function scenario(db: Db, engine: string) {
 
   // 2a. per email: 3 an hour, each from its own IP; the 4th gets the generic 429, the same for known and unknown
   for (const email of ['known@example.test', 'nobody-841@example.test']) {
-    for (let i = 2; i <= 3; i++) assert.equal((await forgot(email)).status, 200, `[${engine}] ${email} request ${i}`)
+    for (let i = 2; i <= 3; i++) {
+      assert.equal((await forgot(email)).status, 200, `[${engine}] ${email} request ${i}`)
+      // Exercise distinct requests after handoff. Two overlapping handoffs are intentionally coalesced (#2324).
+      await settleAfter()
+    }
   }
   const knownOver = await answer(await forgot('known@example.test'))
   const unknownOver = await answer(await forgot('nobody-841@example.test'))
@@ -99,7 +103,7 @@ async function scenario(db: Db, engine: string) {
     await settleAfter()
     assert.deepEqual(known, sent, `[${engine}] a failed send answers like an unknown address`)
     assert.equal(known.status, 200)
-    assert.deepEqual(errors.map(e => e.where), ['/api/auth/reset/request'], `[${engine}] the failed send is recorded once`)
+    assert.deepEqual(errors.map(e => e.where), ['account-mail:reset'], `[${engine}] the failed send is recorded once`)
   } finally { failing = false }
 
   // 3. verification resend: 3 an hour per account and per email, 10 an hour per IP, every one the generic 429

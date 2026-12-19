@@ -190,7 +190,7 @@ test('[sqlite] a confirmed first-party lead with no contact is not draftable: on
       assert.throws(() => createDraft(raw, 'A', id, 'Seller'), (e: unknown) => e instanceof OutreachError && e.code === 'no_email_contact')
       // the card rule both views render (Leads cards and Home's journey/first-run cards): the same reason, in words
       assert.equal(publishedEmail(l), null)
-      const NO_EMAIL = { ok: false, reason: 'No published email address to draft to yet. See Details to look for one.' }
+      const NO_EMAIL = { ok: false, reason: 'No published email address to draft to yet.' }
       assert.deepEqual(approveState(l), NO_EMAIL)
       assert.deepEqual(leadCardSummary(l).approve, NO_EMAIL)
       // the Leads view's details: a named note and the existing contact search on the company website, not an empty state
