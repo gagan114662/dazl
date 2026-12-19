@@ -18,7 +18,8 @@ import { readLeadsSort, writeLeadsSort, sortLeads, type LeadsSort, type LeadsSor
 
 type TableLead = Parameters<typeof leadCardSummary>[0] & ResultContactLead & { lookalike_fit?: LookalikeFit | null }
 
-const channels = [['all', 'All'], ['contact', 'With contact'], ['email', 'Email'], ['phone', 'Phone']] as const
+// #1601: each pill is named for what it counts. A lead reached only on LinkedIn is ready without either, so it is not here.
+const channels = [['all', 'All'], ['contact', 'Email or phone'], ['email', 'Email'], ['phone', 'Phone']] as const
 type LeadTab = 'review' | 'approved' | 'rejected' | 'research'
 
 export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approved, openId, onOpen, onVisibleIds, researchIds }: {

@@ -17,7 +17,7 @@ export function filterProspects<T extends Prospect>(ordered: readonly T[], { que
   const text = fold(query)
   const digits = /^[+().\d\s-]+$/.test(text) ? text.replace(/\D/g, '') : ''
   // Count leads matching the search before applying the channel. A lead with
-  // both an email and two phones is still one lead in the With contact pill.
+  // both an email and two phones is still one lead in the Email or phone pill.
   const counts = { all: 0, contact: 0, email: 0, phone: 0 }
   const rows = ordered.filter(({ c, person, contact }) => {
     if (text && !fold(c.company).includes(text) &&
