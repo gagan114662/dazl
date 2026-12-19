@@ -494,5 +494,5 @@ test('#1043 a saved competitor is withheld from its own workspace only, and an u
   assert.equal(stream('B'), 1, 'another workspace keeps the company')
   assert.equal(stream('A'), 0, 'the workspace that saved it as a competitor does not')
   db.exec('ALTER TABLE tenant_competitors RENAME COLUMN name TO broken')
-  assert.throws(() => stream('B'), 'a list that cannot be read is not an empty list')
+  assert.throws(() => stream('B'), /no such column/, 'a list that cannot be read is not an empty list')
 })

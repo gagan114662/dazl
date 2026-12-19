@@ -9,8 +9,8 @@ const name = (s: string) => {
   return n.replace(SUFFIX, '').trim() || n
 }
 const host = (s: string) => s.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').split(/[/?#:]/)[0]
-// A website has a label of three or more characters before its ending, so a bare ending ("co.uk") is not one.
-const isHost = (s: string) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(s) && s.split('.')[0].length >= 3 && !/^(com?|net|org|gov|edu|ac)$/.test(s.split('.')[0])
+// A website has its own label before its ending, so a bare ending ("co.uk", "com.au") is not one.
+const isHost = (s: string) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(s) && s.split('.')[0].length >= 2 && !/^(com?|net|org|gov|edu|ac|or|ne|go)$/.test(s.split('.')[0])
 
 export function savedCompetitor(competitors: readonly string[], lead: { company: string; company_domain?: string | null }): string | null {
   const company = name(lead.company)

@@ -18,6 +18,7 @@ test('#1043 a saved competitor is matched by its name or its website', () => {
   assert.equal(savedCompetitor(['zoominfo.com'], { company: 'ZoomInfo', company_domain: null }), 'zoominfo.com', 'a saved site names the company when the lead has no site')
   assert.equal(savedCompetitor(['https://www.zoominfo.com/pricing?x=1'], { company: 'ZoomInfo Inc.', company_domain: null }), 'https://www.zoominfo.com/pricing?x=1', 'a saved address with a path')
   assert.equal(savedCompetitor(['三菱'], { company: '三菱', company_domain: null }), '三菱', 'a name in another script')
+  assert.equal(savedCompetitor(['zz.example'], { company: 'ZZ', company_domain: 'www.zz.example' }), 'zz.example', 'a two-letter site is still a site')
   assert.equal(savedCompetitor(['Café Société'], { company: 'Cafe Societe Ltd', company_domain: null }), 'Café Société', 'accents')
 })
 
