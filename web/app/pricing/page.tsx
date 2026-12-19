@@ -26,7 +26,7 @@ async function ProOffer({ compact = false }: { compact?: boolean }) {
       <h2 className="text-3xl font-semibold">Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month</h2>
       <p className="mt-3">{PRICE_DISCLOSURE} Usage budgets still apply.</p>
       <p className="mt-2">Renews monthly until canceled. Your free plan stays free unless you subscribe.</p>
-      <a className="mt-4 inline-flex min-h-11 items-center underline" href="/app/billing">Review Pro in Dazl</a>
+      <a className="mt-6 inline-flex min-h-12 items-center gap-3 rounded-full bg-dazl-canvas px-6 font-medium text-dazl-ink hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-dazl-canvas" href="/app/billing" data-testid="pricing-pro-cta">Review Pro in Dazl <span aria-hidden="true">→</span></a>
     </section>
   )
 }
