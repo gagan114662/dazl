@@ -13,8 +13,9 @@ import { saveKey } from '../lib/llm/key-store.ts'
 import { REJECT_REASONS, rejectLead, releaseLead } from '../lib/scan/feedback.ts'
 import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import { createQueryJob } from '../lib/scan/store.ts'
-import { rejectedLeftOut, rejectionWords } from '../lib/scan/rejected-left-out.ts'
-import { readRejectedLeftOut } from '../lib/scan/rejected-left-out-read.ts'
+import { rejectedLeftOut, rejectionIdsIn, rejectionWords } from '../lib/scan/rejected-left-out.ts'
+import type { Db } from '../lib/db/client.ts'
+import { ACTIVE_CHUNK, readRejectedLeftOut } from '../lib/scan/rejected-left-out-read.ts'
 
 const recorded = [{ candidates: [
   { company: 'Ridge Studio', fate: 'dropped:previously_rejected:wrong_industry:82d75171dd02ca21f6cf8476' },
@@ -34,10 +35,13 @@ const active = [
 test('#754: each company a search left out because it was rejected is listed once, in plain words, with the lead that undoes it', () => {
   const list = rejectedLeftOut(recorded, active)
   assert.deepEqual(list, [
-    { company: 'Ridge Studio', why: 'wrong industry', lead_id: 'a'.repeat(24) },
-    { company: 'Harbor Works', why: 'already a customer', lead_id: 'b'.repeat(24) },
-    { company: 'Lead Gone', why: 'competitor', lead_id: null },
+    { company: 'Ridge Studio', why: 'wrong industry', lead_id: 'a'.repeat(24), found: 2 },
+    { company: 'Harbor Works', why: 'already a customer', lead_id: 'b'.repeat(24), found: 1 },
+    { company: 'Lead Gone', why: 'competitor', lead_id: null, found: 1 },
   ])
+  // The ids the store is asked about are only the ones this search recorded, each once.
+  assert.deepEqual(rejectionIdsIn(recorded), ['82d75171dd02ca21f6cf8476', 'eb165f9b131503f8aa44b8dc', 'e8d7fb2446c63935721c589c', 'ae785210998cd29781d899d2'])
+  assert.deepEqual(rejectionIdsIn(null), [])
   assert.doesNotMatch(JSON.stringify(list), /previously_rejected|wrong_industry|existing_relationship|82d75171/)
   assert.deepEqual(rejectedLeftOut(null, active), [])
   assert.deepEqual(rejectedLeftOut([{ candidates: 'damaged' }, null, 7], active), [])
@@ -102,7 +106,7 @@ test('#754: a later search names the rejected company it left out, only to its o
   const job = await search([found, alias])
   assert.equal(db.prepare('SELECT count(*) FROM leads WHERE scan_job_id=?').pluck().get(job), 0)
 
-  assert.deepEqual(await readRejectedLeftOut(store, tenant, job), { left_out: [{ company: customer, why: 'wrong industry', lead_id: 'prior' }], partial: false })
+  assert.deepEqual(await readRejectedLeftOut(store, tenant, job), { left_out: [{ company: customer, why: 'wrong industry', lead_id: 'prior', found: 2 }], partial: false })
   // Another account asking for this search learns nothing, exactly as for a search that does not exist.
   assert.equal(await readRejectedLeftOut(store, other, job), null)
   assert.equal(await readRejectedLeftOut(store, tenant, 'f'.repeat(24)), null)
@@ -120,4 +124,27 @@ test('#754: a later search names the rejected company it left out, only to its o
   const next = await search([found])
   assert.equal(db.prepare('SELECT count(*) FROM leads WHERE scan_job_id=?').pluck().get(next), 1)
   assert.deepEqual(await readRejectedLeftOut(store, tenant, next), { left_out: [], partial: false })
+})
+
+test('#754: the store is asked only about the rejections this search recorded, in bounded batches, always for the one account', async () => {
+  const ids = Array.from({ length: ACTIVE_CHUNK * 2 + 5 }, (_, i) => i.toString(16).padStart(24, '0'))
+  const report = { candidates: ids.map((id, i) => ({ company: 'Firm ' + i, fate: 'dropped:previously_rejected:not_useful:' + id })) }
+  const asked: { sql: string; params: unknown[] }[] = []
+  const fake = {
+    get: async () => ({ id: 'job' }),
+    all: async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('scan_run_report')) return [{ attempt: 1, report: JSON.stringify(report) }]
+      asked.push({ sql, params })
+      return params.slice(1).map(id => ({ id, lead_id: null }))
+    },
+  } as unknown as Db
+  const list = await readRejectedLeftOut(fake, tenant, 'a'.repeat(24))
+  assert.equal(list?.left_out.length, ids.length)
+  assert.equal(asked.length, 3)
+  for (const q of asked) {
+    assert.match(q.sql, /tenant_id = \? AND verdict = 'reject' AND reset_at IS NULL AND id IN \(/)
+    assert.equal(q.params[0], tenant)
+    assert.ok(q.params.length - 1 <= ACTIVE_CHUNK)
+  }
+  assert.deepEqual(asked.flatMap(q => q.params.slice(1)), ids)
 })
