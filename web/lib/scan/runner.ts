@@ -96,7 +96,7 @@ import { enrichJobSignals } from '../signals/index.ts'
 import { techQueries } from '../signals/tech-observations.ts'
 import { compileTargeting, planConditions } from './targeting.ts'
 import { applySalesHiringGate, requestedGateRoles, failClosedSalesHiring, persistHeldState, postingKey, type QuoteEvidence, type HeldLead } from './sales-hiring-gate.ts'
-import { beginEnrichment, endEnrichment, recordInlineVerification, ENRICH_STALE_S } from './enrichment.ts'
+import { beginDiscoveryEnrichment, beginEnrichment, endEnrichment, recordInlineVerification, ENRICH_STALE_S } from './enrichment.ts'
 import { snapshotLeads, completeLeads } from './completion.ts'
 import { regradeFromKeptContacts, enforceContactSource } from './contact-agreement.ts'
 import { primarySignalKind } from './score.ts'
@@ -685,6 +685,7 @@ export function pickVendor(db: Database.Database, tenantId: string): Vendor | nu
 // A stop request (or a reaped/re-claimed attempt) must not start NEW provider or network work.
 // It cannot interrupt a call already awaited; that call may finish and be billed, but its result is discarded.
 class ScanStopped extends Error { constructor() { super('scan_stopped') } }
+class DiscoverySaveFailed extends Error {}
 // Optional whole-scan budget: an ADMISSION guard, not a wall-clock maximum. It is checked only in assertOwned,
 // i.e. before a NEW phase starts, after the previous await has already returned. It cannot end an awaited call: a
 // provider/fetch call that never settles is bounded only by its own transport abort (SCAN_LLM_TIMEOUT_MS 150 s,
@@ -856,7 +857,7 @@ function discoveryKey(db: Database.Database, job: Job, lead: LeadDraft, review: 
   return first && first !== host ? other : base
 }
 
-function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pending', error: string | null, out: VerifyOutcome | null = null, candidates: number | null = null, ledger?: SourceRunLedger, mode?: 'stream' | 'discover'): boolean {
+function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pending', error: string | null, out: VerifyOutcome | null = null, candidates: number | null = null, ledger?: SourceRunLedger, mode?: 'stream' | 'discover', publication?: { saveContacts: () => void; markEnrichment: () => void }): boolean {
   const streaming = mode === 'stream'
   if (accountingFailed.has(job)) { status = 'failed'; error = 'accounting_failed'; out = null; candidates = null }
   else if (uncertainSpend.has(job) || spendAttemptUncertain()) { status = 'failed'; error = 'accounting_uncertain'; out = null; candidates = null }
@@ -900,6 +901,9 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
       if (result.changes) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
     }
     if (streaming) return true
+    // Save the contacts before the ledger acknowledges its pending model
+    // calls. A rejected contact write must not discard that usage record.
+    if (mode === 'discover' && out) publication?.saveContacts()
     // Only a finished, owned repeat consumes freshness. Never mark an early
     // publication or a failed attempt as seen, or touch another tenant's watch.
     if (mode === 'discover' && status === 'done' && job.watch_id &&
@@ -911,6 +915,7 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
       `UPDATE scan_jobs SET status = ?, error = ?, claimed_at = NULL, candidates = ?, verified = ?, needs_review = ?, dropped = ?, drop_reasons = ?,
          finished_at = CASE WHEN ? = 'pending' THEN NULL ELSE CAST(strftime('%s','now') AS INTEGER) END WHERE id = ?`,
     ).run(status, error, candidates, status === 'done' ? leads.length : null, status === 'done' ? review.length : null, dropped, out ? JSON.stringify(out.dropped) : null, status, job.id)
+    if (mode === 'discover' && status === 'done') publication?.markEnrichment()
     return true
   }).immediate()
   if (!streaming && owned && status === 'done') void searchFinished(sqliteDb(db), job.user_id, job.id, leads.length, review.length) // #1616: counts only
@@ -1002,6 +1007,12 @@ function hasUnsettledCall(db: Database.Database, job: Job): boolean {
 }
 function failOrRetry(db: Database.Database, job: Job, e: unknown, ledger?: SourceRunLedger): 'done' | 'failed' | 'retry' {
   failureCause.set(job, e)
+  if (e instanceof DiscoverySaveFailed) {
+    // Both publication attempts failed. Commit just the terminal state and
+    // usage, leaving every previously streamed lead and contact intact.
+    finish(db, job, 'failed', 'discovery_save_failed', null, null, ledger)
+    return 'failed'
+  }
   if (e instanceof ScanTimedOut) { finish(db, job, 'failed', 'scan_timeout', null, null, ledger); return 'failed' }
   if (e instanceof ScanStopped) return 'done' // nothing to retry or fail: the stop/re-claim owns the row; queue completion or a stale token is a no-op
   // A paid call answered but its cost could not be saved: the scan ends with its own status, never retried (a retry would pay again) and never reported as an empty search.
@@ -2194,64 +2205,90 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // #1579 (production, 2026-11-23): a request accepted as company-first and answered here is the lane's scan. Left marked, every page, the
   // leads API and the spreadsheet hold its leads for the older rollout's final checks, which this lane never runs: 7 and 5 paid leads, none shown.
   if (hasCompanyFirstBudget(job.run_budget)) db.prepare("UPDATE scan_jobs SET run_budget = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?").run(unmarkCompanyFirstBudget(job.run_budget ?? null), job.id, job.user_id, job.attempts)
-  // #2124: when the paid discovery/enrich step's usage was unknown, the scan ends accounting_uncertain but keeps the leads already found
-  // (for review) - never 'done' with no error, never re-run (that could bill it twice).
-  if (!finish(db, job, run.discoveryUncertain ? 'failed' : 'done', run.discoveryUncertain ? 'accounting_uncertain' : null, out, candidates.length, ledger, 'discover')) return 'failed'
-  if(verificationStarted!==null&&verificationFinished!==null)recordInlineVerification(db,job.id,job.user_id,job.attempts,verificationStarted,verificationFinished)
-  // Keep each page's contacts on its own company, even when two names coincide.
-  const rows = db.prepare('SELECT id, company, source_url, dedup_key FROM leads WHERE scan_job_id = ?').all(job.id) as { id: string; company: string; source_url: string; dedup_key: string }[]
   const byId = new Map<string, CheckedLead>()
   const forLinkedIn: LaneLead[] = []
   const needsContactCrawl: { id: string; company: string; source_url: string; signal: string; evidence_excerpt: string | null; person: string | null }[] = []
   const phoneOnly: typeof needsContactCrawl = []
   const siteHints: { leadId: string; company: string; website: string }[] = []
   const jobBankDomainLookups = new Set<string>()
-  for (const l of checked) {
-    const key = discoveryKey(db, job, discoveredLead(l, now), !isShown(l))
-    const row = rows.find(r => r.dedup_key === key && r.source_url === l.evidence_url && r.company === l.company.slice(0, 150))
-    if (!row) continue
-    byId.set(row.id, l)
-    if (isShown(l)) {
-      if (!rules.hasPersonRule(l.company, l.domain)) forLinkedIn.push({ id: row.id, domain: l.domain, hasProfile: !!l.linkedin_url })
-      if (!l.person || !l.email) {
-        if (!l.domain && isJobBankPosting(l.evidence_url)) jobBankDomainLookups.add(row.id)
-        needsContactCrawl.push({ ...row, signal: l.signal, evidence_excerpt: l.evidence_quote, person: l.person })
-        if (l.domain) siteHints.push({ leadId: row.id, company: l.company, website: l.domain })
-      } else if (l.domain && !l.request_reply) {
-        // Keep existing name/email work first and use the same bounded website pass.
-        phoneOnly.push({ ...row, signal: l.signal, evidence_excerpt: l.evidence_quote, person: l.person })
-        siteHints.push({ leadId: row.id, company: l.company, website: l.domain })
+  // The browser reuses the first completed list. A separate web process
+  // must never see 'done' between the job commit and the contact writes.
+  // Publish the initial contacts and any pending website pass atomically.
+  // No network reads run in this transaction.
+  const saveContacts = () => {
+    // Keep each page's contacts on its own company, even when two names coincide.
+    const rows = db.prepare('SELECT id, company, source_url, dedup_key FROM leads WHERE scan_job_id = ?').all(job.id) as { id: string; company: string; source_url: string; dedup_key: string }[]
+    for (const l of checked) {
+      const key = discoveryKey(db, job, discoveredLead(l, now), !isShown(l))
+      const row = rows.find(r => r.dedup_key === key && r.source_url === l.evidence_url && r.company === l.company.slice(0, 150))
+      if (!row) continue
+      byId.set(row.id, l)
+      if (isShown(l)) {
+        if (!rules.hasPersonRule(l.company, l.domain)) forLinkedIn.push({ id: row.id, domain: l.domain, hasProfile: !!l.linkedin_url })
+        if (!l.person || !l.email) {
+          if (!l.domain && isJobBankPosting(l.evidence_url)) jobBankDomainLookups.add(row.id)
+          needsContactCrawl.push({ ...row, signal: l.signal, evidence_excerpt: l.evidence_quote, person: l.person })
+          if (l.domain) siteHints.push({ leadId: row.id, company: l.company, website: l.domain })
+        } else if (l.domain && !l.request_reply) {
+          // Keep existing name/email work first and use the same bounded website pass.
+          phoneOnly.push({ ...row, signal: l.signal, evidence_excerpt: l.evidence_quote, person: l.person })
+          siteHints.push({ leadId: row.id, company: l.company, website: l.domain })
+        }
       }
+      // GetFoolish/dazl-qa#15: the request's conditions this lead's proof did not show, or contradicts, each in the request's own words.
+      for (const [kind, label, list] of [[CONDITION_UNCONFIRMED, 'Not confirmed on the proof page', l.unconfirmed_conditions], [CONDITION_CONTRADICTED, 'The evidence appears to contradict this', l.contradicted_conditions]] as const)
+        for (const value of list ?? []) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind, value: value.slice(0, 254), label, confidence: null,
+          source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
+      if (!isShown(l) && l.quote_on_page && l.claim_lacks.length > 0) {
+        const missingWords = l.claim_lacks.join(', ')
+        const preview = missingWords.slice(0, 253)
+        const boundary = preview.lastIndexOf(', ')
+        const value = missingWords.length <= 254 ? missingWords : `${boundary > 0 ? preview.slice(0, boundary) : preview}…`
+        addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'claim_lacks',
+          // An engine lead's claim_lacks are the request's conditions its reviewer could not confirm, not words absent from a quote.
+          value, label: usedEngine ? 'Conditions in the request that were not confirmed' : 'Words missing from the cited evidence', confidence: null,
+          source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
+      }
+      // Contact depth (2026-12-14): how the company qualified against the seller's customer profile, with the sentence it rests on.
+      if (l.qualification) saveProfileMatch(db, job.user_id, row.id, l.qualification, now)
+      if (l.request_reply) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'request_reply',value:l.request_reply.slice(0,254),label:REQUEST_REPLY_LABEL,confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
+      if (l.contact_research) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'contact_research',value:publicContactResearchReason(l.contact_research.reason),label:'Contact research result',confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
+      if (l.person) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: buyerPersonLabel(l), confidence: null,
+        source_url: l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
+      if (l.email && l.email_source_url) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'email', value: l.email.slice(0, 254), label: PAGE_PROVEN_EMAIL_LABEL, confidence: null,
+        source_url: l.email_source_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
+      if (l.linkedin_url) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'linkedin', value: l.linkedin_url.slice(0, 254), label: 'linked from a public page', confidence: null,
+        source_url: l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
+      if (l.likely_email && !l.email) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'likely_email', value: l.likely_email.slice(0, 254), label: LIKELY_EMAIL_LABEL, confidence: null,
+        source_url: l.likely_email_source_url ?? l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     }
-    // GetFoolish/dazl-qa#15: the request's conditions this lead's proof did not show, or contradicts, each in the request's own words.
-    for (const [kind, label, list] of [[CONDITION_UNCONFIRMED, 'Not confirmed on the proof page', l.unconfirmed_conditions], [CONDITION_CONTRADICTED, 'The evidence appears to contradict this', l.contradicted_conditions]] as const)
-      for (const value of list ?? []) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind, value: value.slice(0, 254), label, confidence: null,
-        source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
-    if (!isShown(l) && l.quote_on_page && l.claim_lacks.length > 0) {
-      const missingWords = l.claim_lacks.join(', ')
-      const preview = missingWords.slice(0, 253)
-      const boundary = preview.lastIndexOf(', ')
-      const value = missingWords.length <= 254 ? missingWords : `${boundary > 0 ? preview.slice(0, boundary) : preview}…`
-      addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'claim_lacks',
-        // An engine lead's claim_lacks are the request's conditions its reviewer could not confirm, not words absent from a quote.
-        value, label: usedEngine ? 'Conditions in the request that were not confirmed' : 'Words missing from the cited evidence', confidence: null,
-        source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
-    }
-    // Contact depth (2026-12-14): how the company qualified against the seller's customer profile, with the sentence it rests on.
-    if (l.qualification) saveProfileMatch(db, job.user_id, row.id, l.qualification, now)
-    if (l.request_reply) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'request_reply',value:l.request_reply.slice(0,254),label:REQUEST_REPLY_LABEL,confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
-    if (l.contact_research) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'contact_research',value:publicContactResearchReason(l.contact_research.reason),label:'Contact research result',confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
-    if (l.person) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: buyerPersonLabel(l), confidence: null,
-      source_url: l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
-    if (l.email && l.email_source_url) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'email', value: l.email.slice(0, 254), label: PAGE_PROVEN_EMAIL_LABEL, confidence: null,
-      source_url: l.email_source_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
-    if (l.linkedin_url) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'linkedin', value: l.linkedin_url.slice(0, 254), label: 'linked from a public page', confidence: null,
-      source_url: l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
-    if (l.likely_email && !l.email) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'likely_email', value: l.likely_email.slice(0, 254), label: LIKELY_EMAIL_LABEL, confidence: null,
-      source_url: l.likely_email_source_url ?? l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
   }
-  if ((needsContactCrawl.length || phoneOnly.length) && sitecrawlEnabled()) {
-    beginEnrichment(db, job.id, job.attempts)
+  let crawlPending = false
+  const markEnrichment = () => {
+    if ((needsContactCrawl.length || phoneOnly.length) && sitecrawlEnabled()) {
+      beginDiscoveryEnrichment(db, job.id, job.user_id, job.attempts)
+      crawlPending = true
+    } else if (verificationStarted !== null && verificationFinished !== null) {
+      recordInlineVerification(db, job.id, job.user_id, job.attempts, verificationStarted, verificationFinished)
+    }
+  }
+  try {
+    // #2124: keep checked leads when accounting is uncertain, never retry.
+    if (!finish(db, job, run.discoveryUncertain ? 'failed' : 'done', run.discoveryUncertain ? 'accounting_uncertain' : null,
+      out, candidates.length, ledger, 'discover', { saveContacts, markEnrichment })) return 'failed'
+  } catch (error) {
+    // Discovery already settled. Keep the checked companies without
+    // automatically repeating the search if their contact write failed.
+    failureCause.set(job, error)
+    ledger.report({ stop: { code: 'discovery_save_failed', spend_refusal_reason: null } })
+    try {
+      finish(db, job, 'failed', 'discovery_save_failed', out, candidates.length, ledger, 'discover')
+    } catch (cause) {
+      throw new DiscoverySaveFailed('discovery_save_failed', { cause })
+    }
+    return 'failed'
+  }
+  if (crawlPending) {
     const completedCrawlIds = needsContactCrawl.filter(row => websites.completed(row.id, byId.get(row.id)?.domain ?? null)).map(row => row.id)
     try {
       const signal = AbortSignal.timeout(postFinishBudgetMs())

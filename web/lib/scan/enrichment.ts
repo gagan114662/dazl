@@ -26,6 +26,14 @@ export function enrichState(job: EnrichFields, nowS = Math.floor(Date.now() / 10
 // What to show a person: 'enriching' while the stage runs, otherwise the stored status.
 export const effectiveStatus = (job: EnrichFields, nowS?: number): string => enrichState(job, nowS) === 'running' ? 'enriching' : job.status
 
+// Inside discovery's publication transaction, a missing marker would let
+// readers see a completed search before the website pass has even started.
+export function beginDiscoveryEnrichment(db: Database.Database, jobId: string, tenant: string, attempt: number): void {
+  const result = db.prepare(`UPDATE scan_jobs SET enrich_started_at = CAST(strftime('%s','now') AS INTEGER), enrich_finished_at = NULL
+    WHERE id = ? AND user_id = ? AND status = 'done' AND attempts = ?`).run(jobId, tenant, attempt)
+  if (result.changes !== 1) throw new Error('discovery_enrichment_not_started')
+}
+
 // Both writes are conditional on this attempt still owning a finished row, like every other post-finish effect.
 export function beginEnrichment(db: Database.Database, jobId: string, attempt: number): void {
   try { db.prepare("UPDATE scan_jobs SET enrich_started_at = CAST(strftime('%s','now') AS INTEGER), enrich_finished_at = NULL WHERE id = ? AND status = 'done' AND attempts = ?").run(jobId, attempt) } catch { /* older schema: the stage is simply not reported */ }
