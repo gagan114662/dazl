@@ -1,6 +1,7 @@
 import { isPublicSectorBody } from '../non-buyer.ts'
 import {contactPurposeRestricted} from './contact-purpose-db.ts'
 import { carriedExcluded } from '../scan/carry-gate.ts'
+import { knownAccount, lookalikeOf } from '../scan/lookalike-discovery.ts'
 import { evidenceStateOf, type EvidenceState } from './evidence-state.ts'
 import {currentnessHeld} from './currentness.ts'
 import {requiredGateHeld} from '../scan/held-state.ts'
@@ -103,12 +104,38 @@ export class OutreachError extends Error {
 // Tenant-scoped, checked again after every async preparation before a send.
 export function leadHeld(db: Database.Database, tenantId: string, leadId: string): boolean {
   return !!db.prepare('SELECT 1 FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ? AND l.fit = 0 AND l.intent IS NULL').get(leadId, tenantId)
-    || leadCarryExcluded(db, tenantId, leadId)
+    || leadExclusionCode(db, tenantId, leadId) !== null
 }
 
 // Why leadHeld holds this lead: an exclusion is reported as one, never as a grading failure.
-export function leadHoldCode(db: Database.Database, tenantId: string, leadId: string): 'lead_excluded' | 'lead_ungraded' {
-  return leadCarryExcluded(db, tenantId, leadId) ? 'lead_excluded' : 'lead_ungraded'
+export function leadHoldCode(db: Database.Database, tenantId: string, leadId: string): LeadExclusion | 'lead_ungraded' {
+  return leadExclusionCode(db, tenantId, leadId) ?? 'lead_ungraded'
+}
+
+// The exclusion that keeps this lead out of outreach, if any. Read at every draft, approval and send.
+type LeadExclusion = 'lead_excluded' | 'lead_existing_customer'
+function leadExclusionCode(db: Database.Database, tenantId: string, leadId: string): LeadExclusion | null {
+  return leadCarryExcluded(db, tenantId, leadId) ? 'lead_excluded' : leadSuppliedCustomer(db, tenantId, leadId) ? 'lead_existing_customer' : null
+}
+
+// #856: a company the workspace supplied as its own customer (or a won deal) is never drafted, approved or sent to,
+// whichever of its searches found it. The customer list travels with the lookalike search it was supplied to
+// (lib/scan/lookalike-block.ts) and that search already keeps those companies out of its own results; this reads the
+// customer keys of every such search of the SAME workspace and matches with the same function the search uses.
+// Only the customer keys count here: supplied competitors and bad-fit accounts stay a matter for the search they
+// were supplied to. A profile that cannot be read names no customer.
+export function leadSuppliedCustomer(db: Database.Database, tenantId: string, leadId: string): boolean {
+  const lead = db.prepare('SELECT l.company, l.company_domain, l.contact, l.source_url FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(leadId, tenantId) as { company: string; company_domain: string | null; contact: string | null; source_url: string | null } | undefined
+  if (!lead) return false
+  const profiles = db.prepare(`SELECT DISTINCT icp FROM scan_jobs WHERE user_id = ? AND icp LIKE '%"lookalike"%'`).pluck().all(tenantId) as string[]
+  const seen = new Set<string>()
+  for (const icp of profiles) {
+    const block = lookalikeOf({ icp })
+    if (!block || block === 'unreadable' || seen.has(block.k.c)) continue
+    seen.add(block.k.c)
+    if (knownAccount({ ...block, k: { c: block.k.c, x: '', n: '' } }, lead) === 'customer') return true
+  }
+  return false
 }
 
 // A reviewed exclusion carried into a different-offer play (lib/scan/carry-gate.ts): the lead is never drafted, approved
@@ -606,7 +633,8 @@ function draftChecks(db: Database.Database, tenantId: string, leadId: string, ma
   if (!lead) throw new OutreachError('not_found')
   // A test-only inbox fixture contact (#369) is never drafted to, whatever else holds the lead.
   if (isInboxFixtureAddress(lead.contact ?? '')) throw new OutreachError('fixture_recipient')
-  if (leadCarryExcluded(db, tenantId, leadId)) throw new OutreachError('lead_excluded')
+  const excluded = leadExclusionCode(db, tenantId, leadId)
+  if (excluded) throw new OutreachError(excluded)
   if (isQuarantined(db, leadId)) throw new OutreachError('lead_quarantined')
   if (manual && (db.prepare('SELECT source_kind FROM leads WHERE id = ?').get(leadId) as { source_kind: string | null } | undefined)?.source_kind === 'discover') return discoverDraftChecks(db, tenantId, lead, leadId, likely)
   if (requiredGateHeld(db,tenantId,leadId)) throw new OutreachError('sales_hiring_check_failed')   // confirming the lead or its domain never clears a failed required check
@@ -839,7 +867,8 @@ function approveChecks(db: Database.Database, tenantId: string, id: string, sequ
   if (!m) throw new OutreachError('not_found')
   if (m.status !== 'draft') throw new OutreachError('not_a_draft')
   if (hasDraftPlaceholder(m.subject, m.body)) throw new OutreachError('placeholder')
-  if (leadCarryExcluded(db, tenantId, m.lead_id)) throw new OutreachError('lead_excluded')
+  const excluded = leadExclusionCode(db, tenantId, m.lead_id)
+  if (excluded) throw new OutreachError(excluded)
   if (!skipAccount && !getSettings(db, tenantId)) throw new OutreachError('sender_identity_missing')
   if (!skipAccount && !copyOut && !mailboxReady(sendingMailbox(db, tenantId))) throw new OutreachError('gmail_not_connected')
   if (isSuppressed(db, tenantId, m.to_email)) throw new OutreachError('suppressed')
@@ -865,7 +894,8 @@ export function approveBlockReason(db: Database.Database, tenantId: string, id: 
 export function approve(db: Database.Database, tenantId: string, id: string, sequenceSet = false, o: { copyOut?: boolean } = {}): void {
   const m = approveChecks(db, tenantId, id, sequenceSet, false, !!o.copyOut)
   db.transaction(() => {
-    if (leadCarryExcluded(db, tenantId, m.lead_id)) throw new OutreachError('lead_excluded')
+    const excluded = leadExclusionCode(db, tenantId, m.lead_id)
+    if (excluded) throw new OutreachError(excluded)
     checkRecipientMailbox(db, tenantId, m)
     if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
     // Read under the write lock, the same lock the identity review action takes, so a withdraw cannot slip in between this check and the update.

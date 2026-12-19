@@ -20,6 +20,7 @@ const refusal: Record<string, string> = {
   fixture_recipient: 'This example contact cannot receive email.',
   lead_ungraded: 'The fit check is incomplete. Run the search again.',
   lead_excluded: 'Your search excludes this company.',
+  lead_existing_customer: 'This company is on the customer list you gave dazl.',
   suppressed: 'This contact has opted out or is on your do-not-contact list.',
   already_drafted: 'A message already exists for this lead. Check Drafts before continuing.',
 }

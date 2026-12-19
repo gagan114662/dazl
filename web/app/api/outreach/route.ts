@@ -31,6 +31,7 @@ const MSG: Record<string, [number, string]> = {
   fixture_recipient: [422, 'This is a test-only fixture contact (an .invalid address), so dazl will never email it'],
   lead_ungraded: [422, 'This lead could not be ICP-graded (scoring failed), so it cannot be emailed. Re-run the scan to grade it.'],
   lead_excluded: [422, 'This company is on your reviewed exclusions, so it cannot be emailed.'],
+  lead_existing_customer: [422, 'This company is on the customer list you gave dazl, so it is not emailed.'],
   suppressed: [409, 'This address unsubscribed or is on your suppression list'],
   already_drafted: [409, 'A draft for this lead already exists'],
 }
