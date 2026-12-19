@@ -1,3 +1,4 @@
+import { rememberBillingPage } from '@/lib/billing-return'
 import { NextRequest, NextResponse } from 'next/server'
 import { logRequest, newRequestId, requestLogLine, routeTemplate } from '@/lib/ops/request-log'
 import { getDb } from '@/lib/db/client'
@@ -52,6 +53,7 @@ export async function proxy(req: NextRequest) {
     const session = await signedIn(req.cookies.get('dazl_session')?.value)
     if (session === 'no') {
       const r = NextResponse.redirect(new URL('/sign-in', req.url))
+      rememberBillingPage(req, r)
       r.headers.set('x-request-id', id)
       return r
     }
