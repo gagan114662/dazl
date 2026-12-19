@@ -14,6 +14,7 @@
 //   all-caps source line is sentence-cased (short abbreviations keep their caps), so no paste
 //   dangles unfinished or shouts.
 //
+import { parse } from 'tldts'
 import { eventDayVerified, isHiringTrigger } from '../scan/scoreboard.ts'
 import { evidenceStateOf } from './evidence-state.ts'
 
@@ -44,7 +45,9 @@ export class DraftCopyError extends Error {
 // paraphrases in plain words rather than quoting, so removing a URL token does not falsify a quote.
 // A record can carry diagnostic lines alongside real evidence or offer text.
 // Omit the entire contaminated line so a fragment cannot become a new claim.
-const SYSTEM_LINE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b|\b(?:HTTP(?:\/\d(?:\.\d)?)?\s+|(?:status|error)\s*[:=]\s*)[1-5]\d\d\b|[{}]|^\s*\[\s*["\d\]]|saved excerpt|contact address published|^\s*about [^:]+:/i
+const SYSTEM_LINE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b|\b(?:HTTP(?:\/\d(?:\.\d)?)?\s+|(?:status|error)\s*[:=]\s*)[1-5]\d\d\b|[{}]|^\s*\[\s*["\d\]]|saved excerpt|contact address published|\babout [^:]{1,150}:/i
+// Labels from memoryPromptBlock can be copied back by an optional rewrite.
+const MEMORY_LABEL = /\b(?:seller['’]s (?:ideal customer profile|positioning|writing tone)|the seller never sells to|common objections and the seller['’]s answers)\s*:/i
 // A source line shouted in full caps pastes a log into the inbox. When a line is entirely
 // uppercase, sentence-case it: digits are never touched, and short abbreviations keep their caps
 // (IBM, US, AE, SDR, CRM) so brands and abbreviations survive; only common short English words
@@ -64,8 +67,33 @@ const shouty = (line: string): string => {
   const i = out.search(/[a-zA-Z]/)
   return i === -1 ? out : out.slice(0, i) + out[i].toUpperCase() + out.slice(i + 1)
 }
-const clean = (s: string, max: number, prose = false) => s.replace(/https?:\/\/\S+/gi, ' ').replace(/\bwww\.\S+/gi, ' ')
-  .split(/\r\n?|\n/).map(line => prose ? shouty(line) : line).filter(line => !SYSTEM_LINE.test(line)).join(' ')
+// Contact rows and copied links can lack a scheme. Drop the whole token,
+// including query parameters. Do not treat abbreviations or version numbers
+// as sites. A brand spelled like a domain may still be the business name.
+const SOURCE_TOKEN = /(?:https?:\/\/|\bwww\.|@|\b[\p{L}\p{N}-]{1,63}\.[\p{L}]{2,63}[/#?])/iu
+function bareSite(word: string, sourceContext: boolean, wholeOffer = false): boolean {
+  if (!word.includes('.')) return false
+  const host = word.replace(/^[\p{P}<>]+|[\p{P}<>]+$/gu, '')
+  if (!/^[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[\p{L}]{2,63}$/u.test(host)) return false
+  if (/\.(?:example|test|invalid|localhost)$/i.test(host)) return true
+  if (!parse(host).isIcann) return false
+  // A branded product can itself have a public suffix. Keep its spelling
+  // in ordinary prose, but never keep a labeled or wrapped source link.
+  if (sourceContext || !word.startsWith(host)) return true
+  return !wholeOffer && !/\p{Lu}/u.test(host)
+}
+const sourceContext = (prefix: string) => /(?:\b(?:source|link|website|url|visit|see)\b\s*:?|:)\s*$/i.test(prefix)
+const systemLine = (line: string) => SYSTEM_LINE.test(line) || MEMORY_LABEL.test(line.replace(/[*_`~]/g, ''))
+export function hasDraftSource(line: string): boolean {
+  if (systemLine(line) || SOURCE_TOKEN.test(line)) return true
+  for (const m of line.matchAll(/\S+/g)) {
+    if (bareSite(m[0], sourceContext(line.slice(Math.max(0, m.index - 40), m.index)))) return true
+  }
+  return false
+}
+const clean = (s: string, max: number, prose = false, offer = false) => s.replace(/\S+/g, (word, at) =>
+  SOURCE_TOKEN.test(word) || (prose && bareSite(word, sourceContext(s.slice(Math.max(0, at - 40), at)), offer && s.trim() === word)) ? '' : word)
+  .split(/\r\n?|\n/).map(line => prose ? shouty(line) : line).filter(line => !systemLine(line)).join(' ')
   .replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').replace(/^[\s:;,.-]+/, '').trim().slice(0, max)
 // Cut quoted prose at a sentence end when one fits the word budget, so a fragment never dangles
 // mid-clause in the draft ("...founders who have sold."). Only when no sentence end fits does it
@@ -87,7 +115,7 @@ const cutProse = (s: string, maxWords: number): string => {
   }
   return `${budget}...`
 }
-const lowerFirst = (s: string) => /^[A-Z](?:[a-z]|\s|$)/.test(s) ? s[0].toLowerCase() + s.slice(1) : s
+const lowerFirst = (s: string) => /^[A-Z](?:[a-z]|\s|$)/.test(s) && !/^\S+\.\p{L}/u.test(s) ? s[0].toLowerCase() + s.slice(1) : s
 // lowerFirst softens a quoted sentence that starts mid-thought, but it must never lowercase the
 // company's own name ("Peerbound announced..." must not become "peerbound announced...").
 const lowerFirstSafe = (s: string, company: string): string => {
@@ -109,14 +137,19 @@ const baseVerb = (w: string): string | null => {
   return null
 }
 
+// A legacy workspace may still show the product name instead of the
+// seller's business. The sender footer supplies their saved identity.
+export function visibleSellerName(businessName: string): string {
+  const name = businessName.trim()
+  return /^dazl$/i.test(name) ? '' : name
+}
+
 // The stored offer is a profile line, not a sentence. Frame it without adding claims:
 // "we ..." stays a we-sentence; a verb-led line becomes "we <verb> ..."; anything else is something the
 // seller offers ("we offer <line>").
 function offerSentence(name: string, offer: string): string {
   const o = cutProse(offer, 35).replace(/\.+$/, '')
-  // Dazl is the software the customer used, not the customer's business. Old workspaces may still carry
-  // it as their account name; in that case lead with the business description they actually typed.
-  if (/^dazl$/i.test(name)) {
+  if (!name) {
     if (/^we\b/i.test(o)) return `${o}.`
     if (/^(a|an|the)\b/i.test(o)) return `We offer ${lowerFirst(o)}.`
     const [firstRaw, ...rest] = o.split(' ')
@@ -131,17 +164,21 @@ function offerSentence(name: string, offer: string): string {
   return `At ${name}, we offer ${lowerFirst(o)}.`
 }
 
+// A legacy profile may label the seller's own offer. Strip only that heading.
+export function withoutSellerHeading(name: string, positioning: string): string {
+  const heading = `about ${name.trim().toLowerCase()}:`
+  const profile = positioning.trimStart()
+  return profile.toLowerCase().startsWith(heading) ? profile.slice(heading.length).trimStart() : profile
+}
+
 export function composeDraftCopy(lead: DraftCopyLead, businessName: string, positioning = ''): { subject: string; body: string } {
   const name = clean(businessName, 150)
   if (!name) throw new DraftCopyError('seller_context_required')
-  // A legacy profile may label the seller's own offer. Strip that heading only from
-  // the offer input, then apply the same diagnostic filter to the remaining text.
-  const heading = `about ${name.toLowerCase()}:`
-  const profile = positioning.trimStart()
-  const offer = clean(profile.toLowerCase().startsWith(heading) ? profile.slice(heading.length) : profile, 600, true)
+  const seller = visibleSellerName(name)
+  const offer = clean(withoutSellerHeading(name, positioning), 600, true, true)
   if (!offer) throw new DraftCopyError('seller_offer_required')
   const contactName = clean(lead.name ?? '', 150)
-  const who = contactName.split(' ')[0] || 'there'
+  const who = followupName(contactName)
   const company = lead.company ? clean(lead.company, 150) : ''
   // Only the machine-checked source excerpt supports a factual opener.
   const evidence = {
@@ -152,16 +189,22 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const excerpt = !lead.review_reason && evidenceStateOf(evidence) === 'machine' ? evidence.evidence_excerpt ?? '' : ''
   // Never turn a truncated clause into an assertion. Allow room to detect
   // truncation even when the excerpt is a single long token.
-  const raw = clean(excerpt, 401, true)
+  // A page's display dateline is never event proof. Remove it before
+  // composing, even if the result is a complete sentence or a short name.
+  const raw = clean(excerpt, 450, true)
+    .replace(/^(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2})(?:\s*[,|:–—-])?(?:\s+|$)/i, '')
   const short = raw.length <= 400 && raw.split(/\s+/).length <= 40
   const budget = raw.slice(0, 400).split(/\s+/).slice(0, 40).join(' ')
   const end = short ? undefined : [...budget.matchAll(/[.!?](?=\s|$)/g)].find(m =>
     !NOT_SENTENCE_END.test(budget.slice(0, m.index! + 1)) && /\s/.test(raw[m.index! + 1] ?? ''))
   const sentence = short ? raw : end ? budget.slice(0, end.index! + 1) : ''
   const seen = sentence.includes('?') ? '' : sentence.replace(/[.!]+$/, '')
-  const title = raw.replace(/^(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},?\s+\d{4}[,:–—-]?\s+/i, '')
-  const headline = !!company && title.toLowerCase().startsWith(company.toLowerCase())
-    && /^\s+to\s+\p{L}/iu.test(title.slice(company.length))
+  // Publishers often omit a legal suffix. Compare whole name tokens, never
+  // turn a planned action in an abbreviated headline into an assertion.
+  const nameTokens = (s: string) => s.toLowerCase().replace(/\./g, '').match(/[\p{L}\p{N}]+/gu) ?? []
+  const subject = nameTokens(/^(.+?)\s+to\s+\p{L}/iu.exec(raw)?.[1] ?? '')
+  const business = nameTokens(company)
+  const headline = subject.length > 0 && subject.every((token, i) => business[i] === token)
   const signalDay = raw && lead.event_date && eventDayVerified(lead)
     ? new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(lead.event_date))
     : null
@@ -181,7 +224,7 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const roleFragment = seen.split(/\s+/).length <= 20 && !/[.!?]/.test(seen)
     && !/\b(?:is|are|was|were|has|have|we|you|our|your|join|looking|seeking)\b/i.test(seen)
   const opener = raw && company && lead.signal_kind === 'news' && !sentence.includes('?') && (headline || !seen)
-    ? `I saw the ${signalDay ? signalDay + ' ' : ''}news about ${company}.`
+    ? `I saw the ${signalDay ? signalDay + ' ' : ''}news about ${company.replace(/\.+$/, '')}.`
     : !seen || headline
       ? `I came across ${company || 'your company'} and thought it was worth writing directly.`
     : postingLine
@@ -193,7 +236,7 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
         : `I saw that ${lowerFirstSafe(seen, company)}.`
   return {
     subject: `Quick question for ${company || contactName || 'you'}`.slice(0, 150),
-    body: `Hi ${who},\n\n${opener}\n\n${offerSentence(name, offer)}\n\nOpen to a quick chat?\n\nThanks,${/^dazl$/i.test(name) ? '' : `\n${name}`}`,
+    body: `Hi ${who},\n\n${opener}\n\n${offerSentence(seller, offer)}\n\nOpen to a quick chat?\n\nThanks,${seller ? `\n${seller}` : ''}`,
   }
 }
 
