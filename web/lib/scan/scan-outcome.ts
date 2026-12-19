@@ -2,6 +2,7 @@ import { SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '../plain-problem.ts'
 import { enrichState } from './enrichment.ts'
 import { CLAUDE_KEY_REQUIRED_COPY } from '../error-copy.ts'
 import { sourceEntryText, sourceName } from '../source-progress-copy.ts'
+import type { SignalReading } from './signal-wordings.ts'
 import { dropReasonText } from '../leads/drop-reasons-copy.ts'
 
 // What a past scan ended as, read only from what the scan job row records (status, error and the counts the runner
@@ -29,7 +30,10 @@ export type ScanOutcomeKind = 'running' | 'enriching' | 'leads' | 'review_only' 
 // partial: set when the scan did not do everything it set out to do (a source answered in part, or the discovery run was cut short):
 // the cause in ordinary words, the same text that follows "Partial: " in detail. Every screen that lists the scan shows it
 // (GetFoolish/dazl-qa#14), so it does not depend on which screen keeps or replaces the detail.
-export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; next: { text: string; href: string; rerun?: true } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; spend_limit?: true; save_failed?: true; refusal?: 'service' | 'own_key' | 'request'; partial?: string }
+// wordings (#2084): how each buying-signal wording saved with the scan was read (the grammar, the multilingual table, the search's
+// model, or nothing), with a note on every one no rule could read. Present only when the caller read them for the record
+// (the scan status read does, from the job's stored request and profile) and the profile lists a signal. It never changes the kind, label, detail or next step.
+export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; next: { text: string; href: string; rerun?: true } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; spend_limit?: true; save_failed?: true; refusal?: 'service' | 'own_key' | 'request'; partial?: string; wordings?: SignalReading[] }
 export interface ScanRecord {
   id: string; status: string; error: string | null; funded_by?: string | null
   candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; lead_count?: number | null
@@ -64,6 +68,9 @@ export interface ScanRecord {
   // #1727: how many spend rows the scan has in total (any status), read by the caller; omitted when not read.
   spend_rows?: number | null
   created_at?: number | null; finished_at?: number | null
+  // #2084: how each saved buying-signal wording was read (signalReadings, targeting.ts), computed by the server caller from the scan's
+  // own stored request and profile. This module is loaded by client components and does not load the compiler itself.
+  wordings?: SignalReading[] | null
   trial_attempt_restored?: boolean
 }
 // #1157: a definite answer for an interrupted paid step - counted as billed at the amount reserved for it - never "may have been
@@ -149,6 +156,10 @@ export function outcomeOwnCopy(o: unknown): string | null {
 }
 
 export function scanOutcome(j: ScanRecord): ScanOutcome {
+  const o = recordedOutcome(j)
+  return Array.isArray(j.wordings) && j.wordings.length ? { ...o, wordings: j.wordings } : o
+}
+function recordedOutcome(j: ScanRecord): ScanOutcome {
   // Translate only the fields we display. Retain original IDs and counters in the report.
   const o = baseOutcome({
     ...j,

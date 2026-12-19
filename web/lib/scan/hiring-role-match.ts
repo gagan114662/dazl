@@ -1,4 +1,5 @@
 import { beforeSkip } from './brief-parts.ts'
+import { readHiringWording, type WordingMatch } from './signal-wordings.ts'
 import { isGtmRole } from '../signals/ats-gtm.ts'
 // Requested POSTING titles, never the buyer personas in ICP.who. Deliberately bounded synonyms:
 // sales ops <-> sales operations, revops <-> revenue operations, admin <-> administrator.
@@ -72,15 +73,20 @@ function splitSlashTitles(phrase: string): string[] {
 // dates or ambiguous negations must remain editable instead of being dropped.
 // This is a local parser input only. Stored text and provider requests stay verbatim.
 export function hiringSignalText(input: string, positiveOnly = false): string {
+  // #2084: the wordings are one multilingual table (signal-wordings.ts), read by rule; no language is named here.
+  const roleOk = (role: string) => endsInTitleNoun(role) && /^[\p{L}][\p{L}-]*(?: [\p{L}][\p{L}-]*){0,4}$/u.test(role)
+  const said = (hit: WordingMatch) => hit.state === 'not_hiring' ? (positiveOnly ? '' : 'not hiring' + (hit.role ? ' ' + hit.role : '')) : 'hiring' + (hit.role ? ' ' + hit.role : '')
   return input.replace(/(^|[.:;]\s*)([^.:;!?]+)(?=[.;!?:]|$)/gu, (whole, separator: string, phrase: string) => {
-    const line = phrase.trim().replace(/\s+/g, ' ')
-    const positive = /^(?:wir stellen (.+) ein|nous recrutons (?:des |un |une )?(.+)|(?:buscamos|contratamos) (.+))$/iu.exec(line)
-    const negative = /^(?:wir stellen (?:kein(?:e|en)?|nicht) (.+) ein|nous ne recrutons pas (?:de |d[’'])(.+)|no (?:buscamos|contratamos) (.+)|not hiring (.+))$/iu.exec(line)
-    const role = (negative ?? positive)?.slice(1).find(Boolean)
-    if (!role || !endsInTitleNoun(role) || !/^[\p{L}][\p{L}-]*(?: [\p{L}][\p{L}-]*){0,4}$/u.test(role)
-      || /\b(?:kein\w*|nicht|und|oder|nur|mehr|plus|pas|ne|ni|et|ou|y|o|no|solo|sin|and|or|not)\b/iu.test(role)) return whole
-    if (negative && positiveOnly) return separator
-    return separator + (negative ? 'not hiring ' : 'hiring ') + role
+    const hit = readHiringWording(phrase, roleOk)
+    if (hit) return separator + said(hit)
+    // The clause boundaries are main's. Inside one, text closed by an ideographic full stop is read piece by piece with the rows
+    // added since #2084 only; when none of them reads a piece, the clause is returned as main returned it. A piece that is read
+    // is closed for the English grammar with one ordinary stop, never a doubled one.
+    if (!phrase.includes('。')) return whole
+    const pieces = phrase.split('。').map(piece => piece.trim())
+    const hits = pieces.map(piece => piece ? readHiringWording(piece, roleOk, true) : null)
+    if (!hits.some(Boolean)) return whole
+    return separator + pieces.map((piece, i) => hits[i] ? said(hits[i]!) : piece).filter(Boolean).join('. ')
   })
 }
 
