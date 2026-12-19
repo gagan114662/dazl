@@ -485,33 +485,76 @@ export function postingNamedSites(company: string, html: string, pageHost = ''):
     if (EMPLOYER_SITE_LABEL.test(stripHtml(m[2]).replace(/\s+/g, ' ').trim())) add(m[1], false)
   }
   // A template field of the posting, not poster-written text: <dt>Website</dt><dd>host</dd> or a table row <th|td>Website</th|td><td>host</td>.
-  for (const m of vis.matchAll(/<(dt|th|td)\b[^>]*>([\s\S]{0,80}?)<\/\1>\s*<(dd|td)\b[^>]*>([\s\S]{0,300}?)<\/\3>/gi)) {
-    if (!/^(?:employer\s+|company\s+)?web\s?site\s*:?$/i.test(stripHtml(m[2]).replace(/\s+/g, ' ').trim())) continue
-    const href = /<a\b[^>]*\bhref\s*=\s*["'](https?:\/\/[^"']+)["']/i.exec(m[4])?.[1]
-    const value = stripHtml(m[4]).replace(/\s+/g, ' ').trim()
-    if (href) add(href, false); else if (/^(?:https?:\/\/)?[^\s/:]+\.[a-z]{2,}(?::\d{1,5})?(?:\/\S{0,200})?$/i.test(value) && value.length <= 250) add(value, false)
-  }
+  for (const f of postingFields(vis)) { if (f.kind === 'website' && f.site) add(f.site, false) }
   return out.slice(0, 1)
 }
-// #2131: the place a posting page's own template fields give for this employer, or null. Read only from label/value pairs (dt/dd or a
-// table row), never from running text: one Employer field whose value is exactly the company, and one Location field holding a single
-// place that agrees with the requested one. A page that prints a second employer or a second place in such fields (a list of postings,
-// the same name in two places), or a value listing several places, gives nothing. The caller still requires the page to name the
-// candidate site, the site to pass the identity check, and neither the site nor the posting text to state another place.
-const EMPLOYER_FIELD = /^(?:(?:employer|company|organi[sz]ation|firm)(?:\s+name)?|hiring\s+(?:company|organi[sz]ation))\s*:?$/i
-const PLACE_FIELD = /^(?:(?:job|work|office)\s+)?(?:location|city)\s*:?$/i
-export function postingFieldPlace(company: string, html: string, where: string[]): string | null {
-  const want = norm(company)
-  if (want.length < 4 || company.length > 160 || !where.length) return null
-  const employers = new Set<string>(), places = new Map<string, string>()
-  for (const m of visibleMarkup(html).matchAll(/<(dt|th|td)\b[^>]*>([\s\S]{0,80}?)<\/\1>\s*<(dd|td)\b[^>]*>([\s\S]{0,600}?)<\/\3>/gi)) {
-    const label = stripHtml(m[2]).replace(/\s+/g, ' ').trim(), value = stripHtml(m[4]).replace(/\s+/g, ' ').trim()
-    if (EMPLOYER_FIELD.test(label)) employers.add(norm(value))
-    else if (PLACE_FIELD.test(label)) places.set(norm(value), value)
+// The template fields of a posting page: label/value pairs in a dt/dd list or a table row, never running text. One label table and one
+// pair reader serve the employer-site candidate (#2145) and the field place (#2131). `card` is where the enclosing list or table opens
+// (unique per field when it sits in none), so fields can be told to belong to the same card.
+const POSTING_FIELD_LABELS = {
+  website: /^(?:employer\s+|company\s+)?web\s?site\s*:?$/i,
+  employer: /^(?:(?:employer|company|organi[sz]ation|firm)(?:\s+name)?|hiring\s+(?:company|organi[sz]ation))\s*:?$/i,
+  place: /^(?:(?:job|work|office)\s+)?(?:location|city)\s*:?$/i,
+} as const
+type PostingFieldKind = keyof typeof POSTING_FIELD_LABELS
+type PostingField = { kind: PostingFieldKind; value: string; site: string | null; card: number }
+const POSTING_FIELD_KINDS = Object.keys(POSTING_FIELD_LABELS) as PostingFieldKind[]
+function postingFields(vis: string): PostingField[] {
+  const out: PostingField[] = []
+  const low = vis.replace(/[A-Z]/g, c => c.toLowerCase())   // ASCII only: offsets stay those of `vis`
+  for (const m of vis.matchAll(/<(dt|th|td)\b[^>]*>([\s\S]{0,80}?)<\/\1>\s*<(dd|td)\b[^>]*>([\s\S]{0,300}?)<\/\3>/gi)) {
+    const label = stripHtml(m[2]).replace(/\s+/g, ' ').trim()
+    const kind = POSTING_FIELD_KINDS.find(k => POSTING_FIELD_LABELS[k].test(label))
+    if (!kind) continue
+    const value = stripHtml(m[4]).replace(/\s+/g, ' ').trim()
+    const href = /<a\b[^>]*\bhref\s*=\s*["'](https?:\/\/[^"']+)["']/i.exec(m[4])?.[1]
+    const site = href ?? (/^(?:https?:\/\/)?[^\s/:]+\.[a-z]{2,}(?::\d{1,5})?(?:\/\S{0,200})?$/i.test(value) && value.length <= 250 ? value : null)
+    const tag = m[1].toLowerCase() === 'dt' ? 'dl' : 'table'
+    const open = low.lastIndexOf(`<${tag}`, m.index), closed = open < 0 ? -1 : low.indexOf(`</${tag}`, open)
+    out.push({ kind, value, site, card: open >= 0 && (closed < 0 || closed > m.index) ? open : -1 - m.index })
   }
-  if (employers.size !== 1 || !employers.has(want) || places.size !== 1) return null
-  const place = [...places.values()][0]
-  if (!place || place.length > 120 || /[;|\/&]|\b(?:and|or)\b/i.test(place)) return null
+  return out
+}
+// A company name in full, less a leading article and trailing legal-form words. Unlike norm(), words such as "Group" and "Holdings"
+// stay: two firms that differ only there are two firms.
+const LEGAL_FORM = new Set(['inc', 'incorporated', 'ltd', 'limited', 'llc', 'llp', 'lp', 'plc', 'pty', 'gmbh', 'ag', 'sa', 'sl', 'corp', 'corporation', 'co', 'company'])
+function fullCompanyName(name: string): string {
+  const words = name.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean)
+  if (words[0] === 'the') words.shift()
+  while (words.length > 1 && LEGAL_FORM.has(words[words.length - 1])) words.pop()
+  return words.join(' ')
+}
+// A field value that names exactly one city, optionally followed by its region and country ("City", "City, Region", "City, Region,
+// Country"; the city may carry a type in brackets, "City (City)"). Lists, counts ("+2 more"), remote or hybrid work, an area around a
+// city, and a region or country on its own are not one city.
+const VAGUE_PLACE = /\b(?:remote|hybrid|virtual|anywhere|nationwide|near|nearby|greater|area|region|metro|surrounding|multiple|various|several|more|other|locations?|preferred|flexible)\b/i
+const CITY_PART = /^\p{Lu}[\p{L}'’.]*(?:[ -]\p{L}[\p{L}'’.]*){0,3}(?: \((?:City|Town|Village|Municipality)\))?$/u
+function namesOneCity(value: string): boolean {
+  if (!value || value.length > 80 || VAGUE_PLACE.test(value)) return false
+  const parts = value.split(',').map(x => x.trim())
+  if (parts.length > 3 || parts.some(x => !x)) return false
+  const [city, ...rest] = parts
+  if (!CITY_PART.test(city) || !rest.every(x => /^[\p{L}. ]+$/u.test(x) && isCountryOrRegion(x))) return false
+  // a head that is itself a region's name is a city only when a state or province follows it
+  return !isCountryOrRegion(city.replace(/ \([^)]*\)$/, '')) || (rest.length > 0 && regionOf(rest[0]) !== null)
+}
+// #2131: the place a posting page's own template fields give for this employer and this site, or null. One card (the same list or
+// table) must hold all three fields: an Employer that is the company in full, a Website that is `site`, and a Location naming exactly
+// one city that agrees with the requested place. A page whose fields print another employer, another site or another place anywhere
+// (a list of postings, the same name in two places) gives nothing. The caller still requires the site to pass the identity check, and
+// neither the site nor the posting text to state another place.
+export function postingFieldPlace(company: string, html: string, where: string[], site: string): string | null {
+  const want = fullCompanyName(company)
+  if (want.length < 4 || company.length > 160 || !where.length || !site) return null
+  const fields = postingFields(visibleMarkup(html))
+  const hostOf = (raw: string | null) => { try { return raw ? registrable(new URL(/^https?:\/\//i.test(raw) ? raw.replace(/&amp;/g, '&') : `https://${raw}`).hostname) : '' } catch { return '' } }
+  const of = (kind: PostingFieldKind) => fields.filter(f => f.kind === kind)
+  const employers = of('employer'), sites = of('website'), places = of('place')
+  if (!employers.length || !sites.length || !places.length) return null
+  const place = places[0].value
+  if (!employers.every(f => fullCompanyName(f.value) === want) || !sites.every(f => hostOf(f.site) === site) || !places.every(f => f.value === place)) return null
+  if (!employers.some(e => sites.some(w => w.card === e.card) && places.some(x => x.card === e.card))) return null
+  if (!namesOneCity(place)) return null
   return placeAgreement(place, where, company) === 'agrees' && !ownAddressElsewhere(place, where) ? place : null
 }
 // The JSON-LD blocks of a page, found by a linear scan (never a backtracking pattern over the whole page: a page of unclosed "<script" tags
@@ -2562,10 +2605,10 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
             const sentence = !postingLocationConflicts(statements, where, l.company) && statements.find(part => affirmativeHiring.test(part) && !/\b(?:not|never|no longer|except|excluding)\b/i.test(part) &&
                 placeAgreement(part, where, l.company) === 'agrees' && !ownAddressElsewhere(part, where))
             if (sentence) locationProof = { url: ev.finalUrl, excerpt: sentence.trim(), posting: true }
-            // #2131: no such sentence, but the same page gives the employer and the place as template fields beside the site it names.
+            // #2131: no such sentence, but one card of the same page gives the employer, the place and this site as template fields.
             // The place is credited to that page; posting text that puts the company elsewhere still refuses.
             else if (!postingLocationConflicts(statements, where, l.company)) {
-              const place = postingFieldPlace(l.company, ev.body, where)
+              const place = postingFieldPlace(l.company, ev.body, where, cand)
               if (place) locationProof = { url: ev.finalUrl, excerpt: `Employer: ${l.company.trim()}; Location: ${place}`, posting: true, fields: true }
             }
           }

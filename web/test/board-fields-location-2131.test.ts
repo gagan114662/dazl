@@ -119,3 +119,59 @@ test('#2131 pin: results for inputs the earlier rule accepted are unchanged', as
   assert.deepEqual(await crawl(html(`<h1>Senior Staff Accountant</h1><p>${sentence}</p>${link}`), { [SITE]: NO_PLACE }), { domain: SITE, emails: [`partners@${SITE}`], proofs: posting })
   assert.deepEqual(await crawl(BOARD.replace('<p>We offer', `<p>${sentence}</p><p>We offer`), { [SITE]: NO_PLACE }), { domain: SITE, emails: [`partners@${SITE}`], proofs: posting })
 })
+
+// Review of PR #2374: the Location value must name exactly one city (optionally with its region and country).
+const fieldPlace = (value: string, where: string[], company = COMPANY, employer = company) =>
+  sc.postingFieldPlace(company, card(employerRow(employer), websiteRow(), locationRow(value)), where, SITE)
+const CALGARY = ['Calgary, Alberta'], AUSTIN = ['Austin, Texas']
+
+test('#2131 a Location value naming one city, with or without its region and country, is read', () => {
+  for (const v of ['Calgary (City), Alberta', 'Calgary, AB', 'Calgary, Alberta', 'Calgary, Alberta, Canada', 'Calgary']) assert.equal(fieldPlace(v, CALGARY), v, v)
+  for (const v of ['Austin, TX', 'Austin, Texas', 'Austin, TX, United States']) assert.equal(fieldPlace(v, AUSTIN), v, v)
+})
+
+test('#2131 conflict: a Location value listing more than one place gives nothing', () => {
+  for (const v of ['Calgary, AB · Vancouver, BC', 'Calgary, AB +2 more', 'Calgary, AB • Vancouver, BC', 'Calgary, AB, Vancouver, BC', 'Calgary, Vancouver', 'Calgary, Alberta (multiple)', 'Various, Alberta', 'Calgary, AB or Vancouver, BC'])
+    assert.equal(fieldPlace(v, CALGARY), null, v)
+  for (const v of ['Austin, TX · Denver, CO', 'Austin, TX, Denver, CO', 'Austin, TX - Multiple Locations', 'Austin, TX, Denver', 'Austin, Denver, CO', 'Austin, TX and various locations'])
+    assert.equal(fieldPlace(v, AUSTIN), null, v)
+})
+
+test('#2131 conflict: a remote, hybrid or vague Location value gives nothing', () => {
+  for (const v of ['Remote (Calgary, Alberta)', 'Hybrid - Calgary, Alberta', 'Hybrid (Calgary, Alberta)', 'Hybrid, Calgary, Alberta', 'Near Calgary, Alberta', 'Greater Calgary Area', 'Calgary Area, Alberta', 'Calgary Region', 'Alberta', 'Canada', 'Remote'])
+    assert.equal(fieldPlace(v, CALGARY), null, v)
+  for (const v of ['Remote, US (Austin, TX preferred)', 'Remote, Austin, TX', 'Austin, TX (Remote)', 'Texas'])
+    assert.equal(fieldPlace(v, AUSTIN), null, v)
+})
+
+test('#2131 conflict: the Employer field must be the lead company in full; only a legal-form suffix may differ', () => {
+  assert.equal(fieldPlace('Calgary, Alberta', CALGARY, 'Acme Group', 'Acme Holdings'), null)
+  assert.equal(fieldPlace('Calgary, Alberta', CALGARY, 'Acme Group', 'Acme'), null)
+  assert.equal(fieldPlace('Calgary, Alberta', CALGARY, 'Acme Holdings Ltd.', 'Acme Group Ltd.'), null)
+  assert.equal(fieldPlace('Calgary, Alberta', CALGARY, 'Birchwood Tax Partners', 'Birchwood Tax'), null)
+  assert.equal(fieldPlace('Calgary, Alberta', CALGARY, 'Acme Group', 'Acme Group'), 'Calgary, Alberta')
+  assert.equal(fieldPlace('Calgary, Alberta', CALGARY, 'Acme Group Inc.', 'Acme Group'), 'Calgary, Alberta')
+  assert.equal(fieldPlace('Calgary, Alberta', CALGARY, 'Birchwood Tax', 'Birchwood Tax Ltd'), 'Calgary, Alberta')
+  assert.equal(fieldPlace('Calgary, Alberta', CALGARY, 'Birchwood Tax & Advisory LLP', 'Birchwood Tax and Advisory'), 'Calgary, Alberta')
+})
+
+// Two cards on one page: the Website must sit in the same card as the Employer and the Location.
+const cards = (...groups: string[][]) => `<html><body><h1>Senior Staff Accountant</h1>${groups.map(rows => `<div class="card"><dl class="grid">${rows.join('')}</dl></div>`).join('<h2>Similar jobs</h2>')}</body></html>`
+test('#2131 conflict: with two cards, a Website in another card than the Employer and Location gives nothing', async () => {
+  const split = cards([employerRow(), locationRow()], [employerRow(), websiteRow()])
+  assert.equal(sc.postingFieldPlace(COMPANY, split, CALGARY, SITE), null)
+  held(await crawl(split, { [SITE]: NO_PLACE }), 'website in the second card')
+  const other = cards([employerRow(), locationRow()], [websiteRow()])
+  assert.equal(sc.postingFieldPlace(COMPANY, other, CALGARY, SITE), null)
+  held(await crawl(other, { [SITE]: NO_PLACE }), 'website alone in the second card')
+  // a second card for another employer, or a second website, is ambiguous and gives nothing either
+  assert.equal(sc.postingFieldPlace(COMPANY, cards([employerRow(), websiteRow(), locationRow()], [employerRow('Northline Staffing Agency'), websiteRow('otherfirm.example'), locationRow()]), CALGARY, SITE), null)
+  assert.equal(sc.postingFieldPlace(COMPANY, cards([employerRow(), websiteRow(), locationRow()], [employerRow(), websiteRow('otherfirm.example'), locationRow()]), CALGARY, SITE), null)
+  // the same three fields in one card, twice over (the card repeated in a sidebar), are one statement
+  assert.equal(sc.postingFieldPlace(COMPANY, cards([employerRow(), websiteRow(), locationRow()]), CALGARY, SITE), 'Calgary (City), Alberta')
+  assert.equal(sc.postingFieldPlace(COMPANY, cards([employerRow(), websiteRow(), locationRow()]), CALGARY, 'otherfirm.example'), null)
+})
+
+test('#2131 conflict: a site named only by a link label, with the Employer and Location in fields, is not the card\'s site', async () => {
+  held(await crawl(card(employerRow(), locationRow()).replace('<p>We offer', `<a href="https://${SITE}/">Visit employer website</a><p>We offer`), { [SITE]: NO_PLACE }), 'link outside the card')
+})
