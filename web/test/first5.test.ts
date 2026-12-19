@@ -42,7 +42,7 @@ test('pure: the view is never empty — finding / partial / ready / stopped_empt
 test('pure: nothing verified says WHICH of the distinct stops it was — failed source, rejected candidates, clean zero — and names the failed source', () => {
   const stop = (status: string, error: string | null, o: object) => first5Of({ status, leads: [], progress: o && (o as { progress?: never }).progress ? (o as { progress: never }).progress : [], outcome: scanOutcome({ id: 'j', status, error, ...o } as never) })
   const f = stop('failed', 'no_candidates', { failed_sources: ['search:news'], search_hits: 0 }); assert.deepEqual([f.state, f.reason, f.finding_more, f.can_continue], ['stopped_empty', 'failed', false, true]); assert.match(f.message, /News articles had an error/); assert.doesNotMatch(f.message, /search:news/)
-  const rj = stop('done', null, { candidates: 4, verified: 0, needs_review: 0, dropped: 4, reject_reasons: { 'dropped:excerpt_not_on_page': 4 } }); assert.equal(rj.reason, 'rejected'); assert.match(rj.message, /Rejected: excerpt not on page x4/)
+  const rj = stop('done', null, { candidates: 4, verified: 0, needs_review: 0, dropped: 4, reject_reasons: { 'dropped:excerpt_not_on_page': 4 } }); assert.equal(rj.reason, 'rejected'); assert.match(rj.message, /: 4 quotes were not on the page\. You can search wider\.$/)
   const z = stop('failed', 'no_candidates', { search_hits: 0, failed_sources: [] }); assert.equal(z.reason, 'zero_match')
   assert.equal(new Set([f.reason, rj.reason, z.reason]).size, 3); for (const v of [f, rj, z]) assert.ok(v.message.length > 20 && /You can search wider/.test(v.message) && !/Finding more/.test(v.message) && v.finding_more === false && v.next?.action === 'wider_search')
 })
