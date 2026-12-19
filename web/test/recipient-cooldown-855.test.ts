@@ -259,3 +259,59 @@ test('#855 words: true for a repeat run of the same search and for a contact tha
   }
   assert.match(RECIPIENT_COOLDOWN_WORDS, new RegExp(`${RECIPIENT_COOLDOWN_DAYS} days`))
 })
+
+test('#855 order: an address that opted out or bounced still reports suppressed inside another play\'s cooldown, at draft, approve, copy-out, send and claim', async () => {
+  const db = setup()
+  const at = now()
+  await mailbox(db, 'A', at)
+  const ma = createDraft(db, 'A', playLead(db, 'A', PAT, 'roofing'), 'Acme')
+  const drafted = createDraft(db, 'A', playLead(db, 'A', PAT, 'dental'), 'Acme')
+  const approved = createDraft(db, 'A', playLead(db, 'A', PAT, 'plumbing'), 'Acme')
+  const raced = createDraft(db, 'A', playLead(db, 'A', PAT, 'fencing'), 'Acme')
+  const fresh = playLead(db, 'A', PAT, 'paving')
+  approve(db, 'A', ma); approve(db, 'A', approved); approve(db, 'A', raced)
+  const sent: string[] = []
+  const deps: Deps = { env, master, now: at, baseUrl: 'https://app.test', fetchImpl: tokenOk, sendFn: (async (_t: string, raw: string) => { sent.push(raw); return { id: 'gm1' } }) as never }
+  assert.equal(await sendMessage(db, 'A', ma, deps), 'sent')
+  assert.equal(sendBlockReason(db, 'A', approved, { now: at }), 'recipient_cooldown', 'in the cooldown before the opt-out')
+  // the recipient opts out; nothing else changes (raw insert: suppress() itself would skip the waiting messages)
+  db.prepare("INSERT INTO suppressions (tenant_id, email, reason) VALUES ('A', ?, 'unsubscribe')").run(PAT)
+  assert.equal(draftBlockReason(db, 'A', fresh), 'suppressed')
+  assert.equal(manualDraftBlockReason(db, 'A', fresh), 'suppressed')
+  assert.throws(() => createDraft(db, 'A', fresh, 'Acme'), /suppressed/)
+  assert.equal(approveBlockReason(db, 'A', drafted), 'suppressed')
+  assert.throws(() => approve(db, 'A', drafted), /suppressed/)
+  assert.equal(sendBlockReason(db, 'A', approved, { now: at }), 'suppressed')
+  assert.equal(copyOutBlockReason(db, 'A', approved, { now: at }), 'suppressed')
+  await assert.rejects(sendMessage(db, 'A', approved, deps), /suppressed/)
+  assert.equal(statusOf(db, approved), 'skipped', 'refused for good, as an opt-out always is')
+  // the same at the claim: the cooldown read inside the claim transaction does not answer for an opted-out address
+  const viaClaim = afterCooldownRead(db, 1, () => {})
+  await assert.rejects(sendMessage(viaClaim, 'A', raced, deps), /suppressed/)
+  assert.equal(statusOf(db, raced), 'skipped')
+  assert.equal(sent.length, 1)
+})
+
+test('#855 order: the other holds answer before the cooldown (changed words, a lead hold, missing sender details)', async () => {
+  const db = setup()
+  const at = now()
+  await mailbox(db, 'A', at)
+  const ma = createDraft(db, 'A', playLead(db, 'A', PAT, 'roofing'), 'Acme')
+  const lb = playLead(db, 'A', PAT, 'dental'), lc = playLead(db, 'A', PAT, 'plumbing')
+  const mb = createDraft(db, 'A', lb, 'Acme'), mc = createDraft(db, 'A', lc, 'Acme')
+  approve(db, 'A', ma); approve(db, 'A', mb)
+  const deps: Deps = { env, master, now: at, baseUrl: 'https://app.test', fetchImpl: tokenOk, sendFn: (async () => ({ id: 'gm1' })) as never }
+  assert.equal(await sendMessage(db, 'A', ma, deps), 'sent')
+  assert.equal(sendBlockReason(db, 'A', mb, { now: at }), 'recipient_cooldown')
+  // approve: the lead's own hold (its confirmation withdrawn) is said first
+  assert.equal(approveBlockReason(db, 'A', mc), 'recipient_cooldown')
+  db.prepare('UPDATE leads SET human_confirmed_at = NULL, human_confirmed_from = NULL, confidence = NULL WHERE id = ?').run(lc)
+  assert.notEqual(approveBlockReason(db, 'A', mc), 'recipient_cooldown')
+  assert.throws(() => approve(db, 'A', mc), (e: Error & { code?: string }) => e.code !== 'recipient_cooldown')
+  // send: words changed since approval
+  db.prepare("UPDATE outreach_messages SET approved_hash = 'stale' WHERE id = ?").run(mb)
+  assert.equal(sendBlockReason(db, 'A', mb, { now: at }), 'changed_since_approval')
+  assert.equal(copyOutBlockReason(db, 'A', mb, { now: at }), 'changed_since_approval')
+  await assert.rejects(sendMessage(db, 'A', mb, deps), /changed_since_approval/)
+  assert.equal(statusOf(db, mb), 'approved')
+})
