@@ -44,7 +44,7 @@ import { plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-pro
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
 import { readyRoutes, readyRoutesLine } from './ready-routes.ts'
-import { searchLabel } from './search-label.ts'
+import { SearchLine } from './search-line'
 import { useSearchView } from './search-view'
 import { requestDraft, type DraftFeedback } from '@/lib/outreach/draft-feedback'
 import { LookalikeExclusions, LookalikeReasons, type LookalikeFit } from './lookalike-fit'
@@ -215,16 +215,6 @@ function parseSignals(v: string | null): string[] {
   try { const p = JSON.parse(v); return Array.isArray(p) ? p.filter(x => typeof x === 'string') : [] } catch { return [] }
 }
 
-// #1601: the search's own line. The request in the person's words, one line, cut between words; a button (not only a
-// hover title) shows the rest, so it is reachable by keyboard and screen reader.
-function SearchLine({ query, profile }: { query: string; profile?: { request?: unknown; summary?: unknown } | null }) {
-  const [open, setOpen] = useState(false)
-  const { text, full } = searchLabel(query, profile)
-  return <p data-testid="result-audience" className="result-audience" title={full && !open ? full : undefined}>
-    <span>Search</span> {open && full ? full : text}
-    {full && <button type="button" className="underline text-xs shrink-0" data-testid="result-audience-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show full search'}</button>}
-  </p>
-}
 
 const REVIEW: Record<string, string> = { condition_contradicted: 'The evidence appears to contradict a condition in your request. Read the source, and accept the lead if it does fit', public_sector_non_buyer: 'Not a fit for this offer. The organization is a public-sector body', posting_not_specific: 'The source is a report, search or listing page, not one job posting, so it proves no opening and no posting date', job_role_mismatch: 'The posting is for a different role than the one you asked for', research_unverified: 'The event is quoted on the source page, but its day or a named decision-maker is not proven there - read the source before you use it', legacy_currentness_review: 'Legacy research reviewed by you for drafting, not verified current need or consent', event_timing_unconfirmed: 'The quote was found, but its event timing and current need are unconfirmed', event_date_bad_date: 'The claimed event date is invalid - review the source', event_date_stale: 'The claimed event date is outside the freshness window - check the date on the source before you use it', event_date_future_date: 'The claimed event date is in the future - current need unconfirmed',  source_review_required: 'Review the source. We haven’t confirmed what happened, when it happened, whether the company is looking to buy, or whether you have permission to contact them', self_description: 'Text its owner wrote about their own project. This evidence does not establish fit, date or need',  counterparty_signal: 'Names this company as someone else\'s customer - not evidence of its own buying intent', job_closed: 'Source says applications are closed - historical hiring evidence, not an active opening', quote_unconfirmed: 'The saved quote could not be confirmed on the source', location_unconfirmed: 'The source page does not name the place you asked for, so it cannot be tied to a company there - not verified', location_mismatch: 'The source page names a different place than you asked for - possibly a same-name business elsewhere. Not verified', login_required: 'Source requires sign-in - evidence unknown', blocked_by_site: 'The site blocked our check', needs_javascript: 'The page needs JavaScript to show its content', outside_window: 'The event date is older than the time window you asked for - not a current lead', no_event_evidence: 'The request asks for a funding or other event as well as hiring, and the saved quote shows only hiring (a job ad alone does not show that) - check the source for the event before you use it', no_sales_hiring_evidence: 'The request asks for a hiring posting, and no dated posting for the requested role was found on a public job board tied to this company - the other evidence alone is not enough', sales_hiring_check_failed: 'The sales-hiring check could not run, so the lead is not verified. Run the scan again', outside_window_undated: 'No event date was found, so it cannot be placed inside the time window you asked for - research only', trial_budget_reached: 'Found before this free scan reached its spending limit - some checks did not run, so it is not verified', first_party_signal: 'From your own site or form (signed, consent recorded) - an account-level visit does not identify a person; buying need and outreach consent are not verified' }
 // Own keys only: a stored reason such as 'constructor' or 'toString' is an unknown reason, never an Object.prototype member rendered as text.
@@ -321,7 +311,7 @@ export default function LeadsClient() {
   const [icp, setIcp] = useState<{ icp: Icp; source: string; query?: string | null; websiteReview?: boolean } | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
   // The editable search box and latest-profile restore can describe a different job.
-  const [submitted, setSubmitted] = useState<{ job: string; audience: string; profile?: { request?: unknown; summary?: unknown } } | null>(null)
+  const [submitted, setSubmitted] = useState<{ job: string; audience: string; profile?: { who?: unknown; industries?: unknown; sizes?: unknown; where?: unknown } } | null>(null)
   const audience = submitted?.job === jobId ? submitted.audience : null
   useSearchView(jobId, 'view')
   const [retryOf, setRetryOf] = useState<string | null>(null)
@@ -1278,7 +1268,7 @@ export default function LeadsClient() {
           <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>
         </div>}
       </div>
-      {audience && !statusError && <SearchLine key={jobId} query={audience} profile={submitted?.profile} />}
+      {audience && !statusError && <SearchLine query={audience} profile={submitted?.profile} />}
       {invalidSearchLink && jobId && <p role="status" className="text-sm mb-4 rounded-md border border-black/20 px-3 py-2">
         Search not found. This link was invalid, so we opened the search you had in progress.
       </p>}

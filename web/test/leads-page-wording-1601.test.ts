@@ -2,16 +2,20 @@
 //   1. the header said "1 lead ready to contact" beside a filter reading "With contact 0 leads". The one lead's only
 //      route was a LinkedIn profile. "Ready" has counted a LinkedIn route since 08e04d2b (discoverReady); the filter
 //      counts a published email or a company phone. Each label now says what it counts.
-//   2. the search's line at the top repeated a word of the saved search after a comma, and on another search showed
-//      field labels. It is now one clean line, cut at a word, with the rest one click away.
+//   2. the search's line at the top printed the saved search as stored. It is now the person's words on one line:
+//      only what the product itself appended is taken off it, it is cut between words, and the saved text in full
+//      is one click away.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { discoverHeat, discoverState, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
 import { contactTotals } from '../app/app/leads/result-contacts.ts'
-import { allProspects, filterProspects } from '../app/app/leads/leads-table-filter.ts'
+import { allProspects, contactFilters, filterProspects } from '../app/app/leads/leads-table-filter.ts'
 import { readyRoutes, readyRoutesLine } from '../app/app/leads/ready-routes.ts'
 import { searchLabel, SEARCH_LABEL_CHARS } from '../app/app/leads/search-label.ts'
+import { firstSearchBrief, welcomeQuery, type WelcomeRead } from '../lib/welcome.ts'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 const read = (p: string) => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
 const day = new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10)
@@ -44,18 +48,16 @@ test('#1601 the three leads are what they say: ready on LinkedIn, ready by email
 test('#1601 the header count says how its leads are reached, and the filter is named for what it counts', () => {
   const routes = readyRoutes(all)
   assert.deepEqual(routes, { ready: 2, email: 1, linkedin: 1, request: 0 })
-  assert.equal(readyRoutesLine(routes), '1 by verified work email · 1 on LinkedIn (no email or phone published)')
+  assert.equal(readyRoutesLine(routes), '1 by verified work email · 1 reached on LinkedIn')
   // the filter still counts a published email or a company phone, as before: only the email lead
   assert.deepEqual(pills(all), { all: 3, contact: 1, email: 1, phone: 0 })
-  const table = read('app/app/leads/leads-table.tsx')
-  assert.match(table, /\['contact', 'Email or phone'\]/)
-  assert.doesNotMatch(table, /With contact/)
+  assert.deepEqual(contactFilters.map(([key, label]) => `${label} ${pills(all)[key]}`), ['All 3', 'Email or phone 1', 'Email 1', 'Phone 0'])
 })
 
 test('#1601 a search whose one ready lead is on LinkedIn: 1 ready, said to be on LinkedIn, beside "Email or phone 0"', () => {
   const routes = readyRoutes([linkedinOnly] as never[])
   assert.equal(routes.ready, 1)
-  assert.equal(readyRoutesLine(routes), '1 on LinkedIn (no email or phone published)')
+  assert.equal(readyRoutesLine(routes), '1 reached on LinkedIn')
   assert.equal(pills([linkedinOnly] as never[]).contact, 0)
 })
 
@@ -72,58 +74,98 @@ test('#1601 the page renders the one count from the same rule and the routes und
 
 // ---- the search's line ----
 
-test('#1601 a place mentioned twice is said once', () => {
-  assert.deepEqual(searchLabel('dental practices in Austin, Austin, Texas'), { text: 'dental practices in Austin, Texas', full: null })
-  assert.equal(searchLabel('roofing contractors in Denver, Colorado in Denver, Colorado').text, 'roofing contractors in Denver, Colorado')
-  assert.equal(searchLabel('Roofing contractors in Denver, Colorado, denver,  colorado').text, 'Roofing contractors in Denver, Colorado')
-  // two different places that share a word are both kept
-  assert.equal(searchLabel('finance leads in Portland, Oregon and Portland, Maine').text, 'finance leads in Portland, Oregon and Portland, Maine')
+const read0: WelcomeRead = { sells: 'x', summary: 's', who: [], industries: [], sizes: [], where: [], signals: [], exclude: [], source: '' }
+const graphemes = (s: string) => [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(s)].map(g => g.segment)
+
+test('#1601 the place a suggested search appended twice is said once; the saved text stays whole', () => {
+  // built by the product's own suggestion (lib/welcome.ts), not typed: the buyer group already ends with the place
+  const profile = { ...read0, who: ['roofing contractors in Denver, Colorado'], where: ['Denver, Colorado'] }
+  const saved = welcomeQuery(profile)!
+  assert.equal(saved, 'roofing contractors in Denver, Colorado, Denver, Colorado')
+  assert.deepEqual(searchLabel(saved, profile), { text: 'roofing contractors in Denver, Colorado', full: saved })
+  // the same words without that profile were typed by the person: nothing is removed
+  assert.deepEqual(searchLabel(saved), { text: saved, full: null })
+  assert.deepEqual(searchLabel(saved, { ...profile, who: ['roofers'] }), { text: saved, full: null })
+  // a suggestion whose place is not already said keeps it
+  const once = { ...read0, who: ['roofing contractors'], where: ['Denver, Colorado'] }
+  assert.deepEqual(searchLabel(welcomeQuery(once)!, once), { text: 'roofing contractors, Denver, Colorado', full: null })
 })
 
-test('#1601 generated profile text (production wording): no dangling repeat after the last comma', () => {
-  const saved = 'small marketing agencies and marketing agency owners handling their own finances in marketing, advertising and creative services, small'
-  assert.deepEqual(searchLabel(saved), { text: 'small marketing agencies and marketing agency owners handling their own finances in marketing, advertising and creative services', full: null })
+test('#1601 the person\'s repeated words, commas and numbers are their text', () => {
+  for (const typed of ['restaurants in New York, New York', 'software engineers, engineers', 'companies with 1,000 employees, 1,000 customers',
+    'finance leads in Portland, Oregon and Portland, Maine',
+    // production wording, 2026-12-19: the trailing size is a stored profile value, not a repeat the product can prove
+    'small marketing agencies and marketing agency owners handling their own finances in marketing, advertising and creative services, small']) {
+    assert.deepEqual(searchLabel(typed, { where: ['New York'], who: ['restaurants'] }), { text: typed, full: null }, typed)
+  }
 })
 
-test('#1601 a long request is cut at a word with an ellipsis, and the whole request stays available', () => {
+test('#1601 a colon the person typed is not a label', () => {
+  for (const typed of ['Find dentists in Ohio: hiring now', 'Looking for roofers: must have a second site', 'Dentists in Ohio: hiring now',
+    'Seller offer: bookkeeping for agencies. Signal focus: hiring a finance manager', 'Clinics using https://booking.example: switching soon']) {
+    assert.deepEqual(searchLabel(typed), { text: typed, full: null }, typed)
+  }
+  const lines = 'Dentists: Ohio\nClinics: Texas'
+  assert.deepEqual(searchLabel(lines), { text: 'Dentists: Ohio Clinics: Texas', full: null })
+})
+
+test('#1601 only the filters the product appends to a first search leave the line; the saved text keeps them', () => {
+  const brief = firstSearchBrief({ ...read0, signals: ['hiring a bookkeeper', 'opening a second office'], exclude: ['franchises'] }, 'Owners of small accounting firms in Leeds', { signals: true, exclude: true })!
+  assert.equal(brief, 'Owners of small accounting firms in Leeds. Signs to look for: hiring a bookkeeper; opening a second office. Skip: franchises')
+  assert.deepEqual(searchLabel(brief), { text: 'Owners of small accounting firms in Leeds', full: brief })
+  const skipOnly = 'Owners of small accounting firms in Leeds. Skip: franchises'
+  assert.deepEqual(searchLabel(skipOnly), { text: 'Owners of small accounting firms in Leeds', full: skipOnly })
+})
+
+test('#1601 a long request is cut between words with an ellipsis, and the saved text is exactly what was written', () => {
   const request = 'Founders and operations leads at independent veterinary clinics with two to five locations that announced a new site, a new practice manager or a move to new booking software in the last ninety days, anywhere in the north of England or southern Scotland'
   const { text, full } = searchLabel(request)
-  assert.ok(text.length <= SEARCH_LABEL_CHARS + 1, `${text.length} characters`)
   assert.ok(text.endsWith('…'))
   const kept = text.slice(0, -1)
+  assert.ok(kept.length <= SEARCH_LABEL_CHARS && kept.length > SEARCH_LABEL_CHARS - 20, `${kept.length} characters`)
   assert.ok(request.startsWith(kept), 'the person\'s own words, unchanged')
-  assert.equal(request[kept.length], ' ', 'cut between words, never inside one')
+  assert.match(request[kept.length], /[\s,]/, 'cut between words, never inside one')
   assert.doesNotMatch(kept, /[,;:.\s]$/)
   assert.equal(full, request)
-  // a short request is shown as written, with nothing to expand
+  // line breaks are kept in the full text, and a short request has nothing to expand
+  const broken = `${request}\n\nOnly owner-run   clinics.`
+  assert.equal(searchLabel(`  ${broken}  `).full, broken)
   assert.deepEqual(searchLabel('  Dental practice owners in Ohio\n opening a new location '), { text: 'Dental practice owners in Ohio opening a new location', full: null })
+  assert.deepEqual(searchLabel('1,000 employees or more', null, 5), { text: '1,000…', full: '1,000 employees or more' })
 })
 
-test('#1601 the reviewed filters of a first search are not in the line; they are in the full text', () => {
-  const brief = 'Owners of small accounting firms in Leeds. Signs to look for: hiring a bookkeeper; opening a second office. Skip: franchises'
-  assert.deepEqual(searchLabel(brief), { text: 'Owners of small accounting firms in Leeds', full: 'Owners of small accounting firms in Leeds. Signs to look for: hiring a bookkeeper; opening a second office. Skip: franchises' })
+test('#1601 text without spaces is cut on whole characters, near the limit', () => {
+  const cjk = '東京都内で新しい店舗を開く予定の歯科医院の院長を探しています。'.repeat(12)
+  const shown = searchLabel(cjk)
+  const kept = shown.text.slice(0, -1)
+  assert.ok(shown.text.endsWith('…') && cjk.startsWith(kept))
+  assert.ok(graphemes(kept).length <= SEARCH_LABEL_CHARS && graphemes(kept).length > SEARCH_LABEL_CHARS - 20, `${graphemes(kept).length} characters`)
+  assert.equal(shown.full, cjk)
+  // a family emoji (several code points joined) and a letter with a combining mark are never split
+  const family = '👩‍👩‍👧‍👦', accented = 'e\u0301'
+  for (const unit of [family, accented]) {
+    const long = unit.repeat(200)
+    const cutText = searchLabel(long).text.slice(0, -1)
+    const parts = graphemes(cutText)
+    assert.ok(parts.length > 0 && parts.length <= SEARCH_LABEL_CHARS)
+    assert.ok(parts.every(part => part === unit), 'only whole characters')
+    assert.equal(cutText, unit.repeat(parts.length))
+  }
+  assert.equal(searchLabel(family.repeat(3), null, 2).text, family.repeat(2) + '…')
 })
 
-test('#1601 field labels are never shown: the request is the line, else the saved profile, else the values', () => {
-  const fields = 'Seller offer: Bookkeeping for creative agencies. Signal focus: hiring a first finance manager'
-  const fromProfile = searchLabel(fields, { summary: 'Owners of creative agencies doing their own books' })
-  assert.deepEqual(fromProfile, { text: 'Owners of creative agencies doing their own books', full: null })
-  assert.equal(searchLabel(fields, { summary: 'Owners of creative agencies', request: 'Owners of creative agencies doing their own books in Leeds' }).text, 'Owners of creative agencies doing their own books in Leeds')
-  assert.equal(searchLabel(fields).text, 'Bookkeeping for creative agencies; hiring a first finance manager')
-  const withRequest = searchLabel('Seller offer: Bookkeeping for creative agencies\nPlay request: creative agencies in Leeds hiring a finance manager\nwhere: Leeds; Bradford')
-  assert.equal(withRequest.text, 'creative agencies in Leeds hiring a finance manager')
-  for (const shown of [fromProfile, searchLabel(fields), withRequest]) assert.doesNotMatch(`${shown.text} ${shown.full ?? ''}`, /Seller offer|Signal focus|Play request|where:/)
+test('#1601 an empty or whitespace-only search has no line', () => {
+  for (const blank of ['', '   ', ' \n\t ', null, undefined]) assert.deepEqual(searchLabel(blank), { text: '', full: null })
 })
 
-test('#1601 a colon in the person\'s own sentence is not a field label', () => {
-  assert.equal(searchLabel('Dentists in Ohio: hiring now').text, 'Dentists in Ohio: hiring now')
-  assert.equal(searchLabel('Clinics using https://booking.example: switching soon').text, 'Clinics using https://booking.example: switching soon')
-  assert.deepEqual(searchLabel(''), { text: '', full: null })
-})
-
-test('#1601 the page shows the clean line and offers the rest by keyboard', () => {
-  const page = read('app/app/leads/leads-client.tsx')
-  assert.match(page, /searchLabel\(/)
-  assert.doesNotMatch(page, /<span>Search<\/span> \{audience\}/)
-  assert.match(page, /aria-expanded=\{/)
+// The component the page mounts, rendered (react-dom/server) in a child process: node --test cannot strip .tsx.
+test('#1601 the rendered line: the short text, and the saved search in full inside a disclosure only when something is left out', () => {
+  const env = { ...process.env }; delete env.NODE_TEST_CONTEXT
+  const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--import', './test/helpers/net-fence.ts', '--loader', './test/helpers/app-tsx-loader.mjs', '--test-reporter=tap', '--test', './test/helpers/search-line-runtime.mts'],
+    { cwd: fileURLToPath(new URL('../', import.meta.url)), env, encoding: 'utf8', timeout: 120000 })
+  assert.equal(r.error, undefined)
+  assert.equal(r.status, 0, r.stdout + r.stderr)
+  assert.match(r.stdout, /# pass 3\b/, r.stdout)
+  assert.match(r.stdout, /# fail 0\b/, r.stdout)
+  assert.match(read('app/app/leads/leads-client.tsx'), /import \{ SearchLine \} from '\.\/search-line'/, 'the page mounts that component')
 })

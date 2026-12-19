@@ -9,6 +9,10 @@ type Prospect = {
 export type ListFilters = { query: string; channel: 'all' | 'contact' | 'email' | 'phone' }
 export const allProspects: ListFilters = { query: '', channel: 'all' }
 
+// #1601: each pill is named for what filterProspects counts under its key. A lead reached only on LinkedIn is ready
+// to contact without a published email or a company phone, so it is in All and in neither of the others.
+export const contactFilters = [['all', 'All'], ['contact', 'Email or phone'], ['email', 'Email'], ['phone', 'Phone']] as const satisfies readonly (readonly [ListFilters['channel'], string])[]
+
 function fold(text: string) {
   return text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().trim().replace(/\s+/g, ' ')
 }

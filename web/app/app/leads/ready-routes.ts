@@ -19,12 +19,13 @@ export function readyRoutes(leads: readonly DiscoverStateLead[]): ReadyRoutes {
   return n
 }
 
+// Only what the state says: a lead reached on LinkedIn may still have a company phone, or an address that cannot be used.
 // Null when every ready lead is reached by email: the count needs no second line then.
 export function readyRoutesLine(n: ReadyRoutes): string | null {
   if (!n.linkedin && !n.request) return null
   return [
     n.email ? `${n.email} by verified work email` : '',
-    n.linkedin ? `${n.linkedin} on LinkedIn (no email or phone published)` : '',
+    n.linkedin ? `${n.linkedin} reached on LinkedIn` : '',
     n.request ? `${n.request} by replying to their public post` : '',
   ].filter(Boolean).join(' · ')
 }
