@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { currentPlay, type JourneyJob, type PreviewLead } from '@/lib/journey'
-import { draftsEmptyLine, linkedinTouches, outcomes, type OutcomeMsg, type RepliesPage } from '@/lib/outcomes'
+import { draftsEmptyLine, outcomes, type OutcomeMsg, type RepliesPage } from '@/lib/outcomes'
 import { isJobId } from '@/lib/outreach/scan-drafts'
 import { scanOutcome } from '@/lib/scan/scan-outcome'
 import { Avatar, Pill } from '../ui/bits'
@@ -27,15 +27,15 @@ export default function OutcomesClient() {
   // drafts from every other search; when this play has none, the section now says how many wait elsewhere.
   const [accountWaiting, setAccountWaiting] = useState<number | null | 'failed'>(null)
   useEffect(() => { void get('/api/outreach').then(j => setAccountWaiting(typeof j?.waiting_count === 'number' ? j.waiting_count : Array.isArray(j?.messages) ? j.messages.filter((m: { status: string }) => m.status === 'draft' || m.status === 'approved').length : 'failed')) }, [])
-  // #1039: LinkedIn steps the person marked done themselves (account-wide read; counted for this play's leads below).
-  const [liSteps, setLiSteps] = useState<{ lead_id: string; status: string; done_at: number | null }[] | null>(null)
-  useEffect(() => { void get('/api/outreach/sequences').then(j => setLiSteps(Array.isArray(j?.linkedin_steps) ? j.linkedin_steps : null)) }, [])
+  // #1039: LinkedIn steps the person marked done themselves for this play's leads: one small count read. null = not read.
+  const [liTouches, setLiTouches] = useState<{ count: number; latest: number | null } | null>(null)
   const list = Array.isArray(jobs) ? jobs : []
   const play = isJobId(asked) ? list.find(j => j.id === asked) ?? null : currentPlay(list)
   const id = play?.id ?? null
   useEffect(() => {
     if (!id) return
     void get(`/api/leads?job_id=${id}`).then(j => setLeads(Array.isArray(j?.leads) ? j.leads : 'failed'))
+    void get(`/api/outreach/sequences?linkedin_touches_for=${id}`).then(j => setLiTouches(typeof j?.linkedin_touches?.count === 'number' ? j.linkedin_touches : null))
     void get(`/api/campaigns/${id}`).then(c => setMessages(Array.isArray(c?.messages) ? c.messages : 'failed'))
     // This play's conversations that need the owner, filtered and counted on the server (not the newest replies account-wide).
     void get(`/api/outreach/inbox?job_id=${id}&status=needs_owner&limit=100`).then(i => setReplies(Array.isArray(i?.threads) && typeof i?.counts?.needs_owner === 'number'
@@ -55,9 +55,7 @@ export default function OutcomesClient() {
     leads: Array.isArray(leads) ? leads : null, messages: Array.isArray(messages) ? messages : null, replies: replies && replies !== 'failed' ? replies : null })
   const loading = leads === null || messages === null || replies === null
   const n = (v: unknown[] | null | undefined, total?: number) => v ? `${total ?? v.length}` : loading ? '...' : '?'
-  const playLeadIds = Array.isArray(leads) ? leads.map(l => l.id) : null
-  const touches = linkedinTouches(liSteps, playLeadIds)
-  const lastTouch = touches && liSteps && playLeadIds ? Math.max(...liSteps.filter(t => t.status === 'done' && playLeadIds.includes(t.lead_id)).map(t => t.done_at ?? 0)) : 0
+  const touches = liTouches?.count ?? null, lastTouch = liTouches?.latest ?? 0
   const leadsHref = `/app/leads?job_id=${play.id}`, outreachHref = `/app/outreach?job_id=${play.id}`
 
   return shell(<>

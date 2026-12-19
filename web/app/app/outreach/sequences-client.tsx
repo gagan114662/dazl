@@ -7,7 +7,7 @@ import { sequenceGmailWaitLabel } from '@/lib/gmail/notice'
 type Step = { step: number; subject: string; body: string; status: string }
 type Sequence = { currentness_held?: boolean; id: string; message_id: string; lead_id: string; to_email: string; status: string; stop_reason: string | null; evidence_state?: 'machine' | 'human' | 'unverified'; steps: Step[] }
 // #1039: a manual LinkedIn step of a sequence (lib/outreach/linkedin-steps.ts). The person does it on LinkedIn; dazl only records it.
-type LinkedinStep = { id: string; sequence_id: string; lead_id: string; kind: 'connect'|'message'; body: string; profile_url: string|null; person_name: string|null; company: string|null; status: 'pending'|'done'|'skipped'; done_at: number|null; replied_at: number|null; due: boolean; waiting: string|null; live: boolean }
+type LinkedinStep = { id: string; sequence_id: string; lead_id: string; kind: 'connect'|'message'; body: string; profile_url: string|null; person_name: string|null; company: string|null; status: 'pending'|'done'|'skipped'; done_at: number|null; replied_at: number|null; due: boolean; waiting: string|null; live: boolean; closed?: string|null }
 const liKind = (t: { kind: 'connect'|'message' }) => t.kind==='connect'?'LinkedIn connect request':'LinkedIn message'
 const liDay = (t: number) => new Date(t*1000).toLocaleDateString()
 const liState = (t: LinkedinStep) => t.status==='done'?`done ${t.done_at?liDay(t.done_at):''}${t.replied_at?`, reply recorded ${liDay(t.replied_at)}`:''}`.trim():t.status==='skipped'?'skipped':t.due?'to do now':t.live?'not due yet':'not done'
@@ -15,7 +15,7 @@ type Analytics = { sent: number; delivered: number; replied: number; bounced: nu
 type Freshness = { scheduler: 'never_ran'|'running'|'fresh'|'stale'|'crashed'; state: 'healthy'|'idle'|'stale'|'blocked'|'held'; reasons: string[]; holds: string[]; work: { kind: string; last_success_at: number|null; consecutive_failures: number }[]; oldest_due: { due_at: number; overdue_s: number }|null }
 const ago = (t: number) => { const m = Math.max(0, Math.round((Date.now() / 1000 - t) / 60)); return m < 1 ? 'just now' : m < 120 ? `${m} min ago` : `${Math.round(m / 60)} h ago` }
 type AutoPolicy = { version: string; text: string[]; accepted: boolean; available?: boolean }
-type Data = { freshness?: Freshness; gates?: {id:string;ok:boolean;scope:string}[]; scheduler?: 'configured_on'|'operator_off'|'kill_switch'|'paused'; sequences: Sequence[]; linkedin_steps?: LinkedinStep[]; test_addresses: string[]; fixture_available?: boolean; fixture_eligible?: boolean; auto_policy?: AutoPolicy; status: Record<string,{status:string;step:number;next_due_at:number|null;stop_reason:string|null}>; campaigns: { id: string; query: string; analytics: Analytics }[] }
+type Data = { freshness?: Freshness; gates?: {id:string;ok:boolean;scope:string}[]; scheduler?: 'configured_on'|'operator_off'|'kill_switch'|'paused'; sequences: Sequence[]; linkedin_steps?: LinkedinStep[]; linkedin_steps_cut?: boolean; test_addresses: string[]; fixture_available?: boolean; fixture_eligible?: boolean; auto_policy?: AutoPolicy; status: Record<string,{status:string;step:number;next_due_at:number|null;stop_reason:string|null}>; campaigns: { id: string; query: string; analytics: Analytics }[] }
 // #1679: a new Gmail connection is send-only (#1603), so dazl cannot see replies and a sequence could never stop on one. The page said
 // that reply reading had to stay connected and to enable it in Settings, which no new account can do. One sentence, the same everywhere.
 const SEQUENCES_NEED_READING = 'Follow-up sequences are not available for your account: dazl connects to Gmail send-only and does not read replies, and a sequence has to stop when someone replies. Nothing is sent automatically. You can still approve and send each email yourself.'
@@ -146,6 +146,7 @@ export default function SequencesClient() {
         </article>
       })}
     </section>}
+    {data?.linkedin_steps_cut&&<p className="text-xs text-[#555] mt-3" role="status" data-testid="linkedin-steps-cut">Only the LinkedIn steps of your newest sequences are listed here. Steps of older sequences are not shown.</p>}
     {data?.sequences.map(s=>{
       const state=data.status[s.lead_id]
       const li=(data.linkedin_steps??[]).filter(t=>t.sequence_id===s.id)
@@ -170,7 +171,7 @@ export default function SequencesClient() {
         </div>)}
         {li.map(t=><div key={t.id} className="mt-4 border-t border-black/10 pt-3" data-testid="linkedin-step">
           <h3 className="font-medium">{liKind(t)} ({liState(t)})</h3>
-          <p className="text-xs text-[#555] mt-1">{t.kind==='connect'?'Before email 1.':'Between email 1 and email 2.'} You send this yourself on LinkedIn. dazl does not send it.{t.status==='pending'&&t.waiting?` ${t.waiting}`:''}</p>
+          <p className="text-xs text-[#555] mt-1">{t.kind==='connect'?'Before email 1.':'Between email 1 and email 2.'} You send this yourself on LinkedIn. dazl does not send it.{t.status==='pending'&&t.waiting?` ${t.waiting}`:''}{t.status==='pending'&&t.closed?` No longer due: ${t.closed}`:''}</p>
           <pre className="font-sans whitespace-pre-wrap break-words text-[#333] mt-1">{t.body}</pre>
           {t.status==='pending'&&<button type="button" disabled={busy} className="btn-ghost text-xs mt-2" onClick={()=>void action({action:'linkedin_remove',step_id:t.id})}>Remove this LinkedIn step</button>}
           {t.status==='done'&&!t.replied_at&&t.live&&<button type="button" disabled={busy} className="btn-ghost text-xs mt-2" onClick={()=>void action({action:'linkedin_replied',step_id:t.id})}>They replied on LinkedIn (stops this sequence)</button>}

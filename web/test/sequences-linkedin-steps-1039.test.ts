@@ -15,8 +15,8 @@ import { migrateLedger } from '../lib/outreach/ledger.ts'
 import { migrateReplies } from '../lib/outreach/replies.ts'
 import { migrateSequences, createSequence } from '../lib/outreach/sequences.ts'
 import { sqliteDb } from '../lib/db/client.ts'
-import { LINKEDIN_MESSAGE_GAP_S, LINKEDIN_NOTE_MAX, addLinkedinStep, createLinkedinSteps, linkedinStepText, linkedinSteps, markLinkedinStep, recordLinkedinReply, removeLinkedinStep } from '../lib/outreach/linkedin-steps.ts'
-import { linkedinTouches } from '../lib/outcomes.ts'
+import { suppress } from '../lib/outreach/service.ts'
+import { LINKEDIN_MESSAGE_GAP_S, LINKEDIN_NOTE_MAX, addLinkedinStep, createLinkedinSteps, linkedinStepText, linkedinSteps, linkedinStepsPage, linkedinTouchCount, markLinkedinStep, recordLinkedinReply, removeLinkedinStep } from '../lib/outreach/linkedin-steps.ts'
 
 const NOW = 1800000000, DAY = 86400
 const BODY = 'Hi Jane,\n\nI saw your job posting for roofers.\n\nAt Northwind, we offer crew scheduling.\n\nOpen to a quick chat?\n\nThanks,\nPat'
@@ -38,7 +38,7 @@ function add(raw: Database.Database, tenant = 'A', o: { profile?: boolean; body?
   if (o.profile !== false) row.run(randomBytes(8).toString('hex'), lead, tenant, 'linkedin', PROFILE, NOW)
   raw.prepare("INSERT INTO outreach_messages (id,tenant_id,lead_id,to_email,subject,body) VALUES (?,?,?,?,'Quick question for Acme',?)").run(mid, tenant, lead, email, o.body ?? BODY)
   const seq = createSequence(raw, tenant, mid)
-  return { job, lead, mid, seq }
+  return { job, lead, mid, seq, email }
 }
 const emailSide = (raw: Database.Database) => JSON.stringify([raw.prepare('SELECT * FROM sequences ORDER BY id').all(), raw.prepare('SELECT * FROM sequence_steps ORDER BY sequence_id, step').all(), raw.prepare('SELECT id, status, subject, body, sent_at FROM outreach_messages ORDER BY id').all()])
 const sent = (raw: Database.Database, mid: string, at: number) => raw.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ? WHERE id = ?").run(at, mid)
@@ -98,11 +98,10 @@ test('#1039 marking done records a dated touch and leaves every email step as it
   const done = all.find(x => x.id === c1.id)!, skipped = all.find(x => x.id === c2.id)!
   assert.deepEqual([done.status, done.done_at, done.due], ['done', NOW + 5, false])
   assert.deepEqual([skipped.status, skipped.done_at], ['skipped', null])
-  // Outcomes counts the done step for the play that holds its lead, and only that one
-  assert.equal(linkedinTouches(all, [s.lead]), 1)
-  assert.equal(linkedinTouches(all, [t.lead]), 0)
-  assert.equal(linkedinTouches(null, [s.lead]), null)
-  assert.equal(linkedinTouches(all, null), null)
+  // Outcomes counts the done step for the play that holds its lead, and only that one, for its own workspace
+  assert.deepEqual(await linkedinTouchCount(db, 'A', s.job), { count: 1, latest: NOW + 5 })
+  assert.deepEqual(await linkedinTouchCount(db, 'A', t.job), { count: 0, latest: null })
+  assert.deepEqual(await linkedinTouchCount(db, 'B', s.job), { count: 0, latest: null })
 })
 
 test('#1039 another workspace cannot read, mark, remove, add to or stop these steps', async () => {
@@ -174,4 +173,64 @@ test('#1039 the sequences route creates, lists and records LinkedIn steps for th
   assert.equal(result.error, undefined)
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.match(result.stdout, /# pass 1/)
+})
+
+// Review of PR #2380: what stops the emails must also stop the LinkedIn steps, whatever state the sequence is in.
+const inbound = (raw: Database.Database, lead: string, classification: string, at: number) =>
+  raw.prepare("INSERT INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at) VALUES (?, 'A', 'th1', ?, 'jane@acme.example', 'Thanks', ?, ?)").run(randomBytes(6).toString('hex'), lead, classification, at)
+const dueNow = async (db: ReturnType<typeof sqliteDb>, now: number) => (await linkedinSteps(db, 'A', now)).filter(x => x.due).map(x => x.kind)
+
+test('#1039 a sequence never approved: email 1 sent by hand, the lead replies by email, and no LinkedIn step comes due', async () => {
+  const { raw, db } = setup(), s = add(raw)
+  await createLinkedinSteps(db, 'A', s.seq, undefined, NOW)
+  const connect = (await linkedinSteps(db, 'A', NOW)).find(x => x.kind === 'connect')!
+  await markLinkedinStep(db, 'A', connect.id, 'done', NOW)
+  sent(raw, s.mid, NOW)
+  inbound(raw, s.lead, 'auto', NOW + 10)
+  assert.deepEqual(await dueNow(db, NOW + 2 * DAY), ['message'], 'an automatic reply is not a reply from the person')
+  inbound(raw, s.lead, 'positive', NOW + 20)
+  assert.equal((raw.prepare('SELECT status FROM sequences WHERE id = ?').get(s.seq) as { status: string }).status, 'draft', 'the sequence itself was never approved, so nothing stopped it')
+  assert.deepEqual(await dueNow(db, NOW + 2 * DAY), [])
+  const message = (await linkedinSteps(db, 'A', NOW + 2 * DAY)).find(x => x.kind === 'message')!
+  assert.deepEqual([message.live, message.closed], [false, 'They replied by email.'])
+  assert.equal(await markLinkedinStep(db, 'A', message.id, 'done', NOW + 2 * DAY), false)
+})
+
+test('#1039 all emails sent: a later email reply or an opt-out closes the LinkedIn steps still waiting', async () => {
+  for (const how of ['reply', 'unsubscribe'] as const) {
+    const { raw, db } = setup(), s = add(raw)
+    await createLinkedinSteps(db, 'A', s.seq, undefined, NOW)
+    sent(raw, s.mid, NOW)
+    raw.prepare("UPDATE sequences SET status = 'done' WHERE id = ?").run(s.seq)
+    assert.deepEqual(await dueNow(db, NOW + 9 * DAY), ['connect'], 'still open after the last email')
+    if (how === 'reply') inbound(raw, s.lead, 'negative', NOW + 9 * DAY); else suppress(raw, 'A', s.email, 'unsubscribe')
+    assert.deepEqual(await dueNow(db, NOW + 10 * DAY), [], how)
+    const connect = (await linkedinSteps(db, 'A', NOW + 10 * DAY)).find(x => x.kind === 'connect')!
+    assert.equal(connect.closed, how === 'reply' ? 'They replied by email.' : 'Email to this address has stopped (an opt-out, your do-not-contact list or a bounce).')
+    assert.equal(await markLinkedinStep(db, 'A', connect.id, 'done', NOW + 10 * DAY), false, how)
+  }
+})
+
+test('#1039 a LinkedIn reply after every email was sent: nothing more comes due for that lead', async () => {
+  const { raw, db } = setup(), s = add(raw)
+  await createLinkedinSteps(db, 'A', s.seq, undefined, NOW)
+  const connect = (await linkedinSteps(db, 'A', NOW)).find(x => x.kind === 'connect')!
+  await markLinkedinStep(db, 'A', connect.id, 'done', NOW)
+  sent(raw, s.mid, NOW)
+  raw.prepare("UPDATE sequences SET status = 'done' WHERE id = ?").run(s.seq)
+  assert.deepEqual(await dueNow(db, NOW + 9 * DAY), ['message'])
+  assert.equal(await recordLinkedinReply(db, 'A', connect.id, NOW + 9 * DAY), true)
+  assert.deepEqual(await dueNow(db, NOW + 10 * DAY), [])
+  const message = (await linkedinSteps(db, 'A', NOW + 10 * DAY)).find(x => x.kind === 'message')!
+  assert.equal(message.closed, 'They replied on LinkedIn.')
+  assert.equal(await markLinkedinStep(db, 'A', message.id, 'done', NOW + 10 * DAY), false)
+  assert.equal(await addLinkedinStep(db, 'A', s.seq, 'message', NOW + 10 * DAY), false)
+})
+
+test('#1039 a list that is cut says so, and never keeps a message step without its connect step', async () => {
+  const { raw, db } = setup(), s = add(raw)
+  await createLinkedinSteps(db, 'A', s.seq, undefined, NOW)
+  assert.deepEqual([(await linkedinStepsPage(db, 'A', NOW)).cut, (await linkedinStepsPage(db, 'A', NOW)).steps.length], [false, 2])
+  const page = await linkedinStepsPage(db, 'A', NOW, 1)
+  assert.deepEqual([page.cut, page.steps.map(x => x.kind)], [true, ['connect']])
 })

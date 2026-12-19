@@ -37,7 +37,9 @@ test('#1039 sequences route: LinkedIn steps are created, listed, recorded and ke
   as('A')
   const created = await post({ action: 'create', message_id: 'm1' })
   assert.equal(created.status, 200, JSON.stringify(await created.clone().json()))
-  const seq = ((await created.json()) as { id: string }).id
+  const createdBody = (await created.json()) as { id: string; linkedin_steps: string }
+  assert.equal(createdBody.linkedin_steps, 'added')
+  const seq = createdBody.id
   let list = await steps()
   assert.deepEqual(list.map(s => [s.kind, s.status, s.due]), [['connect', 'pending', true], ['message', 'pending', false]])
   assert.equal(list[0].profile_url, PROFILE)
@@ -66,5 +68,26 @@ test('#1039 sequences route: LinkedIn steps are created, listed, recorded and ke
   assert.equal((await post({ action: 'linkedin_replied', step_id: connect })).status, 200)
   assert.deepEqual(db.prepare('SELECT status, stop_reason FROM sequences WHERE id = ?').get(seq), { status: 'replied', stop_reason: 'reply' })
   assert.deepEqual((await steps()).filter(s => s.due), [])
+
+  // Outcomes reads one bounded count for a play, not the whole sequences read
+  const count = async (tenant: string) => { as(tenant); const r = await route.GET(new NextRequest(`http://localhost/api/outreach/sequences?linkedin_touches_for=${job}`)); assert.equal(r.status, 200); return r.json() }
+  assert.deepEqual(Object.keys(await count('A')), ['linkedin_touches'])
+  assert.equal(((await count('A')) as { linkedin_touches: { count: number } }).linkedin_touches.count, 1)
+  assert.equal(((await count('B')) as { linkedin_touches: { count: number } }).linkedin_touches.count, 0)
+  as('A')
+  assert.equal(((await (await route.GET()).json()) as { linkedin_steps_cut: boolean }).linkedin_steps_cut, false)
+
+  // A sequence is still created, and says so, when its LinkedIn steps could not be added
+  db.prepare("INSERT INTO leads (id,scan_job_id,company,name,contact,signal,source_url,evidence_excerpt,confidence,source_kind) VALUES ('lead2',?,'Bolt','Sam Roe','sam@bolt.example','Hiring','https://bolt.example/jobs','Hiring',90,'discover')").run(job)
+  db.prepare("UPDATE leads SET human_confirmed_at=1800000000, human_confirmed_from='test_review' WHERE id = 'lead2'").run()
+  db.prepare("INSERT INTO outreach_messages (id,tenant_id,lead_id,to_email,subject,body) VALUES ('m2','A','lead2','sam@bolt.example','Quick question for Bolt','This is a draft message for review.')").run()
+  db.exec('ALTER TABLE sequence_linkedin_steps RENAME TO sequence_linkedin_steps_away')
+  const second = await post({ action: 'create', message_id: 'm2' })
+  db.exec('ALTER TABLE sequence_linkedin_steps_away RENAME TO sequence_linkedin_steps')
+  assert.equal(second.status, 200)
+  const made = (await second.json()) as { id: string; linkedin_steps: string }
+  assert.equal(made.linkedin_steps, 'not_added')
+  assert.ok(db.prepare('SELECT 1 FROM sequences WHERE id = ?').get(made.id))
+  assert.equal((await post({ action: 'linkedin_add', id: made.id, kind: 'connect' })).status, 200, 'the step can be added afterwards')
   assert.deepEqual(outbound, [], 'no outbound request')
 })
