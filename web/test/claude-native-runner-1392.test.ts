@@ -122,15 +122,15 @@ async function simulate({ mode = v3, trial = false, first5 = true, cap = '5', ov
       const sent=sequence.filter(s=>s==='native-send').length
       const held = db.prepare("SELECT reserve_usd FROM scan_spend_calls WHERE scan_job_id='job' AND status='reserved'").all()
       assert.deepEqual(held, [{ reserve_usd: claudeSearchEstimate(count,ordinary&&companyFirstTenant==='workspace'?'company_first':undefined).estimatedUsd }], 'durable search reserve exists at time of send')
+      if (leaseExpiresDuringSearch) {
+        db.prepare('UPDATE scan_jobs SET claimed_at = 1 WHERE id = ?').run(job.id)
+        reapStaleJobs(db)
+      }
       // GetFoolish/dazl-qa#36: the first send and its 3 repeats are all refused (`retry-after: 0` keeps each of the fixture's waits to about half a second)
       if (rateLimited && sequence.filter(x => x === 'native-send').length <= 4)
         return Response.json({ type: 'error', error: { type: 'rate_limit_error', message: 'Rate limit exceeded' }, request_id: 'req_fixture' }, { status: 429, headers: { 'request-id': 'req_fixture', 'retry-after': '0' } })
       if(sent===2&&secondWave==='unknown')throw Error('fixture second call uncertain, no retry')
       if(sent===2&&secondWave)assert.equal(db.prepare("SELECT count(*) FROM scan_spend_calls WHERE kind='llm.anthropic.web_search' AND status='settled'").pluck().get(),1)
-      if (leaseExpiresDuringSearch) {
-        db.prepare('UPDATE scan_jobs SET claimed_at = 1 WHERE id = ?').run(job.id)
-        reapStaleJobs(db)
-      }
       if (interrupted) throw Error('offline fixture response dropped')
       if (uncertainResponse === 'http') return new Response('raw-response-sentinel', { status: 529 })
       if (uncertainResponse === 'body') return new Response('raw-response-sentinel')
@@ -183,7 +183,7 @@ async function simulate({ mode = v3, trial = false, first5 = true, cap = '5', ov
     const jobSpend = db.prepare('SELECT spend_reserved_usd, spend_cap_reserved_usd FROM scan_jobs WHERE id=?').get(job.id)
     const pool = db.prepare('SELECT period,reserved_usd,reported_usd FROM tenant_spend_pools WHERE tenant_id=? ORDER BY period').all('workspace')
     let second
-    if (interrupted || rateLimited) {
+    if (interrupted || (rateLimited && !leaseExpiresDuringSearch)) {
       const id = 'next-play'
       const next = db.transaction(() => {
         createQueryJob(db, 'workspace', { id, query: q, runBudget: raw, icp: JSON.stringify({ summary: q, who: [], industries: ['Roofing'], sizes: [], where: ['London, UK'], signals: [], exclude: [] }) })
@@ -778,3 +778,24 @@ test('Refs #1122 (run aa193734): a funding-pass candidate cited to a page that n
   assert.deepEqual(r.report?.funding_source_rejects, { multi_company_roundup: 2 })
   assert.doesNotMatch(JSON.stringify(r.report?.candidates ?? r.report), /Charta Health|Applied Carbon/)
 })
+
+for (const named of [true, false]) {
+  test(`#2124 a reaped direct native worker cannot repeat a refused request, named owner ${named}`, async t => {
+    const previous = process.env.DAZL_OWNER_MONTH_MAX_USD_USERS
+    t.after(() => {
+      if (previous === undefined) delete process.env.DAZL_OWNER_MONTH_MAX_USD_USERS
+      else process.env.DAZL_OWNER_MONTH_MAX_USD_USERS = previous
+    })
+    process.env.DAZL_OWNER_MONTH_MAX_USD_USERS = named ? 'workspace:20' : ''
+    const run = await simulate({ rateLimited: true, leaseExpiresDuringSearch: true })
+    assert.deepEqual(run.sequence, ['native-count', 'native-send'])
+    assert.deepEqual(run.end, { status: 'failed', error: 'accounting_uncertain' })
+    const reserve = claudeSearchEstimate(count).estimatedUsd
+    assert.deepEqual(run.ledger, [{ status: 'reserved', reason: null, reserve_usd: reserve, actual_usd: null }])
+    const rows = run.pool as {period: string; reserved_usd: number; reported_usd: number}[]
+    assert.equal(rows.filter(row => row.period.startsWith('p:')).length, named ? 1 : 0)
+    assert.equal(rows.length, named ? 3 : 2)
+    for (const row of rows) assert.deepEqual([row.reserved_usd, row.reported_usd], [reserve, 0])
+    assert.deepEqual(run.publisherRequests, [])
+  })
+}

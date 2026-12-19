@@ -8,7 +8,7 @@ export const NATIVE_SEARCH_ESTIMATED_CEILING_USD = 3.50
 // Native search is deliberately a separate soft-estimate lane. All existing reservation caps are kept, including
 // the stricter statutory/configured job cap and the owner's day/month windows; no estimate is a provider billing limit.
 export async function reserveNativeSearch(guards: SpendGuard[], usd: number, checkOwned: () => void,
-  loop?: { db: Database.Database; tenant: string; job: string; attempt: number }) {
+  loop?: { db: Database.Database; tenant: string; job: string; attempt: number; direct?: boolean }) {
   if (!Number.isFinite(usd) || usd <= 0 || !guards.length) throw new SpendRefused('cost_invalid')
   if (usd > NATIVE_SEARCH_ESTIMATED_CEILING_USD) throw new SpendRefused('over_limit')
   checkOwned()
@@ -31,7 +31,7 @@ export async function reserveNativeSearch(guards: SpendGuard[], usd: number, che
       const pool = [...held.pending.keys()][0]
       const bookedAt = pool && held.at.get(pool)
       if (held.pending.size !== 1 || typeof bookedAt !== 'number') throw new SpendRefused('reservation_invalid')
-      ownerBooking = { id: nativePendingId, bookedAt, loopGuard }
+      ownerBooking = { id: nativePendingId, bookedAt, loopGuard: loop?.direct ? undefined : loopGuard }
     }
     transport = await reserveScanSpend('llm.anthropic.web_search', () => usd, ownerBooking)
     if (!transport) throw new SpendRefused('no_spend_context')
@@ -82,14 +82,18 @@ export async function reserveNativeSearch(guards: SpendGuard[], usd: number, che
       checkOwned()
       if (!loop || !loopGuard || !nativePendingId) return
       const prefix = 'native_loop:' + loopGuard + ':'
+      // Direct search already has a typed single-request receipt. A retry is possible
+      // only after a proven refusal. Stamp it before the second and each subsequent
+      // attempt so the original single-request proof cannot cover a repeated send.
+      const stamp = (count: number) => loop.direct && count < 2 ? null : prefix + count
       const changed = loop.db.prepare(`UPDATE scan_spend_calls SET reason = ?
         WHERE id = ? AND scan_job_id = ? AND user_id = ? AND attempt = ? AND status = 'reserved'
-          AND kind = 'llm.anthropic.web_search' AND reason = ? AND actual_usd IS NULL AND settled_at IS NULL
+          AND kind = 'llm.anthropic.web_search' AND reason IS ? AND actual_usd IS NULL AND settled_at IS NULL
           AND EXISTS (SELECT 1 FROM tenant_spend_pools WHERE tenant_id = ? AND period = ?
             AND reserved_usd = ? AND updated_at = scan_spend_calls.created_at AND reported_usd = 0 AND calls = 0)
           AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ? AND status = 'running'
             AND attempts = ? AND claimed_at IS NOT NULL)`)
-        .run(prefix + (sends + 1), nativePendingId, loop.job, loop.tenant, loop.attempt, prefix + sends,
+        .run(stamp(sends + 1), nativePendingId, loop.job, loop.tenant, loop.attempt, stamp(sends),
           loop.tenant, 'p:' + nativePendingId, usd, loop.job, loop.tenant, loop.attempt)
       if (changed.changes !== 1) throw new SpendRefused('ownership_lost')
       sends++

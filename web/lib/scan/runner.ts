@@ -2727,7 +2727,8 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
             (spendGuards.some(g => g.refused || !(g.reservedUsd + est.estimatedUsd + COMPANY_FIRST_DOWNSTREAM_RESERVE_USD <= g.limitUsd)) ||
               !(await poolRoomFor(spendGuards, est.estimatedUsd + COMPANY_FIRST_DOWNSTREAM_RESERVE_USD)) ||
               !(await scanCapRoomFor(est.estimatedUsd + COMPANY_FIRST_DOWNSTREAM_RESERVE_USD)))) throw new OptionalAngleNoRoom()
-          const hold = await reserveNativeSearch(spendGuards, est.estimatedUsd, () => assertOwned(db, job))
+          const hold = await reserveNativeSearch(spendGuards, est.estimatedUsd, () => assertOwned(db, job),
+            { db, job: job.id, tenant: job.user_id, attempt: job.attempts, direct: true })
           paidPrepared = est
           reportSearch(est, null)
           return {

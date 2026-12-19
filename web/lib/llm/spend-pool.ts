@@ -186,7 +186,6 @@ function* assertMarkerSettlementAllowed(t: Tx, owner: string, period: string, no
     // this last check with removing the marker, including a zero-delta keep.
     if (yield* t.get(`SELECT 1 FROM scan_spend_calls s WHERE s.user_id = ? AND s.id = ?
         AND s.kind = 'llm.anthropic.web_search' AND s.status = 'reserved'
-        AND substr(s.reason,1,12) = 'native_loop:'
         AND NOT EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id = s.scan_job_id AND j.user_id = s.user_id
           AND j.attempts = s.attempt AND j.status = 'running' AND j.claimed_at IS NOT NULL)`, [owner, period.slice(2)]))
       throw new SpendRefused('ownership_lost')
