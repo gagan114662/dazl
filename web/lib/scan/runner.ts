@@ -30,6 +30,7 @@ import { randomBytes } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { defaultVendor, readKey } from '../llm/key-store.ts'
 import { operatorKey, trialStatus } from './trial.ts'
+import { proAllowance } from '../billing/pro-allowance.ts'
 import { ProviderError, providers, anthropicModel, type Provider } from '../llm/provider.ts'
 import { classifyProviderFailure, outcomeOfFailure, refusalKind, refusalScanCode } from '../llm/provider-refusal.ts'
 import { buyerFitWorstCaseUsd } from './price-estimate.ts'
@@ -1648,7 +1649,7 @@ function saveProfileMatch(db: Database.Database, tenant: string, id: string, q: 
 
 // A search can publish rows before the final result and can stop after any of them.
 // What this job's free-search or included-plan admission reserved, or null when no reservation names the job (an old job):
-// the caller then uses the configured reserve. A store that cannot be read gives null too, which is the smaller limit.
+// the caller then uses the smaller configured reserve. A store that cannot be read gives null too.
 export function bookedTrialReserve(db: Database.Database, job: { id: string; user_id: string }): number | null {
   try {
     const r = db.prepare("SELECT MAX(reserve_usd) AS r FROM trial_reservations WHERE tenant_id = ? AND job_id = ? AND kind = 'scan'").get(job.user_id, job.id) as { r: number | null } | undefined
@@ -2393,7 +2394,8 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
     // lib/billing/pro-allowance.ts), not the plan or configuration as it is when the worker picks the job up.
     const baseTrial = job.funded_by === 'trial' ? trialCaps() : null
     const booked = baseTrial ? bookedTrialReserve(db, job) : null
-    const trial = baseTrial && booked !== null ? { ...baseTrial, reserveUsd: booked } : baseTrial
+    // No readable reservation: the smaller of the configured reserves, so a missing row can never raise a job's limit.
+    const trial = baseTrial ? { ...baseTrial, reserveUsd: booked ?? Math.min(baseTrial.reserveUsd, proAllowance()?.reserveUsd ?? Infinity) } : baseTrial
     if (job.funded_by === 'trial' && !trial) { finish(db, job, 'failed', 'trial_unavailable', null, null, ledger); return 'failed' }
     // The job's guard starts from what this job already reserved (saved per call), so a retry, a re-claimed attempt or a
     // restart cannot spend the limit again. The owner's day/month pool is in the shared store, so neither can a second job,
