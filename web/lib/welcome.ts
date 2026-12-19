@@ -39,11 +39,14 @@ export function sellerInput(raw: string): { url: string } | { description: strin
 
 const join = (items: string[]): string => items.length <= 1 ? (items[0] ?? '') : items.slice(0, -1).join(', ') + ' and ' + items.at(-1)
 
+/** The place as the suggested search ends with it. The Leads page reads the same text back (#1601). */
+export const welcomePlace = (where: string[]): string => where.length ? ', ' + join(where) : ''
+
 /** Preserve the whole location. Prefer buyer groups to optional details. The saved
  * target is projected from the same choices, never from unshown alternatives. */
 function suggestion(read: WelcomeRead) {
   const buyers = read.who.length ? read.who : read.industries
-  const place = read.where.length ? ', ' + join(read.where) : ''
+  const place = welcomePlace(read.where)
   const industry = read.who.length && read.industries.length ? ' in ' + join(read.industries) : ''
   const size = read.sizes.length ? ', ' + join(read.sizes) : ''
   for (let count = buyers.length; count > 0; count--) {
