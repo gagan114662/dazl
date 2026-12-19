@@ -14,7 +14,7 @@ import { anthropicProvider, openaiProvider } from '../llm/provider.ts'
 import { accountLimits, ownerLimits, PENDING_STALE_S, periodOf, scanPoolRows } from '../llm/spend-pool.ts'
 import type { Db } from '../db/client.ts'
 import { usableVendor } from '../paid-vendors.ts'
-import { trialCaps, trialQaExemptAccount, trialTinyfishPrices } from '../billing/trial-budget.ts'
+import { proAllowanceFor, trialCaps, trialQaExemptAccount, trialTinyfishPrices } from '../billing/trial-budget.ts'
 import { salesHiringRequired } from './sales-hiring-required.ts'
 import { firstPlayPeopleCap, peopleSearchEnabled } from '../people/people-search.ts'
 import { effectiveFirstPlayLeadCaps, firstPlayLeadCaps } from '../people/first-play-cap.ts'
@@ -89,7 +89,9 @@ export async function estimateForBody(body: unknown, ctx: { db: Db; tenantId: st
   const limited = !ctx.hasOwnKey || budget?.max_usd != null || named !== null
   // The same test the runner applies (runner.ts discoverLaneEnabled and its room check): an ordinary request on an Anthropic key, or a
   // free-trial run whose reserve covers one; a request that set its own limit under a full run gets the smaller budget.
-  const trialReserve = ctx.hasOwnKey ? null : trialCaps()?.reserveUsd ?? null
+  // An included Pro search is priced against the Pro reserve its admission books (lib/billing/pro-allowance.ts), as the runner holds it.
+  const freeReserve = ctx.hasOwnKey ? null : trialCaps()?.reserveUsd ?? null
+  const trialReserve = freeReserve === null ? null : (await proAllowanceFor(ctx.db, ctx.tenantId).catch(() => null))?.reserveUsd ?? freeReserve
   const trialExempt = !ctx.hasOwnKey && await trialQaExemptAccount(ctx.db, ctx.tenantId).catch(() => false)
   const laneOn = process.env.DAZL_DISCOVER_LANE !== '0' && typeof query === 'string' && query.trim().length >= 3 && (ctx.hasOwnKey ? /^claude/i.test(own ?? '') : (trialReserve ?? 0) >= 0.3)
   const laneRoom = Math.min(trialReserve ?? Infinity, typeof budget?.max_usd === 'number' ? budget.max_usd : Infinity)

@@ -50,6 +50,7 @@ import { operatorKey, TRIAL_SCANS_PER_ACCOUNT } from '../scan/trial.ts'
 import { FALLBACK_ZONE, dateInZone, dayNumber, dayStartUnix } from '../account-zone.ts'
 import { trialIdentity } from '../auth/email-identity.ts'
 import { registrable } from '../verifier/text.ts'
+import { monthStartSeconds, PRO_PLAN_SQL, proAllowance, proMonthMaxUsd, type ProAllowance } from './pro-allowance.ts'
 
 export function migrateTrialBudget(db: Database.Database): void {
   db.exec(`
@@ -207,7 +208,7 @@ export const TRIAL_BUDGET_REASON = 'trial_budget_reached'
 
 // Every reason a free-trial scan can be refused. The copy for each (lib/trial-copy.ts TRIAL_REFUSAL_COPY) is checked
 // against this list, so a new reason cannot ship without words a customer can read (#1095).
-export const TRIAL_REFUSALS = ['not_configured', 'google_required', 'domain_used', 'attempts_cap', 'account_total_cap', 'global_daily_cap', 'released_attempts_cap'] as const
+export const TRIAL_REFUSALS = ['not_configured', 'google_required', 'domain_used', 'attempts_cap', 'account_total_cap', 'global_daily_cap', 'released_attempts_cap', 'plan_month_cap'] as const
 export type TrialRefusal = typeof TRIAL_REFUSALS[number]
 // #402: the account setup every free-trial run (scan or website read) needs before admission, as the product truth record's
 // `requires` tokens (lib/product-truth.ts). refusal() below enforces exactly this list, so the record and the gate cannot drift.
@@ -454,11 +455,54 @@ export function ledger(rows: LedgerRow[], tenantId: string, day: number): { acco
   return { account, today, attempts }
 }
 
+// This account's searches admitted since the start of the platform (UTC) month `day` falls in: how many count as used and
+// what they cost, by the same rules as ledger() (a search that failed without charge, or stopped empty, is given back).
+export function proMonthLedger(rows: LedgerRow[], tenantId: string, day: number): { attempts: number; usd: number } {
+  const first = platformDay(monthStartSeconds(platformDayStart(day)))
+  let attempts = 0, usd = 0
+  for (const r of rows) {
+    if (r.tenant_id !== tenantId || isRead(r) || Number(r.day) < first) continue
+    if (!releasedBeforeCost(r)) attempts++
+    if (!failedUncharged(r)) usd += reservationCost(r)
+  }
+  return { attempts, usd }
+}
+// The Pro allowance that funds this account's next search, or null: not configured, or the account is not on Pro.
+export function* proFor(t: Tx, tenantId: string, env: Record<string, string | undefined> = process.env): TxBody<ProAllowance | null> {
+  const a = proAllowance(env)
+  return a && (yield* t.get(PRO_PLAN_SQL, [tenantId])) ? a : null
+}
+export async function proAllowanceFor(db: Db, tenantId: string, env: Record<string, string | undefined> = process.env): Promise<ProAllowance | null> {
+  const a = proAllowance(env)
+  return a && (await db.get(PRO_PLAN_SQL, [tenantId])) ? a : null
+}
+
 // The checks, as a transaction step: the reason a trial scan would be refused for this user now, or null.
 // The attempts counter is the account's trial SCANS only (ledger: a website read is money in the wallet, not an
 // attempt), and it is checked for every kind: an account that used its three scan attempts gets no funded read either
 // (#409 "exhausted budget"), while reads never use up a scan attempt. Pinned by test/trial-admission-isolation.test.ts.
-function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet, day: number, reserveUsd: number, env: Record<string, string | undefined> = process.env): TxBody<TrialRefusal | null> {
+function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet, day: number, reserveUsd: number, env: Record<string, string | undefined> = process.env, pro: ProAllowance | null = null): TxBody<TrialRefusal | null> {
+  // A paid Pro account's included searches (lib/billing/pro-allowance.ts): its own month allowance replaces the free
+  // search's lifetime attempts and dollar total, and nothing else. Every sign-up rule of a free search is kept (Google
+  // sign-in, one company domain, new accounts per domain a day: a payment loosens none of them until the owner decides
+  // otherwise), and so are the paused-after-refusals rule and the deployment's day ceiling.
+  if (pro) {
+    for (const req of TRIAL_REQUIRES) {
+      if (req === 'google_account' && stagingTrialWithoutGoogle(user.email, env)) continue
+      if (!(yield* t.get(TRIAL_REQUIREMENT_CHECKS[req].sql, [user.id]))) return TRIAL_REQUIREMENT_CHECKS[req].refusal
+    }
+    if (!trialQaExempt(user.email, env)) {
+      if (yield* companyDomainUsed(t, user)) return 'domain_used'
+      if (yield* domainStartsBooked(t, user, day, env)) return 'global_daily_cap'
+    }
+    const rows = yield* t.all<LedgerRow>(LEDGER_SQL, [user.id, day, day, platformDayStart(day), platformDayStart(day)])
+    const month = proMonthLedger(rows, user.id, day)
+    if (month.attempts >= pro.searchesPerMonth) return 'plan_month_cap'
+    if (month.usd + reserveUsd > proMonthMaxUsd(pro) + 1e-9) return 'plan_month_cap'
+    if (releasedInARowToday(rows, user.id, day) >= RELEASED_ATTEMPTS_PER_DAY) return 'released_attempts_cap'
+    if (ledger(rows, user.id, day).today + reserveUsd > globalDailyCapUsd(caps.globalDailyUsd, day, env) + 1e-9) return 'global_daily_cap'
+    return null
+  }
   let attemptsCap = TRIAL_SCANS_PER_ACCOUNT
   // #1579: the operator's acceptance account (DAZL_TRIAL_QA_EXEMPT) skips the per-account checks below; the day's ceiling still binds it
   const exempt = trialQaExempt(user.email, env)
@@ -491,7 +535,9 @@ function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet,
   return null
 }
 
-export async function admitTrialScan(db: Db, user: { id: string; email: string }, o: { now?: number; env?: Record<string, string | undefined> } = {}): Promise<Admission> {
+// includedPlan: only a search a person starts (POST /api/scan) draws on a paid plan's included searches. A saved play's
+// scheduled run or "Run now" (lib/play-funding.ts) leaves it out and stays on the free rules, whatever the plan.
+export async function admitTrialScan(db: Db, user: { id: string; email: string }, o: { now?: number; env?: Record<string, string | undefined>; includedPlan?: boolean } = {}): Promise<Admission> {
   const caps = trialCaps(o.env)
   if (!caps) return { ok: false, reason: 'not_configured' }
   const now = o.now ?? Math.floor(Date.now() / 1000)
@@ -501,10 +547,12 @@ export async function admitTrialScan(db: Db, user: { id: string; email: string }
     // every admission takes this row first (created by the first admission, so a freshly migrated store stays empty), so
     // two instances cannot both admit against the same remaining budget: the upsert locks the row until this commits
     yield* t.run('INSERT INTO trial_budget_lock (id, n) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = trial_budget_lock.n + 1')
-    const why = yield* refusal(t, user, caps, day, caps.reserveUsd, o.env ?? process.env)
+    const pro = o.includedPlan ? yield* proFor(t, user.id, o.env ?? process.env) : null
+    const reserveUsd = pro?.reserveUsd ?? caps.reserveUsd
+    const why = yield* refusal(t, user, caps, day, reserveUsd, o.env ?? process.env, pro)
     if (why) return { ok: false, reason: why }
     const id = randomBytes(12).toString('hex')
-    yield* t.run('INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at) VALUES (?, ?, NULL, ?, ?, ?)', [id, user.id, caps.reserveUsd, day, now])
+    yield* t.run('INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at) VALUES (?, ?, NULL, ?, ?, ?)', [id, user.id, reserveUsd, day, now])
     return { ok: true, reservation: id }
   })
 }
@@ -547,8 +595,13 @@ export async function trialRefusal(db: Db, user: { id: string; email: string }, 
   if (!caps) return 'not_configured'
   // #2054 (as corrected): the day checked is the platform (UTC) day, the same for every account
   const day = platformDay(o.now ?? Math.floor(Date.now() / 1000))
-  const reserveUsd = o.reserveUsd ?? (read ? TRIAL_SITE_READ_RESERVE_USD : (caps as TrialCaps).reserveUsd)
-  return db.tx(t => refusal(t, user, caps, day, reserveUsd, o.env ?? process.env))
+  const env = o.env ?? process.env
+  return db.tx(function* (t: Tx): TxBody<TrialRefusal | null> {
+    // a website read keeps the free rules: only a search draws on the Pro allowance
+    const pro = read ? null : yield* proFor(t, user.id, env)
+    const reserveUsd = o.reserveUsd ?? (read ? TRIAL_SITE_READ_RESERVE_USD : pro?.reserveUsd ?? (caps as TrialCaps).reserveUsd)
+    return yield* refusal(t, user, caps, day, reserveUsd, env, pro)
+  })
 }
 
 // What is left of the account's trial dollar allowance, for the cost screen (read-only; admission and the caps are untouched): the account total
