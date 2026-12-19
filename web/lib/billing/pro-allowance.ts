@@ -7,7 +7,6 @@
 // OFF unless BOTH numbers are set: DAZL_PRO_INCLUDED_SEARCHES (whole searches per UTC month) and
 // DAZL_PRO_SCAN_RESERVE_USD (the most one included search may cost dazl). With either unset, a Pro account is
 // admitted exactly as before. Nothing here changes a free account's limits.
-import type Database from 'better-sqlite3'
 
 export interface ProAllowance { searchesPerMonth: number; reserveUsd: number }
 type Env = Record<string, string | undefined>
@@ -31,11 +30,4 @@ export const PRO_PLAN_SQL = "SELECT 1 AS x FROM tenant_plans WHERE tenant_id = ?
 export function monthStartSeconds(nowS: number): number {
   const d = new Date(nowS * 1000)
   return Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) / 1000)
-}
-
-// For code still on the raw SQLite handle (the scan route and the runner). A store that cannot be read is not Pro.
-export function proAllowanceForSync(db: Database.Database, tenantId: string, env: Env = process.env): ProAllowance | null {
-  const a = proAllowance(env)
-  if (!a) return null
-  try { return db.prepare(PRO_PLAN_SQL).get(tenantId) ? a : null } catch { return null }
 }

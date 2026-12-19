@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Db } from '../db/client.ts'
 import type Database from 'better-sqlite3'
 import { migrateTrialBudget, proAllowanceFor, trialQaExempt, trialQaExemptAccount, trialScanAllowance } from '../billing/trial-budget.ts'
-import { monthStartSeconds, proAllowanceForSync, type ProAllowance } from '../billing/pro-allowance.ts'
+import { monthStartSeconds, PRO_PLAN_SQL, proAllowance, type ProAllowance } from '../billing/pro-allowance.ts'
 
 // Free trial: a few scans per new account run on the server's shared operator key, so a new
 // user can see real results before adding their own AI key. Abuse limits sit on top:
@@ -41,6 +41,13 @@ export const ipHash = (ip: string): string =>
   createHash('sha256').update(`dazl-trial-v1:${ip}`).digest('hex')
 
 export type TrialDeny = 'not_configured' | 'account_cap' | 'ip_throttle'
+// For code still on the raw SQLite handle (the scan route and the runner). A store that cannot be read is not Pro.
+export function proAllowanceForSync(db: Database.Database, tenantId: string, env: Record<string, string | undefined> = process.env): ProAllowance | null {
+  const a = proAllowance(env)
+  if (!a) return null
+  try { return db.prepare(PRO_PLAN_SQL).get(tenantId) ? a : null } catch { return null }
+}
+
 // plan 'pro': the count is this month's included Pro searches (lib/billing/pro-allowance.ts), not the free ones.
 export interface TrialState { funded: boolean; reason?: TrialDeny; used: number; remaining: number; plan?: 'pro'; allowance?: number }
 

@@ -267,7 +267,8 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
     if (!t.funded) {
       // GetFoolish/dazl-qa#2: the two are told apart. The account's own count is final; the network's count resets tomorrow,
       // so it is a refusal with its reason (as admission's are), never "exhausted".
-      if (t.reason === 'account_cap' && t.plan === 'pro') return NextResponse.json({ error: 'trial_unavailable', reason: 'plan_month_cap', used: t.used, limit: t.allowance }, { status: 402 })
+      // A month allowance on the answer means the count is the paid plan's included searches (lib/scan/trial.ts), which start again on the 1st.
+      if (t.reason === 'account_cap' && t.allowance !== undefined) return NextResponse.json({ error: 'trial_unavailable', reason: 'plan_month_cap', used: t.used, limit: t.allowance }, { status: 402 })
       if (t.reason === 'account_cap') return NextResponse.json({ error: 'trial_exhausted', reason: 'account_cap', used: t.used }, { status: 402 })
       if (t.reason === 'ip_throttle') return NextResponse.json({ error: 'trial_unavailable', reason: 'ip_throttle' }, { status: 402 })
       return NextResponse.json({ error: 'no_api_key' }, { status: 400 })
