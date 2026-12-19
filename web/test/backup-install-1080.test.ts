@@ -51,6 +51,21 @@ test('live-release: the release Caddy points at; fails loudly when it cannot tel
   setLive(3105)
 })
 
+test('#825 failed live release lookup marks the scheduled producer only', () => {
+  const dir = mkdtempSync(path.join(T, 'setup-'))
+  const marker = path.join(dir, '.backup-run-failed')
+  const entry = path.join(ops, 'prod-run.sh')
+  const env = { ...LIVE, LIVE_PORTCONF_DIR: dir, BACKUP_DIR: dir }
+  const failed = run(entry, ['backup'], env)
+  assert.equal(failed.code, 1)
+  assert.match(failed.out, /no .*3105\.conf/)
+  assert.equal(readFileSync(marker, 'utf8'), 'setup\n')
+  writeFileSync(marker, 'offhost-copy\n')
+  assert.equal(run(entry, ['check'], env).code, 1)
+  assert.equal(readFileSync(marker, 'utf8'), 'offhost-copy\n')
+  assert.deepEqual(readdirSync(dir), ['.backup-run-failed'])
+})
+
 test('install -> hourly job -> check -> restore from the off-host copy, with the same counts as the source', { skip }, async () => {
   const fx = await fixtureBackup(path.join(T, 'fx'))
   const id = path.join(T, 'identity.txt'); spawnSync('age-keygen', ['-o', id]); chmodSync(id, 0o600)
@@ -160,6 +175,10 @@ test('install -> hourly job -> check -> restore from the off-host copy, with the
   setLive(null)
   r = run(entry, ['backup'], jobEnv); assert.equal(r.code, 1); assert.match(r.out, /live-release: /)
   setLive(3105)
+  // #825: a healthy snapshot and restored routing must not hide that missed run.
+  r = run(entry, ['check'], { ...jobEnv, OPS_ALERT_WEBHOOK_URL: '', BACKUP_ALERT_CMD: alertCmd })
+  assert.equal(r.code, 1, r.out)
+  assert.match(readFileSync(alertLog, 'utf8'), /last backup run FAILED \(setup\)/)
   r = run(entry, ['nonsense'], jobEnv); assert.equal(r.code, 2)
 
   // restore: the newest off-host copy, decrypted with the OFFLINE identity, equals the source row for row
