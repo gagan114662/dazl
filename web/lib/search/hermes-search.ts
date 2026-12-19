@@ -3,8 +3,9 @@
 import {isShown,type CheckedLead} from '../discover/check.ts'
 import type { DiscoverUsage } from '../discover/agent.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
-import { modelCostUsd, reserveScanSpend, servedCostUsd, scanModelPrice, spendAttemptRejected, spendAttemptUncertain } from '../scan/spend-cap.ts'
+import { modelCostUsd, noteSearchBudgetRefusal, reserveScanSpend, servedCostUsd, scanModelPrice, spendAttemptRejected, spendAttemptUncertain } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
+import { SearchRoom } from './search-room.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
 import { configuredTimeoutMs } from '../llm/timeout-env.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
@@ -201,6 +202,11 @@ function checkBilling(usage: DiscoverUsage) {
   if (uncertainRuns.has(usage) || spendAttemptUncertain()) throw new Error('accounting_uncertain')
   if (refusedRuns.has(usage) || spendAttemptRejected() !== null) throw new Error('provider_rejected')
 }
+// #1910: the questions of one search share its budget through one room (lib/search/search-room.ts), keyed by the search's usage
+// record. refusedStages: the steps of that search whose question the budget has refused, so the ledger gets one 'refused' row for
+// each step and not one for every question of it (six companies' research cut off at once is one refusal, not six).
+const rooms = new WeakMap<DiscoverUsage, { room: SearchRoom; refusedStages: Set<string> }>()
+const roomOf = (usage: DiscoverUsage) => { let r = rooms.get(usage); if (!r) rooms.set(usage, r = { room: new SearchRoom(), refusedStages: new Set() }); return r }
 function checkAttempt(usage: DiscoverUsage) {
   checkBilling(usage)
   interruptions.get(usage)?.signal.throwIfAborted()
@@ -243,13 +249,26 @@ async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyS
 
 async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void> } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
-  const reserve = () => {
+  const shared = roomOf(usage)
+  // Gives back what this question set aside in the search's room: its answer is in, or it was never sent.
+  let giveBack: (() => void) | null = null
+  const release = () => { giveBack?.(); giveBack = null }
+  const reserve = async () => {
     checkAttempt(usage)
     signal?.throwIfAborted()
     // The per-search ceiling holds whether or not a ledger context exists; only the operator-named owner account passes Infinity.
     const worstCase = modelCostUsd(MODEL, prompt+'x'.repeat(4096), MAX_TOKENS)
-    if (maxUsd!==Infinity&&!(Number.isFinite(maxUsd) && maxUsd > 0 && usage.usd + worstCase <= maxUsd)) throw new SpendRefused('scan_spend_cap')
-    return reserveScanSpend('llm.anthropic', () => worstCase)
+    if (maxUsd !== Infinity) {
+      // A question that has to wait for another's answer first lets go of whoever is waiting on it (`together`: the other half of
+      // the plan, which cannot come back while it is held at that barrier).
+      giveBack = await shared.room.take(worstCase, () => usage.usd, maxUsd, () => { checkAttempt(usage); signal?.throwIfAborted() }, () => { void together?.() })
+      if (!giveBack) {
+        // The search's own budget refuses it. The ledger says so (a 'refused' row), though the question never reached it.
+        if (!shared.refusedStages.has(responseKind)) { shared.refusedStages.add(responseKind); await noteSearchBudgetRefusal('llm.anthropic', worstCase, 'scan_spend_cap') }
+        throw new SpendRefused('scan_spend_cap')
+      }
+    }
+    try { return await reserveScanSpend('llm.anthropic', () => worstCase) } catch (error) { release(); throw error }
   }
   try {
     if (Buffer.byteLength(prompt, 'utf8') > 32000) throw new Error('model_input_too_large')
@@ -310,6 +329,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
         try {
           await hold?.settle(0)
           settled = true
+          release()
           checkAttempt(usage)
           if (!eligible) throw new ResearchInterrupted(response.status, 'codex_turn_timeout')
           signal?.throwIfAborted()
@@ -361,6 +381,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     usage.output_tokens += normalized?.output_tokens ?? 0
     usage.cache_read_tokens += normalized?.cache_read_input_tokens ?? 0
     usage.cache_write_tokens += normalized?.cache_creation_input_tokens ?? 0
+    release()
     usage.usd += cost ?? 0
     addStageUse(usage,responseKind,cost??0,normalized?.input_tokens??0,normalized?.output_tokens??0)
     if (refused(data)) throw new Error('provider_rejected')
@@ -375,6 +396,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     }
     return reply
   } catch (error) {
+    release()
     if (!settled) {
       // No charge before dispatch or on the flat plan. A lost metered answer
       // still keeps its reservation and stops the search as accounting_uncertain.
@@ -1242,11 +1264,12 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     await pulse();deps.signal?.throwIfAborted()
     if (interrupted.aborted) checkBilling(usage)
     if(sourceFailure&&!byUrl.size)throw sourceFailure
-    // The search's own budget is used up. With a company already confirmed (a lead, or one kept for the person's review: both
-    // were stored the moment their research ended) or a public request found, this is where the search ends, with everything it
-    // had checked. With nothing confirmed there is nothing to keep, and it ends as the budget stop it always was.
+    // The search's own budget is used up. This is where the search ends, with everything whose research had ended: a company
+    // confirmed (stored the moment its research ended), a public request found, and (#1910) a company whose research ended
+    // without confirming it, which goes to the person's review as it does in a search that ran to its end. Running out of room
+    // never throws that work away; the result says it is partial and why. Only a search whose first question the limit refused
+    // (the plan, above) has nothing to end with and fails as the limit stop.
     const stopped=budget.stop
-    if(stopped&&!checked.some(l=>l.proof==='confirmed'&&!l.buyer_excluded))throw stopped
     const atBudget=stopped?{note:stoppedAtBudgetNote(researched,budget.unchecked,stopped.reason,pending.length),cut:limitCut(stopped.reason),budget_stop:{reason:stopped.reason,checked:researched,unchecked:budget.unchecked}}:null
     if(atBudget)console.info(JSON.stringify({type:'buyer_search_stopped_at_budget',job_id:deps.jobId,...atBudget.budget_stop,pages_unread:pending.length,requests:usage.requests,usd:Math.round(usage.usd*100)/100,by_stage:stageUsage(usage)}))
     const incompleteRecovery = recovery?.outcome === 'time_limit' || recovery?.outcome === 'source_unavailable'

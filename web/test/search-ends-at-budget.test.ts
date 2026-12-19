@@ -8,7 +8,6 @@ gatewayEnv()
 process.env.DAZL_SEARCH_RESEARCH_PARALLEL = '1'
 const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
 const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')
-const { SpendRefused } = await import('../lib/llm/spend-guard.ts')
 const { outcomeInputs } = await import('../lib/scan/progress.ts')
 const { isShown } = await import('../lib/discover/check.ts')
 
@@ -58,7 +57,8 @@ test('control: the same search with room to finish checks all six, asks the same
   } finally { globalThis.fetch = real }
 })
 
-test('a search that reaches its budget before any company was confirmed ends as the budget stop it always was', async () => {
+// #1910: it used to throw the refusal here, and the scan failed with nothing saved. Running out of room is where a search ends, not an error.
+test('a search that reaches its budget before any company was confirmed ends there too, with nothing to keep and the limit named', async () => {
   const real = globalThis.fetch
   // The answer that names the companies uses the budget up: the first research turn of the first company is refused.
   const w = world({ companies: 6, usage: call => call.kind === 'buyer_candidates' ? usedUp : costing(0.003) })
@@ -66,8 +66,10 @@ test('a search that reaches its budget before any company was confirmed ends as 
   globalThis.fetch = w.fetch
   try {
     const r = await runWithoutAccountSpend('test', () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd: 1, readPage: w.readPage, onLeadVerified: l => { streamed.push(l.company) } }))
-    assert.equal(r.stop, 'error')
-    assert.ok(r.failure instanceof SpendRefused); assert.equal((r.failure as InstanceType<typeof SpendRefused>).reason, 'scan_spend_cap')
+    assert.equal(r.stop, 'end_turn'); assert.equal(r.failure, undefined)
+    assert.deepEqual(r.budget_stop, { reason: 'scan_spend_cap', checked: 0, unchecked: 6 })
+    assert.equal(r.note, 'The search stopped at its spending limit after checking 0 companies. 6 more it had found were not checked.')
+    assert.deepEqual(r.cut_short, ['spend_limit'])
     assert.deepEqual(r.leads, []); assert.deepEqual(streamed, [])
     assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_research_turn'), [], 'no research turn was sent')
   } finally { globalThis.fetch = real }

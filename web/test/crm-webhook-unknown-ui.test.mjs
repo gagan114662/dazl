@@ -26,9 +26,9 @@ function route(provider, outcome = 'unknown', unknownMessage) {
     CrmPushError, getCrmConfig: () => ({ provider }), crmDestination: cfg => cfg.provider,
     claimPush: () => { calls.push({ name: 'claim' }); return { attemptId: 'attempt-1' } },
     finishClaim: record('finish'), auditPush: record('auditPush'), resolveClaim: record('resolve'),
-    claimState: () => ({ state: 'unknown', externalId: null }),
+    claimState: () => ({ state: 'unknown', externalId: null }), claimStates: () => ({}), standingText: () => '', reclaimPush: () => null,
     disconnectCrm() {}, saveCrmConfig() {},
-    pushLead: async () => { calls.push({ name: 'push' }); if (outcome === 'unknown') throw new CrmPushError(unknownMessage ?? (provider === 'webhook' ? 'Webhook answered with a redirect; delivery is uncertain' : 'CRM delivery is uncertain')); return { message: 'Sent', externalId: null } },
+    syncLead: async () => { calls.push({ name: 'push' }); if (outcome === 'unknown') throw new CrmPushError(unknownMessage ?? (provider === 'webhook' ? 'Webhook answered with a redirect; delivery is uncertain' : 'CRM delivery is uncertain')); return { message: 'Sent', externalId: null, result: provider === 'webhook' ? 'sent' : 'created' } },
   }
   const api = load('../app/api/crm/route.ts', {
     'next/server': { NextResponse: { json: (body, options = {}) => ({ body, status: options.status ?? 200 }) } },
@@ -40,7 +40,7 @@ function route(provider, outcome = 'unknown', unknownMessage) {
   })
   return { calls, post: body => api.POST({ json: async () => ({ lead_id: 'lead-1', ...body }) }) }
 }
-function component(replies) {
+function component(replies, props = {}) {
   // Exact component, controlled React hook lifecycle and HTTP boundary. No network, providers or timers.
   let state, cursor = 0
   const refs = []
@@ -52,9 +52,9 @@ function component(replies) {
   }
   const api = load('../app/app/leads/crm-push.tsx', {
     react: hooks, 'react/jsx-runtime': require('react/jsx-runtime'),
-  }, { fetch: async (_url, init) => { requests.push(JSON.parse(init.body)); const reply = replies.shift(); assert.ok(reply, 'unexpected POST'); return { ok: reply.status < 400, json: async () => reply.body } } })
+  }, { fetch: async (_url, init) => { requests.push(JSON.parse(init.body)); const reply = replies.shift(); assert.ok(reply, 'unexpected POST'); if (reply.lost) throw new TypeError('fetch failed'); return { ok: reply.status < 400, json: async () => reply.body } } })
   // The loader takes fetch as a dependency-free global, with no fallback to a real network.
-  const render = () => { cursor = 0; return api.CrmPush({ leadId: 'lead-1' }) }
+  const render = () => { cursor = 0; return api.CrmPush({ leadId: 'lead-1', ...props }) }
   return { render, requests, get state() { return state }, async click(label) {
     const find = node => {
       if (!node || typeof node !== 'object') return null
@@ -117,4 +117,50 @@ test('non-redirect typed webhook UNKNOWN preserves its cause and never asserts a
   assert.deepEqual(api.calls.map(x => x.name), ['push', 'auditPush'])
   assert.deepEqual(ui.requests, [{ action: 'push', lead_id: 'lead-1' }])
   await new Promise(resolve => setTimeout(resolve, 20)); ui.render(); assert.equal(ui.requests.length, 1)
+})
+
+// #365: a push whose answer never came back is unknown, not failed. The control never offers a second push for it.
+test('#365 no answer from the server: "Result unknown, check your CRM", a read-only check, and never a second push', async () => {
+  // the push and the status check both get no answer
+  const ui = component([{ lost: true }, { lost: true }, { status: 200, body: { state: 'done', external_id: '1234', result: 'created', text: 'Created in HubSpot (record 1234)', tracked: true } }])
+  await ui.click('Push to CRM')
+  let html = renderToStaticMarkup(ui.render())
+  assert.equal(ui.state.kind, 'lost'); assert.match(html, /Result unknown, check your CRM\./)
+  assert.doesNotMatch(html, /Try again|Push to CRM|Push again|Could not reach the server/)
+  assert.deepEqual(ui.requests.map(x => x.action), ['push', 'status'])
+  // "Check again" only reads: the push did go through, and the card says what the CRM has
+  await ui.click('Check again')
+  html = renderToStaticMarkup(ui.render())
+  assert.deepEqual(ui.requests.map(x => x.action), ['push', 'status', 'status'], 'one push in total')
+  assert.equal(ui.state.kind, 'done'); assert.match(html, /Created in HubSpot \(record 1234\)/)
+})
+
+test('#365 no answer, and the server says the lead is still unknown or was never received', async () => {
+  const unknown = component([{ lost: true }, { status: 200, body: { state: 'unknown', text: 'Result unknown, check your CRM. HubSpot did not answer; the contact may or may not have been created', tracked: true } }, { status: 200, body: { ok: true, result: 'already', already: true, message: 'Already in HubSpot (found contact 808)', external_id: '808' } }])
+  await unknown.click('Push to CRM')
+  let html = renderToStaticMarkup(unknown.render())
+  assert.equal(unknown.state.kind, 'unknown'); assert.match(html, /Result unknown, check your CRM\. HubSpot did not answer/)
+  assert.match(html, /Look it up, then push/); assert.match(html, /It is in my CRM/); assert.match(html, /It is not there/)
+  // the retry is the server's lookup-first push; here it found the contact
+  await unknown.click('Look it up, then push')
+  html = renderToStaticMarkup(unknown.render())
+  assert.equal(unknown.state.kind, 'done'); assert.match(html, /Already in HubSpot \(found contact 808\)/)
+  // the request never reached the server: nothing is held, so pushing is offered again
+  const never = component([{ lost: true }, { status: 200, body: { state: 'none', text: '', tracked: true } }])
+  await never.click('Push to CRM')
+  assert.equal(never.state.kind, 'idle'); assert.match(renderToStaticMarkup(never.render()), /did not create a record.*Push to CRM/)
+  // a webhook keeps no record: the lead may have arrived, and no retry is offered
+  const hook = component([{ lost: true }, { status: 200, body: { state: 'none', text: '', tracked: false } }])
+  await hook.click('Push to CRM')
+  assert.equal(hook.state.kind, 'webhook_unknown'); assert.doesNotMatch(renderToStaticMarkup(hook.render()), /<button/)
+})
+
+test('#365 the recorded result of the last push is on the card before anything is clicked', () => {
+  const show = initial => renderToStaticMarkup(component([], { initial }).render())
+  assert.match(show({ state: 'done', text: 'Updated in HubSpot (record 1234)' }), /Updated in HubSpot \(record 1234\).*Push again/)
+  assert.match(show({ state: 'none', text: 'Not pushed: HubSpot 400: Property values were not valid: email' }), /role="status">Not pushed: HubSpot 400: Property values were not valid: email<.*Push to CRM/)
+  const unknown = show({ state: 'unknown', text: 'Result unknown, check your CRM. HubSpot did not answer; the contact may or may not have been created' })
+  assert.match(unknown, /Result unknown, check your CRM\. HubSpot did not answer/); assert.match(unknown, /It is in my CRM/)
+  assert.doesNotMatch(unknown, /Result unknown, check your CRM\. Result unknown/)
+  assert.match(show(undefined), /^<span data-testid="crm-push"><button[^>]*>Push to CRM<\/button><\/span>$/)
 })

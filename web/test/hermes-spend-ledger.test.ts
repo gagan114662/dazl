@@ -51,8 +51,10 @@ for (const mode of ['invalid-plan', 'abort', 'plan-budget'] as const) {
       assert.equal(venueFinished, true, 'no in-flight dispatch when the search returns')
       assert.equal(result.stop, 'error')
       assert.deepEqual(calls.sort(), mode === 'plan-budget' ? ['buyer_venues'] : ['buyer_company_plan', 'buyer_venues'])
-      const rows = await scanSpendCalls(db, mode, tenant)
+      const ledger = await scanSpendCalls(db, mode, tenant), rows = ledger.filter(row => row.status !== 'refused')
       assert.equal(rows.length, calls.length)
+      // #1910: the question the search's own budget refused is a row too, with its reason and what it would have set aside; nothing was sent for it
+      assert.deepEqual(ledger.filter(row => row.status === 'refused').map(row => [row.kind, row.reason, row.actual_usd, row.reserve_usd > 0]), mode === 'plan-budget' ? [['llm.anthropic', 'scan_spend_cap', null, true]] : [])
       if (mode === 'abort') {
         assert.equal(result.failure?.message, 'accounting_uncertain')
         assert.ok(rows.every(row => row.status === 'kept' && row.actual_usd === null && row.reserve_usd > 0))

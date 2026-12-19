@@ -10,9 +10,11 @@ const { runJob } = await import('../lib/scan/runner.ts')
 
 const SETTINGS = { DAZL_HERMES_SEARCH: '1', DAZL_SCAN_CAP_CAD: '1.5', DAZL_SEARCH_RESEARCH_PARALLEL: '1' }
 
-test('a search that stops at its limit after picking companies keeps the picking counts in its report', async () => {
+// #1910: a search that runs out of room after picking companies now ends finished, with what it has (test/scan-ends-at-budget.test.ts),
+// so the error here is a request the provider refused: the first company's research is answered 403, which still stops a search.
+test('a search that stops on an error after picking companies keeps the picking counts in its report', async () => {
   const real = globalThis.fetch
-  const w = world({ companies: 6, usage: call => call.kind === 'buyer_candidates' ? costing(0.75) : costing(0.003) })
+  const w = world({ companies: 6, usage: () => costing(0.003), onModel: call => call.kind === 'buyer_research_turn' ? new Response('{}', { status: 403 }) : undefined })
   globalThis.fetch = w.fetch
   try {
     await withEnv(SETTINGS, async () => {

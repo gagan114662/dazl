@@ -4,7 +4,7 @@ import { discoverContact, isDiscoverLead, type DiscoverCounts } from '@/lib/disc
 import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
 import type { CompanyFirstResultCounts } from '@/lib/scan/company-first-results'
-import { CrmPush } from './crm-push'
+import { CrmPush, type CrmStanding } from './crm-push'
 import { FieldSource, PublishedEmailProvenance, ResearchPublishedEmail, WebsiteProvenance, LikelyEmailProvenance, RequestReply } from './field-provenance'
 import { hasResearchContact, researchResultContacts, resultContacts } from './result-contacts'
 import { CompanyPhones } from './company-phones'
@@ -38,12 +38,14 @@ import { currencyText, splitByCurrency } from '@/lib/people/currency'
 import { ResearchRationale } from './research-rationale'
 import { undatedProofProspects } from '@/lib/scan/proof-undated'
 import { OpportunityCardView } from './opportunity-card'
-import { discoverDateHold, discoverHeat, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
+import { discoverDateHold, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
 import { plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
 import { rejectOne, pushOne, type BulkResult } from './leads-bulk.ts'
+import { readyRoutes, readyRoutesLine } from './ready-routes.ts'
+import { SearchLine } from './search-line'
 import { useSearchView } from './search-view'
 import { requestDraft, type DraftFeedback } from '@/lib/outreach/draft-feedback'
 import { LookalikeExclusions, LookalikeReasons, type LookalikeFit } from './lookalike-fit'
@@ -71,6 +73,8 @@ import PageSignals from './page-signals'
 import SourceMetrics from './source-metrics'
 import { WarmConnections, WarmPath } from './warm-path'
 import WorkEmail, { type WorkEmailInitial } from './work-email'
+import MissingFieldLookups from './missing-field'
+import { lookupMessage, type RerunField } from '@/lib/discover/missing-field'
 import { siteSettled, targetKey, workEmailOffered, workEmailTargets } from '@/lib/people/work-email-eligible'
 import VerificationFixture from './verification-fixture'
 import { leadCardDateLine } from '@/lib/scan/date-copy'
@@ -285,6 +289,16 @@ function renderZeroResultReason(scan: ZeroResultScan | null, jobId: string | nul
   )
 }
 
+// What the server recorded for the last CRM push of each of these leads (GET /api/crm?leads=, 100 ids a request).
+async function fetchCrmStates(ids: readonly string[]): Promise<Record<string, CrmStanding>> {
+  let found: Record<string, CrmStanding> = {}
+  for (let i = 0; i < ids.length; i += 100) {
+    const j = await fetch(`/api/crm?leads=${ids.slice(i, i + 100).map(encodeURIComponent).join(',')}`).then(r => r.ok ? r.json() : null).catch(() => null)
+    if (j?.leads) found = { ...found, ...j.leads }
+  }
+  return found
+}
+
 export default function LeadsClient() {
   const homeForm = useHomeForm()
   const [query, setQuery] = useState('')
@@ -312,7 +326,7 @@ export default function LeadsClient() {
   const [icp, setIcp] = useState<{ icp: Icp; source: string; query?: string | null; websiteReview?: boolean } | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
   // The editable search box and latest-profile restore can describe a different job.
-  const [submitted, setSubmitted] = useState<{ job: string; audience: string } | null>(null)
+  const [submitted, setSubmitted] = useState<{ job: string; audience: string; profile?: { who?: unknown; industries?: unknown; sizes?: unknown; where?: unknown } } | null>(null)
   const audience = submitted?.job === jobId ? submitted.audience : null
   useSearchView(jobId, 'view')
   const [retryOf, setRetryOf] = useState<string | null>(null)
@@ -363,6 +377,11 @@ export default function LeadsClient() {
 
   const [drafted, setDrafted] = useState<Record<string, DraftFeedback>>({})
   const [crmOn, setCrmOn] = useState(false)
+  // what the last CRM push of each listed lead did (#365), as the server recorded it: shown on the card after a reload
+  const [crmStates, setCrmStates] = useState<Record<string, CrmStanding>>({})
+  const loadCrmStates = useCallback((ids: readonly string[]) => { void fetchCrmStates(ids).then(found => setCrmStates(s => ({ ...s, ...found }))) }, [])
+  const crmLeadIds = leadRows.map(l => l.id).join(',')
+  useEffect(() => { if (crmOn && crmLeadIds) loadCrmStates(crmLeadIds.split(',')) }, [crmOn, crmLeadIds, loadCrmStates])
   const [, setWatches] = useState<Watch[]>([])
   const [watchNote, setWatchNote] = useState('')
   const [monitors, setMonitors] = useState<Monitor[]>([])
@@ -599,6 +618,17 @@ export default function LeadsClient() {
       return j.found > 0 ? `Found ${j.found} published contact${j.found === 1 ? '' : 's'} on the company's own pages.` : 'No new published contact found on the pages checked.'
     })
   }
+  // #1402: one missing field looked up again by reading the company's own website. Free; the server says so and charges nothing.
+  function lookUpField(leadId: string, field: RerunField) {
+    return contactAction(leadId, "Reading the company's own website…", async () => {
+      const r = await fetch(`/api/leads/${leadId}/missing-field`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ field }) })
+      const j = await r.json().catch(() => ({})) as { status?: string; value?: string | null; error?: string }
+      if (r.status === 403) return 'Your role in this workspace cannot run lookups.'
+      if (!r.ok) return [409, 422, 429, 503].includes(r.status) && typeof j.error === 'string' ? j.error : 'Could not run the lookup. Please try again later.'
+      if (!await loadLeads()) return 'Lookup finished. Refresh the lead to see the result.'
+      return lookupMessage(field, j.status, j.value)
+    })
+  }
   function domainReview(leadId: string, action: 'confirm' | 'withdraw', binding?: string) {
     return contactAction(leadId, 'Saving your website check…', async () => {
       const r = await fetch(`/api/leads/${leadId}/domain-review`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, binding }) })
@@ -639,7 +669,7 @@ export default function LeadsClient() {
       if (r.ok) applyLeadDecision(leadId, { quarantined_at: Math.floor(Date.now() / 1000), quarantine_reason: reason })
       return r
     }),
-    ...(crmOn ? { push: (leadId: string) => bulkStep(leadId, () => pushOne(leadId)) } : {}),
+    ...(crmOn ? { push: (leadId: string) => bulkStep(leadId, () => pushOne(leadId)).finally(() => loadCrmStates([leadId])) } : {}),
   }
   async function makeDraft(leadId: string, likely = false): Promise<string | null> {
     const result = await requestDraft(leadId, likely)
@@ -683,7 +713,7 @@ export default function LeadsClient() {
       accepted = poll
       statusFails.current = 0
       setSubmitted(s.job_id === jobId && typeof s.query === 'string' && s.query.trim()
-        ? { job: jobId, audience: s.query } : null)
+        ? { job: jobId, audience: s.query, ...(s.icp && typeof s.icp === 'object' ? { profile: s.icp } : {}) } : null)
       const report = s.run_report?.at(-1)
       const notice = report?.attempt === s.attempts ? report?.market_notice : null
       setMarketNotice(typeof notice === 'string' ? { job: jobId, text: notice } : null)
@@ -992,7 +1022,9 @@ export default function LeadsClient() {
   // #1238: repeats are collapsed only when something new remains (lib/scan/leads-view.ts visibleReadyLeads)
   const decisionLeads = visibleReadyLeads(readyCandidates, showSeen).sort((a, b) => discoverHeatRank(a) - discoverHeatRank(b))
   // The one number the page leads with: a named person with a verified work email or LinkedIn profile (the same rule as the badge).
-  const readyToContact = leads.filter(l => !l.quarantined_at && discoverHeat(l) !== null).length
+  const routes = readyRoutes(leads)
+  const readyToContact = routes.ready
+  const routesLine = readyRoutesLine(routes)
   const roleUnconfirmed = leads.filter(l => !l.quarantined_at && discoverRoleUnconfirmed(l) !== null).length   // a contact, but nothing confirms they buy
   const likelyReady = leads.filter(l => !l.quarantined_at && discoverLikelyReady(l)).length   // counted apart: never added to the verified number
   const zeroResultScan = zeroResultStatus?.jobId === jobId && zeroResultStatus?.scan.status === status ? zeroResultStatus.scan : null
@@ -1138,6 +1170,7 @@ export default function LeadsClient() {
                   <LeadContactActions lead={l} visibleRecipient={emailSource && email.toLowerCase() === recipient?.toLowerCase() ? recipient : null}
                     companyFirst={!!currentView?.marked} pending={!!contactPending[l.id]} message={rejecting?.id === l.id ? undefined : contactMsg[l.id]}
                     findContact={findContact} domainReview={domainReview} confirmReview={confirmReview} withdrawConfirm={withdrawConfirm} />
+                  <MissingFieldLookups lead={l} pending={!!contactPending[l.id]} lookUp={lookUpField} />
                 </div>
                 {!l.quarantined_at && l.useful_feedback_id !== undefined &&
                   <UsefulLead leadId={l.id} company={c.company} feedbackId={l.useful_feedback_id}
@@ -1225,7 +1258,7 @@ export default function LeadsClient() {
             <span className="text-gray-500 text-xs mr-3">{l.confidence === null ? (l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).confirmed : 'not verified') : `confidence ${l.confidence}`}{`, ${leadCardDateLine(l)}`}</span>
             <a className="underline text-[#111] text-xs" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">source</a>
             <DiscoveredVia l={l} />
-            {crmOn && <CrmPush leadId={l.id} />}
+            {crmOn && <CrmPush leadId={l.id} initial={crmStates[l.id]} />}
               </div>
             </details>
           </div>
@@ -1285,7 +1318,7 @@ export default function LeadsClient() {
           <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>
         </div>}
       </div>
-      {audience && !statusError && <p data-testid="result-audience" className="result-audience"><span>Search</span> {audience}</p>}
+      {audience && !statusError && <SearchLine query={audience} profile={submitted?.profile} />}
       {invalidSearchLink && jobId && <p role="status" className="text-sm mb-4 rounded-md border border-black/20 px-3 py-2">
         Search not found. This link was invalid, so we opened the search you had in progress.
       </p>}
@@ -1558,6 +1591,8 @@ export default function LeadsClient() {
         </div>
       ) : <p role="status" className="text-sm mb-3">Loading saved leads…</p>)}
       {currentView && status === 'done' && (!awaitingResults || leads.length > 0) && <p className="text-sm font-semibold mb-3" data-testid="lead-total">{readyToContact} {readyToContact === 1 ? 'lead' : 'leads'} ready to contact</p>}
+      {/* #1601: how the counted leads are reached, when not all by email. The list's filter counts a published email or phone only. */}
+      {currentView && status === 'done' && (!awaitingResults || leads.length > 0) && routesLine && <p className="text-xs text-[var(--ink-2)] -mt-2 mb-3" data-testid="lead-ready-routes">{routesLine}</p>}
       {/* Not ready leads: listed apart, under the one count, never added to it. */}
       {currentView && status === 'done' && (roleUnconfirmed > 0 || likelyReady > 0) && <p className="text-xs text-[var(--ink-2)] -mt-2 mb-3" data-testid="lead-other-contacts">Not counted above: {roleUnconfirmed > 0 && <span data-testid="lead-role-unconfirmed-total">{roleUnconfirmed} with a contact who is not a confirmed buyer</span>}{roleUnconfirmed > 0 && likelyReady > 0 && ' · '}{likelyReady > 0 && <span data-testid="lead-likely-total">{likelyReady} with a likely email (not verified)</span>}</p>}
       {currentView && status === 'done' && <LookalikeExclusions reasons={quality?.drop_reasons} />}
