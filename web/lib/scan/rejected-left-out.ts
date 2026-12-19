@@ -53,7 +53,7 @@ export function rejectedLeftOut(reports: readonly unknown[] | null, active: read
       const line = lines.get(key)
       if (line) { line.found = Math.max(line.found, n); continue }
       const company = typeof c?.company === 'string' ? c.company.trim() : ''
-      lines.set(key, { company: company || 'A company', why: rejectionWords(m[1]), lead_id: row.lead_id, found: n })
+      lines.set(key, { company, why: rejectionWords(m[1]), lead_id: row.lead_id, found: n })
     }
   }
   return [...lines.values()]

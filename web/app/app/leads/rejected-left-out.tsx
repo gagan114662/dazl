@@ -8,6 +8,8 @@ import InfoTip from '../ui/info-tip'
 // Renders nothing when the search left none out, or when the list could not be read. The page mounts one per search (key).
 type Outcome = 'saving' | 'done' | 'failed' | 'refused' | 'limited' | 'gone'
 // What the person is told after each outcome. Each one says only what they can do next.
+// A candidate the search recorded without a name still gets a line a person can read.
+const shown = (given: string): string => given || 'A company'
 const said = (company: string, outcome: Outcome): string => ({
   saving: `Restoring ${company}…`,
   done: `${company} restored. A later search can bring it back.`,
@@ -53,10 +55,10 @@ export default function RejectedLeftOut({ jobId }: { jobId: string }) {
           const offer = list.canUndo && l.lead_id && state !== 'refused' && state !== 'gone'
           return (
             <li key={l.lead_id ?? `${i}:${l.company}`} className="flex flex-wrap items-center gap-2">
-              <span className="[overflow-wrap:anywhere]"><span className="font-semibold text-[var(--ink)]">{l.company}</span>{l.why ? ` · ${l.why}` : ''}{l.found > 1 ? ` · found on ${l.found} pages` : ''}</span>
+              <span className="[overflow-wrap:anywhere]"><span className="font-semibold text-[var(--ink)]">{shown(l.company)}</span>{l.why ? ` · ${l.why}` : ''}{l.found > 1 ? ` · found on ${l.found} pages` : ''}</span>
               {/* The button stays mounted after a successful undo (aria-disabled, not disabled), so keyboard focus is not lost. */}
               {offer && <button type="button" className={`btn-ghost btn-sm${state === 'done' ? ' opacity-60 cursor-default' : ''}`} aria-disabled={state === 'saving' || state === 'done'}
-                aria-label={state === 'done' ? `Rejection of ${l.company} undone` : `Undo rejection of ${l.company}`} onClick={() => restore(l.lead_id!, l.company)}>
+                aria-label={state === 'done' ? `Rejection of ${shown(l.company)} undone` : `Undo rejection of ${shown(l.company)}`} onClick={() => restore(l.lead_id!, shown(l.company))}>
                 {state === 'saving' ? 'Restoring…' : state === 'done' ? 'Undone' : 'Undo'}
               </button>}
               {!l.lead_id && <span>The lead you rejected was deleted, so this can’t be undone here.</span>}
