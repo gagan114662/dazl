@@ -173,7 +173,7 @@ type Case = { route: string; note?: string; call: (f: F) => Promise<Response | u
 const m = {
   campaign: await load('campaigns/[id]'), confirm: await load('leads/[lead]/confirm'), domainReview: await load('leads/[lead]/domain-review'),
   enrichRetry: await load('leads/[lead]/enrich-retry'), feedback: await load('leads/[lead]/feedback'), findContact: await load('leads/[lead]/find-contact'),
-  quarantine: await load('leads/[lead]/quarantine'), warm: await load('leads/[lead]/warm-path'), workEmail: await load('leads/[lead]/work-email'),
+  quarantine: await load('leads/[lead]/quarantine'), warm: await load('leads/[lead]/warm-path'), workEmail: await load('leads/[lead]/work-email'), missingField: await load('leads/[lead]/missing-field'),
   evidence: await load('leads/evidence'), evidenceRecheck: await load('leads/evidence-recheck'), pageSignals: await load('leads/page-signals'),
   qualifyPreview: await load('leads/qualify-preview'), qualify: await load('leads/qualify'), leads: await load('leads'), exportLeads: await load('leads/export'),
   hiringFeed: await load('leads/hiring-feed'), playResearch: await load('leads/play-research'), monitor: await load('monitors/[id]'),
@@ -208,6 +208,8 @@ const CASES: Case[] = [
   { route: 'GET /api/leads/[lead]/warm-path', call: leadRoute('warm', 'warm-path', 'GET', f => f.review), aOk: [200], aHas: 'ASECRETMUTUAL5z1' },
   { route: 'POST /api/leads/[lead]/warm-path', call: leadRoute('warm', 'warm-path', 'POST', f => f.review, { contact_url: 'https://www.linkedin.com/in/someone-else', mutual_name: 'A mutual' }), aOk: [200] },
   { route: 'DELETE /api/leads/[lead]/warm-path', call: f => m.warm.DELETE(req(`/api/leads/${f.review}/warm-path`, 'DELETE', { id: f.warmPath }), p({ lead: f.review })), aOk: [200], aHas: '"deleted":true' },
+  { route: 'GET /api/leads/[lead]/missing-field', call: leadRoute('missingField', 'missing-field', 'GET', f => f.review), aOk: [200] },
+  { route: 'POST /api/leads/[lead]/missing-field', call: leadRoute('missingField', 'missing-field', 'POST', f => f.review, { field: 'email' }), aOk: [422] },
   { route: 'GET /api/leads/[lead]/work-email', call: leadRoute('workEmail', 'work-email', 'GET', f => f.review), aOk: [200] },
   { route: 'POST /api/leads/[lead]/work-email', call: leadRoute('workEmail', 'work-email', 'POST', f => f.review, { target: 'ASECRETMUTUAL5z1|VP' }), aOk: [422] },
   { route: 'GET /api/monitors/[id]', call: f => m.monitor.GET(req(`/api/monitors/${f.mon}`, 'GET'), p({ id: f.mon })), aOk: [200] },
