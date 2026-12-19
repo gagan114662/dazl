@@ -1,4 +1,5 @@
-// Use the configured DB_PATH or DATABASE_URL. With no --execute, report counts without writing lead holds.
+// Use the configured DB_PATH or DATABASE_URL. With no --execute, report counts without writing lead holds. A SQLite file is
+// then opened read-only; on DATABASE_URL the dry run is read-only by what it runs (SELECTs), not by the connection.
 import { parseArgs } from 'node:util'
 import Database from 'better-sqlite3'
 import { pgDb, sqliteDb } from '../lib/db/client.ts'
@@ -25,14 +26,15 @@ try {
     `SELECT DISTINCT j.user_id FROM scan_jobs j JOIN leads l ON l.scan_job_id = j.id
      WHERE j.status = 'done' AND l.source_kind = 'discover' AND l.quarantined_at IS NULL AND l.evidence_purged_at IS NULL`,
   )
-  const total = { checked: 0, quarantined: 0, blocked: 0, unnamed: 0 }
+  const total = { checked: 0, quarantined: 0, confirmed_gone: 0, blocked: 0, unnamed: 0 }
   for (const workspace of workspaces) {
     const counts = await recheckDiscoveryProof(db, { tenantId: workspace.user_id, execute })
-    for (const key of ['checked', 'quarantined', 'blocked', 'unnamed'] as const) total[key] += counts[key]
+    for (const key of ['checked', 'quarantined', 'confirmed_gone', 'blocked', 'unnamed'] as const) total[key] += counts[key]
   }
   console.log(JSON.stringify({ dryRun: !execute, ...total }))
-} catch {
-  console.error('Discovery proof recheck stopped. It is safe to run again.')
+} catch (error) {
+  // the kind of failure only: a message can carry a row's contents
+  console.error(`Discovery proof recheck stopped (${error instanceof Error ? error.name : 'error'}). It is safe to run again.`)
   process.exitCode = 1
 } finally {
   await db.close()
