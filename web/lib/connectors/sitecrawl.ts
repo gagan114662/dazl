@@ -497,7 +497,7 @@ const POSTING_FIELD_LABELS = {
   place: /^(?:(?:job|work|office)\s+)?(?:location|city)\s*:?$/i,
 } as const
 type PostingFieldKind = keyof typeof POSTING_FIELD_LABELS
-type PostingField = { kind: PostingFieldKind; value: string; site: string | null; card: number }
+type PostingField = { kind: PostingFieldKind; value: string; lines: number; site: string | null; card: number }
 const POSTING_FIELD_KINDS = Object.keys(POSTING_FIELD_LABELS) as PostingFieldKind[]
 function postingFields(vis: string): PostingField[] {
   const out: PostingField[] = []
@@ -511,7 +511,9 @@ function postingFields(vis: string): PostingField[] {
     const site = href ?? (/^(?:https?:\/\/)?[^\s/:]+\.[a-z]{2,}(?::\d{1,5})?(?:\/\S{0,200})?$/i.test(value) && value.length <= 250 ? value : null)
     const tag = m[1].toLowerCase() === 'dt' ? 'dl' : 'table'
     const open = low.lastIndexOf(`<${tag}`, m.index), closed = open < 0 ? -1 : low.indexOf(`</${tag}`, open)
-    out.push({ kind, value, site, card: open >= 0 && (closed < 0 || closed > m.index) ? open : -1 - m.index })
+    // a value broken by <br> or block tags (a list of offices) is several lines, however the text flattens
+    const lines = m[4].split(/<br\b[^>]*>|<\/?(?:li|p|div|ul|ol|dl|dt|dd|tr|td|th|table|h[1-6]|section|article)\b[^>]*>/i).filter(x => stripHtml(x).trim()).length
+    out.push({ kind, value, lines, site, card: open >= 0 && (closed < 0 || closed > m.index) ? open : -1 - m.index })
   }
   return out
 }
@@ -524,23 +526,35 @@ function fullCompanyName(name: string): string {
   while (words.length > 1 && LEGAL_FORM.has(words[words.length - 1])) words.pop()
   return words.join(' ')
 }
-// A field value that names exactly one city, optionally followed by its region and country ("City", "City, Region", "City, Region,
-// Country"; the city may carry a type in brackets, "City (City)"). Lists, counts ("+2 more"), remote or hybrid work, an area around a
-// city, and a region or country on its own are not one city.
-const VAGUE_PLACE = /\b(?:remote|hybrid|virtual|anywhere|nationwide|near|nearby|greater|area|region|metro|surrounding|multiple|various|several|more|other|locations?|preferred|flexible)\b/i
+// A field value that names exactly the requested city, optionally followed by its region and country ("City", "City, Region", "City,
+// Region, Country"; the city may carry a type in brackets, "City (City)"). The city part must itself be a requested city (compared as
+// the place-agreement terms of each, so agreement on the region alone is not enough), and when the request names a region or country
+// for it, in the same entry or as an entry of its own, the value must name that region too: a bare city name can be a namesake
+// elsewhere. Lists, counts ("+2 more"), remote, hybrid or home work, an area around a city, and a region alone are not one city.
+const VAGUE_PLACE = /\b(?:remote|hybrid|virtual|anywhere|nationwide|onsite|on-site|telecommut\w*|telework\w*|work\s+from\s+home|wfh|home-?based|near|nearby|greater|area|region|metro|surrounding|multiple|various|several|more|other|locations?|preferred|flexible)\b/i
 const CITY_PART = /^\p{Lu}[\p{L}'’.]*(?:[ -]\p{L}[\p{L}'’.]*){0,3}(?: \((?:City|Town|Village|Municipality)\))?$/u
-function namesOneCity(value: string): boolean {
+const regionKey = (x: string): string | null => regionOf(x) ?? resolveSegment(x, true)
+function namesRequestedCity(value: string, where: string[]): boolean {
   if (!value || value.length > 80 || VAGUE_PLACE.test(value)) return false
   const parts = value.split(',').map(x => x.trim())
   if (parts.length > 3 || parts.some(x => !x)) return false
-  const [city, ...rest] = parts
-  if (!CITY_PART.test(city) || !rest.every(x => /^[\p{L}. ]+$/u.test(x) && isCountryOrRegion(x))) return false
-  // a head that is itself a region's name is a city only when a state or province follows it
-  return !isCountryOrRegion(city.replace(/ \([^)]*\)$/, '')) || (rest.length > 0 && regionOf(rest[0]) !== null)
+  const [cityPart, ...rest] = parts
+  if (!CITY_PART.test(cityPart) || !rest.every(x => /^[\p{L}. ]+$/u.test(x) && isCountryOrRegion(x))) return false
+  const city = geoTerms([cityPart.replace(/ \([^)]*\)$/, '')])
+  const named = rest.map(regionKey)
+  const names = (asked: string) => { const k = regionKey(asked); return !!k && named.some(n => !!n && (n === k || n.startsWith(`${k}-`))) }
+  const entries = where.map(w => w.split(',').map(x => x.trim()).filter(Boolean)).filter(e => e.length)
+  // a region or country given as an entry of its own is context for every requested city
+  const context = entries.filter(e => e.length === 1 && isCountryOrRegion(e[0])).map(e => e[0])
+  return entries.some(([head, ...tail]) => {
+    if (!tail.length && isCountryOrRegion(head)) return false
+    const asked = geoTerms([head])
+    return city.length > 0 && city.length === asked.length && city.every(t => asked.includes(t)) && [...tail, ...context].every(names)
+  })
 }
 // #2131: the place a posting page's own template fields give for this employer and this site, or null. One card (the same list or
 // table) must hold all three fields: an Employer that is the company in full, a Website that is `site`, and a Location naming exactly
-// one city that agrees with the requested place. A page whose fields print another employer, another site or another place anywhere
+// the requested city (namesRequestedCity) that also passes the place-agreement check. A page whose fields print another employer, another site or another place anywhere
 // (a list of postings, the same name in two places) gives nothing. The caller still requires the site to pass the identity check, and
 // neither the site nor the posting text to state another place.
 export function postingFieldPlace(company: string, html: string, where: string[], site: string): string | null {
@@ -554,7 +568,7 @@ export function postingFieldPlace(company: string, html: string, where: string[]
   const place = places[0].value
   if (!employers.every(f => fullCompanyName(f.value) === want) || !sites.every(f => hostOf(f.site) === site) || !places.every(f => f.value === place)) return null
   if (!employers.some(e => sites.some(w => w.card === e.card) && places.some(x => x.card === e.card))) return null
-  if (!namesOneCity(place)) return null
+  if (!places.every(f => f.lines === 1) || !namesRequestedCity(place, where)) return null
   return placeAgreement(place, where, company) === 'agrees' && !ownAddressElsewhere(place, where) ? place : null
 }
 // The JSON-LD blocks of a page, found by a linear scan (never a backtracking pattern over the whole page: a page of unclosed "<script" tags

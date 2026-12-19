@@ -126,7 +126,7 @@ const fieldPlace = (value: string, where: string[], company = COMPANY, employer 
 const CALGARY = ['Calgary, Alberta'], AUSTIN = ['Austin, Texas']
 
 test('#2131 a Location value naming one city, with or without its region and country, is read', () => {
-  for (const v of ['Calgary (City), Alberta', 'Calgary, AB', 'Calgary, Alberta', 'Calgary, Alberta, Canada', 'Calgary']) assert.equal(fieldPlace(v, CALGARY), v, v)
+  for (const v of ['Calgary (City), Alberta', 'Calgary, AB', 'Calgary, Alberta', 'Calgary, Alberta, Canada']) assert.equal(fieldPlace(v, CALGARY), v, v)
   for (const v of ['Austin, TX', 'Austin, Texas', 'Austin, TX, United States']) assert.equal(fieldPlace(v, AUSTIN), v, v)
 })
 
@@ -174,4 +174,35 @@ test('#2131 conflict: with two cards, a Website in another card than the Employe
 
 test('#2131 conflict: a site named only by a link label, with the Employer and Location in fields, is not the card\'s site', async () => {
   held(await crawl(card(employerRow(), locationRow()).replace('<p>We offer', `<a href="https://${SITE}/">Visit employer website</a><p>We offer`), { [SITE]: NO_PLACE }), 'link outside the card')
+})
+
+// Round 2 review of PR #2374.
+test('#2131 conflict: a Location value that is a list without commas gives nothing', () => {
+  for (const v of ['Calgary<br>Edmonton', 'Calgary<br/>Edmonton, Alberta', '<ul><li>Calgary</li><li>Edmonton</li></ul>', '<ul><li>Calgary, Alberta</li><li>Edmonton, Alberta</li></ul>', '<p>Calgary, Alberta</p><p>Edmonton, Alberta</p>', '<div>Calgary, Alberta</div><div>Calgary, Alberta</div>',
+    'Calgary Edmonton', 'Calgary Red Deer Edmonton', 'Calgary-Edmonton, Alberta', 'Calgary Edmonton, Alberta', 'Calgary - Edmonton, Alberta'])
+    assert.equal(fieldPlace(v, CALGARY), null, v)
+  // one line inside block or inline markup is still one value
+  assert.equal(sc.postingFieldPlace(COMPANY, card(employerRow(), websiteRow(), row('location', 'Location', '<p><strong>Calgary, Alberta</strong></p>')), CALGARY, SITE), 'Calgary, Alberta')
+})
+
+test('#2131 conflict: the city part itself must be the requested city, not any word before the requested region', () => {
+  for (const v of ['Onsite, Alberta', 'On-site, Alberta', 'Telecommute, Alberta', 'Edmonton, Alberta', 'Edmonton (City), Alberta', 'Work From Home Calgary', 'Work From Home, Alberta', 'Onsite Calgary, Alberta', 'Calgary Onsite, Alberta', 'Head Office, Alberta', 'Downtown Calgary, Alberta', 'Calgary, Texas', 'Calgary, Canada, Texas'])
+    assert.equal(fieldPlace(v, CALGARY), null, v)
+})
+
+test('#2131 conflict: when the request names a region, a bare city name of the same spelling gives nothing', () => {
+  for (const [v, where] of [['Paris', 'Paris, Texas'], ['London', 'London, Ontario'], ['Portland', 'Portland, Maine'], ['Calgary', 'Calgary, Alberta'], ['Paris, France', 'Paris, Texas'], ['London, United Kingdom', 'London, Ontario'], ['Portland, OR', 'Portland, Maine'], ['Portland, United States', 'Portland, Maine']] as const)
+    assert.equal(fieldPlace(v, [where]), null, `${v} for ${where}`)
+  // a region given as its own entry of the request counts the same
+  assert.equal(fieldPlace('Calgary', ['Calgary', 'Alberta']), null)
+  assert.equal(fieldPlace('Calgary, AB', ['Calgary', 'Alberta']), 'Calgary, AB')
+  // the value names the requested region: read
+  assert.equal(fieldPlace('Portland, ME', ['Portland, Maine']), 'Portland, ME')
+  assert.equal(fieldPlace('Paris, TX', ['Paris, Texas']), 'Paris, TX')
+  assert.equal(fieldPlace('Portland, Maine, United States', ['Portland, Maine, United States']), 'Portland, Maine, United States')
+  assert.equal(fieldPlace('Portland, ME', ['Portland, Maine, United States']), 'Portland, ME')
+  // a request that names no region can be met by the bare city
+  assert.equal(fieldPlace('Calgary', ['Calgary']), 'Calgary')
+  // a request for a region only names no city for the field to match
+  assert.equal(fieldPlace('Calgary, Alberta', ['Alberta']), null)
 })
