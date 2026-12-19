@@ -21,7 +21,7 @@
 // new version, which invalidates drafts and routine answers prepared under the old one (capability-claims.ts).
 import { createHash } from 'node:crypto'
 import { CHANNELS } from './channels.ts'
-import { PLAN_LIMITS, PLAN_PRICE_USD_MONTHLY, PRICE_DISCLOSURE, type PlanId } from './plans.ts'
+import { PLAN_LIMITS, PLAN_PRICE_USD_MONTHLY, priceDisclosure, type PlanId } from './plans.ts'
 import { VENDORS } from './llm/vendors.ts'
 import { CRM_PROVIDERS } from './crm/index.ts'
 import { trialCaps, TRIAL_REQUIRES } from './billing/trial-budget.ts'
@@ -169,7 +169,7 @@ export function productTruth(env: Env = process.env, support: PlatformSupport = 
       checkoutAvailable: liveBillingAvailable(env) || (billingAvailable(env) && stripeTestCheckoutConfigured(env)),
       ownAiKeyRequired: true,
       providerCostSeparate: true,
-      disclosure: PRICE_DISCLOSURE,
+      disclosure: priceDisclosure(env),
     },
     limits: { accountSendsPerDay: ACCOUNT_SEND_CAP, trialScansPerAccount: TRIAL_SCANS_PER_ACCOUNT },
     markets: { contactAddresses: 'published_only' },
