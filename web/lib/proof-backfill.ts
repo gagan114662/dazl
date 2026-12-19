@@ -1,0 +1,87 @@
+import type { Db } from './db/client.ts'
+import { discoverContact } from './discover/card.ts'
+import { pageIsGone } from './discover/check.ts'
+import { fetchPublicHtml } from './net/public-fetch.ts'
+import { htmlToText } from './scan/fetch-page.ts'
+
+type Lead = { id: string; source_url: string; name: string; review_reason: string | null; person_value: string | null; human_confirmed_at: number | string | null }
+type Outcome = 'quarantined' | 'confirmed_gone' | 'blocked' | 'unnamed'
+// What the Leads page shows for a lead this recheck rejects (it prints a reason that starts "Rejected").
+export const PROOF_GONE_REASON = 'Rejected: the proof page no longer exists'
+// A removal notice is trusted only on a short page: a long live page can mention a removed product or a closed role.
+const SHORT_PAGE = 1500
+interface Options { tenantId: string; execute: boolean; readPage?: typeof fetchPublicHtml }
+const BATCH_SIZE = 50
+const ELIGIBLE = `FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
+  WHERE j.user_id = ? AND j.status = 'done' AND l.source_kind = 'discover'
+    AND l.quarantined_at IS NULL AND l.evidence_purged_at IS NULL`
+const LEAD = `SELECT l.id, l.source_url, l.name, l.review_reason, l.human_confirmed_at,
+    (SELECT e.value FROM lead_enrichments e WHERE e.tenant_id = j.user_id
+      AND e.lead_id = l.id AND e.connector = 'discover' AND e.kind = 'person'
+      AND e.value <> '' ORDER BY e.retrieved_at, e.id LIMIT 1) AS person_value
+  ${ELIGIBLE} AND l.id = ?`
+
+function reviewOutcome(lead: Lead, blocked: boolean): Exclude<Outcome, 'quarantined' | 'confirmed_gone'> | null {
+  if (lead.review_reason !== null) return null
+  if (blocked && lead.human_confirmed_at === null) return 'blocked'
+  const enrichments = lead.person_value ? [{ kind: 'person', connector: 'discover', value: lead.person_value }] : []
+  const person = discoverContact({ source_kind: 'discover', name: lead.name, enrichments })?.person
+  return person ? null : 'unnamed'
+}
+
+// #1701: one pass over a workspace's stored discovery leads. Only the original public proof URL is read. A page that is gone
+// rejects the lead (page_not_found); a page that refuses the read moves an unconfirmed lead to review (blocked_by_site).
+export async function recheckDiscoveryProof(db: Db, { tenantId, execute, readPage = fetchPublicHtml }: Options) {
+  const counts = { checked: 0, quarantined: 0, confirmed_gone: 0, blocked: 0, unnamed: 0 }
+  let after = ''
+  while (true) {
+    const batch = await db.all<Pick<Lead, 'id' | 'source_url'>>(
+      `SELECT l.id, l.source_url ${ELIGIBLE} AND l.id > ? ORDER BY l.id LIMIT ?`, [tenantId, after, BATCH_SIZE],
+    )
+    for (const saved of batch) {
+      after = saved.id
+      const page = await readPage(saved.source_url).catch(() => null)
+      counts.checked++
+      const status = page?.status
+      const text = page && 'html' in page ? htmlToText(page.html).text.replace(/\s+/g, ' ').trim() : null
+      // a read that failed for any other reason (timeout, 429, 5xx, DNS) says nothing about the page: the lead is left as it is
+      const gone = status === 404 || status === 410 || (text !== null && text.length < SHORT_PAGE && pageIsGone(text))
+      const blocked = status === 401 || status === 403
+      if (!execute) {
+        const lead = await db.get<Lead>(LEAD, [tenantId, saved.id])
+        if (lead?.source_url === saved.source_url) {
+          // a lead a person confirmed is never rejected by the recheck: it is counted for the operator to look at
+          const outcome = gone ? (lead.human_confirmed_at === null ? 'quarantined' : 'confirmed_gone') : reviewOutcome(lead, blocked)
+          if (outcome) counts[outcome]++
+        }
+        continue
+      }
+
+      // Fetch outside the transaction, then re-read the row and its contact before changing its state.
+      const outcome = await db.tx<Outcome | null>(function* (tx) {
+        const lead = yield* tx.get<Lead>(LEAD, [tenantId, saved.id])
+        if (!lead || lead.source_url !== saved.source_url) return null
+        if (gone) {
+          if (lead.human_confirmed_at !== null) return 'confirmed_gone'
+          const updated = yield* tx.run(
+            'UPDATE leads SET quarantined_at = ?, quarantine_reason = ? WHERE id = ? AND quarantined_at IS NULL AND human_confirmed_at IS NULL AND source_url = ?',
+            [Math.floor(Date.now() / 1000), PROOF_GONE_REASON, lead.id, lead.source_url],
+          )
+          return updated.changes === 1 ? 'quarantined' : null
+        }
+        // Preserve other existing holds. A successful fetch never promotes a lead.
+        const outcome = reviewOutcome(lead, blocked)
+        if (!outcome) return null
+        // A lead with no named person is only counted: the card already keeps it out of Ready as "no contact" (lib/discover/card.ts).
+        if (outcome === 'unnamed') return outcome
+        const updated = yield* tx.run(
+          "UPDATE leads SET review_reason = 'blocked_by_site' WHERE id = ? AND quarantined_at IS NULL AND human_confirmed_at IS NULL AND review_reason IS NULL AND source_url = ?",
+          [lead.id, lead.source_url],
+        )
+        return updated.changes === 1 ? outcome : null
+      }, 'serializable')
+      if (outcome) counts[outcome]++
+    }
+    if (batch.length < BATCH_SIZE) return counts
+  }
+}
