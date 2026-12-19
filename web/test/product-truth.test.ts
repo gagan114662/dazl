@@ -304,3 +304,18 @@ test('an exact legacy funding disclosure covers only pricing and gives no permis
   assert.match(facts.prerequisites, /previously connected/)
   assert.doesNotMatch([facts.pricing, facts.prerequisites, facts.howToStart].join(' '), /unlimited scans|own .*key|add .*key and describe/i)
 })
+
+test('the Pro amount belongs to Pro even if another plan has a matching price', () => {
+  const issues = (price: number) => truthClaimIssues(`Pro is $${price} a month. ${PRICE_DISCLOSURE}`, truth)
+  assert.deepEqual(issues(49), [])
+  assert.deepEqual(issues(0), ['price_not_in_truth'])
+  assert.deepEqual(issues(39), ['price_not_in_truth'])
+})
+test('quoting a disclosure does not make it a claim or fund an unrelated price', () => {
+  assert.deepEqual(truthClaimIssues(`"${PRICE_DISCLOSURE}"`, truth), [])
+  assert.ok(truthClaimIssues(`Pro is $49 a month. “${PRICE_DISCLOSURE}”`, truth).includes('byok_not_disclosed'))
+})
+test('legacy key offers cannot substitute for the actual pricing conditions', () => {
+  const copy = 'Pro is $49 a month. Add your own AI key for search. Your provider bills that usage separately.'
+  assert.deepEqual(truthClaimIssues(copy, truth), ['byok_not_disclosed'])
+})

@@ -5,8 +5,7 @@
 //   capability_limited:<id>        names one that works only with a prerequisite the copy does not disclose (an own
 //                                  provider key) or that needs an operator worker dazl does not run
 //   price_not_in_truth             states a price that is not a published plan price
-//   byok_not_disclosed             talks price or plans without saying it runs on the buyer's own AI key and that the
-//                                  provider bills that usage separately
+//   byok_not_disclosed             lacks the published allowance, legacy account and separate billing conditions
 //   comparative_unbenchmarked:<c>  compares with competitor <c> without linking a published benchmark of <c> that the
 //                                  owner's policy also lists
 //   unbacked_superlative           "the best", "#1", "guaranteed results", "10x more" with no benchmark at all
@@ -59,22 +58,25 @@ export interface ClaimOptions {
 
 // Only complete, versioned answer lines may accompany the published funding notice.
 // A correct paragraph pasted next to a contradictory sales claim is not a disclosure.
-function publishedPriceAnswer(text: string, truth: ProductTruth): boolean {
-  if (truth.pricing.disclosure !== PRICE_DISCLOSURE) return false
+function publishedPriceAnswer(text: string, truth: ProductTruth): 'ok' | 'wrong_price' | 'invalid' {
+  if (truth.pricing.disclosure !== PRICE_DISCLOSURE) return 'invalid'
   const facts = productFactsFromTruth(truth, { signupUrl: '', bookingUrl: null })
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
   const allowed = new Set([facts.prerequisites, facts.howToStart, facts.limitations])
-  let prices = 0
+  const pro = truth.pricing.plans.find(plan => plan.id === 'pro')
+  let prices = 0, wrongPrice = false
   for (const line of lines) {
-    // The amount is checked independently against the published prices below.
-    if (line === facts.pricing || line === PRICE_DISCLOSURE ||
-        (line.endsWith(PRICE_DISCLOSURE) && /^Pro is \$\d+ a month\. $/.test(line.slice(0, -PRICE_DISCLOSURE.length)))) {
+    if (line === facts.pricing || line === PRICE_DISCLOSURE) {
       prices++
+    } else if (line.endsWith(PRICE_DISCLOSURE) && /^Pro is \$\d+ a month\. $/.test(line.slice(0, -PRICE_DISCLOSURE.length))) {
+      prices++
+      if (!pro || line !== `Pro is ${usd(pro.monthlyUsd)} a month. ${PRICE_DISCLOSURE}`) wrongPrice = true
     } else if (!allowed.has(line) && !/^(?:You can start here|If it helps to talk it through, you can pick a time here): https:\/\/[^\s<>"']+$/.test(line)) {
-      return false
+      return 'invalid'
     }
   }
-  return prices === 1
+  if (prices !== 1) return 'invalid'
+  return wrongPrice ? 'wrong_price' : 'ok'
 }
 
 export function truthClaimIssues(text: string, truth: ProductTruth, o: ClaimOptions = {}): string[] {
@@ -105,15 +107,16 @@ export function truthClaimIssues(text: string, truth: ProductTruth, o: ClaimOpti
   }
   const scan = text.replace(QUOTED, ' ')
   const prices = [...scan.matchAll(PRICE_AMOUNT)].map(m => Number((m[1] ?? m[2]).replace(/,/g, '')))
-  const hasFundingNotice = text.includes(PRICE_DISCLOSURE)
+  const hasFundingNotice = scan.includes(PRICE_DISCLOSURE)
   if (prices.length || PRICE_TALK.test(scan) || hasFundingNotice) {
     reliesOnTruth = true
     const published = new Set(truth.pricing.plans.map(p => p.monthlyUsd))
     if (prices.some(p => !published.has(p))) issues.add('price_not_in_truth')
     // #1933: the full published disclosure explains both the legacy connection requirement and separate billing.
     // It applies only to a price claim. It never satisfies a limited integration's own credential requirement.
-    const funding = hasFundingNotice ? publishedPriceAnswer(text, truth) : disclosedKey
-    if (!(funding && PROVIDER_COST.test(scan))) issues.add('byok_not_disclosed')
+    const funding = hasFundingNotice ? publishedPriceAnswer(text, truth) : 'invalid'
+    if (funding === 'wrong_price') issues.add('price_not_in_truth')
+    if (funding === 'invalid' || !PROVIDER_COST.test(scan)) issues.add('byok_not_disclosed')
   }
   if (o.acceptedVersion && o.acceptedVersion !== truth.version && reliesOnTruth) issues.add('product_truth_changed')
   return [...issues]
