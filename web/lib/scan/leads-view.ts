@@ -1,6 +1,7 @@
 // Display decisions for the leads list, kept in lib so the copy is unit-testable.
 import { listQual, type ListQual } from '../run-status.ts'
 import { heldState } from '../lead-state.ts'
+import { NEW_SEARCH_LABEL, SEARCH_FORM_HREF } from '../search-entry.ts'
 
 // These rows are read-only. The review list has its own instructions for actions it can offer.
 const HELD_CANDIDATE_REASONS: Record<string, string> = {
@@ -50,6 +51,23 @@ export function heldCandidateReasonText(reason: string): string {
   return Object.hasOwn(HELD_CANDIDATE_REASONS, reason)
     ? HELD_CANDIDATE_REASONS[reason]
     : 'We could not verify enough evidence to show this as a lead.'
+}
+
+// #2256: the one thing a person can do about a held result. These holds are for evidence dazl could not read or match on
+// the page, so the person's own reading can settle the question for them; every other hold is a fact a reading cannot
+// change. Neither kind is ever offered an approval: the hold itself stays as it is.
+const READ_IT_YOURSELF: ReadonlySet<string> = new Set(['blocked_by_site', 'needs_javascript', 'login_required', 'quote_unconfirmed',
+  'source_review_required', 'location_unconfirmed', 'event_timing_unconfirmed', 'event_date_unproven', 'event_date_bad_date',
+  'no_date_window', 'outside_window_undated', 'research_unverified'])
+export interface HeldNextStep { text: string; label: string; href: string; external: boolean }
+// Always a link that works: the saved source when it is an https page, otherwise the search form. An unknown reason gets
+// the cautious wording, never its own key.
+export function heldCandidateNextStep(reason: string, sourceUrl: string | null | undefined): HeldNextStep {
+  const source = typeof sourceUrl === 'string' && /^https:\/\//.test(sourceUrl) ? sourceUrl : null
+  if (!source) return { text: 'No source link was saved, so there is nothing to read here. A new search runs the checks again.', label: NEW_SEARCH_LABEL, href: SEARCH_FORM_HREF, external: false }
+  return READ_IT_YOURSELF.has(reason)
+    ? { text: 'You can check this yourself on the source page. The result stays held here.', label: 'Read source', href: source, external: true }
+    : { text: 'This result stays held here. The source is there to read for reference.', label: 'Read source', href: source, external: true }
 }
 
 // The empty-list line. A finished scan can have zero visible leads while lower-fit

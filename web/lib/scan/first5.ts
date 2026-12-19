@@ -70,5 +70,5 @@ export function first5Of(input: { status: string; leads: First5Lead[]; progress:
   // source searched clean and found nothing): then the outcome's own words are shown, with the failed source named in them.
   if (outcome.kind === 'stopped' && failed_sources.length > 0 && !outcome.accounts_for_failed_source) return { ...base, state: 'stopped_empty', finding_more: false, reason: 'failed', can_continue: true, next: wider, message: `Failed - ${failed_sources.map(sourceName).join(', ')} had an error. You can search wider.` }
   const reason = REASON[outcome.kind] ?? 'unrecorded'
-  return { ...base, state: 'stopped_empty', finding_more: false, reason, can_continue: true, next: wider, message: `${outcome.label}${outcome.detail ? `: ${outcome.detail}` : ''}. You can search wider.` }
+  return { ...base, state: 'stopped_empty', finding_more: false, reason, can_continue: true, next: wider, message: `${outcome.label}${outcome.detail ? `: ${outcome.detail.replace(/\.$/, '')}` : ''}. You can search wider.` }
 }
