@@ -296,7 +296,7 @@ test('Pipedrive create counter: one person created however many times the lead i
 
 // ---------- #365, the outbound half: stored record id, lookup before a retry, the result recorded per lead ----------
 const reset = () => { db.prepare('DELETE FROM crm_push_claims').run(); db.prepare('DELETE FROM connector_audit').run(); calls.length = 0; reads.length = 0; lookup = lookupDown; read = truthfulRead }
-const shown = async (ids: string) => ((await (await crm.GET(new NextRequest(`http://localhost/api/crm?leads=${ids}`)))!.json()) as { leads?: Record<string, { state: string; result: string | null; text: string; external_id: string | null }> }).leads ?? {}
+const shown = async (ids: string) => ((await (await crm.GET(new NextRequest(`http://localhost/api/crm?leads=${ids}`)))!.json()) as { leads?: Record<string, { state: string; result: string | null; text: string; external_id: string | null; at: number | null; tracked: boolean }> }).leads ?? {}
 const hubspotHas = (id: string) => () => new Response(JSON.stringify({ id, properties: { email: 'pat@synthetic.example', firstname: 'Pat', lastname: 'Example', company: 'Synthetic Co' }, archived: false }), { status: 200 })
 const notThere = () => new Response(JSON.stringify({ message: 'resource not found' }), { status: 404 })
 
