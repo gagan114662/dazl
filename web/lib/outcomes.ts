@@ -62,3 +62,12 @@ export function draftsEmptyLine(accountWaiting: number | null | 'failed'): { tex
   if (accountWaiting === 'failed') return { text: 'No drafts waiting for this search. Your other searches could not be checked just now. Open Outreach to see every draft.', outreach: true }
   return { text: `No drafts waiting for this search. ${accountWaiting} waiting across all your searches.`, outreach: true }
 }
+
+// #1039: LinkedIn touches for one play. A touch is a LinkedIn step of a sequence that the person marked done themselves
+// (lib/outreach/linkedin-steps.ts); dazl sends nothing on LinkedIn. Counted for this play's leads only. Either read
+// missing means unknown (null), never zero.
+export function linkedinTouches(steps: { lead_id: string; status: string }[] | null, leadIds: string[] | null): number | null {
+  if (!steps || !leadIds) return null
+  const ids = new Set(leadIds)
+  return steps.filter(s => s.status === 'done' && ids.has(s.lead_id)).length
+}

@@ -6,11 +6,16 @@ import { sequenceGmailWaitLabel } from '@/lib/gmail/notice'
 
 type Step = { step: number; subject: string; body: string; status: string }
 type Sequence = { currentness_held?: boolean; id: string; message_id: string; lead_id: string; to_email: string; status: string; stop_reason: string | null; evidence_state?: 'machine' | 'human' | 'unverified'; steps: Step[] }
+// #1039: a manual LinkedIn step of a sequence (lib/outreach/linkedin-steps.ts). The person does it on LinkedIn; dazl only records it.
+type LinkedinStep = { id: string; sequence_id: string; lead_id: string; kind: 'connect'|'message'; body: string; profile_url: string|null; person_name: string|null; company: string|null; status: 'pending'|'done'|'skipped'; done_at: number|null; replied_at: number|null; due: boolean; waiting: string|null; live: boolean }
+const liKind = (t: { kind: 'connect'|'message' }) => t.kind==='connect'?'LinkedIn connect request':'LinkedIn message'
+const liDay = (t: number) => new Date(t*1000).toLocaleDateString()
+const liState = (t: LinkedinStep) => t.status==='done'?`done ${t.done_at?liDay(t.done_at):''}${t.replied_at?`, reply recorded ${liDay(t.replied_at)}`:''}`.trim():t.status==='skipped'?'skipped':t.due?'to do now':t.live?'not due yet':'not done'
 type Analytics = { sent: number; delivered: number; replied: number; bounced: number; optOuts: number }
 type Freshness = { scheduler: 'never_ran'|'running'|'fresh'|'stale'|'crashed'; state: 'healthy'|'idle'|'stale'|'blocked'|'held'; reasons: string[]; holds: string[]; work: { kind: string; last_success_at: number|null; consecutive_failures: number }[]; oldest_due: { due_at: number; overdue_s: number }|null }
 const ago = (t: number) => { const m = Math.max(0, Math.round((Date.now() / 1000 - t) / 60)); return m < 1 ? 'just now' : m < 120 ? `${m} min ago` : `${Math.round(m / 60)} h ago` }
 type AutoPolicy = { version: string; text: string[]; accepted: boolean; available?: boolean }
-type Data = { freshness?: Freshness; gates?: {id:string;ok:boolean;scope:string}[]; scheduler?: 'configured_on'|'operator_off'|'kill_switch'|'paused'; sequences: Sequence[]; test_addresses: string[]; fixture_available?: boolean; fixture_eligible?: boolean; auto_policy?: AutoPolicy; status: Record<string,{status:string;step:number;next_due_at:number|null;stop_reason:string|null}>; campaigns: { id: string; query: string; analytics: Analytics }[] }
+type Data = { freshness?: Freshness; gates?: {id:string;ok:boolean;scope:string}[]; scheduler?: 'configured_on'|'operator_off'|'kill_switch'|'paused'; sequences: Sequence[]; linkedin_steps?: LinkedinStep[]; test_addresses: string[]; fixture_available?: boolean; fixture_eligible?: boolean; auto_policy?: AutoPolicy; status: Record<string,{status:string;step:number;next_due_at:number|null;stop_reason:string|null}>; campaigns: { id: string; query: string; analytics: Analytics }[] }
 // #1679: a new Gmail connection is send-only (#1603), so dazl cannot see replies and a sequence could never stop on one. The page said
 // that reply reading had to stay connected and to enable it in Settings, which no new account can do. One sentence, the same everywhere.
 const SEQUENCES_NEED_READING = 'Follow-up sequences are not available for your account: dazl connects to Gmail send-only and does not read replies, and a sequence has to stop when someone replies. Nothing is sent automatically. You can still approve and send each email yourself.'
@@ -32,6 +37,7 @@ const COPY: Record<string,string> = {
   recipient_provenance_missing: 'Nothing was sent. This saved message cannot be retried. A mailbox check alone is not enough. For future outreach, choose a different eligible lead with a named work email published on the company’s own website.',
   review_unreadable:'The website check could not be read just now. Nothing was sent and nothing was changed. Try again in a minute.',
   domain_unconfirmed:'The website behind this sequence is not confirmed as the right company. Confirm it on the Leads page. That check is not need or consent. If the lead shows no check there, skip this draft and create a new one from the lead.',
+  linkedin_step_unavailable:'This LinkedIn step is no longer open. Refresh the page.',
   lead_evidence_withdrawn:'The lead confirmation behind this sequence was withdrawn. Re-confirm the lead on the Leads page - dazl has not verified it.',
 }
 export default function SequencesClient() {
@@ -75,6 +81,10 @@ export default function SequencesClient() {
     } catch {setNote('Could not reach the server. Nothing was confirmed. Refresh before trying again.')}
     finally {setBusy(false)}
   }
+  async function copyWords(text: string) {
+    try { await navigator.clipboard.writeText(text); setNote('Copied.') } catch { setNote('Could not copy. Select the words and copy them yourself.') }
+  }
+  const dueLinkedin=(data?.linkedin_steps??[]).filter(t=>t.due)
   return <section className="mt-10 border-t border-black/20 pt-6">
     <h2 className="text-lg font-semibold">Cold sequences</h2>
     <Caveat className="text-sm text-[#555] mt-2" summary="For a sequence you create here, you approve every word of all three steps before anything sends. Automatic sequences you turned on below start by themselves instead. Both stop on any reply, bounce or opt-out.">Create a three-step sequence from a draft above. Review and edit every word, then approve the set once. Nothing in a sequence you create sends before that approval. Send step 1 yourself. If there is no reply, steps 2 and 3 send at 3 and 7 days after step 1, exactly as approved, and no content is generated after approval. Automatic sequences are the exception: if you accepted the automatic-sequences policy below, a first email you already sent starts a sequence by itself, without this review. That path is described in the policy, and you can turn it off there. Any human reply, bounce or opt-out stops either kind of sequence.</Caveat>
@@ -118,8 +128,28 @@ export default function SequencesClient() {
       <button disabled={busy} className="btn-ghost text-xs mt-2" onClick={()=>void action({action:'create_reply_stop_fixture'}, '/api/outreach/sequences/fixture')}>Create the reply-stop test fixture</button>
     </div>}
     {note&&<p role="status" className="text-sm mt-3 text-[#555]">{note}</p>}
+    {/* #1039: LinkedIn steps that are due. The person does each one on LinkedIn; dazl sends nothing and opens nothing by itself. */}
+    {dueLinkedin.length>0&&<section className="mt-6" aria-labelledby="linkedin-today-title" data-testid="linkedin-today">
+      <h3 id="linkedin-today-title" className="text-base font-semibold">Today: LinkedIn steps to do</h3>
+      <p className="text-xs text-[#555] mt-1">Copy the words, open the profile, send it yourself on LinkedIn, then mark it done. dazl does not send anything on LinkedIn.</p>
+      {dueLinkedin.map(t=>{
+        const who=[t.person_name,t.company].filter(Boolean).join(', ')||'this lead'
+        return <article key={t.id} className="card p-4 mt-3 text-sm" data-testid="linkedin-due-step">
+          <h4 className="font-medium">{liKind(t)}: {who}</h4>
+          <pre className="font-sans whitespace-pre-wrap break-words text-[#333] mt-2">{t.body}</pre>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button type="button" disabled={busy} className="btn-ghost text-xs" aria-label={`Copy the words for ${who}`} onClick={()=>void copyWords(t.body)}>Copy</button>
+            {t.profile_url?<a className="btn-ghost text-xs" href={t.profile_url} target="_blank" rel="noopener noreferrer nofollow" aria-label={`Open the LinkedIn profile of ${who} in a new tab`}>Open profile</a>:<span className="text-xs text-[#555]">No LinkedIn profile is saved for this person.</span>}
+            <button type="button" disabled={busy} className="btn-primary text-xs" aria-label={`Mark done: ${liKind(t)} for ${who}`} onClick={()=>void action({action:'linkedin_done',step_id:t.id})}>Mark done</button>
+            <button type="button" disabled={busy} className="btn-ghost text-xs" aria-label={`Skip: ${liKind(t)} for ${who}`} onClick={()=>void action({action:'linkedin_skip',step_id:t.id})}>Skip</button>
+          </div>
+        </article>
+      })}
+    </section>}
     {data?.sequences.map(s=>{
       const state=data.status[s.lead_id]
+      const li=(data.linkedin_steps??[]).filter(t=>t.sequence_id===s.id)
+      const liOpen=['draft','approved','active','done'].includes(s.status)
       const gmailDown=!!data.gates?.some(g=>g.id==='gmail'&&!g.ok)
       const waitLabel=gmailDown&&(s.status==='active'||s.status==='approved')?sequenceGmailWaitLabel(gmailStatus):null
       const label=waitLabel??(s.status==='active'?`Step ${state?.step??1} sent / awaiting step ${(state?.step??1)+1}`:s.status)
@@ -138,6 +168,14 @@ export default function SequencesClient() {
           </div>:<><p className="mt-2 font-medium">{st.subject}</p><pre className="font-sans whitespace-pre-wrap text-[#333] mt-1">{st.body}</pre>{['draft','approved'].includes(s.status)&&<button disabled={busy} className="btn-ghost text-xs mt-2" onClick={()=>setEdit({id:s.id,step:st.step,subject:st.subject,body:st.body})}>Edit step {st.step}</button>}</>}
           {st.status==='uncertain'&&<div className="mt-2"><p>Check Gmail Sent before resolving. The account remains paused until you explicitly resume sending below.</p><button disabled={busy} onClick={()=>void action({action:'mark_sent',id:s.id,step:st.step})}>I confirmed it was sent</button> / <button disabled={busy} onClick={()=>void action({action:'retry',id:s.id,step:st.step})}>I confirmed it was not sent</button></div>}
         </div>)}
+        {li.map(t=><div key={t.id} className="mt-4 border-t border-black/10 pt-3" data-testid="linkedin-step">
+          <h3 className="font-medium">{liKind(t)} ({liState(t)})</h3>
+          <p className="text-xs text-[#555] mt-1">{t.kind==='connect'?'Before email 1.':'Between email 1 and email 2.'} You send this yourself on LinkedIn. dazl does not send it.{t.status==='pending'&&t.waiting?` ${t.waiting}`:''}</p>
+          <pre className="font-sans whitespace-pre-wrap break-words text-[#333] mt-1">{t.body}</pre>
+          {t.status==='pending'&&<button type="button" disabled={busy} className="btn-ghost text-xs mt-2" onClick={()=>void action({action:'linkedin_remove',step_id:t.id})}>Remove this LinkedIn step</button>}
+          {t.status==='done'&&!t.replied_at&&t.live&&<button type="button" disabled={busy} className="btn-ghost text-xs mt-2" onClick={()=>void action({action:'linkedin_replied',step_id:t.id})}>They replied on LinkedIn (stops this sequence)</button>}
+        </div>)}
+        {liOpen&&(['connect','message'] as const).filter(k=>!li.some(t=>t.kind===k)).map(k=><button key={k} type="button" disabled={busy} className="btn-ghost text-xs mt-4 mr-2" data-testid="linkedin-add-step" onClick={()=>void action({action:'linkedin_add',id:s.id,kind:k})}>Add a {liKind({kind:k})} step</button>)}
         {!s.currentness_held&&s.evidence_state!=='unverified'&&s.status==='draft'&&<button disabled={busy||!!edit} className="btn-primary text-xs mt-4" onClick={()=>void action({action:'approve',id:s.id})}>Approve exact words of all 3 steps</button>}
         {['draft','approved','active'].includes(s.status)&&<button disabled={busy} className="btn-ghost text-xs mt-4 ml-2" onClick={()=>void action({action:'stop',id:s.id})}>Stop sequence</button>}
       </article>
