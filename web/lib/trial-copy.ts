@@ -82,6 +82,8 @@ export function trialCopy(t: TrialBlock, billing = false): TrialCopy {
     }
     case 'released_attempts_cap':
       return { state: 'throttled', text: TRIAL_REFUSAL_COPY.released_attempts_cap.text, next: TOMORROW }
+    case 'plan_month_cap':
+      return { state: 'exhausted', text: TRIAL_REFUSAL_COPY.plan_month_cap.text, next: PLAN }
     case 'google_required':
       // A password account past its first free search (#1630) is told what it used, not that it never had one.
       if (t.used) return { state: 'ineligible', text: `You have used ${freeSearches(t.used)} on this account. More need Google sign-in: link Google to this account (no card).`, next: { label: 'Link Google', href: linkGoogleHref('/app/settings') } }

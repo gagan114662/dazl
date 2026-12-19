@@ -482,14 +482,20 @@ export async function proAllowanceFor(db: Db, tenantId: string, env: Record<stri
 // attempt), and it is checked for every kind: an account that used its three scan attempts gets no funded read either
 // (#409 "exhausted budget"), while reads never use up a scan attempt. Pinned by test/trial-admission-isolation.test.ts.
 function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet, day: number, reserveUsd: number, env: Record<string, string | undefined> = process.env, pro: ProAllowance | null = null): TxBody<TrialRefusal | null> {
-  // A paid Pro account's included searches (lib/billing/pro-allowance.ts): the payment stands in for the free search's
-  // sign-up checks, and its own month allowance replaces the lifetime attempts and dollar total. The deployment's day
-  // ceiling still binds it, as it binds every search dazl pays for.
+  // A paid Pro account's included searches (lib/billing/pro-allowance.ts): its own month allowance replaces the free
+  // search's lifetime attempts, dollar total and one-per-company rule. The sign-in requirement is kept as it is for a free
+  // search (no identity rule is loosened by a payment), and so are the paused-after-refusals rule and the deployment's day
+  // ceiling, which binds every search dazl pays for.
   if (pro) {
+    for (const req of TRIAL_REQUIRES) {
+      if (req === 'google_account' && stagingTrialWithoutGoogle(user.email, env)) continue
+      if (!(yield* t.get(TRIAL_REQUIREMENT_CHECKS[req].sql, [user.id]))) return TRIAL_REQUIREMENT_CHECKS[req].refusal
+    }
     const rows = yield* t.all<LedgerRow>(LEDGER_SQL, [user.id, day, day, platformDayStart(day), platformDayStart(day)])
     const month = proMonthLedger(rows, user.id, day)
     if (month.attempts >= pro.searchesPerMonth) return 'plan_month_cap'
     if (month.usd + reserveUsd > proMonthMaxUsd(pro) + 1e-9) return 'plan_month_cap'
+    if (releasedInARowToday(rows, user.id, day) >= RELEASED_ATTEMPTS_PER_DAY) return 'released_attempts_cap'
     if (ledger(rows, user.id, day).today + reserveUsd > globalDailyCapUsd(caps.globalDailyUsd, day, env) + 1e-9) return 'global_daily_cap'
     return null
   }
@@ -525,7 +531,9 @@ function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet,
   return null
 }
 
-export async function admitTrialScan(db: Db, user: { id: string; email: string }, o: { now?: number; env?: Record<string, string | undefined> } = {}): Promise<Admission> {
+// includedPlan: only a search a person starts (POST /api/scan) draws on a paid plan's included searches. A saved play's
+// scheduled run or "Run now" (lib/play-funding.ts) leaves it out and stays on the free rules, whatever the plan.
+export async function admitTrialScan(db: Db, user: { id: string; email: string }, o: { now?: number; env?: Record<string, string | undefined>; includedPlan?: boolean } = {}): Promise<Admission> {
   const caps = trialCaps(o.env)
   if (!caps) return { ok: false, reason: 'not_configured' }
   const now = o.now ?? Math.floor(Date.now() / 1000)
@@ -535,7 +543,7 @@ export async function admitTrialScan(db: Db, user: { id: string; email: string }
     // every admission takes this row first (created by the first admission, so a freshly migrated store stays empty), so
     // two instances cannot both admit against the same remaining budget: the upsert locks the row until this commits
     yield* t.run('INSERT INTO trial_budget_lock (id, n) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = trial_budget_lock.n + 1')
-    const pro = yield* proFor(t, user.id, o.env ?? process.env)
+    const pro = o.includedPlan ? yield* proFor(t, user.id, o.env ?? process.env) : null
     const reserveUsd = pro?.reserveUsd ?? caps.reserveUsd
     const why = yield* refusal(t, user, caps, day, reserveUsd, o.env ?? process.env, pro)
     if (why) return { ok: false, reason: why }

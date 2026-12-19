@@ -315,7 +315,7 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
   let refused = null as Response | null
   let releaseLocalSlot: (() => void) | null = null
   if (funded === 'trial') {
-    const a = principal ? await admitTrialScan(await getDb(), principal) : { ok: false as const, reason: 'not_configured' as const }
+    const a = principal ? await admitTrialScan(await getDb(), principal, { includedPlan: true }) : { ok: false as const, reason: 'not_configured' as const }
     if (!a.ok) return NextResponse.json({ error: 'trial_unavailable', reason: a.reason }, { status: 402 })
     reservation = a.reservation
   }

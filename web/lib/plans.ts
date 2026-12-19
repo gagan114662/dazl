@@ -17,7 +17,7 @@ export const PLAN_PRICE_USD_MONTHLY: Record<PlanId, number> = { free: 0, pro: 49
 export function priceDisclosure(env: Record<string, string | undefined> = process.env): string {
   const a = proAllowance(env)
   if (!a) return PRICE_DISCLOSURE
-  return `Pro includes ${a.searchesPerMonth} searches a month, paid for by Dazl, and lets you import post commenters. Dazl also covers free searches. Searches beyond the ${a.searchesPerMonth} included and bulk domain imports require an eligible provider account previously connected to this workspace. Your provider bills that usage separately. You cannot add a new key.`
+  return `Pro includes ${a.searchesPerMonth} searches a month, paid for by Dazl, and lets you import post commenters. The ${a.searchesPerMonth} are searches you start yourself in a workspace with no connected provider account; a search Dazl already paid for earlier in the same calendar month counts toward them, and a saved play's repeat runs do not use them. Dazl also covers free searches. Searches beyond the ${a.searchesPerMonth} included and bulk domain imports require an eligible provider account previously connected to this workspace. Your provider bills that usage separately, from the first search. You cannot add a new key.`
 }
 export const PRICE_DISCLOSURE = 'Pro lets you import post commenters and removes the monthly search count limit. Dazl covers free searches. Pro includes no extra searches. Bulk domain imports and searches beyond the free allowance require an eligible provider account previously connected to this workspace. Your provider bills that usage separately. You cannot add a new key.'
 
