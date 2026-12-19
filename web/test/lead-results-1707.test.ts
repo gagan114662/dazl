@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { createRequire, register } from 'node:module'
 import ts from 'typescript'
-import { contactGate } from '../app/app/leads/lead-approval.ts'
+import { discoverContact, isDiscoverLead } from '../lib/discover/card.ts'
+import { displayedEmailSource, emailsInText, publishedEmail } from '../lib/outreach/published-email.ts'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 register('./helpers/tsx-loader.mjs', import.meta.url)
@@ -134,9 +135,7 @@ test('lead cards show sourced email or label it unavailable, never both', async 
   const card = leads.slice(leads.indexOf('data-testid="lead-card"'), leads.indexOf('data-testid="card-actions"'))
   const rows = card.split('\n').filter(line => line.includes('visibleLine') || line.includes('<PublishedEmailProvenance lead={l} />'))
   assert.ok(rows.length)
-  // #1038: the contact line and its source come from the gate the list's bulk Approve shares (lead-approval.ts)
-  const declarations = leads.slice(leads.indexOf('              const { contactLine, email, emailSource'), leads.indexOf('              return <div data-testid="lead-card">'))
-  assert.match(declarations, /const visibleLine =/)
+  const declarations = leads.slice(leads.indexOf('              const contactLine ='), leads.indexOf('              const recipient ='))
   const compiled = ts.transpileModule(`${declarations}\nexports.row = <>
 ${rows.join('\n')}
 </>`, {
@@ -149,8 +148,8 @@ ${rows.join('\n')}
       exports, require: createRequire(import.meta.url), PublishedEmailProvenance, LikelyEmailProvenance, EmailSourceLink,
       stillResearching, STILL_RESEARCHING_LINE,
       l: { company_domain: 'example.com', contact: null, ...lead },
-      c: { contact: lead.contact, contactNoPerson: lead.contact, approve: { ok: true } }, lp: null,
-      contactGate,
+      c: { contactNoPerson: lead.contact }, lp: null,
+      discoverContact, isDiscoverLead, displayedEmailSource, emailsInText, publishedEmail,
     })
     return renderToStaticMarkup(exports.row)
   }

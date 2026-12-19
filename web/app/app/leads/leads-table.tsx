@@ -16,7 +16,6 @@ import { leadPerson } from '@/lib/people/lead-person'
 import { identityOf } from '@/lib/scan/opportunity'
 import { contactTotals, type ResultContactLead } from './result-contacts'
 import { readLeadsSort, writeLeadsSort, sortLeads, type LeadsSort, type LeadsSortKey } from './leads-table-sort.ts'
-import { contactGate } from './lead-approval.ts'
 import { BULK_MAX, toggle, prune, selectAll, type BulkActions, type BulkResult } from './leads-bulk.ts'
 import { LeadsBulkBar } from './leads-bulk-bar'
 
@@ -57,7 +56,7 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
     const ordered = sortLeads(leads, sort.key, sort.dir).sort((a,b) => discoverHeatRank(a) - discoverHeatRank(b)).map(l => {
       const c = leadCardSummary(l, icpWho)
       const person = leadPerson(l.enrichments, icpWho, undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
-      return { l, c, person, gate: contactGate(l, c, !!person).approval, contact: totals.byLead.get(l.id), research: browsing?.has(l.id) }
+      return { l, c, person, contact: totals.byLead.get(l.id), research: browsing?.has(l.id) }
     })
     return { totals, ordered }
   }, [leads, sort, icpWho, tab, researchIds])
@@ -130,8 +129,8 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
         </div>
       </div>
       {totals.lines > 0 && <p className="result-consent">Before calling or texting a U.S. or Canadian number, check consent and do-not-call rules.</p>}
-      {selectable && <LeadsBulkBar scope={scope} actions={bulk} canApprove={tab === 'review'} note={mine.note}
-        chosen={rows.filter(({ l }) => picked.includes(l.id)).map(({ l, gate }) => ({ id: l.id, gate }))}
+      {selectable && <LeadsBulkBar scope={scope} actions={bulk} note={mine.note}
+        chosen={picked}
         onClear={() => pick([])}
         onDone={(done, results, note) => setBulkView({ scope: done, note, results, picked: picked.filter(id => !results[id]?.ok) })} />}
       <div id="result-table" className="overflow-x-auto">

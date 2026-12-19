@@ -1,15 +1,14 @@
 'use client'
 // #1038: the bar above the Leads list for the rows ticked in it. It sends nothing itself: it runs the actions the page
 // hands it (leads-client.tsx), one lead at a time and at most BULK_MAX per press (runBulk, leads-bulk.ts). The rows
-// themselves still carry no action; one lead's proof and its own actions stay in the panel beside the list.
+// themselves still carry no action; one lead's proof and its own actions stay in the panel beside the list. The bar
+// has Reject and Push to CRM only: a draft is made from the lead's own card (owner decision 2026-12-12).
 import { useEffect, useRef, useState } from 'react'
-import type { ApproveState } from '@/lib/scan/lead-card'
 import { BULK_MAX, runBulk, bulkProgress, bulkSummary, type BulkActions, type BulkKind, type BulkResult } from './leads-bulk.ts'
 
-export function LeadsBulkBar({ chosen, actions, canApprove, scope, note, onDone, onClear }: {
-  chosen: { id: string; gate: ApproveState }[]   // the ticked rows still in the list, in list order
+export function LeadsBulkBar({ chosen, actions, scope, note, onDone, onClear }: {
+  chosen: string[]                               // ids of the ticked rows still in the list, in list order
   actions: BulkActions
-  canApprove: boolean
   scope: string                                  // the search and tab the selection belongs to
   note: string                                   // the last result, kept by the list with the selection
   onDone: (scope: string, results: Record<string, BulkResult>, note: string) => void
@@ -33,21 +32,14 @@ export function LeadsBulkBar({ chosen, actions, canApprove, scope, note, onDone,
     if (!act || busy.current || chosen.length === 0) return
     busy.current = true
     const started = scope
-    // Approve runs only where the lead's own card would allow it; the rest keep their reason and are never sent.
-    const skipped: Record<string, BulkResult> = {}
-    const ids: string[] = []
-    for (const row of chosen) {
-      if (kind === 'approve' && !row.gate.ok) skipped[row.id] = { ok: false, text: row.gate.reason }
-      else ids.push(row.id)
-    }
+    const ids = [...chosen]
     setProgress(bulkProgress(kind, 0, ids.length))
     try {
       const out = await runBulk(ids, act, {
         halt: () => current.current !== started,
         onStep: (n, total) => setProgress(bulkProgress(kind, n, total)),
       })
-      const results = { ...skipped, ...out.results }
-      onDone(started, results, bulkSummary(kind, chosen.length, results, out))
+      onDone(started, out.results, bulkSummary(kind, ids.length, out.results, out))
     } finally {
       busy.current = false
       setProgress('')
@@ -71,7 +63,6 @@ export function LeadsBulkBar({ chosen, actions, canApprove, scope, note, onDone,
             <button {...quiet} data-testid="bulk-reject-cancel" className="btn-ghost btn-sm" onClick={() => { if (!running) { cancelled.current = true; setConfirming(false) } }}>Cancel</button>
           </>
           : <>
-            {canApprove && actions.approve && <button {...quiet} data-testid="bulk-approve" className="btn-primary btn-sm" title="Writes a draft for each selected lead to review in Outreach. Nothing is sent." onClick={() => void run('approve')}>Approve</button>}
             {actions.reject && <button {...quiet} ref={reject} data-testid="bulk-reject" className="btn-ghost btn-sm" title="Moves the selected leads to Rejected. Each can be undone." onClick={() => { if (!running) setConfirming(true) }}>Reject</button>}
             {actions.push && <button {...quiet} data-testid="bulk-push" className="btn-ghost btn-sm" title="Sends each selected lead to your connected CRM." onClick={() => void run('push')}>Push to CRM</button>}
             <button {...quiet} data-testid="bulk-clear" className="btn-ghost btn-sm" onClick={() => { if (!running) onClear() }}>Clear selection</button>

@@ -1,14 +1,14 @@
 // #1038: selection and the runner behind the Leads list's bulk bar. There is no bulk endpoint. Every selected lead is
-// sent through the SAME single-lead request its card sends (draft, quarantine, CRM push), one at a time, so the
-// server's sign-in, role, workspace, rate-limit and lead checks run once per lead exactly as for one click.
-import { requestDraft } from '../../../lib/outreach/draft-feedback.ts'
+// sent through the SAME single-lead request its card sends (quarantine, CRM push), one at a time, so the server's
+// sign-in, role, workspace, rate-limit and lead checks run once per lead exactly as for one click. There is no bulk
+// approve: a draft is made from the lead's own card, beside its proof (owner decision 2026-12-12).
 
 // At most this many leads per bulk action. It stays inside the tightest limit of the three routes (CRM: 20 a minute).
 export const BULK_MAX = 20
 
 export type BulkResult = { ok: boolean; text: string; stop?: boolean }
 export type BulkAct = (leadId: string) => Promise<BulkResult>
-export type BulkKind = 'approve' | 'reject' | 'push'
+export type BulkKind = 'reject' | 'push'
 export type BulkActions = Partial<Record<BulkKind, BulkAct>>
 export interface BulkOutcome { results: Record<string, BulkResult>; done: string[]; failed: string[]; notRun: string[]; stopped: string | null }
 
@@ -45,13 +45,12 @@ export async function runBulk(ids: readonly string[], act: BulkAct, opts: { max?
 }
 
 const WORDS: Record<BulkKind, { done: string; doing: string; tail: string }> = {
-  approve: { done: 'Drafts written for', doing: 'Writing drafts:', tail: ' Nothing is sent: review each draft in Outreach first.' },
   reject: { done: 'Rejected', doing: 'Rejecting:', tail: ' Each is kept with its evidence under Rejected, where you can undo it.' },
   push: { done: 'Pushed to your CRM:', doing: 'Pushing to your CRM:', tail: '' },
 }
 export const bulkProgress = (kind: BulkKind, n: number, total: number) => `${WORDS[kind].doing} ${n} of ${total}…`
 
-// The one line the bar announces. `results` may also hold leads skipped before any request (the card's own gate).
+// The one line the bar announces.
 export function bulkSummary(kind: BulkKind, total: number, results: Record<string, BulkResult>, out: Pick<BulkOutcome, 'notRun' | 'stopped'>): string {
   const all = Object.values(results)
   const ok = all.filter(r => r.ok).length, failed = all.length - ok
@@ -74,20 +73,6 @@ function blocked(status: number, body: { error?: unknown } | null): BulkResult |
 }
 const post = (request: typeof fetch, url: string, body: unknown) =>
   request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) })
-
-// Approve = the card's "Write a message": POST /api/outreach makes a draft and sends nothing. The words for each
-// refusal are the card's own (requestDraft).
-export async function draftOne(leadId: string, request: typeof fetch = fetch): Promise<BulkResult> {
-  let status = 0, body: { error?: unknown } | null = null
-  const seen = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const r = await request(input, init)
-    if (init?.method === 'POST') { status = r.status; body = await r.clone().json().catch(() => null) }
-    return r
-  }) as typeof fetch
-  const draft = await requestDraft(leadId, false, seen)
-  if (draft.id) return { ok: true, text: draft.text }
-  return blocked(status, body) ?? { ok: false, text: draft.text }
-}
 
 // Reject = the card's reversible quarantine, with the same reason the card records when none is typed.
 export async function rejectOne(leadId: string, reason: string, request: typeof fetch = fetch): Promise<BulkResult> {

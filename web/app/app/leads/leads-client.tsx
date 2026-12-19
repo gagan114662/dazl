@@ -1,6 +1,6 @@
 'use client'
 import { liveProgressLine, type LiveProgress } from '@/lib/scan/live-progress'
-import { isDiscoverLead, type DiscoverCounts } from '@/lib/discover/card'
+import { discoverContact, isDiscoverLead, type DiscoverCounts } from '@/lib/discover/card'
 import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
 import type { CompanyFirstResultCounts } from '@/lib/scan/company-first-results'
@@ -43,8 +43,7 @@ import { LeadHeatBadge } from './lead-heat-badge'
 import { plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
-import { contactGate } from './lead-approval.ts'
-import { draftOne, rejectOne, pushOne, type BulkResult } from './leads-bulk.ts'
+import { rejectOne, pushOne, type BulkResult } from './leads-bulk.ts'
 import { useSearchView } from './search-view'
 import { requestDraft, type DraftFeedback } from '@/lib/outreach/draft-feedback'
 import { LookalikeExclusions, LookalikeReasons, type LookalikeFit } from './lookalike-fit'
@@ -53,7 +52,7 @@ import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
 import { recoveryNote } from '@/lib/lead-state'
 import { coreSources, usableLabels, enrichmentLabels, type KeyState, type ServerSources } from '@/lib/scan/source-availability'
 import { barCopy, scanCounts } from '@/lib/outreach/scan-drafts'
-import { publishedEmail, emailSourceUrl } from '@/lib/outreach/published-email'
+import { publishedEmail, displayedEmailSource, emailsInText, emailSourceUrl } from '@/lib/outreach/published-email'
 import { domainUnresolvedText } from '@/lib/connectors/domain-unresolved'
 import { domainReviewFor } from '@/lib/outreach/domain-review-view'
 import SourceReview from './source-review'
@@ -622,8 +621,9 @@ export default function LeadsClient() {
     try { const id = await makeDraft(leadId, likely); if (id) { setApproved(a => ({ ...a, [leadId]: true })); window.location.assign(new URL(`/app/outreach?${jobId ? `job_id=${encodeURIComponent(jobId)}&` : ''}message_id=${encodeURIComponent(id)}`, window.location.origin).href) } }
     finally { approvingRef.current.delete(leadId); setApproving(a => ({ ...a, [leadId]: false })) }
   }
-  // The list's bulk bar (#1038). No bulk endpoint: each selected lead goes through the same single-lead request as its
-  // card (draft, quarantine, CRM push), so the server checks sign-in, role, workspace and the lead itself every time.
+  // The list's bulk bar (#1038): Reject and Push to CRM only. Approving stays on the lead's own card, beside its proof
+  // (owner decision 2026-12-12), so there is no bulk approve. No bulk endpoint: each selected lead goes through the same
+  // single-lead request as its card (quarantine, CRM push), so the server checks sign-in, role, workspace and the lead itself every time.
   // A lead with a change already on its way is skipped rather than sent twice.
   async function bulkStep(leadId: string, run: () => Promise<BulkResult>): Promise<BulkResult> {
     if (approvingRef.current.has(leadId) || contactRequests.current.has(leadId)) return { ok: false, text: 'Another change to this lead is still being saved.' }
@@ -631,11 +631,6 @@ export default function LeadsClient() {
     try { return await run() } finally { contactRequests.current.delete(leadId) }
   }
   const bulkActions = {
-    approve: (leadId: string) => bulkStep(leadId, async () => {
-      const r = await draftOne(leadId)
-      if (r.ok) setApproved(a => ({ ...a, [leadId]: true }))
-      return r
-    }),
     reject: (leadId: string) => bulkStep(leadId, async () => {
       const reason = rejectReason('')
       const r = await rejectOne(leadId, reason)
@@ -1059,9 +1054,19 @@ export default function LeadsClient() {
               const timing = l.timing === 'proof_backed' ? timingHeadline({ timing: l.timing }) : c.timing
               // #1037: the person to contact, on the row itself (lib/people/lead-person.ts); null = "No buyer named yet".
               const lp = leadPerson(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '', undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
-              // The contact line and whether this lead can be approved: the same gate the list's bulk Approve uses (#1038).
-              const { contactLine, email, emailSource, recipient, approval } = contactGate(l, c, !!lp)
+              const contactLine = lp ? c.contact : c.contactNoPerson
+              const email = emailsInText(contactLine ?? '')[0]
+              const discovered = discoverContact(l)?.email
+              const citedContact = !isDiscoverLead(l) && l.contact_context && publishedEmail(l) === email?.toLowerCase()
+                ? { ...l, evidence_excerpt: l.contact_context.excerpt, source_url: l.contact_context.source_url }
+                : null
+              const emailSource = email && (discovered?.address === email ? discovered.source
+                : displayedEmailSource(l, email.toLowerCase()) || (citedContact && displayedEmailSource(citedContact, email.toLowerCase())))
               const visibleLine = email && !emailSource ? contactLine?.slice(0, contactLine.indexOf(email)).replace(/ - $/, '').trim() : contactLine
+              const recipient = isDiscoverLead(l) ? discovered?.address : publishedEmail(l)
+              const approval = c.approve.ok && (!emailSource || email.toLowerCase() !== recipient?.toLowerCase())
+                ? { ok: false as const, reason: 'The recipient needs a visible email source before you can approve.' }
+                : c.approve
               return <div data-testid="lead-card">
                 <LeadHeatBadge lead={l} />
                 {/* Below sm the actions sit under the identity so the company, contact and any warning get the full width. */}
