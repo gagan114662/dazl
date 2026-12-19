@@ -290,10 +290,16 @@ test('audit (#402): the send-gate claim check reads the lead row and holds a Fac
 test('an exact legacy funding disclosure covers only pricing and gives no permission to promise other integrations', () => {
   const ask = (s: string) => truthClaimIssues('Pro is $49 a month. ' + s, truth)
   assert.deepEqual(ask(PRICE_DISCLOSURE), [])
+  for (const conflict of ['Pro also includes extra searches.', 'Pro funds more searches.', 'Pro adds free searches.', 'Pro unlocks unlimited searches.', 'Your own AI key is optional. Pro pays for every search.']) {
+    assert.ok(ask(PRICE_DISCLOSURE + ' ' + conflict).includes('byok_not_disclosed'))
+    assert.ok(ask(conflict + '\n' + PRICE_DISCLOSURE).includes('byok_not_disclosed'))
+  }
   assert.ok(ask('A previously connected provider bills separately.').includes('byok_not_disclosed'))
   assert.ok(ask(PRICE_DISCLOSURE.replace('no extra searches', 'extra searches')).includes('byok_not_disclosed'))
   assert.ok(ask(PRICE_DISCLOSURE + ' Contacts can be enriched with Apollo.').includes('capability_limited:enrichment:apollo'))
   const facts = productFactsFromTruth(truth, { signupUrl: 'https://app.example/sign-up', bookingUrl: null })
+  assert.deepEqual(truthClaimIssues(facts.pricing + '\n\nYou can start here: ' + facts.signupUrl, truth), [])
+  assert.ok(truthClaimIssues(facts.pricing + '\nPro also includes extra searches.', truth).includes('byok_not_disclosed'))
   assert.match(facts.pricing, /at most, separate from the free allowance/)
   assert.match(facts.prerequisites, /previously connected/)
   assert.doesNotMatch([facts.pricing, facts.prerequisites, facts.howToStart].join(' '), /unlimited scans|own .*key|add .*key and describe/i)

@@ -57,6 +57,26 @@ export interface ClaimOptions {
   acceptedVersion?: string | null           // the product truth version the owner accepted; null: no binding check
 }
 
+// Only complete, versioned answer lines may accompany the published funding notice.
+// A correct paragraph pasted next to a contradictory sales claim is not a disclosure.
+function publishedPriceAnswer(text: string, truth: ProductTruth): boolean {
+  if (truth.pricing.disclosure !== PRICE_DISCLOSURE) return false
+  const facts = productFactsFromTruth(truth, { signupUrl: '', bookingUrl: null })
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  const allowed = new Set([facts.prerequisites, facts.howToStart, facts.limitations])
+  let prices = 0
+  for (const line of lines) {
+    // The amount is checked independently against the published prices below.
+    if (line === facts.pricing || line === PRICE_DISCLOSURE ||
+        (line.endsWith(PRICE_DISCLOSURE) && /^Pro is \$\d+ a month\. $/.test(line.slice(0, -PRICE_DISCLOSURE.length)))) {
+      prices++
+    } else if (!allowed.has(line) && !/^(?:You can start here|If it helps to talk it through, you can pick a time here): https:\/\/[^\s<>"']+$/.test(line)) {
+      return false
+    }
+  }
+  return prices === 1
+}
+
 export function truthClaimIssues(text: string, truth: ProductTruth, o: ClaimOptions = {}): string[] {
   const issues = new Set<string>()
   let reliesOnTruth = false
@@ -85,14 +105,15 @@ export function truthClaimIssues(text: string, truth: ProductTruth, o: ClaimOpti
   }
   const scan = text.replace(QUOTED, ' ')
   const prices = [...scan.matchAll(PRICE_AMOUNT)].map(m => Number((m[1] ?? m[2]).replace(/,/g, '')))
-  if (prices.length || PRICE_TALK.test(scan)) {
+  const hasFundingNotice = text.includes(PRICE_DISCLOSURE)
+  if (prices.length || PRICE_TALK.test(scan) || hasFundingNotice) {
     reliesOnTruth = true
     const published = new Set(truth.pricing.plans.map(p => p.monthlyUsd))
     if (prices.some(p => !published.has(p))) issues.add('price_not_in_truth')
     // #1933: the full published disclosure explains both the legacy connection requirement and separate billing.
     // It applies only to a price claim. It never satisfies a limited integration's own credential requirement.
-    const publishedFunding = truth.pricing.disclosure === PRICE_DISCLOSURE && scan.includes(PRICE_DISCLOSURE)
-    if (!((disclosedKey || publishedFunding) && PROVIDER_COST.test(scan))) issues.add('byok_not_disclosed')
+    const funding = hasFundingNotice ? publishedPriceAnswer(text, truth) : disclosedKey
+    if (!(funding && PROVIDER_COST.test(scan))) issues.add('byok_not_disclosed')
   }
   if (o.acceptedVersion && o.acceptedVersion !== truth.version && reliesOnTruth) issues.add('product_truth_changed')
   return [...issues]
