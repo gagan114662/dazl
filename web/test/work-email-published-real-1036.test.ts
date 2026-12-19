@@ -186,3 +186,25 @@ test('#1036 guard: the site pairs maya@ with the buyer in her card but links it 
   assert.equal(publishedFor(who('maya', 'thornton'), seenFrom(h)), null)
   assert.equal(publishedFor(who('maya', 'thornton'), seenFrom('<p>Maya Thornton Roofing: maya@x.com</p>')), null, 'a first name before a firm named after the owner')
 })
+
+test('#1036 wide address text matches the full markup reader, including clipped tags and names in attributes', async () => {
+  const { stripHtml } = await import('../lib/page-markup.ts')
+  const email = 'maya@x.com'
+  const named = '<span data-name="Maya Ortiz">'
+  const middle = `<p>Maya\tThornton\n ${email}</p>`
+  const cases = [
+    `<section>  Team <br>\n${middle}</section>`,
+    `<div class="a > b" id='x > y'>Team${middle}</div>`,
+    `<!-- Maya --><script>hidden</script><style>hidden</style><noscript>hidden</noscript>${middle}`,
+    `<template><svg>hidden</svg></template><svg>hidden</svg>${middle}`,
+    `${named}Agent</span>${middle}`,
+    `<div class="broken>unclosed ${middle}`,
+  ]
+  // Both window edges fall inside an attribute. Only the complete paragraph remains.
+  const clipped = `<div class="${'x'.repeat(450)}">${middle}<b id="${'y'.repeat(450)}">outside</b></div>`
+  for (const html of [...cases, clipped]) {
+    const win = html === clipped ? middle : html
+    const expected = stripHtml(win, tag => tag === named ? ' Maya Ortiz ' : ' ').replace(/\s+/g, ' ')
+    assert.equal(ctxOf(html, [{ i: html.indexOf(email), len: email.length }])[0].wide, expected, html)
+  }
+})

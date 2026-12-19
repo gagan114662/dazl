@@ -1,3 +1,4 @@
+import { SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '../plain-problem.ts'
 import { enrichState } from './enrichment.ts'
 import { CLAUDE_KEY_REQUIRED_COPY } from '../error-copy.ts'
 import { sourceEntryText, sourceName } from '../source-progress-copy.ts'
@@ -27,7 +28,7 @@ export type ScanOutcomeKind = 'running' | 'enriching' | 'leads' | 'review_only' 
 // partial: set when the scan did not do everything it set out to do (a source answered in part, or the discovery run was cut short):
 // the cause in ordinary words, the same text that follows "Partial: " in detail. Every screen that lists the scan shows it
 // (GetFoolish/dazl-qa#14), so it does not depend on which screen keeps or replaces the detail.
-export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; next: { text: string; href: string; rerun?: true } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; spend_limit?: true; refusal?: 'service' | 'own_key' | 'request'; partial?: string }
+export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; next: { text: string; href: string; rerun?: true } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; spend_limit?: true; save_failed?: true; refusal?: 'service' | 'own_key' | 'request'; partial?: string }
 export interface ScanRecord {
   id: string; status: string; error: string | null; funded_by?: string | null
   candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; lead_count?: number | null
@@ -158,6 +159,11 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
   const open = `/app/leads?job_id=${j.id}`
   if (j.status === 'failed') {
     switch (j.error) {
+      case 'discovery_save_failed': return {
+        kind: 'failed', save_failed: true, says_what_to_do: true,
+        label: SAVE_FAILED_LABEL, detail: SAVE_FAILED_DETAIL,
+        next: { text: (j.lead_count ?? 0) > 0 ? 'Review saved companies' : 'Open search', href: open },
+      }
       case 'feedback_unreadable': return {
         kind: 'failed', says_what_to_do: true, label: 'We couldn’t check your saved exclusions',
         detail: 'The search stopped before looking for leads. Try again in a few minutes.',

@@ -118,3 +118,23 @@ test('#2124 runner control: a first-pass failure before anything was sent is a s
   assert.deepEqual([j.status, j.error], ['failed', 'source_error'])
   assert.deepEqual(spendOf(db, id), [0], 'nothing was sent: settled at $0')
 })
+
+for (const pass of [1, 2]) test(`#2124 a failed source report cannot erase unknown usage on pass ${pass}`, async t => {
+  const { db, job, id, master } = setup()
+  t.after(() => db.close())
+  db.exec(`CREATE TEMP TRIGGER reject_report BEFORE INSERT ON scan_source_runs
+    BEGIN SELECT RAISE(ABORT, 'cannot save source report'); END`)
+  let sent = 0
+  const result = await runJob(db, job, { master, discover: true, enrichImpl: null,
+    fetchImpl: async () => { sent++; return new Response('{}', { status: 500 }) },
+    discoverImpl: async (_input, api) => {
+      await api.fetch!('https://api.anthropic.com/v1/messages', { method: 'POST' })
+      if (sent < pass) return answer(0.05)
+      throw new ProviderError('retry', 'server_error', 'uncertain')
+    } })
+  assert.equal(sent, pass)
+  assert.equal(result, 'failed')
+  assert.deepEqual(jobOf(db, id), { status: 'failed', error: 'accounting_uncertain', attempts: 1 })
+  assert.deepEqual(spendOf(db, id), [null])
+  assert.ok(!claimKeyedJob(db, id))
+})

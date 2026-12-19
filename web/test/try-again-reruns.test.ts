@@ -37,3 +37,25 @@ test('the home page step for a failed search carries the search to rerun; a fini
   const stopped = journey({ profile, jobs: [job({ error: 'trial_budget_reached' })], leads: null, drafts: null } as never)
   if (stopped.action && stopped.action.label !== 'Try again') assert.equal(stopped.action.rerun_job, undefined)
 })
+
+test('#2124 a completed search with a save failure only opens its original results', async () => {
+  const { plainRun } = await import('../lib/plain-problem.ts')
+  const { interruptedSearch } = await import('../app/app/leads/search-recovery.ts')
+  for (const lead_count of [0, 2]) {
+    const id = 'd'.repeat(24), href = `/app/leads?job_id=${id}`
+    const job = { id, status: 'failed', error: 'discovery_save_failed', query: 'dentists in Oakville', lead_count, created_at: 1, csv_domain: null, test_only: false }
+    const outcome = scanOutcome(job)
+    assert.equal(outcome.next?.href, href)
+    assert.equal(outcome.next?.rerun, undefined)
+    assert.match(outcome.label, /search ran.*save/i)
+    assert.match(outcome.detail ?? '', /review any companies/i)
+    assert.doesNotMatch(JSON.stringify(outcome), /try again|uncertain|unknown cost|no charge/i)
+    assert.equal(interruptedSearch(job.status, job.error, lead_count > 0), 'storage')
+    assert.equal(plainRun(runStatusOf(job)).next?.href, href)
+    assert.equal(historyStatus(job, undefined).next?.rerun, undefined)
+    assert.equal(campaignStatus({ next: { label: 'Try again', href: '/app', rerun: true as const } }, job).next.rerun, undefined)
+    const step = journey({ profile: { sells: 'supplies', website: null, buyer: 'dentists' }, jobs: [job], leads: null, drafts: null } as never)
+    assert.equal(step.action?.href, href)
+    assert.equal(step.action?.rerun_job, undefined)
+  }
+})

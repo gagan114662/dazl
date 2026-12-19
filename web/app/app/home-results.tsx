@@ -37,10 +37,10 @@ function UnfinishedSearches({ runs, jobs }: { runs: UnfinishedRun[]; jobs: unkno
     // Only the server knows whether the original offer or legacy seller is present.
     // An older response without the flag still lets the member review the search.
     if (job.query && 'has_retry_offer' in job && job.has_retry_offer === true &&
-        (!('error' in job) || (job.error !== 'accounting_uncertain' && job.error !== 'accounting_failed'))) retryable.add(job.id)
+        (!('error' in job) || (job.error !== 'accounting_uncertain' && job.error !== 'accounting_failed' && job.error !== 'discovery_save_failed'))) retryable.add(job.id)
   }
   // Explain each remedy once. The newest affected group comes first.
-  const action = (u: UnfinishedRun) => !u.retry ? 'limit' : retryable.has(u.id) ? 'retry' : 'review'
+  const action = (u: UnfinishedRun) => u.save_failed ? 'storage' : !u.retry ? 'limit' : retryable.has(u.id) ? 'retry' : 'review'
   const groups = [...new Set(runs.map(action))]
   return (
     <details className="home-unfinished" data-testid="unfinished-runs">
@@ -48,11 +48,13 @@ function UnfinishedSearches({ runs, jobs }: { runs: UnfinishedRun[]; jobs: unkno
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
           <path d="M3 4v5h5M3 9a9 9 0 1 1 .4 7M12 7v5l3 2" />
         </svg>
-        <span>{runs.length} recent {runs.length === 1 ? 'search' : 'searches'} didn’t finish</span>
+        {groups.includes('storage')
+          ? <span>{runs.length} recent {runs.length === 1 ? 'search needs' : 'searches need'} attention</span>
+          : <span>{runs.length} recent {runs.length === 1 ? 'search' : 'searches'} didn’t finish</span>}
       </summary>
       {groups.map(kind => {
         const rows = runs.filter(u => action(u) === kind)
-        const reason = kind === 'limit'
+        const reason = kind === 'storage' ? rows[0].text : kind === 'limit'
           ? (rows.length === 1 ? 'This search hit its spending limit.' : 'These searches hit their spending limits.')
           : kind === 'review'
             ? 'Retry is unavailable. Review the original search before starting another.'
@@ -70,7 +72,7 @@ function UnfinishedSearches({ runs, jobs }: { runs: UnfinishedRun[]; jobs: unkno
                 </div>
                 {kind === 'retry' && <RetrySearch jobId={u.id} label="Try again" className="home-action" wrap="home-retry" testid="unfinished-rerun" />}
                 {kind === 'limit' && <a className="home-action" href={u.href} data-testid="unfinished-raise-limit">Contact us to raise it</a>}
-                {kind === 'review' && <Link className="home-action" href={u.href} data-testid="unfinished-review">Review search</Link>}
+                {(kind === 'review' || kind === 'storage') && <Link className="home-action" href={u.href} data-testid="unfinished-review">Review search</Link>}
               </li>
             })}
           </ul>
