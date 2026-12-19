@@ -99,7 +99,7 @@ test('rejects hidden-only terms, changed target, billing links and paid offers',
 
 const newTerms = "The beta plan stays free unless you choose to subscribe. We’ll give at least 30 days' notice by email before ending free beta access. Your account will never switch to a paid plan automatically."
 const freeAnswer = 'Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance.'
-const offer = '<section><h2>Pro · US$<!-- -->49<!-- --> per month</h2><p>Pro lets you import post commenters and removes the monthly search count limit. Dazl covers free searches. Pro includes no extra searches. Bulk domain imports and searches beyond the free allowance require your own AI key already on file. Your provider bills that usage separately. You cannot add a new key. Usage budgets still apply.</p><p>Renews monthly until canceled. Your free plan stays free unless you subscribe.</p><a href="/app/billing">Review Pro in Dazl</a></section>'
+const offer = '<section><h2>Pro · US$<!-- -->49<!-- --> per month</h2><p>Pro lets you import post commenters and removes the monthly search count limit. Dazl covers free searches. Pro includes no extra searches. Bulk domain imports and searches beyond the free allowance require an eligible provider account previously connected to this workspace. Your provider bills that usage separately. You cannot add a new key. Usage budgets still apply.</p><p>Renews monthly until canceled. Your free plan stays free unless you subscribe.</p><a href="/app/billing">Review Pro in Dazl</a></section>'
 const proAnswer = 'No. Pro does not increase your free search allowance. <a href="/app/billing">Review the optional Pro plan</a>'
 const beta = page.replace(/dazl is free during the beta\..*?choosing a plan\./, newTerms)
 const compare = (production, staging = beta) => verifyParity(base, sha, async url =>
@@ -133,6 +133,8 @@ test('#2252 require the exact Pro price, terms and app destinations, even in str
       response.replace('30 days', '7 days'), response.replace('never switch', 'switch'),
       response.replace('unless you subscribe', 'until tomorrow'),
       response.replace('Renews monthly until canceled.', ''), response.replace('Usage budgets still apply.', ''),
+      response.replace('an eligible provider account previously connected to this workspace', 'your own AI key already on file'),
+      response.replace('previously connected to this workspace', 'available after upgrading'),
       response.replace('Your provider bills that usage separately.', ''),
       response.replace('Pro includes no extra searches.', ''), response.replace('You cannot add a new key.', ''),
       response.replace('No. Pro does not increase your free search allowance.', ''),
