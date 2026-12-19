@@ -142,19 +142,43 @@ export function leadEvidenceEligible(db: Database.Database, tenantId: string, le
 export const testFixtureSend = (db: Database.Database, tenantId: string, m: { to_email: string; test: number }): boolean =>
   m.test === 1 && testRecipientApproved(db, tenantId, m.to_email)
 
-// #855 (part of #727): one recipient is not emailed again from ANOTHER play of the same workspace while the cooldown
-// runs. A message counts as contact once it is sent (by dazl or recorded by the person), being sent, or uncertain (it
-// may have reached them). A play is one search (scan job), as everywhere in outreach; leads of the same play keep the
-// existing per-recipient rules (reply-safety freshness, #413). A contact whose lead is gone still counts. Read at
-// draft, approve and send, always inside the workspace: another workspace's contact is never read.
-export function recipientInCooldown(db: Database.Database, tenantId: string, toEmail: string, leadId: string, now = Math.floor(Date.now() / 1000)): boolean {
-  return !!db.prepare(
-    `SELECT 1 FROM outreach_messages m LEFT JOIN leads l ON l.id = m.lead_id
+// #855 (part of #727): one recipient is not contacted again from ANOTHER play of the same workspace while the cooldown
+// runs. A play is one search run (scan job), as everywhere in outreach, so a later run of the same saved search is
+// another play; leads of the same play keep the existing per-recipient rules (reply-safety freshness, #413). Contact is
+// a message that is sent (by dazl, or recorded by the person as sent by email or WhatsApp), being sent, or uncertain
+// (it may have reached them), and the LATEST of it counts: the first email, a follow-up the person recorded, a later
+// step of its sequence, or an automatic follow-up in its reply thread. A contact whose lead is gone still counts.
+// Always read inside the workspace: another workspace's contact is never read.
+// Returns when another play last contacted this address (unix seconds), or null: never.
+function lastOtherPlayContact(db: Database.Database, tenantId: string, toEmail: string, leadId: string): number | null {
+  const later = ['COALESCE(m.followup_sent_manually_at, 0)']
+  if (tableExists(db, 'sequences') && tableExists(db, 'sequence_steps')) later.push(`COALESCE((SELECT MAX(COALESCE(st.sent_at, st.claimed_at)) FROM sequences s JOIN sequence_steps st ON st.tenant_id = s.tenant_id AND st.sequence_id = s.id
+         WHERE s.tenant_id = m.tenant_id AND s.message_id = m.id AND st.status IN ('sent','sending','uncertain')), 0)`)
+  if (tableExists(db, 'followup_threads')) later.push('COALESCE((SELECT MAX(ft.last_followup_at) FROM followup_threads ft WHERE ft.tenant_id = m.tenant_id AND ft.root_message_id = m.id), 0)')
+  const row = db.prepare(
+    `/* recipient-cooldown */ SELECT MAX(MAX(COALESCE(m.sent_at, m.claimed_at, m.created_at), ${later.join(', ')})) AS t
+     FROM outreach_messages m LEFT JOIN leads l ON l.id = m.lead_id
      WHERE m.tenant_id = ? AND m.to_email = ? AND m.status IN ('sent','sending','uncertain')
-       AND COALESCE(m.sent_at, m.claimed_at, m.created_at) >= ?
-       AND (l.scan_job_id IS NULL OR l.scan_job_id <> COALESCE((SELECT l2.scan_job_id FROM leads l2 JOIN scan_jobs j ON j.id = l2.scan_job_id WHERE l2.id = ? AND j.user_id = ?), ''))
-     LIMIT 1`,
-  ).get(tenantId, norm(toEmail), now - RECIPIENT_COOLDOWN_DAYS * 86400, leadId, tenantId)
+       AND (l.scan_job_id IS NULL OR l.scan_job_id <> COALESCE((SELECT l2.scan_job_id FROM leads l2 JOIN scan_jobs j ON j.id = l2.scan_job_id WHERE l2.id = ? AND j.user_id = ?), ''))`,
+  ).get(tenantId, norm(toEmail), leadId, tenantId) as { t: number | null } | undefined
+  return row?.t == null ? null : Number(row.t)
+}
+export function recipientInCooldown(db: Database.Database, tenantId: string, toEmail: string, leadId: string, now = Math.floor(Date.now() / 1000)): boolean {
+  const last = lastOtherPlayContact(db, tenantId, toEmail, leadId)
+  return last !== null && last >= now - RECIPIENT_COOLDOWN_DAYS * 86400
+}
+// Why an approved message may not go out because of another play's contact (a code), or null. Inside the cooldown:
+// recipient_cooldown. After it: approvals do not expire, so a message approved BEFORE that contact would otherwise go
+// out on its old approval the day the cooldown ends; it is held (recipient_contacted_since_approval) until the person
+// approves it again (edit or undo, then approve: approve stamps a new time). The approval time is the snapshot approve
+// takes (outreach_signal_context.captured_at); a message with none is treated as approved before any contact.
+function otherPlayContactHold(db: Database.Database, tenantId: string, m: { id: string; lead_id: string; to_email: string }, now = Math.floor(Date.now() / 1000)): 'recipient_cooldown' | 'recipient_contacted_since_approval' | null {
+  const last = lastOtherPlayContact(db, tenantId, m.to_email, m.lead_id)
+  if (last === null) return null
+  if (last >= now - RECIPIENT_COOLDOWN_DAYS * 86400) return 'recipient_cooldown'
+  const approvedAt = tableExists(db, 'outreach_signal_context')
+    ? (db.prepare('SELECT captured_at FROM outreach_signal_context WHERE message_id = ? AND tenant_id = ?').get(m.id, tenantId) as { captured_at: number | null } | undefined)?.captured_at ?? 0 : 0
+  return last >= Number(approvedAt) ? 'recipient_contacted_since_approval' : null
 }
 
 // expectSender: the Gmail address the caller authorized this send from (autopilot's held drafts); the send is refused
@@ -954,7 +978,7 @@ export async function sendMessage(db: Database.Database, tenantId: string, id: s
 
 type StoredMsg = NonNullable<ReturnType<typeof getMsg>>
 // Every check sendMessage makes before it claims the message, in the same order. Throws OutreachError on the first refusal.
-function sendPreChecks(db: Database.Database, tenantId: string, pre: StoredMsg, now?: number): void {
+function sendPreChecks(db: Database.Database, tenantId: string, pre: StoredMsg, now?: number, recording = false): void {
   if (isInboxFixtureAddress(pre.to_email)) throw new OutreachError('fixture_recipient')
   checkRecipientMailbox(db, tenantId, pre)
   if (contactPurposeRestricted(db,tenantId,pre.lead_id,pre.to_email)) throw new OutreachError('not_sales_contact')
@@ -968,9 +992,11 @@ function sendPreChecks(db: Database.Database, tenantId: string, pre: StoredMsg, 
   if (tableExists(db, 'autopilot_settings') && (db.prepare('SELECT paused FROM autopilot_settings WHERE tenant_id = ?').get(tenantId) as { paused: number } | undefined)?.paused) throw new OutreachError('paused')
   // #413: never send on stale safety state - an opt-out that reply_sync has not ingested yet is invisible here.
   if (!testFixtureSend(db, tenantId, pre) && replySafetyStale(db, tenantId, pre.to_email)) throw new OutreachError('reply_sync_stale')
-  // #855: approved before another play emailed this recipient; it is not sent, copied out or recorded as sent inside the cooldown.
-  // Only a message still waiting is asked: one already sent, sending or uncertain keeps its own answer below.
-  if (pre.status === 'approved' && !testFixtureSend(db, tenantId, pre) && recipientInCooldown(db, tenantId, pre.to_email, pre.lead_id, now)) throw new OutreachError('recipient_cooldown')
+  // #855: another play contacted this recipient; this email is not sent or offered for copy-out inside the cooldown, nor
+  // afterwards on an approval older than that contact. Only a message still waiting is asked: one already sent, sending
+  // or uncertain keeps its own answer below. Recording a send the person already made ("I sent it", by email or
+  // WhatsApp) is never refused for this: the contact happened, and an unrecorded one would stay approved and go again.
+  if (!recording && pre.status === 'approved' && !testFixtureSend(db, tenantId, pre)) { const held = otherPlayContactHold(db, tenantId, pre, now); if (held) throw new OutreachError(held) }
   if (pre.status !== 'approved') throw new OutreachError(pre.status === 'sending' || pre.status === 'uncertain' ? `already_${pre.status}` : 'not_approved')
 }
 
@@ -999,8 +1025,8 @@ export function sendBlockReason(db: Database.Database, tenantId: string, id: str
 // reason rule, evidence, website review), an unresolved send, pause, reply freshness for an address emailed before, a
 // conversion, the sender details (the footer goes into the copied email) and the day's limit. A message that starts a
 // sequence is not copied out: its later steps send from a mailbox on a timer.
-function copyOutChecks(db: Database.Database, tenantId: string, m: StoredMsg, now: number, zone?: string | null): string | null {
-  try { sendPreChecks(db, tenantId, m, now) } catch (e) { if (e instanceof OutreachError) return e.code; throw e }
+function copyOutChecks(db: Database.Database, tenantId: string, m: StoredMsg, now: number, zone?: string | null, recording = false): string | null {
+  try { sendPreChecks(db, tenantId, m, now, recording) } catch (e) { if (e instanceof OutreachError) return e.code; throw e }
   if (isSuppressed(db, tenantId, m.to_email)) return 'suppressed'
   if (m.approved_hash !== hash(m.to_email, m.subject, m.body)) return 'changed_since_approval'
   if (tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status NOT IN ('stopped','done')").get(tenantId, m.id)) return 'copy_out_sequence'
@@ -1057,7 +1083,7 @@ export async function markSentManually(db: Database.Database, tenantId: string, 
     const m = getMsg(db, tenantId, id)
     if (!m) throw new OutreachError('not_found')
     if (m.status === 'sent') return 'already_sent'
-    const why = copyOutChecks(db, tenantId, m, now, zone)
+    const why = copyOutChecks(db, tenantId, m, now, zone, true) // #855: a send that already happened is recorded, whatever another play did
     if (why) throw new OutreachError(why)
     if (Number(m.words_rev) !== o.wordsRev) throw new OutreachError('changed_since_approval')
     // Sent on WhatsApp instead (contact depth): only to a number the company publishes on its own website, never to one
@@ -1084,7 +1110,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
     // pending one whose address is already verified (a lost activation drain must never allow a send).
     if (!testFixtureSend(db, tenantId, pre) && conversionBlockedNow(db, tenantId, pre.to_email)) throw new OutreachError('converted')
     // #855: read again with the claim, so two plays' emails to one recipient cannot both be claimed.
-    if (!testFixtureSend(db, tenantId, pre) && recipientInCooldown(db, tenantId, pre.to_email, pre.lead_id, nowS(d))) throw new OutreachError('recipient_cooldown')
+    if (!testFixtureSend(db, tenantId, pre)) { const held = otherPlayContactHold(db, tenantId, pre, nowS(d)); if (held) throw new OutreachError(held) }
     // A second tab can edit and reapprove between the initial read and
     // the lock. Claim only the revision which passed the checks.
     const changed = db.prepare("UPDATE outreach_messages SET status = 'sending', attempts = attempts + 1, claimed_at = ?, error = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved' AND words_rev = ?").run(nowS(d), id, tenantId, pre.words_rev)

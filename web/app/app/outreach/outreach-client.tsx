@@ -11,7 +11,7 @@ import { gmailReconnectNotice } from '@/lib/gmail/notice'
 import { forScan, isJobId, listUrl } from '@/lib/outreach/scan-drafts'
 import { dailyCapMessage } from '@/lib/outreach/send-cap-copy'
 import Caveat from '@/app/app/caveat'
-import { RECIPIENT_COOLDOWN_WORDS } from '@/lib/outreach/recipient-cooldown'
+import { RECIPIENT_COOLDOWN_WORDS, RECIPIENT_CONTACTED_SINCE_WORDS } from '@/lib/outreach/recipient-cooldown'
 import CopyOut from './copy-out'
 import { copyOutWords, followupHeldWords, type CopyOutView, type ManualFollowupView, type WhatsAppView } from '@/lib/outreach/copy-out-text'
 import WhatsAppOut from './whatsapp-out'
@@ -44,6 +44,7 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   gmail_reconnect_needed: 'Gmail needs to be reconnected in Settings.',
   suppressed: 'This address unsubscribed, so it will not be emailed.',
   recipient_cooldown: RECIPIENT_COOLDOWN_WORDS,
+  recipient_contacted_since_approval: RECIPIENT_CONTACTED_SINCE_WORDS,
   daily_cap: 'You have sent all of today\'s emails. More tomorrow, to keep your mailbox safe.',
   gmail_rate_limited: 'Gmail is rate limiting you. Try again later.',
   changed_since_approval: 'The message changed after approval. Approve it again.',
