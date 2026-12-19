@@ -472,3 +472,27 @@ test('DATES a publication day alone is insufficient for a venue opening', async 
   assert.equal((await read('')).signal_seen, false)
   assert.equal((await read(' Independent street food spot, Example Gyros, will open its doors in the Food Court on Monday 24th August.')).quote_on_page, true)
 })
+
+test('#1043 a saved competitor is withheld from its own workspace only, and an unreadable list stops the hold from guessing', async t => {
+  const item = lead({})
+  const excerpt = [{ url: item.evidence_url, title: item.company, page_age: null, text: 'Northwind Dental news. Published 14 October 2026.' }]
+  t.mock.method(Resolver.prototype, 'resolve4', async () => ['93.184.216.34'])
+  t.mock.method(Resolver.prototype, 'resolve6', async () => [])
+  const checked = await checkLead(item, excerpt, async () => Response.redirect('https://other.example/'), 500, new Date('2026-10-15T12:00:00Z'))
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const stream = (tenant: string) => {
+    saveKey(db, tenant, 'anthropic', 'sk-ant-test', randomBytes(32))
+    const id = createQueryJob(db, tenant, { query: 'Dental clinics opening a new location', seller: 'Clinic fit-out contractor' })
+    const job = claimKeyedJob(db, id)
+    assert.ok(job)
+    streamDiscoveryLeadProgress(db, job, { ...checked, contact_research: { reason: 'no_match', pages_read: 1, team_pages_read: 0, linkedin_match: false } })
+    return (db.prepare('SELECT COUNT(*) AS n FROM leads WHERE scan_job_id=?').get(id) as { n: number }).n
+  }
+  db.prepare('INSERT INTO tenant_competitors (tenant_id, name, position) VALUES (?, ?, 0)').run('A', item.company)
+  assert.equal(stream('B'), 1, 'another workspace keeps the company')
+  assert.equal(stream('A'), 0, 'the workspace that saved it as a competitor does not')
+  db.exec('ALTER TABLE tenant_competitors RENAME COLUMN name TO broken')
+  assert.throws(() => stream('B'), 'a list that cannot be read is not an empty list')
+})
