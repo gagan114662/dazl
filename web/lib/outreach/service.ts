@@ -1,6 +1,7 @@
 import { isPublicSectorBody } from '../non-buyer.ts'
 import {contactPurposeRestricted} from './contact-purpose-db.ts'
 import { carriedExcluded } from '../scan/carry-gate.ts'
+import { customerKeysOf, suppliedCustomer, type CustomerKeys } from '../scan/lookalike-discovery.ts'
 import { evidenceStateOf, type EvidenceState } from './evidence-state.ts'
 import {currentnessHeld} from './currentness.ts'
 import {requiredGateHeld} from '../scan/held-state.ts'
@@ -105,12 +106,52 @@ export class OutreachError extends Error {
 // Tenant-scoped, checked again after every async preparation before a send.
 export function leadHeld(db: Database.Database, tenantId: string, leadId: string): boolean {
   return !!db.prepare('SELECT 1 FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ? AND l.fit = 0 AND l.intent IS NULL').get(leadId, tenantId)
-    || leadCarryExcluded(db, tenantId, leadId)
+    || leadExclusionCode(db, tenantId, leadId) !== null
 }
 
 // Why leadHeld holds this lead: an exclusion is reported as one, never as a grading failure.
-export function leadHoldCode(db: Database.Database, tenantId: string, leadId: string): 'lead_excluded' | 'lead_ungraded' {
-  return leadCarryExcluded(db, tenantId, leadId) ? 'lead_excluded' : 'lead_ungraded'
+export function leadHoldCode(db: Database.Database, tenantId: string, leadId: string): LeadExclusion | 'lead_ungraded' {
+  return leadExclusionCode(db, tenantId, leadId) ?? 'lead_ungraded'
+}
+
+// The exclusion that keeps this lead out of outreach, if any. Read at every draft, approval and send.
+type LeadExclusion = 'lead_excluded' | 'lead_existing_customer'
+function leadExclusionCode(db: Database.Database, tenantId: string, leadId: string): LeadExclusion | null {
+  return leadCarryExcluded(db, tenantId, leadId) ? 'lead_excluded' : leadSuppliedCustomer(db, tenantId, leadId) ? 'lead_existing_customer' : null
+}
+
+// #856: a company the workspace supplied as its own customer (or a won deal) is never drafted, approved or sent to,
+// whichever of its searches found it. The customer list travels with the lookalike search it was supplied to
+// (lib/scan/lookalike-block.ts) and that search already keeps those companies out of its own results; this reads the
+// customer keys of every such search of the SAME workspace and matches with the lookalike module's own key reading
+// (suppliedCustomer). Only the customer keys count here: supplied competitors and bad-fit accounts stay a matter for
+// the search they were supplied to. A damaged profile still names its customers while its customer keys are intact.
+export function leadSuppliedCustomer(db: Database.Database, tenantId: string, leadId: string): boolean {
+  const lists = suppliedCustomerLists(db, tenantId)
+  if (!lists.length) return false
+  const lead = db.prepare('SELECT l.company, l.company_domain, l.contact, l.source_url FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(leadId, tenantId) as { company: string; company_domain: string | null; contact: string | null; source_url: string | null } | undefined
+  return !!lead && lists.some(k => suppliedCustomer(k, lead))
+}
+// One check of one lead asks this several times, and a view asks it for every lead it lists. The lists are read once
+// per workspace for the synchronous run of checks in progress and dropped as soon as that run yields, so every check
+// after an await (the re-check before a send) reads them again. At most CUSTOMER_LIST_MEMO workspaces are kept at once.
+const CUSTOMER_LIST_MEMO = 64
+const customerListMemo = new WeakMap<Database.Database, Map<string, CustomerKeys[]>>()
+function suppliedCustomerLists(db: Database.Database, tenantId: string): CustomerKeys[] {
+  let memo = customerListMemo.get(db)
+  if (!memo) {
+    customerListMemo.set(db, memo = new Map())
+    queueMicrotask(() => customerListMemo.delete(db))
+  }
+  const kept = memo.get(tenantId)
+  if (kept) return kept
+  const profiles = db.prepare(`SELECT DISTINCT icp FROM scan_jobs WHERE user_id = ? AND icp LIKE '%"lookalike"%'`).pluck().all(tenantId) as string[]
+  const lists = new Map<string, CustomerKeys>()
+  for (const icp of profiles) { const k = customerKeysOf(icp); if (k) lists.set(`${k.c}|${k.o ?? '?'}`, k) }
+  if (memo.size >= CUSTOMER_LIST_MEMO) memo.clear()
+  const out = [...lists.values()]
+  memo.set(tenantId, out)
+  return out
 }
 
 // A reviewed exclusion carried into a different-offer play (lib/scan/carry-gate.ts): the lead is never drafted, approved
@@ -648,7 +689,8 @@ function draftChecks(db: Database.Database, tenantId: string, leadId: string, ma
   if (!lead) throw new OutreachError('not_found')
   // A test-only inbox fixture contact (#369) is never drafted to, whatever else holds the lead.
   if (isInboxFixtureAddress(lead.contact ?? '')) throw new OutreachError('fixture_recipient')
-  if (leadCarryExcluded(db, tenantId, leadId)) throw new OutreachError('lead_excluded')
+  const excluded = leadExclusionCode(db, tenantId, leadId)
+  if (excluded) throw new OutreachError(excluded)
   if (isQuarantined(db, leadId)) throw new OutreachError('lead_quarantined')
   if (manual && (db.prepare('SELECT source_kind FROM leads WHERE id = ?').get(leadId) as { source_kind: string | null } | undefined)?.source_kind === 'discover') return discoverDraftChecks(db, tenantId, lead, leadId, likely)
   if (requiredGateHeld(db,tenantId,leadId)) throw new OutreachError('sales_hiring_check_failed')   // confirming the lead or its domain never clears a failed required check
@@ -883,7 +925,8 @@ function approveChecks(db: Database.Database, tenantId: string, id: string, sequ
   if (!m) throw new OutreachError('not_found')
   if (m.status !== 'draft') throw new OutreachError('not_a_draft')
   if (hasDraftPlaceholder(m.subject, m.body)) throw new OutreachError('placeholder')
-  if (leadCarryExcluded(db, tenantId, m.lead_id)) throw new OutreachError('lead_excluded')
+  const excluded = leadExclusionCode(db, tenantId, m.lead_id)
+  if (excluded) throw new OutreachError(excluded)
   if (!skipAccount && !getSettings(db, tenantId)) throw new OutreachError('sender_identity_missing')
   if (!skipAccount && !copyOut && !mailboxReady(sendingMailbox(db, tenantId))) throw new OutreachError('gmail_not_connected')
   if (isSuppressed(db, tenantId, m.to_email)) throw new OutreachError('suppressed')
@@ -914,7 +957,8 @@ export function approve(db: Database.Database, tenantId: string, id: string, seq
   // lock below after every other hold (a website review hold is left to that read, so it is said first).
   if (!testFixtureSend(db, tenantId, m) && !domainReviewHeld(db, tenantId, m.lead_id, m.to_email) && recipientInCooldown(db, tenantId, m.to_email, m.lead_id)) throw new OutreachError('recipient_cooldown')
   db.transaction(() => {
-    if (leadCarryExcluded(db, tenantId, m.lead_id)) throw new OutreachError('lead_excluded')
+    const excluded = leadExclusionCode(db, tenantId, m.lead_id)
+    if (excluded) throw new OutreachError(excluded)
     checkRecipientMailbox(db, tenantId, m)
     if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
     // Read under the write lock, the same lock the identity review action takes, so a withdraw cannot slip in between this check and the update.

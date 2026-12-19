@@ -13,8 +13,9 @@
 // - Pure: no model call, no search, no network, no database.
 import { getDomain } from 'tldts'
 import { companyKey, companyOwnsDomain, hasPhrase } from './evidence.ts'
-import { lookalikeTarget, lookalikeOf, normalizeLookalike, slug, MAX_EXAMPLES, MAX_FEATURES, MIN_LIFT, MIN_NEGATIVES, MIN_POSITIVES, MIN_SUPPORT, type LookalikeBlock } from './lookalike-block.ts'
+import { lookalikeTarget, lookalikeOf, normalizeLookalike, slug, MAX_EXAMPLES, MAX_FEATURES, MIN_LIFT, MIN_NEGATIVES, MIN_POSITIVES, MIN_SUPPORT, type CustomerKeys, type LookalikeBlock } from './lookalike-block.ts'
 export { lookalikeOf, normalizeLookalike, slug, MAX_EXAMPLES, MAX_FEATURES, MIN_LIFT, MIN_NEGATIVES, MIN_POSITIVES, MIN_SUPPORT, type LookalikeBlock }
+export { customerKeysOf, type CustomerKeys } from './lookalike-block.ts'
 
 export type ExampleKind = 'customer' | 'won' | 'negative' | 'competitor'
 export interface Example { name: string; domain?: string | null; industry?: string | null; size?: string | null; location?: string | null; description?: string | null; kind: ExampleKind }
@@ -192,7 +193,8 @@ export function toBlock(d: Discovery, all: Example[]): LookalikeBlock | null {
     f: d.model.discriminators.map(x => ({ d: DIM[x.feature.dimension], t: x.feature.value, ...(x.feature.display ? { display: x.feature.display } : {}), n: x.support, x: round(x.lift, 1) })),
     p: d.model.positives, q: d.model.negatives,
     h: { p: round(d.heldOut.precision), b: round(d.heldOut.baseRate), n: d.heldOut.n },
-    k: { c: keys(isPositive), x: keys(e => e.kind === 'competitor'), n: keys(e => e.kind === 'negative') },
+    // o (#856): the customers supplied without a website, so outreach can tell a shared name from the same company
+    k: { c: keys(isPositive), x: keys(e => e.kind === 'competitor'), n: keys(e => e.kind === 'negative'), o: keys(e => isPositive(e) && !HOST_RE.test(host(e.domain))) },
   }
 }
 
@@ -203,7 +205,8 @@ export type KnownKind = 'customer' | 'competitor' | 'negative'
 // Which supplied account a candidate is, if any. The name key always counts; the source page's host counts only when that
 // host is the company's own domain (a news site hosting the article is not the company), plus an explicit company domain.
 type AccountCandidate = { company: string; name?: string; source_url?: string | null; company_domain?: string | null; website?: string | null; domain?: string | null; contact?: string | null }
-export function knownAccount(b: LookalikeBlock, c: AccountCandidate): KnownKind | null {
+// A candidate's keys, its name apart from its websites: the one reading both matchers below share.
+function candidateKeys(c: AccountCandidate): { names: string[]; sites: string[] } {
   const company = typeof c.company === 'string' ? c.company : '', name = typeof c.name === 'string' ? c.name : ''
   const n = companyKey(company || name)
   // Discovery, stored leads and website feeds use different field names. A
@@ -213,16 +216,29 @@ export function knownAccount(b: LookalikeBlock, c: AccountCandidate): KnownKind 
     const mailHost = /^[^@\s]+@([a-z0-9.-]+)$/i.exec(c.contact.trim())?.[1]
     if (mailHost) sites.push(host(mailHost))
   }
-  const keys = [...(n.length >= 2 ? [`n:${n}`] : []), ...sites.flatMap(hostKeys)]
+  const keys = sites.flatMap(hostKeys)
   const src = host(c.source_url)
   if (src && company && nameOwnsHost(company, src)) keys.push(...hostKeys(src))
-  const has = (run: string, h: string) => { for (let i = 0; i < run.length; i += 5) if (run.slice(i, i + 5) === h) return true; return false }
-  for (const h of keys.map(keyHash)) {
+  return { names: n.length >= 2 ? [`n:${n}`] : [], sites: keys }
+}
+const has = (run: string, h: string) => { for (let i = 0; i < run.length; i += 5) if (run.slice(i, i + 5) === h) return true; return false }
+export function knownAccount(b: LookalikeBlock, c: AccountCandidate): KnownKind | null {
+  const { names, sites } = candidateKeys(c)
+  for (const h of [...names, ...sites].map(keyHash)) {
     if (has(b.k.c, h)) return 'customer'
     if (has(b.k.x, h)) return 'competitor'
     if (has(b.k.n, h)) return 'negative'
   }
   return null
+}
+// #856: whether a stored lead is one of the customers a workspace supplied, for outreach (lib/outreach/service.ts). A search
+// keeps every same-named company out of its results (knownAccount, above); refusing to write to one needs more than a shared
+// name. The website decides when both sides have one; the name decides only when the lead has no website to compare, the
+// customer was supplied without one, or the list does not say which customers had one (a profile stored before it did).
+export function suppliedCustomer(k: CustomerKeys, c: AccountCandidate): boolean {
+  const { names, sites } = candidateKeys(c)
+  if (sites.some(s => has(k.c, keyHash(s)))) return true
+  return names.some(n => { const h = keyHash(n); return has(k.c, h) && (!sites.length || k.o === null || has(k.o, h)) })
 }
 // Splits candidates into the net-new ones and the supplied accounts the run must not bring back (with the reason).
 export function dropKnown<T extends AccountCandidate>(b: LookalikeBlock | null | undefined, list: T[]): { kept: T[]; dropped: { row: T; reason: string }[] } {

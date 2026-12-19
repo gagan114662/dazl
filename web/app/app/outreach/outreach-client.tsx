@@ -25,6 +25,7 @@ interface Msg { send_hold?: string; draft_revision?: number; approval_revision?:
 const sendCapNote = (cap: number, resetsAt: number | null) => dailyCapMessage(cap, resetsAt, Intl.DateTimeFormat().resolvedOptions().timeZone)
 const ERR: Record<string, string> = Object.assign(Object.create(null), {
   lead_excluded: 'This company is on your exclusion list. Check the search before contacting them.',
+  lead_existing_customer: 'This company is on the customer list you gave dazl, so it is not emailed.',
   approve_sequence_set: 'Review and approve all three emails together in Sequences.',
   approval_changed: 'Approval could not be removed. Check the latest status before taking another action.',
   not_a_draft: 'This email has changed. Review its latest status.',

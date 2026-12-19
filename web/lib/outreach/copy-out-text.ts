@@ -65,6 +65,7 @@ export const COPY_OUT_WORDS: Record<string, string> = {
   fixture_recipient: 'This is a test-only address, so it is never emailed.',
   lead_ungraded: 'This lead could not be graded, so it cannot be emailed. Run the search again to grade it.',
   lead_excluded: 'This company is on your reviewed exclusions, so it cannot be emailed.',
+  lead_existing_customer: 'This company is on the customer list you gave dazl, so it is not emailed.',
   lead_currentness_unconfirmed: 'The timing of this lead is unconfirmed, so it cannot be emailed yet.',
   lead_evidence_withdrawn: 'The lead confirmation behind this email was withdrawn. Re-confirm the lead on the Leads page first.',
   domain_unconfirmed: 'The website behind this email is not confirmed as the right company. Confirm it on the Leads page first.',
