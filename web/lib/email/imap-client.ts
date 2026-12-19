@@ -65,8 +65,10 @@ const dialTls: ImapDial = (endpoint, timeoutMs) => new Promise((resolve, reject)
   })
 })
 
-export interface ImapLimits { connectMs: number; idleMs: number; totalMs: number; maxBytes: number }
-export const IMAP_LIMITS: ImapLimits = { connectMs: 8_000, idleMs: 12_000, totalMs: 45_000, maxBytes: 12 * 1024 * 1024 }
+// maxLine: the longest response line accepted. maxLiteral: the largest literal accepted, checked against the size the
+// server announces before any of it is read. maxBytes: everything the server may send in one session.
+export interface ImapLimits { connectMs: number; idleMs: number; totalMs: number; maxBytes: number; maxLine: number; maxLiteral: number }
+export const IMAP_LIMITS: ImapLimits = { connectMs: 8_000, idleMs: 12_000, totalMs: 45_000, maxBytes: 12 * 1024 * 1024, maxLine: 1024 * 1024, maxLiteral: 1024 * 1024 }
 
 // One response: its text, with each literal's bytes kept apart from the text so nothing inside a message is ever read
 // as part of the server's answer.
@@ -108,6 +110,8 @@ class Reader {
     let pos = 0
     for (;;) {
       const eol = this.buf.indexOf('\r\n', pos, 'latin1')
+      // a line that has not ended inside the limit never will be waited for, and one that did end is not accepted past it
+      if ((eol < 0 ? this.buf.length : eol) - pos > this.limits.maxLine) throw new ImapError('protocol')
       if (eol < 0) return null
       const line = this.buf.subarray(pos, eol).toString('latin1')
       const literal = /\{(\d{1,9})\}$/.exec(line)
@@ -117,7 +121,7 @@ class Reader {
         return { pieces, head: typeof pieces[0] === 'string' ? pieces[0] : '' }
       }
       const size = Number(literal[1])
-      if (size > this.limits.maxBytes) throw new ImapError('protocol')
+      if (size > this.limits.maxLiteral || size > this.limits.maxBytes) throw new ImapError('protocol')
       const start = eol + 2
       if (this.buf.length < start + size) return null
       pieces.push(line.slice(0, literal.index), Buffer.from(this.buf.subarray(start, start + size)))
@@ -323,7 +327,7 @@ export async function openImap(mailbox: ImapMailbox, deps: ImapDeps = {}): Promi
     },
     async fetchBodies(uids, maxBytes) {
       if (!uids.length) return []
-      if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > limits.maxBytes) { close(); throw new ImapError('protocol') }
+      if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > limits.maxLiteral) { close(); throw new ImapError('protocol') }
       const wanted = new Set(uids)
       const out: ImapMessage[] = []
       for (const r of await must(`UID FETCH ${uidSet(uids)} (UID INTERNALDATE BODY.PEEK[]<0.${maxBytes}>)`)) {

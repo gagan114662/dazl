@@ -65,7 +65,8 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const internalDate = (at: number) => { const d = new Date(at * 1000); const p = (n: number) => String(n).padStart(2, '0'); return `${p(d.getUTCDate())}-${MONTHS[d.getUTCMonth()]}-${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())} +0000` }
 const crlf = (s: string) => s.replace(/\r?\n/g, '\r\n')
 
-interface Server { uidValidity: number; mail: Mail[]; password?: string; silent?: string; omitUidNext?: boolean; onCommand?: (line: string) => void }
+// answer: what a misbehaving server says instead, for the commands it chooses to answer itself
+interface Server { uidValidity: number; mail: Mail[]; password?: string; silent?: string; omitUidNext?: boolean; onCommand?: (line: string) => void; answer?: (cmd: string, tag: string) => string | undefined; user?: string }
 function imapServer(s: Server) {
   const commands: string[] = []
   const endpoints: { host: string; port: number; servername: string }[] = []
@@ -82,6 +83,8 @@ function imapServer(s: Server) {
       if (!m) return
       const [, tag, cmd] = m
       if (s.silent && cmd.startsWith(s.silent)) return // the server stops answering
+      const own = s.answer?.(cmd, tag)
+      if (own !== undefined) return send(own)
       const ok = (text = 'done') => send(`${tag} OK ${text}\r\n`)
       const sorted = [...s.mail].sort((a, b) => a.uid - b.uid)
       const seq = (mail: Mail) => sorted.indexOf(mail) + 1
@@ -89,7 +92,7 @@ function imapServer(s: Server) {
       if (login) {
         const un = (v: string) => v.replace(/\\(.)/g, '$1')
         // A real server's refusal can echo what it was sent: nothing of it may reach a log, a result or the store.
-        return un(login[1]) === MAILBOX.username && un(login[2]) === (s.password ?? PASSWORD) ? ok('LOGIN completed') : send(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials for ${login[1]} ${login[2]}\r\n`)
+        return un(login[1]) === (s.user ?? MAILBOX.username) && un(login[2]) === (s.password ?? PASSWORD) ? ok('LOGIN completed') : send(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials for ${login[1]} ${login[2]}\r\n`)
       }
       if (cmd === 'EXAMINE INBOX') {
         const next = sorted.length ? sorted[sorted.length - 1].uid + 1 : 1
@@ -292,6 +295,65 @@ test('a server without UIDNEXT, a refused sign-in and a server that stops answer
   const big = imapServer({ uidValidity: 7, mail: [{ uid: 1, at: NOW, raw: `Subject: x\n\n${'y'.repeat(5000)}\n` }] })
   const v = await openImap({ host: MAILBOX.imap.host, port: 993, username: MAILBOX.username, password: PASSWORD }, { lookup, dial: big.dial, limits: { maxBytes: 2000 } })
   await assert.rejects(v.fetchBodies([1], 100_000), (e: unknown) => e instanceof ImapError && e.failure === 'protocol')
+})
+
+test('a server that sends oversized or malformed answers is refused with a fixed reason and nothing is buffered past the limits', async () => {
+  const mailbox = { host: MAILBOX.imap.host, port: 993, username: MAILBOX.username, password: PASSWORD }
+  const mail = [{ uid: 1, at: NOW, raw: 'Subject: x\n\ny\n' }]
+  const refused = async (answer: Server['answer'], limits: Record<string, number>, act: (s: Awaited<ReturnType<typeof openImap>>) => Promise<unknown>, failure = 'protocol') => {
+    const server = imapServer({ uidValidity: 7, mail, answer })
+    const session = await openImap(mailbox, { lookup, dial: server.dial, limits })
+    await assert.rejects(act(session), (e: unknown) => e instanceof ImapError && e.failure === failure)
+    assert.equal(server.closes(), 1) // the connection is dropped at once
+    await assert.rejects(session.examineInbox(), ImapError) // and the session cannot be used again
+  }
+  // a literal announced larger than the limit is refused on its size alone: the server never has to send a byte of it
+  await refused((cmd, tag) => cmd.startsWith('UID FETCH') ? `* 1 FETCH (UID 1 BODY[]<0> {999999999}\r\n` : cmd.startsWith('LOGOUT') ? `${tag} OK\r\n` : undefined, {}, s => s.fetchBodies([1], 1000))
+  await refused(cmd => cmd.startsWith('UID FETCH') ? '* 1 FETCH (UID 1 BODY[]<0> {5000}\r\n' : undefined, { maxLiteral: 4096 }, s => s.fetchBodies([1], 1000))
+  // a response line that never ends, and one that ends past the limit
+  await refused(cmd => cmd.startsWith('UID SEARCH') ? `* SEARCH ${'1 '.repeat(3000)}` : undefined, { maxLine: 2000 }, s => s.searchUids({ afterUid: 0 }))
+  await refused((cmd, tag) => cmd.startsWith('UID SEARCH') ? `* SEARCH ${'1 '.repeat(3000)}\r\n${tag} OK\r\n` : undefined, { maxLine: 2000 }, s => s.searchUids({ afterUid: 0 }))
+  // an answer under another tag, a continuation request this client never asks for, and a refusal
+  await refused(cmd => cmd.startsWith('EXAMINE') ? 'ZZ9 OK forged completion\r\n' : undefined, {}, s => s.examineInbox())
+  await refused(cmd => cmd.startsWith('EXAMINE') ? '+ go ahead\r\n' : undefined, {}, s => s.examineInbox())
+  await refused((cmd, tag) => cmd.startsWith('EXAMINE') ? `${tag} NO no such mailbox\r\n` : undefined, {}, s => s.examineInbox())
+  await refused((cmd, tag) => cmd.startsWith('EXAMINE') ? `* 1 EXISTS\r\n${tag} OK no uidvalidity given\r\n` : undefined, {}, s => s.examineInbox())
+  await refused(cmd => cmd.startsWith('EXAMINE') ? '* BYE going away\r\n' : undefined, {}, s => s.examineInbox(), 'unreachable')
+
+  // garbage inside an otherwise complete answer is skipped, never trusted: a message nobody asked for, a UID inside a
+  // message's own bytes, an unparseable FETCH and non-numeric search results yield nothing
+  const odd = imapServer({ uidValidity: 7, mail, answer: (cmd, tag) => cmd.startsWith('UID FETCH')
+    ? `* 9 FETCH (UID 77 BODY[]<0> {4}\r\nevil)\r\n* 1 FETCH (BODY[]<0> {9}\r\nUID 1 abc)\r\n* 1 FETCH (UID 1 BODY[]<0> "unterminated\r\n* 2 FETCH garbage\r\n${tag} OK\r\n`
+    : cmd.startsWith('UID SEARCH') ? `* SEARCH 4 abc -1 99999999999 0 5\r\n* SEARCH x\r\n${tag} OK\r\n` : undefined })
+  const session = await openImap(mailbox, { lookup, dial: odd.dial })
+  assert.deepEqual(await session.fetchBodies([1], 1000), [])
+  assert.deepEqual(await session.searchUids({ afterUid: 0 }), [])
+  await session.logout()
+
+  // a greeting that is not a plain OK (a session nobody signed in to, or a refusal) is never used
+  for (const greeting of ['* PREAUTH already in\r\n', '* BYE busy\r\n', 'garbage\r\n']) {
+    const dial: ImapDial = async () => ({ write: () => { throw new Error('nothing may be sent') }, onData: cb => { setImmediate(() => cb(Buffer.from(greeting))) }, onEnd: () => {}, close: () => {} })
+    await assert.rejects(openImap(mailbox, { lookup, dial }), ImapError)
+  }
+})
+
+test('the sign-in cannot inject a command: quotes and backslashes are escaped, anything a quoted string cannot carry is refused before connecting', async () => {
+  const tricky = 'pat"x\\@acme.example'
+  const server = imapServer({ uidValidity: 7, mail: [], user: tricky })
+  const session = await openImap({ host: MAILBOX.imap.host, port: 993, username: tricky, password: PASSWORD }, { lookup, dial: server.dial })
+  await session.logout()
+  // one LOGIN command, one line: the whole sign-in stayed inside its two quoted strings
+  assert.equal(server.commands.filter(c => / LOGIN /.test(c)).length, 1)
+  assert.deepEqual(server.commands.map(c => c.split(' ')[1]), ['LOGIN', 'LOGOUT'])
+  let dials = 0
+  const counting: ImapDial = (e, t) => { dials++; return server.dial(e, t) }
+  for (const bad of ['pat@acme.example\r\nA9 DELETE INBOX', 'pat@acme.example\nx', 'p\u0000t', 'päß', '', 'x'.repeat(2000)]) {
+    await assert.rejects(openImap({ host: MAILBOX.imap.host, port: 993, username: bad, password: PASSWORD }, { lookup, dial: counting }), (e: unknown) => e instanceof ImapError && e.failure === 'sign_in')
+    await assert.rejects(openImap({ host: MAILBOX.imap.host, port: 993, username: MAILBOX.username, password: bad }, { lookup, dial: counting }), (e: unknown) => e instanceof ImapError && e.failure === 'sign_in' && (!bad || !e.message.includes(bad)))
+  }
+  assert.equal(dials, 0)
+  // no option anywhere turns certificate checking off
+  for (const file of ['../lib/email/imap-client.ts', '../lib/email/imap-monitor.ts']) assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), 'utf8'), /rejectUnauthorized:\s*false|checkServerIdentity|NODE_TLS_REJECT_UNAUTHORIZED/)
 })
 
 // ---------- reading replies ----------
