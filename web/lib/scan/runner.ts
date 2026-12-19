@@ -11,7 +11,7 @@ import { saveSearchBuyers } from './typed-offer.ts'
 import { searchCapByUser } from './search-cap.ts'
 import { applyCarriedExclusions } from './carry-exclusions.ts'
 import { reserveNativeSearch } from './native-search-reserve.ts'
-import { discoverLeads, discoverProfileCarried } from '../discover/agent.ts'
+import { discoverLeads, discoverProfileCarried, type EventKind } from '../discover/agent.ts'
 import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, discoverEmailLabel, LIKELY_EMAIL_LABEL, PAGE_PROVEN_EMAIL_LABEL, COMPANY_INBOX_LABEL, STILL_RESEARCHING, ROLE_NOT_CONFIRMED } from '../discover/card.ts'
 import { isShown, type CheckedLead } from '../discover/check.ts'
 import { enrichLeads, samePerson } from '../discover/enrich.ts'
@@ -101,7 +101,7 @@ import { applySalesHiringGate, requestedGateRoles, failClosedSalesHiring, persis
 import { beginDiscoveryEnrichment, beginEnrichment, endEnrichment, recordInlineVerification, ENRICH_STALE_S } from './enrichment.ts'
 import { snapshotLeads, completeLeads } from './completion.ts'
 import { regradeFromKeptContacts, enforceContactSource } from './contact-agreement.ts'
-import { primarySignalKind } from './score.ts'
+import { primarySignalKind, type SignalId } from './score.ts'
 import { HIRING_KINDS } from '../play-alerts.ts'
 import { isHiringTrigger } from './scoreboard.ts'
 import { scanEnded, scanStarted } from '../ops/loop-stall.ts'
@@ -128,7 +128,7 @@ import { ADAPTIVE_SEARCHES, ADAPTIVE_FETCHES, EXTRACTED_LEADS_PER_CALL, SITE_SEA
 import { planRetry } from './retry-plan.ts'
 import { loadPlayDemandRubric } from './demand-rubric-play.ts'
 import { recordNeedEvidence, type NeedSummary, complaintDemandArtifact } from './need-evidence.ts'
-import { recordTimingProof } from './timing-proof.ts'
+import { isDiscoveryHiringLead, recordTimingProof } from './timing-proof.ts'
 import { resolveBounded } from './resolution.ts'
 import { fallbackTargets, mergeFallback, rescuedNotes, recordFallbacks, recordRecovery, type FallbackNote, type FallbackTarget } from './blocked-fallback.ts'
 import { companyFirstJobWindow, parseWindowDays, splitByWindow, windowStatus } from './window.ts'
@@ -891,7 +891,7 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
     const identify = mode && db.prepare("UPDATE leads SET source_kind='discover', company_domain=COALESCE(?,company_domain) WHERE scan_job_id=? AND dedup_key=? AND source_url=?")
     for (const l of leads) {
       const key = mode ? discoveryKey(db, job, l, false) : dedupKey(l)
-      const result = ins.run(randomBytes(12).toString('hex'), job.id, l.name, l.company, l.contact, l.signal, l.source_url, l.score, l.excerpt, l.event_date, l.date_status, l.retrieved_at, l.confidence, key, l.fit ?? null, l.intent ?? null, l.action ?? null, l.why ?? null, l.signals ?? null, l.icp_match ?? null, boundKind((l as VerifiedLead & { signal_kind?: string | null }).signal_kind, primarySignalKind(l.signals)), sourceKind(job), l.evidence_origin ?? null, l.own_fetch_failure ?? null, l.evidence_copy_sha256 ?? null, l.evidence_copy_page ? storeEvidenceCopy(db, job.user_id, job.id, job.attempts, l.evidence_copy_page) : null, l.timing_note ?? null, l.published_at ?? null, l.event_date_proof ?? null, l.event_date_proof_note ?? null)
+      const result = ins.run(randomBytes(12).toString('hex'), job.id, l.name, l.company, l.contact, l.signal, l.source_url, l.score, l.excerpt, l.event_date, l.date_status, l.retrieved_at, l.confidence, key, l.fit ?? null, l.intent ?? null, l.action ?? null, l.why ?? null, l.signals ?? null, l.icp_match ?? null, boundKind((l as VerifiedLead & { signal_kind?: string | null }).signal_kind, primarySignalKind(l.signals)) ?? (mode ? eventSignalKind((l as VerifiedLead & { signal_kind?: string | null }).signal_kind) : null), sourceKind(job), l.evidence_origin ?? null, l.own_fetch_failure ?? null, l.evidence_copy_sha256 ?? null, l.evidence_copy_page ? storeEvidenceCopy(db, job.user_id, job.id, job.attempts, l.evidence_copy_page) : null, l.timing_note ?? null, l.published_at ?? null, l.event_date_proof ?? null, l.event_date_proof_note ?? null)
       identify?.run(l.company_domain ?? null, job.id, key, l.source_url)
       if (result.changes || (!streaming && db.prepare("SELECT 1 FROM leads WHERE scan_job_id=? AND dedup_key=? AND source_kind='discover'").get(job.id,key))) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
     }
@@ -1586,7 +1586,14 @@ const ENGINE_MAX_MS = 10 * 60_000   // searches take about 1 to 9 minutes; one s
 // (lib/scan/store.ts, about 3 minutes) only has to outlive one wait plus one request.
 const ENGINE_DEADLINE_MARGIN_MS = ENGINE_STOP_GRACE_MS + 2 * ENGINE_REQUEST_TIMEOUT_MS + ENGINE_POLL_MS
 const DISCOVER_SCORE = { high: 85, medium: 65, low: 45 } as const
-export function discoveredLead(l: CheckedLead, now: number): VerifiedLead {
+// #1592: the kind of company event the discovery loop named, as the lead's stored signal type (lib/scan/score.ts SIGNALS), so the lead
+// is counted and labelled under it wherever a signal type is. "other" has no signal type and stays untyped. A hiring lead keeps
+// hiring's own rules whatever kind came with it. Only a discovery lead is stored this way (finish), and only when nothing graded it.
+const EVENT_SIGNAL_KIND: Record<EventKind, SignalId | null> = { funding: 'raised_funding', expansion: 'expansion', launch: 'product_launch', contract: 'customer_win', other: null }
+const EVENT_SIGNAL_KINDS: ReadonlySet<string> = new Set(Object.values(EVENT_SIGNAL_KIND).filter((kind): kind is SignalId => kind !== null))
+const eventSignalKind = (kind: string | null | undefined): string | null => kind && EVENT_SIGNAL_KINDS.has(kind) ? kind : null
+export function discoveredLead(l: CheckedLead, now: number): VerifiedLead & { signal_kind?: SignalId } {
+  const eventKind = l.event_kind && !isDiscoveryHiringLead(l) ? EVENT_SIGNAL_KIND[l.event_kind] : null
   // #2004: a day the proof page states in its own typed markup is on the page, but it is not PRINTED on it - the two are different
   // proofs, and only the printed one may be called page_bound.
   const dated = !!l.date, printed = l.date_source === 'page' && !l.date_on_page_field
@@ -1606,6 +1613,7 @@ export function discoveredLead(l: CheckedLead, now: number): VerifiedLead {
       : l.reason_stale && l.reason_date ? reasonStaleNote(l.reason_date, l.reason_age_days ?? 0, reasonLimitDays()) : null,
     date_status: dated ? (record || l.date_on_page ? 'verified' : 'unverified') : 'undated', retrieved_at: now,
     fit: l.confidence === 'low' ? 3 : 4, intent: dated ? 4 : 3, why: l.why.slice(0, 600) || undefined,
+    ...(eventKind ? { signal_kind: eventKind } : {}),
   }
 }
 function isJobBankPosting(raw: string): boolean {
