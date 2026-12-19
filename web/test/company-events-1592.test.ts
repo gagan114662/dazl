@@ -4,13 +4,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { saveKey } from '../lib/llm/key-store.ts'
-import { createQueryJob, listLeads } from '../lib/scan/store.ts'
+import { createQueryJob } from '../lib/scan/store.ts'
 import { claimKeyedJob, discoveredLead, runJob } from '../lib/scan/runner.ts'
 import { checkLead, type CheckedLead } from '../lib/discover/check.ts'
 import { discoverLeads, parseLeads, type DiscoverResult, type DiscoveredLead } from '../lib/discover/agent.ts'
+import { companyEventPlan, requestAsksForCompanyEvent } from '../lib/discover/company-event-plan.ts'
+import { hiringRolePlan, HIRING_CONTACT_RULE } from '../lib/discover/hiring-role-plan.ts'
 import { signalLabel } from '../lib/outreach/signal-label.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
 
@@ -25,25 +27,59 @@ const checked = (l: DiscoveredLead): CheckedLead => ({ ...l, date: l.signal_date
   proof_read_by: 'reader', page_age: null, quote_on_page: true, signal_seen: true, claim_lacks: [] })
 const never = (() => { throw new Error('must not be fetched') }) as unknown as typeof fetch
 
-test('#1592 the loop is told what a company event is: its kind, its own day, why it matters now, who owns it, and not a namesake', async () => {
-  let system = ''
-  await discoverLeads({ query: 'companies that just raised a first round', maxSearches: 2, maxFetches: 3 }, {
+// The instructions on main at aa5edcd93fd7add808c18f8f46ee04ecccfe84be, before this change: their length and SHA-256.
+const MAIN_DISCOVERY = { length: 6939, sha256: '5ee0304224945ba98d6724e562188880c42fabaae60c3cba193f83928e868bbf' }
+const fingerprint = (text: string) => ({ length: text.length, sha256: createHash('sha256').update(text).digest('hex') })
+async function systemText(query: string, reviewedSignals?: string[]): Promise<string> {
+  const systems: string[] = []
+  await discoverLeads({ query, reviewedSignals, maxSearches: 2, maxFetches: 3, today: new Date('2026-12-19T00:00:00Z') }, {
     apiKey: 'synthetic-test-key',
     fetch: async (_url, init) => {
       const request = JSON.parse(String(init?.body)) as { model: string; system: { text: string }[] }
-      system = request.system.map(block => block.text).join('\n')
+      systems.push(request.system.map(block => block.text).join('\n'))
       return sseResponse(sseEvents({ id: 'msg_company_event_fixture', model: request.model, stop_reason: 'end_turn',
         content: [{ type: 'text', text: '<json>{"leads":[]}</json>' }],
         usage: { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 0 } } }))
     },
   })
-  assert.match(system, /set event_kind to "funding", "expansion", "launch" or "contract"/)
-  assert.match(system, /"event_kind":null/, 'the answer shape carries the field')
-  assert.match(system, /the day the event itself happened or was announced/)
-  assert.match(system, /why this event creates a need now for what the seller sells/)
-  assert.match(system, /the person who owns what the event created/)
-  assert.match(system, /only shares the name/)
-  assert.match(system, /Every qualifier in the request is a requirement/, 'the existing rules are still there')
+  assert.equal(systems.length, 1)
+  return systems[0]
+}
+// Two of the issue's own fixed production searches ask for a company event; the other two do not.
+const EVENT_REQUESTS = ['Dental clinics in Toronto opening a new location or expanding', 'London fintech startups that just raised a seed or Series A', 'Firms that won a contract', 'Studios that launched a new product']
+const OTHER_REQUESTS = ['Marketing agencies in Toronto looking to win more clients', 'Independent publishers with a team of ten', 'Bakeries that use online ordering', 'Startups that hired a new VP of Sales', 'Agencies that have not raised funding']
+const HIRING_REQUEST = 'B2B SaaS founders in the US and Canada hiring their first SDR or salesperson'
+
+test('#1592 a request that asks for a company event is read by the targeting compiler; any other request is not', () => {
+  for (const query of EVENT_REQUESTS) assert.equal(requestAsksForCompanyEvent(query), true, query)
+  for (const query of [...OTHER_REQUESTS, HIRING_REQUEST, '', null]) assert.equal(requestAsksForCompanyEvent(query), false, String(query))
+  assert.equal(requestAsksForCompanyEvent('Agencies in Leeds', ['opened a second office']), true, 'a reviewed signal that asks for an event counts as the request')
+  assert.equal(requestAsksForCompanyEvent('Agencies in Leeds', ['hiring a bookkeeper']), false)
+})
+
+test('#1592 a request that is not about a company event is asked exactly what main asked, byte for byte', async () => {
+  for (const query of OTHER_REQUESTS) assert.deepEqual(fingerprint(await systemText(query)), MAIN_DISCOVERY, query)
+  assert.deepEqual(fingerprint(await systemText('Agencies in Leeds', ['uses online booking'])), MAIN_DISCOVERY)
+  const hiring = await systemText(HIRING_REQUEST)
+  assert.doesNotMatch(hiring, /event_kind|company event/, 'a hiring request gets the hiring lines (#1589) and nothing about company events')
+  assert.equal(hiring.includes(hiringRolePlan()), true)
+})
+
+test('#1592 a request for a company event is told its kind, its own day, why it matters now, who owns it, and not a namesake', async () => {
+  for (const query of EVENT_REQUESTS) {
+    const system = await systemText(query)
+    assert.equal(system.includes(companyEventPlan()), true, query)
+    assert.match(system, /"signal_date":null,"event_kind":null,"evidence_url"/, 'the answer shape carries the field')
+    assert.equal(system.replace(companyEventPlan() + '\n', '').replace('"event_kind":null,', ''), await systemText(OTHER_REQUESTS[0]), 'and nothing else differs from what main asked')
+  }
+  const rule = companyEventPlan()
+  assert.match(rule, /set event_kind to "funding", "expansion", "launch" or "contract"/)
+  assert.match(rule, /the day the event itself happened or was announced/)
+  assert.match(rule, /why this event creates a need now for what the seller sells/)
+  assert.match(rule, /the person who owns what the event created/)
+  assert.match(rule, /only shares the name/)
+  const both = await systemText('Logistics firms that raised a Series B and are hiring drivers')
+  assert.equal(both.includes(companyEventPlan()) && both.includes(hiringRolePlan()) && both.includes(HIRING_CONTACT_RULE), true, 'a request for both gets both, from the one builder')
 })
 
 test('#1592 parseLeads keeps an event kind only as one of the five words; a record without one is exactly what it was', () => {
@@ -72,38 +108,51 @@ test('#1592 the stored lead carries the event kind as its signal type; hiring an
   for (const id of ['raised_funding', 'expansion', 'product_launch', 'customer_win']) assert.match(signalLabel(id), /^[A-Z][a-z]+(?: [a-z]+)*$/, 'shown in plain words')
 })
 
-test('#1592 a scan through the lane stores an event lead under its kind, and a lead without one as before', async () => {
+test('#1592 a scan through the lane stores an event lead under its kind; every other row is the same with or without it', async () => {
   const master = randomBytes(32)
   process.env.DAZL_MASTER_KEY = master.toString('base64')
-  const db = new Database(':memory:')
-  migrateAllSqlite(db)
-  saveKey(db, 'T', 'anthropic', 'sk-ant-test', master)
-  const id = createQueryJob(db, 'T', { query: 'Dental clinics that just raised money or are opening a new location', seller: 'Clinic fit-out contractor' })
-  const job = claimKeyedJob(db, id)
-  assert.ok(job)
   const usage = { input_tokens: 1000, output_tokens: 500, cache_read_tokens: 0, cache_write_tokens: 0, searches: 3, requests: 1, usd: 0.044 }
-  const canned: DiscoverResult = {
-    leads: [
-      parsed({ event_kind: 'funding' }),
-      parsed({ company: 'Harbour Smiles', domain: 'harboursmiles.example', signal: 'Opening a second clinic', evidence_url: 'https://news.example/harbour', evidence_quote: 'Harbour Smiles will open its second clinic', person: 'Lee Okafor', person_source_url: 'https://harboursmiles.example/team', why: 'a second clinic needs fitting out' }),
-    ],
-    seen: [
-      { url: base.evidence_url, title: 'Northwind Dental', page_age: null, text: 'On 14 October 2026 Northwind Dental has raised a seed round to fit out a second clinic.' },
-      { url: 'https://news.example/harbour', title: 'Harbour Smiles', page_age: null, text: 'On 14 October 2026 Harbour Smiles will open its second clinic downtown.' },
-    ],
-    usage, stop: 'end_turn', model: 'claude-opus-5-5', note: null,
-  }
   const judgeYes: typeof fetch = async input => String(input) !== 'https://api.anthropic.com/v1/messages' ? new Response(null, { status: 403 })
     : Response.json({ model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'YES' }], usage: { input_tokens: 0, output_tokens: 0 } })
-  let runs = 0
-  const result = await runJob(db, job!, { master, fetchImpl: judgeYes, discover: true, enrichImpl: null,
-    discoverImpl: async () => runs++ ? { ...canned, leads: [], seen: [] } : canned })
-  assert.equal(result, 'done')
-  const leads = listLeads(db, 'T', id, 50, false) as (Record<string, unknown> & { company: string })[]
-  const event = leads.find(l => l.company === 'Northwind Dental')!, plain = leads.find(l => l.company === 'Harbour Smiles')!
+  // The same scan twice: once as the loop answers today (no kinds), once with a kind on the funding lead and on the hiring lead.
+  const scan = async (kinds: boolean) => {
+    const db = new Database(':memory:')
+    migrateAllSqlite(db)
+    saveKey(db, 'T', 'anthropic', 'sk-ant-test', master)
+    const id = createQueryJob(db, 'T', { query: 'Dental clinics that just raised money or are opening a new location', seller: 'Clinic fit-out contractor' })
+    const job = claimKeyedJob(db, id)
+    assert.ok(job)
+    const canned: DiscoverResult = {
+      leads: [
+        parsed(kinds ? { event_kind: 'funding' } : {}),
+        parsed({ company: 'Harbour Smiles', domain: 'harboursmiles.example', signal: 'Opening a second clinic', evidence_url: 'https://news.example/harbour', evidence_quote: 'Harbour Smiles will open its second clinic', person: 'Lee Okafor', person_source_url: 'https://harboursmiles.example/team', why: 'a second clinic needs fitting out' }),
+        parsed({ company: 'Lakeside Dental', domain: 'lakeside-dental.example', signal: 'Hiring a dental hygienist for its new clinic', evidence_url: 'https://lakeside-dental.example/careers/hygienist', evidence_quote: 'Dental Hygienist', person: null, title: null, person_source_url: null, why: 'staffing a new clinic', ...(kinds ? { event_kind: 'expansion' } : {}) }),
+        parsed({ company: 'Ghost Dental', evidence_url: 'https://nowhere.example/ghost', ...(kinds ? { event_kind: 'launch' } : {}) }),
+      ],
+      seen: [
+        { url: base.evidence_url, title: 'Northwind Dental', page_age: null, text: 'On 14 October 2026 Northwind Dental has raised a seed round to fit out a second clinic.' },
+        { url: 'https://news.example/harbour', title: 'Harbour Smiles', page_age: null, text: 'On 14 October 2026 Harbour Smiles will open its second clinic downtown.' },
+        { url: 'https://lakeside-dental.example/careers/hygienist', title: 'Lakeside Dental', page_age: null, text: 'Lakeside Dental. Dental Hygienist. Posted on 14 October 2026. Join our new clinic.' },
+      ],
+      usage, stop: 'end_turn', model: 'claude-opus-5-5', note: null,
+    }
+    let runs = 0
+    const result = await runJob(db, job!, { master, fetchImpl: judgeYes, discover: true, enrichImpl: null,
+      discoverImpl: async () => runs++ ? { ...canned, leads: [], seen: [] } : canned })
+    assert.equal(result, 'done')
+    // every stored column of every row of the scan, shown or held, except the row's random id and its clock
+    const rows = (db.prepare('SELECT * FROM leads WHERE scan_job_id = ? ORDER BY company').all(id) as Record<string, unknown>[])
+      .map(row => Object.fromEntries(Object.entries(row).filter(([column]) => !['id', 'scan_job_id', 'created_at', 'retrieved_at'].includes(column))))
+    db.close()
+    return rows
+  }
+  const before = await scan(false), after = await scan(true)
+  assert.deepEqual(after.map(r => r.company), ['Ghost Dental', 'Harbour Smiles', 'Lakeside Dental', 'Northwind Dental'])
+  assert.deepEqual(before.map(r => r.signal_kind), [null, null, null, null], 'with no kind from the loop, no row has one: what main stores')
+  const event = after[3]
   assert.deepEqual([event.source_kind, event.signal_kind, event.event_date, event.event_date_proof, event.why], ['discover', 'raised_funding', '2026-10-14', 'page_bound', base.why])
-  assert.deepEqual([plain.source_kind, plain.signal_kind, plain.event_date, plain.event_date_proof, plain.why], ['discover', null, '2026-10-14', 'page_bound', 'a second clinic needs fitting out'])
-  db.close()
+  assert.deepEqual({ ...event, signal_kind: null }, before[3], 'the event lead differs in its signal type only')
+  assert.deepEqual(after.slice(0, 3), before.slice(0, 3), 'a lead with no kind, a hiring lead and a lead held for review are stored exactly as before')
 })
 
 // Already true on main, pinned here because the issue names it (#377): a page's publication day is never passed off as the event's day,
