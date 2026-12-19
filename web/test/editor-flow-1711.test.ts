@@ -34,8 +34,11 @@ test('#1711 skipped drafts: hidden by default behind a Show skipped toggle', () 
 
 test('#1711 item 5: outcomes says when drafts wait on other searches instead of none waiting', () => {
   assert.match(outcomesClient, /\/api\/outreach/, 'the account-wide drafts are read')
-  assert.match(outcomesClient, /waiting across all your searches/, 'the empty state names the other searches')
-  assert.match(outcomesClient, /No drafts waiting for this search/, 'and says this search has none')
+  // the wording moved to lib/outcomes.ts draftsEmptyLine (test/draft-links-1711.test.ts covers each case)
+  const wording = readFileSync(new URL('../lib/outcomes.ts', import.meta.url), 'utf8')
+  assert.match(outcomesClient, /draftsEmptyLine\(accountWaiting\)/, 'the empty state is worded from the account-wide count')
+  assert.match(wording, /waiting across all your searches/, 'the empty state names the other searches')
+  assert.match(wording, /No drafts waiting for this search/, 'and says this search has none')
 })
 
 test('#1711 item 5 follow-up (Qodo): the waiting count is an aggregate, not a filter of the 200-capped list', async () => {
