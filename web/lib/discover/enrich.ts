@@ -10,6 +10,7 @@ import { configuredSearchAllowance, createSearchBudget, type SearchBudget } from
 import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
 import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
 import { isPeoplePageExact } from '../search/people-pages.ts'
+import { NEW_LEADER_CONTACT_RULE } from './new-leader-plan.ts'
 
 export const ENRICH_MODEL = process.env.DAZL_DISCOVER_ENRICH_MODEL?.trim() || 'claude-haiku-5-5'
 // US$ per million tokens for the default small model, and per web search.
@@ -25,6 +26,7 @@ const SYSTEM = `You are given one company and what a seller wants to sell to it.
 4. that person's own work email address, only if a page you opened on the business's own website prints that exact address next to their name. The address must use that same business domain. Prioritize reading that page before looking for LinkedIn. A shared inbox (info@, sales@, hello@, contact@, reception@ and the like) is not a contact: leave email null rather than give one. Never build an address from a name.
 
 The company's own website (team, about, leadership, contact pages), a press release or a news item that names the person are good sources. Make sure the person works at THIS company: the same name at another company is a wrong answer. If you cannot find a person, say so with nulls. Never guess a name, a title or a URL.
+${NEW_LEADER_CONTACT_RULE}
 
 Reply with ONLY a JSON object inside <json></json> tags:
 <json>{"domain":null,"person":null,"title":null,"person_source_url":null,"linkedin_url":null,"email":null,"email_source_url":null}</json>`
