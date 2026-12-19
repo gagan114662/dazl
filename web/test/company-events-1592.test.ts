@@ -13,6 +13,7 @@ import { checkLead, type CheckedLead } from '../lib/discover/check.ts'
 import { discoverLeads, parseLeads, type DiscoverResult, type DiscoveredLead } from '../lib/discover/agent.ts'
 import { companyEventPlan, requestAsksForCompanyEvent } from '../lib/discover/company-event-plan.ts'
 import { hiringRolePlan, HIRING_CONTACT_RULE } from '../lib/discover/hiring-role-plan.ts'
+import { newLeaderPlan } from '../lib/discover/new-leader-plan.ts'
 import { signalLabel } from '../lib/outreach/signal-label.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
 
@@ -47,7 +48,7 @@ async function systemText(query: string, reviewedSignals?: string[]): Promise<st
 }
 // Two of the issue's own fixed production searches ask for a company event; the other two do not.
 const EVENT_REQUESTS = ['Dental clinics in Toronto opening a new location or expanding', 'London fintech startups that just raised a seed or Series A', 'Firms that won a contract', 'Studios that launched a new product']
-const OTHER_REQUESTS = ['Marketing agencies in Toronto looking to win more clients', 'Independent publishers with a team of ten', 'Bakeries that use online ordering', 'Startups that hired a new VP of Sales', 'Agencies that have not raised funding']
+const OTHER_REQUESTS = ['Marketing agencies in Toronto looking to win more clients', 'Independent publishers with a team of ten', 'Bakeries that use online ordering', 'Law firms with more than fifty staff', 'Agencies that have not raised funding']
 const HIRING_REQUEST = 'B2B SaaS founders in the US and Canada hiring their first SDR or salesperson'
 
 test('#1592 a request that asks for a company event is read by the targeting compiler; any other request is not', () => {
@@ -60,6 +61,9 @@ test('#1592 a request that asks for a company event is read by the targeting com
 test('#1592 a request that is not about a company event is asked exactly what main asked, byte for byte', async () => {
   for (const query of OTHER_REQUESTS) assert.deepEqual(fingerprint(await systemText(query)), MAIN_DISCOVERY, query)
   assert.deepEqual(fingerprint(await systemText('Agencies in Leeds', ['uses online booking'])), MAIN_DISCOVERY)
+  const newLeader = await systemText('Startups that hired a new VP of Sales')
+  assert.doesNotMatch(newLeader, /event_kind|company event/, 'a request for a new person in a role gets its own lines (#1590) and nothing about company events')
+  assert.equal(newLeader.includes(newLeaderPlan()), true)
   const hiring = await systemText(HIRING_REQUEST)
   assert.doesNotMatch(hiring, /event_kind|company event/, 'a hiring request gets the hiring lines (#1589) and nothing about company events')
   assert.equal(hiring.includes(hiringRolePlan()), true)
@@ -80,6 +84,8 @@ test('#1592 a request for a company event is told its kind, its own day, why it 
   assert.match(rule, /only shares the name/)
   const both = await systemText('Logistics firms that raised a Series B and are hiring drivers')
   assert.equal(both.includes(companyEventPlan()) && both.includes(hiringRolePlan()) && both.includes(HIRING_CONTACT_RULE), true, 'a request for both gets both, from the one builder')
+  const all = await systemText('Logistics firms that raised a Series B, appointed a new head of operations and are hiring drivers')
+  assert.equal(all.includes(companyEventPlan()) && all.includes(hiringRolePlan()) && all.includes(newLeaderPlan()), true, 'and a request for all three gets all three')
 })
 
 test('#1592 parseLeads keeps an event kind only as one of the five words; a record without one is exactly what it was', () => {
