@@ -16,6 +16,7 @@
 //
 // One lookup of a lead at a time: a named lease (lib/shared/lease.ts) is taken for the lead before anything is read and given
 // back when it ends; a second request meanwhile is told a lookup is already running and reads nothing.
+import { createHash } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { sqliteDb, type Db } from '../db/client.ts'
 import { migrateAllSqlite } from '../db/sqlite-migrations.ts'
@@ -31,6 +32,9 @@ export const SEARCH_RUNNING = 'The search this lead came from is still running. 
 export const ALREADY_RUNNING = 'A lookup for this lead is already running. Wait for it to finish, then try again.'
 // The longest one lookup may hold its lead: the route gives the website read 60 seconds.
 const CLAIM_MS = 120_000
+// app_leases is registered as holding no tenant data (lib/tenant/scope.ts), so account deletion never visits it and a claim a
+// crash left behind stays as an expired row. Its name is therefore a digest: it carries neither the workspace nor the lead.
+const claimName = (tenantId: string, leadId: string): string => 'lead-field:' + createHash('sha256').update(tenantId + '\n' + leadId).digest('hex')
 
 type Found = { field: RerunField; job_id: string; cost_usd: 0; value: string | null; source_url: string | null }
 // unreadable: the website did not answer (or not in time), so nothing is known and nothing was written.
@@ -100,7 +104,7 @@ export async function rerunLeadField(db: Database.Database, tenantId: string, le
   const rules = savedLeadContactRules(db, job as unknown as Job, { company: row.company, domain: site, evidence_url: row.source_url, event_date: row.event_date, event_date_proof: row.event_date_proof })
   if (rules.held()) return { status: 'not_offered', says: ON_YOUR_LISTS }
 
-  const claim = await tryLease(deps.leases ?? d, `lead-field:${tenantId}:${leadId}`, { ttlMs: CLAIM_MS, stepBudgetMs: 1, heartbeat: false })
+  const claim = await tryLease(deps.leases ?? d, claimName(tenantId, leadId), { ttlMs: CLAIM_MS, stepBudgetMs: 1, heartbeat: false })
   if (!claim) return { status: 'already_running', says: ALREADY_RUNNING }
   let scratch: Database.Database | null = null
   try {

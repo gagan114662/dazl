@@ -253,6 +253,11 @@ test('#1402 one lookup of a lead at a time: a second click while the first is re
   const first = w.run('owner', id, 'email')
   while (w.reads.length === 0) await new Promise(r => setImmediate(r))
   const reads = w.reads.length, during = w.everything()
+  // app_leases is registered as holding no tenant data (lib/tenant/scope.ts): the claim's name carries neither id.
+  const names = w.db.prepare('SELECT name FROM app_leases').pluck().all() as string[]
+  assert.equal(names.length, 1)
+  assert.match(names[0], /^lead-field:[0-9a-f]{64}$/)
+  assert.ok(!names[0].includes('owner') && !names[0].includes(id), 'neither the workspace nor the lead is named')
   assert.deepEqual(await w.run('owner', id, 'email'), { status: 'already_running', says: ALREADY_RUNNING })
   assert.deepEqual(await w.run('owner', id, 'person'), { status: 'already_running', says: ALREADY_RUNNING }, 'whichever field is asked for')
   assert.equal(w.reads.length, reads, 'the second click read nothing')
