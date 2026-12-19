@@ -12,7 +12,8 @@ export function rejectionWords(reason: string): string | null {
   return Object.prototype.hasOwnProperty.call(WORDS, reason) ? WORDS[reason] : null
 }
 
-// lead_id null: the rejected lead no longer exists, so the company is named but has nothing to undo from.
+// lead_id null: the account no longer has the rejected lead (the reader checks; the feedback row itself keeps the
+// old id), so the company is named but has nothing to undo from.
 // found: how many of the search's candidates this one line stands for (the same company on several pages or under
 // another spelling), so the list can be reconciled with a count of candidates left out.
 export interface LeftOut { company: string; why: string | null; lead_id: string | null; found: number }

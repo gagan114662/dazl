@@ -59,6 +59,7 @@ export default function RejectedLeftOut({ jobId }: { jobId: string }) {
                 aria-label={state === 'done' ? `Rejection of ${l.company} undone` : `Undo rejection of ${l.company}`} onClick={() => restore(l.lead_id!, l.company)}>
                 {state === 'saving' ? 'Restoring…' : state === 'done' ? 'Undone' : 'Undo'}
               </button>}
+              {!l.lead_id && <span>The lead you rejected was deleted, so this can’t be undone here.</span>}
             </li>
           )
         })}

@@ -20,5 +20,17 @@ export async function readRejectedLeftOut(db: Db, tenantId: string, jobId: strin
       `SELECT id, lead_id FROM lead_feedback WHERE tenant_id = ? AND verdict = 'reject' AND reset_at IS NULL AND id IN (${chunk.map(() => '?').join(', ')})`,
       [tenantId, ...chunk]))
   }
-  return { left_out: rejectedLeftOut(reports, active), partial: listIsPartial(reports) }
+  // lead_feedback.lead_id is not a foreign key: it still names a lead after that lead is deleted. Undo releases a lead,
+  // so it is offered only for a lead this account still has. Asked the same bounded way, through the lead's own search.
+  const leadIds = [...new Set(active.map(row => row.lead_id).filter((id): id is string => !!id))]
+  const kept = new Set<string>()
+  for (let i = 0; i < leadIds.length; i += ACTIVE_CHUNK) {
+    const chunk = leadIds.slice(i, i + ACTIVE_CHUNK)
+    const rows = await db.all<{ id: string }>(
+      `SELECT l.id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND l.id IN (${chunk.map(() => '?').join(', ')})`,
+      [tenantId, ...chunk])
+    for (const row of rows) kept.add(row.id)
+  }
+  const undoable = active.map(row => ({ id: row.id, lead_id: row.lead_id && kept.has(row.lead_id) ? row.lead_id : null }))
+  return { left_out: rejectedLeftOut(reports, undoable), partial: listIsPartial(reports) }
 }

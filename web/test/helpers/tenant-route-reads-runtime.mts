@@ -31,6 +31,8 @@ import { migrateCompetitors } from '../../lib/signals/competitor-reddit.ts'
 import { migrateEvents } from '../../lib/events/store.ts'
 import { migrateSeo } from '../../lib/seo/audit.ts'
 import { migrateWarm } from '../../lib/warm/connections.ts'
+import { migrateFeedback } from '../../lib/scan/feedback.ts'
+import { migrateRunReport } from '../../lib/scan/run-report.ts'
 import { GET as leadsGET } from '../../app/api/leads/route.ts'
 import { GET as exportGET } from '../../app/api/leads/export/route.ts'
 import { GET as jobsGET } from '../../app/api/scan/jobs/route.ts'
@@ -61,7 +63,7 @@ const BMARKS = [MB.sig, MB.thread, MB.co, MB.biz, MB.q, MB.mon, MB.mem, MB.subj,
 
 async function build() {
   const db = new Database(':memory:')
-  for (const m of [migrateScan, migrateSourceReview, migrateWatch, migrateKeys, migratePlans, migrateConnectors, migrateAdvanced, migrateBilling, migrateOutreach, migrateAutopilot, migrateLedger, migrateReplies, migrateThreadReplies, migrateSequences, migrateTrial, migrateCompetitors, migrateEvents, migrateWarm, migrateSeo, migrateMonitors, migrateCsv, migrateCommenterImport, migrateMemory, migrateReopen]) m(db)
+  for (const m of [migrateScan, migrateSourceReview, migrateWatch, migrateKeys, migratePlans, migrateConnectors, migrateAdvanced, migrateBilling, migrateOutreach, migrateAutopilot, migrateLedger, migrateReplies, migrateThreadReplies, migrateSequences, migrateTrial, migrateCompetitors, migrateEvents, migrateWarm, migrateSeo, migrateMonitors, migrateCsv, migrateCommenterImport, migrateMemory, migrateReopen, migrateFeedback, migrateRunReport]) m(db)
   setScanDb(db)
   const master = randomBytes(32)
   const now = Math.floor(Date.now() / 1000)
@@ -81,6 +83,10 @@ async function build() {
     db.prepare("UPDATE outreach_messages SET status='sent', sent_at=? WHERE tenant_id=? AND lead_id=?").run(now, t, lead)
     db.prepare("INSERT INTO outreach_signal_context(message_id,tenant_id,lead_id,scan_job_id,signal_kind,source_kind,captured_at) SELECT id,tenant_id,lead_id,?,?,'query',? FROM outreach_messages WHERE tenant_id=? AND lead_id=?").run(job, m.sig, now, t, lead)
     if (thread) db.prepare("INSERT INTO followup_messages(tenant_id,thread_id,step,status,created_at) VALUES(?,?,0,'sent',?)").run(t, thread, now)
+    // A company this tenant rejected and this search then left out (GET /api/scan/rejected names it).
+    const verdict = hex()
+    db.prepare("INSERT INTO lead_feedback (id,tenant_id,version,verdict,level,reason,company_key,lead_id,job_id,created_at) VALUES (?,?,1,'reject','account','not_useful',?,?,?,?)").run(verdict, t, m.co.toLowerCase(), lead, job, now)
+    db.prepare('INSERT INTO scan_run_report (job_id, attempt, report) VALUES (?, 1, ?)').run(job, JSON.stringify({ candidates: [{ company: m.co, fate: `dropped:previously_rejected:not_useful:${verdict}` }] }))
     return { job, lead, monitor: monitor.id }
   }
   const a = await seed('A', MA, MA.email, MA.thread)
@@ -108,7 +114,7 @@ test('tenant read route inventory: A and B each get their own content, never the
     { name: 'GET /api/scan/jobs', call: () => jobsGET(), own: { A: [MA.biz], B: [MB.biz] } },
     { name: 'GET /api/scan/latest', call: () => latestGET(), own: { A: [MA.q], B: [MB.q] } },
     { name: 'GET /api/scan/status', call: t => statusGET(get(`/api/scan/status?job_id=${j(t)}&passive=1`)), own: { A: [a.job], B: [b.job] }, id: h => statusGET(get(`/api/scan/status?job_id=${h}&passive=1`)) },
-    { name: 'GET /api/scan/rejected', call: t => rejectedGET(get(`/api/scan/rejected?job_id=${j(t)}`)), own: { A: ['"left_out"'], B: ['"left_out"'] }, id: h => rejectedGET(get(`/api/scan/rejected?job_id=${h}`)) },
+    { name: 'GET /api/scan/rejected', call: t => rejectedGET(get(`/api/scan/rejected?job_id=${j(t)}`)), own: { A: [MA.co, a.lead], B: [MB.co, b.lead] }, id: h => rejectedGET(get(`/api/scan/rejected?job_id=${h}`)) },
     // The one-campaign page: owner-scoped, read-only (covered by the byte-unchanged snapshot below).
     { name: 'GET /api/campaigns/[id]', call: t => campaignGET(get(`/api/campaigns/${j(t)}`), { params: Promise.resolve({ id: j(t) }) }), own: { A: [MA.q, MA.co, MA.subj], B: [MB.q, MB.co, MB.subj] }, id: h => campaignGET(get(`/api/campaigns/${h}`), { params: Promise.resolve({ id: h }) }) },
     { name: 'GET /api/outreach', call: () => outreachGET(), own: { A: [MA.subj], B: [MB.subj] } },

@@ -126,6 +126,25 @@ test('#754: a later search names the rejected company it left out, only to its o
   assert.deepEqual(await readRejectedLeftOut(store, tenant, next), { left_out: [], partial: false })
 })
 
+test('#754: a rejection whose lead was deleted, or is not this account\'s lead, is named without an undo that cannot work', async t => {
+  const { db, search } = setup(t)
+  const store = sqliteDb(db)
+  assert.equal((await rejectLead(store, tenant, 'prior', { reason: 'competitor' })).status, 'rejected')
+  const job = await search([found])
+  assert.deepEqual((await readRejectedLeftOut(store, tenant, job))?.left_out, [{ company: customer, why: 'competitor', lead_id: 'prior', found: 1 }])
+  // The feedback row keeps the id of a lead that belongs to another account: it is not offered as this account's undo.
+  const theirs = createQueryJob(db, other, { query: 'Growing studios' })
+  db.prepare("UPDATE scan_jobs SET status='running' WHERE id=?").run(theirs)
+  db.prepare("INSERT INTO leads (id,scan_job_id,company,name,contact,signal,source_url,confidence) VALUES('theirs',?,?,'','',?,?,80)").run(theirs, customer, quote, found.evidence_url)
+  db.prepare("UPDATE lead_feedback SET lead_id='theirs' WHERE tenant_id=?").run(tenant)
+  assert.deepEqual((await readRejectedLeftOut(store, tenant, job))?.left_out, [{ company: customer, why: 'competitor', lead_id: null, found: 1 }])
+  // The lead was deleted. lead_feedback.lead_id is not a foreign key, so the row still names it.
+  db.prepare("UPDATE lead_feedback SET lead_id='prior' WHERE tenant_id=?").run(tenant)
+  db.prepare("DELETE FROM leads WHERE id='prior'").run()
+  assert.equal(db.prepare("SELECT lead_id FROM lead_feedback WHERE tenant_id=?").pluck().get(tenant), 'prior')
+  assert.deepEqual((await readRejectedLeftOut(store, tenant, job))?.left_out, [{ company: customer, why: 'competitor', lead_id: null, found: 1 }])
+})
+
 test('#754: the store is asked only about the rejections this search recorded, in bounded batches, always for the one account', async () => {
   const ids = Array.from({ length: ACTIVE_CHUNK * 2 + 5 }, (_, i) => i.toString(16).padStart(24, '0'))
   const report = { candidates: ids.map((id, i) => ({ company: 'Firm ' + i, fate: 'dropped:previously_rejected:not_useful:' + id })) }
@@ -134,6 +153,7 @@ test('#754: the store is asked only about the rejections this search recorded, i
     get: async () => ({ id: 'job' }),
     all: async (sql: string, params: unknown[] = []) => {
       if (sql.includes('scan_run_report')) return [{ attempt: 1, report: JSON.stringify(report) }]
+      if (sql.includes('FROM leads')) throw new Error('no lead ids to look up')
       asked.push({ sql, params })
       return params.slice(1).map(id => ({ id, lead_id: null }))
     },
