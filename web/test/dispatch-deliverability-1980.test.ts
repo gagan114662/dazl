@@ -118,3 +118,29 @@ test('#1980 a refusal during SMTP lookup releases the claim with zero handoffs, 
   assert.equal(await sendMessage(db, 'A', id, deps), 'sent')
   assert.deepEqual(handoffs, [contact])
 })
+
+for (const inaccessible of ['mailbox', 'delivery'] as const) {
+  test('#2359 an unreadable ' + inaccessible + ' check holds approval and copy-out without exposing an address', async t => {
+    const { db, draft } = setup(t)
+    const id = draft()
+    const breakRead = () => db.exec(inaccessible === 'mailbox'
+      ? 'ALTER TABLE email_candidates RENAME COLUMN address TO unavailable'
+      : 'ALTER TABLE lead_enrichments RENAME COLUMN retrieved_at TO unavailable')
+    const restore = () => db.exec(inaccessible === 'mailbox'
+      ? 'ALTER TABLE email_candidates RENAME COLUMN unavailable TO address'
+      : 'ALTER TABLE lead_enrichments RENAME COLUMN unavailable TO retrieved_at')
+    breakRead()
+    assert.equal(approveBlockReason(db, 'A', id, { copyOut: true }), 'authority_unreadable')
+    assert.throws(() => approve(db, 'A', id, false, { copyOut: true }),
+      (e: unknown) => e instanceof OutreachError && e.code === 'authority_unreadable')
+    assert.deepEqual(db.prepare('SELECT status, approved_hash FROM outreach_messages WHERE id = ?').get(id),
+      { status: 'draft', approved_hash: null })
+    restore()
+    approve(db, 'A', id, false, { copyOut: true })
+    breakRead()
+    assert.equal(copyOutBlockReason(db, 'A', id, { now }), 'authority_unreadable')
+    const view = await withCopyOut(db, 'A', [{ id, status: 'approved' }], { master, now })
+    assert.deepEqual(view.messages[0].copy_out, { held: 'authority_unreadable' })
+    assert.equal(db.prepare('SELECT sent_at FROM outreach_messages WHERE id = ?').pluck().get(id), null)
+  })
+}

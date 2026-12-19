@@ -43,6 +43,7 @@ export function mailtoHref(e: CopyOutEmail): string | null {
 // lib/outreach/service.ts and the follow-up holds in lib/outreach/copy-out.ts). Never a raw code on the page.
 export const COPY_OUT_WORDS: Record<string, string> = {
   not_found: 'This email is no longer there. Reload the page.',
+  authority_unreadable: 'We couldn’t check whether it’s safe to send. Nothing was sent. Try again shortly.',
   undeliverable: 'This address can’t receive email. Nothing was sent.',
   not_approved: 'Approve this email first.',
   changed_since_approval: 'The email changed after approval. Approve it again, then copy the new words.',

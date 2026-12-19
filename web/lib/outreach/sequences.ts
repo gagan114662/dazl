@@ -14,7 +14,7 @@ import { confirmedSendResult, getAccessTokenBound, gmailSend, GmailSendError, is
 import { auditAt, getState, pause } from './autopilot.ts'
 import { grantConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientUndeliverable, recipientAllowed, recipientRefusalCode, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
+import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
 import { getMasterKey } from '../secrets.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 import { readKey } from '../llm/key-store.ts'
@@ -221,7 +221,7 @@ export function enrollColdSequence(db: Database.Database, tenantId: string, mess
   if (likelyRecipient(db, tenantId, m.lead_id, m.to_email)) return null   // never an automatic follow-on to a likely email
   const test = testFixtureSend(db, tenantId, { to_email: m.to_email, test: m.test })
   if (isSuppressed(db, tenantId, m.to_email)) return null
-  if (contactPurposeRestricted(db, tenantId, m.lead_id, m.to_email) || recipientUndeliverable(db, tenantId, m.lead_id, m.to_email)) return null
+  if (contactPurposeRestricted(db, tenantId, m.lead_id, m.to_email) || dispatchMailboxHold(db, tenantId, m.lead_id, m.to_email)) return null
   if (leadHeld(db, tenantId, m.lead_id) || !recipientAllowed(db, tenantId, m.to_email)) return null
   if (!test && currentnessHeld(db, tenantId, m.lead_id)) return null
   if (!test && !leadEvidenceEligible(db, tenantId, m.lead_id)) return null
@@ -325,7 +325,8 @@ export function approveSequence(db: Database.Database, tenantId: string, sequenc
   const shortTestSet = testRecipientApproved(db, tenantId, s.to_email) && rootMsg?.test === 1
   if ((steps.length !== MAX_STEPS && !shortTestSet) || steps.length < 2 || steps.some(st => st.body.length < 20)) throw new SequenceError('steps_missing')
   if (contactPurposeRestricted(db,tenantId,s.lead_id,s.to_email)) throw new SequenceError('not_sales_contact')
-  if (recipientUndeliverable(db, tenantId, s.lead_id, s.to_email)) throw new SequenceError('undeliverable')
+  const hold = dispatchMailboxHold(db, tenantId, s.lead_id, s.to_email)
+  if (hold) throw new SequenceError(hold)
   if (isSuppressed(db, tenantId, s.to_email)) throw new SequenceError('suppressed')
   // Approving the set is an approval of every step: the lead's evidence basis must still
   // stand at this moment. A withdrawn human confirmation revokes it (step-1 approval via

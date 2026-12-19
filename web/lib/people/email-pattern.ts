@@ -422,14 +422,19 @@ export function checkedMailboxesForLeads(db: Db | Database.Database, tenantId: s
   const sql = `SELECT lead_id, address, verification, checked_at FROM email_candidates
       WHERE tenant_id = ? AND lead_id IN (${leadIds.map(() => '?').join(',')})
       AND verification IN ('undeliverable', 'verified') AND checked_at IS NOT NULL`
-  if ('kind' in db) return db.all<CheckedMailbox>(sql, [tenantId, ...leadIds])
-  try {
-    return db.prepare(sql).all(tenantId, ...leadIds) as CheckedMailbox[]
-  } catch (error) {
-    // Older stores have no candidate verifier history.
-    if (!(error instanceof Error) || !/^no such (?:table: email_candidates|column: (?:verification|checked_at))$/.test(error.message)) throw error
-    return []
+  const missingVerifier = (error: unknown): CheckedMailbox[] => {
+    // Only pre-verifier schemas have no history. A broken table, a lost connection
+    // or a denied read must reach the caller so it can withhold approval.
+    if (!(error instanceof Error)) throw error
+    if (/^no such (?:table: email_candidates|column: (?:verification|checked_at))$/.test(error.message)) return []
+    const code = 'code' in error ? error.code : null
+    if (code === '42P01' && error.message === 'relation "email_candidates" does not exist') return []
+    if (code === '42703' && /^column "(?:verification|checked_at)" does not exist$/.test(error.message)) return []
+    throw error
   }
+  if ('kind' in db) return db.all<CheckedMailbox>(sql, [tenantId, ...leadIds]).catch(missingVerifier)
+  try { return db.prepare(sql).all(tenantId, ...leadIds) as CheckedMailbox[] }
+  catch (error) { return missingVerifier(error) }
 }
 
 export function publishedCandidateRowsForLeads(db: Database.Database, tenantId: string, leadIds: string[]): Record<string, PublishedCandidateRow[]> {

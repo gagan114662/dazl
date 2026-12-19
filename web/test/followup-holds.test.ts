@@ -183,3 +183,19 @@ bothEngines('#1980 only the exact failed mailbox loses its follow-up date until 
   await db.run("UPDATE email_candidates SET verification = 'verified', checked_at = ? WHERE tenant_id = 'ta'", [NOW + 5])
   assert.deepEqual(await status(), clear)
 })
+
+bothEngines('#2359 an old verifier schema has no history. Other read errors still hold follow-ups', async ({ db }) => {
+  await ready(db, 'ta')
+  const scheduled = async () => (await view(db, 'ta')).threads[0]
+  await db.run('ALTER TABLE email_candidates RENAME TO previous_verifier')
+  assert.equal((await scheduled()).next_due_at, due)
+  await db.run('CREATE TABLE email_candidates (tenant_id TEXT, lead_id TEXT, address TEXT, checked_at INTEGER)')
+  assert.equal((await scheduled()).next_due_at, due)
+  await db.run('ALTER TABLE email_candidates RENAME COLUMN checked_at TO verification')
+  assert.equal((await scheduled()).next_due_at, due)
+  await db.run('ALTER TABLE email_candidates ADD COLUMN checked_at INTEGER')
+  await db.run('ALTER TABLE email_candidates RENAME COLUMN address TO unavailable')
+  const held = await scheduled()
+  assert.equal(held.hold, 'authority_unreadable')
+  assert.equal(held.next_due_at, null)
+})

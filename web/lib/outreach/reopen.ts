@@ -12,7 +12,7 @@ import { contactPurposeRestricted } from './contact-purpose-db.ts'
 import { currentnessHeld } from './currentness.ts'
 import { accountSendCount, anyUncertainSend, tableExists } from './send-budget.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, leadHeld, leadHoldCode, recipientUndeliverable, recipientAllowed, recipientRefusalCode, leadEvidenceEligible, domainReviewHeld, domainHoldCode, OutreachError, testFixtureSend, unsubToken, DAILY_CAP, SENDING_STALE_S, type Deps } from './service.ts'
+import { composeBody, getSettings, isSuppressed, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, leadEvidenceEligible, domainReviewHeld, domainHoldCode, OutreachError, testFixtureSend, unsubToken, DAILY_CAP, SENDING_STALE_S, type Deps } from './service.ts'
 import { norm, replySafetyStale } from './store.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 
@@ -153,7 +153,8 @@ function accountPaused(db: Database.Database, tenantId: string): boolean {
 // test-fixture exemption. Checked before any Gmail work and again after the token await, before the claim.
 function leadGates(db: Database.Database, tenantId: string, r: { lead_id: string; to_email: string }): void {
   if (contactPurposeRestricted(db, tenantId, r.lead_id, r.to_email)) throw new OutreachError('not_sales_contact')
-  if (recipientUndeliverable(db, tenantId, r.lead_id, r.to_email)) throw new OutreachError('undeliverable')
+  const hold = dispatchMailboxHold(db, tenantId, r.lead_id, r.to_email)
+  if (hold) throw new OutreachError(hold)
   if (currentnessHeld(db, tenantId, r.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
   if (!leadEvidenceEligible(db, tenantId, r.lead_id)) throw new OutreachError('lead_evidence_withdrawn')
   if (domainReviewHeld(db, tenantId, r.lead_id, r.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, r.lead_id, r.to_email))
