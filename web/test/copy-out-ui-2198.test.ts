@@ -84,7 +84,7 @@ test('the Outreach page: copy-out replaces Send now while no mailbox can send, a
 
 test('the routes: the list carries copy-out, and the record actions need the send role and the copied words', () => {
   const list = read('../app/api/outreach/route.ts')
-  assert.match(list, /await withCopyOut\(db, user\.tenantId, listMessages\(db, user\.tenantId\)\)/)
+  assert.match(list, /await withCopyOut\(db, user\.tenantId, listMessages\(db, user\.tenantId, [^\n]*\)\)\n/)
   const route = read('../app/api/outreach/[id]/route.ts')
   assert.match(route, /else if \(action === 'approve_copy'\) approve\(db, g\.user\.tenantId, id, false, \{ copyOut: true \}\)/)
   const record = route.slice(route.indexOf("action === 'sent_manually' || action === 'followup_sent_manually'"), route.indexOf("else if (action === 'test')"))

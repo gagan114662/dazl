@@ -53,3 +53,12 @@ export function outcomes(i: { jobId: string; scanFailed: string | null; leads: P
   else if (!split) exceptions = null
   return { split, drafts: by('draft'), approved: by('approved'), sent: by('sent'), conversations, exceptions }
 }
+
+// #1711: what "Drafts to review" says when this search has none. accountWaiting is the account-wide count: null while
+// it loads, 'failed' when it could not be read. Only a count that was read as zero may say there are none anywhere.
+export function draftsEmptyLine(accountWaiting: number | null | 'failed'): { text: string; outreach: boolean } {
+  if (accountWaiting === 0) return { text: 'No drafts waiting.', outreach: false }
+  if (accountWaiting === null) return { text: 'No drafts waiting for this search.', outreach: false }
+  if (accountWaiting === 'failed') return { text: 'No drafts waiting for this search. Your other searches could not be checked just now. Open Outreach to see every draft.', outreach: true }
+  return { text: `No drafts waiting for this search. ${accountWaiting} waiting across all your searches.`, outreach: true }
+}
