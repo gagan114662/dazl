@@ -43,6 +43,7 @@ import { LeadHeatBadge } from './lead-heat-badge'
 import { plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
+import { rejectOne, pushOne, type BulkResult } from './leads-bulk.ts'
 import { useSearchView } from './search-view'
 import { requestDraft, type DraftFeedback } from '@/lib/outreach/draft-feedback'
 import { LookalikeExclusions, LookalikeReasons, type LookalikeFit } from './lookalike-fit'
@@ -620,6 +621,24 @@ export default function LeadsClient() {
     approvingRef.current.add(leadId); setApproving(a => ({ ...a, [leadId]: true }))
     try { const id = await makeDraft(leadId, likely); if (id) { setApproved(a => ({ ...a, [leadId]: true })); window.location.assign(new URL(`/app/outreach?${jobId ? `job_id=${encodeURIComponent(jobId)}&` : ''}message_id=${encodeURIComponent(id)}`, window.location.origin).href) } }
     finally { approvingRef.current.delete(leadId); setApproving(a => ({ ...a, [leadId]: false })) }
+  }
+  // The list's bulk bar (#1038): Reject and Push to CRM only. Approving stays on the lead's own card, beside its proof
+  // (owner decision 2026-12-12), so there is no bulk approve. No bulk endpoint: each selected lead goes through the same
+  // single-lead request as its card (quarantine, CRM push), so the server checks sign-in, role, workspace and the lead itself every time.
+  // A lead with a change already on its way is skipped rather than sent twice.
+  async function bulkStep(leadId: string, run: () => Promise<BulkResult>): Promise<BulkResult> {
+    if (approvingRef.current.has(leadId) || contactRequests.current.has(leadId)) return { ok: false, text: 'Another change to this lead is still being saved.' }
+    contactRequests.current.add(leadId)
+    try { return await run() } finally { contactRequests.current.delete(leadId) }
+  }
+  const bulkActions = {
+    reject: (leadId: string) => bulkStep(leadId, async () => {
+      const reason = rejectReason('')
+      const r = await rejectOne(leadId, reason)
+      if (r.ok) applyLeadDecision(leadId, { quarantined_at: Math.floor(Date.now() / 1000), quarantine_reason: reason })
+      return r
+    }),
+    ...(crmOn ? { push: (leadId: string) => bulkStep(leadId, () => pushOne(leadId)) } : {}),
   }
   async function makeDraft(leadId: string, likely = false): Promise<string | null> {
     const result = await requestDraft(leadId, likely)
@@ -1694,7 +1713,7 @@ export default function LeadsClient() {
               ? 'Lead results could not be checked. Refresh to try again.'
               : emptyLeadsMessage(status, 0, hiddenCount, currentView && !currentView.marked ? (currentView.discover ? reviewSplit.review.length : countLine?.needsReview) : 0, !showSeen && repeats.collapsible ? repeats.repeats : 0, !jobId && pastJobs ? pastJobs.filter(j => j.lead_count > 0).length : 0, currentView?.discover && !currentView.marked ? researchLeads.length : 0) ?? ''}</p>
         ) : (
-          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'research' ? researchIds.has(l.id) : researchIds.has(l.id) ? false : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} tab={leadTab} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} researchIds={researchIds} onVisibleIds={setVisibleIds} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
+          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'research' ? researchIds.has(l.id) : researchIds.has(l.id) ? false : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} tab={leadTab} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} researchIds={researchIds} onVisibleIds={setVisibleIds} bulk={bulkActions} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
         )}
       </div>
       {/* One lead, opened beside the list: everything about it and every action on it lives here, not on the row. */}

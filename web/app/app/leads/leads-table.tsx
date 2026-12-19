@@ -1,7 +1,8 @@
 'use client'
 // The Leads list: one line per lead, never wrapping (owner decision 2026-12-12: lists, not cards). Company, person,
 // signal with its date, fit, email status, and at most ONE small pill. A row has no buttons: clicking it (or Enter on
-// the company) opens the lead beside the list, where its proof and every action live. Sortable by fit and date; the
+// the company) opens the lead beside the list, where its proof and every action live. A row can be ticked (#1038); the
+// bar for ticked rows is leads-bulk-bar.tsx, which runs the same single-lead requests as the panel. Sortable by fit and date; the
 // choice survives reloads via leads-table-sort.ts. On a phone only the company and person columns show.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../ui/icons'
@@ -15,13 +16,15 @@ import { leadPerson } from '@/lib/people/lead-person'
 import { identityOf } from '@/lib/scan/opportunity'
 import { contactTotals, type ResultContactLead } from './result-contacts'
 import { readLeadsSort, writeLeadsSort, sortLeads, type LeadsSort, type LeadsSortKey } from './leads-table-sort.ts'
+import { BULK_MAX, NO_BULK_VIEW, afterBulk, rowResultText, toggle, prune, selectAll, type BulkActions, type BulkView } from './leads-bulk.ts'
+import { LeadsBulkBar } from './leads-bulk-bar'
 
 type TableLead = Parameters<typeof leadCardSummary>[0] & ResultContactLead & { lookalike_fit?: LookalikeFit | null }
 
 const channels = [['all', 'All'], ['contact', 'With contact'], ['email', 'Email'], ['phone', 'Phone']] as const
 type LeadTab = 'review' | 'approved' | 'rejected' | 'research'
 
-export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approved, openId, onOpen, onVisibleIds, researchIds }: {
+export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approved, openId, onOpen, onVisibleIds, researchIds, bulk }: {
   leads: TableLead[]
   jobId?: string | null
   tab: LeadTab
@@ -32,6 +35,7 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
   onOpen?: (leadId: string | null) => void
   onVisibleIds?: (ids: string[]) => void
   researchIds?: ReadonlySet<string>
+  bulk?: BulkActions
 }) {
   const [sort, setSort] = useState<LeadsSort>(() => readLeadsSort())
   const choose = (key: LeadsSortKey) => {
@@ -65,6 +69,16 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
   // The parent may supply a fresh leads array every render. Notify it only
   // when the ordered lead IDs or their search/tab actually change.
   const scope = jobId + '/' + tab
+  // Ticked rows (#1038), kept per search and tab. Only rows still in the list count, so a lead that was approved,
+  // rejected or filtered away is never acted on unseen.
+  const selectable = !!bulk && (tab === 'review' || tab === 'approved')
+  const [bulkViews, setBulkViews] = useState<Record<string, BulkView>>({})
+  const mine = bulkViews[scope] ?? NO_BULK_VIEW
+  const rowIds = rows.map(({ l }) => l.id)
+  const picked = selectable ? prune(mine.picked, rowIds) : []
+  const pick = (ids: string[]) => setBulkViews(views => ({ ...views, [scope]: { ...(views[scope] ?? NO_BULK_VIEW), picked: ids } }))
+  const full = picked.length >= BULK_MAX
+  const allPicked = picked.length > 0 && picked.length === Math.min(rowIds.length, BULK_MAX)
   const last = useRef<{ scope: string; ids: string[] } | null>(null)
   useEffect(() => {
     if (!onVisibleIds) { last.current = null; return }
@@ -115,32 +129,47 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
         </div>
       </div>
       {totals.lines > 0 && <p className="result-consent">Before calling or texting a U.S. or Canadian number, check consent and do-not-call rules.</p>}
+      {selectable && <LeadsBulkBar scope={scope} actions={bulk} note={mine.note}
+        chosen={picked}
+        onClear={() => pick([])}
+        onDone={(done, results, note) => setBulkViews(views => afterBulk(views, done, results, note))} />}
       <div id="result-table" className="overflow-x-auto">
       {/* Fixed column widths: the long cells (signal, email) shorten with an ellipsis and the status is never pushed off the edge. */}
       <table data-testid="leads-table" aria-label="Leads" className="lead-rows w-full text-sm table-fixed">
         <colgroup>
-          <col className="w-[20%]" /><col className="w-[17%]" /><col className="max-sm:hidden" /><col className="w-12 max-sm:hidden" /><col className="w-[23%] max-sm:hidden" /><col className="w-40 max-sm:hidden" />
+          {selectable && <col className="w-11" />}<col className="w-[20%]" /><col className="w-[17%]" /><col className="max-sm:hidden" /><col className="w-12 max-sm:hidden" /><col className="w-[23%] max-sm:hidden" /><col className="w-40 max-sm:hidden" />
         </colgroup>
         <thead>
           <tr className="text-left text-xs text-[var(--ink-3)] border-b border-[var(--line)]">
+            {selectable && <th className="lead-pick-cell"><label className="lead-pick">
+              <input type="checkbox" data-testid="select-all" checked={allPicked} ref={el => { if (el) el.indeterminate = picked.length > 0 && !allPicked }}
+                aria-label={rowIds.length > BULK_MAX ? `Select the first ${BULK_MAX} leads in this list` : 'Select all leads in this list'}
+                disabled={rowIds.length === 0} onChange={() => pick(allPicked ? [] : selectAll(rowIds))} />
+            </label></th>}
             <th className="px-3 font-medium">Company</th>
             <th className="px-3 font-medium">Person<span className="sm:hidden"> or contact</span></th>
             <th className="px-3 font-medium max-sm:hidden" aria-sort={order('date')}>Signal <button type="button" data-testid="sort-date" aria-label="Sort by signal date" onClick={() => choose('date')} className="font-normal underline decoration-dotted">date{arrow('date')}</button></th>
-            <th className="px-3 font-medium max-sm:hidden" aria-sort={order('fit')}><button type="button" data-testid="sort-fit" aria-label="Sort by fit" onClick={() => choose('fit')}>Fit{arrow('fit')}</button></th>
+            <th className="lead-fit px-3 font-medium max-sm:hidden" aria-sort={order('fit')}><button type="button" data-testid="sort-fit" aria-label="Sort by fit" onClick={() => choose('fit')}>Fit{arrow('fit')}</button></th>
             <th className="px-3 font-medium max-sm:hidden">Email or phone</th>
             <th className="px-3 font-medium max-sm:hidden">Status</th>
           </tr>
         </thead>
         <tbody>
           {rows.map(({ l, c, contact, person, research }) => {
+            const ticked = picked.includes(l.id), outcome = selectable ? mine.results[l.id] : undefined
             const value = contact?.email || contact?.lines[0]?.number
             const channel = value && <span className="result-contact" data-testid="result-contact"
               title={value + (contact?.email ? ' · Published email' : ' · Company main line') + ' · Open for source'}>
               <span className="sr-only">{contact?.email ? 'Published email ' : 'Company main line '}</span><bdi>{value}</bdi>
             </span>
             const open = openId === l.id
-            return (
+            return [
               <tr key={l.id} data-testid="leads-row" data-lead-id={l.id} aria-selected={open} onClick={() => onOpen?.(l.id)} className={open ? 'is-open' : undefined}>
+                {selectable && <td className="lead-pick-cell" onClick={e => e.stopPropagation()}><label className="lead-pick" onClick={e => e.stopPropagation()}>
+                  <input type="checkbox" data-testid="select-lead" aria-label={`Select ${c.company}`} checked={ticked}
+                    disabled={!ticked && full} title={!ticked && full ? `Up to ${BULK_MAX} leads at a time` : undefined}
+                    onChange={() => pick(toggle(picked, l.id))} />
+                </label></td>}
                 <td className="px-3 font-medium truncate"><button type="button" data-testid="open-lead" className="lead-open" title={c.company} onClick={e => { e.stopPropagation(); onOpen?.(l.id) }}>{c.company}</button></td>
                 <td className="px-3 truncate">
                   {channel && <span className="sm:hidden">{channel}</span>}
@@ -153,7 +182,7 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
                   </span>
                 </td>
                 <td className="px-3 truncate max-sm:hidden" title={[l.signal, c.date].filter(Boolean).join(' · ')}>{!research && <LookalikeInline fit={l.lookalike_fit} />}{l.signal}{c.date ? <span className={quiet}>{' · '}{c.date}</span> : null}</td>
-                <td className="px-3 max-sm:hidden">{l.fit ?? '—'}</td>
+                <td className="lead-fit px-3 max-sm:hidden">{l.fit ?? '—'}</td>
                 <td className="px-3 truncate max-sm:hidden">{channel || (!research && c.contactStatus ? <span className={quiet} data-testid="contact-status" title={c.contactStatus.text}>{c.contactStatus.text}</span> : <span className="text-[var(--ink-3)]">—</span>)}</td>
                 {/* the row's one pill: ready to contact (or why not yet); a decision already made is plain grey words */}
                 <td className="px-3 whitespace-nowrap max-sm:hidden">
@@ -163,8 +192,10 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
                     : drafted == null ? <span className={quiet}>couldn&apos;t load</span>
                     : <LeadHeatBadge lead={l} />}
                 </td>
-              </tr>
-            )
+              </tr>,
+              // What a bulk action did to this lead, on a line of its own: never cut short, and shown at every width.
+              outcome && <tr key={l.id + ':result'} className="lead-row-note" data-testid="bulk-row-result" data-state={outcome.ok ? 'ok' : outcome.state ?? 'failed'}><td colSpan={7}><span className="sr-only">{c.company}: </span>{rowResultText(outcome)}</td></tr>,
+            ]
           })}
         </tbody>
       </table>
