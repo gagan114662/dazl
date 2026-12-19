@@ -4,6 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
+import { readFileSync } from 'node:fs'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { syncLead, CrmPushError, SEARCH_SETTLE_SECONDS, claimPush, reclaimPush, finishClaim, claimState, claimStates, standingText, resolveClaim, type CrmLead, type PriorPush } from '../lib/crm/index.ts'
 
@@ -318,4 +319,13 @@ test('#365 a claim remembers whether this workspace\'s push created its record: 
   assert.ok(finishClaim(db, 'A', 'hubspot', 'retry', r.attemptId, 'failed', null, 1011, { result: 'failed', reason: 'gone' }))
   finish('retry', 'ok', '2', 'already', 1020)
   assert.equal(reclaimPush(db, 'A', 'hubspot', 'retry', 1030)?.created, false)
+})
+
+// New HubSpot accounts offer service keys, not private apps; both are the same Bearer token.
+test('#365 the Settings form asks for a "HubSpot access token" and says how to make one, with the scopes it needs', () => {
+  const panel = readFileSync(new URL('../app/app/settings/crm-panel.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(panel, /Private app access token/)
+  assert.match(panel, /aria-label=\{provider === 'hubspot' \? 'HubSpot access token'/)
+  assert.match(panel, /Settings &gt; Development &gt; Keys &gt; Service Keys \(on older accounts, a private app\)/)
+  for (const scope of ['crm.objects.contacts.read', 'crm.objects.contacts.write', 'crm.objects.companies.read', 'crm.objects.companies.write']) assert.ok(panel.includes(scope), scope)
 })

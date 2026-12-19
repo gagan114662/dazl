@@ -1,5 +1,5 @@
 // Push a lead to the tenant's own CRM. Per-user credentials stored encrypted in the
-// connectors vault (never returned by any API). Three targets: HubSpot (private-app
+// connectors vault (never returned by any API). Three targets: HubSpot (service-key or private-app
 // token), Pipedrive (API token), or a generic HTTPS webhook the tenant controls.
 // A push failure is reported to the caller, never swallowed silently.
 import { createHash, randomBytes } from 'node:crypto'
@@ -219,7 +219,9 @@ export async function pushLead(cfg: CrmConfig, lead: CrmLead, fetchImpl?: typeof
 //   done     the stored record is read first, and is written only when BOTH hold: this workspace's own push created
 //            it (the claim's created_id, recorded at creation), and the lead has a value for a field that is EMPTY in
 //            the CRM now (an email found since). Then only those empty fields are sent (HubSpot PATCH, Pipedrive PUT,
-//            by id). A value already in the CRM is never replaced: a person may have corrected it. A record dazl did
+//            by id). A value already in the CRM is never replaced: a person may have corrected it. One window stays
+//            open: the record is read, then written, and neither CRM offers a conditional write, so a value a person
+//            types into an empty field in the sub-second gap between the two can be overwritten. A record dazl did
 //            not create (HubSpot named it for a duplicate email, a lookup by email found it, the person said it is
 //            there) is linked and shown as "already there", and never written: two leads can share an address, and a
 //            salesperson's own contact is theirs. A stored record that no longer answers by id is called gone only

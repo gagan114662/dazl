@@ -36,7 +36,10 @@ export default function CrmPanel() {
           {provider === 'webhook' ? (
             <input className="field w-full" type="url" placeholder="https://your-endpoint.example/dazl" value={secret} onChange={e => setSecret(e.target.value)} />
           ) : (
-            <input className="field w-full" type="password" placeholder={provider === 'hubspot' ? 'Private app access token' : 'Pipedrive API token'} value={secret} onChange={e => setSecret(e.target.value)} />
+            <>
+              <input className="field w-full" type="password" placeholder={provider === 'hubspot' ? 'HubSpot access token' : 'Pipedrive API token'} aria-label={provider === 'hubspot' ? 'HubSpot access token' : 'Pipedrive API token'} aria-describedby={provider === 'hubspot' ? 'crm-hubspot-help' : undefined} value={secret} onChange={e => setSecret(e.target.value)} />
+              {provider === 'hubspot' && <p id="crm-hubspot-help" className="text-[#555] text-sm mt-2">In HubSpot, create a service key under Settings &gt; Development &gt; Keys &gt; Service Keys (on older accounts, a private app) with these scopes: crm.objects.contacts.read, crm.objects.contacts.write, crm.objects.companies.read, crm.objects.companies.write. Paste its token here.</p>}
+            </>
           )}
           <button className="btn-primary" disabled={!secret.trim()} onClick={() => act(provider === 'webhook' ? { action: 'save', provider, url: secret.trim() } : { action: 'save', provider, key: secret.trim() })}>Connect</button>
         </div>
