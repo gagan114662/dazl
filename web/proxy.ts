@@ -6,6 +6,7 @@ import { checkSessionWithin } from '@/lib/auth-gate'
 import { warmStore } from '@/lib/store-warm'
 import { isServerActionProbe } from '@/lib/ops/server-action-probe'
 import { canonicalPageUrl } from '@/lib/canonical-host'
+import { DEV_CONTENT_SECURITY_POLICY, STATIC_NOTICE_CONTENT_SECURITY_POLICY, appContentSecurityPolicy, newCspNonce } from '@/lib/csp'
 import { SESSION_FIX_COOKIE, oldDomainSessionExpiry, shouldDropOldSessionCookie } from '@/lib/session-cookie'
 
 // Runs before /app pages and /api routes (Node runtime). Gives each request an id (lib/ops/request-log.ts), logs it
@@ -64,15 +65,22 @@ export async function proxy(req: NextRequest) {
       logLine({ level: 'error', type: 'app_request_unchecked', request_id: id, path: routeTemplate(pathname), proxy_ms: Math.round(performance.now() - t0) })
       const again = escapeHtml(pathname + req.nextUrl.search)
       return new NextResponse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>dazl</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem"><h1 style="font-size:1.25rem">We couldn't open your workspace just now</h1><p>You're still signed in. Please try again in a moment.</p><p><a href="${again}">Try again</a></p></body></html>`,
-        { status: 503, headers: { 'content-type': 'text/html; charset=utf-8', 'retry-after': '5', 'cache-control': 'no-store', 'x-request-id': id } })
+        { status: 503, headers: { 'content-type': 'text/html; charset=utf-8', 'retry-after': '5', 'cache-control': 'no-store', 'x-request-id': id, 'content-security-policy': STATIC_NOTICE_CONTENT_SECURITY_POLICY } })
     }
   }
   // #1463: each /app page request's time in this proxy (store warm + session check), logged on every request
   if (pathname.startsWith('/app')) logLine({ level: 'info', type: 'app_request', request_id: id, path: routeTemplate(pathname), proxy_ms: Math.round(performance.now() - t0) })
   const headers = new Headers(req.headers)
   headers.set('x-request-id', id)
+  // #1672: a signed-in /app page gets a nonce policy (lib/csp.ts). next.config.ts sends none for these paths. The policy also goes
+  // on the request that is rendered: Next reads the nonce there and writes it on the inline scripts it renders for this request.
+  const appPage = pathname === '/app' || pathname.startsWith('/app/')
+  const dev = process.env.NODE_ENV === 'development'
+  const csp = !appPage ? null : dev ? DEV_CONTENT_SECURITY_POLICY : appContentSecurityPolicy(newCspNonce())
+  if (csp && !dev) headers.set('content-security-policy', csp)
   const res = NextResponse.next({ request: { headers } })
   res.headers.set('x-request-id', id)
+  if (csp) res.headers.set('content-security-policy', csp)
   return res
 }
 

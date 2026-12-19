@@ -16,12 +16,20 @@ const securityHeaders = [
   { key: 'X-Content-Type-Options', value: 'nosniff' },
   { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
   { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
-  {
-    key: 'Content-Security-Policy',
-    // Next.js needs inline scripts/styles for hydration; tighten with nonces later.
-    value: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
-  },
 ]
+
+// #1672. This policy is for every page but the signed-in /app ones. Those are rendered per request and get a per-request nonce
+// policy from proxy.ts (lib/csp.ts), so the source below leaves them out and each page has exactly one policy.
+// The pages here are prerendered, and a nonce needs a request, so scripts keep 'unsafe-inline': the framework's inline scripts
+// in a prerendered page differ per page and per build. Tightened without a nonce: an inline <style> element is refused
+// (style-src-elem; the app ships stylesheets only, and style attributes stay allowed), and so are plugins (object-src).
+// style-src stays as the fallback for a browser that does not know the -elem/-attr pair. `next dev` keeps the earlier policy:
+// its overlay writes inline <style> elements.
+const CONTENT_SECURITY_POLICY = process.env.NODE_ENV === 'development'
+  ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  : "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+// Every path except /app and /app/... (path-to-regexp syntax, for headers() below).
+const NOT_APP_PAGES = '/((?!app(?:/|$)).*)'
 
 // The staging build alone registers route.staging.ts as an App Router handler.
 const nextConfig: NextConfig = {
@@ -56,6 +64,7 @@ const nextConfig: NextConfig = {
     const fontLicences = [{ key: 'Cache-Control', value: 'public, max-age=3600' }]
     return [
       { source: '/:path*', headers: [...securityHeaders, ...staging] },
+      { source: NOT_APP_PAGES, headers: [{ key: 'Content-Security-Policy', value: CONTENT_SECURITY_POLICY }] },
       { source: `/fonts/:file(${FONT_FILE_PATTERN})`, headers: fonts },
       { source: '/fonts/:file([A-Za-z-]+\\.txt)', headers: fontLicences },
     ]
