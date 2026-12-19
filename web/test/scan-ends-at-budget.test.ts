@@ -1,6 +1,7 @@
 // A search that reaches its own spending limit, as a real scan job (lib/scan/runner.ts): the job finishes done, the leads it
 // had stored while it ran are still there, and its report names the limit as the reason it stopped. With nothing confirmed
-// before the limit, it ends as the budget stop the person is already told about in plain words.
+// before the limit it finishes the same way (#1910): done and partial, never failed. Only a search whose first question the
+// limit refuses could not start, and fails as the limit stop.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costing, gatewayEnv, scanOf, withEnv, world, type Scan } from './helpers/search-budget-world.ts'
@@ -36,10 +37,11 @@ test('a scan whose search reaches its budget finishes done, with the leads it st
       assert.equal(report.discover?.stop, 'end_turn')
       assert.equal(report.discover?.note, 'The search stopped at its spending limit after checking 3 companies. 3 more it had found were not checked.')
       assert.deepEqual(report.discover?.cut_short, ['spend_limit'])
-      // nothing was asked of the model after the refusal, and the refusal was the search's own: the ledger refused nothing
+      // nothing was asked of the model after the refusal. The refusal was the search's own budget, and it is on the ledger (#1910)
       assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_research_turn').map(c => c.company), ['Buyer 0 Offices', 'Buyer 1 Offices', 'Buyer 2 Offices'])
       assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_same_places'), [])
-      assert.deepEqual(scan.calls().filter(c => c.status !== 'settled'), [], 'every call on the ledger was sent and settled')
+      assert.deepEqual(scan.calls().filter(c => c.status !== 'settled').map(c => [c.kind, c.status, c.reason, c.actual_usd]), [['llm.anthropic', 'refused', 'scan_spend_cap', null]], 'every call that was sent is settled; the one refused is recorded with its reason')
+      assert.equal(row.refusals, 0, 'the ledger\'s own cap refused nothing')
       assert.ok(row.spent <= 0.8, `spent ${row.spent} of a budget of 0.80`)
       // what the person reads: a finished search with leads, and that it is partial because it reached its limit
       const shown = await scan.shown()
@@ -50,7 +52,9 @@ test('a scan whose search reaches its budget finishes done, with the leads it st
   } finally { globalThis.fetch = real }
 })
 
-test('a scan whose search reaches its budget before any company is confirmed ends as a spending-limit stop, in plain words', async () => {
+// #1910 (production, 2026-12-19): this used to fail the scan as spend_refused with "This search hit its spending limit. Contact us
+// to raise it." and nothing kept. The search ran and paid for what it asked, so it ends finished, and says it is partial and why.
+test('a scan whose search reaches its budget before any company is confirmed finishes done and partial, with the limit named in plain words', async () => {
   const real = globalThis.fetch
   // The answer that names the companies uses the budget up: no company's research is ever asked for.
   const w = world({ companies: 6, usage: call => call.kind === 'buyer_candidates' ? costing(0.75) : costing(0.003) })
@@ -58,15 +62,23 @@ test('a scan whose search reaches its budget before any company is confirmed end
   try {
     await withEnv(SETTINGS, async () => {
       const scan = await scanOf(w)
-      assert.equal(await runJob(scan.db, scan.job, scan.deps), 'failed')
+      assert.equal(await runJob(scan.db, scan.job, scan.deps), 'done')
       const row = scan.row()
-      assert.deepEqual([row.status, row.error], ['failed', 'spend_refused'])
+      assert.deepEqual([row.status, row.error, row.verified, row.needs_review, row.candidates], ['done', null, 0, 0, 0])
       assert.deepEqual(scan.leads(), [])
-      assert.deepEqual(scan.report().stop, { code: 'spend_refused', spend_refusal_reason: 'scan_spend_cap' })
+      assert.deepEqual(scan.report().stop, { code: 'budget_stopped', spend_refusal_reason: 'scan_spend_cap' })
+      assert.equal(scan.report().discover?.stop, 'end_turn')
+      assert.equal(scan.report().discover?.note, 'The search stopped at its spending limit after checking 0 companies. 6 more it had found were not checked.')
+      assert.deepEqual(scan.report().discover?.cut_short, ['spend_limit'])
       assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_research_turn'), [])
+      assert.deepEqual(scan.calls().filter(c => c.status !== 'settled').map(c => [c.status, c.reason]), [['refused', 'scan_spend_cap']], 'the refused question is on the ledger')
       const shown = await scan.shown()
-      assert.equal(shown.outcome.spend_limit, true)
-      assert.equal(plainRun(runStatus(shown.outcome as never, 0)).label, SPEND_LIMIT, 'never an unexplained failure')
+      assert.equal(shown.outcome.kind, 'none_extracted')
+      assert.match(shown.outcome.detail ?? '', /^The search reached its spending limit before it finished checking any company it had found\. This does not show that no matching companies exist\./)
+      assert.doesNotMatch(shown.outcome.detail ?? '', /rewording|returned no candidates/)
+      assert.equal(shown.outcome.spend_limit, undefined)
+      assert.notEqual(plainRun(runStatus(shown.outcome as never, 0)).label, SPEND_LIMIT, 'never "contact us to raise it" for a search that ran')
+      assert.match(shown.outcome.partial ?? '', /reached its spending limit/)
     })
   } finally { globalThis.fetch = real }
 })
@@ -118,9 +130,11 @@ for (const [window, limits] of [['day', { DAZL_OWNER_DAY_MAX_USD: '0.2', DAZL_OW
   })
 }
 
-test('several questions in flight at once: the ledger refusing one at the edge of its cap ends the scan done with its leads, never failed', async () => {
-  // Six companies are researched at once, and each question holds its worst case (about eleven cents) on the ledger while it is out. So the
-  // ledger's cap (US$1.00) is reached by what is held before the search's own budget (US$0.80) is reached by what has been spent.
+test('several questions in flight at once: what they have set aside never makes the ledger refuse one; the scan ends at its own budget, done with its leads', async () => {
+  // Six companies are researched at once, and each question holds its worst case (about eleven cents) on the ledger while it is out. The
+  // ledger's cap is US$1.00 and the search's budget US$0.80. #1910: the search counts what its questions in flight have set aside and
+  // waits for an answer when the next one does not fit beside them, so the ledger is never asked for more than it has (it used to
+  // refuse one, over_cap, with half the budget unspent) and the search goes on to its own budget.
   const real = globalThis.fetch
   const w = world({ companies: 30, usage: call => call.kind === 'buyer_research_turn' ? costing(0.05) : costing(0.003) })
   globalThis.fetch = w.fetch
@@ -129,12 +143,13 @@ test('several questions in flight at once: the ledger refusing one at the edge o
       const scan = await scanOf(w)
       assert.equal(await runJob(scan.db, scan.job, scan.deps), 'done')
       const row = scan.row(), refused = scan.calls().filter(c => c.status === 'refused').map(c => c.reason)
-      assert.ok(refused.length > 0 && refused.every(r => r === 'over_cap'), `the ledger refused at the edge of its cap: ${JSON.stringify(refused)}`)
+      assert.ok(refused.length > 0 && refused.every(r => r === 'scan_spend_cap'), `only the search's own budget refused a question: ${JSON.stringify(refused)}`)
+      assert.equal(row.refusals, 0, 'the ledger\'s cap refused nothing')
       assert.deepEqual([row.status, row.error], ['done', null])
-      assert.deepEqual(scan.report().stop, { code: 'budget_stopped', spend_refusal_reason: 'over_cap' })
+      assert.deepEqual(scan.report().stop, { code: 'budget_stopped', spend_refusal_reason: 'scan_spend_cap' })
       // Each fixture page refers to one company. Classification and research are separate requests.
       const paidFor = [...new Set(w.calls.filter(c => c.kind === 'buyer_research_turn').map(c => c.company))].sort()
-      assert.ok(paidFor.length >= 6, `${paidFor.length} companies were researched`)
+      assert.ok(paidFor.length >= 13, `${paidFor.length} companies were researched: all that US$0.80 pays for at five cents each`)
       assert.deepEqual(scan.leads().map(l => l.company), paidFor)
       assert.equal(row.verified, paidFor.length)
       const unclassified = w.docs.filter(d => !w.classifiedUrls.has(d.url)).length
@@ -142,7 +157,8 @@ test('several questions in flight at once: the ledger refusing one at the edge o
       const uncheckedText = unchecked ? ` ${unchecked} more it had found ${unchecked === 1 ? 'was' : 'were'} not checked.` : ''
       const unreadText = unclassified ? ` ${unclassified} ${unclassified === 1 ? 'page' : 'pages'} it had found ${unclassified === 1 ? 'was' : 'were'} not read.` : ''
       assert.equal(scan.report().discover?.note, `The search stopped at its spending limit after checking ${paidFor.length} companies.${uncheckedText}${unreadText}`)
-      assert.ok(row.spent <= 1 + 1e-9, `the ledger stayed inside its cap: ${row.spent}`)
+      const settled = scan.calls().filter(c => c.status === 'settled').reduce((sum, c) => sum + (c.actual_usd ?? 0), 0)
+      assert.ok(settled <= 0.8 + 1e-9 && row.spent <= 0.8 + 1e-9, `the search stayed inside its budget: ${settled}`)
       assert.deepEqual(scan.calls().filter(c => c.status === 'reserved'), [], 'nothing is left held')
     })
   } finally { globalThis.fetch = real }
