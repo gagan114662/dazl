@@ -12,6 +12,7 @@ import { createPasswordUser, createSession } from '../../lib/auth-db.ts'
 import { resetStoreWarmForTest } from '../../lib/store-warm.ts'
 import { CHUNK_RECOVERY_INLINE, STALL_WATCH_INLINE } from '../../lib/inline-scripts.ts'
 import { proxy } from '../../proxy.ts'
+import { ROUTE_TEMPLATES } from '../../lib/ops/routes.ts'
 import { allowsAnyInline, parseCsp, refusedInlineScripts, scriptSources } from './csp-audit.mjs'
 
 const require = createRequire(import.meta.url)
@@ -94,6 +95,27 @@ test('#1672 proxy: a nonce cannot be chosen by the caller, and the 503 retry pag
   raw.close()
   const retry = await proxy(req('/app/leads', token))
   assert.equal(retry.status, 503); assert.equal(policy(retry), ''); assert.equal(retry.headers.get('content-security-policy'), null)
+})
+
+// CI, PR #2384: /app/does-not-exist is answered with the prerendered not-found document, which has no nonce in it, yet it carried
+// the nonce policy, so all 14 of its inline scripts were reported. The header and the way the document was rendered must agree.
+test('#1672 proxy: policy by route: every /app page route gets the nonce policy; a path that is no /app page (served as the prerendered not-found) gets none', async () => {
+  const { db, token } = await store(); setDb(db)
+  const pages = ROUTE_TEMPLATES.filter(t => t === '/app' || t.startsWith('/app/'))
+  assert.ok(pages.length >= 20 && pages.includes('/app/leads/[id]'), 'the /app page routes are listed')
+  for (const t of pages) {
+    const path = t.replace(/\[[^\]]+\]/g, 'x1')
+    const r = await proxy(req(path, token))
+    assert.ok(getScriptNonceFromHeader(policy(r)), `${path}: rendered for the request, so it gets the nonce policy`)
+    assert.equal(r.headers.get('x-middleware-request-content-security-policy-report-only'), policy(r), `${path}: and the render gets the same nonce`)
+  }
+  for (const path of ['/app/does-not-exist', '/app/leads/x1/more', '/app/Leads', '/app/%6Ceads', '/app/leads.txt']) {
+    const r = await proxy(req(path, token))
+    assert.equal(r.headers.get('x-middleware-next'), '1', `${path}: passed on (Next answers 404)`)
+    assert.equal(policy(r), '', `${path}: no nonce policy on a document that was not rendered with a nonce`)
+    assert.equal(r.headers.get('x-middleware-request-content-security-policy-report-only'), null, `${path}: nothing forwarded`)
+    assert.equal(r.headers.get('content-security-policy'), null, path)
+  }
 })
 
 test('#1672 proxy: an API call gets no page policy from the proxy', async () => {

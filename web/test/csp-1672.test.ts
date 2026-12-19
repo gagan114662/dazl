@@ -77,7 +77,7 @@ test('#1672 an /app page: the enforced policy is unchanged while the nonce polic
 })
 
 test('#1672 an /app page: the report-only policy the real proxy sends (nonce, shell hashes, forwarded to the render)', () => {
-  passed(child('./test/helpers/tenant-route-loader.mjs', './test/helpers/csp-proxy-runtime.mts'), 5)
+  passed(child('./test/helpers/tenant-route-loader.mjs', './test/helpers/csp-proxy-runtime.mts'), 6)
 })
 
 test('#1672 the report endpoint through the real route file: never cross-origin, size capped, rate limited, logs three reduced facts', () => {

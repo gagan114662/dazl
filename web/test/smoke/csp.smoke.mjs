@@ -3,14 +3,17 @@
 // (also the last step of `npm run test:smoke`). Isolation as in harness.mjs: throwaway database, fenced server.
 //
 // Signed-in /app pages. The enforced policy must be exactly the one they had before; the nonce policy (proxy.ts, lib/csp.ts) is
-// sent as Content-Security-Policy-Report-Only. Checked for every /app page, for /app/does-not-exist (the not-found page) and for
-// a page forced into the /app error boundary:
+// sent as Content-Security-Policy-Report-Only. Checked for every /app page (the ones with an [id] too, with a made-up id) and
+// for a page forced into the /app error boundary:
 // - the report-only policy has a nonce, no 'unsafe-inline' in effect and no 'unsafe-eval' for scripts, a new nonce per request;
 // - EVERY inline script in the HTML as served carries that nonce or has its sha256 in the policy (the prerendered shell's
 //   scripts); any other is printed with its hash and fails the check; the same for inline <style> elements (nonce only);
 // - in Chromium the page raises NO securitypolicyviolation, enforced or report-only, and the server receives no report;
 // - control: a script injected into a page does raise a report-only violation, and the report reaches /api/csp-report, which
 //   logs it. (So "no violation" above means the policy was watching.)
+// /app/does-not-exist is no /app page: it is answered 404 with the prerendered not-found document, which has no nonce in it,
+// so it must carry the enforced policy alone (no report-only policy) and raise no violation. For every document under /app the
+// rule is the same: a nonce policy only on a document whose scripts carry that nonce.
 // Public pages (static policy from next.config.ts, enforced), every public page under app/: no inline <style> element in the
 // HTML or in the page after it has run, no violation in Chromium; the four known prerendered ones are still served prerendered.
 // Their scripts still run under 'unsafe-inline'; the check prints how many inline scripts each has.
@@ -39,6 +42,17 @@ function publicRoutes(dir = path.join(root, 'app'), route = '') {
   return out.sort()
 }
 const routes = appRoutes()
+// The /app pages with a dynamic segment, each with a made-up id (the page renders for the request and says what it has to).
+function dynamicAppRoutes(dir = path.join(root, 'app/app'), route = '/app', dynamic = false) {
+  const out = []
+  for (const name of readdirSync(dir)) {
+    const full = path.join(dir, name)
+    if (statSync(full).isDirectory()) { if (!name.startsWith('_')) out.push(...dynamicAppRoutes(full, `${route}/${name.startsWith('[') ? 'x1' : name}`, dynamic || name.startsWith('['))) }
+    else if (name === 'page.tsx' && dynamic) out.push(route)
+  }
+  return out.sort()
+}
+const dynamicRoutes = dynamicAppRoutes()
 const NOT_FOUND = '/app/does-not-exist'
 const publics = [...new Set([...PRERENDERED, ...publicRoutes()])]
 const srv = await startServer()
@@ -55,14 +69,22 @@ try {
   // 1. the HTML and headers as served
   let audited = 0
   const nonces = new Set()
-  for (const route of [...routes, NOT_FOUND]) {
+  for (const route of [...routes, ...dynamicRoutes, NOT_FOUND]) {
     const r = await get(route, true)
     const html = await r.text()
     if (r.status >= 300 && r.status < 400) { console.log(`ok   ${route} -> ${r.status} ${r.headers.get('location')} (no document)`); continue }
-    if (route === NOT_FOUND ? r.status !== 404 : r.status !== 200) { fail(route, `HTTP ${r.status}`); continue }
+    // a page answers 200; a made-up id may also be answered 404 by the page itself; the unknown path is 404
+    if (route === NOT_FOUND ? r.status !== 404 : r.status !== 200 && !(r.status === 404 && dynamicRoutes.includes(route))) { fail(route, `HTTP ${r.status}`); continue }
     const before = failures.length
     if (r.headers.get('content-security-policy') !== LEGACY) fail(route, `the enforced policy changed: ${r.headers.get('content-security-policy') ?? '(none)'}`)
     const csp = r.headers.get('content-security-policy-report-only') ?? ''
+    if (route === NOT_FOUND) {
+      // the prerendered not-found document: no nonce in it, so no nonce policy on it
+      if (csp) fail(route, `a nonce policy on a document that is not a page route: ${csp}`)
+      if (inlineScripts(html).some(s => s.nonce)) fail(route, 'this document was expected to be the prerendered one, but its scripts carry a nonce')
+      if (failures.length === before) console.log(`ok   ${route}: HTTP 404, the prerendered not-found document under the enforced policy alone`)
+      continue
+    }
     const nonce = nonceOf(csp)
     if (!nonce) fail(route, `no nonce in the report-only policy: ${csp || '(no policy)'}`)
     if (allowsAnyInline(csp)) fail(route, "'unsafe-inline' is in effect for scripts")
@@ -124,7 +146,7 @@ try {
   }
 
   const signedCtx = await newContext(browser, srv); await watch(signedCtx)
-  for (const route of [...routes, NOT_FOUND]) {
+  for (const route of [...routes, ...dynamicRoutes, NOT_FOUND]) {
     const { page, errs } = await open(signedCtx, route)
     await check(page, errs, route)
     await page.close()
@@ -196,4 +218,4 @@ try {
   srv.stop()
 }
 if (failures.length) { console.log(`\n${failures.length} Content-Security-Policy problem(s)`); process.exit(1) }
-console.log(`\nContent-Security-Policy holds on the production build: ${routes.length} /app pages, the not-found page and a forced error page raise no report under the nonce policy (report-only); ${publics.length} public pages have no inline <style> and raise no violation.`)
+console.log(`\nContent-Security-Policy holds on the production build: ${routes.length + dynamicRoutes.length} /app pages and a forced error page raise no report under the nonce policy (report-only), and the not-found document under /app carries the enforced policy alone; ${publics.length} public pages have no inline <style> and raise no violation.`)

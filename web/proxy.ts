@@ -75,9 +75,15 @@ export async function proxy(req: NextRequest) {
   // #1672: a signed-in /app page also gets the nonce policy (lib/csp.ts), report-only for now: the enforced policy is still the
   // static one from next.config.ts, so nothing this policy would refuse is blocked yet; it is reported to /api/csp-report. The
   // policy also goes on the request that is rendered: Next reads the nonce there and writes it on the inline scripts it renders
-  // for this request. To enforce it: send it as 'content-security-policy' here and drop the /app entry in next.config.ts.
+  // for this request. To enforce it: change CSP_HEADER below to 'content-security-policy' (a page then has this policy and the
+  // static one, and a browser applies both).
+  // Only a path that is one of the /app page routes (lib/ops/routes.ts) gets it: those are rendered for the request. Any other
+  // path under /app is answered with the prerendered not-found document, which has no nonce in it, so it keeps the static policy
+  // alone: the header a document carries and the way it was rendered always agree.
   // Not under `next dev`: React's development build evaluates code, so every page would report.
-  const csp = (pathname === '/app' || pathname.startsWith('/app/')) && process.env.NODE_ENV !== 'development' ? appContentSecurityPolicy(newCspNonce()) : null
+  const template = routeTemplate(pathname)
+  const appPage = template === '/app' || (template.startsWith('/app/') && template !== '/app/[unknown]')
+  const csp = appPage && process.env.NODE_ENV !== 'development' ? appContentSecurityPolicy(newCspNonce()) : null
   // Next takes the nonce from the first of the two policy headers on the request: only ours is ever there
   if (csp) { headers.delete('content-security-policy'); headers.set(CSP_HEADER, csp) }
   const res = NextResponse.next({ request: { headers } })
