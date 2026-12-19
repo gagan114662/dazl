@@ -1008,9 +1008,11 @@ function hasUnsettledCall(db: Database.Database, job: Job): boolean {
 function failOrRetry(db: Database.Database, job: Job, e: unknown, ledger?: SourceRunLedger): 'done' | 'failed' | 'retry' {
   failureCause.set(job, e)
   if (e instanceof DiscoverySaveFailed) {
-    // Both publication attempts failed. Commit just the terminal state and
-    // usage, leaving every previously streamed lead and contact intact.
-    finish(db, job, 'failed', 'discovery_save_failed', null, null, ledger)
+    // The report itself may be the write that failed both times. Commit the
+    // terminal state first so its failure cannot leave a paid job reclaimable.
+    if (finish(db, job, 'failed', 'discovery_save_failed')) {
+      ledger?.flushModelCalls(db, job.id, job.attempts)
+    }
     return 'failed'
   }
   if (e instanceof ScanTimedOut) { finish(db, job, 'failed', 'scan_timeout', null, null, ledger); return 'failed' }

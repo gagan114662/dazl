@@ -14,7 +14,7 @@ import Database from 'better-sqlite3'
 import { randomBytes } from 'node:crypto'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { saveKey } from '../lib/llm/key-store.ts'
-import { createQueryJob, listLeads } from '../lib/scan/store.ts'
+import { createQueryJob, listLeads, reapStaleRunningJobs } from '../lib/scan/store.ts'
 import { claimKeyedJob, discoverLaneEnabled, runJob, streamDiscoveryLeadProgress } from '../lib/scan/runner.ts'
 import { enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { leadHoldReason, timingOptsFor } from '../lib/outreach/lead-hold.ts'
@@ -593,7 +593,7 @@ for (const mode of ['no crawl', 'website crawl', 'write failure']) test(`#1910 #
   assert.ok(rows.some(row => row.connector === 'discover' && row.kind === 'person' && row.value === 'Dana Ruiz, Practice Owner'))
 })
 
-test('#1910 #2124 repeated lead insert failures never requeue a settled search or erase streamed contacts', async t => {
+for (const rejection of ['leads', 'scan_source_runs', 'all reports'] as const) test(`#1910 #2124 repeated write failures never requeue a settled search or erase streamed contacts (${rejection})`, async t => {
   const db = new Database(':memory:')
   t.after(async () => { await flushModelOutcomes(); db.close() })
   migrateAllSqlite(db)
@@ -609,9 +609,11 @@ test('#1910 #2124 repeated lead insert failures never requeue a settled search o
   assert.ok(streamed)
   const faults: string[] = []
   t.after(setScanFailureReporter(event => { faults.push(event.code) }))
-  // Both the regular publication and the contact-free fallback insert leads.
-  db.exec(`CREATE TEMP TRIGGER reject_lead BEFORE INSERT ON leads
-    BEGIN SELECT RAISE(ABORT, 'lead write unavailable'); END`)
+  // Reject both the initial publication and its fallback, leaving scan_jobs
+  // writable. Even a broken usage report must not let the reaper retry.
+  const blocked = rejection === 'all reports' ? ['scan_source_runs', 'scan_run_report', 'scan_model_calls'] : [rejection]
+  for (const table of blocked) db.exec(`CREATE TEMP TRIGGER reject_${table} BEFORE INSERT ON ${table}
+    BEGIN SELECT RAISE(ABORT, 'publication unavailable'); END`)
   let runs = 0
   const result = await runJob(db, job, {
     master, discover: true, enrichImpl: null,
@@ -628,11 +630,13 @@ test('#1910 #2124 repeated lead insert failures never requeue a settled search o
   assert.deepEqual(faults, ['discovery_save_failed'])
   assert.deepEqual(db.prepare('SELECT status, error FROM scan_jobs WHERE id = ?').get(id),
     { status: 'failed', error: 'discovery_save_failed' })
+  db.prepare("UPDATE scan_jobs SET claimed_at = 0 WHERE id = ? AND status = 'running'").run(id)
+  reapStaleRunningJobs(db)
   assert.equal(claimKeyedJob(db, id), null)
-  assert.deepEqual(db.prepare('SELECT kind FROM scan_spend_calls WHERE scan_job_id = ? ORDER BY rowid').all(id),
-    [{ kind: 'llm.anthropic' }, { kind: 'llm.anthropic.web_search' }])
+  assert.deepEqual(db.prepare('SELECT kind, status FROM scan_spend_calls WHERE scan_job_id = ? ORDER BY rowid').all(id),
+    [{ kind: 'llm.anthropic', status: 'settled' }, { kind: 'llm.anthropic.web_search', status: 'settled' }])
   assert.deepEqual(db.prepare('SELECT input_tokens, output_tokens FROM scan_model_calls WHERE job_id = ?').all(id),
-    [{ input_tokens: 100, output_tokens: 30 }])
+    rejection === 'all reports' ? [] : [{ input_tokens: 100, output_tokens: 30 }])
   assert.deepEqual(db.prepare('SELECT id FROM leads WHERE scan_job_id = ?').all(id), [{ id: streamed }])
   assert.ok(enrichmentsForLeads(db, 'T', [streamed])[streamed].some(row => row.kind === 'person' && row.value === 'Dana Ruiz, Practice Owner'))
 })
