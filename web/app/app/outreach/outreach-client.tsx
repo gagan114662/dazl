@@ -17,7 +17,7 @@ import WhatsAppOut from './whatsapp-out'
 
 // copy_out / manual_followup (Refs #2198): an approved email to send yourself while no mailbox is connected, and the one
 // follow-up after an email you sent yourself. words_rev names the words copied.
-interface Msg { approval_revision?: number | null; approval_hold?: string | null; words_rev?: number; sent_manually_at?: number | null; whatsapp_to?: string | null; whatsapp?: WhatsAppView; copy_out?: CopyOutView; manual_followup?: ManualFollowupView; lead_id: string; send_footer?: string | null; currentness_held?: boolean; provenance?: OutreachProvenance | null; id: string; to_email: string; subject: string; body: string; status: string; error: string | null; sent_at: number | null; test?: number; evidence_state?: 'machine' | 'human' | 'unverified' }
+interface Msg { send_hold?: string; draft_revision?: number; approval_revision?: number | null; approval_hold?: string | null; words_rev?: number; sent_manually_at?: number | null; whatsapp_to?: string | null; whatsapp?: WhatsAppView; copy_out?: CopyOutView; manual_followup?: ManualFollowupView; lead_id: string; send_footer?: string | null; currentness_held?: boolean; provenance?: OutreachProvenance | null; id: string; to_email: string; subject: string; body: string; status: string; error: string | null; sent_at: number | null; test?: number; evidence_state?: 'machine' | 'human' | 'unverified' }
 
 // #1805: said when the day's cap is reached — the shared builder, with the reset time the route
 // returns, in the reader's own timezone.
@@ -33,7 +33,10 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   personal_email: 'Choose a published work email instead of a personal mailbox.',
   not_sales_contact: 'The published address is for recruitment, support, privacy or another restricted purpose. Saved words remain unchanged; approval and sending are blocked.',
   sender_identity_missing: 'Add your name and mailing address in the form at the top of this page first.',
-  draft_changed: 'This draft changed while the test was being prepared, so nothing was sent. Check the current words and try again.',
+  draft_changed: 'This draft changed. Review its latest words and approval status before trying again.',
+  placeholder: placeholderWarning,
+  lead_quarantined: 'You rejected this lead. It cannot receive an email unless you restore it on Leads.',
+  lead_ungraded: 'The fit check did not finish. Run the search again before contacting this lead.',
   gmail_not_connected: 'Connect your mailbox in Settings first. Nothing was sent.',
   gmail_reconnect_needed: 'Gmail needs to be reconnected in Settings.',
   suppressed: 'This address unsubscribed, so it will not be emailed.',
@@ -78,6 +81,12 @@ const REWRITE: Record<string, string> = {
 }
 
 
+// Bind edits to the original words, including when a later refresh updates
+// the list while the editor is still open.
+const draftEdit = (m: Msg) => ({
+  subject: m.subject, body: m.body, words_rev: m.draft_revision, reviewed_status: m.status,
+})
+
 export default function OutreachClient() {
   const opened = useRef<string | null>(null)
   const reads = useRef(0)
@@ -85,7 +94,7 @@ export default function OutreachClient() {
   const [busy, setBusy] = useState<Record<string, boolean>>({})
   const [feedback, setFeedback] = useState<Record<string, string>>({})
   const [msgs, setMsgs] = useState<Msg[]>([])
-  const [edit, setEdit] = useState<Record<string, { subject: string; body: string }>>({})
+  const [edit, setEdit] = useState<Record<string, ReturnType<typeof draftEdit>>>({})
   const [sequenceMessages,setSequenceMessages] = useState<string[]>([])
   // #1679: with reply reading off (every new, send-only Gmail connection) a sequence can never be approved, so it is not offered
   const [sequencesOff,setSequencesOff] = useState(false)
@@ -136,7 +145,7 @@ export default function OutreachClient() {
         const draft = (j.messages as Msg[]).find(m => m.id === requested && ['draft', 'approved'].includes(m.status))
         if (draft) {
           opened.current = requested
-          setEdit(e => e[draft.id] ? e : { ...e, [draft.id]: { subject: draft.subject, body: draft.body } })
+          setEdit(e => e[draft.id] ? e : { ...e, [draft.id]: draftEdit(draft) })
           requestAnimationFrame(() => document.getElementById('draft-' + requested)?.scrollIntoView({ block: 'center' }))
         } else setNote('This draft is no longer available to edit. Check its latest status below.')
       }
@@ -220,13 +229,15 @@ export default function OutreachClient() {
   async function act(id: string, action: string, revision?: number | null) {
     await once(id, async () => {
       const undo = action === 'undo_approval'
+      const needsReview = action === 'approve' || action === 'approve_copy' || action === 'send'
+      const reviewed = needsReview ? msgs.find(m => m.id === id)?.draft_revision : revision
       const unknown = action === 'send' || action === 'test'
         ? 'We couldn’t confirm the send. Check your Sent folder before trying again.'
         : 'We couldn’t confirm the change. Check the latest status before trying again.'
       try {
         const r = await fetch(`/api/outreach/${id}`, {
           method: undo ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(undo ? { action, words_rev: revision } : { action }), signal: AbortSignal.timeout(30000),
+          body: JSON.stringify(undo || needsReview ? { action, words_rev: reviewed } : { action }), signal: AbortSignal.timeout(30000),
         })
         const j = await r.json()
         if (!r.ok) tell(id, j.error === 'daily_cap' && Number.isInteger(j.cap) ? sendCapNote(j.cap, Number.isInteger(j.resets_at) ? j.resets_at : null) : words(ERR, j.error, unknown))
@@ -251,6 +262,7 @@ export default function OutreachClient() {
     placeholder: placeholderWarning,
     bad_subject: 'The subject cannot be empty or longer than 150 characters. Nothing was saved; your last saved subject is still in place.',
     bad_body: 'The message must be 20 to 3000 characters. Nothing was saved; your last saved message is still in place.',
+    draft_changed: 'Someone changed this draft. Your edits are still here. Copy any changes you want to keep, then cancel to review the latest version.',
     not_editable: 'This message can no longer be edited.',
     not_found: 'This message is no longer there. Reload the page.',
   }
@@ -270,7 +282,11 @@ export default function OutreachClient() {
       try {
         const r = await fetch(`/api/outreach/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(e), signal: AbortSignal.timeout(20000) })
         const j = await r.json()
-        if (!r.ok || j?.ok !== true) return problem(words(SAVE_ERR, j?.error, unknown))
+        if (!r.ok || j?.ok !== true) {
+          problem(words(SAVE_ERR, j?.error, unknown))
+          if (j?.error === 'draft_changed') await load(true)
+          return
+        }
         // Do not expose the previous approval or its Send button while the
         // updated version is still loading.
         setMsgs(old => old.map(m => m.id === id ? { ...m, ...e, status: 'draft', approval_revision: null, approval_hold: 'refreshing' } : m))
@@ -309,8 +325,8 @@ export default function OutreachClient() {
         {shown.map(m => {
           const e = edit[m.id]
           const placeholder = hasDraftPlaceholder(m.subject, m.body)
-          const hold = m.status === 'draft' && m.approval_hold
-            ? words(ERR, m.approval_hold, 'Review this lead before approving the draft.') : null
+          const reason = m.status === 'approved' ? m.send_hold : m.status === 'draft' ? m.approval_hold : null
+          const hold = reason ? words(ERR, reason, 'Review this lead before contacting them.') : null
           const unavailable = placeholder || !!hold || loadFailed || !!busy[m.id]
           const copy = !unavailable && !m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'approved' ? m.copy_out : undefined
           return (
@@ -328,9 +344,9 @@ export default function OutreachClient() {
               {e ? (
                 <div className="flex flex-col gap-2">
                   <div className="text-xs text-[#555]">To: {m.to_email} <span className="text-[#999]">(read-only — to check the final email first, save and use “Send test to me”; the test goes to your own inbox)</span></div>
-                  <input className="bg-white border border-black/20 rounded px-3 py-2" value={e.subject} maxLength={150} onChange={x => setEdit({ ...edit, [m.id]: { ...e, subject: x.target.value } })} aria-label="Subject" />
-                  <textarea className="bg-white border border-black/20 rounded px-3 py-2" rows={9} value={e.body} maxLength={3000} onChange={x => setEdit({ ...edit, [m.id]: { ...e, body: x.target.value } })} aria-label="Message" />
-                  <div className="flex gap-2"><button className={btn} onClick={() => save(m.id)}>Save</button><button className={btn} onClick={() => closeEditor(m.id)}>Cancel</button></div>
+                  <input disabled={!!busy[m.id]} className="bg-white border border-black/20 rounded px-3 py-2" value={e.subject} maxLength={150} onChange={x => setEdit({ ...edit, [m.id]: { ...e, subject: x.target.value } })} aria-label="Subject" />
+                  <textarea disabled={!!busy[m.id]} className="bg-white border border-black/20 rounded px-3 py-2" rows={9} value={e.body} maxLength={3000} onChange={x => setEdit({ ...edit, [m.id]: { ...e, body: x.target.value } })} aria-label="Message" />
+                  <div className="flex gap-2"><button disabled={!!busy[m.id]} className={btn} onClick={() => save(m.id)}>{busy[m.id] ? 'Saving…' : 'Save'}</button><button disabled={!!busy[m.id]} className={btn} onClick={() => closeEditor(m.id)}>Cancel</button></div>
                   {editError[m.id] && <p className="text-xs text-[#111] border-l-2 border-[#111] pl-3" role="alert">{editError[m.id]}</p>}
                 </div>
               ) : (
@@ -339,7 +355,7 @@ export default function OutreachClient() {
                   <pre className="whitespace-pre-wrap break-words text-[#333] font-sans mb-3">{m.body}</pre>
                   {(m.status === 'draft' || m.status === 'approved') && (m.send_footer ? <div className="mb-3"><pre className="whitespace-pre-wrap break-words text-[#666] font-sans text-xs" aria-label="Added automatically when sent">{m.send_footer}</pre><p className="text-[11px] text-[#999] mt-1">Added when sent, from your current Settings. Edit your name or address there before sending if it is wrong.</p></div> : <p className="text-xs text-[#666] mb-3">Sending needs your name and mailing address - add them in the form at the top of this page. They are appended automatically.</p>)}
                   <div className="flex gap-2 flex-wrap">
-                    {(m.status === 'draft' || m.status === 'approved') && <button className={btn} onClick={() => setEdit({ ...edit, [m.id]: { subject: m.subject, body: m.body } })}>Edit</button>}
+                    {(m.status === 'draft' || m.status === 'approved') && <button disabled={!!busy[m.id]} className={btn} onClick={() => setEdit({ ...edit, [m.id]: draftEdit(m) })}>Edit</button>}
                     {!unavailable && !m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'draft' && !sequenceMessages.includes(m.id) && <button className={btn} onClick={() => act(m.id, sendingFrom ? 'approve' : 'approve_copy')}>Approve</button>}
                     {m.status === 'approved' && Number.isSafeInteger(m.approval_revision) && !loadFailed && <button type="button" className={btn}
                       onClick={() => act(m.id, 'undo_approval', m.approval_revision)}>Undo approval</button>}

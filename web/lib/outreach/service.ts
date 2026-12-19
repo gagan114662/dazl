@@ -39,6 +39,7 @@ import { domainRelationship } from '../signals/domain-basis.ts'
 import { COMPANY_FIRST_ROLE_LABEL } from '../people/company-first-published-display.ts'
 import { isNamedOwnMailbox } from '../connectors/strict-own-contacts.ts'
 import { contextLabel } from './contact-context.ts'
+import { hasDraftPlaceholder } from './draft-feedback.ts'
 import { onCompanySite, isFounderRoute, siteIdentity } from '../scan/site-contact.ts'
 import { OPTED_OUT_SQL, optedOutParams, OPTED_OUT_SCOPE, PHONE_OPTED_OUT_SQL } from './opt-out-scope.ts'
 
@@ -145,7 +146,7 @@ export const testFixtureSend = (db: Database.Database, tenantId: string, m: { to
 // not paused, current consent, operator flag, its reserved slot); a manual send passes none and is unchanged.
 // smtp: the SMTP handoff's DNS lookup and transport (lib/email/smtp-connect.ts), replaced only by tests; production resolves and
 // connects for real.
-export interface Deps extends OAuthDeps { baseUrl?: string; sendFn?: typeof gmailSend; expectSender?: string; authorize?: () => string | null; smtp?: Omit<Parameters<typeof sendSmtpMessage>[2], 'assertAuthorized'> }
+export interface Deps extends OAuthDeps { reviewedWords?: number; baseUrl?: string; sendFn?: typeof gmailSend; expectSender?: string; authorize?: () => string | null; smtp?: Omit<Parameters<typeof sendSmtpMessage>[2], 'assertAuthorized'> }
 const nowS = (d: Deps) => d.now ?? Math.floor(Date.now() / 1000)
 const baseUrl = (d: Deps) => (d.baseUrl ?? process.env.PUBLIC_BASE_URL ?? 'https://dazl.ai').replace(/\/$/, '')
 
@@ -682,6 +683,22 @@ interface Msg { id: string; tenant_id: string; lead_id: string; to_email: string
 const getMsg = (db: Database.Database, tenantId: string, id: string) =>
   db.prepare('SELECT * FROM outreach_messages WHERE id = ? AND tenant_id = ?').get(id, tenantId) as Msg | undefined
 
+// The editor saw a particular set of words and approval state. Hold the
+// write lock from that check through the edit (including sequence steps) or
+// approval. An older client can only act on an untouched, unapproved draft.
+export function changeReviewedDraft(db: Database.Database, tenantId: string, id: string, revision: unknown,
+  status: unknown, change: () => void): void {
+  db.transaction(() => {
+    const current = getMsg(db, tenantId, id)
+    if (!current) throw new OutreachError('not_found')
+    const expected = revision === undefined ? 0 : revision
+    if (!Number.isSafeInteger(expected) || current.words_rev !== expected ||
+        (status !== 'approved' && status !== 'draft') || current.status !== status ||
+        (revision === undefined && status !== 'draft')) throw new OutreachError('draft_changed')
+    change()
+  }).immediate()
+}
+
 // #1711. Undo can withdraw a single, unsent manual approval. It cannot
 // recall a send, mutate the text, or break a sequence or queued delivery.
 // The projection and the conditional update share this exact eligibility rule.
@@ -716,7 +733,9 @@ export function listMessages(db: Database.Database, tenantId: string, d: Deps = 
       : !recipientAllowed(db, tenantId, r.to_email) ? recipientRefusalCode(tenantId, r.to_email)
         : approveBlockReason(db, tenantId, r.id, { copyOut: true })
     return { ...r, error: displayStopReason(r.error), send_footer: sendFooter(r.body, sender), evidence_state, currentness_held,
-      approval_revision, approval_hold, provenance: messageProvenance(db, tenantId, r.lead_id, r.to_email) }
+      // From the same SELECT as the words. The copy-out projection may
+      // re-read a newer revision after awaiting the account settings.
+      draft_revision: r.approval_revision, approval_revision, approval_hold, provenance: messageProvenance(db, tenantId, r.lead_id, r.to_email) }
   })
 }
 
@@ -731,6 +750,7 @@ export function editDraft(db: Database.Database, tenantId: string, id: string, e
   const body = edit.body.replace(/\u0000/g, '').trim()
   if (subject.length < 1 || subject.length > 150) throw new OutreachError('bad_subject')
   if (body.length < 20 || body.length > 3000) throw new OutreachError('bad_body')
+  if (hasDraftPlaceholder(subject, body)) throw new OutreachError('placeholder')
   db.prepare("UPDATE outreach_messages SET subject = ?, body = ?, words_rev = words_rev + 1, status = 'draft', approved_hash = NULL, error = NULL WHERE id = ? AND tenant_id = ? AND status IN ('draft','approved')").run(subject, body, id, tenantId)
   if (tableExists(db, 'sequences')) {
     const seq = db.prepare('SELECT id FROM sequences WHERE tenant_id = ? AND message_id = ?').get(tenantId,id) as { id: string } | undefined
@@ -760,6 +780,7 @@ function approveChecks(db: Database.Database, tenantId: string, id: string, sequ
   const m = getMsg(db, tenantId, id)
   if (!m) throw new OutreachError('not_found')
   if (m.status !== 'draft') throw new OutreachError('not_a_draft')
+  if (hasDraftPlaceholder(m.subject, m.body)) throw new OutreachError('placeholder')
   if (leadCarryExcluded(db, tenantId, m.lead_id)) throw new OutreachError('lead_excluded')
   if (!skipAccount && !getSettings(db, tenantId)) throw new OutreachError('sender_identity_missing')
   if (!skipAccount && !copyOut && !mailboxReady(sendingMailbox(db, tenantId))) throw new OutreachError('gmail_not_connected')
@@ -840,6 +861,7 @@ export async function sendMessage(db: Database.Database, tenantId: string, id: s
   const pre = getMsg(db, tenantId, id)
   if (!pre) throw new OutreachError('not_found')
   if (pre.status === 'sent') return 'sent' // idempotent retry
+  if (d.reviewedWords !== undefined && d.reviewedWords !== pre.words_rev) throw new OutreachError('draft_changed')
   // An automatic sender (autopilot, its drain: the only callers that pass an authority) never sends to a likely email.
   if (d.authorize && likelyRecipient(db, tenantId, pre.lead_id, pre.to_email)) throw new OutreachError(LIKELY_NEEDS_CLICK)
   sendPreChecks(db, tenantId, pre)
@@ -971,7 +993,11 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
     // #417: a converted recipient fails closed AT THE CLAIM, atomically with it: an activated conversion, or a
     // pending one whose address is already verified (a lost activation drain must never allow a send).
     if (!testFixtureSend(db, tenantId, pre) && conversionBlockedNow(db, tenantId, pre.to_email)) throw new OutreachError('converted')
-    return db.prepare("UPDATE outreach_messages SET status = 'sending', attempts = attempts + 1, claimed_at = ?, error = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved'").run(nowS(d), id, tenantId)
+    // A second tab can edit and reapprove between the initial read and
+    // the lock. Claim only the revision which passed the checks.
+    const changed = db.prepare("UPDATE outreach_messages SET status = 'sending', attempts = attempts + 1, claimed_at = ?, error = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved' AND words_rev = ?").run(nowS(d), id, tenantId, pre.words_rev)
+    if (!changed.changes && getMsg(db, tenantId, id)?.words_rev !== pre.words_rev) throw new OutreachError('draft_changed')
+    return changed
   }).immediate()
   if (claim.changes !== 1) throw new OutreachError('already_sending')
   // #405: an accepted launch policy and the tenant switches must still be readable at the handoff: a store that

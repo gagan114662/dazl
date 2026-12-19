@@ -193,11 +193,16 @@ async function polishWithWords(db: Database.Database, tenantId: string, messageI
   // A rewrite must respect the same workspace and audience boundaries as
   // the original template, even when the old ICP repeats the profile text.
   const containsAudience = (text: string) => mentionsAudience(text, r.omittedAudience)
-  const hiddenSeller = visibleSellerName(businessName) ? '' : businessName.trim().toLowerCase()
+  // A legacy profile heading must stay out of the message. The account
+  // name alone is not a banned word in an otherwise independent offer.
+  const pitch = r.pitch ?? r.offer
+  const positioning = withoutSellerHeading(businessName, pitch)
+  const hiddenSeller = !visibleSellerName(businessName) && positioning !== pitch
+    ? businessName.trim().toLowerCase() : ''
   memory = {
     ...(memory ?? { tone: '', exclusions: [], objections: [], updated_at: 0 }),
     icp: memory && !containsAudience(memory.icp) ? memory.icp : '',
-    positioning: withoutSellerHeading(businessName, r.pitch ?? r.offer),
+    positioning,
   }
   const attemptId = beginAttempt(db, tenantId, messageId, p.vendor, p.provider.configuredModel?.() ?? null, p.purpose)
   if (attemptId === null) return { rewritten: false, reason: 'error' } // audit unavailable: refuse the paid call
@@ -217,15 +222,16 @@ async function polishWithWords(db: Database.Database, tenantId: string, messageI
       text = await p.provider.complete!(p.key, prompt, deps.fetchImpl, 600)
     }
     const parsed = parseDraftOutput(text)
-    if (!parsed || [parsed.subject, parsed.body].some(text =>
-      containsAudience(text) || (!!hiddenSeller && text.toLowerCase().split(/[^\p{L}\p{N}]+/u).includes(hiddenSeller)))) {
-      finish('unusable', d)
-      return result({ rewritten: false, reason: 'unusable', usage })
-    }
+    if (!parsed) { finish('unusable', d); return result({ rewritten: false, reason: 'unusable', usage }) }
     if (BLOCKED_CLAIM.test(parsed.subject) || BLOCKED_CLAIM.test(parsed.body)) { finish('blocked_claim', d); return result({ rewritten: false, reason: 'blocked_claim', usage }) }
     // A claim the shipped product does not back (an unshipped channel or integration, an unpublished price, an
     // unbenchmarked comparison): the rewrite is refused and the template stays.
     if (truth && claims && truthClaimIssues(`${parsed.subject}\n${parsed.body}`, truth, { benchmarkUrls: claims.benchmarkUrls, acceptedVersion: claims.productTruthVersion }).length) { finish('blocked_claim', d); return result({ rewritten: false, reason: 'blocked_claim', usage }) }
+    if ([parsed.subject, parsed.body].some(text =>
+      containsAudience(text) || (!!hiddenSeller && text.toLowerCase().split(/[^\p{L}\p{N}]+/u).includes(hiddenSeller)))) {
+      finish('unusable', d)
+      return result({ rewritten: false, reason: 'unusable', usage })
+    }
     // Compare-and-set on the draft's words revision it started from (#929): every writer of the words bumps words_rev, so an
     // owner edit (even one that restores the original text, A to B to A) or any other writer during the model await makes this
     // output void - it never overwrites words the owner has since written.

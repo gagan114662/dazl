@@ -235,3 +235,24 @@ test('where the reply guard allows it, the follow-up is another email to copy ou
   assert.equal(manualFollowup(db, 'A', own.mid, { master, now: due }), null)
   await assert.rejects(markFollowupSentManually(db, 'A', own.mid, { now: due }), code('not_sent_manually'))
 })
+
+test('#1711 copy and WhatsApp never offer newer words next to a superseded preview', async t => {
+  const db = setup()
+  t.after(() => db.close())
+  const { mid } = approvedCopy(db)
+  const preview = () => ({ id: mid, status: 'approved', draft_revision: rev(db, mid) })
+  const load = () => withCopyOut(db, 'A', [preview()], { master, now: NOW, baseUrl: 'https://app.test' })
+  const pending = load()
+  // The list read has started. Edit and reapprove while it awaits the account settings.
+  editDraft(db, 'A', mid, { subject: 'Different words', body: 'This buyer asked about a different offer.' })
+  approve(db, 'A', mid, false, { copyOut: true })
+  const stale = (await pending).messages[0]
+  assert.equal(stale.copy_out, undefined)
+  assert.equal(stale.send_hold, 'draft_changed')
+  assert.equal(stale.whatsapp, undefined)
+  const fresh = (await load()).messages[0]
+  assert.equal(fresh.send_hold, undefined)
+  assert.ok(fresh.copy_out && 'email' in fresh.copy_out)
+  assert.equal(fresh.copy_out.email.subject, 'Different words')
+  assert.equal(fresh.copy_out.words_rev, fresh.draft_revision)
+})

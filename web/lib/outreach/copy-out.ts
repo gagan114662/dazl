@@ -109,7 +109,7 @@ export async function markFollowupSentManually(db: Database.Database, tenantId: 
 // and whose company publishes a number on its own website, the WhatsApp click-to-chat links (contact depth): the same
 // approved words with the sender's footer and unsubscribe link, one link per number that has not opted out. Only the
 // tenant's own rows are read.
-export async function withCopyOut<T extends { id: string; status: string }>(db: Database.Database, tenantId: string, rows: T[], d: Deps = {}): Promise<{ mailbox_ready: boolean; messages: (T & { words_rev: number; sent_manually_at: number | null; whatsapp_to: string | null; copy_out?: CopyOutView; manual_followup?: ManualFollowupView; whatsapp?: WhatsAppView })[] }> {
+export async function withCopyOut<T extends { id: string; status: string; draft_revision?: number }>(db: Database.Database, tenantId: string, rows: T[], d: Deps = {}): Promise<{ mailbox_ready: boolean; messages: (T & { send_hold?: string; words_rev: number; sent_manually_at: number | null; whatsapp_to: string | null; copy_out?: CopyOutView; manual_followup?: ManualFollowupView; whatsapp?: WhatsAppView })[] }> {
   const mailboxReady = readyMailbox(db, tenantId) !== null
   const zone = await readAccountZone(asDb(db), tenantId)
   const country = (await readAccountMarket(asDb(db), tenantId))?.country ?? null
@@ -118,11 +118,19 @@ export async function withCopyOut<T extends { id: string; status: string }>(db: 
     const m = manualRow(db, tenantId, r.id)
     const out = { ...r, words_rev: Number(m?.words_rev ?? 0), sent_manually_at: m?.sent_manually_at ?? null, whatsapp_to: m?.whatsapp_to ?? null }
     if (r.status === 'approved') {
+      // The approval may have changed while we awaited account settings.
+      // Never pair a saved preview with another revision's email or phone link.
+      if (r.draft_revision !== undefined && (m?.status !== 'approved' || m.words_rev !== r.draft_revision)) {
+        return { ...out, send_hold: 'draft_changed' }
+      }
       const held = copyOutBlockReason(db, tenantId, r.id, { now, zone })
       const email = held ? null : copyOutEmail(db, tenantId, r.id, d)
       const whatsapp = email && m ? whatsappView(db, tenantId, m, email, country) : null
       const withWa = whatsapp ? { ...out, whatsapp } : out
-      if (mailboxReady) return withWa
+      // An approved email may have lost eligibility since approval. Keep
+      // the reason visible even when a connected mailbox hides copy-out.
+      // A sequence only prevents manual copy-out, not a first-step send.
+      if (mailboxReady) return held && held !== 'copy_out_sequence' ? { ...withWa, send_hold: held } : withWa
       const copy_out: CopyOutView = email ? { email: { to: email.to, subject: email.subject, body: email.body }, words_rev: email.words_rev } : { held: held ?? 'sender_identity_missing' }
       return { ...withWa, copy_out }
     }

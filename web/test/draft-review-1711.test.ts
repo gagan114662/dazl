@@ -75,3 +75,18 @@ test('Ready opens its exact lead, the invalid search page stays explicit, and re
   assert.match(editor, /opened\.current = requested/)
   assert.match(editor, /onClick=\{\(\) => act\(m.id, 'undo_approval', m.approval_revision\)/)
 })
+
+test('#1711 both editor entry points pin the displayed revision and status and lock typing during save', () => {
+  const ui = readFileSync(new URL('../app/app/outreach/outreach-client.tsx', import.meta.url), 'utf8')
+  assert.match(ui, /draftEdit\(draft\)/)
+  assert.match(ui, /draftEdit\(m\)/)
+  assert.match(ui, /words_rev: m\.draft_revision/)
+  assert.match(ui, /reviewed_status: m\.status/)
+  assert.match(ui, /needsReview \? msgs\.find.*draft_revision/)
+  assert.match(ui, /words_rev: reviewed/)
+  assert.match(ui, /'approved' \? m\.send_hold/)
+  assert.match(ui, /lead_quarantined: 'You rejected this lead/)
+  assert.match(ui, /unavailable = placeholder \|\| !!hold/)
+  assert.match(ui, /<input [^>]*disabled=\{!!busy\[m\.id\]\}/)
+  assert.match(ui, /<textarea [^>]*disabled=\{!!busy\[m\.id\]\}/)
+})
