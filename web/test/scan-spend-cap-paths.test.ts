@@ -110,6 +110,7 @@ const FREE: Record<string, string> = {
   'env:ADVANCED_WORKER_URL': "the operator-run advanced-sources worker, carrying the tenant's own session: no per-call charge",
   'env:DATABASE_URL': 'the store, not a provider',
   'env:SYSTEM_MAIL_SMTP_URL': "dazl's own account mail (SMTP), not a scan path",
+  'env:OPS_ALERT_WEBHOOK_URL': "the operator's alert destination for the scheduled workspace-stall message (#1090, lib/ops/workspace-stalls.ts): not a scan path, no per-call charge",
   'env:JINA_READER_URL': 'Jina Reader endpoint override: free reader',
   'env:PUBLIC_BASE_URL': "dazl's own public URL, not a provider",
   'env:NEXT_PUBLIC_POSTHOG_HOST': 'PostHog capture host for the funnel events (#1616, lib/analytics/track.ts): not a scan path; free plan with billing limits at $0',
