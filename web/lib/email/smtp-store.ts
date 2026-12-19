@@ -6,7 +6,9 @@ import { tableExists } from '../db/table-exists.ts'
 
 // imap: the mailbox's incoming server (Refs #2122), saved only when the person gave one. dazl signs in to it with the
 // same address and app password to read replies and delivery notices; without it the connection only sends.
-type Mailbox = { host: string; port: number; username: string; password: string; imap?: { host: string; port: number } }
+// Left out, a save keeps the incoming server already stored (re-saving the sending details, or a new app password, must
+// not silently stop reply reading); null clears it. Removing it without a re-save is removeImapSettings.
+type Mailbox = { host: string; port: number; username: string; password: string; imap?: { host: string; port: number } | null }
 type MailboxStatus = Omit<Mailbox, 'password'> & { id: string }
 
 export function migrateSmtpMailboxes(db: Database.Database): void {
@@ -45,7 +47,8 @@ export async function saveSmtpMailbox(db: Db, workspaceId: string, mailbox: Mail
   const id = randomUUID()
   const now = new Date().toISOString()
   const ciphertext = encryptSecret(mailbox.password, context(workspaceId, id), master)
-  const imap = mailbox.imap ?? null
+  const stored = mailbox.imap === undefined ? await imapMailboxStatus(db, workspaceId) : null
+  const imap = mailbox.imap ?? (stored ? { host: stored.host, port: stored.port } : null)
   const imapCiphertext = imap ? encryptSecret(mailbox.password, imapCredentialContext(workspaceId, id), master) : null
   // A save is a new connection (a new id): the incoming-mail settings are replaced with it, and the read position and
   // state of the connection it replaces are cleared, never carried over to another mailbox.
@@ -89,6 +92,14 @@ export async function imapReadingAddress(db: Db, workspaceId: string): Promise<s
   const row = await db.get<{ email: string | null }>(
     `SELECT imap_username AS email ${SMTP_ROW} AND imap_host IS NOT NULL AND imap_password_encrypted IS NOT NULL`, [workspaceId])
   return row?.email ?? null
+}
+
+// Stops reading from this mailbox without touching sending: the incoming server, its sealed sign-in, the read position
+// and the state are cleared on exactly this connection. A replaced connection, or one with no incoming server, is false.
+export async function removeImapSettings(db: Db, workspaceId: string, id: string): Promise<boolean> {
+  return (await db.run(`UPDATE mailbox_connections SET imap_host = NULL, imap_port = NULL, imap_username = NULL, imap_password_encrypted = NULL,
+    imap_uidvalidity = NULL, imap_last_uid = NULL, imap_state = NULL, imap_state_at = NULL, imap_read_at = NULL, updated_at = ?
+    WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND imap_host IS NOT NULL`, [new Date().toISOString(), workspaceId, id])).changes === 1
 }
 
 export async function loadSmtpMailbox(db: Db, workspaceId: string, id: string, master?: Buffer): Promise<Mailbox | null> {

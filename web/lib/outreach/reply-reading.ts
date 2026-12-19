@@ -6,7 +6,8 @@
 import type { Db } from '../db/client.ts'
 import { READ_CONSENT_VERSION } from './read-consent.ts'
 import { readGmailStatus } from '../gmail/oauth.ts'
-import { imapReadingAddress } from '../email/smtp-store.ts'
+import { imapMailboxStatus, imapReadingAddress } from '../email/smtp-store.ts'
+import { imapProblemLine } from '../email/imap-state-copy.ts'
 
 export async function hasReadConsentDb(db: Db, tenantId: string): Promise<boolean> {
   const consent = await db.get<{ version: string }>('SELECT version FROM mail_read_consent WHERE tenant_id = ?', [tenantId])
@@ -22,10 +23,13 @@ export async function replyReadingOn(db: Db, tenantId: string): Promise<boolean>
 
 // What the Inbox says about reading: whether the consent stands, whether a mailbox can be read at all, and the address
 // replies are read as. Without an IMAP mailbox this is exactly Gmail's state, as before.
-export interface ReadingState { consent_accepted: boolean; read_granted: boolean; account: string | null }
+// reading_problem: one sentence when the last read of the workspace's own mailbox failed (what happened, what is on hold,
+// what to do), else null. Only while reading is on: with the consent off nothing is read, so nothing is failing.
+export interface ReadingState { consent_accepted: boolean; read_granted: boolean; account: string | null; reading_problem: string | null }
 export async function readingState(db: Db, tenantId: string): Promise<ReadingState> {
   const [gmail, consent] = await Promise.all([readGmailStatus(db, tenantId), hasReadConsentDb(db, tenantId)])
   const gmailReads = !!gmail && gmail.read_granted && gmail.status === 'active'
   const imap = gmailReads ? null : await imapReadingAddress(db, tenantId)
-  return { consent_accepted: consent, read_granted: (gmail?.read_granted ?? false) || !!imap, account: imap ?? (gmail?.status === 'active' ? gmail.email : null) }
+  const state = consent && imap ? (await imapMailboxStatus(db, tenantId))?.state : null
+  return { consent_accepted: consent, read_granted: (gmail?.read_granted ?? false) || !!imap, account: imap ?? (gmail?.status === 'active' ? gmail.email : null), reading_problem: imapProblemLine(state) }
 }

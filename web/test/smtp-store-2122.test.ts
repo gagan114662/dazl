@@ -36,7 +36,7 @@ test('SMTP storage isolates workspaces, encrypts credentials and invalidates rep
 })
 
 test('#2122 incoming-mail settings are saved with the mailbox under their own key, scoped to the workspace, and a replacement clears the read position', async () => {
-  const { migrateSmtpMailboxes, saveSmtpMailbox, imapMailboxStatus, smtpMailboxStatus } = await import('../lib/email/smtp-store.ts')
+  const { migrateSmtpMailboxes, saveSmtpMailbox, imapMailboxStatus, smtpMailboxStatus, removeImapSettings } = await import('../lib/email/smtp-store.ts')
   const { imapCredentials, imapReadingMailbox, recordImapRead, smtpCredentials } = await import('../lib/outreach/mailbox.ts')
   const raw = new Database(':memory:')
   try {
@@ -80,8 +80,17 @@ test('#2122 incoming-mail settings are saved with the mailbox under their own ke
     assert.deepEqual(imapReadingMailbox(raw, 'a'), { id: second, host: 'imap.example.net', port: 993, email: 'owner@example.net', uidValidity: null, lastUid: null, readAt: null })
     assert.equal(recordImapRead(raw, 'a', first, { state: 'ok', now: 300, cursor: { uidValidity: 5, lastUid: 41 }, complete: true }), false)
     assert.equal(imapCredentials(raw, 'a', first, master), null)
-    // saved again without an incoming server: the connection only sends and nothing is read
-    await saveSmtpMailbox(db, 'a', { host: mailbox.host, port: mailbox.port, username: mailbox.username, password: mailbox.password }, master)
+    // saved again without naming the incoming server (the app password was rotated, say): reading is NOT silently turned
+    // off. The saved server is kept and the new password is sealed for it under the new connection.
+    const third = await saveSmtpMailbox(db, 'a', { host: mailbox.host, port: mailbox.port, username: mailbox.username, password: 'rotated password' }, master)
+    assert.deepEqual(await imapMailboxStatus(db, 'a'), { host: 'imap.example.net', port: 993, state: null, state_at: null, read_at: null })
+    assert.deepEqual(imapCredentials(raw, 'a', third, master), { host: 'imap.example.net', port: 993, username: 'owner@example.net', password: 'rotated password' })
+    // turning it off is its own action, bound to the connection shown: a stale id or another workspace removes nothing
+    assert.equal(await removeImapSettings(db, 'a', second), false)
+    assert.equal(await removeImapSettings(db, 'b', third), false)
+    assert.notEqual(await imapMailboxStatus(db, 'a'), null)
+    assert.equal(await removeImapSettings(db, 'a', third), true)
+    assert.deepEqual(await smtpMailboxStatus(db, 'a'), { id: third, host: mailbox.host, port: mailbox.port, username: mailbox.username }) // sending is untouched
     assert.equal(await imapMailboxStatus(db, 'a'), null)
     assert.equal(imapReadingMailbox(raw, 'a'), null)
     assert.deepEqual(raw.prepare("SELECT imap_host, imap_username, imap_password_encrypted FROM mailbox_connections WHERE tenant_id = 'a'").get(), { imap_host: null, imap_username: null, imap_password_encrypted: null })

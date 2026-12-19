@@ -13,6 +13,7 @@ import { migrateAutopilot } from '../lib/outreach/autopilot.ts'
 import { migrateLedger } from '../lib/outreach/ledger.ts'
 import { migrateReplies, acceptReadConsent, revokeReadConsent } from '../lib/outreach/replies.ts'
 import { migrateSequences } from '../lib/outreach/sequences.ts'
+import { imapProblemLine } from '../lib/email/imap-state-copy.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { imapMailboxStatus, migrateSmtpMailboxes, saveSmtpMailbox } from '../lib/email/smtp-store.ts'
 import { readingState, replyReadingOn } from '../lib/outreach/reply-reading.ts'
@@ -569,9 +570,9 @@ test('#2122 the scheduled tick and the manual check read through the one entry t
   assert.deepEqual({ replies: r.replies, error: r.error }, { replies: 1, error: undefined })
   // the pages that say whether replies are read, and as whom, now count this mailbox; another tenant's state is its own
   assert.equal(await replyReadingOn(sqliteDb(db), 'A'), true)
-  assert.deepEqual(await readingState(sqliteDb(db), 'A'), { consent_accepted: true, read_granted: true, account: 'pat@acme.example' })
+  assert.deepEqual(await readingState(sqliteDb(db), 'A'), { consent_accepted: true, read_granted: true, account: 'pat@acme.example', reading_problem: null })
   assert.equal(await replyReadingOn(sqliteDb(db), 'B'), false)
-  assert.deepEqual(await readingState(sqliteDb(db), 'B'), { consent_accepted: false, read_granted: false, account: null })
+  assert.deepEqual(await readingState(sqliteDb(db), 'B'), { consent_accepted: false, read_granted: false, account: null, reading_problem: null })
   revokeReadConsent(db, 'A')
   assert.equal(await replyReadingOn(sqliteDb(db), 'A'), false)
   assert.equal((await syncMailboxReplies(db, 'A', deps(server))).error, 'reading_not_enabled')
@@ -582,6 +583,69 @@ test('#2122 the scheduled tick and the manual check read through the one entry t
   assert.match(tick, /classifySync\(await syncMailboxReplies\(db, tenantId\)\)/)
   assert.doesNotMatch(tick, /await syncReplies\(/)
   assert.match(read('../app/api/outreach/replies/route.ts'), /await syncMailboxReplies\(db, user\.tenantId\)/)
+})
+
+test('#2122 through the entry the tick calls: a lead\'s reply read over IMAP stops their sequence, and a failed read is said in the Inbox', async () => {
+  const db = setup()
+  await connect(db)
+  acceptReadConsent(db, 'A')
+  // two sequences in flight, each with its first email sent from the mailbox; only one lead answers. (Put in flight
+  // directly: approveSequence still asks for Gmail reading, so a workspace reading over IMAP cannot approve one yet.)
+  const add = async (email: string) => {
+    const sent = await sendOne(db, 'A', email), seq = randomBytes(8).toString('hex')
+    db.prepare("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email, status) VALUES (?, 'A', ?, ?, ?, 'active')").run(seq, sent.lead, sent.mid, sent.email)
+    return { seq, messageId: sent.messageId }
+  }
+  const answered = await add('lead@leadco.example'), silent = await add('quiet@leadco.example')
+  const status = (id: string) => db.prepare('SELECT status, stop_reason FROM sequences WHERE id = ?').get(id) as { status: string; stop_reason: string | null }
+  assert.equal(status(answered.seq).status, 'active')
+  const server = imapServer({ uidValidity: 9, mail: [{ uid: 8, at: NOW + 60, raw: reply({ refs: `<${answered.messageId}>`, text: 'Can you call me next week?' }) }] })
+  const r = await syncMailboxReplies(db, 'A', deps(server))
+  assert.deepEqual({ replies: r.replies, error: r.error }, { replies: 1, error: undefined })
+  assert.deepEqual(status(answered.seq), { status: 'replied', stop_reason: 'reply' })
+  assert.equal(status(silent.seq).status, 'active', 'the lead who did not answer keeps their sequence')
+
+  // the mailbox then refuses the app password: the tick records a failed reply check (it sends nothing for this
+  // workspace on that), and the Inbox says so in a sentence with what to do
+  const failed = await syncMailboxReplies(db, 'A', deps(imapServer({ uidValidity: 9, mail: [], password: 'changed' })))
+  assert.equal(failed.error, 'imap_sign_in_failed')
+  const { classifySync } = await import('../lib/ops/scheduler-runs.ts')
+  assert.equal(classifySync(failed).outcome, 'failure')
+  const state = await readingState(sqliteDb(db), 'A')
+  assert.equal(state.reading_problem, imapProblemLine('sign_in'))
+  assert.match(state.reading_problem ?? '', /refused the app password.*follow-ups.*on hold.*Settings/i)
+  assert.doesNotMatch(state.reading_problem ?? '', /sign_in|imap_/)
+  assert.equal(imapProblemLine('ok'), null)
+  assert.equal(imapProblemLine(null), null)
+  assert.match(imapProblemLine('timeout') ?? '', /could not read.*on hold/i)
+  // reading works again: the sentence goes
+  await syncMailboxReplies(db, 'A', deps(server))
+  assert.equal((await readingState(sqliteDb(db), 'A')).reading_problem, null)
+})
+
+test('#2122 an empty mailbox that was renumbered is noted once, not on every pass', async () => {
+  const db = setup()
+  await connect(db)
+  acceptReadConsent(db, 'A')
+  const a = await sendOne(db)
+  await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 100, mail: [{ uid: 40, at: NOW + 60, raw: reply({ refs: `<${a.messageId}>`, text: 'Thanks' }) }] })))
+  const empty = imapServer({ uidValidity: 200, mail: [] })
+  const resets = () => (db.prepare("SELECT COUNT(*) AS n FROM autopilot_audit WHERE tenant_id = 'A' AND action = 'imap_mailbox_reset'").get() as { n: number }).n
+  for (let i = 1; i <= 3; i++) assert.equal((await syncImapReplies(db, 'A', deps(empty, { now: NOW + 3600 * (i + 1) }))).error, undefined)
+  assert.equal(resets(), 1)
+  assert.deepEqual([cursor(db).v, cursor(db).uid, cursor(db).state], [200, 0, 'ok'])
+  // mail that arrives afterwards is read from the start of the renumbered mailbox
+  empty.commands.length = 0
+  const later = imapServer({ uidValidity: 200, mail: [{ uid: 1, at: NOW + 20000, raw: reply({ refs: `<${a.messageId}>`, text: 'Please unsubscribe me', id: 'CAF=later' }) }] })
+  const r = await syncImapReplies(db, 'A', deps(later, { now: NOW + 30000 }))
+  assert.equal(r.optOuts, 1)
+  assert.ok(later.commands.some(c => c.endsWith('UID SEARCH UID 1:*')))
+  // a failed first read still stores no position: the next one starts from the bounded window, never from message one
+  const db2 = setup()
+  await connect(db2)
+  acceptReadConsent(db2, 'A')
+  await syncImapReplies(db2, 'A', deps(imapServer({ uidValidity: 5, mail: [], silent: 'UID SEARCH' }), { limits: { idleMs: 40 } }))
+  assert.deepEqual([cursor(db2).v, cursor(db2).uid, cursor(db2).state], [null, null, 'timeout'])
 })
 
 // ---------- the message tree ----------

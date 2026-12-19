@@ -78,9 +78,11 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
 
   const senderDomain = box.email.split('@')[1] ?? ''
   let session: ImapSession | undefined
-  // The position to store: every UID up to it was handled (or is not ours to read). Nothing to store until it is above 0.
+  // The position to store: every UID up to it was handled (or is not ours to read). A pass that did not finish stores
+  // nothing until it is above 0 (the next one starts from the bounded window again, never from the first message); a
+  // finished pass stores it even at 0, an empty mailbox, so a renumbered empty mailbox is noted once and not every pass.
   const done = { uidValidity: 0, lastUid: 0 }
-  const cursor = () => done.lastUid > 0 ? { ...done } : undefined
+  const cursor = (finished = false) => done.lastUid > 0 || (finished && done.uidValidity > 0) ? { ...done } : undefined
   try {
     session = await openImap(creds, { lookup: d.lookup, dial: d.dial, limits: d.limits })
     if (lost()) return notEnabled()
@@ -141,7 +143,7 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
       out.freshAsOf = Math.min(now, at ?? box.readAt ?? now - limits.windowDays * 86400)
     }
     if (lost()) return notEnabled()
-    recordImapRead(db, tenantId, box.id, { state: 'ok', now, cursor: cursor(), complete: remaining === 0 })
+    recordImapRead(db, tenantId, box.id, { state: 'ok', now, cursor: cursor(true), complete: remaining === 0 })
     return out
   } catch (e) {
     const known = e instanceof ImapError ? FAILED[e.failure] : undefined

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react'
 import { performReplyAction } from '@/lib/outreach/replies-view'
+import { imapProblemLine } from '@/lib/email/imap-state-copy'
 
 type MailboxStatus = { id: string; username: string }
 // The mailbox's incoming server, when it was saved with one (Refs #2122): where replies are read from, how the last read
@@ -25,8 +26,9 @@ async function loadMailbox(signal?: AbortSignal): Promise<Loaded> {
 
 function readingLine(incoming: Incoming, consent: Consent | null): string {
   if (!consent?.accepted) return 'Reading replies: off. dazl reads nothing in this mailbox until you turn reply reading on.'
-  if (incoming.state === 'sign_in') return 'Reading replies: stopped. The mailbox refused the app password on the last try. Connect the mailbox again with a new app password.'
-  if (incoming.state && incoming.state !== 'ok') return 'Reading replies: not working. dazl could not read the incoming mail server on its last try and will try again. If this stays, check the server name and connect the mailbox again.'
+  // the same sentence the Inbox shows: what happened, what is on hold, what to do
+  const problem = imapProblemLine(incoming.state)
+  if (problem) return problem
   return incoming.read_at ? `Reading replies: on. Last read ${new Date(incoming.read_at * 1000).toLocaleString()}.` : 'Reading replies: on. The first read has not happened yet.'
 }
 
@@ -94,6 +96,27 @@ export default function SmtpForm() {
     }
   }
 
+  // Stops reading from this mailbox and forgets its incoming server. Sending stays connected.
+  async function removeIncoming() {
+    if (!mailbox || saving) return
+    setSaving(true)
+    setStatus('')
+    try {
+      const response = await fetch('/api/settings/smtp', {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: mailbox.id, part: 'incoming' }),
+      })
+      setLoaded(await loadMailbox())
+      setStatus(response.ok ? 'Incoming server removed. This mailbox now only sends.' : response.status === 409 ? 'The mailbox changed. Review the current connection.' : 'Could not remove the incoming server.')
+    } catch {
+      setStatus('Could not remove the incoming server. Try again.')
+    } finally {
+      window.dispatchEvent(new Event('reply-reading-updated'))
+      setSaving(false)
+    }
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (loadingMailbox || saving) return
@@ -121,7 +144,7 @@ export default function SmtpForm() {
       } else if (response.status === 400) {
         setStatus('Check the details. The sign-in must be your full email address.')
       } else if (result.part === 'incoming') {
-        setStatus('dazl could sign in to send, but not to the incoming mail server, so nothing was saved. Check its name, or leave it empty to connect for sending only.')
+        setStatus('dazl could sign in to send, but not to the incoming mail server, so nothing was saved. Check its name. To connect for sending only, leave it empty, or remove the saved incoming server first.')
       } else {
         setStatus('dazl could not sign in to that mailbox, so nothing was saved. Check the server, email address and app password.')
       }
@@ -152,7 +175,11 @@ export default function SmtpForm() {
           </ul>
           <button type="button" disabled={saving} onClick={() => reading('consent')} className="btn-primary mt-3">Turn on reply reading</button>
         </>}
-        {consent?.accepted && <button type="button" disabled={saving} onClick={() => reading('revoke')} className="btn-ghost mt-2">Stop reading replies</button>}
+        <p className="mt-1 text-[var(--ink-2)]">Incoming mail server <span className="font-medium">{incoming.host}</span></p>
+        <div className="mt-2 flex flex-wrap gap-3">
+          {consent?.accepted && <button type="button" disabled={saving} onClick={() => reading('revoke')} className="btn-ghost">Stop reading replies</button>}
+          <button type="button" disabled={saving} onClick={removeIncoming} className="btn-ghost">Remove incoming server</button>
+        </div>
       </div>}
       <form method="post" onSubmit={submit} className="flex flex-col gap-4 text-sm">
         {mailbox && <p className="text-[#555]">To use a different mailbox, enter its details below.</p>}
@@ -180,8 +207,8 @@ export default function SmtpForm() {
         </div>
         <div>
           <label className="block mb-1" htmlFor="smtp-incoming">Incoming mail server (optional)</label>
-          <input id="smtp-incoming" aria-describedby="smtp-incoming-help" name="imapHost" maxLength={253} autoCapitalize="none" spellCheck={false} className={field} />
-          <p id="smtp-incoming-help" className="mt-1 text-xs text-[var(--ink-2)]">Add it to let dazl read replies and delivery notices for the emails it sends from this mailbox, with the same email address and app password. Look up “IMAP server” in your email provider’s help pages. dazl connects on port 993 and never marks, moves or deletes your mail. Leave it empty to only send.</p>
+          <input id="smtp-incoming" aria-describedby="smtp-incoming-help" name="imapHost" key={incoming?.host ?? ''} defaultValue={incoming?.host ?? ''} maxLength={253} autoCapitalize="none" spellCheck={false} className={field} />
+          <p id="smtp-incoming-help" className="mt-1 text-xs text-[var(--ink-2)]">Add it to let dazl read replies and delivery notices for the emails it sends from this mailbox, with the same email address and app password. Look up “IMAP server” in your email provider’s help pages. dazl connects on port 993 and never marks, moves or deletes your mail. {incoming ? 'Saving keeps this server. To stop reading, use Remove incoming server above.' : 'Leave it empty to only send.'}</p>
         </div>
         <button type="submit" disabled={saving || loadingMailbox} className="btn-primary self-start">
           {saving ? 'Checking…' : mailbox ? 'Use this mailbox' : 'Connect mailbox'}
