@@ -64,10 +64,10 @@ export interface HeldNextStep { text: string; label: string; href: string; exter
 // the cautious wording, never its own key.
 export function heldCandidateNextStep(reason: string, sourceUrl: string | null | undefined): HeldNextStep {
   const source = typeof sourceUrl === 'string' && /^https:\/\//.test(sourceUrl) ? sourceUrl : null
-  if (!source) return { text: 'No source link was saved, and nothing on this page can change this result. A new search checks again from the start.', label: NEW_SEARCH_LABEL, href: SEARCH_FORM_HREF, external: false }
+  if (!source) return { text: 'No source link was saved, so there is nothing to read here. A new search runs the checks again.', label: NEW_SEARCH_LABEL, href: SEARCH_FORM_HREF, external: false }
   return READ_IT_YOURSELF.has(reason)
     ? { text: 'You can check this yourself on the source page. The result stays held here.', label: 'Read source', href: source, external: true }
-    : { text: 'Nothing on this page can change this result. The source is there to read for reference.', label: 'Read source', href: source, external: true }
+    : { text: 'This result stays held here. The source is there to read for reference.', label: 'Read source', href: source, external: true }
 }
 
 // The empty-list line. A finished scan can have zero visible leads while lower-fit

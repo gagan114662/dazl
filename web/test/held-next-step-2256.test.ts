@@ -37,7 +37,7 @@ test('#2256 the next step matches what the person can do about the missing evide
   }
   // a fact about the evidence itself: reading is for reference only, and the step says nothing here changes it
   for (const reason of ['job_closed', 'counterparty_signal', 'outside_requested_window', 'no_named_buyer_with_contact_route', 'unknown_reason']) {
-    assert.match(heldCandidateNextStep(reason, SOURCE).text, /nothing on this page can change/i, reason)
+    assert.match(heldCandidateNextStep(reason, SOURCE).text, /stays held here\. The source is there to read/, reason)
   }
   assert.match(heldCandidateNextStep('blocked_by_site', '').text, /new search/i)
 })
