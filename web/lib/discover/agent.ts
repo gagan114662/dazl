@@ -9,6 +9,7 @@ import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import type { SearchMarket } from '../scan/search-market.ts'
 import { profileMarketLines } from './profile-market.ts'
 import { intentSearchPlan } from './intent-search-plan.ts'
+import { hiringRolePlan, HIRING_CONTACT_RULE, requestAsksForHiring } from './hiring-role-plan.ts'
 import { DISCOVERY_SONNET_MODEL, DISCOVERY_SONNET_PRICE as PRICE } from './pricing.ts'
 import { configuredSearchAllowance, createSearchBudget, searchAllowance, type SearchBudget } from './search-budget.ts'
 import { parseDropCounts, missingParserField, type ParseDropCounts } from './parse-drop-counts.ts'
@@ -58,7 +59,8 @@ export interface DiscoverUsage { input_tokens: number; output_tokens: number; ca
 export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
-const SYSTEM = `You find sales leads for a seller. You are given what the seller sells and who they want to find.
+// #1589: the two hiring lines are given only when the request asks for hiring; otherwise this is the text every request had before.
+const systemFor = (hiring: boolean): string => `You find sales leads for a seller. You are given what the seller sells and who they want to find.
 
 A lead is a real company (or a named person at one) that matches the request AND shows a recent, dated sign that it may need what the seller sells. The sign is whatever the request asks for: hiring, funding, a new leader, an expansion or new location, a public post, and so on.
 
@@ -72,10 +74,10 @@ ${intentSearchPlan()}
 - evidence_quote is the sentence on the proof page that states the event itself, copied word for word, 300 characters at most. A job posting usually has no such sentence: there, evidence_quote is the posting's own title line exactly as the page prints it (the role, with the place when it stands on the same line), never a sentence of your own such as "X is hiring a Y". A line that only describes the company (its services, its address, its opening hours) is not a quote for the event. Write signal as one short line that says what that sentence says, keeping the sentence's own words for what happened and its numbers and names. Leave out of signal any detail the proof page does not state.
 - The proof page must be about this one company: a single job posting, one news item, a press release, the company's own page. A search-results page, a job-board listing or a directory that shows many companies is not proof, even when the company appears in it. When a listing page shows a promising company, open that company's own posting or careers page and use that as the proof; if you cannot reach one, leave the company out.
 - For hiring, prefer a readable employer careers page or the employer's own posting. If a job board requires sign-in, blocks the read, or returns no posting text, use your existing searches and reads to open a source that proves the same opening. Prefer the employer's own page, then another readable page about the same opening. Cite only text actually read. When an Indeed, ZipRecruiter or Talent posting cannot be read, use the employer name, exact role and city from the result in your next search within the existing allowance. Open the exact opening on the employer careers site or their ATS posting. Prefer that posting as evidence. If you keep the aggregator citation and have the employer-side URL and a literal quote from that opening, return alternate_evidence as that URL, quote and its own printed posting date (or null).
-- Prefer signals from the last 90 days unless the request gives its own time window. Skip anything clearly older.
+${hiring ? hiringRolePlan() + '\n' : ''}- Prefer signals from the last 90 days unless the request gives its own time window. Skip anything clearly older.
 - Every qualifier in the request is a requirement, not a hint: "first" (a first sales hire means no sales team yet), "new", a funding stage, a size, an industry, a place. When the page shows the company does not meet one (it already has a sales team, it is a different industry), it is not a lead: leave it out.
 - Then find the person the seller should contact at that company: look at the proof page first, then the company's own team, about or contact page. Give a name and title only when a page prints them. Give the person's own LinkedIn profile address (it contains /in/) only when a page links it or a search result shows it for this name at this company; never build one. If you cannot find a person, leave the person fields null and still return the lead.
-- Give an email address only when a page prints it for this company or this person, and give that page's URL. Never build an address from a name or a pattern.
+${hiring ? HIRING_CONTACT_RULE + '\n' : ''}- Give an email address only when a page prints it for this company or this person, and give that page's URL. Never build an address from a name or a pattern.
 - The email must be the named person's own work address. A shared inbox (info@, sales@, hello@, contact@, reception@, founders@ and the like) is not a contact: leave email null rather than give one.
 - The company's website domain should be its own site, not a directory or news site. If you are not sure, set it to null.
 - Never invent a company, a person, a date, a quote or a URL. Every URL you return must be one you saw in a search result or opened.
@@ -171,6 +173,7 @@ export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string
   const client = new Anthropic({ apiKey: deps.apiKey, fetch: retryingProviderFetch(deps.fetch, deps.retry), maxRetries: 0 })
   const today = (input.today ?? new Date()).toISOString().slice(0, 10)
   const user = userMessage(input, today, max)
+  const SYSTEM = systemFor(requestAsksForHiring(input.query, input.reviewedSignals))
   const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: user }]
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 0, requests: 0 }
   let text = '', stop = 'unknown', model = DISCOVER_MODEL
