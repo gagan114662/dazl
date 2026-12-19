@@ -64,6 +64,12 @@ for (const guarded of [true, false]) for (const sent of [0, 1, 2]) {
       const markerId = original[0].period.slice(2)
       await assert.rejects(pool(id).settle(0, null, original[0].updated_at, markerId), { reason: 'ownership_lost' })
       await assert.rejects(pool(id).exhaust(original[0].updated_at, markerId), { reason: 'ownership_lost' })
+      // A queued failed-settlement write may resume after the reaper. It must
+      // leave the terminal receipt intact and must not stay queued for retry.
+      const delayed = pool(id)
+      await delayed.markFailed(markerId)
+      assert.equal(await delayed.flushFailed(), true)
+      assert.deepEqual(await marker(), original)
       await assert.rejects(sharedPool(db, owner, ownerLimits(owner)!, () => expiry, 0, undefined, 'icp_preview').reserve(0.01),
         { reason: 'accounting_unsettled' })
       assert.deepEqual(await marker(), original)

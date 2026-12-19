@@ -178,17 +178,21 @@ export async function scanPoolRows(d: DbLike, owner: string, now: number): Promi
   return rows.filter(r => !retainedNonBlocking.has(r.period))
 }
 
+function* nativeClaimLost(t: Tx, owner: string, period: string, loopOnly = false): TxBody<boolean> {
+  return !!(yield* t.get(`SELECT 1 FROM scan_spend_calls s WHERE s.user_id = ? AND s.id = ?
+        AND s.kind = 'llm.anthropic.web_search' AND s.status = 'reserved'
+        AND (? = 0 OR substr(s.reason,1,12) = 'native_loop:')
+        AND NOT EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id = s.scan_job_id AND j.user_id = s.user_id
+          AND j.attempts = s.attempt AND j.status = 'running' AND j.claimed_at IS NOT NULL)`, [owner, period.slice(2), loopOnly ? 1 : 0]))
+}
+
 // Once terminal provenance exists, even a delayed legacy callback may not release or reprice its pool hold.
 function* assertMarkerSettlementAllowed(t: Tx, owner: string, period: string, now: number): TxBody<void> {
   if (t.kind !== 'sqlite') return
   if (nativeMarker.test(period)) {
     // The reaper may win between checking ownership and settling the pool. Serialize
     // this last check with removing the marker, including a zero-delta keep.
-    if (yield* t.get(`SELECT 1 FROM scan_spend_calls s WHERE s.user_id = ? AND s.id = ?
-        AND s.kind = 'llm.anthropic.web_search' AND s.status = 'reserved'
-        AND NOT EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id = s.scan_job_id AND j.user_id = s.user_id
-          AND j.attempts = s.attempt AND j.status = 'running' AND j.claimed_at IS NOT NULL)`, [owner, period.slice(2)]))
-      throw new SpendRefused('ownership_lost')
+    if (yield* nativeClaimLost(t, owner, period)) throw new SpendRefused('ownership_lost')
     return
   }
   if (!legacyMarker.test(period)) return
@@ -256,7 +260,17 @@ export function sharedPool(d: DbLike, owner: string, limits: PoolLimits, clock: 
   const marks = pendingMarks(d as object, owner)
   const flush = async (): Promise<boolean> => {
     for (const m of [...marks]) {
-      try { await db.run('UPDATE tenant_spend_pools SET updated_at = 0 WHERE tenant_id = ? AND period = ?', [owner, m]) } catch { return false }
+      try {
+        const failMarker = 'UPDATE tenant_spend_pools SET updated_at = 0 WHERE tenant_id = ? AND period = ?'
+        if (db.kind === 'sqlite' && nativeMarker.test(m)) {
+          // Only loop receipts require the original marker timestamp. A delayed write
+          // after losing that claim must not destroy it. Ordinary failed settlements
+          // still mark the pool immediately, including a retry after a store outage.
+          await db.tx(function* (t: Tx): TxBody<void> {
+            if (!(yield* nativeClaimLost(t, owner, m, true))) yield* t.run(failMarker, [owner, m])
+          })
+        } else await db.run(failMarker, [owner, m])
+      } catch { return false }
       marks.delete(m)
     }
     return true
