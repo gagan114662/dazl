@@ -8,7 +8,12 @@ import { toCsv } from '../scan/csv.ts'
 //                interrupted ('uncertain'), or stopped after approval ('skipped' with an approval snapshot). A draft is
 //                never counted, even one approved earlier and then edited, and a message skipped without ever being
 //                approved is not counted. A sent message from before snapshots existed was approved, so it counts.
+//                The snapshot is removed whenever a message goes back to draft (attribution.ts clearSignalContext), so
+//                approve, edit, skip is not an approval: 'skipped' with a snapshot was skipped while approved.
 //   sent       = approved messages with status 'sent'. Every count below is of sent messages only.
+//   sent_readable = sent through a connected mailbox. A message the person sent from their own email app and recorded
+//                with "I sent it" (sent_manually_at) is sent, but reply sync never reads it: it is left out of the base
+//                of every reply figure, and a row with no readable send has unknown replies, never zero.
 // A message's signal and source come from the snapshot taken at approval (outreach_signal_context); a message without
 // one is counted in an explicit unknown bucket (NULL, NULL), never guessed from the lead's current tags.
 //   replied    = a sent message with at least one inbound reply from a person: not auto, and not a delivery notice
@@ -34,6 +39,7 @@ export interface ConversionRow {
   source_kind: string | null
   approved: number // always > 0 for a returned row, and >= sent
   sent: number
+  sent_readable: number // <= sent
   replied: number
   interested: number
   opted_out: number
@@ -42,17 +48,18 @@ export interface ConversionRow {
   held: number
   no_show: number
   cancelled: number
-  reply_rate: number | null // replied / sent; null when nothing was sent yet
+  reply_rate: number | null // replied / sent_readable; null when no send's replies could be read
 }
 
 const STANDING = "('scheduled', 'ended', 'held', 'no_show')"
 const APPROVED = "(m.status IN ('approved', 'sending', 'sent', 'uncertain') OR (m.status = 'skipped' AND c.message_id IS NOT NULL))"
+const READABLE = "m.status = 'sent' AND m.sent_manually_at IS NULL"
 const NOT_A_PERSON = "('auto', 'bounce', 'soft_bounce', 'bounce_review', 'bounce_unmatched')"
 // A booking of message m's lead, first received at or after m was sent, whose status satisfies `cond`.
 const booking = (cond: string) => `EXISTS (SELECT 1 FROM calcom_bookings b WHERE b.tenant_id = m.tenant_id AND b.lead_id = m.lead_id AND ${cond}
   AND EXISTS (SELECT 1 FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = m.lead_id AND j.user_id = m.tenant_id) AND m.sent_at IS NOT NULL AND b.created_at >= m.sent_at)`
 // How many sent messages have an inbound reply whose class satisfies `cond`.
-const withReply = (cond: string) => `SUM(CASE WHEN m.status = 'sent' AND EXISTS (SELECT 1 FROM inbound_messages r WHERE r.tenant_id = m.tenant_id AND r.outreach_message_id = m.id
+const withReply = (cond: string) => `SUM(CASE WHEN ${READABLE} AND EXISTS (SELECT 1 FROM inbound_messages r WHERE r.tenant_id = m.tenant_id AND r.outreach_message_id = m.id
                        AND ${cond}) THEN 1 ELSE 0 END)`
 const withBooking = (cond: string) => `SUM(CASE WHEN m.status = 'sent' AND ${cond} THEN 1 ELSE 0 END)`
 
@@ -62,6 +69,7 @@ export async function conversionBySignal(db: Db, tenantId: string): Promise<Conv
     SELECT c.signal_kind AS signal_kind, c.source_kind AS source_kind,
            COUNT(*) AS approved,
            SUM(CASE WHEN m.status = 'sent' THEN 1 ELSE 0 END) AS sent,
+           SUM(CASE WHEN ${READABLE} THEN 1 ELSE 0 END) AS sent_readable,
            ${withReply(`r.classification NOT IN ${NOT_A_PERSON}`)} AS replied,
            ${withReply("r.classification = 'positive'")} AS interested,
            ${withReply("r.classification = 'opt_out'")} AS opted_out,
@@ -78,27 +86,32 @@ export async function conversionBySignal(db: Db, tenantId: string): Promise<Conv
   const rate = (r: { reply_rate: number | null }) => r.reply_rate ?? -1
   return rows
     .map(r => {
-      const sent = num(r.sent), replied = num(r.replied)
-      return { signal_kind: r.signal_kind, source_kind: r.source_kind, approved: num(r.approved), sent, replied, interested: num(r.interested), opted_out: num(r.opted_out), bounced: num(r.bounced),
-        booked: num(r.booked), held: num(r.held), no_show: num(r.no_show), cancelled: num(r.cancelled), reply_rate: sent > 0 ? replied / sent : null }
+      const sent = num(r.sent), readable = num(r.sent_readable), replied = num(r.replied)
+      return { signal_kind: r.signal_kind, source_kind: r.source_kind, approved: num(r.approved), sent, sent_readable: readable, replied, interested: num(r.interested), opted_out: num(r.opted_out), bounced: num(r.bounced),
+        booked: num(r.booked), held: num(r.held), no_show: num(r.no_show), cancelled: num(r.cancelled), reply_rate: readable > 0 ? replied / readable : null }
     })
     .sort((a, b) => Number(a.signal_kind === null) - Number(b.signal_kind === null) || rate(b) - rate(a) || b.sent - a.sent || b.approved - a.approved)
 }
 
 // Below this many, a count is shown as a count and no rate is worked out from it: one reply out of three sends is not
-// "33 per 100". Sent per 100 approved needs this many approved; every figure that depends on sent mail needs this many sent.
+// "33 per 100". Sent per 100 approved needs this many approved; booked per 100 needs this many sent; the reply figures need
+// this many sent emails whose replies can be read.
 export const MIN_SAMPLE = 30
 const per100 = (n: number, of: number) => Math.round((n * 1000) / of) / 10
 
 // Coverage-aware report. Reply data exists only while Gmail reply reading is on. When it is off, an
 // absent reply is unobserved, not zero: replied, interested, opted out, bounced and every reply rate are null (unknown),
 // the counts seen while reading was on stay visible as observed_*, and rows rank by sent only.
+// The same holds for a row whose every send was made from the person's own email app (sent_by_hand = sent): no reply
+// to it can be read, so its reply counts are null whatever the setting.
 // The *_per_100_approved figures (#1591) are null until the row has MIN_SAMPLE to stand on; the counts are always given.
+// The reply figures are per 100 approved leads whose replies could be read: approved less sent_by_hand.
 export interface ConversionReportRow {
   signal_kind: string | null
   source_kind: string | null
   approved: number
   sent: number
+  sent_by_hand: number
   booked: number
   held: number
   no_show: number
@@ -118,16 +131,19 @@ export interface ConversionReportRow {
 export interface ConversionReport { reply_reading: boolean; min_sample: number; rows: ConversionReportRow[] }
 
 function reportRow(r: ConversionRow, replyReading: boolean): ConversionReportRow {
-  const enoughSent = r.sent >= MIN_SAMPLE
-  const read = <T,>(v: T): T | null => replyReading ? v : null
+  const byHand = r.sent - r.sent_readable
+  const readableBase = r.approved - byHand
+  const enoughRead = r.sent_readable >= MIN_SAMPLE
+  const unreadable = r.sent > 0 && r.sent_readable === 0
+  const read = <T,>(v: T): T | null => replyReading && !unreadable ? v : null
   return {
-    signal_kind: r.signal_kind, source_kind: r.source_kind, approved: r.approved, sent: r.sent, booked: r.booked, held: r.held, no_show: r.no_show, cancelled: r.cancelled,
+    signal_kind: r.signal_kind, source_kind: r.source_kind, approved: r.approved, sent: r.sent, sent_by_hand: byHand, booked: r.booked, held: r.held, no_show: r.no_show, cancelled: r.cancelled,
     replied: read(r.replied), interested: read(r.interested), opted_out: read(r.opted_out), bounced: read(r.bounced), reply_rate: read(r.reply_rate),
     observed_replied: r.replied, observed_interested: r.interested,
     sent_per_100_approved: r.approved >= MIN_SAMPLE ? per100(r.sent, r.approved) : null,
-    replied_per_100_approved: enoughSent ? read(per100(r.replied, r.approved)) : null,
-    interested_per_100_approved: enoughSent ? read(per100(r.interested, r.approved)) : null,
-    booked_per_100_approved: enoughSent ? per100(r.booked, r.approved) : null,
+    replied_per_100_approved: enoughRead ? read(per100(r.replied, readableBase)) : null,
+    interested_per_100_approved: enoughRead ? read(per100(r.interested, readableBase)) : null,
+    booked_per_100_approved: r.sent >= MIN_SAMPLE ? per100(r.booked, r.approved) : null,
   }
 }
 
@@ -139,23 +155,30 @@ export async function conversionReport(db: Db, tenantId: string, replyReading: b
 
 // The report as a spreadsheet: the same numbers, one line per signal and source. An unknown count says "unknown", a
 // figure without enough behind it is left empty, and the last column says why.
-export const signalLabel = (kind: string | null) => kind?.replace(/_/g, ' ') ?? 'unknown'
+export const conversionLabel = (kind: string | null) => kind?.replace(/_/g, ' ') ?? 'unknown'
 export const CONVERSION_COLUMNS = [
   { key: 'signal', label: 'Signal' }, { key: 'source', label: 'Source' }, { key: 'approved', label: 'Approved' }, { key: 'sent', label: 'Sent' },
+  { key: 'sent_by_hand', label: 'Sent yourself (replies cannot be read)' },
   { key: 'replied', label: 'Replied' }, { key: 'interested', label: 'Interested (automatic label)' }, { key: 'booked', label: 'Booked' }, { key: 'held', label: 'Held' },
   { key: 'no_show', label: 'No-show' }, { key: 'cancelled', label: 'Cancelled' }, { key: 'opted_out', label: 'Opted out' }, { key: 'bounced', label: 'Bounced' },
   { key: 'sent_per_100_approved', label: 'Sent per 100 approved' }, { key: 'replied_per_100_approved', label: 'Replied per 100 approved' },
   { key: 'interested_per_100_approved', label: 'Interested per 100 approved' }, { key: 'booked_per_100_approved', label: 'Booked per 100 approved' },
   { key: 'note', label: 'Note' },
 ]
-export function conversionNote(r: Pick<ConversionReportRow, 'sent'>, rep: Pick<ConversionReport, 'reply_reading' | 'min_sample'>): string {
-  if (r.sent < rep.min_sample) return `Too early to tell: fewer than ${rep.min_sample} sent`
-  return rep.reply_reading ? '' : 'Reply reading is off: replies are unknown'
+// Why a row has figures missing, naming the figures it covers. Empty when nothing is missing.
+export function conversionNote(r: Pick<ConversionReportRow, 'approved' | 'sent' | 'sent_by_hand'>, rep: Pick<ConversionReport, 'reply_reading' | 'min_sample'>): string {
+  const min = rep.min_sample, readable = r.sent - r.sent_by_hand
+  if (r.approved < min) return `Too early to tell: fewer than ${min} approved`
+  if (r.sent < min) return `Too early to tell for replies and bookings: fewer than ${min} sent`
+  if (!rep.reply_reading) return 'Reply reading is off: replies are unknown'
+  if (readable === 0) return 'Replies unknown: every email was sent from your own email app where dazl cannot read replies'
+  if (readable < min) return `Too early to tell for replies: fewer than ${min} sent emails whose replies dazl can read`
+  return ''
 }
 export function conversionCsv(rep: ConversionReport): string {
   const count = (n: number | null) => n ?? 'unknown'
   return toCsv(rep.rows.map(r => ({
-    ...r, signal: signalLabel(r.signal_kind), source: signalLabel(r.source_kind),
+    ...r, signal: conversionLabel(r.signal_kind), source: conversionLabel(r.source_kind),
     replied: count(r.replied), interested: count(r.interested), opted_out: count(r.opted_out), bounced: count(r.bounced), note: conversionNote(r, rep),
   })), CONVERSION_COLUMNS)
 }

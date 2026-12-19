@@ -4,6 +4,7 @@ import type Database from 'better-sqlite3'
 import { drainVerifiedPendingLifecycle, growthTenantId, LIFECYCLE_NOT_CONVERTED } from './lifecycle.ts'
 import { PUBLISHED_RECIPIENT_CANDIDATE_SQL } from './published-email.ts'
 import { draftClaimContextFor } from './service.ts'
+import { clearSignalContext } from './attribution.ts'
 import { publishedContact } from './published-email.ts'
 import { gmailStatus } from '../gmail/oauth.ts'
 import { createDraftWithWords, approve, getSettings, isSuppressed, OutreachError, playOfferRow, sendMessage, suppress, type Deps } from './service.ts'
@@ -146,6 +147,7 @@ function returnHeld(db: Database.Database, tenantId: string, why: string): void 
     WHERE w.tenant_id = ? AND w.next_at IS NOT NULL AND m.status IN ('draft','approved')`).all(tenantId) as { message_id: string; lead_id: string }[]
   for (const w of rows) {
     db.prepare("UPDATE outreach_messages SET status = 'draft', approved_hash = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved'").run(w.message_id, tenantId)
+    clearSignalContext(db, tenantId, w.message_id)
     db.prepare('DELETE FROM autopilot_work WHERE message_id = ? AND tenant_id = ?').run(w.message_id, tenantId)
     audit(db, tenantId, 'released', why, w.lead_id, w.message_id)
   }
@@ -493,7 +495,7 @@ export async function runAutopilot(db: Database.Database, tenantId: string, busi
   }
   const drop = (id: string) => db.prepare('DELETE FROM autopilot_work WHERE message_id = ? AND tenant_id = ?').run(id, tenantId)
   // Autopilot gives a draft back: out of its queue, and unapproved again if autopilot had approved it, so the user decides.
-  const backToUser = (id: string) => { drop(id); db.prepare("UPDATE outreach_messages SET status = 'draft', approved_hash = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved'").run(id, tenantId) }
+  const backToUser = (id: string) => { drop(id); db.prepare("UPDATE outreach_messages SET status = 'draft', approved_hash = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved'").run(id, tenantId); clearSignalContext(db, tenantId, id) }
 
   // Autopilot may send right now: on, not paused, consent current, operator flag on. Re-read after every await.
   const authority = (): string | null => {
@@ -511,6 +513,7 @@ export async function runAutopilot(db: Database.Database, tenantId: string, busi
   const keepHeld = (id: string, leadId: string, code: string, attempts: number, nextAt: number = now, auth?: string) => {
     hold(id, leadId, code, nextAt, attempts, auth)
     db.prepare("UPDATE outreach_messages SET status = 'draft', approved_hash = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved'").run(id, tenantId)
+    clearSignalContext(db, tenantId, id)
   }
   // The volume limits as the store has them now: the daily cap (autopilot_settings.daily_cap, re-read every time, never
   // the value at the start of the pass) and one email per company per 7 days. Run before a slot is reserved, and again at
@@ -626,7 +629,7 @@ export async function runAutopilot(db: Database.Database, tenantId: string, busi
       // approved by autopilot that is not going). Then the slot: the send path's refusals (OutreachError) come before
       // anything is sent, so the reservation is released; anything else may have happened after the bytes left, so it
       // keeps counting. Then the record and the hold.
-      if (approvedHere) g.step(() => db.prepare("UPDATE outreach_messages SET status = 'draft', approved_hash = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved'").run(id, tenantId))
+      if (approvedHere) g.step(() => { db.prepare("UPDATE outreach_messages SET status = 'draft', approved_hash = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved'").run(id, tenantId); clearSignalContext(db, tenantId, id) })
       g.step(() => settle(e instanceof OutreachError ? null : 'send_uncertain'))
       g.step(() => audit(db, tenantId, 'send_failed', code, leadId, id))
       let ends = false
@@ -636,6 +639,7 @@ export async function runAutopilot(db: Database.Database, tenantId: string, busi
         // send (#405 R13). Without a launch main's scheduler-failure handling is unchanged.
         if (code === 'error' && (started.calibrated || started.accepted)) {
           g.step(() => db.prepare("UPDATE outreach_messages SET status = 'draft', approved_hash = NULL, claimed_at = NULL, error = 'stop_check_unavailable' WHERE id = ? AND tenant_id = ? AND status = 'sending'").run(id, tenantId))
+          g.step(() => clearSignalContext(db, tenantId, id))
           attempt(() => audit(db, tenantId, 'held_stop_check_unavailable', 'stop_check_unavailable', leadId, id))
           attempt(() => pause(db, tenantId, 'stop_check_unavailable'))
           out.stopped = 'stop_check_unavailable'; ends = true; return

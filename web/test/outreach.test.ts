@@ -14,6 +14,11 @@ import { buildMime } from '../lib/gmail/mime.ts'
 import { migrateConnectors } from '../lib/connectors/store.ts'
 import { domainReviewFor } from '../lib/outreach/domain-review.ts'
 import { setDomainReview } from '../lib/scan/domain-review-action.ts'
+import { sqliteDb } from '../lib/db/client.ts'
+import { conversionBySignal } from '../lib/outreach/conversion.ts'
+import { migrateReplies } from '../lib/outreach/replies.ts'
+import { migrateAutopilot } from '../lib/outreach/autopilot.ts'
+import { undoDraftApproval, markSentManually } from '../lib/outreach/service.ts'
 import { approve, createDraft, editDraft, isSuppressed, listMessages, readUnsubToken, resolveUncertain, saveSettings, sendMessage, skip, suppress, unsubToken, unsubscribeByToken, type Deps } from '../lib/outreach/service.ts'
 
 const master = randomBytes(32)
@@ -305,6 +310,46 @@ test('approval freezes lead signal context, preserving secondary signals and tes
   const id=createDraft(db,'A',lead,'Seller', { manual: true }); approve(db,'A',id)
   const row=db.prepare('SELECT signals_json,signal_kind,source_kind FROM outreach_signal_context WHERE message_id=?').get(id) as any
   assert.deepEqual(row,{signals_json:'["hiring","funding"]',signal_kind:'hiring',source_kind:'query'})
+})
+
+test('#1591 an approval that was taken back is not an approval: approve then edit or undo, then skip, never counts as approved; skipping an approved email still does', async () => {
+  const db=setup(); migrateReplies(db); migrateSequences(db); migrateAutopilot(db); await connect(db,'A')
+  saveSettings(db,'A',{sender_name:'Pat',postal_address:'1 King St W, Toronto ON M5H 1A1'})
+  const draft=()=>{ const lead=addLead(db,'A'); db.prepare("UPDATE leads SET signal_kind='hiring',source_kind='query' WHERE id=?").run(lead); const id=createDraft(db,'A',lead,'Seller',{manual:true}); approve(db,'A',id); return id }
+  const approved=async()=>(await conversionBySignal(sqliteDb(db),'A')).reduce((n,r)=>n+r.approved,0)
+  const snapshots=()=>(db.prepare('SELECT count(*) AS n FROM outreach_signal_context').get() as {n:number}).n
+  const edited=draft()
+  assert.equal(await approved(),1)
+  editDraft(db,'A',edited,{subject:'New subject',body:'A different body that is long enough to pass.'})
+  assert.equal(snapshots(),0,'the approval snapshot goes when the email is a draft again')
+  skip(db,'A',edited)
+  assert.equal(await approved(),0,'approve, edit, skip: never approved in the end')
+  const undone=draft()
+  const rev=(db.prepare('SELECT words_rev FROM outreach_messages WHERE id=?').get(undone) as {words_rev:number}).words_rev
+  assert.equal(undoDraftApproval(db,'A',undone,rev),true)
+  skip(db,'A',undone)
+  assert.equal(await approved(),0,'approve, undo, skip')
+  const stopped=draft(); skip(db,'A',stopped)
+  assert.equal(await approved(),1,'skipped while approved: an approved lead that did not lead to sent mail')
+  // a snapshot left on a draft by an older version is cleared when the store next opens
+  const stale=draft()
+  db.prepare("UPDATE outreach_messages SET status='draft', approved_hash=NULL WHERE id=?").run(stale)
+  assert.equal(snapshots(),2)
+  migrateOutreach(db)
+  assert.equal(snapshots(),1)
+  skip(db,'A',stale)
+  assert.equal(await approved(),1)
+})
+
+test('#1591 an email recorded with "I sent it" counts as sent, but its replies cannot be read, so it is not in the base of the reply rate', async () => {
+  const db=setup(); migrateReplies(db); migrateSequences(db); migrateAutopilot(db); await connect(db,'A')
+  saveSettings(db,'A',{sender_name:'Pat',postal_address:'1 King St W, Toronto ON M5H 1A1'})
+  const lead=addLead(db,'A'); db.prepare("UPDATE leads SET signal_kind='hiring',source_kind='query' WHERE id=?").run(lead)
+  const id=createDraft(db,'A',lead,'Seller',{manual:true}); approve(db,'A',id)
+  const rev=(db.prepare('SELECT words_rev FROM outreach_messages WHERE id=?').get(id) as {words_rev:number}).words_rev
+  assert.equal(await markSentManually(db,'A',id,{wordsRev:rev,now:NOW}),'recorded')
+  const [r]=await conversionBySignal(sqliteDb(db),'A')
+  assert.deepEqual([r.approved,r.sent,r.sent_readable,r.reply_rate],[1,1,0,null])
 })
 
 test('known recruitment context blocks approval and rechecks after token await without changing approved words',async()=>{

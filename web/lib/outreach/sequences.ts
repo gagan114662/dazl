@@ -14,6 +14,7 @@ import { confirmedSendResult, getAccessTokenBound, gmailSend, GmailSendError, is
 import { auditAt, getState, pause } from './autopilot.ts'
 import { grantConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
+import { clearSignalContext } from './attribution.ts'
 import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
 import { getMasterKey } from '../secrets.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
@@ -302,6 +303,7 @@ export function editSequenceStep(db: Database.Database, tenantId: string, sequen
   db.prepare('UPDATE sequence_steps SET subject = ?, body = ? WHERE tenant_id = ? AND sequence_id = ? AND step = ?').run(subject, body, tenantId, sequenceId, step)
   db.prepare("UPDATE sequence_steps SET approved_hash = NULL, status = 'draft' WHERE tenant_id = ? AND sequence_id = ?").run(tenantId, sequenceId)
   db.prepare("UPDATE outreach_messages SET status = 'draft', approved_hash = NULL WHERE tenant_id = ? AND id = ? AND status IN ('draft','approved')").run(tenantId,s.message_id)
+  clearSignalContext(db, tenantId, s.message_id)
   db.prepare("UPDATE sequences SET status = 'draft' WHERE tenant_id = ? AND id = ? AND status = 'approved'").run(tenantId, sequenceId)
   })()
 }
