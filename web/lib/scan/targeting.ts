@@ -424,6 +424,38 @@ function unprovenSignals(icp: string | null | undefined, conds: Condition[]): Un
   return out
 }
 
+// #2084: how each wording saved as a buying signal was read for this request, for the scan outcome. Nothing is dropped silently:
+//   grammar        the English grammar above read it into a condition;
+//   wording_table  the multilingual table (signal-wordings.ts) read it as hiring / not hiring, then the same grammar compiled it;
+//   search_model   neither read it, and the request the search's model is given holds it word for word: the model reads it, the
+//                  plan checks nothing for it, and no lead counts as proven by it;
+//   unread         neither read it and it is not in the request: nothing looked for it, and the person is told to reword it.
+// Pure and deterministic from the job's own stored request and profile, so the outcome can say it for any scan, past or running.
+export type SignalPath = 'grammar' | 'wording_table' | 'search_model' | 'unread'
+export interface SignalReading { text: string; path: SignalPath; negated: boolean | null; note?: string }
+export const MAX_SIGNAL_READINGS = 20
+// the request as the search's model receives it is cut at this length (lib/discover/agent.ts userMessage)
+const REQUEST_SENT_CHARS = 1000
+export const UNREAD_WORDING = (text: string): string => `“${text}”: this wording couldn't be turned into a search; try rewording it`
+const SENT_AS_WRITTEN = (text: string): string => `“${text}”: part of the request the search's model reads, as written. It could not be turned into a condition dazl checks, so no lead is counted as proven by it; reword it to have it checked`
+export function signalReadings(query: string | null | undefined, icp: string | null | undefined): SignalReading[] {
+  let list: unknown = []
+  try { list = icp ? (JSON.parse(icp) as { signals?: unknown } | null)?.signals ?? [] : [] } catch { list = [] }
+  if (!Array.isArray(list)) return []
+  const request = (query ?? '').replace(/\s+/g, ' ').slice(0, REQUEST_SENT_CHARS).toLowerCase()
+  const out: SignalReading[] = []
+  for (const raw of list) {
+    if (typeof raw !== 'string' || !raw.trim() || out.length >= MAX_SIGNAL_READINGS) continue
+    const text = raw.replace(/\s+/g, ' ').trim()
+    if (out.some(r => r.text === text)) continue
+    const path: SignalPath = findAtoms(text).length ? 'grammar' : findAtoms(hiringSignalText(text)).length ? 'wording_table' : request.includes(text.toLowerCase()) ? 'search_model' : 'unread'
+    if (path === 'search_model' || path === 'unread') { out.push({ text, path, negated: null, note: (path === 'unread' ? UNREAD_WORDING : SENT_AS_WRITTEN)(text) }); continue }
+    const conds = planConditions(compileTargeting(text).root)
+    out.push({ text, path, negated: conds.length > 0 && conds.every(c => c.negated) })
+  }
+  return out
+}
+
 function filtersOf(icp: string | null | undefined): PlanFilter[] {
   let j: Record<string, unknown> = {}
   try { j = icp ? JSON.parse(icp) as Record<string, unknown> : {} } catch { j = {} }
