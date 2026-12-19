@@ -2,7 +2,9 @@ import { runSequences } from '@/lib/outreach/sequences'
 import { after, NextRequest, NextResponse } from 'next/server'
 import { timingSafeEqual } from 'node:crypto'
 import { getScanDb } from '@/lib/scan/service'
-import { syncReplies, READ_CONSENT_VERSION } from '@/lib/outreach/replies'
+import { READ_CONSENT_VERSION } from '@/lib/outreach/replies'
+import { syncMailboxReplies } from '@/lib/email/imap-monitor'
+import { imapReadTenants } from '@/lib/outreach/mailbox'
 import { runFollowups } from '@/lib/outreach/followups'
 import { drainFirstTouch, runAutopilot } from '@/lib/outreach/autopilot'
 import { runDueWatches } from '@/lib/watch'
@@ -83,14 +85,16 @@ async function tick(lease: Lease, runId: string, requestId?: string) {
   // consent or a missing/inactive/read-less mailbox is never selected (syncReplies re-checks the same gates, so a
   // race between this read and a revocation still ends before any provider call).
   const readTenants = db.prepare("SELECT c.tenant_id FROM mail_read_consent c JOIN gmail_accounts g ON g.tenant_id = c.tenant_id WHERE c.version = ? AND g.read_granted = 1 AND g.status = 'active'").all(READ_CONSENT_VERSION) as { tenant_id: string }[]
-  const all = [...new Set([...sendSet.keys(), ...firstTouchSet.keys(), ...readTenants.map(t => t.tenant_id)])]
+  // #2122: a workspace whose own mailbox (app password) has an incoming server saved is read over IMAP behind the same
+  // read consent (lib/email/imap-monitor.ts); syncMailboxReplies runs Gmail's reply sync unchanged for everyone else.
+  const all = [...new Set([...sendSet.keys(), ...firstTouchSet.keys(), ...readTenants.map(t => t.tenant_id), ...imapReadTenants(db)])]
   let done = 0
   let firstTouches = 0
   for (const tenantId of all) {
     await lease.keep()
     let stage: 'reply_sync' | 'followups' | 'first_touch' = 'reply_sync'
     try {
-      const sync = classifySync(await syncReplies(db, tenantId))
+      const sync = classifySync(await syncMailboxReplies(db, tenantId))
       await progress(tenantId, 'reply_sync', sync)
       if (sync.outcome === 'failure') continue
       if (!sendSet.has(tenantId) && !firstTouchSet.has(tenantId)) { done++; continue } // read-only tenant: replies ingested; nothing to send

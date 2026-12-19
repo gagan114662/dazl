@@ -16,6 +16,8 @@ export type JobEntry =
 export const JOBS: JobEntry[] = [
   // Per-tenant tick workers (app/api/internal/tick/route.ts passes the tenant id explicitly).
   { id: 'tick:reply_sync', worker: 'syncReplies', isolation: { covered: 'reply-optout.test.ts' } },
+  // #2122: the tick's one entry for reading replies; it runs syncReplies (above) and, for a mailbox connected with an app password, the IMAP read
+  { id: 'tick:reply_sync_mailbox', worker: 'syncMailboxReplies', isolation: { covered: 'imap-monitor-2122.test.ts' } },
   { id: 'tick:followups', worker: 'runFollowups', isolation: { covered: 'job-isolation.test.ts' } },
   { id: 'tick:first_touch_drain', worker: 'drainFirstTouch', isolation: { covered: 'job-isolation.test.ts' } },
   { id: 'tick:first_touch_autopilot', worker: 'runAutopilot', isolation: { covered: 'job-isolation.test.ts' } },
@@ -47,5 +49,5 @@ export const JOBS: JobEntry[] = [
 export const TICK_INFRA = new Set([
   'getScanDb', 'getDb', 'kickRunner', 'sharedScanQueue', 'tryLease', 'dueTenants', 'captureError', 'requestIdOf',
   'classifySync', 'classifyWork', 'finishRun', 'migrateSchedulerRuns', 'recordProgress', 'startRun',
-  'auditRetention', 'READ_CONSENT_VERSION', 'DRAIN_HOLD_REASONS',
+  'auditRetention', 'READ_CONSENT_VERSION', 'DRAIN_HOLD_REASONS', 'imapReadTenants',
 ])

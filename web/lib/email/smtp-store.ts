@@ -2,8 +2,13 @@ import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type { Db } from '../db/client.ts'
 import { decryptSecret, encryptSecret } from '../secrets.ts'
+import { tableExists } from '../db/table-exists.ts'
 
-type Mailbox = { host: string; port: number; username: string; password: string }
+// imap: the mailbox's incoming server (Refs #2122), saved only when the person gave one. dazl signs in to it with the
+// same address and app password to read replies and delivery notices; without it the connection only sends.
+// Left out, a save keeps the incoming server already stored (re-saving the sending details, or a new app password, must
+// not silently stop reply reading); null clears it. Removing it without a re-save is removeImapSettings.
+type Mailbox = { host: string; port: number; username: string; password: string; imap?: { host: string; port: number } | null }
 type MailboxStatus = Omit<Mailbox, 'password'> & { id: string }
 
 export function migrateSmtpMailboxes(db: Database.Database): void {
@@ -22,24 +27,43 @@ export function migrateSmtpMailboxes(db: Database.Database): void {
   if (columns.some(column => column.name === 'workspace_id')) {
     db.exec('ALTER TABLE mailbox_connections RENAME COLUMN workspace_id TO tenant_id')
   }
+  // #2122 IMAP reading (PG migration mailbox_imap_cursor): where the last read stopped (the mailbox's UIDVALIDITY and the last UID handled), the
+  // state of the last attempt ('ok' or why it failed) with its time, and the time of the last complete read.
+  const missing = (column: string) => !columns.some(c => c.name === column)
+  if (missing('imap_uidvalidity')) db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_uidvalidity INTEGER')
+  if (missing('imap_last_uid')) db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_last_uid INTEGER')
+  if (missing('imap_state_at')) db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_state_at INTEGER')
+  if (missing('imap_read_at')) db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_read_at INTEGER')
+  if (missing('imap_state')) db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_state TEXT')
 }
 
 // The encryption context binds a stored app password to its workspace and connection: it never decrypts under another.
 export const smtpCredentialContext = (workspaceId: string, id: string) => `smtp-mailbox:${workspaceId}:${id}`
 const context = smtpCredentialContext
+// The incoming-server copy of the app password is sealed under its own context: it never decrypts as the SMTP one.
+export const imapCredentialContext = (workspaceId: string, id: string) => `imap-mailbox:${workspaceId}:${id}`
 
 export async function saveSmtpMailbox(db: Db, workspaceId: string, mailbox: Mailbox, master?: Buffer): Promise<string> {
   const id = randomUUID()
   const now = new Date().toISOString()
   const ciphertext = encryptSecret(mailbox.password, context(workspaceId, id), master)
+  const stored = mailbox.imap === undefined ? await imapMailboxStatus(db, workspaceId) : null
+  const imap = mailbox.imap ?? (stored ? { host: stored.host, port: stored.port } : null)
+  const imapCiphertext = imap ? encryptSecret(mailbox.password, imapCredentialContext(workspaceId, id), master) : null
+  // A save is a new connection (a new id): the incoming-mail settings are replaced with it, and the read position and
+  // state of the connection it replaces are cleared, never carried over to another mailbox.
   await db.run(`
     INSERT INTO mailbox_connections (id, tenant_id, provider, smtp_host, smtp_port, smtp_username,
-      smtp_password_encrypted, created_at, updated_at)
-    VALUES (?, ?, 'smtp', ?, ?, ?, ?, ?, ?)
+      smtp_password_encrypted, imap_host, imap_port, imap_username, imap_password_encrypted, created_at, updated_at)
+    VALUES (?, ?, 'smtp', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (tenant_id, provider) DO UPDATE SET id = excluded.id, smtp_host = excluded.smtp_host,
       smtp_port = excluded.smtp_port, smtp_username = excluded.smtp_username,
-      smtp_password_encrypted = excluded.smtp_password_encrypted, updated_at = excluded.updated_at
-  `, [id, workspaceId, mailbox.host, mailbox.port, mailbox.username, ciphertext, now, now])
+      smtp_password_encrypted = excluded.smtp_password_encrypted, imap_host = excluded.imap_host,
+      imap_port = excluded.imap_port, imap_username = excluded.imap_username,
+      imap_password_encrypted = excluded.imap_password_encrypted, imap_uidvalidity = NULL, imap_last_uid = NULL,
+      imap_state = NULL, imap_state_at = NULL, imap_read_at = NULL, updated_at = excluded.updated_at
+  `, [id, workspaceId, mailbox.host, mailbox.port, mailbox.username, ciphertext,
+    imap?.host ?? null, imap?.port ?? null, imap ? mailbox.username : null, imapCiphertext, now, now])
   return id
 }
 
@@ -48,6 +72,34 @@ const SMTP_ROW = "FROM mailbox_connections WHERE tenant_id = ? AND provider = 's
 
 export async function smtpMailboxStatus(db: Db, workspaceId: string): Promise<MailboxStatus | null> {
   return await db.get<MailboxStatus>(`SELECT ${STATUS_FIELDS} ${SMTP_ROW}`, [workspaceId]) ?? null
+}
+
+// What Settings shows about reading replies from this mailbox: the incoming server, how the last attempt went and when
+// mail was last read in full. Null when the connection only sends. Never the sign-in.
+export type ImapMailboxStatus = { host: string; port: number; state: string | null; state_at: number | null; read_at: number | null }
+export async function imapMailboxStatus(db: Db, workspaceId: string): Promise<ImapMailboxStatus | null> {
+  const row = await db.get<{ host: string | null; port: number | null; state: string | null; state_at: number | null; read_at: number | null }>(
+    `SELECT imap_host AS host, imap_port AS port, imap_state AS state, imap_state_at AS state_at, imap_read_at AS read_at ${SMTP_ROW}`, [workspaceId])
+  if (!row?.host) return null
+  const n = (v: number | null) => v === null ? null : Number(v)
+  return { host: row.host, port: Number(row.port), state: row.state, state_at: n(row.state_at), read_at: n(row.read_at) }
+}
+
+// The address replies are read from over IMAP, or null when the mailbox was saved without an incoming server (or the
+// store has no mailbox table yet). Whether reading is ON also needs the read consent: lib/outreach/reply-reading.ts.
+export async function imapReadingAddress(db: Db, workspaceId: string): Promise<string | null> {
+  if (!(await tableExists(db, 'mailbox_connections'))) return null
+  const row = await db.get<{ email: string | null }>(
+    `SELECT imap_username AS email ${SMTP_ROW} AND imap_host IS NOT NULL AND imap_password_encrypted IS NOT NULL`, [workspaceId])
+  return row?.email ?? null
+}
+
+// Stops reading from this mailbox without touching sending: the incoming server, its sealed sign-in, the read position
+// and the state are cleared on exactly this connection. A replaced connection, or one with no incoming server, is false.
+export async function removeImapSettings(db: Db, workspaceId: string, id: string): Promise<boolean> {
+  return (await db.run(`UPDATE mailbox_connections SET imap_host = NULL, imap_port = NULL, imap_username = NULL, imap_password_encrypted = NULL,
+    imap_uidvalidity = NULL, imap_last_uid = NULL, imap_state = NULL, imap_state_at = NULL, imap_read_at = NULL, updated_at = ?
+    WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND imap_host IS NOT NULL`, [new Date().toISOString(), workspaceId, id])).changes === 1
 }
 
 export async function loadSmtpMailbox(db: Db, workspaceId: string, id: string, master?: Buffer): Promise<Mailbox | null> {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getScanDb, requireUser } from '@/lib/scan/service'
-import { acceptReadConsent, hasReadConsent, READ_CONSENT_TEXT, READ_CONSENT_VERSION, revokeReadConsent, syncReplies } from '@/lib/outreach/replies'
+import { acceptReadConsent, hasReadConsent, READ_CONSENT_TEXT, READ_CONSENT_VERSION, revokeReadConsent } from '@/lib/outreach/replies'
+import { syncMailboxReplies } from '@/lib/email/imap-monitor'
 import { acceptBounceScanConsent, BOUNCE_SCAN_CONSENT_TEXT, BOUNCE_SCAN_CONSENT_VERSION, hasBounceScanConsent, revokeBounceScanConsent } from '@/lib/outreach/bounce-scan'
 import { followupsEnabled, runFollowups, setFollowups } from '@/lib/outreach/followups'
 import { autopilotAvailable, getState } from '@/lib/outreach/autopilot'
@@ -92,7 +93,7 @@ export async function POST(req: NextRequest) {
     }
     case 'sync': {
       if (!(await rateLimit(`sync:${user.tenantId}`, 6, 60 * 60 * 1000)).ok) return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
-      const r = await syncReplies(db, user.tenantId)
+      const r = await syncMailboxReplies(db, user.tenantId)
       const f = !r.error && followupsEnabled(db, user.tenantId) ? await runFollowups(db, user.tenantId, user.business_name) : null
       return NextResponse.json({ ok: true, sync: r, followups: f })
     }
