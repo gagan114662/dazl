@@ -35,6 +35,61 @@ test('SMTP storage isolates workspaces, encrypts credentials and invalidates rep
   }
 })
 
+test('#2122 incoming-mail settings are saved with the mailbox under their own key, scoped to the workspace, and a replacement clears the read position', async () => {
+  const { migrateSmtpMailboxes, saveSmtpMailbox, imapMailboxStatus, smtpMailboxStatus } = await import('../lib/email/smtp-store.ts')
+  const { imapCredentials, imapReadingMailbox, recordImapRead, smtpCredentials } = await import('../lib/outreach/mailbox.ts')
+  const raw = new Database(':memory:')
+  try {
+    // a store created before the read-position columns existed gains them, and keeps its row
+    raw.exec(`CREATE TABLE users (id TEXT PRIMARY KEY); INSERT INTO users VALUES ('a'), ('b');
+      CREATE TABLE mail_read_consent (tenant_id TEXT PRIMARY KEY, version TEXT NOT NULL, accepted_at INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE mailbox_connections (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL CHECK (provider IN ('smtp', 'gmail', 'outlook')), smtp_host TEXT, smtp_port INTEGER, smtp_username TEXT, smtp_password_encrypted TEXT,
+        imap_host TEXT, imap_port INTEGER, imap_username TEXT, imap_password_encrypted TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (tenant_id, provider));
+      INSERT INTO mailbox_connections (id, tenant_id, provider, created_at, updated_at) VALUES ('old', 'b', 'smtp', 'x', 'x')`)
+    migrateSmtpMailboxes(raw)
+    migrateSmtpMailboxes(raw)
+    assert.deepEqual(raw.prepare("SELECT id, imap_last_uid, imap_state FROM mailbox_connections").all(), [{ id: 'old', imap_last_uid: null, imap_state: null }])
+    const db = sqliteDb(raw)
+    const master = Buffer.alloc(32, 7)
+    const mailbox = { host: 'mail.example.net', port: 587, username: 'owner@example.net', password: 'test app password', imap: { host: 'imap.example.net', port: 993 } }
+    const { READ_CONSENT_VERSION } = await import('../lib/outreach/read-consent.ts')
+    raw.prepare('INSERT INTO mail_read_consent (tenant_id, version) VALUES (?, ?)').run('a', READ_CONSENT_VERSION)
+    const first = await saveSmtpMailbox(db, 'a', mailbox, master)
+    // the status the page shows is unchanged, and the incoming server is reported apart from it, without any sign-in
+    assert.deepEqual(await smtpMailboxStatus(db, 'a'), { id: first, host: mailbox.host, port: mailbox.port, username: mailbox.username })
+    assert.deepEqual(await imapMailboxStatus(db, 'a'), { host: 'imap.example.net', port: 993, state: null, state_at: null, read_at: null })
+    assert.equal(await imapMailboxStatus(db, 'b'), null)
+    const row = raw.prepare('SELECT smtp_password_encrypted AS smtp, imap_password_encrypted AS imap FROM mailbox_connections WHERE id = ?').get(first) as { smtp: string; imap: string }
+    assert.ok(!row.imap.includes('test app password'))
+    assert.notEqual(row.imap, row.smtp)
+    assert.deepEqual(imapCredentials(raw, 'a', first, master), { host: 'imap.example.net', port: 993, username: 'owner@example.net', password: 'test app password' })
+    assert.equal(imapCredentials(raw, 'b', first, master), null) // another workspace cannot load it
+    // each ciphertext opens only as what it was sealed as
+    raw.prepare('UPDATE mailbox_connections SET smtp_password_encrypted = imap_password_encrypted WHERE id = ?').run(first)
+    assert.throws(() => smtpCredentials(raw, 'a', first, master))
+    raw.prepare('UPDATE mailbox_connections SET smtp_password_encrypted = ? WHERE id = ?').run(row.smtp, first)
+
+    assert.equal(recordImapRead(raw, 'a', first, { state: 'ok', now: 100, cursor: { uidValidity: 5, lastUid: 40 }, complete: true }), true)
+    assert.equal(recordImapRead(raw, 'b', first, { state: 'failed', now: 150, cursor: { uidValidity: 5, lastUid: 90 } }), false) // not this workspace's connection
+    recordImapRead(raw, 'a', first, { state: 'timeout', now: 200, cursor: { uidValidity: 5, lastUid: 12 } }) // the position never moves back
+    assert.deepEqual(imapReadingMailbox(raw, 'a'), { id: first, host: 'imap.example.net', port: 993, email: 'owner@example.net', uidValidity: 5, lastUid: 40, readAt: 100 })
+    assert.deepEqual(await imapMailboxStatus(db, 'a'), { host: 'imap.example.net', port: 993, state: 'timeout', state_at: 200, read_at: 100 })
+    // a reconnect is a new connection: the old one's read position and state are gone, and its id writes nothing
+    const second = await saveSmtpMailbox(db, 'a', mailbox, master)
+    assert.deepEqual(imapReadingMailbox(raw, 'a'), { id: second, host: 'imap.example.net', port: 993, email: 'owner@example.net', uidValidity: null, lastUid: null, readAt: null })
+    assert.equal(recordImapRead(raw, 'a', first, { state: 'ok', now: 300, cursor: { uidValidity: 5, lastUid: 41 }, complete: true }), false)
+    assert.equal(imapCredentials(raw, 'a', first, master), null)
+    // saved again without an incoming server: the connection only sends and nothing is read
+    await saveSmtpMailbox(db, 'a', { host: mailbox.host, port: mailbox.port, username: mailbox.username, password: mailbox.password }, master)
+    assert.equal(await imapMailboxStatus(db, 'a'), null)
+    assert.equal(imapReadingMailbox(raw, 'a'), null)
+    assert.deepEqual(raw.prepare("SELECT imap_host, imap_username, imap_password_encrypted FROM mailbox_connections WHERE tenant_id = 'a'").get(), { imap_host: null, imap_username: null, imap_password_encrypted: null })
+  } finally {
+    raw.close()
+  }
+})
+
 test('the application SQLite loader creates and preserves the SMTP mailbox table', async () => {
   const { migrateAllSqlite } = await import('../lib/db/sqlite-migrations.ts')
   const raw = new Database(':memory:')

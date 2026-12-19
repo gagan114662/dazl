@@ -3,7 +3,8 @@ import { audit } from '@/lib/audit-route'
 import { getDb } from '@/lib/db/client'
 import { verifySmtpMailbox } from '@/lib/email/smtp-connect'
 import { EMAIL_RE } from '@/lib/gmail/mime'
-import { disconnectSmtpMailbox, saveSmtpMailbox, smtpMailboxStatus } from '@/lib/email/smtp-store'
+import { disconnectSmtpMailbox, imapMailboxStatus, saveSmtpMailbox, smtpMailboxStatus } from '@/lib/email/smtp-store'
+import { IMAP_TLS_PORT, verifyImapMailbox } from '@/lib/email/imap-client'
 import { sameOriginJson } from '@/lib/same-origin'
 import { requireUser } from '@/lib/scan/service'
 import { denied, stale } from '@/lib/workspace-access'
@@ -11,7 +12,11 @@ import { denied, stale } from '@/lib/workspace-access'
 export async function GET() {
   const user = await requireUser()
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
-  return NextResponse.json({ mailbox: await smtpMailboxStatus(await getDb(), user.tenantId) })
+  const db = await getDb()
+  // imap: present only when the mailbox was saved with its incoming server (Refs #2122): where replies are read from and
+  // how the last read went. Never the sign-in.
+  const imap = await imapMailboxStatus(db, user.tenantId)
+  return NextResponse.json({ mailbox: await smtpMailboxStatus(db, user.tenantId), ...(imap ? { imap } : {}) })
 }
 
 export async function PUT(req: NextRequest) {
@@ -23,7 +28,13 @@ export async function PUT(req: NextRequest) {
 
   const body: unknown = await req.json().catch(() => null)
   if (!body || typeof body !== 'object') return NextResponse.json({ error: 'Invalid SMTP settings' }, { status: 400 })
-  const { host, port, username, password } = body as Record<string, unknown>
+  const { host, port, username, password, imapHost } = body as Record<string, unknown>
+  // Optional: the mailbox's incoming server, so replies and delivery notices can be read (Refs #2122). Absent or empty,
+  // the connection only sends.
+  if (imapHost !== undefined && imapHost !== null && (typeof imapHost !== 'string' || imapHost.length > 253)) {
+    return NextResponse.json({ error: 'Invalid SMTP settings' }, { status: 400 })
+  }
+  const incoming = typeof imapHost === 'string' && imapHost.trim() ? imapHost.trim().toLowerCase() : null
   if (typeof host !== 'string' || host.length > 253 || (port !== 465 && port !== 587)
     // The sign-in is the sender: it becomes the From address and the envelope sender (lib/outreach/mailbox.ts), so it must be an email address.
     || typeof username !== 'string' || !EMAIL_RE.test(username.trim()) || username.length > 320
@@ -37,9 +48,21 @@ export async function PUT(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: 'Could not verify the SMTP mailbox' }, { status: 422 })
   }
-  const id = await saveSmtpMailbox(await getDb(), user.tenantId, mailbox)
+  // The incoming server is signed in to as well, with the same address and app password, before anything is saved: a
+  // mailbox is never stored half-working. Port 993 only (TLS from the first byte); no message is read here.
+  if (incoming) {
+    try {
+      await verifyImapMailbox({ host: incoming, port: IMAP_TLS_PORT, username: mailbox.username, password })
+    } catch {
+      return NextResponse.json({ error: 'Could not verify the incoming mail server', part: 'incoming' }, { status: 422 })
+    }
+  }
+  const id = await saveSmtpMailbox(await getDb(), user.tenantId, incoming ? { ...mailbox, imap: { host: incoming, port: IMAP_TLS_PORT } } : mailbox)
   await audit(user, req, { action: 'credential.saved', resource: 'smtp', id })
-  return NextResponse.json({ mailbox: { id, host: mailbox.host, port, username: mailbox.username } })
+  return NextResponse.json({
+    mailbox: { id, host: mailbox.host, port, username: mailbox.username },
+    ...(incoming ? { imap: { host: incoming, port: IMAP_TLS_PORT, state: null, state_at: null, read_at: null } } : {}),
+  })
 }
 
 export async function DELETE(req: NextRequest) {
