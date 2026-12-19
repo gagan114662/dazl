@@ -9,8 +9,9 @@ export const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[\
 
 // Compact persisted shape inside scan_jobs.icp (no schema change; same pattern as the #379 research block):
 //   f: discriminators {d: i|s|l|k, t: value, n: support, x: lift}, p/q: positives/negatives, h: held-out numbers,
-//   k: supplied-account keys by kind (c customer/won, x competitor, n negative), each a run of 5-char hashes.
-export interface LookalikeBlock { exclusionsOnly?: true; v: 1; f: { d: 'i' | 's' | 'l' | 'k'; t: string; display?: string; n: number; x: number }[]; p: number; q: number; h: { p: number; b: number; n: number }; k: { c: string; x: string; n: string } }
+//   k: supplied-account keys by kind (c customer/won, x competitor, n negative), each a run of 5-char hashes;
+//      o (#856): the name keys of the customers supplied WITHOUT a website. Absent on a profile stored before it existed.
+export interface LookalikeBlock { exclusionsOnly?: true; v: 1; f: { d: 'i' | 's' | 'l' | 'k'; t: string; display?: string; n: number; x: number }[]; p: number; q: number; h: { p: number; b: number; n: number }; k: { c: string; x: string; n: string; o?: string } }
 const KEYRUN = /^(?:[0-9a-z]{5})*$/
 // Validates anything that claims to be a persisted lookalike block. Returns undefined for an absent block and null for
 // a present but malformed one: the caller refuses the whole profile then (a scan must never run without the exclusions
@@ -37,8 +38,8 @@ export function normalizeLookalike(raw: unknown): LookalikeBlock | null | undefi
   if (!h || !num(h.p, 0, 1) || !num(h.b, 0, 1) || !int(h.n, 4, MAX_EXAMPLES) || !((h.p as number) > (h.b as number))) return null
   const k = r.k as Record<string, unknown> | null
   const run = (v: unknown) => typeof v === 'string' && KEYRUN.test(v) && v.length <= MAX_EXAMPLES * 2 * 5
-  if (!k || !run(k.c) || !run(k.x) || !run(k.n) || (k.c as string).length === 0) return null
-  return { ...(exclusionsOnly ? { exclusionsOnly: true as const } : {}), v: 1, f, p: r.p as number, q: r.q as number, h: { p: h.p as number, b: h.b as number, n: h.n as number }, k: { c: k.c as string, x: k.x as string, n: k.n as string } }
+  if (!k || !run(k.c) || !run(k.x) || !run(k.n) || (k.c as string).length === 0 || (k.o !== undefined && !run(k.o))) return null
+  return { ...(exclusionsOnly ? { exclusionsOnly: true as const } : {}), v: 1, f, p: r.p as number, q: r.q as number, h: { p: h.p as number, b: h.b as number, n: h.n as number }, k: { c: k.c as string, x: k.x as string, n: k.n as string, ...(k.o !== undefined ? { o: k.o as string } : {}) } }
 }
 
 // The block a scan job's stored profile carries: null when it has none (or the profile is not JSON - the runner re-infers
@@ -49,6 +50,21 @@ export function lookalikeOf(job: { icp?: string | null }): LookalikeBlock | 'unr
   const la = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).lookalike : undefined
   if (la === undefined || la === null) return null
   return normalizeLookalike(la) ?? 'unreadable'
+}
+
+// #856: the customer keys a stored profile carries, read on their own. Outreach must keep holding a workspace's customers
+// when another part of the profile is damaged, so only the key runs themselves have to be valid here. `o` is null when the
+// profile does not say which customers came without a website (an older profile, or a damaged list of them).
+export interface CustomerKeys { c: string; o: string | null }
+export function customerKeysOf(icp: string | null | undefined): CustomerKeys | null {
+  let raw: unknown
+  try { raw = icp ? JSON.parse(icp) : null } catch { return null }
+  const la = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).lookalike : null
+  const k = la && typeof la === 'object' ? (la as Record<string, unknown>).k : null
+  if (!k || typeof k !== 'object') return null
+  const run = (v: unknown): v is string => typeof v === 'string' && KEYRUN.test(v) && v.length <= MAX_EXAMPLES * 2 * 5
+  const { c, o } = k as Record<string, unknown>
+  return run(c) && c.length > 0 ? { c, o: run(o) ? o : null } : null
 }
 
 // #756. A trait can be useful for comparison without describing most customers.

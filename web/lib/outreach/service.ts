@@ -1,7 +1,7 @@
 import { isPublicSectorBody } from '../non-buyer.ts'
 import {contactPurposeRestricted} from './contact-purpose-db.ts'
 import { carriedExcluded } from '../scan/carry-gate.ts'
-import { knownAccount, lookalikeOf } from '../scan/lookalike-discovery.ts'
+import { customerKeysOf, suppliedCustomer, type CustomerKeys } from '../scan/lookalike-discovery.ts'
 import { evidenceStateOf, type EvidenceState } from './evidence-state.ts'
 import {currentnessHeld} from './currentness.ts'
 import {requiredGateHeld} from '../scan/held-state.ts'
@@ -121,21 +121,35 @@ function leadExclusionCode(db: Database.Database, tenantId: string, leadId: stri
 // #856: a company the workspace supplied as its own customer (or a won deal) is never drafted, approved or sent to,
 // whichever of its searches found it. The customer list travels with the lookalike search it was supplied to
 // (lib/scan/lookalike-block.ts) and that search already keeps those companies out of its own results; this reads the
-// customer keys of every such search of the SAME workspace and matches with the same function the search uses.
-// Only the customer keys count here: supplied competitors and bad-fit accounts stay a matter for the search they
-// were supplied to. A profile that cannot be read names no customer.
+// customer keys of every such search of the SAME workspace and matches with the lookalike module's own key reading
+// (suppliedCustomer). Only the customer keys count here: supplied competitors and bad-fit accounts stay a matter for
+// the search they were supplied to. A damaged profile still names its customers while its customer keys are intact.
 export function leadSuppliedCustomer(db: Database.Database, tenantId: string, leadId: string): boolean {
+  const lists = suppliedCustomerLists(db, tenantId)
+  if (!lists.length) return false
   const lead = db.prepare('SELECT l.company, l.company_domain, l.contact, l.source_url FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(leadId, tenantId) as { company: string; company_domain: string | null; contact: string | null; source_url: string | null } | undefined
-  if (!lead) return false
-  const profiles = db.prepare(`SELECT DISTINCT icp FROM scan_jobs WHERE user_id = ? AND icp LIKE '%"lookalike"%'`).pluck().all(tenantId) as string[]
-  const seen = new Set<string>()
-  for (const icp of profiles) {
-    const block = lookalikeOf({ icp })
-    if (!block || block === 'unreadable' || seen.has(block.k.c)) continue
-    seen.add(block.k.c)
-    if (knownAccount({ ...block, k: { c: block.k.c, x: '', n: '' } }, lead) === 'customer') return true
+  return !!lead && lists.some(k => suppliedCustomer(k, lead))
+}
+// One check of one lead asks this several times, and a view asks it for every lead it lists. The lists are read once
+// per workspace for the synchronous run of checks in progress and dropped as soon as that run yields, so every check
+// after an await (the re-check before a send) reads them again. At most CUSTOMER_LIST_MEMO workspaces are kept at once.
+const CUSTOMER_LIST_MEMO = 64
+const customerListMemo = new WeakMap<Database.Database, Map<string, CustomerKeys[]>>()
+function suppliedCustomerLists(db: Database.Database, tenantId: string): CustomerKeys[] {
+  let memo = customerListMemo.get(db)
+  if (!memo) {
+    customerListMemo.set(db, memo = new Map())
+    queueMicrotask(() => customerListMemo.delete(db))
   }
-  return false
+  const kept = memo.get(tenantId)
+  if (kept) return kept
+  const profiles = db.prepare(`SELECT DISTINCT icp FROM scan_jobs WHERE user_id = ? AND icp LIKE '%"lookalike"%'`).pluck().all(tenantId) as string[]
+  const lists = new Map<string, CustomerKeys>()
+  for (const icp of profiles) { const k = customerKeysOf(icp); if (k) lists.set(`${k.c}|${k.o ?? '?'}`, k) }
+  if (memo.size >= CUSTOMER_LIST_MEMO) memo.clear()
+  const out = [...lists.values()]
+  memo.set(tenantId, out)
+  return out
 }
 
 // A reviewed exclusion carried into a different-offer play (lib/scan/carry-gate.ts): the lead is never drafted, approved

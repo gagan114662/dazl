@@ -7,15 +7,17 @@ import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { createQueryJob } from '../lib/scan/store.ts'
-import { accountKeys, keyHash, lookalikeOf } from '../lib/scan/lookalike-discovery.ts'
+import { accountKeys, keyHash, knownAccount, lookalikeOf, toBlock, type Example } from '../lib/scan/lookalike-discovery.ts'
 import { approve, approveBlockReason, draftBlockReason, leadHeld, leadHoldCode, sendBlockReason, sendMessage } from '../lib/outreach/service.ts'
 
 type Account = { name: string; domain?: string }
 const run = (xs: Account[]) => [...new Set(xs.flatMap(accountKeys).map(keyHash))].sort().join('')
 // The block a lookalike search's stored profile carries, with the keys built by the import's own functions.
-const lookalikeIcp = (customers: Account[], competitors: Account[] = []) => JSON.stringify({
+// `o` names the customers supplied without a website. A profile stored before that field existed has none ('legacy').
+const lookalikeIcp = (customers: Account[], competitors: Account[] = [], legacy = false) => JSON.stringify({
   summary: 'Companies resembling our supplied customers', who: [], industries: [], sizes: [], where: [], signals: [], exclude: [],
-  lookalike: { exclusionsOnly: true, v: 1, f: [], p: 5, q: 5, h: { p: 0.8, b: 0.5, n: 4 }, k: { c: run(customers), x: run(competitors), n: '' } },
+  lookalike: { exclusionsOnly: true, v: 1, f: [], p: 5, q: 5, h: { p: 0.8, b: 0.5, n: 4 },
+    k: { c: run(customers), x: run(competitors), n: '', ...(legacy ? {} : { o: run(customers.filter(c => !c.domain)) }) } },
 })
 const PLAIN = JSON.stringify({ summary: 'B2B software founders', who: ['founder'], industries: [], sizes: [], where: [], signals: [], exclude: [] })
 
@@ -101,4 +103,87 @@ test('#856 a workspace that supplied no customers is held exactly as before', ()
   db.prepare("UPDATE scan_jobs SET icp = 'not json' WHERE id = ?").run(j)
   db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, icp, status) VALUES ('bad', 'W', '-', '-', '-', 'q', ?, 'pending')").run(JSON.stringify({ lookalike: { v: 1 } }))
   assert.equal(leadHeld(db, 'W', 'Y'), false)
+})
+
+// Review of #2378 (1): a shared name is not the same company when both have a website and the websites differ.
+test('#856 a lead that only shares a name with a customer whose website is known and different is not held', () => {
+  const { db, add, job, finish } = workspace()
+  job('W', lookalikeIcp([{ name: 'Summit Partners', domain: 'summit-partners.example' }, { name: 'Harbor Freight Lines' }]))
+  const other = job('W', PLAIN)
+  add('S', other, 'Summit Partners', 'summitpartners-realty.example')   // same name, another company's site
+  add('D', other, 'Summit Group', 'careers.summit-partners.example')    // the customer's own site under another name
+  add('N', other, 'Harbor Freight Lines', 'hfl.example')                // the customer was supplied without a site: the name decides
+  add('B', other, 'Summit Partners', 'placeholder.example')             // no site and no address known for the lead: the name decides
+  db.prepare("UPDATE leads SET company_domain = NULL, contact = NULL WHERE id = 'B'").run()
+  finish()
+  assert.equal(leadHeld(db, 'W', 'S'), false)
+  assert.notEqual(draftBlockReason(db, 'W', 'S'), 'lead_existing_customer')
+  for (const id of ['D', 'N', 'B']) assert.equal(leadHoldCode(db, 'W', id), 'lead_existing_customer', id)
+})
+
+test('#856 a customer list stored before websites were recorded apart still holds on the name', () => {
+  const { db, add, job, finish } = workspace()
+  job('W', lookalikeIcp([{ name: 'Summit Partners', domain: 'summit-partners.example' }], [], true))
+  add('S', job('W', PLAIN), 'Summit Partners', 'summitpartners-realty.example')
+  finish()
+  assert.equal(leadHoldCode(db, 'W', 'S'), 'lead_existing_customer')
+})
+
+test('#856 a new customer list records which customers came without a website, and the search rule is unchanged', () => {
+  const all: Example[] = [
+    { name: 'Summit Partners', domain: 'summit-partners.example', kind: 'customer' },
+    { name: 'Harbor Freight Lines', kind: 'won' },
+    { name: 'Rivalsoft', kind: 'competitor' },
+  ]
+  const block = toBlock({ state: 'ready', why: '', model: { discriminators: [], positives: 5, negatives: 5 }, heldOut: { precision: 0.8, baseRate: 0.5, lift: 1.6, picked: 4, n: 4 } } as never, all)
+  assert.ok(block)
+  assert.equal(block.k.o, run([{ name: 'Harbor Freight Lines' }]))
+  assert.equal(block.k.c, run([{ name: 'Summit Partners', domain: 'summit-partners.example' }, { name: 'Harbor Freight Lines' }]))
+  // the search that carries the list still keeps a same-named company out of its own results, as before
+  assert.equal(knownAccount(block, { company: 'Summit Partners', company_domain: 'summitpartners-realty.example' }), 'customer')
+  assert.equal(knownAccount(block, { company: 'Rivalsoft' }), 'competitor')
+  assert.equal(knownAccount(block, { company: 'Northwind', company_domain: 'northwind.example' }), null)
+})
+
+// Review of #2378 (3): a profile whose other parts are damaged still names its customers.
+test('#856 a damaged search profile whose customer keys are intact still holds its customers', () => {
+  const { db, add, job, finish } = workspace()
+  const damaged = JSON.stringify({ lookalike: { v: 1, f: 'gone', k: { c: run([{ name: 'Acme Dental Inc', domain: 'acme.example' }]) } } })
+  assert.equal(lookalikeOf({ icp: damaged }), 'unreadable')
+  job('W', damaged)
+  const other = job('W', PLAIN)
+  add('X', other, 'Acme Dental', 'jobs.acme.example')
+  add('Y', other, 'Northwind', 'northwind.example')
+  finish()
+  assert.equal(leadHoldCode(db, 'W', 'X'), 'lead_existing_customer')
+  assert.equal(leadHeld(db, 'W', 'Y'), false)
+})
+
+// Review of #2378 (2): the customer lists are read once for a run of checks, and again after the run has yielded.
+test('#856 the customer lists are read once per run of checks, and fresh on the next one', async () => {
+  const { db, add, job, draft, finish } = workspace()
+  job('W', lookalikeIcp([{ name: 'Acme Dental Inc', domain: 'acme.example' }]))
+  const other = job('W', PLAIN)
+  add('X', other, 'Acme Dental', 'acme.example')
+  add('Y', other, 'Northwind', 'northwind.example')
+  add('Z', other, 'Globex', 'globex.example')
+  draft.run('draftY', 'W', 'Y', 'ceo@northwind.example', 'Local fixture', 'Fixture message kept local only.')
+  let reads = 0
+  const prepare = db.prepare.bind(db)
+  db.prepare = ((sql: string) => { if (sql.includes('"lookalike"')) reads++; return prepare(sql) }) as typeof db.prepare
+  await null
+  for (const id of ['X', 'Y', 'Z']) { leadHeld(db, 'W', id); leadHoldCode(db, 'W', id); draftBlockReason(db, 'W', id) }
+  approveBlockReason(db, 'W', 'draftY', { skipAccount: true })
+  sendBlockReason(db, 'W', 'draftY', { skipAccount: true })
+  assert.equal(leadHeld(db, 'V', 'X'), false)   // another workspace reads its own lists
+  assert.equal(reads, 2)
+  // a list supplied meanwhile is seen by the next run of checks
+  await null
+  assert.equal(leadHeld(db, 'W', 'Z'), false)
+  await null
+  job('W', lookalikeIcp([{ name: 'Globex', domain: 'globex.example' }]))
+  finish()
+  await null
+  assert.equal(leadHeld(db, 'W', 'Z'), true)
+  assert.equal(reads, 4)
 })
