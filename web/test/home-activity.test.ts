@@ -125,3 +125,14 @@ test('a partial ready check with no ready leads retains the coverage warning and
   assert.match(html, /href="\/app\/leads\/checked">View checked leads/)
   assert.match(html, /4 found, counting a company once for each search that found it/)
 })
+
+test('#2124 Home explains a result save failure and links to the original search without a retry', () => {
+  const row = { ...failure(1), error: 'discovery_save_failed', query: 'dentists in Oakville', lead_count: 2 }
+  const html = render([row])
+  assert.match(html, /search ran.*save/i)
+  assert.match(html, /review any companies/i)
+  assert.match(html, new RegExp('/app/leads[?]job_id=' + row.id))
+  assert.doesNotMatch(html, /unfinished-rerun|Try again|spending limit|uncertain|discovery_save_failed/i)
+  assert.equal(history.unfinishedRuns([row], 0)[0].retry, false)
+  assert.equal(render([row, failure(2)]).match(/data-testid="unfinished-rerun"/g)?.length, 1)
+})

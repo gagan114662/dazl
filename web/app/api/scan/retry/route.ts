@@ -1,3 +1,4 @@
+import { SAVE_FAILED_MESSAGE } from '@/lib/plain-problem'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/scan/service'
 import { getDb } from '@/lib/db/client'
@@ -18,6 +19,7 @@ export async function POST(req: NextRequest) {
   try { body=await retrySearchBody(await getDb(),user.tenantId,input.job_id,input.revised_query) } catch (e) {
     const reason=e instanceof Error?e.message:''
     if (reason === 'original_controls_unavailable') return NextResponse.json({error:reason},{status:409})
+    if (reason === 'discovery_save_failed') return NextResponse.json({error:SAVE_FAILED_MESSAGE,code:reason},{status:409})
     if (reason === 'invalid_revision') return NextResponse.json({error:reason},{status:400})
     const text=reason==='still_running'?'This search is still running. Open its results instead.':reason==='uncertain_cost'?'The previous search has an uncertain charge. It has not been retried.':'The original selling offer is missing. Start a search from Home.'
     return NextResponse.json({error:text},{status:409})
