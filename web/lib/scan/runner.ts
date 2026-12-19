@@ -1,3 +1,4 @@
+import { proAllowanceForSync } from '../billing/pro-allowance.ts'
 import { runClaudeWebSearch, ClaudeSearchError, CLAUDE_SEARCH_MODEL, CLAUDE_COMPANY_FIRST_MAX_CALLS, COMPANY_FIRST_MAX_PUBLISHER_READS, type ClaudeSearchEstimate, type ClaudeSearchUsage } from '../llm/claude-web-search.ts'
 import { skipKinds } from '../search/skip-kinds.ts'
 import type { LiveProgress } from './live-progress.ts'
@@ -2381,7 +2382,10 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
     const owner = ownerLimits(job.user_id)
     // A free-trial scan runs on dazl's keys: every paid step counts against its reserve (lib/billing/trial-budget.ts). Its
     // own budget, if it set one, can only lower that limit. Without the trial's caps and prices it does not run.
-    const trial = job.funded_by === 'trial' ? trialCaps() : null
+    // An included Pro search (lib/billing/pro-allowance.ts) is held to the Pro reserve its admission booked.
+    const baseTrial = job.funded_by === 'trial' ? trialCaps() : null
+    const proReserve = baseTrial ? proAllowanceForSync(db, job.user_id)?.reserveUsd ?? null : null
+    const trial = baseTrial && proReserve !== null ? { ...baseTrial, reserveUsd: proReserve } : baseTrial
     if (job.funded_by === 'trial' && !trial) { finish(db, job, 'failed', 'trial_unavailable', null, null, ledger); return 'failed' }
     // The job's guard starts from what this job already reserved (saved per call), so a retry, a re-claimed attempt or a
     // restart cannot spend the limit again. The owner's day/month pool is in the shared store, so neither can a second job,

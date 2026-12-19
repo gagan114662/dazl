@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3'
 import type { Db, Tx, TxBody } from './db/client.ts'
 
 // Plan limits count searches. Trial funding and eligible previously connected accounts are checked separately.
+import { proAllowance } from './billing/pro-allowance.ts'
 export type PlanId = 'free' | 'pro'
 export const PLAN_LIMITS: Record<PlanId, { scansPerMonth: number | null }> = {
   free: { scansPerMonth: 50 },
@@ -11,6 +12,13 @@ export const PLAN_LIMITS: Record<PlanId, { scansPerMonth: number | null }> = {
 // and the product truth record (lib/product-truth.ts) both read these, so a price is stated in one place only. The
 // charge itself is the Stripe price STRIPE_PRICE_PRO points at: change both together.
 export const PLAN_PRICE_USD_MONTHLY: Record<PlanId, number> = { free: 0, pro: 49 }
+// The disclosure for the deployment as it is configured: when Pro includes dazl-funded searches (lib/billing/pro-allowance.ts)
+// it says how many; otherwise the long-standing text below. Server code reads this; a client component is handed the string.
+export function priceDisclosure(env: Record<string, string | undefined> = process.env): string {
+  const a = proAllowance(env)
+  if (!a) return PRICE_DISCLOSURE
+  return `Pro includes ${a.searchesPerMonth} searches a month, paid for by Dazl, and lets you import post commenters. Dazl also covers free searches. Searches beyond the ${a.searchesPerMonth} included and bulk domain imports require an eligible provider account previously connected to this workspace. Your provider bills that usage separately. You cannot add a new key.`
+}
 export const PRICE_DISCLOSURE = 'Pro lets you import post commenters and removes the monthly search count limit. Dazl covers free searches. Pro includes no extra searches. Bulk domain imports and searches beyond the free allowance require an eligible provider account previously connected to this workspace. Your provider bills that usage separately. You cannot add a new key.'
 
 export function migratePlans(db: Database.Database): void {

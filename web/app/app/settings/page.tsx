@@ -1,4 +1,5 @@
 import PlanPanel from './plan-panel'
+import { priceDisclosure } from '@/lib/plans'
 import AdvancedPanel from './advanced-panel'
 import LinkedInExtensionPanel from './linkedin-extension-panel'
 import GmailPanel from './gmail-panel'
@@ -45,7 +46,7 @@ async function SettingsBody() {
       <ReauthGate />
       <section id="plan" className="scroll-mt-6 mb-10" aria-labelledby="h-plan">
         <h2 id="h-plan" className="text-xl font-bold mb-3">Plan</h2>
-        <PlanPanel billingAvailable={billingAvailable()} />
+        <PlanPanel billingAvailable={billingAvailable()} disclosure={priceDisclosure()} />
         <p className="text-sm"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/billing" data-testid="plans-link">See plans and pricing</a></p>
       </section>
       <section id="account" className="scroll-mt-6 mb-10" aria-labelledby="h-account">

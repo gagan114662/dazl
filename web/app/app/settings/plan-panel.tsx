@@ -24,7 +24,7 @@ const STATUS_NOTE: Record<string, string> = {
 const OWNER_ONLY = 'Ask a workspace owner to manage billing.'
 
 // The server controls which plans are offered. Only a workspace owner can open Stripe.
-export default function PlanPanel({ billingAvailable = false }: { billingAvailable?: boolean }) {
+export default function PlanPanel({ billingAvailable = false, disclosure = PRICE_DISCLOSURE }: { billingAvailable?: boolean; disclosure?: string }) {
   const [u, setU] = useState<Usage | null>(null)
   const [opening, setOpening] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -99,7 +99,7 @@ export default function PlanPanel({ billingAvailable = false }: { billingAvailab
       {trialDailyCap && <p className="text-[#555] text-sm mb-4" data-testid="trial-daily-cap">{trialDailyCap}</p>}
       {owner && billingAvailable && !manage && <div className="mb-3 space-y-2 text-sm">
         <p>Dazl Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month. Renews monthly until canceled.</p>
-        <p>{PRICE_DISCLOSURE}</p>
+        <p>{disclosure}</p>
         {u.has_key === false && <p className="font-semibold">This workspace has no saved provider connection. Upgrading will not unlock more searches or bulk domain imports.</p>}
         <p>Review the total in Stripe before you subscribe. You can stay on Free.</p>
       </div>}

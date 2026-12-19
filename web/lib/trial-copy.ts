@@ -126,6 +126,8 @@ export const TRIAL_REFUSAL_COPY: Record<TrialRefusal, { text: string; next: Next
   account_total_cap: { text: "Your free searches' spending allowance is used up.", next: 'none' },
   global_daily_cap: { text: "Today's free searches are fully booked. Try again tomorrow (it resets at midnight UTC).", next: 'tomorrow' },
   not_configured: { text: "Free searches aren't available right now.", next: 'none' },
+  // A Pro account has run every search its plan includes this month (lib/billing/pro-allowance.ts); the count starts again on the 1st (UTC).
+  plan_month_cap: { text: "You've used all the searches your Pro plan includes this month. They start again on the 1st (UTC).", next: 'none' },
   // GetFoolish/dazl-qa#48: several free searches in a row were refused before they ran (lib/billing/trial-budget.ts releasedInARowToday)
   released_attempts_cap: { text: 'Several searches in a row could not run today, so free searches are paused on this account until tomorrow. Nothing was used from your allowance. Try again tomorrow, or contact us if it keeps happening.', next: 'tomorrow' },
 }

@@ -3,7 +3,8 @@ import Link from 'next/link'
 import { publicMeta, SITE_BASE, SUPPORT_EMAIL } from '@/lib/site'
 import { FREE_BETA_TERMS } from '@/lib/legal/policy'
 import { liveBillingAvailable } from '@/lib/beta'
-import { PLAN_PRICE_USD_MONTHLY, PRICE_DISCLOSURE } from '@/lib/plans'
+import { PLAN_PRICE_USD_MONTHLY, priceDisclosure } from '@/lib/plans'
+import { proAllowance } from '@/lib/billing/pro-allowance'
 import { connection } from 'next/server'
 import { readPublicTrialAllowance } from '../trial-allowance'
 
@@ -20,11 +21,13 @@ async function PricingAllowance() {
 async function ProOffer({ compact = false }: { compact?: boolean }) {
   await connection()
   if (!liveBillingAvailable()) return compact ? 'Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance.' : null
+  const included = proAllowance()?.searchesPerMonth ?? null
+  if (compact && included) return <>Yes. Pro includes {included} searches a month. <a className="underline" href="/app/billing">Review the Pro plan</a></>
   if (compact) return <>No. Pro does not increase your free search allowance. <a className="underline" href="/app/billing">Review the optional Pro plan</a></>
   return (
     <section className="mt-6 rounded-3xl bg-dazl-ink p-8 text-dazl-canvas" aria-label="Optional Pro plan">
       <h2 className="text-3xl font-semibold">Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month</h2>
-      <p className="mt-3">{PRICE_DISCLOSURE} Usage budgets still apply.</p>
+      <p className="mt-3">{priceDisclosure()} Usage budgets still apply.</p>
       <p className="mt-2">Renews monthly until canceled. Your free plan stays free unless you subscribe.</p>
       <a className="mt-4 inline-flex min-h-11 items-center underline" href="/app/billing">Review Pro in Dazl</a>
     </section>
