@@ -14,6 +14,7 @@ import { confirmedSendResult, getAccessTokenBound, gmailSend, GmailSendError, is
 import { auditAt, getState, pause } from './autopilot.ts'
 import { grantConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
+import { clearSignalContext } from './attribution.ts'
 import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
 import { getMasterKey } from '../secrets.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
@@ -29,6 +30,9 @@ import { norm, replySafetyStale } from './store.ts'
 // replied. The user approves the WHOLE set once (steps 1-3 are drafted up front and shown
 // together); after that steps 2/3 send themselves. Any reply, bounce or opt-out stops the
 // sequence. Editing any step after approval drops the approval for the whole set.
+//
+// #1039: a sequence can also carry manual LinkedIn steps (lib/outreach/linkedin-steps.ts, table sequence_linkedin_steps
+// below). The person does those themselves; nothing in this module sends, waits on or is advanced by one.
 //
 // Test mode: the user keeps an explicit allowlist of their own test inboxes. A step to an
 // allowlisted address is due in minutes (+3m/+7m) instead of days. The allowlist is
@@ -79,6 +83,22 @@ export function migrateSequences(db: Database.Database): void {
     WHEN OLD.status = 'sent' AND (NEW.status <> 'sent' OR NEW.subject <> OLD.subject OR NEW.body <> OLD.body)
     BEGIN SELECT RAISE(ABORT, 'sent sequence step is final'); END;
     CREATE INDEX IF NOT EXISTS sequences_tenant ON sequences (tenant_id, status);
+    CREATE TABLE IF NOT EXISTS sequence_linkedin_steps (
+      id          TEXT PRIMARY KEY,
+      tenant_id   TEXT NOT NULL,
+      sequence_id TEXT NOT NULL,
+      lead_id     TEXT NOT NULL,
+      kind        TEXT NOT NULL CHECK (kind IN ('connect','message')),
+      body        TEXT NOT NULL CHECK (length(body) <= 3000),
+      profile_url TEXT CHECK (profile_url IS NULL OR length(profile_url) <= 500),
+      person_name TEXT CHECK (person_name IS NULL OR length(person_name) <= 150),
+      status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','done','skipped')),
+      done_at     INTEGER,
+      replied_at  INTEGER,
+      created_at  INTEGER NOT NULL,
+      UNIQUE (tenant_id, sequence_id, kind)
+    );
+    CREATE INDEX IF NOT EXISTS sequence_linkedin_steps_tenant ON sequence_linkedin_steps (tenant_id, status);
   `)
   // #414: auto-enrolled cold sequences carry the policy version and a hash of the claims their words rely on;
   // NULL policy = manually created/approved sequence (the pre-#414 kind), never touched by the auto guard.
@@ -302,6 +322,7 @@ export function editSequenceStep(db: Database.Database, tenantId: string, sequen
   db.prepare('UPDATE sequence_steps SET subject = ?, body = ? WHERE tenant_id = ? AND sequence_id = ? AND step = ?').run(subject, body, tenantId, sequenceId, step)
   db.prepare("UPDATE sequence_steps SET approved_hash = NULL, status = 'draft' WHERE tenant_id = ? AND sequence_id = ?").run(tenantId, sequenceId)
   db.prepare("UPDATE outreach_messages SET status = 'draft', approved_hash = NULL WHERE tenant_id = ? AND id = ? AND status IN ('draft','approved')").run(tenantId,s.message_id)
+  clearSignalContext(db, tenantId, s.message_id)
   db.prepare("UPDATE sequences SET status = 'draft' WHERE tenant_id = ? AND id = ? AND status = 'approved'").run(tenantId, sequenceId)
   })()
 }

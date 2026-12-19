@@ -16,6 +16,18 @@ export function migrateAttribution(db: Database.Database): void {
     collectors_json TEXT,
     captured_at INTEGER NOT NULL
   )`)
+  // A draft holds no approval, so it holds no approval snapshot (#1591): one left by a version that did not clear it
+  // on the way back to draft goes here, so a later skip is never read as "stopped after approval".
+  if ((db.pragma('table_info(outreach_messages)') as unknown[]).length > 0)
+    db.exec("DELETE FROM outreach_signal_context WHERE message_id IN (SELECT id FROM outreach_messages WHERE status = 'draft')")
+}
+
+// The approval was taken back (Undo, an edit, autopilot handing the email back): the snapshot goes with it, and the next
+// approval takes a fresh one. Only ever removes the snapshot of a message that is a draft right now, so calling it after
+// an update that did not apply changes nothing. Every statement that sets an outreach message back to 'draft' calls this.
+export function clearSignalContext(db: Database.Database, tenantId: string, messageId: string): void {
+  db.prepare(`DELETE FROM outreach_signal_context WHERE message_id = ? AND tenant_id = ?
+    AND EXISTS (SELECT 1 FROM outreach_messages m WHERE m.id = outreach_signal_context.message_id AND m.tenant_id = outreach_signal_context.tenant_id AND m.status = 'draft')`).run(messageId, tenantId)
 }
 
 export function snapshotSignalContext(db: Database.Database, tenantId: string, messageId: string, now = Math.floor(Date.now()/1000)): void {

@@ -6,6 +6,8 @@ import { clicksFor, recordClick, shownWorkEmails, workEmailCopy, type PanelClick
 
 // #1036 / #1250: "Find work email" for the buyer-role people on one lead gives the address the company prints for that person on its
 // own website, with the page (lib/people/work-email.ts). Nothing else is an answer: no guess, no broker lookup, no mailbox check.
+// #1391: a published address can be checked for a mail server (DNS only). The row then says one of "MX found", "Mailbox accepted"
+// (only from a recorded mailbox answer) or "Could not verify", in the words the server gives (lib/people/email-check.ts).
 // The latest page read is the whole answer; this panel's own clicks show only until the page read is refreshed (shownWorkEmails).
 export interface WorkEmailTarget { key: string; name: string; title: string | null }
 // initial (#1182): what the page read once with the lead list, so the block renders the answers at once with no request on mount.
@@ -24,13 +26,13 @@ function WorkEmailFor({ leadId, targets, initial }: { leadId: string; targets: W
   const [msg, setMsg] = useState<Record<string, string>>({})
   const [copied, setCopied] = useState('')
 
-  const find = useCallback(async (key: string) => {
+  const find = useCallback(async (key: string, check = false) => {
     if (busy[key]) return
     setBusy(b => ({ ...b, [key]: true })); setMsg(m => ({ ...m, [key]: '' }))
     let text = 'Could not run the lookup. Try again.'
     const startedOn = current.current
     try {
-      const r = await fetch(`/api/leads/${leadId}/work-email`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ target: key }) })
+      const r = await fetch(`/api/leads/${leadId}/work-email`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(check ? { target: key, check: true } : { target: key }) })
       const j = await r.json().catch(() => ({})) as { lookup?: Parameters<typeof recordClick>[3]; error?: string }
       if (r.ok && j.lookup) {
         const l = j.lookup
@@ -66,6 +68,13 @@ function WorkEmailFor({ leadId, targets, initial }: { leadId: string; targets: W
             )}
             {v?.showAddress && l?.address && <button type="button" className="underline text-[#111]" onClick={() => void copy(l.address!)}>{copied === l.address ? 'Copied' : 'Copy'}</button>}
             {v?.showAddress && source && <EmailSourceLink url={source} />}
+            {v?.showAddress && l?.address && !l.email_check && (
+              <button type="button" disabled={!!busy[t.key]} onClick={() => void find(t.key, true)} data-testid="work-email-check"
+                aria-label={`Check the mail server for ${t.name}'s address`}
+                className="border border-[#111] px-2 py-0.5 text-[#111] bg-white hover:bg-[#111] hover:text-white disabled:opacity-50">
+                {busy[t.key] ? 'Checking...' : 'Check mail server'}
+              </button>
+            )}
             {!l && (
               <button type="button" disabled={!!busy[t.key]} onClick={() => void find(t.key)} data-testid="work-email-find"
                 className="border border-[#111] px-2 py-0.5 text-[#111] bg-white hover:bg-[#111] hover:text-white disabled:opacity-50">
@@ -73,6 +82,7 @@ function WorkEmailFor({ leadId, targets, initial }: { leadId: string; targets: W
               </button>
             )}
             {v && <span className={v.showAddress ? 'text-green-800' : 'text-gray-600'} data-testid="work-email-status"><span className="font-medium">{v.headline}.</span> {v.note}</span>}
+            {v?.showAddress && l?.email_check && <span className="text-gray-600" role="status" data-testid="work-email-check-state" data-state={l.email_check.state}><span className="font-medium">{l.email_check.label}.</span> {l.email_check.note}</span>}
             {msg[t.key] ? <span className="text-gray-600" role="status">{msg[t.key]}</span> : null}
           </div>
         )

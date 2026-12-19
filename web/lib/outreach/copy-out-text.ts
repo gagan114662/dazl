@@ -1,6 +1,7 @@
 // Copy-out (Refs #2198), client-safe: what the Outreach page puts on the clipboard and in the "Open in my email app" link
 // when no mailbox is connected and the person sends an approved email themselves. Plain text only; nothing here reads
 // the store or sends anything.
+import { RECIPIENT_COOLDOWN_WORDS, RECIPIENT_CONTACTED_SINCE_WORDS } from './recipient-cooldown.ts'
 
 export interface CopyOutEmail { to: string; subject: string; body: string }
 
@@ -48,6 +49,8 @@ export const COPY_OUT_WORDS: Record<string, string> = {
   not_approved: 'Approve this email first.',
   changed_since_approval: 'The email changed after approval. Approve it again, then copy the new words.',
   suppressed: 'This address unsubscribed, so it will not be emailed.',
+  recipient_cooldown: RECIPIENT_COOLDOWN_WORDS,
+  recipient_contacted_since_approval: RECIPIENT_CONTACTED_SINCE_WORDS,
   copy_out_sequence: 'This email starts a 3-step sequence, which sends its later steps from a connected mailbox. Connect your mailbox to send it.',
   sender_identity_missing: 'Add your name and mailing address in the form at the top of this page first. They go at the end of the email.',
   converted: 'This person is already a customer, so no sales email goes to them.',
@@ -62,6 +65,7 @@ export const COPY_OUT_WORDS: Record<string, string> = {
   fixture_recipient: 'This is a test-only address, so it is never emailed.',
   lead_ungraded: 'This lead could not be graded, so it cannot be emailed. Run the search again to grade it.',
   lead_excluded: 'This company is on your reviewed exclusions, so it cannot be emailed.',
+  lead_existing_customer: 'This company is on the customer list you gave dazl, so it is not emailed.',
   lead_currentness_unconfirmed: 'The timing of this lead is unconfirmed, so it cannot be emailed yet.',
   lead_evidence_withdrawn: 'The lead confirmation behind this email was withdrawn. Re-confirm the lead on the Leads page first.',
   domain_unconfirmed: 'The website behind this email is not confirmed as the right company. Confirm it on the Leads page first.',

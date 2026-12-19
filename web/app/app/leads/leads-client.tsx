@@ -43,9 +43,11 @@ import { LeadHeatBadge } from './lead-heat-badge'
 import { plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
+import { rejectOne, pushOne, type BulkResult } from './leads-bulk.ts'
 import { useSearchView } from './search-view'
 import { requestDraft, type DraftFeedback } from '@/lib/outreach/draft-feedback'
 import { LookalikeExclusions, LookalikeReasons, type LookalikeFit } from './lookalike-fit'
+import RejectedLeftOut from './rejected-left-out'
 import { reviewAction, sourceReadStatus } from '@/lib/scan/review-action'
 import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
 import { recoveryNote } from '@/lib/lead-state'
@@ -62,6 +64,7 @@ import AppSearchStart from './app-search-start'
 import GoLink from '../ui/go-link'
 import { useHomeForm } from '../search-entry-context'
 import { hiringTimingLine } from '@/lib/signals/hiring-timing-line'
+import { newLeaderTimingLine } from '@/lib/signals/new-leader-timing-line'
 import QualifyPreview from './qualify-preview'
 import EvidenceRecheck from './evidence-recheck'
 import PageSignals from './page-signals'
@@ -620,6 +623,24 @@ export default function LeadsClient() {
     try { const id = await makeDraft(leadId, likely); if (id) { setApproved(a => ({ ...a, [leadId]: true })); window.location.assign(new URL(`/app/outreach?${jobId ? `job_id=${encodeURIComponent(jobId)}&` : ''}message_id=${encodeURIComponent(id)}`, window.location.origin).href) } }
     finally { approvingRef.current.delete(leadId); setApproving(a => ({ ...a, [leadId]: false })) }
   }
+  // The list's bulk bar (#1038): Reject and Push to CRM only. Approving stays on the lead's own card, beside its proof
+  // (owner decision 2026-12-12), so there is no bulk approve. No bulk endpoint: each selected lead goes through the same
+  // single-lead request as its card (quarantine, CRM push), so the server checks sign-in, role, workspace and the lead itself every time.
+  // A lead with a change already on its way is skipped rather than sent twice.
+  async function bulkStep(leadId: string, run: () => Promise<BulkResult>): Promise<BulkResult> {
+    if (approvingRef.current.has(leadId) || contactRequests.current.has(leadId)) return { ok: false, text: 'Another change to this lead is still being saved.' }
+    contactRequests.current.add(leadId)
+    try { return await run() } finally { contactRequests.current.delete(leadId) }
+  }
+  const bulkActions = {
+    reject: (leadId: string) => bulkStep(leadId, async () => {
+      const reason = rejectReason('')
+      const r = await rejectOne(leadId, reason)
+      if (r.ok) applyLeadDecision(leadId, { quarantined_at: Math.floor(Date.now() / 1000), quarantine_reason: reason })
+      return r
+    }),
+    ...(crmOn ? { push: (leadId: string) => bulkStep(leadId, () => pushOne(leadId)) } : {}),
+  }
   async function makeDraft(leadId: string, likely = false): Promise<string | null> {
     const result = await requestDraft(leadId, likely)
     setDrafted(d => ({ ...d, [leadId]: result }))
@@ -1142,7 +1163,7 @@ export default function LeadsClient() {
               {l.stage === 'booked_call' && <span className="ml-2 text-[10px] uppercase tracking-wide text-blue-300 border border-blue-300/30 px-1 py-0.5">booked call</span>}
             </div>
             <OpportunityCardView lead={l} buyerRoles={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} />
-            <div className="text-gray-400">{plainResearchText(l.signal) ?? 'The event details need checking.'}</div>{hiringTimingLine(l.signal, l.signal_kind) && <div className="text-gray-400 text-xs" data-testid="hiring-not-buying">{hiringTimingLine(l.signal, l.signal_kind)}</div>}
+            <div className="text-gray-400">{plainResearchText(l.signal) ?? 'The event details need checking.'}</div>{hiringTimingLine(l.signal, l.signal_kind) && <div className="text-gray-400 text-xs" data-testid="hiring-not-buying">{hiringTimingLine(l.signal, l.signal_kind)}</div>}{newLeaderTimingLine(l) && <div className="text-gray-400 text-xs" data-testid="new-leader-not-budget">{newLeaderTimingLine(l)}</div>}
             <ResearchRationale why={l.why} />
             {parseSignals(l.signals).length > 0 && (
               <div className="flex flex-wrap gap-1 mt-1">{parseSignals(l.signals).map(sg => <span key={sg} className="text-[10px] uppercase tracking-wide text-gray-500 border border-white/10 px-1 py-0.5">{sg.replace(/_/g, ' ')}</span>)}</div>
@@ -1540,6 +1561,7 @@ export default function LeadsClient() {
       {/* Not ready leads: listed apart, under the one count, never added to it. */}
       {currentView && status === 'done' && (roleUnconfirmed > 0 || likelyReady > 0) && <p className="text-xs text-[var(--ink-2)] -mt-2 mb-3" data-testid="lead-other-contacts">Not counted above: {roleUnconfirmed > 0 && <span data-testid="lead-role-unconfirmed-total">{roleUnconfirmed} with a contact who is not a confirmed buyer</span>}{roleUnconfirmed > 0 && likelyReady > 0 && ' · '}{likelyReady > 0 && <span data-testid="lead-likely-total">{likelyReady} with a likely email (not verified)</span>}</p>}
       {currentView && status === 'done' && <LookalikeExclusions reasons={quality?.drop_reasons} />}
+      {currentView && status === 'done' && jobId && (quality?.drop_reasons?.previously_rejected ?? 0) > 0 && <RejectedLeftOut key={jobId} jobId={jobId} />}
       {process.env.NEXT_PUBLIC_DAZL_STAGING === '1' && <VerificationFixture />}
       {!jobId && pastJobs && pastJobs.length > 0 && (
         <section className="mb-6" aria-labelledby="your-plays">
@@ -1692,7 +1714,7 @@ export default function LeadsClient() {
               ? 'Lead results could not be checked. Refresh to try again.'
               : emptyLeadsMessage(status, 0, hiddenCount, currentView && !currentView.marked ? (currentView.discover ? reviewSplit.review.length : countLine?.needsReview) : 0, !showSeen && repeats.collapsible ? repeats.repeats : 0, !jobId && pastJobs ? pastJobs.filter(j => j.lead_count > 0).length : 0, currentView?.discover && !currentView.marked ? researchLeads.length : 0) ?? ''}</p>
         ) : (
-          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'research' ? researchIds.has(l.id) : researchIds.has(l.id) ? false : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} tab={leadTab} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} researchIds={researchIds} onVisibleIds={setVisibleIds} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
+          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'research' ? researchIds.has(l.id) : researchIds.has(l.id) ? false : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} tab={leadTab} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} researchIds={researchIds} onVisibleIds={setVisibleIds} bulk={bulkActions} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
         )}
       </div>
       {/* One lead, opened beside the list: everything about it and every action on it lives here, not on the row. */}
@@ -1735,7 +1757,7 @@ export default function LeadsClient() {
                 {/* #1037: a held lead names its person too (a labelled search result or site listing; it does not make the lead ready). No line when the
                     hold puts the company itself in doubt (lib/people/searchable-holds.ts), the lead was rejected or the row has no company: nobody is named for a company that may be the wrong one. */}
                 {!!l.company && !l.quarantined_at && peopleSearchable(l.review_reason) && <PersonWithProvenance signalSource={l.source_url} nameOnly={onlyNameOnlyRows(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '')} p={leadPerson(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '', undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))} />}
-                <div className="text-gray-400">{plainResearchText(l.signal) ?? 'The event details need checking.'}</div>{hiringTimingLine(l.signal, l.signal_kind) && <div className="text-gray-400 text-xs" data-testid="hiring-not-buying">{hiringTimingLine(l.signal, l.signal_kind)}</div>}
+                <div className="text-gray-400">{plainResearchText(l.signal) ?? 'The event details need checking.'}</div>{hiringTimingLine(l.signal, l.signal_kind) && <div className="text-gray-400 text-xs" data-testid="hiring-not-buying">{hiringTimingLine(l.signal, l.signal_kind)}</div>}{newLeaderTimingLine({ signal: l.signal, signal_kind: l.signal_kind }) && <div className="text-gray-400 text-xs" data-testid="new-leader-not-budget">{newLeaderTimingLine({ signal: l.signal, signal_kind: l.signal_kind })}</div>}
                 <span className="text-[#333] text-xs mr-3">{reviewTimingCopy(unconfirmedIds.has(l.id) ? (l.window_held && l.source_kind === 'discover' && discoverDateHold(l)) || 'Event timing and current need are unconfirmed.' : (reviewLabel(l.review_reason, l.source_kind) ?? 'Not verified'), l.timing_note)}</span>
                 {(() => { const r = recoveryNote(l); return r && <p className="text-xs text-[#333] my-1" data-testid="review-recovery">{r.text}</p> })()}
                 <DiscoveredVia l={l} />

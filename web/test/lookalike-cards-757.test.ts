@@ -4,6 +4,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { createElement, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import * as filters from '../app/app/leads/leads-table-filter.ts'
+import * as bulk from '../app/app/leads/leads-bulk.ts'
 import { COMPANY_INBOX_LABEL } from '../lib/discover/card.ts'
 import { contactTotals } from '../app/app/leads/result-contacts.ts'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -62,6 +63,8 @@ function loadTable() {
     '@/lib/people/lead-person': { leadPerson: () => ({ name: 'Alex' }) },
     '@/lib/scan/opportunity': { identityOf: () => null },
     './lead-heat-badge': { LeadHeatBadge: () => null },
+    './leads-bulk.ts': bulk,
+    './leads-bulk-bar': { LeadsBulkBar: () => null },
   })
   return { Table, views }
 }

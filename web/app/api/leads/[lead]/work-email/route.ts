@@ -9,7 +9,8 @@ import { requestIdOf } from '@/lib/ops/request-log'
 
 // #1036 Find work email for one buyer named on a lead (lib/people/work-email.ts): the address the company prints for that person on its
 // own website. GET: the answer for each buyer on the lead. POST { target }: the answer for one. The person is re-derived on the server
-// from the lead's stored rows; the body only names which one.
+// from the lead's stored rows; the body only names which one. POST { target, check: true } (#1391) also asks DNS whether the published
+// address's domain has a mail server: the address is the one rebuilt here, never one from the body, and no mail server is contacted.
 const LEAD_ID = /^[a-f0-9]{24}$/
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ lead: string }> }) {
@@ -34,11 +35,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ lea
   let body: unknown
   try { body = await req.json() } catch { return NextResponse.json({ error: 'Send JSON: { "target": "<name>|<title>" }' }, { status: 400 }) }
   const target = body && typeof body === 'object' && !Array.isArray(body) ? (body as { target?: unknown }).target : undefined
+  const check = !!body && typeof body === 'object' && !Array.isArray(body) && (body as { check?: unknown }).check === true
   if (typeof target !== 'string' || !target || target.length > 200) return NextResponse.json({ error: 'Pick a person on this lead' }, { status: 400 })
   if (!(await rateLimit(`work-email:${user.tenantId}`, 20, 60_000)).ok) return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
   const db = getScanDb()
   let r: Awaited<ReturnType<typeof findWorkEmail>>
-  try { r = await findWorkEmail(db, user.tenantId, lead, target) }
+  try { r = await findWorkEmail(db, user.tenantId, lead, target, { check }) }
   catch (e) {
     captureError(e, { source: 'route', where: '/api/leads/[lead]/work-email', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) })
     return NextResponse.json({ error: 'The lookup could not run; try again.' }, { status: 500 })

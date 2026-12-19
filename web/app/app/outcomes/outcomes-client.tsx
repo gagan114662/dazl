@@ -27,12 +27,15 @@ export default function OutcomesClient() {
   // drafts from every other search; when this play has none, the section now says how many wait elsewhere.
   const [accountWaiting, setAccountWaiting] = useState<number | null | 'failed'>(null)
   useEffect(() => { void get('/api/outreach').then(j => setAccountWaiting(typeof j?.waiting_count === 'number' ? j.waiting_count : Array.isArray(j?.messages) ? j.messages.filter((m: { status: string }) => m.status === 'draft' || m.status === 'approved').length : 'failed')) }, [])
+  // #1039: LinkedIn steps the person marked done themselves for this play's leads: one small count read. null = not read.
+  const [liTouches, setLiTouches] = useState<{ count: number; latest: number | null } | null>(null)
   const list = Array.isArray(jobs) ? jobs : []
   const play = isJobId(asked) ? list.find(j => j.id === asked) ?? null : currentPlay(list)
   const id = play?.id ?? null
   useEffect(() => {
     if (!id) return
     void get(`/api/leads?job_id=${id}`).then(j => setLeads(Array.isArray(j?.leads) ? j.leads : 'failed'))
+    void get(`/api/outreach/sequences?linkedin_touches_for=${id}`).then(j => setLiTouches(typeof j?.linkedin_touches?.count === 'number' ? j.linkedin_touches : null))
     void get(`/api/campaigns/${id}`).then(c => setMessages(Array.isArray(c?.messages) ? c.messages : 'failed'))
     // This play's conversations that need the owner, filtered and counted on the server (not the newest replies account-wide).
     void get(`/api/outreach/inbox?job_id=${id}&status=needs_owner&limit=100`).then(i => setReplies(Array.isArray(i?.threads) && typeof i?.counts?.needs_owner === 'number'
@@ -52,6 +55,7 @@ export default function OutcomesClient() {
     leads: Array.isArray(leads) ? leads : null, messages: Array.isArray(messages) ? messages : null, replies: replies && replies !== 'failed' ? replies : null })
   const loading = leads === null || messages === null || replies === null
   const n = (v: unknown[] | null | undefined, total?: number) => v ? `${total ?? v.length}` : loading ? '...' : '?'
+  const touches = liTouches?.count ?? null, lastTouch = liTouches?.latest ?? 0
   const leadsHref = `/app/leads?job_id=${play.id}`, outreachHref = `/app/outreach?job_id=${play.id}`
 
   return shell(<>
@@ -62,6 +66,8 @@ export default function OutcomesClient() {
       <Tile label="Conversations need you" value={n(o.conversations?.rows, o.conversations?.total)} href={`/app/inbox?status=needs_owner&job_id=${play.id}`} testid="tile-conversations" />
       <Tile label="Exceptions" value={n(o.exceptions)} href={leadsHref} testid="tile-exceptions" />
     </div>
+
+    {touches !== null && touches > 0 && <p className="text-sm text-[var(--ink-2)] mb-5" data-testid="outcomes-linkedin-touches">LinkedIn touches: <span className="font-semibold text-[var(--ink)]">{touches}</span>{lastTouch > 0 ? `, latest ${new Date(lastTouch * 1000).toLocaleDateString()}` : ''}<InfoTip>LinkedIn steps of a sequence that you did yourself and marked done, for this play&apos;s leads. dazl does not send anything on LinkedIn.</InfoTip> <Link className="underline" href="/app/outreach">See them in Outreach</Link></p>}
 
     <Section title="Conversations that need you" testid="outcomes-conversations" empty="No replies need you." state={o.conversations ? o.conversations.rows.length : null} loading={loading}
       tip={o.conversations && !o.conversations.complete ? `Showing the newest ${o.conversations.rows.length} of ${o.conversations.total}. Open Inbox to see them all.` : 'Interested replies, and replies a person wrote that dazl could not sort. A no, an opt-out or an auto-reply is not listed.'}>
