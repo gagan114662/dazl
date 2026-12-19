@@ -35,7 +35,8 @@ export async function requestDraft(lead: string, likely: boolean, request: typeo
     if (r.ok) return draftId(j?.id) ? { id: j.id, text: 'Draft created. Review it before approving.' } : { id: null, text: unconfirmed }
     const code = typeof j?.code === 'string' ? j.code : ''
     if (r.status === 409 && code === 'already_drafted') {
-      const list = await request('/api/outreach', { signal: AbortSignal.timeout(15000) })
+      // #1711: ask for this lead's email by name; the plain list is only the newest 200.
+      const list = await request(`/api/outreach?lead_id=${encodeURIComponent(lead)}`, { signal: AbortSignal.timeout(15000) })
       const messages = list.ok ? (await list.json())?.messages : null
       const prior = Array.isArray(messages) && messages.find(m => m?.lead_id === lead && ['draft', 'approved'].includes(m.status) && draftId(m.id))
       if (prior) return { id: prior.id, text: 'Your saved draft is ready to review.' }

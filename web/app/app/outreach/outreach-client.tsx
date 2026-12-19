@@ -8,7 +8,7 @@ import type { OutreachProvenance } from '@/lib/outreach/provenance'
 import SequencesClient from './sequences-client'
 import SendReadiness from './send-readiness'
 import { gmailReconnectNotice } from '@/lib/gmail/notice'
-import { forScan, isJobId } from '@/lib/outreach/scan-drafts'
+import { forScan, isJobId, listUrl } from '@/lib/outreach/scan-drafts'
 import { dailyCapMessage } from '@/lib/outreach/send-cap-copy'
 import Caveat from '@/app/app/caveat'
 import CopyOut from './copy-out'
@@ -135,7 +135,8 @@ export default function OutreachClient() {
       setPlayOffer(cj && typeof cj === 'object' && 'offer' in cj ? cj.offer ?? null : null)
     }
     try {
-      const r = await fetch('/api/outreach', { signal: AbortSignal.timeout(15000) })
+      // #1711: the link's own email and search are named, so an older one is not lost behind the newest 200
+      const r = await fetch(listUrl(window.location.search), { signal: AbortSignal.timeout(15000) })
       const j = r.ok ? await r.json() : null
       if (generation !== reads.current) return
       if (!Array.isArray(j?.messages)) throw new Error('missing drafts')
@@ -306,6 +307,8 @@ export default function OutreachClient() {
   // the toggle counts what this view can actually reveal: the scan-filtered list, not every scan's skipped
   const skippedCount = base.filter(m => m.status === 'skipped').length
   const shown = showSkipped ? base : base.filter(m => m.status !== 'skipped')
+  // #1711: a list that failed to load (or has not loaded yet) is not "0 emails from one scan"
+  const scanUnread = !!scan && (scan.leadIds === null || (loaded && loadFailed && msgs.length === 0))
   return (
     <div className="p-8 max-w-3xl">
       <h1 className="text-2xl font-bold mb-1">Outreach</h1>
@@ -316,10 +319,11 @@ export default function OutreachClient() {
       {note && <p className="text-sm text-[#111] border-l-2 border-[#111] pl-3 mb-4" role="status">{note}</p>}
       {!loaded && <p className="text-[#666] text-sm" role="status">Loading your emails...</p>}
       {loaded && loadFailed && <p className="text-sm text-[#111] border-l-2 border-black pl-3 mb-4" role="alert">Could not load your emails. Refresh to retry.</p>}
-      {scan && <p className="text-sm border-l-2 border-black pl-3 mb-4" data-testid="scan-filter">{scan.leadIds === null
+      {scan && <p className="text-sm border-l-2 border-black pl-3 mb-4" data-testid="scan-filter">{scanUnread
         ? <>Could not load that scan&apos;s emails. Reload to retry, or </>
+        : !loaded ? null
         : <>Showing the {shown.length} email{shown.length === 1 ? '' : 's'} from one scan. </>}
-        <a className="underline" href="/app/outreach">{scan.leadIds === null ? 'show all emails' : 'Show all emails'}</a>{scan.leadIds === null ? '.' : ''} <a className="underline" href={`/app/leads?job_id=${scan.id}`}>Back to its leads</a></p>}
+        <a className="underline" href="/app/outreach">{scanUnread ? 'show all emails' : 'Show all emails'}</a>{scanUnread ? '.' : ''} <a className="underline" href={`/app/leads?job_id=${scan.id}`}>Back to its leads</a></p>}
       {scan && playOffer !== undefined && <div className="mb-4" data-testid="outreach-play-offer"><PlayOfferCard jobId={scan.id} offer={playOffer} onChange={setPlayOffer} /></div>}
       {loaded && !loadFailed && msgs.length === 0 && <p className="text-[#666] text-sm">No emails yet. Open Leads and choose Draft email on a lead with a published address.</p>}
       {loaded && !loadFailed && skippedCount > 0 && <label className="flex items-center gap-2 text-xs text-[#555] mb-4 cursor-pointer"><input type="checkbox" checked={showSkipped} onChange={x => setShowSkipped(x.target.checked)} /> Show skipped ({skippedCount})</label>}

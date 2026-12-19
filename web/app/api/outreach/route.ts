@@ -35,7 +35,14 @@ const MSG: Record<string, [number, string]> = {
   already_drafted: [409, 'A draft for this lead already exists'],
 }
 
-export async function GET() {
+// #1711: ?message_id, ?lead_id and ?job_id name what a link points at. The list stays the newest 200; an older email
+// that the link names is added to it (lib/outreach/service.ts listMessages), always within the signed-in workspace.
+const linked = (req: NextRequest | undefined, key: string) => {
+  const v = req?.nextUrl.searchParams.get(key)
+  return v && /^[a-f0-9]{24}$/.test(v) ? v : undefined
+}
+
+export async function GET(req?: NextRequest) {
   const user = await requireUser()
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   const db = getScanDb()
@@ -44,7 +51,7 @@ export async function GET() {
   const waiting = db.prepare("SELECT COUNT(*) AS n FROM outreach_messages WHERE tenant_id = ? AND status IN ('draft', 'approved')").get(user.tenantId) as { n: number }
   // autopilot_available: false during the beta (lib/outreach/autopilot.ts autopilotAvailable); the page then offers no autopilot.
   // mailbox_ready and each message's copy_out / manual_followup: what the page offers when no mailbox can send (Refs #2198).
-  const { mailbox_ready, messages } = await withCopyOut(db, user.tenantId, listMessages(db, user.tenantId))
+  const { mailbox_ready, messages } = await withCopyOut(db, user.tenantId, listMessages(db, user.tenantId, {}, { messageId: linked(req, 'message_id'), leadId: linked(req, 'lead_id'), jobId: linked(req, 'job_id') }))
   return NextResponse.json({ messages, waiting_count: waiting.n, autopilot_available: autopilotAvailable(), mailbox_ready })
 }
 

@@ -753,9 +753,29 @@ export function undoDraftApproval(db: Database.Database, tenantId: string, id: s
     WHERE tenant_id = ? AND id = ? AND words_rev = ? AND ${CAN_UNDO}`).run(tenantId, id, revision).changes === 1
 }
 
-export function listMessages(db: Database.Database, tenantId: string, d: Deps = {}) {
+// #1711: the list is the newest 200, so a link that names one email, one lead or one search used to lose an older
+// draft once 200 newer messages existed. A caller can now name what its link points at; those rows (this workspace's
+// only, at most 200 more) join the list. A search counts only when it is this workspace's own search.
+export interface ListWant { messageId?: string; leadId?: string; jobId?: string }
+type ListRow = { approval_revision: number; id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; error: string | null; created_at: number; sent_at: number | null; test: number }
+const LIST_COLS = 'id, lead_id, to_email, subject, body, status, error, created_at, sent_at, test, words_rev AS approval_revision'
+
+export function listMessages(db: Database.Database, tenantId: string, d: Deps = {}, want: ListWant = {}) {
   reapSending(db, d)
-  const rows = db.prepare('SELECT id, lead_id, to_email, subject, body, status, error, created_at, sent_at, test, words_rev AS approval_revision FROM outreach_messages WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200').all(tenantId) as { approval_revision: number; id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; error: string | null; created_at: number; sent_at: number | null; test: number }[]
+  let rows = db.prepare(`SELECT ${LIST_COLS} FROM outreach_messages WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200`).all(tenantId) as ListRow[]
+  const named: string[] = [], args: string[] = []
+  if (want.messageId) { named.push('id = ?'); args.push(want.messageId) }
+  if (want.leadId) { named.push('lead_id = ?'); args.push(want.leadId) }
+  if (want.jobId && tableExists(db, 'leads')) {
+    named.push('lead_id IN (SELECT l.id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.scan_job_id = ? AND j.user_id = ?)')
+    args.push(want.jobId, tenantId)
+  }
+  if (named.length) {
+    const listed = new Set(rows.map(r => r.id))
+    const older = (db.prepare(`SELECT ${LIST_COLS} FROM outreach_messages WHERE tenant_id = ? AND (${named.join(' OR ')}) ORDER BY created_at DESC LIMIT 200`)
+      .all(tenantId, ...args) as ListRow[]).filter(r => !listed.has(r.id))
+    if (older.length) rows = [...rows, ...older].sort((x, y) => y.created_at - x.created_at)
+  }
   // The draft list carries the evidence basis so the approval UI can label a human
   // confirmation (never presented as dazl's verification) or a withdrawn one.
   const sender = getSettings(db, tenantId)

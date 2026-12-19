@@ -25,3 +25,12 @@ export function barCopy(c: { drafts: number; approved: number }): string | null 
 }
 
 export const isJobId = (v: string | null): v is string => !!v && /^[a-f0-9]{24}$/.test(v)
+
+// #1711: the list read for a page URL. GET /api/outreach returns the newest 200 emails; a link that names one email
+// (?message_id) or one search (?job_id) passes that on, so the server adds an older email the link points at.
+export function listUrl(search: string): string {
+  const from = new URLSearchParams(search), ask = new URLSearchParams()
+  for (const key of ['job_id', 'message_id']) { const v = from.get(key); if (isJobId(v)) ask.set(key, v) }
+  const q = ask.toString()
+  return q ? `/api/outreach?${q}` : '/api/outreach'
+}
